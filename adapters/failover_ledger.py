@@ -7,15 +7,20 @@ Pass one JSON object on standard input to python3 -B failover_ledger.py.
       {"id": "a", "job": "build", "host": "primary", "epoch": 1, "kind": "started"},
       {"id": "b", "job": "build", "host": "standby", "epoch": 2, "kind": "completed"}]}
 
-The outer epoch is the current authority epoch. Epochs are nonnegative integers.
-Job ids, event ids and hosts are nonblank strings. List each pre-failover job
-once and give events in arrival order. Only started and completed are allowed.
-Replays must match the first event with that id.
+Use exactly the fields shown. Epochs are nonnegative integers. Job IDs, event
+IDs and hosts are nonblank strings. List each pre-failover job once and give
+events in arrival order. Only "started" and "completed" are allowed. Replays
+must match the first event with that ID.
 
-The JSON report maps job ids to lost, pending, completed or duplicate in jobs.
-Missing lists lost jobs. Duplicates and repeated_starts list jobs at their
-second completion and second start respectively. Invalid and stale list event
-ids in arrival order. Exit 1 for any finding, 0 for none and 2 for bad input.
+In the JSON report, "jobs" maps each job to lost, pending, completed or
+duplicate, including jobs first seen in the events. "missing" lists jobs
+with no events. "duplicates" and "repeated_starts" list jobs at their second
+distinct completion and start respectively.
+
+An event is "invalid" if its epoch exceeds the current authority epoch (the
+outer "epoch") and "stale" if below the highest epoch seen so far across
+both hosts. Both lists give event IDs in arrival order. Exit 1 for any
+finding, 0 for none and 2 for bad input.
 """
 
 from collections import Counter
@@ -30,8 +35,8 @@ def unique(pairs):
     return obj
 
 
-def name(value):
-    return isinstance(value, str) and value.strip()
+def nonblank(value):
+    return isinstance(value, str) and bool(value.strip())
 
 
 def check_epoch(value, field):
@@ -44,9 +49,9 @@ def distinct_events(events):
     for index, event in enumerate(events):
         where = f"events[{index}]"
         if not isinstance(event, dict) or event.keys() != {"id", "job", "host", "epoch", "kind"}:
-            raise ValueError(f"{where} needs id, job, host, epoch and kind")
+            raise ValueError(f"{where} needs exactly id, job, host, epoch and kind")
         for field in ("id", "job", "host"):
-            if not name(event[field]):
+            if not nonblank(event[field]):
                 raise ValueError(f"{where}.{field} must be a nonblank string")
         check_epoch(event["epoch"], f"{where}.epoch")
         if event["kind"] not in ("started", "completed"):
@@ -62,9 +67,9 @@ def distinct_events(events):
 
 def report(data):
     if not isinstance(data, dict) or data.keys() != {"epoch", "jobs", "events"}:
-        raise ValueError("expected an object with epoch, jobs and events")
+        raise ValueError("expected an object with exactly epoch, jobs and events")
     check_epoch(data["epoch"], "epoch")
-    if not isinstance(data["jobs"], list) or not all(map(name, data["jobs"])):
+    if not isinstance(data["jobs"], list) or not all(map(nonblank, data["jobs"])):
         raise ValueError("jobs must be a list of nonblank strings")
     jobs = dict.fromkeys(data["jobs"], "lost")
     if len(jobs) != len(data["jobs"]):
@@ -111,7 +116,8 @@ def main():
         print(f"Invalid ledger: {error}", file=sys.stderr)
         return 2
     print(json.dumps(result))
-    return int(any(result[key] for key in ("missing", "duplicates", "repeated_starts", "invalid", "stale")))
+    findings = ("missing", "duplicates", "repeated_starts", "invalid", "stale")
+    return int(any(result[key] for key in findings))
 
 
 if __name__ == "__main__":

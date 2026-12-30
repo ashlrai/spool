@@ -78,6 +78,14 @@ class FailoverLedger(unittest.TestCase):
         self.assertEqual(out["duplicates"], ["work"])
         self.assertEqual(out["repeated_starts"], [])
 
+    def test_a_late_start_cannot_undo_a_completion(self):
+        out = self.report(["work"], [
+            event("done", "work", "completed"),
+            event("start", "work", "started", 1, "primary"),
+        ])
+        self.assertEqual(out["jobs"], {"work": "completed"})
+        self.assertEqual(out["stale"], ["start"])
+
     def test_epoch_order_spans_jobs_and_hosts_and_keeps_late_completions(self):
         out = self.report(["one", "two", "three"], [
             event("new", "one", "completed"),
@@ -132,7 +140,8 @@ class FailoverLedger(unittest.TestCase):
         for change in (dict(host="primary"), dict(job="other"), dict(epoch=1), dict(kind="completed")):
             with self.subTest(change=change):
                 events = [first, dict(first, **change)]
-                self.assert_error(dict(epoch=2, jobs=["work", "other"], events=events), b"id")
+                self.assert_error(dict(epoch=2, jobs=["work", "other"], events=events),
+                                  b"event id with different content")
 
     def test_malformed_json_or_ledger_never_prints_a_report(self):
         for data in (b"{", b"\xff", b'{"epoch":1,"epoch":2,"jobs":[],"events":[]}', [], {}):
@@ -155,7 +164,8 @@ class FailoverLedger(unittest.TestCase):
         ]:
             with self.subTest(field=field, value=value):
                 events = [first, {**first, field: value}]
-                self.assert_error(dict(epoch=2, jobs=["work"], events=events), field.encode())
+                self.assert_error(dict(epoch=2, jobs=["work"], events=events),
+                                  f"events[1].{field}".encode())
 
 
 if __name__ == "__main__":
