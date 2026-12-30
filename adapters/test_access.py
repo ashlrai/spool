@@ -150,6 +150,8 @@ class Readiness(unittest.TestCase):
             ("claude", 0, '{"loggedIn":true,"extra":NaN}'), ("claude", 1, "PRIVATE"),
             ("devin", 0, "Not logged in.\nLogged in as PRIVATE"),
             ("devin", 0, "Logged in as PRIVATE\nNot logged in."),
+            ("devin", 0, "Logged in as PRIVATE\nLogged out."),
+            ("devin", 0, "Logged in as PRIVATE\nSigned out."),
             ("devin", 0, "Not logged in.\nNetwork unavailable"),
             ("devin", 0, "Not logged in.\nFailed to read keychain"),
             ("devin", 0, "Not logged in.\nFailed to fetch from server: Connection failed"),
