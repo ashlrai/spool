@@ -1245,10 +1245,13 @@ class Readiness(unittest.TestCase):
 
     def test_missing_stdout_stops_before_checking_programs(self):
         source = compile(Path(access.__file__).read_text(), access.__file__, "exec")
-        for args, kind in (([], "report"), (["--help"], "usage")):
+        closed = io.StringIO()
+        closed.close()
+        for args, kind, stdout in (([], "report", None), (["--help"], "usage", None),
+                                   ([], "report", closed), (["--help"], "usage", closed)):
             stderr = io.StringIO()
             with patch.object(sys, "argv", [access.__file__, *args]), \
-                    patch.object(sys, "stdout", None), patch.object(sys, "stderr", stderr), \
+                    patch.object(sys, "stdout", stdout), patch.object(sys, "stderr", stderr), \
                     patch.dict(os.environ, PATH=str(self.root)), patch.object(os, "scandir") as scan:
                 with self.assertRaises(SystemExit) as ended:
                     exec(source, {"__name__": "__main__"})

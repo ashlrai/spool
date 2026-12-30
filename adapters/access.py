@@ -451,8 +451,8 @@ if __name__ == "__main__":
     help_flags = ("-h", "--help")
     helping = len(sys.argv) == 2 and sys.argv[1] in help_flags
     invalid = next((i for i, name in enumerate(sys.argv[1:], 1) if not re.fullmatch(NAME, name)), None)
-    # With stdout closed at startup, print silently discards its output.
-    if sys.stdout is None and (helping or invalid is None):
+    # A missing stdout discards output silently. A closed one raises ValueError.
+    if (helping or invalid is None) and (sys.stdout is None or getattr(sys.stdout, "closed", False)):
         closed_pipe("usage" if helping else "report")
     if helping or invalid is not None:
         names = ", ".join(COMMANDS)
