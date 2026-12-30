@@ -107,15 +107,18 @@ fn stamp(path: &Path) -> Option<FileStamp> {
 #[derive(Default)]
 struct Inputs {
     schedules: Option<FileStamp>,
-    names: BTreeSet<String>,
+    names: Option<BTreeSet<String>>,
     missions: BTreeSet<PathBuf>,
 }
 
 impl Inputs {
-    fn refresh(&mut self, file: &Path) -> Option<FileStamp> {
-        let current = stamp(file)?;
-        if self.schedules != Some(current) {
-            if current.1 > spec::MAX as u64 {
+    fn refresh(&mut self, file: &Path) -> Option<&BTreeSet<String>> {
+        let current = stamp(file);
+        if self.schedules != current {
+            // A broken edit counts as a change too. Keep watching the last known missions.
+            self.schedules = current;
+            self.names = None;
+            if current?.1 > spec::MAX as u64 {
                 return None;
             }
             let folder = file.parent()?;
@@ -126,17 +129,16 @@ impl Inputs {
                 names.insert(item["name"].as_str()?.to_owned());
                 missions.insert(folder.join(item["mission"].as_str()?));
             }
-            self.schedules = Some(current);
-            self.names = names;
+            self.names = Some(names);
             self.missions = missions;
         }
-        Some(current)
+        self.names.as_ref()
     }
 
-    fn stamps(&mut self, file: &Path) -> Option<(FileStamp, Vec<Option<FileStamp>>)> {
-        let schedules = self.refresh(file)?;
+    fn stamps(&mut self, file: &Path) -> (Option<FileStamp>, Vec<Option<FileStamp>>) {
+        self.refresh(file);
         let missions = self.missions.iter().map(|path| stamp(path)).collect();
-        Some((schedules, missions))
+        (self.schedules, missions)
     }
 }
 
@@ -171,35 +173,48 @@ pub(super) fn run(queue: &Queue, pool: &Path, options: &Options) -> Result<Value
     let begun = queue.stop_generation()?;
     let end = Instant::now() + Duration::from_secs(options.for_seconds);
     let (mut added, mut all) = (vec![], Map::<Value>::new());
+    let mut inputs = Inputs::default();
+    let mut watching = false;
     loop {
         // A precheck may take long enough for another edit.
-        let mut inputs = Inputs::default();
         let before = inputs.stamps(&file);
-        for (name, row) in look(&argv, &file)? {
-            if row["state"] == "queued" {
-                added.push(row["job"].clone());
+        let last_look = match look(&argv, &file) {
+            Ok(rows) => {
+                for (name, row) in rows {
+                    if row["state"] == "queued" {
+                        added.push(row["job"].clone());
+                    }
+                    all.insert(name, row);
+                }
+                // A schedule that is still listed need not have emitted another event.
+                if let Some(names) = inputs.refresh(&file) {
+                    all.retain(|name, _| names.contains(name));
+                }
+                watching = true;
+                Ok(())
             }
-            all.insert(name, row);
-        }
-        // A schedule that is still listed need not have emitted another event.
-        if inputs.refresh(&file).is_some() {
-            all.retain(|name, _| inputs.names.contains(name));
-        }
+            Err(error) if watching => {
+                eprintln!("{error:#}");
+                Err(error)
+            }
+            Err(error) => return Err(error),
+        };
         let next = (Instant::now() + PAUSE).min(end);
         let mut checked = Instant::now();
         let mut pending = None;
         while Instant::now() < next && queue.stop_generation()? == begun {
             if pending.is_some() || checked.elapsed() >= Duration::from_secs(1) {
                 let current = inputs.stamps(&file);
-                if pending.is_some() && pending == current {
+                if pending.as_ref() == Some(&current) {
                     break;
                 }
-                pending = if current == before { None } else { current };
+                pending = (current != before).then_some(current);
                 checked = Instant::now();
             }
             thread::sleep(Duration::from_millis(250));
         }
         if Instant::now() >= end || queue.stop_generation()? != begun {
+            last_look?;
             break;
         }
     }
