@@ -10,7 +10,7 @@ use crate::{
     spec::{Map, Pool, hash},
     store::now,
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{fmt::Write, fs, path::Path};
@@ -313,8 +313,8 @@ pub(crate) fn belongs(cache: &Path, repository: &Path) -> Result<()> {
     if let Some(text) = repository.to_str()
         && fs::read(&file).ok().as_deref() != Some(text.as_bytes())
     {
-        fs::create_dir_all(cache)?;
-        fs::write(file, text)?;
+        let write = || fs::create_dir_all(cache).and_then(|()| fs::write(file, text));
+        write().with_context(|| format!("cannot write to {}", cache.display()))?;
     }
     Ok(())
 }

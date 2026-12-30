@@ -2970,7 +2970,10 @@ fn the_standby_waits_for_the_lease_and_hands_back_at_a_checkpoint() {
         let out = q.command(&["work"]).output().unwrap();
         assert!(!out.status.success());
         assert!(
-            String::from_utf8_lossy(&out.stderr).contains("another coordinator holds the lock")
+            // It says what works here, and how to end that.
+            ["a shift works on this queue already", "spool queue stop"]
+                .iter()
+                .all(|says| String::from_utf8_lossy(&out.stderr).contains(says))
         );
         assert_eq!(q.json(&["status"])["consumer_active"], true);
     };

@@ -5,6 +5,7 @@
 use crate::{
     again,
     crashes::{self, Crashes},
+    flow::places,
     map::broken::broken,
     queue::{Queue, improve},
     rests,
@@ -80,7 +81,7 @@ impl Help {
     }
 }
 
-const KINDS: [Kind; 12] = [
+const KINDS: &[Kind] = &[
     Kind {
         name: NEWEST,
         says: "Spool went back to its former version",
@@ -136,6 +137,19 @@ const KINDS: [Kind; 12] = [
             Help::Run(&["queue", "status"]),
             Help::Run(&["queue", "stop", "--checkpoint"]),
             Help::Say("Then start the shift again"),
+        ],
+    },
+    Kind {
+        name: UNREAD,
+        says: "Nobody could read what is left of the accounts",
+        // A reader is asked every minute, and one that is only busy has answered by then.
+        after: 20 * MINUTE,
+        // Whoever leads needs an account as well.
+        fails: u64::MAX,
+        source: None,
+        helps: &[
+            Help::Run(&["usage", "--refresh"]),
+            Help::Run(&["access", "--refresh"]),
         ],
     },
     Kind {
@@ -226,6 +240,8 @@ pub(crate) const CLOSED: &str = "closed";
 pub(crate) const NEWEST: &str = "newest";
 pub(crate) const CRASH: &str = "crash";
 const QUEUE: &str = "queue";
+/// Jobs wait, and nobody can read what is left of the accounts that could do them.
+pub(crate) const UNREAD: &str = "unread";
 pub(crate) const LANDING: &str = "landing";
 pub(crate) const ROUND: &str = "round";
 pub(crate) const REQUEST: &str = "request";
@@ -363,6 +379,20 @@ impl Event {
         format!("{}: {why}. {}", self.what(at), self.does)
     }
 
+    /// Those that it is about, by what it is known by.
+    fn names(&self, of: &str) -> Option<String> {
+        let all = self.evidence.get(of)?.as_array()?;
+        let all: Vec<_> = all.iter().filter_map(Value::as_str).collect();
+        Some(match all[..] {
+            [] => return None,
+            [one] => one.to_owned(),
+            [first, second] => format!("{first} and {second}"),
+            [first, second, ref more @ ..] => {
+                format!("{first}, {second} and {} more", more.len())
+            }
+        })
+    }
+
     fn what(&self, at: u64) -> String {
         let (says, time) = (kind(&self.kind).says, span(at.saturating_sub(self.since)));
         match (self.kind.as_str(), self.key.as_str()) {
@@ -380,20 +410,12 @@ impl Event {
             (CRASH, "spool") => format!("A process of Spool {says} {time} ago"),
             (CRASH, name) => format!("{name}, which Spool started, {says} {time} ago"),
             (WORKER, name) => {
-                let agents = self.evidence.get("agents").and_then(Value::as_array);
-                let all: Vec<_> = agents
-                    .into_iter()
-                    .flatten()
-                    .flat_map(Value::as_str)
-                    .collect();
-                let name = match all[..] {
-                    [] | [_] => name.to_owned(),
-                    [first, second] => format!("{first} and {second}"),
-                    [first, second, ref more @ ..] => {
-                        format!("{first}, {second} and {} more", more.len())
-                    }
-                };
+                let name = self.names("agents").unwrap_or_else(|| name.to_owned());
                 format!("{name} {says} for {time}")
+            }
+            (UNREAD, _) => {
+                let names = self.names("accounts").unwrap_or_default();
+                format!("Nobody could read what is left of {names} for {time}, and jobs wait")
             }
             _ => format!("{says} for {time}"),
         }
@@ -488,6 +510,9 @@ impl Looker {
         found.extend(crashes::guard());
         found.extend(improve::newest::event(state));
         let free = idle(&ledger);
+        if free == 0 {
+            found.extend(unread(pool, state, &ledger, at)?);
+        }
         found.extend(waiting(state, self.loops.untouched(), free)?);
         let last = std::mem::take(&mut self.last);
         let began = match last.as_of + LATE > at {
@@ -762,6 +787,55 @@ fn waiting(state: &Path, issues: usize, places: u32) -> Result<Vec<Event>> {
             "The loop takes an issue when it runs and a place is free.",
         )
     }])
+}
+
+/// Jobs wait, nobody is at work, and what is left of an account that could do them cannot
+/// be read. Without a shift they wait for that one.
+fn unread(pool: &Pool, state: &Path, ledger: &Ledger, at: u64) -> Result<Vec<Event>> {
+    let queue = Queue::new(state);
+    let accounts = places::unread(pool, ledger, at);
+    if accounts.is_empty()
+        || !ledger.pending.is_empty()
+        || queue.paused()?
+        || !queue.consumer_active()?
+    {
+        return Ok(vec![]);
+    }
+    let waits = queue.active_entries()?;
+    let waits = waits.iter().filter(|job| job.waits_for_room()).count();
+    if waits == 0 {
+        return Ok(vec![]);
+    }
+    // What each reader said, and once what several of them said.
+    let mut said = BTreeMap::<&str, Vec<&str>>::new();
+    for (name, reader) in &pool.collectors {
+        let theirs = |group: &&String| pool.groups[*group].windows.iter();
+        if accounts
+            .iter()
+            .flat_map(theirs)
+            .any(|id| reader.windows.contains(id))
+            && let Some((_, Some(why))) = ledger.asked.get(name)
+        {
+            said.entry(why).or_default().push(name);
+        }
+    }
+    let one = said.len() == 1;
+    let said = said.into_iter().map(|(why, names)| match one {
+        true => why.to_owned(),
+        false => format!("{}: {why}", names.join(" and ")),
+    });
+    let said = said.collect::<Vec<_>>().join(" ");
+    let event = Event {
+        kind: UNREAD.into(),
+        key: "accounts".into(),
+        evidence: known([("accounts", json!(accounts)), ("jobs", json!(waits))]),
+        ..Event::new(
+            "their last reading is too old, and no new one came",
+            "Spool asks again every minute, and the jobs go on as soon as an answer comes.",
+        )
+    };
+    let said = (!said.is_empty()).then_some(&*said);
+    Ok(vec![event.said("the readers", said)])
 }
 
 /// Workers that rest because their calls broke off. Those with one reason are one event.

@@ -417,6 +417,20 @@ impl Entry {
         self.status.finished() && self.status != Status::Abandoned
     }
 
+    /// It could go on at once if an account had room for it.
+    pub(crate) fn waits_for_room(&self) -> bool {
+        match (self.status, self.reason.as_deref()) {
+            (Status::Queued, _)
+            | (Status::Paused | Status::Blocked, Some("waiting_for_capacity")) => true,
+            // One that is too large for all of them waits for something else.
+            (Status::Blocked, Some("no_eligible_route")) => {
+                let why = self.why.as_deref();
+                why.and_then(crate::engine::compact_input_size).is_none()
+            }
+            _ => false,
+        }
+    }
+
     /// A person cancels a job or gives it up, so that is no work of a factory.
     fn worked(&self) -> bool {
         matches!(
