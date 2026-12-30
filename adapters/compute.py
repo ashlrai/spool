@@ -748,21 +748,22 @@ class ReportedOSError(OSError):
 
 
 def sample(machine):
-    before = machine.snapshot()
-    # Time only the gap between the readings. A slow first reading must not
-    # shorten it, or one tick of work would look like a saturated machine.
-    # Nor may it count as part of the gap, or the rates would be too low.
-    start = time.monotonic()
-    time.sleep(SAMPLE_SECONDS)
-    end = time.monotonic()
-    after = machine.snapshot()
-    elapsed = end - start
-    memory = machine.memory()
-    total = memory.get("ram_total_bytes") or optional(
-        lambda: pages(os.sysconf("SC_PHYS_PAGES"), os.sysconf("SC_PAGE_SIZE")))
     missing = []
     if not machine.threads or machine.threads < 1:
         missing.append("CPU thread count")
+    else:
+        before = machine.snapshot()
+        # Time only the gap between the readings. A slow first reading must not
+        # shorten it, or one tick of work would look like a saturated machine.
+        # Nor may it count as part of the gap, or the rates would be too low.
+        start = time.monotonic()
+        time.sleep(SAMPLE_SECONDS)
+        end = time.monotonic()
+        after = machine.snapshot()
+        elapsed = end - start
+    memory = machine.memory()
+    total = memory.get("ram_total_bytes") or optional(
+        lambda: pages(os.sysconf("SC_PHYS_PAGES"), os.sysconf("SC_PAGE_SIZE")))
     if not total or total < 1:
         missing.append("total memory")
     if missing:
