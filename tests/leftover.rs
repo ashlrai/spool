@@ -22,15 +22,17 @@ elif sys.argv[1] == "work":
     json.load(sys.stdin)
     print(json.dumps({"brief": "fixed", "edits": {"code": "fixed"}}))
 elif sys.argv[1] == "beside":
-    # How many work at the same time, this one included.
+    # How many work at the same time, this one included, and how many had worked before.
     json.load(sys.stdin)
     mine = here / f"at-work-{time.time_ns()}"
     mine.touch()
+    # Every other one takes longer, so that they do not all end together.
+    long = len(list(here.glob("at-work-*"))) % 2 == 0
     time.sleep(1)
     many = len(list(here.glob("at-work-*")))
-    with (here / "beside").open("a") as log: print(many, file=log)
-    time.sleep(0.5)
-    mine.unlink()
+    with (here / "beside").open("a") as log: print(many, len(list(here.glob("worked-*"))), file=log)
+    time.sleep(2 if long else 0.5)
+    mine.rename(here / f"worked-{mine.name}")
     most = here / "most"
     if most.exists() and many > int(most.read_text()):
         print(json.dumps({"version": 1, "status": "quota_paused"}))
@@ -528,8 +530,9 @@ fn a_job_moves_on_to_a_plan_that_would_have_something_left() {
     );
 }
 
-/// The most calls at once of a shift with six jobs, and what is known of the account then.
-fn beside(per_hour: u64, left_bps: u64, most: Option<u64>) -> (u64, Value) {
+/// What each call of a shift with six jobs saw: how many worked at once, and how many had
+/// worked before. And what is known of the account then.
+fn beside(per_hour: u64, left_bps: u64, most: Option<u64>) -> (Vec<(u64, u64)>, Value) {
     let plan = Plan::new();
     let end = now() + DAY;
     plan.day(per_hour, left_bps, end);
@@ -556,15 +559,28 @@ fn beside(per_hour: u64, left_bps: u64, most: Option<u64>) -> (u64, Value) {
     assert!(out.status.success(), "{out:?}");
     let seen = fs::read_to_string(plan.0.path().join("beside"));
     let seen = seen.unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stdout)));
-    let most = seen.lines().map(|n| n.parse().unwrap()).max().unwrap();
+    let two = |line: &str| {
+        let (many, worked) = line.split_once(' ').unwrap();
+        (many.parse().unwrap(), worked.parse().unwrap())
+    };
+    let seen = seen.lines().map(two).collect();
     let usage = plan.cli(&["usage"]);
-    (most, usage["groups"]["claude"].clone())
+    (seen, usage["groups"]["claude"].clone())
+}
+
+fn most(seen: &[(u64, u64)]) -> u64 {
+    seen.iter().map(|&(many, _)| many).max().unwrap()
 }
 
 #[test]
 fn a_plan_that_would_lose_something_gets_one_place_after_the_other() {
-    let (most, account) = beside(50, 7000, None);
-    assert_eq!(most, 3, "one more, and the next once that one worked");
+    let (seen, account) = beside(50, 7000, None);
+    // How many that is in the end depends on how close together the calls end.
+    let after_each = seen.iter().all(|&(many, worked)| many <= 2 + worked);
+    assert!(
+        after_each && most(&seen) >= 3,
+        "one more, and the next once that one worked: {seen:?}"
+    );
     assert_eq!(account["slots"], 1);
     assert!(account["places"].as_u64() >= Some(3), "{account}");
     let why = account["places_why"].as_str().unwrap();
@@ -576,15 +592,15 @@ fn a_plan_that_would_lose_something_gets_one_place_after_the_other() {
 
 #[test]
 fn a_plan_that_runs_out_anyway_keeps_its_places() {
-    let (most, account) = beside(400, 3000, None);
-    assert_eq!((most, &account["places"]), (1, &json!(1)));
+    let (seen, account) = beside(400, 3000, None);
+    assert_eq!((most(&seen), &account["places"]), (1, &json!(1)));
     assert!(account["places_why"].is_null());
 }
 
 #[test]
 fn an_account_that_refuses_more_calls_gets_no_more() {
-    let (most, account) = beside(50, 7000, Some(1));
-    assert_eq!((most, &account["places"]), (2, &json!(1)));
+    let (seen, account) = beside(50, 7000, Some(1));
+    assert_eq!((most(&seen), &account["places"]), (2, &json!(1)));
 }
 
 #[test]
