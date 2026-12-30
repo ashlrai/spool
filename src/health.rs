@@ -78,6 +78,9 @@ pub struct Observation {
     /// The computer it was asked on, if that is another one.
     #[serde(skip)]
     host: Option<String>,
+    /// Whether it starts sessions in the cloud of its maker.
+    #[serde(skip)]
+    away: bool,
 }
 
 impl Observation {
@@ -90,6 +93,7 @@ impl Observation {
             models: Map::new(),
             recovery: false,
             host: None,
+            away: false,
         }
     }
 
@@ -98,8 +102,13 @@ impl Observation {
         if !r.probe {
             return Self::unknown("probe_unsupported");
         }
+        let hosted = crate::topology::Environment::HostedSession;
         let mut result = Self {
             host: r.host.clone(),
+            away: r
+                .target
+                .as_ref()
+                .is_some_and(|target| target.kind == hosted),
             ..Self::unknown("probe_failed")
         };
         // Some workers can't use apps. Better to learn that before a task.
@@ -179,6 +188,10 @@ impl Observation {
                 ". Its project has to be the top folder of a Git repository with a commit."
             }
             "billing_mismatch" => ". Check its group billing in pool.json.",
+            "settings_missing" if self.away => {
+                ". This page names its keys and settings: \
+                 https://github.com/ashlrai/spool/blob/main/docs/hosted.md"
+            }
             "settings_missing" => {
                 ". This page names its keys and settings: \
                  https://github.com/ashlrai/spool/blob/main/docs/providers.md"

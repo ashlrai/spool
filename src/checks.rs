@@ -3098,6 +3098,13 @@ pub(crate) fn known(repo: &Path, ids: &[String]) -> Vec<String> {
     ids.iter().filter(has).cloned().collect()
 }
 
+/// The commands of all checks, in which a project names the tests that it runs.
+pub(crate) fn commands(plan: &[u8]) -> String {
+    let groups = Plan::parse(plan).map_or_else(|_| vec![], |plan| plan.groups);
+    let all: Vec<_> = groups.iter().map(|g| g.run.join(" ")).collect();
+    all.join("\n")
+}
+
 /// Let these checks repair what they find.
 pub(crate) fn mend(repo: &Path, ids: &[String]) -> Result<()> {
     repair(repo, &home(repo)?, |g| ids.contains(&g.id))

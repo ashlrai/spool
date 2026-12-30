@@ -178,7 +178,7 @@ def source_file(path, limit, member=None):
                 and info.st_mtime_ns == current.st_mtime_ns
                 and getattr(info, stamp, info.st_ctime_ns) == getattr(current, stamp, current.st_ctime_ns),
                 "source_changed")
-        raw = archive_member(stream, member, limit) if member else stream.read(limit + 1)
+        raw = archive_member(stream, member, limit) if member else stream.read(current.st_size + 1)
         after = os.fstat(stream.fileno())
     require((member or len(raw) == current.st_size) and current.st_size == after.st_size
             and current.st_mtime_ns == after.st_mtime_ns and current.st_ctime_ns == after.st_ctime_ns, "source_changed")
@@ -489,7 +489,6 @@ def convert(args):
         # Preserve distinction between messages under the same topic
         # without publishing an account, project or conversation ID.
         key += "-" + digest(encode([args.project, args.conversation, args.message]))[:8]
-    require(KEY.fullmatch(key), "invalid_provenance")
     note = dict(id=key, author=args.author, source=source, text=text)
     packet = dict(version=1, agents=[], memories=[note])
     selection = {k: getattr(args, k) for k in ("source", "member", "conversation", "project",

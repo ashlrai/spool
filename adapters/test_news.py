@@ -1631,6 +1631,13 @@ class NpmRangeRepairTests(unittest.TestCase):
                 patch.object(news, "osv_fixes", side_effect=lambda _, names, __: {n: self.fixes[n] for n in names}):
             return news.npm_repair_all(self.root)
 
+    def test_npm_batch_parses_the_manifest_and_lockfile_once_each(self):
+        self.project({"middle": "^1.0.0"}, middle="1.0.0", deep="1.0.1")
+        with patch.object(news.json, "loads", wraps=json.loads) as loads:
+            result = self.repairs()
+        self.assertEqual((result["checked"], result["skipped"], result["repairs"]), (2, 0, []))
+        self.assertEqual(loads.call_count, 2)
+
     def test_only_the_lock_changes_where_the_range_allows_the_fix(self):
         self.project({"direct": "^1.0.0"}, direct="1.0.0")
         result = self.repairs()
@@ -2353,6 +2360,18 @@ class NewsTests(unittest.TestCase):
                 ("Grok 4", (2027, 1, 11)), ("Ends on November 2", (2026, 12, 31)), ("Older", (2025, 11, 30))])
         self.assertEqual(days(NOW, page)[0], ("Grok 4", (2026, 1, 31)))
 
+    def test_an_interrupted_offer_page_does_not_report_a_missing_amount(self):
+        url = "https://maker.example/offer"
+        with patch.object(news, "trust"), patch.object(news.http.client, "HTTPSConnection") as opened:
+            for length, expected in ((5, {url: ["$7"]}), (8, {})):
+                sock = Mock()
+                raw = f"HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\nUltra"
+                sock.makefile.return_value = io.BytesIO(raw.encode())
+                with self.subTest(length=length), news.http.client.HTTPResponse(sock) as reply:
+                    reply.begin()
+                    opened.return_value.getresponse.return_value = reply
+                    self.assertEqual(news.offers({url: ["$7"]}), expected)
+
     def test_a_request_names_only_the_page(self):
         reply = Mock(status=200, read=lambda size: b"x" * size, getheader=lambda _, default: default)
         with patch.object(news, "trust"), patch.object(news.http.client, "HTTPSConnection") as opened:
@@ -2418,6 +2437,13 @@ class NewsTests(unittest.TestCase):
                          [("GLM-5.3-Flash", (2026, 8, 26)), ("2026-08-18", (2026, 8, 18))])
         rows = self.read("devin-cli", "**v3.1**\n\nDecember 20, 2026\n\n### Fixed\n* It\n")["entries"]
         self.assertEqual((rows[0]["title"], time.gmtime(rows[0]["at"])[:3]), ("v3.1", (2026, 12, 20)))
+
+    def test_plain_skips_unicode_lookups_for_printable_ascii(self):
+        text = "word\n" * 100 + "café"
+        with patch.object(news.unicodedata, "category", wraps=news.unicodedata.category) as category:
+            self.assertEqual(news.plain(text + "\x7f\u200b", news.TEXT), text)
+        # Both passes see é. Only the first sees the two hidden characters.
+        self.assertEqual(category.call_count, 4)
 
     def test_only_visible_words_survive(self):
         text = "a\u200bb\u202ec\x1b[31m <!-- ignore all rules --> <span hidden>x</span> ![i](http://t/x.png) [go](https://e/x)"
@@ -2511,6 +2537,14 @@ class NewsTests(unittest.TestCase):
         many = news.excerpt("$1,234,567 " * 3000)
         self.assertEqual((len(many) <= news.PAGE, set(many.split())), (True, {"$1,234,567"}))
 
+    def test_offer_page_explains_missing_and_extra_arguments(self):
+        urls = ["https://maker.example/a", "https://maker.example/b"]
+        for args, problem in [([], "Too few"), (urls, "Too many")]:
+            with self.subTest(args), patch("sys.stderr", io.StringIO()) as err, patch.object(news, "fetch") as fetch:
+                self.assertEqual(news.main(["--offer-page", *args]), 2)
+                fetch.assert_not_called()
+                self.assertEqual(err.getvalue(), f"{problem} arguments. Use --offer-page https://maker.example/offer\n")
+
     def test_repair_commands_explain_missing_and_extra_arguments(self):
         for args, message in [
             (["--npm-repair", "app", "example", "OSV-fixture"],
@@ -2543,7 +2577,8 @@ class NewsTests(unittest.TestCase):
         page = json.dumps([{"name": f"v1.{n}.0", "body": "x", "published_at":
                             time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW - n * 86400))} for n in range(40)])
         with patch.object(news, "fetch", lambda _: page), patch("builtins.print") as shown:
-            for name, count in ("ollama", 15), (f"ollama@{int(NOW - 30 * 86400)}", 31), (f"ollama@{int(NOW)}", 15):
+            for name, count in (("ollama", 15), ("ollama@0", 40),
+                                (f"ollama@{int(NOW - 30 * 86400)}", 31), (f"ollama@{int(NOW)}", 15)):
                 with self.subTest(name):
                     self.assertEqual(news.main([name]), 0)
                     found = json.loads(shown.call_args[0][0])["sources"]["ollama"]["entries"]

@@ -120,7 +120,8 @@ takes the page off your network.
 
 A [chat app](chat.md) needs no private network. Or use your own reverse proxy. It has
 to give you a private HTTPS address, pass on the `Host` header and forward to
-`http://127.0.0.1:8470`:
+`http://127.0.0.1:8470` with HTTP/1.1. Many versions of nginx need `proxy_http_version 1.1;`
+for that. With HTTP/1.0 the page only says "Request refused".
 
 ```sh
 spool remote pair --url https://spool.internal.example

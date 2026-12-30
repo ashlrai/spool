@@ -178,7 +178,11 @@ def fetch(url):
         if response.getheader("Content-Encoding", "identity") != "identity":
             raise ValueError("the site sent a compressed reply")
         # Newest entries come first, so a long history can be cut short.
-        return response.read(LIMIT).decode("utf-8", "replace")
+        raw = response.read(LIMIT)
+        # A bounded read can end with bytes still due under Content-Length.
+        if len(raw) < LIMIT and response.length:
+            raise ValueError("the site sent an incomplete reply")
+        return raw.decode("utf-8", "replace")
     finally:
         connection.close()
 
@@ -425,6 +429,10 @@ def npm_versions(raw):
     packages = lock.get("packages")
     if not isinstance(packages, dict):
         raise ValueError("expected packages in the npm lockfile")
+    return npm_package_versions(packages)
+
+
+def npm_package_versions(packages):
     versions = set()
     skipped = 0
     for location, entry in packages.items():
@@ -1122,8 +1130,8 @@ def npm_repair_all(project):
         base = repair_command(clone, ["git", "rev-parse", "HEAD"], capture=True).stdout.decode("ascii").strip()
         root = clone / relative
         before = npm_repair_files(root)
-        npm_project(before)
-        versions, skipped = npm_versions(json.dumps(before[1]))
+        _, packages = npm_project(before)
+        versions, skipped = npm_package_versions(packages)
         versions = sorted(versions)
         findings = advisory_findings(versions, "npm")
         evidence = npm_import_evidence(root, (finding["package"] for finding in findings))
@@ -2405,7 +2413,9 @@ def plain(text, limit):
     for _ in range(2):
         text = html.unescape(text)
         # Before the markup goes, or an invisible character inside a tag would hide it.
-        text = "".join(c for c in text if c.isspace() or unicodedata.category(c)[0] != "C")
+        # Printable ASCII and whitespace need no Unicode lookup.
+        text = re.sub(r"[^\x20-\x7e\s]",
+                      lambda match: "" if unicodedata.category(match[0])[0] == "C" else match[0], text)
         text = re.sub(r"(?is)<!--.*?(?:-->|\Z)|<(script|style|svg)\b.*?(?:</\1\s*>|\Z)", " ", text)
         text = re.sub(r"(?i)<li\b[^>]*>", "\n* ", text)
         text = re.sub(r"(?i)</?(?:p|div|br|h[1-6]|ul|ol|pre|tr|table)\b[^>]*>", "\n", text)
@@ -2568,7 +2578,7 @@ def read(source, since=None):
     page = shown_at(url)
     rows, found = {}, False
     # Two weeks, or since the last look if that is longer ago.
-    start = min(since or float("inf"), time.time() - 14 * 86400)
+    start = min(since if since is not None else float("inf"), time.time() - 14 * 86400)
     for title, at, body, link in parser(url, fetch(url)):
         found = True
         # Eight is enough of what is older. Never keep more than 64.
@@ -2666,7 +2676,11 @@ def main(names):
             report = {"error": "cannot connect to OSV"}
         print(json.dumps(report))
         return 0
-    if len(names) == 2 and names[0] == "--offer-page":
+    if names and names[0] == "--offer-page":
+        if len(names) != 2:
+            problem = "Too few" if len(names) < 2 else "Too many"
+            print(f"{problem} arguments. Use --offer-page https://maker.example/offer", file=sys.stderr)
+            return 2
         try:
             page = {"text": excerpt(shown(names[1])), "day": time.strftime("%Y-%m-%d", time.gmtime())}
         except (ValueError, OSError, http.client.HTTPException):

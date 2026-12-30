@@ -890,6 +890,14 @@ fn a_worker_that_is_not_ready_says_what_to_do() {
         let line = format!("probe unavailable: a ({evidence}). {step}");
         assert!(said.contains(&line), "{said}");
     }
+    // The settings of a session in the cloud of its maker are on a page of their own.
+    let answer = json!({"version":1,"state":"unavailable","evidence":"settings_missing"});
+    p.pool["resources"]["a"] = probe_worker(&p, "a", &answer.to_string());
+    p.pool["resources"]["a"]["target"] = json!({"kind":"hosted_session","provider":"claude"});
+    p.pool["groups"]["shared"]["billing"] = json!("subscription");
+    let output = p.out(&["plan", "m.json", "--live", "--allow", "subscription"], 2);
+    let said = parse(&output.stderr)["error"].to_string();
+    assert!(said.contains("/blob/main/docs/hosted.md"), "{said}");
 }
 
 #[test]
