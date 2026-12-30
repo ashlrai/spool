@@ -340,6 +340,23 @@ fn cancellation_and_input_drift_cannot_create_work() {
 }
 
 #[test]
+fn a_plan_whose_patch_was_applied_says_that_it_passed() {
+    let d = Shift::new(&["fix"]);
+    d.enqueue("fix", false);
+    verified(&d.run(&["work"]), "fix");
+    let path = d.root().join("fix/solution.py");
+    let before = fs::read_to_string(&path).unwrap();
+    fs::write(&path, format!("{before}# as in the patch\n")).unwrap();
+    let patch = ["advance", "fix/plan.json", "--id", "fix", "--patch"];
+    let said = d.refused(&patch);
+    assert!(said.contains("fix passed, and its plan"), "{said}");
+    assert!(
+        said.contains("If you applied its patch, nothing is left to do"),
+        "{said}"
+    );
+}
+
+#[test]
 fn changed_inputs_explain_how_to_recover_from_a_duplicate_plan_id() {
     let d = Shift::new(&["fix"]);
     d.enqueue("fix", false);

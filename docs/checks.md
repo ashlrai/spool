@@ -328,6 +328,9 @@ Run everything on `main` after each merge, because only that run looks at them.
 spool check --since origin/main
 ```
 
+That commit has to be there. A checkout in CI often has only the newest one, so set
+`fetch-depth: 0` for `actions/checkout`, or fetch the one that you name.
+
 CI is the place for what your computer cannot do: other systems, and everything
 again now and then with `--all`. What needs a secret, publishes or releases is no
 check and stays in a workflow of its own.

@@ -336,6 +336,10 @@ pub fn run(options: &Options) -> Result<Value> {
     let on = note(&switch)["off"] != true;
     let sessions = if on { look(at) } else { vec![] };
     if let Some(id) = &options.brief {
+        ensure!(
+            on,
+            "Spool does not look at your own sessions. `spool outside --on` turns that on again"
+        );
         return brief::run(brief::find(&sessions, id)?);
     }
     let reported_cloud = if on { cloud_rows(&root, at) } else { vec![] };
