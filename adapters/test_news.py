@@ -2428,6 +2428,13 @@ class NewsTests(unittest.TestCase):
         self.assertEqual((row["title"], row["text"], row["url"]),
                          ("A block", "Long\ntext", "https://docs.slack.dev/changelog"))
 
+    def test_single_quoted_atom_links_identify_early_and_stable_releases(self):
+        page = "https://github.com/ml-explore/mlx/releases/tag/"
+        feed = (f"<feed><entry><title>Next</title><link href='{page}v2.0.0-beta.1'/></entry>"
+                f"<entry><title>Latest</title><link href = '{page}v1.0.0'/></entry></feed>")
+        rows = self.read("mlx", feed)["entries"]
+        self.assertEqual([(r["title"], r["url"]) for r in rows], [("Latest", page + "v1.0.0")])
+
     def test_an_early_release_is_not_news_and_an_empty_page_is_a_failure(self):
         def feed(*tags):
             rows = (f'<entry><title>{t}</title><link href="https://github.com/ml-explore/mlx/releases/tag/{t.replace(" ", "-")}"/></entry>' for t in tags)

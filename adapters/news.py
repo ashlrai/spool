@@ -2521,10 +2521,10 @@ def feed(url, text):
         if kind == "article":
             yield tag(row, "h2"), when(row[-60:]), row.split("</h2>", 1)[-1], None
             continue
-        link = re.search(r'(?is)<link\b[^>]*\bhref="([^"]+)"', row)
+        link = re.search(r"""(?is)<link\b[^>]*\shref\s*=\s*(["'])([^<>]*?)\1""", row)
         yield (tag(row, "title"), when(tag(row, "published", "pubDate", "updated")),
                tag(row, "content:encoded", "content", "description", "summary"),
-               html.unescape(link[1]) if link else tag(row, "link"))
+               html.unescape(link[2]) if link else tag(row, "link"))
 
 
 def releases(url, text):
