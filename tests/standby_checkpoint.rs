@@ -530,8 +530,10 @@ fn a_factory_can_be_exported_in_the_middle_of_a_call() {
         assert!(start.elapsed() < Duration::from_secs(20), "no call began");
         thread::sleep(Duration::from_millis(20));
     }
+    let cancel = queue(root, &["cancel", "small"]).output().unwrap();
     let out = invoke(root, &["--pool", "pool.json", "peer", "--checkpoint"]);
     fs::remove_file(root.join("hold")).unwrap();
+    assert!(cancel.status.success());
     assert!(shift.wait().unwrap().success());
     assert!(
         out.status.success(),
@@ -544,6 +546,11 @@ fn a_factory_can_be_exported_in_the_middle_of_a_call() {
     assert!(
         checkpoint["capacity"]["pending"]["q-small"].is_object(),
         "the open call travels too"
+    );
+    assert_eq!(
+        job(&checkpoint, "small")["cancel"],
+        "",
+        "and so does the wish to drop its job"
     );
 }
 

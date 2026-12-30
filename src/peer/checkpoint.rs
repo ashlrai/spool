@@ -23,6 +23,8 @@ const JOB_FILES: &[&str] = &[
     "grant.json",
     "notes.json",
     "split.json",
+    // Somebody wants this job dropped as soon as its agent has ended.
+    "cancel",
 ];
 
 /// Run files that record an attempt.
