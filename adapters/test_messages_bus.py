@@ -507,6 +507,8 @@ class PacketTests(unittest.TestCase):
         self.assertEqual(result["state"], "claim_uncertain")
         self.assertIn("nothing was sent", result["next"])
         self.assertIn("claim may have been written", result["next"])
+        self.assertIn("SPOOL --pool POOL bus status", result["next"])
+        self.assertIn("queue it as a new message only if it is absent", result["next"])
         self.assertIn("Check the local receipt", result["next"])
 
     def test_oversized_body_is_rejected_without_scanning_it(self):
@@ -974,6 +976,8 @@ class PacketTests(unittest.TestCase):
             self.assertTrue(result["check_local_receipt"])
             self.assertIn("Check the local receipt", result["next"])
             self.assertIn("do not retry the same message", result["next"])
+            self.assertIn("SPOOL --pool POOL bus status", result["next"])
+            self.assertIn("queue it as a new message only if it is absent", result["next"])
             self.assertNotIn("PRIVATE", stdout.getvalue())
 
 
