@@ -341,11 +341,7 @@ pub(crate) fn list(
             )
         })
         .collect();
-    // Soonest reset first. A holding without a reset keeps its place at the end.
-    found.sort_by_key(|account| {
-        let next = next_reset(&account.row);
-        (next.is_none(), next.unwrap_or(0), account.order)
-    });
+    found.sort_by_key(|account| account.order);
     let names: Vec<_> = found.iter().map(|account| account.name.clone()).collect();
     let mut rows = Value::Array(vec![]);
     for Account {
@@ -391,14 +387,46 @@ pub(crate) fn list(
     rows
 }
 
-/// When the next limit of this holding starts over, if any does.
-fn next_reset(row: &Value) -> Option<u64> {
-    row["limits"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|limit| limit["resets_at"].as_u64())
-        .min()
+/// When a limit starts over, or when what is left of it ends.
+fn turns(limit: &Value) -> Option<(&'static str, u64)> {
+    let at = |key: &str| limit[key].as_u64();
+    let ends = at("ends_at").map(|end| ("ends_at", end));
+    // A block that ends gives nothing new.
+    let reset = at("resets_at").filter(|_| limit["state"] != "blocked");
+    ends.or(at("next_at").or(reset).map(|reset| ("resets_at", reset)))
+}
+
+/// The accounts of a report by what starts over or ends next on each, the soonest first,
+/// with what is left of that. Where nothing is known to, they keep their order at the end
+/// and say what is left of the limit to watch.
+pub(crate) fn by_reset(usage: &Value) -> Value {
+    let now = usage["as_of"].as_u64().unwrap_or(0);
+    let row = |account: &Value| {
+        let limits = || account["limits"].as_array().into_iter().flatten();
+        let next = limits().filter_map(|limit| Some((limit, turns(limit)?)));
+        let next = next
+            .filter(|(_, (_, at))| *at > now)
+            .min_by_key(|(_, (_, at))| *at);
+        let watch = || limits().find(|limit| limit["tightest"] == true);
+        let limit = next
+            .map(|(limit, _)| limit)
+            .or_else(watch)
+            .unwrap_or(&Value::Null);
+        let mut row = json!({"id":account["id"],"name":account["name"],"limit":limit["name"],
+            "state":limit["state"],"percent_left":limit["percent_left"],
+            "dollars_left":limit["dollars_left"]});
+        let turn = next.map(|(_, turn)| turn);
+        if let Some((key, at)) = turn {
+            row[key] = json!(at);
+        }
+        (turn.map_or(u64::MAX, |(_, at)| at), row)
+    };
+    let accounts = usage["accounts"].as_array().into_iter().flatten();
+    let mut rows: Vec<_> = accounts.map(row).collect();
+    rows.sort_by_key(|(at, _)| *at);
+    let mut rows = rows.into_iter().map(|(_, row)| row).collect();
+    show::trim(&mut rows);
+    rows
 }
 
 struct Account<'a> {
@@ -407,7 +435,7 @@ struct Account<'a> {
     /// Whether the pool says what it is, and not only what draws from it.
     named: bool,
     /// By what it is, then as in the table, and this computer before others. What
-    /// nobody read keeps its place. Holdings that start over together keep this order.
+    /// nobody read keeps its place.
     order: (usize, usize, bool),
     row: Value,
 }

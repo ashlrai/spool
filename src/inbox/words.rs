@@ -260,6 +260,15 @@ pub(super) const WORDS: &[Words] = &[
         ],
         best: "It comes first because somebody wanted this work.",
         nothing: NO_AGENT },
+    Words { of: "oversized", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("open", "See the job", "How large it is, and how much each agent takes.", ""),
+            CANCEL,
+            way("go", "Leave it", "It waits until a route has room for it, and you are not asked again.", "You left {work} as it was."),
+        ],
+        best: "",
+        nothing: NO_AGENT },
     Words { of: "failing", several: "",
         ask: "", why: "",
         answers: &[
@@ -414,6 +423,14 @@ pub(super) const WORDS: &[Words] = &[
         ],
         best: "",
         nothing: "If you do nothing, no improvement lands." },
+    Words { of: "red", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("open", "", "When it went red, and which check failed.", ""),
+            way("go", "", "The factory keeps repairing it.", "You left it as it is."),
+        ],
+        best: "",
+        nothing: "If you do nothing, the factory keeps repairing it." },
     Words { of: "slow", several: "",
         ask: "", why: "",
         answers: &[

@@ -421,6 +421,14 @@ fn says(row: &Value, field: &str, words: &str) -> bool {
     row[field].as_str().unwrap_or_default().contains(words)
 }
 
+/// Lets a stopped process run again, also when the test fails.
+struct Wake(i32);
+impl Drop for Wake {
+    fn drop(&mut self) {
+        let _ = kill(self.0, libc::SIGCONT);
+    }
+}
+
 fn pause(row: &Value) -> u64 {
     row["next_at"].as_u64().unwrap() - row["ended_at"].as_u64().unwrap()
 }
@@ -1952,5 +1960,69 @@ fn a_failed_command_quotes_its_arguments_in_the_retry_hint() {
         assert!(words.lines().any(|word| word == arg), "{words}");
     }
     assert!(!place.at("touched").exists());
+    place.end();
+}
+
+#[test]
+fn an_update_hands_kept_commands_over_while_a_job_goes_on() {
+    let place = Place::new();
+    place.hold();
+    place.start("queue work --live");
+    place.start("usage --watch 60");
+    place.until("worker", || place.at("started").exists());
+    let old_usage = place.pid("usage");
+    place.update();
+
+    // The round still has hours left. The new program has to take over anyway.
+    place.until("queue on the new program", || {
+        !place.calls(" --kept queue work ").is_empty()
+            && place.status()["commands"]["queue"]["status"] == "running"
+    });
+    place.until("usage on the new program", || {
+        !kill(old_usage, 0)
+            && place.pid("usage") != old_usage
+            && !place.calls(" --kept usage ").is_empty()
+    });
+    assert_eq!(
+        place.job(),
+        "running",
+        "the job that ran stays with its worker"
+    );
+    assert!(place.at("hold").exists());
+    assert!(kill(place.pid("queue"), 0));
+
+    fs::remove_file(place.at("hold")).unwrap();
+    place.until("end of the job", || place.job() == "verified");
+    place.end();
+}
+
+#[test]
+fn status_names_the_older_process_a_kept_command_waits_on() {
+    let place = Place::new();
+    place.start("usage --watch 60");
+    place.until_status("usage", "running");
+    let old = place.pid("usage");
+    assert!(kill(old, libc::SIGSTOP));
+    let _wake = Wake(old);
+    place.update();
+
+    let mut status = Value::Null;
+    place.until("word of the older process", || {
+        status = place.status();
+        says(&status, "summary", &old.to_string())
+            && (says(&status, "summary", env!("CARGO_PKG_VERSION"))
+                || says(&status, "summary", "older"))
+    });
+    let summary = status["summary"].as_str().unwrap_or_default();
+    assert!(summary.contains(&old.to_string()), "{status}");
+    assert!(
+        summary.contains(env!("CARGO_PKG_VERSION")) || summary.contains("older"),
+        "{status}"
+    );
+
+    assert!(kill(old, libc::SIGCONT));
+    place.until("usage on the new program", || {
+        !kill(old, 0) && place.pid("usage") != old
+    });
     place.end();
 }

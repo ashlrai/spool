@@ -2,7 +2,7 @@
 //! contacts nobody.
 use super::*;
 use crate::{
-    access, contribute::receive, fleet::LOCAL, hands, holdings, kit, lead, offers, queue,
+    access, contribute::receive, engine, fleet::LOCAL, hands, holdings, kit, lead, offers, queue,
     rehearsal, report::countdown, service, show::usd, sign_ins, store::Ledger, team, teammates,
     topology, trace::long, upkeep,
 };
@@ -43,6 +43,7 @@ pub(super) fn all(pool: &Pool, state: &Path, book: &Book, data: &Value) -> Vec<E
         See::decisions,
         See::steps,
         See::queue,
+        See::oversized,
         See::computers,
         See::sign_ins,
         See::outgrown_tools,
@@ -505,6 +506,54 @@ impl<'a> See<'a> {
             });
         }
         out
+    }
+
+    /// Jobs that were too large for every allowed route a day ago and still are. One
+    /// that Spool could split goes on as smaller jobs, and the loop looks after its own.
+    fn oversized(&self) -> Vec<Entry> {
+        let entry = |row: &&Value| {
+            let (id, since) = (said(row, "id"), row["updated_at"].as_u64()?);
+            let path = self.state.join("queue/jobs").join(id);
+            let stays = said(row, "status") == "blocked"
+                && said(row, "reason") == "no_eligible_route"
+                // Nobody has looked yet whether an edited pool has room for it.
+                && row["pool_sha256"] == self.data["pool_sha256"]
+                && since + DAY <= self.at
+                && improve::origin(&self.loops, id).is_none()
+                && !path.join("split.json").is_file();
+            if !stays {
+                return None;
+            }
+            // Only the numbers. The other lines can name workers.
+            let sizes = engine::compact_input_size(said(row, "why"))?;
+            let pair = |part: &str| {
+                let words = part.split(|c: char| !c.is_ascii_digit());
+                let mut numbers = words.filter_map(|word| word.parse::<u64>().ok());
+                Some((numbers.next()?, numbers.next()?))
+            };
+            let pairs = sizes.split("; ").filter_map(pair);
+            let (bytes, room) = pairs.max_by_key(|(_, room)| *room)?;
+            Some(Entry {
+                job: Some(id.into()),
+                waiting: 1,
+                since: Some(since),
+                answers: vec![
+                    Answer::open("", "job", &["queue", "status", id]),
+                    Answer::new("cancel", "", &["queue", "cancel", id]),
+                    Answer::go(""),
+                ],
+                ..Entry::new(
+                    "oversized",
+                    id,
+                    format!(
+                        "Split {}, or give it a route with more room.",
+                        words::work(id)
+                    ),
+                    format!("It needs {bytes} bytes, and the largest allowed route takes {room}."),
+                )
+            })
+        };
+        self.jobs.iter().filter_map(entry).collect()
     }
 
     fn computers(&self) -> Vec<Entry> {
@@ -1149,6 +1198,44 @@ impl<'a> See<'a> {
                         &key(trouble),
                         "Repair the checks of your project.",
                         "Some fail without any new change, so no improvement can land.",
+                    )
+                });
+            }
+            // The loop writes `red` while GitHub checks fail, with the time it began.
+            if let Some(since) = d["red"]["since"].as_u64()
+                && self.at.saturating_sub(since) >= 30 * 60
+            {
+                let listed = |key: &str| {
+                    d["red"][key]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .filter(|name| !name.is_empty())
+                        .collect::<Vec<_>>()
+                };
+                let names = listed("names");
+                let ids = listed("ids");
+                let checks = if names.is_empty() { &ids } else { &names };
+                let checks = if checks.is_empty() {
+                    "a check".into()
+                } else {
+                    checks.join(", ")
+                };
+                let only = if ids.is_empty() { &names } else { &ids };
+                let command = if only.is_empty() {
+                    "spool check".into()
+                } else {
+                    format!("spool check --only {}", only.join(","))
+                };
+                out.push(Entry {
+                    since: Some(since),
+                    answers: look("See why"),
+                    ..Entry::new(
+                        "red",
+                        &format!("{name}-{since}"),
+                        format!("Repair {name}: {checks} failed."),
+                        format!("It has been red for half an hour. Repeat it with `{command}`."),
                     )
                 });
             }

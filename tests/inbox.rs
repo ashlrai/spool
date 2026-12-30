@@ -573,6 +573,106 @@ fn a_stopped_queue_distinguishes_blocked_from_ready_work_without_changing_its_ac
 }
 
 #[test]
+fn a_job_that_stays_too_large_for_a_day_is_asked_about_once() {
+    const DAY: u64 = 24 * 3600;
+    let f = Factory::new(&["a"]);
+    // One file cannot be split.
+    fs::write(f.root().join("large"), "x".repeat(70_000)).unwrap();
+    // The loop takes care of its own.
+    f.write(
+        ".spool/improve/main/progress.json",
+        &json!({"serial":1,"granted":1,"areas":{},"log":[]}),
+    );
+    for id in ["one", "improve-main-large-1"] {
+        f.add(id, json!({"files":["large"],"writable":["large"]}));
+    }
+    let found = || {
+        let mut all = f.inbox();
+        all.retain(|entry| entry["kind"] == "oversized");
+        all
+    };
+    let since = |at: u64| {
+        for id in ["one", "improve-main-large-1"] {
+            let receipt = format!(".spool/queue/jobs/{id}/receipt.json");
+            f.change(&receipt, |receipt| receipt["updated_at"] = json!(at));
+        }
+    };
+    f.work();
+    let job = f.job("one");
+    assert_eq!(job["status"], "blocked", "{job}");
+    assert_eq!(job["reason"], "no_eligible_route", "{job}");
+    assert!(found().is_empty(), "none on the first day");
+    since(now() - DAY + 600);
+    assert!(found().is_empty(), "none before the day is over");
+
+    let began = now() - DAY;
+    since(began);
+    let first = found();
+    assert_eq!(first.len(), 1, "{first:?}");
+    let entry = &first[0];
+    let needs = job["why"].as_str().unwrap();
+    let (_, needs) = needs.split_once("minimum request ").unwrap();
+    let (needs, _) = needs.split_once(' ').unwrap();
+    assert_eq!(
+        entry["why"],
+        format!("It needs {needs} bytes, and the largest allowed route takes 65536.")
+    );
+    assert_eq!(
+        entry["ask"],
+        "Split “One”, or give it a route with more room."
+    );
+    assert_eq!(
+        (&entry["job"], &entry["waiting"]),
+        (&json!("one"), &json!(1))
+    );
+    assert_eq!(entry["since"], began);
+    assert_eq!(answers(entry), ["open", "cancel", "go"]);
+    assert_eq!(
+        entry["answers"][0]["run"],
+        json!(["queue", "status", "one"])
+    );
+
+    // Another shift looks at it again. That is no second question, and no new day.
+    f.work();
+    assert_eq!(found(), first, "never two");
+
+    // One that was split goes on as smaller jobs.
+    let split = f.root().join(".spool/queue/jobs/one/split.json");
+    fs::write(
+        &split,
+        r#"{"children":["one-s1","one-s2"],"join":"one-join"}"#,
+    )
+    .unwrap();
+    assert!(found().is_empty(), "it is split");
+    fs::remove_file(split).unwrap();
+    // Nobody knows yet whether an edited pool has room.
+    let room = |bytes: u64| {
+        f.change("pool.json", |pool| {
+            pool["resources"]["a"]["context_bytes"] = json!(bytes);
+        });
+    };
+    room(131_072);
+    assert!(found().is_empty(), "the pool changed");
+    room(65_536);
+    assert_eq!(found(), first);
+
+    for (status, reason) in [
+        ("queued", ""),
+        ("blocked", "signed_out"),
+        ("held", "execution_error"),
+        ("cancelled", ""),
+    ] {
+        f.became("one", status, reason);
+        assert!(found().is_empty(), "it moved on: {status} {reason}");
+    }
+    f.became("one", "blocked", "no_eligible_route");
+    assert_eq!(found(), first);
+    f.answer(&first[0], "go");
+    assert!(found().is_empty(), "asked once");
+    assert!(f.calls().is_empty(), "no agent was asked");
+}
+
+#[test]
 fn a_job_that_broke_off_is_tried_again_or_cancelled() {
     let f = Factory::new(&["a"]);
     for id in ["one", "two", "three"] {
@@ -1510,6 +1610,50 @@ fn the_improvement_loop_brings_what_it_cannot_do_itself() {
         why,
         "15 min of the way of a change is waiting for its turn. No area of the loop owns it."
     );
+}
+
+#[test]
+fn the_inbox_says_when_main_has_been_red_for_half_an_hour() {
+    let f = Factory::new(&["a"]);
+    let reds = |since: u64| {
+        f.write(
+            ".spool/improve/main/progress.json",
+            &json!({"serial":1,"granted":1,"areas":{},"log":[],
+                "delivery":{"stage":"failing","at":now(),"commit":"c0ffee","merged":0,
+                    "red":{"names":["lint"],"since":since,"head":"abc","ids":["lint"]}}}),
+        );
+    };
+    let found = || {
+        f.inbox()
+            .into_iter()
+            .filter(|entry| entry["kind"] == "red")
+            .collect::<Vec<_>>()
+    };
+    reds(now());
+    assert!(
+        found().is_empty(),
+        "none before half an hour: {:?}",
+        found()
+    );
+    reds(now() - 29 * 60);
+    assert!(
+        found().is_empty(),
+        "none before half an hour: {:?}",
+        found()
+    );
+    reds(now() - 30 * 60);
+    let first = found();
+    assert_eq!(first.len(), 1, "{first:?}");
+    let text = format!("{} {}", first[0]["ask"], first[0]["why"]);
+    assert!(text.contains("lint"), "{text}");
+    assert!(text.contains("spool check --only lint"), "{text}");
+    assert_eq!(found().len(), 1, "never two: {:?}", found());
+    f.write(
+        ".spool/improve/main/progress.json",
+        &json!({"serial":1,"granted":1,"areas":{},"log":[],
+            "delivery":{"stage":"idle","at":now(),"commit":"c0ffee","merged":0}}),
+    );
+    assert!(found().is_empty(), "none after green: {:?}", found());
 }
 
 #[test]

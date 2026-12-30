@@ -1,19 +1,20 @@
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { invoke } from '@tauri-apps/api/core'
-import { draw as characters } from './looks/characters'
+import { characters as signs, draw as characters, type Cell } from './looks/characters'
 import { draw as drawn } from './looks/drawn'
 import { LeaderAvatar, leaderName, useLeaderIdentity } from './LeaderProfile'
-import { chosenLook, moves, type Look, type Scene } from './looks/look'
+import { ARRIVES, chosenLook, moves, type Look, type Scene } from './looks/look'
 import { Tips } from './Tip'
 import './style.css'
 import './companion.css'
 
 const looks:Record<string,Look>={characters,drawn}
 
-const FRAME=1000/12,ASK=2500
-const wish=<T,>(wish:'look'|'drag'|'open')=>invoke<T>('companion',{wish})
+const FRAME=1000/12,ASK=2500,EDGE=8,WIDE=7,HIGH=12
+const wish=<T,>(wish:'look'|'drag'|'open'|'resize'|'pointer',extra?:{edge?:string})=>invoke<T>('companion',{wish,...extra})
 type Picture=Omit<Scene,'status'>&{caption?:{work:string;limit:string}}
+type Pointer={x:number;y:number;inside:boolean}
 const unknown:Picture={tip:'Spool: Status unknown',waits:false,threads:[],caption:{work:'Status unknown',limit:''}}
 
 /** Keep the summary legible without putting names on the desktop. */
@@ -29,10 +30,57 @@ function words({tip,threads,caption}:Picture){
   return [tip,...lines,...threads.length>6?[threads.length-6+' more']:[]].join('\n')
 }
 
+const shadowed=(color:string)=>{
+  const rgb=color.slice(1).match(/../g)!
+  return 'rgb('+rgb.map(c=>Math.round(parseInt(c,16)*.45)).join(',')+')'
+}
+const same=(a:Cell|undefined,b:Cell|undefined)=>a===b||!!a&&!!b&&a.sign===b.sign&&a.color===b.color&&a.light===b.light
+const edgeAt=(x:number,y:number,w:number,h:number)=>{
+  const n=y<EDGE,s=y>h-EDGE,e=x>w-EDGE,west=x<EDGE
+  return (n?'n':'')+(s?'s':'')+(e?'e':'')+(west?'w':'')
+}
+const cursorOf=(edge:string)=>edge==='n'||edge==='s'?'ns-resize':edge==='e'||edge==='w'?'ew-resize':edge==='ne'||edge==='sw'?'nesw-resize':edge==='nw'||edge==='se'?'nwse-resize':'default'
+
+function paintCell(to:CanvasRenderingContext2D,cell:Cell,left:number,top:number,dark:boolean){
+  to.globalAlpha=.72;to.strokeText(cell.sign,left,top)
+  to.globalAlpha=cell.light;to.fillStyle=dark?cell.color:shadowed(cell.color);to.fillText(cell.sign,left,top)
+}
+
+/** Draw only the signs that changed. A first picture, a new size or the large look still draws all of it. */
+function paintSigns(to:CanvasRenderingContext2D,scene:Scene,now:number,w:number,h:number,still:boolean,dark:boolean,before:(Cell|undefined)[][]|null){
+  const wide=Math.floor(w/WIDE),high=Math.floor(h/HIGH)
+  if(wide>=50&&high>=14||!before)return null
+  const time=still?Math.max(0,...scene.threads.map(t=>t.at))+ARRIVES:now
+  const rows=signs(scene,time,wide,high)
+  if(before.length!==high||before[0]?.length!==wide)return null
+  const x0=Math.floor((w-wide*WIDE)/2),y0=Math.floor((h-high*HIGH)/2)
+  const dirty:boolean[][]=rows.map(row=>row.map(()=>false))
+  let n=0
+  rows.forEach((row,y)=>row.forEach((cell,x)=>{
+    if(same(cell,before[y][x]))return
+    for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){
+      const yy=y+dy,xx=x+dx
+      if(yy>=0&&yy<high&&xx>=0&&xx<wide)dirty[yy][xx]=true
+    }
+  }))
+  to.font='600 11px ui-monospace,Menlo,Consolas,monospace';to.textAlign='center';to.textBaseline='middle'
+  to.lineJoin='round';to.lineWidth=2;to.strokeStyle=dark?'#141522':'#f2f4fa'
+  dirty.forEach((row,y)=>row.forEach((changed,x)=>{
+    if(!changed)return
+    n++
+    to.clearRect(x0+x*WIDE-1,y0+y*HIGH-1,WIDE+2,HIGH+2)
+    const cell=rows[y][x]
+    if(cell)paintCell(to,cell,x0+(x+.5)*WIDE,y0+(y+.5)*HIGH,dark)
+  }))
+  to.globalAlpha=1
+  return {rows,n}
+}
+
 function Companion(){
   const {profile}=useLeaderIdentity(),custom=profile.name.trim()||profile.avatar||profile.image
   const [scene,setScene]=useState<Picture>({...unknown})
-  const canvas=useRef<HTMLCanvasElement>(null),pressed=useRef<[number,number]>(null)
+  const canvas=useRef<HTMLCanvasElement>(null),pressed=useRef<[number,number]>(null),pulling=useRef('')
+  const grid=useRef<(Cell|undefined)[][]|null>(null),heard=useRef(0),seen=useRef('')
   const [look,setLook]=useState(chosenLook)
   useEffect(()=>{
     const sync=()=>setLook(chosenLook())
@@ -78,12 +126,33 @@ function Companion(){
       clearTimeout(timer)
       if(document.hidden)return
       const {innerWidth:w,innerHeight:h,devicePixelRatio:dense}=window,now=Date.now()/1000
-      if(element.width!==Math.round(w*dense)||element.height!==Math.round(h*dense)){element.width=Math.round(w*dense);element.height=Math.round(h*dense)}
+      const sized=element.width!==Math.round(w*dense)||element.height!==Math.round(h*dense)
+      if(sized){element.width=Math.round(w*dense);element.height=Math.round(h*dense)}
+      const stamp=look+'/'+dark.matches+'/'+calm.matches+'/'+w+'x'+h+'/'+(scene.caption?1:0)
+      if(sized||stamp!==seen.current){grid.current=null;seen.current=stamp}
       to.setTransform(dense,0,0,dense,0,0)
       const room=scene.caption?44:0
       if(room)to.clearRect(0,h-room,w,room)
-      ;(looks[look]??characters)(to,scene,now,w,h-room,calm.matches,dark.matches)
-      element.dataset.look=look
+      const still=calm.matches,lookName=look
+      let painted=0
+      if(lookName==='characters'){
+        const dirty=paintSigns(to,scene,now,w,h-room,still,dark.matches,grid.current)
+        if(dirty){grid.current=dirty.rows;painted=dirty.n}
+        else{
+          characters(to,scene,now,w,h-room,still,dark.matches)
+          const wide=Math.floor(w/WIDE),high=Math.floor((h-room)/HIGH)
+          if(wide<50||high<14){
+            const time=still?Math.max(0,...scene.threads.map(t=>t.at))+ARRIVES:now
+            grid.current=signs(scene,time,wide,high)
+            painted=grid.current.reduce((n,row)=>n+row.filter(Boolean).length,0)
+          }else{grid.current=null;painted=-1}
+        }
+      }else{
+        ;(looks[lookName]??characters)(to,scene,now,w,h-room,still,dark.matches)
+        grid.current=null;painted=-1
+      }
+      element.dataset.look=lookName
+      element.dataset.signs=String(painted)
       element.dataset.drawn=String(Number(element.dataset.drawn??0)+1)
       if(!calm.matches&&moves(scene,now))timer=window.setTimeout(show,FRAME)
     }
@@ -92,16 +161,54 @@ function Companion(){
     dark.addEventListener('change',show)
     return()=>{clearTimeout(timer);window.removeEventListener('resize',show);document.removeEventListener('visibilitychange',show);calm.removeEventListener('change',show);dark.removeEventListener('change',show)}
   },[scene,look])
-  // A press that moves drags the window, and one that does not opens Spool.
+  // WebKit may not tell a window without the keyboard about the pointer.
+  useEffect(()=>{
+    const element=canvas.current!
+    const hear=()=>{heard.current=Date.now()}
+    element.addEventListener('pointermove',hear);element.addEventListener('pointerover',hear)
+    let timer=0,alive=true,over=false
+    const tell=(type:string,x:number,y:number,target:EventTarget)=>{
+      target.dispatchEvent(new PointerEvent(type,{bubbles:true,cancelable:true,clientX:x,clientY:y,pointerType:'mouse',view:window}))
+    }
+    async function ask(){
+      if(!alive)return
+      if(!document.hidden&&Date.now()-heard.current>400)try{
+        const at=await wish<Pointer|Scene>('pointer')
+        if(at&&typeof (at as Pointer).inside==='boolean'){
+          const {x,y,inside}=at as Pointer
+          if(inside){
+            const target=document.elementFromPoint(x,y)??element
+            tell(over?'pointermove':'pointerover',x,y,target)
+            over=true
+          }else if(over){tell('pointerout',x,y,element);over=false}
+        }else alive=false
+      }catch{/* A page without the native window keeps the browser's own pointer. */}
+      if(alive)timer=window.setTimeout(ask,100)
+    }
+    timer=window.setTimeout(ask,400)
+    return()=>{alive=false;clearTimeout(timer);element.removeEventListener('pointermove',hear);element.removeEventListener('pointerover',hear)}
+  },[])
+  // A press that moves drags the window, a pull at the edge changes its size, and one that does not opens Spool.
   const {caption}=scene
   const note=custom&&!caption?words(scene)+'\nLeader: '+leaderName(profile):words(scene)
   return <><canvas ref={canvas} role="img" aria-label={note} title={note}
-    onPointerDown={e=>{pressed.current=e.button===0?[e.screenX,e.screenY]:null}}
+    onPointerDown={e=>{
+      if(e.button!==0){pressed.current=null;pulling.current='';return}
+      const edge=edgeAt(e.clientX,e.clientY,innerWidth,innerHeight)
+      if(edge){pulling.current=edge;pressed.current=null;void wish('resize',{edge});return}
+      pulling.current='';pressed.current=[e.screenX,e.screenY]
+    }}
     onPointerMove={e=>{
+      const edge=pulling.current||edgeAt(e.clientX,e.clientY,innerWidth,innerHeight)
+      e.currentTarget.style.cursor=cursorOf(pulling.current||edge)
+      if(pulling.current){void wish('resize',{edge:pulling.current});return}
       const at=pressed.current
       if(at&&Math.hypot(e.screenX-at[0],e.screenY-at[1])>3){pressed.current=null;void wish('drag')}
     }}
-    onPointerUp={()=>{if(pressed.current){pressed.current=null;void wish('open')}}}/>
+    onPointerUp={()=>{
+      if(pulling.current){pulling.current='';void wish('resize',{edge:''});return}
+      if(pressed.current){pressed.current=null;void wish('open')}
+    }}/>
     {caption?<span className="companionStatus" aria-hidden="true">
       {custom&&<LeaderAvatar profile={profile} size={16}/>}
       <span><b>{caption.work}</b>{caption.limit&&<span>{caption.limit}</span>}</span>

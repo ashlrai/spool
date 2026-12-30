@@ -2,7 +2,9 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, type Page } from '@playwright/test'
+import type { Job } from '../src/types'
 import { soon, visit } from './app'
+import { calm, demo } from './demo'
 import { createFleet, test } from './native'
 
 const python=process.platform==='win32'?'python':'python3'
@@ -238,7 +240,7 @@ test('a long record starts with the newest, and says what is under way and what 
   const log=Array.from({length:11},(_,n)=>({job:'improve-main-mean-'+n,area:'mean',angle:'defect',at:start+n*18000,state:'landed',title:'Change '+n,by:'ann',judged_by:'bob'}))
   const open=[['writing','mean'],['writing','spare'],['judging','parse'],['landing','print']].map(([state,area],n)=>({job:'improve-main-'+area+'-'+(20+n),area,angle:'defect',at:1700300000,state}))
   record(native.root,[...log,...open],{
-    delivery:{stage:'idle',at:1700000000,commit:last,asked:0,merged:1,last:[last,1700000000],there:'refs/remotes/origin/main'},
+    delivery:{stage:'idle',at:1700000000,commit:last,asked:0,merged:1,released:last,last:[last,1700000000],there:'refs/remotes/origin/main'},
     tracker:{issues:{12:{title:'Read a list',status:'In line for mean.',text:''}}}})
   await native.load(page)
   await visit(page,'Improve')
@@ -247,6 +249,7 @@ test('a long record starts with the newest, and says what is under way and what 
   await expect(step(page,'Being checked')).toContainText(/1.*print$/)
   await expect(step(page,'Landed today')).toContainText('2 wait to go out')
   await expect(page.getByRole('region',{name:'Delivery'})).toContainText('2 changes wait to go out. The last 1 went out')
+  await expect(field(page,'Released')).toHaveText(new RegExp('^'+last.slice(0,7)+' .+ ago, 2 changes landed after it$'))
   await expect(page.getByRole('slider',{name:'Landed changes over time'})).toHaveAttribute('aria-valuemax','3')
   await expect(list(page,'Landed')).toHaveCount(8)
   await expect(list(page,'Landed').first()).toContainText('Change 10')
@@ -302,6 +305,10 @@ test('a session in the cloud is one more agent at work, and says where to look',
   await agent.getByRole('button',{name:'View work'}).click()
   await expect(page.getByRole('row',{name:/^Improve mean/})).toHaveCount(3)
   await visit(page,'Improve')
+  // Only those that go on. The one for 44 is over.
+  await expect(list(page,'Cloud sessions')).toHaveCount(2)
+  await expect(list(page,'Cloud sessions',/#41 mean: Find one real defect/)).toHaveText(/^Claude#41.*No pull request yetStarted 1\dm ago$/)
+  await expect(list(page,'Cloud sessions',/#42 mean: Say what it needs/)).toHaveText(/^Claude#42.*Pull request 51Handed in \dm ago$/)
   await expect(list(page,'Issues',/#41/)).toContainText('A session works on it.Claude Cloud')
   await list(page,'Issues',/#42/).click()
   await expect(list(page,'Issues',/#42/).getByRole('button',{name:'session'})).toHaveAttribute('title','Copy '+session.url)
@@ -315,6 +322,66 @@ test('a session in the cloud is one more agent at work, and says where to look',
     await expect(list(page,'Issues',job).locator('img')).toHaveAttribute('data-brand','chatgpt-dot')
   }
   await expect(list(page,'Issues')).toHaveCount(5)
+})
+
+test('each cloud session says whose it is, its issue, since when, and its pull request',async({page})=>{
+  const {snapshot}=calm, now=snapshot.as_of, hosted=snapshot.workers['claude-cloud'], pull='https://github.com/acme/app/pull/'
+  const session=(id:number,writer:string,title:string,ago:number,url?:string,more={}):Job=>({...snapshot.queue.jobs[0],id:'improve-main-mean-'+id,run:'improve-main-mean-'+id,status:'running',writer,updated_at:now-ago,
+    calling:url?undefined:{workers:[writer],role:'writer',step:1,at:now-ago},away:{id,title,status:'A session works on it.',by:writer,pull:url},...more})
+  const long='search: Compare the code with its own comments, its help text and every page of its documentation'
+  await demo(page,{snapshot:{...snapshot,
+    // Its name says nothing of its maker.
+    workers:{...snapshot.workers,'night-shift':{...hosted,target:{kind:'hosted_session',provider:'codex'}},later:{...hosted,target:{kind:'hosted_session',provider:'antigravity'}}},
+    queue:{...snapshot.queue,away:[session(41,'claude-cloud',long,1100),session(42,'night-shift','Say which row has no price',480,pull+53),session(43,'claude-cloud','Round each total once',7500,pull+54),
+      session(44,'later','Close the file',60,undefined,{status:'uncertain',calling:undefined}),session(45,'claude-cloud','Keep the order',900,pull+55,{status:'verified'})]}}})
+  await visit(page,'Improve')
+  const rows=list(page,'Cloud sessions')
+  await expect(rows).toHaveText(['Claude#41 '+long+'No pull request yetStarted 18m ago','Codex#42 Say which row has no pricePull request 53Handed in 8m ago',
+    'Claude#43 Round each total oncePull request 54Handed in 2h 5m ago','Antigravity#44 Close the fileNo pull request yetAsked 1m ago'])
+  await expect(rows.locator('img')).toHaveCount(4)
+  await expect(rows.nth(1).locator('img')).toHaveAttribute('data-brand','codex')
+  await expect(rows.nth(1).locator('b')).toHaveAttribute('title','night-shift')
+  await expect(rows.nth(1).getByRole('button',{name:'Pull request 53'})).toHaveAttribute('title','Copy '+pull+53)
+  await expect(rows.nth(0).getByRole('button')).toHaveCount(0)
+  for(const width of [1440,900,585]){
+    await page.setViewportSize({width,height:900})
+    const high=await rows.evaluateAll(all=>all.map(row=>row.getBoundingClientRect().height))
+    expect(Math.max(...high)-Math.min(...high)).toBeLessThan(1)
+    expect(await page.locator('main').evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThan(3)
+    await shot(page,'improve-sessions-'+width)
+  }
+})
+
+test('the page names the last release and how many changes landed after it, or says that there is none',async({page})=>{
+  const {as_of,pool_sha256}=calm.snapshot, commit='0123456789abcdef0123456789abcdef01234567'
+  const improve={version:1,pool_sha256,as_of,paused:false,running:true,waiting:0,landed:3,refused:0,nothing:0,broke:0,overtaken:0,granted_units:3,lines:0,
+    open:[],landings:[],refusals:[],workers:[],areas:[],delivery:{stage:'idle',commit,merged:2,released:commit,waits:['Say it once','Close the file'],last:{titles:['Read a list'],at:as_of-4*3600,released:true}}}
+  const others:Record<string,unknown>={improve}
+  await demo(page,others)
+  await visit(page,'Improve')
+  const released=field(page,'Released')
+  await expect(released).toHaveText('0123456 4h 0m ago, 2 changes landed after it')
+  await expect(released.locator('code')).toHaveAttribute('title',commit)
+  await shot(page,'improve-release')
+  const now=async(delivery:object)=>{others.improve={...improve,delivery};await page.reload();await visit(page,'Improve')}
+  await now({...improve.delivery,waits:['Say it once'],then:'f'.repeat(40)})
+  await expect(released).toHaveText('0123456 Running the release4h 0m ago, 1 change landed after it')
+  await now({...improve.delivery,waits:[]})
+  await expect(released).toHaveText('0123456 4h 0m ago, nothing landed after it')
+  // What was merged since then was not released, so what waits is not all that came after it.
+  await now({...improve.delivery,last:{...improve.delivery.last,released:false}})
+  await expect(released).toHaveText('0123456')
+  await now({...improve.delivery,released:undefined,last:undefined})
+  await expect(released).toHaveText('Not released')
+  await now({stage:'idle',merged:0})
+  await expect(page.getByRole('region',{name:'Delivery'})).toContainText('No release yet. What landed waits on a branch of its own')
+})
+
+test('without a cloud session at work the page has no list of them',async({page})=>{
+  await demo(page,{snapshot:{...calm.snapshot,queue:{...calm.snapshot.queue,away:[]}}})
+  await visit(page,'Improve')
+  await expect(page.getByRole('region',{name:'Delivery'})).toBeVisible()
+  await expect(page.getByRole('region',{name:'Cloud sessions'})).toHaveCount(0)
 })
 
 test('a review after the landing says what is wrong, and what became of it',async({page,native})=>{

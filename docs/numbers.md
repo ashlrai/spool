@@ -48,6 +48,8 @@ does not say that every change is good.
 | `changes` | All changes on the main branch | `git rev-list --count --no-merges origin/main` |
 | `written_by_loop` | Changes bearing the `Spool-Job:` marker from [Spool's own loop](improve.md); not all agent-written changes | `git rev-list --count --no-merges --grep '^Spool-Job: ' origin/main` |
 | `minutes_to_land` | Half of the changes that came with a merge took less time from the commit to the main branch | |
+| `minutes_to_release` | Half of the released changes waited less time from landing on the main branch to the first published release that has them. Prereleases do not count | |
+| `changes_not_released` | Changes that still wait for a release. They are not in `minutes_to_release`. Both are `null` if the clone lacks the tag of a release: `git fetch --tags` brings it | `git rev-list --count --no-merges origin/main --not --tags` |
 | `releases`, `stars` | Published releases, and the stars there are today | `gh api repos/OWNER/REPO --jq .stargazers_count` |
 | `agents` | The coding agents that a commit names as its author, under `Co-Authored-By` or under `Written-By`, with the number of changes each took part in | `git log --format='%an %(trailers)' origin/main` |
 | `people` | Who GitHub lists as contributor and is no agent. `people_without_account` counts the names it knows no account for | `gh api repos/OWNER/REPO/contributors --jq '.[].login'` |

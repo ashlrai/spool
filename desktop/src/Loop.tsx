@@ -1,14 +1,15 @@
-import { useId, useLayoutEffect, useRef } from 'react'
+import { useId, useLayoutEffect, useMemo, useRef } from 'react'
 import { Plus } from 'lucide-react'
 import { drawn, reading, appearanceResting, share, stateOf } from './accounts'
 import { Brand } from './brands'
 import type { AtWork, Row } from './inventory'
-import { jobName, pretty, until } from './model'
+import { allWork, duration, formatNum, jobName, jobNumber, pretty, until } from './model'
 import { openTrace, traceSays } from './Trace'
 import type { Account, Limit, Outside, ReportedCloud } from './types'
 import { cloudReportLabel } from './reportedCloud'
 import { outsideKey, outsideWorkLabel } from './Outside'
 import { RingThread, useWidth } from './ui'
+import { useReport, type Report } from './useReport'
 import type { App } from './useSpool'
 import './loop.css'
 
@@ -84,6 +85,27 @@ function accountFacts(account:Account,limits:ReturnType<typeof drawn>,now:number
     const text=[amount===state?'':amount,when].filter(Boolean).join(', ')
     return text?[account.kind==='Subscription'?l.name+': '+text:text]:[]
   })]
+}
+
+const WEEK=7*86_400
+type Landings=Report&{landed:number;landings:{at:number;angle:string;asked_at?:number|null}[]}
+/** What the improvement loop did in the last seven days. Its record holds only the newest changes, so the
+ * numbers of a busy week begin where that does, and say so. A factory without the loop asks for nothing. */
+function Week({app}:{app:App}){
+  const s=app.snapshot!, own=useMemo(()=>allWork(s).some(job=>jobNumber(job.id)),[s])
+  const {data}=useReport<Landings>(app,own?{op:'improve'}:null,60_000)
+  if(!data)return null
+  const {landed,landings}=data, week=app.now-WEEK, since=Math.max(week,landed>landings.length?Math.min(...landings.map(row=>row.at)):0)
+  const rows=landings.filter(row=>row.at>=since), made=rows.filter(row=>row.angle!=='undo')
+  // One that somebody sent in, or that takes another back, was never asked for.
+  const took=made.flatMap(row=>row.asked_at?[row.at-row.asked_at]:[]).sort((a,b)=>a-b), half=took.length/2
+  const facts=[['Landed',formatNum(made.length)],['Taken back',formatNum(rows.length-made.length)],
+    ['Median time to land',took.length?duration((took[Math.ceil(half)-1]+took[Math.floor(half)])/2):'Unknown']]
+  return <section className="loopWeek" aria-label="The week of the loop">
+    {rows.length?<><p className="caption">The improvement loop in the last {since>week?duration(app.now-since)+', as far back as its record goes':'7 days'}</p>
+      <dl>{facts.map(([name,value])=><div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl></>
+      :<p className="caption">The improvement loop landed nothing in the last 7 days.</p>}
+  </section>
 }
 
 /** Who works now, as beads on the thread, and beside it who could. The thread moves only
@@ -175,5 +197,6 @@ export function Loop({app,agents,all,local,outside,cloudReports,reported,stale}:
       const facts=account?accountFacts(account,limits,app.now):[loopName(row),stale?'last queue reading; current status unknown':row.state.toLowerCase(),left&&left.text+(left.share===null?'':' left')].filter(Boolean)
       return <li key={row.key}><button className={'ring'+(idle?' resting':'')} title={facts.join('\n')} aria-label={facts.join(', ')} onClick={()=>app.open({type:'agent',id:row.worker!})}>
         <RingThread left={remaining} second={ringPercent(second,app.now)} showSecond={!!second}/><Brand id={account?account.mark??'local':row.mark} size={16}/></button></li>})}</ul>
+    <Week app={app}/>
   </div>
 }
