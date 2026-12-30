@@ -459,9 +459,12 @@ def remaining(value, args):
                            "label, verify the original grant amount in cents, and retry.")
         return cents * 10000 // args.limit_cents
     match = re.fullmatch(r"(0|[1-9][0-9]{0,2})(\.[0-9]{1,9})?%(?: (used|remaining))?", value)
-    require(match and match[3] in (None, "used" if args.percent_used else "remaining"))
+    require(match)
     percent = Fraction(match[1] + (match[2] or ""))
     require(percent <= 100)
+    if match[3] not in (None, "used" if args.percent_used else "remaining"):
+        raise _Problem(f"The visible percentage is marked '{match[3]}'. Check the label and "
+                       f"retry with --percent-{match[3]}.")
     return int((100 - percent if args.percent_used else percent) * 100)
 
 
