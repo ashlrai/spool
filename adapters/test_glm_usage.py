@@ -575,6 +575,13 @@ class GlmTests(unittest.TestCase):
         self.assertEqual(windows, {"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}})
         self.assertEqual(parse_decimal.call_count, 1)
 
+    def test_integer_percentages_do_not_build_fractions(self):
+        fraction = self.mock("glm_usage.Fraction", wraps=glm_usage.Fraction)
+        for used in range(101):
+            windows = glm_usage.readings([dict(SHORT, percentage=used)], NOW)
+            self.assertEqual(windows["5h"]["remaining_bps"], 10000 - used * 100)
+        self.assertEqual(fraction.call_count, 0)
+
     def test_row_type_is_read_once_for_each_row(self):
         class CountingRow(dict):
             def __getitem__(self, key):
