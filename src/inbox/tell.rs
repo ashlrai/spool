@@ -287,6 +287,7 @@ fn called(kind: &str) -> (&'static str, &'static str) {
             "a project with failing checks",
             "projects with failing checks",
         ),
+        "red" => ("a red main", "red main branches"),
         "script" => ("a changed script", "changed scripts"),
         "mac" => ("a permission", "permissions"),
         "paused" => ("a paused queue", "paused queues"),

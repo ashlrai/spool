@@ -1513,6 +1513,50 @@ fn the_improvement_loop_brings_what_it_cannot_do_itself() {
 }
 
 #[test]
+fn the_inbox_says_when_main_has_been_red_for_half_an_hour() {
+    let f = Factory::new(&["a"]);
+    let reds = |since: u64| {
+        f.write(
+            ".spool/improve/main/progress.json",
+            &json!({"serial":1,"granted":1,"areas":{},"log":[],
+                "delivery":{"stage":"failing","at":now(),"commit":"c0ffee","merged":0,
+                    "red":{"names":["lint"],"since":since,"head":"abc","ids":["lint"]}}}),
+        );
+    };
+    let found = || {
+        f.inbox()
+            .into_iter()
+            .filter(|entry| entry["kind"] == "red")
+            .collect::<Vec<_>>()
+    };
+    reds(now());
+    assert!(
+        found().is_empty(),
+        "none before half an hour: {:?}",
+        found()
+    );
+    reds(now() - 29 * 60);
+    assert!(
+        found().is_empty(),
+        "none before half an hour: {:?}",
+        found()
+    );
+    reds(now() - 30 * 60);
+    let first = found();
+    assert_eq!(first.len(), 1, "{first:?}");
+    let text = format!("{} {}", first[0]["ask"], first[0]["why"]);
+    assert!(text.contains("lint"), "{text}");
+    assert!(text.contains("spool check --only lint"), "{text}");
+    assert_eq!(found().len(), 1, "never two: {:?}", found());
+    f.write(
+        ".spool/improve/main/progress.json",
+        &json!({"serial":1,"granted":1,"areas":{},"log":[],
+            "delivery":{"stage":"idle","at":now(),"commit":"c0ffee","merged":0}}),
+    );
+    assert!(found().is_empty(), "none after green: {:?}", found());
+}
+
+#[test]
 fn an_idea_answers_the_question_of_a_job_that_the_loop_made() {
     let f = Factory::new(&["a"]);
     let track = json!({"source":"","next":0,"tried":0,"asked_at":0});
