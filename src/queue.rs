@@ -344,6 +344,8 @@ pub(crate) struct Queue<'a> {
     reviewing: std::sync::Mutex<Map<String>>,
     // Runs whose last answer is only checked here just now.
     checking: std::sync::Mutex<BTreeSet<String>>,
+    // Runs whose agent works on another job just now. They get its next place.
+    waiting: std::sync::Mutex<BTreeSet<String>>,
     // Runs whose repository is not public anymore. GitHub is not asked again.
     closed: std::sync::Mutex<BTreeSet<String>>,
     // Receipts of jobs that wait, as long as their files stay the same. A shift looks at
@@ -389,6 +391,7 @@ impl<'a> Queue<'a> {
             dir: state.join("queue"),
             reviewing: Default::default(),
             checking: Default::default(),
+            waiting: Default::default(),
             closed: Default::default(),
             open: Default::default(),
             splits: Default::default(),
@@ -403,6 +406,23 @@ impl<'a> Queue<'a> {
         let done = check();
         runs().remove(run);
         done
+    }
+
+    /// Wait a moment for an agent that is busy. Nobody works on the run meanwhile, so
+    /// another job may begin with another agent.
+    pub(crate) fn wait_for_agent(&self, run: &str, moment: Duration) {
+        let runs = || self.waiting.lock().expect("runs that wait for an agent");
+        runs().insert(run.into());
+        std::thread::sleep(moment);
+        runs().remove(run);
+    }
+
+    /// Whether an agent works on this run, as far as this shift knows.
+    fn has_agent(&self, run: &str) -> bool {
+        let has = |runs: &std::sync::Mutex<BTreeSet<String>>| {
+            runs.lock().expect("runs without an agent").contains(run)
+        };
+        !has(&self.checking) && !has(&self.waiting)
     }
 
     pub(crate) fn project_writer(&self, run: &str, key: &str) {
