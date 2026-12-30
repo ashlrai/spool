@@ -1133,6 +1133,7 @@ class Integrations(unittest.TestCase):
             (False, b"  --json   Print\n", "ok", 2),
             (True, b"  --all   List every scope\n", "unsupported", 3),
             (True, b"  --json   Print\n", "failed", 3),
+            (True, b"  -j,--json   Print\n", "failed", 3),
         ]:
 
             def fake_run(command, cwd, env, deadline, found=None):
