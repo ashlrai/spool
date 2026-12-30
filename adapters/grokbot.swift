@@ -133,7 +133,13 @@ struct Reader {
         // Chromium can report an offscreen item as visible with a 1×1 frame.
         guard box.width >= 40, box.height >= (pinned ? 70 : 42) else { result.clipped = true; return }
         let parts = try children(item)
-        let labels = parts.filter { role($0) == "AXStaticText" }
+        let expected = pinned ? 1 : 2
+        var labels = [Node]()
+        // Each role read calls the app. One extra label rules out the row.
+        for part in parts where role(part) == "AXStaticText" {
+            labels.append(part)
+            if labels.count > expected { break }
+        }
         // A pinned tile has no conversation preview. Some tiles expose
         // their name as the prefix of the accessible button label.
         if pinned, parts.isEmpty, let text = pinnedLabel(item), let end = text.range(of: " · ") {
@@ -141,7 +147,7 @@ struct Reader {
             result.record(name.contains(", ") ? nil : name)
             return
         }
-        guard labels.count == (pinned ? 1 : 2) else { result.incomplete = true; return }
+        guard labels.count == expected else { result.incomplete = true; return }
         let first = frame(labels[0])
         guard first.height >= 10, first.width > 1 else { result.clipped = true; return }
         if pinned {

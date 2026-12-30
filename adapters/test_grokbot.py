@@ -28,7 +28,11 @@ final class Node {
         self.text = text
     }
 }
-func role(_ n: Node) -> String { n.kind }
+var textRoleReads = 0
+func role(_ n: Node) -> String {
+    if n.kind == "AXStaticText" { textRoleReads += 1 }
+    return n.kind
+}
 var subroleReads = 0
 func subrole(_ n: Node) -> String { subroleReads += 1; return n.semantic }
 var frameReads = 0
@@ -72,6 +76,16 @@ precondition((try! walker.sidebars(window)).count == 1 && subroleReads == 6)
 for kind in ["AXDialog", "AXSystemDialog"] {
     let dialog = Node("AXWindow", [Node("AXWebArea", [Node("AXGroup", sub: "AXLandmarkComplementary")])], sub: kind)
     precondition((try! walker.sidebars(dialog)).isEmpty)
+}
+let crowded = Node("AXButton", (1...512).map { _ in Node("AXStaticText") },
+                   css: "sand-agent-item", h: 92)
+for pinned in [false, true] {
+    var result = Roster()
+    textRoleReads = 0
+    frameReads = 0
+    try! walker.row(crowded, pinned: pinned, result: &result)
+    precondition(textRoleReads == (pinned ? 2 : 3) && frameReads == 1)
+    precondition(result.incomplete && !result.clipped && result.counts.isEmpty)
 }
 frameReads = 0
 let good = read()!
