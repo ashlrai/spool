@@ -259,11 +259,10 @@ def run(exe, tool, args, folder, deadline):
                             break
                         body.extend(piece)
                         delay = 0.1
-                    elif child.poll() is not None:
-                        if not selector.select(0):
-                            break
-                    else:
+                    elif child.poll() is None:
                         delay *= 3
+                    elif not selector.select(0):
+                        break
         else:
             reader = background(read)
             body = reader.result(timeout=max(0, until - time.monotonic()))
