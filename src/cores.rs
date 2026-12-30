@@ -3,7 +3,7 @@
 //! here, only as many run at once as there is room for.
 use crate::{
     spec::read,
-    store::{self, cache, held, home, lock_file, save},
+    store::{self, cache, held, home, save},
 };
 use anyhow::Result;
 use serde_json::{Value, json};
@@ -183,6 +183,10 @@ pub(crate) fn take_unless(cores: usize, gone: impl Fn() -> bool) -> Option<Turn>
     if MINE.get() > 0 || OWN.load(Ordering::Relaxed) > 0 {
         return Some(take(Some(cores)));
     }
+    // Another computer may already have done the work. Then no wait starts.
+    if gone() {
+        return None;
+    }
     // It keeps its place in the line. If it comes for nobody, it is given back at once.
     let (tell, told) = mpsc::channel();
     thread::spawn(move || {
@@ -232,6 +236,22 @@ fn folder() -> Result<PathBuf> {
     Ok(cache()?.join("cores"))
 }
 
+/// Opens the file a core is locked with. In a test, each opening is counted.
+fn lock_file(path: &Path) -> std::io::Result<File> {
+    #[cfg(test)]
+    OPENED
+        .lock()
+        .unwrap()
+        .entry(path.to_path_buf())
+        .and_modify(|n| *n += 1)
+        .or_insert(1);
+    store::lock_file(path)
+}
+
+/// In a test, how often each lock file was opened.
+#[cfg(test)]
+static OPENED: std::sync::Mutex<BTreeMap<PathBuf, usize>> = std::sync::Mutex::new(BTreeMap::new());
+
 /// Every core has a lock file, and a lock ends with its program. Whoever waits
 /// for some of them keeps the door closed, so the next one comes after, and work
 /// for many cores is not passed by for ever.
@@ -243,12 +263,17 @@ fn wait(
 ) -> Result<Vec<File>> {
     fs::create_dir_all(dir)?;
     let _door = store::wait(&dir.join("door"))?;
-    let mut mine = BTreeMap::new();
+    // The locks this wait took, and the still open files of the cores that are
+    // busy, so the next pass tries their locks again without opening them again.
+    let (mut mine, mut open) = (BTreeMap::new(), BTreeMap::new());
     loop {
         let allowed = allowed();
         // One test that hangs must not keep all others from starting.
         let need = cores.clamp(1, allowed.div_ceil(2));
         let want = if short() { allowed } else { need };
+        // A limit that shrank lets the files of the cores outside of it go. A
+        // lock that is taken stays until the work ends, as it did before.
+        open.retain(|n, _| *n < allowed);
         for n in 0..allowed {
             if mine.len() >= want {
                 break;
@@ -256,9 +281,11 @@ fn wait(
             if mine.contains_key(&n) {
                 continue;
             }
-            let core = lock_file(&dir.join(n.to_string()))?;
-            if core.try_lock().is_ok() {
-                mine.insert(n, core);
+            if let std::collections::btree_map::Entry::Vacant(entry) = open.entry(n) {
+                entry.insert(lock_file(&dir.join(n.to_string()))?);
+            }
+            if open[&n].try_lock().is_ok() {
+                mine.insert(n, open.remove(&n).expect("opened above"));
             }
         }
         // Whoever has all of them is alone, and waiting would free no memory.
@@ -439,6 +466,35 @@ mod tests {
         assert_eq!(told().as_deref(), Some("1"));
         drop(turn);
         assert_eq!(told(), None);
+    }
+
+    #[test]
+    fn waiting_for_cores_reuses_open_lock_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        // The only core there is is taken.
+        let held = wait(dir, 1, || 1, || false).unwrap();
+        let file = dir.join("0");
+        let opens = || *OPENED.lock().unwrap().get(&file).unwrap_or(&0);
+        let before = opens();
+        let (started, starts) = mpsc::channel();
+        thread::scope(|scope| {
+            scope.spawn(|| started.send(wait(dir, 1, || 1, || false).unwrap().len()));
+            // It polls at least three times while the core is taken.
+            for _ in 0..1000 {
+                if opens() > before {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(opens(), before + 1);
+            thread::sleep(Duration::from_millis(350));
+            assert!(starts.try_recv().is_err());
+            drop(held);
+            assert_eq!(starts.recv_timeout(Duration::from_secs(10)), Ok(1));
+        });
+        // The wait opened the lock file of the busy core exactly once.
+        assert_eq!(opens() - before, 1);
     }
 
     #[test]

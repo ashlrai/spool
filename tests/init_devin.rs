@@ -1,4 +1,6 @@
 //! End-to-end starter checks without a real Devin account or network.
+mod support;
+
 use serde_json::{Value, json};
 use std::{fs, path::Path, process::Command};
 
@@ -11,6 +13,8 @@ fn invoke(dir: &Path, args: &[&str], expected: i32) -> Value {
             .env("HOME", home)
             .env("PATH", home.join(".local/bin"));
     }
+    #[cfg(unix)]
+    support::like_anyone(&mut cmd);
     let out = cmd.current_dir(dir).args(args).output().unwrap();
     assert_eq!(out.status.code(), Some(expected), "{args:?}: {out:?}");
     if expected == 2 {

@@ -13,14 +13,17 @@ const WORKER: &str = r#"
 import json, sys
 from pathlib import Path
 root = Path(__file__).parent
-assert json.load(sys.stdin)["role"] == "writer"
+role = json.load(sys.stdin)["role"]
+if "gone" in sys.argv:
+    print(json.dumps(dict(version=1, status="uncertain", stage="transport")))
+    sys.exit(70)
 with (root / "calls").open("a") as log:
     print("call", file=log)
 print((root / "used").read_text(), file=sys.stderr)
 wrong = root / "wrong"
 code = "wrong" if wrong.exists() else "fixed"
 wrong.unlink(missing_ok=True)
-print(json.dumps(dict(brief="done", edits=dict(code=code))))
+print(json.dumps(dict(brief="done", edits=dict(code=code) if role == "writer" else {})))
 "#;
 
 struct Fixture(tempfile::TempDir);
@@ -209,6 +212,31 @@ fn a_call_takes_what_it_cost_from_the_credit() {
 }
 
 #[test]
+fn what_a_call_did_not_need_comes_back_also_when_another_one_is_lost() {
+    let f = Fixture::new();
+    let file = f.0.path().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    pool["groups"]["here"] = json!({"billing":"local","slots":2,"limit":100});
+    let worker = f.0.path().join("worker.py");
+    for name in ["plain", "gone"] {
+        pool["resources"][name] = json!({"command":["python3","-I","-S",worker,name],
+            "group":"here","units":1,"context_bytes":8192});
+    }
+    pool["actions"]["api"] = json!({"writer":"plain","readers":["api","gone"]});
+    fs::write(&file, pool.to_string()).unwrap();
+    let mission = f.0.path().join("mission.json");
+    let mut wants: Value = serde_json::from_slice(&fs::read(&mission).unwrap()).unwrap();
+    wants["budget"] = json!(6);
+    fs::write(&mission, wants.to_string()).unwrap();
+
+    f.enter("$1", now() + 20 * DAY, &["--monthly"]);
+    let (fine, said) = f.run("first");
+    assert!(!fine && said.to_string().contains("gone"), "{said}");
+    assert_eq!(f.calls(), 1, "{said}");
+    assert_eq!(f.left(), 1_000_000 - 14_000);
+}
+
+#[test]
 fn nothing_goes_beyond_a_credit() {
     let f = Fixture::new();
     let later = now() + 20 * DAY;
@@ -294,6 +322,10 @@ fn what_cannot_be_a_credit_is_refused() {
     let (fine, said) = f.cli(&["credit", "anthropic", "--left", "1", "--of", "2"]);
     assert!(!fine);
     assert!(said["error"].as_str().unwrap().contains("--ends"), "{said}");
+    let (fine, said) = f.cli(&["credit", "anthropic", "--left", "0"]);
+    assert!(!fine);
+    let why = said["error"].as_str().unwrap();
+    assert!(why.starts_with("--of is missing"), "{said}");
 }
 
 #[test]

@@ -153,6 +153,40 @@ impl Credit {
         self.counted = true;
     }
 
+    /// Whether both go back to the same word about what is left.
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        (self.said_at, self.of, self.ends_at) == (other.said_at, other.of, other.ends_at)
+    }
+
+    /// Whether somebody said this one later.
+    pub(crate) fn newer(&self, other: &Self) -> bool {
+        self.said_at > other.said_at
+    }
+
+    /// Takes off what calls on another computer took since `before`, which both had.
+    /// Without that only the lower number is sure.
+    pub(crate) fn join(&mut self, there: &Self, before: Option<&Self>) {
+        match before.filter(|b| b.same(there)) {
+            Some(before) => {
+                let sum = |a: u64, b: u64, both: u64| (a + b).saturating_sub(both);
+                self.left = sum(self.left, there.left, before.left);
+                self.held = sum(self.held, there.held, before.held);
+                let used = self.used.zip(there.used).zip(before.used);
+                self.used = used.map(|((a, b), both)| sum(a, b, both));
+            }
+            None => {
+                self.left = self.left.min(there.left);
+                self.held = self.held.max(there.held);
+                self.used = self.used.max(there.used);
+            }
+        }
+        self.counted |= there.counted;
+        let until = |c: &Self| c.blocked.as_ref().map(|(until, _)| *until);
+        if until(there) > until(self) {
+            self.blocked = there.blocked.clone();
+        }
+    }
+
     fn over(&self, at: u64) -> bool {
         self.ends_at.is_some_and(|end| end <= at)
     }
@@ -338,6 +372,10 @@ pub fn run(options: Options, pool: &Pool, state: &Path) -> Result<Value> {
     } else {
         (left.context("--left is missing")?, of, ends, monthly)
     };
+    ensure!(
+        of.is_some() || left > 0,
+        "--of is missing. Nothing is left, so say how much there was"
+    );
     let of = of.unwrap_or(left);
     ensure!(of > 0 && left <= of, "--left cannot be more than --of");
     ensure!(ends.is_some() || left == 0, "--ends is missing");
@@ -476,5 +514,30 @@ mod tests {
         ] {
             assert!(moment(wrong).is_err(), "{wrong}");
         }
+    }
+
+    #[test]
+    fn what_calls_took_on_two_computers_comes_off_together() {
+        let credit = |left, held, used| -> Credit {
+            serde_json::from_value(json!({"left":left,"of":100,"ends_at":900,"said_at":10,
+                "held":held,"used":used}))
+            .unwrap()
+        };
+        let said = |c: &Credit| (c.left, c.held, c.used);
+        // A call held 20 when they last met. It ended there and took 5, and here two others did 7.
+        let before = credit(70, 20, 10);
+        let there = credit(85, 0, 15);
+        let mut here = credit(63, 20, 17);
+        here.join(&there, Some(&before));
+        assert_eq!(said(&here), (78, 0, Some(22)));
+        // Nobody knows what both had in common.
+        let mut here = credit(63, 20, 17);
+        here.join(&there, None);
+        assert_eq!(said(&here), (63, 20, Some(17)));
+        // Its provider refuses for as long as it told either of them.
+        let mut there = there;
+        there.blocked = Some((500, "used up".into()));
+        here.join(&there, Some(&before));
+        assert_eq!(here.blocked_until(400), Some(500));
     }
 }

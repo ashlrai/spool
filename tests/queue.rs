@@ -214,6 +214,10 @@ impl Queue {
 
     /// Send the text on stdin, as the desktop app does.
     fn say(&self, args: &[&str], text: &str, code: i32) -> Value {
+        self.hand(args, &json!({"text":text}), code)
+    }
+
+    fn hand(&self, args: &[&str], input: &Value, code: i32) -> Value {
         let mut child = self
             .command(args)
             .stdin(Stdio::piped())
@@ -221,9 +225,8 @@ impl Queue {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        let input = json!({"text":text}).to_string();
         // A refused note can close stdin early.
-        let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+        let _ = write!(child.stdin.take().unwrap(), "{input}");
         let out = child.wait_with_output().unwrap();
         let err = String::from_utf8(out.stderr).unwrap();
         assert_eq!(out.status.code(), Some(code), "{err}");
@@ -396,6 +399,25 @@ fn a_job_whose_check_cannot_start_says_what_is_missing() {
     assert_eq!(
         (&again["status"], &again["why"]),
         (&json!("queued"), &Value::Null)
+    );
+}
+
+#[test]
+fn a_job_whose_answer_breaks_its_check_is_not_tried_again_for_good() {
+    let p = Project::new();
+    let odd = [("sums.py", "NAMES =", "odd = 1\nNAMES =")];
+    // As a test runner ends when it cannot read a file of the answer.
+    let claim = "import sums, sys; sys.exit(2 if hasattr(sums, 'odd') else 1)";
+    p.job("odd", "app", &odd, claim);
+    p.0.json(&["work"]);
+    let job = p.0.json(&["status", "odd"]);
+    assert_eq!((&job["status"], &job["units"]), (&json!("held"), &json!(1)));
+    p.0.json(&["retry", "odd"]);
+    p.0.json(&["work"]);
+    let job = p.0.json(&["status", "odd"]);
+    assert_eq!(
+        (&job["status"], &job["units"]),
+        (&json!("failed"), &json!(1))
     );
 }
 
@@ -714,10 +736,15 @@ fn jobs_land_in_order_and_what_does_not_go_with_the_others_is_left_out() {
     let tried = broke["tried"].as_str().unwrap();
     p.spool("app", &["check", "--commit", tried], 1);
     p.spool("app", &["check", "--commit", "spool/ready"], 0);
+    let mark = "--format=%(trailers:key=Spool-Change,valueonly,separator=%x20)";
+    let mark = p.git(&["log", "-1", mark, "spool/ready"]);
+    assert_eq!(mark.len(), 16);
     assert_eq!(
         p.git(&["log", "-1", "--format=%an%n%B", "spool/ready"]),
-        "Spool\nThe top change is made here\n\nThe top change is made here. It fixes # 3.\n\n\
-         Spool-Job: top\nWritten-By: a"
+        format!(
+            "Spool\nThe top change is made here\n\nThe top change is made here. It fixes # 3.\n\n\
+             Spool-Job: top\nSpool-Change: {mark}\nWritten-By: a"
+        )
     );
 
     let mode = p.git(&["ls-tree", "spool/ready", "sums.py"]);
@@ -830,6 +857,68 @@ fn a_plan_names_the_jobs_that_change_the_same_files_and_changes_nothing() {
     assert_eq!(plan["shared"], shared);
     assert_eq!(plan["alone"], json!(["names"]));
     assert_eq!(p.git(&["branch"]), "* main");
+    assert!(!p.0.root().join(".spool/land").exists());
+}
+
+#[test]
+fn landing_plan_compares_jobs_with_the_base_without_writing() {
+    let p = Project::new();
+    let top = [
+        ("sums.py", "max(rows)", "max(rows, default=None)"),
+        ("docs/notes.txt", "Sums.", "Sums."),
+    ];
+    let claim = "from sums import top; assert top([]) is None";
+    p.job("top", "app", &top, claim);
+    let clear = ("notes.txt", "Sums.\n", "");
+    p.job(
+        "clear",
+        "app/docs",
+        &[clear],
+        "assert not open('notes.txt').read()",
+    );
+    let both = [clear, ("names.py", "'mean'", "'average'")];
+    let claim = "from names import MEAN; assert MEAN == 'average'";
+    p.job("both", "app/docs", &both, claim);
+    p.0.json(&["work"]);
+
+    p.write("docs/notes.txt", "");
+    p.commit("Clear the notes");
+    p.write("docs/names.py", "MEAN = 'mean'");
+    p.commit("Drop the final newline");
+    // The checkout still has the newline. Only the commit counts.
+    p.write("docs/names.py", "MEAN = 'mean'\n");
+    let plan = p.land(&["top", "clear", "both", "--plan"]);
+    assert_eq!(
+        plan["base_check"],
+        json!([
+            {"id":"top","status":"matches_base"},
+            {"id":"clear","status":"already_present"},
+            {"id":"both","status":"review","files":["docs/names.py"]},
+        ])
+    );
+    assert_eq!(plan["base"], p.git(&["rev-parse", "HEAD"]));
+    assert_eq!(p.git(&["status", "--porcelain"]), " M docs/names.py");
+
+    // Only the notes had changed on the previous commit, exactly as in the job.
+    let earlier = p.land(&["both", "--plan", "--onto", "HEAD~1"]);
+    assert_eq!(earlier["base"], p.git(&["rev-parse", "HEAD~1"]));
+    assert_eq!(
+        earlier["base_check"],
+        json!([{"id":"both","status":"review","files":["docs/notes.txt"]}])
+    );
+
+    // Removing the file is different from clearing it.
+    p.git(&["rm", "-q", "docs/notes.txt"]);
+    p.commit("Remove the notes");
+    let missing = p.land(&["clear", "--plan"]);
+    assert_eq!(
+        missing["base_check"],
+        json!([{"id":"clear","status":"review","files":["docs/notes.txt"]}])
+    );
+    let refused = p.land_from(".", &["top", "--plan", "--onto", "nowhere"], 2);
+    assert_eq!(refused, p.land_from(".", &["top", "--onto", "nowhere"], 2));
+    assert_eq!(p.git(&["branch"]), "* main");
+    assert_eq!(p.git(&["worktree", "list"]).lines().count(), 1);
     assert!(!p.0.root().join(".spool/land").exists());
 }
 
@@ -1021,6 +1110,106 @@ fn the_checkout_you_are_in_counts_for_a_job_from_another_worktree() {
     p.git(&["worktree", "remove", "--force", "../side"]);
     p.land_from("app", &["top", "--branch", "late"], 0);
     assert_eq!(p.on("late"), ["top"]);
+}
+
+#[test]
+fn a_change_lands_in_its_own_function_and_not_in_one_that_looks_the_same() {
+    let p = Project::new();
+    let one = |name: &str, pick: &str| {
+        format!(
+            "def {name}(rows):\n    if not rows:\n        raise ValueError()\n    \
+             best = rows[0]\n    for row in rows:\n        best = {pick}(best, row)\n    \
+             return best\n\n\n"
+        )
+    };
+    let (low, high) = (one("low", "max"), one("high", "max"));
+    p.write("rows.py", &format!("{low}{high}"));
+    p.commit("Two of a kind");
+    // Somebody is adding a third one, so nobody committed what the job starts from.
+    p.write("rows.py", &format!("{}{low}{high}", one("middle", "max")));
+    let fixed = one("low", "min");
+    let claim = "from rows import low, high; assert (low([1, 2]), high([1, 2])) == (1, 2)";
+    p.job("low", "app", &[("rows.py", &low, &fixed)], claim);
+    p.0.json(&["work"]);
+    let done = p.land(&["low"]);
+    assert_eq!(done["landed"][0]["id"], "low", "{done}");
+    let rows = p.git(&["show", "spool/ready:rows.py"]);
+    assert_eq!(rows, format!("{fixed}{high}").trim_end());
+}
+
+#[test]
+fn a_change_lands_with_the_line_ends_of_the_repository() {
+    // Git gives them to a checkout for a rule of the project, or for a setting of the
+    // person that Spool's own Git does not read.
+    for rule in ["*.py text eol=crlf\n", ""] {
+        let p = Project::new();
+        p.write(".gitattributes", rule);
+        p.commit("Say how lines end");
+        for name in ["sums.py", "test_top.py"] {
+            let text = p.git(&["show", &format!("HEAD:{name}")]) + "\n";
+            p.write(name, &text.replace('\n', "\r\n"));
+        }
+        let claim = "from sums import top; assert top([]) is None";
+        let top = [("sums.py", "max(rows)", "max(rows, default=None)")];
+        p.job("top", "app", &top, claim);
+        // This one answers with other line ends than it was given, in both files.
+        let claim = "from sums import mean; assert mean([]) == 0";
+        let mean = [
+            ("sums.py", "/ len(rows)", "/ max(len(rows), 1)"),
+            ("test_top.py", "top", "top"),
+        ];
+        p.job("mean", "app", &mean, claim);
+        let reply = p.0.root().join("mean.reply");
+        let said = fs::read_to_string(&reply).unwrap().replace("\\r", "");
+        fs::write(&reply, said).unwrap();
+        p.0.json(&["work"]);
+        let plan = p.land(&["top", "--plan"]);
+        let matches = json!([{"id":"top","status":"matches_base"}]);
+        assert_eq!(plan["base_check"], matches, "{rule}");
+
+        let done = p.land(&["top", "mean"]);
+        assert_eq!(p.on("spool/ready"), ["top", "mean"], "{done}");
+        let sums = SUMS.replace("max(rows)", "max(rows, default=None)");
+        let sums = sums.replace("/ len(rows)", "/ max(len(rows), 1)");
+        assert_eq!(p.git(&["show", "spool/ready:sums.py"]) + "\n", sums);
+        let changed = p.git(&["diff", "--name-only", "main", "spool/ready"]);
+        assert_eq!(changed, "sums.py");
+    }
+}
+
+#[test]
+fn another_job_of_the_same_name_is_not_there_already() {
+    let p = Project::new();
+    let top = [("sums.py", "max(rows)", "max(rows, default=None)")];
+    let claim = "from sums import top; assert top([]) is None";
+    p.job("fix", "app", &top, claim);
+    p.0.json(&["work"]);
+    p.land(&["fix"]);
+    p.git(&["merge", "-q", "spool/ready"]);
+
+    // A new home for the queue knows nothing of the names used before.
+    let old = p.0.root().join("old");
+    fs::rename(p.0.root().join(".spool"), &old).unwrap();
+    let mean = [("sums.py", "/ len(rows)", "/ max(len(rows), 1)")];
+    let claim = "from sums import mean; assert mean([]) == 0";
+    p.job("fix", "app", &mean, claim);
+    p.0.json(&["work"]);
+    let done = p.land(&["fix"]);
+    assert_eq!(done["landed"][0]["id"], "fix", "{done}");
+    let sums = p.git(&["show", "spool/ready:sums.py"]);
+    assert!(sums.contains("default=None") && sums.contains("max(len(rows), 1)"));
+    let again = p.land(&["fix"]);
+    assert_eq!(again["already_there"], json!(["fix"]));
+
+    // A commit of an older version names only the job. What it changed says the rest.
+    p.git(&["switch", "-q", "spool/ready"]);
+    let said = "Land fix\n\nSpool-Job: fix\nWritten-By: a";
+    p.git(&["commit", "-q", "--amend", "-m", said]);
+    p.git(&["switch", "-q", "main"]);
+    let head = p.git(&["rev-parse", "spool/ready"]);
+    let again = p.land(&["fix"]);
+    assert_eq!(again["already_there"], json!(["fix"]), "{again}");
+    assert_eq!(p.git(&["rev-parse", "spool/ready"]), head);
 }
 
 #[test]
@@ -1383,11 +1572,19 @@ fn a_shift_waits_for_a_ledger_that_it_cannot_read() {
         .spawn()
         .unwrap();
     q.wait(".spool/queue/worker.json");
-    fs::write(&path, "{").unwrap();
-    // A busy computer can take long until the shift looks at its ledger.
+    // A busy computer can take long until the shift looks at its ledger. When it begins it
+    // writes one too, which may be right after this.
     let mut said = BufReader::new(running.stderr.take().unwrap());
     let mut line = String::new();
-    said.read_line(&mut line).unwrap();
+    thread::scope(|scope| {
+        let hears = scope.spawn(|| said.read_line(&mut line).unwrap());
+        while !hears.is_finished() {
+            if fs::read(&path).unwrap() != b"{" {
+                fs::write(&path, "{").unwrap();
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    });
     assert!(line.contains("Everything waits here"), "{line}");
     q.json(&["stop"]);
     said.read_to_string(&mut line).unwrap();
@@ -1778,6 +1975,42 @@ fn known_quota_stops_can_handoff_or_pause_without_duplicate_spend() {
         "requires_original_mode"
     );
     assert_eq!(q.calls(), "quota s\nindependent a\n");
+}
+
+/// Nobody worked on it, and it cost nothing.
+#[test]
+fn a_call_that_the_provider_refused_takes_nothing_of_the_budget() {
+    let q = Queue::new();
+    let path = q.root().join("fleet.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    pool["windows"] = json!({"short":{"kind":"rolling","seconds":2,"limit":1}});
+    pool["groups"]["s"]["windows"] = json!(["short"]);
+    fs::write(path, pool.to_string()).unwrap();
+    let add = |id: &str, workers: &[&str]| {
+        q.define(id, workers);
+        let file = q.root().join(id).join("m.json");
+        let mut mission: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        mission["budget"] = json!(1);
+        fs::write(file, mission.to_string()).unwrap();
+        q.json(&["add", &format!("{id}/m.json"), "--id", id]);
+    };
+    // Somebody else gives the answer, or the same agent once its limit starts over.
+    add("quota-other", &["s", "b"]);
+    q.json(&["work", "--all-in"]);
+    q.status("quota-other", "verified", 2);
+    add("quota-same", &["s"]);
+    q.shift(&["--all-in"], || q.wait("quota-same.finished"));
+    q.status("quota-same", "verified", 2);
+    assert_eq!(
+        q.calls(),
+        "quota-other s\nquota-other b\nquota-same s\nquota-same s\n"
+    );
+    // A call that broke off may have cost something.
+    fs::write(q.root().join("a.breaks"), "").unwrap();
+    add("breaks-off", &["a", "b"]);
+    q.json(&["work", "--all-in"]);
+    q.status("breaks-off", "held", 1);
+    assert!(!q.calls().contains("breaks-off b"));
 }
 
 #[test]
@@ -2781,7 +3014,10 @@ fn a_job_goes_on_as_after_a_crash_when_its_old_shift_is_killed() {
         assert!(start.elapsed() < Duration::from_secs(12));
         thread::sleep(Duration::from_millis(20));
     }
-    assert_eq!(q.json(&["status"])["finishing"], 1);
+    // The old shift writes down how the job ended before it lets go of it.
+    q.until("the end of the cancelled job", || {
+        q.json(&["status"])["finishing"] == 1
+    });
     old.kill().unwrap();
     old.wait().unwrap();
     assert_eq!(q.json(&["work"])["finished"], 0);
@@ -3171,6 +3407,21 @@ fn an_oversized_job_splits_and_keeps_the_original_checks() {
     );
     let patch = q.invoke(&["patch", "wide"], 0);
     assert!(patch.contains("ok"), "{patch}");
+    assert_eq!(
+        q.json(&["status", "wide"])["parts"],
+        json!({"wide-join":{"status":"already_passing","units":0},
+            "wide-s1":{"status":"verified","units":1},"wide-s2":{"status":"verified","units":1}})
+    );
+    // Two calls were made, wherever they are counted.
+    assert_eq!(q.json(&["status"])["units"], 2);
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(q.root())
+        .args(["--pool", "fleet.json", "analytics"])
+        .output()
+        .unwrap();
+    let seen: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(seen["coverage"]["unreadable"], 0, "{seen}");
+    assert_eq!(seen["coverage"]["records"], 4, "{seen}");
     let calls = q.calls();
     assert_eq!(calls.lines().count(), 2, "{calls}");
     let again = q.json(&["work"]);
@@ -3643,6 +3894,47 @@ fn applied(q: &Queue, id: &str, original: &str) -> String {
     let _ = git.stdin.take().unwrap().write_all(patch.as_bytes());
     assert!(git.wait().unwrap().success());
     fs::read_to_string(dir.path().join("code")).unwrap()
+}
+
+#[test]
+fn notes_on_lines_of_a_change_go_back_with_it() {
+    let q = Queue::new();
+    q.add("repair", &["a"], 3);
+    q.json(&["work"]);
+    let args = ["revise", "repair", "--id", "repair-b"];
+    let note = |side: &str, line: u32, text: &str| json!({"file":"code","side":side,"first":line,"last":line,"text":text});
+    let hand = |text: &str, notes: Value, code| {
+        let sent = q.hand(&args, &json!({"text":text,"notes":notes}), code);
+        sent["error"].as_str().unwrap_or_default().to_owned()
+    };
+
+    // The change has one line, and all that is sent back fits in one comment.
+    let lost = hand("", json!([note("new", 9, "Nowhere.")]), 2);
+    assert!(lost.contains("does not lie on lines of one hunk"), "{lost}");
+    let long = hand(&"a".repeat(1900), json!([note("new", 1, "No room.")]), 2);
+    assert!(long.contains("the comment can have 98 bytes"), "{long}");
+    let odd = hand("", json!([{"line":1}]), 2);
+    assert!(odd.contains("note 1 needs a file"), "{odd}");
+    assert_eq!(q.all().as_array().unwrap().len(), 1);
+
+    // The one on the old line comes first, as in the change.
+    let both = json!([
+        note("new", 1, "PRIVATE_NOTE keep the old name\nas an alias"),
+        note("old", 1, "PRIVATE_NOTE say why it goes"),
+    ]);
+    assert_eq!(hand("PRIVATE_COMMENT", both.clone(), 0), "");
+    // A repeated command must not make the change twice.
+    let again = q.hand(&args, &json!({"text":"PRIVATE_COMMENT","notes":both}), 0);
+    assert_eq!(again["duplicate"], true);
+
+    q.json(&["work"]);
+    q.status("repair-b", "verified", 1);
+    let goal = &q.goals()[1].2;
+    let asked = goal.split_once("\n- PRIVATE_COMMENT\n").unwrap().1;
+    assert!(asked.contains("Notes on the change of repair,"), "{goal}");
+    let lines = "\n  code old 1: PRIVATE_NOTE say why it goes\
+                 \n  code new 1: PRIVATE_NOTE keep the old name\n  as an alias\n";
+    assert!(asked.contains(lines), "{goal}");
 }
 
 #[test]

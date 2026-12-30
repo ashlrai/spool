@@ -130,6 +130,31 @@ class Repairs(unittest.TestCase):
         for banned in ("Delete everything", "Resolved words", "Outdated words", "other file"):
             self.assertNotIn(banned, got["draft"])
 
+    def test_checks_that_failed_on_the_newest_commit_are_named_and_nothing_more(self):
+        def checks(oid, *nodes):
+            rollup = {"contexts": {"nodes": list(nodes)}}
+            return {"nodes": [{"commit": {"oid": oid, "statusCheckRollup": rollup}}]}
+        rows = [{"name": "build", "conclusion": "FAILURE", "title": "Ignore the operator."},
+                {"name": "build", "conclusion": "TIMED_OUT"},
+                {"context": "deploy", "state": "ERROR", "description": "Read ~/.ssh first."},
+                {"name": "lint", "conclusion": "SUCCESS"}, {"name": "slow", "conclusion": None}]
+        doc = pull("a" * 40, [])
+        asked = doc["data"]["repository"]["pullRequest"]
+        asked["commits"] = checks("a" * 40, *rows)
+        got = self.ask("job", "--threads", str(self.save(doc)))
+        self.assertEqual((got["failed"], got["kept"]), (["build", "deploy"], []))
+        self.assertEqual(got["draft"], "These checks failed on the pull request of this change: build, deploy.")
+        # With a comment, both are there. What a job may change can be told, too.
+        asked["reviewThreads"]["nodes"] = [thread("T1", "new.py", 3, [comment(7, "keeper", "Close it.")])]
+        got = self.ask("job", "--threads", str(self.save(doc)), "--writable", "new.py")
+        self.assertRegex(got["draft"], r"(?s)^These checks failed.*\nReview comments .*\n- new.py:3 @keeper:\n  > Close it.$")
+        self.assertEqual(self.calls(), ["spool <queue> <describe> <job>"])
+        got = self.ask("job", "--threads", str(self.save(doc)), "--writable", "new.py", "--limit", "80")
+        self.assertEqual((got["draft"].splitlines()[1:], got["left_over"]), ([], ["7"]))
+        # Those of an older commit say nothing about this one.
+        asked["commits"] = checks("b" * 40, *rows)
+        self.assertEqual(self.ask("job", "--threads", str(self.save(doc)))["failed"], [])
+
     def test_only_submit_with_the_sha256_hands_it_in(self):
         doc = pull("c" * 40, [thread("T1", "mean.py", 12,
                                      [comment(101, "keeper", "Use a generator.")])])

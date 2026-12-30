@@ -623,8 +623,8 @@ Spool puts [a fence](../adapters/fence.py) of its own around them:
 - The fence needs `sandbox-exec`, which every Mac has, or
   [bubblewrap](https://github.com/containers/bubblewrap) on Linux. Without it the agent does
   not start, and [`--probe`](#check-one-worker) says `unavailable`.
-- On Linux, `/tmp` and `/run/user` are empty for it, because other programs keep their
-  sockets there.
+- On Linux, `/tmp`, `/run/user`, `~/.docker/desktop` and `~/.docker/run` are empty for it,
+  because other programs keep their sockets there.
 - macOS starts no sandbox inside another. If the agent uses one, turn it off, such as with
   `cursor-agent --sandbox disabled`.
 - Spool gives it no connectors and says no when it asks to use one. What you set up in the

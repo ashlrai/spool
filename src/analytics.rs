@@ -52,6 +52,8 @@ pub struct Options {
 struct Receipt {
     id: String,
     pool_sha256: String,
+    #[serde(default)]
+    action: String,
     status: String,
     units: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -377,10 +379,8 @@ impl Receipt {
                     }
                 }
                 "check" => {
-                    let (index, step) = writer.take().context("unbound check")?;
-                    ensure!(step == d.step);
-                    let call = &mut calls[index];
-                    call.check = Some(d.clone());
+                    // Nobody wrote a job that was put together from smaller ones.
+                    let whole = self.action == "split" && calls.is_empty();
                     verified = d.passed.context("invalid check")?;
                     if verified {
                         ensure!(
@@ -388,7 +388,13 @@ impl Receipt {
                                 && d.snapshot_sha256.as_deref().is_some_and(digest)
                                 && d.snapshot_sha256 == self.candidate_sha256
                         );
-                        call.verified = true;
+                    }
+                    if !whole {
+                        let (index, step) = writer.take().context("unbound check")?;
+                        ensure!(step == d.step);
+                        let call = &mut calls[index];
+                        call.check = Some(d.clone());
+                        call.verified |= verified;
                     }
                 }
                 _ => {}

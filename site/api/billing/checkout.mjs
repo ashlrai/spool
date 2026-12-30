@@ -1,4 +1,4 @@
-import { fail, json, origin, readJson } from '../../lib/cloud.mjs'
+import { fail, json, origin, readJson, sha256 } from '../../lib/cloud.mjs'
 import { currentSession, pricingOf, readEntitlement, requireCsrf, subscribed } from '../../lib/account.mjs'
 import { guard, runtime } from '../../lib/runtime.mjs'
 import { stripeForm } from '../../lib/stripe.mjs'
@@ -16,6 +16,13 @@ export function handler(options = {}) {
     if (!current) return fail('Sign in required', 401)
     const csrf = requireCsrf(request, current.session, body.value)
     if (csrf) return csrf
+    const requestId = body.value.client_request_id
+    if (requestId !== undefined && (typeof requestId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(requestId))) {
+      return fail('Invalid request', 400)
+    }
+    const headers = requestId === undefined ? undefined
+      // A retry of one request reuses one Checkout session: the key names user and request, not what is bought.
+      : { 'Idempotency-Key': 'checkout-' + sha256(JSON.stringify([current.user.user_id, requestId])) }
     const pricing = pricingOf({ env: ctx.env, pricing: options.pricing, read: options.read })
     const planId = typeof body.value.plan === 'string' ? body.value.plan : ''
     const plan = pricing?.plans.find(item => item.id === planId)
@@ -31,6 +38,14 @@ export function handler(options = {}) {
     if (subscribed(entitlement.stripeSubscriptionId, entitlement.status)) {
       return json({ error: 'You have a plan already. Change it under Manage billing.', manage: true }, 409)
     }
+    // What is linked stays and counts, so a plan must have room for all of it before Stripe is asked.
+    const linked = (await ctx.store.factories(current.user.user_id)).length
+    const limit = plan.quotas?.factories
+    if (Number.isInteger(limit) && linked > limit) {
+      const fits = item => item.checkout !== false
+        && (!Number.isInteger(item.quotas?.factories) || item.quotas.factories >= linked)
+      return json({ error: 'plan_factory_limit', limit, linked, suggestion: pricing.plans.find(fits)?.id ?? null }, 409)
+    }
     try {
       const session = await stripeForm(ctx.fetcher, ctx.env.STRIPE_SECRET_KEY, '/v1/checkout/sessions', {
         mode: 'subscription',
@@ -42,14 +57,17 @@ export function handler(options = {}) {
           price, quantity: seats,
           adjustable_quantity: plan.perSeat ? { enabled: true, minimum: plan.minSeats, maximum: mostSeats } : undefined,
         }],
-        metadata: { user_id: current.user.user_id, plan_id: plan.id },
-        subscription_data: { metadata: { user_id: current.user.user_id, plan_id: plan.id } },
-      })
+        metadata: { user_id: current.user.user_id, plan_id: plan.id, interval },
+        subscription_data: { metadata: { user_id: current.user.user_id, plan_id: plan.id, interval } },
+      }, headers)
       if (typeof session.url !== 'string' || !session.url.startsWith('https://checkout.stripe.com/')) {
         return fail('Checkout is unavailable', 503)
       }
       return json({ url: session.url })
-    } catch { return fail('Checkout is unavailable', 503) }
+    } catch (error) {
+      if (error?.code === 'idempotency_conflict') return fail('checkout_request_conflict', 409)
+      return fail('Checkout is unavailable', 503)
+    }
   }
 }
 export const POST = handler()

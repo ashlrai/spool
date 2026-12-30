@@ -2868,23 +2868,36 @@ def end_children(args):
             time.sleep(0.05)
 
 
+NOTE = "Spool made this folder for one program and removes it afterwards.\n"
+
+
 @contextmanager
 def workplace(project):
     """A folder for one call. A killed call leaves it, and storage.py finds it by
     this note and a lock that nobody holds."""
     # Agents' sandboxes let them write below /tmp on every system.
     below = os.path.realpath(tempfile.gettempdir()).startswith(os.path.realpath("/tmp") + os.sep)
-    with tempfile.TemporaryDirectory(prefix="spool-", dir="/tmp" if project and not below else None) as tmp:
-        room = Path(tmp) / "t"
+    place = tempfile.TemporaryDirectory(prefix="spool-", dir="/tmp" if project and not below else None)
+    try:
+        room = Path(place.name) / "t"
         room.mkdir()
-        with open(Path(tmp) / "lock", "w") as lock:
+        with open(Path(place.name) / "lock", "w") as lock:
             if not WINDOWS:
                 import fcntl
 
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                lock.write("Spool made this folder for one program and removes it afterwards.\n")
+                lock.write(NOTE)
                 lock.flush()
             yield room
+    finally:
+        try:
+            place.cleanup()
+        except OSError:
+            # Something that the agent started still writes there. That is no reason to
+            # lose a finished answer, so the rest goes the way of a killed call.
+            shutil.rmtree(place.name, ignore_errors=True)
+            with suppress(OSError):
+                (Path(place.name) / "lock").write_text(NOTE)
 
 
 def answer(args, request, task):

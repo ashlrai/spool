@@ -25,11 +25,18 @@ use std::{
 
 const FOLDER: &str = "newest";
 /// What the program is made of. A change to anything else needs no new one.
-const PARTS: [&str; 4] = ["src", "adapters", "Cargo.toml", "Cargo.lock"];
+const PARTS: [&str; 6] = [
+    "src",
+    "adapters",
+    "Cargo.toml",
+    "Cargo.lock",
+    "release/install.py",
+    "release/source_build.py",
+];
 const HOUR: u64 = 3600;
 /// The first half hour goes to calls that begin again, and the hour after it counts.
 const PROOF: u64 = HOUR + HOUR / 2;
-/// How soon it looks again while the checks of all new commits still run.
+/// How soon to look again if no commit is green or a build or trial fails.
 const SOON: u64 = 600;
 const BUILD_MS: u64 = 3_600_000;
 const COMMAND_MS: u64 = 120_000;
@@ -504,18 +511,20 @@ pub(super) fn step(p: &Round, watch: &mut Watch) -> Result<()> {
         return Ok(());
     };
     look(p.pool, state)?;
+    let every = switch.every_hours * HOUR;
+    // Move the last look back so at most SOON seconds remain.
+    let soon = || now().saturating_sub(every.saturating_sub(SOON));
     if let Some((commit, run)) = watch.0.take_if(|(_, run)| run.is_finished()) {
         let built = run.join().unwrap_or_else(|_| Err(anyhow!("it broke off")));
         let (own, before) = (own()?, Hour::now(p.pool, state)?);
         return change(state, |record| {
             record.id = name.into();
-            record.looked = now();
+            record.looked = if built.is_err() { soon() } else { now() };
             record.built(built, commit, own, before);
         });
     }
     let record = load(state);
     let open = matches!(record.stage, Stage::Rest | Stage::Kept | Stage::Back);
-    let every = switch.every_hours * HOUR;
     // On Windows no shift makes a pause.
     let off = cfg!(windows) || upkeep::off();
     if watch.0.is_some() || !open || off || record.looked + every > now() {
@@ -533,9 +542,7 @@ pub(super) fn step(p: &Round, watch: &mut Watch) -> Result<()> {
     hub.fetch_target()?;
     let new = |commit: &str| commit != runs && !record.bad.contains(commit);
     let Some(commit) = hub.green(new)? else {
-        return change(state, |record| {
-            record.looked = (now() + SOON).saturating_sub(every)
-        });
+        return change(state, |record| record.looked = soon());
     };
     if !runs.is_empty() {
         let compare = ["diff", "--quiet", runs, &commit, "--"];
