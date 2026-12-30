@@ -482,6 +482,11 @@ class VaultTests(unittest.TestCase):
             self.assertEqual((reply.status, b"Transfer-Encoding" in reply.read()), (400, True))
         self.assertFalse(self.mark.exists())
 
+    def test_an_upload_with_only_identity_transfer_encoding_is_refused(self):
+        reply = self.ask(method="POST", body=b"work", Transfer_Encoding="identity", Authorization=TICKET)
+        self.assertEqual((reply.status, b"Transfer-Encoding" in reply.read()), (400, True))
+        self.assertFalse(self.mark.exists())
+
     def test_a_blank_transfer_encoding_header_is_refused(self):
         with socket.create_connection(("127.0.0.1", self.door.server_address[1]), 10) as conn:
             req = (

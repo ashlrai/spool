@@ -385,7 +385,7 @@ class Door(BaseHTTPRequestHandler):
             (transfer and not codings)
             or any(n not in ("identity", "chunked") for n in codings)
             or codings.count("chunked") > 1
-            or ("chunked" in codings and codings[-1] != "chunked")
+            or (codings and codings[-1] != "chunked")
         ):
             raise Refused(400, "the Transfer-Encoding header is not valid")
         chunked = "chunked" in codings
