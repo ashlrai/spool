@@ -453,6 +453,28 @@ fn scan_records<T: Send>(
     (rows, unreadable, truncated)
 }
 
+/// Each try of the agents who wrote in one run, the first one first, and whether its check
+/// passed. Nobody knows that where a call brought no change to check.
+pub(crate) fn tries(dir: &Path) -> Vec<Value> {
+    let read = |dir: &Path, record: Record, live: bool| {
+        let (calls, marks) = calls(&record, dir, live);
+        let writers = calls.into_iter().filter(|call| call.role == "writer");
+        let row = |call: Call| {
+            let checked =
+                |mark: &&Mark| mark.step == call.step && ["passed", "failed"].contains(&mark.kind);
+            let checked = marks
+                .iter()
+                .find(checked)
+                .filter(|_| call.outcome == "replied");
+            json!({"worker":call.worker, "at":call.end.unwrap_or(call.start), "outcome":call.outcome,
+                "passed":checked.map(|mark| mark.kind == "passed"), "why":call.why})
+        };
+        writers.map(row).collect::<Vec<_>>()
+    };
+    let (rows, ..) = scan_dirs(&[dir.to_owned()], 0, 1, read);
+    rows.into_iter().flatten().collect()
+}
+
 pub fn run(state: &Path, options: &Options) -> Result<Value> {
     let as_of = now();
     let since = as_of.saturating_sub(u64::from(options.minutes) * 60);

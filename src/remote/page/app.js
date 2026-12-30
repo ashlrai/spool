@@ -700,14 +700,16 @@ function shift(e) {
 function shipping() {
   const loop = data.improve
   if (!loop) return
-  const { last, waits, paused } = loop, url = webLink(loop.url ?? '')
+  // Without GitHub it keeps its changes on a branch of its own.
+  const { last, waits = [], landed, paused } = loop, url = webLink(loop.url ?? '')
   const part = (title, note, all) => h('div', { key: title }, h('h3', title + ' ', h('span', note)),
     h('ul', all.slice(0, 3).map(text => h('li', text))), all.length > 3 && h('p', 'And ' + (all.length - 3) + ' more'))
   const bad = loop.stage === 'failing' ? 'A check failed on GitHub. ' + (paused ? 'The fix waits until you continue.' : 'The next change has to fix it.') :
     loop.stage === 'closed' ? 'The pull request was closed. The next change opens a new one.' :
     loop.trouble && (loop.releasing ? 'The release' : 'The last step') + ' failed. Run spool improve status on your computer to see why.'
   const doing = !loop.running ? 'The loop is not running. Start it on your computer.' : paused ? 'Paused. What was accepted still goes out.' :
-    loop.releasing ? 'The release is running.' : loop.stage === 'checking' ? 'Checks are running on GitHub.' : !waits.length && 'Nothing waits to go out.'
+    landed != null ? count(landed, 'change') + ' so far, on a branch of its own.' :
+    loop.releasing ? 'The release is running.' : loop.queued ? 'It waits in GitHub’s merge queue.' : loop.stage === 'checking' ? 'Checks are running on GitHub.' : !waits.length && 'Nothing waits to go out.'
   return h('section', { key: 'ship' }, h('h2', 'Improving'), h('div.panel.ship',
     last && part(last.released ? 'Released last' : 'Merged last', ago(last.at), last.titles),
     waits.length > 0 && part('Waiting', waits.length, waits),
@@ -798,6 +800,9 @@ function composer(id, name, label, hint) {
   write(localStorage.getItem(draft) ?? '')
   return { box, button, write, node: h('div.compose', box, button) }
 }
+// Each try at a job, and what its check said.
+const tried = t => t.passed ? 'Its check passed' : t.passed === false ? 'Its check failed' : t.outcome === 'working' ? 'At work' :
+  t.outcome === 'replied' ? 'It gave no change to check' : 'It gave no answer' + (t.why ? ': ' + t.why.replace(/\.$/, '') : '')
 const noteState = { waiting: 'Waiting for the next agent call', too_large: 'Too large for this agent', unread: 'The job ended before any agent read it' }
 function job(e, id) {
   const about = h('div.job'), more = h('div.job'), note = composer(id, 'Send note', 'Note to this job’s agents', 'Tell the agents something…')
@@ -814,6 +819,7 @@ function job(e, id) {
       row?.cancels && h('p.soft', 'It is canceled once its agent has ended.'),
       leftOff && !row.cancels && h('p.soft', leftOff + (data.queue.consumer_active ? '. The queue goes on' : '. Start work to go on') + ' with this job' + (row.until > now() ? ' in ' + duration(row.until - now()) + ' at the latest.' : '.')),
       found ? [h('p.goal', found.goal), h('p.soft', count(found.files, 'file') + ' in scope')] : h('p.soft', words),
+      found?.tries.length > 0 && h('ul.notes', { 'aria-label': 'Tries' }, found.tries.map(t => h('li', h('p', tried(t) + '.'), h('small', workerName(t.worker) + ', ' + ago(t.at))))),
       notes.length > 0 && h('ul.notes', notes.map(n => h('li', h('p', n.text),
         h('small', n.state === 'sent' ? 'Read by ' + [...new Set(n.recipients.map(r => workerName(r.worker)))].join(', ') : noteState[n.state])))))
     put(more,

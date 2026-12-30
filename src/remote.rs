@@ -15,7 +15,7 @@ use crate::{
     queue::{self, improve},
     show::{self, pick},
     spec::{self, Pool, identifier},
-    store::{held, lock, now, save},
+    store::{held, lock, now, run_dir, save},
     transport,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -1104,7 +1104,8 @@ impl Server {
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|j| queue::of_pool(j, &report["pool_sha256"]))
+            // An edit of the pool undoes nothing that ended before it.
+            .filter(|j| queue::finished(j) || queue::of_pool(j, &report["pool_sha256"]))
             .map(|j| {
                 pick(
                     j,
@@ -1175,23 +1176,29 @@ impl Server {
             row["failed"] = json!(machine["scan_failed"] == true);
             (host, row)
         });
-        // A damaged record of the loop is missing too. Without `waits` it
-        // keeps its changes to itself.
+        // A damaged record of the loop is missing too. Without `waits` it keeps its
+        // changes to itself, and then only one that runs or pauses has news.
         let status = improve::Action::Status {
             id: LOOP.into(),
             all: true,
         };
         let all = improve::run(&pool, &self.state, status).unwrap_or_default();
         let ship = &all["delivery"];
-        let shipping = ship["waits"].is_array().then(|| {
-            let mut row = pick(ship, &["stage", "number", "url", "waits", "last"]);
-            row["paused"] = all["paused"].clone();
-            row["running"] = all["running"].clone();
-            row["releasing"] = json!(ship["then"].is_string());
-            // The reason can name private paths. A phone hears that there is one.
-            row["trouble"] = json!(ship["why"].is_string());
-            row
-        });
+        let ships = ship["waits"].is_array();
+        let shipping =
+            (ships || [&all["running"], &all["paused"]].contains(&&json!(true))).then(|| {
+                let mut row = match ships {
+                    true => pick(ship, &["stage", "number", "url", "waits", "last", "queued"]),
+                    false => pick(&all, &["landed"]),
+                };
+                row["paused"] = all["paused"].clone();
+                row["running"] = all["running"].clone();
+                row["releasing"] = json!(ship["then"].is_string());
+                // The reason can name private paths. A phone hears that there is one.
+                // What it only waits for is none.
+                row["trouble"] = json!([&ship["stuck"], &ship["fails"]].contains(&&json!(true)));
+                row
+            });
         let (name, elsewhere) = factories::beside(&self.pool);
         let mut totals = pick(
             queue,
@@ -1240,7 +1247,8 @@ impl Server {
             }
         }
         let files = about["files"].as_array().map_or(0, Vec::len);
-        Ok(json!({"id":id, "goal":about["goal"], "files":files, "notes":notes}))
+        let tries = activity::tries(&run_dir(&self.state, &format!("q-{id}"))?);
+        Ok(json!({"id":id, "goal":about["goal"], "files":files, "notes":notes, "tries":tries}))
     }
 
     fn note(&self, id: String, text: String, device: &Device) -> Result<Value> {
