@@ -572,7 +572,7 @@ print(json.dumps(%r))
         data = {"rate_limits": {"five_hour": {"used_percentage": 0, "resets_at": RESET}}}
         # Pad inside the object so stripping the newline would copy all 64 KiB.
         raw = Snapshot(json.dumps(data).encode()[:-1].ljust(65535) + b"}\n")
-        stdin = Mock()
+        stdin = Mock(isatty=Mock(return_value=False))
         stdin.buffer.read.return_value = raw
         decode = Mock(return_value=data)
         with _DIRECT, patch.multiple(sys, argv=[str(FILTER), *CLAUDE], stdin=stdin), patch.multiple(
@@ -592,6 +592,13 @@ print(json.dumps(%r))
             with self.assertRaises(usage.Reason) as stopped:
                 usage.main()
         self.assertEqual(str(stopped.exception), why)
+        terminal = Mock(isatty=Mock(return_value=True))
+        terminal.buffer.read.return_value = b"{}"
+        with _DIRECT, patch.multiple(sys, argv=[str(FILTER), *CLAUDE], stdin=terminal):
+            with self.assertRaises(usage.Reason) as stopped:
+                usage.main()
+        self.assertEqual(str(stopped.exception), why)
+        terminal.buffer.read.assert_not_called()
 
     def test_fetching_claude_or_antigravity_says_to_pipe_a_snapshot(self):
         why = ("--fetch works only with codex, agy or muse. Feed this provider's snapshot "
@@ -1744,7 +1751,7 @@ print(json.dumps(%r))
         for i in range(64):
             argv.extend(("--map", f"b{i}=w{i}"))
             quota[f"b{i}"] = {"remaining_fraction": i % 2, "reset_time": STAMP}
-        stdin = Mock(buffer=io.BytesIO(json.dumps({"quota": quota}).encode()))
+        stdin = Mock(buffer=io.BytesIO(json.dumps({"quota": quota}).encode()), isatty=Mock(return_value=False))
         emit = Mock()
         with _DIRECT, patch.multiple(usage, Parser=Parser, emit=emit), patch.object(
             sys, "stdin", stdin
@@ -1764,7 +1771,7 @@ print(json.dumps(%r))
                 parsers.append(self)
 
         data = {"quota": {"a": {"remaining_fraction": 1, "reset_time": STAMP}}}
-        stdin = Mock(buffer=io.BytesIO(json.dumps(data).encode()))
+        stdin = Mock(buffer=io.BytesIO(json.dumps(data).encode()), isatty=Mock(return_value=False))
         with _DIRECT, patch.multiple(usage, Parser=Parser, emit=Mock()), patch.multiple(
             sys, argv=[str(FILTER), "antigravity", "--map", "a=x"], stdin=stdin
         ):
