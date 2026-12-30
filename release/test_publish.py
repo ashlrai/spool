@@ -241,7 +241,7 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(self.run_all()[3], f"v{self.now}")
         # The checks of a merge end with the next merge that waits. Those of a commit "Spool v…" do not.
         self.assertEqual(self.runs[0]["head_sha"], NEXT)
-        self.assertEqual([d.split("\n")[0] for d in self.did if "-m Spool v" in d],
+        self.assertEqual([d.split("\n")[0] for d in self.did if f"-m Spool v{self.now}\n" in d],
                          [f"git commit --quiet --only --allow-empty -m Spool v{self.now}"])
 
     def test_a_commit_of_a_release_without_changes_leaves_alone_what_is_staged(self):
@@ -678,7 +678,7 @@ class PublishTests(unittest.TestCase):
         self.head = OLD
         self.assertEqual(self.run_all()[3], f"v{self.now}")
         self.assertEqual(self.local_tags, {})
-        self.assertEqual(self.tags, {f"v{self.now}": OLD})
+        self.assertEqual(self.tags, {f"v{self.now}": NEXT})
 
     def test_a_tag_that_another_run_pushed_meanwhile_is_not_replaced(self):
         tag = f"v{self.now}"

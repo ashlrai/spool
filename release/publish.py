@@ -615,7 +615,6 @@ def publish(given, every=0, at_once=False):
                 return say(why)
         # The message keeps what each point rests on. What came in while an agent wrote is left to the next entry.
         head = commit(f"Spool {tag}\n\n{text}\n\nChanges-Until: {head}", (*VERSIONED, WORKERS, CHANGELOG), lambda: state(tag, text))
-    say(f"Releasing {tag} from {head[:12]}")
     if not release and not active:
         run("git", "fetch", "--quiet", "origin", "main", timeout=300)
         if run("git", "rev-parse", "origin/main") != head:
@@ -625,6 +624,7 @@ def publish(given, every=0, at_once=False):
             # The name keeps the checks of this commit apart, as .github/workflows/ci.yml says.
             # Those of any other one end once two more commits are on main, and the release with them.
             head = commit(f"Spool {tag}\n\nBuilt from here. Nothing else changed.", (), lambda: None)
+    say(f"Releasing {tag} from {head[:12]}")
     if not at and run("git", "tag", "--list", tag):
         # An old publisher may have stopped before pushing. Its local ref would
         # prevent the next fetch from receiving the public tag, even for a resumed draft.
