@@ -27,7 +27,12 @@ impl Queue<'_> {
             .iter()
             .cloned()
             .collect();
-        ids.iter().any(|id| busy(self, id).unwrap_or(false))
+        !self.unrouted().is_empty() || ids.iter().any(|id| busy(self, id).unwrap_or(false))
+    }
+
+    /// Last jobs that no route can hold, and whose checks nobody ran yet.
+    pub(super) fn unrouted(&self) -> std::sync::MutexGuard<'_, BTreeSet<String>> {
+        self.unrouted.lock().expect("last jobs without a route")
     }
 }
 
@@ -41,7 +46,6 @@ struct Cx<'a> {
     queue: &'a Queue<'a>,
     pool: &'a Pool,
     permissions: &'a Permissions,
-    learn: bool,
     live: bool,
 }
 
@@ -87,28 +91,108 @@ fn parent(queue: &Queue, last: &str) -> Option<String> {
     own.cloned()
 }
 
+/// The smaller jobs are only for the job they came from. So they are cancelled and tried again
+/// together with it. Says for each what became of it. Somebody has to hold the edit lock.
+pub(super) fn control(queue: &Queue, id: &str, retry: bool) -> Result<Map<Value>> {
+    let mut told = Map::new();
+    let Ok(plan) = read::<Plan>(&queue.path(id).join(PLAN)) else {
+        return Ok(told);
+    };
+    for part in plan.children.into_iter().chain([plan.join]) {
+        if !queue.has_job(&part)? {
+            continue;
+        }
+        let now = queue.get(&part)?;
+        let meant = if retry {
+            now.status == Status::Cancelled && can_return(queue.state, &part)
+        } else {
+            now.open()
+        };
+        if meant {
+            let now = match queue.control_one(&part, retry) {
+                Ok(mut now) if now["cancels"].is_string() => now["cancels"].take(),
+                Ok(mut now) => now["status"].take(),
+                Err(why) => json!(why.to_string()),
+            };
+            told.insert(part, now);
+        }
+    }
+    Ok(told)
+}
+
 /// Keep a split parent off the dispatch path. Finish it when the last job has
 /// run the original checks.
 pub(super) fn watch(
     queue: &Queue,
     pool: &Pool,
-    permissions: &Permissions,
-    learn: bool,
+    (permissions, learn): (&Permissions, bool),
     entry: &Entry,
-    binding: &str,
 ) -> Result<bool> {
     if !marked(entry) || !queue.path(&entry.id).join(PLAN).is_file() {
         return Ok(false);
     }
+    let binding = work::job_binding(entry, permissions, learn)?;
     let cx = Cx {
         queue,
         pool,
         permissions,
-        learn,
         live: permissions.live,
     };
-    advance(&cx, entry, binding)?;
+    if let Err(error) = advance(&cx, entry, &binding) {
+        // It concerns only this job. The others go on.
+        hold(queue, entry, &error)?;
+    }
     Ok(true)
+}
+
+fn hold(queue: &Queue, entry: &Entry, error: &anyhow::Error) -> Result<()> {
+    let why = improve::line(&format!("{error:#}"), 600);
+    queue.defer(entry, Status::Held, "execution_error", Some(why))?;
+    Ok(())
+}
+
+/// Runs the original checks for a last job that no route can hold. If they pass, nobody has to
+/// write anything any more. This takes as long as the checks do, so it needs a thread of its own.
+pub(super) fn check_without_route(
+    queue: &Queue,
+    pool: &Pool,
+    permissions: &Permissions,
+    id: &str,
+) -> Result<()> {
+    let join = queue.get(id)?;
+    let passed = || -> Result<bool> {
+        let snapshot = queue.frozen(&join)?;
+        let engine = Engine {
+            state: queue.state,
+            pool,
+            permissions,
+            mission: &snapshot.mission,
+            files: Default::default(),
+            verifier: snapshot.mission.verifier(&queue.path(id))?,
+            plans: Default::default(),
+        };
+        Ok(engine.assess(&snapshot.files)?.passed)
+    };
+    match passed() {
+        Ok(true) => {
+            let mut next = join.clone();
+            next.set(Status::AlreadyPassing, None);
+            next.why = None;
+            queue.replace(&join, &next, None, None)?;
+        }
+        Ok(false) => {
+            let Some(split) = parent(queue, id) else {
+                return Ok(());
+            };
+            let split = queue.get(&split)?;
+            let mut next = split.clone();
+            let why = split.why.as_deref().unwrap_or_default();
+            next.why = Some(format!("{why}\n{STUCK}"));
+            queue.replace(&split, &next, None, None)?;
+        }
+        Err(error) => hold(queue, &join, &error)?,
+    }
+    Ok(())
 }
 
 /// Split only the typed size block. Indivisible input stays blocked.
@@ -124,7 +208,6 @@ pub(super) fn begin(
         queue,
         pool,
         permissions,
-        learn: false,
         live: permissions.live,
     };
     if crate::engine::compact_input_size(why).is_none() {
@@ -152,9 +235,7 @@ pub(super) fn begin(
         let split = queue.get(&id)?;
         let why = split.why.as_deref().unwrap_or_default();
         if !split.status.finished() && !why.ends_with(STUCK) {
-            let mut next = split.clone();
-            next.why = Some(format!("{why}\n{STUCK}"));
-            queue.replace(&split, &next, None, None)?;
+            queue.unrouted().insert(entry.id.clone());
         }
         return Ok(false);
     }
@@ -219,6 +300,8 @@ fn fail(queue: &Queue, parent: &Entry, why: &str) -> Result<()> {
         return Ok(());
     }
     queue.defer(parent, Status::Failed, "split_failed", Some(why.into()))?;
+    let _lock = queue.edit()?;
+    control(queue, &parent.id, false)?;
     Ok(())
 }
 
@@ -229,26 +312,17 @@ fn finish(cx: &Cx, parent: &Entry, plan: &Plan, binding: &str, units: u64) -> Re
     }
     let snapshot = queue.frozen(parent)?;
     let after = combined(queue, parent, plan)?;
-    ensure!(after != snapshot.files, "split left the original files");
-    let engine = Engine {
-        state: queue.state,
-        pool: cx.pool,
-        permissions: cx.permissions,
-        mission: &snapshot.mission,
-        files: snapshot.files.clone(),
-        verifier: snapshot.mission.verifier(&queue.path(&parent.id))?,
-        plans: Default::default(),
-    };
-    // Believe the original checks on the combined files, never a child's word.
-    ensure!(
-        engine.assess(&after)?.passed,
-        "combined result failed the original checks"
-    );
+    if after == snapshot.files {
+        return fail(queue, parent, "the smaller jobs changed nothing together");
+    }
+    // The last job has run the original checks on these very files, so they are not run again.
     let sha = hash(&after)?;
     let dir = run_dir(queue.state, &parent.run)?;
     fs::create_dir_all(&dir)?;
     let _guard = lock_run(&dir)?;
-    if !dir.join("record.json").is_file() {
+    // One that ends early, as a shift that was killed leaves it, is written again.
+    let whole = |rec: Record| rec.events.last().is_some_and(|e| e["event"] == "check");
+    if !read(&dir.join("record.json")).is_ok_and(whole) {
         let mut rec = Record {
             batch_sha256: Some(binding.into()),
             id: parent.run.clone(),
@@ -265,16 +339,15 @@ fn finish(cx: &Cx, parent: &Entry, plan: &Plan, binding: &str, units: u64) -> Re
             hint_ids: Default::default(),
             looked: Default::default(),
         };
-        rec.event(
-            &dir,
+        // Saved with the last event alone, so nobody finds it without the files.
+        rec.note(
             "plan",
             json!({"action":"split","why":"smaller jobs with the same checks"}),
-        )?;
-        rec.event(
-            &dir,
+        );
+        rec.note(
             "baseline",
             json!({"passed":false,"snapshot_sha256":hash(&snapshot.files)?}),
-        )?;
+        );
         let mut edits = Map::new();
         for name in &snapshot.mission.writable {
             if snapshot.files.get(name) != after.get(name) {
@@ -302,8 +375,6 @@ fn finish(cx: &Cx, parent: &Entry, plan: &Plan, binding: &str, units: u64) -> Re
             "check",
             json!({"step":1,"passed":true,"changed":true,"snapshot_sha256":sha}),
         )?;
-        rec.status = "verified".into();
-        save(&dir.join("record.json"), &rec)?;
     }
     let join = queue.get(&plan.join)?;
     let mut next = parent.clone();
@@ -315,7 +386,6 @@ fn finish(cx: &Cx, parent: &Entry, plan: &Plan, binding: &str, units: u64) -> Re
     next.writer = join.writer;
     next.why = None;
     queue.replace(parent, &next, None, None)?;
-    let _ = cx.learn;
     Ok(())
 }
 

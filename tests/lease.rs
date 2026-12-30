@@ -1,7 +1,10 @@
 //! The writer lease moves only after the holder is offline, and a stale epoch
 //! cannot start a job. The clock is made up.
 use serde_json::Value;
-use std::{fs, process::Command};
+use std::{
+    fs,
+    process::{Command, Stdio},
+};
 
 const SPOOL: &str = env!("CARGO_BIN_EXE_spool");
 
@@ -109,4 +112,44 @@ fn handback_waits_for_a_checkpoint_then_the_laptop_claims_the_next_epoch() {
     let back = factory.lease(1_031, &["handback", "--host", "laptop"]);
     assert_eq!(back["holder"], "laptop");
     assert_eq!(back["epoch"], 3);
+}
+
+/// The same moment for all of them, as when a shift and a second one start together.
+fn at_once(factory: &Factory, jobs: &[String]) -> usize {
+    let start = |job: &String| {
+        Command::new(SPOOL)
+            .arg("--pool")
+            .arg(factory.0.path().join("pool.json"))
+            .args(["--json", "lease", "--at", "1001", "dispatch"])
+            .args(["--host", "laptop", "--epoch", "1", "--job", job])
+            .current_dir(factory.0.path())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let started: Vec<_> = jobs.iter().map(start).collect();
+    let ended = started.into_iter().map(|mut one| one.wait().unwrap());
+    ended.filter(|end| end.success()).count()
+}
+
+#[test]
+fn many_who_ask_at_once_start_each_job_once_and_none_is_forgotten() {
+    let factory = Factory::new();
+    factory.lease(1_000, &["beat", "--host", "laptop"]);
+    for round in 0..4 {
+        let same = vec![format!("same-{round}"); 12];
+        assert_eq!(at_once(&factory, &same), 1, "round {round}");
+        let own: Vec<_> = (0..12).map(|n| format!("own-{round}-{n}")).collect();
+        assert_eq!(at_once(&factory, &own), 12, "round {round}");
+    }
+    let book = factory.lease(1_001, &["status"]);
+    assert_eq!(book["started"].as_array().unwrap().len(), 4 * 13, "{book}");
+}
+
+#[test]
+fn a_look_at_the_lease_writes_nothing() {
+    let factory = Factory::new();
+    factory.lease(1_000, &["status"]);
+    assert!(!factory.0.path().join(".spool/lease.json").exists());
 }

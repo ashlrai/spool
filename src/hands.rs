@@ -27,6 +27,7 @@ use std::{
 };
 use view::{Line, Look, PRESS, Part, View, list, quote, reference};
 
+mod file;
 mod folder;
 #[cfg(target_os = "macos")]
 mod mac;
@@ -320,18 +321,25 @@ trait Desk {
     fn picture(&self, window: u32, to: &Path) -> Result<()>;
 }
 
-#[cfg(target_os = "macos")]
 fn desk() -> Result<Box<dyn Desk>> {
+    if let Some(path) = std::env::var_os("SPOOL_HANDS_DESK") {
+        return Ok(Box::new(file::FileDesk::open(path)?));
+    }
+    real_desk()
+}
+
+#[cfg(target_os = "macos")]
+fn real_desk() -> Result<Box<dyn Desk>> {
     Ok(Box::new(mac::Mac::new()?))
 }
 
 #[cfg(not(target_os = "macos"))]
-fn desk() -> Result<Box<dyn Desk>> {
+fn real_desk() -> Result<Box<dyn Desk>> {
     bail!("Hands need macOS. They do not work on this system yet.")
 }
 
 /// What a person would call an app in the pool's list.
-fn app_name(listed: &str) -> &str {
+pub(crate) fn app_name(listed: &str) -> &str {
     let file = listed.rsplit('/').next().unwrap_or(listed);
     file.strip_suffix(".app").unwrap_or(file)
 }
@@ -1286,4 +1294,46 @@ pub fn run(options: Options, pool: &Path, state: &Path) -> Result<Value> {
             Ok(report)
         }
     }
+}
+
+fn for_worker(worker: &str) -> Options {
+    Options {
+        worker: Some(worker.into()),
+        run: None,
+        copy: None,
+        shared: None,
+        through: None,
+        command: Command::Resume,
+    }
+}
+
+/// Write to a teammate through its app, as `spool hands talk` does.
+pub fn talk_to(
+    pool: &Path,
+    state: &Path,
+    worker: &str,
+    teammate: &str,
+    app: &str,
+    message: &str,
+) -> Result<Value> {
+    let mut hands = Hands::new(&for_worker(worker), pool, state)?;
+    teammates::talk(&mut hands, pool, state, teammate, app, message)
+}
+
+/// Open the app in the background if needed and read its window as text.
+pub fn read_app(pool: &Path, state: &Path, worker: &str, app: &str) -> Result<String> {
+    let mut hands = Hands::new(&for_worker(worker), pool, state)?;
+    let listed = hands.app(app)?;
+    if !hands.desk()?.attach(&listed.path, listed.built)? {
+        hands.call(&Verb::Open {
+            app: app.into(),
+            shown: false,
+        })?;
+    }
+    let mut view = hands.look(Read::Full, 200)?;
+    if view.windows() == 0 {
+        hands.desk()?.start(&listed.path, listed.built, false)?;
+        view = hands.look(Read::Full, 200)?;
+    }
+    Ok(view.show(None))
 }
