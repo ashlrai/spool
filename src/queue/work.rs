@@ -523,6 +523,8 @@ impl Queue<'_> {
 
 struct Slot<'a> {
     entry: Entry,
+    /// As it was before it began here, if it had not begun anywhere.
+    before: Option<Entry>,
     family: String,
     way: Option<String>,
     releases_at_start: usize,
@@ -631,15 +633,25 @@ fn prepare(
     }
     let mut task = match Task::load(queue, e.clone()) {
         Ok(t) => t,
-        Err(_) => {
-            let why = changed_files(queue, e).map(|_| {
-                format!(
-                    "A file that its check reads is not as it was. \
-                     `spool queue describe {}` names it.",
-                    e.id
-                )
-            });
-            queue.defer(e, Status::Held, "input_changed", why)?;
+        Err(error) => {
+            if queue.came_from_elsewhere(&e.id) {
+                // It can go on there, whether somebody had begun with it or not.
+                let status = match e.binding {
+                    None => Status::Blocked,
+                    Some(_) => e.status,
+                };
+                queue.defer(e, status, OTHER, Some(only_there(&format!("{error:#}"))))?;
+                cache.left.insert(e.id.clone());
+            } else {
+                let why = changed_files(queue, e).map(|_| {
+                    format!(
+                        "A file that its check reads is not as it was. \
+                         `spool queue describe {}` names it.",
+                        e.id
+                    )
+                });
+                queue.defer(e, Status::Held, "input_changed", why)?;
+            }
             return Ok(None);
         }
     };
@@ -898,6 +910,8 @@ fn signed_out(engine: &Engine, ledger: &Ledger) -> bool {
 
 #[derive(Default)]
 struct Checks {
+    /// Jobs that only the other computer can do. This shift tries them no more.
+    left: BTreeSet<String>,
     // Positive observations are shared only within one placement snapshot.
     live: Map<health::Observation>,
     blocked: Map<Blocked>,
@@ -1346,6 +1360,28 @@ fn can_launch_producers(elsewhere: &finishing::Inventory, running: usize) -> boo
     elsewhere.is_known() && running < MAX_PRODUCERS
 }
 
+/// Why a job waits for the other computer.
+fn only_there(error: &str) -> String {
+    improve::line(
+        &format!("What it needs is only on the other computer. {error}"),
+        600,
+    )
+}
+
+/// A job from the other computer whose check does not even start here waits for that one as it
+/// was. Nothing was spent on it, and what began here must not be in its way there.
+fn leave(queue: &Queue, before: Option<Entry>, ended: &Entry) -> Option<Entry> {
+    let mut before = before?;
+    let broke = ended.status == Status::Held && ended.reason.as_deref() == Some("execution_error");
+    if !broke || ended.units > 0 || !queue.came_from_elsewhere(&ended.id) {
+        return None;
+    }
+    fs::remove_dir_all(run_dir(queue.state, &ended.run).ok()?).ok()?;
+    before.set(Status::Blocked, Some(OTHER));
+    before.why = Some(only_there(ended.why.as_deref().unwrap_or_default()));
+    Some(before)
+}
+
 struct Drain {
     skipped: Map<String>,
     stopping: bool,
@@ -1356,6 +1392,8 @@ struct Drain {
 
 const MAX_PRODUCERS: usize = 4;
 const NOBODY: &str = "no_agent_allowed";
+/// It waits for the other computer that shares this queue.
+const OTHER: &str = "other_computer";
 /// Only a plan that is used up is in the way, before a call or in the middle of the work.
 const ROOM: &str = "waiting_for_capacity";
 const OTHER_POOL: &str = "Some plans, finds or team messages are skipped, because they were approved \
@@ -1633,10 +1671,14 @@ fn consume(
                 if handle.is_finished() || ready.contains(&handle.thread().id()) {
                     let slot = active.swap_remove(i);
                     queue.agents().forget(&slot.entry.run);
-                    let receipt = slot
+                    let mut receipt = slot
                         .handle
                         .join()
                         .map_err(|_| anyhow::anyhow!("job panicked"))?;
+                    if let Some(before) = leave(queue, slot.before, &receipt) {
+                        cache.left.insert(receipt.id);
+                        receipt = before;
+                    }
                     ensure!(
                         queue.replace(&slot.entry, &receipt, None, None)?,
                         "job changed during execution"
@@ -1676,7 +1718,7 @@ fn consume(
                                 waiting_for_peer.insert(receipt.id);
                             }
                         }
-                        Status::Paused | Status::Uncertain => {}
+                        Status::Paused | Status::Uncertain | Status::Blocked => {}
                         Status::Held if receipt.reason.as_deref() == Some("lost_calls") => {}
                         _ => finished += 1,
                     }
@@ -1907,6 +1949,10 @@ fn consume(
                         continue;
                     }
                     if skipped.get(&e.id).is_some_and(|why| why == NOBODY) {
+                        continue;
+                    }
+                    if cache.left.contains(&e.id) {
+                        skipped.insert(e.id, OTHER.into());
                         continue;
                     }
                     let moved = e.identity.pool_sha256 != digest;
@@ -2195,7 +2241,8 @@ fn consume(
                             checked.remove(&e.id);
                             continue;
                         }
-                        meter_keys.remove(&e.id);
+                        let before = task.staged.is_some().then_some(e);
+                        meter_keys.remove(&task.entry.id);
                         ledger.leaves_last = false;
                         reserve_projection(queue, &mut ledger, pool, &task.entry, now());
                         let planned = engine::planned(pool, &ledger, queue.state, &task.entry.run);
@@ -2213,6 +2260,7 @@ fn consume(
                         queue.agents().runs.insert(task.entry.run.clone());
                         active.push(Slot {
                             entry: task.entry.clone(),
+                            before,
                             family: task.mission.family.clone(),
                             way: task.entry.action.as_ref().and_then(|id| ways.remove(id)),
                             releases_at_start: releases,

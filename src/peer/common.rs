@@ -11,6 +11,14 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+/// The mark that says whether the queue is paused, and the one for each agent that is off.
+const PAUSED: &str = "paused";
+const OFF: &str = "off/";
+/// The marks of the plans begin with this.
+const PLANS: &str = "plans/";
+/// How often one of the two took a checkpoint of the other. Their clocks can differ.
+const TIMES: &str = "times";
+
 /// The marks of a checkpoint that was taken, by what they are of, such as `jobs/ID`.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -43,12 +51,37 @@ impl Common {
         let ledger: Ledger = ledger
             .map_or_else(|| Ok(<_>::default()), serde_json::from_value)
             .context("invalid checkpoint")?;
+        marks.insert(PAUSED.into(), checkpoint.paused.to_string());
+        let off = ledger.off.iter();
+        marks.extend(off.map(|name| (format!("{OFF}{name}"), "true".into())));
         Ok(Self {
             made_at: checkpoint.made_at,
             marks,
             spent: ledger.spent,
             usage: ledger.usage,
         })
+    }
+
+    fn on(&self, switch: &str) -> bool {
+        self.marks.get(switch).is_some_and(|mark| mark == "true")
+    }
+
+    fn times(&self) -> u64 {
+        let times = self.marks.get(TIMES).and_then(|mark| mark.parse().ok());
+        times.unwrap_or_default()
+    }
+
+    /// Notes that this comes after all of these.
+    pub fn follow(&mut self, known: &[&Common]) {
+        let last = known.iter().map(|c| c.times()).max().unwrap_or_default();
+        self.marks.insert(TIMES.into(), (last + 1).to_string());
+    }
+
+    /// Of a checkpoint that is taken only in part so far, what a person switched is already here.
+    pub fn switches(&self) -> impl Iterator<Item = (String, String)> + '_ {
+        let all = self.marks.iter();
+        let all = all.filter(|(key, _)| !key.contains('/') || key.starts_with(OFF));
+        all.map(|(key, mark)| (key.clone(), mark.clone()))
     }
 }
 
@@ -61,6 +94,9 @@ pub struct Choice {
     pub spent: BTreeMap<String, u64>,
     /// What both had used of each limit then.
     pub usage: Usage,
+    /// Whether the queue is paused from now on, and which agents are off.
+    pub paused: bool,
+    pub off: BTreeSet<String>,
 }
 
 #[cfg(test)]
@@ -69,7 +105,13 @@ thread_local! {
 }
 
 /// `known` are the marks that both once had. What changed on one side only is taken from there.
-pub fn choose(ours: &Checkpoint, theirs: &Checkpoint, known: &[&Common]) -> Result<Choice> {
+/// `guests` are the jobs here that were added there.
+pub fn choose(
+    ours: &Checkpoint,
+    theirs: &Checkpoint,
+    known: &[&Common],
+    guests: &BTreeSet<String>,
+) -> Result<Choice> {
     let (here, there) = (Common::of(ours)?, Common::of(theirs)?);
     let mut marks = HashSet::new();
     for pair in known.iter().flat_map(|c| &c.marks) {
@@ -83,27 +125,53 @@ pub fn choose(ours: &Checkpoint, theirs: &Checkpoint, known: &[&Common]) -> Resu
         marks.contains(&(key, mark))
     };
     let mut jobs = None;
+    let index = || (by_id(&ours.jobs), by_id(&theirs.jobs));
     let mut taken = BTreeSet::new();
     let mut both = Vec::new();
-    for (key, new) in &there.marks {
-        let better = match here.marks.get(key) {
+    // Each step of a plan builds on the words of the one before. So where a plan is not the same
+    // on both, all of its jobs come from where the plan does.
+    let mut plans = HashMap::new();
+    let all = there.marks.iter();
+    let (first, rest): (Vec<_>, Vec<_>) = all.partition(|(key, _)| key.starts_with(PLANS));
+    for (key, new) in first.into_iter().chain(rest) {
+        let own = here.marks.get(key);
+        let job = key.strip_prefix("jobs/");
+        let with_plan = job.filter(|_| !plans.is_empty() && own != Some(new));
+        let with_plan = with_plan.and_then(|id| {
+            let (_, theirs) = jobs.get_or_insert_with(index);
+            let plan = receipt(theirs.get(id)?).ok()?.plan?;
+            plans.get(&*plan).copied()
+        });
+        let better = match own {
             None => true,
             Some(own) if own == new => false,
             // Its jobs were approved for what it says, on either side.
-            Some(_) if key.starts_with(CAMPAIGNS) => bail!("{key} is another campaign here"),
-            Some(own) if old(key, own) => true,
-            Some(_) => match key.strip_prefix("jobs/") {
+            Some(_) if key.split('/').next() == Some(CAMPAIGNS) => {
+                bail!("{key} is another campaign here")
+            }
+            Some(own) if old(key, own) => match job {
+                Some(id) if !guests.contains(id) => {
+                    let (ours, theirs) = jobs.get_or_insert_with(index);
+                    !left_alone(id, ours, theirs)?
+                }
+                _ => true,
+            },
+            Some(_) => match job {
                 // Only a job can be better there after it changed here.
                 Some(id) if !old(key, new) => {
                     both.push(id.to_owned());
-                    let (ours, theirs) =
-                        jobs.get_or_insert_with(|| (by_id(&ours.jobs), by_id(&theirs.jobs)));
-                    further(id, ours, theirs)?
+                    let (ours, theirs) = jobs.get_or_insert_with(index);
+                    with_plan.map_or_else(|| further(id, ours, theirs), Ok)?
                 }
                 _ => false,
             },
         };
-        if better {
+        if let (Some(plan), Some(own)) = (key.strip_prefix(PLANS), own)
+            && own != new
+        {
+            plans.insert(plan, better);
+        }
+        if with_plan.unwrap_or(better) {
             taken.insert(key.clone());
         }
     }
@@ -116,11 +184,31 @@ pub fn choose(ours: &Checkpoint, theirs: &Checkpoint, known: &[&Common]) -> Resu
     let calls = |c: &&&Common| c.spent.values().sum::<u64>();
     let usage = known.iter().max_by_key(calls);
     let usage = usage.map_or_else(Usage::default, |c| c.usage.clone());
+    // A switch has two sides only, so the last time that they had the same tells who used it since.
+    let last = known.iter().filter(|c| c.marks.contains_key(PAUSED));
+    let last = last.max_by_key(|c| c.times());
+    let on = |switch: &String| {
+        let (own, new) = (here.on(switch), there.on(switch));
+        if own == last.is_some_and(|c| c.on(switch)) {
+            new
+        } else {
+            own
+        }
+    };
+    let mut off: BTreeSet<_> = here.switches().map(|(switch, _)| switch).collect();
+    // An older program said nothing about the agents. Then the ones here stay as they are.
+    if last.is_some() || ours.jobs.is_empty() {
+        off.extend(there.switches().map(|(switch, _)| switch));
+        off.retain(on);
+    }
+    let off = off.iter().filter_map(|switch| switch.strip_prefix(OFF));
     Ok(Choice {
         taken,
         both,
         spent,
         usage,
+        paused: on(&PAUSED.into()),
+        off: off.map(str::to_owned).collect(),
     })
 }
 
@@ -138,6 +226,18 @@ fn by_id(jobs: &[Job]) -> Jobs<'_> {
         index.entry(&job.id).or_insert(job);
     }
     index
+}
+
+/// Whether a job from here could only not begin there, where its files or programs are missing.
+/// Then it goes on here as it was.
+fn left_alone(id: &str, ours: &Jobs<'_>, theirs: &Jobs<'_>) -> Result<bool> {
+    let job = |from: &Jobs<'_>| receipt(from.get(id).context("missing job")?);
+    let (own, new) = (job(ours)?, job(theirs)?);
+    let reason = new.reason.as_deref();
+    let stuck = reason == Some("other_computer")
+        || new.status == Status::Held
+            && matches!(reason, Some("input_changed" | "execution_error"));
+    Ok(stuck && own.open() && new.units == own.units)
 }
 
 /// Whether a job that both worked on has the better end there.
@@ -188,7 +288,7 @@ mod tests {
         let known: Vec<_> = history.iter().collect();
 
         MARK_CHECKS.set(0);
-        let choice = choose(&ours, &theirs, &known)?;
+        let choice = choose(&ours, &theirs, &known, &BTreeSet::new())?;
         let expected = (0..100).map(|id| format!("plans/{id}")).collect();
         assert_eq!(choice.taken, expected);
         let checks = MARK_CHECKS.get();

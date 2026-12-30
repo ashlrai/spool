@@ -49,6 +49,8 @@ use std::{
 pub(crate) static ENDED: AtomicU64 = AtomicU64::new(0);
 
 const PROOF_SETUP_MS: u64 = 30_000;
+/// Which jobs here were added on the other computer that shares this queue.
+pub(crate) const ELSEWHERE: &str = "elsewhere.json";
 
 #[derive(clap::Subcommand)]
 pub enum Command {
@@ -258,7 +260,7 @@ pub(crate) struct Entry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     grant_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    plan: Option<String>,
+    pub(crate) plan: Option<String>,
     pub(crate) run: String,
     priority: u8,
     /// When somebody put it first in line, after it had come. The last one wins.
@@ -1685,6 +1687,11 @@ impl Queue<'_> {
         self.save_receipt(&old, &e)?;
         advance::inbox::expect(self, e.plan.as_deref().into_iter())?;
         Ok(serde_json::to_value(e)?)
+    }
+
+    /// Whether this job was added on the other computer that shares this queue.
+    fn came_from_elsewhere(&self, id: &str) -> bool {
+        read::<BTreeSet<String>>(&self.dir.join(ELSEWHERE)).is_ok_and(|all| all.contains(id))
     }
 
     /// Put a job before all others that wait, or back where it was.
