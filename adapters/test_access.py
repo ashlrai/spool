@@ -1028,11 +1028,13 @@ class Readiness(unittest.TestCase):
         for folder in folders:
             folder.mkdir()
         (folders[-1] / "codex.bat").touch()
-        with patch.object(access, "WINDOWS", True), patch.object(access, "SEARCH", folders), \
-                patch.object(access.PATH_LISTINGS, "current", access.path_listings(), create=True):
-            with self.assertRaises(access.Unavailable):
-                access.executable(Name("codex"))
-        self.assertCountEqual(suffixes, [".exe", ".cmd", ".bat"])
+        for listings in (access.path_listings(), None):
+            suffixes.clear()
+            with patch.object(access, "WINDOWS", True), patch.object(access, "SEARCH", folders), \
+                    patch.object(access.PATH_LISTINGS, "current", listings, create=True):
+                with self.assertRaises(access.Unavailable):
+                    access.executable(Name("codex"))
+            self.assertCountEqual(suffixes, [".exe", ".cmd", ".bat"])
 
     def test_windows_checks_native_executables_only(self):
         with patch.object(access, "WINDOWS", True):

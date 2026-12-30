@@ -128,18 +128,18 @@ def executable(name):
     entries = getattr(PATH_LISTINGS, "current", None)
     # No relative paths, command interpreters or Windows script shims.
     require(isinstance(name, str) and re.fullmatch(NAME, name))
-    aliases = ("agy", "antigravity") if name == "agy" else (name,)
     suffix = ".exe" if WINDOWS else ""
+    targets = tuple((alias, alias + suffix, (alias + ".cmd", alias + ".bat") if WINDOWS else ())
+                    for alias in (("agy", "antigravity") if name == "agy" else (name,)))
     blocked = set()
     fallback = None
     for parent in SEARCH:
         listed = entries(parent) if entries else None
         if listed is not None and not listed:
             continue
-        for alias in aliases:
+        for alias, program, shims in targets:
             if alias in blocked:
                 continue
-            program = alias + suffix
             if listed is None or program in listed:
                 candidate = parent / program
                 # Path.is_file can raise on an unreadable PATH entry and end the search.
@@ -148,13 +148,12 @@ def executable(name):
                         return candidate
                     # Keep the first antigravity and look only for agy.
                     fallback = candidate
-                    aliases = (name,)
+                    targets = targets[:1]
                     break
-            shims = (alias + ".cmd", alias + ".bat") if WINDOWS else ()
             if any((listed is None or shim in listed)
                    and os.path.isfile(parent / shim) for shim in shims):
                 blocked.add(alias)
-        if len(blocked) == len(aliases):
+        if len(blocked) == len(targets):
             break
     require(not blocked or fallback is not None)
     return fallback
