@@ -642,9 +642,10 @@ class Email:
             status, found = box.uid(
                 "SEARCH", None, "UID", f"{self.after + 1}:*", "TO", f'"{self.tagged}"'
             )
-            if status != "OK":
+            # An empty search returns b"". A missing result must not move the cursor.
+            if status != "OK" or not found or found[0] is None:
                 raise Trouble("offline")
-            for uid in sorted(int(n) for n in (found[0] or b"").split()):
+            for uid in sorted(int(n) for n in found[0].split()):
                 if uid <= self.after:
                     continue
                 raw = self.fetch(box, uid)
