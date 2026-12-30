@@ -89,8 +89,8 @@ It does not turn a local worker into a cloud session.
 In the new pool, `spool providers --refresh` gets the current catalog and
 `spool models` displays its evidence. `spool access` and `spool usage` help
 distinguish sign-in, observed balances and unknown data. Run the offline
-`spool improve run improve.json --plan` only after creating a valid improvement
-program; a plan is not proof that a subsequent provider call will fit or be free.
+`spool improve run improve.json --plan` only after creating a valid
+[improvement program](improve.md#start), which needs workers on at least two accounts; a plan is not proof that a subsequent provider call will fit or be free.
 Refer to [the first proven change](start.md) for the test contract.
 
 ## Move a bounded job to Devin Cloud

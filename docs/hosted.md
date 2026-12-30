@@ -213,6 +213,8 @@ stop it.
   window from `pool.json` (such as `"windows": ["devin-max-week"]`) instead of `["claude-week"]`,
   and end the command with `"devin", "--organization", "org-ID", "--most-acus", "5"`. That ID
   stands at the top of the page with the service users.
+- Call the group and the worker `devin-cloud` where the example says `claude-cloud`, also in
+  `cloud` of `improve.json`. Check them with `--allow credit` in place of `--allow subscription`.
 
 These [API sessions](https://docs.devin.ai/api-reference/v3/sessions/post-organizations-sessions)
 may cost credits. The example limits one session to five Agent Compute Units (ACUs).

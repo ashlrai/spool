@@ -37,6 +37,10 @@ spool service start receive OWNER/REPO
 spool service stop receive
 ```
 
+Run them in the folder of your factory, where its `pool.json` is, or add `--pool` with the path
+of that file. `spool factories` lists your factories. `gh auth status` says whether you are
+signed in.
+
 The first one looks once at every open pull request from a fork. It can merge and comment, in
 your name. `--list` shows what is known and contacts nobody. `spool service` keeps it going and
 looks once a minute.
