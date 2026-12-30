@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Spool companion</title>
+<meta name="theme-color" content="#f6f7fa" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1d2026" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="manifest" href="/companion.webmanifest">
+<link rel="icon" href="/spool.svg">
+<link rel="apple-touch-icon" href="/icon.png">
+<link rel="stylesheet" href="/companion.css">
+</head>
+<body>
+<main>
+<p id="answer">Spool</p>
+<canvas id="picture" width="320" height="240" aria-hidden="true" hidden></canvas>
+<ul id="threads"></ul>
+<p id="problem" class="soft" hidden></p>
+<p><a href="/">Open Spool</a></p>
+</main>
+<noscript>Spool needs JavaScript to show the companion.</noscript>
+<script src="/companion.js"></script>
+</body>
+</html>

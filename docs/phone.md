@@ -23,6 +23,8 @@ are separate from phone pairing.
    do. Select **Turn on**, then **Connect**. The first time, Tailscale may ask you to
    allow HTTPS.
 3. Scan the code with the camera and confirm. Add the page to your home screen.
+   The companion is the smaller page at `/companion`. It shows jobs at work and how
+   they ended. Add that page too if you want only that.
 
 This works while the app is open. From a terminal, start the server in your pool's
 folder and leave it running:

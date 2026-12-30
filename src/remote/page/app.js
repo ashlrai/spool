@@ -630,6 +630,7 @@ function drawNow() {
       !stale && own.length > 0 && h('p', 'Your computer ' + (work.agents ? 'also ' : '') + 'reports ' + count(own.length, 'persistent agent') + ' working.'),
       homeInbox(stale), homeLoop(work, own, stale), controls()),
     data.elsewhere && h('p.soft', { key: 'elsewhere' }, data.elsewhere + ' Open it in Spool on your computer.'),
+    h('p', { key: 'companion' }, h('a.button', { href: '/companion' }, 'Companion')),
     disks && h('p.notice', { key: 'disks' }, disks),
     live.length > 0 && h('section.cards', { key: 'live', 'aria-label': stale ? 'Last observed calls' : 'Working now' }, live.map(({ run, call }) => h('article.panel', { key: run.run }, mark(call.worker, 32),
       h('div.flow', h('div', h('b', workerName(call.worker)), h('p', call.role === 'reader' ? 'Reviewing ' : 'Writing ', run.run.startsWith('lead-') ? 'a leader reply' : jobName(run.job ?? run.run))),

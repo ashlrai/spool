@@ -800,6 +800,7 @@ impl Server {
             (false, "/api/tell") => self.told(&device),
             (false, "/api/notice") => self.notice(),
             (false, "/api/cost") => self.cost().map(|words| json!({"words":words})),
+            (false, "/api/companion") => self.companion(),
             (false, path) => match path.strip_prefix("/api/jobs/") {
                 Some(id) => self.job(id),
                 None => return fail(404, "Not found"),
@@ -968,6 +969,13 @@ impl Server {
         let body = self.collect()?.to_string().into_bytes();
         *cache = Some((Instant::now(), body.clone()));
         Ok(body)
+    }
+
+    /// The same few facts as the desktop companion, from the phone's reading.
+    fn companion(&self) -> Result<Value> {
+        let body = self.snapshot()?;
+        let state: Value = serde_json::from_slice(&body)?;
+        Ok(scene(&state))
     }
 
     /// It reads the runs of a day, so it is no part of what a phone asks for all the time.
@@ -1370,6 +1378,68 @@ impl Server {
     }
 }
 
+/// How long a finished job stays on the companion, in seconds.
+const KEEP: u64 = 600;
+
+/// Jobs at work, then those that ended in the last ten minutes.
+fn scene(state: &Value) -> Value {
+    let now = state["as_of"].as_u64().unwrap_or(0);
+    let mut threads: Vec<Value> = state["jobs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|job| {
+            let passed = match job["status"].as_str()? {
+                "running" => Value::Null,
+                "verified" => json!(true),
+                "failed" => json!(false),
+                _ => return None,
+            };
+            let at = job["updated_at"].as_u64().unwrap_or(0);
+            if !passed.is_null() && at.saturating_add(KEEP) <= now {
+                return None;
+            }
+            let id = job["id"].as_str().unwrap_or("");
+            let writer = job["writer"].as_str().unwrap_or("");
+            Some(json!({
+                "id": id,
+                "name": id,
+                "agent": writer,
+                "mark": writer,
+                "at": at,
+                "passed": passed,
+            }))
+        })
+        .collect();
+    threads.sort_by(|a, b| {
+        (!a["passed"].is_null(), a["at"].as_u64(), a["id"].as_str()).cmp(&(
+            !b["passed"].is_null(),
+            b["at"].as_u64(),
+            b["id"].as_str(),
+        ))
+    });
+    let running = threads
+        .iter()
+        .filter(|thread| thread["passed"].is_null())
+        .count();
+    let waits = state["inbox"]["entries"]
+        .as_array()
+        .is_some_and(|entries| !entries.is_empty());
+    let tip = match (running, waits) {
+        (0, false) => "Spool: At rest".into(),
+        (0, true) => "Spool: Something waits for you".into(),
+        (1, _) => "Spool: 1 job at work".into(),
+        (n, _) => format!("Spool: {n} jobs at work"),
+    };
+    json!({
+        "as_of": now,
+        "tip": tip,
+        "waits": waits,
+        "running": running,
+        "threads": threads,
+    })
+}
+
 fn known(request: &Request, book: &Book) -> Option<Device> {
     let token = digest(request.bearer.as_ref()?);
     book.devices
@@ -1445,6 +1515,22 @@ fn asset(path: &str) -> Option<Reply> {
             "application/manifest+json",
             include_bytes!("remote/page/app.webmanifest"),
         ),
+        "/companion" | "/companion.html" => (
+            "text/html; charset=utf-8",
+            include_bytes!("remote/page/companion.html"),
+        ),
+        "/companion.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("remote/page/companion.js"),
+        ),
+        "/companion.css" => (
+            "text/css; charset=utf-8",
+            include_bytes!("remote/page/companion.css"),
+        ),
+        "/companion.webmanifest" => (
+            "application/manifest+json",
+            include_bytes!("remote/page/companion.webmanifest"),
+        ),
         _ => (SVG, brand(path.strip_prefix("/brands/")?)?),
     };
     Some(Reply {
@@ -1464,5 +1550,28 @@ mod view {
             said.contains("ABCD-1234") && !said.contains("1010101"),
             "{said}"
         );
+    }
+
+    #[test]
+    fn a_running_job_and_its_end_are_the_companion_scene() {
+        let job = |id: &str, status: &str, at: u64| serde_json::json!({"id":id,"status":status,"updated_at":at,"writer":"solo"});
+        let state = |now: u64, jobs: serde_json::Value| serde_json::json!({"as_of":now,"jobs":jobs,"inbox":{"entries":[]}});
+        let running = super::scene(&state(
+            1_000,
+            serde_json::json!([job("job", "running", 900)]),
+        ));
+        assert_eq!(running["running"], 1);
+        assert_eq!(running["threads"][0]["passed"], serde_json::Value::Null);
+        let ended = super::scene(&state(
+            1_010,
+            serde_json::json!([job("job", "verified", 1_005)]),
+        ));
+        assert_eq!(ended["running"], 0);
+        assert_eq!(ended["threads"][0]["passed"], true);
+        let gone = super::scene(&state(
+            1_005 + super::KEEP,
+            serde_json::json!([job("job", "verified", 1_005)]),
+        ));
+        assert_eq!(gone["threads"], serde_json::json!([]));
     }
 }
