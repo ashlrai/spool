@@ -1558,6 +1558,18 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual((beside / cache / "data").read_bytes(), b"saved")
         self.assertEqual((app.base / transaction / "data").read_bytes(), b"saved")
 
+    def test_a_failed_update_retries_after_the_clock_moves_back(self):
+        path = self.install("v1.0.0")["path"]
+        self.release("v1.1.0")
+        keeper = updater.Keeper(self.home, self.target)
+        now = 100000
+        old = {"version": "1.0.0", "to": "1.1.0", "since": now + 86400, "tries": 2, "state": "failed"}
+        keeper.save(places={path: old}, next_at=old["since"] + keeper.EVERY)
+        env = {"XDG_CONFIG_HOME": str(self.home / "config"), "DISABLE_UPDATES": "0"}
+        with patch.dict(os.environ, env), patch.object(updater.time, "time", return_value=now):
+            keeper.run("due")
+        self.assertEqual(Path(path).read_bytes(), self.files[self.asset])
+
     def test_a_failed_update_is_retried_after_a_day_without_manual_intervention(self):
         self.release("v1.1.0")
         folder = self.home / ".local/bin"
