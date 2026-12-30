@@ -189,6 +189,29 @@ fn a_model_server_that_holds_memory_for_nobody_is_named_after_two_hours() {
 }
 
 #[test]
+fn samples_from_today_show_the_share_that_was_idle_and_could_take_work() {
+    let day = 1_800_057_600;
+    let at = day + 3_600;
+    let mut host = Machine::default();
+    assert_eq!(host.idle_today(at), json!("unknown"));
+    let sample = |when, cpu| {
+        let mut sample = reading(when, cpu);
+        sample.disk_total_bytes = Some(20 << 30);
+        sample.disk_free_bytes = Some(10 << 30);
+        sample.disk_available_bytes = Some(10 << 30);
+        sample
+    };
+    host.receive(Some(sample(at - 200, 100)), at - 200);
+    host.receive(Some(sample(at - 100, 8000)), at - 100);
+    host.receive(Some(sample(at, 100)), at);
+    assert_eq!(host.idle_today(at), json!(0.5));
+    // Yesterday does not count, and a computer with no sample today stays unknown.
+    let mut old = Machine::default();
+    old.receive(Some(sample(day - 10, 100)), day - 10);
+    assert_eq!(old.idle_today(at), json!("unknown"));
+}
+
+#[test]
 fn a_person_says_how_many_cores_checks_may_use() {
     assert_eq!(number("auto"), Ok(0));
     assert_eq!(number("8"), Ok(8));

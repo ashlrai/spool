@@ -302,6 +302,39 @@ impl Machine {
             self.trend.remove(0);
         }
     }
+    /// Share of today this computer was idle and could have taken work.
+    /// No sample from today is unknown, not zero.
+    fn idle_today(&self, at: u64) -> Value {
+        let start = at / 86_400 * 86_400;
+        let today: Vec<_> = self
+            .trend
+            .iter()
+            .filter(|sample| (start..=at).contains(&sample.observed_at))
+            .collect();
+        if today.is_empty() {
+            return json!("unknown");
+        }
+        let idle = |sample: &Sample| {
+            sample.refuses(false).is_none() && sample.cpu_busy_bps.is_some_and(|busy| busy <= 5000)
+        };
+        if today.len() == 1 {
+            return json!(if idle(today[0]) { 1.0 } else { 0.0 });
+        }
+        let (mut idle_for, mut span) = (0u64, 0u64);
+        for two in today.windows(2) {
+            let seconds = two[1].observed_at.saturating_sub(two[0].observed_at);
+            span += seconds;
+            if idle(two[0]) {
+                idle_for += seconds;
+            }
+        }
+        if span == 0 {
+            json!(if idle(today[0]) { 1.0 } else { 0.0 })
+        } else {
+            json!(idle_for as f64 / span as f64)
+        }
+    }
+
     /// Model servers that hold much memory for nobody, and how to get it back.
     fn idle_models(&self) -> Vec<String> {
         let Some(last) = self.trend.last() else {
@@ -800,7 +833,8 @@ pub fn report(pool: &Pool, state: &Path, hosts: Vec<String>, refresh: bool) -> R
         };
         share["cpu_busy_bps"] = json!(m.recent(at).and_then(|s| s.cpu_busy_bps));
         let mut row = json!({"sample":m.trend.last(),"trend":m.trend,"fresh":m.current(at).is_some(),"workers":workers,
-            "scan_failed":m.scan_failed,"disk_forecast":m.forecast(),"idle_models":m.idle_models()});
+            "scan_failed":m.scan_failed,"disk_forecast":m.forecast(),"idle_models":m.idle_models(),
+            "idle_today":m.idle_today(at)});
         if m.scan_failed {
             let next = refresh_hint(&host);
             let reason = match errors.get(&host) {
