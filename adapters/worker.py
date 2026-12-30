@@ -2442,7 +2442,7 @@ def run_any(args, task, room, env, tmp):
         done = False
         try:
             if speaks:
-                text, tokens = acp_reply(agent.stdin, lines(), task, room, scratch), None
+                text, tokens = acp_reply(agent.stdin, lines(), task, room, scratch, steps=args.steps), None
             else:
                 for _ in lines():
                     pass
@@ -2524,7 +2524,7 @@ def acp_allows(call, *folders):
     return all({*folders} & {path, *path.parents} for path in paths) and (paths or call.get("kind", "other") != "other")
 
 
-def acp_reply(stdin, lines, task, room, scratch):
+def acp_reply(stdin, lines, task, room, scratch, *, steps=None):
     """One turn. The agent gets no servers, and no methods for files or
     terminals: it has tools of its own, and those run inside the fence."""
     said, before, calls = "", "", {}
@@ -2559,6 +2559,9 @@ def acp_reply(stdin, lines, task, room, scratch):
             message = decode(line)
             method = message.get("method")
             if method == "session/update":
+                if steps and not steps.on:  # With a trace, follow() counts these already.
+                    with suppress(Exception):
+                        steps.spend(message)
                 update(message["params"]["update"])
             elif method == "session/request_permission":
                 send(id=message["id"], result={"outcome": permit(message["params"])})

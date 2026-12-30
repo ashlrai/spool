@@ -385,6 +385,23 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         self.assertEqual([line["used"] for line in lines if "used" in line], [[dict(input=5)], [dict(input=5, output=2)]])
         self.assertEqual("".join(line.get("text", "") for line in lines).strip(), "x" * 100)
 
+    @unittest.skipIf(MAC and not LOCAL, "no fence starts inside another")
+    def test_acp_counts_tokens_with_and_without_a_trace(self):
+        agent = """
+import json, pathlib
+for result in (dict(protocolVersion=1), dict(sessionId="s"), dict(stopReason="end_turn")):
+    request = json.loads(input())
+    if request["method"] == "session/prompt":
+        pathlib.Path("new.py").write_text("x")
+        update = dict(sessionUpdate="usage_update", usage=dict(inputTokens=5, outputTokens=2))
+        print(json.dumps(dict(jsonrpc="2.0", method="session/update", params=dict(sessionId="s", update=update))))
+    print(json.dumps(dict(jsonrpc="2.0", id=request["id"], result=result)), flush=True)
+"""
+        for trace in ("0", "1"):
+            with self.subTest(trace):
+                code, reply = self.work("pass", "acp", options=("--", sys.executable, "-c", agent), env={"LC_SPOOL_TRACE": trace})
+                self.assertEqual((code, reply.get("tokens")), (0, 7), reply)
+
     def test_the_trace_counts_tokens_without_a_final_newline(self):
         done = self.start("print = lambda line: sys.stdout.write(line)", role="reader", env={"LC_SPOOL_TRACE": "1"})
         self.assertEqual(done.returncode, 0, done.stderr)
