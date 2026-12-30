@@ -1040,6 +1040,16 @@ fn a_phone_starts_work_with_the_operators_permissions_and_talks_to_the_leader() 
     assert_eq!(leader["turns"][0]["message"], "And after that?");
     assert_eq!(leader["turns"][1]["id"], asked["id"]);
     assert_eq!(leader["turns"][1]["answer"], "Two jobs are ready.");
+
+    // A turn has a name as the project writes it. The phone knows only what it sent.
+    factory.json(&["words", "add", "Postgres", "--heard", "post gress"]);
+    let sent = "Is post gress next?";
+    let (_, asked) = ask(sent);
+    let (_, leader) = factory.get("/api/leader", &token);
+    assert_eq!(leader["turns"][0]["message"], "Is Postgres next?");
+    assert_eq!(leader["turns"][0]["id"], asked["id"]);
+    assert_eq!(leader["asked"]["message"], sent);
+    assert_eq!(leader["asked"]["id"], asked["id"]);
 }
 
 #[test]
@@ -1057,6 +1067,8 @@ fn a_phone_starts_nothing_from_a_pool_that_changed_since_it_was_reviewed() {
         let why = "The pool changed. Review it in Spool on your computer";
         assert_eq!(said["error"], why);
     }
+    let leader = factory.get("/api/leader", &token).1;
+    assert_eq!(leader["asked"], Value::Null, "that one never arrived");
     assert!(!factory.root().join("goals").exists());
     // Watching and stopping go on.
     assert_eq!(factory.get("/api/state", &token).0, 200);
