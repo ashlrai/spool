@@ -163,12 +163,15 @@ class Person:
             text = re.sub(rf"{re.escape(cwd)}(?!\.*[\w-])", lambda _: normalized, text)
         return text
 
+    def run(self, line):
+        return start(*self.inside, *self.shell, line, **self.at)
+
     def install(self, line, program):
-        code, _, log = start(*self.inside, *self.shell, line, **self.at)
+        code, _, log = self.run(line)
         return code, None if code else self.look(program), log
 
     def spool(self, words):
-        return start(*self.inside, *self.shell, f"{self.path}; spool {words}", **self.at)
+        return self.run(f"{self.path}; spool {words}")
 
     def look(self, program):
         """The path of the program, its time stamp and its checksum, or None."""
@@ -200,12 +203,11 @@ def proven(out):
 
 def repeat(person, line, program, first):
     """Run an installer again and report if it fails or changes the file."""
-    code, second, log = person.install(line, program)
-    if code:
-        try:
-            second = person.look(program)
-        except (OSError, RuntimeError) as error:
-            second = f"Unknown: {error}"
+    code, _, log = person.run(line)
+    try:
+        second = person.look(program)
+    except (OSError, RuntimeError) as error:
+        second = f"Unknown: {error}"
     if code or second != first:
         return f"{log}Before: {first}\nAfter:  {second}"
 

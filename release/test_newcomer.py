@@ -903,13 +903,20 @@ class PersonTests(unittest.TestCase):
 
 
     def test_failed_repeat_inspection_keeps_install_logs_and_other_failures(self):
+        self.check_failed_repeat_inspection(1)
+
+    def test_failed_inspection_after_successful_repeats_keeps_other_failures(self):
+        self.check_failed_repeat_inspection(0)
+
+    def check_failed_repeat_inspection(self, code):
         self.program = PROGRAM.replace("9.8.7", "9.8.6")
         self.verifies = 1
         self.installer = (
-            'if [ -e ~/.local/bin/spool ] && [ "$1" != --app ]; then echo "CLI repeat failed" >&2; exit 1; fi; '
+            'if [ -e ~/.local/bin/spool ] && [ "$1" != --app ]; then '
+            f'echo "CLI repeat {code}" >&2; exit {code}; fi; '
             'mkdir -p ~/.local/bin; cp "$PROGRAM" ~/.local/bin/spool'
         )
-        self.app = f'if [ -e {newcomer.MAC} ]; then echo "app repeat failed" >&2; exit 1; fi; {APP}'
+        self.app = f'if [ -e {newcomer.MAC} ]; then echo "app repeat {code}" >&2; exit {code}; fi; {APP}'
         real_look = newcomer.Person.look
         reads = {}
 
@@ -925,7 +932,7 @@ class PersonTests(unittest.TestCase):
             failed = self.tried()
         self.assertEqual(list(failed), ["version", "origin", "again", "app"])
         for step, subject in (("again", "CLI"), ("app", "app")):
-            self.assertIn(f"{subject} repeat failed", failed[step])
+            self.assertIn(f"{subject} repeat {code}", failed[step])
             self.assertIn(f"{subject} inspection failed", failed[step])
             self.assertIn("Before:", failed[step])
             self.assertNotIn("After:  None", failed[step])
