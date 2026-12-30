@@ -32,8 +32,9 @@ the last three days sees that job's title and reason. If it decides otherwise, i
 why. Without that reason the change is not written. When several fail for one reason, the [leader](lead.md#when-the-loop-fails-for-one-reason) hears of it. A part rests once no question finds anything new, and wakes up when
 its files change. If one of them is gone or not there yet, that part waits and the
 others go on. `missing` in `spool improve status` names the file. A path the project
-deleted is dropped from the area. If the listed tests are gone, the loop uses a test
-file the area's command already runs, or the usual test beside the remaining source.
+deleted is dropped from the area. If the listed tests are gone, or the area's command
+names another test, the loop uses the one that the command names, or the usual test
+beside the remaining source.
 An area left with no files is left out. Before a writer is asked, the area's test
 command runs on the base. If it fails, that area waits and `failing` in
 `spool improve status` says so. The result is kept until those files change.
