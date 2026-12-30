@@ -27,7 +27,7 @@ export async function guard(request, path, method, ctx, { browser = false, limit
   if (!hostOk(request, path)) return fail('Not found', 404)
   if (!ctx.store) return fail('Sign-in is unavailable', 503)
   if (!secretOk(ctx.env.SESSION_SECRET)) return fail('Sign-in is unavailable', 503)
-  await ctx.store.ready()
+  try { await ctx.store.ready() } catch { return fail('Sign-in is unavailable', 503) }
   if (limit) {
     const ip = clientIp(request) || (ctx.env.SPOOL_TEST_STORE === 'memory' ? 'test' : null)
     if (!ip) return fail('Sign-in is unavailable', 503)
