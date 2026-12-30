@@ -124,8 +124,10 @@ from pathlib import Path
 args = sys.argv[1:]
 folder = str(Path.cwd())
 if Path(sys.argv[0]).name == "bwrap":
-    docker = Path.cwd().parent / ".docker/desktop"
-    hidden = ["--tmpfs", str(docker)] if docker.is_dir() else []
+    # The last one that Spool finds goes first.
+    places = [Path.cwd().parent / ".docker/desktop", *map(Path, (
+        "/var/lib/lxd", "/var/snap/lxd/common", "/var/lib/incus", "/var/lib/incus-user"))]
+    hidden = [word for place in reversed(places) if place.is_dir() for word in ("--tmpfs", str(place))]
     fence = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", *hidden,
              "--tmpfs", "/run", "--tmpfs", "/tmp", "--bind", folder, folder,
              "--chdir", folder, "--unshare-all", "--die-with-parent",

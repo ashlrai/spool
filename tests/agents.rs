@@ -320,6 +320,53 @@ fn an_agent_joins_a_factory_that_is_already_there() {
     assert_eq!(desk.pool(), pool);
 }
 
+/// The question can stand there for a while, and other windows change the pool.
+#[test]
+fn what_changed_in_the_pool_while_a_person_answers_stays() {
+    let desk = Desk::new(&["goose"], &[".config/goose"]);
+    assert!(desk.spool("init new").0);
+    let script = r#"
+import json, os, pty, sys
+pid, screen = pty.fork()
+if not pid:
+    os.execv(sys.argv[1], sys.argv[1:])
+said = b""
+while b"[y/N]" not in said:
+    said += os.read(screen, 4096)
+pool = json.load(open("new/pool.json"))
+name = sorted(pool["resources"])[0]
+pool["resources"][name]["disabled"] = True
+pool["groups"][pool["resources"][name]["group"]]["limit"] = 1
+json.dump(pool, open("new/pool.json", "w"))
+os.write(screen, b"y\n")
+try:
+    while more := os.read(screen, 4096):
+        said += more
+except OSError:
+    pass  # So it ends on Linux.
+print(name)
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) and said.decode())
+"#;
+    let root = desk.0.path();
+    let out = Command::new("python3")
+        .args(["-c", script, env!("CARGO_BIN_EXE_spool")])
+        .args("--pool new/pool.json pool --connect goose --project repo".split(' '))
+        .current_dir(root)
+        .env("HOME", root.join("home"))
+        .env("PATH", format!("{}/bin:/usr/bin:/bin", root.display()))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let name = String::from_utf8(out.stdout).unwrap();
+    let pool = desk.pool();
+    let own = &pool["resources"][name.trim()];
+    assert_eq!(own["disabled"], true, "{own}");
+    let group = own["group"].as_str().unwrap();
+    assert_eq!(pool["groups"][group]["limit"], 1);
+    assert_eq!(pool["groups"]["goose"]["billing"], "subscription");
+    assert!(pool["resources"]["goose"].is_object());
+}
+
 #[test]
 fn metas_plan_is_read_where_somebody_asks_for_it() {
     let folder = ".config/muse";
