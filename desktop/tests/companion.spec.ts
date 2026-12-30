@@ -1,6 +1,7 @@
 import { type Page } from '@playwright/test'
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { expect, home } from './app'
 import { createFleet, test } from './native'
 import { characters, type Cell } from '../src/looks/characters'
@@ -43,7 +44,8 @@ test('the terminal picture is the same sign for sign',()=>{
   quiet.threads=quiet.threads.filter(thread=>thread.end)
   for(const [name,scene,wide,high] of [['work',terminal(),110,32],['letters',ascii,80,24],['quiet',quiet,60,20]] as const){
     const shown=pictureText(picture(scene,10000,wide,high),wide)
-    expect(shown).toBe(readFileSync(join('..','tests','characters',name+'.txt'),'utf8').replace(/\r\n/g,'\n'))
+    const file=join(fileURLToPath(new URL('.',import.meta.url)),'..','..','tests','characters',name+'.txt')
+    expect(shown).toBe(readFileSync(file,'utf8').replace(/\r\n/g,'\n'))
   }
 })
 
