@@ -26,17 +26,24 @@ function encode(value, prefix, into) {
   } else into.push([prefix, String(value)])
 }
 
-export async function stripeForm(fetcher, secret, path, fields) {
+export async function stripeForm(fetcher, secret, path, fields, headers) {
   const body = new URLSearchParams()
   const pairs = []
   encode(fields, '', pairs)
   for (const [key, value] of pairs) body.append(key, value)
   const response = await fetcher('https://api.stripe.com' + path, {
     method: 'POST',
-    headers: { Authorization: 'Bearer ' + secret, 'Content-Type': 'application/x-www-form-urlencoded' },
+    headers: { Authorization: 'Bearer ' + secret, 'Content-Type': 'application/x-www-form-urlencoded', ...headers },
     body,
   })
   const data = await response.json().catch(() => null)
-  if (!response.ok || !data || typeof data !== 'object') throw new Error('stripe')
+  if (!response.ok || !data || typeof data !== 'object') {
+    const failed = new Error('stripe')
+    // An Idempotency-Key reused with different parameters answers with type idempotency_error.
+    if (data?.error?.type === 'idempotency_error' || data?.error?.code === 'idempotency_key_in_use') {
+      failed.code = 'idempotency_conflict'
+    }
+    throw failed
+  }
   return data
 }

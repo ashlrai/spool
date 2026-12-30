@@ -315,7 +315,8 @@ change may turn on a hybrid: keep the plan fee, add a success fee from
 the only charge: idle always-on time still costs a machine.
 
 The outcome meter reads the queue ledger and GitHub merge state. It never
-trusts an agent's word that a job succeeded.
+trusts an agent's word that a job succeeded. A pull request of the loop can
+hold several changes, and it is reverted once each of them was taken back.
 
 ### Checkout and webhooks
 
