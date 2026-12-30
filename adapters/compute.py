@@ -752,10 +752,11 @@ def sample(machine):
         explain(f"Compute sampling could not read {' or '.join(missing)}. "
                 "Check that system counters are readable (such as /proc on Linux) and try again.")
         raise ReportedValueError
-    memory["ram_total_bytes"] = total
     available = memory["ram_available_bytes"] = within(memory.get("ram_available_bytes"), total)
-    if memory.get("memory_pressure") == "unknown":
-        memory["memory_pressure"] = memory_signal(total, available)
+    if memory.get("memory_pressure") == "unknown" or (
+            machine.platform == "linux" and not memory.get("ram_total_bytes")):
+        memory["memory_pressure"] = strongest(memory["memory_pressure"], memory_signal(total, available))
+    memory["ram_total_bytes"] = total
     memory["swap_used_bytes"] = within(memory.get("swap_used_bytes"), memory.get("swap_total_bytes"))
     load = optional(lambda: os.getloadavg()[0]) if machine.platform != "windows" else None
     if load is not None and (not math.isfinite(load) or load < 0):
