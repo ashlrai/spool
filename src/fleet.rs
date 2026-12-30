@@ -174,6 +174,10 @@ pub fn deliver<T: DeserializeOwned>(
                 "-oPermitLocalCommand=no".into(),
                 "-oStrictHostKeyChecking=yes".into(),
                 "-oConnectTimeout=8".into(),
+                // These for the same reasons as in `transport::ssh`.
+                "-oServerAliveInterval=15".into(),
+                "-oServerAliveCountMax=4".into(),
+                "-oControlMaster=no".into(),
                 "--".into(),
                 host.to_owned(),
                 cmd,

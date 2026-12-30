@@ -709,6 +709,8 @@ class ComputeTests(unittest.TestCase):
             host = m.Linux()
             self.assertEqual(host.threads, 1)
             self.assertEqual(host.snapshot(), ((2, 11), 16384, 49152))
+            with patch.object(m.os, "cpu_count", return_value=None):
+                self.assertEqual(m.Linux().snapshot()[0], (2, 11))
             memory = host.memory()
             self.assertEqual(memory["ram_available_bytes"], 2 * m.GIB)
             self.assertEqual(memory["swap_used_bytes"], 3 * 1024**2)
@@ -716,6 +718,19 @@ class ComputeTests(unittest.TestCase):
             self.assertEqual({call.args[0] for call in read.call_args_list}, set(files))
         self.assertEqual(m.linux_stalls("full avg10=1.00"), "critical")
         self.assertEqual(m.linux_stalls("some avg10=0.10"), "unknown")
+
+    def test_linux_swap_counters_skip_unrelated_rows_before_splitting(self):
+        splits = []
+
+        class Line(str):
+            def split(self, *args, **kwargs):
+                splits.append(self)
+                return super().split(*args, **kwargs)
+
+        lines = [Line(f"nr_pages_{n} 0\n") for n in range(100)]
+        lines += [Line("pswpin_extra 9\n"), Line("pswpout\t12\n"), Line("  pswpin 4\n")]
+        self.assertEqual(m.linux_counters(lines, ("pswpin", "pswpout"), [], 4096), [16384, 49152])
+        self.assertLessEqual(len(splits), 3)
 
     def test_linux_snapshot_stops_reading_vmstat_after_both_swap_counters(self):
         visited = []
@@ -737,6 +752,15 @@ class ComputeTests(unittest.TestCase):
             for _ in range(2):
                 self.assertEqual(host.snapshot(), ((6, 4), 16384, 49152))
         self.assertEqual(visited, ["nr_free_pages 9", "pswpin 4", "pswpout 12"] * 2)
+
+    def test_linux_reads_stalls_only_when_they_can_raise_memory_pressure(self):
+        host = m.Linux.__new__(m.Linux)
+        files = {"pressure/memory": "full avg10=1.00\n"}
+        with patch.object(m, "proc", side_effect=lambda name: files[name]) as read:
+            for available in (4, 5):
+                files["meminfo"] = f"MemTotal: 100 kB\nMemAvailable: {available} kB\n"
+                self.assertEqual(host.memory()["memory_pressure"], "critical")
+        self.assertEqual([call.args[0] for call in read.call_args_list], ["meminfo", "meminfo", "pressure/memory"])
 
     def test_linux_memory_stops_reading_meminfo_after_the_four_values_it_needs(self):
         visited = []
@@ -1244,6 +1268,14 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(err.getvalue(), "Compute sampling failed. "
                                          "Check that system counters are readable and try again.\n")
 
+    def test_missing_or_closed_stderr_preserves_the_error_report(self):
+        closed = io.StringIO()
+        closed.close()
+        for err in (None, closed):
+            with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(err):
+                self.assertEqual(m.main(["--diskonly"]), 1)
+            self.assertEqual(json.loads(out.getvalue()), {"version": 1, "error": "compute_unavailable"})
+
     def test_an_already_closed_output_is_explained_instead_of_crashing(self):
         closed = io.StringIO()
         closed.close()
@@ -1301,8 +1333,7 @@ class ComputeTests(unittest.TestCase):
                 self.assertEqual(m.main(), 1)
             self.assertEqual(json.loads(out.getvalue()), {"version": 1, "error": "compute_unavailable"})
             self.assertEqual(err.getvalue(), f"Compute sampling does not support the {platform} system. "
-                                             "Retrying will not help. Use a macOS, Linux or Windows computer.\n"
-                                             "Compute sampling failed. Check that system counters are readable and try again.\n")
+                                             "Retrying will not help. Use a macOS, Linux or Windows computer.\n")
 
     def test_unknown_arguments_are_rejected_with_a_next_step(self):
         out, err = io.StringIO(), io.StringIO()
@@ -1312,8 +1343,18 @@ class ComputeTests(unittest.TestCase):
         collect.assert_not_called()
         self.assertEqual(json.loads(out.getvalue()), {"version": 1, "error": "compute_unavailable"})
         self.assertEqual(err.getvalue(), "Compute sampling does not understand its arguments. "
-                                         "Run it with no arguments, or with --disk-only for only disk data.\n"
-                                         "Compute sampling failed. Check that system counters are readable and try again.\n")
+                                         "Run it with no arguments, or with --disk-only for only disk data.\n")
+
+    def test_main_reports_a_missing_cpu_thread_count_only_once(self):
+        host = Fixture()
+        host.threads = 0
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(m, "collect", side_effect=lambda: sample(host)), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(m.main(), 1)
+        self.assertEqual(json.loads(out.getvalue()), {"version": 1, "error": "compute_unavailable"})
+        self.assertIn("CPU thread count", err.getvalue())
+        self.assertEqual(len(err.getvalue().splitlines()), 1)
 
     def test_missing_cpu_or_memory_totals_explain_what_failed_on_stderr(self):
         for threads, total, expected in (
@@ -1451,6 +1492,12 @@ class ComputeTests(unittest.TestCase):
         row = sample(unread)
         self.assertIsNone(row["model"])
         self.assertIsNone(row["processor"])
+
+    def test_windows_identity_ignores_non_text_registry_values(self):
+        values = {"SystemProductName": "Surface Laptop 7", "SystemManufacturer": b"\x00private",
+                  "ProcessorNameString": ["private", "data"]}
+        said = m.windows_identity(lambda _path, name: values.get(name))
+        self.assertEqual(said, {"model": "Surface Laptop 7", "processor": None})
 
     def test_windows_identity_keeps_readable_values_when_a_registry_entry_is_missing(self):
         closed = []

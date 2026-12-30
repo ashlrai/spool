@@ -170,6 +170,14 @@ class Wire(unittest.TestCase):
         self.native.call.assert_not_called()
         m.source_map({"src/git.txt": "", "git~10": ""})
 
+    def test_proposal_paths_reject_equivalent_unicode_spellings(self):
+        self.native.proposal, self.native.contribute = "repair", True
+        edits = {"src/caf\u00e9": "one", "src/cafe\u0301": "two"}
+        [refused] = self.exchange(proposal(1, "submit", request_sha256=SCOPE, edits=edits))
+        self.assertTrue(refused["result"]["isError"])
+        self.native.call.assert_not_called()
+        m.source_map({"src/cafe": "", "src/cafe\u0301": ""})
+
     def test_each_edit_path_is_lowercased_once(self):
         class Counted(str):
             def __new__(cls, value):
@@ -385,6 +393,12 @@ print(json.dumps(packet))
         self.assertNotIn("PRIVATE", str(replies))
         self.native.call.assert_not_called()
 
+    def test_current_protocol_version_skips_the_format_check(self):
+        with patch.object(m, "matches", wraps=m.matches) as check:
+            replies = self.exchange(*(request(i, "ping") for i in range(12)))
+        self.assertEqual([r["result"]["resultType"] for r in replies], ["complete"] * 12)
+        self.assertEqual(check.call_count, 0)
+
     def test_protocol_version_rejects_non_ascii_digits(self):
         bad = request(1, "server/discover")
         bad["params"]["_meta"] = {**META, m.NAMESPACE + "protocolVersion": "٢٠٢٦-٠٧-٢٨"}
@@ -426,6 +440,27 @@ print(json.dumps(packet))
                          "Local team queue is full. No call started. Try again when a pending call finishes.")
         self.native.call.assert_not_called()
 
+    def test_short_writes_preserve_the_whole_reply(self):
+        class Short(io.BytesIO):
+            def write(self, data):
+                return super().write(data[:7])
+
+        stream = Short()
+        server = m.Server(self.native, stream)
+        reply = server.handle(request(1, "ping"))
+        server.write(reply)
+        self.assertEqual(stream.getvalue(), frames(reply))
+
+    def test_writes_without_progress_cancel_pending_calls(self):
+        for count in (0, None):
+            stream = Mock()
+            stream.write.side_effect = [count]
+            server = m.Server(self.native, stream)
+            server.handle(call(1, "inbox"))
+            server.write(server.handle(request(2, "ping")))
+            self.assertTrue(server.disconnected)
+            self.assertTrue(server.pending[1].is_set())
+
     def test_closed_output_stream_is_a_clean_disconnect(self):
         stream = io.BytesIO()
         stream.close()
@@ -458,13 +493,17 @@ print(json.dumps(packet))
         self.native.call.assert_not_called()
 
     def test_a_program_that_cannot_start_does_not_mean_a_missing_page(self):
-        self.native.call.side_effect = FileNotFoundError()
-        replies = self.exchange(
+        self.native = m.Native(SimpleNamespace(actor="alice", expect_pool=SCOPE, contribute=False,
+                                               spool=sys.executable, pool=str(Path(__file__).resolve())))
+        lookups = (
             request(1, "tools/call", name="spool_docs", arguments={"page": "queue"}),
             request(2, "tools/call", name="spool_changelog", arguments={"version": "0.1.10"}),
         )
-        self.assertEqual([packet["result"]["content"][0]["text"] for packet in replies],
-                         ["Nothing read or changed. Check access and pool."] * 2)
+        for outcome in (FileNotFoundError(), False):
+            with self.subTest(outcome=outcome), patch.object(m, "program", side_effect=[outcome] * len(lookups)):
+                replies = self.exchange(*lookups)
+                self.assertEqual([packet["result"]["content"][0]["text"] for packet in replies],
+                                 ["Nothing read or changed. Check access and pool."] * 2)
 
     def test_docs_reject_oversized_find_and_page_before_calling_native(self):
         replies = self.exchange(
@@ -664,6 +703,24 @@ print(json.dumps(packet))
         with self.assertRaises(ValueError):
             m.project(dict(brief, agent="other", enabled=True, share_all=True),
                       "send", "alice", SCOPE, 0)
+
+    def test_inbox_checks_for_blank_text_without_trimming_handoffs(self):
+        copied = []
+
+        class Counted(str):
+            def strip(self):
+                value = super().strip()
+                copied.append(len(value))
+                return value
+
+        text = Counted("x" * 4095 + "\n")
+        messages = [{"id": f"h{i}", "from": "bob", "to": "alice", "at": 1, "text": text} for i in range(16)]
+        row = dict(version=1, pool_sha256=SCOPE, revision=1, agent="alice", total=16, messages=messages)
+        self.assertEqual(m.project(row, "inbox", "alice", SCOPE, 0)["messages"], messages)
+        self.assertEqual(sum(copied), 0)
+        for blank in ("", " \t\r\n", "\u2003"):
+            with self.assertRaises(ValueError):
+                m.message(dict(messages[0], text=blank), "alice")
 
     def test_inbox_projection_rejects_repeated_handoff_ids(self):
         handoff = {"id": "h", "from": "bob", "to": "alice", "at": 1, "text": "work"}

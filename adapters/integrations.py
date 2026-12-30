@@ -33,6 +33,7 @@ if not globals().get("READY"):
 
 LIMIT = 16 * 1024 * 1024
 MAX_ITEMS = 128
+MAX_LABEL_LENGTH = 128
 MAX_ROWS = 1024
 MAX_PAGES = 16
 LIVE_TIMEOUT = 72
@@ -133,7 +134,7 @@ def decode(raw):
 
 
 def label(name):
-    if not isinstance(name, str) or not name.isascii() or len(name) > 128:
+    if not isinstance(name, str) or not name.isascii() or len(name) > MAX_LABEL_LENGTH:
         return None
     return ALIASES.get(name) or ALIASES.get(name.lower().translate(NORMALIZE))
 
@@ -222,8 +223,11 @@ def plugin(name, row):
 
 def claude_plugins(raw):
     def project(row):
-        require(isinstance(row["id"], str))
-        return plugin(row["id"].partition("@")[0], row)
+        name = row["id"]
+        require(isinstance(name, str))
+        # A longer prefix cannot match a public label.
+        end = name.find("@", 0, MAX_LABEL_LENGTH + 1)
+        return plugin(name[:end] if end >= 0 else name, row)
 
     return collect(decode(raw), project)
 
@@ -291,15 +295,16 @@ def python_sdks():
                 lower = entry.name.lower()
                 if not lower.endswith(".dist-info"):
                     continue
-                name, _, version = re.sub(r"-(?=[0-9])", "\0", lower[:-10], count=1).partition("\0")
-                name = name.replace("-", "_")
+                version = re.search(r"-[0-9]", lower)
+                if not version:
+                    continue
+                name = lower[:version.start()].replace("-", "_")
+                sdk = PYTHON.get(name)
+                if sdk is None:
+                    continue
                 with suppress(FileNotFoundError, NotADirectoryError):
-                    if (
-                        name in PYTHON
-                        and "0" <= version[:1] <= "9"
-                        and entry.is_dir(follow_symlinks=False)
-                    ):
-                        yield PYTHON[name]
+                    if entry.is_dir(follow_symlinks=False):
+                        yield sdk
 
     return sdks(
         label
@@ -376,15 +381,17 @@ def server(child, found):
             frame = decode(raw)
             require(isinstance(frame, dict))
             if "id" not in frame and isinstance(frame.get("method"), str):
+                require(budget > 0)
                 continue
             require(type(frame.get("id")) is int and frame["id"] == index)
             require("method" not in frame)
             if "error" in frame:
-                require("result" not in frame and isinstance(frame["error"], dict))
+                if "result" in frame or not isinstance(frame["error"], dict):
+                    raise MethodFailed()
                 if frame["error"].get("code") == -32601:
                     raise Unsupported()
                 raise MethodFailed()
-            if not isinstance(frame["result"], dict):
+            if not isinstance(frame.get("result"), dict):
                 raise MethodFailed()
             return frame["result"]
         raise ValueError()
@@ -500,6 +507,7 @@ def scan(cli, binary, keys, deadline, path=None):
             env.update(USERPROFILE=home, SYSTEMROOT=os.environ["SYSTEMROOT"])
         with tempfile.TemporaryDirectory(prefix="spool-integrations-") as cwd:
             # Scratch files must not land in the shared system temp directory.
+            cwd = os.path.abspath(cwd)
             env.update(TMPDIR=cwd, TEMP=cwd, TMP=cwd)
             # Older CLIs can mistake an unknown subcommand for a prompt.
             help_text = run_cli([binary, "--help"], cwd, env, deadline)

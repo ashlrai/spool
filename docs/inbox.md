@@ -219,6 +219,7 @@ Ask the operator: Which name should the option get? I would take quiet.
 
 An agent that gave no change along with its question gets the job again once you
 answered. With a change, its job goes on, and your answer comes with the next attempt.
+Behind the first words there has to be a question. "None" or "No questions" asks nothing.
 
 ```sh
 spool ask "Which name should the option get? I would take quiet." --choice quiet --choice silent --from builder

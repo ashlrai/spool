@@ -8,6 +8,9 @@
 use crate::{checks::matches, queue::improve::code};
 use std::collections::BTreeSet;
 
+mod page;
+mod style;
+
 /// More than this is a change that somebody should have a look at anyway.
 pub(super) const LINES: usize = 300;
 const FILES: usize = 8;
@@ -24,7 +27,7 @@ pub(super) struct Part {
     /// The lines that are new, with their number from 0, and those that go.
     pub added: Vec<(usize, String)>,
     pub removed: Vec<(usize, String)>,
-    /// Git cannot show it as text, or it is no UTF-8.
+    /// Git cannot show it as text, it is no UTF-8, or it is longer than anybody reads.
     pub binary: bool,
 }
 
@@ -62,7 +65,7 @@ pub(super) fn reasons(parts: &[Part], open: &[String], there: &BTreeSet<String>)
         ));
     }
     let code = |part: &&Part| part.path.ends_with(".rs") && !is_test(&part.path);
-    let new_test = |part: &Part| part.added.iter().any(|(_, line)| line.trim() == "#[test]");
+    let new_test = |part: &Part| part.path.ends_with(".rs") && tests(part).is_some_and(|new| new);
     let changed = parts
         .iter()
         .filter(code)
@@ -110,7 +113,7 @@ fn shape(part: &Part, there: &BTreeSet<String>) -> Option<String> {
         return Some("it is a program, a link or another project, and no plain file.".into());
     }
     if part.binary {
-        return Some("it is not text.".into());
+        return Some("it is not text, or too long to read.".into());
     }
     None
 }
@@ -134,8 +137,8 @@ fn words(part: &Part) -> Option<String> {
         }
     }
     match part.path.rsplit_once('.').map(|(_, kind)| kind) {
-        Some("md") => page(part),
-        Some("css") => style(part),
+        Some("md") => page::page(part),
+        Some("css") => style::style(part),
         Some("rs") => rust(part),
         _ => Some("Spool cannot tell for certain what this kind of file reaches.".into()),
     }
@@ -223,104 +226,13 @@ fn each(line: &str) -> impl Iterator<Item = &str> {
 fn addresses(line: &str) -> Vec<&str> {
     let ends = |c: char| c.is_whitespace() || "()<>[]\"'`".contains(c);
     let parts = line.split(ends).filter(|part| {
-        part.contains("://") || part.starts_with("www.") || part.starts_with("mailto:")
+        let low = part.to_ascii_lowercase();
+        let mail = |(at, _)| low[at + 1..].contains('.') && at > 0;
+        low.contains("://") || low.contains("www.") || low.match_indices('@').any(mail)
     });
     parts
         .map(|part| part.trim_end_matches(['.', ',', ';', ':']))
         .collect()
-}
-
-/// A page is read by people, who copy commands from it, and becomes a page of the website.
-fn page(part: &Part) -> Option<String> {
-    let old: BTreeSet<_> = part.was.lines().flat_map(addresses).collect();
-    let mut fenced = BTreeSet::new();
-    let mut inside = false;
-    for (at, line) in part.is.lines().enumerate() {
-        let fence = line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~");
-        if fence || inside {
-            fenced.insert(at);
-        }
-        inside ^= fence;
-    }
-    let known: BTreeSet<_> = part.was.lines().map(str::trim).collect();
-    for (at, line) in &part.added {
-        let text = line.trim();
-        if let Some(new) = addresses(line).into_iter().find(|a| !old.contains(a)) {
-            return Some(format!("it leads to a new address, {}.", code(new)));
-        }
-        let tag = |(at, _): (usize, &str)| {
-            let next = line[at + 1..].chars().next();
-            next.is_some_and(|c| c.is_ascii_alphabetic() || "!/?".contains(c))
-        };
-        // `<ID>` in code is only shown. Nobody can tell that for certain in a line of text.
-        if line.match_indices('<').any(tag) || line.contains("&#") {
-            return Some("it has HTML, which a page would run.".into());
-        }
-        let low = line.to_ascii_lowercase();
-        if ["script:", "data:", "file:", "](//", "]: //"]
-            .iter()
-            .any(|to| low.contains(to))
-        {
-            return Some("a link leads to something else than a page.".into());
-        }
-        let command = text.starts_with("spool ") || text.starts_with('#') || text.is_empty();
-        let command = command && !text.contains(['|', ';', '&', '$', '>', '<']);
-        let steps = fenced.contains(at) || line.starts_with("    ") || line.starts_with('\t');
-        let fence = text.starts_with("```") || text.starts_with("~~~");
-        if steps && !fence && !command && !known.contains(text) {
-            return Some("it shows a new command or a new example.".into());
-        }
-        // In a sentence they are words like others. In code, people run them.
-        // The line that opens a block names a language, as in ```sh.
-        let spans = line.split('`').skip(1).step_by(2).filter(|_| !fence);
-        let runs = spans.chain((steps && !fence).then_some(line.as_str()));
-        if let Some(name) = runs.flat_map(each).find(|word| PROGRAMS.contains(word)) {
-            return Some(format!("it tells people to run {}.", code(name)));
-        }
-    }
-    None
-}
-
-/// A style can load something from elsewhere, and it can hide a question or a warning.
-fn style(part: &Part) -> Option<String> {
-    const HIDES: [&str; 22] = [
-        "url",
-        "@import",
-        "@font-face",
-        "image",
-        "image-set",
-        "src",
-        "expression",
-        "content",
-        "attr",
-        "display",
-        "visibility",
-        "opacity",
-        "position",
-        "z-index",
-        "clip",
-        "clip-path",
-        "transform",
-        "pointer-events",
-        "text-indent",
-        "filter",
-        "mask",
-        "overflow",
-    ];
-    for (_, line) in &part.added {
-        if line.contains('\\') {
-            return Some("a backslash can hide a word there.".into());
-        }
-        let line = line.to_ascii_lowercase();
-        let words = line.split(|c: char| !(c.is_ascii_alphanumeric() || "-@".contains(c)));
-        if let Some(word) = words.into_iter().find(|word| HIDES.contains(word)) {
-            return Some(format!(
-                "{} can hide something or load it from elsewhere.",
-                code(word)
-            ));
-        }
-    }
-    None
 }
 
 /// What reaches a program, a file, the network, a secret or the compiler itself.
@@ -375,27 +287,210 @@ pub(super) const REACHES: [&str; 48] = [
     "Ledger",
 ];
 
+/// The lines that stay, with their number before and after.
+fn kept(part: &Part) -> impl Iterator<Item = (usize, usize)> {
+    let left = |text: &str, out: &[(usize, String)]| {
+        let out: BTreeSet<_> = out.iter().map(|(at, _)| *at).collect();
+        let all = 0..text.split('\n').count();
+        all.filter(|at| !out.contains(at)).collect::<Vec<_>>()
+    };
+    left(&part.was, &part.removed)
+        .into_iter()
+        .zip(left(&part.is, &part.added))
+}
+
+/// The lines of a change that follow each other, from and to. What comes between two alike
+/// lines can as well come before the first or after the second one, and Git shows one of
+/// them. So each is moved until it is whole. None if one never is.
+fn groups(
+    lines: &[(usize, String)],
+    text: &str,
+    whole: impl Fn(usize, usize) -> bool,
+) -> Option<Vec<(usize, usize)>> {
+    let all: Vec<_> = text.split('\n').collect();
+    let taken: BTreeSet<_> = lines.iter().map(|(at, _)| *at).collect();
+    let starts = taken
+        .iter()
+        .filter(|at| **at == 0 || !taken.contains(&(**at - 1)));
+    let one = |from: &usize| {
+        let from = *from;
+        let to = (from..).find(|at| !taken.contains(at))?;
+        let free = |at: usize| !taken.contains(&at) || (from..to).contains(&at);
+        let up = (0..=from).rev().zip((0..=to).rev());
+        let up = up.take_while(|(a, b)| *a == from || free(*a) && all[*a] == all[*b]);
+        let down = (from..).zip(to..all.len());
+        let down = down.take_while(|(a, b)| free(*b) && all[*a] == all[*b]);
+        up.chain(down.map(|(a, b)| (a + 1, b + 1)))
+            .find(|(a, b)| whole(*a, *b))
+    };
+    starts.map(one).collect()
+}
+
+/// How a line of code begins: in a comment or a text that goes on, and among functions or in
+/// one of them.
+#[derive(Clone, Copy, PartialEq)]
+struct Place {
+    inside: bool,
+    among: bool,
+}
+
+fn places(code: &str) -> Vec<Place> {
+    enum In {
+        Code,
+        Comment(usize),
+        Text,
+        Raw(usize),
+    }
+    let mut now = In::Code;
+    // For each open brace, whether a module begins there.
+    let mut open = vec![];
+    let mut all = vec![];
+    for line in code.split('\n') {
+        all.push(Place {
+            inside: !matches!(now, In::Code),
+            among: open.iter().all(|module| *module),
+        });
+        let module = ["mod ", "pub mod "]
+            .iter()
+            .any(|word| line.trim_start().starts_with(word));
+        let mut rest = line;
+        let mut last = ' ';
+        while let Some(c) = rest.chars().next() {
+            let marks = |text: &str| text.len() - text.trim_start_matches('#').len();
+            let mut long = c.len_utf8();
+            match now {
+                In::Comment(deep) if rest.starts_with("*/") => {
+                    now = if deep == 1 {
+                        In::Code
+                    } else {
+                        In::Comment(deep - 1)
+                    };
+                    long = 2;
+                }
+                In::Comment(deep) if rest.starts_with("/*") => {
+                    now = In::Comment(deep + 1);
+                    long = 2;
+                }
+                In::Text if c == '"' => now = In::Code,
+                In::Text if c == '\\' => long += rest[1..].chars().next().map_or(0, char::len_utf8),
+                In::Raw(many) if c == '"' && marks(&rest[1..]) >= many => {
+                    now = In::Code;
+                    long += many;
+                }
+                In::Code if rest.starts_with("//") => break,
+                In::Code if rest.starts_with("/*") => {
+                    now = In::Comment(1);
+                    long = 2;
+                }
+                In::Code if c == '"' => now = In::Text,
+                In::Code if c == 'r' && !(last.is_alphanumeric() && last != 'b' || last == '_') => {
+                    let many = marks(&rest[1..]);
+                    if rest[1 + many..].starts_with('"') {
+                        now = In::Raw(many);
+                        long = many + 2;
+                    }
+                }
+                // A letter, or the name of a lifetime.
+                In::Code if c == '\'' => {
+                    let mut next = rest[1..].char_indices();
+                    let end = match next.next() {
+                        Some((_, '\\')) => next.skip(1).find(|(_, c)| *c == '\''),
+                        _ => next.next().filter(|(_, c)| *c == '\''),
+                    };
+                    long += end.map_or(0, |(at, _)| at + 1);
+                }
+                In::Code if c == '{' => open.push(module),
+                In::Code if c == '}' => drop(open.pop()),
+                _ => {}
+            }
+            last = c;
+            rest = &rest[long..];
+        }
+    }
+    all
+}
+
+/// Where the tests of a file begin.
+fn first_test(path: &str, text: &str) -> usize {
+    let begins = |line: &str| {
+        let line = line.trim();
+        line.starts_with("#[test]") || line.starts_with("#[cfg(") && line.contains("test")
+    };
+    match is_test(path) {
+        true => 0,
+        false => text.lines().position(begins).unwrap_or(usize::MAX),
+    }
+}
+
+/// Whether whole new tests came to a file, and nothing else between those that it has. None
+/// if something did: one more line in a test can end it before it says anything.
+fn tests(part: &Part) -> Option<bool> {
+    let from = first_test(&part.path, &part.is);
+    let new: Vec<_> = part
+        .added
+        .iter()
+        .filter(|(at, _)| *at >= from)
+        .cloned()
+        .collect();
+    let lines: Vec<_> = part.is.split('\n').collect();
+    let places = places(&part.is);
+    let whole = |from: usize, to: usize| {
+        let mut left = lines[from..to].iter();
+        let place = places[from];
+        while let Some(line) = left.next() {
+            let text = line.trim();
+            if text.is_empty() || text.starts_with("//") {
+                continue;
+            }
+            let space = &line[..line.len() - line.trim_start().len()];
+            let name = left.next().and_then(|line| line.strip_prefix(space));
+            let begins = name.is_some_and(|name| name.starts_with("fn ") && name.ends_with("() {"));
+            let end = format!("{space}}}");
+            if text != "#[test]" || !begins || !left.any(|line| *line == end) {
+                return false;
+            }
+        }
+        place.among && !place.inside
+    };
+    let all = groups(&new, &part.is, whole)?;
+    let says = |line: &&str| line.trim() == "#[test]";
+    Some(
+        all.iter()
+            .any(|(from, to)| lines[*from..*to].iter().any(says)),
+    )
+}
+
+/// A `#` that is no part of a text, as in `r#"a"#` and `{:#?}`, speaks to the compiler.
+fn speaks(line: &str) -> bool {
+    line.match_indices('#').any(|(at, _)| {
+        let next = line[at..].trim_start_matches('#').chars().next();
+        let last = line[..at].trim_end_matches('#').chars().next_back();
+        let shown = last == Some(':') && next.is_some_and(|c| "?xXob".contains(c));
+        !shown && next != Some('"') && last != Some('"')
+    })
+}
+
 /// In Rust, nothing outside can be reached without naming it. So a line that names only what
 /// its file named before reaches nothing new.
 fn rust(part: &Part) -> Option<String> {
-    let test = part
-        .was
-        .lines()
-        .position(|line| line.trim() == "#[cfg(test)]");
-    let of_a_test = |at: &usize| is_test(&part.path) || test.is_some_and(|from| *at >= from);
-    if part.removed.iter().any(|(at, _)| of_a_test(at)) {
+    let test = first_test(&part.path, &part.was);
+    if part.removed.iter().any(|(at, _)| *at >= test) || tests(part).is_none() {
         return Some("it changes or removes a test that was there.".into());
+    }
+    let (was, is) = (places(&part.was), places(&part.is));
+    if kept(part).any(|(old, new)| was[old] != is[new]) {
+        return Some("it puts code that was there into something else.".into());
     }
     let old = names(&part.was);
     for (_, line) in &part.added {
         let text = line.trim();
-        if !addresses(line).is_empty() || line.contains("www.") {
+        if !addresses(line).is_empty() {
             return Some("it has an address.".into());
         }
         if text.starts_with("//") {
             continue;
         }
-        if (text.contains("#[") || text.contains("#!")) && text != "#[test]" {
+        if text != "#[test]" && speaks(text) {
             return Some(format!("{} tells the compiler something.", code(text)));
         }
         let said = |word: &&str| REACHES.contains(word) || PROGRAMS.contains(word);
@@ -440,17 +535,23 @@ fn names(text: &str) -> BTreeSet<String> {
     ];
     let mut all = BTreeSet::new();
     for line in text.lines() {
-        // A line that only goes on begins with a dot, and `use a::{` names what follows.
+        // `use a::{` names what follows.
+        let whole = ["use ", "pub use "]
+            .iter()
+            .any(|word| line.trim().starts_with(word));
         let ends = |c: char| !(c.is_alphanumeric() || "_:!".contains(c));
-        for word in line.split(ends) {
+        for piece in line.split_inclusive(ends) {
+            let word = piece.trim_end_matches(ends);
             let name = word.trim_matches(':');
+            // A path can go on in the next line, or behind a space.
+            let cut = word.starts_with("::") || word.ends_with("::") && !piece.ends_with('<');
+            let name = if cut && !whole { word } else { name };
             if (name.contains("::") || name.ends_with('!')) && !PLAIN.contains(&name) {
                 all.insert(name.to_owned());
             }
         }
-        let line = line.trim();
-        if line.starts_with("use ") || line.starts_with("pub use ") {
-            all.insert(line.to_owned());
+        if whole {
+            all.insert(line.trim().to_owned());
         }
     }
     all
