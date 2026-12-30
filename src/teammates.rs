@@ -77,6 +77,10 @@ pub struct Teammate {
     /// Its number or mail address in Messages. With it Spool may write to it from this Mac.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     messages: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    worker: Option<String>,
+    #[serde(default, skip_serializing_if = "crate::spec::is_false")]
+    web: bool,
     /// Whether Spool reads what it answers there. macOS asks for Full Disk Access for that.
     #[serde(default, skip_serializing_if = "crate::spec::is_false")]
     answers: bool,
@@ -135,16 +139,12 @@ impl Teammate {
             "`messages` of teammate {name} has to be a number such as +15550100000 or a mail address"
         );
         ensure!(
-            !self.answers || self.messages.is_some(),
-            "`answers` of teammate {name} needs its address in `messages` too"
-        );
-        ensure!(
             self.work.is_none()
                 || self.unlimited
                 || self
                     .work()
-                    .is_some_and(|(_, l, _)| line(l, 50) == l && !l.is_empty()),
-            "`work` of teammate {name} is a label of at most 50 letters, and needs `project` and `messages` too"
+                    .is_some_and(|(_, l)| line(l, 50) == l && !l.is_empty()),
+            "`work` of teammate {name} is a label of at most 50 letters, and needs `project` and `messages`, `app` or `web` too"
         );
         ensure!(
             self.project.is_some() || self.file.is_some(),
@@ -158,13 +158,10 @@ impl Teammate {
         (&self.project, &self.branches, &self.file)
     }
 
-    /// The project, the label there and the address, for one that Spool keeps supplied.
-    fn work(&self) -> Option<(&str, &str, &str)> {
-        Some((
-            self.project.as_deref()?,
-            self.work.as_deref()?,
-            self.messages.as_deref()?,
-        ))
+    /// The project and the label, for one that Spool keeps supplied.
+    fn work(&self) -> Option<(&str, &str)> {
+        self.reach()?;
+        Some((self.project.as_deref()?, self.work.as_deref()?))
     }
 
     /// What people call it.
