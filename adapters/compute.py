@@ -890,8 +890,7 @@ def main(argv=()):
             explain("Compute sampling failed. Check that system counters are readable and try again.")
         payload, status = '{"version":1,"error":"compute_unavailable"}', 1
     try:
-        print(payload)
-        sys.stdout.flush()
+        print(payload, flush=True)
     except (OSError, ValueError) as error:
         if isinstance(error, BrokenPipeError):
             reason = ("the reader closed the pipe. "
