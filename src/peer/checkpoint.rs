@@ -44,12 +44,14 @@ const RUN_FILES: &[&str] = &["record.json"];
 const RUN_SKIP: &[&str] = &["lock", "steps", "hands.jsonl", "hands.png"];
 /// Lists of the plans that are still open. Each computer makes its own from the plans.
 const PLAN_LISTS: &[&str] = &["open", "open-v2", "open-v2.next"];
+/// Where `spool queue discover` keeps what each of its campaigns may do.
+pub(super) const CAMPAIGNS: &str = "discovery";
 /// Where a factory keeps what it took from another one last.
 const COMMON: &str = "common.json";
 /// How the names of files begin that are not finished yet. A crash can leave one behind.
 const UNFINISHED: &str = ".tmp";
 
-#[derive(Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Checkpoint {
     pub version: u8,
@@ -66,6 +68,9 @@ pub struct Checkpoint {
     pub active: Vec<String>,
     pub plans: Vec<Named>,
     pub registered: Vec<Named>,
+    /// What the jobs of each `spool queue discover` were approved for, as a fingerprint.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub campaigns: Vec<Named>,
     pub runs: Vec<Run>,
 }
 
@@ -92,8 +97,12 @@ pub struct Named {
 
 impl Checkpoint {
     /// Each folder of the queue whose files are taken as they are.
-    pub fn named(&self) -> [(&'static str, &Vec<Named>); 2] {
-        [("plans", &self.plans), ("registered", &self.registered)]
+    pub fn named(&self) -> [(&'static str, &Vec<Named>); 3] {
+        [
+            ("plans", &self.plans),
+            ("registered", &self.registered),
+            (CAMPAIGNS, &self.campaigns),
+        ]
     }
 }
 
@@ -133,7 +142,10 @@ pub fn restore(state: &Path, file: &Path) -> Result<Value> {
     let shift = store::lock_file(&dir.join("worker.lock"))?;
     let nobody_works = shift.try_lock().is_ok();
     // Whoever adds a job waits until the ones from the checkpoint are there.
-    let _alone = Queue::new(&root).edit()?;
+    let queue = Queue::new(&root);
+    let _alone = queue.edit()?;
+    // One that was told to hand over keeps its jobs until they end, without that lock.
+    let nobody_works = nobody_works && queue.finishing().is_empty();
     let jobs = dir.join("jobs");
     let ours = collect(&root)?;
     let alone = ours.jobs.is_empty();
@@ -210,36 +222,34 @@ pub fn restore(state: &Path, file: &Path) -> Result<Value> {
         }
     }
     if let Some(mut spent) = spent {
-        // Whoever has the job has its open call too. Any other call stays where it is.
-        let kept = |run: &String| !runs.contains(run);
-        let kept_here: BTreeSet<_> = ours
-            .runs
-            .iter()
-            .map(|run| &run.id)
-            .filter(|id| kept(id))
-            .collect();
         store::change(&root, |here| {
-            // What a person chose on this computer stays.
-            spent.off.extend(here.off.iter().cloned());
-            spent.uses.append(&mut here.uses.clone());
-            if !alone {
-                for (group, units) in &here.spent {
-                    let both = choice.spent.get(group).copied().unwrap_or(0);
-                    *spent.spent.entry(group.clone()).or_default() += units.saturating_sub(both);
-                }
-                spent.pending.retain(|run, _| !kept_here.contains(run));
-                let open = here.pending.iter().filter(|(run, _)| kept(run));
-                spent
-                    .pending
-                    .extend(open.map(|(run, call)| (run.clone(), call.clone())));
-            } else {
+            if alone {
+                // What a person chose on this computer stays.
+                spent.off.extend(here.off.iter().cloned());
+                spent.uses.append(&mut here.uses.clone());
                 ensure!(
                     here.spent.is_empty() && here.pending.is_empty()
                         || serde_json::to_value(&*here)? == serde_json::to_value(&spent)?,
                     "this factory has already counted calls of its own"
                 );
+                *here = spent;
+                return Ok(());
             }
-            *here = spent;
+            // Who is signed in here and what is out of order here says nothing about the
+            // other computer. What an account used does, wherever that was.
+            for (group, units) in &spent.spent {
+                let both = choice.spent.get(group).copied().unwrap_or(0);
+                *here.spent.entry(group.clone()).or_default() += units.saturating_sub(both);
+            }
+            here.usage.join(&spent.usage, &choice.usage, store::now());
+            for (group, until) in &spent.cooldowns {
+                let own = here.cooldowns.entry(group.clone()).or_default();
+                *own = (*own).max(*until);
+            }
+            // Whoever has the job has its open call too. Any other call stays where it is.
+            here.pending.retain(|run, _| !runs.contains(run));
+            spent.pending.retain(|run, _| runs.contains(run));
+            here.pending.append(&mut spent.pending);
             Ok(())
         })?;
     }
@@ -249,8 +259,24 @@ pub fn restore(state: &Path, file: &Path) -> Result<Value> {
         made_at: marks.made_at,
         marks: before.unwrap_or_default().marks,
         spent: marks.spent.clone(),
+        usage: marks.usage.clone(),
     };
     store::save(&dir.join(COMMON), &halfway)?;
+    // A shift that waits here looks only at the lists of what is open. Whatever stands there
+    // and has no job or plan yet keeps it waiting until this ends. The lists in the checkpoint
+    // can be a moment older than the jobs, and what is missing there would never be done.
+    let open = |job: &&Job| common::receipt(job).map_or(true, |e| e.open());
+    let new = |folder: &'static str, id: &str| choice.taken.contains(&format!("{folder}/{id}"));
+    let plans = checkpoint.registered.iter().map(|plan| &*plan.id);
+    queue.expect(
+        checkpoint
+            .jobs
+            .iter()
+            .filter(taken)
+            .filter(open)
+            .map(|job| &*job.id),
+        plans.filter(|id| new("registered", id)),
+    )?;
     for (path, text) in missing {
         place(path, text)?;
     }
@@ -263,9 +289,6 @@ pub fn restore(state: &Path, file: &Path) -> Result<Value> {
     if checkpoint.paused {
         place(&dir.join("paused"), "")?;
     }
-    // The next shift makes the list of open jobs anew. The one in the checkpoint can be a
-    // moment older than the jobs, and one that is missing there would never be done.
-    gone(fs::remove_dir_all(dir.join("active")))?;
     if alone {
         gone(fs::remove_dir(&jobs))?;
         store::sync_directory(&staged)?;
@@ -367,6 +390,7 @@ fn collect(state: &Path) -> Result<Checkpoint> {
         active,
         plans: named_json(&root, &root.join("queue").join("plans"))?,
         registered: named_json(&root, &root.join("queue").join("registered"))?,
+        campaigns: named_json(&root, &root.join("queue").join(CAMPAIGNS))?,
         runs,
     })
 }
@@ -389,6 +413,12 @@ fn check(checkpoint: &Checkpoint) -> Result<()> {
     }
     for plan in checkpoint.plans.iter().chain(&checkpoint.registered) {
         job_id(&plan.id)?;
+    }
+    for campaign in &checkpoint.campaigns {
+        job_id(&campaign.id)?;
+        let print = campaign.body.as_str().unwrap_or_default();
+        let hex = print.bytes().all(|b| b.is_ascii_hexdigit());
+        ensure!(print.len() == 64 && hex, "invalid campaign");
     }
     for run in &checkpoint.runs {
         run_id(&run.id)?;

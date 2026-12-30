@@ -2233,6 +2233,20 @@ pub(crate) fn mends(repo: &Path, ids: &[String]) -> Result<Vec<String>> {
     Ok(can.map(|g| g.id).collect())
 }
 
+/// Which of these `spool check` can run there. GitHub has checks of its own.
+pub(crate) fn known(repo: &Path, ids: &[String]) -> Vec<String> {
+    let plan = fs::read(repo.join(FILE)).ok();
+    let plan = plan.and_then(|plan| Plan::parse(&plan).ok());
+    let groups = plan.map_or_else(Vec::new, |plan| plan.groups);
+    let has = |id: &&String| {
+        groups.iter().any(|g| match id.split_once('/') {
+            Some((group, _)) => g.id == group && g.each.is_some(),
+            None => g.id == **id,
+        })
+    };
+    ids.iter().filter(has).cloned().collect()
+}
+
 /// Let these checks repair what they find.
 pub(crate) fn mend(repo: &Path, ids: &[String]) -> Result<()> {
     repair(repo, &home(repo)?, |g| ids.contains(&g.id))

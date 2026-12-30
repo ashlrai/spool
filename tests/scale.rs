@@ -864,7 +864,10 @@ fn usage_of_a_shared_window_stays_flat_as_agents_grow() {
 fn many_agents_cannot_overdraw_a_shared_window_and_a_restart_keeps_it() {
     for total in [100, 1_000] {
         let factory = Factory::new();
-        factory.share_window(total, json!({"kind":"periodic","limit":5,"seconds":3600}));
+        // One that begins now. The next would begin at the hour, even between two jobs.
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+        let window = json!({"kind":"periodic","limit":5,"seconds":3600,"anchor":now});
+        factory.share_window(total, window);
         for n in 0..12 {
             factory.add(&format!("job-{n:02}"));
         }

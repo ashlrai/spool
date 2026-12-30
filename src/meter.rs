@@ -182,7 +182,7 @@ impl Sample {
             && poll.is_none_or(|before| before.pending.is_empty() && before.spent == ledger.spent);
         let mut early = vec![];
         for (id, value) in &self.windows {
-            if let Some(failure) = ledger.failures.get(id) {
+            if let Some(failure) = ledger.failure(id, at) {
                 // Only a new poll started after a failed poll can prove
                 // ordering within one second. Passive input has no such proof.
                 let retry = !failure.passive
@@ -281,7 +281,7 @@ impl Unavailable {
                     .usage
                     .observed_at(id)
                     .is_none_or(|t| t <= self.observed_at)
-                    && ledger.failures.get(id).is_none_or(
+                    && ledger.failure(id, at).is_none_or(
                         |f| f.at < self.observed_at || (f.at == self.observed_at && !f.passive)
                     ),
                 "out-of-order failure"
@@ -362,7 +362,7 @@ impl Collected {
                         .usage
                         .observed_at(id)
                         .is_none_or(|t| t <= self.observed_at)
-                    && ledger.failures.get(id).is_none_or(
+                    && ledger.failure(id, at).is_none_or(
                         |f| f.at < self.observed_at || (f.at == self.observed_at && !f.passive)
                     ),
                 "disabled window changed during collection"
@@ -411,7 +411,7 @@ fn poll(pool: &Pool, state: &Path, name: &str, collector: &Collector) -> Result<
     let before = Ledger::load(state)?;
     let last = before.asked.get(name).zip(collector.every_seconds);
     if let Some(((at, why), every)) = last
-        && now() < at.saturating_add(every)
+        && (*at..at.saturating_add(every)).contains(&now())
     {
         return Ok(why.clone().map_or(Ok(*at), Err));
     }
@@ -452,7 +452,7 @@ fn poll(pool: &Pool, state: &Path, name: &str, collector: &Collector) -> Result<
                 // Worker reservations do not advance the observation revision.
                 // After a late one, the last reading counts until it is too old.
                 if window_unchanged(&before, ledger, key)
-                    && ledger.failures.get(key).is_none_or(|f| f.at < at)
+                    && ledger.failure(key, at).is_none_or(|f| f.at < at)
                     && !(late && (disabled || ledger.usage.remaining(pool, key, at).is_ok()))
                 {
                     ledger.block_window(

@@ -8,6 +8,28 @@ function planFrom(pricing, priceId, fallback) {
   return planByPrice(pricing, priceId)?.id || fallback || pricing?.defaultPlan || null
 }
 
+function checkoutActivatesPlan(type, session) {
+  if (session.mode === 'payment') return false // Credit packs leave the subscription alone.
+  if (type === 'checkout.session.async_payment_succeeded') return true
+  if (type !== 'checkout.session.completed') return false
+  // Older checkout events omit the payment status.
+  const status = session.payment_status
+  return status === undefined || status === 'paid' || status === 'no_payment_required'
+}
+
+function untilOf(object, fallback = 0) {
+  const end = object?.items?.data?.[0]?.current_period_end ?? object?.current_period_end
+  return Number(end) || fallback || 0
+}
+
+function intervalOf(object, fallback = '') {
+  const named = object?.metadata?.interval
+  if (named === 'year' || named === 'month') return named
+  const recurring = object?.items?.data?.[0]?.price?.recurring?.interval
+  if (recurring === 'year' || recurring === 'month') return recurring
+  return fallback === 'year' || fallback === 'month' ? fallback : ''
+}
+
 export function handler(options = {}) {
   return async function POST(request) {
     const ctx = runtime(options)
@@ -27,13 +49,16 @@ export function handler(options = {}) {
     const object = event.data?.object ?? {}
     try {
       if (await ctx.store.hasEvent(event.id)) return json({ received: true, duplicate: true })
-      if (event.type === 'checkout.session.completed') {
+      if (checkoutActivatesPlan(event.type, object)) {
         const userId = object.client_reference_id || object.metadata?.user_id
         if (typeof userId === 'string' && await ctx.store.userById(userId)) {
           const planId = object.metadata?.plan_id || pricing?.defaultPlan
           if (planId) {
+            const row = await ctx.store.entitlement(userId)
             await ctx.store.saveEntitlement({
               user_id: userId, plan: planId, status: 'active',
+              interval: intervalOf(object, row?.interval),
+              until_at: untilOf(object, row?.until_at),
               stripe_customer_id: typeof object.customer === 'string' ? object.customer : null,
               stripe_subscription_id: typeof object.subscription === 'string' ? object.subscription : null,
             })
@@ -55,6 +80,8 @@ export function handler(options = {}) {
             await ctx.store.saveEntitlement({
               user_id: userId, plan: planId,
               status: event.type === 'customer.subscription.deleted' ? 'canceled' : (object.status || 'active'),
+              interval: event.type === 'customer.subscription.deleted' ? '' : intervalOf(object, row?.interval),
+              until_at: event.type === 'customer.subscription.deleted' ? 0 : untilOf(object, row?.until_at),
               stripe_customer_id: customer, stripe_subscription_id: typeof object.id === 'string' ? object.id : row?.stripe_subscription_id ?? null,
             })
           }

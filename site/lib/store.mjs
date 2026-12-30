@@ -6,18 +6,39 @@ import { postgres } from './postgres.mjs'
 // a loop puts together, no function would start.
 const schema = [new URL('../cloud/schema.sql', import.meta.url), new URL('../cloud/auth.sql', import.meta.url)]
 
-/** Each statement with the table that it is about, in order. */
+/** Each statement with the table that it is about, in order, and whether it closes that table to others. */
 function statements() {
   return schema.flatMap(file => readFileSync(file, 'utf8').split(/;\s*(?:\n|$)/))
     .map(part => part.replace(/--.*$/gm, '').trim()).filter(Boolean)
-    .map(text => ({ text, table: /^(?:create table(?: if not exists)?|alter table|create policy \w+ on) (\w+)/i.exec(text)?.[1] }))
+    .map(text => ({ text, table: /^(?:create table(?: if not exists)?|alter table|create policy \w+ on) (\w+)/i.exec(text)?.[1], closes: /enable row level security$/i.test(text) }))
+}
+
+/** The tables, and whether each keeps its rows to whoever owns it. Supabase shows all others to anybody with its public key. */
+const THERE = `SELECT relname AS name, relrowsecurity AS closed FROM pg_class
+  WHERE relkind = 'r' AND relnamespace = current_schema()::text::regnamespace`
+const DAY = 24 * 3600_000
+
+// Postgres returns bigint columns as strings.
+const meterKey = ({ user_id, meter, period, sequence }) => JSON.stringify([user_id, meter, period, Number(sequence)])
+
+/** Check repeats against both the batch and the records already stored. */
+function newMeters(records, stored) {
+  const fresh = new Map()
+  for (const row of records) {
+    const key = meterKey(row)
+    const previous = stored.get(key) ?? fresh.get(key)
+    if (!previous) fresh.set(key, row)
+    else if (Number(previous.units) !== row.units) return null
+  }
+  return fresh
 }
 
 function memory() {
   const users = new Map(), byGithub = new Map(), sessions = new Map()
+  const meters = new Map()
   const oauth = new Map(), codes = new Map(), byUserCode = new Map()
   const entitlements = new Map(), billing = new Map(), factories = new Map(), events = new Set(), limits = new Map()
-  const installations = new Map(), leases = new Map(), beats = new Map(), checkpoints = new Map()
+  const installations = new Map(), leases = new Map(), beats = new Map(), checkpoints = new Map(), grants = new Map()
   const alive = (row, now) => row && row.expires_at > Math.floor(now / 1000)
   return {
     async ready() {},
@@ -90,6 +111,21 @@ function memory() {
       if (name === 'factories') return (await this.factories(userId)).length
       return 0
     },
+    async recordUsage(records) {
+      if (records.some(row => !users.has(row.user_id))) return { error: 'unknown_user' }
+      const fresh = newMeters(records, meters)
+      if (!fresh) return { error: 'conflict' }
+      for (const [key, row] of fresh) meters.set(key, { ...row })
+      return { inserted: fresh.size, duplicates: records.length - fresh.size }
+    },
+    async meterTotals(userId, period) {
+      const totals = {}
+      for (const row of meters.values()) {
+        if (row.user_id !== userId || row.period !== period) continue
+        totals[row.meter] = (totals[row.meter] ?? 0) + row.units
+      }
+      return totals
+    },
     async hasEvent(id) { return events.has(id) },
     async takeEvent(id) {
       if (events.has(id)) return false
@@ -108,6 +144,8 @@ function memory() {
     async beat(userId, factoryId) { beats.set(userId + ':' + factoryId, Date.now()) },
     async saveCheckpoint(row) { checkpoints.set(row.user_id + ':' + row.factory_id, row) },
     async checkpointOf(userId, factoryId) { return checkpoints.get(userId + ':' + factoryId) ?? null },
+    async saveGrant(row) { grants.set(row.grant_id, row) },
+    async grants(userId) { return [...grants.values()].filter(row => row.user_id === userId) },
   }
 }
 
@@ -134,17 +172,29 @@ function neon(databaseUrl, fetcher) {
 /** Only Neon answers over HTTPS. All others, such as the pooled URL of Supabase, speak Postgres. */
 const isNeon = databaseUrl => new URL(databaseUrl.replace(/^postgres(ql)?:/, 'https:')).hostname.endsWith('.neon.tech')
 
+const meterRows = `jsonb_to_recordset($1::jsonb) AS batch(
+  user_id text, meter text, period text, sequence bigint, units bigint)`
+
 function tables(query) {
   let ready
   const one = async (text, params) => (await query(text, params))[0] ?? null
   const seconds = now => Math.floor(now / 1000)
+  /** What is over says nothing to anybody. It goes when something of its kind comes. */
+  const forget = table => query(`DELETE FROM ${table} WHERE expires_at <= $1`, [seconds(Date.now())])
   return {
-    /** Make the tables that are missing. A new process asks once, and most find them all. */
+    /** Make the tables that are missing, and close those that are not. A new process asks once, and most find nothing to do. */
     async ready() {
       ready ??= (async () => {
-        const rows = await query('SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema()')
-        const there = new Set(rows.map(row => row.table_name))
-        for (const { text, table } of statements()) if (!there.has(table)) await query(text)
+        const there = new Map((await query(THERE)).map(row => [row.name, row]))
+        for (const { text, table, closes } of statements()) {
+          if (!there.has(table)) await query(text)
+          else if (closes && !there.get(table).closed) {
+            // Only its owner may do that. Everybody else can go on without it.
+            try { await query(text) } catch (error) {
+              console.error(`The table ${table} may show its rows to others:`, error.code ?? 'no reason given')
+            }
+          }
+        }
       })()
       // The next request tries again.
       try { await ready } catch (error) { ready = undefined; throw error }
@@ -159,27 +209,36 @@ function tables(query) {
       )
       return this.userByGithub(user.github_id)
     },
-    createSession: row => query(
-      'INSERT INTO sessions (user_id, session_hash, expires_at) VALUES ($1, $2, $3)',
-      [row.user_id, row.session_hash, row.expires_at],
-    ),
+    async createSession(row) {
+      await forget('sessions')
+      await query(
+        'INSERT INTO sessions (user_id, session_hash, expires_at) VALUES ($1, $2, $3)',
+        [row.user_id, row.session_hash, row.expires_at],
+      )
+    },
     sessionByHash: (hash, now) => one(
       'SELECT * FROM sessions WHERE session_hash = $1 AND expires_at > $2',
       [hash, seconds(now)],
     ),
     deleteSession: hash => query('DELETE FROM sessions WHERE session_hash = $1', [hash]),
-    saveOauth: row => query(
-      'INSERT INTO oauth_states (state, verifier, next, expires_at) VALUES ($1, $2, $3, $4)',
-      [row.state, row.verifier, row.next, row.expires_at],
-    ),
+    async saveOauth(row) {
+      await forget('oauth_states')
+      await query(
+        'INSERT INTO oauth_states (state, verifier, next, expires_at) VALUES ($1, $2, $3, $4)',
+        [row.state, row.verifier, row.next, row.expires_at],
+      )
+    },
     takeOauth: (state, now) => one(
       'DELETE FROM oauth_states WHERE state = $1 AND expires_at > $2 RETURNING *',
       [state, seconds(now)],
     ),
-    createDevice: row => query(
-      'INSERT INTO login_codes (device_hash, user_code, status, expires_at) VALUES ($1, $2, $3, $4)',
-      [row.device_hash, row.user_code, row.status, row.expires_at],
-    ),
+    async createDevice(row) {
+      await forget('login_codes')
+      await query(
+        'INSERT INTO login_codes (device_hash, user_code, status, expires_at) VALUES ($1, $2, $3, $4)',
+        [row.device_hash, row.user_code, row.status, row.expires_at],
+      )
+    },
     deviceByHash: (hash, now) => one(
       'SELECT * FROM login_codes WHERE device_hash = $1 AND expires_at > $2',
       [hash, seconds(now)],
@@ -207,6 +266,8 @@ function tables(query) {
          RETURNING count`,
         [bucket, windowStart],
       )
+      // A bucket can hold an address, so it stays no longer than anybody counts with it.
+      if (row.count === 1) await query('DELETE FROM rate_limits WHERE window_start < $1', [windowStart - DAY])
       return row.count
     },
     async entitlement(userId) {
@@ -244,6 +305,44 @@ function tables(query) {
       if (name !== 'factories') return 0
       const row = await one('SELECT COUNT(*)::int AS n FROM factories WHERE user_id = $1', [userId])
       return row?.n ?? 0
+    },
+    async recordUsage(records) {
+      const batch = JSON.stringify(records)
+      let attempted, failure
+      for (;;) {
+        const stored = await query(
+          `SELECT batch.user_id, batch.meter, batch.period, batch.sequence, meters.units, users.user_id AS known
+           FROM ${meterRows}
+           LEFT JOIN users USING (user_id)
+           LEFT JOIN meters USING (user_id, meter, period, sequence)
+           WHERE users.user_id IS NULL OR meters.units IS NOT NULL`,
+          [batch],
+        )
+        if (stored.some(row => !row.known)) return { error: 'unknown_user' }
+        const fresh = newMeters(records, new Map(stored.map(row => [meterKey(row), row])))
+        if (!fresh) return { error: 'conflict' }
+        if (failure && fresh.size >= attempted) throw failure
+        if (!fresh.size) return { inserted: 0, duplicates: records.length }
+        // One INSERT rolls back the whole batch if another writer wins a key.
+        // Recheck on a fresh snapshot and retry only if fewer rows remain.
+        attempted = fresh.size
+        try {
+          await query(
+            `INSERT INTO meters (user_id, meter, period, sequence, units)
+             SELECT user_id, meter, period, sequence, units FROM ${meterRows}
+             ORDER BY user_id, meter, period, sequence`,
+            [JSON.stringify([...fresh.values()])],
+          )
+          return { inserted: fresh.size, duplicates: records.length - fresh.size }
+        } catch (error) { failure = error }
+      }
+    },
+    async meterTotals(userId, period) {
+      const rows = await query(
+        'SELECT meter, SUM(units) AS used FROM meters WHERE user_id = $1 AND period = $2 GROUP BY meter',
+        [userId, period],
+      )
+      return Object.fromEntries(rows.map(row => [row.meter, Number(row.used)]))
     },
     hasEvent: async id => Boolean(await one('SELECT id FROM webhook_events WHERE id = $1', [id])),
     async takeEvent(id) {
@@ -284,6 +383,11 @@ function tables(query) {
       'SELECT user_id, factory_id, body FROM checkpoints WHERE user_id = $1 AND factory_id = $2',
       [userId, factoryId],
     ),
+    saveGrant: row => query(
+      'INSERT INTO grants (user_id, grant_id, ciphertext, scope) VALUES ($1, $2, $3, $4)',
+      [row.user_id, row.grant_id, row.ciphertext, row.scope],
+    ),
+    grants: userId => query('SELECT user_id, grant_id, ciphertext, scope FROM grants WHERE user_id = $1 ORDER BY grant_id', [userId]),
   }
 }
 
