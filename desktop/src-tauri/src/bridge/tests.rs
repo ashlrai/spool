@@ -1688,6 +1688,75 @@ esac"#,
 
 #[cfg(unix)]
 #[test]
+fn a_pass_of_maintenance_holds_up_no_change_and_ends_where_it_began() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut app = setup(root.path())?;
+    let ws = local_workspace(root.path(), &app)?;
+    let (_, other) = neighbour(&app, "other")?;
+    // A pass can wait a quarter of an hour for the agents. This one gives up by itself.
+    wrap(
+        root.path(),
+        &mut app,
+        r#"case "$*" in *"upkeep maintain"*) echo "$*" >> passes
+            until [ -e go ] || [ $((n += 1)) -gt 1500 ]; do sleep 0.02; done
+            echo '{"version":1,"status":"complete"}'; exit 0;; esac"#,
+    )?;
+    let app = &app;
+    let ask = |data: Value| {
+        let open = app.current()?.pool.clone().unwrap();
+        app.handle(&open.token, request(data))
+    };
+    let policy = json!({"fleet":false,"tools":[],"integrations":true,"spoolCli":false,
+        "spoolDesktop":false,"source":false,"intervalHours":24});
+    let approve = || ask(json!({"op":"maintenance","policy":policy}));
+    let off = || ask(json!({"op":"maintenance","policy":null}));
+    let pass = || ask(json!({"op":"maintain","ifDue":true}));
+    let maintaining = || -> Result<Value> {
+        Ok(ask(json!({"op":"upkeep","refresh":false}))?["maintaining"].take())
+    };
+    let refused = |said: Result<Value>| said.unwrap_err().to_string();
+    let passes = || fs::read_to_string(root.path().join("passes"));
+    let trust = |auto: bool| {
+        ask(json!({"op":"settings","access":{"trusted":true,"allIn":false,"autoRefresh":auto}}))
+    };
+    approve()?;
+    thread::scope(|scope| {
+        let first = scope.spawn(pass);
+        until(|| passes().is_ok());
+        let changed = || {
+            assert_eq!(maintaining()?, true);
+            assert_eq!(trust(true)?["access"]["autoRefresh"], true);
+            assert_eq!(refused(pass()), "Maintenance is already running");
+
+            // The pass keeps its policy until it ends, but none follows it.
+            let lock = fs::File::create(ws.file.with_file_name(".spool").join("upkeep.lock"))?;
+            lock.lock()?;
+            assert!(refused(off()).contains("another maintenance operation is running"));
+            assert_eq!(refused(pass()), "Review maintenance settings first");
+            drop(lock);
+            off()?;
+
+            ask(json!({"op":"openFactory","id":other}))?;
+            trust(false)?;
+            assert_eq!(maintaining()?, false);
+            approve()?;
+            assert!(refused(pass()).contains("another factory"));
+            anyhow::Ok(())
+        };
+        let changed = changed();
+        fs::write(root.path().join("go"), "")?;
+        assert_eq!(first.join().unwrap()?["status"], "complete");
+        changed
+    })?;
+    assert_eq!(passes()?.lines().count(), 1);
+    assert!(passes()?.contains(path_str(&ws.file)?));
+    pass()?;
+    assert_eq!(passes()?.lines().count(), 2);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
 fn the_window_and_the_menu_bar_answer_while_a_job_is_added() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut app = setup(root.path())?;
