@@ -1218,6 +1218,7 @@ def npm_test_fix(clone, relative, before, name, version, fixed):
 
 
 NPM_REGISTRY = "https://registry.npmjs.org"
+PNPM_MORE = "pnpm changed more than the selected dependency"
 
 
 def yaml_word(word):
@@ -1317,6 +1318,45 @@ def pnpm_pins(lock):
 
 def pnpm_versions(raw, other=()):
     return pnpm_pins(pnpm_lock(raw, other))
+
+
+NPM_ASKED = re.compile(r"\s*(>=|<=|>|<|=|\^|~>|~|)\s*v?([0-9]+|[xX*])(?:\.([0-9]+|[xX*]))?(?:\.([0-9]+|[xX*]))?(-[\w.-]+)?(?:\+[\w.-]+)?(?=\s|$)")
+
+
+def npm_allows(asked, version):
+    """Whether a range of npm such as "^1.2.0 || >=3" takes this version. A word that is no range takes all."""
+    order, bump = lambda text: version_order(text, "npm"), lambda parts: ".".join(map(str, [*parts[:-1], parts[-1] + 1, 0, 0][:3]))
+    have = order(version)
+    for part in asked.split("||"):
+        part = re.sub(r"(\S+)\s+-\s+(\S+)", r">=\1 <=\2", part).strip()
+        fits, at = True, 0
+        while at < len(part):
+            match = NPM_ASKED.match(part, at)
+            if not match:
+                return True
+            at, sign = match.end(), match[1]
+            given = [int(number) for number in match.group(2, 3, 4) if number and number.isdecimal()]
+            low = ".".join(map(str, [*given, 0, 0, 0][:3])) + (match[5] or "")
+            # A short version such as 1.2 stands for all that begin with it.
+            line = given[:next((n for n, number in enumerate(given) if number), len(given) - 1) + 1] if sign == "^" else (
+                given[:2] if sign.startswith("~") else given)
+            whole = len(given) == 3 and sign in ("", "=", "<=", ">")
+            above = have > order(low) if whole or not given else have >= order(bump(line))
+            fits &= {">=": have >= order(low), "<": have < order(low), ">": above, "<=": not above}.get(
+                sign, not given or have >= order(low) and not above)
+        if fits:
+            return True
+    return False
+
+
+def pnpm_unmet(lock):
+    """Who stands beside a version that its peer range leaves out."""
+    peers = {key: yaml_rows(yaml_rows(row["text"], 4)["peerDependencies"][1], 6) for key, row in lock["packages"].items()
+             if "    peerDependencies:" in row["text"]}
+    return {(pnpm_base(key), name, peers[pnpm_base(key)][name][0]) for key, needs in lock["needs"].items()
+            for name, found in needs if found and name in peers.get(pnpm_base(key), ())
+            and SEMVER_VERSION.fullmatch(at := pnpm_base(found).rpartition("@")[2])
+            and not npm_allows(peers[pnpm_base(key)][name][0], at)}
 
 
 def pnpm_reach(lock, keys):
@@ -1474,8 +1514,9 @@ def pnpm_lock_fix(root, lock, name, version, fixed):
             break
         moved += left
     if f"{name}@{fixed}" not in after["packages"] or bad in after["packages"]:
-        askers = ", ".join(pnpm_brought_by((None, lock, None), name, version).get("brought_by", [])[:3])
-        raise ValueError(f"{OUTSIDE}: " + (f"{askers} asks for another one" if askers else "pnpm took another one"))
+        askers = pnpm_brought_by((None, lock, None), name, version).get("brought_by", [])[:3]
+        raise ValueError(f"{OUTSIDE}: " + (f"{', '.join(askers)} ask{'s' * (len(askers) == 1)} for another one" if askers
+                                           else "pnpm took another one"))
     return {ask[0] for ask in moved}
 
 
@@ -1520,9 +1561,11 @@ def pnpm_check_fix(old, new, name, version, fixed, askers=()):
         return own, needs, first, {key: value for key, value in others.items() if key != "catalogs"}
 
     if rest(old) != rest(new) or changed - needed:
-        raise ValueError("pnpm changed more than the selected dependency")
+        raise ValueError(PNPM_MORE)
     if any(new["packages"][key]["pin"] is None for key in changed & set(new["packages"])):
         raise ValueError("the fixed version needs a package from outside the public registry")
+    for asker, peer, asked in sorted(pnpm_unmet(new) - pnpm_unmet(old)):
+        raise ValueError(f"{OUTSIDE}: {asker} asks for {peer} {asked} beside it")
     pins = [pnpm_pins(lock)[0] for lock in (old, new)]
     no_step_back(*pins, "npm")
     if newly_vulnerable(pins[0], pins[1] - {(name, fixed)}, "npm"):
@@ -1530,11 +1573,29 @@ def pnpm_check_fix(old, new, name, version, fixed, askers=()):
     return fixed or taken_instead(*pins, name, "npm")
 
 
+def pnpm_writes_anew(root):
+    """Whether this pnpm changes the committed lockfile without any repair as soon as it has to work it out."""
+    workspace = root / "pnpm-workspace.yaml"
+    for overrides in {"nobody>nothing": "1.0.0"}, {}:
+        repair_command(root, ["git", "checkout", "--quiet", "HEAD", "--", ":!pnpm-lock.yaml" if not overrides else "."])
+        if repair_command(root, ["git", "cat-file", "-e", "HEAD:./pnpm-workspace.yaml"], check=False).returncode:
+            workspace.unlink(missing_ok=True)
+        if overrides:
+            pnpm_overrides(root, overrides)
+        pnpm_relock(root)
+    return repair_command(root, ["git", "diff", "--quiet", "HEAD", "--", "pnpm-lock.yaml"], check=False).returncode != 0
+
+
 def pnpm_test_fix(clone, relative, before, name, version, fixed):
     root, (_, old, _) = clone / relative, before
     askers = pnpm_update_askers(root, old, name, version) if fixed is None else ()
     files = set() if askers else pnpm_lock_fix(root, old, name, version, fixed)
-    fixed = pnpm_check_fix(old, pnpm_repair_files(root)[1], name, version, fixed, askers)
+    try:
+        fixed = pnpm_check_fix(old, pnpm_repair_files(root)[1], name, version, fixed, askers)
+    except ValueError as error:
+        if str(error) == PNPM_MORE and pnpm_writes_anew(root):
+            raise ValueError("this pnpm writes the lockfile in another form than the pnpm that made it") from None
+        raise
     result = js_test_fix(clone, relative, "pnpm-lock.yaml", files, fixed,
                          ["pnpm", "install", "--frozen-lockfile", "--ignore-scripts"], ["pnpm", "test"])
     return {**result, "test_command": "pnpm test"}

@@ -2447,7 +2447,9 @@ class NpmRangeRepairTests(unittest.TestCase):
 
 class PnpmRepairTests(unittest.TestCase):
     """Projects as `pnpm add` writes them, with a pnpm that knows these packages and nothing else."""
-    PACKAGES = {**NpmRangeRepairTests.PACKAGES, "@scope/beside": {"1.0.0": {"deep": "^1.0.0"}}}
+    PACKAGES = {**NpmRangeRepairTests.PACKAGES, "@scope/beside": {"1.0.0": {"deep": "^1.0.0"}},
+                "pair": {"1.0.0": {}}, "partner": {"1.0.0": {}}}
+    PEERS = {"pair": {"direct": "1.0.0"}, "partner": {"direct": "^1.0.0 || ^2.0.0"}}
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -2490,11 +2492,15 @@ class PnpmRepairTests(unittest.TestCase):
             versions = [locked[name]] if name in locked else []
             version = next((version for version in versions + [*self.PACKAGES[name]][::-1] if NpmRangeRepairTests.fits(version, spec)), None)
             self.assertIsNotNone(version, (name, spec))
-            if f"{name}@{version}" not in packages:
-                packages[f"{name}@{version}"] = f"resolution: {{integrity: sha512-{name.strip('@')}{version.replace('.', '+')}==}}"
+            beside = {peer: chosen[peer] for peer in self.PEERS.get(name, ())}
+            key = f"{name}@{version}" + "".join(f"({peer}@{at})" for peer, at in beside.items())
+            if key not in snapshots:
+                text = f"resolution: {{integrity: sha512-{name.strip('@')}{version.replace('.', '+')}==}}"
+                packages[f"{name}@{version}"] = text + "".join(["\n    peerDependencies:"] * bool(beside) + [
+                    f"\n      {peer}: {asked}" for peer, asked in self.PEERS.get(name, {}).items()])
                 needs = {need: overrides.get(f"{name}@{version}>{need}", asked) for need, asked in self.PACKAGES[name][version].items()}
-                snapshots[f"{name}@{version}"] = {need: take(need, asked) for need, asked in needs.items()}
-            return version
+                snapshots[key] = {**beside, **{need: take(need, asked) for need, asked in needs.items()}}
+            return key.removeprefix(f"{name}@")
 
         text = "lockfileVersion: '9.0'\n\nsettings:\n  autoInstallPeers: true\n\n"
         if overrides:
@@ -2584,6 +2590,27 @@ class PnpmRepairTests(unittest.TestCase):
         self.assertEqual(re.findall(r"(?m)^\+\+\+ b/(.+)$", repair["patch"]), ["pnpm-lock.yaml", "pnpm-workspace.yaml"])
         self.assertIn("\n-  direct: 1.0.0 # not newer\n+  direct: 1.0.1 # not newer\n", repair["patch"])
 
+    def test_a_package_stands_beside_the_fixed_version_only_if_it_allows_that(self):
+        self.project({"direct": "1.0.0", "partner": "1.0.0"}, direct="1.0.0", partner="1.0.0")
+        repair, = self.repairs()["repairs"]
+        self.assertEqual((repair["status"], repair["fixed"]), ("tested", "1.0.1"))
+        self.assertIn("\n+  partner@1.0.0(direct@1.0.1):\n", repair["patch"])
+        self.project({"direct": "1.0.0", "pair": "1.0.0"}, direct="1.0.0", pair="1.0.0")
+        repair, = self.repairs()["repairs"]
+        self.assertEqual(repair["attempts"][0]["reason"],
+                         "the fixed version is outside of a range: pair@1.0.0 asks for direct 1.0.0 beside it")
+
+    def test_ranges_of_npm_are_read_as_npm_reads_them(self):
+        for asked, takes, leaves in (
+                ("^1.2.3", "1.2.3 1.9.9", "1.2.2 2.0.0"), ("^0.2.3", "0.2.9", "0.3.0"), ("^0.0.3", "0.0.3", "0.0.4"),
+                ("^0", "0.9.0", "1.0.0"), ("~1.2.3", "1.2.9", "1.3.0"), ("~1", "1.9.0", "2.0.0"), ("1.2", "1.2.0 1.2.9", "1.3.0"),
+                ("1.x", "1.0.0", "2.0.0"), ("*", "0.0.1", ""), (">1.2", "1.3.0", "1.2.9"), ("<=1.2", "1.2.9", "1.3.0"),
+                (">= 1.0.0 <2", "1.0.0 1.9.9", "0.9.9 2.0.0"), ("1.2 - 2.3", "1.2.0 2.3.9", "2.4.0"),
+                ("^16.8.0 || ^17", "16.9.0 17.0.2", "16.7.0 18.0.0"), ("v1.2.3", "1.2.3", "1.2.4"), ("latest", "9.9.9", "")):
+            with self.subTest(asked):
+                self.assertTrue(all(news.npm_allows(asked, version) for version in takes.split()))
+                self.assertFalse(any(news.npm_allows(asked, version) for version in leaves.split()))
+
     def test_overrides_of_the_project_stay_as_they_are(self):
         workspace = "packages:\n  - 'packages/*'\n\noverrides:\n  # Ours.\n  strict@1.0.0>deep: 1.0.1\n"
         self.project({"middle": "^1.0.0", "strict": "1.0.0"}, {}, workspace, middle="1.0.0", strict="1.0.0", deep="1.0.0")
@@ -2607,9 +2634,15 @@ class PnpmRepairTests(unittest.TestCase):
     def test_a_change_that_is_no_part_of_the_repair_is_refused(self):
         self.project({"direct": "^1.0.0", "middle": "^1.0.0"}, direct="1.0.0", middle="1.0.0", deep="1.0.1")
         lock = self.lock
-        with patch.object(self, "lock", side_effect=lambda root, locked: lock(root, {**locked, "deep": "1.9.0"})):
-            repair, = self.repairs()["repairs"]
-        self.assertEqual(repair["attempts"][0]["reason"], "pnpm changed more than the selected dependency")
+        for when, reason in (("1.0.1", "pnpm changed more than the selected dependency"),
+                             # Without the repair too.
+                             ("1.0.0", "this pnpm writes the lockfile in another form than the pnpm that made it")):
+            def more(root, locked):
+                lock(root, {**locked, "deep": "1.9.0"} if locked["direct"] >= when else locked)
+
+            with self.subTest(when), patch.object(self, "lock", side_effect=more):
+                repair, = self.repairs()["repairs"]
+                self.assertEqual(repair["attempts"][0]["reason"], reason)
 
     def test_nobody_learns_the_names_of_packages_from_another_registry(self):
         self.project({"direct": "^1.0.0", "@scope/beside": "1.0.0"}, direct="1.0.0", deep="1.0.0", scope_beside="1.0.0")
