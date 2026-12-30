@@ -19,6 +19,8 @@ class CloudLeaseTests(unittest.TestCase):
         self.assertIn('class_name = "Lease"', text)
         self.assertIn('name = "LEASE"', text)
         self.assertIn("SPOOL_LEASE_TOKEN", (ROOT / "cloudflare" / "worker.mjs").read_text())
+        self.assertIn("crons", text)
+        self.assertIn("scheduled", (ROOT / "cloudflare" / "worker.mjs").read_text())
         self.assertNotIn("CLOUDFLARE_API_TOKEN", text)
 
 

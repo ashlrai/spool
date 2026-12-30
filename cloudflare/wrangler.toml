@@ -9,3 +9,6 @@ class_name = "Lease"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Lease"]
+
+[triggers]
+crons = ["* * * * *"]

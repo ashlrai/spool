@@ -1327,6 +1327,25 @@ impl Record {
         self.worker_answers(ledger) || self.again_at().is_some_and(|at| at <= now())
     }
 
+    /// Who was signed out or out of reach when they were asked last, if nobody has gone on
+    /// with the run since.
+    pub(crate) fn away(&self) -> BTreeSet<String> {
+        let since = |e: &&Value| {
+            let what = e["event"].as_str();
+            what.is_some_and(|what| ["probe", "unavailable", "paused"].contains(&what))
+        };
+        let seen = self.events.iter().rev().take_while(since);
+        let seen = seen.filter_map(|e| e["detail"]["observations"].as_object());
+        let mut asked = Map::new();
+        for (id, seen) in seen.flatten() {
+            asked
+                .entry(id.clone())
+                .or_insert(seen["state"] == "available");
+        }
+        asked.retain(|_, ready| !*ready);
+        asked.into_keys().collect()
+    }
+
     /// Whether an agent has answered since, or a person wants it tried again.
     pub(crate) fn worker_answers(&self, ledger: &Ledger) -> bool {
         let last = self.events.iter().rfind(|e| e["event"] != "pool_changed");

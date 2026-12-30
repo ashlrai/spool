@@ -114,23 +114,49 @@ fn http(method: &str, url: &str, token: Option<&str>, body: Option<&Value>) -> R
     stream.write_all(request.as_bytes())?;
     let mut raw = String::new();
     stream.read_to_string(&mut raw)?;
-    let (_, body) = raw
+    let (head, body) = raw
         .split_once("\r\n\r\n")
         .context("the cloud API gave no reply")?;
+    if head
+        .lines()
+        .any(|line| line.eq_ignore_ascii_case("Transfer-Encoding: chunked"))
+    {
+        return decode_chunked(body);
+    }
     Ok(body.to_owned())
+}
+
+fn decode_chunked(mut body: &str) -> Result<String> {
+    let mut out = String::new();
+    loop {
+        let (size, rest) = body
+            .split_once("\r\n")
+            .context("the cloud API gave a broken reply")?;
+        let size =
+            usize::from_str_radix(size.trim(), 16).context("the cloud API gave a broken reply")?;
+        if size == 0 {
+            return Ok(out);
+        }
+        ensure!(rest.len() >= size, "the cloud API gave a broken reply");
+        out.push_str(&rest[..size]);
+        body = rest[size..].strip_prefix("\r\n").unwrap_or(&rest[size..]);
+    }
 }
 
 fn https(method: &str, url: &str, token: Option<&str>, body: Option<&Value>) -> Result<String> {
     let script = r#"
-import json, sys, urllib.request
+import json, sys, urllib.error, urllib.request
 req = json.load(sys.stdin)
 data = None if req["body"] is None else json.dumps(req["body"]).encode()
 call = urllib.request.Request(req["url"], data=data, method=req["method"])
 call.add_header("Content-Type", "application/json")
 if req["token"]:
     call.add_header("Authorization", "Bearer " + req["token"])
-with urllib.request.urlopen(call, timeout=20) as reply:
-    sys.stdout.write(reply.read().decode())
+try:
+    with urllib.request.urlopen(call, timeout=20) as reply:
+        sys.stdout.write(reply.read().decode())
+except urllib.error.HTTPError as error:
+    sys.stdout.write(error.read().decode())
 "#;
     let child = transport::isolated_python(script).context("Python 3 is needed for https")?;
     let input = json!({"method": method, "url": url, "token": token, "body": body});
@@ -215,4 +241,58 @@ fn status() -> Result<Value> {
         "status must not print the device token"
     );
     Ok(clean)
+}
+
+/// Post one lease action to the Cloudflare Worker when SPOOL_LEASE_URL is set.
+/// The device token is not used here. The lease token stays in the environment.
+pub fn post_lease(action: Value) -> Result<Option<Value>> {
+    let Ok(base) = env::var("SPOOL_LEASE_URL") else {
+        return Ok(None);
+    };
+    if base.is_empty() {
+        return Ok(None);
+    }
+    let token = env::var("SPOOL_LEASE_TOKEN")
+        .context("SPOOL_LEASE_TOKEN is needed to reach the cloud lease")?;
+    let mut saved = load()?;
+    let id = factory_id(&mut saved)?;
+    keep(&saved)?;
+    let url = format!("{}/lease/{id}", base.trim_end_matches('/'));
+    let raw = if url.starts_with("https://") {
+        lease_https(&url, &token, &action)?
+    } else {
+        http("POST", &url, Some(&token), Some(&action))?
+    };
+    let value: Value =
+        serde_json::from_str(&raw).context("the cloud lease did not answer with JSON")?;
+    ensure!(
+        !raw.contains(&token),
+        "the cloud lease reply must not print the lease token"
+    );
+    if let Some(error) = value.get("error").and_then(Value::as_str) {
+        bail!("{error}");
+    }
+    Ok(Some(value))
+}
+
+fn lease_https(url: &str, token: &str, body: &Value) -> Result<String> {
+    let script = r#"
+import json, sys, urllib.error, urllib.request
+req = json.load(sys.stdin)
+data = json.dumps(req["body"]).encode()
+call = urllib.request.Request(req["url"], data=data, method="POST")
+call.add_header("Content-Type", "application/json")
+call.add_header("Authorization", "Bearer " + req["token"])
+call.add_header("User-Agent", "spool-cloud-lease")
+try:
+    with urllib.request.urlopen(call, timeout=20) as reply:
+        sys.stdout.write(reply.read().decode())
+except urllib.error.HTTPError as error:
+    sys.stdout.write(error.read().decode())
+"#;
+    let child = transport::isolated_python(script).context("Python 3 is needed for https")?;
+    let input = json!({"url": url, "token": token, "body": body});
+    let out = transport::run(child, input.to_string().as_bytes(), 25_000, 65_536)?;
+    ensure!(out.success, "the cloud lease did not answer");
+    Ok(String::from_utf8(out.stdout)?)
 }

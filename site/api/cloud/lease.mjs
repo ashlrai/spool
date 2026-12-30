@@ -1,26 +1,9 @@
-import {bearer, bodyOf, json, memory} from './device.mjs'
-import {openStore} from '../../lib/store.mjs'
+import {json, route} from './device.mjs'
+import {ownedFactory} from './state.mjs'
 
-export async function handler(request) {
-  if (request.method !== 'POST') return json({error: 'method'}, 405)
-  const who = await bearer(request)
-  if (!who) return json({error: 'signed_out'}, 401)
-  const body = await bodyOf(request)
-  if (!body.factory_id || !Number.isInteger(body.epoch)) return json({error: 'missing'}, 400)
-  if (process.env.VERCEL === '1' && process.env.DATABASE_URL) {
-    const store = openStore()
-    await store.ready()
-    const row = {user_id: who.user.id, factory_id: body.factory_id, holder: who.user.id, epoch: body.epoch}
-    if (!await store.takeLease(row)) return json({error: 'stale_epoch'}, 409)
-    return json({holder: who.user.id, epoch: body.epoch})
-  }
-  const current = memory().leases.get(body.factory_id)
-  if (current && body.epoch <= current.epoch) return json({error: 'stale_epoch'}, 409)
-  memory().leases.set(body.factory_id, {
-    holder: who.user.id,
-    epoch: body.epoch,
-  })
-  return json({holder: who.user.id, epoch: body.epoch})
-}
-
-export const POST = handler
+export const POST = route('POST', async ({user: {user_id}, store, body: {factory_id, epoch}}) => {
+  if (!factory_id || !Number.isInteger(epoch)) return json({error: 'missing'}, 400)
+  if (!await ownedFactory(store, user_id, factory_id)) return json({error: 'unlinked'}, 400)
+  if (!await store.takeLease({user_id, factory_id, holder: user_id, epoch})) return json({error: 'stale_epoch'}, 409)
+  return json({holder: user_id, epoch})
+})
