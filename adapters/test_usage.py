@@ -1210,6 +1210,17 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         with self.assertRaises(ValueError):
             usage.agy_limits(data, None)
 
+    def test_agy_inventory_converts_only_decimal_balances_to_fractions(self):
+        data = agy()
+        groups = data["command"]["data"]["groups"]
+        groups.extend(dict(groups[0], name=f"Group {i}") for i in range(30))
+        data = usage.decode(json.dumps(data).encode())
+        with _DIRECT, patch.object(usage, "Fraction", wraps=usage.Fraction) as convert:
+            rows = usage.agy_inventory(data, RESET - 60)["groups"]
+        self.assertEqual(convert.call_count, 2)
+        self.assertEqual([row["5h"]["remaining_bps"] for row in rows], [10000, 9876] + [10000] * 30)
+        self.assertEqual(rows[1]["weekly"]["remaining_bps"], 100)
+
     def test_agy_inventory_reuses_compiled_group_pattern(self):
         data = agy()
         data["command"]["data"]["groups"] = [
