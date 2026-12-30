@@ -1749,6 +1749,106 @@ fn go_on_reaches_duet_on_the_web_when_the_desktop_app_is_not_there() {
     assert_eq!(status["teammates"]["duet"]["assignment"], 12);
 }
 
+/// One on the web with work, and a page that is a file.
+fn on_the_web(page: &Value) -> Place {
+    let place = Place::new(json!({"duet":{"kind":"claude-duet","project":"acme/app",
+        "web":true,"answers":true,"unlimited":true,"channel":"web","work":"agent ready","idle":60}}));
+    let put = |name: &str, what: &Value| fs::write(place.root().join(name), what.to_string());
+    let none = json!({"nodes":[]});
+    put("web.json", page).unwrap();
+    put(
+        "answer",
+        &json!({"pullRequests":none,"issues":none,"b0":none}),
+    )
+    .unwrap();
+    put(
+        "ready",
+        &json!({"issues":{"nodes":[labeled(12, "Yes.")]},"refs":none}),
+    )
+    .unwrap();
+    fs::write(place.root().join("state"), "open").unwrap();
+    place
+}
+
+#[test]
+fn a_page_that_stays_as_it_is_gives_no_sign_of_life() {
+    let place = on_the_web(&json!({"reply":"","texts":["Ready.","Seen 2 minutes ago"]}));
+    let page = place.root().join("web.json");
+    let steps = |place: &Place| {
+        let talk = place.run(&["teammates", "--talk", "duet"]).unwrap();
+        let lines = talk["lines"].as_array().unwrap().iter();
+        let own = lines.filter(|l| l["by"] == "spool");
+        own.map(|l| l["step"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    // All that Spool keeps is a while ago, and it looks again.
+    let later = |seconds: i64| {
+        for (name, list) in [("talks.json", true), ("teammates.json", false)] {
+            let path = place.root().join(".spool").join(name);
+            let mut all: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            let rows = match list {
+                true => all["duet"].as_array_mut().unwrap().iter_mut().collect(),
+                false => vec![&mut all["duet"]["last"]],
+            };
+            for row in rows {
+                row["at"] = json!(row["at"].as_i64().unwrap() - seconds);
+            }
+            fs::write(&path, all.to_string()).unwrap();
+        }
+        place.run(&["teammates", "--go-on"]).unwrap();
+    };
+    place.run(&["teammates", "--go-on"]).unwrap();
+    assert_eq!(steps(&place), ["hand"]);
+
+    // It says something, so it has the time again.
+    later(50);
+    let mut web: Value = serde_json::from_slice(&fs::read(&page).unwrap()).unwrap();
+    web["texts"].as_array_mut().unwrap().push(json!("On it."));
+    fs::write(&page, web.to_string()).unwrap();
+    later(50);
+    later(50);
+    assert_eq!(steps(&place), ["hand"]);
+
+    // Only the clock on the page goes on.
+    let clock = |minutes: u8| {
+        let mut web: Value = serde_json::from_slice(&fs::read(&page).unwrap()).unwrap();
+        web["texts"][1] = json!(format!("Seen {minutes} minutes ago"));
+        fs::write(&page, web.to_string()).unwrap();
+    };
+    clock(3);
+    later(70);
+    assert_eq!(steps(&place), ["hand", "again"]);
+    clock(14);
+    later(70);
+    assert_eq!(steps(&place), ["hand", "again", "back"]);
+}
+
+#[test]
+fn a_question_that_still_stands_on_the_page_is_answered_once() {
+    let place = on_the_web(&json!({"reply":"","texts":["Ready."]}));
+    let page = place.root().join("web.json");
+    let asks = || {
+        let mut web: Value = serde_json::from_slice(&fs::read(&page).unwrap()).unwrap();
+        let texts = web["texts"].as_array_mut().unwrap();
+        texts.push(json!("Waiting for your confirmation"));
+        fs::write(&page, web.to_string()).unwrap();
+    };
+    let answers = || {
+        for _ in 0..3 {
+            place.run(&["teammates", "--go-on"]).unwrap();
+        }
+        let web: Value = serde_json::from_slice(&fs::read(&page).unwrap()).unwrap();
+        let log = web["log"].as_array().unwrap().iter();
+        log.filter(|l| l.as_str().unwrap().contains("You may take the work"))
+            .count()
+    };
+    assert_eq!(answers(), 0);
+    asks();
+    assert_eq!(answers(), 1);
+    asks();
+    assert_eq!(answers(), 2);
+}
+
 #[test]
 fn a_write_from_a_pipe_does_not_wait_for_a_terminal() {
     let place = Place::new(json!({"dot":{"kind":"chatgpt-dot","project":"acme/app",
