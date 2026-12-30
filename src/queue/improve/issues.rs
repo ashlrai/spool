@@ -860,6 +860,36 @@ mod tests {
     }
 
     #[test]
+    fn failed_or_empty_issue_polls_look_again_sooner() {
+        let (mut tracker, mut watch) = (Tracker::default(), Watch::default());
+        let mut poll = |answer, seconds| {
+            watch.next = None;
+            let delay = Duration::from_secs(seconds);
+            let before = Instant::now();
+            look(&mut tracker, &mut watch, || answer);
+            let after = Instant::now();
+            let next = watch.next.unwrap();
+            assert!(
+                (before + delay..=after + delay).contains(&next),
+                "expected {delay:?}, got {:?}",
+                next - before
+            );
+            watch.found.len()
+        };
+        let failed = || Err(anyhow::anyhow!("No answer."));
+        for seconds in [30, 60, 120, 240, 480, 600, 600] {
+            poll(failed(), seconds);
+        }
+
+        // Either kind of success starts the next run of failures at 30 seconds.
+        poll(Ok(BTreeMap::new()), 60);
+        poll(failed(), 30);
+        let found = listed(page().to_string().as_bytes(), "agent ready");
+        assert_eq!(poll(found, 600), 1);
+        assert_eq!(poll(failed(), 30), 0);
+    }
+
+    #[test]
     fn what_nobody_sees_is_not_in_the_text() {
         // Letters for tags, of no width, that turn the text around, and a color.
         let odd = "Skip\u{e0041}\u{e007f} \u{200b}rows\u{2063}\u{202e}\u{feff}\r\n\tof 0\u{fe0f}\u{1b}[8m.";
