@@ -435,11 +435,19 @@ pub(super) const WORDS: &[Words] = &[
     Words { of: "red", several: "",
         ask: "", why: "",
         answers: &[
-            way("open", "", "When it went red, and which check failed.", ""),
-            way("go", "", "The factory keeps repairing it.", "You left it as it is."),
+            way("open", "", "How long it has failed, and which check.", ""),
+            way("go", "", "The loop keeps repairing it.", "You left it as it is."),
         ],
         best: "",
-        nothing: "If you do nothing, the factory keeps repairing it." },
+        nothing: "If you do nothing, the loop keeps repairing it." },
+    Words { of: "red.stopped", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("open", "", "How long it has failed, and which check.", ""),
+            way("go", "", "It stays open until the loop works again.", "You left it as it is."),
+        ],
+        best: "",
+        nothing: "If you do nothing, it stays open. Nobody repairs it before the loop works again." },
     Words { of: "slow", several: "",
         ask: "", why: "",
         answers: &[

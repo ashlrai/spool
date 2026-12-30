@@ -1584,8 +1584,9 @@ fn consume(
                 || crate::upkeep::pause(began) || improve::newest::aim(queue.state, true).is_some();
             pause = !ends && !handing_back && (pause || timed && !stopping && new());
             // Every place waits for the last job, so each stops after the call that runs.
-            // The next version goes on with it.
-            queue.changing.store(pause, Ordering::Release);
+            // The next version goes on with it, or the next round of a shift that is kept.
+            let round = !ends && timed && Instant::now() >= end && crate::service::goes_on();
+            queue.changing.store(pause || round, Ordering::Release);
             stopping = stopping || ends || pause;
             if (stopping || handing_back) && active.is_empty() {
                 stopping = true;
