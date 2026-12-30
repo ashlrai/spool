@@ -1,6 +1,5 @@
-/** Account store. Production talks to Postgres. Tests use memory. */
+/** Account store. Production talks to Neon over HTTPS. Tests use memory. */
 import { readFileSync } from 'node:fs'
-import { connect } from './postgres.mjs'
 
 // Vercel gives a function only the files whose names it can read here. With a name that
 // a loop puts together, no function would start.
@@ -110,23 +109,29 @@ function memory() {
   }
 }
 
-function postgres(databaseUrl) {
+function neonUrl(databaseUrl) {
+  const host = new URL(databaseUrl.replace(/^postgres(ql)?:/, 'https:')).hostname
+  const api = host.startsWith('api.') ? host : host.replace(/^[^.]+/, 'api.')
+  return `https://${api}/sql`
+}
+
+function neon(databaseUrl, fetcher) {
+  const endpoint = neonUrl(databaseUrl)
   let ready
-  let client
   async function query(text, params = []) {
-    client ??= await connect(databaseUrl)
-    try { return await client.query(text, params) }
-    catch (error) {
-      client.close()
-      client = null
-      throw error
-    }
+    const response = await fetcher(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Neon-Connection-String': databaseUrl },
+      body: JSON.stringify({ query: text, params }),
+    })
+    if (!response.ok) throw new Error('store')
+    const body = await response.json()
+    return body.rows ?? []
   }
   const one = async (text, params) => (await query(text, params))[0] ?? null
   const seconds = now => Math.floor(now / 1000)
   return {
-    kind: 'postgres',
-    close() { client?.close(); client = null },
+    kind: 'neon',
     /** Make the tables that are missing. A new process asks once, and most find them all. */
     async ready() {
       ready ??= (async () => {
@@ -271,14 +276,16 @@ function postgres(databaseUrl) {
 }
 
 /** Each request opens the store. All of one process get the same, so it looks for its tables once. */
-const opened = new Map()
+const opened = new WeakMap()
 
-export function openStore({ env = process.env, store } = {}) {
+export function openStore({ env = process.env, fetcher = fetch, store } = {}) {
   if (store) return store
   if (env.SPOOL_TEST_STORE === 'memory') return memory()
   if (typeof env.DATABASE_URL !== 'string' || !/^postgres(ql)?:\/\//.test(env.DATABASE_URL)) return null
-  if (!opened.has(env.DATABASE_URL)) opened.set(env.DATABASE_URL, postgres(env.DATABASE_URL))
-  return opened.get(env.DATABASE_URL)
+  const known = opened.get(fetcher) ?? new Map()
+  opened.set(fetcher, known)
+  if (!known.has(env.DATABASE_URL)) known.set(env.DATABASE_URL, neon(env.DATABASE_URL, fetcher))
+  return known.get(env.DATABASE_URL)
 }
 
 export { memory as memoryStore }

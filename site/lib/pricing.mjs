@@ -21,16 +21,12 @@ function parse(text) {
     for (const amount of Object.values(quotas)) {
       if (!Number.isInteger(amount) || amount < 0) return null
     }
-    const monthly = typeof plan.monthly_usd === 'number' ? plan.monthly_usd : null
     plans.push({
       id: plan.id,
       name: plan.name,
-      price: plan.price ?? (monthly === null ? null : { amount: monthly, currency: 'usd', interval: 'month' }),
+      price: plan.price ?? null,
       stripePriceId: typeof plan.stripePriceId === 'string' ? plan.stripePriceId
         : typeof plan.stripe_price_id === 'string' ? plan.stripe_price_id : null,
-      stripePriceIdAnnual: typeof plan.stripePriceIdAnnual === 'string' ? plan.stripePriceIdAnnual : null,
-      stripeMonthlyEnv: typeof plan.stripe_price_monthly_env === 'string' ? plan.stripe_price_monthly_env : '',
-      stripeAnnualEnv: typeof plan.stripe_price_annual_env === 'string' ? plan.stripe_price_annual_env : '',
       quotas,
     })
   }
@@ -70,11 +66,7 @@ export function loadPricing({ env = process.env, read = readFileSync, pricing } 
       ...plan,
       stripePriceId: (typeof fromEnv[plan.id] === 'string' && fromEnv[plan.id])
         || plan.stripePriceId
-        || (plan.stripeMonthlyEnv && typeof env[plan.stripeMonthlyEnv] === 'string' && env[plan.stripeMonthlyEnv])
         || (paid.length === 1 && plan.id === paid[0].id && typeof env.STRIPE_PRICE_ID === 'string' ? env.STRIPE_PRICE_ID : null),
-      stripePriceIdAnnual: plan.stripePriceIdAnnual
-        || (plan.stripeAnnualEnv && typeof env[plan.stripeAnnualEnv] === 'string' && env[plan.stripeAnnualEnv])
-        || null,
     })),
   }
 }

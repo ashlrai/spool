@@ -7,6 +7,14 @@ function planFrom(pricing, priceId, fallback) {
   return pricing?.plans.find(plan => plan.stripePriceId === priceId)?.id || fallback || pricing?.defaultPlan || null
 }
 
+function intervalOf(object, fallback = '') {
+  const named = object?.metadata?.interval
+  if (named === 'year' || named === 'month') return named
+  const recurring = object?.items?.data?.[0]?.price?.recurring?.interval
+  if (recurring === 'year' || recurring === 'month') return recurring
+  return fallback === 'year' || fallback === 'month' ? fallback : ''
+}
+
 export function handler(options = {}) {
   return async function POST(request) {
     const ctx = runtime(options)
@@ -33,6 +41,8 @@ export function handler(options = {}) {
           if (planId) {
             await ctx.store.saveEntitlement({
               user_id: userId, plan: planId, status: 'active',
+              interval: intervalOf(object),
+              until_at: Number(object.current_period_end) || 0,
               stripe_customer_id: typeof object.customer === 'string' ? object.customer : null,
               stripe_subscription_id: typeof object.subscription === 'string' ? object.subscription : null,
             })
@@ -52,6 +62,8 @@ export function handler(options = {}) {
             await ctx.store.saveEntitlement({
               user_id: userId, plan: planId,
               status: event.type === 'customer.subscription.deleted' ? 'canceled' : (object.status || 'active'),
+              interval: event.type === 'customer.subscription.deleted' ? '' : intervalOf(object, row?.interval),
+              until_at: event.type === 'customer.subscription.deleted' ? 0 : (Number(object.current_period_end) || row?.until_at || 0),
               stripe_customer_id: customer, stripe_subscription_id: typeof object.id === 'string' ? object.id : row?.stripe_subscription_id ?? null,
             })
           }

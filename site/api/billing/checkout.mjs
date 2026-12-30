@@ -17,9 +17,7 @@ export function handler(options = {}) {
     const pricing = pricingOf({ env: ctx.env, pricing: options.pricing, read: options.read })
     const planId = typeof body.value.plan === 'string' ? body.value.plan : ''
     const plan = pricing?.plans.find(item => item.id === planId)
-    const interval = body.value.interval === 'year' ? 'year' : 'month'
-    const priceId = interval === 'year' ? plan?.stripePriceIdAnnual : plan?.stripePriceId
-    if (!priceId || !ctx.env.STRIPE_SECRET_KEY) return fail('Checkout is unavailable', 503)
+    if (!plan?.stripePriceId || !ctx.env.STRIPE_SECRET_KEY) return fail('Checkout is unavailable', 503)
     const entitlement = await readEntitlement(ctx.store, current.user.user_id, pricing)
     try {
       const session = await stripeForm(ctx.fetcher, ctx.env.STRIPE_SECRET_KEY, '/v1/checkout/sessions', {
@@ -28,9 +26,9 @@ export function handler(options = {}) {
         cancel_url: origin + '/account?checkout=cancel',
         client_reference_id: current.user.user_id,
         customer: entitlement.stripeCustomerId || undefined,
-        line_items: [{ price: priceId, quantity: 1 }],
-        metadata: { user_id: current.user.user_id, plan_id: plan.id, interval },
-        subscription_data: { metadata: { user_id: current.user.user_id, plan_id: plan.id, interval } },
+        line_items: [{ price: plan.stripePriceId, quantity: 1 }],
+        metadata: { user_id: current.user.user_id, plan_id: plan.id },
+        subscription_data: { metadata: { user_id: current.user.user_id, plan_id: plan.id } },
       })
       if (typeof session.url !== 'string' || !session.url.startsWith('https://checkout.stripe.com/')) {
         return fail('Checkout is unavailable', 503)
