@@ -304,6 +304,9 @@ class Mission:
                 require(all(directory(d, False) for d in self.dirs))
                 marks = [stamp(path) for path in self.sources]
                 large = all(m[5] == 1 for m in marks) and sum(m[2] for m in marks) > MAX
+                if large:
+                    # A folder may have become a symlink while we collected sizes.
+                    require(all(directory(d, False) for d in self.dirs))
             except (OSError, ValueError):
                 large = False
             return "unstable", 1, "input_too_large" if large else "input_unstable"
