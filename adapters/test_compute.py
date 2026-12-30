@@ -1189,6 +1189,20 @@ class ComputeTests(unittest.TestCase):
             with patch.object(m.Path, "home", return_value=Path(home)):
                 self.assertIsNone(m.optional(m.spool))
 
+    def test_a_symlinked_spool_update_record_is_not_followed(self):
+        record = {"places": {"cli": {"kind": "cli", "version": "0.2.0"}}}
+        with tempfile.TemporaryDirectory() as root:
+            target = Path(root, "other.json")
+            target.write_text(json.dumps(record))
+            folder = Path(root, "home/.local/share/spool/updates")
+            folder.mkdir(parents=True)
+            try:
+                (folder / "auto.json").symlink_to(target)
+            except OSError:
+                self.skipTest("symlinks unavailable")
+            with patch.object(m.Path, "home", return_value=Path(root, "home")):
+                self.assertIsNone(m.optional(m.spool))
+
     def test_malformed_sibling_place_does_not_hide_the_spool_cli_version(self):
         record = {"places": {"broken": None, "partial": {}, "cli": {"kind": "cli", "version": "0.2.0"}}}
         with tempfile.TemporaryDirectory() as home:

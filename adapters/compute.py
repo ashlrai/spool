@@ -789,7 +789,17 @@ def collect(disk_only=False):
 
 def spool():
     # What Spool's own updater wrote down about the command line here.
-    with (home() / ".local/share/spool/updates/auto.json").open("rb") as file:
+    path = home() / ".local/share/spool/updates/auto.json"
+    if path.is_symlink():
+        raise ValueError
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(path, flags)
+    try:
+        file = os.fdopen(fd, "rb")
+    except Exception:
+        os.close(fd)
+        raise
+    with file:
         raw = file.read(64 * 1024 + 1)
     if len(raw) > 64 * 1024:
         raise ValueError
