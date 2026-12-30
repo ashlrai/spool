@@ -15,7 +15,7 @@ function statements() {
 
 /** The tables with their columns, and whether each keeps its rows to whoever owns it. Supabase shows all others to anybody with its public key. */
 const THERE = `SELECT relname AS name, relrowsecurity AS closed, (
-    SELECT string_agg(attname, ' ') FROM pg_attribute WHERE attrelid = pg_class.oid AND attnum > 0 AND NOT attisdropped
+    SELECT string_agg(attname, ' ') FROM pg_attribute WHERE attrelid = pg_class.oid AND attnum > 0
   ) AS columns FROM pg_class
   WHERE relkind = 'r' AND relnamespace = current_schema()::text::regnamespace`
 const DAY = 24 * 3600_000
