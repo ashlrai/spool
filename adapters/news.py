@@ -2217,7 +2217,7 @@ def pypi_repair_all(project):
         findings = advisory_findings(sorted((name, pin[0]) for name, pin in pins.items()), "PyPI")
         add_import_evidence(root, findings, "PyPI", top_levels=pypi_top_levels(lock, pins))
         add_fix_evidence(findings, "PyPI")
-        repairs = [repair_cause(root, finding, "PyPI", pipenv_test_pin) for finding in findings]
+        repairs = repairs_in_time(findings, lambda finding: repair_cause(root, finding, "PyPI", pipenv_test_pin))
         return repair_report(base, len(pins), total - len(pins), repairs)
 
 
@@ -2406,7 +2406,7 @@ def rubygems_repair_all(project):
         findings = advisory_findings(sorted((name, pin[0]) for name, pin in pins.items()), "RubyGems")
         add_import_evidence(root, findings, "RubyGems")
         add_fix_evidence(findings, "RubyGems")
-        repairs = [repair_cause(root, finding, "RubyGems", rubygems_test_pin) for finding in findings]
+        repairs = repairs_in_time(findings, lambda finding: repair_cause(root, finding, "RubyGems", rubygems_test_pin))
         return repair_report(base, len(pins), total - len(pins), repairs)
 
 

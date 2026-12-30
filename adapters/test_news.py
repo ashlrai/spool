@@ -276,6 +276,13 @@ class PypiRepairTests(unittest.TestCase):
         subprocess.run(["git", "apply", "--check", "-"], cwd=self.repo, input=single["patch"].encode(), check=True)
         self.assertEqual(self.git(self.repo, "status", "--porcelain"), "")
 
+    def test_pypi_keeps_completed_results_when_time_runs_out(self):
+        with patch.object(news, "time") as clock:
+            clock.monotonic.side_effect = [0, 1, news.REPAIR_TIME, news.REPAIR_TIME + 1]
+            repairs = news.pypi_repair_all(self.root)["repairs"]
+        self.assertEqual(self.tested, ["broken"])
+        self.assertEqual([row["status"] for row in repairs], ["no_tested_repair", "not_tried", "not_tried"])
+
     def test_pypi_uses_top_level_names_only_from_the_lock(self):
         self.lock["default"]["good-pkg"]["top_level.txt"] = "different_module\n"
         self.lock["default"]["broken"]["top_level.txt"] = "other_module\n"
@@ -571,6 +578,12 @@ BUNDLED WITH
         self.assertEqual(repairs["unfixed"]["status"], "no_fixed_version_listed")
         self.assertIn("Remove or replace", repairs["unfixed"]["fixes"][0]["mitigation"])
         self.assertEqual(self.git("status", "--porcelain"), "")
+
+    def test_rubygems_starts_no_repairs_when_time_is_up(self):
+        with patch.object(news, "REPAIR_TIME", 0):
+            repairs = news.rubygems_repair_all(self.root)["repairs"]
+        self.assertFalse(self.workspaces)
+        self.assertEqual([row["status"] for row in repairs], ["not_tried"] * 3)
 
     def test_repairs_equivalent_gemfile_and_locked_versions(self):
         self.lock = self.lock.replace("good-gem (1.0", "good-gem (1.0.0")
