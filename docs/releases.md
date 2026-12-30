@@ -160,7 +160,9 @@ it looks for a newer release, [checks who built it](#check-a-download-before-you
 puts it in the place of the old one. For this it needs Python 3.9 and
 [GitHub's command line](https://cli.github.com) 2.88.1 or newer, but no sign-in. If one of
 them is missing, it installs nothing and says so. It reads GitHub's public pages, also
-beside a command that contacts nobody itself, and sends nothing about you or your work.
+beside a command that contacts nobody itself, and sends nothing about you or your work. To
+check who built a file, `gh` also has to reach `tuf-repo-cdn.sigstore.dev` and
+`tuf-repo.github.com`.
 
 ```sh
 spool upkeep status
@@ -181,8 +183,10 @@ starts with `DISABLE_UPDATES=1` in its environment, that counts as `off` too.
 
 - **What it replaces.** Only an exact copy of a release, and only with a newer one. It finds
   those that this page installs, and the one you run. A build of your own stays, and so does
-  a file that belongs to another user. For one that Homebrew brought, `status` tells you to
-  run `brew upgrade spool`. On Windows it knows an app by the `spool.exe` in it.
+  a file that belongs to another user. One that is made for another chip, as after a move from
+  an Intel Mac to one with an Apple chip, stays until you run the install line again, and
+  `status` says so. For one that Homebrew brought, `status` tells you to run
+  `brew upgrade spool`. On Windows it knows an app by the `spool.exe` in it.
 - **While agents work** nothing is replaced, because a shift starts its program again for
   every job. What you [keep running](queue.md#keep-it-running) makes a pause between two
   rounds. A shift of more than four hours makes one when an update waits. The calls that run
@@ -239,8 +243,11 @@ spool upkeep self rollback
 ```
 
 If Spool's updater kept a previous version, this brings it back while the program is idle.
-Spool then waits for a release newer than the one you left. With `--kind desktop` it is
-about the app, which you quit first. Pools, limits and waiting jobs stay as they are.
+It checks once more who built that one. Without a network or without `gh`, the copy counts
+that was checked when it came, if it has not changed since. Spool then waits for a release
+newer than the one you left. `spool upkeep self update` brings that one back, and **Check for
+updates** in the app does not. With `--kind desktop` it is about the app, which you quit
+first. Pools, limits and waiting jobs stay as they are.
 On Windows this cannot replace the command line, because the program that you run is the one
 in use.
 It does not select any older release by version number. If no previous version is recorded,
