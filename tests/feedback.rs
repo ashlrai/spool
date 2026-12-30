@@ -498,6 +498,48 @@ fn a_third_attempt_does_not_repeat_a_failed_edit_of_a_long_file() {
 }
 
 #[test]
+fn an_earlier_long_failure_names_the_files_it_changed() {
+    let mut p = Project::new();
+    p.write("first.txt", "original");
+    p.write("second.txt", "original");
+    for list in ["files", "writable"] {
+        p.mission[list] = json!(["first.txt", "second.txt"]);
+    }
+    for resource in ["reader", "writer"] {
+        p.pool["resources"][resource]["context_bytes"] = json!(65536);
+    }
+    p.mission["attempts"] = json!(3);
+    p.mission["budget"] = json!(6);
+    p.pool["groups"]["machine"]["limit"] = json!(6);
+    p.write("verify.py", &VERIFY.replace("code", "first.txt"));
+    let worker = WORKER.replace(
+        r#"edits["code"] = "intermediate""#,
+        r#"if feedback["stage"] == "baseline":
+            edits["first.txt"] = "a" * 8000
+            edits["second.txt"] = req["files"]["second.txt"]
+        elif "first.txt" in feedback["previous_edits_omitted"]:
+            edits["second.txt"] = "b" * 8000
+        else:
+            edits["first.txt"] = "fixed""#,
+    );
+    p.write("worker.py", &worker);
+    assert_eq!(p.call(RUN, 0)["status"], "verified");
+    p.charges(6);
+    let requests = p.requests();
+    let writer = &requests[5];
+    assert_eq!(writer["role"], "writer");
+    let feedback = writer["feedback"].as_str().unwrap();
+    let third = parse(feedback);
+    assert_eq!(third["previous_edits_omitted"], json!(["second.txt"]));
+    assert_eq!(
+        third["earlier_edits"],
+        json!([{"earlier_failed_files":["first.txt"]}])
+    );
+    assert!(!feedback.contains(&"a".repeat(8000)));
+    assert!(feedback.len() <= 4096);
+}
+
+#[test]
 fn a_tight_context_drops_previous_edits_without_hints_too() {
     let mut p = Project::new();
     p.mission.as_object_mut().unwrap().remove("verify_hints");
@@ -646,7 +688,10 @@ fn an_oversized_earlier_edit_does_not_hide_smaller_older_ones() {
     p.charges(8);
     let fourth = parse(p.requests()[7]["feedback"].as_str().unwrap());
     assert_eq!(fourth["previous_edits"], json!({"code":"third"}));
-    assert_eq!(fourth["earlier_edits"], json!([{"code":"first"}]));
+    assert_eq!(
+        fourth["earlier_edits"],
+        json!([{"earlier_failed_files":["code"]}, {"code":"first"}])
+    );
 }
 
 #[test]
