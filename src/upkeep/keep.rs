@@ -22,6 +22,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    borrow::Cow,
     env, fs,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -252,6 +253,9 @@ fn alone(command: &mut Command) -> &mut Command {
 #[cfg(windows)]
 pub const ORIGINAL: &str = "SPOOL_PROGRAM";
 
+/// Linux adds this to the path of a running program whose file was replaced.
+const GONE: &str = " (deleted)";
+
 /// This program, or the newer one that took its place since it started.
 pub fn program() -> Result<PathBuf> {
     #[cfg(windows)]
@@ -259,8 +263,7 @@ pub fn program() -> Result<PathBuf> {
         return Ok(original.into());
     }
     let this = env::current_exe()?;
-    // Linux says so when the file of a running program was replaced.
-    let path = this.to_str().and_then(|p| p.strip_suffix(" (deleted)"));
+    let path = this.to_str().and_then(|p| p.strip_suffix(GONE));
     Ok(path.map(Into::into).unwrap_or(this))
 }
 
@@ -282,6 +285,39 @@ pub fn lasting(program: PathBuf) -> PathBuf {
         links.into_iter().find(same)
     };
     link().unwrap_or(program)
+}
+
+/// How a job, a check or another call of this program names it. The file of a program that
+/// runs can be replaced or go away with an update, and all of these have to start after it.
+pub fn spool() -> Result<PathBuf> {
+    program().map(lasting)
+}
+
+/// Whether a command is this program, also if it was written down before an update.
+pub fn ours(command: &str) -> bool {
+    let command = Path::new(command.strip_suffix(GONE).unwrap_or(command));
+    program().is_ok_and(|program| command == program || command == lasting(program))
+}
+
+/// The same command with this program as it is now, for a check of Spool's own that was
+/// written down with another path. An update can put the program into another folder and
+/// take the old one away, and a loop of an older Spool wrote down one that never starts.
+pub fn renewed(command: &[String]) -> Cow<'_, [String]> {
+    let (Some(first), Ok(now)) = (command.first(), spool()) else {
+        return command.into();
+    };
+    let own = |word: &String| word.starts_with("check-") || word == "prove";
+    let path = Path::new(first);
+    let gone = path.is_absolute() && path.file_name() == now.file_name() && !path.exists();
+    let gone = gone || first.ends_with(GONE) && ours(first);
+    let mut command = Cow::from(command);
+    if let Some(now) = now
+        .to_str()
+        .filter(|_| gone && command.get(1).is_some_and(own))
+    {
+        command.to_mut()[0] = now.into();
+    }
+    command
 }
 
 /// On Windows, let a copy do this and end. Without one, what this program is

@@ -2139,7 +2139,7 @@ impl Engine<'_> {
 
     /// Whether this is Spool's own command, and whether it proves a change.
     fn proves(&self, files: &Map<String>, command: &[String]) -> (bool, bool) {
-        let own = std::env::current_exe().is_ok_and(|spool| Path::new(&command[0]) == spool);
+        let own = crate::upkeep::ours(&command[0]);
         let proof = command.get(1).is_some_and(|name| name == "prove") && *files != self.files;
         (own, own && proof)
     }

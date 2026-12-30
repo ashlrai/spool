@@ -659,7 +659,7 @@ fn check(options: &Options, repo: &str, clone: &Path) -> Result<Check> {
             argv: options.check.clone(),
         }
     } else if repo.eq_ignore_ascii_case(SPOOL) {
-        let spool = std::env::current_exe()?;
+        let spool = crate::upkeep::spool()?;
         let spool = spool.to_str().context("spool needs a UTF-8 path")?;
         new(
             "spool check",

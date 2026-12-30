@@ -465,7 +465,7 @@ pub(in crate::queue::improve) fn advance_repair(p: &mut Round<'_>, held: bool) -
         files: files.into_keys().collect(),
         writable: vec![PATCH.into()],
         verify: vec![
-            std::env::current_exe()?
+            crate::upkeep::spool()?
                 .to_str()
                 .context("expected a UTF-8 path")?
                 .into(),

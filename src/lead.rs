@@ -27,7 +27,7 @@ use std::{
     collections::BTreeSet,
     fs,
     io::Read,
-    path::Path,
+    path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -576,9 +576,25 @@ struct Snapshot {
     /// Whether nobody asked, and something stands still.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     spoke: bool,
+    /// Where Spool was when it began, if that is known. Its check is bound to that.
+    #[serde(skip)]
+    program: Option<PathBuf>,
 }
 
+/// The file beside a turn that says where Spool was. An older Spool leaves it alone.
+const PROGRAM: &str = "program";
+
 impl Snapshot {
+    /// One that was saved, with the program that it began with.
+    fn saved(path: &Path) -> Result<Self> {
+        let turn: Self = history::checkpoint(path)?;
+        let program = fs::read_to_string(path.with_file_name(PROGRAM)).ok();
+        Ok(Self {
+            program: program.map(PathBuf::from),
+            ..turn
+        })
+    }
+
     fn new(pool: &Pool, state: &Path, opts: &Options, from: From<'_>) -> Result<Self> {
         let (assignment, still) = match from {
             From::Person => (None, None),
@@ -626,6 +642,7 @@ impl Snapshot {
             fleet: Value::Null,
             resources: ids.clone(),
             pool_sha256: Some(hash(pool)?),
+            program: None,
             grants: opts.permissions.allow.iter().cloned().collect(),
             budget: 0,
             focused: None,
@@ -898,7 +915,10 @@ impl Snapshot {
             inbox::MARK,
             ACTIONS.join(", ")
         );
-        let exe = std::env::current_exe()?;
+        let exe = match &self.program {
+            Some(program) => program.clone(),
+            None => crate::upkeep::spool()?,
+        };
         Ok(Mission {
             version: 1,
             family: if self.spoke { SPEAKS } else { LEADER }.into(),
@@ -1271,7 +1291,7 @@ pub(crate) fn repeats(pool: &Pool, state: &Path, facts: &Facts, job: &Mission) -
         ),
         ("facts.json".into(), facts_text),
     ]);
-    let exe = std::env::current_exe()?;
+    let exe = crate::upkeep::spool()?;
     let units: u32 = resources
         .iter()
         .map(|id| pool.resources[id].units)
@@ -1513,7 +1533,7 @@ fn ask((pool, state, path): Place<'_>, open: Vec<(String, inbox::Question)>) -> 
             serde_json::to_string(&json!({"questions": questions}))?,
         ),
     ]);
-    let exe = std::env::current_exe()?;
+    let exe = crate::upkeep::spool()?;
     let units: u32 = resources
         .iter()
         .map(|id| pool.resources[id].units)
@@ -1681,7 +1701,7 @@ fn execute(place: Place<'_>, opts: Options, from: From<'_>) -> Result<Value> {
             snapshot_path.try_exists()?,
             "leader run {id} has no saved request, start again under a new --id"
         );
-        let s: Snapshot = history::checkpoint(&snapshot_path)?;
+        let s = Snapshot::saved(&snapshot_path)?;
         ensure!(
             assignment.is_none_or(|msg| msg == s.request.message
                 && s.request.history.is_empty()
@@ -1782,6 +1802,7 @@ fn execute(place: Place<'_>, opts: Options, from: From<'_>) -> Result<Value> {
             if let Some(check) = check {
                 check()?;
             }
+            fs::write(dir.join(PROGRAM), &m.verify[0])?;
             return save(&snapshot_path, &snapshot);
         }
         let saved: Record = history::checkpoint(&dir.join("record.json"))?;
@@ -1791,7 +1812,7 @@ fn execute(place: Place<'_>, opts: Options, from: From<'_>) -> Result<Value> {
                 && saved.batch_sha256.as_ref() == Some(&binding)
                 && saved.pool_sha256 == hash(pool)?
                 && saved.input_sha256 == e.input_hash()?,
-            "leader snapshot, pool or permissions changed"
+            "leader snapshot, pool or permissions changed, or this turn began with a spool in another folder; start again under a new --id"
         );
         let open = saved.open();
         if open
