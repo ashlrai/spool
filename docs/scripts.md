@@ -115,19 +115,19 @@ request the program stops and says so.
 | Know whether one change over several repositories can land, and in which order | `spool queue add --group change.json` |
 | See the factories of all your computers in one list | `python3 $A/remote_factories.py --config remote-factories.json` |
 
-The first two change nothing until you name the hash that they printed. The pack is
-copied into `factory/pack` only with `--expect` and that hash:
+The first two show every command and every file first, and make nothing. If you agree, give
+the same command again with the hash that it printed. The pack then goes into `factory/pack`:
 
 ```sh
 spool init factory --pack ../pack
-spool init other --pack ../pack --expect HASH
+spool init factory --pack ../pack --expect HASH
 ```
 
-The working copy is made only with `--expect-workspace` and that hash:
+And the working copy is made, and the job added:
 
 ```sh
 spool queue add ../my-project/mission.json --id try --workspace ../try
-spool queue add ../my-project/mission.json --id copy --workspace ../copy --expect-workspace HASH
+spool queue add ../my-project/mission.json --id try --workspace ../try --expect-workspace HASH
 ```
 
 It reads `.spool-workspace.json` from that commit, for example
