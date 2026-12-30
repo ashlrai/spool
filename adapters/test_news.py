@@ -475,6 +475,7 @@ class UvRepairTests(unittest.TestCase):
         result = news.pypi_repair_all(self.root)
         self.assertEqual((result["checked"], result["skipped"], result["tested_repairs"]), (2, 0, 1))
         repair, = result["repairs"]
+        self.assertNotIn("also_changed", repair)
         # The nearest fix, and not the newest version that uv would take.
         self.assertEqual(self.changed(repair), ['-version = "1.0.0"', '+version = "1.0.1"'])
         self.assertEqual(repair["test_command"], "uv run --locked python -m pytest")
@@ -501,6 +502,7 @@ test = [
         self.assertEqual((repair["status"], repair["fixed"]), ("tested", "2.0.1"))
         # What the new version needs comes with it, and the group with pytest is installed.
         self.assertIn('+name = "helper"', self.changed(repair))
+        self.assertEqual(repair["also_changed"], [{"package": "helper", "from": [], "to": ["1.0.0"]}])
         self.assertEqual(self.ran, ["run --locked --group test python -m pytest"])
         subprocess.run(["git", "apply"], cwd=self.root, input=repair["patch"].encode(), check=True)
         self.assertTrue((self.root / "pyproject.toml").read_text(encoding="utf-8").endswith(text % "2.0.1"))
@@ -967,6 +969,8 @@ class RubygemsRangeRepairTests(StandInBundler, unittest.TestCase):
         self.project('gem "whole", "~> 7.0.4"\ngem "deep"\n', whole="7.0.4", part="7.0.4", other="7.0.4", deep="1.0.1")
         repair, = self.repairs()
         self.assertEqual((repair["package"], repair["fixed"], repair["status"]), ("part", "7.0.5", "tested"))
+        self.assertEqual(repair["also_changed"], [{"package": other, "from": ["7.0.4"], "to": ["7.0.5"]}
+                                                  for other in ("other", "whole")])
         self.assertEqual([line for line in self.changed(repair) if line[0] == "+"],
                          ["+    other (7.0.5)", "+    part (7.0.5)", "+    whole (7.0.5)",
                           "+      other (= 7.0.5)", "+      part (= 7.0.5)"])
