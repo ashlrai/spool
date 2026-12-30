@@ -70,9 +70,10 @@ pub struct Options {
     /// Everything but these.
     #[arg(long, value_name = "GROUP", value_delimiter = ',')]
     except: Vec<String>,
-    /// One share of the checks, such as `2/3`, for computers that split them.
+    /// One share of the checks, such as `2/3`, for computers that split them. A computer
+    /// can take several, `1,4/5`, as they are not equally long.
     #[arg(long, value_name = "K/N", value_parser = share)]
-    part: Option<(usize, usize)>,
+    part: Option<(Vec<usize>, usize)>,
     /// Processor cores to use, whatever else runs here. Without this, checks that nobody
     /// watches in a terminal take turns with the other Spool programs here. With it, and
     /// without `--pool`, none goes to another computer.
@@ -87,12 +88,13 @@ pub struct Options {
     memory: Option<PathBuf>,
 }
 
-fn share(text: &str) -> Result<(usize, usize), String> {
-    let part = text
-        .split_once('/')
-        .and_then(|(k, n)| Some((k.parse().ok()?, n.parse().ok()?)));
-    part.filter(|(k, n)| (1..=*n).contains(k))
-        .ok_or_else(|| "write it as 2/3".into())
+fn share(text: &str) -> Result<(Vec<usize>, usize), String> {
+    let part = text.split_once('/').and_then(|(own, n)| {
+        let own: Result<Vec<usize>, _> = own.split(',').map(str::parse).collect();
+        Some((own.ok()?, n.parse().ok()?))
+    });
+    part.filter(|(own, n)| own.iter().all(|k| (1..=*n).contains(k)))
+        .ok_or_else(|| "write it as 2/3, or several as 1,4/5".into())
 }
 
 /// Which checks to look at. The default is all of them.
@@ -104,7 +106,7 @@ pub(crate) struct Choice<'a> {
     pub(crate) list: bool,
     pub(crate) only: &'a [String],
     pub(crate) except: &'a [String],
-    pub(crate) part: Option<(usize, usize)>,
+    pub(crate) part: Option<&'a (Vec<usize>, usize)>,
     /// One failure is enough. A check in `only` that is not there cannot fail.
     pub(crate) quick: bool,
     /// A named check may only run on another platform or on GitHub.
@@ -1712,10 +1714,10 @@ fn run_on(
     checks.retain(|c| (wanted(c) || needed(c)) && !named(except, c));
     // By name, so that a new check moves no other away from the computer that
     // remembers it.
-    if let Some((k, n)) = choice.part {
+    if let Some((own, n)) = choice.part {
         checks.retain(|c| {
             let name = hash(&c.id).expect("a name is text");
-            name.bytes().map(usize::from).sum::<usize>() % n == k - 1
+            own.contains(&(name.bytes().map(usize::from).sum::<usize>() % n + 1))
         });
     }
     if let Some(end) = until {
@@ -2231,7 +2233,7 @@ fn run_now(opts: Options, pool: &Path) -> Result<Value> {
         list: opts.list,
         only: &opts.only,
         except: &opts.except,
-        part: opts.part,
+        part: opts.part.as_ref(),
         ..Choice::default()
     };
     if opts.fix {

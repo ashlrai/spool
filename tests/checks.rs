@@ -3,6 +3,7 @@
 #![cfg(unix)]
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeSet,
     fs,
     os::unix::fs::PermissionsExt,
     path::Path,
@@ -612,6 +613,37 @@ fn groups_can_be_picked_and_kept_to_one_system() {
     assert_eq!(after.concat().len(), 3);
     for (before, after) in before.iter().zip(after) {
         assert!(before.iter().all(|id| after.contains(id)));
+    }
+}
+
+#[test]
+fn a_computer_can_take_several_shares() {
+    let names: Vec<_> = (0..12).map(|n| format!("g{n}")).collect();
+    let groups: Vec<_> = names
+        .iter()
+        .map(|id| json!({"id":id,"run":["true"],"needs":["a"]}))
+        .collect();
+    let repo = Repo::new(json!(groups), &[("a", "")]);
+    let ran = |part: &str| {
+        let (ok, out) = repo.check(&["--list", "--part", part]);
+        assert!(ok, "{part}: {out}");
+        let rows = out["run"].as_array().unwrap();
+        let ids = rows.iter().map(|r| r["id"].as_str().unwrap().to_owned());
+        ids.collect::<BTreeSet<_>>()
+    };
+    let [one, two, three] = ["1/3", "2/3", "3/3"].map(ran);
+    assert!(!one.is_empty() && !two.is_empty() && !three.is_empty());
+    assert_eq!(ran("1,3/3"), &one | &three);
+    assert_eq!(ran("3,2/3"), &two | &three);
+    assert_eq!(ran("1,2,3/3").len(), names.len());
+    for part in ["0/3", "1,4/3", "1,/3", "/3", "1,2"] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
+        let out = command.args(["check", "--part", part]).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            said.contains("write it as 2/3, or several as 1,4/5"),
+            "{part}: {said}"
+        );
     }
 }
 
