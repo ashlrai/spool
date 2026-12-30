@@ -10,6 +10,7 @@ import plistlib
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -1611,6 +1612,8 @@ if not kept.exists():
     time.sleep(float((pathlib.Path(sys.argv[0]).parent / "slow").read_text()))
     kept.parent.mkdir(exist_ok=True)
     kept.touch()
+    with (pathlib.Path(sys.argv[0]).parent / "loaded").open("a") as file:
+        file.write(target + "\\n")
 put(target)
 """
         modules = self.brew / "lib/node_modules/npm"
@@ -1642,10 +1645,18 @@ put(target)
                 receipt = u.apply(install, "0.179.0")
             self.assertEqual((receipt["state"], receipt["detail"]), ("blocked", "preflight_timeout"))
             self.assertEqual(u.probed("codex", launcher, self.root), "0.172.0", "it still works")
-            slow.write_text("0.3")
-            receipt = u.apply(install, "0.179.0")
+            # What the loading takes does not count for the rest.
+            slow.write_text("0")
+            gone, now, load = [], time.monotonic, u.npm_load
+            with (
+                patch.object(u, "npm_load", lambda *args: gone.append(150) or load(*args)),
+                patch.object(u.time, "monotonic", lambda: now() + sum(gone)),
+            ):
+                receipt = u.apply(install, "0.179.0")
             self.assertEqual((receipt["state"], receipt["current"]), ("updated", "0.179.0"))
             self.assertEqual(u.probed("codex", launcher, self.root), "0.179.0")
+            loaded = (self.brew / "bin/loaded").read_text().split()
+            self.assertEqual(loaded, ["0.172.0", "0.179.0"], "nothing is loaded twice")
 
     @unittest.skipIf(os.name == "nt", "Windows has no such signal")
     def test_an_installer_that_takes_too_long_may_put_the_old_version_back(self):
@@ -1673,10 +1684,13 @@ time.sleep(60)"""
         node.write_bytes(Path("/bin/sh").read_bytes())
         node.chmod(0o755)
         gemini = u.Install("gemini", "0.74.0", "npm", launcher, self.brew)
+        link = self.bin / "gemini"
+        link.symlink_to(launcher)
         other = self.root / "server.js"
         other.write_text("read line")
         for script, words, waits in (
             (launcher, [], True),
+            (link, [], True),
             (root / "gemini.js", ["PRIVATE"], True),
             (other, [str(launcher), "PRIVATE"], False),
         ):
@@ -1695,8 +1709,8 @@ time.sleep(60)"""
     def test_a_mac_is_asked_what_only_its_node_programs_run(self):
         said = {
             "pid=,comm=": b"   1 /sbin/launchd\n  22 /opt/homebrew/bin/node\n 333 node\n 444 /Applications/A B.app/A B\n",
-            "args=": b"node --max-old-space-size=8043 /opt/homebrew/bin/gemini -p PRIVATE\n"
-            b"node -r ./PRIVATE.js /srv/app.js\nnode -e PRIVATE /srv/x.js\nnode PRIVATE\n",
+            "args=": b"node --max-old-space-size=8043 /nowhere/bin/gemini -p PRIVATE\n"
+            b"node -r ./PRIVATE.js /nowhere/app.js\nnode -e PRIVATE /nowhere/x.js\nnode PRIVATE\n",
         }
         asked = []
 
@@ -1709,9 +1723,9 @@ time.sleep(60)"""
             self.assertEqual(asked[1][-2:], ["-p", "22,333"])
             self.assertNotIn("PRIVATE", str(images))
             self.assertIn("/Applications/A B.app/A B", images)
-            self.assertIn("/opt/homebrew/bin/gemini", images)
-            self.assertIn("/srv/app.js", images)
-            self.assertNotIn("/srv/x.js", images)
+            self.assertIn("/nowhere/bin/gemini", images)
+            self.assertIn("/nowhere/app.js", images)
+            self.assertNotIn("/nowhere/x.js", images)
             said["pid=,comm="] = b"   1 /sbin/launchd\n"
             self.assertEqual(u.process_images(self.root), ["/sbin/launchd"])
             self.assertEqual(len(asked), 3)

@@ -951,9 +951,8 @@ def node_script(words):
         if word in {"-r", "--require", "--import", "--loader"}:
             next(words, None)
         elif not word.startswith("-"):
-            return [word, os.path.realpath(word)] if os.path.isabs(word) else []
-        elif word in {"-e", "--eval", "-p", "--print"}:
-            return []
+            # What follows `-e` is no path.
+            return [os.path.realpath(word)] if os.path.isabs(word) else []
     return []
 
 
