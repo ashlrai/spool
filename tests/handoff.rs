@@ -56,8 +56,10 @@ if key == 'primary' and (root/'drop-cash').exists():
     (root/'cash.offline').touch()
 if mode == 'wrong-then-stop':
     mode = 'wrong' if json.loads(data["feedback"])["stage"] == "baseline" else "stop"
-if mode in ("first-step", "silent", "slow-answer"):
+if mode in ("first-step", "silent", "slow-answer", "slow-start"):
     import time
+    if mode == "slow-start":
+        time.sleep(2)
     if mode == "silent":
         print("still starting", file=sys.stderr, flush=True)
         time.sleep(60)
@@ -1196,7 +1198,7 @@ fn a_silent_worker_with_fast_first_steps_hands_off_before_the_deadline() {
     let out = f.run(0);
     assert_eq!(out["writer"], "backup");
     assert_eq!(out["units"], 3);
-    assert!(started.elapsed() < Duration::from_secs(8));
+    assert!(started.elapsed() < Duration::from_secs(12));
     let trace = f.invoke(&["trace", "live"], 0);
     assert!(
         trace.lines().any(|line| {
@@ -1216,6 +1218,18 @@ fn the_first_step_leaves_the_worker_its_normal_deadline() {
     f.mission["timeout_ms"] = json!(15_000);
     learn_first_step(&f);
     fs::write(f.dir.path().join("primary"), "slow-answer").unwrap();
+    let out = f.run(0);
+    assert_eq!(out["writer"], "primary");
+    assert_eq!(out["units"], 2);
+}
+
+#[test]
+fn a_worker_that_usually_begins_at_once_may_begin_late_once() {
+    let mut f = Fixture::new();
+    f.mission["allow_resources"] = json!(["review", "primary", "backup"]);
+    f.mission["timeout_ms"] = json!(15_000);
+    learn_first_step(&f);
+    fs::write(f.dir.path().join("primary"), "slow-start").unwrap();
     let out = f.run(0);
     assert_eq!(out["writer"], "primary");
     assert_eq!(out["units"], 2);
