@@ -1032,6 +1032,18 @@ class GlmTests(unittest.TestCase):
             self.invoke(data, *MAPS, expected={"short": short, "week": week})
         self.assertEqual(names.fullmatch.call_count, 2)
 
+    def test_missing_or_malformed_limits_list_names_the_field(self):
+        for data in (
+            {"code": 200},
+            {"success": True, "data": None},
+            {"code": 200, "data": {}},
+            {"code": 200, "data": {"limits": PRIVATE}},
+            envelope(*([MCP] * 32), WEEK),
+        ):
+            with self.subTest(data=data):
+                self.invoke(data, reason="data.limits list with at most 32 entries")
+                self.invoke(data, "--fetch", *MAPS, reason="data.limits list with at most 32 entries")
+
     def test_empty_limits_list_reports_no_model_quota(self):
         for args in ((), ("--summary",), MAPS):
             with self.subTest(args=args):

@@ -198,8 +198,10 @@ def limits(raw):
     if "error" in data:
         raise QuotaError("The quota service reported an error. Try again later.")
     require(success is True)
-    rows = data["data"]["limits"]
-    require(isinstance(rows, list) and len(rows) <= 32)
+    payload = data.get("data")
+    rows = payload.get("limits") if isinstance(payload, dict) else None
+    if not isinstance(rows, list) or len(rows) > 32:
+        raise QuotaError("The quota response must contain a data.limits list with at most 32 entries.")
     return rows
 
 
