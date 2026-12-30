@@ -30,7 +30,6 @@ error and nothing on standard output.
 
 from decimal import Context, Decimal, ROUND_DOWN
 import json
-from operator import itemgetter
 import sys
 
 
@@ -70,11 +69,12 @@ def factories(rows):
         key = (row["user_id"], row["factory_id"])
         if seen.setdefault(key, row) != row:
             raise ValueError("conflicting observations of one factory")
-    return seen.values()
+    return seen
 
 
-def identity(row):
-    return dict(user_id=row["user_id"], factory_id=row["factory_id"])
+def entry(key, **fields):
+    user_id, factory_id = key
+    return dict(user_id=user_id, factory_id=factory_id, **fields)
 
 
 def plan(data):
@@ -89,23 +89,22 @@ def plan(data):
     # Never round a short heartbeat gap up to the offline threshold.
     clock = Context(rounding=ROUND_DOWN)
     ready, not_ready, still_healthy = [], [], []
-    for row in factories(data["factories"]):
-        age = clock.subtract(now, row["primary_heartbeat_at"])
+    for key, row in factories(data["factories"]).items():
+        beat = row["primary_heartbeat_at"]
+        age = clock.subtract(now, beat)
         if age < OFFLINE or row["lease_expires_at"] > now:
-            still_healthy.append(identity(row))
+            still_healthy.append(entry(key))
         elif not row["standby_ready"]:
-            not_ready.append(dict(identity(row), needs_startup=True))
+            not_ready.append(entry(key, needs_startup=True))
         else:
-            ready.append(row)
+            # Adding a fractional estimate to a large timestamp can round it away.
+            at_risk = row["estimated_restore_seconds"] > BUDGET - age
+            ready.append((beat, key, at_risk))
 
     # Every deadline is the last heartbeat plus the same 30 seconds.
-    ready.sort(key=itemgetter("primary_heartbeat_at", "user_id", "factory_id"))
-    scheduled = []
-    for row in ready[:capacity]:
-        deadline = row["primary_heartbeat_at"] + BUDGET
-        finish = now + row["estimated_restore_seconds"]
-        scheduled.append(dict(identity(row), at_risk=deadline < finish))
-    deferred = [identity(row) for row in ready[capacity:]]
+    ready.sort()
+    scheduled = [entry(key, at_risk=risk) for _, key, risk in ready[:capacity]]
+    deferred = [entry(key) for _, key, _ in ready[capacity:]]
     return dict(scheduled=scheduled, deferred=deferred, not_ready=not_ready,
                 still_healthy=still_healthy)
 

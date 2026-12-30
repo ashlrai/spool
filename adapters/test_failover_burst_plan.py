@@ -79,6 +79,19 @@ class FailoverBurstPlanTests(unittest.TestCase):
                         factory("c", estimated_restore_seconds=5.01), capacity=3)
         self.assertEqual([row["at_risk"] for row in out["scheduled"]], [False, False, True])
 
+    def test_fractional_seconds_are_not_rounded_across_either_cutoff(self):
+        # Send the decimals directly so a Python float cannot round the test input.
+        result = self.invoke(b"""{"now": 2000000000, "restore_capacity": 2, "factories": [
+            {"user_id": "u1", "factory_id": "fresh", "primary_heartbeat_at": 1999999975.000000001,
+             "standby_ready": true, "estimated_restore_seconds": 4, "lease_expires_at": 0},
+            {"user_id": "u1", "factory_id": "late", "primary_heartbeat_at": 1999999975,
+             "standby_ready": true, "estimated_restore_seconds": 5.0000000000000000001,
+             "lease_expires_at": 0}]}""")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = json.loads(result.stdout)
+        self.assertEqual(out["still_healthy"], [dict(user_id="u1", factory_id="fresh")])
+        self.assertEqual(out["scheduled"], [dict(user_id="u1", factory_id="late", at_risk=True)])
+
     def test_zero_capacity_defers_each_factory_once(self):
         out = self.plan(factory("a"), factory("a"), capacity=0)
         self.assertEqual(out["scheduled"], [])
