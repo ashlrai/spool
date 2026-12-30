@@ -143,6 +143,17 @@ class Readiness(unittest.TestCase):
             with self.assertRaises(access.Unavailable):
                 classify(method)
 
+    def test_sign_in_details_reject_nul_characters(self):
+        for tool, text in [
+            ("codex", "Logged in using \x00"),
+            ("agy", "Signed in as \x00"),
+            ("claude", r'{"loggedIn":true,"authMethod":"none\u0000"}'),
+            ("devin", "Logged in as PRIVATE\x00"),
+            ("grok", "You are logged in with PRIVATE\x00."),
+        ]:
+            with self.assertRaises(access.Unavailable):
+                access.classify(tool, 0, text)
+
     def test_sign_in_details_cannot_be_blank(self):
         for tool, text in [
             ("codex", "Logged in using  "),
