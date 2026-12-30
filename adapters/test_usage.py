@@ -512,6 +512,28 @@ print(json.dumps(%r))
                 self.assertNotIn(PRIVATE.encode(), result.stderr)
                 self.assertEqual(result.stderr.strip(), ARGUMENTS.encode())
 
+    def test_blank_check_does_not_copy_a_snapshot_with_a_final_newline(self):
+        copied = []
+
+        class Snapshot(bytes):
+            def strip(self):
+                trimmed = super().strip()
+                copied.append(len(trimmed))
+                return trimmed
+
+        data = {"rate_limits": {"five_hour": {"used_percentage": 0, "resets_at": RESET}}}
+        # Pad inside the object so stripping the newline would copy all 64 KiB.
+        raw = Snapshot(json.dumps(data).encode()[:-1].ljust(65535) + b"}\n")
+        stdin = Mock()
+        stdin.buffer.read.return_value = raw
+        decode = Mock(return_value=data)
+        with _DIRECT, patch.multiple(sys, argv=[str(FILTER), *CLAUDE], stdin=stdin), patch.multiple(
+            usage, decode=decode, emit=Mock()
+        ):
+            usage.main()
+        decode.assert_called_once_with(raw)
+        self.assertEqual(sum(copied), 0)
+
     def test_empty_standard_input_says_what_happened_and_what_to_do(self):
         why = ("No snapshot arrived on standard input. Pipe a fresh provider snapshot into "
                "this command.")
