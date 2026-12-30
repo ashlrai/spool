@@ -170,6 +170,7 @@ else:
     assert set(task["files"]) == {"AGENTS.md", "code", "other"} and task["writable"] == ["code", "other"]
 with (root / "workers").open("a") as log:
     print("asked", file=log)
+(root / "nice").write_text(str(os.getpriority(os.PRIO_PROCESS, 0)))
 asked = len((root / "workers").read_text().splitlines())
 if mode == "taken-back":
     (root / ".spool/leftovers.json").unlink()
@@ -518,6 +519,15 @@ fn from_one_yes_to_two_pull_requests_and_no_more() {
     let ledger: Value = serde_json::from_slice(&ledger).unwrap();
     assert_eq!(ledger["spent"]["here"], 2);
     assert_eq!(ledger["pending"], json!({}));
+}
+
+#[test]
+fn a_contribution_gives_way_to_what_a_person_does() {
+    let lab = Lab::new();
+    let out = lab.run(json!({"issues":[1]}), &[], "Y\n");
+    assert_eq!(report(&out)["opened"][0]["issue"], 1);
+    let nice = fs::read_to_string(lab.dir().join("nice")).unwrap();
+    assert!(nice.parse::<i32>().unwrap() >= 5, "{nice}");
 }
 
 #[test]

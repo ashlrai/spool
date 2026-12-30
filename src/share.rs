@@ -39,6 +39,27 @@ pub struct Choice {
     /// From then on it is as if nobody had chosen this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     until: Option<u64>,
+    /// What was chosen for good before it, and holds again after that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    before: Option<Way>,
+}
+
+impl Choice {
+    fn for_good(way: Way) -> Self {
+        Self {
+            way,
+            until: None,
+            before: None,
+        }
+    }
+
+    /// What of it holds at this time, if anything.
+    fn at(self, at: u64) -> Option<Self> {
+        match self.until {
+            Some(end) if at >= end => self.before.map(Self::for_good),
+            _ => Some(self),
+        }
+    }
 }
 
 pub type Choices = Map<Choice>;
@@ -126,10 +147,23 @@ pub fn choose(
             let all: Vec<_> = pool.groups.keys().map(String::as_str).collect();
             bail!("this pool has no account {id}. It has {}", all.join(", "));
         }
+        let old = ledger.uses.get(id).copied();
+        // One that has an end itself takes back what was there before that.
+        let before = old.and_then(|old| old.until.map_or(Some(old.way), |_| old.before));
+        let before = before.filter(|_| until.is_some());
+        let choice = Choice {
+            way: Way::All,
+            until,
+            before,
+        };
         match order.way {
             // It is what holds when nobody chose anything.
-            Some(Way::All) if id == POOL => ledger.uses.remove(id),
-            Some(way) => ledger.uses.insert(id.clone(), Choice { way, until }),
+            Some(Way::All) if id == POOL && before.is_none() => ledger.uses.remove(id),
+            Some(way) => ledger.uses.insert(id.clone(), Choice { way, ..choice }),
+            None if before.is_some() => bail!(
+                "{id} would lose its own choice for good. Give {id}=pool without --until, \
+                 or say what holds for it until then"
+            ),
             None => ledger.uses.remove(id),
         };
     }
@@ -146,17 +180,11 @@ impl Ledger {
         if pool.groups[group].billing == "local" {
             return None;
         }
-        let of = |id| {
-            let choice = self.uses.get(id);
-            choice.filter(|c| c.until.is_none_or(|end| at < end))
-        };
-        let all = Choice {
-            way: Way::All,
-            until: None,
-        };
+        let of = |id| self.uses.get(id)?.at(at);
+        let all = || Choice::for_good(Way::All);
         Some(match of(group) {
-            Some(own) => (*own, true),
-            None => (of(POOL).copied().unwrap_or(all), false),
+            Some(own) => (own, true),
+            None => (of(POOL).unwrap_or_else(all), false),
         })
     }
 
@@ -279,7 +307,7 @@ impl Ledger {
 
     /// The choice for an account as every view shows it. None for a model of one's own.
     pub(crate) fn told(&self, pool: &Pool, group: &str, at: u64) -> Option<Value> {
-        let (Choice { way, until }, own) = self.choice(pool, group, at)?;
+        let (Choice { way, until, before }, own) = self.choice(pool, group, at)?;
         let mut told = json!(way);
         let (mut open, mut says) = (None, String::new());
         match way {
@@ -297,6 +325,12 @@ impl Ledger {
         if let Some(end) = until {
             says += &format!(", until {}", leftover::told(end, at));
         }
+        says += &match before {
+            Some(Way::All) => ", then everything".into(),
+            Some(Way::Share { percent }) => format!(", then up to {percent}%"),
+            Some(Way::Leftover) => ", then only what would be lost".into(),
+            None => String::new(),
+        };
         for (key, value) in [("until", json!(until)), ("lost_until", json!(open))] {
             if !value.is_null() {
                 told[key] = value;
@@ -309,8 +343,7 @@ impl Ledger {
 
     /// The choice for the whole pool.
     pub(crate) fn for_all(&self, at: u64) -> Value {
-        let choice = self.uses.get(POOL);
-        let choice = choice.filter(|c| c.until.is_none_or(|end| at < end));
+        let choice = self.uses.get(POOL).and_then(|choice| choice.at(at));
         choice.map_or_else(|| json!(Way::All), |choice| json!(choice))
     }
 }
