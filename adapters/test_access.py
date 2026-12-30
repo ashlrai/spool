@@ -659,6 +659,13 @@ class Readiness(unittest.TestCase):
                 access.environment(self.root, False)
         self.assertEqual(len(joins), 1)
 
+    def test_help_and_version_probes_validate_each_folder_once(self):
+        folders = [self.root / f"probe{i}" for i in range(12)]
+        with patch.object(Path, "is_absolute", autospec=True, side_effect=Path.is_absolute) as absolute:
+            for folder in folders:
+                self.assertEqual(access.environment(folder, False)["HOME"], str(folder))
+        self.assertEqual(absolute.call_count, len(folders))
+
     def test_status_environment_rejects_a_relative_working_folder(self):
         with self.assertRaises(access.Unavailable):
             access.environment(Path("relative"), True)

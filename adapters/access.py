@@ -181,7 +181,7 @@ def environment(folder, status):
     # status command can see the host's default profile via the official CLI.
     home = Path.home() if status else folder
     # Windows network shares are absolute too.
-    for path in (folder, home):
+    for path in (folder, home) if status else (folder,):
         require(path.is_absolute() and (not path.drive or re.fullmatch(r"[A-Za-z]:", path.drive)))
     env = dict(PATH=join_search_path(SEARCH), HOME=str(home), USERPROFILE=str(home),
                TMPDIR=str(folder), TMP=str(folder), TEMP=str(folder), LANG="C", CI="true",
