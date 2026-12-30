@@ -1132,17 +1132,18 @@ fn a_commit_from_a_clock_that_is_ahead_hides_no_question() {
         (json!("working"), Value::Null),
         (json!("waits"), json!(key)),
     );
+    // An age would be another time at each look, and so another commit.
+    let now = || UNIX_EPOCH.elapsed().unwrap().as_secs() as i64;
+    let begin = now();
     // Both are there at the first look.
-    let ahead = -9 * 60 * MINUTE;
+    let (ahead, asked) = (begin + 9 * 60 * MINUTE, begin - 10 * MINUTE);
     let place = Place::new(dot.clone());
-    assert_eq!(state(&place, ahead, &[(key, 10 * MINUTE)]), asks);
-    assert_eq!(state(&place, ahead, &[(key, 10 * MINUTE)]), asks);
+    assert_eq!(state(&place, ahead, &[(key, asked)]), asks);
+    assert_eq!(state(&place, ahead, &[(key, asked)]), asks);
     // The next commit is newer than the question.
-    let later = ahead - MINUTE;
-    assert_eq!(state(&place, later, &[(key, 10 * MINUTE)]), works);
+    assert_eq!(state(&place, ahead + MINUTE, &[(key, asked)]), works);
 
     // The question comes later, and still stands once the time of the commit has come.
-    let now = || UNIX_EPOCH.elapsed().unwrap().as_secs() as i64;
     let place = Place::new(dot);
     let soon = now() + 4;
     assert_eq!(state(&place, soon, &[]), works);
