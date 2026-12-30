@@ -230,6 +230,18 @@ pub(crate) struct Identity {
     // In a trial of a part of a request, the half that this job is in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     trial: Option<improve::Lot>,
+    // A smaller job says which one it is a piece of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    piece: Option<Piece>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Piece {
+    of: String,
+    /// Whether it has all the files and runs the checks of the whole. The others only show
+    /// that they changed something.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    last: bool,
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -296,6 +308,16 @@ impl Entry {
         self.refused = rec.refused();
         // The steps beside a record say more only about a call that still runs.
         self.spent = activity::spent(&activity::calls(rec, Path::new(""), false).0);
+    }
+
+    /// The job that it is a smaller piece of. What counts is the result of that one.
+    pub(crate) fn piece_of(&self) -> Option<&str> {
+        Some(&self.identity.piece.as_ref()?.of)
+    }
+
+    /// Whether its check says something about its change.
+    fn proves(&self) -> bool {
+        self.identity.piece.as_ref().is_none_or(|piece| piece.last)
     }
 
     /// What counts on a budget.

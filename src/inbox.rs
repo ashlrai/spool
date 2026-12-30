@@ -662,8 +662,12 @@ impl Book {
 
     /// Whether Spool still takes care of it without a person.
     fn covers(&self, entry: &Entry) -> bool {
-        if entry.kind == QUESTION && self.questions.get(&entry.id).is_some_and(|q| q.person) {
-            return false;
+        if entry.kind == QUESTION {
+            // With all-in the leader answers, but it hears of no message to the operator.
+            let asked = self.questions.get(&entry.id);
+            if asked.map_or(self.all_in, |q| q.person) {
+                return false;
+            }
         }
         self.owns(entry.kind) && self.tried(&entry.id).0 < PAUSES.len()
     }

@@ -451,6 +451,8 @@ impl Clone for CloneCounter {
 
 /// A month and some days. A provider that names a later time is not believed.
 const LONGEST_LIMIT: u64 = 35 * 24 * 3600;
+/// How many seconds a refusal counts if nobody knows its end.
+const ASKS_AGAIN: u64 = 300;
 
 /// No call takes longer, and this leaves a minute for its last words.
 pub(crate) const LONGEST: u64 = 3660;
@@ -600,6 +602,12 @@ impl Ledger {
             .max(claim)
     }
 
+    /// The model of this worker has reached a limit of its own.
+    pub fn pause_worker(&mut self, key: &str, named: Option<u64>, at: u64) {
+        let named = named.filter(|end| (at + 1..at + LONGEST_LIMIT).contains(end));
+        crate::rests::limited(self, key, named.unwrap_or(at + ASKS_AGAIN), at);
+    }
+
     /// Pause every alias of an account after a confirmed quota stop, until its
     /// provider said that the limit starts over. A shorter deadline from a
     /// concurrent completion cannot undo a pause.
@@ -611,7 +619,7 @@ impl Ledger {
         // A short meter can expire in flight. Give each unknown deadline
         // the usual fallback so a longer sibling cannot mask it. Admission
         // still requires all the readings to be fresh after this pause.
-        let fallback = at.saturating_add(300);
+        let fallback = at.saturating_add(ASKS_AGAIN);
         // A reading of the same limit knows the time to the second. An early return
         // of the limit ends only a pause until that.
         let named = named
@@ -903,8 +911,8 @@ impl Ledger {
             "nobody is signed in for {key}"
         );
         if let Some(rest) = crate::rests::until(self, key, at) {
-            let (calls, until) = (rest.calls, clock(rest.until, at));
-            anyhow::bail!("{key} rests until {until}, its last {calls} calls broke off");
+            let until = clock(rest.until, at);
+            anyhow::bail!("{key} rests until {until}, {}", rest.why());
         }
         ensure!(
             r.computer().is_none_or(|host| !self.full.contains(host)),
@@ -2088,6 +2096,30 @@ mod tests {
         early.usage.observe(&p, "week", 10_000, 200, 100, 100)?;
         early.pause_group(&p, "primary", None, 100);
         assert_eq!(early.paused_until("account", 100), Some(200));
+        Ok(())
+    }
+
+    #[test]
+    fn a_limit_of_one_model_leaves_the_others_of_its_account() -> Result<()> {
+        let p = pool();
+        let mut l = Ledger::default();
+        l.usage.observe(&p, "meter", 10_000, 900, 100, 100)?;
+        l.pause_worker("primary", Some(700), 101);
+        let mut l: Ledger = serde_json::from_slice(&serde_json::to_vec(&l)?)?;
+        let refused = l.stage_at(&p, &["primary".into()], 102).unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "primary rests until 00:11 UTC, its model has reached a limit of its own"
+        );
+        l.stage_at(&p, &["alias".into()], 103)?;
+        l.usage.observe(&p, "meter", 10_000, 900, 690, 690)?;
+        l.stage_at(&p, &["primary".into()], 700)?;
+        // Without a time, or with one that cannot be, it is asked again soon.
+        for named in [None, Some(90), Some(100 + 2 * LONGEST_LIMIT)] {
+            let mut l = Ledger::default();
+            l.pause_worker("primary", named, 100);
+            assert_eq!(l.rests["primary"].until, 400);
+        }
         Ok(())
     }
 

@@ -1,8 +1,9 @@
 //! A worker whose calls break off one after the other, while others do the same
-//! kind of job, gets no more work for a while. Then a probe tries it again. It is
-//! kept with the ledger, so whoever starts a call next knows it.
+//! kind of job, gets no more work for a while. Then a probe tries it again, or its next
+//! call if it has none. One whose own model reached a limit rests until that is over.
+//! It is kept with the ledger, so whoever starts a call next knows it.
 use crate::{
-    spec::Map,
+    spec::{Map, Pool},
     store::{Ledger, now},
 };
 use serde::{Deserialize, Serialize};
@@ -112,8 +113,17 @@ pub(crate) fn until<'a>(ledger: &'a Ledger, id: &str, at: u64) -> Option<&'a Res
     ledger.rests.get(id).filter(|rest| rest.until > at)
 }
 
-pub(crate) fn needs_probe(ledger: &Ledger, id: &str) -> bool {
-    ledger.rests.get(id).is_some_and(|rest| rest.seconds > 0)
+/// Whether only a probe can end its rest. Without one, its next call after that time does.
+pub(crate) fn needs_probe(pool: &Pool, ledger: &Ledger, id: &str) -> bool {
+    pool.resources[id].probe && ledger.rests.get(id).is_some_and(Rest::broken)
+}
+
+/// Its provider refused a call because its model reached a limit of its own. The others
+/// of the account can go on.
+pub(crate) fn limited(ledger: &mut Ledger, id: &str, until: u64, at: u64) {
+    let rest = ledger.rests.entry(id.into());
+    let rest = rest.or_insert_with(|| Rest::new(at));
+    rest.until = rest.until.max(until);
 }
 
 pub(crate) fn claim_probe(ledger: &mut Ledger, id: &str, at: u64, end: u64) -> bool {
@@ -140,6 +150,32 @@ pub(crate) fn finish_probe(ledger: &mut Ledger, id: &str, end: u64, ready: bool,
 }
 
 impl Rest {
+    fn new(since: u64) -> Self {
+        Self {
+            calls: 0,
+            since,
+            family: String::new(),
+            others: false,
+            by: BTreeSet::new(),
+            until: 0,
+            seconds: 0,
+            lately: (0, 0),
+        }
+    }
+
+    /// Whether it rests because its calls broke off, and not at a limit.
+    pub(crate) fn broken(&self) -> bool {
+        self.seconds > 0
+    }
+
+    /// Why no call goes there, for people.
+    pub(crate) fn why(&self) -> String {
+        match self.broken() {
+            true => format!("its last {} calls broke off", self.calls),
+            false => "its model has reached a limit of its own".into(),
+        }
+    }
+
     fn again(&mut self, id: &str, at: u64) {
         // Without another answer, this computer may be the one that is cut off.
         let longest = if self.others { LONGEST } else { FIRST };
@@ -148,7 +184,7 @@ impl Rest {
         let mut jitter = DefaultHasher::new();
         (id, at).hash(&mut jitter);
         let delay = self.seconds.min(LONGEST - SPREAD) + jitter.finish() % (SPREAD + 1);
-        self.until = at + delay;
+        self.until = self.until.max(at + delay);
     }
 }
 
@@ -187,8 +223,11 @@ pub(crate) fn heard(
         let newest = ledger.calls.pool == pool;
         let last = ledger.calls.answered.entry(id.into()).or_default();
         *last = (at, last.1 || newest);
-        if !needs_probe(ledger, id) {
-            ledger.rests.remove(id);
+        // A call from before the rest says nothing about how it is now.
+        match ledger.rests.get_mut(id) {
+            Some(rest) if rest.until <= at => drop(ledger.rests.remove(id)),
+            Some(rest) if !rest.broken() => rest.calls = 0,
+            _ => {}
         }
         for (other, rest) in &mut ledger.rests {
             if other != id && rest.family == family {
@@ -205,16 +244,8 @@ pub(crate) fn heard(
             (rest.seconds, rest.until) = (0, 0);
         }
     }
-    let rest = ledger.rests.entry(id.into()).or_insert_with(|| Rest {
-        calls: 0,
-        since: at,
-        family: String::new(),
-        others: false,
-        by: BTreeSet::new(),
-        until: 0,
-        seconds: 0,
-        lately: (0, 0),
-    });
+    let rest = ledger.rests.entry(id.into());
+    let rest = rest.or_insert_with(|| Rest::new(at));
     rest.calls += 1;
     if ledger.calls.pool == pool {
         rest.lately = (rest.lately.0 + 1, rest.lately.1.max(ms));
@@ -222,7 +253,7 @@ pub(crate) fn heard(
     rest.family = family.into();
     // Calls that ran already when the rest began do not make it longer.
     let sure = rest.others || ms < UNREAD_MS;
-    if rest.seconds == 0 && rest.calls >= CALLS && sure {
+    if rest.until <= at && rest.calls >= CALLS && sure {
         rest.again(id, at);
     }
 }
@@ -251,6 +282,10 @@ mod tests {
         assert_eq!(calls.silence_ms("one", "after"), None);
     }
 
+    fn broken(ledger: &Ledger, id: &str) -> bool {
+        ledger.rests.get(id).is_some_and(Rest::broken)
+    }
+
     fn rest(ledger: &Ledger, id: &str) -> u64 {
         let at = now();
         until(ledger, id, at).map_or(0, |rest| (rest.until - at).next_multiple_of(60))
@@ -261,6 +296,48 @@ mod tests {
         let earliest = base.min(LONGEST - SPREAD);
         assert_eq!(entry.seconds, base);
         assert!((at + earliest..=at + earliest + SPREAD).contains(&entry.until));
+    }
+
+    #[test]
+    fn a_rest_without_a_probe_ends_with_an_answer_and_grows_with_one_more_failure() {
+        let mut ledger = Ledger::default();
+        let call = |ledger: &mut Ledger, answered: bool| {
+            heard(ledger, "", "a", "improve", Some(answered), 10);
+        };
+        (0..CALLS).for_each(|_| call(&mut ledger, false));
+        assert_eq!(ledger.rests["a"].seconds, FIRST);
+        // The next call after the rest breaks off too.
+        let over = |ledger: &mut Ledger| {
+            let rest = ledger.rests.get_mut("a").unwrap();
+            (rest.others, rest.until) = (true, now());
+        };
+        over(&mut ledger);
+        let at = now();
+        call(&mut ledger, false);
+        scheduled(&ledger, "a", at, 2 * FIRST);
+        // One that went out with it changes nothing.
+        call(&mut ledger, false);
+        call(&mut ledger, true);
+        assert_eq!(ledger.rests["a"].seconds, 2 * FIRST);
+        over(&mut ledger);
+        call(&mut ledger, true);
+        assert!(!ledger.rests.contains_key("a"));
+    }
+
+    #[test]
+    fn a_limit_of_one_model_is_a_rest_without_a_probe() {
+        let mut ledger = Ledger::default();
+        let at = now();
+        limited(&mut ledger, "a", at + 7200, at);
+        // One that is refused at the same time cannot shorten it.
+        limited(&mut ledger, "a", at + 300, at);
+        assert_eq!(until(&ledger, "a", at).unwrap().until, at + 7200);
+        assert!(!broken(&ledger, "a"));
+        // An answer that was under way already does not end it.
+        heard(&mut ledger, "", "a", "improve", Some(true), 60_000);
+        assert_eq!(until(&ledger, "a", at).unwrap().until, at + 7200);
+        assert!(until(&ledger, "a", at + 7200).is_none());
+        assert!(until(&ledger, "b", at).is_none());
     }
 
     #[test]
@@ -313,7 +390,7 @@ mod tests {
         ledger.rests.get_mut("slow").unwrap().until = at;
         assert!(claim_probe(&mut ledger, "slow", at, end));
         finish_probe(&mut ledger, "slow", end, true, at);
-        assert!(!needs_probe(&ledger, "slow"));
+        assert!(!ledger.rests.contains_key("slow"));
         calls(&mut ledger, 2);
         assert_eq!(rest(&ledger, "slow"), 0);
     }
@@ -331,26 +408,26 @@ mod tests {
         for _ in 1..CALLS {
             call(&mut ledger, "a", "improve", false);
         }
-        assert!(needs_probe(&ledger, "a"));
+        assert!(broken(&ledger, "a"));
         assert!(rest(&ledger, "a") >= FIRST);
         // One of the others still shows that such a job can be done.
         call(&mut ledger, "b", "improve", false);
-        assert!(needs_probe(&ledger, "a"));
+        assert!(broken(&ledger, "a"));
         // Another kind of job says nothing about this one.
         call(&mut ledger, "c", "review", false);
-        assert!(needs_probe(&ledger, "a"));
+        assert!(broken(&ledger, "a"));
         call(&mut ledger, "c", "improve", false);
-        assert!(!needs_probe(&ledger, "a"));
+        assert!(!broken(&ledger, "a"));
         assert_eq!(rest(&ledger, "a"), 0);
         // While all of them fail, nobody rests.
         for id in ["a", "b", "c", "a", "b", "c"] {
             call(&mut ledger, id, "improve", false);
-            assert!(!needs_probe(&ledger, id), "{id}");
+            assert!(!broken(&ledger, id), "{id}");
         }
         // Once another one answers, it is this worker again.
         call(&mut ledger, "c", "improve", true);
         call(&mut ledger, "a", "improve", false);
-        assert!(needs_probe(&ledger, "a"));
+        assert!(broken(&ledger, "a"));
         assert!(rest(&ledger, "a") >= FIRST);
     }
 
@@ -363,7 +440,7 @@ mod tests {
             .insert("a".into(), serde_json::from_str(old).unwrap());
         // It does not say who the others were, so none of them takes it back.
         heard(&mut ledger, "", "b", "improve", Some(false), 60_000);
-        assert!(needs_probe(&ledger, "a"));
+        assert!(broken(&ledger, "a"));
         let new = serde_json::to_value(&ledger.rests["a"]).unwrap();
         assert_eq!(new, serde_json::from_str::<serde_json::Value>(old).unwrap());
     }
@@ -394,7 +471,7 @@ mod tests {
             }
             heard(&mut ledger, "pool", "spare", "work", Some(true), 18_000);
         }
-        assert!(names.iter().all(|id| needs_probe(&ledger, id)));
+        assert!(names.iter().all(|id| broken(&ledger, id)));
         // All leases were due before this shift began.
         let start = 1 << 40;
         assert!(ledger.rests.values().all(|rest| rest.until <= start));
@@ -421,7 +498,7 @@ mod tests {
                 let answers = probes[n] == if n % 2 == 0 { 2 } else { 3 };
                 finish_probe(&mut ledger, id, end, answers, at);
                 ready += usize::from(answers);
-                assert_eq!(needs_probe(&ledger, id), !answers);
+                assert_eq!(broken(&ledger, id), !answers);
             }
         }
 
