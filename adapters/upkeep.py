@@ -697,6 +697,11 @@ def restart(install, target, now):
                 seen = desktop_ready(install, cwd, now)
                 require(seen not in retry_reasons, seen)
                 require(seen == "ready", "desktop_unseen")
+            # The app or its download can change while we check for activity.
+            observed = mac_app(install.tool)
+            ready = downloaded(observed) if observed == install else None
+            if not ready or ready[0] != target:
+                return report("blocked", "plan_changed", observed, ready[0] if ready else None)
             plist = install.path / "Contents/Info.plist"
             stamp = None
             with suppress(OSError):

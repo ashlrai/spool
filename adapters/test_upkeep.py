@@ -1509,6 +1509,14 @@ class UpkeepTests(unittest.TestCase):
                     self.assertEqual(go(*mode), ("available", "process_state_unavailable"))
                     self.assertEqual(calls, [])
             table = rests
+            for ready in (None, ("1.15.1", 1001)):
+                with patch.object(u, "downloaded", side_effect=[("1.15.0", 1000), ready]):
+                    self.assertEqual(go("--now"), ("blocked", "plan_changed"))
+                    self.assertEqual(calls, [])
+            with patch.object(u, "quiet", side_effect=lambda *_: version("1.14.1")):
+                self.assertEqual(go(), ("blocked", "plan_changed"))
+                self.assertEqual(calls, [])
+            version("1.14.0")
             for said in (
                 "person_at_work",
                 "app_in_front",
@@ -1571,6 +1579,7 @@ class UpkeepTests(unittest.TestCase):
         with (
             patch.object(u, "command", side_effect=command),
             patch.object(u, "alive", return_value=False),
+            patch.object(u, "downloaded", return_value=("1.15.0", 1000)),
             patch.object(u, "PATIENCE", 0),
         ):
             result = u.restart(install, "1.15.0", False)
@@ -1594,6 +1603,8 @@ class UpkeepTests(unittest.TestCase):
             if name == "ps":
                 return f"10 1 01:00:00 {bot}/Contents/MacOS/Grok Bot".encode()
             if name == "osascript":
+                self.assertEqual(len(reads), 1, "check the installed version before quitting")
+                reads.clear()
                 return b"10"
             if name in {"codesign", "open"}:
                 return b""
@@ -1610,6 +1621,7 @@ class UpkeepTests(unittest.TestCase):
         with (
             patch.object(u, "command", side_effect=command),
             patch.object(u, "alive", return_value=False),
+            patch.object(u, "downloaded", return_value=("1.15.0", 1000)),
             patch.object(u, "PATIENCE", 10),
             patch.object(u.time, "monotonic", monotonic),
             patch.object(u.time, "sleep", sleep),
