@@ -12,17 +12,21 @@ use crate::{
     spec::{Map, Pool, Resource, unlimited},
     storage::trial,
     store::{Ledger, change, lock_file, now},
-    topology, trace,
+    topology, trace, transport,
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+#[cfg(unix)]
+use std::os::fd::OwnedFd as Owned;
+#[cfg(windows)]
+use std::os::windows::io::OwnedHandle as Owned;
 use std::{
     collections::BTreeSet,
     fs,
     io::Read,
     path::Path,
-    process::{Command, Stdio},
+    process::Command,
     sync::mpsc::{RecvTimeoutError, Sender, channel},
     thread,
     time::{Duration, Instant},
@@ -49,6 +53,8 @@ const MINUTE: u64 = 60;
 const HOUR: u64 = 60 * MINUTE;
 /// So long a person may take to sign in.
 const PATIENCE: Duration = Duration::from_secs(10 * MINUTE);
+/// So long the tools of one computer may take to answer, and a bit.
+const ANSWER: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Ended {
@@ -437,14 +443,26 @@ fn sign_in_by_code(pool: &Pool, state: &Path, tool: &str, host: &str) -> Result<
         "sign in at your computer, this needs a window there"
     );
     let command = command(pool, tool, host, true)?;
-    let mut child = Command::new("sh")
-        .args(["-c", &format!("exec 2>&1; exec {command}")])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
-    let mut out = child.stdout.take().context("output")?;
     let (state_too, id) = (state.to_owned(), format!("signin-{tool}-{host}"));
+    let done = show_code(&command, PATIENCE, move |page, code| {
+        let says = format!("Enter {code} on {page} and Spool goes on when you are done.");
+        inbox::says(&state_too, &id, &says).is_ok()
+    })?;
+    signed_in(pool, state, tool, host, done)
+}
+
+/// Run this command, tell the page and the code that it names, and say whether it ended
+/// well. When it takes too long, all that it started ends with it. Otherwise a program
+/// behind it could still sign in somebody long after.
+fn show_code(
+    command: &str,
+    patience: Duration,
+    tell: impl Fn(&str, &str) -> bool + Send + 'static,
+) -> Result<bool> {
+    let (mut out, tells) = {
+        let _turn = transport::turn();
+        std::io::pipe()?
+    };
     thread::spawn(move || {
         // Kept here only. What it says is for the person and for no file.
         let (mut said, mut part, mut told) = (vec![], [0; 1024], false);
@@ -454,24 +472,24 @@ fn sign_in_by_code(pool: &Pool, state: &Path, tool: &str, host: &str) -> Result<
             }
             said.extend(&part[..some]);
             if let Some((page, code)) = page_and_code(&String::from_utf8_lossy(&said)) {
-                let says = format!("Enter {code} on {page} and Spool goes on when you are done.");
-                told = inbox::says(&state_too, &id, &says).is_ok();
+                told = tell(&page, &code);
             }
         }
     });
-    let until = Instant::now() + PATIENCE;
-    let done = loop {
-        if let Some(status) = child.try_wait()? {
-            break status.success();
-        }
-        if Instant::now() > until {
-            child.kill()?;
-            child.wait()?;
-            anyhow::bail!("nobody signed in within ten minutes");
-        }
-        thread::sleep(Duration::from_millis(200));
-    };
-    signed_in(pool, state, tool, host, done)
+    let _watch = transport::Watch::begin();
+    let (mut shell, began) = (Command::new("sh"), Instant::now());
+    shell.args(["-c", &format!("exec {command}")]);
+    let done = transport::run_logged(
+        shell,
+        patience.as_millis() as u64,
+        Owned::from(tells).into(),
+    );
+    transport::leave_if_interrupted();
+    ensure!(
+        done.is_ok() || began.elapsed() < patience,
+        "nobody signed in within ten minutes"
+    );
+    done
 }
 
 /// The page and the code in what a tool says, however it words that.
@@ -506,8 +524,24 @@ fn signed_in(pool: &Pool, state: &Path, tool: &str, host: &str, done: bool) -> R
             tools.retain(|id, ended| id != tool || ended.told && TELL.contains(&tool));
         }
     });
+    // A shift asks as well, now and then. What it heard is from before, and two cannot
+    // ask at once.
+    let until = Instant::now() + ANSWER;
+    let _turn = loop {
+        let turn = try_poll(state)?;
+        let free = turn.is_some() && !access::asking(pool, state, host);
+        if free || Instant::now() >= until {
+            break turn;
+        }
+        drop(turn);
+        thread::sleep(Duration::from_millis(100));
+    };
     let machines = ask(pool, state, &[host.to_owned()]);
-    let said = machines[host]["providers"][tool]["state"].clone();
+    let said = match machines[host]["scan_failed"] == true {
+        // The report is then an old one, from before somebody signed in.
+        true => json!("unknown"),
+        false => machines[host]["providers"][tool]["state"].clone(),
+    };
     ensure!(said != "signed_out", "{name} says that nobody is signed in");
     Ok(json!({"version":1,"tool":tool,"host":host,"state":said}))
 }
@@ -821,6 +855,29 @@ mod tests {
         assert_eq!(says(&credit(json!(5)), &nothing, at), "");
         let unused = pool(&|pool| pool["resources"]["far"]["disabled"] = json!(true));
         assert!(sessions(&unused, &read, at).is_empty());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_code_that_nobody_enters_leaves_no_program_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        // As a tool that is started by a script of its own.
+        let tool = dir.path().join("tool");
+        let script = "#!/bin/sh\nsleep 60 &\necho $! > \"$0.pid\"\nwait\n";
+        save_program(&tool, script).unwrap();
+        let command = tool.to_str().unwrap();
+        let error = show_code(command, Duration::from_secs(2), |_, _| true).unwrap_err();
+        assert_eq!(error.to_string(), "nobody signed in within ten minutes");
+        let pid = fs::read_to_string(tool.with_extension("pid")).unwrap();
+        let alive = || {
+            // SAFETY: signal 0 only asks whether the process is there.
+            unsafe { libc::kill(pid.trim().parse().unwrap(), 0) == 0 }
+        };
+        let until = Instant::now() + Duration::from_secs(5);
+        while alive() && Instant::now() < until {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!alive());
     }
 
     #[test]
