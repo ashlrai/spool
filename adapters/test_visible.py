@@ -815,7 +815,7 @@ if (capture() !== '[["Promotional credits","$5"]]') process.exit(1);
         # No AppleScript, browser, extension, live page or network access.
         body = visible._TABLE.replace("HEADERS", '["Received","State","Balance","Expires"]')
         harness = r"""
-const cell = value => ({value, colSpan:1, rowSpan:1, querySelector:()=>null});
+const cell = value => ({value, colSpan:1, rowSpan:1, getAttribute:()=>null, querySelector:()=>null});
 const row = () => ({cells:["Jan 1, 2031","Active","$4 / $10","Feb 1, 2031"].map(cell),
     getAttribute:()=>null, querySelector:()=>null});
 let checks, scans;
@@ -826,7 +826,7 @@ function project(change) {
     const text = item => item.value;
     const rows=[], accounts=[], first=row(), second=row();
     const grantTable={
-      tHead:{rows:[{cells:["Received","State","Balance","Expires"].map(cell)}]},
+      tHead:{rows:[{cells:["Received","State","Balance","Expires"].map(cell), getAttribute:()=>null}]},
       tBodies:[{rows:[first,second]}], closest:()=>null, querySelector:()=>null, getAttribute:()=>null
     };
     const control={value:"Example",getAttribute:()=>null,querySelector:()=>null,closest:()=>null};
@@ -858,6 +858,16 @@ const withColumns = value => t => {
 if (project(withColumns("4")).length !== 2) process.exit(10);
 for (const value of ["3", "5", "-1"])
     if (project(withColumns(value)) !== "") process.exit(11);
+for (const header of [false, true]) {
+    const withIndex = (start, balance) => (t, r) => {
+        const row = header ? t.tHead.rows[0] : r;
+        row.getAttribute = name => name === "aria-colindex" ? start : null;
+        row.cells[2].getAttribute = name => name === "aria-colindex" ? balance : null;
+    };
+    if (project(withIndex("1", "3")).length !== 2) process.exit(14);
+    if (project(withIndex("2", null)) !== "") process.exit(15);
+    if (project(withIndex(null, "4")) !== "") process.exit(16);
+}
 for (const selector of ["progress", '[role="progressbar"]'])
     if (project(t=>t.querySelector=s=>s.split(",").includes(selector)) !== "") process.exit(9);
 const link = rel => (_,r,c) => {
@@ -901,9 +911,9 @@ if (project(more(31)) !== "" || checks !== 5) process.exit(4);
 let list;
 function project(ambiguous = false) {
     let checks = 0;
-    const cell = value => ({value, colSpan:1, rowSpan:1, querySelector:()=>null});
+    const cell = value => ({value, colSpan:1, rowSpan:1, getAttribute:()=>null, querySelector:()=>null});
     const makeTable = headers => ({
-        reads:0, head:{rows:[{cells:headers.map(cell)}]},
+        reads:0, head:{rows:[{cells:headers.map(cell), getAttribute:()=>null}]},
         get tHead() { this.reads++; return this.head; },
         tBodies:[{rows:[{cells:["Jan 1, 2031","Active","$4 / $10","Feb 1, 2031"].map(cell),
             getAttribute:()=>null, querySelector:()=>null}]}],
@@ -939,12 +949,12 @@ if (list.reduce((n, table) => n + table.reads, 0) !== 2) process.exit(5);
         harness = r"""
 function project() {
     let scans = 0;
-    const cell = value => ({value, colSpan:1, rowSpan:1, querySelector:()=>null});
+    const cell = value => ({value, colSpan:1, rowSpan:1, getAttribute:()=>null, querySelector:()=>null});
     const visible = () => true;
     const text = item => item.value;
     const rows = [], accounts = [];
     const grantTable = {
-      tHead:{rows:[{cells:["Received","State","Balance","Expires"].map(cell)}]},
+      tHead:{rows:[{cells:["Received","State","Balance","Expires"].map(cell), getAttribute:()=>null}]},
       tBodies:[{rows:[{cells:["Jan 1, 2031","Active","$4 / $10","Feb 1, 2031"].map(cell),
           getAttribute:()=>null, querySelector:()=>null}]}],
       closest:()=>null, querySelector:()=>null, getAttribute:()=>null

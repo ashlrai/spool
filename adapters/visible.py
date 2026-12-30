@@ -162,7 +162,12 @@ _DASHBOARD = _PREAMBLE.replace("EXTRA_HIDDEN", "style.display === 'none'") + r""
 """
 
 _TABLE = r"""
-    const expected = HEADERS, plain = c => c.colSpan === 1 && c.rowSpan === 1 && visible(c);
+    const expected = HEADERS;
+    const inColumn = (el, column) => {
+        const index = el.getAttribute('aria-colindex');
+        return index === null || index === String(column);
+    };
+    const plain = (c, i) => c.colSpan === 1 && c.rowSpan === 1 && inColumn(c, i + 1) && visible(c);
     const matches = table => {
         const head = table.tHead, headerRows = head && head.rows;
         if (!headerRows || headerRows.length !== 1) return false;
@@ -170,7 +175,7 @@ _TABLE = r"""
         return headers.length === expected.length && headers.every((cell, i) =>
             (expected[i] === null ? /^Applies to(?:$|\s|…|\.\.\.)/.test(text(cell))
                                   : text(cell) === expected[i])) &&
-            headers.every(plain) && visible(table);
+            inColumn(headerRows[0], 1) && headers.every(plain) && visible(table);
     };
     let table;
     for (const candidate of document.querySelectorAll('table')) {
@@ -196,7 +201,8 @@ _TABLE = r"""
         for (const tr of Array.from(body)) {
             // A partial table cannot prove which grant is first or depleted.
             const index = tr.getAttribute('aria-rowindex');
-            if (!visible(tr) || (index !== null && index !== String(rows.length + 2))) return '';
+            if ((index !== null && index !== String(rows.length + 2)) ||
+                !inColumn(tr, 1) || !visible(tr)) return '';
             const cells = Array.from(tr.cells);
             if (cells.length !== expected.length || !cells.every(plain)) return '';
             rows.push(cells.map(text));
