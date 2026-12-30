@@ -1469,16 +1469,14 @@ fn consume(
     let places = |pool: &Pool| pool.groups.values().map(|group| group.slots as usize).sum();
     let most = |pool: &Pool| opts.jobs.map_or_else(|| places(pool), usize::from);
     let most_now = Cell::new(most(pool));
-    // A job that is only checked needs no agent. If as many of them wait here as agents
-    // work, this computer is what holds up the rest, and more answers would not help.
+    // A job that is only checked needs no agent, and one that waits for a busy agent has
+    // none. If as many of them are here as agents work, more answers would not help.
     // Who asks for one at a time wants each to know how the last one went.
     let room = |active: &[Slot]| {
         let most = most_now.get();
         let all = if opts.jobs == Some(1) { 1 } else { 2 * most };
-        let checking = queue.checking.lock().expect("runs between calls");
-        let checked = |slot: &&Slot| checking.contains(&slot.entry.run);
-        let checked = active.iter().filter(checked).count();
-        most.saturating_sub(active.len() - checked)
+        let works = |slot: &&Slot| queue.has_agent(&slot.entry.run);
+        most.saturating_sub(active.iter().filter(works).count())
             .min(all.saturating_sub(active.len()))
     };
     // One that finds it full is noticed a moment later.
@@ -2138,7 +2136,9 @@ mod tests {
         assert!(rejected.is_none());
         assert_eq!(queue.stop_generation()?, after);
         assert_eq!(queue.stop_request()?, Some(stop));
-        assert!(!queue.consumer_active()?);
+        assert!(crate::store::soon(|| {
+            queue.consumer_active().is_ok_and(|active| !active)
+        }));
         drop(preference);
 
         // A person may still explicitly start a new shift after that stop.

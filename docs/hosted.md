@@ -152,6 +152,10 @@ spool topology --allow subscription --live --focus worker:claude-cloud
 spool improve run improve.json --plan
 ```
 
+Under **Sessions in the cloud**, `spool doctor` says in one sentence why each of these workers can
+start none now: a variable that is not set, a plan with nothing left, a reading that is too old or
+missing, or a paid group without a `limit`. It says names of variables, never their values.
+
 To check a `hosted_session` target, use `--live`. With the supplied `hosted.py` adapter,
 `spool doctor --live` and `spool topology --live` run only `--probe`, which starts no session. `--allow subscription` checks
 subscription workers (`claude`, `codex`) without allowing `credit`. In `spool topology`, a
