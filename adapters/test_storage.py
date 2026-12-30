@@ -23,6 +23,12 @@ SIGNED = storage.SIGNATURE + b"\n# made by a compiler\n"
 BLOCK = b"x" * 20_000
 
 
+def taken(told, *rows):
+    """As if each folder went and freed a byte."""
+    for row in rows:
+        row.freed = 1
+
+
 class StorageTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -576,8 +582,7 @@ class StorageTests(unittest.TestCase):
             info = lstat(path)
             info = {name: getattr(info, name) for name in dir(info) if name.startswith("st_")}
             return storage.argparse.Namespace(**{**info, "st_dev": info["st_dev"] + (Path(path) == folder)})
-        with patch.object(storage.Storage, "look", away), patch.object(storage.Storage, "remove") as remove:
-            remove.return_value = 1
+        with patch.object(storage.Storage, "look", away), patch.object(storage.Storage, "remove", taken):
             self.assertEqual(self.freed("--free", 1), set(), "it would not help where space is short")
             self.assertEqual(self.freed("--free", "all"), {"caches"})
         if POSIX:  # A disk can be mounted inside a cache.
@@ -595,8 +600,7 @@ class StorageTests(unittest.TestCase):
                 row.key = row.key[0] + 1, row.key[1]
             return row
 
-        with patch.object(storage.Storage, "look", away), patch.object(storage.Storage, "remove") as remove:
-            remove.return_value = 1
+        with patch.object(storage.Storage, "look", away), patch.object(storage.Storage, "remove", taken):
             self.assertEqual(self.freed("--free", 1), {"work", "caches"})
 
     @unittest.skipUnless(POSIX, "hard links")
@@ -1025,6 +1029,15 @@ sys.stdin.read()"""
             child.stdin.close()
             child.wait()
             self.assertEqual(self.freed("--free", "all"), {"caches"})
+
+    def test_folders_removed_together_share_one_list_of_what_is_open(self):
+        folders = [self.target(f"{n}/target") for n in range(20)]
+        # The second list is made after the move, and shows that one of them is open.
+        lists = [set(), {storage.key(os.stat(folders[0]))}]
+        with patch.object(storage, "opened", side_effect=lists) as listed:
+            self.assertEqual(self.freed("--free", "all"), {"caches"})
+        self.assertEqual(listed.call_count, 2)
+        self.assertEqual([folder.exists() for folder in folders], [True] + [False] * 19)
 
     def test_nothing_goes_when_nobody_can_tell_what_is_open(self):
         folder, work = self.target(), self.made()
@@ -1590,14 +1603,14 @@ sys.stdin.read()"""
 
     def test_a_sweep_that_runs_out_of_time_while_removing_says_so(self):
         first, second = self.target("first"), self.target("second")
-        remove = storage.Storage.remove
+        clear, monotonic, cleared = storage.clear, time.monotonic, []
 
-        def slow(told, row):
-            done = remove(told, row)
-            told.end = 0
-            return done
+        def slow(top):
+            clear(top)
+            cleared.append(top)
 
-        with patch.object(storage.Storage, "remove", slow):
+        with patch.object(storage, "clear", slow), \
+                patch.object(storage.time, "monotonic", lambda: monotonic() + 1000 * len(cleared)):
             report = self.sweep("--free", "all")
         self.assertFalse(report["complete"])
         self.assertEqual(first.exists() + second.exists(), 1)

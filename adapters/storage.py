@@ -715,8 +715,21 @@ class Storage:
                 row.idle = not row.active if half else row.idle and row.bytes >= 100 * MB
                 yield row
 
-    def remove(self, row):
-        """Take one folder away, or leave it as it was."""
+    def remove(self, *rows):
+        """Take folders away, or leave each as it was. All move aside before any is
+        checked, so that one list of what programs have open serves them all."""
+        steps = [self.removal(row) for row in rows]
+        moved = [step for step in steps if next(step, False)]
+        self.busy = opened() if moved else None
+        ready = [step for step in moved if next(step, False)]
+        for done, step in enumerate(ready):
+            with contextlib.suppress(StopIteration):
+                step.send(done > 0 and time.monotonic() >= self.end)
+        return sum(row.freed for row in rows)
+
+    def removal(self, row):
+        """The steps of `remove` for one folder: move it aside, check it, clear it."""
+        row.freed = 0
         parent, name = os.path.split(row.path)
         held, aside, was = [], ".spool-removing-" + secrets.token_hex(16), (row.key, row.used)
         try:
@@ -724,9 +737,9 @@ class Storage:
             # whatever takes the folder's own place.
             os.chdir(parent)
             if os.path.realpath(parent) != parent or key(os.stat(parent)) != key(os.stat(".")):
-                return 0
+                return
             if key(os.lstat(name)) != row.key:
-                return 0
+                return
             for lock in row.locks:
                 held.append(hold(name + lock, name))
             while WINDOWS and len(held) > row.build:
@@ -734,29 +747,38 @@ class Storage:
             if row.build:
                 listed = version(name + ".json")
                 if laid(name) > was[1]:
-                    return 0
+                    return
+            where = parent
+            if not WINDOWS:
+                where = os.open(".", os.O_RDONLY)  # The way back to this very folder.
+                held.append(where)
             patiently(os.rename, name, aside)
+            yield True
+            os.chdir(where)
             try:
-                busy = opened()
-                if busy is None or not row.fits(aside):
+                if self.busy is None or not row.fits(aside):
                     raise PermissionError(name)
-                self.measure(row, aside, busy, moved=True, since=was[1])
+                self.measure(row, aside, self.busy, moved=True, since=was[1])
                 if row.build and version(name + ".json") != listed:
                     raise PermissionError(name)
                 if row.active or row.key != was[0] or row.used > was[1]:
                     raise PermissionError(name)
+                late = yield True
+                os.chdir(where)
+                if late:
+                    raise TimeoutError(name)
             except OSError as error:
                 if isinstance(error, TimeoutError):
                     self.complete = False
                 if not os.path.lexists(name):
                     os.rename(aside, name)
-                return 0
+                return
             if row.build and os.path.lexists(name + ".json"):
                 os.unlink(name + ".json")
             clear(aside)
-            return row.bytes
+            row.freed = row.bytes
         except OSError:
-            return 0
+            return
         finally:
             for handle in held:
                 os.close(handle)
@@ -810,16 +832,29 @@ def main():
         if want is None or not allowed:
             return
         storage.begin()
-        for row in sorted(idle, key=lambda row: (not row.dead, row.used)):
-            # Another disk gains nothing when this one is short of room.
-            enough = freed >= want or want < float("inf") and row.key[0] != disk
-            if row.dead or not enough:
-                if time.monotonic() >= storage.end:
-                    storage.complete = False
-                    break
-                done = storage.remove(row)
-                kinds[row.kind]["freed"] += done
-                freed += done if row.key[0] == disk else 0
+        rest = sorted(idle, key=lambda row: (not row.dead, row.used))
+        while rest:
+            batch, later, coming, handles = [], [], freed, 0
+            for row in rest:
+                here = row.key[0] == disk
+                # Another disk gains nothing when this one is short of room.
+                if not row.dead and (freed >= want or want < float("inf") and not here):
+                    continue
+                # Each keeps its locks and its folder open, and a program can open only so much.
+                if batch and handles + len(row.locks) >= 128 or not row.dead and coming >= want:
+                    later.append(row)
+                    continue
+                batch.append(row)
+                handles += len(row.locks) + 1
+                coming += row.bytes * here
+            if batch and time.monotonic() >= storage.end:
+                storage.complete = False
+                break
+            storage.remove(*batch)
+            rest = later
+            for row in batch:
+                kinds[row.kind]["freed"] += row.freed
+                freed += row.freed if row.key[0] == disk else 0
 
     models = Models(storage.home)  # Before the sweep, which leaves what holds a model.
     own = [*storage.work(), *storage.checks(), *storage.peer_builds()]
