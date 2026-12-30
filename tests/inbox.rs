@@ -1291,17 +1291,15 @@ fn replacing_a_refused_vault_key_lets_the_next_call_try_it() {
         pool["resources"]["openai"]["command"] = json!(["python3", "worker.py", "openai"]);
         pool["resources"]["openai"]["env"] = json!(["OPENAI_API_KEY"]);
     });
-    let command = |args: &[&str], external: bool| {
+    let command = |args: &[&str], given: Option<&str>| {
         let mut command = f.command(args);
         command.env("XDG_CONFIG_HOME", f.root().join("config"));
         command.env_remove("OPENAI_API_KEY");
-        if external {
-            command.env("OPENAI_API_KEY", "external-fixture");
-        }
+        command.envs(given.map(|value| ("OPENAI_API_KEY", value)));
         command
     };
-    let inbox = |external| {
-        let out = command(&["inbox"], external).output().unwrap();
+    let inbox = |given| {
+        let out = command(&["inbox"], given).output().unwrap();
         assert!(out.status.success(), "{out:?}");
         let report: Value = serde_json::from_slice(&out.stdout).unwrap();
         report["entries"]
@@ -1312,35 +1310,40 @@ fn replacing_a_refused_vault_key_lets_the_next_call_try_it() {
             .cloned()
     };
     let key = "OPENAI_API_KEY";
-    let save = |args: &[&str], value| f.told(command(args, false), &json!(value));
+    let save = |args: &[&str], value| f.told(command(args, None), &json!(value));
     let out = save(
         &["vault", "set", "--for", "example.invalid", key],
         "first-fixture",
     );
     assert!(out.status.success(), "{out:?}");
-    assert!(inbox(false).is_none());
+    assert!(inbox(None).is_none());
 
     signed_out(&f, "openai", false);
-    let entry = inbox(false).unwrap();
+    let entry = inbox(None).unwrap();
     assert_eq!(entry["account"], "openai");
     assert_eq!(entry["key"], key);
     assert_eq!(answers(&entry), ["open", "off"]);
     assert_eq!(entry["answers"][0]["label"], "Enter the new key");
     assert_eq!(entry["answers"][0]["open"], "key");
-    assert_eq!(answers(&inbox(true).unwrap()), ["done", "off"]);
+    let external = Some("external-fixture");
+    assert_eq!(answers(&inbox(external).unwrap()), ["done", "off"]);
+    // What a shell has from a cleaned .env file is no key, and neither is nothing.
+    for given in ["kept-in-spool-vault", ""] {
+        assert_eq!(answers(&inbox(Some(given)).unwrap()), ["open", "off"]);
+    }
 
     let replace = ["vault", "set", "--replace", key];
     let out = save(&replace, "short");
     assert!(!out.status.success());
-    assert!(inbox(false).is_some());
+    assert!(inbox(None).is_some());
     let out = save(&replace, "second-fixture");
     assert!(out.status.success(), "{out:?}");
     let kept: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(kept["hosts"], json!(["example.invalid"]));
-    assert!(inbox(false).is_none());
+    assert!(inbox(None).is_none());
 
     signed_out(&f, "openai", false);
-    assert!(inbox(false).is_some());
+    assert!(inbox(None).is_some());
 }
 
 /// A stand-in for the tool itself. It answers while no file `wait` is there.
@@ -2496,6 +2499,38 @@ fn a_question_about_money_reaches_the_person_in_the_leaders_words() {
 }
 
 #[test]
+fn what_a_teammate_asks_the_person_is_not_hidden_with_all_in() {
+    let f = Factory::new(&["a"]);
+    team(&f);
+    f.add("job", json!({}));
+    f.json(&["queue", "work", "--all-in"]);
+    let to = ["--from", "builder", "--to", "operator", "--id", "ask"];
+    f.say(&[&["team", "send"][..], &to].concat(), QUESTION);
+    f.json(&["queue", "work", "--all-in"]);
+    assert_eq!(f.waiting(), ["question"]);
+    f.answer(&f.entry("question"), "quiet");
+    assert_eq!(f.waiting(), [""; 0]);
+}
+
+#[test]
+fn a_job_that_can_hear_no_more_answers_waits_for_none() {
+    let f = Factory::new(&["a"]);
+    f.add("name", json!({"budget":40}));
+    let asks = |n: usize| json!({"brief":format!("Ask the operator: Which way? {n}"),"edits":{}});
+    f.says(&(0..9).map(asks).collect::<Vec<_>>());
+    for n in 0..8 {
+        f.work();
+        assert_eq!(f.job("name")["reason"], "asked", "{n}");
+        f.answer(&f.entry("question"), &format!("Take way {n}."));
+    }
+    f.work();
+    // The ninth answer goes to a new job, which has place for it.
+    assert_eq!(f.job("name")["status"], "failed");
+    f.answer(&f.entry("question"), "Take way 8.");
+    assert_eq!(f.job("name-r2")["status"], "queued");
+}
+
+#[test]
 fn undo_of_a_leader_answer_asks_the_person_and_tells_the_job() {
     let f = Factory::new(&["a"]);
     f.add("name", json!({}));
@@ -2507,6 +2542,169 @@ fn undo_of_a_leader_answer_asks_the_person_and_tells_the_job() {
     let notes = f.json(&["queue", "notes", "name"]);
     let text = notes.to_string();
     assert!(text.contains("The answer no longer holds."), "{text}");
+
+    // The person gives the same answer. The job has heard it before, but what it hears
+    // last is what holds.
+    let last = || {
+        let notes = f.json(&["queue", "notes", "name"])["notes"].take();
+        let last = &notes.as_array().unwrap().last().unwrap()["text"];
+        last.as_str().unwrap().to_owned()
+    };
+    f.answer(&f.entry("question"), "quiet");
+    assert!(
+        last().ends_with("The operator answers: quiet"),
+        "{}",
+        last()
+    );
+}
+
+#[test]
+fn the_leaders_answer_to_a_finished_job_of_a_loop_begins_its_next_one() {
+    let f = Factory::new(&["a"]);
+    f.write(
+        ".spool/improve/main/progress.json",
+        &json!({"serial":1,"granted":1,"areas":{},"log":[]}),
+    );
+    let id = "improve-main-names-1";
+    f.add(id, json!({}));
+    f.says(&[json!({"brief":QUESTION,"edits":{"code":"fixed"}})]);
+    f.json(&["queue", "work", "--all-in"]);
+    assert_eq!(f.job(id)["status"], "verified");
+    assert_eq!((asked(&f), f.waiting()), (1, vec![]));
+    let ideas = f.root().join(".spool/improve/main/ideas");
+    let mut ideas = fs::read_dir(ideas)
+        .unwrap()
+        .map(|idea| idea.unwrap().path());
+    let idea = fs::read_to_string(ideas.next().unwrap()).unwrap();
+    assert!(idea.contains("The operator answers: quiet"), "{idea}");
+}
+
+/// How often the leader had to answer agents.
+fn asked(f: &Factory) -> usize {
+    let asks = |call: &Value| !call["asked"].is_null();
+    f.calls().iter().filter(|call| asks(call)).count()
+}
+
+#[test]
+fn what_was_asked_beside_a_finished_change_is_settled_without_a_call() {
+    let f = Factory::new(&["a"]);
+    f.add("done", json!({}));
+    f.says(&[json!({"brief":QUESTION,"edits":{"code":"fixed"}})]);
+    let work = || f.json(&["queue", "work", "--all-in"]);
+    for _ in 0..4 {
+        work();
+        hurry(&f);
+    }
+    assert_eq!(f.job("done")["status"], "verified");
+    assert_eq!((asked(&f), f.waiting()), (0, vec![]));
+    let book = f.read(".spool/inbox.json");
+    assert_eq!(book["tries"], json!({}), "{book}");
+
+    // Money is still for a person. But the job is over, and no press begins it again.
+    f.add("paid", json!({}));
+    let raw = "Ask the operator: May I buy a larger plan for this?";
+    f.says(&[json!({"brief":raw,"edits":{"code":"fixed"}})]);
+    work();
+    assert_eq!(f.job("paid")["status"], "verified");
+    let entry = f.entry("decision");
+    let labels: Vec<_> = entry["answers"].as_array().unwrap().iter().collect();
+    assert_eq!(labels.len(), 1, "{entry}");
+    assert_eq!(labels[0]["label"], "Leave it as it is");
+    let nothing = "If you do nothing, what the job brought stays.";
+    assert_eq!(
+        (&entry["waiting"], &entry["nothing"]),
+        (&json!(0), &json!(nothing))
+    );
+    assert!(
+        entry["why"]
+            .as_str()
+            .unwrap()
+            .contains("Its job has ended."),
+        "{entry}"
+    );
+    f.answer(&entry, "Leave it as it is");
+    assert_eq!(f.waiting(), [""; 0]);
+    assert!(!f.root().join(".spool/queue/jobs/paid-r2").exists());
+}
+
+#[test]
+fn a_question_has_three_tries_of_its_own_and_none_keeps_another_from_the_leader() {
+    let f = Factory::new(&["a", "b"]);
+    let work = || f.json(&["queue", "work", "--all-in"]);
+    let ask = |id: &str, more: Value| {
+        f.add(id, more);
+        f.says(&[json!({"brief":QUESTION,"edits":{}})]);
+        work();
+    };
+    // The leader is lost for a while.
+    fs::write(f.root().join("fail-asks"), "").unwrap();
+    ask("first", json!({}));
+    for _ in 0..2 {
+        hurry(&f);
+        work();
+    }
+    let told = |id: &str| f.json(&["queue", "notes", id])["notes"].to_string();
+    assert!(
+        told("first").contains("Decide this yourself"),
+        "{}",
+        told("first")
+    );
+    fs::remove_file(f.root().join("fail-asks")).unwrap();
+    f.says(&[]);
+    work();
+    assert_eq!(f.job("first")["status"], "verified");
+    ask("second", json!({}));
+    assert!(
+        told("second").contains("answers: quiet"),
+        "{}",
+        told("second")
+    );
+    f.says(&[]);
+    work();
+
+    // No agent may hear of both, so each question goes to one that may.
+    for id in ["left", "right"] {
+        f.add(
+            id,
+            json!({"allow_resources":[if id == "left" { "a" } else { "b" }]}),
+        );
+    }
+    let question = json!({"brief":QUESTION,"edits":{}});
+    f.says(&[question.clone(), question]);
+    work();
+    for id in ["left", "right"] {
+        assert!(told(id).contains("answers: quiet"), "{id}: {}", told(id));
+    }
+}
+
+#[test]
+fn undo_shows_what_was_asked_and_what_was_answered() {
+    let f = Factory::new(&["a"]);
+    f.add("name", json!({}));
+    f.says(&[json!({"brief":QUESTION,"edits":{}})]);
+    f.json(&["queue", "work", "--all-in"]);
+    let row = f.json(&["inbox"])["decided"][0].take();
+    let says = row["says"].as_str().unwrap();
+    assert!(says.contains("Which name should it get?"), "{row}");
+    assert_eq!(row["text"], "quiet");
+}
+
+#[test]
+fn whoever_asked_hears_which_question_the_person_read() {
+    let f = Factory::new(&["a"]);
+    f.add("job", json!({}));
+    let ask = ["ask", "May I spend money on this?", "--from", "builder"];
+    f.json(&ask);
+    f.json(&["queue", "work", "--all-in"]);
+    let entry = f.entry("decision");
+    // The leader turned the question around, so a yes means something else now.
+    assert_eq!(labels(&entry)[0], "Leave it");
+    let sent = f.answer(&entry, "Leave it");
+    assert_eq!(sent["sent"], "Leave it");
+    let answer = f.json(&ask)["answer"].take();
+    let read =
+        "Leave it (the operator read “Should this factory spend or share what only you can give?”)";
+    assert_eq!(answer, read);
 }
 
 #[test]
@@ -2568,12 +2766,17 @@ fn only_an_answer_and_passing_on_happen_at_once() {
     f.says(&[json!({"brief":QUESTION,"edits":{}})]);
     f.json(&["queue", "work", "--all-in"]);
     assert_eq!(f.json(&["queue", "status"])["paused"], false);
-    let id = asks_id(&f);
-    let steps = f.json(&["lead", "--history", "--include-text"]);
-    let _ = (id, steps);
     let decided = f.json(&["inbox"])["decided"].clone();
     assert_eq!(decided[0]["undo"], true);
     assert_eq!(f.job("name")["status"], "queued");
+
+    // Nobody asked for this turn, so what it proposes is in no conversation. It waits here.
+    let entry = f.entry("step");
+    let text = entry.to_string();
+    assert!(text.contains("The questions can wait."), "{text}");
+    f.answer(&entry, "Do it");
+    assert_eq!(f.json(&["queue", "status"])["paused"], true);
+    assert!(!f.waiting().contains(&"step".into()));
 }
 
 #[test]

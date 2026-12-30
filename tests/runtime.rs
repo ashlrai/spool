@@ -254,6 +254,108 @@ fn a_check_that_crashes_runs_once_more_and_then_counts() {
     assert_eq!(ran(), 1);
 }
 
+/// An agent that gives these answers one after another, and a check that passes `new`
+/// and does something else with the others.
+fn answers(p: &mut Project, answers: &[&str], check: &str) {
+    let replies = answers.iter().enumerate().map(|(n, code)| {
+        let reply = json!({"brief":"tried","edits":{"code":code}});
+        format!("{}) printf %s '{reply}';;", n + 1)
+    });
+    let asked = p.root().join("asked").display().to_string();
+    let replies = replies.collect::<String>();
+    let agent = format!("echo x >> '{asked}'\ncase $(($(wc -l < '{asked}'))) in {replies} esac");
+    p.pool["resources"]["a"]["command"] = json!(["sh", "-c", agent]);
+    p.mission["attempts"] = json!(answers.len());
+    p.mission["budget"] = json!(answers.len());
+    p.mission["timeout_ms"] = json!(1500);
+    let root = p.root().display().to_string();
+    let check = format!(
+        "grep -qx new code && exit 0\n{}\nexit 1",
+        check.replace("ROOT", &root)
+    );
+    fs::write(p.root().join("check"), check).unwrap();
+}
+
+fn checks(p: &Project) -> Vec<Value> {
+    let trace = String::from_utf8(p.out(&["trace", "test"], 0).stdout).unwrap();
+    let events = trace.lines().map(|line| parse(line.as_bytes()));
+    let checks = events.filter(|e| e["event"] == "check");
+    checks.map(|e| e["detail"].clone()).collect()
+}
+
+#[test]
+fn an_answer_that_never_ends_or_prints_too_much_is_not_checked_forever() {
+    for (then, how) in [
+        ("exec sleep 30", "did not end in time"),
+        ("exec yes", "printed too much"),
+    ] {
+        let mut p = Project::new();
+        let check = format!("grep -qx bad code && echo x >> 'ROOT/ran' && {then}");
+        answers(&mut p, &["bad", "new"], &check);
+        let done = p.run(0);
+        assert_eq!(
+            (&done["status"], &done["units"]),
+            (&json!("verified"), &json!(2))
+        );
+        let checks = checks(&p);
+        assert_eq!(checks[0]["passed"], false);
+        assert_eq!(checks[0]["crashed"], how);
+        assert_eq!(checks[1]["passed"], true);
+        // The computer can be the reason once.
+        assert_eq!(fs::read_to_string(p.root().join("ran")).unwrap(), "x\nx\n");
+    }
+}
+
+#[test]
+fn a_check_that_ends_in_time_the_second_time_counts() {
+    let mut p = Project::new();
+    let check = "grep -qx slow code || exit 1\n[ -f 'ROOT/ran' ] && exit 0\n\
+                 touch 'ROOT/ran'\nexec sleep 30";
+    answers(&mut p, &["slow"], check);
+    assert_eq!(p.run(0)["status"], "verified");
+    assert_eq!(checks(&p)[0]["crashed"], "did not end in time");
+}
+
+#[test]
+fn a_check_that_never_ends_by_itself_blames_no_answer() {
+    // Nobody is asked for one.
+    let mut p = Project::new();
+    answers(&mut p, &["bad", "new"], "exec sleep 30");
+    assert_eq!(p.run(2)["error"], "command timed out");
+    assert!(!p.root().join("asked").exists());
+
+    // No guard runs before there is an answer. The answer is kept until it can.
+    let mut p = Project::new();
+    answers(&mut p, &["new", "bad"], "");
+    let broken = p.root().join("broken");
+    fs::write(&broken, "").unwrap();
+    let guard = format!("[ ! -f '{}' ] || exec sleep 30", broken.display());
+    p.mission["guards"] = json!([{"verify":["sh", "-c", guard],"timeout_ms":1000}]);
+    let resume = ["resume", "m.json", "--id", "test"];
+    assert_eq!(p.run(2)["error"], "command timed out");
+    p.out(&resume, 2);
+    fs::remove_file(broken).unwrap();
+    assert_eq!(parse(&p.out(&resume, 0).stdout)["status"], "verified");
+    assert_eq!(p.read(".spool/capacity.json")["spent"]["shared"], 1);
+}
+
+#[test]
+fn an_answer_that_breaks_its_check_is_checked_once_more_and_not_again() {
+    let mut p = Project::new();
+    answers(&mut p, &["bad", "new"], "grep -qx bad code && exit 2");
+    let stopped = p.run(2);
+    assert_eq!(stopped["error"], "verifier infrastructure failure: Some(2)");
+    // Somebody may have repaired it, so the answer gets a second chance. It is the
+    // answer when the check still works without it.
+    let resume = ["resume", "m.json", "--id", "test"];
+    let done = parse(&p.out(&resume, 0).stdout);
+    assert_eq!(
+        (&done["status"], &done["units"]),
+        (&json!("verified"), &json!(2))
+    );
+    assert_eq!(checks(&p)[0]["crashed"], "broke its check again");
+}
+
 #[test]
 fn ssh_uses_fixed_arguments_and_json_stdin_only() {
     let mut p = Project::new();

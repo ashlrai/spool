@@ -120,11 +120,14 @@ from pathlib import Path
 args = sys.argv[1:]
 folder = str(Path.cwd())
 if Path(sys.argv[0]).name == "bwrap":
-    assert args[:22] == ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
-                        "--tmpfs", "/run", "--tmpfs", "/tmp", "--bind", folder, folder,
-                        "--chdir", folder, "--unshare-all", "--die-with-parent",
-                        "--new-session", "--", "env", "TMPDIR=/tmp"]
-    command = args[22:]
+    docker = Path.cwd().parent / ".docker/desktop"
+    hidden = ["--tmpfs", str(docker)] if docker.is_dir() else []
+    fence = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", *hidden,
+             "--tmpfs", "/run", "--tmpfs", "/tmp", "--bind", folder, folder,
+             "--chdir", folder, "--unshare-all", "--die-with-parent",
+             "--new-session", "--cap-drop", "ALL", "--", "env", "TMPDIR=/tmp"]
+    assert args[:len(fence)] == fence
+    command = args[len(fence):]
 else:
     assert args[:3] == ["-D", f"DIR={folder}", "-p"]
     assert "(deny network*)" in args[3] and "(deny file-write*)" in args[3]
@@ -864,6 +867,8 @@ fn default_checks_have_fresh_writable_caches() {
     let mut lab = Lab::new();
     lab.pool.as_object_mut().unwrap().remove("check_inside");
     default_fence(&lab, DEFAULT_FENCE);
+    // Docker Desktop on Linux has its socket there, and the fence has to hide it.
+    fs::create_dir_all(lab.dir().join(".docker/desktop")).unwrap();
     let out = lab.run(json!({"issues":[1],"check_caches":true}), &["--yes"], "");
     assert_eq!(report(&out)["opened"][0]["issue"], 1);
     let caches = lab.records("check-caches");

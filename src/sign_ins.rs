@@ -60,7 +60,7 @@ pub struct Ended {
     pub told: bool,
 }
 
-/// By computer, then by tool or by the provider of a key.
+/// By computer, then by tool or by the provider of a key. See `kept`.
 pub type AllEnded = Map<Map<Ended>>;
 
 /// Where a worker signs in.
@@ -72,9 +72,30 @@ pub(crate) fn place<'a>(pool: &'a Pool, id: &str) -> Option<(&'a str, &'a str)> 
     Some((host, name.filter(|_| own)?))
 }
 
-fn ended<'a>(ledger: &'a Ledger, pool: &Pool, id: &str) -> Option<&'a Ended> {
+/// The key that a worker of the OpenAI API names itself, as for a second project.
+fn own_key<'a>(worker: &'a Resource, tool: &str) -> Option<&'a str> {
+    let args = worker.own().iter();
+    let joined = || args.clone().rev().find_map(|a| a.strip_prefix("--key="));
+    (tool == "openai")
+        .then(|| worker.argument(|a| a == "--key").or_else(joined))
+        .flatten()
+}
+
+/// Under which names the ledger keeps how the sign-in of this worker is. One refused key
+/// says nothing about another one of the same provider.
+pub(crate) fn kept<'a>(pool: &'a Pool, id: &str) -> Option<(&'a str, String)> {
     let (host, tool) = place(pool, id)?;
-    ledger.signed_out.get(host)?.get(tool)
+    let usual = crate::holdings::key_from(tool).map(|(key, _)| key);
+    let own = own_key(&pool.resources[id], tool).filter(|key| Some(*key) != usual);
+    Some((
+        host,
+        own.map_or_else(|| tool.into(), |key| format!("{tool}:{key}")),
+    ))
+}
+
+pub(crate) fn ended<'a>(ledger: &'a Ledger, pool: &Pool, id: &str) -> Option<&'a Ended> {
+    let (host, tool) = kept(pool, id)?;
+    ledger.signed_out.get(host)?.get(&tool)
 }
 
 /// Whether a call of this worker may find out how it is.
@@ -87,7 +108,9 @@ pub(crate) fn signs_in(tool: &str) -> bool {
     HOW.iter().any(|(id, ..)| *id == tool)
 }
 
-pub(crate) fn vault_key<'a>(pool: &'a Pool, host: &str, tool: &str) -> Option<&'a str> {
+/// The key of the vault behind this name of `kept`, unless the environment has one.
+pub(crate) fn vault_key<'a>(pool: &'a Pool, host: &str, name: &str) -> Option<&'a str> {
+    let tool = name.split(':').next()?;
     let (key, _) = crate::holdings::key_from(tool)?;
     if host != LOCAL || signs_in(tool) {
         return None;
@@ -95,28 +118,16 @@ pub(crate) fn vault_key<'a>(pool: &'a Pool, host: &str, tool: &str) -> Option<&'
     let mut workers = pool
         .resources
         .iter()
-        .filter(|(id, worker)| !worker.disabled && place(pool, id) == Some((host, tool)))
+        .filter(|(id, worker)| {
+            let here = kept(pool, id);
+            !worker.disabled && here.is_some_and(|(at, tool)| at == host && tool == name)
+        })
         .map(|(_, worker)| {
-            let key = if tool == "openai" {
-                worker
-                    .own()
-                    .iter()
-                    .rev()
-                    .enumerate()
-                    .find_map(|(i, arg)| {
-                        arg.strip_prefix("--key=").or_else(|| {
-                            (arg == "--key" && i > 0)
-                                .then(|| worker.own()[worker.own().len() - i].as_str())
-                        })
-                    })
-                    .unwrap_or(key)
-            } else {
-                key
-            };
+            let key = own_key(worker, tool).unwrap_or(key);
             worker.env.iter().any(|name| name == key).then_some(key)
         });
     let key = workers.next()??;
-    (std::env::var_os(key).is_none() && workers.all(|name| name == Some(key))).then_some(key)
+    (!crate::providers::present(key) && workers.all(|name| name == Some(key))).then_some(key)
 }
 
 pub(crate) fn key_replaced(pool: &Pool, state: &Path, key: &str) {
@@ -148,7 +159,7 @@ pub(crate) fn needed(pool: &Pool, ledger: &Ledger) -> BTreeSet<String> {
 /// Keep what a call told about the sign-in of its worker. One refusal can pass,
 /// because a tool renews what has run out when it starts the next time.
 pub(crate) fn heard(ledger: &mut Ledger, pool: &Pool, id: &str, works: bool) {
-    let Some((host, tool)) = place(pool, id) else {
+    let Some((host, tool)) = kept(pool, id) else {
         return;
     };
     let at = now();
@@ -159,10 +170,10 @@ pub(crate) fn heard(ledger: &mut Ledger, pool: &Pool, id: &str, works: bool) {
     };
     let tools = ledger.signed_out.entry(host.into()).or_default();
     if works {
-        tools.remove(tool);
+        tools.remove(&tool);
     } else {
-        let new = !tools.contains_key(tool);
-        let ended = tools.entry(tool.into()).or_insert(first);
+        let new = !tools.contains_key(&tool);
+        let ended = tools.entry(tool).or_insert(first);
         // A call that began before the first refusal is no new try.
         if ended.again <= at {
             ended.again = at + if new { MINUTE } else { HOUR };

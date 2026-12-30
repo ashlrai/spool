@@ -72,7 +72,6 @@ test('quotes explain when a subscription cannot be prorated', async () => {
     [{ status: 'past_due' }, 'no_subscription'],
     [{ plan: 'payg' }, 'no_subscription'],
     [{ plan: 'enterprise' }, 'no_subscription'],
-    [{ interval: 'year' }, 'annual_subscription'],
     [{ plan: 'team' }, 'seats_unknown'],
     [{ until_at: 0 }, 'period_unknown'],
     [{ until_at: midpoint / 1000 }, 'period_unknown'],

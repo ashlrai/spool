@@ -421,6 +421,8 @@ spool queue work --all-in --live --for-seconds 28800
 spool queue inspect mission.json
 spool queue advance plan.json --id bounds --enqueue
 spool queue discover profile.json --id checks --plan
+spool queue schedule schedules.json
+spool queue schedule schedules.json --for-seconds 28800
 spool queue repair --write app.py --pin test.py --resource codex --goal "Fix it" --budget 2 --failure-line FAILED -- python3 test.py
 spool queue describe first
 spool queue pause
@@ -542,6 +544,8 @@ spool offers
 spool offers --refresh
 spool cloud login
 spool cloud link
+spool cloud standby https://spool-cloud-lease.YOU.workers.dev
+spool cloud standby --off
 spool cloud status
 spool lease status
 spool lease beat --host laptop
