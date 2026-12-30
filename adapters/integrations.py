@@ -10,6 +10,7 @@ diagnostics, argv, arbitrary names, server URLs, credentials or tool schemas.
 
 from concurrent.futures import FIRST_COMPLETED, TimeoutError as FutureTimeout, wait
 from contextlib import suppress
+from functools import cache
 import json
 import os
 from pathlib import Path
@@ -69,6 +70,7 @@ ALIASES.update(
         "openai-developer-docs": "openai-docs",
         "openaideveloperdocs": "openai-docs",
         "post-hog": "posthog",
+        "microsoftsharepoint": "microsoft-sharepoint",
         "microsoftteams": "microsoft-teams",
         "chrome-dev-tools": "chrome-devtools",
         "teams": "microsoft-teams",
@@ -154,15 +156,13 @@ def source(state):
 def merge(known, record):
     if not record or not record["id"]:
         return 1
-    key = record["id"]
-    if key not in known:
-        known[key] = record
-    else:
+    current = known.setdefault(record["id"], record)
+    if current is not record:
         # Multiple scopes may disagree. Never mix positive evidence from
         # distinct installations to invent a single working connection.
         for field, value in record.items():
-            if known[key][field] != value:
-                known[key][field] = "unknown" if field == "auth" else None
+            if current[field] != value:
+                current[field] = "unknown" if field == "auth" else None
     return 0
 
 
@@ -259,7 +259,12 @@ def sdks(labels):
 
 def real_directory(path):
     try:
-        return stat.S_ISDIR(os.stat(path, follow_symlinks=False).st_mode)
+        info = os.stat(path, follow_symlinks=False)
+        # Windows junctions still have directory mode.
+        tag = getattr(info, "st_reparse_tag", 0)
+        if tag and tag == stat.IO_REPARSE_TAG_MOUNT_POINT:
+            return False
+        return stat.S_ISDIR(info.st_mode)
     except (FileNotFoundError, NotADirectoryError):
         return False
 
@@ -303,13 +308,17 @@ def python_sdks():
                 if sdk is None:
                     continue
                 with suppress(FileNotFoundError, NotADirectoryError):
-                    if entry.is_dir(follow_symlinks=False):
+                    if (
+                        real_directory(entry.path)
+                        if WINDOWS
+                        else entry.is_dir(follow_symlinks=False)
+                    ):
                         yield sdk
 
     return sdks(
         label
         for root in roots
-        if not os.path.islink(root)
+        if (real_directory(root) if WINDOWS else not os.path.islink(root))
         for label in scan(root)
     )
 
@@ -344,12 +353,7 @@ def node_sdks(path=None):
             roots.add(Path(appdata) / "npm")
     prefix = "node_modules" if WINDOWS else "lib/node_modules"
     dirs = {(root if WINDOWS else root.parent) / prefix for root in roots}
-    scopes = {}
-
-    def scope_directory(path):
-        if path not in scopes:
-            scopes[path] = real_directory(path)
-        return scopes[path]
+    scope_directory = cache(real_directory)
 
     return sdks(
         label
@@ -426,14 +430,15 @@ def server(child, found):
         require(isinstance(page["data"], list) and len(page["data"]) <= params["limit"])
         total += len(page["data"])
         require(total <= MAX_ROWS)
+        cursor = page["nextCursor"]
+        if cursor is not None:
+            require(isinstance(cursor, str) and 0 < len(cursor) <= 4096 and cursor not in seen)
         # One bad row fails the whole listing, so check before asking for more.
         for row in page["data"]:
             other += merge(known, mcp(row))
-        cursor = page["nextCursor"]
         if cursor is None:
             found["codex_mcp"] = finish(known, other)
             return
-        require(isinstance(cursor, str) and 0 < len(cursor) <= 4096 and cursor not in seen)
         seen.add(cursor)
         params["cursor"] = cursor
     raise ValueError()
@@ -554,7 +559,11 @@ def inventory(refresh):
         ("codex", ("codex_apps", "codex_plugins", "codex_mcp")),
         ("claude", ("claude_plugins",)),
     ):
-        binary = executable(cli, path)
+        try:
+            binary = executable(cli, path)
+        except OSError:
+            sources.update({key: source("failed") for key in keys})
+            continue
         if refresh and binary:
             jobs[keys] = background(scan, cli, binary, keys, deadline, path)
         else:
@@ -573,7 +582,8 @@ def inventory(refresh):
 def main(args):
     if args not in ([], ["--refresh"]):
         print(
-            "Unknown arguments. Run integrations.py with no arguments or with --refresh.",
+            "Unknown arguments. Run python3 -I -S integrations.py to check local SDKs only. "
+            "Add --refresh to also ask local CLIs for metadata.",
             file=sys.stderr,
         )
         return 2

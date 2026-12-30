@@ -822,6 +822,14 @@ class InventoryTests(unittest.TestCase):
         )
         self.assertEqual(flags, {"print", "cloud"})
 
+    def test_tab_separates_a_command_from_its_description(self):
+        top = "Commands:\n  exec\tRun non-interactively\n  cloud is unavailable"
+        row = self.inspect("codex", top, {
+            ("exec", "--help"): "Usage: codex exec [OPTIONS]",
+        })
+        self.assertTrue(row["local"])
+        self.assertNotIn(("cloud", "--help"), self.calls)
+
     def test_command_rows_with_positional_arguments_are_commands(self):
         text = "Usage: codex\nCommands:\n  exec <prompt>   Run\n  help [command]  Help"
         _, commands = cloud.help_fields(text, "codex")

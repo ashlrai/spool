@@ -230,6 +230,8 @@ if asked:
         valid = row("gpt-6.3-astra", True)
         for bad in (
             row("gpt-6.2-sol", "true"),
+            dict(row("gpt-6.2-sol", True), defaultReasoningEffort="persistent",
+                 supportedReasoningEfforts=[{"reasoningEffort": "persistent"}]),
             dict(valid, isDefault=False, defaultServiceTier=None),
             dict(valid, model="--config=" + PRIVATE),
             dict(valid, defaultReasoningEffort="medium\n" + PRIVATE),
@@ -308,6 +310,19 @@ print(json.dumps({"jsonrpc":"2.0","id":2,**%r}), flush=True)
         self.reject({"error": PRIVATE, "usage": muse}, "muse", "--map", "window=short")
         self.reject({"usage": dict(muse, error=PRIVATE)}, "muse", "--map", "window=short")
 
+    def test_errors_in_mapped_windows_never_authorize_work(self):
+        five_hour = {"used_percentage": 0, "resets_at": RESET, "error": PRIVATE}
+        self.reject({"rate_limits": {"five_hour": five_hour}}, *CLAUDE)
+        window = {"usedPercent": 0, "resetsAtMs": RESET * 1000, "error": PRIVATE}
+        muse = {"observedAtMs": int(time.time()) * 1000, "window": window}
+        self.reject({"usage": muse}, "muse", "--map", "window=short")
+        data = agy()
+        week = data["command"]["data"]["groups"][-1]["buckets"][0]
+        week["error"] = PRIVATE
+        self.reject({"quota": {"bucket": week}}, *GOOGLE)
+        self.check(data, *AGY, short=9876)
+        self.reject(data, *AGY, "--map", "weekly=week")
+
     def test_fetch_agy_fixed_argv_and_empty_stdin(self):
         home = self.fake_cli(
             "agy",
@@ -329,6 +344,8 @@ if sys.argv[1:] == ["models"]:
     print(%r)
     sys.exit()
 assert sys.argv[1:] == ["usage", "--json"]
+# fake_cli checks for an empty working directory before each command.
+Path("from-usage").touch()
 print(json.dumps(%r))
 """ % ("\n".join(rows), agy()))
         args = (PRIVATE, *AGY, "--fetch")
@@ -496,6 +513,28 @@ print(json.dumps(%r))
                 self.assertEqual(result.stdout, b"")
                 self.assertNotIn(PRIVATE.encode(), result.stderr)
                 self.assertEqual(result.stderr.strip(), ARGUMENTS.encode())
+
+    def test_blank_check_does_not_copy_a_snapshot_with_a_final_newline(self):
+        copied = []
+
+        class Snapshot(bytes):
+            def strip(self):
+                trimmed = super().strip()
+                copied.append(len(trimmed))
+                return trimmed
+
+        data = {"rate_limits": {"five_hour": {"used_percentage": 0, "resets_at": RESET}}}
+        # Pad inside the object so stripping the newline would copy all 64 KiB.
+        raw = Snapshot(json.dumps(data).encode()[:-1].ljust(65535) + b"}\n")
+        stdin = Mock()
+        stdin.buffer.read.return_value = raw
+        decode = Mock(return_value=data)
+        with _DIRECT, patch.multiple(sys, argv=[str(FILTER), *CLAUDE], stdin=stdin), patch.multiple(
+            usage, decode=decode, emit=Mock()
+        ):
+            usage.main()
+        decode.assert_called_once_with(raw)
+        self.assertEqual(sum(copied), 0)
 
     def test_empty_standard_input_says_what_happened_and_what_to_do(self):
         why = ("No snapshot arrived on standard input. Pipe a fresh provider snapshot into "
@@ -1163,9 +1202,12 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         collision = agy()
         groups = collision["command"]["data"]["groups"]
         groups.append(dict(groups[-1], name="gemini MODELS", disabled=True))
+        failed = agy()
+        failed["command"]["data"]["error"] = PRIVATE
         for bad in (
             dict(data, error={"message": PRIVATE}),
             dict(data, command=dict(data["command"], error=PRIVATE)),
+            failed,
             collision,
         ):
             self.reject(bad, *AGY)
@@ -1212,6 +1254,17 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         data["command"]["data"]["groups"] = data["command"]["data"]["groups"][-1:]
         with self.assertRaises(ValueError):
             usage.agy_limits(data, None)
+
+    def test_agy_inventory_skips_missing_fractions(self):
+        data = agy()
+        week, short = data["command"]["data"]["groups"][-1]["buckets"]
+        del week["remaining_fraction"]
+        short["remaining_fraction"] = 0
+        with _DIRECT, patch.object(usage, "remaining_bps", wraps=usage.remaining_bps) as convert:
+            rows = usage.agy_inventory(data, RESET - 60)["groups"]
+        self.assertEqual(convert.call_count, 2)
+        self.assertEqual([row["weekly"] for row in rows], [{"state": "unknown"}] * 2)
+        self.assertEqual([row["5h"]["state"] for row in rows], ["reported", "exhausted"])
 
     def test_agy_inventory_converts_only_decimal_balances_to_fractions(self):
         data = agy()
@@ -1371,6 +1424,8 @@ print(json.dumps(%r))
         week["remaining_amount"] = 11
         self.assertEqual(self.inventory(data)[1]["weekly"], {"state": "unknown"})
         for change in (
+            {"error": PRIVATE},
+            {"error": PRIVATE, "remaining_fraction": 0},
             {"remaining_fraction": True},
             {"remaining_fraction": 2},
             {"disabled": 0},
@@ -1438,6 +1493,15 @@ print(json.dumps(%r))
         buckets.pop()
         buckets[-1]["disabled"] = True
         self.reject(data, *AGY)
+
+    def test_help_says_how_to_check_reset_times(self):
+        result = self.invoke({}, *CODEX, "--fetch", "--help")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        help_text = b" ".join(result.stdout.split())
+        self.assertIn(b"Reset times must be in the future", help_text)
+        self.assertIn(b"Claude Code (resets_at) and Codex (resetsAt) use Unix seconds", help_text)
+        self.assertIn(b"Muse Code (resetsAtMs) uses Unix milliseconds", help_text)
+        self.assertIn(b"Antigravity and agy (reset_time) use RFC 3339 with Z or a UTC offset", help_text)
 
     def test_unknown_cannot_become_available(self):
         for invalid in (True, None, "0", -0.1, 100.1, float("inf"), float("nan")):

@@ -173,7 +173,8 @@ def strongest(*levels):
 
 # Keys and files that name a person or a machine. Never open or keep them.
 PRIVATE = re.compile(
-    r"serial|uuid|udid|user.?name|host.?name|computer.?name|registered.?owner|logon|account.?name",
+    r"[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|"
+    r"serial|uuid|udid|asset.?tag|user.?name|host.?name|computer.?name|registered.?owner|log[io]n|account.?name",
     re.I)
 BLANK = re.compile(
     r"^(to be filled by o\.?e\.?m\.?|default string|system product name|not specified|"
@@ -352,6 +353,9 @@ def proc(name):
     return lines()
 
 
+FIRST_FIELD = re.compile(r"\S+")
+
+
 def linux_cpu(raw, selected=None):
     # Linux accounts guest time in user/nice. Include steal time as unavailable
     # capacity. I/O wait is idle CPU time, not additional user/system time.
@@ -361,9 +365,11 @@ def linux_cpu(raw, selected=None):
     work = idle = 0
     lines = io.StringIO(raw) if isinstance(raw, str) else (raw or ())
     for line in lines:
-        parts = line.split()
-        if not parts or parts[0] not in wanted:
+        # A small affinity mask can leave most CPUs outside the sample.
+        match = FIRST_FIELD.search(line)
+        if not match or match[0] not in wanted:
             continue
+        parts = line.split()
         numbers = list(map(int, parts[1:9]))
         if len(numbers) < 4 or min(numbers) < 0:
             return None
@@ -445,8 +451,17 @@ class Linux:
         def told(supply, name):
             return optional(lambda: (supply / name).read_text().strip())
         # The battery of a mouse has the scope Device.
-        return any(told(supply, "type") == "Battery" and told(supply, "status") == "Discharging"
-                   and told(supply, "scope") != "Device" for supply in self.supplies.iterdir())
+        result = False
+        for supply in self.supplies.iterdir():
+            if told(supply, "type") != "Battery":
+                continue
+            status = told(supply, "status")
+            if status in ("Charging", "Full", "Not charging") or told(supply, "scope") == "Device":
+                continue
+            if status == "Discharging":
+                return True
+            result = None
+        return result
 
     def identity(self):
         return linux_identity()
@@ -639,12 +654,11 @@ class Windows:
             return windows_memory(stats, optional(self.pagefiles))
         fallback = MemoryStatus()
         fallback.length = c.sizeof(fallback)
-        if not optional(self.kernel.GlobalMemoryStatusEx, c.byref(fallback)):
-            return dict(ram_total_bytes=None, ram_available_bytes=None,
-                        swap_total_bytes=None, swap_used_bytes=None, memory_pressure="unknown")
-        return dict(ram_total_bytes=fallback.physical, ram_available_bytes=fallback.available,
+        ok = optional(self.kernel.GlobalMemoryStatusEx, c.byref(fallback))
+        total, available = (fallback.physical, fallback.available) if ok else (None, None)
+        return dict(ram_total_bytes=total, ram_available_bytes=available,
                     swap_total_bytes=None, swap_used_bytes=None,
-                    memory_pressure=memory_signal(fallback.physical, fallback.available))
+                    memory_pressure=memory_signal(total, available))
 
     def on_battery(self):
         status = (c.c_ubyte * 12)()  # SYSTEM_POWER_STATUS starts with ACLineStatus.
@@ -747,10 +761,11 @@ def sample(machine):
         explain(f"Compute sampling could not read {' or '.join(missing)}. "
                 "Check that system counters are readable (such as /proc on Linux) and try again.")
         raise ReportedValueError
-    memory["ram_total_bytes"] = total
     available = memory["ram_available_bytes"] = within(memory.get("ram_available_bytes"), total)
-    if memory.get("memory_pressure") == "unknown":
-        memory["memory_pressure"] = memory_signal(total, available)
+    if memory.get("memory_pressure") == "unknown" or (
+            machine.platform == "linux" and not memory.get("ram_total_bytes")):
+        memory["memory_pressure"] = strongest(memory["memory_pressure"], memory_signal(total, available))
+    memory["ram_total_bytes"] = total
     memory["swap_used_bytes"] = within(memory.get("swap_used_bytes"), memory.get("swap_total_bytes"))
     load = optional(lambda: os.getloadavg()[0]) if machine.platform != "windows" else None
     if load is not None and (not math.isfinite(load) or load < 0):
@@ -785,12 +800,13 @@ def sample(machine):
 
 
 def collect(disk_only=False):
+    # Only Windows needs an instance to read the disk.
     if sys.platform == "darwin":
-        machine = Mac()
+        machine = Mac if disk_only else Mac()
     elif sys.platform == "win32":
         machine = Windows()
     elif sys.platform.startswith("linux"):
-        machine = Linux()
+        machine = Linux if disk_only else Linux()
     else:
         # The fixed reply looks like a failed reading, which invites a retry.
         explain(f"Compute sampling does not support the {sys.platform} system. "
@@ -820,6 +836,10 @@ def spool():
 
 
 def main(argv=()):
+    if sys.stdout is None:
+        explain("Compute sampling has no standard output. "
+                "Redirect stdout to a writable file or pipe and try again.")
+        return 1
     try:
         if list(argv) == ["--disk-only"]:
             report = collect(disk_only=True)

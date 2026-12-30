@@ -91,6 +91,7 @@ def refuse(status):
         raise QuotaError("Z.ai does not take this key. Copy the one under Plan Overview of your Personal Coding Plan.")
     if status == 429:
         raise QuotaError("Quota checks are rate limited. Wait before checking again.")
+    raise QuotaError(NO_READING)
 
 
 def fetch(connections=None):
@@ -105,19 +106,19 @@ def fetch(connections=None):
     if connections is not None:
         connections.append(connection)
     try:
+        connection.set_debuglevel(0)  # Inherited HTTP tracing would print the key.
         # The monitor endpoint takes the raw plan key, without a Bearer prefix.
         connection.request("GET", "/api/monitor/usage/quota/limit", headers={"Authorization": key})
         response = connection.getresponse()
-        refuse(response.status)
         if response.status != 200:
-            raise QuotaError(NO_READING)
+            refuse(response.status)
         size = response.length
         if size is not None and size > MAX_BYTES:
             raise QuotaError("The quota response is too large.")
         require(size is None or size >= 0)
         try:
             raw = response.read(MAX_BYTES + 1)
-        except http.client.IncompleteRead:
+        except (http.client.IncompleteRead, ConnectionResetError):
             raise QuotaError(CUT_SHORT)
         if size is not None and len(raw) != size:
             # A bounded read returns early without an error when the server hangs up.
@@ -175,13 +176,12 @@ def limits(raw):
         raise QuotaError("The quota response is too large.")
     require(len(raw) > 0)
     data = DECODER.decode(raw.decode("utf-8"))
-    require(isinstance(data, dict) and ("code" in data or "success" in data))
+    require(isinstance(data, dict) and ("code" in data or "success" in data or "error" in data))
     if "code" in data:
         code = data["code"]
         require(type(code) is int)
-        refuse(code)
         if code not in (0, 200):
-            raise QuotaError(NO_READING)
+            refuse(code)
     if data.get("success") is False:
         raise QuotaError(NO_READING)
     if "error" in data:
@@ -235,10 +235,11 @@ def readings(rows, now, *, summary=False, mapped=False):
             )
         if period in windows:
             raise QuotaError("Duplicate quota periods. Check the plan in Z.ai before retrying.")
-        if row.get("disabled") is True:
+        disabled = row.get("disabled", False)
+        if disabled is True:
             windows[period] = {"state": "disabled"}
             continue
-        require(row.get("disabled", False) is False)
+        require(disabled is False)
         used = row["percentage"]
         if type(used) is Real:
             used = number(used.text)
@@ -292,14 +293,7 @@ PARSER = _parser()
 
 
 def parse_arguments(argv):
-    return PARSER.parse_args(argv)
-
-
-parse_arguments = lru_cache(maxsize=8)(parse_arguments)
-
-
-def observe(argv):
-    args = parse_arguments(tuple(argv))
+    args = PARSER.parse_args(argv)
     mappings = {}
     for mapping in args.map:
         period, _, target = mapping.partition("=")
@@ -315,6 +309,16 @@ def observe(argv):
                 "underscores or hyphens, not starting with a hyphen."
             )
         mappings[period] = target
+    args.mappings = mappings
+    return args
+
+
+parse_arguments = lru_cache(maxsize=8)(parse_arguments)
+
+
+def observe(argv):
+    args = parse_arguments(tuple(argv))
+    mappings = args.mappings
 
     if args.fetch and (WINDOWS or alarm_in_use()):
         raw = windows_fetch(10)
@@ -341,15 +345,16 @@ def observe(argv):
                 mode = os.fstat(stdin.fileno()).st_mode
                 if stat.S_ISREG(mode):
                     problem = "Standard input is a saved file, not a fresh quota response."
-                elif not (stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode) or stat.S_ISCHR(mode)):
-                    raise ValueError()
                 else:
+                    require(stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode) or stat.S_ISCHR(mode))
                     try:
                         raw = background(lambda: stdin.buffer.read(MAX_BYTES + 1)).result(timeout=10)
                     except FutureTimeout:
                         # An idle pipe must not hold the one-shot process open, as with --fetch.
-                        raw = b""
-                    problem = None if raw else "No quota response arrived on stdin."
+                        problem = "No complete response arrived on stdin within 10 seconds."
+                        suffix = " Close the pipe after sending one fresh response or add --fetch."
+                    else:
+                        problem = None if raw else "No quota response arrived on stdin."
         except (AttributeError, OSError, ValueError):
             raise QuotaError("Could not read standard input." + suffix)
         if problem:
@@ -376,6 +381,7 @@ def observe(argv):
 
 def show(line):
     try:
+        require(sys.stdout is not None)
         print(line, flush=True)
     except (OSError, ValueError):
         try:
