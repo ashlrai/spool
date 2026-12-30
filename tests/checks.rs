@@ -629,7 +629,11 @@ fn shares_deal_out_the_long_checks_and_move_no_other() {
     };
     // The last name is no check. A list may be older than the project.
     let long = ["--long", "f,a,c,e", "--long", "h,gone"];
-    for parts in [&["1/2", "2/2"][..], &["1/3", "2/3", "3/3"]] {
+    for parts in [
+        &["1/2", "2/2"][..],
+        &["1/3", "2/3", "3/3"],
+        &["1/4", "2/4", "3/4", "4/4"],
+    ] {
         let usual: Vec<_> = parts.iter().map(|part| share(part, &[])).collect();
         let dealt: Vec<_> = parts.iter().map(|part| share(part, &long)).collect();
         let mut all: Vec<_> = dealt.iter().flatten().map(String::as_str).collect();
@@ -641,13 +645,62 @@ fn shares_deal_out_the_long_checks_and_move_no_other() {
         let turns = ["f", "a", "c", "e", "h"].map(|id| place(&dealt, id));
         let there_and_back = match parts.len() {
             2 => [0, 1, 1, 0, 0],
-            _ => [0, 1, 2, 2, 1],
+            3 => [0, 1, 2, 2, 1],
+            _ => [0, 1, 2, 3, 3],
         };
         assert_eq!(turns, there_and_back);
         for id in ["b", "d", "g"] {
             assert_eq!(place(&dealt, id), place(&usual, id), "{id}");
         }
     }
+}
+
+#[test]
+fn request_parts_run_every_check_once() {
+    let group = |id| json!({"id":id,"run":["true"],"needs":["file"]});
+    let ids = [
+        "style", "lint", "unit", "engine", "ui", "screens", "page", "types", "bridge", "app",
+    ];
+    let repo = Repo::new(json!(ids.map(group)), &[("file", "")]);
+    let listed = |args: &[&str]| {
+        let (ok, out) = repo.check(&[args, &["--list"]].concat());
+        assert!(ok, "{out}");
+        out["run"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let linux = [
+        "--except", "app", "--except", "ui", "--except", "screens", "--except", "page", "--except",
+        "types", "--except", "bridge",
+    ];
+    let linux_long = ["--long", "lint", "--long", "unit"];
+    let interface = [
+        "--only", "ui", "--only", "screens", "--only", "page", "--only", "types", "--only",
+        "bridge",
+    ];
+    let interface_long = ["--long", "page", "--long", "ui"];
+    let once = |parts: &[&str], groups: &[&str], long: &[&str]| {
+        let mut seen = std::collections::BTreeMap::<String, usize>::new();
+        for part in parts {
+            for id in listed(&[&["--part", part], groups, long].concat()) {
+                *seen.entry(id).or_default() += 1;
+            }
+        }
+        let all = listed(groups);
+        assert_eq!(seen.len(), all.len());
+        for id in &all {
+            assert_eq!(seen.get(id), Some(&1), "{id}");
+        }
+        seen.into_keys().collect::<std::collections::BTreeSet<_>>()
+    };
+    let linux_ids = once(&["1/4", "2/4", "3/4", "4/4"], &linux, &linux_long);
+    let interface_ids = once(&["1/3", "2/3", "3/3"], &interface, &interface_long);
+    assert!(linux_ids.is_disjoint(&interface_ids));
+    assert_eq!(linux_ids.len() + interface_ids.len() + 1, ids.len());
+    assert!(!linux_ids.contains("app") && !interface_ids.contains("app"));
 }
 
 #[test]

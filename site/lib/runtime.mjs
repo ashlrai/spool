@@ -35,8 +35,11 @@ export async function guard(request, path, method, ctx, { browser = false, limit
   if (limit) {
     const ip = clientIp(request) || (ctx.env.SPOOL_TEST_STORE === 'memory' ? 'test' : null)
     if (!ip) return fail('Sign-in is unavailable', 503)
-    if (await limited(ctx.store, `${bucket}:${ip}`, limit, ctx.now())) {
-      return fail('Please wait before retrying.', 429, { 'Retry-After': '60' })
+    const now = ctx.now()
+    if (await limited(ctx.store, `${bucket}:${ip}`, limit, now)) {
+      const until = Math.floor(now / 60_000) * 60_000 + 60_000
+      const retryAfter = Math.min(60, Math.max(1, Math.ceil((until - now) / 1000)))
+      return fail('Please wait before retrying.', 429, { 'Retry-After': String(retryAfter) })
     }
   }
   if (browser && request.headers.get('origin') !== 'https://spoolsf.com') return fail('Forbidden', 403)

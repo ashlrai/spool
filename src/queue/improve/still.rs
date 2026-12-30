@@ -82,7 +82,7 @@ impl Loops {
             rows.push(row((ROUND, round)));
             if let Some((_, progress)) = self.0.get(&dir) {
                 rows.extend(landing(progress).map(|found| row((LANDING, found))));
-                rows.extend(ship::still(&progress.delivery).map(row));
+                rows.extend(ship::still(&progress.delivery).into_iter().map(row));
             }
         }
         rows
