@@ -77,6 +77,13 @@ class StandbyHandback(unittest.TestCase):
         output = self.output(request(epoch=0, standby_fenced_epoch=0))
         self.assertEqual(json.loads(output), {"status": "ready", "epoch": 1, "jobs": []})
 
+    def test_ids_round_trip_as_unicode(self):
+        job = {"id": "build-\U0001f680", "state": "queued"}
+        output = self.output(request(jobs=[job]))
+        self.assertEqual(json.loads(output)["jobs"][0]["id"], job["id"])
+        job["id"] = "build-\ud800"
+        self.assert_rejected(json.dumps(request(jobs=[job])).encode(), "jobs[0].id")
+
     def test_duplicate_ids_are_rejected_even_when_waiting(self):
         jobs = [{"id": "same", "state": "completed"}, {"id": "same", "state": "queued"}]
         for fence in (7, None):

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Plan a standby handback without moving or starting any jobs.
 
-Read one JSON object from standard input, for example
+Read one UTF-8 JSON object from standard input with these fields.
 
     {"primary": "first", "standby": "second", "epoch": 7,
      "standby_fenced_epoch": 7,
@@ -12,9 +12,10 @@ standby_fenced_epoch is an integer or null. Each job has a unique nonblank
 string id, a state (queued, running, completed or unknown) and an optional
 boolean checkpoint that defaults to false.
 
-Print a JSON plan. A wait keeps the current epoch and has a reason and no
-jobs. A ready plan gives the next epoch and one action per job in id order.
-Only jobs that will run have a target.
+If the fence does not match the epoch, print a plan with status "wait",
+the current epoch, a reason and an empty jobs list. Otherwise status "ready"
+gives the next epoch and one action per job in id order. Only jobs that
+will run have a target.
 """
 
 import json
@@ -32,6 +33,11 @@ def unique(pairs):
 def name(value, field):
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{field} must be a nonblank string")
+    # JSON escapes can encode lone surrogates that other readers replace.
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError(f"{field} must be valid Unicode") from None
     return value
 
 
