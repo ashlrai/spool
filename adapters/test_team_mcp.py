@@ -178,6 +178,15 @@ class Wire(unittest.TestCase):
         self.native.call.assert_not_called()
         m.source_map({"src/cafe": "", "src/cafe\u0301": ""})
 
+    def test_proposal_paths_cannot_use_a_file_as_a_directory(self):
+        self.native.proposal, self.native.contribute = "repair", True
+        for paths in (("src", "src/main.py"), ("src/main.py", "src-old", "SRC")):
+            edits = dict.fromkeys(paths, "new")
+            [refused] = self.exchange(proposal(1, "submit", request_sha256=SCOPE, edits=edits))
+            self.assertTrue(refused["result"]["isError"])
+        self.native.call.assert_not_called()
+        m.source_map({"src": "", "src-old/a": "", "src-old/b": ""})
+
     def test_each_edit_path_is_lowercased_once(self):
         class Counted(str):
             def __new__(cls, value):
