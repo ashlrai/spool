@@ -1365,6 +1365,19 @@ class DevinCommandTests(unittest.TestCase):
         self.assertEqual(stopped.exception.code, message)
         self.assertEqual(self.args, [])
 
+    def test_inventory_checks_each_path_entry_once_in_order(self):
+        seen = []
+
+        def which(cmd):
+            directory = Path(cmd).parent
+            seen.append(directory)
+            return str(self.binary) if directory == self.home else None
+
+        path = os.pathsep.join([str(self.scratch), str(self.workspace)] * 25 + [str(self.home)])
+        with patch.dict(os.environ, {"PATH": path}), patch("shutil.which", side_effect=which):
+            devin.inventory()
+        self.assertEqual(seen, [self.scratch, self.workspace, self.home])
+
     def test_inventory_drops_relative_path_entries(self):
         seen = []
         original = self.command

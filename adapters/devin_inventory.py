@@ -232,7 +232,7 @@ def inventory(included_only=False):
     env["PATH"] = os.pathsep.join(entries)
     # On Windows which() searches the current directory for a bare name, so give it full paths.
     name = "devin.exe" if os.name == "nt" else "devin"
-    found = (shutil.which(os.path.join(entry, name)) for entry in entries)
+    found = (shutil.which(os.path.join(entry, name)) for entry in dict.fromkeys(entries))
     binary = next(filter(None, found), None)
     if not binary:
         raise MissingCLI("Devin CLI not found; install it or add it to PATH and try again")
