@@ -650,6 +650,56 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(events.count(("release", 11)), 1)
         self.assertEqual(events.count(("object", 44)), 1)
 
+    def test_mac_idle_releases_key_if_iokit_lookup_fails(self):
+        released = []
+
+        class CoreFoundation:
+            @staticmethod
+            def CFStringCreateWithCString(*_args):
+                return 11
+
+            @staticmethod
+            def CFNumberGetValue(*_args):
+                raise AssertionError("must not convert without a service")
+
+            @staticmethod
+            def CFRelease(reference):
+                released.append(reference)
+
+        class IOKit:
+            @staticmethod
+            def IOServiceMatching(_name):
+                return None
+
+            @staticmethod
+            def IOServiceGetMatchingService(*_args):
+                raise AssertionError("must not look up a null matching dict")
+
+            @staticmethod
+            def IORegistryEntryCreateCFProperty(*_args):
+                raise AssertionError("must not read without a service")
+
+            @staticmethod
+            def IOObjectRelease(*_args):
+                raise AssertionError("must not release a null service")
+
+        libraries = {
+            "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation": CoreFoundation(),
+            "/System/Library/Frameworks/IOKit.framework/IOKit": IOKit(),
+        }
+        with patch.object(m.c, "CDLL", side_effect=lambda path: libraries[path]):
+            with self.assertRaises(ValueError):
+                m.mac_idle()
+        self.assertEqual(released, [11])
+
+        released.clear()
+        IOKit.IOServiceMatching = staticmethod(lambda _name: 33)
+        IOKit.IOServiceGetMatchingService = staticmethod(lambda *_args: (_ for _ in ()).throw(OSError("lookup failed")))
+        with patch.object(m.c, "CDLL", side_effect=lambda path: libraries[path]):
+            with self.assertRaises(OSError):
+                m.mac_idle()
+        self.assertEqual(released, [11])
+
     def test_gaps_regressions_and_suspend_never_invent_an_idle_sample(self):
         for last in (None, (99, 150), (150, 50), (100, 100)):
             self.assertIsNone(m.busy((100, 100), last))
