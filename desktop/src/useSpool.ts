@@ -412,10 +412,11 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
     await pull();navigate('queue')
     tell(result.duplicate?'This job is already in the queue.':'Job added to the queue.')
   })
-  /** What stops something waits for nothing else that is under way. The same press twice is one. */
+  /** What stops something waits for nothing else that is under way, nor for a yes to a new version of the pool. The same press twice is one. */
   const control=async(action:Control,id?:string)=>{
     const from=sheet,press=action+' '+id
-    if(!requireTrust()||pressed.has(press))return
+    const stops=/^(pause|checkpoint|drain|handsStop)$/.test(action)
+    if(!(stops&&session?.changed)&&!requireTrust()||pressed.has(press))return
     pressed.add(press);setError('')
     try{
       const told=await call<{cancels?:string}|null>({op:'control',action,id});await pull()

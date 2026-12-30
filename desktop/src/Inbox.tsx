@@ -17,7 +17,7 @@ import './inbox.css'
 export function asks({session,snapshot}:App):Entry[]{
   const pool=(ask:string,why:string,label:string):Entry[]=>[{id:'pool',kind:'pool',ask,why,waiting:0,answers:[{id:'open',label,open:'pool',away:false}]}]
   return [...!session||session.access.trusted?[]:session.changed?
-    pool('Allow the new version of your pool file?','It changed since you allowed it, so you can only look for now. '+differences(session.changed),'Allow this version'):
+    pool('Allow the new version of your pool file?','It changed since you allowed it, so for now you can only look, pause and stop. '+differences(session.changed),'Allow this version'):
     pool('Do you trust the pool file of this factory?','Until then you can only look, and no agent runs.','Review access'),
   ...snapshot?.inbox?.entries??[]]
 }

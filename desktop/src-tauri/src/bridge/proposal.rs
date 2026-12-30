@@ -6,17 +6,14 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::{
-    path::{Path, PathBuf},
-    sync::Mutex,
-};
+use std::path::{Path, PathBuf};
 
 const AGAIN: &str = "Review this proposal again in the current factory.";
 const BUSY: &str = "Finish the active proposal operation first.";
 const MISSING: &str = "Check team sharing, the assigned agent and current mission files.";
 
 #[derive(Default)]
-pub(super) struct Gate(Mutex<Option<Approval>>);
+pub(super) struct Gate(super::Gate<Option<Approval>>);
 
 enum Approval {
     Offer {
@@ -240,9 +237,8 @@ fn review(v: &Value, id: &str, pool: &str) -> Result<Approval> {
 }
 
 impl Gate {
-    pub(super) fn clear(&self) -> Result<()> {
-        *self.0.try_lock().map_err(|_| anyhow::anyhow!(BUSY))? = None;
-        Ok(())
+    pub(super) fn clear(&self) {
+        self.0.clear();
     }
 
     pub(super) fn handle(

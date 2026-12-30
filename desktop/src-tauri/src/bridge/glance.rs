@@ -219,8 +219,9 @@ fn brief(ask: &str) -> String {
     format!("{words}…")
 }
 
-/// The menu for one report. `trusted` says whether the app may pause the queue.
-pub fn view(report: &Value, trusted: bool) -> View {
+/// The menu for one report. `trusted` says whether the app may pause the queue and let it
+/// go on, and `changed` that a new version of the pool file waits for a yes.
+pub fn view(report: &Value, trusted: bool, changed: bool) -> View {
     let (queue, now) = (&report["queue"], number(&report["as_of"]));
     let other = &report["elsewhere"];
     let count = |state: &str| number(&queue["counts"][state]);
@@ -323,7 +324,7 @@ pub fn view(report: &Value, trusted: bool) -> View {
         rows.extend([Row::default(), row("", title)]);
         rows.extend(list);
     }
-    if trusted {
+    if trusted || changed && !paused {
         rows.extend([
             Row::default(),
             match paused {
@@ -393,7 +394,7 @@ impl Bridge {
         look.status = None;
         match report {
             Ok(report) => {
-                look.view = view(report, ws.access.trusted);
+                look.view = view(report, ws.access.trusted, self.waits(ws));
                 // Two factories may have identical pool files and different jobs.
                 if look.source != ws.token {
                     look.threads.clear();
@@ -496,7 +497,7 @@ mod tests {
                 "codex-primary":{"kind":"observed","limit":3,"used":1},
             },
         });
-        let view = view(&report, true);
+        let view = view(&report, true, false);
         let rows: Vec<_> = view.rows.iter().map(|row| row.text.as_str()).collect();
         assert_eq!(
             rows,
@@ -529,7 +530,7 @@ mod tests {
         let report = json!({"as_of":1_000, "pool_sha256":"now", "queue":{"counts":{"running":1},
             "jobs":[{"id":"a_job","status":"running","updated_at":940,"writer":"codex","pool_sha256":"now"}],
             "away":[away("improve-main-mean-1", "running", 400), away("improve-main-mean-2", "verified", 500)]}});
-        let view = view(&report, true);
+        let view = view(&report, true, false);
         assert_eq!((view.running, view.rows[0].text.as_str()), (2, "2 running"));
         let rows: Vec<_> = view.rows[2..5]
             .iter()
@@ -556,7 +557,7 @@ mod tests {
         ]);
         let report = json!({"as_of":1_000, "inbox":{"entries":entries}});
         let asked = |trusted| {
-            let view = view(&report, trusted);
+            let view = view(&report, trusted, false);
             assert!(view.waits && view.tip.ends_with(". Needs you"));
             let rows = view.rows.into_iter();
             let rows = rows.skip_while(|row| row.text != "Needs you").skip(1);
@@ -577,6 +578,16 @@ mod tests {
         let all = asked(false);
         assert_eq!(all[0].text, "Allow the pool file of this factory");
         assert_eq!(all[1..], rows);
-        assert!(!view(&json!({"as_of":1_000}), true).waits);
+        assert!(!view(&json!({"as_of":1_000}), true, false).waits);
+        // A changed pool file keeps nobody from a pause, but from more.
+        let turns = |trusted, waits, paused| {
+            let view = view(&json!({"queue":{"paused":paused}}), trusted, waits);
+            let mut rows = view.rows.into_iter().map(|row| row.id);
+            rows.find(|id| ["pause", "resume"].contains(&&**id))
+        };
+        assert_eq!(turns(false, true, false).as_deref(), Some("pause"));
+        assert_eq!(turns(false, true, true), None);
+        assert_eq!(turns(false, false, false), None);
+        assert_eq!(turns(true, false, true).as_deref(), Some("resume"));
     }
 }

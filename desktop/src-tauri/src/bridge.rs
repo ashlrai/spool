@@ -12,7 +12,10 @@ use serde_json::{Value, json};
 use std::{
     io::Write,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard, OnceLock, RwLock, atomic::AtomicBool},
+    sync::{
+        Mutex, MutexGuard, OnceLock, RwLock, TryLockResult,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -52,6 +55,28 @@ mod restart;
 mod slack;
 #[path = "bridge/usage_access.rs"]
 mod usage_access;
+
+/// What one operation leaves for the next, such as the review that a yes belongs to. Only
+/// one is at work at a time.
+#[derive(Default)]
+struct Gate<T> {
+    held: Mutex<T>,
+    old: AtomicBool,
+}
+impl<T: Default> Gate<T> {
+    fn try_lock(&self) -> TryLockResult<MutexGuard<'_, T>> {
+        let mut held = self.held.try_lock()?;
+        if self.old.swap(false, Ordering::Relaxed) {
+            *held = T::default();
+        }
+        Ok(held)
+    }
+    /// It belongs to another version or access than the present one. So does what an
+    /// operation still leaves that is at work now, and nobody has to wait for its end.
+    fn clear(&self) {
+        self.old.store(true, Ordering::Relaxed);
+    }
+}
 
 struct Current {
     pool: Option<Workspace>,
@@ -182,7 +207,7 @@ impl Bridge {
             patience: Duration::from_secs(20),
             peer: peer::Gate::default(),
             proposal: proposal::Gate::default(),
-            slack: Mutex::default(),
+            slack: slack::Gate::default(),
             phone: Mutex::default(),
             known: factories::Known::default(),
             asked: Mutex::default(),
@@ -238,12 +263,6 @@ impl Bridge {
             }
         }
         let mut state = self.current()?;
-        self.peer.clear()?;
-        self.proposal.clear()?;
-        *self
-            .slack
-            .try_lock()
-            .map_err(|_| anyhow::anyhow!("Finish the current Slack operation first"))? = None;
         // The file still names an older version if there was no room for this one.
         let open = state.pool.as_ref().filter(|open| open.token == ws.token);
         let taken = !ws.access.trusted && open.is_some_and(|open| open.access.trusted);
@@ -255,6 +274,9 @@ impl Bridge {
         state.draft = None;
         state.checked_case = None;
         let before = state.pool.replace(ws.clone());
+        self.peer.clear();
+        self.proposal.clear();
+        self.slack.clear();
         drop(state);
         if before.is_some_and(|before| before.file != ws.file) {
             // The button of a notification answers the open factory, so none of
@@ -1534,7 +1556,14 @@ impl Bridge {
                 Ok(json!({"counts":report["counts"],"finished":report["finished"]}))
             }
             Request::Control { action, id } => {
-                ws.trusted()?;
+                // To stop what runs needs no yes to a new version of the pool.
+                let stops = matches!(
+                    action,
+                    Control::Pause | Control::Checkpoint | Control::Drain | Control::HandsStop
+                );
+                if !(stops && self.waits(&ws)) {
+                    ws.trusted()?;
+                }
                 let job = || identifier(id.as_deref().context("Choose a job")?);
                 match action {
                     Control::Pause => call(&["queue", "pause"]),

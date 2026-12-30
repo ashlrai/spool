@@ -724,7 +724,7 @@ fn a_changed_pool_says_what_is_different_and_takes_one_answer() -> Result<()> {
             "higher":["cpu","week"], "other":["check_inside","groups","resources","storage"],
         })
     );
-    // It can be looked at, and does nothing.
+    // It can be looked at and stopped, and starts nothing.
     let now = token(&changed);
     app.handle(
         &now,
@@ -733,7 +733,8 @@ fn a_changed_pool_says_what_is_different_and_takes_one_answer() -> Result<()> {
             since: 0,
         },
     )?;
-    assert!(app.handle(&now, pause()).is_err());
+    let resume = request(json!({"op":"control","action":"resume","id":null}));
+    assert!(app.handle(&now, resume).is_err());
     // The answer is for the version that was shown.
     assert!(app.handle(&token(&allowed), Request::Allow {}).is_err());
     let answer = app.handle(&now, Request::Allow {})?;
@@ -889,13 +890,63 @@ fn a_shift_stops_neither_a_look_at_a_new_version_nor_the_answer() -> Result<()> 
     let changed = app.handle(&ws.token, Request::Bootstrap {})?;
     assert_eq!(changed["access"]["trusted"], false);
     let now = changed["token"].as_str().unwrap();
-    // Without access, nobody could stop the shift.
-    assert!(app.handle(now, pause()).is_err());
+    // It can be stopped without a yes to that version, and not be let go on.
+    app.handle(now, pause())?;
+    let resume = request(json!({"op":"control","action":"resume","id":null}));
+    assert!(app.handle(now, resume).is_err());
     let answer = app.handle(now, Request::Allow {})?;
     assert_eq!(answer["access"]["trusted"], true);
     app.handle(now, pause())?;
     drop(shift);
     Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_review_at_work_keeps_nobody_from_a_new_version_nor_from_a_pause() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut app = setup(root.path())?;
+    let ws = local_workspace(root.path(), &app)?;
+    let script =
+        r#"case "$*" in *" proposal "*) touch begun; until [ -e go ]; do sleep 0.02; done;; esac"#;
+    wrap(root.path(), &mut app, script)?;
+    let status = app.engine.json(Some(&ws.file), &["status"], None)?;
+    let review = json!({"op":"reviewProposal","poolSha256":status["pool_sha256"],"id":"one"});
+    thread::scope(|s| {
+        let review = s.spawn(|| app.handle(&ws.token, request(review)));
+        until(|| root.path().join("begun").exists());
+        // Less of the same, and something that waits for a yes.
+        let stops = [(2, true), (9, false)].map(|(limit, trusted)| -> Result<()> {
+            let limit = |pool: &mut Value| pool["groups"]["cpu"]["limit"] = json!(limit);
+            rewrite(&ws.file, limit)?;
+            let now = app.handle("", Request::Bootstrap {})?;
+            ensure!(now["access"]["trusted"] == trusted, "{now}");
+            let token = now["token"].as_str().unwrap();
+            for action in ["pause", "handsStop", "drain"] {
+                let stop = json!({"op":"control","action":action,"id":null});
+                app.handle(token, request(stop))?;
+            }
+            Ok(())
+        });
+        fs::write(root.path().join("go"), "")?;
+        assert!(review.join().unwrap().is_err());
+        stops.into_iter().collect()
+    })
+}
+
+#[test]
+fn what_an_operation_leaves_after_a_change_counts_no_more() {
+    let gate = Gate::<Option<u8>>::default();
+    *gate.try_lock().unwrap() = Some(1);
+    assert_eq!(*gate.try_lock().unwrap(), Some(1));
+    let mut at_work = gate.try_lock().unwrap();
+    assert!(gate.try_lock().is_err());
+    gate.clear();
+    *at_work = Some(2);
+    drop(at_work);
+    assert_eq!(*gate.try_lock().unwrap(), None);
+    *gate.try_lock().unwrap() = Some(3);
+    assert_eq!(*gate.try_lock().unwrap(), Some(3));
 }
 
 #[test]
@@ -2517,7 +2568,7 @@ fn proposal_bridge_requires_native_files_and_an_exact_single_review() -> Result<
     assert!(patch().is_err());
     assert!(verify().is_err());
     assert_eq!(review()?, check);
-    app.proposal.clear()?;
+    app.proposal.clear();
     assert!(verify().is_err());
     assert_eq!(review()?, check);
     assert_eq!(verify()?["status"], "verified");
