@@ -79,10 +79,12 @@ async function member({ respond } = {}) {
     calls.push([init?.headers ?? {}, Object.fromEntries(new URLSearchParams(String(init?.body)))])
     return respond(url, init)
   }
+  const user = await app.store.userByGithub('42')
+  await app.store.keepCustomer(user.user_id, 'cus_1')
   const headers = { cookie: cookieHeader(jar), 'content-type': 'application/json' }
   const { csrf } = await (await app.account(req('/api/account', { headers }))).json()
   return {
-    app, calls, user: await app.store.userByGithub('42'),
+    app, calls, user,
     buy: body => app.checkout(req('/api/billing/checkout', { method: 'POST', headers: { ...headers, 'x-csrf-token': csrf }, body })),
   }
 }
@@ -95,7 +97,7 @@ test('a checkout with a client_request_id sends the same form again after a 503'
   assert.deepEqual(await started.json(), { url: 'https://checkout.stripe.com/c/pay/cs_test' })
   assert.equal(calls.length, 2)
   assert.deepEqual(calls[1], calls[0])
-  const key = 'checkout-' + sha256(JSON.stringify([user.user_id, 'req_1']))
+  const key = 'checkout-' + sha256(JSON.stringify([user.user_id, 'req_1', 'cus_1']))
   assert.equal(calls[0][0]['Idempotency-Key'], key)
   assert.equal(calls[0][1]['line_items[0][price]'], 'price_pro_year')
 })

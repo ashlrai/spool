@@ -187,7 +187,8 @@ For an npm project, name the area allowed to change both its
 `package.json` and its `package-lock.json`. The project may be in a folder, such as
 `desktop/package.json` and `desktop/package-lock.json`. With more than one in the
 area, each gets its own repairs. If the project has workspaces, add the
-`package.json` of each one that a repair may change:
+`package.json` of each one that a repair may change. For a project of pnpm, name
+`pnpm-lock.yaml` instead, and `pnpm-workspace.yaml` too if it has a `catalog`:
 
 ```json
 "npm_repairs": "dependencies"
@@ -197,7 +198,7 @@ Run `spool improve repairs improve.json` to use
 [`spool news repair --all`](news.md#test-npm-repairs). The command does nothing
 without `npm_repairs` or one of the other keys here. Run it only if you trust the project's `npm test` script.
 It creates one local `spool/npm-repairs/…` branch per tested vulnerable version.
-Most of them change only `package-lock.json`.
+Most of them change only the lockfile.
 Every branch starts from the same tested commit and contains only its own
 repair. A repeat does not overwrite an existing proposal. Versions without a
 tested repair still appear in the report, including mitigation when available.

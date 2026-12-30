@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { fail, json } from '../lib/cloud.mjs'
 import { checkQuota, currentSession, pricingOf, readEntitlement, subscribed, withinGrace } from '../lib/account.mjs'
 import { guard, runtime } from '../lib/runtime.mjs'
+import { leaseOf } from './cloud/state.mjs'
 
 // The raw pricing config sits where site/lib/pricing.mjs looks for it.
 const files = [
@@ -111,12 +112,14 @@ async function onboardingState(store, userId, entitlement, factories, hosted, ro
   }
   completed.push('create_factory')
   const rows = await Promise.all(factories.map(({ factory_id }) => store.checkpointOf(userId, factory_id)))
-  if (!rows.some(row => row && jobStarted(row.body))) return {
+  const atWork = rows.some(row => row && jobStarted(row.body))
+    || (await Promise.all(factories.map(({ factory_id }) => leaseOf(factory_id)))).some(Boolean)
+  if (!atWork) return {
     completed, next: 'start_job',
-    explanation: 'Start your first job. It runs in the cloud, so you need no computer of your own.',
+    explanation: 'Start your first job on the computer that you linked. Add it to the queue there, then run spool service start queue work. It runs on that computer.',
   }
   completed.push('start_job')
-  return { completed, next: 'complete', explanation: 'Your first job is on its way.' }
+  return { completed, next: 'complete', explanation: 'Your factory is at work.' }
 }
 
 export function handler(options = {}) {
