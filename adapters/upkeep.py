@@ -439,8 +439,10 @@ def named_feed(install):
     found = https_feed(info.get("SUFeedURL"))
     if found:
         return found
+    if (root / "Resources").is_symlink():
+        return None
     yml = root / "Resources/app-update.yml"
-    if yml.is_file() and not yml.is_symlink():
+    if not yml.is_symlink() and yml.is_file():
         fields = yml_fields(bounded(yml))
         base = https_feed(fields.get("url"))
         if base:
@@ -449,7 +451,7 @@ def named_feed(install):
                 path = path.rstrip("/") + "/latest-mac.yml"
             return host, path
     for product in (root / "Resources/app/product.json", root / "Resources/product.json"):
-        if not product.is_file() or product.is_symlink():
+        if product.parent.is_symlink() or product.is_symlink() or not product.is_file():
             continue
         meta = decode(bounded(product))
         base = https_feed(meta.get("updateUrl"))
