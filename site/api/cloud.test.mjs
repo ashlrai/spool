@@ -9,7 +9,7 @@ import {handler as link, POST as linkPost} from './cloud/link.mjs'
 import {handler as status, GET as statusGet} from './cloud/status.mjs'
 import {handler as heartbeat, POST as heartbeatPost} from './cloud/heartbeat.mjs'
 import {handler as lease, POST as leasePost} from './cloud/lease.mjs'
-import {handler as checkpoint, POST as checkpointPost} from './cloud/checkpoint.mjs'
+import {handler as checkpoint, POST as checkpointPost, GET as checkpointGet} from './cloud/checkpoint.mjs'
 import {GET as grantsGet, POST as grantsPost} from './cloud/grants.mjs'
 import {accountStore, hash, memory, reset} from './cloud/device.mjs'
 import {sha256} from '../lib/cloud.mjs'
@@ -96,6 +96,7 @@ test('each published route exports the method Vercel calls', async () => {
     [heartbeatPost, 'POST', '/api/cloud/heartbeat'],
     [leasePost, 'POST', '/api/cloud/lease'],
     [checkpointPost, 'POST', '/api/cloud/checkpoint'],
+    [checkpointGet, 'GET', '/api/cloud/checkpoint'],
   ]
   for (const [method, verb, path] of published) {
     assert.equal(typeof method, 'function', path)
