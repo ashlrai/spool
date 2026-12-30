@@ -69,3 +69,15 @@ test('subscribers can only manage billing even when yearly checkout is available
   assert.deepEqual(buttons.map(button => button.textContent), ['Manage billing'])
   assert.deepEqual(requests, [])
 })
+
+test('each word that a checkout is refused with is a sentence on the page', async () => {
+  const code = readFileSync(new URL('./api/billing/checkout.mjs', import.meta.url), 'utf8')
+  const words = new Set([...code.matchAll(/(?:fail\(|error: )'([^']+)'/g)].map(([, word]) => word))
+  assert.ok(words.has('plan_factory_limit') && words.has('checkout_request_conflict'), [...words].join())
+  for (const error of words) {
+    const checkout = () => Response.json({ error, limit: 5, linked: 6, suggestion: 'team' }, { status: 409 })
+    const { buttons, status } = await openAccount({ checkout })
+    await buttons[0].on.click()
+    assert.match(status.textContent, /^[A-Z][^_]*\w\.$/, error)
+  }
+})

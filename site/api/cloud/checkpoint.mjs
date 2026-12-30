@@ -138,9 +138,8 @@ export const POST = route('POST', async ({user: {user_id}, store, body, query}) 
   if (base !== null && !/^[0-9a-f]{64}$/.test(base)) return json({error: 'base'}, 400)
   const row = await store.checkpointOf(user_id, factory_id)
   // A named base guards the write: only what it saw may be replaced.
-  if (base !== null && (!row || sha256(row.body) !== base)) {
-    return json({error: 'checkpoint_changed', version: row ? sha256(row.body) : null}, 409)
-  }
+  const changed = now => json({error: 'checkpoint_changed', version: now ? sha256(now.body) : null}, 409)
+  if (base !== null && (!row || sha256(row.body) !== base)) return changed(row)
   let checkpoint = result.checkpoint
   const dropped = new Set(result.dropped)
   // A merge keeps every stored part the request leaves out.
@@ -163,6 +162,9 @@ export const POST = route('POST', async ({user: {user_id}, store, body, query}) 
   if (dropped.size) response.dropped = [...dropped]
   if (query.get('versioned') === '1') response.version = version
   if (row?.body === stored) response.unchanged = true
-  else await store.saveCheckpoint({user_id, factory_id, body: stored})
+  else if (!await store.saveCheckpoint({user_id, factory_id, body: stored}, base)) {
+    // Another one saved since this one looked.
+    return changed(await store.checkpointOf(user_id, factory_id))
+  }
   return tagged(response, version)
 })
