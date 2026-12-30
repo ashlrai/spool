@@ -9,7 +9,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// The marks of a checkpoint that was taken, by what they are of, such as `jobs/ID`.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -63,10 +63,26 @@ pub struct Choice {
     pub usage: Usage,
 }
 
+#[cfg(test)]
+thread_local! {
+    static MARK_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// `known` are the marks that both once had. What changed on one side only is taken from there.
 pub fn choose(ours: &Checkpoint, theirs: &Checkpoint, known: &[&Common]) -> Result<Choice> {
     let (here, there) = (Common::of(ours)?, Common::of(theirs)?);
-    let old = |key: &String, mark: &String| known.iter().any(|c| c.marks.get(key) == Some(mark));
+    let mut marks = HashSet::new();
+    for pair in known.iter().flat_map(|c| &c.marks) {
+        #[cfg(test)]
+        MARK_CHECKS.set(MARK_CHECKS.get() + 1);
+        marks.insert(pair);
+    }
+    let old = |key: &String, mark: &String| {
+        #[cfg(test)]
+        MARK_CHECKS.set(MARK_CHECKS.get() + 1);
+        marks.contains(&(key, mark))
+    };
+    let mut jobs = None;
     let mut taken = BTreeSet::new();
     let mut both = Vec::new();
     for (key, new) in &there.marks {
@@ -76,14 +92,15 @@ pub fn choose(ours: &Checkpoint, theirs: &Checkpoint, known: &[&Common]) -> Resu
             // Its jobs were approved for what it says, on either side.
             Some(_) if key.starts_with(CAMPAIGNS) => bail!("{key} is another campaign here"),
             Some(own) if old(key, own) => true,
-            Some(_) if old(key, new) => false,
             Some(_) => match key.strip_prefix("jobs/") {
-                Some(id) => {
+                // Only a job can be better there after it changed here.
+                Some(id) if !old(key, new) => {
                     both.push(id.to_owned());
+                    let (ours, theirs) =
+                        jobs.get_or_insert_with(|| (by_id(&ours.jobs), by_id(&theirs.jobs)));
                     further(id, ours, theirs)?
                 }
-                // It says how far its jobs are, and the next step looks at them.
-                None => false,
+                _ => false,
             },
         };
         if better {
@@ -112,12 +129,20 @@ pub fn receipt(job: &Job) -> Result<Entry> {
     serde_json::from_str(text).context("invalid receipt")
 }
 
+type Jobs<'a> = HashMap<&'a str, &'a Job>;
+
+fn by_id(jobs: &[Job]) -> Jobs<'_> {
+    let mut index = Jobs::with_capacity(jobs.len());
+    for job in jobs {
+        // A search by name would find the first job.
+        index.entry(&job.id).or_insert(job);
+    }
+    index
+}
+
 /// Whether a job that both worked on has the better end there.
-fn further(id: &str, ours: &Checkpoint, theirs: &Checkpoint) -> Result<bool> {
-    let job = |from: &Checkpoint| {
-        let job = from.jobs.iter().find(|job| job.id == id);
-        receipt(job.context("missing job")?)
-    };
+fn further(id: &str, ours: &Jobs<'_>, theirs: &Jobs<'_>) -> Result<bool> {
+    let job = |from: &Jobs<'_>| receipt(from.get(id).context("missing job")?);
     let (own, new) = (job(ours)?, job(theirs)?);
     ensure!(
         own.identity.input_sha256 == new.identity.input_sha256,
@@ -130,4 +155,63 @@ fn further(id: &str, ours: &Checkpoint, theirs: &Checkpoint) -> Result<bool> {
         _ => 0,
     };
     Ok(end(&new) > end(&own))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn reconciles_many_changed_plans_with_one_index() -> Result<()> {
+        let checkpoint = |step: fn(usize) -> u8| -> serde_json::Result<Checkpoint> {
+            let plans: Vec<_> = (0..200)
+                .map(|id| json!({"id": id.to_string(), "body": {"step": step(id)}}))
+                .collect();
+            serde_json::from_value(json!({
+                "version": 1, "paused": false, "jobs": [], "active": [],
+                "plans": plans, "registered": [], "runs": []
+            }))
+        };
+        let ours = checkpoint(|_| 1)?;
+        let theirs = checkpoint(|_| 2)?;
+        let earlier = Common::of(&checkpoint(|id| if id < 100 { 1 } else { 2 })?)?;
+        // Each earlier checkpoint remembers a different plan.
+        let history: Vec<_> = earlier
+            .marks
+            .into_iter()
+            .map(|pair| Common {
+                marks: BTreeMap::from([pair]),
+                ..Common::default()
+            })
+            .collect();
+        let known: Vec<_> = history.iter().collect();
+
+        MARK_CHECKS.set(0);
+        let choice = choose(&ours, &theirs, &known)?;
+        let expected = (0..100).map(|id| format!("plans/{id}")).collect();
+        assert_eq!(choice.taken, expected);
+        let checks = MARK_CHECKS.get();
+        let limit = known.len() + theirs.plans.len();
+        assert!(
+            (1..=limit).contains(&checks),
+            "{checks} mark checks, limit {limit}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn conflicts_check_the_first_job_here_before_the_one_there() -> Result<()> {
+        let jobs: Vec<Job> = serde_json::from_value(json!([
+            {"id": "same", "files": {}},
+            {"id": "same", "files": {"receipt.json": "invalid"}}
+        ]))?;
+        let ours = by_id(&jobs);
+        let theirs = by_id(&jobs[1..]);
+        let error = |id, here, there| further(id, here, there).unwrap_err().to_string();
+        assert_eq!(error("same", &ours, &theirs), "missing receipt");
+        assert_eq!(error("same", &theirs, &ours), "invalid receipt");
+        assert_eq!(error("absent", &ours, &theirs), "missing job");
+        Ok(())
+    }
 }
