@@ -862,10 +862,13 @@ fn a_laptop_takes_back_what_the_standby_did() {
 fn what_happened_on_both_sides_stays_with_the_better_end() {
     let (laptop, standby) = both();
     let (laptop, standby) = (laptop.path(), standby.path());
-    for id in ["dropped-there", "dropped-here"] {
+    for id in ["dropped-there", "dropped-here", "again-here"] {
         add(laptop, id, 10);
     }
+    assert!(control(laptop, &["cancel", "again-here"]));
     hand_over(laptop, standby);
+    // That one changes on the laptop alone, so nothing comes back for it.
+    assert!(control(laptop, &["retry", "again-here"]));
     // Both do what waited, except for what somebody dropped on one of them.
     assert!(control(standby, &["cancel", "dropped-there"]));
     assert!(control(laptop, &["cancel", "dropped-here"]));
@@ -883,9 +886,9 @@ fn what_happened_on_both_sides_stays_with_the_better_end() {
     let same = fs::read(state(laptop).join("queue/jobs/next/receipt.json")).unwrap();
     assert_eq!(same, own, "of two that are as good, the one here stays");
     let report = work(laptop);
-    assert_eq!(report["counts"], json!({"verified":4}), "{report}");
-    // One before, two there and two here.
-    assert_eq!(spent(laptop), 5);
+    assert_eq!(report["counts"], json!({"verified":5}), "{report}");
+    // One before, two there and three here.
+    assert_eq!(spent(laptop), 6);
     // The same checkpoint again changes nothing, and nothing is counted twice.
     let before = kept(laptop);
     assert_eq!(hand_over(standby, laptop)["jobs"], 0);
@@ -929,17 +932,25 @@ fn a_way_back_that_was_cut_off_goes_on_and_counts_nothing_twice() {
 }
 
 #[test]
-fn a_call_for_something_else_keeps_its_place_when_jobs_come_back() {
+fn an_open_call_stays_with_whoever_has_its_job() {
     let (laptop, standby) = both();
     let (laptop, standby) = (laptop.path(), standby.path());
     work(standby);
     let path = state(laptop).join("capacity.json");
     let mut capacity: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    capacity["pending"]["by-hand"] = json!({"groups":["local"],"role":"writer","step":1,
-        "total_units":1,"until":4_102_444_800_u64});
+    let call = json!({"groups":["local"],"role":"writer","step":1,"total_units":1,
+        "until":4_102_444_800_u64});
+    capacity["pending"]["by-hand"] = call.clone();
     fs::write(&path, capacity.to_string()).unwrap();
-    hand_over(standby, laptop);
-    assert!(export(laptop)["capacity"]["pending"]["by-hand"].is_object());
+    // This job is the same on both, so nothing of it is taken.
+    let mut back = export(standby);
+    back["capacity"]["pending"]["q-done"] = call;
+    assert!(restore(laptop, &back).status.success());
+    let open = &export(laptop)["capacity"]["pending"];
+    assert_eq!(
+        open.as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["by-hand"]
+    );
 }
 
 #[test]

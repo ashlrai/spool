@@ -96,8 +96,7 @@ fn further(id: &str, ours: &Checkpoint, theirs: &Checkpoint) -> Result<bool> {
     };
     let (own, new) = (entry(ours)?, entry(theirs)?);
     ensure!(
-        own.submitted_ns == new.submitted_ns
-            && own.identity.input_sha256 == new.identity.input_sha256,
+        own.identity.input_sha256 == new.identity.input_sha256,
         "both have a job called {id}, and they are not the same. Restore this checkpoint into a \
          new factory"
     );
