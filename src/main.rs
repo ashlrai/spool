@@ -352,6 +352,9 @@ enum Command {
         /// Show funded calls, joint constraints and the next hour's spend-down targets.
         #[arg(long)]
         pace: bool,
+        /// List each account by what starts over or ends next, the soonest first.
+        #[arg(long)]
+        resets: bool,
         /// Repeat reports until stopped. Pair with --refresh for automatic reads.
         #[arg(long,value_name="SECONDS",value_parser=clap::value_parser!(u64).range(60..=86400))]
         watch: Option<u64>,
@@ -853,11 +856,15 @@ fn app(cli: Cli) -> Result<Value> {
             watch,
             table,
             pace,
+            resets,
         } => {
             let snapshot = || -> Result<Value> {
                 let mut value = meter::usage(&pool, state, refresh, &collector)?;
                 if pace {
                     pace::add_report(&pool, &mut value);
+                }
+                if resets {
+                    value["resets"] = holdings::by_reset(&value);
                 }
                 Ok(value)
             };

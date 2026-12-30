@@ -30,6 +30,10 @@ claude-week    At this pace Claude's week is used up on Friday at about 1 PM, 21
                latest first.
 codex-primary  At this pace 20% of Codex's week is left on Sunday at 10 AM. Its last
                period ended with 31% left.
+claude-week    Claude's week had 0% left at its last reset. Over four weeks it was 4% on
+               average, which is under 5%.
+codex-primary  Codex's week had 31% left at its last reset. Over four weeks it was 31% on
+               average, which is not under 5%.
 ```
 
 This starts no model. Without `--refresh` you see the last readings. `--watch 120`
@@ -88,9 +92,19 @@ about all plans together, and each limit has its own sentence below the table.
 
 In JSON, `leftover` has the first line, and each window its `summary`, its `forecast` and
 its `past` periods. Shares are in hundredths of a percent, so 2000 is 20 percent.
+`past` begins with the latest. For the longest limit of a plan it goes four weeks back, and
+a period that nobody read has `null` for what was left, which is not nothing.
+`at_resets` is the line that each plan has about them: `last_bps`, `average_bps` over four
+weeks and `under_goal`, which is less than 5 percent. The average leaves out the `unread`
+ones and those that came early.
 `left_bps` is what the last day leads to. That and what the last hours lead to lie
 between `low_bps` and `high_bps`, and `sure` says that both are known and close.
 `used_up_at` is when nothing is left, and `held_by` the window that holds the work back.
+
+Before you start a long run, `spool plan mission.json --forecast` says it for each
+plan in **Plans**: what is likely left when it starts over (`left_bps`) and how many
+jobs of the usual size that is (`jobs_left`). The size is what at least five recent jobs
+took of the plan. What is not known is `null`. This changes nothing about who gets a job.
 
 To use only that, or to keep a part of every plan for yourself, [say how much Spool may
 use](all-in.md#how-much-it-may-use).
@@ -125,6 +139,9 @@ because A's one call stays good until the week is over.
 
 Never add the rows. Two workers can live from the same plan. The mix below them counts
 each limit once.
+
+`spool usage --resets` lists each account by what starts over or ends next on it, the
+soonest first, with how much is left of that. An account without a known reset comes last.
 
 ## What a job takes
 
@@ -284,6 +301,10 @@ In the app, press the row of the organization in the pool.
 
 From then on Spool takes off what its own calls cost at the prices of the provider, and
 says "about". It cannot see what other programs use. Say it again whenever you look.
+
+`spool credit anthropic --ended` says what was left of each credit when its last day came,
+and how much of it Spool's own calls used. It keeps the last twelve. What nobody entered is
+unknown.
 
 A call goes out only if the credit covers the most that it can cost, which is all the text
 it may have and the longest answer. What it did not need comes back when it ends. Spool
