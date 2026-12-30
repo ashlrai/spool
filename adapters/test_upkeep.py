@@ -1023,6 +1023,19 @@ class UpkeepTests(unittest.TestCase):
         self.assertEqual((row["state"], row["detail"]), ("blocked", "invalid_metadata"))
         read.assert_not_called()
 
+    @unittest.skipIf(os.name == "nt", "POSIX symlinks")
+    def test_inventory_refuses_a_linked_plist_before_checking_its_target(self):
+        app = self.bundle(u.MAC_APPS / "Claude Duet.app", "claude-duet", "1.261214")
+        plist = app / "Contents/Info.plist"
+        outside = plist.rename(self.root / "PRIVATE")
+        plist.symlink_to(outside)
+        with (
+            patch.object(Path, "is_file", autospec=True, side_effect=Path.is_file) as check,
+            self.assertRaisesRegex(u.Refusal, "invalid_metadata"),
+        ):
+            u.mac_app("claude-duet")
+        check.assert_not_called()
+
     def test_missing_or_malformed_bundle_metadata_is_named(self):
         app = u.MAC_APPS / "Claude Duet.app"
         folder = app / "Contents"

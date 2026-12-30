@@ -136,7 +136,7 @@ def decode(raw, *, allow_empty_error=False):
 
 
 def bounded(path):
-    require(path.is_file() and not path.is_symlink())
+    require(not path.is_symlink() and path.is_file())
     with path.open("rb") as file:
         data = file.read(LIMIT + 1)
     require(len(data) <= LIMIT)
