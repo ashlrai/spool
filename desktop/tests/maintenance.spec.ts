@@ -776,13 +776,13 @@ test('machine history and disk space share the keyboard cursor, and a filling di
   expect(fixture.calls.some(c=>c.op==='storage')).toBe(false)
 })
 
-test('one computer stands without a list, and before the first check the page asks for it once',async({page,fixture})=>{
+test('one computer still has its row, and before the first check the page asks for it once',async({page,fixture})=>{
   const local=fixture.compute.machines.local as {sample:ComputeSample}
   fixture.compute.machines={local}
   await page.goto('/')
   await visit(page,'Compute')
   await expect(page.getByRole('slider',{name:'Readings over time'})).toBeVisible()
-  await expect(page.getByRole('region',{name:'Computers'})).toHaveCount(0)
+  await expect(page.getByRole('region',{name:'Computers'}).locator('.computeMachine')).toHaveCount(1)
   // A computer that never swapped has no line for it.
   await expect(page.locator('.computeLabels')).toContainText('RAM used')
   await expect(page.locator('.computeLabels')).not.toContainText('Swap')
