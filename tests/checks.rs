@@ -692,6 +692,74 @@ fn a_group_uses_what_another_one_built_and_sees_only_its_own_files() {
     assert_eq!(run(&[]), (false, 3, 1));
 }
 
+#[test]
+fn tests_that_name_a_helper_have_a_group_of_their_own() {
+    let group = |id: &str, naming: &str, needs: Value, build: &str| {
+        json!({"id":id,"each":"t/{name}.spec.js","naming":naming,"run":["sh","-c",format!("cat out/{id}")],
+            "needs":needs,"first":["sh","-c",format!("mkdir -p out; cat {build} > out/{id}")],"keep":["out"]})
+    };
+    let page = group(
+        "page",
+        "!t/server.js",
+        json!(["t/**", "page.html"]),
+        "page.html",
+    );
+    let whole = json!(["t/**", "page.html", "engine.c"]);
+    let whole = group("whole", "t/server.js", whole, "engine.c");
+    let repo = Repo::new(
+        json!([page, whole]),
+        &[
+            ("page.html", "1\n"),
+            ("engine.c", "1\n"),
+            ("t/server.js", "import './tools'\n"),
+            ("t/tools.js", "import { start } from './server'\n"),
+            (
+                "t/look.spec.js",
+                "import { calm } from './tools'\n// The server\n",
+            ),
+            ("t/job.spec.js", "import { start } from './server'\n"),
+            ("t/full.spec.js", "read('t/server.js')\n"),
+        ],
+    );
+    let ran = |args: &[&str]| {
+        let (ok, said) = repo.check(&[&["--list"], args].concat());
+        assert!(ok, "{said}");
+        let run = said["run"].as_array().unwrap().iter();
+        let mut ids: Vec<_> = run.map(|c| c["id"].as_str().unwrap().to_owned()).collect();
+        ids.sort();
+        ids
+    };
+    let all = ["page/look", "whole/full", "whole/job"];
+    assert_eq!(ran(&[]), all);
+    let (ok, said) = repo.check(&[]);
+    assert!(ok && said["ran"] == 3, "{said}");
+    // What only the server is made of says nothing about a page.
+    repo.write("engine.c", "2\n");
+    assert_eq!(ran(&[]), all[1..]);
+    // A test that begins to use the server moves to the other group by itself, and
+    // nothing is wrong with a group that has none left.
+    repo.write("engine.c", "1\n");
+    repo.write("t/look.spec.js", "import { start } from './server'\n");
+    assert_eq!(ran(&[]), ["whole/look"]);
+
+    let plan = fs::read_to_string(repo.root().join("checks.json")).unwrap();
+    let says = |from: &str, to: &str| {
+        repo.write("checks.json", &plan.replacen(from, to, 1));
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .args(["check", "--list"])
+            .current_dir(repo.root())
+            .env("XDG_CACHE_HOME", repo.0.path().join("cache"))
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let gone = says("!t/server.js", "!t/gone.js");
+    assert!(gone.contains("no file t/gone.js"), "{gone}");
+    let alone = says("\"each\":\"t/{name}.spec.js\",", "");
+    assert!(alone.contains("it needs `each`"), "{alone}");
+}
+
 /// How often packages were installed since this was last asked.
 fn installs(repo: &Repo) -> usize {
     let at = repo.0.path().join("installs");
