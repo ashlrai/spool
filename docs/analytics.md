@@ -194,7 +194,7 @@ estimated cost at public prices, not a provider bill. The app shows it in
 | --- | --- |
 | **Accounts**, **Models**, **Jobs** | A row for each account, for each model with its effort and fast mode, and for each kind of job, which is the `family` of a mission |
 | **Outcomes** | What went into calls that passed the check, failed it, gave no usable answer or none at all |
-| **Per finished change** | For each kind of job, all it cost divided by the changes that passed, so failed tries count too. With the lines that such a change adds and removes |
+| **Per finished change** | For each kind of job, all it cost divided by the changes that passed, so failed tries count too. Jobs that began before these days are left out. With the lines that such a change adds and removes |
 | **Per landed change** | The same for the newest 400 changes of a [project that improves itself](improve.md), with their reviews and all that did not land |
 | **Unpriced** | Calls without a price, and why |
 | **Days** | A row for each day, in UTC. Only with `--all` |
