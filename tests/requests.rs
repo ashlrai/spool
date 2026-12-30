@@ -264,6 +264,52 @@ fn a_mention_on_github_becomes_a_job_only_with_the_yes_of_a_person() {
 }
 
 #[test]
+fn a_request_whose_check_passed_already_says_so_and_can_be_tried_again() {
+    let f = Factory::new();
+    let before = (1, "OWNER", "hello");
+    f.events(&[before]);
+    f.look();
+    f.events(&[before, (2, "OWNER", "spool keep the last row")]);
+    f.look();
+    let waits = |f: &Factory| {
+        let inbox = f.json(&["inbox"]);
+        let mut all = inbox["entries"].as_array().unwrap().clone();
+        all.retain(|entry| entry["kind"] == "passing");
+        all
+    };
+    f.json(&["inbox", "answer", "request-mention-7-2", "yes"]);
+    assert_eq!(waits(&f), Vec::<Value>::new());
+    f.json(&["queue", "work", "--allow-sleep"]);
+    let status = |id: &str| f.json(&["queue", "status", id])["status"].clone();
+    assert_eq!(status("mention-7-2"), "already_passing");
+
+    // Before, the inbox had only said that an agent does it.
+    let entry = waits(&f).remove(0);
+    let ask = "No agent did “spool keep the last row”. Try again?";
+    assert_eq!(
+        (&entry["ask"], &entry["from"]),
+        (&json!(ask), &json!("@ada"))
+    );
+    let draft = f.root().join(".spool/requests/mention-7-2.json");
+    let why = entry["why"].as_str().unwrap();
+    assert!(
+        why.contains(draft.file_name().unwrap().to_str().unwrap()),
+        "{why}"
+    );
+
+    let mut mission: Value = serde_json::from_slice(&fs::read(&draft).unwrap()).unwrap();
+    mission["verify"] = json!(["false"]);
+    fs::write(&draft, mission.to_string()).unwrap();
+    let id = entry["id"].as_str().unwrap();
+    f.json(&["inbox", "answer", id, "again"]);
+    assert_eq!(status("mention-7-2-r2"), "queued");
+    assert_eq!(waits(&f), Vec::<Value>::new());
+    // What becomes of the second try is a matter of its own.
+    f.json(&["queue", "cancel", "mention-7-2-r2"]);
+    assert_eq!(waits(&f), Vec::<Value>::new());
+}
+
+#[test]
 fn each_other_place_gets_its_arguments_and_its_key() {
     let f = Factory::new();
     let labelled = ["--label", "spool", "--mission", "project/fix.json"];

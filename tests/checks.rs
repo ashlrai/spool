@@ -67,6 +67,13 @@ impl Repo {
         said["told"] = json!(err);
         (out.status.success(), said)
     }
+    fn spool(&self, args: &[&str]) -> Command {
+        let mut spool = Command::new(env!("CARGO_BIN_EXE_spool"));
+        spool.arg("check").args(args).current_dir(self.root());
+        spool.env("PATH", self.path());
+        spool.env("XDG_CACHE_HOME", self.0.path().join("cache"));
+        spool
+    }
     fn check(&self, args: &[&str]) -> (bool, Value) {
         self.check_in(&self.root(), args)
     }
@@ -386,8 +393,9 @@ fn a_new_commit_of_a_submodule_counts_and_its_files_are_said_to_be_missing() {
     assert_eq!(runs().0, 1);
     let only = json!({"version":1,"groups":[{"id":"lib","run":run,"needs":["deep/lib/**"]}]});
     repo.write("checks.json", &only.to_string());
-    let said = refusal(&repo, &[]);
-    assert!(said.contains("no file matches `needs` in lib"), "{said}");
+    let (_, said) = repo.check(&[]);
+    let why = said["failed"][0]["end"].as_str().unwrap();
+    assert!(why.contains("no file matches `needs` in lib"), "{said}");
 }
 
 #[test]
@@ -732,27 +740,40 @@ fn a_pass_counts_for_the_version_that_the_check_ran_with() {
 }
 
 #[test]
-fn a_check_that_would_look_at_nothing_is_named() {
-    for (needs, on, why) in [
+fn a_check_that_would_look_at_nothing_fails_and_the_others_run() {
+    for (key, value, why) in [
         // There are no such braces.
         (
-            "src/*.{py,pyi}",
-            json!([]),
+            "needs",
+            json!(["src/*.{py,pyi}"]),
             "no file matches `needs` in lint",
         ),
-        ("src/*.py", json!(["Linux"]), "`linux`, `macos`, `windows`"),
+        (
+            "each",
+            json!("test/{name}.py"),
+            "no file matches `each` in lint",
+        ),
+        ("on", json!(["plan9"]), "linux, macos and windows, in lint"),
     ] {
-        let group = json!({"id":"lint","run":["true"],"needs":[needs],"on":on});
-        let repo = Repo::new(json!([group]), &[("src/a.py", "")]);
-        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
-            .arg("check")
-            .current_dir(repo.root())
-            .env("XDG_CACHE_HOME", repo.0.path().join("cache"))
-            .output()
-            .unwrap();
-        let said = String::from_utf8_lossy(&out.stderr);
-        assert!(!out.status.success() && said.contains(why), "{said}");
+        let mut group = json!({"id":"lint","run":["true"],"needs":["src/*.py"]});
+        group[key] = value;
+        let other = json!({"id":"other","run":["true"],"needs":["src/*.py"]});
+        let repo = Repo::new(json!([group, other]), &[("src/a.py", "")]);
+        let (ok, said) = repo.check(&[]);
+        assert!(!ok && said["ran"] == 2, "{said}");
+        let failed = said["failed"].as_array().unwrap();
+        assert_eq!((failed.len(), &failed[0]["id"]), (1, &json!("lint")));
+        assert!(failed[0]["end"].as_str().unwrap().contains(why), "{said}");
     }
+}
+
+#[test]
+fn a_system_has_the_names_that_people_give_it() {
+    let group = |on: &str| json!({"id":on,"run":["true"],"needs":["a"],"on":[on]});
+    let groups = json!([group("Linux"), group("darwin"), group("win32")]);
+    let repo = Repo::new(groups, &[("a", "")]);
+    let (ok, said) = repo.check(&[]);
+    assert!(ok && said["checks"] == 1, "{said}");
 }
 
 #[test]
@@ -1292,6 +1313,91 @@ fn request_parts_run_every_check_once() {
     assert!(linux_ids.is_disjoint(&interface_ids));
     assert_eq!(linux_ids.len() + interface_ids.len() + 1, ids.len());
     assert!(!linux_ids.contains("app") && !interface_ids.contains("app"));
+}
+
+#[test]
+fn a_reader_that_leaves_early_ends_no_check_and_changes_no_answer() {
+    let slow = |id: &str, then: &str| {
+        let run = format!("sleep 0.3; echo {id} >> ../ran; {then}");
+        json!({"id":id,"run":["sh","-c",run],"needs":["file"]})
+    };
+    let groups = json!([
+        slow("one", "exit 1"),
+        slow("two", "true"),
+        slow("three", "true")
+    ]);
+    let repo = Repo::new(groups, &[("file", "")]);
+    for (out, err) in [(false, true), (true, false), (true, true)] {
+        let gone = || {
+            let (reader, writer) = std::io::pipe().unwrap();
+            drop(reader);
+            Stdio::from(writer)
+        };
+        let mut spool = repo.spool(&["--all"]);
+        spool.stdout(if out { gone() } else { Stdio::null() });
+        spool.stderr(if err { gone() } else { Stdio::null() });
+        let mut child = spool.spawn().unwrap();
+        let end = Instant::now() + Duration::from_secs(60);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if Instant::now() > end {
+                child.kill().unwrap();
+                panic!("it never ends");
+            }
+            thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(
+            status.code(),
+            Some(1),
+            "stdout gone: {out}, stderr gone: {err}"
+        );
+    }
+}
+
+#[test]
+fn a_commit_that_was_never_fetched_is_named_with_the_way_to_it() {
+    let repo = Repo::new(
+        json!([{"id":"one","run":["true"],"needs":["file"]}]),
+        &[("file", "")],
+    );
+    for args in [
+        ["--since", "origin/main"],
+        ["--commit", "0123456789012345678901234567890123456789"],
+    ] {
+        let out = repo.spool(&args).output().unwrap();
+        assert!(!out.status.success());
+        let said = String::from_utf8(out.stderr).unwrap();
+        let no = format!("there is no commit {} here", args[1]);
+        assert!(
+            said.contains(&no) && said.contains("fetch-depth: 0"),
+            "{said}"
+        );
+    }
+}
+
+#[test]
+fn a_share_without_checks_and_a_name_of_no_check_are_said() {
+    let repo = Repo::new(
+        json!([{"id":"one","run":["true"],"needs":["file"]}]),
+        &[("file", "")],
+    );
+    let said = |args: &[&str]| {
+        let out = repo.spool(args).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let both = ["1/2", "2/2"].map(|part| said(&["--list", "--part", part]));
+    let empty = both
+        .iter()
+        .filter(|said| said.contains("has no check, because"));
+    assert_eq!(empty.count(), 1, "{both:?}");
+    let said = said(&["--list", "--part", "1/2", "--long", "one,gone"]);
+    assert_eq!(
+        said.trim(),
+        "No check here is called gone, so `--long` moves none"
+    );
 }
 
 #[test]

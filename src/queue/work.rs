@@ -143,8 +143,52 @@ impl Options {
     }
 }
 
+/// What ties a job to the options that it began with. To learn from results gives an agent
+/// no more rights, so a job goes on with it and without it.
 pub(super) fn job_binding(e: &Entry, p: &Permissions, learn: bool) -> Result<String> {
-    let (all_in, live, grants, learn) = mode(p, learn);
+    let mine = bound(e, mode(p, learn))?;
+    if e.binding.as_ref().is_some_and(|first| *first != mine) {
+        let other = bound(e, mode(p, !learn))?;
+        if e.binding.as_ref() == Some(&other) {
+            return Ok(other);
+        }
+    }
+    Ok(mine)
+}
+
+/// The permissions that a job began with, the way somebody types them. Its receipt has only
+/// their hash, and there are few enough to try all.
+pub(crate) fn began_with(e: &Entry) -> Option<Vec<String>> {
+    const KINDS: [&str; 4] = ["api", "credit", "ssh", "subscription"];
+    for some in 0..1 << KINDS.len() {
+        let grants = (0..KINDS.len()).filter(|n| some >> n & 1 == 1);
+        let grants: Vec<_> = grants.map(|n| KINDS[n].to_owned()).collect();
+        for (all_in, live) in [(true, true), (true, false), (false, true), (false, false)] {
+            let first = Permissions {
+                all_in,
+                live,
+                allow: grants.clone(),
+            };
+            let same = job_binding(e, &first, false).ok();
+            if e.binding.is_some() && e.binding == same {
+                let flags = [(all_in, "--all-in"), (live, "--live")];
+                let flags = flags
+                    .into_iter()
+                    .filter_map(|(on, flag)| on.then_some(flag));
+                let mut words: Vec<_> = flags.map(String::from).collect();
+                if !grants.is_empty() {
+                    words.extend(["--allow".into(), grants.join(",")]);
+                }
+                return Some(words);
+            }
+        }
+    }
+    None
+}
+
+type Mode<'a> = (bool, bool, BTreeSet<&'a String>, bool);
+
+fn bound(e: &Entry, (all_in, live, grants, learn): Mode) -> Result<String> {
     let binding = hash(&(
         "queue-v1",
         &e.identity,
@@ -162,7 +206,7 @@ pub(super) fn job_binding(e: &Entry, p: &Permissions, learn: bool) -> Result<Str
     }
 }
 
-fn mode(p: &Permissions, learn: bool) -> (bool, bool, BTreeSet<&String>, bool) {
+fn mode(p: &Permissions, learn: bool) -> Mode<'_> {
     (p.all_in, p.live, p.allow.iter().collect(), learn)
 }
 
@@ -377,7 +421,7 @@ fn reconcile(e: &mut Entry, engine: &Engine, options: &Options, ok: bool) -> Res
         Status::Held if rec.status == "held" => Some("lost_calls"),
         Status::Held => Some("execution_error"),
         Status::Paused if stopped == "checkpoint_requested" => Some("checkpoint_requested"),
-        Status::Paused => Some("waiting_for_capacity"),
+        Status::Paused => Some(ROOM),
         Status::Uncertain => Some("unconfirmed_dispatch"),
         Status::Verified | Status::Failed | Status::Unanswered => revise::reason(rec),
         _ => None,
@@ -585,7 +629,14 @@ fn prepare(
     let mut task = match Task::load(queue, e.clone()) {
         Ok(t) => t,
         Err(_) => {
-            queue.defer(e, Status::Held, "input_changed", None)?;
+            let why = changed_files(queue, e).map(|_| {
+                format!(
+                    "A file that its check reads is not as it was. \
+                     `spool queue describe {}` names it.",
+                    e.id
+                )
+            });
+            queue.defer(e, Status::Held, "input_changed", why)?;
             return Ok(None);
         }
     };
@@ -662,6 +713,12 @@ fn prepare(
                     "disk_full"
                 } else if signed_out(&engine, ledger) {
                     "signed_out"
+                } else if teams
+                    .clone()
+                    .any(|a| may(&a.writer) && a.readers.iter().all(may))
+                    && used_up(&nobody.to_string(), pool, may)
+                {
+                    ROOM
                 } else if teams.any(|a| may(&a.writer) && a.readers.iter().all(may)) {
                     "no_eligible_route"
                 } else {
@@ -669,6 +726,9 @@ fn prepare(
                     NOBODY
                 };
                 let mut why = nobody.to_string();
+                if reason == ROOM {
+                    why += "\nIt goes on once one of these limits starts over. `spool usage` says when.";
+                }
                 if reason == "no_eligible_route"
                     && crate::engine::compact_input_size(&why).is_some()
                     && let Some(more) = super::split::too_poor(
@@ -721,7 +781,8 @@ fn prepare(
         {
             tried = pool;
             engine.pool = &tried;
-            choice.best = known(&tried).and_then(|costs| engine.best(&costs));
+            let best = known(&tried).map(|costs| engine.best(&costs));
+            [choice.best, choice.second] = best.unwrap_or_default();
             choice.learning = Some(json!({"default_action":choice.action,"preferred":action}));
             choice.why = why;
             engine.update_choice(&mut choice, action, ledger, at);
@@ -729,7 +790,7 @@ fn prepare(
             let costs = known(&picked);
             if let Some(costs) = &costs {
                 engine.rank_queue_choice(&mut choice, costs, unhurried, ledger, at)?;
-                choice.best = engine.best(costs);
+                [choice.best, choice.second] = engine.best(costs);
             }
             let more = history.took_over((pool, &picked), &choice.action, ledger, family, at);
             choice.why += &more.unwrap_or_default();
@@ -783,6 +844,47 @@ fn prepare(
 }
 
 /// Whether somebody who signs in again could get this job going.
+/// Which files of a check are no longer as they were when somebody added the job. The job
+/// has one hash for all of them, so the time of the last change tells, and without that
+/// it can be any of them. Only who asks for it by hand may read their names, and nobody for
+/// a job of a team, which hears of its check from the same commands.
+pub(super) fn changed_files(queue: &Queue, e: &Entry) -> Option<String> {
+    if e.identity.team_sha256.is_some() {
+        return None;
+    }
+    let mission: Mission = read(&queue.path(&e.id).join("mission.json")).ok()?;
+    let added = SystemTime::UNIX_EPOCH + Duration::from_nanos(e.submitted_ns);
+    let told = |path: &PathBuf| match path.metadata().and_then(|meta| meta.modified()) {
+        Ok(at) if at > added => Some(format!("{} changed", path.display())),
+        Ok(_) => None,
+        Err(_) => Some(format!("{} is not there", path.display())),
+    };
+    let told: Vec<_> = mission.verify_files.iter().filter_map(told).collect();
+    let all = mission
+        .verify_files
+        .iter()
+        .map(|path| path.display().to_string());
+    let all: Vec<_> = all.collect();
+    match (told.is_empty(), all.is_empty()) {
+        (false, _) => Some(format!("since this job was added, {}", told.join(", "))),
+        (true, false) => Some(format!("one of these is not as it was: {}", all.join(", "))),
+        (true, true) => None,
+    }
+}
+
+/// Whether one that may do it only waits until its plan starts over. The others can have
+/// any reason, since that one is enough.
+fn used_up(nobody: &str, pool: &Pool, may: impl Fn(&String) -> bool) -> bool {
+    let rows = nobody
+        .lines()
+        .filter_map(|line| line.trim_start().split_once(": "));
+    rows.into_iter().any(|(id, why)| {
+        let waits = why.starts_with("quota exhausted in window ")
+            || why.starts_with("group ") && why.contains(" paused until ");
+        waits && pool.actions.get(id).is_some_and(|a| may(&a.writer))
+    })
+}
+
 fn signed_out(engine: &Engine, ledger: &Ledger) -> bool {
     let out = sign_ins::needed(engine.pool, ledger);
     let may = |id: &String| engine.allowed(id).is_ok() && !ledger.off.contains(id);
@@ -1251,6 +1353,8 @@ struct Drain {
 
 const MAX_PRODUCERS: usize = 4;
 const NOBODY: &str = "no_agent_allowed";
+/// Only a plan that is used up is in the way, before a call or in the middle of the work.
+const ROOM: &str = "waiting_for_capacity";
 const OTHER_POOL: &str = "Some plans, finds or team messages are skipped, because they were approved \
                           for the pool\nas it was. Approve them again, or undo the edit.";
 const POOL_CHANGED: &str = "Undo that and start it again, or give it a new ID and budget. Its jobs \
@@ -1858,12 +1962,15 @@ fn consume(
                     } else if e.binding.is_some()
                         && (other.is_some() || e.status == Status::Running)
                     {
-                        e = queue.defer(
-                            &e,
-                            Status::Paused,
-                            other.unwrap_or("interrupted"),
-                            None,
-                        )?;
+                        let options = other.and_then(|_| began_with(&e));
+                        let why = options.map(|words| {
+                            let command = [&["spool queue work".into()], &words[..]].concat();
+                            format!(
+                                "It goes on in a shift that may do the same as the first one: {}",
+                                command.join(" ")
+                            )
+                        });
+                        e = queue.defer(&e, Status::Paused, other.unwrap_or("interrupted"), why)?;
                     }
                     let Some(why) = other else {
                         jobs.push(e);
@@ -2147,7 +2254,7 @@ fn consume(
                 let jobs = (&active[..], room(&active) == 0, over);
                 let (disks, issues) = (&beside.disks, looker.issues());
                 let seen = look(queue, pool, opts, jobs, &cache, disks, issues);
-                record.turn(seen.unwrap_or_default());
+                record.turn(seen.unwrap_or_default(), started);
             }
             // A drain without an end waits only for room that is being made.
             let splitting = queue.split_busy() && !queue.paused()?;

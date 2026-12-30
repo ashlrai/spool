@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use std::{
     fs,
     io::Write,
+    path::Path,
     process::{Command, Output, Stdio},
 };
 
@@ -169,8 +170,13 @@ impl Fixture {
     }
 
     fn command(&self, args: &[&str], input: &str, code: i32) -> Output {
+        self.with(env!("CARGO_BIN_EXE_spool").as_ref(), args, input, code)
+    }
+
+    /// The same, with Spool in another place.
+    fn with(&self, spool: &Path, args: &[&str], input: &str, code: i32) -> Output {
         self.write("pool.json", &self.pool.to_string());
-        let mut command = Command::new(env!("CARGO_BIN_EXE_spool"))
+        let mut command = Command::new(spool)
             .args(args)
             .env("PATH", self.path())
             .current_dir(self.dir.path())
@@ -1245,7 +1251,9 @@ fn with_all_in_the_leader_still_asks_the_person_and_not_itself() {
         .iter()
         .map(|e| &e["ask"])
         .collect();
-    assert_eq!(asks, ["Should Windows go? I would drop it."], "{entries}");
+    // The question of the other program waits for the agents. This one waits for the person.
+    let expected = ["Start the agents?", "Should Windows go? I would drop it."];
+    assert_eq!(asks, expected, "{entries}");
 }
 
 #[test]
@@ -1467,6 +1475,35 @@ fn paused_turn_resumes_bound_to_original_request_pool_and_permissions() {
     assert_eq!(resumed["writer"], "next");
     assert_eq!(resumed["units"], 2);
     assert_eq!(f.read("primary.input"), f.read("next.input"));
+}
+
+#[test]
+fn a_paused_turn_goes_on_after_an_update_put_spool_elsewhere() {
+    let f = Fixture::new();
+    f.write("primary", "stop");
+    f.write("next.offline", "");
+    let install = |name: &str| {
+        let bin = f.dir.path().join(name);
+        fs::create_dir(&bin).unwrap();
+        support::install_cli(&bin.join("spool"));
+        bin
+    };
+    let old = install("old");
+    let started = f.with(&old.join("spool"), LEAD, TURN, 1);
+    let started: Value = serde_json::from_slice(&started.stdout).unwrap();
+    assert_eq!(started["status"], "paused");
+    let new = install("new");
+    fs::remove_dir_all(old).unwrap();
+    fs::remove_file(f.dir.path().join("next.offline")).unwrap();
+    let history = f.with(&new.join("spool"), HISTORY, "", 0);
+    let history: Value = serde_json::from_slice(&history.stdout).unwrap();
+    assert!(history["turns"][0]["resume"].is_object(), "{history}");
+    let resumed = f.with(&new.join("spool"), RESUME, "", 0);
+    let resumed: Value = serde_json::from_slice(&resumed.stdout).unwrap();
+    assert_eq!(
+        (&resumed["status"], &resumed["writer"]),
+        (&json!("verified"), &json!("next"))
+    );
 }
 
 #[test]
@@ -1696,15 +1733,18 @@ fn resume_metadata_requires_an_idle_turn_with_matching_inputs_and_no_extra_grant
         .path()
         .join(format!("alternate{}", std::env::consts::EXE_SUFFIX));
     support::install_cli(&other);
-    let output = Command::new(other)
-        .args(["lead", "--history"])
-        .current_dir(f.dir.path())
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    let moved: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(moved["turns"][0]["status"], "paused");
-    assert!(moved["turns"][0]["resume"].is_null());
+    let moved = || {
+        let output = f.with(&other, &["lead", "--history"], "", 0);
+        let moved: Value = serde_json::from_slice(&output.stdout).unwrap();
+        moved["turns"][0].clone()
+    };
+    assert_eq!(moved()["resume"], json!({"allIn":true,"live":false}));
+    // Another place than the one that the turn is bound to, or none that is known.
+    f.write(".spool/runs/turn/program", "/bin/true");
+    assert!(moved()["resume"].is_null() && history()["resume"].is_null());
+    fs::remove_file(f.dir.path().join(".spool/runs/turn/program")).unwrap();
+    assert!(moved()["resume"].is_null() && history()["resume"].is_object());
+    assert_eq!(moved()["status"], "paused");
     assert_eq!(f.calls(), calls);
 
     let extra = Fixture::new();

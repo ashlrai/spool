@@ -132,6 +132,15 @@ struct Detail {
     worker_units: Map<u32>,
 }
 
+impl Detail {
+    /// What the call took, also one whose answer was no use. The parts say it best.
+    fn all_tokens(&self) -> Option<u64> {
+        let parts = self.used.iter().filter_map(|used| used.clone().clean());
+        let told = parts.map(|used| used.tokens()).reduce(u64::saturating_add);
+        told.or(self.tokens.map(u64::from))
+    }
+}
+
 fn digest(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
@@ -158,7 +167,7 @@ struct Call {
     handoff: bool,
     source: Option<Route>,
     outcome: Option<Outcome>,
-    tokens: Option<u32>,
+    tokens: Option<u64>,
     elapsed: Option<u32>,
     previous: bool,
     verified: bool,
@@ -356,10 +365,10 @@ impl Receipt {
                         .context("unexpected worker")?;
                     ensure!(call.outcome.is_none());
                     call.route.model = d.model.as_deref().and_then(models::name::id);
+                    call.tokens = d.all_tokens();
                     call.ended = Some(event.clone());
                     call.outcome = Some(match event.event.as_str() {
                         "reply" => {
-                            call.tokens = d.tokens;
                             call.elapsed = d.elapsed_ms;
                             Outcome::Reply
                         }
@@ -482,7 +491,7 @@ impl Stats {
         self.previous_calls += u64::from(c.previous);
         if let Some(tokens) = c.tokens {
             self.token_samples += 1;
-            self.tokens += u64::from(tokens);
+            self.tokens += tokens;
         }
         if let Some(ms) = c.elapsed {
             self.samples.push(ms);
@@ -785,21 +794,10 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
             if report.workload.calls + report.lead.calls + calls.len() as u64 > MAX_CALLS {
                 return Ok(None);
             }
-            // The marker only decides where calls in the window are counted.
+            // This only decides where calls in the window are counted.
             let lead = match calls.first() {
                 None => false,
-                // A person can give a run of their own such a name.
-                Some(call) if apart(id) => {
-                    let family = call.family.as_deref();
-                    family.is_none_or(|family| [ASKS, REPEATS].contains(&family))
-                }
-                Some(_) => match dir.join("lead.json").symlink_metadata() {
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
-                    meta => {
-                        ensure!(meta?.is_file());
-                        true
-                    }
-                },
+                Some(call) => leads(&dir, id, call.family.as_deref())?,
             };
             Ok(Some((calls, earlier, lead, receipt)))
         })();
@@ -829,6 +827,21 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
     };
     keep_heads(state, &heads, &next);
     Ok(())
+}
+
+/// Whether this run is a turn of the leader and no job. A person can give a run of their
+/// own such a name.
+pub(crate) fn leads(dir: &Path, id: &str, family: Option<&str>) -> Result<bool> {
+    if apart(id) {
+        return Ok(family.is_none_or(|family| [ASKS, REPEATS].contains(&family)));
+    }
+    match dir.join("lead.json").symlink_metadata() {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        meta => {
+            ensure!(meta?.is_file());
+            Ok(true)
+        }
+    }
 }
 
 /// What the last 24 hours cost, in words. A day of the report begins at midnight
