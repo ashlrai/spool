@@ -507,7 +507,8 @@ fn log(state: &Path, mut row: Value) {
             .and_then(|_| file.read_exact(&mut last))
             .is_ok();
     let prefix = if end && last[0] != b'\n' { "\n" } else { "" };
-    let _ = writeln!(file, "{prefix}{row}");
+    // One write, so that whoever reads along never gets half a row.
+    let _ = file.write_all(format!("{prefix}{row}\n").as_bytes());
 }
 
 pub fn run(action: Action, state: &Path, pool: &Path, allow_sleep: bool) -> Result<Value> {

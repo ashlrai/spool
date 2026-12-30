@@ -11,8 +11,6 @@ mod land;
 mod receipt;
 mod split;
 mod tree;
-#[path = "queue/improve/widen.rs"]
-mod widen;
 pub(crate) use forecast::forecast;
 pub(crate) mod notes;
 pub(crate) mod revise;
@@ -304,7 +302,7 @@ impl Entry {
     }
 
     /// Whether something can still become of it.
-    fn open(&self) -> bool {
+    pub(crate) fn open(&self) -> bool {
         self.resumable() || self.status == Status::Held
     }
 
@@ -807,6 +805,24 @@ impl Queue<'_> {
             }
             Err(e) => Err(e.into()),
         }
+    }
+
+    /// Says that these jobs and plans are about to come. The caller holds edit.lock until
+    /// they are there. Without a list of what is open the next shift makes one of all.
+    pub(crate) fn expect<'a>(
+        &self,
+        jobs: impl Iterator<Item = &'a str>,
+        plans: impl Iterator<Item = &'a str>,
+    ) -> Result<()> {
+        advance::inbox::expect(self, plans)?;
+        if !self.has_active_dir()? {
+            return Ok(());
+        }
+        let dir = self.active_dir();
+        for id in jobs {
+            Self::mark_active(&dir, id)?;
+        }
+        sync_directory(&dir)
     }
 
     // The caller holds edit.lock, so a publisher cannot miss the rebuild.
@@ -1838,9 +1854,6 @@ pub(crate) fn activity(
     let away = improve::away(state).into_iter();
     let away = away.filter(|a| a.status == "running" || a.at() > day);
     report["away"] = away.map(|a| a.view()).collect();
-    let running = counts.get("running").copied().unwrap_or(0);
-    report["widen"] = widen::report(running, units.max(1), running.saturating_add(1), 0, 1);
-    let _ = widen::batches(&[]);
     if since.is_some() && older > 0 {
         report["older"] = json!(older);
         report["more"] = json!("spool queue status --all");

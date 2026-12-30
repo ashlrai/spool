@@ -257,7 +257,8 @@ test('a database that does not answer never looks like a sign-out', async () => 
 })
 
 test('a stale epoch is refused', async () => {
-  await signedIn()
+  const store = await signedIn()
+  await store.saveEntitlement({user_id: 'usr_test', plan: 'pro', status: 'active'})
   const {token} = await login()
   await call(link, 'POST', '/api/cloud/link', {
     token: token.body.device_token,
