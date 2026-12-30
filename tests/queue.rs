@@ -717,10 +717,15 @@ fn jobs_land_in_order_and_what_does_not_go_with_the_others_is_left_out() {
     let tried = broke["tried"].as_str().unwrap();
     p.spool("app", &["check", "--commit", tried], 1);
     p.spool("app", &["check", "--commit", "spool/ready"], 0);
+    let mark = "--format=%(trailers:key=Spool-Change,valueonly,separator=%x20)";
+    let mark = p.git(&["log", "-1", mark, "spool/ready"]);
+    assert_eq!(mark.len(), 16);
     assert_eq!(
         p.git(&["log", "-1", "--format=%an%n%B", "spool/ready"]),
-        "Spool\nThe top change is made here\n\nThe top change is made here. It fixes # 3.\n\n\
-         Spool-Job: top\nWritten-By: a"
+        format!(
+            "Spool\nThe top change is made here\n\nThe top change is made here. It fixes # 3.\n\n\
+             Spool-Job: top\nSpool-Change: {mark}\nWritten-By: a"
+        )
     );
 
     let mode = p.git(&["ls-tree", "spool/ready", "sums.py"]);
@@ -1151,6 +1156,41 @@ fn a_change_lands_with_the_line_ends_of_the_repository() {
         let changed = p.git(&["diff", "--name-only", "main", "spool/ready"]);
         assert_eq!(changed, "sums.py");
     }
+}
+
+#[test]
+fn another_job_of_the_same_name_is_not_there_already() {
+    let p = Project::new();
+    let top = [("sums.py", "max(rows)", "max(rows, default=None)")];
+    let claim = "from sums import top; assert top([]) is None";
+    p.job("fix", "app", &top, claim);
+    p.0.json(&["work"]);
+    p.land(&["fix"]);
+    p.git(&["merge", "-q", "spool/ready"]);
+
+    // A new home for the queue knows nothing of the names used before.
+    let old = p.0.root().join("old");
+    fs::rename(p.0.root().join(".spool"), &old).unwrap();
+    let mean = [("sums.py", "/ len(rows)", "/ max(len(rows), 1)")];
+    let claim = "from sums import mean; assert mean([]) == 0";
+    p.job("fix", "app", &mean, claim);
+    p.0.json(&["work"]);
+    let done = p.land(&["fix"]);
+    assert_eq!(done["landed"][0]["id"], "fix", "{done}");
+    let sums = p.git(&["show", "spool/ready:sums.py"]);
+    assert!(sums.contains("default=None") && sums.contains("max(len(rows), 1)"));
+    let again = p.land(&["fix"]);
+    assert_eq!(again["already_there"], json!(["fix"]));
+
+    // A commit of an older version names only the job. What it changed says the rest.
+    p.git(&["switch", "-q", "spool/ready"]);
+    let said = "Land fix\n\nSpool-Job: fix\nWritten-By: a";
+    p.git(&["commit", "-q", "--amend", "-m", said]);
+    p.git(&["switch", "-q", "main"]);
+    let head = p.git(&["rev-parse", "spool/ready"]);
+    let again = p.land(&["fix"]);
+    assert_eq!(again["already_there"], json!(["fix"]), "{again}");
+    assert_eq!(p.git(&["rev-parse", "spool/ready"]), head);
 }
 
 #[test]

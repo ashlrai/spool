@@ -118,14 +118,23 @@ impl Job {
         json!({"id":id,"status":"review","files":files})
     }
 
-    fn message(&self) -> String {
+    /// Tells it from a job of the same name in another queue.
+    fn mark(&self) -> Result<String> {
+        let entry = &self.entry;
+        let mark = hash(&(entry.submitted_ns, &entry.candidate_sha256))?;
+        Ok(mark[..16].into())
+    }
+
+    fn message(&self) -> Result<String> {
         let (id, writer) = (&self.entry.id, self.entry.writer.as_deref());
         let said = match line(&self.brief, 1200) {
             brief if brief.is_empty() => format!("Land {id}"),
             brief => unlinked(&format!("{}\n\n{brief}", title(&self.brief))),
         };
-        let writer = writer.unwrap_or("unknown");
-        format!("{said}\n\nSpool-Job: {id}\nWritten-By: {writer}\n")
+        let (writer, mark) = (writer.unwrap_or("unknown"), self.mark()?);
+        Ok(format!(
+            "{said}\n\nSpool-Job: {id}\nSpool-Change: {mark}\nWritten-By: {writer}\n"
+        ))
     }
 
     /// The job's own check, on its files as they are in the worktree now.
@@ -178,7 +187,7 @@ impl Job {
         if patch.is_empty() {
             return Ok(("already_there", json!(id)));
         }
-        let landing = tree.land((patch.clone(), self.message()), |commit| {
+        let landing = tree.land((patch.clone(), self.message()?), |commit| {
             tried = commit.to_owned();
             // The same change can have come another way. An empty commit would
             // only claim that it landed twice.
@@ -210,7 +219,7 @@ impl Job {
                 }
                 // It fits before the job that is in its way, and not after.
                 let mut with = None;
-                for (commit, job) in landed(tree, &format!("{base}..HEAD"))? {
+                for (commit, job, _) in landed(tree, &format!("{base}..HEAD"))? {
                     if !gone.contains(&commit)
                         && tree.fits(&patch, &format!("{commit}^"))?
                         && !tree.fits(&patch, &commit)?
@@ -226,14 +235,18 @@ impl Job {
     }
 }
 
-/// The commits of this range that came from jobs, oldest first, with their job.
-fn landed(tree: &Tree, range: &str) -> Result<Vec<(String, String)>> {
-    let who = "--format=%H %(trailers:key=Spool-Job,valueonly,separator=%x20)";
+/// The commits of this range that came from jobs, oldest first, with their job and its
+/// mark. Those of an older version have none.
+fn landed(tree: &Tree, range: &str) -> Result<Vec<(String, String, String)>> {
+    let who = "--format=%H %(trailers:key=Spool-Job,valueonly,separator=%x2C) \
+               %(trailers:key=Spool-Change,valueonly,separator=%x2C)";
     let log = tree.text(&["log", "--reverse", "--grep=^Spool-Job: ", who, range])?;
-    let rows = log.lines().filter_map(|row| row.split_once(' '));
-    Ok(rows
-        .map(|(commit, id)| (commit.to_owned(), id.to_owned()))
-        .collect())
+    let rows = log.lines().filter_map(|row| {
+        let (commit, rest) = row.split_once(' ')?;
+        let (id, mark) = rest.split_once(' ').unwrap_or((rest, ""));
+        Some((commit.to_owned(), id.to_owned(), mark.to_owned()))
+    });
+    Ok(rows.collect())
 }
 
 fn plan(repo: &Path, base: &str, jobs: &[Job], left_out: Vec<Value>) -> Result<Value> {
@@ -334,9 +347,12 @@ fn land(
 ) -> Result<Value> {
     let lost = tree.take(base)?;
     let gone = tree.left_out("HEAD")?;
-    let mut known = BTreeMap::from_iter(landed(tree, "HEAD")?);
+    let known = landed(tree, "HEAD")?.into_iter();
+    let mut known: BTreeMap<_, _> = known
+        .map(|(commit, id, mark)| (commit, (id, mark)))
+        .collect();
     for commit in lost {
-        let id = known.remove(&commit).unwrap_or(commit);
+        let id = known.remove(&commit).map_or(commit, |(id, _)| id);
         if jobs.iter().all(|job| job.entry.id != id) {
             left_out.push(json!({"id":id,"reason":"does not fit your newest commits any more"}));
         }
@@ -346,7 +362,9 @@ fn land(
         "already_there":[],"left_out":left_out,"left_out_by_checks":[],"left_out_by_conflict":[]});
     for (n, job) in jobs.iter().enumerate() {
         let id = &job.entry.id;
-        let (list, row) = if known.values().any(|there| there == id) {
+        // Without a mark only a try can tell whether it was this job.
+        let this = (id.clone(), job.mark()?);
+        let (list, row) = if known.values().any(|there| *there == this) {
             ("already_there", json!(id))
         } else {
             eprintln!("Landing {id}, {} of {}", n + 1, jobs.len());
