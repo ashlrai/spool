@@ -351,7 +351,11 @@ def permit(uid, preview=None):
     report, modern = inventory(included_only=True)
     if alias:
         uid = newest(report, uid)
-    require(eligible(report, uid, preview))
+    require(
+        eligible(report, uid, preview),
+        "Devin does not list this model as free on this account; "
+        "run python3 -I -S devin_inventory.py to see available models",
+    )
     return uid, modern
 
 

@@ -1031,6 +1031,16 @@ class DevinCommandTests(unittest.TestCase):
             [["--help"], ["auth", "status", "--process-model", "in-process"]],
         )
 
+    def test_permit_says_when_a_model_is_not_listed_as_free(self):
+        self.catalog = payload(family("swe", model(HIGH, "Low cost"), model(MAX)))
+        with self.assertRaises(ValueError) as stopped:
+            devin.permit(HIGH)
+        self.assertEqual(
+            str(stopped.exception),
+            "Devin does not list this model as free on this account; "
+            "run python3 -I -S devin_inventory.py to see available models",
+        )
+
     def test_worker_checks_the_model_and_tier_again_before_every_dispatch(self):
         args = self.included_args()
         self.assertEqual(args.devin_workspace, self.workspace)
