@@ -387,6 +387,7 @@ What only you can change is also in [your inbox](inbox.md), with a button for ea
 | `blocked` with `waiting_for_capacity` | Every plan that could take it is used up | `spool usage` says when one starts over. Then it is the same as for `paused` |
 | `blocked` with `disk_full` | The computers that could take it have no space left | [See what takes the space](storage.md). It goes on by itself once there is room |
 | `blocked` with `signed_out` | An agent that could take it is signed out | Sign in to it there, then run `spool access --refresh`. A running queue also finds out by itself, after about ten minutes |
+| `paused` with `signed_out` | It found out that its agent is signed out. The refused call takes nothing from its budget | The same |
 | `paused` | It waits for capacity | With `--for-seconds` it goes on by itself. Otherwise start `queue work` again later |
 | `paused` with `requires_original_mode` | It began in a shift that had other permissions | Start `queue work` with those. `spool queue status ID` names them. `--learn` makes no difference |
 | `failed` | No attempt passed the check, or the budget is used up | Read `spool trace q-ID`. [Say what should change](#send-a-patch-back), or add it again with a larger budget |
