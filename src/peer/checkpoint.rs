@@ -4,10 +4,12 @@
 //! and chat state, and any other `.spool` path stay out. Unknown names inside
 //! an allowlisted folder refuse the export rather than travel with it.
 //!
-//! A standby takes it only into a factory without jobs, and as a whole: they all appear
-//! at once, after everything they rely on is there.
+//! A standby takes it into a factory without jobs as a whole: they all appear at once, after
+//! everything they rely on is there. Into the factory that it once came from, and into one
+//! that took an earlier one, only what changed on the other side since.
+use super::common::{self, Common};
 use crate::{
-    queue::{Entry, Queue},
+    queue::Queue,
     store::{self, Ledger},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -43,7 +45,9 @@ const RUN_SKIP: &[&str] = &["lock", "steps", "hands.jsonl", "hands.png"];
 /// Lists of the plans that are still open. Each computer makes its own from the plans.
 const PLAN_LISTS: &[&str] = &["open", "open-v2", "open-v2.next"];
 /// Where `spool queue discover` keeps what each of its campaigns may do.
-const CAMPAIGNS: &str = "discovery";
+pub(super) const CAMPAIGNS: &str = "discovery";
+/// Where a factory keeps what it took from another one last.
+const COMMON: &str = "common.json";
 /// How the names of files begin that are not finished yet. A crash can leave one behind.
 const UNFINISHED: &str = ".tmp";
 
@@ -51,6 +55,12 @@ const UNFINISHED: &str = ".tmp";
 #[serde(deny_unknown_fields)]
 pub struct Checkpoint {
     pub version: u8,
+    /// By the clock of this computer.
+    #[serde(default)]
+    pub made_at: u64,
+    /// What the other computer has too, as far as this one knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub common: Option<Common>,
     pub paused: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capacity: Option<Value>,
@@ -85,6 +95,17 @@ pub struct Named {
     pub body: Value,
 }
 
+impl Checkpoint {
+    /// Each folder of the queue whose files are taken as they are.
+    pub fn named(&self) -> [(&'static str, &Vec<Named>); 3] {
+        [
+            ("plans", &self.plans),
+            ("registered", &self.registered),
+            (CAMPAIGNS, &self.campaigns),
+        ]
+    }
+}
+
 pub fn export(state: &Path) -> Result<Value> {
     Ok(serde_json::to_value(collect(state)?)?)
 }
@@ -100,11 +121,12 @@ pub fn read_file(path: &Path) -> Result<Value> {
     Ok(serde_json::to_value(parse(&bytes)?)?)
 }
 
-/// Put a checkpoint into a factory that has no jobs, or back into the one it came from.
-/// After an error the same checkpoint can be tried again.
+/// Put a checkpoint into a factory that has no jobs, or bring two together that went on
+/// from the same one. After an error the same checkpoint can be tried again.
 pub fn restore(state: &Path, file: &Path) -> Result<Value> {
     let bytes = fs::read(file).with_context(|| format!("read {}", file.display()))?;
     let checkpoint = parse(&bytes)?;
+    let marks = Common::of(&checkpoint)?;
     let spent: Option<Ledger> = checkpoint
         .capacity
         .clone()
@@ -115,108 +137,135 @@ pub fn restore(state: &Path, file: &Path) -> Result<Value> {
     let root = state_root(state)?;
     let dir = root.join("queue");
     inspect(&root, &dir)?;
-    let queue = Queue::new(&root);
     fs::create_dir_all(&dir)?;
     // No shift begins as long as this is held.
     let shift = store::lock_file(&dir.join("worker.lock"))?;
     let nobody_works = shift.try_lock().is_ok();
     // Whoever adds a job waits until the ones from the checkpoint are there.
-    let _alone = queue.edit()?;
+    let _alone = Queue::new(&root).edit()?;
     let jobs = dir.join("jobs");
-    let mut own = BTreeSet::new();
-    if exists_dir(&root, &jobs)? {
-        own.extend(names(&root, &jobs)?);
-    }
-    let both = || checkpoint.jobs.iter().filter(|job| own.contains(&job.id));
-    ensure!(
-        own.is_empty() || both().next().is_some(),
-        "this factory has jobs of its own, and none of this checkpoint. Restore it into a \
-         new one"
-    );
-    ensure!(
-        own.is_empty() || nobody_works,
-        "a shift works here and could be at the same jobs. End it with `spool queue stop`"
-    );
-    for job in both() {
-        let here = job_files(&root, &jobs.join(&job.id))?;
+    let ours = collect(&root)?;
+    let alone = ours.jobs.is_empty();
+    let before = common_of(&root)?;
+    let known: Vec<&Common> = checkpoint.common.iter().chain(&before).collect();
+    if let Some(before) = &before {
         ensure!(
-            follows(&here, &job.files).unwrap_or(false),
-            "{} has changed here since, or is another job. Restore this checkpoint into a new \
-             factory",
-            job.id
+            before.made_at <= checkpoint.made_at,
+            "this checkpoint is older than the one that was restored here last"
         );
     }
+    if !alone {
+        let shared = |job: &Job| {
+            let key = format!("jobs/{}", job.id);
+            known.iter().any(|c| c.marks.contains_key(&key))
+        };
+        ensure!(
+            ours.jobs.iter().any(shared),
+            "this factory has jobs of its own, and none that it shares with this checkpoint. \
+             Restore it into a new one"
+        );
+        ensure!(
+            nobody_works,
+            "a shift works here and could be at the same jobs. End it with `spool queue stop`"
+        );
+    }
+    let choice = common::choose(&ours, &checkpoint, &known)?;
+    let taken = |job: &&Job| choice.taken.contains(&format!("jobs/{}", job.id));
+    let mine = |id: &str| ours.jobs.iter().any(|job| job.id == id);
+
     let stage = tempfile::tempdir_in(&dir)?;
     let staged = stage.path().join("jobs");
     fs::create_dir(&staged)?;
-    for job in &checkpoint.jobs {
+    let mut beside = BTreeMap::new();
+    let mut runs = BTreeSet::new();
+    for job in checkpoint.jobs.iter().filter(taken) {
         fs::create_dir(staged.join(&job.id))?;
         for (name, text) in &job.files {
             fresh(&staged.join(&job.id).join(name), text)?;
         }
-    }
-    let mut beside = BTreeMap::new();
-    for run in &checkpoint.runs {
+        let id = run_of(&job.files);
+        let Some(run) = checkpoint
+            .runs
+            .iter()
+            .find(|run| Some(&run.id) == id.as_ref())
+        else {
+            continue;
+        };
         for (name, text) in &run.files {
             let path = root.join("runs").join(&run.id).join(name);
-            beside.insert(path, text.clone());
+            beside.insert(path, (text.clone(), mine(&job.id)));
         }
+        runs.insert(&run.id);
     }
-    for (folder, plans) in [
-        ("plans", &checkpoint.plans),
-        ("registered", &checkpoint.registered),
-        (CAMPAIGNS, &checkpoint.campaigns),
-    ] {
+    for (folder, plans) in checkpoint.named() {
         for plan in plans {
-            let path = dir.join(folder).join(format!("{}.json", plan.id));
-            beside.insert(path, serde_json::to_string_pretty(&plan.body)?);
+            if choice.taken.contains(&format!("{folder}/{}", plan.id)) {
+                let path = dir.join(folder).join(format!("{}.json", plan.id));
+                let text = serde_json::to_string_pretty(&plan.body)?;
+                beside.insert(path, (text, true));
+            }
         }
     }
-    // A restore that was cut off can have left some of them. Nothing else may be there.
+    // A restore that was cut off can have left some of them.
     let mut missing = Vec::new();
-    for (path, text) in &beside {
+    for (path, (text, known)) in &beside {
         match inspect(&root, path)? {
-            None => missing.push((path, text)),
             Some(_) if read_text(&root, path)? == *text => {}
-            // Its job is the same one and has come further. A campaign never changes.
-            Some(_) if !own.is_empty() && !path.starts_with(dir.join(CAMPAIGNS)) => {
-                missing.push((path, text))
-            }
-            Some(_) => bail!(
+            Some(_) if !known => bail!(
                 "this factory has another {}",
                 path.strip_prefix(&root).unwrap_or(path).display()
             ),
+            _ => missing.push((path, text)),
         }
     }
     if let Some(mut spent) = spent {
+        // Whoever has the job has its open call too. Any other call stays where it is.
+        let kept = |run: &String| !runs.contains(run);
+        let kept_here: BTreeSet<_> = ours
+            .runs
+            .iter()
+            .map(|run| &run.id)
+            .filter(|id| kept(id))
+            .collect();
         store::change(&root, |here| {
             // What a person chose on this computer stays.
             spent.off.extend(here.off.iter().cloned());
             spent.uses.append(&mut here.uses.clone());
-            // A call that runs here for something else keeps its place.
-            for (run, call) in &here.pending {
-                if !checkpoint.runs.iter().any(|known| known.id == *run) {
-                    spent.pending.insert(run.clone(), call.clone());
+            if !alone {
+                for (group, units) in &here.spent {
+                    let both = choice.spent.get(group).copied().unwrap_or(0);
+                    *spent.spent.entry(group.clone()).or_default() += units.saturating_sub(both);
                 }
+                spent.pending.retain(|run, _| !kept_here.contains(run));
+                let open = here.pending.iter().filter(|(run, _)| kept(run));
+                spent
+                    .pending
+                    .extend(open.map(|(run, call)| (run.clone(), call.clone())));
+            } else {
+                ensure!(
+                    here.spent.is_empty() && here.pending.is_empty()
+                        || serde_json::to_value(&*here)? == serde_json::to_value(&spent)?,
+                    "this factory has already counted calls of its own"
+                );
             }
-            let counted = |group: &String| spent.spent.get(group).copied().unwrap_or(0);
-            let mut spending = here.spent.iter();
-            ensure!(
-                here.spent.is_empty() && here.pending.is_empty()
-                    || serde_json::to_value(&*here)? == serde_json::to_value(&spent)?
-                    || !own.is_empty() && spending.all(|(group, units)| *units <= counted(group)),
-                "this factory has already counted calls of its own"
-            );
             *here = spent;
             Ok(())
         })?;
     }
+    // From here on the same checkpoint counts nothing twice. What was in common before still
+    // tells which jobs to take, until all of them are here.
+    let halfway = Common {
+        made_at: marks.made_at,
+        marks: before.unwrap_or_default().marks,
+        spent: marks.spent.clone(),
+    };
+    store::save(&dir.join(COMMON), &halfway)?;
     for (path, text) in missing {
         place(path, text)?;
     }
     // Whoever reads a run locks it first, and `queue patch` does not make that file.
-    for run in &checkpoint.runs {
-        store::lock_file(&root.join("runs").join(&run.id).join("lock"))?;
+    for run in &runs {
+        store::lock_file(&root.join("runs").join(run).join("lock"))?;
     }
     // A plan that has not begun relies on this folder, and has nothing in it yet.
     fs::create_dir_all(dir.join("plans"))?;
@@ -226,41 +275,29 @@ pub fn restore(state: &Path, file: &Path) -> Result<Value> {
     // The next shift makes the list of open jobs anew. The one in the checkpoint can be a
     // moment older than the jobs, and one that is missing there would never be done.
     gone(fs::remove_dir_all(dir.join("active")))?;
-    if own.is_empty() {
+    if alone {
         gone(fs::remove_dir(&jobs))?;
         store::sync_directory(&staged)?;
         store::rename(&staged, &jobs)?;
     } else {
-        for job in &checkpoint.jobs {
+        for job in checkpoint.jobs.iter().filter(taken) {
             let path = jobs.join(&job.id);
-            if own.contains(&job.id) {
+            if mine(&job.id) {
                 store::rename(&path, &stage.path().join(format!("before-{}", job.id)))?;
             }
             store::rename(&staged.join(&job.id), &path)?;
         }
         store::sync_directory(&jobs)?;
     }
-    store::sync_directory(&dir)?;
+    store::save(&dir.join(COMMON), &marks)?;
     Ok(json!({
         "version": VERSION,
         "status": "restored",
-        "jobs": checkpoint.jobs.len(),
-        "runs": checkpoint.runs.len(),
+        "jobs": checkpoint.jobs.iter().filter(taken).count(),
+        "runs": runs.len(),
+        "changed_on_both": choice.both,
         "paused": checkpoint.paused,
     }))
-}
-
-/// Whether a job is the same one as here and nothing happened to it here since. None if one of
-/// the two cannot be read.
-fn follows(here: &BTreeMap<String, String>, there: &BTreeMap<String, String>) -> Option<bool> {
-    let (here, there) = (here.get("receipt.json")?, there.get("receipt.json")?);
-    let (old, new): (Entry, Entry) = (
-        serde_json::from_str(here).ok()?,
-        serde_json::from_str(there).ok()?,
-    );
-    // Not the pool, which each computer has its own of.
-    let of = |job: &Entry| (job.identity.input_sha256.clone(), job.submitted_ns);
-    Some(here == there || of(&old) == of(&new) && !old.status.finished() && old.units <= new.units)
 }
 
 /// Writes a file that must not be there, also not under a name that only differs in case.
@@ -331,6 +368,8 @@ fn collect(state: &Path) -> Result<Checkpoint> {
 
     Ok(Checkpoint {
         version: VERSION,
+        made_at: store::now(),
+        common: common_of(&root)?,
         paused: paused(&root)?,
         capacity: capacity(&root)?,
         jobs,
@@ -392,6 +431,15 @@ fn state_root(state: &Path) -> Result<PathBuf> {
 fn paused(root: &Path) -> Result<bool> {
     let path = root.join("queue").join("paused");
     Ok(inspect(root, &path)?.is_some_and(|meta| meta.is_file()))
+}
+
+/// What was in the checkpoint that was restored here last.
+fn common_of(root: &Path) -> Result<Option<Common>> {
+    let path = root.join("queue").join(COMMON);
+    match inspect(root, &path)? {
+        Some(_) => Ok(Some(serde_json::from_value(read_json(root, &path)?)?)),
+        None => Ok(None),
+    }
 }
 
 fn capacity(root: &Path) -> Result<Option<Value>> {

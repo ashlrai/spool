@@ -173,9 +173,11 @@ spool queue work --all-in --live
 - What the laptop did after the file was written is not in it.
 
 Back at the laptop, do the same the other way round: end the shift on the other computer,
-write a checkpoint there, and restore it on the laptop. It takes what was done there and
-keeps jobs that came to it meanwhile. If something happened to one of the same jobs on the
-laptop too, it takes nothing and names that job.
+write a checkpoint there, and restore it on the laptop. Of each job it takes what changed on
+the other side, and what came to the laptop meanwhile stays. If both did the same job, the
+one that passed stays, and `changed_on_both` names it. Every call counts, wherever it was
+made. You can go on like this, back and forth, and also bring a standby up to date again
+while the laptop still works.
 
 Start only one of the two, or both do the same jobs. While they share the work,
 `spool lease status` says who may write. A blip does not move that lease.
