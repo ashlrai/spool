@@ -318,6 +318,19 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         steps.close()
         self.assertEqual([line["target"] for line in lines if line.get("undone")], ["sum.py"])
 
+    def test_a_long_reply_is_not_an_unfinished_turn(self):
+        def reply(text, failed=False):
+            event = dict(type="result", subtype="success", is_error=failed, result=text)
+            return stream_reply("claude", io.BytesIO(json.dumps(event).encode()))
+
+        with patch.dict(os.environ, LC_SPOOL_TRACE="0"), patch("worker.LIMIT", 4):
+            self.assertEqual(reply("Done"), ("Done", None))
+            with self.assertRaises(Refusal) as stopped:
+                reply("café")
+            self.assertEqual(str(stopped.exception), "the agent's reply exceeded 4 bytes. Ask for a shorter reply")
+            with self.assertRaisesRegex(Refusal, "the agent did not finish"):
+                reply("café", failed=True)
+
     def test_a_stream_reply_needs_only_one_token_total(self):
         usage = dict(input_tokens=1, cache_creation_input_tokens=1, cache_read_input_tokens=3, output_tokens=2)
         models = {f"m{n}": usage for n in range(100)}

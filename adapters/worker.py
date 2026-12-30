@@ -1913,7 +1913,8 @@ def stream_reply(provider, output, reading=None):
         error, until, model = claude_error(decode(line) for line in output if looks_like_json(line))
         if error == "rate_limit":
             raise QuotaPaused(until, model)
-    require(finished and len((said or "").encode(errors="replace")) <= LIMIT, "the agent did not finish")
+    require(finished, "the agent did not finish")
+    require(len((said or "").encode(errors="replace")) <= LIMIT, f"the agent's reply exceeded {LIMIT} bytes. Ask for a shorter reply")
     return said or "", steps.tokens()
 
 
