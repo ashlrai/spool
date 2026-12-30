@@ -1557,10 +1557,16 @@ fn answer(top: &Path, heard: &Receiver<Heard>) -> Result<()> {
             memory: &memory,
         };
         say(&json!({"missing":source.missing(&work.contents())?}));
-        match heard.recv() {
-            Ok(Heard::Pack(pack)) if pack.is_empty() => {}
-            Ok(Heard::Pack(pack)) => source.unpack(&pack)?,
-            _ => return Ok(()),
+        let pack = loop {
+            match heard.recv() {
+                // A sign of life, while it packs.
+                Ok(Heard::Line(Value::Null)) => {}
+                Ok(Heard::Pack(pack)) => break pack,
+                _ => return Ok(()),
+            }
+        };
+        if !pack.is_empty() {
+            source.unpack(&pack)?;
         }
         if let Some(mut proof) = work.proof {
             // So everything that the tests start ends with them.

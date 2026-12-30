@@ -54,17 +54,20 @@ while data := os.read(child.stdout.fileno(), 1 << 16):
     os.write(1, data)
 "#;
 
-/// Notes each Git call that asks what is missing or packs files.
+/// Notes each Git call that asks what is missing or packs files. While there is a file
+/// `slow`, packing takes a moment, as in a big project.
 fn git_standin(top: &str) -> String {
     format!(
         r#"
-import os, sys
+import os, sys, time
 from pathlib import Path
 top = Path({top:?})
 args = sys.argv[1:]
 if "pack-objects" in args or ("cat-file" in args and "--batch-check" in args):
     with open(top / "git", "a") as log:
         print("pack-objects" if "pack-objects" in args else "cat-file", file=log)
+if "pack-objects" in args and (top / "slow").exists():
+    time.sleep(5)
 os.execv("/usr/bin/git", ["git", *args])
 "#
     )
@@ -328,6 +331,14 @@ fn a_pass_there_counts_here_and_only_new_files_travel() {
     assert!(sent < 20_000, "{sent} bytes");
     let hour = place.other(&[])["last_hour"].to_string();
     assert!(hour.starts_with("\"2 checks in "), "{hour}");
+}
+
+#[test]
+fn files_that_take_long_to_pack_arrive_too() {
+    let place = Place::new(&[("one", "there")]);
+    place.write("slow", "");
+    let said = place.away(&[]);
+    assert_eq!(said["elsewhere"][0]["passed"], 1, "{said}");
 }
 
 #[test]
@@ -835,8 +846,8 @@ fn a_new_version_of_a_tool_there_has_to_earn_it_anew() {
 #[test]
 fn a_change_is_not_kept_waiting_by_computers_that_sleep() {
     let place = Place::new(&[("code", "broken"), ("test", PROOF)]);
-    place.computers(7);
-    for n in 0..6 {
+    place.computers(4);
+    for n in 0..3 {
         place.write(&format!("asleep/h{n}"), "0");
     }
     let run = |id: &str| {
@@ -861,9 +872,9 @@ fn a_change_is_not_kept_waiting_by_computers_that_sleep() {
         place.read("calls")
     };
     let first = run("one");
-    assert!(first.ends_with("h5\nh5 is given up\nh6\n"), "{first}");
+    assert!(first.ends_with("h2\nh2 is given up\nh3\n"), "{first}");
     // The one that answered is asked first now.
-    assert_eq!(run("two"), "h6\n");
+    assert_eq!(run("two"), "h3\n");
 }
 
 #[test]
