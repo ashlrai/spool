@@ -178,6 +178,12 @@ fn end(slot: &Slot, deadline: Instant) -> Option<i32> {
             return status.code();
         }
         if Instant::now() >= deadline {
+            // What it started can hang as well, and would stay behind.
+            #[cfg(unix)]
+            // SAFETY: nobody has waited for the child yet, so its number is still its own.
+            unsafe {
+                libc::killpg(child.id() as libc::pid_t, libc::SIGKILL)
+            };
             let _ = child.kill();
             return child.wait().ok()?.code();
         }
@@ -307,7 +313,14 @@ fn start(
             argv.push(format!("/bin/sh -c 'linger=600; {hold}'"));
             transport::holder(&argv, &transport::SSH_ENV.map(String::from)).ok()?
         }
-        None => transport::holder(&["/bin/sh".into(), "-c".into(), hold], &[]).ok()?,
+        None => {
+            let argv = ["/bin/sh".into(), "-c".into(), hold];
+            #[allow(unused_mut, reason = "only Unix has groups")]
+            let mut command = transport::holder(&argv, &[]).ok()?;
+            #[cfg(unix)]
+            std::os::unix::process::CommandExt::process_group(&mut command, 0);
+            command
+        }
     };
     let stdout = {
         // Drop sets the flag before it takes this lock, so a child is either

@@ -52,9 +52,11 @@ A change lands only if all of this is true, in this order:
 1. **It touches only open files,** in up to 300 lines and 8 files. What the same person landed
    in the last 14 days counts with it.
 2. **A program finds nothing in it that reaches further:** no new address, no new command on a
-   page, no HTML, no style that loads or hides something, no code that names a program, a file
-   or the network, no character that looks like another one, no sentence to the agents that
-   read it. No test is changed or taken away, and new code brings a test.
+   page, no HTML, no code that names a program, a file or the network, no character that looks
+   like another one, no sentence to the agents that read it. New links lead to files of the
+   project, and a style changes only colors, letters and spacing. No test is changed or taken
+   away, nothing comes between those that are there except whole new ones, and new code brings
+   one.
 3. **The checks of your project passed** for exactly this commit. GitHub holds back the first
    ones of a new contributor. Spool lets them run once the two points above are clear.
 4. **Agents of two makers say that it belongs there.** Neither has a tool or hears of the other,
@@ -71,7 +73,8 @@ is added to it. No button there merges. Its author hears that somebody of the pr
 it, and why.
 
 A request also waits for you if no two makers could read it for a day, or if no check of your
-project ran with it. What only fails a check or conflicts waits for its author, who is told once.
+project ran with it, or if Spool could not finish it for an hour, for example because GitHub
+wants a review first. What only fails a check or conflicts waits for its author, who is told once.
 
 In a day, agents read up to four changes of one person and up to 40 of all. A stranger pays
 nothing for sending one, and you do for reading it.

@@ -14,8 +14,10 @@ from datetime import datetime
 from decimal import Decimal
 from fractions import Fraction
 from functools import lru_cache
+from io import BytesIO
 import json
 import os
+from os import pathsep
 import re
 import shutil
 import signal
@@ -100,10 +102,12 @@ def decode(raw):
 def remaining_bps(value, *, fraction=False):
     # Avoid binary floats and rounded subtraction near a basis-point boundary.
     require(type(value) in (int, Decimal))
-    number = Decimal(value)
-    require(0 <= number <= (1 if fraction else 100))
-    require(abs(number.as_tuple().exponent) <= 128)
-    exact = Fraction(number)
+    require(0 <= value <= (1 if fraction else 100))
+    if type(value) is int:
+        exact = value
+    else:
+        require(abs(value.as_tuple().exponent) <= 128)
+        exact = Fraction(value)
     return int(exact * 10000 if fraction else 10000 - exact * 100)
 
 
@@ -129,7 +133,7 @@ def reset_seconds(text):
 
 def require_codex_access(record):
     # A non-empty time window does not override a provider-side block.
-    require(isinstance(record, dict))
+    require(isinstance(record, dict) and "error" not in record)
     for flag in ("spendControlReached", "disabled", "permissionDenied"):
         require(record.get(flag) is None or record[flag] is False)
     for flag in ("hasPermission", "enabled"):
@@ -152,7 +156,6 @@ def require_codex_reason(data, views, readings):
 def codex_limits(data, limit_id):
     require("error" not in data)
     result = data.get("result", data)
-    require(isinstance(result, dict) and "error" not in result)
     require_codex_access(result)
     default = result.get("rateLimits")
     buckets = result.get("rateLimitsByLimitId")
@@ -459,6 +462,8 @@ def read_codex(child, *, want_models=True):
                 require(len(found) < 800)
                 model = row["model"]
                 effort = row["defaultReasoningEffort"]
+                default = row.get("isDefault", False)
+                require(type(default) is bool)
                 require(isinstance(model, str) and model != "default" and _MODEL.fullmatch(model))
                 # Ultra is max with helpers, and Spool's worker lets Codex start none.
                 # Persistent works on for hours. A new model with only those is left out,
@@ -487,7 +492,7 @@ def read_codex(child, *, want_models=True):
                 uses["faster"] = not fast and any(tier["id"] == "priority" for tier in row.get("serviceTiers") or ())
                 require(model not in found)
                 found[model] = uses
-                if row.get("isDefault") is True:
+                if default:
                     require("default" not in found)
                     found["default"] = uses
             require("default" in found)
@@ -507,7 +512,7 @@ def spawn(command, cwd, env, *, pipe=False):
     )
 
 
-_AGY_MODEL = re.compile(r"(?m)^[ \t]*(gemini-[a-z0-9-]{1,80})[ \t]+\S")
+_AGY_MODEL = re.compile(r"[ \t]*(gemini-[a-z0-9-]{1,80})[ \t]+\S")
 _MODEL_ROWS = 2000
 
 
@@ -534,22 +539,14 @@ def agy_models(binary, cwd, env, timeout=10):
         timer.join()
         stop(child)
     models = {}
-    place = 0
-    start = 0
-    while start < len(said):
-        end = said.find(b"\n", start)
-        if end < 0:
-            end = len(said)
-        line = said[start:end].decode(errors="replace")
-        start = end + 1
-        match = next(_AGY_MODEL.finditer(line), None)
+    for line in BytesIO(said):
+        match = _AGY_MODEL.match(line.decode(errors="replace"))
         if match is None:
             continue
         name = match.group(1)
         if "orchestrator" in name or name in models:
             continue
-        models[name] = {"model": name, "place": place}
-        place += 1
+        models[name] = {"model": name, "place": len(models)}
         if len(models) == _MODEL_ROWS:
             break
     return models
@@ -611,6 +608,10 @@ def fetch(provider, timeout, *, want_models=True):
     if not env["PATH"]:
         not_started(provider)
     # Keep shell launchers on Windows and relative PATH entries out of the trusted command path.
+    env["PATH"] = pathsep.join(
+        entry for entry in env["PATH"].split(pathsep)
+        if os.path.isabs(entry) and (not WINDOWS or os.path.splitdrive(entry)[0])
+    )
     binary = shutil.which(command[0] + (".exe" if WINDOWS else ""), path=env["PATH"])
     if binary is None:
         not_started(provider)
@@ -695,7 +696,10 @@ def main():
     parser.add_argument("--limit-id", action="append", help="select a Codex rate limit bucket")
     parser.add_argument("--require-complete", action="store_true",
                         help="map all Codex windows and require same-bucket views to agree on them")
-    parser.add_argument("--group", action="append", help="exact model group for agy usage")
+    parser.add_argument("--group", action="append",
+                        help="agy --map requires the exact name of an enabled group. "
+                             "Use --inventory instead of --group and --map to check group "
+                             "names and quotas")
     parser.add_argument("--fetch", action="store_true", help="contact Codex, agy or Muse Code for usage")
     parser.add_argument("--timeout", type=int, help="fetch deadline in seconds (1-30, default 30)")
     args = parser.parse_args()

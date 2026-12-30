@@ -4,6 +4,7 @@ import contextlib
 from datetime import datetime, timezone
 import io
 import json
+from os import pathsep
 from pathlib import Path
 import shlex
 import subprocess
@@ -225,9 +226,10 @@ if asked:
         self.fake_cli("codex", answer % (report, {"id": 3, "error": {"message": PRIVATE}}))
         self.env["SPOOL_MODELS"] = "1"
         self.check(*args, short=4500)
-        # Unsafe names or duplicate models invalidate the list without losing the limits.
+        # Invalid model data drops the list without losing the limits.
         valid = row("gpt-6.3-astra", True)
         for bad in (
+            row("gpt-6.2-sol", "true"),
             dict(valid, isDefault=False, defaultServiceTier=None),
             dict(valid, model="--config=" + PRIVATE),
             dict(valid, defaultReasoningEffort="medium\n" + PRIVATE),
@@ -507,6 +509,12 @@ print(json.dumps(%r))
                "on standard input without --fetch.")
         for args in (CLAUDE, GOOGLE):
             self.assertEqual(self.reject(PRIVATE, *args, "--fetch", why=why), 1)
+
+    def test_fetch_passes_only_absolute_path_entries_to_the_cli(self):
+        # The fake CLI checks that PATH contains only its own directory.
+        home = self.fake_cli("agy", f"print(json.dumps({agy()!r}))")
+        self.env["PATH"] = pathsep.join((str(home), "", ".", "bin"))
+        self.check(PRIVATE, *AGY, "--fetch", short=9876)
 
     def test_posix_fetch_never_launches_a_cli_from_a_relative_path(self):
         env = dict(HOME="home", PATH=".")
@@ -1056,6 +1064,8 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         healthy = {"limitId": "codex", "primary": primary}
         for change in (
             {"ordinaryUsageAllowed": False},
+            {"error": PRIVATE},
+            {"primary": dict(primary, error=PRIVATE)},
             {"primary": dict(primary, spendControlReached=True)},
             {"primary": dict(primary, resetsAt=0)},
             {"primary": dict(primary, resetsAt=RESET * 1000)},
@@ -1136,6 +1146,13 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         data["command"]["name"] = "chat"
         self.reject(data, *AGY)
 
+    def test_agy_help_says_how_to_find_an_enabled_group(self):
+        result = self.invoke({}, *AGY, "--fetch", "--help")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        help_text = b" ".join(result.stdout.split())
+        self.assertIn(b"agy --map requires the exact name of an enabled group", help_text)
+        self.assertIn(b"Use --inventory instead of --group and --map", help_text)
+
     def test_an_absent_agy_group_says_how_to_list_exact_names(self):
         self.reject(
             agy(), "agy", "--group", "No Such Group", "--map", "5h=short", why=NO_GROUP
@@ -1195,6 +1212,17 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         data["command"]["data"]["groups"] = data["command"]["data"]["groups"][-1:]
         with self.assertRaises(ValueError):
             usage.agy_limits(data, None)
+
+    def test_agy_inventory_converts_only_decimal_balances_to_fractions(self):
+        data = agy()
+        groups = data["command"]["data"]["groups"]
+        groups.extend(dict(groups[0], name=f"Group {i}") for i in range(30))
+        data = usage.decode(json.dumps(data).encode())
+        with _DIRECT, patch.object(usage, "Fraction", wraps=usage.Fraction) as convert:
+            rows = usage.agy_inventory(data, RESET - 60)["groups"]
+        self.assertEqual(convert.call_count, 2)
+        self.assertEqual([row["5h"]["remaining_bps"] for row in rows], [10000, 9876] + [10000] * 30)
+        self.assertEqual(rows[1]["weekly"]["remaining_bps"], 100)
 
     def test_agy_inventory_reuses_compiled_group_pattern(self):
         data = agy()

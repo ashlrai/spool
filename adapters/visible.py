@@ -113,13 +113,12 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
         if (hit !== el) continue;
         let name = match[1];
         // On a lower line, an amount outside the label's column belongs to another label.
-        if (!name && prior &&
-            r.top >= prior.rect.top - 4 && r.top <= prior.rect.bottom + 32 &&
+        if (!name && r.top >= prior.rect.top - 4 && r.top <= prior.rect.bottom + 32 &&
             (r.top + r.height/2 < prior.rect.bottom ||
              (r.left < prior.rect.right && r.right > prior.rect.left)) &&
             document.elementFromPoint(prior.rect.left + prior.rect.width/2,
                 prior.rect.top + prior.rect.height/2) === prior.el) name = prior.text;
-        if (name && namePattern.test(name) && match[2].length <= 40) rows.push([name, match[2]]);
+        if (name) rows.push([name, match[2]]);
         if (rows.length > 32) return '';
     }
     return focused() ? JSON.stringify(rows) : '';
@@ -170,11 +169,13 @@ _TABLE = r"""
     const table = tables[0];
     if (table.closest('form,[aria-busy="true"]') ||
         table.querySelector('form,input,textarea,select,[contenteditable],table,iframe,[aria-busy="true"],[role="progressbar"]')) return '';
+    const bodies = Array.from(table.tBodies);
+    if (bodies.reduce((n, body) => n + body.rows.length, 0) > 32) return '';
     var accountControls;
     ACCOUNT_CHECK
     if (accountControls === undefined &&
         document.querySelectorAll('[aria-label*="pagination" i],a[rel="next"],a[rel="prev"]').length) return '';
-    for (const body of Array.from(table.tBodies)) {
+    for (const body of bodies) {
         for (const tr of Array.from(body.rows)) {
             // A partial table cannot prove which grant is first or depleted.
             const index = tr.getAttribute('aria-rowindex');
@@ -182,7 +183,6 @@ _TABLE = r"""
             const cells = Array.from(tr.cells);
             if (cells.length !== expected.length || !cells.every(plain)) return '';
             rows.push(cells.map(text));
-            if (rows.length > 32) return '';
         }
     }
     const total = table.getAttribute('aria-rowcount');
@@ -217,16 +217,21 @@ _METERS = r"""
             .some(h => text(h) === 'Usage' && h.closest('[role="dialog"]') === d && visible(h)) && visible(d));
     if (dialogs.length !== 1) return '';
     const dialog = dialogs[0];
-    if (dialog.closest('[aria-busy="true"]') || dialog.querySelector('[aria-busy="true"]')) return '';
+    if (dialog.closest('form,[aria-busy="true"]') || dialog.querySelector('[aria-busy="true"]')) return '';
+    const shared = new Set();
     for (const meter of Array.from(dialog.querySelectorAll('div[role="meter"]'))) {
-        if (meter.closest('[role="dialog"]') !== dialog || !visible(meter)) continue;
+        if (meter.closest('form,[role="dialog"]') !== dialog || !visible(meter)) continue;
         const percent = clean(meter.getAttribute('aria-valuetext') || '');
         let p = meter;
         for (let depth = 0; depth < 5; depth++) {
             p = p.parentElement;
             // An element around two meters does not say whose name and reset it shows.
-            if (!p || p === dialog || p.querySelectorAll('div[role="meter"]').length !== 1 ||
-                p.querySelector('form,iframe,input,textarea,select,[contenteditable]')) break;
+            if (!p || p === dialog || shared.has(p)) break;
+            if (p.querySelectorAll('div[role="meter"]').length !== 1) {
+                shared.add(p);
+                break;
+            }
+            if (p.querySelector('form,iframe,input,textarea,select,[contenteditable]')) break;
             if (!visible(p)) continue;
             const lines = (p.innerText || '').split(/\r?\n/).map(clean);
             const names = lines.filter(line => labels.includes(line));
@@ -418,7 +423,7 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
     extra = []
     if account is not None:
         name = " ".join(account.split()) if isinstance(account, str) else ""
-        if not (0 < len(name) <= 128 and name.isprintable()):
+        if not (0 < len(name) <= 128 and account.isprintable()):
             raise ValueError("Invalid account name. Pass 1 to 128 printable characters.")
         extra.append(name)
     try:
@@ -448,7 +453,9 @@ def remaining(value, args):
         match = re.fullmatch(r"\$(0|[1-9][0-9]{0,11}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,3})(?:\.([0-9]{2}))?", value)
         require(match)
         cents = int(match[1].replace(",", "")) * 100 + int(match[2] or 0)
-        require(cents <= args.limit_cents)
+        if cents > args.limit_cents:
+            raise _Problem("The visible balance exceeds --limit-cents. Check the account and "
+                           "label, verify the original grant amount in cents, and retry.")
         return cents * 10000 // args.limit_cents
     match = re.fullmatch(r"(0|[1-9][0-9]{0,2})(\.[0-9]{1,9})?%(?: (used|remaining))?", value)
     require(match and match[3] in (None, "used" if args.percent_used else "remaining"))
