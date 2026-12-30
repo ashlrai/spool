@@ -623,16 +623,23 @@ impl Ledger {
                     .find(|reset| reset.abs_diff(end) <= 300)
                     .unwrap_or(end)
             });
+        // A limit with something left is not what the provider meant. That may be the
+        // number of calls in a minute, so its week or month does not have to end first.
         let until = windows
             .into_iter()
             .map(|id| {
                 if self.unavailable.contains(id) && observed(pool, id) {
                     return fallback;
                 }
-                self.usage
+                let end = self
+                    .usage
                     .window_deadline(pool, id, at, 0)
                     .filter(|end| *end > at)
-                    .unwrap_or(fallback)
+                    .unwrap_or(fallback);
+                match self.usage.used_up(pool, id, key, at) {
+                    true => end,
+                    false => end.min(fallback),
+                }
             })
             .chain(pool.groups[group].expires_at.filter(|end| *end > at))
             .min();
@@ -2056,7 +2063,7 @@ mod tests {
     fn unknown_sibling_deadlines_do_not_displace_earlier_resets_or_prior_pauses() -> Result<()> {
         let p = two_window_pool();
         let mut l = Ledger::default();
-        l.usage.observe(&p, "week", 10_000, 604_900, 100, 100)?;
+        l.usage.observe(&p, "week", 0, 604_900, 100, 100)?;
         l.pause_group(&p, "primary", None, 100); // missing
         assert_eq!(l.paused_until("account", 100), Some(400));
         l.usage.observe(&p, "meter", 10_000, 900, 100, 100)?;
@@ -2085,6 +2092,22 @@ mod tests {
     }
 
     #[test]
+    fn a_refusal_without_a_time_waits_only_for_a_limit_that_is_used_up() -> Result<()> {
+        let p = two_window_pool();
+        // `alias` has only the week, which has five units and ends in seven days.
+        for (left, until) in [(10_000, 400), (7_000, 400), (100, 604_900), (0, 604_900)] {
+            let mut l = Ledger::default();
+            l.usage.observe(&p, "week", left, 604_900, 100, 100)?;
+            l.pause_group(&p, "alias", None, 100);
+            assert_eq!(l.paused_until("account", 100), Some(until), "{left}");
+            // A provider that names a time knows better.
+            l.pause_group(&p, "alias", Some(90_000), 100);
+            assert_eq!(l.paused_until("account", 100), Some(until.max(90_000)));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn earliest_future_deadline_can_be_a_group_expiry_or_a_rolling_release() -> Result<()> {
         let mut p = pool();
         p.windows.insert(
@@ -2098,7 +2121,7 @@ mod tests {
             "promo".into(),
             Window::Expires {
                 expires_at: 710,
-                limit: 2,
+                limit: 1,
             },
         );
         p.groups.get_mut("account").unwrap().windows = vec!["promo".into()];
