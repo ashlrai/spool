@@ -470,7 +470,11 @@ pub(crate) fn wall(at: u64) -> u64 {
     // Windows counts tenths of a microsecond, from 1601 on.
     const SECOND: u64 = 10_000_000;
     const START: u64 = 11_644_473_600;
-    let ticks = (at + START) * SECOND;
+    // A time that Windows cannot count stays as it is, as on other systems.
+    let ticks = at.checked_add(START).and_then(|at| at.checked_mul(SECOND));
+    let Some(ticks) = ticks else {
+        return at;
+    };
     let there = FILETIME {
         dwLowDateTime: ticks as u32,
         dwHighDateTime: (ticks >> 32) as u32,
@@ -481,7 +485,7 @@ pub(crate) fn wall(at: u64) -> u64 {
         return at;
     }
     let ticks = u64::from(here.dwHighDateTime) << 32 | u64::from(here.dwLowDateTime);
-    ticks / SECOND - START
+    (ticks / SECOND).saturating_sub(START)
 }
 
 fn span(seconds: u64) -> String {

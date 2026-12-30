@@ -34,7 +34,7 @@ const GROUPS: [(&str, &str); 9] = [
         "improve check prove news upkeep changelog experiment cycle community contribute receive",
     ),
     ("Keys and accounts", "vault account as"),
-    ("Computers", "compute storage peer"),
+    ("Computers", "compute storage peer lease"),
     ("For programs", "schema mcp observe bus"),
 ];
 
@@ -523,6 +523,12 @@ spool integrations
 spool integrations --refresh --fleet
 spool offers
 spool offers --refresh
+spool lease status
+spool lease beat --host laptop
+spool lease claim --host standby
+spool lease dispatch --host laptop --epoch 1 --job one
+spool lease checkpoint
+spool lease handback --host laptop
 spool topology
 spool topology --refresh --fleet
 spool browser status
