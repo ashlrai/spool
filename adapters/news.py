@@ -2379,7 +2379,7 @@ def sections(url, text):
     """A heading or a line in bold opens an entry when it starts with a version
     or a date, or has a date beside it. Below the name of a month, each one does."""
     if tab := urlsplit(url).query.partition("=")[2]:
-        text = "".join(re.findall(rf"(?ims)^## [\w ]*\b{tab}$(.*?)(?=^## |\Z)", text))
+        text = "".join(re.findall(rf"(?ims)^## [\w ]*\b{tab}\r?$(.*?)(?=^## |\Z)", text))
     text = "\n".join(line.strip() for line in text.splitlines() if line.strip())
     heads, month, dated = [], None, False
     for head in HEAD.finditer(text):

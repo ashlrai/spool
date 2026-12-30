@@ -1394,6 +1394,13 @@ class UpkeepTests(unittest.TestCase):
                 self.assertEqual(go(), ("available", why))
                 self.assertEqual(calls, [], "nobody may end it")
             self.assertEqual(go("--now"), ("available", "asked_from_inside"))
+            # A shell started the app. Only a separate helper runs directly under launchd.
+            table = [(20, 1, "02:00:00", "/bin/zsh"), (10, 20, "01:00:00", main)]
+            self.assertEqual(go("--now"), ("available", "process_state_unavailable"))
+            self.assertEqual(calls, [])
+            table.extend([(11, 1, "15:00", helper), (os.getpid(), 10, "00:01", "/usr/bin/python3")])
+            self.assertEqual(go("--now"), ("available", "asked_from_inside"))
+            self.assertEqual(calls, [])
             for table in ([], [rests[-1]]):
                 for mode in ((), ("--now",)):
                     self.assertEqual(go(*mode), ("available", "process_state_unavailable"))
@@ -1817,7 +1824,14 @@ class UpkeepTests(unittest.TestCase):
         }
         args = (root, old["name"], old["version"], new["version"])
         u.validate_npm_plan(plan, *args)
+        resolve = Path.resolve
+
+        def checked(path, *args, **kwargs):
+            self.assertTrue(path.is_relative_to(root))
+            return resolve(path, *args, **kwargs)
+
         for overlay in (
+            {"add": [dict(nested, path=str(root.parent / "other"))]},
             {"removed": 1},
             {"changed": 0},
             {"change": []},
@@ -1827,7 +1841,7 @@ class UpkeepTests(unittest.TestCase):
             {"change": [{"from": old, "to": dict(new, name="another")}]},
             {"remove": [old], "removed": 1},
         ):
-            with self.assertRaises(u.Refusal):
+            with patch.object(Path, "resolve", checked), self.assertRaises(u.Refusal):
                 u.validate_npm_plan(dict(plan, **overlay), *args)
 
     @unittest.skipIf(os.name == "nt", "POSIX npm layout")
@@ -2094,12 +2108,60 @@ time.sleep(60)"""
     def test_each_scan_resolves_a_shared_node_script_once(self):
         rows = "".join(f"{pid} node\n" for pid in range(100, 130)).encode()
         args = b"node /nowhere/bin/gemini -p PRIVATE\n" * 30
-        with patch.object(u, "command", side_effect=[rows, args] * 2):
-            for target in ("/old/gemini.js", "/new/gemini.js"):
-                with patch.object(os.path, "realpath", return_value=target) as resolve:
-                    images = u.process_images(self.root)
-                resolve.assert_called_once_with("/nowhere/bin/gemini")
-                self.assertIn(target, images)
+        with (
+            patch.multiple(u, PLATFORM="linux", PROC=self.root / "proc"),
+            patch.object(u, "command", side_effect=[rows, args] * 2) as ps,
+        ):
+            self.check_shared_node_script()
+        self.assertEqual(ps.call_count, 4)
+
+    @unittest.skipIf(os.name == "nt", "POSIX process image paths")
+    def test_proc_resolves_a_shared_node_script_once_per_scan(self):
+        node = self.bin / "node"
+        node.touch()
+        for pid in ("100", "101"):
+            folder = self.root / pid
+            folder.mkdir()
+            (folder / "exe").symlink_to(node)
+            (folder / "cmdline").write_bytes(b"node\0/nowhere/bin/gemini\0-p\0PRIVATE\0")
+        (self.root / "self").symlink_to("100")
+        with patch.multiple(u, PLATFORM="linux", PROC=self.root), patch.object(u, "command") as ps:
+            self.check_shared_node_script()
+        ps.assert_not_called()
+
+    def check_shared_node_script(self):
+        for target in ("/old/gemini.js", "/new/gemini.js"):
+            with patch.object(os.path, "realpath", return_value=target) as resolve:
+                images = u.process_images(self.root)
+            resolve.assert_called_once_with("/nowhere/bin/gemini")
+            self.assertIn(target, images)
+
+    @unittest.skipIf(os.name == "nt", "POSIX process image paths")
+    def test_proc_distinguishes_unreadable_node_arguments_from_an_exit(self):
+        node = self.bin / "node"
+        node.touch()
+        folder = self.root / "100"
+        folder.mkdir()
+        (folder / "exe").symlink_to(node)
+        (self.root / "self").symlink_to("100")
+        gemini = u.Install("gemini", "0.74.0", "npm", self.brew / "bin/gemini", self.brew)
+        with patch.multiple(u, PLATFORM="linux", PROC=self.root):
+            with (
+                patch.object(Path, "open", side_effect=PermissionError("PRIVATE")),
+                self.assertRaisesRegex(u.Refusal, "process_state_unavailable"),
+            ):
+                u.ensure_stopped(gemini, self.root)
+            # The process can exit before its command line is read.
+            u.ensure_stopped(gemini, self.root)
+
+    def test_a_failed_node_scan_blocks_when_the_signal_check_is_denied(self):
+        with (
+            patch.object(u, "command", side_effect=[b"22 node", u.Refusal("command_failed")]),
+            patch.object(os, "kill", side_effect=PermissionError("PRIVATE")) as probe,
+            self.assertRaisesRegex(u.Refusal, "process_state_unavailable"),
+        ):
+            u.process_images(self.root)
+        probe.assert_called_once_with(22, 0)
 
     def test_a_failed_node_scan_is_ignored_only_if_all_nodes_exited(self):
         gemini = u.Install("gemini", "0.74.0", "npm", self.brew / "bin/gemini", self.brew)
@@ -2617,6 +2679,29 @@ time.sleep(60)"""
                 tar.add(folder, arcname="dist-package")
 
         return u.discover("cursor-cli", self.root), target, fetch
+
+    @unittest.skipIf(os.name == "nt", "macOS symlink layouts")
+    def test_extract_cursor_keeps_at_most_one_tar_header(self):
+        install, _, fetch = self.cursor_fixture()
+        folder = install.path.resolve().parent
+        for i in range(50):
+            (folder / f"helper-{i}.js").write_bytes(b"fixture")
+        archive = self.root / "payload.tar.gz"
+        staged = self.root / "stage"
+        fetch(None, archive, None)
+        kept = []
+        original = u.tarfile.TarFile.next
+
+        def counted(bundle):
+            item = original(bundle)
+            kept.append(len(bundle.members))
+            return item
+
+        with patch.object(u.tarfile.TarFile, "next", counted):
+            u.extract_cursor(archive, staged)
+        self.assertEqual(max(kept), 1)
+        for path in folder.iterdir():
+            self.assertEqual((staged / path.name).read_bytes(), path.read_bytes())
 
     @unittest.skipIf(os.name == "nt", "macOS symlink layouts")
     def test_cursor_replaces_only_owned_matching_launchers_and_keeps_old_package(self):

@@ -45,7 +45,7 @@ def local_path(path):
 
 # Exclude relative, empty and double-slash entries even on Windows, where
 # which() can otherwise resolve a file from the current checkout before PATH.
-SEARCH = tuple(p for p in map(Path, os.environ.get("PATH", "").split(os.pathsep))
+SEARCH = tuple(p for p in map(Path, dict.fromkeys(os.environ.get("PATH", "").split(os.pathsep)))
                if local_path(p) and (not WINDOWS or re.fullmatch(r"[A-Za-z]:", p.drive)))
 
 
@@ -201,7 +201,7 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
         profile = Path(profile)
         require(local_path(profile))
         profile = profile.resolve(strict=True)
-        require(local_path(profile))
+        require(local_path(profile) and profile.is_dir())
         env = {**env, "CLAUDE_CONFIG_DIR": str(profile)}
     argv = [str(exe), *args]
     if MAC and sandbox_exec(Path.is_file):
@@ -265,15 +265,16 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
 
 def help_fields(text, usage):
     plain = re.sub(r"\x1b\[[0-9;]*m", "", text) if "\x1b" in text else text
-    if "\r\n" in plain:
-        plain = plain.replace("\r\n", "\n")
+    plain = plain.replace("\r\n", "\n")
     tool, *rest = usage.split()
     head = re.escape(tool) + (r"(?:\.(?:exe|cmd))?" if WINDOWS else "")
     tail = "".join(r"[ \t]+" + re.escape(command) for command in rest)
-    require(re.search(r"(?im)^usage:\s*" + head + tail + r"(?:[ \t]|$)", plain))
+    match = re.search(r"(?im)^usage:\s*" + head + tail + r"(?:[ \t]|$)", plain)
+    require(match)
+    plain = plain[match.start():]
     flags = set()
     if "--" in plain:
-        flags.update(re.findall(r"(?m)^[ \t]{1,8}(?:-[A-Za-z],\s*)?--([a-z][a-z0-9-]*)(?=[\s=<\[,]|$)", plain))
+        flags.update(re.findall(r"(?m)^[ \t]{1,8}(?:-[A-Za-z],[ \t]*)?--([a-z][a-z0-9-]*)(?=[\s=<\[,]|$)", plain))
     commands, section = set(), False
     for line in plain.splitlines():
         if not line or line.isspace():
@@ -290,6 +291,8 @@ def help_fields(text, usage):
                              r"(?=\t|\s{2,}|\s+[\[<]|$)", line, re.I)
             if match:
                 commands.update(name.strip().lower() for name in match[1].split(","))
+            elif line.rstrip().endswith(":"):
+                section = False
     return flags, commands
 
 
@@ -362,7 +365,7 @@ def inspect(tool, exe, folder, deadline):
         local = record("print" in flags, "claude_print")
         cloud = record("cloud" in flags, "claude_cloud")
         record("environment" in flags, "claude_environment")
-        record("remote-control" in flags | commands, "claude_remote_control")
+        record("remote-control" in flags or "remote-control" in commands, "claude_remote_control")
         agent_flags = optional("agents")[0]
         if record("json" in agent_flags, "claude_agents_json") and "setting-sources" in agent_flags:
             try:
@@ -428,6 +431,10 @@ def report():
 def check_stdout():
     if sys.stdout is None or getattr(sys.stdout, "closed", False) is True:
         sys.exit(STDOUT_ERROR)
+    writable = getattr(sys.stdout, "writable", None)
+    if callable(writable) and not writable():
+        sys.exit("cloud inventory could not write its report because stdout is read-only. "
+                 "Redirect stdout to a writable file and run it again.")
 
 
 def write_report(data):
@@ -443,6 +450,9 @@ def write_report(data):
         elif error.errno == errno.EFBIG:
             message = ("cloud inventory could not write its report because the file size limit "
                        "was reached. Raise the limit or redirect stdout to a new file and run it again.")
+        elif isinstance(error, BlockingIOError):
+            message = ("cloud inventory could not write its report because stdout would block. "
+                       "Let the reader catch up or redirect stdout to a file and run it again.")
         # Windows can report a closed pipe as an invalid argument on flush.
         elif (not isinstance(error, BrokenPipeError) and error.errno != errno.EBADF
                 and not (WINDOWS and error.errno == errno.EINVAL)):
