@@ -61,7 +61,7 @@ def search_path(entries):
     return os.pathsep.join(map(str, search_entries(entries)))
 
 
-@lru_cache(maxsize=64)
+@lru_cache(maxsize=None)
 def folder_entries(folder, windows):
     try:
         names = os.listdir(folder)
