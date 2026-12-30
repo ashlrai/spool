@@ -1291,17 +1291,15 @@ fn replacing_a_refused_vault_key_lets_the_next_call_try_it() {
         pool["resources"]["openai"]["command"] = json!(["python3", "worker.py", "openai"]);
         pool["resources"]["openai"]["env"] = json!(["OPENAI_API_KEY"]);
     });
-    let command = |args: &[&str], external: bool| {
+    let command = |args: &[&str], given: Option<&str>| {
         let mut command = f.command(args);
         command.env("XDG_CONFIG_HOME", f.root().join("config"));
         command.env_remove("OPENAI_API_KEY");
-        if external {
-            command.env("OPENAI_API_KEY", "external-fixture");
-        }
+        command.envs(given.map(|value| ("OPENAI_API_KEY", value)));
         command
     };
-    let inbox = |external| {
-        let out = command(&["inbox"], external).output().unwrap();
+    let inbox = |given| {
+        let out = command(&["inbox"], given).output().unwrap();
         assert!(out.status.success(), "{out:?}");
         let report: Value = serde_json::from_slice(&out.stdout).unwrap();
         report["entries"]
@@ -1312,35 +1310,40 @@ fn replacing_a_refused_vault_key_lets_the_next_call_try_it() {
             .cloned()
     };
     let key = "OPENAI_API_KEY";
-    let save = |args: &[&str], value| f.told(command(args, false), &json!(value));
+    let save = |args: &[&str], value| f.told(command(args, None), &json!(value));
     let out = save(
         &["vault", "set", "--for", "example.invalid", key],
         "first-fixture",
     );
     assert!(out.status.success(), "{out:?}");
-    assert!(inbox(false).is_none());
+    assert!(inbox(None).is_none());
 
     signed_out(&f, "openai", false);
-    let entry = inbox(false).unwrap();
+    let entry = inbox(None).unwrap();
     assert_eq!(entry["account"], "openai");
     assert_eq!(entry["key"], key);
     assert_eq!(answers(&entry), ["open", "off"]);
     assert_eq!(entry["answers"][0]["label"], "Enter the new key");
     assert_eq!(entry["answers"][0]["open"], "key");
-    assert_eq!(answers(&inbox(true).unwrap()), ["done", "off"]);
+    let external = Some("external-fixture");
+    assert_eq!(answers(&inbox(external).unwrap()), ["done", "off"]);
+    // What a shell has from a cleaned .env file is no key, and neither is nothing.
+    for given in ["kept-in-spool-vault", ""] {
+        assert_eq!(answers(&inbox(Some(given)).unwrap()), ["open", "off"]);
+    }
 
     let replace = ["vault", "set", "--replace", key];
     let out = save(&replace, "short");
     assert!(!out.status.success());
-    assert!(inbox(false).is_some());
+    assert!(inbox(None).is_some());
     let out = save(&replace, "second-fixture");
     assert!(out.status.success(), "{out:?}");
     let kept: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(kept["hosts"], json!(["example.invalid"]));
-    assert!(inbox(false).is_none());
+    assert!(inbox(None).is_none());
 
     signed_out(&f, "openai", false);
-    assert!(inbox(false).is_some());
+    assert!(inbox(None).is_some());
 }
 
 /// A stand-in for the tool itself. It answers while no file `wait` is there.
