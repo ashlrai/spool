@@ -17,12 +17,13 @@ async function signedIn() {
   const options = { store, now, env: { SESSION_SECRET: randomToken() } }
   const serve = handler(options)
   const headers = { cookie: sessionCookie + '=' + token }
-  const get = async (query = '?compare=1') => {
-    const response = await serve(new Request(url + query, { headers }))
+  const request = (query = '?compare=1') => serve(new Request(url + query, { headers }))
+  const get = async query => {
+    const response = await request(query)
     assert.equal(response.status, 200)
     return response.json()
   }
-  return { store, options, get }
+  return { store, options, get, request }
 }
 
 test('compare ranks checkout plans for only the signed-in customer’s current UTC month', async () => {
@@ -105,4 +106,15 @@ test('injected pay-as-you-go rates price every unit, round once and break ties b
   }
   const estimate = { seats: 1, seats_estimated: true, plan_usd: 0, usage_usd: 0.28, outcome_usd: 0, total_usd: 0.28 }
   assert.deepEqual((await get()).comparison.estimates, [{ plan: 'a', ...estimate }, { plan: 'b', ...estimate }])
+})
+
+test('a missing overage rate makes only the comparison unavailable', async () => {
+  const { store, options, request, get } = await signedIn()
+  await store.recordUsage([run])
+  options.env.SPOOL_PRICING = JSON.stringify({
+    plans: [{ id: 'pro', name: 'Pro', checkout: true, monthly_usd: 29, included: { agent_runs: 200 } }],
+    overage_usd: {},
+  })
+  assert.equal((await request()).status, 503)
+  assert.equal((await get('')).planId, 'pro')
 })
