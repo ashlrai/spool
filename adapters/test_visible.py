@@ -939,10 +939,13 @@ const node = (text, ...kids) => {
 };
 const meter = () => Object.assign(node(""), {meter:true, getAttribute:() => "38% used"});
 const card = (name, reset) => node("", node(name), meter(), node(reset));
-let panel, loading = false;
+let panel, loading = false, scans;
 function project(...cards) {
     const visible = () => true, clean = s => s.trim(), text = e => e.text, rows = [];
-    panel = node("", node("", ...cards));
+    const group = node("", ...cards), scan = group.querySelectorAll;
+    scans = 0;
+    group.querySelectorAll = () => { scans++; return scan(); };
+    panel = node("", group);
     node("", panel).busy = loading;
     const meters = panel.querySelectorAll;
     panel.querySelectorAll = s => s.startsWith("h1") ? [node("Usage")] : meters();
@@ -954,6 +957,9 @@ const week = () => card("This week", "Resets Monday 3:30 PM");
 const read = '[["This week","38% used","Resets Monday 3:30 PM"]]';
 if (project(week(), card("Extra usage", "")) !== read) process.exit(1);
 if (project(card("Extra usage", ""), week()) !== read) process.exit(2);
+const incomplete = Array.from({length:20}, () => card("Extra usage", ""));
+if (project(...incomplete, week()) !== read) process.exit(6);
+if (scans !== 1) process.exit(7);
 // A reset beside another meter says nothing about a card that is still loading.
 if (project(card("This week", ""), card("Extra usage", "Resets Monday 3:30 PM")) !== "[]") process.exit(3);
 // A page that says it is loading can show 0% before the real number.

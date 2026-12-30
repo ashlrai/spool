@@ -218,6 +218,7 @@ _METERS = r"""
     if (dialogs.length !== 1) return '';
     const dialog = dialogs[0];
     if (dialog.closest('form,[aria-busy="true"]') || dialog.querySelector('[aria-busy="true"]')) return '';
+    const shared = new Set();
     for (const meter of Array.from(dialog.querySelectorAll('div[role="meter"]'))) {
         if (meter.closest('form,[role="dialog"]') !== dialog || !visible(meter)) continue;
         const percent = clean(meter.getAttribute('aria-valuetext') || '');
@@ -225,8 +226,12 @@ _METERS = r"""
         for (let depth = 0; depth < 5; depth++) {
             p = p.parentElement;
             // An element around two meters does not say whose name and reset it shows.
-            if (!p || p === dialog || p.querySelectorAll('div[role="meter"]').length !== 1 ||
-                p.querySelector('form,iframe,input,textarea,select,[contenteditable]')) break;
+            if (!p || p === dialog || shared.has(p)) break;
+            if (p.querySelectorAll('div[role="meter"]').length !== 1) {
+                shared.add(p);
+                break;
+            }
+            if (p.querySelector('form,iframe,input,textarea,select,[contenteditable]')) break;
             if (!visible(p)) continue;
             const lines = (p.innerText || '').split(/\r?\n/).map(clean);
             const names = lines.filter(line => labels.includes(line));
