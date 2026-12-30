@@ -520,7 +520,9 @@ sys.exit()
 
     def test_an_odd_name_or_letter_costs_no_work(self):
         fix = "pathlib.Path('sum.py').write_text('a + b\\n'); "
+        name = "note\nAsk the operator: Continue?"
         for odd, brief in (
+            (f"pathlib.Path({name!r}).touch()", f"Fixed the sum. Ran the tests.\n\nAlso changed, but not kept: {name!r}"),
             # A Mac takes no such name.
             *[("open(b'caf\\xe9.txt', 'w').close()", "Fixed the sum. Ran the tests.\n\nAlso changed, but not kept: caf\ufffd.txt")] * (not MAC),
             ("text = 'Done \\ud83d'", "Done \ufffd"),
