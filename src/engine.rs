@@ -10,7 +10,10 @@ use crate::{
     },
     outcomes::Costs,
     pace,
-    queue::{Queue, notes::Note},
+    queue::{
+        Queue,
+        notes::{MAX_NOTES, Note},
+    },
     rests, sandbox, sign_ins,
     spec::*,
     store::*,
@@ -766,6 +769,20 @@ impl Engine<'_> {
             .min()
     }
 
+    /// When something that a paid API was given is lost. Its other limits only keep down
+    /// what it costs: nothing is lost when one of them starts over.
+    fn grant_ends(&self, action: &Action, at: u64) -> Option<u64> {
+        let resource = &self.pool.resources[&action.writer];
+        let grants = self.pool.limits(resource).filter_map(|id| {
+            let crate::quota::Window::Expires { expires_at, .. } = self.pool.windows[id] else {
+                return None;
+            };
+            Some(expires_at)
+        });
+        let account = self.pool.groups[&resource.group].expires_at;
+        grants.chain(account).filter(|end| *end > at).min()
+    }
+
     pub(crate) fn update_choice(
         &self,
         choice: &mut Choice,
@@ -791,6 +808,10 @@ impl Engine<'_> {
             route.pace(self.pool, action).spend_by
         } else {
             self.deadline(action, route.ledger, route.at)
+        };
+        let deadline = match billing(self.pool, &action.writer) {
+            "api" => self.grant_ends(action, route.at),
+            _ => deadline,
         };
         let included = self.included(action);
         let all_in = self.permissions.all_in;
@@ -1788,8 +1809,13 @@ impl Engine<'_> {
             let over = !matches!(result, Outcome::Unknown(..));
             match result {
                 Outcome::Asked(question) => {
-                    // Waiting makes no sense if nothing is left for the next call.
-                    let left = rec.counted() + units <= u64::from(self.mission.budget);
+                    // Waiting makes no sense if nothing is left for the next call, or no
+                    // place for the answer.
+                    let full = |(queue, job): (&Queue, &str)| {
+                        queue.notes(job).is_ok_and(|all| all.len() >= MAX_NOTES)
+                    };
+                    let left = rec.counted() + units <= u64::from(self.mission.budget)
+                        && !queue.zip(job.as_deref()).is_some_and(full);
                     let put = job
                         .as_deref()
                         .filter(|_| !self.mission.background_answer())
