@@ -447,7 +447,11 @@ def main(argv):
     # Another job may redirect either stream while we wait for a response.
     out, err = sys.stdout, sys.stderr
     try:
-        output = ENCODER.encode(observe(argv))
+        if out is None:
+            parse_arguments(tuple(argv))  # Let --help exit before skipping the quota check.
+            output = None
+        else:
+            output = ENCODER.encode(observe(argv))
     except QuotaError as error:
         reason = str(error)
     except (TimeoutError, FutureTimeout, socket.timeout):
