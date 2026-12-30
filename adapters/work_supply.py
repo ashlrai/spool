@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Count the issues for agents that are free to take, so that more are written in time.
+"""Count the open issues that an agent can take, so that more are written in time.
 
 Read one JSON object from standard input, for example
 
