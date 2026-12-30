@@ -1285,6 +1285,16 @@ class ComputeTests(unittest.TestCase):
                 self.assertEqual(m.main(["--diskonly"]), 1)
             self.assertEqual(json.loads(out.getvalue()), {"version": 1, "error": "compute_unavailable"})
 
+    def test_missing_stdout_skips_sampling_and_explains_how_to_retry(self):
+        for argv in ([], ["--disk-only"]):
+            err = io.StringIO()
+            with contextlib.redirect_stdout(None), contextlib.redirect_stderr(err), \
+                    patch.object(m, "collect", return_value={}) as collect:
+                self.assertEqual(m.main(argv), 1)
+            collect.assert_not_called()
+            self.assertEqual(err.getvalue(), "Compute sampling has no standard output. "
+                                             "Redirect stdout to a writable file or pipe and try again.\n")
+
     def test_an_already_closed_output_is_explained_instead_of_crashing(self):
         closed = io.StringIO()
         closed.close()

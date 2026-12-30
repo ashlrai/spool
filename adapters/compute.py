@@ -821,6 +821,10 @@ def spool():
 
 
 def main(argv=()):
+    if sys.stdout is None:
+        explain("Compute sampling has no standard output. "
+                "Redirect stdout to a writable file or pipe and try again.")
+        return 1
     try:
         if list(argv) == ["--disk-only"]:
             report = collect(disk_only=True)
