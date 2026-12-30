@@ -1061,6 +1061,16 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
             self.check(data, *CODEX, "--limit-id", "codex", "--map", "secondary=week",
                        short=8500, week=0)
 
+    def test_codex_wrapped_limits_respect_outer_access_flags(self):
+        primary = {"usedPercent": 0, "resetsAt": RESET}
+        result = {"rateLimits": {"limitId": "codex", "primary": primary}}
+        for block in ({"spendControlReached": True}, {"ordinaryUsageAllowed": False}):
+            data = {"result": result, **block}
+            self.reject(data, *CODEX)
+            self.reject(data, *CODEX_INVENTORY)
+        primary["usedPercent"] = 100
+        self.check({"result": result, "ordinaryUsageAllowed": False}, *CODEX, short=0)
+
     def test_codex_block_overrides_positive_weekly_balance(self):
         primary = {"windowDurationMins": 10080, "usedPercent": 1, "resetsAt": RESET}
         limit = {

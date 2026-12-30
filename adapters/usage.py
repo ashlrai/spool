@@ -152,14 +152,15 @@ def codex_out(record):
 def require_codex_reason(data, views, readings):
     """A plan that is used up has to show the window with nothing left. Only
     that one tells when it comes back."""
-    out = [codex_out(view) for view in (data.get("result", data), *views) if view is not None]
+    out = [codex_out(view) for view in (data, data.get("result"), *views) if view is not None]
     require(not any(out) or any(reading["remaining_bps"] == 0 for reading in readings))
 
 
 def codex_limits(data, limit_id):
-    require("error" not in data)
+    require_codex_access(data)
     result = data.get("result", data)
-    require_codex_access(result)
+    if result is not data:
+        require_codex_access(result)
     default = result.get("rateLimits")
     buckets = result.get("rateLimitsByLimitId")
     require(buckets is None or isinstance(buckets, dict))
