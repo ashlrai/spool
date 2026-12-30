@@ -1534,6 +1534,8 @@ fn stamp(at: &Path) -> Stamp {
 pub(crate) struct Kept {
     pub(crate) dir: PathBuf,
     list: PathBuf,
+    /// All that was laid out here the last time. Nothing if nobody knows.
+    last: Option<BTreeSet<String>>,
     was: Files,
     /// When each of these was laid out.
     laid: Map<Stamp>,
@@ -1596,7 +1598,9 @@ impl Kept {
             }
             fs::create_dir_all(&dir)?;
             // Without a list that can be read, it is laid out again from nothing.
-            let (mut was, laid): (Files, Map<Stamp>) = read(&list).unwrap_or_default();
+            let known: Option<(Files, Map<Stamp>)> = read(&list).ok();
+            let last = known.as_ref().map(|(was, _)| was.keys().cloned().collect());
+            let (mut was, laid) = known.unwrap_or_default();
             // So is a file that a check changed or took away since.
             was.retain(|path, _| {
                 let at = stamp(&dir.join(path));
@@ -1609,6 +1613,7 @@ impl Kept {
             return Ok(Self {
                 dir,
                 list,
+                last,
                 was,
                 laid,
                 made: Map::new(),
@@ -1653,6 +1658,31 @@ impl Kept {
             let _ = fs::remove_file(dir.with_extension(of));
         }
         Ok(fs::remove_dir_all(dir)?)
+    }
+
+    /// What was made from a file that is gone since stays in `keep`, and a check that still
+    /// needs it would pass. So then `keep` starts from nothing. What a package manager or
+    /// Cargo keeps is their own to look after, and `first_needs` says what the rest is
+    /// made from.
+    fn renew(&mut self, group: &Group, there: impl Fn(&String) -> bool) -> Result<()> {
+        let whole = self.last.as_ref().is_some_and(|l| l.iter().all(there));
+        if whole || !group.first_needs.is_empty() {
+            return Ok(());
+        }
+        // Interrupted halfway, it starts from nothing the next time too.
+        let _ = fs::remove_file(&self.list);
+        let theirs = ["target", PACKAGES, "Cargo.lock"];
+        for name in &group.keep {
+            let at = self.dir.join(name);
+            if name.split('/').any(|part| theirs.contains(&part)) || at.symlink_metadata().is_err()
+            {
+                continue;
+            }
+            fs::remove_dir_all(&at).or_else(|_| fs::remove_file(&at))?;
+            self.was
+                .retain(|path, _| !Path::new(path).starts_with(name));
+        }
+        Ok(())
     }
 
     pub(crate) fn lay(&mut self, source: &Source, files: &Files) -> Result<()> {
@@ -2394,6 +2424,13 @@ fn run_on(
                                 gets.extend(check.made_of.clone());
                             }
                             let mut kept = Kept::take(memory, &group.id, &group.keep)?;
+                            kept.renew(group, |path| {
+                                // For another computer, this one only has the tests to run.
+                                let each = || plan.groups.iter().filter_map(|g| g.each.as_ref());
+                                files.contains_key(path)
+                                    || hear.is_some()
+                                        && each().any(|each| varying(each, path).is_some())
+                            })?;
                             kept.lay(&room.source, &gets)?;
                             if room.first(group, &gets, &kept.dir, &own)? {
                                 let seconds = began.elapsed().as_secs();

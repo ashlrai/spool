@@ -208,8 +208,11 @@ for by themselves, so splitting them is up to you.
   each other. The check finds the number in `SPOOL_CORES`. Outside of a terminal and
   of CI, it also waits for the checks of [other Spool programs](queue.md#keep-room-for-yourself).
 
+When a file that a build got before is gone from the project, `keep` starts from nothing,
+because what was made from that file would still be there. Cargo's `target` and
+`node_modules` stay, and so does all that comes from `first_needs`.
 A build over 3 GB that has grown to three times its first size starts again from
-nothing, and one that nobody used for two days is removed. Of several builds that
+nothing too, and one that nobody used for two days is removed. Of several builds that
 were in use at once, all but the first go after two hours. A check that takes a
 minute more than ten times its usual time is stopped. So is any after five minutes,
 unless `seconds` allows more. A busy computer can be the reason, so it then runs

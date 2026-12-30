@@ -778,6 +778,51 @@ fn a_shared_build_runs_once_and_sees_only_real_changes() {
 }
 
 #[test]
+fn what_was_built_from_a_file_that_is_gone_is_gone_too() {
+    // Cargo looks after what lies in its own folder, and `first_needs` says what the rest
+    // is made from.
+    let cases = [
+        (json!({"keep":["out"]}), false),
+        (
+            json!({"keep":["target","out"],"first_needs":["x.test"]}),
+            true,
+        ),
+        (json!({"keep":["target"]}), true),
+    ];
+    for (more, stays) in cases {
+        let at = more["keep"].as_array().unwrap().last().unwrap().clone();
+        let at = at.as_str().unwrap();
+        let build = format!("mkdir -p {at}; echo x >> {at}/runs; cp src/* {at}");
+        let mut group = json!({"id":"b","each":"{name}.test","run":["cat",format!("{at}/old")],
+            "needs":["src/*","*.test"],"first":["sh","-c",build]});
+        let more = more.as_object().unwrap().clone();
+        group.as_object_mut().unwrap().extend(more);
+        let files = [
+            ("src/old", ""),
+            ("src/new", ""),
+            ("x.test", ""),
+            ("y.test", ""),
+        ];
+        let repo = Repo::new(json!([group]), &files);
+        assert!(repo.check(&[]).0);
+        // Only one of the two runs again, and the build goes on from where it was.
+        repo.write("y.test", "1\n");
+        assert_eq!(repo.check(&[]).1["ran"], 1);
+        repo.write("src/new", "1\n");
+        assert!(repo.check(&[]).0);
+        let runs = fs::read_to_string(repo.memory().join(format!("built/b/0/{at}/runs")));
+        let builds = if at == "out" && stays { 1 } else { 3 };
+        assert_eq!(runs.unwrap().lines().count(), builds);
+
+        fs::remove_file(repo.root().join("src/old")).unwrap();
+        for _ in 0..2 {
+            let (ok, said) = repo.check(&[]);
+            assert_eq!(ok, stays, "{said}");
+        }
+    }
+}
+
+#[test]
 fn a_damaged_memory_is_replaced_and_stops_nothing() {
     let repo = Repo::new(
         json!([{"id":"b","run":["cat","a","out/built"],"needs":["a"],"keep":["out"],
