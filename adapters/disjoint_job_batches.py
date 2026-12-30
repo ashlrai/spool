@@ -114,9 +114,23 @@ def batch(request):
     return {"selected": selected, "skipped": skipped}
 
 
+def unique_fields(pairs):
+    # A repeated field could silently replace a list of busy files.
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate JSON field")
+    return fields
+
+
+def invalid_number(value):
+    raise ValueError(f"invalid JSON number {value}")
+
+
 def main():
     try:
-        result = batch(json.load(sys.stdin.buffer))
+        request = json.load(sys.stdin.buffer, object_pairs_hook=unique_fields,
+                            parse_constant=invalid_number)
+        result = batch(request)
     except (ValueError, RecursionError) as error:
         print(f"Invalid input: {error}", file=sys.stderr)
         return 2

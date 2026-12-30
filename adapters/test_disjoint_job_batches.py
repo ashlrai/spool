@@ -98,6 +98,60 @@ class DisjointJobBatches(unittest.TestCase):
         result = self.plan({"capacity": 1, "busy_files": [], "completed": [], "jobs": []})
         self.assertEqual(result, {"selected": [], "skipped": []})
 
+    def assert_invalid(self, text, message):
+        result = run_command(text)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+        self.assertIn(message, result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_bad_paths_in_busy_files_and_waiting_jobs(self):
+        for path in ("/src/a", r"C:\src\a", r"\\host\share\a", "../a", "src/../a",
+                     r"src\..\a", "", "a\0b", None):
+            with self.subTest(path=path):
+                request = {"capacity": 1, "busy_files": [path], "completed": [], "jobs": []}
+                self.assert_invalid(json.dumps(request), "busy_files")
+                request["busy_files"] = []
+                request["jobs"] = [job("wait", "ok", path, depends_on=["missing"])]
+                self.assert_invalid(json.dumps(request), "files")
+
+    def test_invalid_jobs_after_capacity_still_reject_the_whole_request(self):
+        for invalid, message in [
+            (job("a", "other"), "duplicate job id"),
+            (job("b"), "at least one file"),
+            (job(" ", "other"), "id"),
+            (job(True, "other"), "id"),
+            ({"id": "b", "files": ["other"]}, "depends_on"),
+            ({"id": "b", "files": "other", "depends_on": []}, "files"),
+            (job("b", "other", depends_on=[None]), "depends_on"),
+            (None, "object"),
+        ]:
+            with self.subTest(invalid=invalid):
+                request = {"capacity": 1, "busy_files": [], "completed": [],
+                           "jobs": [job("a", "one"), invalid]}
+                self.assert_invalid(json.dumps(request), message)
+
+    def test_bad_request_fields(self):
+        valid = {"capacity": 1, "busy_files": [], "completed": [], "jobs": []}
+        for field, value in [
+            ("capacity", 0), ("capacity", -1), ("capacity", 1.0), ("capacity", True),
+            ("busy_files", "src"), ("completed", {}), ("completed", [False]), ("jobs", {}),
+        ]:
+            with self.subTest(field=field, value=value):
+                self.assert_invalid(json.dumps({**valid, field: value}), field)
+        for field in valid:
+            with self.subTest(missing=field):
+                request = valid.copy()
+                del request[field]
+                self.assert_invalid(json.dumps(request), field)
+
+    def test_malformed_json(self):
+        self.assert_invalid("{", "Invalid input")
+        self.assert_invalid("[]", "object")
+        fields = '"capacity": 1, "busy_files": [], "jobs": [], "completed": []'
+        self.assert_invalid('{"busy_files": ["src"],' + fields + '}', "duplicate")
+        self.assert_invalid('{"extra": NaN,' + fields + '}', "NaN")
+
 
 if __name__ == "__main__":
     unittest.main()
