@@ -962,6 +962,17 @@ class PersonTests(unittest.TestCase):
             f"{normalized}\n{os.path.join(normalized, 'spool')}\n{sibling}",
         )
 
+    def test_a_sentence_ending_period_does_not_keep_a_generated_name(self):
+        with patch.object(tempfile, "tempdir", str(self.root)):
+            person = newcomer.Person("sh", None, None)
+        person.container = "0123456789abcdef"
+        cwd = person.at["cwd"]
+        normalized = os.path.join(os.path.dirname(cwd), "spool-newcomer")
+        self.assertEqual(
+            person.clean(f"Cannot write to {cwd}. Stopped {person.container}.\n{cwd}.bak"),
+            f"Cannot write to {normalized}. Stopped spool-newcomer.\n{cwd}.bak",
+        )
+
 
 class LookTests(unittest.TestCase):
     def test_a_checksum_is_made_from_pieces_not_a_copy_of_the_whole_file(self):

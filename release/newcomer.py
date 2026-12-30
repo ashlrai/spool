@@ -156,11 +156,11 @@ class Person:
 
     def clean(self, text):
         if self.container:
-            text = re.sub(rf"{re.escape(self.container)}(?![\w.-])", "spool-newcomer", text)
+            text = re.sub(rf"{re.escape(self.container)}(?!\.*[\w-])", "spool-newcomer", text)
         cwd = self.at["cwd"]
         if cwd:
             normalized = os.path.join(os.path.dirname(cwd), "spool-newcomer")
-            text = re.sub(rf"{re.escape(cwd)}(?![\w.-])", lambda _: normalized, text)
+            text = re.sub(rf"{re.escape(cwd)}(?!\.*[\w-])", lambda _: normalized, text)
         return text
 
     def install(self, line, program):
