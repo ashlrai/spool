@@ -411,11 +411,17 @@ fn alone(lease: &Lease) -> Result<()> {
     };
     let at = |key: &str| book[key].as_u64().unwrap_or(0);
     let gone = at("at").saturating_sub(at("last_beat")) >= OFFLINE;
-    ensure!(
-        book["holder"] != HOSTS[1] || gone,
-        "the other computer works on this queue now. Say it again once this one has it back. \
-         spool cloud status shows who has it"
-    );
+    if book["holder"] == HOSTS[1] && !gone {
+        ensure!(
+            lease.host != HOSTS[1],
+            "this computer has the queue now, and the laptop does not have what it did. Say it again \
+             once the laptop has the queue back, or {OFFLINE} seconds after `spool service stop` here"
+        );
+        bail!(
+            "the other computer works on this queue now. Say it again once this one has it back. \
+             spool service status shows who has it"
+        );
+    }
     Ok(())
 }
 
@@ -497,6 +503,9 @@ fn standby(state: &Path, url: Option<String>, name: Option<String>) -> Result<Va
     let Some(url) = url else {
         let shared = path.exists();
         if shared {
+            if let Ok(Some(lease)) = Lease::kept(state) {
+                alone(&lease)?;
+            }
             fs::remove_file(&path)?;
         }
         return Ok(json!({"version": 1, "shared": false, "summary": if shared {
@@ -564,18 +573,8 @@ impl Lease {
     pub(crate) fn load(state: &Path) -> Result<Option<Self>> {
         let url = env::var("SPOOL_LEASE_URL").unwrap_or_default();
         let direct = !url.is_empty();
-        // Without a home folder nothing was kept.
-        if !direct && let Ok(path) = lease_path(state) {
-            match fs::read(path) {
-                Ok(raw) => {
-                    let mut lease: Self = serde_json::from_slice(&raw)
-                        .context("what is kept about the cloud lease is unreadable")?;
-                    lease.computer = computer(state);
-                    return Ok(Some(lease));
-                }
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                Err(err) => return Err(err.into()),
-            }
+        if !direct && let Some(lease) = Self::kept(state)? {
+            return Ok(Some(lease));
         }
         let saved = match load() {
             Err(_) if !direct => return Ok(None),
@@ -587,6 +586,23 @@ impl Lease {
                 .context("SPOOL_LEASE_TOKEN is needed to reach the cloud lease")?;
             (lease.url, lease.site) = (url, false);
         }
+        Ok(Some(lease))
+    }
+
+    /// What `spool cloud standby` kept for this factory.
+    fn kept(state: &Path) -> Result<Option<Self>> {
+        // Without a home folder nothing was kept.
+        let Ok(path) = lease_path(state) else {
+            return Ok(None);
+        };
+        let raw = match fs::read(path) {
+            Ok(raw) => raw,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err.into()),
+        };
+        let mut lease: Self = serde_json::from_slice(&raw)
+            .context("what is kept about the cloud lease is unreadable")?;
+        lease.computer = computer(state);
         Ok(Some(lease))
     }
 

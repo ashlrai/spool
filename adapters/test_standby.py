@@ -257,6 +257,9 @@ class StandbyTests(unittest.TestCase):
     def test_what_a_stopped_standby_did_last_is_not_done_again(self):
         self.asleep()
         laptop, standby = self.laptop, self.standby
+        # What it does is not at the laptop yet, so neither of them leaves now.
+        self.assertIn("the other computer works", laptop.spool("cloud", "standby", "--off", refused=True))
+        self.assertIn("this computer has the queue", standby.spool("cloud", "standby", "--off", refused=True))
 
         def spoke():
             ask = Request(f"{self.url}/lease/{self.name}", b'{"op": "status"}', {"Authorization": "Bearer " + TOKEN})
@@ -277,6 +280,11 @@ class StandbyTests(unittest.TestCase):
         laptop.on()
         self.until("the result of the standby", lambda: laptop.jobs()["second"] == "verified")
         self.assertEqual(laptop.calls(), ["first", "second"])
+        self.until("the queue at the laptop", lambda: "This computer works" in laptop.says())
+        self.assertFalse(standby.spool("cloud", "standby", "--off")["shared"])
+        # Without the lease nobody can know, and it goes on as somebody says.
+        self.gone()
+        self.assertFalse(laptop.spool("cloud", "standby", "--off")["shared"])
 
     def test_a_standby_ends_its_work_when_a_person_stops_the_laptop(self):
         self.asleep()

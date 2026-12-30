@@ -232,7 +232,8 @@ spool service start queue work --all-in --live
 - This is about commands that `spool service` keeps going. A shift that you start by hand asks
   nobody.
 
-`spool cloud standby --off` on both computers ends it.
+`spool cloud standby --off` on both computers ends it. While the standby has the queue it changes
+nothing and says so, because the laptop does not have the results yet.
 
 ## When a connection breaks
 
