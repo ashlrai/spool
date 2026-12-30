@@ -181,17 +181,24 @@ spool news repair path/to/crate --ecosystem cargo --all
 ```
 
 Use Git and Cargo on Linux or macOS. Start with a standalone package with
-committed `Cargo.toml` and version 3 or 4 `Cargo.lock`. Spool repairs exact
-direct crates.io requirements written as strings, such as
-`example-crate = "=1.2.2"`, or simple renamed dependencies, such as
-`alias = { package = "example-crate", version = "=1.2.2" }`.
-It skips path and Git pins and does not repair
+committed `Cargo.toml` and version 3 or 4 `Cargo.lock`. Spool checks every
+crate in the lockfile that comes from crates.io, also those that only another
+crate brings. It skips crates from a path or from Git and does not repair
 vendored projects or projects with Cargo source configuration.
+
+Where the requirements in place allow the fixed version, only `Cargo.lock`
+changes. Where your own requirement leaves it out, that one moves and keeps its
+form: `"~1.0.0"` becomes `"~2.0.0"`, and every other byte of `Cargo.toml` stays.
+If only another crate asks for the vulnerable version, the report names it in
+`brought_by`. If the requirement of that crate leaves the fix out, there is no
+repair, and the reason says who asks for which version.
 
 Each candidate gets its own checkout of the scanned commit, Cargo home,
 and build directory. Spool reports a lockfile format upgrade from 3 to 4 if
-Cargo makes one. It rejects patches if another locked package changes or if
-`cargo test --locked` fails or runs no passing tests. Run this only if
+Cargo makes one. It rejects patches if anything changes that the repaired crate
+does not need, if they bring in another vulnerable crate, or if
+`cargo test --locked` fails or runs no passing tests. After 25 minutes no other
+repair starts, and what is left says `not_tried`. Run this only if
 you trust the project's tests. The report suggests removing or replacing the
 crate when OSV lists no fix. To propose or
 publish passing patches, see [Improve](improve.md#propose-tested-npm-repairs).
