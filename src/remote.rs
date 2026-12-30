@@ -15,7 +15,7 @@ use crate::{
     queue::{self, improve},
     show::{self, pick},
     spec::{self, Pool, identifier},
-    store::{held, lock, now, run_dir, save},
+    store::{Ledger, held, lock, now, run_dir, save},
     transport,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{BufRead, BufReader, ErrorKind, IsTerminal, Read, Write},
     net::{Ipv4Addr, TcpListener},
@@ -1195,8 +1195,9 @@ impl Server {
                 row["running"] = all["running"].clone();
                 row["releasing"] = json!(ship["then"].is_string());
                 // The reason can name private paths. A phone hears that there is one.
-                // What it only waits for is none.
-                row["trouble"] = json!([&ship["stuck"], &ship["fails"]].contains(&&json!(true)));
+                // What it only waits for is none. A loop that sends nothing any more keeps the
+                // record of its last step.
+                row["trouble"] = json!(ships && ship["stuck"] == true || ship["fails"] == true);
                 row
             });
         let (name, elsewhere) = factories::beside(&self.pool);
@@ -1448,15 +1449,27 @@ impl Server {
             let line = said.lines().find(|l| !l.trim().is_empty());
             bail!("{}", line.unwrap_or("The shift could not start"));
         }
-        // Without hours it ends at once if nothing can start, and that has a reason.
+        // Without hours it soon ends if nothing can start, and that has a reason. One that works
+        // has a job in hand by then. Before that it can read what the plans have left. The page
+        // gives up after 15 seconds.
+        let began = Instant::now();
+        let wait = Duration::from_secs(8);
+        while hours == 0
+            && began.elapsed() < wait
+            && self.working()?
+            && Ledger::load(&self.state)?.pending.is_empty()
+        {
+            thread::sleep(Duration::from_millis(50) + began.elapsed() / 20);
+        }
         if hours == 0 && !self.working()? {
             let after = self.waiting()?;
             ensure!(
                 !(before.is_empty() && after.is_empty()),
                 "Nothing waits for an agent. Add a job on your computer"
             );
-            let done = before.len().saturating_sub(after.len());
-            if let (0, Some(why)) = (done, after.first()) {
+            let left: BTreeSet<_> = after.iter().map(|(id, _)| id).collect();
+            let done = before.iter().any(|(id, _)| !left.contains(id));
+            if let (false, Some((_, why))) = (done, after.first()) {
                 let jobs = match after.len() {
                     1 => "the job that waits".to_owned(),
                     n => format!("any of the {n} jobs that wait"),
@@ -1467,17 +1480,31 @@ impl Server {
         Ok(json!({"started":true}))
     }
 
-    /// Why each open job waits, in words that fit on a line. The one that changed last comes
-    /// first.
-    fn waiting(&self) -> Result<Vec<String>> {
-        let state = self.collect()?;
-        let open = state["jobs"].as_array().into_iter().flatten();
-        let open = open.filter(|job| !queue::finished(job));
-        let why = |job: &Value| {
-            let why = job["reason"].as_str().and_then(crate::words::waiting);
-            why.unwrap_or("No agent is free for it").to_owned()
+    /// Each open job and why it waits, in words that fit on a line. The one that changed last
+    /// comes first.
+    fn waiting(&self) -> Result<Vec<(String, &'static str)>> {
+        let pool = json!(spec::hash(&spec::read::<Pool>(&self.pool)?)?);
+        let ledger = Ledger::load(&self.state)?;
+        let (mut queue, _) = queue::activity(
+            &self.state,
+            &ledger,
+            pool.as_str().unwrap(),
+            Some(now()),
+            false,
+        )?;
+        let jobs = queue["jobs"].as_array_mut().map(std::mem::take);
+        let mut open = jobs.unwrap_or_default();
+        open.retain(|job| !queue::finished(job));
+        open.sort_by_key(|job| std::cmp::Reverse(job["updated_at"].as_u64()));
+        let why = |job: Value| {
+            let said = match queue::of_pool(&job, &pool) {
+                true => job["reason"].as_str().and_then(crate::words::waiting),
+                false => Some("It was approved for the pool as it was before an edit"),
+            };
+            let id = job["id"].as_str().unwrap_or_default().to_owned();
+            (id, said.unwrap_or("No agent has room for it"))
         };
-        Ok(open.map(why).collect())
+        Ok(open.into_iter().map(why).collect())
     }
 
     fn turns(&self) -> Result<Value> {

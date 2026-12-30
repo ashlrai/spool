@@ -1233,7 +1233,8 @@ fn a_phone_sees_what_the_loop_ships_and_can_pause_it() {
     assert!(log.contains("\"improve-pause\"") && log.contains("\"improve-continue\""));
 
     // A loop that keeps its changes to itself has no news for a phone while it rests.
-    record("", json!({}));
+    // What went wrong while it still sent them is over.
+    record("", json!({"stuck":true}));
     factory.until("silence", || improve().is_null());
     // While somebody can pause it, or let it go on, it is there.
     let held = fs::File::create(home.join("lock")).unwrap();
@@ -1428,6 +1429,10 @@ fn a_server_that_starts_before_the_yes_in_the_app_acts_only_after_it() {
     .concat();
     let yes = json!({"workspace":{"token":format!("{:x}", Sha256::digest(version)),"access":{"trusted":true}}});
     fs::write(factory.root().join("allowed.json"), yes.to_string()).unwrap();
+    let (status, said) = start();
+    let nothing = "Nothing waits for an agent. Add a job on your computer";
+    assert_eq!((status, &said["error"]), (409, &json!(nothing)));
+    factory.json(&["queue", "add", "m.json", "--id", "job"]);
     let (status, said) = start();
     assert_eq!(status, 200, "{said}");
 }

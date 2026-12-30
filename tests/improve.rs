@@ -4323,6 +4323,16 @@ fn a_project_with_workflows_waits_longer_for_checks_to_start() {
     assert!(why.contains("workflow"), "{why}");
     // Its workflows may never run here, so it says that this ends by itself.
     assert!(why.contains("merges 30 minutes after"), "{why}");
+    // To wait is no trouble, and a step that fails is some until the next one works.
+    assert!(waiting["delivery"]["stuck"].is_null(), "{waiting}");
+    let gh = f.root().join("bin/gh");
+    let works = fs::read(&gh).unwrap();
+    fs::write(&gh, "#!/bin/sh\nexit 1\n").unwrap();
+    let broke = f.pass();
+    assert_eq!(broke["delivery"]["stuck"], true, "{broke}");
+    fs::write(&gh, works).unwrap();
+    let again = f.pass();
+    assert!(again["delivery"]["stuck"].is_null(), "{again}");
     f.age(30 * 60);
     f.pass();
     assert_eq!(f.pass()["delivery"]["merged"], 1);

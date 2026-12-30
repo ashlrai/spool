@@ -1937,10 +1937,16 @@ const ROOTS: &[&str] = &[
     "System",
     "Users",
     "Volumes",
+    "app",
     "bin",
+    "build",
+    "builds",
+    "code",
+    "cygdrive",
     "data",
     "dev",
     "etc",
+    "github",
     "home",
     "lib",
     "media",
@@ -1949,14 +1955,19 @@ const ROOTS: &[&str] = &[
     "opt",
     "private",
     "proc",
+    "projects",
+    "repo",
     "root",
     "run",
     "sbin",
+    "scratch",
+    "src",
     "srv",
     "sys",
     "tmp",
     "usr",
     "var",
+    "work",
     "workspace",
     "workspaces",
 ];
@@ -1983,7 +1994,7 @@ pub(crate) fn unnamed(state: &Path, job: Option<&str>, text: &str) -> String {
         let plain = word.bytes().all(|b| b.is_ascii_lowercase());
         let known = |file: &String| !plain && (below(file, word) || below(word, file));
         let folder = |file: &String| {
-            let rest = file.strip_prefix(word);
+            let rest = file.strip_prefix(word.trim_start_matches('/'));
             rest.is_some_and(|rest| rest.starts_with('/'))
         };
         // `/login` is a page of a website. Only what begins like a folder of a computer, here
@@ -1991,8 +2002,11 @@ pub(crate) fn unnamed(state: &Path, job: Option<&str>, text: &str) -> String {
         let root = word
             .strip_prefix('/')
             .map(|rest| rest.split('/').next().unwrap_or_default());
+        // `//nas/x` and `/c/x` are how Windows and its shells write one.
         let root = root.is_some_and(|top| {
-            ROOTS.contains(&top) || !top.is_empty() && Path::new("/").join(top).exists()
+            top.len() < 2 && word.len() > 2 || ROOTS.contains(&top) || {
+                !top.is_empty() && Path::new("/").join(top).exists()
+            }
         });
         let (_, last) = word.rsplit_once('/').unwrap_or_default();
         let (_, kind) = last.rsplit_once('.').unwrap_or_default();
@@ -2573,6 +2587,16 @@ mod tests {
             shown("Is it /login, /api/v2/users or /signin? See /Users/me/app and /app/page.tsx."),
             "Is it /login, /api/v2/users or /signin? See a file and a file."
         );
+        for path in [
+            r"\\?\C:\Users\me\app",
+            r"\\nas\clients\acme",
+            "//home/me/app",
+            "/c/Users/me/app",
+            "/scratch/me/app",
+            "/src",
+        ] {
+            assert_eq!(shown(path), "a file", "{path}");
+        }
         // Words stay as they are.
         for text in [
             "Should the code use Node.js 20.1 and/or 1.5/2?\n\n- (yes)  - \"no\"",

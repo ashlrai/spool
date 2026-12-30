@@ -1991,7 +1991,7 @@ pub(crate) fn activity(
     last: bool,
 ) -> Result<(Value, Vec<Value>)> {
     let q = Queue::new(state);
-    let known = match q.known(ledger, since, last.then_some(pool_hash)) {
+    let known = match q.known(ledger, since, last) {
         Some(known) => known,
         None => {
             let (entries, unreadable) = q.entries_at(Some(ledger))?;
@@ -2029,8 +2029,8 @@ pub(crate) fn activity(
             last_verified = sums.last_verified;
         }
     }
-    let of_pool = |e: &&Entry| last && e.status.finished() && e.identity.pool_sha256 == pool_hash;
-    let ended: BTreeSet<_> = entries.iter().filter(of_pool).map(counts::ended).collect();
+    let ended = entries.iter().filter(|e| last && e.status.finished());
+    let ended: BTreeSet<_> = ended.map(counts::ended).collect();
     let last: BTreeSet<_> = ended.iter().take(LAST).map(|(.., id)| id).collect();
     let listed = |e: &Entry| {
         last.contains(&e.id) || since.is_some_and(|at| !over(e) || e.updated_at >= at.max(from))

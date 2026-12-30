@@ -138,16 +138,18 @@ const now = () => data.as_of + Math.min(LATE, late())
 class Refused extends Error {}
 const trouble = err => err instanceof Refused ? err.message : 'Can’t reach your computer'
 async function api(path, body) {
+  const key = device
   const response = await fetch('/api/' + path, {
     method: body && 'POST', cache: 'no-store',
     // A dead line hangs for minutes. Only the leader may take so long.
     signal: body?.message ? null : AbortSignal.timeout?.(LATE * 1000),
-    headers: { ...(device && { authorization: 'Bearer ' + device }), ...(body && { 'content-type': 'application/json' }) },
+    headers: { ...(key && { authorization: 'Bearer ' + key }), ...(body && { 'content-type': 'application/json' }) },
     body: body && JSON.stringify(body),
   })
   // A reply that breaks off counts as none.
   const result = await response.json()
-  if (response.status === 401 && device) shut(result.factory)
+  // Two can be on their way at once. After the first refusal the phone may have another key.
+  if (response.status === 401 && key && key === device) shut(result.factory)
   if (!response.ok) throw new Refused(result.error)
   return result
 }
@@ -802,6 +804,7 @@ function composer(id, name, label, hint) {
 }
 // Each try at a job, and what its check said.
 const tried = t => t.passed ? 'Its check passed' : t.passed === false ? 'Its check failed' : t.outcome === 'working' ? 'At work' :
+  t.check === 'runs' ? 'Its check runs' : t.check === 'broke' ? 'Its check broke' :
   t.outcome === 'replied' ? 'It gave no change to check' : 'It gave no answer' + (t.why ? ': ' + t.why.replace(/\.$/, '') : '')
 const noteState = { waiting: 'Waiting for the next agent call', too_large: 'Too large for this agent', unread: 'The job ended before any agent read it' }
 function job(e, id) {
@@ -819,7 +822,7 @@ function job(e, id) {
       row?.cancels && h('p.soft', 'It is canceled once its agent has ended.'),
       leftOff && !row.cancels && h('p.soft', leftOff + (data.queue.consumer_active ? '. The queue goes on' : '. Start work to go on') + ' with this job' + (row.until > now() ? ' in ' + duration(row.until - now()) + ' at the latest.' : '.')),
       found ? [h('p.goal', found.goal), h('p.soft', count(found.files, 'file') + ' in scope')] : h('p.soft', words),
-      found?.tries.length > 0 && h('ul.notes', { 'aria-label': 'Tries' }, found.tries.map(t => h('li', h('p', tried(t) + '.'), h('small', workerName(t.worker) + ', ' + ago(t.at))))),
+      found?.tries?.length > 0 && h('ul.notes', { 'aria-label': 'Tries' }, found.tries.map(t => h('li', h('p', tried(t) + '.'), h('small', workerName(t.worker) + ', ' + ago(t.at))))),
       notes.length > 0 && h('ul.notes', notes.map(n => h('li', h('p', n.text),
         h('small', n.state === 'sent' ? 'Read by ' + [...new Set(n.recipients.map(r => workerName(r.worker)))].join(', ') : noteState[n.state])))))
     put(more,
@@ -1018,7 +1021,10 @@ function leaderView() {
   }
   async function refresh() {
     try {
-      talk = await api('leader')
+      const next = await api('leader')
+      // Whoever opened this view anew has another box, and that one takes a message back.
+      if (!log.isConnected && tab === 'leader') return
+      talk = next
       hint = 'Ask what to run next, what is blocked, or how the fleet is doing.'
       const there = received || [talk.asking, talk.asked, ...talk.turns].some(t => t?.message === sending && !earlier?.includes(t.id))
       // A line can break after the message arrived. Only one that did not comes back.
