@@ -3,6 +3,21 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.55 (2026-12-30)
+
+What changed since v0.1.54, in the words of those who did it.
+
+### Changed
+
+- `Separate worker target, reservations and capacity`
+- `Avoid guessed installer downloads and clarify rollback`
+- `Explain request-size limits in the first-use guide`
+- `Give Spool Cloud private beta a focused inquiry path`
+- `Unify ecosystem grids and surface Spool Cloud private beta`
+- `Update Spool downloads and Homebrew to v0.1.54`
+
+[Every change](https://github.com/ashlrai/spool/compare/v0.1.54...v0.1.55)
+
 ## v0.1.54 (2026-12-29)
 
 Spool makes resource activity clearer and desktop checks easier to repair.
