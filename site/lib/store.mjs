@@ -21,7 +21,7 @@ const DAY = 24 * 3600_000
 function memory() {
   const users = new Map(), byGithub = new Map(), sessions = new Map()
   const oauth = new Map(), codes = new Map(), byUserCode = new Map()
-  const entitlements = new Map(), billing = new Map(), factories = new Map(), events = new Set(), limits = new Map()
+  const entitlements = new Map(), billing = new Map(), turns = new Map(), factories = new Map(), events = new Set(), limits = new Map()
   const installations = new Map(), leases = new Map(), beats = new Map(), checkpoints = new Map(), grants = new Map()
   const alive = (row, now) => row && row.expires_at > Math.floor(now / 1000)
   return {
@@ -82,6 +82,9 @@ function memory() {
       return row ? { ...row, ...pay } : (pay.stripe_customer_id ? { user_id: userId, plan: '', status: 'inactive', ...pay } : null)
     },
     async saveEntitlement(row) {
+      const last = turns.get(row.stripe_subscription_id)
+      if (row.at !== undefined && row.at < last) return
+      if (row.at !== undefined) turns.set(row.stripe_subscription_id, row.at)
       entitlements.set(row.user_id, { user_id: row.user_id, plan: row.plan, status: row.status, until_at: row.until_at ?? 0, interval: row.interval ?? '' })
       billing.set(row.user_id, { stripe_customer_id: row.stripe_customer_id ?? null, stripe_subscription_id: row.stripe_subscription_id ?? null })
     },
@@ -241,22 +244,30 @@ function tables(query) {
       const pay = await one('SELECT * FROM billing_customers WHERE user_id = $1', [userId])
       return row || pay ? { user_id: userId, plan: '', status: 'inactive', ...row, ...pay } : null
     },
-    async saveEntitlement(row) {
-      await query(
-        `INSERT INTO entitlements (user_id, plan, status, until_at, interval)
-         VALUES ($1, $2, $3, $4, $5)
+    /** Nothing changes if something later about the same subscription is saved already. `at` says
+     * when it happened. One statement, so of two that come at once the later one counts. */
+    saveEntitlement: row => query(
+      `WITH turn AS (
+         INSERT INTO subscription_events (subscription_id, created_at) VALUES ($1, $2)
+         ON CONFLICT (subscription_id) DO UPDATE SET created_at = GREATEST(subscription_events.created_at, EXCLUDED.created_at)
+           WHERE $3 OR subscription_events.created_at <= EXCLUDED.created_at
+         RETURNING subscription_id
+       ), bought AS (
+         INSERT INTO entitlements (user_id, plan, status, until_at, interval)
+         SELECT $4, $5, $6, $7::bigint, $8 FROM turn
          ON CONFLICT (user_id) DO UPDATE SET plan = EXCLUDED.plan, status = EXCLUDED.status,
-           until_at = EXCLUDED.until_at, interval = EXCLUDED.interval`,
-        [row.user_id, row.plan, row.status, row.until_at ?? 0, row.interval ?? ''],
-      )
-      await query(
-        `INSERT INTO billing_customers (user_id, stripe_customer_id, stripe_subscription_id)
-         VALUES ($1, $2, $3)
-         ON CONFLICT (user_id) DO UPDATE SET stripe_customer_id = EXCLUDED.stripe_customer_id,
-           stripe_subscription_id = EXCLUDED.stripe_subscription_id`,
-        [row.user_id, row.stripe_customer_id, row.stripe_subscription_id],
-      )
-    },
+           until_at = EXCLUDED.until_at, interval = EXCLUDED.interval
+       )
+       INSERT INTO billing_customers (user_id, stripe_customer_id, stripe_subscription_id)
+       SELECT $4, $9, $10 FROM turn
+       ON CONFLICT (user_id) DO UPDATE SET stripe_customer_id = EXCLUDED.stripe_customer_id,
+         stripe_subscription_id = EXCLUDED.stripe_subscription_id`,
+      [
+        row.stripe_subscription_id ?? '', row.at ?? 0, row.at === undefined,
+        row.user_id, row.plan, row.status, row.until_at ?? 0, row.interval ?? '',
+        row.stripe_customer_id ?? null, row.stripe_subscription_id ?? null,
+      ],
+    ),
     async entitlementByCustomer(customerId) {
       const pay = await one('SELECT * FROM billing_customers WHERE stripe_customer_id = $1', [customerId])
       return pay ? this.entitlement(pay.user_id) : null

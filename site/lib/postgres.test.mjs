@@ -201,6 +201,14 @@ test('sign-in, plans and leases are kept by a real Postgres', { skip: !real && '
     assert.deepEqual([await count('login_codes'), await count('sessions'), await count('oauth_states')], [1, 2, 1])
     await store.saveEntitlement({ user_id: 'u1', plan: 'pro', status: 'active', stripe_customer_id: 'cus', stripe_subscription_id: 'sub' })
     assert.equal((await other.entitlementByCustomer('cus')).plan, 'pro')
+    // Of two events about one subscription the later one counts, also when both come at once.
+    const event = (at, status) => ({ user_id: 'u1', plan: 'pro', status, at, stripe_customer_id: 'cus', stripe_subscription_id: 'sub' })
+    for (let at = 100; at < 200; at += 10) {
+      await Promise.all([store.saveEntitlement(event(at + 1, 'canceled')), other.saveEntitlement(event(at, 'active'))])
+      assert.equal((await store.entitlement('u1')).status, 'canceled')
+    }
+    await other.saveEntitlement(event(201, 'active'))
+    assert.equal((await store.entitlement('u1')).status, 'active')
     const lease = { user_id: 'u1', factory_id: 'f', holder: 'a', epoch: 7 }
     await store.addFactory({ user_id: 'u1', factory_id: 'f' })
     assert.equal(await store.usage('u1', 'factories'), 1)
