@@ -906,6 +906,17 @@ class GlmTests(unittest.TestCase):
             other.buffer.read.assert_not_called()
         self.stdin.buffer.read.assert_called_once_with(glm_usage.MAX_BYTES + 1)
 
+    def test_delayed_read_keeps_the_original_stdin_buffer(self):
+        start = self.mock("glm_usage.background")
+        start.return_value.result.side_effect = glm_usage.FutureTimeout(PRIVATE)
+        self.invoke(envelope(SHORT), reason="arrived on stdin")
+        read = start.call_args.args[0]
+        original = self.stdin.buffer
+        self.stdin.buffer = io.BytesIO(b"next job")
+        read()
+        self.assertEqual(self.stdin.buffer.tell(), 0)
+        original.read.assert_called_once_with(glm_usage.MAX_BYTES + 1)
+
     def test_terminal_stdin_is_refused_before_waiting_for_input(self):
         self.stdin.isatty.return_value = True
         self.invoke(b"", reason="terminal")

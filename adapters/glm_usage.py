@@ -363,7 +363,8 @@ def observe(argv):
                 else:
                     require(stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode) or stat.S_ISCHR(mode))
                     try:
-                        raw = background(lambda: stdin.buffer.read(MAX_BYTES + 1)).result(timeout=10)
+                        read = stdin.buffer.read
+                        raw = background(lambda: read(MAX_BYTES + 1)).result(timeout=10)
                     except FutureTimeout:
                         # An idle pipe must not hold the one-shot process open, as with --fetch.
                         problem = "No complete response arrived on stdin within 10 seconds."
