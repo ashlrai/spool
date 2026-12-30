@@ -539,7 +539,7 @@ impl Tree {
         if before == after {
             return Ok(vec![]);
         }
-        patch::diff(&before, &after)
+        patch::diff_for(&before, &after, self.head()?.len() == 64)
     }
 
     pub(super) fn apply(&self, patch: &[u8]) -> Result<bool> {

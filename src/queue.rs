@@ -1416,23 +1416,8 @@ impl Queue<'_> {
         let stage = tempfile::tempdir_in(&self.dir)?;
         let root = stage.path().join("source");
         snapshot.mission.place(&root, &snapshot.files)?;
-        // Flush the frozen inputs before publishing the receipt, each folder
-        // once and the drive itself once.
-        let mut folders = std::collections::BTreeSet::new();
-        for file in snapshot.files.keys() {
-            let path = root.join(file);
-            sync_file(&File::options().write(true).open(&path)?)?;
-            folders.extend(
-                path.ancestors()
-                    .skip(1)
-                    .take_while(|p| p.starts_with(&root))
-                    .map(Path::to_owned),
-            );
-        }
-        #[cfg(unix)]
-        for dir in &folders {
-            sync_file(&File::open(dir)?)?;
-        }
+        // Flush the frozen inputs before publishing the receipt, and the drive itself once.
+        sync_tree(&root, &snapshot.files, sync_file)?;
         sync_directory(&root)?;
         save(&stage.path().join("root.json"), &snapshot.root)?;
         save(&stage.path().join("mission.json"), &snapshot.mission)?;
