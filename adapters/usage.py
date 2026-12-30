@@ -510,8 +510,9 @@ def read_codex(child, *, want_models=True):
                 faster = False
                 for tier in row.get("serviceTiers") or ():
                     require("error" not in tier)
-                    faster = faster or tier["id"] == "priority"
-                uses["faster"] = not fast and faster
+                    if not fast and not faster:
+                        faster = tier["id"] == "priority"
+                uses["faster"] = faster
                 found[model] = uses
                 if default:
                     require("default" not in found)

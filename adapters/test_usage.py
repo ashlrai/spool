@@ -1803,6 +1803,24 @@ print(json.dumps(%r))
         self.assertEqual(models["gpt-6.0-sol"]["efforts"], ["medium", "low"])
         self.assertLessEqual(len(hashes), 5 * len(rows))
 
+    def test_read_codex_keeps_fast_models_without_service_tier_ids(self):
+        for tier in ("fast", "priority"):
+            row = {
+                "model": "gpt-6.3-astra",
+                "isDefault": True,
+                "defaultReasoningEffort": "medium",
+                "supportedReasoningEfforts": [{"reasoningEffort": "medium"}],
+                "defaultServiceTier": tier,
+                "serviceTiers": [{}],
+            }
+            ask = Mock(side_effect=[{}, {}, {"data": [row]}])
+            with self.subTest(tier=tier), _DIRECT, patch.dict(
+                usage.os.environ, {"SPOOL_MODELS": "1"}
+            ), patch.object(usage, "rpc_client", return_value=(Mock(), ask)):
+                _, models = usage.read_codex(Mock())
+                self.assertTrue(models["gpt-6.3-astra"]["fast"])
+                self.assertFalse(models["gpt-6.3-astra"]["faster"])
+
     def test_read_codex_scans_each_service_tier_once_per_model(self):
         scans = []
 
