@@ -194,6 +194,30 @@ impl Red {
             )
         }))
     }
+
+    /// What status says while these checks fail. The time is the one written down.
+    fn told(&self, branch: &str) -> String {
+        let checks = if self.names.is_empty() {
+            self.ids.join(", ")
+        } else {
+            self.names.join(", ")
+        };
+        let checks = if checks.is_empty() {
+            "a check".into()
+        } else {
+            checks
+        };
+        format!("{branch} is red since {}: {checks} failed", self.since)
+    }
+}
+
+/// The branch Git names in `refs/remotes/origin/main`, or `main` before that is known.
+fn into_branch(there: &str) -> &str {
+    there
+        .rsplit('/')
+        .next()
+        .filter(|name| !name.is_empty())
+        .unwrap_or("main")
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -292,6 +316,9 @@ impl Delivery {
             ..self.clone()
         };
         let mut all = json!(own);
+        if let Some(red) = &self.red {
+            all["red"] = json!(red.told(into_branch(&self.there)));
+        }
         if self.there.is_empty() {
             return all;
         }
@@ -2135,5 +2162,49 @@ mod tests {
         assert!(watch.quiet());
         assert_eq!(progress.delivery.released.as_deref(), Some("first"));
         assert_eq!(progress.delivery.then.as_deref(), Some("second"));
+    }
+
+    fn idle_tree(dir: &Path) -> Tree {
+        Tree {
+            dir: dir.into(),
+            branch: String::new(),
+            strict: true,
+            elsewhere: false,
+            hosts: vec![],
+        }
+    }
+
+    #[test]
+    fn status_says_when_main_is_red_since_when_and_which_check() {
+        let room = tempfile::tempdir().unwrap();
+        let tree = idle_tree(room.path());
+        let red = Delivery {
+            red: Some(Red {
+                names: vec!["lint".into()],
+                since: 1_700_000_000,
+                head: "abc".into(),
+                ids: vec!["lint".into()],
+                repair: None,
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            red.view(&tree, false)["red"],
+            "main is red since 1700000000: lint failed"
+        );
+        assert!(Delivery::default().view(&tree, false).get("red").is_none());
+        let unnamed = Delivery {
+            red: Some(Red {
+                names: vec![],
+                since: 42,
+                ids: vec!["engine/a".into()],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            unnamed.view(&tree, false)["red"],
+            "main is red since 42: engine/a failed"
+        );
     }
 }
