@@ -113,6 +113,9 @@ in `checks`, they [run some of them](checks.md#use-another-computer).
 spool compute --fleet --refresh
 ```
 
+While a laptop and a standby share the work, `spool lease status` says who may
+write. A blip does not move that lease.
+
 There is one line for each computer, with its load and what goes on there:
 
 - **Does** is what Spool does there. On this computer that is every check and build of Spool,
