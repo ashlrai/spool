@@ -196,6 +196,10 @@ struct Kept {
     ended_at: Option<u64>,
     ended: Option<String>,
     error: Option<String>,
+    /// When a run last failed, also if later ones went well.
+    failed_at: Option<u64>,
+    /// How many of the latest runs failed one after the other.
+    failed_in_a_row: u64,
     next_at: Option<u64>,
     /// How long it waited before the last start, or waits now.
     pause: u64,
@@ -243,7 +247,8 @@ impl Kept {
         json!({
             "status":self.status(alive), "command":self.command(), "starts":self.starts,
             "since":self.since.filter(|_| alive), "ended_at":self.ended_at, "ended":self.ended,
-            "error":self.error, "next_at":self.next_at.filter(|_| alive),
+            "error":self.error, "failed_at":self.failed_at,
+            "failed_in_a_row":self.failed_in_a_row, "next_at":self.next_at.filter(|_| alive),
             "pid":self.pid.filter(|_| alive),
         })
     }
@@ -255,11 +260,15 @@ impl Kept {
             Some(at) => format!("starts again in {}", countdown(at - now())),
             None => "starts again with the next round".into(),
         };
+        let failed = |at| match self.failed_in_a_row {
+            0 | 1 => format!("failed {} ago", ago(at)),
+            many => format!("failed {} ago, {many} times in a row", ago(at)),
+        };
         let mut lines = vec![match self.status(alive) {
             "off" => "does not run".into(),
             "stopping" => "finishes what it began, then stays off".into(),
             "running" => format!("running for {}", ago(self.since)),
-            "failed" => format!("failed {} ago, {next}", ago(self.ended_at)),
+            "failed" => format!("{}, {next}", failed(self.ended_at)),
             _ if self.after => "starts once the one before it has finished".into(),
             _ if self.error.is_some() => format!("waits, because one runs here already, {next}"),
             _ if self.ended_at.is_some() => format!("ended {} ago, {next}", ago(self.ended_at)),
@@ -269,6 +278,9 @@ impl Kept {
             0 => {}
             1 => lines[0] += ", started once",
             many => lines[0] += &format!(", started {many} times"),
+        }
+        if self.failed_at.is_some() && self.status(alive) != "failed" {
+            lines[0] += &format!(", last {}", failed(self.failed_at));
         }
         lines.push(self.command());
         if self.status(alive) == "failed" {
@@ -332,6 +344,12 @@ impl Kept {
         (self.since, self.ended_at, self.after, self.pid) = (None, Some(now()), false, None);
         (self.ended, self.error) = (status, error);
         let busy = self.error.is_some() && self.failure().is_none();
+        if self.failure().is_some() {
+            self.failed_at = self.ended_at;
+            self.failed_in_a_row += 1;
+        } else if !busy {
+            self.failed_in_a_row = 0;
+        }
         if !busy {
             self.pause = if quick { pause(self.pause) } else { 0 };
         }
@@ -1423,6 +1441,49 @@ mod tests {
         let waits = std::iter::successors(Some(pause(0)), |last| Some(pause(*last)));
         let waits: Vec<_> = waits.take(8).collect();
         assert_eq!(waits, [10, 20, 40, 80, 160, 320, 600, 600]);
+    }
+
+    #[test]
+    fn only_a_run_that_went_well_ends_the_failures_in_a_row() {
+        let mut kept = Kept::default();
+        let told = |kept: &Kept| {
+            let row = kept.row(true);
+            let text = kept.text("queue", 5, true);
+            let line = text.lines().next().unwrap().to_owned();
+            (
+                row["failed_at"].clone(),
+                row["failed_in_a_row"].clone(),
+                line,
+            )
+        };
+        kept.finish(None, None, false);
+        let (at, times, line) = told(&kept);
+        assert_eq!((at, times), (json!(null), json!(0)));
+        assert!(!line.contains("failed"), "{line}");
+
+        for _ in 0..3 {
+            kept.finish(None, Some("broken".into()), true);
+        }
+        let failed_at = json!(kept.ended_at);
+        // Another one at work is no failure, and does not say that all is well.
+        kept.finish(None, Some(format!("the queue {BUSY}")), true);
+        kept.ended_at = Some(now() + 5);
+        assert_eq!(told(&kept).0, failed_at);
+        kept.since = Some(now());
+        let (_, times, line) = told(&kept);
+        assert_eq!(times, 3);
+        assert!(
+            line.contains(", last failed ") && line.contains(" ago, 3 times in a row"),
+            "{line}"
+        );
+
+        kept.finish(Some("verified".into()), None, false);
+        let (at, times, line) = told(&kept);
+        assert_eq!((at, times), (failed_at, json!(0)));
+        assert!(
+            line.contains(", last failed ") && line.ends_with(" ago"),
+            "{line}"
+        );
     }
 
     #[test]

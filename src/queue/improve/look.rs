@@ -425,7 +425,8 @@ fn mend(p: &mut Round) {
                 at: now(),
                 state: State::Landing,
                 why: Some(format!("It has a fault that nobody could repair. {fault}")),
-                repairs: Some(change.job),
+                repairs: Some(change.job.clone()),
+                undoes: vec![change.job],
                 ..Change::default()
             };
             p.progress.log.push(undo);
@@ -478,9 +479,13 @@ fn fresh(at: u64) -> bool {
     now().saturating_sub(at) <= DAYS * DAY
 }
 
-/// Titles of recent jobs whose lines this change removes.
-fn undone(tree: &Tree, before: &Map<String>, after: &Map<String>) -> Vec<String> {
-    let mut titles = Vec::new();
+/// Lines this change removes, with the commit that wrote each and when.
+fn removed<'a>(
+    tree: &'a Tree,
+    before: &'a Map<String>,
+    after: &'a Map<String>,
+) -> Vec<(String, u64)> {
+    let mut lines = Vec::new();
     for (name, old) in before {
         let new = after.get(name).map(String::as_str).unwrap_or("");
         let mut left: BTreeMap<&str, usize> = BTreeMap::new();
@@ -493,18 +498,51 @@ fn undone(tree: &Tree, before: &Map<String>, after: &Map<String>) -> Vec<String>
                 *count -= 1;
                 continue;
             }
-            let Some((commit, at)) = blamed.get(index) else {
-                continue;
-            };
-            if fresh(*at)
-                && let Some((title, _)) = wrote(tree, commit)
-                && !titles.contains(&title)
-            {
-                titles.push(title);
+            if let Some(found) = blamed.get(index) {
+                lines.push(found.clone());
             }
         }
     }
+    lines
+}
+
+/// Titles of recent jobs whose lines this change removes.
+fn undone(tree: &Tree, before: &Map<String>, after: &Map<String>) -> Vec<String> {
+    let mut titles = Vec::new();
+    for (commit, at) in removed(tree, before, after) {
+        if fresh(at)
+            && let Some((title, _)) = wrote(tree, &commit)
+            && !titles.contains(&title)
+        {
+            titles.push(title);
+        }
+    }
     titles
+}
+
+/// Jobs of the loop whose lines this change removes, if they landed this week.
+pub fn undone_jobs(tree: &Tree, before: &Map<String>, after: &Map<String>) -> Vec<String> {
+    let mut jobs = Vec::new();
+    for (commit, at) in removed(tree, before, after) {
+        if now().saturating_sub(at) <= 7 * DAY
+            && let Some(job) = job(tree, &commit)
+            && !jobs.contains(&job)
+        {
+            jobs.push(job);
+        }
+    }
+    jobs
+}
+
+/// The loop job that wrote this commit, if it is one.
+fn job(tree: &Tree, commit: &str) -> Option<String> {
+    let body = tree.text(&["log", "-1", "--format=%B", commit]).ok()?;
+    let job = body
+        .lines()
+        .rev()
+        .find_map(|line| line.strip_prefix("Spool-Job: "))?;
+    let job = job.trim();
+    (!job.is_empty()).then(|| job.to_owned())
 }
 
 /// Each line of the file at HEAD, with the commit that wrote it and when.

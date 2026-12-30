@@ -826,6 +826,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let truncated = report.coverage.truncated;
     let unreadable = report.coverage.unreadable;
     let spend = std::mem::take(&mut report.spend).report(state, opts.all);
+    let stills = crate::still::ended(state, report.since);
     let mut report = report.finalize()?;
     report["spend"] = spend;
     // Always the last day, because they say what is slow now.
@@ -864,6 +865,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     }
     (report["way"], report["places"]) = (way, places);
     report["requests"] = requests;
+    report["stills"] = stills.into();
     if !opts.all {
         report.as_object_mut().map(|row| row.remove("trend"));
         report["more"] = "trend with --all".into();
