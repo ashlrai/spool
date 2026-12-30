@@ -107,6 +107,22 @@ class InventoryTests(unittest.TestCase):
             self.assertFalse(row["local"])
         self.assertFalse(self.inspect("codex", "Options:\n      --remote <ADDR>")["cloud"])
 
+    def test_claude_remote_control_skips_merging_flags_and_commands(self):
+        copied = 0
+
+        class Names(set):
+            def __or__(self, other):
+                nonlocal copied
+                names = super().__or__(other)
+                copied += len(names)
+                return names
+
+        top = "Options:\n" + "".join(f"  --flag-{i}\n" for i in range(31))
+        with patch.object(cloud, "set", Names, create=True):
+            row = self.inspect("claude", top + "Commands:\n  remote-control  Connect")
+        self.assertEqual(row["evidence"], ["claude_remote_control"])
+        self.assertEqual(copied, 0)
+
     def test_claude_remote_control_does_not_assert_remote_compute(self):
         row = self.inspect("claude", "  -p, --print <input>\n  --remote-control [name]\n  --environment <id>")
         self.assertEqual(row["evidence"], ["claude_environment", "claude_print", "claude_remote_control"])

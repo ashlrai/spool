@@ -363,7 +363,7 @@ def inspect(tool, exe, folder, deadline):
         local = record("print" in flags, "claude_print")
         cloud = record("cloud" in flags, "claude_cloud")
         record("environment" in flags, "claude_environment")
-        record("remote-control" in flags | commands, "claude_remote_control")
+        record("remote-control" in flags or "remote-control" in commands, "claude_remote_control")
         agent_flags = optional("agents")[0]
         if record("json" in agent_flags, "claude_agents_json") and "setting-sources" in agent_flags:
             try:
