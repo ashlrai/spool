@@ -1448,11 +1448,19 @@ fn a_shift_waits_for_a_ledger_that_it_cannot_read() {
         .spawn()
         .unwrap();
     q.wait(".spool/queue/worker.json");
-    fs::write(&path, "{").unwrap();
-    // A busy computer can take long until the shift looks at its ledger.
+    // A busy computer can take long until the shift looks at its ledger. When it begins it
+    // writes one too, which may be right after this.
     let mut said = BufReader::new(running.stderr.take().unwrap());
     let mut line = String::new();
-    said.read_line(&mut line).unwrap();
+    thread::scope(|scope| {
+        let hears = scope.spawn(|| said.read_line(&mut line).unwrap());
+        while !hears.is_finished() {
+            if fs::read(&path).unwrap() != b"{" {
+                fs::write(&path, "{").unwrap();
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    });
     assert!(line.contains("Everything waits here"), "{line}");
     q.json(&["stop"]);
     said.read_to_string(&mut line).unwrap();
@@ -2882,7 +2890,10 @@ fn a_job_goes_on_as_after_a_crash_when_its_old_shift_is_killed() {
         assert!(start.elapsed() < Duration::from_secs(12));
         thread::sleep(Duration::from_millis(20));
     }
-    assert_eq!(q.json(&["status"])["finishing"], 1);
+    // The old shift writes down how the job ended before it lets go of it.
+    q.until("the end of the cancelled job", || {
+        q.json(&["status"])["finishing"] == 1
+    });
     old.kill().unwrap();
     old.wait().unwrap();
     assert_eq!(q.json(&["work"])["finished"], 0);

@@ -21,7 +21,7 @@ from pathlib import Path
 root, name = Path(__file__).parent, sys.argv[1]
 request = json.load(sys.stdin)
 with (root/'calls').open('a', encoding='utf-8') as log:
-    log.write(json.dumps(dict(name=name, goal=request['goal'], worker=os.environ.get('SPOOL_WORKER'), files=list((request.get('files') or {}).keys()))) + '\n')
+    log.write(json.dumps(dict(name=name, goal=request['goal'], worker=os.environ.get('SPOOL_WORKER'), files=list((request.get('files') or {}).keys()), asked=(request.get('files') or {}).get('questions.json'))) + '\n')
 end = time.monotonic() + 15
 while (root/'hold').exists() and time.monotonic() < end:
     time.sleep(0.02)
@@ -46,6 +46,11 @@ if 'answer.json' in files and 'questions.json' in files:
         body['do'] = steps
     if passed:
         body['pass'] = passed
+    if (root/'wrong-pass').exists():
+        body['pass'] = [dict(to='nobody', ask='What?', why='No.', choices=[])] + (body.get('pass') or [])
+    if (root/'pass-by-job').exists():
+        for one in body['pass']:
+            one['to'] = next(q['job'] for q in asked['questions'])
     if (root/'steps-asks').exists():
         body['do'] = (body.get('do') or []) + json.loads((root/'steps-asks').read_text())
     print(json.dumps(dict(brief='Heard.', edits={'answer.json': json.dumps(body)})))
@@ -1966,6 +1971,38 @@ fn what_waits_is_told_once_together_and_only_to_who_turned_it_on() {
 }
 
 #[test]
+fn a_job_that_breaks_off_again_is_told_again() {
+    let f = Factory::new(&["codex"]);
+    let next = || f.json(&["inbox", "tell", "--next"])["notice"].take();
+    let news = || f.json(&["inbox"])["tell"]["news"] == true;
+    let breaks = |at: u64| {
+        f.became("one", "held", "execution_error");
+        let receipt = ".spool/queue/jobs/one/receipt.json";
+        f.change(receipt, |receipt| receipt["updated_at"] = json!(at));
+    };
+    let told = || {
+        assert!(news());
+        next();
+        later(&f, 61);
+        let notice = next();
+        assert_eq!(notice["body"], "A job that broke off. 1 job waits for it.");
+    };
+    f.add("one", json!({}));
+    f.json(&["inbox", "tell", "--app", "on"]);
+    breaks(now() - 7200);
+    told();
+    later(&f, 3600);
+    assert_eq!((next(), news()), (Value::Null, false), "it is the same one");
+
+    // Somebody lets it go on, and it breaks off once more under its old name.
+    f.answer(&f.entry("held"), "Try again");
+    assert!(!f.kinds().contains(&"held".into()));
+    breaks(now());
+    told();
+    assert_eq!((next(), news()), (Value::Null, false));
+}
+
+#[test]
 fn a_person_chooses_what_they_are_told_and_when_not() {
     let f = Factory::new(&["codex"]);
     let next = || f.json(&["inbox", "tell", "--next"])["notice"].take();
@@ -2354,6 +2391,9 @@ fn with_all_in_the_leader_answers_a_question_about_code() {
         })
         .collect();
     assert_eq!(asked.len(), 1, "{asked:?}");
+    // It knows what the job is about.
+    let read: Value = serde_json::from_str(asked[0]["asked"].as_str().unwrap()).unwrap();
+    assert_eq!(read["questions"][0]["files"], json!({"code":"broken"}));
     let inbox = f.json(&["inbox"]);
     let decided = inbox["decided"].as_array().unwrap();
     assert_eq!(decided.len(), 1, "{decided:?}");
@@ -2418,6 +2458,21 @@ fn only_what_an_agent_asks_for_reaches_the_person_and_in_its_words() {
     assert_eq!(entry["ask"], ask);
     let why = "It wrote: “May I buy a larger plan for this?”";
     assert_eq!(entry["why"], why);
+}
+
+#[test]
+fn one_wrong_word_of_the_leader_keeps_no_decision_from_the_person() {
+    for how in ["wrong-pass", "pass-by-job"] {
+        let f = Factory::new(&["a"]);
+        f.add("pay", json!({}));
+        fs::write(f.root().join(how), "").unwrap();
+        let raw = "Ask the operator: May I spend money on a larger plan?";
+        f.says(&[json!({"brief": raw, "edits":{}})]);
+        f.json(&["queue", "work", "--all-in"]);
+        let entry = f.entry("decision");
+        let ask = "Should this factory spend or share what only you can give?";
+        assert_eq!(entry["ask"], ask, "{how}");
+    }
 }
 
 #[test]

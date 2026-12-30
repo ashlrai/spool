@@ -973,6 +973,74 @@ fn what_others_wrote_is_never_the_reason_for_a_step() {
     }
 }
 
+#[test]
+fn with_all_in_the_leader_still_asks_the_person_and_not_itself() {
+    let f = Fixture::new();
+    f.cli(&["ask", "Which name?"], "", 0);
+    // As the last shift left it.
+    let mut book = f.read(".spool/inbox.json");
+    book["all_in"] = json!(true);
+    f.write(".spool/inbox.json", &book.to_string());
+    f.write(
+        "answer",
+        "Ask the operator: Should Windows go? I would drop it.",
+    );
+    f.cli(LEAD, TURN, 0);
+    let entries = f.cli(&["inbox"], "", 0)["entries"].take();
+    let asks: Vec<_> = entries
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| &e["ask"])
+        .collect();
+    assert_eq!(asks, ["Should Windows go? I would drop it."], "{entries}");
+}
+
+#[test]
+fn more_than_a_round_has_room_for_is_shortened_to_what_is_newest() {
+    // The spoken turn of a shift reads the same way, and nobody would start it again.
+    let (news, earlier) = (roomy(), roomy());
+    news.cli(&["queue", "status"], "", 0);
+    fs::create_dir_all(news.dir.path().join(".spool")).unwrap();
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    let found = (0..8).map(|n| {
+        json!({"id":format!("f{n}"),"source":"ollama","title":format!("Entry {n}."),"at":now,
+            "url":"https://github.com/ollama/ollama/releases","kind":"feature",
+            "summary":"news ".repeat(60),"advice":"do it ".repeat(66),"spool":false,"by":"next",
+            "found_at":now})
+    });
+    let found: Vec<_> = found.collect();
+    let read = json!({"version":1,"checked_at":now,"sources":{},"entries":{},"findings":found});
+    news.write(".spool/news.json", &read.to_string());
+    let turn: Value = serde_json::from_str(TURN).unwrap();
+    let mut before = turn.clone();
+    let said = |n: usize| json!({"role":"assistant","text":format!("Entry {n}. {}", "it is so ".repeat(200)),"quoted":true});
+    before["history"] = json!((0..4).map(said).collect::<Vec<_>>());
+    for (word, f, turn, newest, oldest) in [
+        ("news", news, turn, "Entry 7.", "Entry 0."),
+        ("earlier", earlier, before, "Entry 3.", "Entry 0."),
+    ] {
+        f.write("primary", "ask 1");
+        f.write("questions", &json!([word]).to_string());
+        let result = f.cli(&acting("one"), &turn.to_string(), 0);
+        assert_eq!(result["status"], "verified", "{word}");
+        let told = f.read("primary.input")["feedback"].to_string();
+        assert!(
+            told.contains(newest) && !told.contains(oldest),
+            "{word}: {told}"
+        );
+    }
+    // One that is too long by itself loses its end, not its place.
+    let f = roomy();
+    let mut long = serde_json::from_str::<Value>(TURN).unwrap();
+    long["history"][1] = json!({"role":"assistant","text":format!("It began so. {}", "and so on ".repeat(700)),"quoted":true});
+    f.write("primary", "ask 1");
+    f.write("questions", &json!(["earlier"]).to_string());
+    f.cli(&acting("one"), &long.to_string(), 0);
+    let told = f.read("primary.input")["feedback"].to_string();
+    assert!(told.contains("It began so."), "{told}");
+}
+
 /// With a worker of Devin, and a Python that answers for DeepWiki.
 #[cfg(unix)]
 fn with_deepwiki() -> Fixture {
