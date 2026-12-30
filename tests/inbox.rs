@@ -2711,7 +2711,7 @@ fn only_an_answer_and_passing_on_happen_at_once() {
     assert!(text.contains("The questions can wait."), "{text}");
     f.answer(&entry, "Do it");
     assert_eq!(f.json(&["queue", "status"])["paused"], true);
-    assert_eq!(f.waiting().contains(&"step".into()), false);
+    assert!(!f.waiting().contains(&"step".into()));
 }
 
 #[test]

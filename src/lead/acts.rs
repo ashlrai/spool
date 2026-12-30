@@ -400,7 +400,8 @@ pub(crate) fn waiting(state: &Path) -> Vec<Row> {
 }
 
 fn of_turn(id: &str, family: &str) -> bool {
-    id.strip_prefix(family).is_some_and(|rest| rest.starts_with('-'))
+    id.strip_prefix(family)
+        .is_some_and(|rest| rest.starts_with('-'))
 }
 
 /// A person does what was offered, or takes back what was done.
