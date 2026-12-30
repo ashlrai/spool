@@ -5,7 +5,7 @@ use crate::{
     fleet::{self, LOCAL, Scope, Snapshot},
     integrations,
     spec::{Map, Pool, hash, unique_map},
-    store::{lock, now, save},
+    store::{held, lock, now, save},
 };
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -162,6 +162,11 @@ pub(crate) fn ends_at(pool: &Pool, state: &Path, host: &str, tool: &str) -> Opti
 fn modified(path: &Path) -> Option<std::time::SystemTime> {
     let meta = fs::symlink_metadata(path).ok()?;
     meta.file_type().is_file().then(|| meta.modified().ok())?
+}
+
+/// Whether somebody asks the tools of a computer just now.
+pub(crate) fn asking(pool: &Pool, state: &Path, host: &str) -> bool {
+    Access::path(state, pool, host).is_ok_and(|path| held(&path.with_extension("scan.lock")))
 }
 
 /// When Spool last asked the tools of a computer, even if it got no answer.
