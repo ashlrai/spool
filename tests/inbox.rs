@@ -2507,6 +2507,139 @@ fn undo_of_a_leader_answer_asks_the_person_and_tells_the_job() {
     let notes = f.json(&["queue", "notes", "name"]);
     let text = notes.to_string();
     assert!(text.contains("The answer no longer holds."), "{text}");
+
+    // The person gives the same answer, takes it back and gives it once more. What the
+    // job hears last is what holds.
+    let last = || {
+        let notes = f.json(&["queue", "notes", "name"])["notes"].take();
+        let last = &notes.as_array().unwrap().last().unwrap()["text"];
+        last.as_str().unwrap().to_owned()
+    };
+    f.answer(&f.entry("question"), "quiet");
+    assert!(
+        last().ends_with("The operator answers: quiet"),
+        "{}",
+        last()
+    );
+}
+
+#[test]
+fn the_leaders_answer_to_a_finished_job_of_a_loop_begins_its_next_one() {
+    let f = Factory::new(&["a"]);
+    f.write(
+        ".spool/improve/main/progress.json",
+        &json!({"serial":1,"granted":1,"areas":{},"log":[]}),
+    );
+    let id = "improve-main-names-1";
+    f.add(id, json!({}));
+    f.says(&[json!({"brief":QUESTION,"edits":{"code":"fixed"}})]);
+    f.json(&["queue", "work", "--all-in"]);
+    assert_eq!(f.job(id)["status"], "verified");
+    assert_eq!((asked(&f), f.waiting()), (1, vec![]));
+    let ideas = f.root().join(".spool/improve/main/ideas");
+    let mut ideas = fs::read_dir(ideas)
+        .unwrap()
+        .map(|idea| idea.unwrap().path());
+    let idea = fs::read_to_string(ideas.next().unwrap()).unwrap();
+    assert!(idea.contains("The operator answers: quiet"), "{idea}");
+}
+
+/// How often the leader had to answer agents.
+fn asked(f: &Factory) -> usize {
+    let asks = |call: &Value| !call["asked"].is_null();
+    f.calls().iter().filter(|call| asks(call)).count()
+}
+
+#[test]
+fn what_was_asked_beside_a_finished_change_is_settled_without_a_call() {
+    let f = Factory::new(&["a"]);
+    f.add("done", json!({}));
+    f.says(&[json!({"brief":QUESTION,"edits":{"code":"fixed"}})]);
+    let work = || f.json(&["queue", "work", "--all-in"]);
+    for _ in 0..4 {
+        work();
+        hurry(&f);
+    }
+    assert_eq!(f.job("done")["status"], "verified");
+    assert_eq!((asked(&f), f.waiting()), (0, vec![]));
+    let book = f.read(".spool/inbox.json");
+    assert_eq!(book["tries"], json!({}), "{book}");
+
+    // Money is still for a person. But the job is over, and no press begins it again.
+    f.add("paid", json!({}));
+    let raw = "Ask the operator: May I buy a larger plan for this?";
+    f.says(&[json!({"brief":raw,"edits":{"code":"fixed"}})]);
+    work();
+    assert_eq!(f.job("paid")["status"], "verified");
+    let entry = f.entry("decision");
+    let labels: Vec<_> = entry["answers"].as_array().unwrap().iter().collect();
+    assert_eq!(labels.len(), 1, "{entry}");
+    assert_eq!(labels[0]["label"], "Leave it as it is");
+    let nothing = "If you do nothing, what the job brought stays.";
+    assert_eq!(
+        (&entry["waiting"], &entry["nothing"]),
+        (&json!(0), &json!(nothing))
+    );
+    assert!(
+        entry["why"]
+            .as_str()
+            .unwrap()
+            .contains("Its job has ended."),
+        "{entry}"
+    );
+    f.answer(&entry, "Leave it as it is");
+    assert_eq!(f.waiting(), [""; 0]);
+    assert!(!f.root().join(".spool/queue/jobs/paid-r2").exists());
+}
+
+#[test]
+fn a_question_has_three_tries_of_its_own_and_none_keeps_another_from_the_leader() {
+    let f = Factory::new(&["a", "b"]);
+    let work = || f.json(&["queue", "work", "--all-in"]);
+    let ask = |id: &str, more: Value| {
+        f.add(id, more);
+        f.says(&[json!({"brief":QUESTION,"edits":{}})]);
+        work();
+    };
+    // The leader is lost for a while.
+    fs::write(f.root().join("fail-asks"), "").unwrap();
+    ask("first", json!({}));
+    for _ in 0..2 {
+        hurry(&f);
+        work();
+    }
+    let told = |id: &str| f.json(&["queue", "notes", id])["notes"].to_string();
+    assert!(
+        told("first").contains("Decide this yourself"),
+        "{}",
+        told("first")
+    );
+    fs::remove_file(f.root().join("fail-asks")).unwrap();
+    f.says(&[]);
+    work();
+    assert_eq!(f.job("first")["status"], "verified");
+    ask("second", json!({}));
+    assert!(
+        told("second").contains("answers: quiet"),
+        "{}",
+        told("second")
+    );
+    f.says(&[]);
+    work();
+
+    // No agent may hear of both, so each question goes to one that may.
+    for id in ["left", "right"] {
+        f.add(
+            id,
+            json!({"allow_resources":[if id == "left" { "a" } else { "b" }]}),
+        );
+    }
+    let question = json!({"brief":QUESTION,"edits":{}});
+    f.says(&[question.clone(), question]);
+    work();
+    for id in ["left", "right"] {
+        assert!(told(id).contains("answers: quiet"), "{id}: {}", told(id));
+    }
 }
 
 #[test]

@@ -117,7 +117,6 @@ const REVIEW: &str = "review";
 const QUESTION: &str = "question";
 const DECISION: &str = "decision";
 /// Tries of the leader to answer what agents ask, while a shift runs all-in.
-const ASKS: &str = "asks";
 const CLOSED: &str = "closed";
 const SCRIPT: &str = "script";
 const PAGE: &str = "page";
@@ -1171,40 +1170,68 @@ fn mates(pool: &Pool, state: &Path) -> Result<()> {
     })
 }
 
-/// One leader turn for all open questions, or the agent decides after three tries.
+/// Whether what somebody says to this job still changes what it does. A loop goes on
+/// with the next one.
+fn hears(state: &Path, question: &Question) -> bool {
+    question.job.as_ref().is_none_or(|job| {
+        notes::heard(state, job) || improve::origin(&improve::loops(state), job).is_some()
+    })
+}
+
+/// What an agent asked beside its work is settled when that has ended, because it went on
+/// without an answer. Only what a person decides is still asked.
+fn settle(state: &Path, open: &mut Vec<(String, Question)>) -> Result<()> {
+    let over: Vec<_> = open.extract_if(.., |(_, q)| !hears(state, q)).collect();
+    for (id, question) in over {
+        match person_only(question.text()) {
+            Some(about) => pass_on(state, &id, theirs(&question, about))?,
+            None => Book::edit(state, |book| {
+                book.gone.insert(id, now());
+                Ok(())
+            })?,
+        }
+    }
+    Ok(())
+}
+
+/// One leader turn for all open questions. Whoever has none after three tries decides
+/// itself, and what is asked later has its own three.
 fn answer_asks(pool: &Pool, state: &Path, path: &Path) -> Result<()> {
     mates(pool, state)?;
-    let open = open_asks(state)?;
+    let mut open = open_asks(state)?;
+    settle(state, &mut open)?;
     if open.is_empty() {
         return Ok(());
     }
     let book = Book::load(state)?;
-    let (count, last) = book.tried(ASKS);
-    if count >= PAUSES.len() {
-        return decide_asks(state, path, &open);
-    }
-    if now() < last + PAUSES[count] {
-        return Ok(());
-    }
-    Book::edit(state, |book| {
-        Ok(book.tries.insert(ASKS.into(), (count + 1, now())))
-    })?;
-    match lead::ask_agents(pool, state, path) {
-        Ok(_) => {
-            let left = open_asks(state)?;
-            if left.is_empty() {
-                Book::edit(state, |book| {
-                    book.tries.remove(ASKS);
-                    Ok(())
-                })?;
-            } else if count + 1 >= PAUSES.len() {
-                decide_asks(state, path, &left)?;
-            }
+    let due = |id: &String| {
+        let (count, last) = book.tried(id);
+        PAUSES.get(count).is_none_or(|pause| now() >= last + pause)
+    };
+    open.retain(|(id, _)| due(id));
+    let tries = |id: &String| book.tried(id).0;
+    let asks = open.iter().map(|(id, _)| id);
+    let asks: Vec<_> = asks
+        .filter(|id| tries(id) < PAUSES.len())
+        .cloned()
+        .collect();
+    if !asks.is_empty() {
+        // Counted first, so what breaks off here does not go on without end.
+        Book::edit(state, |book| {
+            let count = |id: &String| (id.clone(), (tries(id) + 1, now()));
+            book.tries.extend(asks.iter().map(count));
             Ok(())
-        }
-        Err(_) if count + 1 >= PAUSES.len() => decide_asks(state, path, &open),
-        Err(_) => Ok(()),
+        })?;
+        let _ = lead::ask_agents(pool, state, path, &asks);
     }
+    let left = open_asks(state)?;
+    let still = |id: &String| left.iter().any(|(there, _)| there == id);
+    Book::edit(state, |book| {
+        book.tries.retain(|id, _| !asks.contains(id) || still(id));
+        Ok(())
+    })?;
+    open.retain(|(id, _)| still(id) && tries(id) + 1 >= PAUSES.len());
+    decide_asks(state, path, &open)
 }
 
 fn decide_asks(state: &Path, path: &Path, open: &[(String, Question)]) -> Result<()> {
@@ -1244,7 +1271,10 @@ pub(crate) fn open_asks(state: &Path) -> Result<Vec<(String, Question)>> {
     Ok(book
         .questions
         .into_iter()
-        .filter(|(_, q)| q.answer.is_none() && !q.person && q.passed.is_none())
+        .filter(|(id, q)| {
+            let gone = book.gone.contains_key(id);
+            q.answer.is_none() && !q.person && q.passed.is_none() && !gone
+        })
         .collect())
 }
 
@@ -1361,7 +1391,12 @@ pub(crate) fn answered(state: &Path, path: &Path, id: &str, text: &str) -> Resul
     }
     let note = format!("{ASKED}{}\nThe operator answers: {text}", question.text);
     if let Some(job) = &question.job {
-        spool(path, &words(&["queue", "note", job]), Some(note))?;
+        let next = improve::origin(&improve::loops(state), job);
+        let run = match next.filter(|_| !notes::heard(state, job)) {
+            Some((id, area)) => words(&["improve", "idea", "--id", &id, &area]),
+            None => words(&["queue", "note", job]),
+        };
+        spool(path, &run, Some(note))?;
     }
     if let Some(mate) = &question.mate {
         let run = ["teammates", "--write", mate, "--answer"];
@@ -1411,7 +1446,9 @@ pub(crate) fn reopen(state: &Path, path: &Path, id: &str) -> Result<()> {
         .with_context(|| format!("there is no question {id}"))?;
     ensure!(question.answer.is_some(), "this is not answered");
     if let Some(job) = &question.job {
-        let note = "The answer no longer holds.".to_string();
+        let asked = question.text.split_whitespace().collect::<Vec<_>>();
+        let asked = sources::excerpt(&asked.join(" "), 200);
+        let note = format!("{} It was asked: “{asked}”", notes::TAKEN_BACK);
         let _ = spool(path, &words(&["queue", "note", job]), Some(note));
         let _ = queue::wait_asked(state, job);
     }
