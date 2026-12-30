@@ -12,9 +12,10 @@ string id. Intervals may arrive in any order within the report period.
 Only idle intervals take a reason, one of waiting_work, no_work or unknown.
 Exact duplicates count once. All other overlaps are errors.
 
-Output lists workers by id and totals their seconds. Gaps are unknown_seconds.
-Idle time with an unknown reason stays in idle_by_reason. Either makes
-target_met null. With no online time, the share and target are both null.
+Output lists workers by id and totals their seconds. The target is met when
+waiting_work accounts for less than 5% of busy plus idle seconds. Gaps are
+unknown_seconds. Idle time with an unknown reason stays in idle_by_reason.
+Either makes target_met null. With no online time, share and target are null.
 """
 
 from collections import Counter
@@ -40,9 +41,10 @@ def fractional_seconds(text):
     value = Decimal(text)
     if not value:
         return 0
-    if not math.isfinite(value) or not float(value):
+    if not 0 < abs(float(value)) < math.inf:
         raise ValueError("seconds outside the supported range")
-    return Fraction(value)
+    # A set keeps the first copy. Give 10 and 10.0 the same JSON spelling.
+    return int(value) if value == value.to_integral_value() else Fraction(value)
 
 
 def fields(row, name, *keys):
@@ -105,7 +107,7 @@ def summary(counts):
         idle_by_reason=reasons,
         unknown_seconds=counts["uncovered"],
         avoidable_idle_share=waiting / online if online else None,
-        target_met=20 * waiting < online if known else None,
+        target_met=100 * waiting < 5 * online if known else None,
     )
 
 
@@ -121,13 +123,18 @@ def report(data):
         name = worker["id"]
         if not isinstance(name, str) or not name.strip():
             raise ValueError("worker id must be a nonempty string")
+        name.encode("utf-8")  # The JSON decoder accepts unpaired surrogates.
         if name in workers:
             raise ValueError("duplicate worker id")
         counts = measure(worker["intervals"], start, end)
         workers[name] = dict(id=name, **summary(counts))
         totals.update(counts)
-    return dict(start=start, end=end, workers=[workers[k] for k in sorted(workers)],
-                totals=summary(totals))
+    return dict(
+        start=start,
+        end=end,
+        workers=[workers[key] for key in sorted(workers)],
+        totals=summary(totals),
+    )
 
 
 def main():

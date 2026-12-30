@@ -68,6 +68,21 @@ class IdleCapacityTests(unittest.TestCase):
         again = run_report(dict(start=10, end=110, workers=[a, b]))
         self.assertEqual(again.stdout, result.stdout)
 
+    def test_equivalent_timestamps_give_identical_output_in_either_order(self):
+        rows = [
+            interval(0, 10, "idle", "waiting_work"),
+            interval(0.0, 10.0, "idle", "waiting_work"),
+        ]
+        data = dict(start=0, end=10, workers=[dict(id="a", intervals=rows)])
+        result = run_report(data)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        totals = json.loads(result.stdout)["totals"]
+        self.assertEqual(totals["idle_seconds"], 10)
+        self.assertEqual(totals["avoidable_idle_share"], 1)
+        self.assertIs(totals["target_met"], False)
+        rows.reverse()
+        self.assertEqual(run_report(data).stdout, result.stdout)
+
     def test_gaps_before_between_and_after_intervals_are_uncovered(self):
         report = self.read(
             dict(id="a", intervals=[
@@ -183,6 +198,7 @@ class IdleCapacityTests(unittest.TestCase):
             (dict(start=0, end=1, workers=[worker, worker]), "duplicate worker id"),
             (dict(start=0, end=1, workers=[dict(intervals=[])]), "id"),
             (dict(start=0, end=1, workers=[dict(id=" ", intervals=[])]), "id"),
+            (dict(start=0, end=1, workers=[dict(id="\ud800", intervals=[])]), "Invalid"),
             (dict(start=0, end=1, workers=[dict(id="a", intervals={})]), "array"),
         ]:
             with self.subTest(data=data):
