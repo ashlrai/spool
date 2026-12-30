@@ -11,6 +11,26 @@ use crate::{
 };
 const PLAN: &str = "split.json";
 
+impl Queue<'_> {
+    pub(super) fn note_split(&self, id: &str) {
+        self.splits
+            .lock()
+            .expect("split parents")
+            .insert(id.to_owned());
+    }
+
+    pub(super) fn split_busy(&self) -> bool {
+        let ids: Vec<_> = self
+            .splits
+            .lock()
+            .expect("split parents")
+            .iter()
+            .cloned()
+            .collect();
+        ids.iter().any(|id| busy(self, id).unwrap_or(false))
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct Plan {
     children: Vec<String>,
@@ -23,6 +43,13 @@ struct Cx<'a> {
     permissions: &'a Permissions,
     learn: bool,
     live: bool,
+}
+
+const MARK: &str = " smaller jobs with the same checks.";
+
+/// A split parent says so on its receipt, so a drain need not open every job.
+pub(super) fn marked(entry: &Entry) -> bool {
+    entry.why.as_deref().is_some_and(|why| why.contains(MARK))
 }
 
 /// Whether a split parent still has a child or last job that can run.
@@ -53,7 +80,7 @@ pub(super) fn watch(
     entry: &Entry,
     binding: &str,
 ) -> Result<bool> {
-    if !queue.path(&entry.id).join(PLAN).is_file() {
+    if !marked(entry) || !queue.path(&entry.id).join(PLAN).is_file() {
         return Ok(false);
     }
     let cx = Cx {
@@ -91,7 +118,18 @@ pub(super) fn begin(
         || mission.revision.is_some()
         || queue.path(&entry.id).join(PLAN).is_file()
     {
-        return Ok(queue.path(&entry.id).join(PLAN).is_file());
+        if queue.path(&entry.id).join(PLAN).is_file() {
+            if !marked(entry) {
+                let mut next = entry.clone();
+                next.why = Some(format!(
+                    "{why}\nSplit into smaller jobs with the same checks."
+                ));
+                queue.replace(entry, &next, None, None)?;
+            }
+            queue.note_split(&entry.id);
+            return Ok(true);
+        }
+        return Ok(false);
     }
     let Some(parts) = partition(mission, files, cx.pool, cx.permissions, cx.live)? else {
         return Ok(false);
@@ -117,6 +155,7 @@ pub(super) fn begin(
         parts.len()
     ));
     queue.replace(entry, &next, None, None)?;
+    queue.note_split(&entry.id);
     Ok(true)
 }
 

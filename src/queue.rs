@@ -347,6 +347,9 @@ pub(crate) struct Queue<'a> {
     // Receipts of jobs that wait, as long as their files stay the same. A shift looks at
     // all of them each time that it has a place free.
     open: std::sync::Mutex<Map<(Stamp, Entry)>>,
+    // Parents split in this process, so a drain can wait for their children
+    // without opening every waiting job again.
+    splits: std::sync::Mutex<BTreeSet<String>>,
 }
 
 /// What tells a file from every one that was there before it. A save makes a new file.
@@ -386,6 +389,7 @@ impl<'a> Queue<'a> {
             checking: Default::default(),
             closed: Default::default(),
             open: Default::default(),
+            splits: Default::default(),
         }
     }
 

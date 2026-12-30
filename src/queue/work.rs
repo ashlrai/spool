@@ -1691,6 +1691,11 @@ fn consume(
                 let mut jobs = Vec::new();
                 let calls = Ledger::load(queue.state)?;
                 let entries = queue.active_entries()?;
+                for e in &entries {
+                    if super::split::marked(e) {
+                        queue.note_split(&e.id);
+                    }
+                }
                 let ids: BTreeSet<_> = entries.iter().map(|e| e.id.as_str()).collect();
                 meter_keys.retain(|id, _| ids.contains(id.as_str()));
                 cache.blocked.retain(|id, _| ids.contains(id.as_str()));
@@ -2035,10 +2040,7 @@ fn consume(
                 record.turn(seen.unwrap_or_default());
             }
             // A drain without an end waits only for room that is being made.
-            let splitting = queue
-                .active_entries()?
-                .iter()
-                .any(|e| super::split::busy(queue, &e.id).unwrap_or(false));
+            let splitting = queue.split_busy();
             let over = if timed {
                 Instant::now() >= end
             } else {
