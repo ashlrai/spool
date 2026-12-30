@@ -3,7 +3,8 @@
 //! way to remove it. The adapter only moves text. Everything a message can do
 //! is decided here.
 use super::{
-    Device, Pairing, Server, digest, edit, invite, load, now, picture, secret, short, spaced, tidy,
+    Device, LISTED, Pairing, Server, begins, digest, edit, invite, load, now, picture, secret,
+    short, spaced, tidy,
 };
 use crate::{
     inbox::{Said, tell},
@@ -590,6 +591,8 @@ enum Order {
     Inbox,
     /// Give this answer to these entries.
     Answer(String, String),
+    /// Do this step of this turn of the leader.
+    Step(String, usize),
     Run(u8),
     Control(&'static str),
     Job(&'static str, String),
@@ -696,7 +699,8 @@ fn waiting(state: &Value) -> usize {
 
 /// Results in the order a person wants them.
 fn totals(verified: usize, trouble: usize, waiting: usize) -> String {
-    let mut parts = vec![plural(verified, "verified change")];
+    // Verdicts and changes that the loop refused passed their checks as well.
+    let mut parts = vec![plural(verified, "verified job")];
     if trouble > 0 {
         parts.push(format!("{trouble} need a look"));
     }
@@ -829,9 +833,11 @@ fn usage_text(state: &Value) -> String {
                         .then(|| (100.0 - used * 100.0 / limit).max(0.0))
                 })
                 .filter(|_| !stale);
+            // A credit that ends does not come back.
+            let ends = time("reset_at").map_or("ends", |_| "resets");
             let end = time("reset_at").or(time("expires_at"));
             let when = end.filter(|_| !stale).map_or(String::new(), |t| {
-                format!(", resets in {}", span(t.saturating_sub(at)))
+                format!(", {ends} in {}", span(t.saturating_sub(at)))
             });
             let text = match left {
                 Some(left) => format!("{id}: {left:.0}% left{when}"),
@@ -848,6 +854,7 @@ fn usage_text(state: &Value) -> String {
 }
 
 fn jobs_text(state: &Value) -> String {
+    let all = state["jobs"].as_array().map_or(0, Vec::len);
     let rows: Vec<_> = state["jobs"]
         .as_array()
         .into_iter()
@@ -863,7 +870,13 @@ fn jobs_text(state: &Value) -> String {
         .collect();
     let before = state["queue"]["all_counts"].as_object();
     if !rows.is_empty() {
-        rows.join("\n")
+        let more = match all.saturating_sub(rows.len()) {
+            0 => String::new(),
+            // Only so many are read, so there can be more than that.
+            more if all == LISTED => format!("\nAnd at least {more} more"),
+            more => format!("\nAnd {more} more"),
+        };
+        rows.join("\n") + &more
     } else if before.is_some_and(|all| !all.is_empty()) {
         "No jobs since your pool changed".into()
     } else {
@@ -1100,6 +1113,14 @@ impl Server {
                 *self.cache.lock().expect("remote cache") = None;
                 format!("Done\n\n{}", self.asks(device, &tell::all(&self.inbox()?)))
             }
+            Order::Step(turn, n) => {
+                let on = self.step(&turn, n, false, device)?["goes_on"] == true;
+                let left = self.offers(device, &self.turn(&turn)?);
+                format!("{}{left}", if on { "It has begun" } else { "Done" })
+            }
+            Order::Run(_) if self.paused() => {
+                "The queue is paused, so nothing starts. Send “resume” first".into()
+            }
             Order::Run(hours) => {
                 self.start(hours, device)?;
                 let what = match hours {
@@ -1109,11 +1130,20 @@ impl Server {
                 what + &self.left_out(&[])
             }
             Order::Control(action) => {
+                let works = self.working()?;
                 self.control(action, None, device)?;
                 match action {
-                    "pause" => "Paused. Agents finish what they are doing, and nothing new starts",
-                    "resume" => "Resumed",
-                    _ => "Stopping after the current step",
+                    "pause" if works => {
+                        "Paused. Agents finish what they are doing, and nothing new starts"
+                    }
+                    "pause" => "Paused. Nothing new starts",
+                    "resume" if works => "Resumed",
+                    "resume" if self.options.start => {
+                        "Resumed. Nobody works now. Send “run” to start work"
+                    }
+                    "resume" => "Resumed. Nobody works now. Start work on your computer",
+                    _ if works => "Stopping after the current step",
+                    _ => "Nothing is running. What was going to start by itself no longer does",
                 }
                 .into()
             }
@@ -1155,6 +1185,43 @@ impl Server {
         })
     }
 
+    fn paused(&self) -> bool {
+        self.state.join("queue/paused").exists()
+    }
+
+    fn turn(&self, id: &str) -> Result<Value> {
+        let turns = self.turns()?;
+        let mut turns = turns.as_array().into_iter().flatten();
+        let turn = turns.find(|t| t["id"] == id).cloned();
+        turn.context("The leader’s answer is on your computer")
+    }
+
+    /// The steps that the leader offers in this turn, each with a number that does it.
+    fn offers(&self, device: &Device, turn: &Value) -> String {
+        let steps = turn["steps"].as_array().into_iter().flatten();
+        let may =
+            |step: &&Value| step["state"] == "offered" && (self.options.start || !begins(step));
+        let steps: Vec<_> = steps.filter(may).collect();
+        let answer =
+            |step: &&Value| json!({"turn":turn["id"], "step":step["n"], "label":step["says"]});
+        self.number(device, steps.iter().map(answer).collect());
+        let row = |(n, step): (usize, &&Value)| {
+            let mut row = format!("{}: {}", n + 1, said(step, "says"));
+            if !said(step, "text").is_empty() {
+                row += &format!(". “{}”", said(step, "text"));
+            }
+            if !said(step, "asks").is_empty() {
+                row += &format!(". {}", said(step, "asks"));
+            }
+            row
+        };
+        let rows: Vec<_> = steps.iter().enumerate().map(row).collect();
+        match rows.is_empty() {
+            true => String::new(),
+            false => format!("\n\n{}\n\nSend a number to do that", rows.join("\n")),
+        }
+    }
+
     fn consult(&self, text: String, device: &Device) -> Result<String> {
         if self.options.leader.is_empty() {
             return Ok(format!(
@@ -1165,22 +1232,19 @@ impl Server {
         let left_out = self.left_out(&self.options.leader);
         let asked = self.ask(text, device);
         let id = asked.map_err(|err| anyhow::anyhow!("{}{left_out}", short(&err)))?;
-        let turns = self.turns()?;
-        let turn = turns
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|t| t["id"] == id.as_str())
-            .context("The leader’s answer is on your computer")?;
+        let turn = self.turn(&id)?;
         let answer = turn["answer"]
             .as_str()
             .context("The leader could not answer")?;
-        // A number that follows is meant for the leader.
-        self.number(device, vec![]);
+        // From now on a number means one of its steps. Without any it is meant for the leader.
+        let offers = self.offers(device, &turn);
         if turn["status"] == "map" {
             return Ok(format!(
                 "Spool, from the map (no model called):\n\n{answer}{left_out}"
             ));
+        }
+        if !offers.is_empty() {
+            return Ok(format!("{answer}{offers}"));
         }
         // The leader only suggests. The person's own word starts anything.
         let next = match turn["action"].as_str() {
@@ -1338,6 +1402,9 @@ impl Server {
             None => answers.iter().find(words)?,
         };
         let part = |key: &str| answer[key].as_str().map(str::to_owned);
+        if let Some(turn) = part("turn") {
+            return Some(Order::Step(turn, answer["step"].as_u64()? as usize));
+        }
         Some(Order::Answer(part("ids")?, part("id")?))
     }
 
@@ -1432,10 +1499,12 @@ mod tests {
             "claude":{"kind":"observed", "observed_remaining_bps":2800, "reset_at":soon + 30},
             "local":{"kind":"units", "used":25, "limit":100},
             "old":{"kind":"observed", "observed_remaining_bps":9000, "reset_at":1},
+            "trial":{"kind":"units", "used":25, "limit":100, "expires_at":soon + 86_430},
         }});
         assert_eq!(
             usage_text(&state),
-            "claude: 28% left, resets in 2h 0m\nlocal: 75% left\nold: no current reading"
+            "claude: 28% left, resets in 2h 0m\ntrial: 75% left, ends in 1d 2h\n\
+             local: 75% left\nold: no current reading"
         );
     }
 
@@ -1444,7 +1513,7 @@ mod tests {
         let counts = json!({"verified":1,"queued":1,"blocked":1,"paused":1,"uncertain":1,
             "interrupted":1,"held":1,"failed":1,"cancelled":1});
         let text = status_text(&json!({"queue":{"counts":counts}}));
-        let expected = "1 verified change, 2 need a look, 5 waiting";
+        let expected = "1 verified job, 2 need a look, 5 waiting";
         assert_eq!(text.lines().last(), Some(expected));
     }
 

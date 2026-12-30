@@ -11,7 +11,7 @@ mod mates;
 mod push;
 
 use crate::{
-    Permissions, activity, compute, factories, fleet, inbox, overview,
+    Permissions, activity, compute, factories, fleet, inbox, lead, overview,
     queue::{self, improve},
     show::{self, pick},
     spec::{self, Pool, identifier},
@@ -604,6 +604,18 @@ struct Server {
     /// What a number means in each chat, by the device.
     numbers: Mutex<chat::Numbers>,
     open: AtomicUsize,
+    /// The name that a page tells this factory from another one by, which the same address
+    /// can lead to later.
+    factory: String,
+    /// The phone that came last. If the reply gets lost, it asks once more with the same words.
+    joined: Mutex<Option<Joined>>,
+}
+
+struct Joined {
+    /// The code, and what only that page knows.
+    asked: String,
+    at: Instant,
+    reply: Value,
 }
 
 struct Slot(Arc<Server>);
@@ -621,6 +633,18 @@ fn workers(pool: &Pool) -> String {
         Some((last, [])) => format!("Its only worker is {last}"),
         Some((last, rest)) => format!("Its workers are {} and {last}", rest.join(", ")),
     }
+}
+
+/// Drawn once. It says nothing about the factory, because everybody who can reach it reads it.
+fn named(state: &Path) -> Result<String> {
+    let path = state.join("remote-name");
+    let known = fs::read_to_string(&path).unwrap_or_default();
+    if known.len() == 16 && known.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Ok(known);
+    }
+    let new = secret()?[..16].to_owned();
+    fs::write(&path, &new)?;
+    Ok(new)
 }
 
 fn serve(options: Serve, state: &Path, pool: &Path) -> Result<Value> {
@@ -665,6 +689,8 @@ fn serve(options: Serve, state: &Path, pool: &Path) -> Result<Value> {
         lines: Default::default(),
         numbers: Mutex::new(chat::numbers(state)),
         open: AtomicUsize::new(0),
+        factory: named(state)?,
+        joined: Mutex::new(None),
     });
     println!(
         "{}",
@@ -725,6 +751,7 @@ fn good(value: &Value) -> Reply {
 struct PairBody {
     code: String,
     name: String,
+    attempt: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -767,6 +794,14 @@ struct StartBody {
 struct LeaderBody {
     message: String,
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StepBody {
+    turn: String,
+    step: usize,
+    #[serde(default)]
+    undo: bool,
+}
 
 fn body<T: serde::de::DeserializeOwned>(request: &Request) -> Result<T> {
     transport::object(&request.body).context("Invalid request")
@@ -793,7 +828,11 @@ impl Server {
             };
         }
         let Some(device) = known(request, &book) else {
-            return fail(401, "Pair this phone again");
+            let why = json!({"error":"Pair this phone again", "factory":self.factory});
+            return Reply {
+                body: why.to_string().into_bytes(),
+                ..fail(401, "")
+            };
         };
         let _ = self.seen(&device);
         let result = match (request.post, request.path.as_str()) {
@@ -838,6 +877,8 @@ impl Server {
             }
             (true, "/api/leader") => body(request)
                 .and_then(|LeaderBody { message }| Ok(json!({"id":self.ask(message, &device)?}))),
+            (true, "/api/step") => body(request)
+                .and_then(|StepBody { turn, step, undo }| self.step(&turn, step, undo, &device)),
             (true, "/api/leave") => edit(&self.state, |book| {
                 book.devices.retain(|d| d.id != device.id);
                 Ok(json!({"left":true}))
@@ -881,14 +922,34 @@ impl Server {
     }
 
     fn join(&self, request: &Request) -> Result<Value> {
-        let PairBody { code, name } = body(request)?;
+        let PairBody {
+            code,
+            name,
+            attempt,
+        } = body(request)?;
         let name = name.trim();
         ensure!(
-            !name.is_empty() && name.len() <= 60 && !name.chars().any(char::is_control),
+            !name.is_empty() && name.chars().count() <= 40 && !name.chars().any(char::is_control),
             "Give this phone a short name"
         );
+        // One at a time, so that a page which asks twice at once gets the same answer.
+        let mut last = self.joined.lock().expect("remote pairing");
+        let asked = attempt.filter(|own| (32..=64).contains(&own.len()));
+        let asked = asked.map(|own| digest(&format!("{} {own}", tidy(&code))));
+        let again = |last: &&Joined| {
+            Some(&last.asked) == asked.as_ref() && last.at.elapsed() < Duration::from_secs(600)
+        };
+        if let Some(last) = last.as_ref().filter(again) {
+            return Ok(last.reply.clone());
+        }
         let (token, device) = self.accept(&code, name, request.login.clone(), None)?;
-        Ok(json!({"token":token, "id":device.id}))
+        let reply = json!({"token":token, "id":device.id, "factory":self.factory});
+        *last = asked.map(|asked| Joined {
+            asked,
+            at: Instant::now(),
+            reply: reply.clone(),
+        });
+        Ok(reply)
     }
 
     /// Trade a code for lasting access. The only way in, for phones and chats.
@@ -1147,6 +1208,7 @@ impl Server {
         }
         Ok(json!({
             "version":1, "as_of":report["as_of"], "name":name, "elsewhere":elsewhere,
+            "factory":self.factory,
             "queue":totals,
             "still":still, "inbox":inbox::away(&self.state, &report["inbox"], reviewed),
             "jobs":jobs, "allowances":allowances, "runs":live["runs"],
@@ -1388,10 +1450,53 @@ impl Server {
             last.map(|q| json!({"id":q.id, "message":q.message, "at":q.at}))
         };
         let asking = last(false);
-        let turns = self.turns()?;
+        let mut turns = self.turns()?;
+        // What begins work needs the same yes from the computer as "Start work".
+        if !self.options.start {
+            for turn in turns.as_array_mut().into_iter().flatten() {
+                for step in turn["steps"].as_array_mut().into_iter().flatten() {
+                    step["away"] = json!(!begins(step));
+                }
+            }
+        }
         // A turn has the names as the project writes them. A phone whose line broke
         // finds its message by the words that it sent.
         Ok(json!({"turns":turns, "asking":asking, "asked":last(true)}))
+    }
+
+    /// Do what the leader offered, or take it back, as the buttons on the computer do. What takes
+    /// longer than a phone waits goes on without it, and the conversation says how it ended.
+    fn step(&self, turn: &str, n: usize, undo: bool, device: &Device) -> Result<Value> {
+        ensure!(
+            !self.options.leader.is_empty(),
+            "Messaging the leader from away is turned off on your computer"
+        );
+        identifier(turn)?;
+        let pool = self.reviewed()?;
+        if !self.options.start {
+            let turns = self.turns()?;
+            let mut turns = turns.as_array().into_iter().flatten();
+            let of = turns.find(|t| t["id"] == turn);
+            let mut steps = of.and_then(|t| t["steps"].as_array()).into_iter().flatten();
+            let known = steps
+                .find(|step| step["n"] == n)
+                .context("there is no such step")?;
+            ensure!(
+                !begins(known),
+                "Starting work from away is turned off on your computer"
+            );
+        }
+        self.log(&device.id, if undo { "undo" } else { "step" }, None);
+        let (state, path, turn) = (self.state.clone(), self.pool.clone(), turn.to_owned());
+        let (done, answered) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = done.send(lead::step((&pool, &state, &path), &turn, n, undo));
+        });
+        let answered = answered.recv_timeout(Duration::from_secs(5));
+        answered.map_or_else(
+            |_| Ok(json!({"goes_on":true})),
+            |done| done.map(|_| json!({"done":true})),
+        )
     }
 
     fn ask(&self, message: String, device: &Device) -> Result<String> {
@@ -1439,6 +1544,11 @@ impl Server {
         ensure!(out.success, "The leader could not answer");
         Ok(())
     }
+}
+
+/// Whether this step of the leader starts agents.
+fn begins(step: &Value) -> bool {
+    step["do"] == "again"
 }
 
 /// The last few checked answers, which give a follow-up its meaning.

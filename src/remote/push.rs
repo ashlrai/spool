@@ -152,6 +152,9 @@ impl Server {
     pub(super) fn told(&self, device: &Device) -> Result<Value> {
         let mut told = tell::chosen(&self.state)?;
         told["on"] = json!(device.push.is_some());
+        // The hours go by this clock, and the phone can be in another place.
+        let minute = crate::leftover::wall(super::now()) / 60 % 1440;
+        told["clock"] = json!(format!("{:02}:{:02}", minute / 60, minute % 60));
         told["key"] = self.wake(&BTreeMap::new())?["key"].take();
         Ok(told)
     }
