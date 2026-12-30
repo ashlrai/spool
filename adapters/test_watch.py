@@ -369,6 +369,26 @@ class WatchTests(unittest.TestCase):
                     )
         self.assertFalse(self.calls.exists())
 
+    def test_nul_in_startup_input_is_named(self):
+        for option, kind in (
+            ("--spool", "spool"),
+            ("--pool", "pool"),
+            ("--mission", "mission"),
+        ):
+            with self.subTest(kind=kind):
+                with patch.object(sys, "argv", self.command("--once", option, "bad\x00")):
+                    with self.assertRaises(watch.Refused) as raised:
+                        watch.main()
+                self.assertEqual(
+                    raised.exception.fields,
+                    dict(
+                        reason="missing",
+                        component=kind,
+                        action="restore it or correct its path, then restart watch",
+                    ),
+                )
+        self.assertFalse(self.calls.exists())
+
     def test_non_executable_spool_is_named(self):
         self.controller.chmod(0o600)
         (refusal,) = self.once(code=2)

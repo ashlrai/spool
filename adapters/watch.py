@@ -46,7 +46,7 @@ def locate(path, kind):
         return path.resolve(strict=True)
     except PermissionError:
         raise Refused("unreadable", kind) from None
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError, ValueError):
         raise Refused("missing", kind) from None
 
 
