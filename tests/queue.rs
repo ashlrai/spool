@@ -62,6 +62,8 @@ if lost_backup:
     sys.exit(70)
 if name in ("s", "t") and job.startswith("quota") and not (root / (job + ".paused")).exists():
     (root / (job + ".paused")).touch()
+    if job == "quota-worked":
+        print('{"used":[{"input":10,"output":5}]}', file=sys.stderr, flush=True)
     print('{"version":1,"status":"quota_paused"}')
     sys.exit(75)
 if job == "lost" and not (root / "found").exists():
@@ -2217,6 +2219,11 @@ fn a_call_that_the_provider_refused_takes_nothing_of_the_budget() {
         q.calls(),
         "quota-other s\nquota-other b\nquota-same s\nquota-same s\n"
     );
+    // This agent worked until the limit. The next one starts over and could do the same.
+    add("quota-worked", &["t", "b"]);
+    q.json(&["work", "--all-in"]);
+    q.status("quota-worked", "failed", 1);
+    assert!(!q.calls().contains("quota-worked b"));
     // A call that broke off may have cost something.
     fs::write(q.root().join("a.breaks"), "").unwrap();
     add("breaks-off", &["a", "b"]);
