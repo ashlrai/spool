@@ -93,6 +93,8 @@ const DIFF: &str = "change.diff";
 const PENDING: &str = "{\"status\":\"pending\"}\n";
 /// The heading in AGENTS.md of what the project wants now.
 const WANTED: &str = "What we want now";
+/// How many characters an idea of a person may have. An agent gets the whole of it.
+const IDEA: usize = 2000;
 const NOBODY: &str = "No worker on another account could judge it.";
 const TOO_LARGE: &str = "It is larger than any of its judges can read.";
 const UNFINISHED: &str = "Its review was never finished.";
@@ -822,11 +824,12 @@ fn lands(log: &[Change], area: &Area) -> bool {
 
 /// What a project says under that heading.
 fn wanted(text: &str) -> String {
-    let text = format!("\n{text}");
-    let found = text.split_once(&format!("\n## {WANTED}\n"));
-    let rest = found.map_or("", |(_, rest)| rest);
-    let section = rest.split("\n## ").next().unwrap_or_default();
-    section.trim().to_owned()
+    // An editor on Windows ends lines with one more character, and nobody sees a space there.
+    let mut lines = text.lines().map(str::trim_end);
+    let heading = format!("## {WANTED}");
+    lines.by_ref().find(|line| *line == heading);
+    let section: Vec<_> = lines.take_while(|line| !line.starts_with("## ")).collect();
+    section.join("\n").trim().to_owned()
 }
 
 /// How well an agent does depends most on the language, so each is a kind of job.
@@ -3022,7 +3025,13 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         Action::Idea { area, text, .. } => {
             fs::create_dir_all(&dir)?;
             // The runner owns the progress file. Ideas arrive beside it.
-            let text = line(&text.map_or_else(notes::stdin, Ok)?, 2000);
+            let text = text.map_or_else(notes::stdin, Ok)?;
+            let long = line(&text, usize::MAX).chars().count();
+            ensure!(
+                long <= IDEA,
+                "an idea has room for {IDEA} characters, and this one has {long}. Say the rest in a file of the project or in an issue, and name it here"
+            );
+            let text = line(&text, IDEA);
             ensure!(text.len() > 3, "describe the idea");
             identifier(&area)?;
             let progress = load(&dir)?;
@@ -3585,6 +3594,18 @@ mod tests {
         )
         .unwrap();
         assert_eq!(next.goal, full.goal);
+    }
+
+    #[test]
+    fn what_a_project_wants_is_found_as_an_editor_writes_it() {
+        let page =
+            "# Rules\n\n## What we want now\n\nFewer steps.\n\nNo haste.\n\n## Style\n\nShort.\n";
+        let wants = "Fewer steps.\n\nNo haste.";
+        assert_eq!(wanted(page), wants);
+        assert_eq!(wanted(&page.replace("now\n", "now  \n")), wants);
+        assert_eq!(wanted(&page.replace('\n', "\r\n")), wants);
+        assert_eq!(wanted(page.split_once("\n\n## Style").unwrap().0), wants);
+        assert_eq!(wanted("## What we want now and then\n\nA lot.\n"), "");
     }
 
     #[test]

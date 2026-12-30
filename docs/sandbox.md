@@ -156,9 +156,17 @@ end and starts it in the fresh folder of that check.
 
 ## What Spool tries first
 
-Before the first check, Spool starts the sandbox once with a program that only ends with
-code 7: `sh -c 'exit 7'`, and on Windows also `cmd /d /c "exit 7"`. Any other end stops the
-run before an agent is called, so it uses no units.
+Before the first check, Spool starts the sandbox once with a small program. It writes a file
+in the folder of the check and one in the temp folder, reads a file that Spool put there, and
+ends with code 7. On Windows, `cmd` only looks for that file. Any other end stops the run
+before an agent is called, so it uses no units.
+
+To try a sandbox of your own by hand, make a folder with an empty file `probe`, and start
+this in there behind the command of your sandbox. It has to end with code 7:
+
+```sh
+sh -c 'set -C && echo <probe >made && p="${TMPDIR:-/tmp}/spool-probe-$$" && echo <probe >"$p" && rm -f -- "$p" && test -r probe && exit 7'
+```
 
 After you have repaired it, go on with `spool resume` for a run and `spool queue retry` for
 a held job, also if you had to change `pool.json`. A run needs a new ID then. A team proposal

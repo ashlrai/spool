@@ -558,6 +558,27 @@ fn an_env_file_moves_into_the_vault() {
 }
 
 #[test]
+fn a_value_with_a_dollar_sign_is_listed_and_a_reference_is_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let before = format!(
+        "OPENAI_API_KEY={KEY}\nDB_PASSWORD='S3cret$Winter!26'\nADMIN_PASSWORD='$2b$12$KIXabcdef'\nACME_API_KEY=ak$live$0123456789\nXAI_API_KEY='$abc-012345678'\n\
+         A_TOKEN=${{B_TOKEN}}\nC_TOKEN=$B_TOKEN\nD_TOKEN=\"$(cat token)\"\nE_TOKEN=op://vault/key\n"
+    );
+    fs::write(home.join(".env"), &before).unwrap();
+    let import = ["vault", "import", ".env", "--clean"];
+    let out = good(spool(home, &import).output().unwrap());
+    assert_eq!(
+        out,
+        json!({"kept": ["OPENAI_API_KEY"], "already_different": [], "needs_a_host": ["DB_PASSWORD", "ADMIN_PASSWORD", "ACME_API_KEY", "XAI_API_KEY"], "cleaned": true})
+    );
+    assert_eq!(
+        fs::read_to_string(home.join(".env")).unwrap(),
+        before.replace(KEY, "kept-in-spool-vault")
+    );
+}
+
+#[test]
 fn a_comment_after_an_empty_value_is_not_a_key() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();

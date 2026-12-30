@@ -124,12 +124,15 @@ An area can have its own `aim`.
 If the project has an `AGENTS.md` with a section `## What we want now`, every request and
 every judge gets that too, from the newest commit on the loop's branch. So agents that
 work there by themselves and those of the loop want the same, and one commit changes it.
+Keep it below 4,000 characters, because the rest is left out.
 
 Have an idea of your own? It goes first:
 
 ```sh
 spool improve idea mean "Skip rows that are empty instead of failing."
 ```
+
+It has room for 2,000 characters. Spool refuses a longer one, so nothing of it gets lost.
 
 It goes out again if its change no longer fits what landed meanwhile, if the shift began
 again with other options, or if an error stopped the job, unless that is the third error in
