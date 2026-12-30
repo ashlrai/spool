@@ -256,11 +256,12 @@ def source_files(sha):
         require(mode in (b"100644", b"100755") and kind == b"blob",
                 "Release sources cannot contain symlinks or submodules.")
         name = path.decode("utf-8")
-        if SourceBuild.allowed(name):
+        if SourceBuild.sends(name):
             selected[name] = int(size)
     missing = sorted(SourceBuild.REQUIRED - selected.keys())
     require(not missing, "Missing tracked build inputs: " + ", ".join(missing))
-    require(len(selected) <= 2048 and sum(selected.values()) <= SourceBuild.MAX // 2,
+    require(len(selected) <= 2048 and sum(selected.values()) <= SourceBuild.SENT
+            and max(selected.values()) <= SourceBuild.SENT // 4,
             "Source archive exceeds the release size budget.")
     data = git_bytes("archive", "--format=tar", sha, "--", *sorted(selected))
     files = {}

@@ -93,7 +93,7 @@
     {
       "id": "archive",
       "run": ["python3", "-B", "tests/archive.py"],
-      "needs": ["tests/archive.py", "release/source_build.py", "desktop/*.html", "desktop/src/**", "desktop/public/**"]
+      "needs": ["tests/*.py", "release/*.py", "src/**", "adapters/**", "bench/**", "brand/**", "examples/**", "docs/*.md", "desktop/**", "Cargo.*", "LICENSE", "CHANGELOG.md"]
     },
     {
       "id": "installer",
