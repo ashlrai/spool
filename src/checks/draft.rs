@@ -685,7 +685,9 @@ impl<'a> Project<'a> {
             group.cores = 4;
         }
         let packages = ["dependencies", "devDependencies", "workspaces"];
-        if uses("package.json") && packages.iter().any(|k| !self.package[k].is_null()) {
+        let members = self.manager() == "pnpm" && self.has("pnpm-workspace.yaml");
+        if uses("package.json") && (members || packages.iter().any(|k| !self.package[k].is_null()))
+        {
             group.keep.push("node_modules".into());
             group.first = match self.manager() {
                 _ if !self.install.is_empty() => self.install.clone(),

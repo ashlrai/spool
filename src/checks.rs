@@ -1059,10 +1059,23 @@ impl Room<'_> {
         // Whoever comes second waits here, and does not install the same again.
         let shelf = Shelf::open(self.memory, group, &made)?;
         if !shelf.as_ref().is_some_and(|shelf| shelf.fill(group, dir)) {
+            // It is about what was there before.
+            let _ = fs::remove_file(&note);
             if !self.build(group, dir, own)? {
                 return Ok(false);
             }
-            return self.hold(group, &made, dir, shelf).map(|()| true);
+            let mut loose = vec![];
+            unkept(dir, "", group, files, &mut loose)?;
+            if loose.is_empty() {
+                return self.hold(group, &made, dir, shelf).map(|()| true);
+            }
+            // These are gone before the next run, so it has to install again.
+            eprintln!(
+                "{}: it also makes {}. Add that to `keep` in {FILE}, or it runs each time",
+                first(group),
+                loose.join(", ")
+            );
+            return Ok(true);
         }
         fs::write(&note, &made)?;
         Ok(true)
@@ -1404,6 +1417,25 @@ fn replicate(from: &Path, to: &Path) -> std::io::Result<()> {
     }
     // Last, because nobody can write into some of them.
     fs::set_permissions(to, from.metadata()?.permissions())
+}
+
+/// Folders with packages that `first` made and `keep` does not name, such as that of a
+/// new member of a workspace.
+fn unkept(top: &Path, at: &str, group: &Group, files: &Files, out: &mut Vec<String>) -> Result<()> {
+    for item in fs::read_dir(top.join(at))? {
+        let item = item?;
+        let name = format!("{at}{}", item.file_name().to_string_lossy());
+        if !item.file_type()?.is_dir() || group.keep.contains(&name) {
+            continue;
+        }
+        let inside = format!("{name}/");
+        if item.file_name() != PACKAGES {
+            unkept(top, &inside, group, files, out)?;
+        } else if !files.keys().any(|path| path.starts_with(&inside)) {
+            out.push(name);
+        }
+    }
+    Ok(())
 }
 
 /// Bytes of all files in a folder and below.
@@ -2274,9 +2306,10 @@ fn repair(repo: &Path, memory: &Path, wanted: impl Fn(&Group) -> bool) -> Result
     for g in can.filter(|g| wanted(g)) {
         let id = format!("{}: fix", g.id);
         // Without what the check keeps, it would build everything first. It waits
-        // for no turn, because more waits for it.
-        let kept = Kept::take(memory, &g.id, &g.keep)?;
-        let lent = g.keep.iter().filter(|name| !repo.join(name).exists());
+        // for no turn, because more waits for it. Of groups that share a build, one has it.
+        let build = plan.builder(g).unwrap_or(g);
+        let kept = Kept::take(memory, &build.id, &build.keep)?;
+        let lent = build.keep.iter().filter(|name| !repo.join(name).exists());
         let lent: Vec<_> = lent
             .map(|name| (kept.dir.join(name), repo.join(name)))
             .collect();
