@@ -45,7 +45,7 @@ print((root / f"{name}.{action}").read_text())
 /// are closed before that shows in the list. With `queue` it holds there what it
 /// shall merge, until a test does it.
 const GH: &str = r#"#!/usr/bin/env python3
-import json, subprocess, sys
+import json, re, subprocess, sys
 from pathlib import Path
 root = Path(sys.argv[0]).parent.parent
 argv = sys.argv[1:]
@@ -90,13 +90,36 @@ elif what == "api" and verb.startswith("repos/"):
     print(json.dumps([["1", "completed"]]))
 elif what == "api" and any("isInMergeQueue" in a for a in argv):
     print(json.dumps(dict(isInMergeQueue=int(next(a[7:] for a in argv if a.startswith("number="))) in load("queue", []), autoMergeRequest=None)))
+elif what == "api" and verb == "graphql" and any("pullRequest(number:" in a or "issue(number:" in a for a in argv):
+    query = next(a[6:] for a in argv if a.startswith("query="))
+    repo, ci = {}, load("ci", [dict(name="Linux", conclusion="SUCCESS")])
+    shut = (root / "shut").exists()
+    for alias, kind, number in re.findall(r"(\w+):\s*(pullRequest|issue)\(number:\s*(\d+)\)", query):
+        n = int(number)
+        if kind == "pullRequest":
+            pull = pulls.get(str(n))
+            repo[alias] = None if pull is None else dict(state=pull["state"], headRefOid=pull["headRefOid"],
+                                                         mergeCommit=pull.get("mergeCommit"), statusCheckRollup=ci)
+        else:
+            here = [i for i in issues if i["number"] == n and not shut]
+            repo[alias] = dict(state="OPEN", labels=dict(nodes=here[0]["labels"]["nodes"])) if here else dict(state="CLOSED", labels=dict(nodes=[]))
+    print(json.dumps(dict(data=dict(repository=repo))))
 elif what == "api":
     label = next(a[6:] for a in argv if a.startswith("label="))
     shown = [i for i in issues if dict(name=label) in i["labels"]["nodes"]]
     print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="acme/app", issues=dict(nodes=shown))))))
 elif verb == "list":
     asked = after("--json").split(",")
-    print(json.dumps([{key: p[key] for key in asked} for p in pulls.values() if p["state"] == "OPEN"]))
+    ci = load("ci", [dict(name="Linux", conclusion="SUCCESS")])
+    rows = []
+    for p in pulls.values():
+        if p["state"] != "OPEN":
+            continue
+        row = {key: p[key] for key in asked if key != "statusCheckRollup"}
+        if "statusCheckRollup" in asked:
+            row["statusCheckRollup"] = ci
+        rows.append(row)
+    print(json.dumps(rows))
 elif verb == "view":
     pull = dict(pulls[argv[2]], statusCheckRollup=load("ci", [dict(name="Linux", conclusion="SUCCESS")]))
     print(json.dumps({key: pull[key] for key in after("--json").split(",")}))
@@ -400,6 +423,91 @@ fn a_job_for_others_says_all_it_takes_and_the_loop_leaves_its_files_alone() {
     assert_eq!(f.read("issues").as_array().unwrap().len(), 1);
     assert_eq!(done["open"].as_array().unwrap().len(), 1);
     assert_eq!(f.status(41), "Open for others.");
+}
+
+/// A change that came to nothing.
+fn failed(n: u64, area: &str, why: &str) -> Value {
+    json!({"job":format!("improve-main-{area}-9{n}"),"area":area,"angle":"defect","at":n,
+        "state":"nothing","why":why})
+}
+
+#[test]
+fn changes_that_come_to_nothing_twice_for_one_reason_become_one_issue() {
+    const FAILS: &str = "Find out why changes come to nothing";
+    let areas = json!([
+        area("mean", "code_.py", "check.py"),
+        area("top", "top.py", "check_top.py")
+    ]);
+    // What stands on record, and the issues about it then.
+    let after = |f: &Outside, log: &[Value]| {
+        let name = ".spool/improve/main/progress.json";
+        let mut all = f.read(name);
+        if all.is_array() {
+            fs::create_dir_all(f.root().join(".spool/improve/main")).unwrap();
+            all = json!({"serial":0,"granted":0,"areas":{}});
+        }
+        all["log"] = json!(log);
+        f.write(name, &all);
+        f.later(120);
+        f.pass();
+        let mut issues = f.read("issues").as_array().unwrap().clone();
+        issues.retain(|issue| issue["title"].as_str().unwrap().ends_with(FAILS));
+        issues
+    };
+    let own = "No attempt passed its own test.";
+    let other = "It made no new change. See #12 in /home/ann/app";
+    // One failure for each of two reasons, and two that say nothing about the area.
+    let off = "Its calls broke off before an answer came.";
+    let mut log = vec![
+        failed(1, "mean", own),
+        failed(2, "mean", off),
+        failed(3, "mean", off),
+        failed(4, "mean", other),
+    ];
+    let f = Outside::new(json!({"offer":4,"areas":areas}));
+    assert_eq!(after(&f, &log), [] as [Value; 0]);
+    log.push(failed(5, "mean", own));
+    let none = Outside::new(json!({"offer":0,"areas":areas}));
+    assert_eq!(after(&none, &log), [] as [Value; 0]);
+    let f = Outside::new(json!({"offer":4,"areas":areas}));
+    let issues = after(&f, &log);
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert_eq!(issues[0]["title"], format!("mean: {FAILS}"));
+    assert_eq!(
+        issues[0]["labels"]["nodes"],
+        json!([{"name":"agent ready"}])
+    );
+    let text = issues[0]["bodyText"].as_str().unwrap();
+    for part in [
+        "for this reason: No attempt passed its own test.\n",
+        "Only these files may change:\n\n- `code_.py`\n- `check.py`\n",
+    ] {
+        assert!(text.contains(part), "{part} is missing in {text}");
+    }
+    // The same once more opens none, and another reason in another area does.
+    log.push(failed(6, "mean", own));
+    log.extend([failed(7, "top", other), failed(8, "top", other)]);
+    let issues = after(&f, &log);
+    assert_eq!(issues.len(), 2, "{issues:?}");
+    assert_eq!(issues[1]["title"], format!("top: {FAILS}"));
+    let text = issues[1]["bodyText"].as_str().unwrap();
+    assert!(text.contains("See # 12 in …\n"), "{text}");
+    // Another reason in the same area waits until nobody works there any more.
+    log.push(failed(9, "mean", other));
+    assert_eq!(after(&f, &log).len(), 2);
+    let mut all = f.read("issues");
+    all.as_array_mut()
+        .unwrap()
+        .retain(|issue| issue["number"] != 41);
+    f.write("issues", &all);
+    let issues = after(&f, &log);
+    assert_eq!(issues.len(), 2, "{issues:?}");
+    let text = issues[1]["bodyText"].as_str().unwrap();
+    assert!(
+        text.contains("for this reason: It made no new change."),
+        "{text}"
+    );
+    assert_eq!(after(&f, &log).len(), 2);
 }
 
 #[test]
@@ -879,12 +987,19 @@ fn a_session_shows_beside_the_agents_here_and_gets_the_credit() {
     );
     assert_eq!(job["away"]["session"], "https://claude.ai/code/session_1");
     assert_eq!((&run["run"], &run["job"]), (&job["id"], &Value::Null));
+    let only_started = |run: &Value| {
+        assert_eq!(
+            (&run["status"], &run["calls"]),
+            (&json!("started"), &json!([]))
+        );
+        assert_eq!(run["session"]["outcome"], "started");
+    };
     let call = |run: &Value| {
         let call = &run["calls"][0];
         let minutes = call["elapsed_ms"].as_u64().map(|ms| ms / 60_000);
         (call["outcome"].as_str().unwrap().to_owned(), minutes)
     };
-    assert_eq!(call(&run), ("working".into(), None));
+    only_started(&run);
 
     // Its branch tells whose it is. Whoever has a copy of the project can use
     // the same name.
@@ -900,7 +1015,7 @@ fn a_session_shows_beside_the_agents_here_and_gets_the_credit() {
     f.hand_in(50, branch(true), good);
     f.pass();
     assert_eq!(f.row(41)["by"], "@helper");
-    assert_eq!(call(&shown().1), ("working".into(), None));
+    only_started(&shown().1);
     f.hand_in(50, branch(false), good);
     f.later(3600);
     f.pass();
@@ -924,6 +1039,48 @@ fn a_session_shows_beside_the_agents_here_and_gets_the_credit() {
     assert_eq!(run["marks"][0]["kind"], "passed");
     f.later(2 * DAY);
     assert_eq!(shown(), (Value::Null, Value::Null));
+}
+
+#[test]
+fn a_session_is_at_work_only_once_something_shows_it() {
+    let f = Outside::new(json!({"cloud":["sky"]}));
+    fs::write(f.root().join("sky.start"), STARTED).unwrap();
+    f.pass();
+    let shown = |state: &str| {
+        f.write("sky.look", &json!({"version":1,"state":state}));
+        f.later(400);
+        f.pass();
+        f.json(&["activity", "--all"])["runs"][0].clone()
+    };
+    // Its maker accepted the start, and cannot say more.
+    let run = shown("unknown");
+    assert_eq!(
+        (&run["status"], &run["calls"]),
+        (&json!("started"), &json!([]))
+    );
+    let mut session = json!({"provider":"claude","worker":"sky","start":run["session"]["start"],
+        "end":null,"outcome":"started"});
+    assert!(session["start"].is_u64());
+    assert_eq!(run["session"], session);
+
+    let run = shown("working");
+    assert_eq!(
+        (&run["status"], &run["calls"][0]["outcome"]),
+        (&json!("running"), &json!("working"))
+    );
+    assert_eq!(run["session"]["outcome"], "working");
+    // That stays known when nobody can tell how it goes now.
+    assert_eq!(shown("unknown")["calls"][0]["outcome"], "working");
+
+    let run = shown("ended");
+    let call = &run["calls"][0];
+    assert_eq!(
+        (&call["outcome"], call["end"].is_u64()),
+        (&json!("stopped"), true)
+    );
+    (session["start"], session["end"]) = (call["start"].clone(), call["end"].clone());
+    session["outcome"] = json!("stopped");
+    assert_eq!(run["session"], session);
 }
 
 fn shared_plan(limit: u64) -> Outside {
@@ -1008,8 +1165,13 @@ fn a_start_without_an_answer_is_never_repeated_and_given_up_after_a_while() {
     assert!(job["calling"].is_null());
     let no_call = || {
         let activity = f.json(&["activity", "--all", "--minutes", "1440"]);
-        let runs = activity["runs"].as_array().unwrap();
-        assert!(runs.iter().all(|r| r["run"] != job["run"]));
+        let mut runs = activity["runs"].as_array().unwrap().iter();
+        let run = runs.find(|r| r["run"] == job["run"]).unwrap();
+        assert_eq!(
+            (&run["calls"], &run["session"]["outcome"]),
+            (&json!([]), &json!("unknown"))
+        );
+        assert!(run["status"] != "running" && run["session"]["end"].is_null());
     };
     no_call();
     f.later(4 * 3600);

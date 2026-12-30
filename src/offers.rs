@@ -842,11 +842,28 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
     }
     .filter(|e| e.pool_sha256 == key);
     let at = now();
+    let more = table::rows(pool, state, at);
     Ok(
         json!({"version":1,"as_of":at,"pool_sha256":key,"supported":supported,
         "native":cfg!(target_os="macos"),"state":evidence.as_ref().map_or("unknown",|e|e.state(at)),
-        "offer":evidence,"more":table::rows(pool, state, at)}),
+        "offer":evidence,"ending_soon":ending_soon(&more, at),"more":more}),
     )
+}
+
+/// Offers that end within three days and have not been used. One has the day it lasts
+/// until, and ends with that day. Nothing is claimed.
+fn ending_soon(rows: &[Value], at: u64) -> Vec<Value> {
+    const DAY: u64 = 86_400;
+    const SOON: u64 = 3 * DAY;
+    rows.iter()
+        .filter_map(|row| {
+            let end = row["until"].as_u64()? + DAY;
+            let used =
+                row["used"] == true || row["gone"].as_array().is_some_and(|gone| !gone.is_empty());
+            (end > at && end - at <= SOON && !used)
+                .then(|| json!({"name": row["name"], "ends": end}))
+        })
+        .collect()
 }
 
 /// The report for a person. The reset that Claude can offer comes first, if there is one.

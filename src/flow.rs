@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     cmp::Reverse,
+    collections::BTreeSet,
     fs::File,
     io::{Read, Seek, SeekFrom, Write},
     path::Path,
@@ -61,6 +62,8 @@ pub(crate) struct Way<'a> {
     pub(crate) approved: Option<u64>,
     pub(crate) landed: u64,
     pub(crate) sent: Option<Sent<'a>>,
+    /// Jobs this change takes back or whose lines it undoes.
+    pub(crate) undoes: &'a [String],
 }
 
 /// The pull request that brought it in.
@@ -72,6 +75,10 @@ pub(crate) struct Sent<'a> {
     /// left waited for a computer.
     pub(crate) queued: u64,
     pub(crate) merged: u64,
+    /// Where it is. A number alone can be that of another project too.
+    pub(crate) request: Option<&'a str>,
+    /// Whether every check had passed by then. A person can merge it before that.
+    pub(crate) passed: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -82,6 +89,14 @@ struct Arrival {
     at: u64,
     /// Seconds in each part of the way.
     took: Map<u64>,
+    /// Jobs this change takes back or whose lines it undoes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    undoes: Vec<String>,
+    /// The pull request that brought it in, and whether its checks had passed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    request: Option<String>,
+    #[serde(default, skip_serializing_if = "crate::spec::is_false")]
+    passed: bool,
 }
 
 /// Every second between the idea and the end belongs to exactly one part.
@@ -119,16 +134,29 @@ fn parts(way: &Way, events: &[Value]) -> Map<u64> {
     took
 }
 
+/// A change that takes another back. It is not in the way of the last day.
+fn take_back(job: &str) -> bool {
+    job.starts_with("undo-")
+}
+
 /// Write down how a change got here.
 pub(crate) fn arrived(state: &Path, way: &Way) -> Result<()> {
-    let run = state.join("runs").join(format!("q-{}", way.job));
-    let record: Record = record_head(&run.join("record.json"), MOST)?;
+    let events = if take_back(way.job) {
+        vec![]
+    } else {
+        let run = state.join("runs").join(format!("q-{}", way.job));
+        let record: Record = record_head(&run.join("record.json"), MOST)?;
+        record.events
+    };
     let arrival = Arrival {
         job: way.job.into(),
         area: way.area.into(),
         to: way.to.into(),
         at: way.sent.map_or(way.landed, |sent| sent.merged),
-        took: parts(way, &record.events),
+        took: parts(way, &events),
+        undoes: way.undoes.to_vec(),
+        request: way.sent.and_then(|sent| sent.request).map(Into::into),
+        passed: way.sent.is_some_and(|sent| sent.passed),
     };
     // One write, so that the lines of two loops never mix.
     let line = serde_json::to_string(&arrival)? + "\n";
@@ -155,7 +183,7 @@ fn load(state: &Path, since: u64) -> Vec<Arrival> {
         .filter(|a: &Arrival| a.at > since)
         .collect();
     // A crash can have a change counted twice.
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = BTreeSet::new();
     all.retain(|a| seen.insert(a.job.clone()));
     all
 }
@@ -200,10 +228,58 @@ fn day(all: &[Arrival]) -> Value {
         "longest":longest.map(|row| row["part"].clone()), "parts":rows})
 }
 
+/// So many seconds a landed change has to be taken back or undone to count.
+const WEEK: u64 = 7 * DAY;
+
+/// Landed changes of the last seven days that were taken back or undone within
+/// seven days, and the share of those landed changes.
+pub(crate) fn week(state: &Path) -> Value {
+    let at = now();
+    // An undo can follow a landing of this week by up to seven days, and a
+    // landing of eight days ago still has to be seen not to count.
+    let all = load(state, at.saturating_sub(2 * WEEK));
+    let since = at.saturating_sub(WEEK);
+    let landed: Vec<_> = all
+        .iter()
+        .filter(|a| a.at > since && !take_back(&a.job))
+        .collect();
+    let undone = landed
+        .iter()
+        .filter(|a| {
+            all.iter().any(|b| {
+                b.undoes.iter().any(|job| job == &a.job) && b.at >= a.at && b.at - a.at <= WEEK
+            })
+        })
+        .count() as u64;
+    let n = landed.len() as u64;
+    json!({
+        "landed": n,
+        "undone": undone,
+        "share_bps": undone * 10_000 / n.max(1),
+    })
+}
+
+/// How many pull requests were merged after their checks had passed, and still count when
+/// one that was taken back within so many seconds does not. It was taken back once each of
+/// its changes was. One that only takes back is none.
+pub(crate) fn verified(state: &Path, window: u64) -> usize {
+    let all = load(state, 0);
+    let stayed = |a: &Arrival| {
+        !all.iter().any(|b| {
+            take_back(&b.job) && b.undoes.contains(&a.job) && b.at >= a.at && b.at - a.at <= window
+        })
+    };
+    let made = all.iter().filter(|a| a.passed && !take_back(&a.job));
+    let requests = made.filter(|a| a.request.is_some() && stayed(a));
+    let requests: BTreeSet<_> = requests.map(|a| &a.request).collect();
+    requests.len()
+}
+
 /// What a change waited for in the last day, beside the day before.
 pub(crate) fn report(state: &Path) -> Value {
     let at = now();
     let mut last = load(state, at.saturating_sub(2 * DAY));
+    last.retain(|a| !take_back(&a.job));
     let before: Vec<_> = last.extract_if(.., |a| a.at <= at - DAY).collect();
     let mut way = day(&last);
     let Some(arrived) = last.last() else {
@@ -227,6 +303,7 @@ pub(crate) fn report(state: &Path) -> Value {
         many(last.len() as u64, "change")
     ));
     way["day_before"] = day(&before);
+    way["week"] = week(state);
     way
 }
 
@@ -254,6 +331,8 @@ mod tests {
             times: &[350, 900, 1500, 2000],
             queued: 60,
             merged: 2400,
+            request: None,
+            passed: true,
         };
         let way = Way {
             idea: Some(40),
@@ -325,5 +404,32 @@ mod tests {
         let said = report(dir.path());
         assert_eq!(said["changes"], 1);
         assert_eq!(said["says"], "A change takes 0 ms from the idea to main.");
+    }
+
+    #[test]
+    fn a_week_counts_a_reversal_and_a_take_back_undone_within_seven_days() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("queue")).unwrap();
+        let at = now();
+        let line = |job: &str, at: u64, undoes: Value| {
+            json!({"job":job, "area":"code", "to":"main", "at":at, "took":{}, "undoes":undoes})
+                .to_string()
+        };
+        // A made-up week: one reverse, one take-back, and one undo after eight days.
+        let start = at - 6 * DAY;
+        let lines = [
+            line("kept", start, json!([])),
+            line("reversed", start + 100, json!([])),
+            line("reversal", start + 200, json!(["reversed"])),
+            line("taken", start + 300, json!([])),
+            line("undo-main-code-1", start + 400, json!(["taken"])),
+            line("late", at - 9 * DAY, json!([])),
+            line("later", at - DAY, json!(["late"])),
+        ];
+        std::fs::write(dir.path().join(FILE), lines.join("\n")).unwrap();
+        let said = week(dir.path());
+        assert_eq!(said["undone"], 2, "{said}");
+        assert_eq!(said["landed"], 5, "{said}");
+        assert_eq!(said["share_bps"], 4_000, "{said}");
     }
 }

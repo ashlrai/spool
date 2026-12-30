@@ -266,7 +266,9 @@ fn hidden(map: &Map<String, Value>, key: &str) -> bool {
         "still" => true,
         // A sentence for the app. The other fields of its row say the same.
         "says" => true,
-        // The app picks a picture with it, and `steered` says where a person typed last.
+        // The app picks a picture with it.
+        "mark" if map.contains_key("kind") => true,
+        // And `steered` says where a person typed last.
         "mark" | "asked" | "seen" => map.contains_key("mark") && map.contains_key("tool"),
         // A sentence says what to do instead.
         "check_local_receipt" => true,
@@ -323,6 +325,23 @@ fn typed(key: &str, value: &Value) -> Option<String> {
     };
     let words: Vec<_> = list.iter().map(word).collect::<Option<_>>()?;
     Some(words.join(" "))
+}
+
+/// Why a job waits, in the one phrase for it. The JSON keeps the code.
+fn waits(row: &Map<String, Value>, key: &str, value: &Value) -> Option<String> {
+    let status = row.get("status")?.as_str()?;
+    let waits = [
+        "queued",
+        "blocked",
+        "paused",
+        "held",
+        "uncertain",
+        "interrupted",
+    ];
+    if key != "reason" || !waits.contains(&status) {
+        return None;
+    }
+    crate::words::waiting(value.as_str()?).map(str::to_owned)
 }
 
 /// A value that fits on one line.
@@ -389,7 +408,8 @@ impl Page {
         let (mut facts, mut parts) = (vec![], vec![]);
         for (key, value) in fields(map) {
             let (name, unit) = label(key);
-            match typed(key, value).or_else(|| short(value, unit)) {
+            let told = waits(map, key, value).or_else(|| typed(key, value));
+            match told.or_else(|| short(value, unit)) {
                 Some(value) => facts.push((name, value)),
                 None => parts.push((name, value)),
             }
@@ -443,7 +463,9 @@ impl Page {
             let mut column = vec![name];
             for ((_, row), below) in shown.iter().zip(&mut below) {
                 let value = fields(row).into_iter().find(|(k, _)| *k == key);
-                let cell = value.map_or(Some(String::new()), |(_, v)| short(v, unit));
+                let cell = value.map_or(Some(String::new()), |(_, v)| {
+                    waits(row, key, v).or_else(|| short(v, unit))
+                });
                 let cell = cell.filter(|cell| cell.chars().count() <= CELL);
                 if cell.is_none() {
                     below.insert(key.clone(), row[key].clone());
@@ -791,6 +813,10 @@ sentence that is long
         let names = "Id  Title  Folder  Tool   Steered  Agents  App";
         assert!(shown.contains(names), "{shown}");
         assert!(!shown.contains("1798041003"), "{shown}");
+        // Who works elsewhere has a kind, and the picture of it is for the app.
+        let row = json!({"name": "OpenAI Dot", "kind": "chatgpt-dot", "mark": "chatgpt-dot"});
+        let shown = page(&json!({"teammates": {"dot": row}}), 80);
+        assert!(shown.contains("Kind") && !shown.contains("Mark"), "{shown}");
     }
 
     #[test]
@@ -827,5 +853,20 @@ sentence that is long
         ] {
             assert_eq!(page(&result, 80), shown);
         }
+    }
+
+    #[test]
+    fn a_waiting_job_is_told_in_words() {
+        let jobs = json!({"jobs": [
+            {"id": "a", "status": "paused", "reason": "waiting_for_capacity"},
+            {"id": "b", "status": "failed", "reason": "no_new_change"},
+        ]});
+        let text = page(&jobs, 80);
+        assert!(text.contains("No account has room now"), "{text}");
+        assert!(!text.contains("waiting_for_capacity"), "{text}");
+        // What no longer waits keeps its code.
+        assert!(text.contains("no_new_change"), "{text}");
+        let one = page(&json!({"status": "held", "reason": "asked"}), 80);
+        assert!(one.contains("Its agent asked you something"), "{one}");
     }
 }

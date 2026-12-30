@@ -29,8 +29,10 @@ export type NativeUsage<S extends 'grok'|GrantSource> = {
 export type Maintenance = {fleet:boolean; tools:string[]; integrations:boolean; cleanup?:boolean; news?:boolean; newsReaders?:string[]; keepImprove?:boolean; spoolCli:boolean; spoolDesktop:boolean; source:boolean; intervalHours:number}
 export type Grant = {free_slots:number; funded:number; paused:boolean; spend_by:number|null; next_hour:number|null;limiting_windows:string[]; limiting_groups:string[]}
 export type GrantCheck = {binding_sha256:string; checked_at:number; status:'observed'|'inactive'|'unavailable'; interval_seconds:number}
+/** What a plan had left at its last reset, and on average over four weeks. An unread reset is `null`, not zero. */
+export type AtResets = {last_bps:number|null; average_bps:number|null; under_goal?:boolean|null; read?:number; unread?:number; says?:string}
 export type Reading = {kind:string; limit:number; seconds?:number; used:number|null; remaining:number; observed_at:number|null; observed_remaining_bps:number|null; reset_at:number|null; expires_at:number|null; expired:boolean; error:string|null; valid_until:number|null;
-  unavailable_at?:number|null; grant_check?:GrantCheck|null; reads?:boolean; doubt?:boolean; forecast?:unknown}
+  unavailable_at?:number|null; grant_check?:GrantCheck|null; reads?:boolean; doubt?:boolean; forecast?:unknown; at_resets?:AtResets|null}
 export type WorkerInfo = {billing:string; group:string; remote:boolean; windows:string[]; peer?:string|null
   kind?:'cli'|'local_api'|'api'|'worker'|'external'; provider?:string|null; tool?:string|null; model?:string|null
   uses?:Uses|null; account?:string|null}
@@ -169,6 +171,8 @@ export type ActivityRun = {run:string;job:string|null;status:string;units:number
 export type Activity = {as_of:number;since:number;runs:ActivityRun[];unreadable:number;truncated:boolean;hands_stopped:boolean}
 export type Note = {id:number;at:number;text:string;state:'waiting'|'sent'|'too_large'|'unread';
   recipients:{worker:string;role:string;step:number;at:number;replied:boolean}[]}
+/** The line is of a change that goes back to an agent. */
+export type LineNote = {file:string;side:'old'|'new';first:number;last:number;text:string}
 export type Notes = {job:string;open:boolean;notes:Note[];remaining:number;max_bytes:number;duplicate?:boolean}
 export type StepKind = 'thinking'|'replying'|'reading'|'searching'|'editing'|'command'|'testing'|'waiting'
 // Times are milliseconds from the start of the call.
@@ -311,7 +315,7 @@ export type Operation =
   | {op:'improveHold';paused:boolean}
   | {op:'work';jobs?:number;seconds:number;keep?:boolean}
   | {op:'note';id:string;text:string}
-  | {op:'revise';id:string;newId:string;text:string}
+  | {op:'revise';id:string;newId:string;text:string;notes?:LineNote[]}
   | {op:'trace';run:string}
   | {op:'describe'|'notes'|'export'|'patch'|'resumeLead';id:string}
   | {op:'answer';ids:string;answer?:string;text?:string}

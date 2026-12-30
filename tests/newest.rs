@@ -179,7 +179,10 @@ impl Factory {
     fn save(&self, name: &str, value: Value) {
         let path = self.root().join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, value.to_string()).unwrap();
+        // The loop may read it just now, and takes half a record for none.
+        let whole = path.with_extension("new");
+        fs::write(&whole, value.to_string()).unwrap();
+        fs::rename(whole, path).unwrap();
     }
 
     fn read(&self, name: &str) -> Value {
@@ -590,6 +593,83 @@ fn status_says_what_runs_and_when_and_what_both_hours_gave() {
         serde_json::from_str::<Value>(&forced).unwrap()["newest"]["commit"],
         commit
     );
+}
+
+#[test]
+fn status_names_each_time_it_went_back_and_the_rule() {
+    let f = Factory::new();
+    f.ready();
+    let flat = || {
+        let words = f.words(&["improve", "status"]);
+        words.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let earlier = "Earlier versions that Spool went back from:";
+    // It never went back.
+    assert_eq!(f.newest()["returns"], json!([]));
+    assert!(!flat().contains(earlier), "{}", flat());
+
+    let _loop = f.lock_loop();
+    // As if this commit had been at work for a good while, with nothing else to blame.
+    let bad_hour = |commit: &str, before: Value| {
+        f.change(|row| {
+            row["stage"] = json!("shift");
+            row["since"] = json!(now() - 5401);
+            row["commit"] = json!(commit);
+            row["before"] = before;
+        });
+        success(f.spool(&["queue", "work"]));
+        assert_eq!(f.newest()["stage"], "back", "{commit}");
+    };
+    f.landings(1);
+    bad_hour("a1", json!({"landed":4,"calls":0,"failed":0,"accounts":2}));
+    let first = "1 changes landed in an hour, and 4 before";
+    let returns = f.newest()["returns"].clone();
+    assert_eq!(returns.as_array().unwrap().len(), 1);
+    assert_eq!(
+        returns[0],
+        json!({"at":f.newest()["since"],"commit":"a1","rule":"fewer_landings","why":first})
+    );
+    // The first lines are about this one, so it is not said twice.
+    assert!(!flat().contains(earlier), "{}", flat());
+
+    let calls: Vec<_> = (0..8)
+        .flat_map(|i| {
+            let worker = json!({"workers":[format!("w{i}")]});
+            let end = if i < 5 { "worker_stopped" } else { "reply" };
+            [
+                json!({"seq":i * 2,"run":"broken","at":now() - 60,"event":"dispatch","detail":worker}),
+                json!({"seq":i * 2 + 1,"run":"broken","at":now() - 30,"event":end,
+                    "detail":{"worker":format!("w{i}")}}),
+            ]
+        })
+        .collect();
+    f.save(
+        ".spool/runs/broken/record.json",
+        json!({"id":"broken","input_sha256":"","pool_sha256":"","policy_sha256":"","action":"",
+            "status":"ended","units":1,"replies":{},"events":calls}),
+    );
+    bad_hour("b2", json!({"landed":1,"calls":10,"failed":1,"accounts":2}));
+    let second = "62 % of the calls of an hour broke off, and 10 % before";
+    let returns = f.newest()["returns"].clone();
+    assert_eq!(returns[0]["commit"], "a1");
+    assert_eq!(returns[1]["commit"], "b2");
+    assert_eq!(returns[1]["rule"], "more_failed_calls");
+    assert_eq!(returns[1]["why"], second);
+    let status = flat();
+    assert!(status.contains(&format!("Reason: {second}.")), "{status}");
+    let line = format!("{earlier} Commit a1, less than a minute ago. Fewer landings: {first}.");
+    assert!(status.contains(&line), "{status}");
+    assert!(!status.contains("Commit b2, "), "{status}");
+
+    // Another version is ready, so both of them are earlier ones now.
+    f.change(|row| {
+        row["stage"] = json!("ready");
+        row["why"] = Value::Null;
+    });
+    let status = flat();
+    let line =
+        format!("Commit b2, less than a minute ago. More failed calls: {second}. Commit a1,");
+    assert!(status.contains(&line), "{status}");
 }
 
 #[test]

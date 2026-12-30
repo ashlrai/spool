@@ -1,0 +1,11 @@
+name = "spool-cloud-lease"
+main = "worker.mjs"
+compatibility_date = "2026-12-17"
+
+[[durable_objects.bindings]]
+name = "LEASE"
+class_name = "Lease"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Lease"]

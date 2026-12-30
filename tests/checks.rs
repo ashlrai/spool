@@ -616,6 +616,105 @@ fn groups_can_be_picked_and_kept_to_one_system() {
 }
 
 #[test]
+fn shares_deal_out_the_long_checks_and_move_no_other() {
+    let ids = ["a", "b", "c", "d", "e", "f", "g", "h"];
+    let groups = ids.map(|id| json!({"id":id,"run":["true"],"needs":["file"]}));
+    let repo = Repo::new(json!(groups), &[("file", "")]);
+    let share = |part: &str, more: &[&str]| {
+        let (ok, out) = repo.check(&[&["--part", part, "--list"], more].concat());
+        assert!(ok, "{out}");
+        let rows = out["run"].as_array().unwrap();
+        let ids = rows.iter().map(|r| r["id"].as_str().unwrap().to_owned());
+        ids.collect::<std::collections::BTreeSet<_>>()
+    };
+    // The last name is no check. A list may be older than the project.
+    let long = ["--long", "f,a,c,e", "--long", "h,gone"];
+    for parts in [&["1/2", "2/2"][..], &["1/3", "2/3", "3/3"]] {
+        let usual: Vec<_> = parts.iter().map(|part| share(part, &[])).collect();
+        let dealt: Vec<_> = parts.iter().map(|part| share(part, &long)).collect();
+        let mut all: Vec<_> = dealt.iter().flatten().map(String::as_str).collect();
+        all.sort_unstable();
+        assert_eq!(all, ids);
+        let place = |shares: &[std::collections::BTreeSet<String>], id| {
+            shares.iter().position(|share| share.contains(id)).unwrap()
+        };
+        let turns = ["f", "a", "c", "e", "h"].map(|id| place(&dealt, id));
+        let there_and_back = match parts.len() {
+            2 => [0, 1, 1, 0, 0],
+            _ => [0, 1, 2, 2, 1],
+        };
+        assert_eq!(turns, there_and_back);
+        for id in ["b", "d", "g"] {
+            assert_eq!(place(&dealt, id), place(&usual, id), "{id}");
+        }
+    }
+}
+
+#[test]
+fn since_a_commit_only_what_is_not_the_same_there_runs() {
+    let plan = |more: &str| {
+        json!({"version":1,"groups":[
+            {"id":"red","run":["grep","-q","yes","red"],"needs":["red"]},
+            {"id":"code","run":["grep","-q","code","code"],"needs":["code"]},
+            {"id":"tests","each":"{name}.test","run":["sh","{name}.test"],"needs":["*.test","part*"]}
+        ]})
+        .to_string()
+            + more
+    };
+    let repo = Repo::plain(&[
+        ("checks.json", &*plan("")),
+        ("red", "no\n"),
+        ("code", "code\n"),
+        ("a.test", "true\n"),
+        ("b.test", "test \"$(cat part*)\" = 1\n"),
+        ("part1", "1\n"),
+    ]);
+    let since = |commit: &str| {
+        let (ok, out) = repo.check(&["--list", "--since", commit]);
+        assert!(ok, "{out}");
+        let ids: Vec<_> = out["run"].as_array().unwrap().iter().collect();
+        let ids = ids.iter().map(|r| r["id"].as_str().unwrap().to_owned());
+        (ids.collect::<Vec<_>>(), out["same"].as_u64().unwrap())
+    };
+    assert_eq!(since("HEAD"), (vec![], 4));
+
+    // What was red before is not this change's fault, and is not said to pass either.
+    repo.write("code", "more code\n");
+    assert_eq!(since("HEAD"), (vec!["code".into()], 3));
+    let (ok, out) = repo.check(&["--since", "HEAD"]);
+    assert!(ok && out["ran"] == 1, "{out}");
+    let (ok, out) = repo.check(&[]);
+    assert!(!ok && out["failed"][0]["id"] == "red", "{out}");
+
+    // By now it is known that `b` reads what it does not name, and that `a` does not.
+    repo.git(&["commit", "-qam", "Code"]);
+    repo.write("part1", "2\n");
+    assert_eq!(since("HEAD"), (vec!["tests/b".into()], 3));
+    // Without that memory, either of them could.
+    let fresh = repo.0.path().join("fresh");
+    let fresh = [
+        "--list",
+        "--since",
+        "HEAD",
+        "--memory",
+        fresh.to_str().unwrap(),
+    ];
+    assert_eq!(repo.check(&fresh).1["same"], 2);
+    repo.git(&["checkout", "-q", "part1"]);
+
+    // Another command is another check.
+    repo.write("checks.json", &plan("").replace("\"yes\"", "\"no\""));
+    assert_eq!(since("HEAD"), (vec!["red".into()], 3));
+    // Nothing could be checked at a commit whose list was broken.
+    repo.write("checks.json", &plan("}"));
+    repo.git(&["commit", "-qam", "Broken"]);
+    repo.write("checks.json", &plan(""));
+    assert_eq!(since("HEAD").1, 0);
+    let out = repo.start(&["--since", "gone"]).wait().unwrap();
+    assert!(!out.success());
+}
+
+#[test]
 fn a_second_try_uses_the_build_that_is_there() {
     let build = json!(["sh", "-c", "mkdir out && echo yes > out/built"]);
     let repo = Repo::new(
@@ -636,6 +735,43 @@ fn a_second_try_uses_the_build_that_is_there() {
     let (ok, said) = repo.check(&[]);
     assert!(ok, "{said}");
     assert_eq!(said["unsteady"], json!([{"id":"b/x","end":"yes"}]));
+}
+
+#[test]
+fn a_failure_says_which_file_the_check_does_not_get() {
+    let build = json!([
+        "sh",
+        "-c",
+        "mkdir -p out && cat lib/there lib/new > out/built"
+    ]);
+    let repo = Repo::new(
+        json!([
+            {"id":"plain","run":["cat","lib/../lib/new"],"needs":["a"]},
+            {"id":"built","run":["true"],"needs":["a","lib/there"],"first":build,"keep":["out"]},
+            {"id":"own","run":["sh","-c","echo lib/there is wrong; exit 1"],"needs":["lib/there"]},
+            {"id":"gone","run":["cat","lib/gone"],"needs":["a"]}
+        ]),
+        &[("a", ""), ("lib/there", ""), ("lib/new", "")],
+    );
+    let (ok, out) = repo.check(&[]);
+    assert!(!ok);
+    let hint = "The project has lib/new, but this check does not get it. \
+        If it needs that, add it to `needs` in checks.json.";
+    let rows = out["failed"].as_array().unwrap().iter();
+    let mut last: Vec<_> = rows
+        .map(|row| {
+            let end = row["end"].as_str().unwrap().lines().last().unwrap();
+            (row["id"].as_str().unwrap(), end == hint)
+        })
+        .collect();
+    last.sort_unstable();
+    let expected = [
+        ("built: first", true),
+        ("gone", false),
+        ("own", false),
+        ("plain", true),
+    ];
+    assert_eq!(last, expected, "{out}");
 }
 
 #[test]
@@ -690,6 +826,74 @@ fn a_group_uses_what_another_one_built_and_sees_only_its_own_files() {
     // What is built does.
     repo.write("main.in", "2\n");
     assert_eq!(run(&[]), (false, 3, 1));
+}
+
+#[test]
+fn tests_that_name_a_helper_have_a_group_of_their_own() {
+    let group = |id: &str, naming: &str, needs: Value, build: &str| {
+        json!({"id":id,"each":"t/{name}.spec.js","naming":naming,"run":["sh","-c",format!("cat out/{id}")],
+            "needs":needs,"first":["sh","-c",format!("mkdir -p out; cat {build} > out/{id}")],"keep":["out"]})
+    };
+    let page = group(
+        "page",
+        "!t/server.js",
+        json!(["t/**", "page.html"]),
+        "page.html",
+    );
+    let whole = json!(["t/**", "page.html", "engine.c"]);
+    let whole = group("whole", "t/server.js", whole, "engine.c");
+    let repo = Repo::new(
+        json!([page, whole]),
+        &[
+            ("page.html", "1\n"),
+            ("engine.c", "1\n"),
+            ("t/server.js", "import './tools'\n"),
+            ("t/tools.js", "import { start } from './server'\n"),
+            (
+                "t/look.spec.js",
+                "import { calm } from './tools'\n// The server\n",
+            ),
+            ("t/job.spec.js", "import { start } from './server'\n"),
+            ("t/full.spec.js", "read('t/server.js')\n"),
+        ],
+    );
+    let ran = |args: &[&str]| {
+        let (ok, said) = repo.check(&[&["--list"], args].concat());
+        assert!(ok, "{said}");
+        let run = said["run"].as_array().unwrap().iter();
+        let mut ids: Vec<_> = run.map(|c| c["id"].as_str().unwrap().to_owned()).collect();
+        ids.sort();
+        ids
+    };
+    let all = ["page/look", "whole/full", "whole/job"];
+    assert_eq!(ran(&[]), all);
+    let (ok, said) = repo.check(&[]);
+    assert!(ok && said["ran"] == 3, "{said}");
+    // What only the server is made of says nothing about a page.
+    repo.write("engine.c", "2\n");
+    assert_eq!(ran(&[]), all[1..]);
+    // A test that begins to use the server moves to the other group by itself, and
+    // nothing is wrong with a group that has none left.
+    repo.write("engine.c", "1\n");
+    repo.write("t/look.spec.js", "import { start } from './server'\n");
+    assert_eq!(ran(&[]), ["whole/look"]);
+
+    let plan = fs::read_to_string(repo.root().join("checks.json")).unwrap();
+    let says = |from: &str, to: &str| {
+        repo.write("checks.json", &plan.replacen(from, to, 1));
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .args(["check", "--list"])
+            .current_dir(repo.root())
+            .env("XDG_CACHE_HOME", repo.0.path().join("cache"))
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let gone = says("!t/server.js", "!t/gone.js");
+    assert!(gone.contains("no file t/gone.js"), "{gone}");
+    let alone = says("\"each\":\"t/{name}.spec.js\",", "");
+    assert!(alone.contains("it needs `each`"), "{alone}");
 }
 
 /// How often packages were installed since this was last asked.

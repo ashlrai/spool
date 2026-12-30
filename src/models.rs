@@ -48,6 +48,7 @@ pub fn run(pool: &Pool, state: &Path) -> Result<Value> {
     Ok(json!({
         "version":1, "as_of":at, "pool_sha256":hash(pool)?,
         "offered":pick::offered(pool, &ledger), "work":history.work(pool, &ledger, at),
+        "weeks":history.weeks(),
     }))
 }
 

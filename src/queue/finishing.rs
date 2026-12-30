@@ -468,8 +468,20 @@ impl Queue<'_> {
         Ok(pairs)
     }
 
-    /// The jobs that an older shift still works on.
+    /// The jobs that an older shift still works on. One that begins, drops a job or ends
+    /// just now changes its files one after the other, so who sees half of that looks again.
     pub(crate) fn finishing(&self) -> Inventory {
+        for _ in 1..LOCK_ATTEMPTS {
+            let found = self.look_at_finishing();
+            if found.is_known() {
+                return found;
+            }
+            thread::sleep(LOCK_WAIT);
+        }
+        self.look_at_finishing()
+    }
+
+    fn look_at_finishing(&self) -> Inventory {
         let Ok(pairs) = self.scan_finishing_entries() else {
             return Inventory::Unknown;
         };
@@ -923,46 +935,62 @@ mod tests {
 
     #[test]
     fn exclusive_lock_acquisition_waits_for_brief_shared_reader_and_bounds_contention() {
-        use std::sync::{Arc, Barrier};
+        use std::sync::mpsc::channel;
 
         let dir = tempdir().unwrap();
         let lock_path = dir.path().join("100-1.lock");
         let writer = create_exclusive_lock(&lock_path).unwrap();
+        // Another test can start a program at any moment, and until that has begun it holds
+        // a copy of every lock, also of one that was just given back. So the reader waits.
+        // A channel ends with the thread that has its other end, so a failure there fails
+        // this test. At a barrier it would wait for good.
+        let (held, holds) = channel();
+        let read = |wait: Box<dyn FnOnce() + Send>| {
+            let (path, held) = (lock_path.clone(), held.clone());
+            thread::spawn(move || {
+                let file = open_finishing_file(&path, false).unwrap();
+                file.lock_shared().unwrap();
+                held.send(()).unwrap();
+                wait();
+                drop(file);
+            })
+        };
 
         // Cooperative case: a concurrent shared-lock reader releases within the bounded window.
-        let held = Arc::new(Barrier::new(2));
-        let reader_path = lock_path.clone();
-        let reader_held = Arc::clone(&held);
-        let reader = thread::spawn(move || {
-            let file = open_finishing_file(&reader_path, false).unwrap();
-            file.try_lock_shared().unwrap();
-            reader_held.wait();
-            thread::sleep(Duration::from_millis(5));
-            drop(file);
-        });
-        held.wait();
+        let reader = read(Box::new(|| thread::sleep(Duration::from_millis(5))));
+        holds.recv_timeout(Duration::from_secs(60)).unwrap();
         acquire_exclusive_lock(&writer, LOCK_ATTEMPTS, LOCK_WAIT).unwrap();
         reader.join().unwrap();
         drop(writer);
 
         // Bounded negative control: persistent shared lock fails fast instead of waiting forever.
         let writer = open_finishing_file(&lock_path, true).unwrap();
-        let start = Arc::new(Barrier::new(2));
-        let release = Arc::new(Barrier::new(2));
-        let reader_path = lock_path.clone();
-        let reader_start = Arc::clone(&start);
-        let reader_release = Arc::clone(&release);
-        let reader = thread::spawn(move || {
-            let file = open_finishing_file(&reader_path, false).unwrap();
-            file.try_lock_shared().unwrap();
-            reader_start.wait();
-            reader_release.wait();
-            drop(file);
-        });
-        start.wait();
+        let (release, released) = channel::<()>();
+        let reader = read(Box::new(move || released.recv().unwrap()));
+        holds.recv_timeout(Duration::from_secs(60)).unwrap();
         assert!(acquire_exclusive_lock(&writer, 3, Duration::from_millis(1)).is_err());
-        release.wait();
+        release.send(()).unwrap();
         reader.join().unwrap();
+    }
+
+    #[test]
+    fn a_shift_that_ends_a_job_at_that_moment_is_not_taken_for_a_broken_one() {
+        let dir = tempdir().unwrap();
+        let queue = Queue::new(dir.path());
+        let end = std::time::Instant::now() + Duration::from_millis(500);
+        thread::scope(|scope| {
+            // It drops one job, then the other, and then there is another shift like it.
+            scope.spawn(|| {
+                while std::time::Instant::now() < end {
+                    let mut old = Finishing::new(&queue, &BTreeSet::from(["one", "two"])).unwrap();
+                    old.keep(&BTreeSet::from(["two"])).unwrap();
+                    thread::sleep(Duration::from_millis(2));
+                }
+            });
+            while std::time::Instant::now() < end {
+                assert_ne!(queue.finishing(), Inventory::Unknown);
+            }
+        });
     }
 
     #[test]

@@ -4,7 +4,7 @@
 use serde_json::{Value, json};
 use std::{
     env, fs,
-    os::unix::fs::PermissionsExt,
+    os::unix::{fs::PermissionsExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread,
@@ -160,10 +160,20 @@ impl Place {
         }
     }
 
-    fn until(&self) -> u64 {
+    fn ledger(&self) -> Value {
         let path = self.path("pool/.spool/capacity.json");
-        let ledger: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+    }
+
+    fn until(&self) -> u64 {
+        let ledger = self.ledger();
         ledger["pending"]["q-job"]["until"].as_u64().expect("until")
+    }
+
+    fn ends(&self, at: u64) {
+        let mut ledger = self.ledger();
+        ledger["pending"]["q-job"]["until"] = json!(at);
+        self.write("pool/.spool/capacity.json", ledger.to_string());
     }
 
     fn left(&self) -> u64 {
@@ -187,9 +197,15 @@ fn now() -> u64 {
         .as_secs()
 }
 
+/// The number of the group, and when it began.
+fn group(note: &Path) -> (i32, String) {
+    let note = fs::read_to_string(note).unwrap();
+    let (id, began) = note.split_once(' ').unwrap();
+    (id.parse().unwrap(), began.into())
+}
+
 fn group_alive(note: &Path) -> bool {
-    let id: i32 = fs::read_to_string(note).unwrap().trim().parse().unwrap();
-    unsafe { libc::killpg(id, 0) == 0 }
+    unsafe { libc::killpg(group(note).0, 0) == 0 }
 }
 
 fn kill_shift(shift: &mut Child) {
@@ -234,17 +250,20 @@ fn a_call_over_ssh_whose_shift_is_gone_frees_its_place_after_a_minute() {
         thread::sleep(Duration::from_millis(20));
     }
     assert_eq!(place.status()["pending"], true);
+    kill_shift(&mut next);
 
+    // As if all but a second of that minute had passed.
+    place.ends(now() + 1);
+    let mut last = place.work();
     let start = Instant::now();
     while place.status()["pending"] == true {
         assert!(
-            start.elapsed() < Duration::from_secs(75),
+            start.elapsed() < Duration::from_secs(15),
             "the place stayed taken"
         );
         thread::sleep(Duration::from_millis(50));
     }
-    assert!(start.elapsed() < Duration::from_secs(75));
-    kill_shift(&mut next);
+    kill_shift(&mut last);
 }
 
 #[test]
@@ -262,4 +281,35 @@ fn a_worker_that_did_not_say_ends_keeps_its_until() {
     assert_eq!(place.until(), before);
     assert!(place.left() > 90, "{}", place.left());
     kill_shift(&mut next);
+}
+
+/// The numbers of programs begin again when a computer starts, so the one that Spool noted
+/// for a connection can be that of any other program by then.
+#[test]
+fn a_program_that_got_the_number_of_an_old_connection_goes_on() {
+    let place = Place::new(true);
+    let mut shift = place.work();
+    place.wait_started();
+    kill_shift(&mut shift);
+    let link = place.link();
+    let (id, began) = group(&link);
+    assert_eq!(unsafe { libc::killpg(id, libc::SIGKILL) }, 0);
+    let mut other = Command::new("sleep");
+    let mut other = other.arg("60").process_group(0).spawn().unwrap();
+    fs::write(&link, format!("{} {began}", other.id())).unwrap();
+
+    let mut next = place.work();
+    let start = Instant::now();
+    while place.left() > 60 {
+        assert!(
+            start.elapsed() < Duration::from_secs(15),
+            "{}",
+            place.left()
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    kill_shift(&mut next);
+    assert!(other.try_wait().unwrap().is_none(), "Spool ended it");
+    other.kill().unwrap();
+    other.wait().unwrap();
 }

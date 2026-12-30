@@ -12,9 +12,11 @@ mod receipt;
 mod split;
 mod tree;
 pub(crate) use forecast::forecast;
+mod group;
 pub(crate) mod notes;
 pub(crate) mod revise;
 mod work;
+mod workspace;
 pub use advance::Plan;
 pub use discover::Discovery;
 pub(crate) use receipt::{held_why, open_receipt, proof_stage};
@@ -34,7 +36,7 @@ use std::{
     collections::BTreeSet,
     fs::{self, File},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -105,12 +107,22 @@ pub enum Command {
     Notes { id: String },
     /// Send a verified change back. A new job makes it again as you ask.
     ///
-    /// Without TEXT, read {"text":"…"} from stdin to keep it out of the process list.
+    /// Without TEXT, read {"text":"…"} from stdin to keep it out of the process list. There,
+    /// "notes" can hold notes on lines of the change, each like {"file":"src/a.py","side":"new",
+    /// "first":3,"last":5,"text":"…"}. The side is "old" for the lines before the change.
     Revise {
         job: String,
         /// ID of the new job.
         #[arg(long)]
         id: String,
+        /// The pull request with this change. Its agent hears which checks failed there and
+        /// what people of the project still ask for on the files of the job. This reads GitHub
+        /// through `gh`. Words of your own come first.
+        #[arg(long, value_name = "NUMBER")]
+        pull: Option<u64>,
+        /// Where that pull request is, if not in the repository of the job.
+        #[arg(long, value_name = "OWNER/NAME", requires = "pull")]
+        repo: Option<String>,
         text: Option<String>,
     },
     /// Print the verified change of a job as a Git diff.
@@ -127,10 +139,11 @@ pub enum Command {
 #[derive(clap::Args)]
 pub struct Submission {
     /// Mission file. Its checks run on this computer, so trust it first.
-    mission: PathBuf,
+    #[arg(required_unless_present = "group")]
+    mission: Option<PathBuf>,
     /// Stable lowercase identifier, up to 94 characters.
-    #[arg(long)]
-    id: String,
+    #[arg(long, required_unless_present = "group")]
+    id: Option<String>,
     /// Higher values go first, then earlier submissions.
     #[arg(long, default_value_t = 0)]
     priority: u8,
@@ -143,6 +156,18 @@ pub struct Submission {
     /// Add it only with this definition_sha256, which inspect prints.
     #[arg(long)]
     expect_definition: Option<String>,
+    /// Folder outside the checkout for a working copy from `.spool-workspace.json`.
+    #[arg(long, value_name = "DIR")]
+    workspace: Option<PathBuf>,
+    /// The preview_sha256 of that working copy. Without it, the copy is only shown.
+    #[arg(long, requires = "workspace", value_name = "SHA256")]
+    expect_workspace: Option<String>,
+    /// Plan a change that spans several repositories. Nothing is added or merged.
+    #[arg(long, value_name = "CHANGE", conflicts_with_all = ["mission", "id", "workspace"])]
+    group: Option<PathBuf>,
+    /// Results of the missions of that change.
+    #[arg(long, requires = "group", value_name = "RESULTS")]
+    results: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -292,7 +317,7 @@ impl Entry {
     }
 
     /// Whether something can still become of it.
-    fn open(&self) -> bool {
+    pub(crate) fn open(&self) -> bool {
         self.resumable() || self.status == Status::Held
     }
 
@@ -342,6 +367,10 @@ pub(crate) struct Queue<'a> {
     reviewing: std::sync::Mutex<Map<String>>,
     // Runs whose last answer is only checked here just now.
     checking: std::sync::Mutex<BTreeSet<String>>,
+    // The shift goes on as another version, or in its next round, once its calls have ended.
+    changing: AtomicBool,
+    // Runs whose agent works on another job just now. They get its next place.
+    waiting: std::sync::Mutex<BTreeSet<String>>,
     // Runs whose repository is not public anymore. GitHub is not asked again.
     closed: std::sync::Mutex<BTreeSet<String>>,
     // Receipts of jobs that wait, as long as their files stay the same. A shift looks at
@@ -350,6 +379,7 @@ pub(crate) struct Queue<'a> {
     // Parents split in this process, so a drain can wait for their children
     // without opening every waiting job again.
     splits: std::sync::Mutex<BTreeSet<String>>,
+    unrouted: std::sync::Mutex<BTreeSet<String>>,
 }
 
 /// What tells a file from every one that was there before it. A save makes a new file.
@@ -387,9 +417,12 @@ impl<'a> Queue<'a> {
             dir: state.join("queue"),
             reviewing: Default::default(),
             checking: Default::default(),
+            changing: Default::default(),
+            waiting: Default::default(),
             closed: Default::default(),
             open: Default::default(),
             splits: Default::default(),
+            unrouted: Default::default(),
         }
     }
 
@@ -401,6 +434,23 @@ impl<'a> Queue<'a> {
         let done = check();
         runs().remove(run);
         done
+    }
+
+    /// Wait a moment for an agent that is busy. Nobody works on the run meanwhile, so
+    /// another job may begin with another agent.
+    pub(crate) fn wait_for_agent(&self, run: &str, moment: Duration) {
+        let runs = || self.waiting.lock().expect("runs that wait for an agent");
+        runs().insert(run.into());
+        std::thread::sleep(moment);
+        runs().remove(run);
+    }
+
+    /// Whether an agent works on this run, as far as this shift knows.
+    fn has_agent(&self, run: &str) -> bool {
+        let has = |runs: &std::sync::Mutex<BTreeSet<String>>| {
+            runs.lock().expect("runs without an agent").contains(run)
+        };
+        !has(&self.checking) && !has(&self.waiting)
     }
 
     pub(crate) fn project_writer(&self, run: &str, key: &str) {
@@ -517,7 +567,7 @@ impl Queue<'_> {
         fs::create_dir_all(&self.dir)?;
         wait(&self.dir.join("edit.lock"))
     }
-    fn paused(&self) -> Result<bool> {
+    pub(crate) fn paused(&self) -> Result<bool> {
         self.dir.join("paused").try_exists().map_err(Into::into)
     }
     /// Why new jobs wait, and until when. An end time in the past is over, even
@@ -586,7 +636,7 @@ impl Queue<'_> {
     // Only the consumer that holds worker.lock can clear this flag at startup.
     // Legacy stops stored a bare true, which means drain to completion.
     pub(crate) fn checkpoint_requested(&self) -> Result<bool> {
-        self.stop_says("checkpoint")
+        Ok(self.changing.load(Ordering::Acquire) || self.stop_says("checkpoint")?)
     }
     /// Whether the shift should let a new one start while it finishes its jobs.
     fn hand_over_requested(&self) -> Result<bool> {
@@ -596,7 +646,7 @@ impl Queue<'_> {
     pub(crate) fn drain(&self, checkpoint: bool, hand_over: bool) -> Result<(bool, bool)> {
         let active = self.consumer_active()?;
         // A second stop can upgrade a drain but cannot revoke a checkpoint.
-        let requested = active && (checkpoint || self.checkpoint_requested()?);
+        let requested = active && (checkpoint || self.stop_says("checkpoint")?);
         if active {
             let hand_over = hand_over || self.hand_over_requested()?;
             let stop = json!({"checkpoint":requested,"hand_over":hand_over});
@@ -770,6 +820,24 @@ impl Queue<'_> {
             }
             Err(e) => Err(e.into()),
         }
+    }
+
+    /// Says that these jobs and plans are about to come. The caller holds edit.lock until
+    /// they are there. Without a list of what is open the next shift makes one of all.
+    pub(crate) fn expect<'a>(
+        &self,
+        jobs: impl Iterator<Item = &'a str>,
+        plans: impl Iterator<Item = &'a str>,
+    ) -> Result<()> {
+        advance::inbox::expect(self, plans)?;
+        if !self.has_active_dir()? {
+            return Ok(());
+        }
+        let dir = self.active_dir();
+        for id in jobs {
+            Self::mark_active(&dir, id)?;
+        }
+        sync_directory(&dir)
     }
 
     // The caller holds edit.lock, so a publisher cannot miss the rebuild.
@@ -1040,7 +1108,13 @@ impl Queue<'_> {
             expect_input,
             expect_pool,
             expect_definition,
+            workspace: _,
+            expect_workspace: _,
+            group: _,
+            results: _,
         } = submission;
+        let mission = mission.context("missing mission")?;
+        let id = id.context("missing ID")?;
         validate_id(&id)?;
         ensure!(!discover::reserved(&id), "reserved discovery ID");
         let snapshot = Snapshot::capture(&mission, pool)?;
@@ -1380,13 +1454,29 @@ impl Queue<'_> {
 
     fn control(&self, id: &str, retry: bool) -> Result<Value> {
         let _lock = self.edit()?;
+        let mut told = self.control_one(id, retry)?;
+        let parts = split::control(self, id, retry)?;
+        if !parts.is_empty() {
+            told["parts"] = json!(parts);
+        }
+        Ok(told)
+    }
+
+    fn control_one(&self, id: &str, retry: bool) -> Result<Value> {
         let mut e = self.get(id)?;
         if retry {
             let back = e.status == Status::Cancelled && can_return(self.state, id);
+            let size_blocked = e.status == Status::Blocked
+                && e.reason.as_deref() == Some("no_eligible_route")
+                && e.why
+                    .as_deref()
+                    .and_then(crate::engine::compact_input_size)
+                    .is_some();
             ensure!(
-                e.status == Status::Held || back,
-                "only a held job can be tried again, or a cancelled one that had not begun. One \
-                 that waits goes on with spool queue work, one that has ended needs a new ID"
+                e.status == Status::Held || back || size_blocked,
+                "only a held job can be tried again, a cancelled one that had not begun, or one \
+                 blocked because it is too large. One that waits goes on with spool queue work, \
+                 one that has ended needs a new ID"
             );
         } else {
             ensure!(e.open(), "only a job that has not ended can be cancelled");
@@ -1646,6 +1736,48 @@ fn latest(mut ended: Vec<u64>, most: usize) -> (u64, usize) {
 /// backlog. List jobs only when explicitly requested, and of those that are over
 /// only what changed since then. Beside the report are the others that somebody
 /// may have to look at.
+/// Files that a job still in line or at work may change.
+pub(crate) fn busy_files(state: &Path) -> BTreeSet<String> {
+    let mut files = BTreeSet::new();
+    let dir = state.join("queue").join("jobs");
+    let Ok(items) = fs::read_dir(&dir) else {
+        return files;
+    };
+    for item in items.flatten() {
+        let path = item.path();
+        if !item.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let receipt = path.join("receipt.json");
+        let mission = path.join("mission.json");
+        if !receipt.symlink_metadata().is_ok_and(|m| m.is_file())
+            || !mission.symlink_metadata().is_ok_and(|m| m.is_file())
+        {
+            continue;
+        }
+        let Ok(receipt) = read::<Value>(&receipt) else {
+            continue;
+        };
+        let open = matches!(
+            receipt["status"].as_str(),
+            Some("queued" | "running" | "paused" | "blocked" | "held" | "uncertain")
+        );
+        if !open {
+            continue;
+        }
+        if let Ok(mission) = read::<Value>(&mission)
+            && let Some(writable) = mission["writable"].as_array()
+        {
+            files.extend(
+                writable
+                    .iter()
+                    .filter_map(|f| f.as_str().map(str::to_owned)),
+            );
+        }
+    }
+    files
+}
+
 pub(crate) fn activity(
     state: &Path,
     ledger: &Ledger,
@@ -1850,6 +1982,11 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
             let mut view = queue.view(&queue.get(&id)?, &Ledger::load(state)?, active)?;
             view["consumer_active"] = json!(active);
             view["stopping"] = json!(active && queue.stopping()?);
+            if let Some(parts) = split::parts(&queue, &id)? {
+                let used = parts.values().filter_map(|part| part["units"].as_u64());
+                view["units"] = json!(used.sum::<u64>());
+                view["parts"] = json!(parts);
+            }
             if view["status"] == "failed" {
                 // Only its log says what went wrong.
                 view["more"] = json!(format!("spool trace q-{id}"));
@@ -1902,8 +2039,18 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
                     discover::repair::run(&queue, &pool, pool_path, options)
                 }
                 Command::Advance(options) => advance::run(&queue, &pool, pool_path, options),
+                Command::Add(s) if s.group.is_some() => group::plan(&s),
                 Command::Add(s) => {
+                    let id = s.id.as_deref().context("missing ID")?;
+                    let workspace = if queue.has_job(id)? {
+                        None
+                    } else {
+                        workspace::prepare(&s)?
+                    };
                     let mut job = queue.add(s, &pool)?;
+                    if let Some(workspace) = workspace {
+                        job["workspace"] = workspace;
+                    }
                     if job["duplicate"] != true {
                         let next = if queue.paused()? {
                             "The queue is paused. `spool queue resume` allows new jobs again."
@@ -1917,8 +2064,22 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
                     }
                     Ok(job)
                 }
-                Command::Revise { job, id, text } => {
-                    queue.revise(&job, id, &text.map_or_else(notes::stdin, Ok)?, &pool)
+                Command::Revise {
+                    job,
+                    id,
+                    pull: Some(number),
+                    repo,
+                    text,
+                } => {
+                    let text = text.unwrap_or_default();
+                    let asked = queue.asked(&job, number, repo.as_deref(), &text)?;
+                    let mut row = queue.revise(&job, id, &asked.text, &pool)?;
+                    row["pull"] = asked.told;
+                    Ok(row)
+                }
+                Command::Revise { job, id, text, .. } => {
+                    let text = text.map_or_else(|| queue.said(&job), Ok)?;
+                    queue.revise(&job, id, &text, &pool)
                 }
                 Command::Inspect { mission } => Ok(serde_json::to_value(
                     Snapshot::capture(&mission, &pool)?.identity,

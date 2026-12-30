@@ -298,6 +298,30 @@ def bundle_info(path, tool):
     return info, version(tool, info.get("CFBundleShortVersionString"))
 
 
+def cask_receipt(tool, markers, current):
+    # LM Studio's cask updates itself, so Homebrew can keep an older receipt
+    # or a leftover version folder after the app has already moved on.
+    if tool != "lm-studio":
+        require(len(markers) == 1 and not markers[0].is_symlink(), "manager_version_mismatch")
+        return markers[0].name
+    matching = []
+    labels = []
+    for marker in markers:
+        require(not marker.is_symlink(), "manager_version_mismatch")
+        try:
+            label = brew_version(tool, marker.name)
+        except Refusal:
+            raise Refusal("manager_version_mismatch") from None
+        labels.append(label)
+        if label == current:
+            matching.append(marker.name)
+    require(len(matching) <= 1, "manager_version_mismatch")
+    if matching:
+        return matching[0]
+    require(labels and all(number(current) > number(label) for label in labels), "manager_version_mismatch")
+    return None
+
+
 def mac_app(tool):
     title, _, _, token = APPS[tool]
     path = MAC_APPS / (title + ".app")
@@ -310,8 +334,10 @@ def mac_app(tool):
             folder = prefix / "Caskroom" / token
             if folder.is_dir():
                 markers = [p for p in folder.iterdir() if p.is_dir() and not p.name.startswith(".")]
-                require(len(markers) == 1 and not markers[0].is_symlink(), "manager_version_mismatch")
-                return Install(tool, current, "homebrew-cask", path, prefix, markers[0].name)
+                receipt = cask_receipt(tool, markers, current)
+                if receipt:
+                    return Install(tool, current, "homebrew-cask", path, prefix, receipt)
+                return Install(tool, current, "app", path)
     return Install(tool, current, "app", path)
 
 
@@ -691,6 +717,27 @@ def npm_install(tool, root, launcher):
     return Install(tool, version(tool, meta.get("version")), "npm", launcher, root)
 
 
+def grok_layout(exe, real):
+    # Official install.sh and unified/install.sh keep the binary in ~/.grok
+    # and put grok on PATH at ~/.grok/bin, ~/.local/bin or /usr/local/bin.
+    home = HOME / ".grok"
+    launchers = {HOME / ".local/bin", home / "bin"}
+    if PLATFORM != "windows":
+        launchers.add(Path("/usr/local/bin"))
+    require(exe.parent in launchers, "unrecognized_path")
+    if real.parent == home / "bin":
+        match = re.fullmatch(rf"grok-({VERSION})(?:\.exe)?", real.name)
+        require(match, "unrecognized_path")
+        return match[1]
+    require(real.parent == home / "downloads", "unrecognized_path")
+    match = re.fullmatch(
+        rf"(?:grok-(?:({VERSION})-)?|agent-host-({VERSION})-){PLATFORM}-(?:aarch64|x86_64)(?:\.exe)?",
+        real.name,
+    )
+    require(match, "unrecognized_path")
+    return match[1] or match[2]
+
+
 def discover(tool, cwd):
     if PLATFORM == "macos" and tool in APPS:
         result = mac_app(tool)
@@ -702,7 +749,7 @@ def discover(tool, cwd):
     windows = PLATFORM == "windows"
     local = HOME / ".local/bin"
     prefixes = (*BREW_ROOTS, Path("/usr"), HOME / ".local")
-    bins = [local, *(root / "bin" for root in prefixes), HOME / ".lmstudio/bin"]
+    bins = [local, *(root / "bin" for root in prefixes), HOME / ".lmstudio/bin", HOME / ".grok/bin"]
     if windows:
         bins = [local, HOME / "AppData/Roaming/npm"]
     # Match the active installation. Never execute an unfamiliar PATH entry.
@@ -738,16 +785,8 @@ def discover(tool, cwd):
             )
             require(match and (versions / match[1]).resolve(strict=True) == real)
             current = version(tool, match[1])
-    elif tool == "grok" and exe.parent == local:
-        if real.parent == HOME / ".grok/bin":
-            match = re.fullmatch(rf"grok-({VERSION})(?:\.exe)?", real.name)
-        else:
-            require(real.parent == HOME / ".grok/downloads")
-            match = re.fullmatch(
-                rf"grok-(?:({VERSION})-)?{PLATFORM}-(?:aarch64|x86_64)(?:\.exe)?", real.name
-            )
-        require(match)
-        current = match[1]
+    elif tool == "grok":
+        current = grok_layout(exe, real)
     elif tool == "cursor-cli" and real.parent.parent == HOME / ".local/share/cursor-agent/versions":
         require(real.name == "cursor-agent")
         return Install(tool, version(tool, real.parent.name), "native", exe)
@@ -1711,7 +1750,8 @@ def inspect(tool, args, scan):
             if not install:
                 return None, report("missing", "not_found")
             if not install.current:
-                return install, report("manual", "version_not_reported", install)
+                detail = "update_lms_with_lm_studio" if tool == "lms" else "version_not_reported"
+                return install, report("manual", detail, install)
             ready = downloaded(install) if install.app and install.manager == "app" else None
             if ready:
                 try:

@@ -12,14 +12,20 @@ import subprocess
 import sys
 
 LIST = Path("target/tests.json")
+# These tests mostly sleep, so more of them run side by side than there are cores.
+THREADS = {"service": "8"}
+
+
+def wanted():
+    """The checks that wait for this build."""
+    return [part.strip() for part in os.environ.get("SPOOL_CHECK_IDS", "").split(",") if part.strip()]
 
 
 def selected():
     """Targets this runner is about to run, from SPOOL_CHECK_IDS."""
-    raw = os.environ.get("SPOOL_CHECK_IDS", "").strip()
-    if not raw:
+    ids = wanted()
+    if not ids:
         return None
-    ids = [part.strip() for part in raw.split(",") if part.strip()]
     targets = []
     if "unit" in ids:
         targets.extend(["--bin", "spool"])
@@ -32,13 +38,15 @@ def selected():
 def build(only):
     # The program itself too, also when no test in this folder starts it.
     picked = only if only else selected()
-    if picked is not None and not picked:
+    # Cargo builds the program for each `--test`, but not for its own unit tests. `docs` and others start it.
+    if picked is not None and "--test" not in picked and not only and wanted() != ["unit"]:
         out = subprocess.run(["cargo", "build", "--bin", "spool", "--locked"])
         if out.returncode:
             return out.returncode
-        LIST.parent.mkdir(parents=True, exist_ok=True)
-        LIST.write_text("{}")
-        return 0
+        if not picked:
+            LIST.parent.mkdir(parents=True, exist_ok=True)
+            LIST.write_text("{}")
+            return 0
     what = ["test", "--no-run", *picked] if picked else ["build", "--bins", "--tests"]
     out = subprocess.run(
         ["cargo", *what, "--locked", "--message-format", "json-render-diagnostics"],
@@ -57,6 +65,8 @@ def run(name, args):
     program = json.loads(LIST.read_text())[name]
     # As Cargo would set them.
     env = dict(os.environ, CARGO_MANIFEST_DIR=os.getcwd())
+    if name in THREADS:
+        env.setdefault("RUST_TEST_THREADS", THREADS[name])
     return subprocess.run([program, "--quiet", *args], env=env).returncode
 
 
