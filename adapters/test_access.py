@@ -5,7 +5,7 @@ import importlib.util
 import io
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 import subprocess
 import sys
@@ -554,6 +554,14 @@ class Readiness(unittest.TestCase):
     def test_status_environment_rejects_a_relative_working_folder(self):
         with self.assertRaises(access.Unavailable):
             access.environment(Path("relative"), True)
+
+    def test_windows_probes_reject_unc_profiles_and_temp_folders(self):
+        local = PureWindowsPath(r"C:\Users\operator")
+        share = PureWindowsPath(r"\\server\share\operator")
+        with patch.object(access, "WINDOWS", True), patch.dict(os.environ, clear=True):
+            for folder, home in ((local, share), (share, local)):
+                with patch.object(Path, "home", return_value=home), self.assertRaises(access.Unavailable):
+                    access.environment(folder, True)
 
     def test_windows_environment_rejects_relative_or_unc_system_folders(self):
         with patch.object(access, "WINDOWS", True):
