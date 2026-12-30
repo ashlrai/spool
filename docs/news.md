@@ -41,17 +41,25 @@ show only what is new. Betas, nightly builds and release candidates are left out
 
 ```sh
 spool news advisories path/to/package-lock.json
+spool news advisories path/to/pnpm-lock.yaml
+spool news advisories path/to/yarn.lock
 spool news advisories path/to/Gemfile.lock
 spool news advisories path/to/Cargo.lock
 spool news advisories path/to/Pipfile.lock
+spool news advisories path/to/uv.lock
+spool news advisories path/to/poetry.lock
+spool news advisories path/to/requirements.txt
 spool news advisories path/to/go.mod
 spool news advisories path/to/go.sum --fixes
 ```
 
 This sends registry dependency names and exact locked versions to [OSV](https://osv.dev/).
-It supports npm lockfiles (versions 2 and 3), Bundler lockfiles (`Gemfile.lock`
+It supports npm lockfiles (versions 2 and 3), pnpm lockfiles (versions 6 and 9),
+the `yarn.lock` of Yarn 1 to 4, Bundler lockfiles (`Gemfile.lock`
 or `gems.locked`), Cargo-generated `Cargo.lock` files (versions 3 and 4), Pipenv
-lockfiles (`Pipfile.lock`, spec 6), and Go module files (`go.mod` and `go.sum`).
+lockfiles (`Pipfile.lock`, spec 6), the lockfiles of uv and Poetry, requirements
+files of pip (any `.txt`), and Go module files (`go.mod` and `go.sum`).
+A file that is not in the form that its tool writes is refused as a whole.
 It needs no account, pool or worker and does not install
 dependencies or run project code. Only scan projects whose dependency names and
 versions you are allowed to share.
@@ -72,6 +80,26 @@ versioned replacements, skipping local replacements and excluded versions.
 can include versions no longer in use. Neither scan resolves the selected build
 list, reads `go.work`, or checks the Go toolchain or standard library. Go versions
 are reported without the leading `v`, as used in OSV.
+
+For pnpm, Yarn, uv, Poetry and pip, `skipped_why` says how many entries were skipped
+for each reason. uv, Poetry and Yarn 1 write into the lockfile where each package
+comes from. The others do not, so their settings decide which names are public:
+
+| | What Spool looks at |
+| --- | --- |
+| pnpm | `.npmrc` and `pnpm-workspace.yaml` |
+| Yarn 2 and later | `.yarnrc.yml` |
+| pip | The options in the file and in the files it names, and `pip.conf` or `pip.ini` |
+
+It finds these beside the lockfile, in the folders above it and in your home folder,
+those of pip only at home. It takes the addresses of registries from them, and nothing
+else. It does not see a registry that only an environment variable or another file names.
+
+From a requirements file it checks what is pinned with `==`, as `pip-compile` and
+`pip freeze` write it. If an option or a setting names another index or a folder with
+packages, all are skipped, because nothing says which one supplied each package.
+Check a file that is named with `-r` on its own.
+
 A match means the version is affected, not that your code reaches the vulnerable
 behavior. The command does not change files or queue a repair.
 
@@ -85,6 +113,10 @@ Add `--fixes` to look up the matched advisories. Each finding then includes a
   no fix exists. Until one is known, remove or replace the dependency and verify
   that it is absent from the lockfile.
 - `unavailable`: the advisory could not be read or did not describe that package.
+
+Spool can test the repair in projects of npm, Go, Cargo, Pipenv and Bundler, as below.
+It tests none for pnpm, Yarn, uv, Poetry and requirements files yet. There, take a fixed
+version with your own tool and run your tests.
 
 ## Test npm repairs
 

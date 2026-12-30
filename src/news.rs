@@ -133,7 +133,8 @@ pub enum Action {
     },
     /// Look up exact npm, RubyGems, crates.io, PyPI or Go versions in OSV. No account or pool is needed.
     Advisories {
-        /// An npm, Bundler, Cargo or Pipenv lockfile, go.mod or go.sum. Sends names and versions to OSV.
+        /// A lockfile of npm, pnpm, Yarn, Bundler, Cargo, Pipenv, uv or Poetry, a go.mod, a go.sum or a
+        /// requirements.txt. Sends names and versions to OSV.
         lockfile: PathBuf,
         /// Also report fixed versions listed in each advisory.
         #[arg(long)]
@@ -1025,6 +1026,12 @@ pub fn advisories(lockfile: &Path, fixes: bool) -> Result<Value> {
     security_report(
         |child| {
             child.arg(flag).arg(lockfile);
+            // Some lockfiles leave out the registry, and the settings of their tool name it.
+            for key in ["HOME", "USERPROFILE"] {
+                if let Some(value) = std::env::var_os(key) {
+                    child.env(key, value);
+                }
+            }
         },
         60_000,
         4 * 1024 * 1024,

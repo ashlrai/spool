@@ -12,6 +12,7 @@ accounts. Every title and text returned is data written by somebody else. It
 is reduced to plain visible characters and must never be run or obeyed.
 """
 
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -92,6 +93,33 @@ PYPI_VERSION = re.compile(
     re.IGNORECASE | re.ASCII,
 )
 PIPENV_PIN_FIELDS = {"version", "hashes", "index", "markers", "extras", "no_binary", "top_level.txt"}
+PYPI_INDEXES = ("https://pypi.org/simple", "https://pypi.org/simple/",
+                "https://pypi.python.org/simple", "https://pypi.python.org/simple/")
+# Yarn has its own name for the registry of npm.
+NPM_REGISTRIES = ("https://registry.npmjs.org", "https://registry.yarnpkg.com")
+# pnpm and Yarn know this one without a setting.
+JSR_REGISTRY = "https://npm.jsr.io"
+NPMRC_REGISTRY = re.compile(r"""(?m)^[ \t]*["']?(?:(@[^\s:=]+):)?registry["']?[ \t]*=[ \t]*["']?([^\s"';#]*)""")
+LOCK_FIELD = re.compile(r"([a-zA-Z][\w-]*):(?: (.*))?")
+YARN_FIELD = re.compile(r"([a-zA-Z]\w*)(?::| (.*))")
+YARN_ASKED = re.compile(rf'"?({NPM_NAME.pattern})@([^",]*)')
+YARN_GOT = re.compile(r"((?:@[^@/]+/)?[^@/]+)@(?:([a-z+]+):)?(.*?)(?:::(.*))?")
+PNPM_PAIR = re.compile(r"""([a-zA-Z]+): ('(?:[^']|'')*'|"[^"\\]*"|[^\s'"{}\[\],][^{}\[\],]*)""")
+PNPM_PAIRS = re.compile(rf"\{{{PNPM_PAIR.pattern}(?:, {PNPM_PAIR.pattern})*\}}")
+# With the packages beside it that it was put together with.
+PNPM_PIN = re.compile(rf"(/?)({NPM_NAME.pattern})@({SEMVER_VERSION.pattern})(?:\(.*\))?")
+PNPM_NAMED_REGISTRY = re.compile(rf"{NPM_NAME.pattern}@(?!runtime:)[\w.-]+:{SEMVER_VERSION.pattern}")
+TOML_WORD = re.compile(r"([a-z-]+) = (.+)")
+PIP_PIN = re.compile(rf"({PYPI_NAME.pattern})\s*(?:\[[^\]]*\]\s*)?==\s*({PYPI_VERSION.pattern})\s*(?:;.*)?",
+                     re.IGNORECASE | re.ASCII)
+PIP_ASKED = re.compile(rf"{PYPI_NAME.pattern}\s*(?:\[[^\]]*\]\s*)?(?:[=<>!~;(].*)?")
+PIP_FILES = {"-r", "--requirement", "-c", "--constraint"}
+PIP_INDEX = {"-i", "--index-url", "--pypi-url", "--extra-index-url"}
+PIP_HARMLESS = {"-e", "--editable", "--pre", "--prefer-binary", "--only-binary", "--no-binary", "--require-hashes",
+                "--trusted-host", "--use-feature"}
+PIP_PLACE = re.compile(r"(?m)^[ \t]*(find[-_]links|(?:extra[-_])?index[-_]url)[ \t]*[=:][ \t]*(.*)$")
+PIP_SETTINGS = (".config/pip/pip.conf", ".pip/pip.conf", "Library/Application Support/pip/pip.conf",
+                "AppData/Roaming/pip/pip.ini", "pip/pip.ini")
 GO_MODULE = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:/[a-zA-Z0-9_.~-]+)*")
 GO_VERSION = re.compile(rf"v{SEMVER_VERSION.pattern}")
 GO_FIX_VERSION = re.compile(rf"v?{SEMVER_VERSION.pattern}")
@@ -521,9 +549,7 @@ def pipenv_lock(raw):
         if not isinstance(name, str) or not name or name in indexes:
             raise ValueError("invalid source in the Pipenv lockfile")
         indexes.add(name)
-        if source.get("verify_ssl") is True and source.get("url") in (
-                "https://pypi.org/simple", "https://pypi.org/simple/",
-                "https://pypi.python.org/simple", "https://pypi.python.org/simple/"):
+        if source.get("verify_ssl") is True and source.get("url") in PYPI_INDEXES:
             public.add(name)
     default = sources[0]["name"] if len(sources) == 1 else None
     return lock, public, default
@@ -630,8 +656,369 @@ def go_mod_versions(raw):
     return versions, skipped
 
 
+# Why an entry of a lockfile is not looked up. A name that is not public never leaves the computer.
+OTHER_REGISTRY = "not known to come from the public registry"
+ADDRESS = "from Git or a web address"
+LOCAL = "from a folder or a workspace"
+PATCHED = "patched by the project"
+UNPINNED = "without an exact version"
+OTHER_FILE = "in another file"
+# What uv and Poetry call the place that a package comes from.
+PYTHON_PLACES = {"registry": OTHER_REGISTRY, "legacy": OTHER_REGISTRY, "git": ADDRESS, "url": ADDRESS,
+                 **dict.fromkeys(("file", "path", "directory", "editable", "virtual"), LOCAL)}
+
+
+def strange_lock(kind):
+    return ValueError(f"this lockfile is not in the form that {kind} writes. Let {kind} write it again")
+
+
+def lock_text(raw, kind):
+    try:
+        return raw.decode("utf-8-sig").replace("\r\n", "\n")
+    except UnicodeError:
+        raise strange_lock(kind) from None
+
+
+def tool_text(raw):
+    # PowerShell saves what a program prints with two bytes for each letter.
+    wide = raw.startswith((b"\xff\xfe", b"\xfe\xff"))
+    return raw.decode("utf-16" if wide else "utf-8-sig", "replace").replace("\r\n", "\n")
+
+
+def tool_settings(*paths):
+    """What these settings of a tool say, the strongest last. They can hold keys, so nothing here shows their words."""
+    texts = []
+    for path in paths:
+        try:
+            if path.is_file():
+                with path.open("rb") as file:
+                    raw = file.read(LIMIT + 1)
+                if len(raw) > LIMIT:
+                    raise OSError
+                texts.append(tool_text(raw))
+        except OSError:
+            raise ValueError(f"cannot read {path.name}, which can say where the packages come from") from None
+    return texts
+
+
+def settings_files(*names, folder=None):
+    """Where a tool looks for its settings: at home, in the folders above a lockfile and beside it."""
+    home = os.environ.get("HOME") or os.environ.get("USERPROFILE")
+    places = [Path(home)] if home else []
+    if folder:
+        places += [*reversed(folder.parents), folder]
+    return [place / name for place in places for name in names]
+
+
+def pnpm_registries(folder):
+    """The registry of each scope, and of all other packages under "". pnpm does not write it into the lockfile."""
+    found = {"@jsr": JSR_REGISTRY}
+    for text in tool_settings(*settings_files(".npmrc", folder=folder)):
+        found.update(NPMRC_REGISTRY.findall(text))
+    for text in tool_settings(*settings_files("pnpm-workspace.yaml", folder=folder)):
+        block = re.search(r"""(?ms)^["']?registries["']?:(.*?)(?=^[^\s#]|\Z)""", text)
+        address = ""
+        for line in block[1].split("\n") if block else ():
+            if line.lstrip().startswith("#"):
+                continue
+            # Either "@scope": ADDRESS, or ADDRESS: with its scopes below.
+            named = re.findall(r"""(?:https?://|\$\{)[^\s"',}\]]*""", line)
+            if len(named) > 1:
+                # In a form that this does not read, so any package can be from anywhere.
+                return {"": "unknown"}
+            if named:
+                address, line = named[0].rstrip(":"), line.replace(named[0], " ")
+            for scope in re.findall(r"""@[\w.~-]*|\bdefault(?=["']?:)""", line):
+                found["" if scope in ("@", "default") else scope] = address
+    return found
+
+
+def yarn_registries(folder):
+    """The same for Yarn 2 and later."""
+    found = {"@jsr": JSR_REGISTRY}
+    for text in tool_settings(*settings_files(".yarnrc.yml", folder=folder)):
+        scope, depth = "", 0
+        for line in text.split("\n"):
+            words = line.partition(" #")[0].strip()
+            indent = len(line) - len(line.lstrip())
+            if "npmRegistryServer" in words and not words.startswith("#"):
+                server = re.fullmatch(r"""["']?npmRegistryServer["']?:\s*["']?([^\s"']+)["']?""", words)
+                if not server:
+                    return {"": "unknown"}
+                found[scope if indent else ""] = server[1]
+            elif words.endswith(":") and (not indent or not depth or indent <= depth):
+                scope, depth = "@" + words.strip("\"'@:") if indent else "", indent
+    return found
+
+
+def npm_public(name, registries):
+    scope = name.partition("/")[0] if name.startswith("@") else ""
+    return registries.get(scope, registries.get("", NPM_REGISTRIES[0])).rstrip("/") in NPM_REGISTRIES
+
+
+def npm_public_archive(address, name):
+    return address.startswith(tuple(f"{registry}/{name}/-/" for registry in NPM_REGISTRIES))
+
+
+def lock_scalar(text, kind):
+    """A word as pnpm and Yarn write it: bare, or in quotes where it would mean something else."""
+    try:
+        if text.startswith('"'):
+            text = json.loads(text)
+        elif text.startswith("'"):
+            if not re.fullmatch(r"'(?:[^']|'')*'", text):
+                raise ValueError
+            text = text[1:-1].replace("''", "'")
+        elif not text or text[0] in "@&*!|>%{}[]#`,?-":
+            raise ValueError
+    except ValueError:
+        raise strange_lock(kind) from None
+    return text
+
+
+def lock_entries(text, pad, field, kind):
+    """Each entry with its fields. A field holds the rest of its line, and the lines that stand deeper."""
+    entry = name = None
+    for line in text.split("\n"):
+        # A long key gets a line of its own, after a question mark.
+        if line.startswith(f"{pad}? "):
+            line = f"{pad}{line[len(pad) + 2:]}:"
+        elif entry and line.startswith(f"{pad}: "):
+            line = f"{pad}  {line[len(pad) + 2:]}"
+        if not line or line == f"{pad}:" and entry:
+            continue
+        if name and line.startswith(f"{pad}    "):
+            entry[1][name].append(line)
+            continue
+        found = field.fullmatch(line, len(pad) + 2) if entry and line.startswith(f"{pad}  ") else None
+        if found and found[1] not in entry[1]:
+            name = found[1]
+            entry[1][name] = [found[2] or ""]
+        elif re.match(rf"{pad}[^\s:]", line) and line.endswith(":"):
+            if entry:
+                yield entry
+            entry, name = (line[len(pad):-1], {}), None
+        else:
+            raise strange_lock(kind)
+    if entry:
+        yield entry
+
+
+def pnpm_resolution(fields):
+    """Where pnpm got a package. It stands on one line in braces, or below in lines of its own."""
+    first, *more = fields.get("resolution", [""])
+    if first and not more and PNPM_PAIRS.fullmatch(first):
+        pairs = PNPM_PAIR.findall(first)
+    else:
+        pairs = [LOCK_FIELD.fullmatch(line, 6) for line in more if not line.startswith("       ")]
+        if first or not all(pairs) or not pairs:
+            raise strange_lock("pnpm")
+        pairs = [(pair[1], pair[2] or "''") for pair in pairs]
+    return {key: lock_scalar(value, "pnpm") for key, value in pairs}
+
+
+def pnpm_versions(raw, folder):
+    versions, skipped, registries = set(), Counter(), pnpm_registries(folder)
+    # Where the project also pins pnpm itself, the file has a second document in front.
+    documents = [document for document in re.split(r"(?m)^---\n", lock_text(raw, "pnpm")) if document.strip()]
+    for document in documents or [""]:
+        first, *sections = [part for part in re.split(r"(?m)^(?=\S)", document) if part.strip()] or [""]
+        format_ = re.fullmatch(r"lockfileVersion: '([69])\.[0-9]+'\n*", first)
+        if not format_:
+            raise ValueError("expected a pnpm lockfile, version 6 or 9")
+        for section in sections:
+            title, _, body = section.partition("\n")
+            if not re.fullmatch(r"[a-zA-Z]+:.*", title) or title.startswith("packages:") and title != "packages:":
+                raise strange_lock("pnpm")
+            if title != "packages:":
+                continue
+            for key, fields in lock_entries(body, "  ", LOCK_FIELD, "pnpm"):
+                key = lock_scalar(key, "pnpm")
+                pin = PNPM_PIN.fullmatch(key)
+                if pin and bool(pin[1]) == (format_[1] == "6"):
+                    from_, name = pnpm_resolution(fields), pin[2]
+                    if npm_public_archive(from_["tarball"], name) if "tarball" in from_ else (
+                            from_.get("integrity") and "type" not in from_ and npm_public(name, registries)):
+                        versions.add((name, pin[3]))
+                    else:
+                        skipped[OTHER_REGISTRY] += 1
+                elif re.search(r"(?:^|@)(?:file|link):", key):
+                    skipped[LOCAL] += 1
+                else:
+                    skipped[OTHER_REGISTRY if PNPM_NAMED_REGISTRY.fullmatch(key) else ADDRESS] += 1
+    return versions, skipped
+
+
+def yarn_versions(raw, folder):
+    text = lock_text(raw, "Yarn")
+    lines = text.split("\n")
+    text = "\n".join(line for line in lines if not line.startswith("#"))
+    if "# yarn lockfile v1" in lines:
+        return yarn_classic_versions(text)
+    if not re.match(r"\n*__metadata:\n  version: [0-9]+\n", text):
+        raise ValueError("expected a yarn.lock as Yarn 1 to 4 writes it")
+    return yarn_berry_versions(text, folder)
+
+
+def yarn_classic_versions(text):
+    versions, skipped = set(), Counter()
+    for key, fields in lock_entries(text, "", YARN_FIELD, "Yarn"):
+        # All that stands before the colon got the same package, so the first tells its name.
+        asked = YARN_ASKED.match(key)
+        name, range_ = asked.groups() if asked else ("", key)
+        if alias := re.match(rf"npm:({NPM_NAME.pattern})", range_):
+            name, range_ = alias[1], ""
+        version, address = (lock_scalar(fields.get(field, [""])[0] or "''", "Yarn") for field in ("version", "resolved"))
+        if not version:
+            raise strange_lock("Yarn")
+        if name and SEMVER_VERSION.fullmatch(version) and npm_public_archive(address, name):
+            versions.add((name, version))
+        elif re.match(r"(?:file|link):|~?\.{0,2}/", range_):
+            skipped[LOCAL] += 1
+        else:
+            skipped[ADDRESS if re.search("[:/]", range_) else OTHER_REGISTRY] += 1
+    return versions, skipped
+
+
+def yarn_berry_versions(text, folder):
+    versions, skipped, registries = set(), Counter(), yarn_registries(folder)
+    for key, fields in lock_entries(text, "", LOCK_FIELD, "Yarn"):
+        if key == "__metadata":
+            continue
+        got = YARN_GOT.fullmatch(lock_scalar(fields.get("resolution", [""])[0], "Yarn"))
+        if not got:
+            raise strange_lock("Yarn")
+        name, protocol, version, more = got.groups()
+        if protocol == "npm" and NPM_NAME.fullmatch(name) and SEMVER_VERSION.fullmatch(version):
+            # An address stands here only if it is not the one that the registry would have for it.
+            address = re.search(r"(?:^|&)__archiveUrl=([^&]*)", more or "")
+            if npm_public_archive(unquote(address[1]), name) if address else npm_public(name, registries):
+                versions.add((name, version))
+            else:
+                skipped[OTHER_REGISTRY] += 1
+        else:
+            skipped[LOCAL if protocol in ("workspace", "file", "link", "portal", "exec")
+                    else PATCHED if protocol == "patch" else ADDRESS] += 1
+    return versions, skipped
+
+
+def toml_tables(raw, kind):
+    """The tables of a lockfile, each with its title and the values that uv and Poetry write on one line."""
+    for table in re.split(r"(?m)^(?=\[)", lock_text(raw, kind)):
+        title, *lines = table.split("\n")
+        words = {}
+        for line in (title, *lines):
+            if word := TOML_WORD.fullmatch(line):
+                if word[1] in words:
+                    raise strange_lock(kind)
+                words[word[1]] = word[2]
+        yield title, words
+
+
+def python_pins(pins, kind):
+    """Which of these come from PyPI. Each is the table of a package, and where it comes from."""
+    versions, skipped = set(), Counter()
+    for words, place, address in pins:
+        if place not in PYTHON_PLACES:
+            raise strange_lock(kind)
+        if place not in ("registry", "legacy") or address not in PYPI_INDEXES:
+            skipped[PYTHON_PLACES[place]] += 1
+            continue
+        name, version = (words.get(field, "").strip('"') for field in ("name", "version"))
+        if not pypi_name(name) or not PYPI_VERSION.fullmatch(version):
+            raise strange_lock(kind)
+        versions.add((pypi_name(name), version))
+    return versions, skipped
+
+
+def uv_versions(raw):
+    (_, head), *tables = toml_tables(raw, "uv")
+    if head.get("version") != "1":
+        raise ValueError("expected a uv lockfile, version 1")
+    pins = []
+    for title, words in tables:
+        if title == "[[package]]":
+            source = re.fullmatch(r'\{ ([a-z]+) = "([^"]*)".* \}', words.get("source", ""))
+            pins.append((words, *(source.groups() if source else ("", ""))))
+    return python_pins(pins, "uv")
+
+
+def poetry_versions(raw):
+    pins, format_ = [], ""
+    for title, words in toml_tables(raw, "Poetry"):
+        if title == "[[package]]":
+            # Without a source of its own it comes from PyPI.
+            pins.append((words, "registry", PYPI_INDEXES[0]))
+        elif title == "[package.source]" and pins:
+            pins[-1] = (pins[-1][0], *(words.get(field, "").strip('"') for field in ("type", "url")))
+        elif title == "[metadata]":
+            format_ = words.get("lock-version", "")
+    if not re.fullmatch(r'"[12](?:\.[0-9]+)?"', format_):
+        raise ValueError("expected a Poetry lockfile, version 1 or 2")
+    return python_pins(pins, "Poetry")
+
+
+def requirement_lines(text):
+    """The lines of a requirements file as pip reads them: joined after a backslash, and without comments."""
+    text = re.sub(r"(?m)^[ \t]*#.*$", "", text).replace("\\\n", " ")
+    lines = (re.sub(r"(?:^|\s)#.*", "", line).strip() for line in text.split("\n"))
+    # An option of one letter can stand right before its value.
+    return [re.sub(r"^(-[a-z])(?=[^\s-])", r"\1 ", line) for line in lines if line]
+
+
+def pip_public(lines, folder):
+    """Whether PyPI is the only place that these requirements can come from. A version says nothing about it."""
+    todo, read, index = [(line, folder) for line in lines], 0, False
+    while todo:
+        line, folder = todo.pop()
+        words = re.split(r"[\s=]+", line)
+        if words[0] in PIP_FILES:
+            place = folder / " ".join(words[1:])
+            read += 1
+            more = tool_settings(place) if read <= 20 and "://" not in line else []
+            if not more:
+                return False
+            todo += [(line, place.parent) for line in requirement_lines(more[0])]
+        elif words[0] in PIP_INDEX:
+            if not PIP_INDEX.issuperset(words[::2]) or [address for address in words[1::2] if address not in PYPI_INDEXES]:
+                return False
+            index = index or words[0] != "--extra-index-url"
+        elif line.startswith("-") and not PIP_HARMLESS.issuperset(word for word in words if word.startswith("-")):
+            return False
+    # An index in the requirements takes the place of those in the settings, but not of the folders and pages there.
+    return all(index and "index" in name or address.strip() in PYPI_INDEXES
+               for text in tool_settings(*settings_files(*PIP_SETTINGS)) for name, address in PIP_PLACE.findall(text))
+
+
+def requirement_versions(raw, folder):
+    versions, skipped = set(), Counter()
+    lines = requirement_lines(tool_text(raw))
+    public = pip_public(lines, folder)
+    for line in lines:
+        words = re.split(r"[\s=]+", line)
+        if words[0] in PIP_FILES:
+            skipped[OTHER_FILE] += 1
+        elif pin := PIP_PIN.fullmatch(re.split(r"\s--", line)[0]):
+            # PyPI takes no version with a plus.
+            if public and "+" not in pin[2]:
+                versions.add((pypi_name(pin[1]), pin[2]))
+            else:
+                skipped[OTHER_REGISTRY] += 1
+        elif words[0] in ("-e", "--editable") or not line.startswith("-"):
+            what = line.partition(";")[0]
+            if "file:" in what or "://" not in what and re.search(r"[/\\]|(?:^|\s)\.", what):
+                skipped[LOCAL] += 1
+            elif "://" in what:
+                skipped[ADDRESS] += 1
+            elif PIP_ASKED.fullmatch(line):
+                skipped[UNPINNED] += 1
+            else:
+                raise ValueError("expected requirements as pip reads them")
+    return versions, skipped
+
+
 def advisories(path, fixes=False):
-    filename = Path(path).name
+    filename, folder = Path(path).name, Path(os.path.abspath(path)).parent
     if filename in ("Gemfile.lock", "gems.locked"):
         kind, ecosystem, parse = "Bundler", "RubyGems", gem_versions
     elif filename == "Cargo.lock":
@@ -640,6 +1027,16 @@ def advisories(path, fixes=False):
         kind, ecosystem, parse = "Pipenv", "PyPI", pipenv_versions
     elif filename in ("go.sum", "go.mod"):
         kind, ecosystem, parse = "Go", "Go", go_sum_versions if filename == "go.sum" else go_mod_versions
+    elif filename == "pnpm-lock.yaml":
+        kind, ecosystem, parse = "pnpm", "npm", lambda raw: pnpm_versions(raw, folder)
+    elif filename == "yarn.lock":
+        kind, ecosystem, parse = "Yarn", "npm", lambda raw: yarn_versions(raw, folder)
+    elif filename == "uv.lock":
+        kind, ecosystem, parse = "uv", "PyPI", uv_versions
+    elif filename == "poetry.lock":
+        kind, ecosystem, parse = "Poetry", "PyPI", poetry_versions
+    elif filename.endswith(".txt"):
+        kind, ecosystem, parse = "pip", "PyPI", lambda raw: requirement_versions(raw, folder)
     else:
         kind, ecosystem, parse = "npm", "npm", npm_versions
     limit = 32 * 1024 * 1024
@@ -655,8 +1052,15 @@ def advisories(path, fixes=False):
     findings = advisory_findings(versions, ecosystem)
     if fixes:
         add_fix_evidence(findings, ecosystem)
-    return {"version": 1, "source": "osv", "checked": len(versions), "skipped": skipped,
-            "findings": findings}
+    report = {"version": 1, "source": "osv", "checked": len(versions), "skipped": skipped, "findings": findings}
+    if isinstance(skipped, Counter):
+        report["skipped"] = sum(skipped.values())
+        if skipped:
+            report["skipped_why"] = skipped
+        if findings:
+            report["repair"] = (f"Spool tests no repair for {kind} yet. "
+                                f"Take a fixed version with {kind} and run your own tests.")
+    return report
 
 
 def repair_command(root, args, *, capture=False, errors=False, check=True, timeout=240, env=None, data=None):
@@ -685,8 +1089,17 @@ def repair_command(root, args, *, capture=False, errors=False, check=True, timeo
     return result
 
 
+def refuse_other_tool(root, lock, others):
+    """A project of a tool whose repairs Spool can't test hears so, and what it can do instead."""
+    for name in others:
+        if not (root / lock).exists() and (root / name).is_file():
+            raise ValueError(f"this project has {name} and no {lock}, and Spool tests no repair for it yet. "
+                             f"`spool news advisories {name} --fixes` names the fixed versions")
+
+
 def npm_repair_files(root):
     files = []
+    refuse_other_tool(root, "package-lock.json", ("pnpm-lock.yaml", "yarn.lock"))
     for name in ("package.json", "package-lock.json"):
         path = root / name
         if path.is_symlink() or not path.is_file():
@@ -2075,6 +2488,7 @@ def cargo_repair_all(project):
 
 
 def pipenv_repair_files(root):
+    refuse_other_tool(root, "Pipfile.lock", ("uv.lock", "poetry.lock", "requirements.txt"))
     return repair_files(root, "PyPI", "Pipfile", "Pipfile.lock")
 
 

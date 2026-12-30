@@ -671,6 +671,71 @@ fn go_module_files_need_no_project_code_or_pool() {
 }
 
 #[test]
+fn lockfiles_that_leave_out_the_registry_follow_the_settings_of_the_person() {
+    let root = tempfile::tempdir().unwrap();
+    let (home, project) = (root.path().join("home"), root.path().join("project"));
+    fs::create_dir_all(home.join(".config/pip")).unwrap();
+    fs::create_dir(&project).unwrap();
+    // Nothing of these is public, so nothing is sent and the test needs no network.
+    let registry = "https://npm.corp.example";
+    for (file, text) in [
+        (".npmrc", format!("registry={registry}\n")),
+        (".yarnrc.yml", format!("npmRegistryServer: {registry}\n")),
+        (
+            ".config/pip/pip.conf",
+            format!("[global]\nindex-url = {registry}\n"),
+        ),
+    ] {
+        fs::write(home.join(file), text).unwrap();
+    }
+    let unknown = "not known to come from the public registry";
+    let local = "from a folder or a workspace";
+    for (file, text, why) in [
+        (
+            "pnpm-lock.yaml",
+            "lockfileVersion: '9.0'\n\npackages:\n\n  inner@1.0.0:\n    resolution: {integrity: sha512-a==}\n",
+            unknown,
+        ),
+        (
+            "yarn.lock",
+            "__metadata:\n  version: 8\n\n\"inner@npm:1\":\n  version: 1.0.0\n  resolution: \"inner@npm:1.0.0\"\n",
+            unknown,
+        ),
+        ("requirements.txt", "inner==1.0.0\n", unknown),
+        (
+            "uv.lock",
+            "version = 1\n\n[[package]]\nname = \"inner\"\nsource = { virtual = \".\" }\n",
+            local,
+        ),
+        (
+            "poetry.lock",
+            "[[package]]\nname = \"inner\"\nversion = \"1.0.0\"\n\n[package.source]\ntype = \"directory\"\nurl = \"inner\"\n\n[metadata]\nlock-version = \"2.1\"\n",
+            local,
+        ),
+    ] {
+        fs::write(project.join(file), text).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(&project)
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .args(["news", "advisories", file, "--fixes"])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{file}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+            json!({"version":1,"source":"osv","checked":0,"skipped":1,"skipped_why":{why:1},"findings":[]}),
+            "{file}"
+        );
+        assert!(!project.join(".spool").exists());
+    }
+}
+
+#[test]
 fn a_worker_reads_once_and_only_its_small_form_is_kept() {
     let f = Factory::new();
     f.arrive(&[
