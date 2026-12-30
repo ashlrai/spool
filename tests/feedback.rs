@@ -688,7 +688,10 @@ fn an_oversized_earlier_edit_does_not_hide_smaller_older_ones() {
     p.charges(8);
     let fourth = parse(p.requests()[7]["feedback"].as_str().unwrap());
     assert_eq!(fourth["previous_edits"], json!({"code":"third"}));
-    assert_eq!(fourth["earlier_edits"], json!([{"code":"first"}]));
+    assert_eq!(
+        fourth["earlier_edits"],
+        json!([{"earlier_failed_files":["code"]}, {"code":"first"}])
+    );
 }
 
 #[test]
