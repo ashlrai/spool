@@ -8,7 +8,8 @@ export function handler(options = {}) {
     if (blocked) return blocked
     if (!ctx.env.GITHUB_CLIENT_ID || !ctx.env.GITHUB_CLIENT_SECRET) return redirect(origin + '/account?error=signin')
     const url = new URL(request.url)
-    const next = url.searchParams.get('next') === '/account/device' ? '/account/device' : '/account'
+    const asked = url.searchParams.get('next')
+    const next = asked === '/account/device' || asked === '/cloud/device' ? asked : '/account'
     const state = randomToken(16)
     const { verifier, challenge } = pkce()
     const expires = Math.floor(ctx.now() / 1000) + 600
