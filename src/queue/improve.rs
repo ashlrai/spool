@@ -27,7 +27,7 @@ use super::{
     *,
 };
 use crate::{checks, cores, engine::billing, flow, pace, transport};
-pub(crate) use issues::ready;
+pub(crate) use issues::{ready, ready_issues};
 pub(crate) use issues::{seen, unlinked};
 pub(crate) use offer::code;
 pub(crate) use ship::Hub;
@@ -103,6 +103,7 @@ const CANCELLED: &str = "It was cancelled.";
 /// A change that came to nothing always keeps a reason, even when the job is gone.
 const NO_REASON: &str = "Its job ended without a recorded reason.";
 const NO_FAULT: [&str; 4] = [BROKE_OFF, STOPPED, OPTIONS, CANCELLED];
+const GONE: &str = "The job is gone.";
 const LOG: usize = 400;
 /// Changes at once, if the program does not say.
 const FEW: usize = 3;
@@ -227,6 +228,10 @@ pub struct Program {
     #[serde(default)]
     #[schemars(range(min = 1, max = 32))]
     backlog: Option<usize>,
+    /// How many disjoint areas to write and judge at once. `"auto"` sizes that
+    /// from free pool slots. Without it the loop keeps `backlog`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    at_once: Option<AtOnce>,
     #[serde(default = "attempts")]
     #[schemars(range(min = 1, max = 8))]
     attempts: u8,
@@ -270,6 +275,31 @@ fn attempts() -> u8 {
 }
 fn timeout() -> u64 {
     1_200_000
+}
+
+/// How many areas the loop may have out at once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(untagged)]
+enum AtOnce {
+    /// A fixed count, from 1 to 64.
+    Count(#[schemars(range(min = 1, max = 64))] usize),
+    /// Size the count from free pool slots.
+    Auto(AutoAtOnce),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum AutoAtOnce {
+    Auto,
+}
+
+impl AtOnce {
+    fn count(self) -> Option<usize> {
+        match self {
+            Self::Count(n) => Some(n),
+            Self::Auto(_) => None,
+        }
+    }
 }
 
 /// When a worker on another account judges a change.
@@ -347,10 +377,12 @@ impl Program {
         ensure!(
             (1..=256).contains(&p.areas.len())
                 && p.backlog.is_none_or(|n| (1..=32).contains(&n))
+                && p.at_once
+                    .is_none_or(|n| n.count().is_none_or(|n| (1..=64).contains(&n)))
                 && (1..=8).contains(&p.attempts)
                 && (1000..=1_800_000).contains(&p.timeout_ms)
                 && p.aim.len() <= 4096,
-            "a program needs 1–256 areas, a backlog of 1–32 and 1–8 attempts"
+            "a program needs 1–256 areas, a backlog of 1–32, an at_once of 1–64 or auto, and 1–8 attempts"
         );
         if let Some(ship) = &p.ship {
             ship.check()?;
@@ -652,6 +684,9 @@ struct Change {
     /// The half it is in, until it counts for the trial of a part of its request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     lot: Option<Lot>,
+    /// Jobs this change takes back or whose lines it undoes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    undoes: Vec<String>,
 }
 
 impl Change {
@@ -666,9 +701,11 @@ impl Change {
     /// Write down how long each part of its way took. `sent` is the request that
     /// brought it to the branch `to`, if it did not only land here.
     fn arrived(&self, state: &Path, to: &str, sent: Option<flow::Sent>) -> Result<()> {
-        let Some(asked) = self.asked_at else {
-            // From before this was measured.
-            return Ok(());
+        let asked = match self.asked_at {
+            Some(asked) => asked,
+            // A take-back has no request of its own. From before this was measured.
+            None if self.angle == look::UNDO => self.at,
+            None => return Ok(()),
         };
         let way = flow::Way {
             job: &self.job,
@@ -679,6 +716,7 @@ impl Change {
             approved: self.approved_at,
             landed: self.at,
             sent,
+            undoes: &self.undoes,
         };
         flow::arrived(state, &way)
     }
@@ -883,6 +921,61 @@ impl Round<'_> {
         Ok((idle.values().sum::<u64>() as usize).saturating_sub(waits.count()))
     }
 
+    /// Free slots of every plan that still has room in its windows.
+    fn places(&self) -> Result<usize> {
+        if cores::waits() {
+            return Ok(0);
+        }
+        let (at, pool) = (now(), self.pool);
+        let ledger = Ledger::load(self.q.state)?;
+        let early = crate::leftover::early(pool, self.q.state, &ledger, at);
+        let mut idle = BTreeMap::new();
+        for (id, r) in solo(pool) {
+            if !early.contains(&r.group) && ledger.clone().stage_at(pool, from_ref(id), at).is_ok()
+            {
+                idle.insert(&r.group, pace::writer(pool, &ledger, at, id).free_slots);
+            }
+        }
+        let open = self.progress.log.iter().filter(|c| c.state.open());
+        let waits = open.filter(|c| {
+            let job = self.q.get(c.judge.as_ref().unwrap_or(&c.job));
+            job.is_ok_and(|e| matches!(e.status, Status::Queued | Status::Paused))
+        });
+        Ok((idle.values().sum::<u64>() as usize).saturating_sub(waits.count()))
+    }
+
+    /// How many may be written or judged at once.
+    fn cap(&self) -> Result<usize> {
+        match self.program.at_once {
+            Some(AtOnce::Count(n)) => Ok(n),
+            Some(AtOnce::Auto(_)) => {
+                let out = |c: &&Change| matches!(c.state, State::Writing | State::Judging);
+                let out = self.progress.log.iter().filter(out).count();
+                Ok((out + self.places()?).max(1))
+            }
+            None => Ok(self.program.backlog.unwrap_or(FEW)),
+        }
+    }
+
+    /// A worktree of its own for one writer, so two jobs never share files.
+    fn room(&self, job: &str) -> Result<Tree> {
+        if self.program.at_once.is_none() {
+            return Ok(self.tree.clone());
+        }
+        let at = self.tree.head()?;
+        self.tree.beside(&format!("work-{job}"), &at)
+    }
+
+    fn drop_room(&self, job: &str) {
+        if self.program.at_once.is_none() {
+            return;
+        }
+        let dir = self.tree.dir.with_file_name(format!("work-{job}"));
+        if let Some(path) = dir.to_str() {
+            _ = self.tree.git(&["worktree", "remove", "--force", path], &[]);
+        }
+    }
+
     /// Fit listed areas to the files this commit still has.
     fn fit(&mut self) -> Result<()> {
         let head = self.tree.head()?;
@@ -899,6 +992,15 @@ impl Round<'_> {
         // What only waits to land keeps nobody busy.
         let out = |c: &&Change| matches!(c.state, State::Writing | State::Judging);
         let out = self.progress.log.iter().filter(out).count();
+        if self.program.at_once.is_some() {
+            if out >= self.cap()? {
+                return Ok(None);
+            }
+            if !self.affords(u64::from(self.program.attempts) + 2) {
+                return Ok(None);
+            }
+            return self.pick(None, false);
+        }
         // More than that only if somebody asked for it or it probably lands. Work that
         // only fills a place uses up a plan for nothing.
         // A session elsewhere builds and tests there. While this computer is the bottleneck,
@@ -917,21 +1019,24 @@ impl Round<'_> {
         self.pick(None, more)
     }
 
+    /// These files, and those that somebody works on now.
+    fn busy(&self, mut files: BTreeSet<String>) -> BTreeSet<String> {
+        let open = self.progress.log.iter().filter(|c| c.state.open());
+        let areas = open.map(|c| &c.area);
+        let areas = areas.chain(self.progress.tracker.offers.areas());
+        let areas = areas.filter_map(|id| self.program.area(id));
+        files.extend(areas.flat_map(|a| a.files.iter().chain(&a.tests).cloned()));
+        files
+    }
+
     /// The next area to ask about: urgent ideas first, then all others, then
     /// whoever waited longest.
     /// Areas being worked on are left alone, and so are any sharing a file. For
     /// somebody else, so are files that look different on GitHub. With `sure` only
     /// those count whose changes mostly land.
     fn pick(&mut self, away: Option<BTreeSet<String>>, sure: bool) -> Result<Option<Next>> {
-        let (others, offers) = (away.is_some(), &self.progress.tracker.offers);
-        let open = self.progress.log.iter().filter(|c| c.state.open());
-        let mut busy = away.unwrap_or_default();
-        busy.extend(
-            open.map(|c| &c.area)
-                .chain(offers.areas())
-                .filter_map(|id| self.program.area(id))
-                .flat_map(|a| a.files.iter().chain(&a.tests).cloned()),
-        );
+        let others = away.is_some();
+        let busy = self.busy(away.unwrap_or_default());
         let mut best: Option<(u8, u64, usize)> = None;
         for (index, area) in self.program.areas.iter().enumerate() {
             if area
@@ -1178,7 +1283,9 @@ impl Round<'_> {
         let area = self.program.areas[next.index].id.clone();
         let job = self.id("improve", &area);
         let (goal, lot, history) = self.goal(&next, Some(&job));
-        let (mission, tests) = self.mission(&next, goal);
+        let (mut mission, tests) = self.mission(&next, goal);
+        let room = self.room(&job)?;
+        mission.root = room.dir.clone();
         let path = self.dir.join("mission.json");
         save(&path, &mission)?;
         // Recorded before it is queued, so no crash can lose track of a job.
@@ -1209,7 +1316,7 @@ impl Round<'_> {
         self.save()?;
         let at = self.tree.head()?;
         let memory = checks::home(&self.tree.dir)?;
-        let project = [self.tree.dir.as_path(), Path::new(&at), &memory];
+        let project = [room.dir.as_path(), Path::new(&at), &memory];
         let parallel = self.program.areas[next.index].parallel_proof_seconds;
         self.q.improve(
             &job,
@@ -1304,9 +1411,15 @@ impl Round<'_> {
         let (before, after, brief) = self.q.verified(entry)?;
         let writer = entry.writer.clone().context("missing writer")?;
         let held = look::held(&self.tree, &before, &after, &brief);
+        let mut undoes = look::undone_jobs(&self.tree, &before, &after);
         let change = &mut self.progress.log[index];
         change.title = Some(title(&brief));
         change.by = Some(writer);
+        // A repair rewrites the fault. That is not undoing the change.
+        if let Some(repairs) = &change.repairs {
+            undoes.retain(|job| job != repairs);
+        }
+        change.undoes = undoes;
         if let Some(why) = held {
             change.why = Some(why);
             change.turn(State::Refused);
@@ -1461,7 +1574,10 @@ impl Round<'_> {
             moved = true;
             let had = change.state != State::Judging || look::had(self, job)?;
             match (change.state, ended) {
-                (State::Writing, Ok(entry)) => self.judge(index, &entry)?,
+                (State::Writing, Ok(entry)) => {
+                    self.drop_room(&change.job);
+                    self.judge(index, &entry)?;
+                }
                 (State::Judging, Ok(entry)) => self.hear(index, &entry)?,
                 // A review changes nothing, so it does no harm to ask once more.
                 // Where a change lands without one, it goes on.
@@ -1481,6 +1597,9 @@ impl Round<'_> {
                     let job = self.q.get(&change.job);
                     let held = ended.err().flatten();
                     let ended = (state == State::Writing).then(|| self.ended(&change.job, held));
+                    if state == State::Writing {
+                        self.drop_room(&change.job);
+                    }
                     let change = &mut self.progress.log[index];
                     if job.is_ok_and(|j| j.status == Status::Cancelled && j.units == 0) {
                         // Somebody took it back before an agent had it, so nobody failed.
@@ -1567,7 +1686,13 @@ impl Round<'_> {
         }
         let (mut changes, mut patches) = (vec![], vec![]);
         let waiting = self.progress.log.iter();
-        for change in waiting.filter(|c| c.state == State::Landing) {
+        let mut landing: Vec<_> = waiting.filter(|c| c.state == State::Landing).collect();
+        // With `at_once`, each change lands on its own, after a rebase onto what
+        // landed before it. A patch that no longer fits is left for another try.
+        if self.program.at_once.is_some() {
+            landing.truncate(1);
+        }
+        for change in landing {
             let title = change.title.as_deref().filter(|t| !t.is_empty());
             let mut said = unlinked(title.unwrap_or("Improve this area"));
             let why = unlinked(change.why.as_deref().unwrap_or_default());
@@ -1777,7 +1902,7 @@ impl Round<'_> {
 /// Who wrote it, and why it failed, in Spool's own words.
 fn ended(q: &Queue, job: &str, held: Option<String>) -> (Option<String>, Option<String>) {
     let Ok(entry) = q.get(job) else {
-        return (None, Some("The job is gone.".into()));
+        return (None, Some(GONE.into()));
     };
     let hints = q
         .record(&entry)
@@ -2421,7 +2546,11 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         while let Some(one) = p.next()? {
             let id = p.program.areas[one.index].id.clone();
             next.push(json!({"area":id,"angle":one.angle,"goal":p.goal(&one, None).0}));
-            if next.len() >= p.program.areas.len().min(p.program.backlog.unwrap_or(FEW)) {
+            let shown = match p.program.at_once {
+                Some(_) => p.cap()?,
+                None => p.program.backlog.unwrap_or(FEW),
+            };
+            if next.len() >= p.program.areas.len().min(shown) {
                 break;
             }
             p.progress.areas.entry(id).or_default().asked_at = now();

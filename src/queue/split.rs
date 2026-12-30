@@ -46,28 +46,74 @@ struct Cx<'a> {
 }
 
 const MARK: &str = " smaller jobs with the same checks.";
+const STUCK: &str = "They are done, but the original checks do not pass yet, and all files together \
+                     are too large for every allowed route.";
 
 /// A split parent says so on its receipt, so a drain need not open every job.
 pub(super) fn marked(entry: &Entry) -> bool {
     entry.why.as_deref().is_some_and(|why| why.contains(MARK))
 }
 
-/// Whether a split parent still has a child or last job that can run.
+/// Whether a part of a split job can still go on in this shift. One that waits for a limit,
+/// a person or a larger route holds no shift open, like any other job.
 pub(super) fn busy(queue: &Queue, id: &str) -> Result<bool> {
     let path = queue.path(id).join(PLAN);
-    if !path.is_file() {
+    if !path.is_file() || queue.get(id)?.status.finished() {
         return Ok(false);
     }
     let plan: Plan = read(&path)?;
-    for child in plan.children.iter().chain(std::iter::once(&plan.join)) {
-        if !queue.has_job(child)? {
-            return Ok(true);
-        }
-        if !queue.get(child)?.status.finished() {
-            return Ok(true);
+    let mut waits = false;
+    for part in &plan.children {
+        match queue.get(part)?.status {
+            Status::Queued | Status::Running => return Ok(true),
+            status => waits |= !status.finished(),
         }
     }
-    Ok(false)
+    if waits || !queue.has_job(&plan.join)? {
+        return Ok(!waits);
+    }
+    let join = queue.get(&plan.join)?.status;
+    Ok(matches!(join, Status::Queued | Status::Running))
+}
+
+/// The job that was split, if this is its last one. That has all the files again, so a split of
+/// it would end with such a job too, and so on for as long as somebody pays for it.
+fn parent(queue: &Queue, last: &str) -> Option<String> {
+    let splits = queue.splits.lock().expect("split parents");
+    let own = splits.iter().find(|id| {
+        let plan = read::<Plan>(&queue.path(id).join(PLAN));
+        plan.is_ok_and(|plan| plan.join == last)
+    });
+    own.cloned()
+}
+
+/// The smaller jobs are only for the job they came from. So they are cancelled and tried again
+/// together with it. Says for each what became of it. Somebody has to hold the edit lock.
+pub(super) fn control(queue: &Queue, id: &str, retry: bool) -> Result<Map<Value>> {
+    let mut told = Map::new();
+    let Ok(plan) = read::<Plan>(&queue.path(id).join(PLAN)) else {
+        return Ok(told);
+    };
+    for part in plan.children.into_iter().chain([plan.join]) {
+        if !queue.has_job(&part)? {
+            continue;
+        }
+        let now = queue.get(&part)?;
+        let meant = if retry {
+            now.status == Status::Cancelled && can_return(queue.state, &part)
+        } else {
+            now.open()
+        };
+        if meant {
+            let now = match queue.control_one(&part, retry) {
+                Ok(mut now) if now["cancels"].is_string() => now["cancels"].take(),
+                Ok(mut now) => now["status"].take(),
+                Err(why) => json!(why.to_string()),
+            };
+            told.insert(part, now);
+        }
+    }
+    Ok(told)
 }
 
 /// Keep a split parent off the dispatch path. Finish it when the last job has
@@ -128,6 +174,16 @@ pub(super) fn begin(
             }
             queue.note_split(&entry.id);
             return Ok(true);
+        }
+        return Ok(false);
+    }
+    if let Some(id) = parent(queue, &entry.id) {
+        let split = queue.get(&id)?;
+        let why = split.why.as_deref().unwrap_or_default();
+        if !split.status.finished() && !why.ends_with(STUCK) {
+            let mut next = split.clone();
+            next.why = Some(format!("{why}\n{STUCK}"));
+            queue.replace(&split, &next, None, None)?;
         }
         return Ok(false);
     }
@@ -192,6 +248,8 @@ fn fail(queue: &Queue, parent: &Entry, why: &str) -> Result<()> {
         return Ok(());
     }
     queue.defer(parent, Status::Failed, "split_failed", Some(why.into()))?;
+    let _lock = queue.edit()?;
+    control(queue, &parent.id, false)?;
     Ok(())
 }
 
@@ -416,48 +474,71 @@ fn partition(
     if mission.files.len() < 2 || fits(mission, files, pool, permissions, live)? {
         return Ok(None);
     }
-    let mut parts = Vec::new();
-    let mut current = Part {
-        files: vec![],
-        writable: vec![],
-    };
-    for name in &mission.files {
-        let mut trial_files = current.files.clone();
-        trial_files.push(name.clone());
-        if current.files.is_empty()
-            || part_fits(mission, files, &trial_files, pool, permissions, live)?
-        {
-            current.files = trial_files;
-            if mission.writable.contains(name) {
-                current.writable.push(name.clone());
-            }
-            continue;
-        }
-        if current.writable.is_empty()
-            || !part_fits(mission, files, &current.files, pool, permissions, live)?
-        {
-            return Ok(None);
-        }
-        parts.push(current);
-        current = Part {
-            files: vec![name.clone()],
-            writable: mission
-                .writable
-                .contains(name)
-                .then(|| name.clone())
-                .into_iter()
-                .collect(),
-        };
-        if !part_fits(mission, files, &current.files, pool, permissions, live)? {
-            return Ok(None);
-        }
-    }
-    if current.writable.is_empty()
-        || !part_fits(mission, files, &current.files, pool, permissions, live)?
-    {
+    let reads: Vec<String> = mission
+        .files
+        .iter()
+        .filter(|name| !mission.writable.contains(name))
+        .cloned()
+        .collect();
+    let writes: Vec<String> = mission
+        .files
+        .iter()
+        .filter(|name| mission.writable.contains(name))
+        .cloned()
+        .collect();
+    if writes.is_empty() {
         return Ok(None);
     }
-    parts.push(current);
+    let with_reads = |writable: &[String]| {
+        let mut names = writable.to_vec();
+        names.extend(reads.iter().cloned());
+        names.sort_by_key(|name| {
+            mission
+                .files
+                .iter()
+                .position(|file| file == name)
+                .unwrap_or(usize::MAX)
+        });
+        names
+    };
+    let fits_part = |writable: &[String]| {
+        part_fits(
+            mission,
+            files,
+            &with_reads(writable),
+            pool,
+            permissions,
+            live,
+        )
+    };
+    let mut parts = Vec::new();
+    let mut current = Vec::new();
+    for name in &writes {
+        let mut trial = current.clone();
+        trial.push(name.clone());
+        if current.is_empty() || fits_part(&trial)? {
+            current = trial;
+            continue;
+        }
+        if current.is_empty() || !fits_part(&current)? {
+            return Ok(None);
+        }
+        parts.push(Part {
+            files: with_reads(&current),
+            writable: current,
+        });
+        current = vec![name.clone()];
+        if !fits_part(&current)? {
+            return Ok(None);
+        }
+    }
+    if current.is_empty() || !fits_part(&current)? {
+        return Ok(None);
+    }
+    parts.push(Part {
+        files: with_reads(&current),
+        writable: current,
+    });
     if parts.len() < 2 {
         return Ok(None);
     }
@@ -613,5 +694,46 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_read_only_tail_still_splits_under_the_limit() {
+        let mut m = mission(&[
+            "src/queue/improve/ship.rs",
+            "tests/improve.rs",
+            "src/queue/improve.rs",
+        ]);
+        m.writable = vec![
+            "src/queue/improve/ship.rs".into(),
+            "tests/improve.rs".into(),
+        ];
+        let files = pad(
+            &m,
+            &[
+                "src/queue/improve/ship.rs",
+                "tests/improve.rs",
+                "src/queue/improve.rs",
+            ],
+            426_911,
+        );
+        let pool = pool(393_216);
+        let parts = partition(&m, &files, &pool, &Permissions::default(), false)
+            .unwrap()
+            .expect("writable files can split while the read-only file rides along");
+        assert!(parts.len() >= 2);
+        for part in &parts {
+            assert!(!part.writable.is_empty());
+            assert!(part.files.contains(&"src/queue/improve.rs".into()));
+            let mut body = Map::new();
+            for name in &part.files {
+                body.insert(name.clone(), files[name].clone());
+            }
+            let mut child = m.clone();
+            child.files = part.files.clone();
+            child.writable = part.writable.clone();
+            let size = InputSizes::minimum(&child, &body).unwrap();
+            assert!(size.writer <= 393_216, "{}", size.writer);
+        }
+        assert_eq!(m.verify, vec!["true".to_string()]);
     }
 }

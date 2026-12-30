@@ -30,6 +30,10 @@ claude-week    At this pace Claude's week is used up on Friday at about 1 PM, 21
                latest first.
 codex-primary  At this pace 20% of Codex's week is left on Sunday at 10 AM. Its last
                period ended with 31% left.
+claude-week    Claude's week had 0% left at its last reset. Over four weeks it was 4% on
+               average, which is under 5%.
+codex-primary  Codex's week had 31% left at its last reset. Over four weeks it was 31% on
+               average, which is not under 5%.
 ```
 
 This starts no model. Without `--refresh` you see the last readings. `--watch 120`
@@ -82,15 +86,25 @@ about all plans together, and each limit has its own sentence below the table.
   not sure before it saw the last hours. It stays for an hour if a reader fails.
 - Where one limit is part of another, as five hours are of a week, you see which one
   holds the work back. Only what the longer one has left in the end counts as lost.
-- A reset that comes early ends a period too. You see when it came and what was left. If
-  it brought a new end, Spool gives work there [after a second
-  reading](#when-a-limit-comes-back-early).
+- A reset that comes early ends a period too. You see when it came and what was left, and
+  later it is not among the periods that ended with something left. If it brought a new
+  end, Spool gives work there [after a second reading](#when-a-limit-comes-back-early).
 
 In JSON, `leftover` has the first line, and each window its `summary`, its `forecast` and
 its `past` periods. Shares are in hundredths of a percent, so 2000 is 20 percent.
+`past` begins with the latest. For the longest limit of a plan it goes four weeks back, and
+a period that nobody read has `null` for what was left, which is not nothing.
+`at_resets` is the line that each plan has about them: `last_bps`, `average_bps` over four
+weeks and `under_goal`, which is less than 5 percent. The average leaves out the `unread`
+ones and those that came early.
 `left_bps` is what the last day leads to. That and what the last hours lead to lie
 between `low_bps` and `high_bps`, and `sure` says that both are known and close.
 `used_up_at` is when nothing is left, and `held_by` the window that holds the work back.
+
+Before you start a long run, `spool plan mission.json --forecast` says it for each
+plan in **Plans**: what is likely left when it starts over (`left_bps`) and how many
+jobs of the usual size that is (`jobs_left`). The size is what at least five recent jobs
+took of the plan. What is not known is `null`. This changes nothing about who gets a job.
 
 To use only that, or to keep a part of every plan for yourself, [say how much Spool may
 use](all-in.md#how-much-it-may-use).
@@ -125,6 +139,9 @@ because A's one call stays good until the week is over.
 
 Never add the rows. Two workers can live from the same plan. The mix below them counts
 each limit once.
+
+`spool usage --resets` lists each account by what starts over or ends next on it, the
+soonest first, with how much is left of that. An account without a known reset comes last.
 
 ## What a job takes
 
@@ -180,21 +197,30 @@ Set a limit where the provider has none, or a lower one than it has. In `pool.js
   one. To change them, use a new name.
 
 Nobody can read the limits of some accounts, such as Claude Code signed in with a token.
-Such an account gets work once a limit of yours replaces the reading. For Claude, delete
-`claude` under `collectors` in `pool.json`, and the windows it names under `windows` and
-in the worker `fable`. Then add a window and name it in the group, which keeps its other
-lines:
+Such an account gets no work until you choose a limit for it. In a new factory, `--limit`
+takes the place of its `--track`:
+
+```sh
+spool init factory --all-in --connect claude --limit claude=12/5h
+```
+
+That allows 12 calls in any five hours, for all workers of the account together. The time
+is a number with `m`, `h`, `d` or `w`. If the account pays for each call, also set a hard
+limit at the provider.
+
+In a factory that you already have, change `pool.json`. Delete `claude` under
+`collectors`, and the windows it names under `windows` and in the worker `fable`. Then
+add a window and name it in the group, which keeps its other lines:
 
 ```json
 {
-  "windows": {"claude-own": {"kind": "rolling", "limit": 12, "seconds": 18000}},
-  "groups": {"claude": {"windows": ["claude-own"]}}
+  "windows": {"claude-your-limit": {"kind": "rolling", "limit": 12, "seconds": 18000}},
+  "groups": {"claude": {"windows": ["claude-your-limit"]}}
 }
 ```
 
-That allows 12 calls in five hours. If the account pays for each call, also set a hard
-limit at the provider. Spool passes no token or key from your terminal to Claude Code, so
-this has to say that you are signed in:
+Spool passes no token or key from your terminal to Claude Code, so this has to say that
+you are signed in:
 
 ```sh
 env -i HOME="$HOME" PATH="$PATH" USER="$USER" claude auth status
@@ -284,6 +310,10 @@ In the app, press the row of the organization in the pool.
 
 From then on Spool takes off what its own calls cost at the prices of the provider, and
 says "about". It cannot see what other programs use. Say it again whenever you look.
+
+`spool credit anthropic --ended` says what was left of each credit when its last day came,
+and how much of it Spool's own calls used. It keeps the last twelve. What nobody entered is
+unknown.
 
 A call goes out only if the credit covers the most that it can cost, which is all the text
 it may have and the longest answer. What it did not need comes back when it ends. Spool

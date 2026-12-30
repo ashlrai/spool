@@ -54,7 +54,8 @@ shell is a terminal: add --json.
 
    Run the commands under "steps", in that order. The last table shows what is left
    of each plan. If a row says "unavailable", the lines below the table say why and
-   what to do. Step 6 needs two accounts, or one and a model in Ollama: add
+   what to do. If that is --limit, ask the person how many calls you may allow.
+   Step 6 needs two accounts, or one and a model in Ollama: add
    --model NAME. Each worker has its own `context_bytes` limit (often 32 KiB
    initially); the request includes files, hints and reviews. If it does not fit,
    name fewer files or allow a worker with a suitable larger configured limit,

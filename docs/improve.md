@@ -88,6 +88,12 @@ last changes landed. Nothing is made up to fill a place. The places of a plan th
 nothing more starts while a check waits for a free core on this computer. For a fixed
 number, set for example `"backlog": 6`.
 
+To keep a large pool busy, set `"at_once": 8`, or `"at_once": "auto"` to follow free
+slots. Each of those jobs gets a worktree of its own, and areas that share a file
+never run together. Accepted changes then land one after another: each is put on
+what landed before it and checked again. A patch that no longer fits goes back
+for another try. Without `at_once` the loop keeps the pace above.
+
 `--plan` shows the first requests and starts no agent. Changes land on the branch
 `spool/improve`. Your own checkout is never touched. Read them in the project
 with `git log main..spool/improve`, or see what was refused and why with
@@ -397,6 +403,8 @@ In a worker's own words `#12` becomes `# 12`, so that it closes no issue.
 With `"offer": 6` it goes the other way too: Spool opens issues of its own, for [agents
 elsewhere](hosted.md), and merges what they prove. They may take the other issues as well, so
 Spool then writes `Taking this. Spool` where it begins. Whoever wrote that first has a day.
+When changes of one area came to nothing twice for the same reason, an issue with that reason
+comes first.
 
 ## Find out what helps a request
 

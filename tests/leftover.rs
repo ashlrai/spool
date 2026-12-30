@@ -22,15 +22,17 @@ elif sys.argv[1] == "work":
     json.load(sys.stdin)
     print(json.dumps({"brief": "fixed", "edits": {"code": "fixed"}}))
 elif sys.argv[1] == "beside":
-    # How many work at the same time, this one included.
+    # How many work at the same time, this one included, and how many had worked before.
     json.load(sys.stdin)
     mine = here / f"at-work-{time.time_ns()}"
     mine.touch()
+    # Every other one takes longer, so that they do not all end together.
+    long = len(list(here.glob("at-work-*"))) % 2 == 0
     time.sleep(1)
     many = len(list(here.glob("at-work-*")))
-    with (here / "beside").open("a") as log: print(many, file=log)
-    time.sleep(0.5)
-    mine.unlink()
+    with (here / "beside").open("a") as log: print(many, len(list(here.glob("worked-*"))), file=log)
+    time.sleep(2 if long else 0.5)
+    mine.rename(here / f"worked-{mine.name}")
     most = here / "most"
     if most.exists() and many > int(most.read_text()):
         print(json.dumps({"version": 1, "status": "quota_paused"}))
@@ -138,6 +140,42 @@ fn every_reading_is_kept_and_only_a_new_one_writes() {
     plan.cli(&["usage"]);
     plan.cli(&["status"]);
     assert_eq!(plan.history(), first);
+}
+
+#[test]
+fn what_an_older_spool_kept_tells_what_was_left_at_each_reset() {
+    let plan = Plan::new();
+    let end = now() + DAY;
+    fs::create_dir(plan.0.path().join(".spool")).unwrap();
+    let line = |ago: u64, left: u64| {
+        let end = end - ago * 7 * DAY;
+        let level = json!({"window":"claude-week","at":end - 60,"left_bps":left,"ends_at":end,"ended_at":end});
+        format!("{level}\n")
+    };
+    plan.write(
+        ".spool/usage.jsonl",
+        &[line(3, 1200), line(2, 800), line(1, 300)].concat(),
+    );
+    plan.read(9000, end, true);
+    let past = plan.cli(&["usage"])["windows"]["claude-week"]["past"].clone();
+    let left: Vec<_> = past
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| &p["left_bps"])
+        .collect();
+    assert_eq!(left, [300, 800, 1200], "{past:#}");
+    // The table says the same in a line of its own.
+    let resets = &plan.cli(&["usage"])["windows"]["claude-week"]["at_resets"];
+    assert_eq!(
+        (&resets["last_bps"], &resets["average_bps"]),
+        (&json!(300), &json!(766))
+    );
+    let table = plan.text(&["usage", "--table"], "UTC0", true);
+    let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let line = "claude-week Claude's week had 3% left at its last reset. Over four weeks it was 8% on average, which is not under 5%.";
+    assert!(words(&table).ends_with(line), "{table}");
+    assert_eq!(plan.history().lines().count(), 4);
 }
 
 #[test]
@@ -492,8 +530,9 @@ fn a_job_moves_on_to_a_plan_that_would_have_something_left() {
     );
 }
 
-/// The most calls at once of a shift with six jobs, and what is known of the account then.
-fn beside(per_hour: u64, left_bps: u64, most: Option<u64>) -> (u64, Value) {
+/// What each call of a shift with six jobs saw: how many worked at once, and how many had
+/// worked before. And what is known of the account then.
+fn beside(per_hour: u64, left_bps: u64, most: Option<u64>) -> (Vec<(u64, u64)>, Value) {
     let plan = Plan::new();
     let end = now() + DAY;
     plan.day(per_hour, left_bps, end);
@@ -520,15 +559,28 @@ fn beside(per_hour: u64, left_bps: u64, most: Option<u64>) -> (u64, Value) {
     assert!(out.status.success(), "{out:?}");
     let seen = fs::read_to_string(plan.0.path().join("beside"));
     let seen = seen.unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stdout)));
-    let most = seen.lines().map(|n| n.parse().unwrap()).max().unwrap();
+    let two = |line: &str| {
+        let (many, worked) = line.split_once(' ').unwrap();
+        (many.parse().unwrap(), worked.parse().unwrap())
+    };
+    let seen = seen.lines().map(two).collect();
     let usage = plan.cli(&["usage"]);
-    (most, usage["groups"]["claude"].clone())
+    (seen, usage["groups"]["claude"].clone())
+}
+
+fn most(seen: &[(u64, u64)]) -> u64 {
+    seen.iter().map(|&(many, _)| many).max().unwrap()
 }
 
 #[test]
 fn a_plan_that_would_lose_something_gets_one_place_after_the_other() {
-    let (most, account) = beside(50, 7000, None);
-    assert_eq!(most, 3, "one more, and the next once that one worked");
+    let (seen, account) = beside(50, 7000, None);
+    // How many that is in the end depends on how close together the calls end.
+    let after_each = seen.iter().all(|&(many, worked)| many <= 2 + worked);
+    assert!(
+        after_each && most(&seen) >= 3,
+        "one more, and the next once that one worked: {seen:?}"
+    );
     assert_eq!(account["slots"], 1);
     assert!(account["places"].as_u64() >= Some(3), "{account}");
     let why = account["places_why"].as_str().unwrap();
@@ -540,15 +592,15 @@ fn a_plan_that_would_lose_something_gets_one_place_after_the_other() {
 
 #[test]
 fn a_plan_that_runs_out_anyway_keeps_its_places() {
-    let (most, account) = beside(400, 3000, None);
-    assert_eq!((most, &account["places"]), (1, &json!(1)));
+    let (seen, account) = beside(400, 3000, None);
+    assert_eq!((most(&seen), &account["places"]), (1, &json!(1)));
     assert!(account["places_why"].is_null());
 }
 
 #[test]
 fn an_account_that_refuses_more_calls_gets_no_more() {
-    let (most, account) = beside(50, 7000, Some(1));
-    assert_eq!((most, &account["places"]), (2, &json!(1)));
+    let (seen, account) = beside(50, 7000, Some(1));
+    assert_eq!((most(&seen), &account["places"]), (2, &json!(1)));
 }
 
 #[test]
@@ -588,4 +640,59 @@ fn the_last_tenth_of_a_plan_that_runs_out_is_for_judges_and_what_a_person_puts_f
     plan.cli(&["queue", "add", "mission.json", "--id", "other"]);
     plan.cli(&["queue", "work", "--all-in"]);
     assert_eq!(job("other")["writer"], "local");
+}
+
+#[test]
+fn a_plan_says_what_is_likely_left_and_how_many_usual_jobs_that_is() {
+    // What an hour took of the week, or none for a week that has only just begun.
+    let ask = |per_hour: Option<u64>| {
+        let plan = Plan::new();
+        let end = now() + 2 * DAY;
+        if let Some(per_hour) = per_hour {
+            plan.day(per_hour, 5000, end);
+            plan.read(5000, end, true);
+            // For twenty hours one job after the other, each for nearly half an hour.
+            let job = |n: u64| {
+                let job = json!({"job":format!("job-{n}"),"family":"fix","way":"opus",
+                    "at":now() - n * HOUR / 2,"ms":29 * 60_000,"passed":true});
+                format!("{job}\n")
+            };
+            fs::create_dir_all(plan.0.path().join(".spool/queue")).unwrap();
+            let jobs: String = (0..40).map(job).collect();
+            plan.write(".spool/queue/results.jsonl", &jobs);
+        } else {
+            plan.read(9990, now() + 7 * DAY - 600, true);
+        }
+        let ledger = plan.0.path().join(".spool/capacity.json");
+        let before = (fs::read(&ledger).unwrap(), plan.history());
+        let preview = plan.cli(&["plan", "mission.json", "--forecast"]);
+        assert_eq!(
+            preview["action"],
+            plan.cli(&["plan", "mission.json"])["action"]
+        );
+        assert_eq!((fs::read(&ledger).unwrap(), plan.history()), before);
+        let plans = preview["forecast"]["plans"].clone();
+        // A computer of one's own is no plan.
+        assert_eq!(plans.as_object().unwrap().len(), 1, "{plans}");
+        plans["claude-week"].clone()
+    };
+    let number = |row: &Value, key: &str| row[key].as_u64().unwrap_or_else(|| panic!("{row}"));
+
+    // 90 an hour takes 4320 of the 5000 in the two days, and a job about 45.
+    let fast = ask(Some(90));
+    assert!((670..=690).contains(&number(&fast, "left_bps")), "{fast}");
+    assert!((44..=46).contains(&number(&fast, "bps_per_job")), "{fast}");
+    assert!((14..=16).contains(&number(&fast, "jobs_left")), "{fast}");
+
+    // 20 an hour takes 960, and a job about 10.
+    let slow = ask(Some(20));
+    assert!((4030..=4050).contains(&number(&slow, "left_bps")), "{slow}");
+    assert!((9..=11).contains(&number(&slow, "bps_per_job")), "{slow}");
+    assert!((380..=440).contains(&number(&slow, "jobs_left")), "{slow}");
+
+    let unknown = ask(None);
+    for key in ["left_bps", "sure", "bps_per_job", "jobs_left"] {
+        assert!(unknown[key].is_null(), "{key}: {unknown}");
+    }
+    assert!(unknown["reset_at"].is_u64(), "{unknown}");
 }
