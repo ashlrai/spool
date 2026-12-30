@@ -1059,6 +1059,54 @@ fn a_second_try_uses_the_build_that_is_there() {
 }
 
 #[test]
+fn a_check_that_repairs_its_files_and_fails_has_no_second_try_on_them() {
+    // As `pre-commit run` and `eslint --fix` do.
+    let run = json!(["sh", "-c", "grep -q good a || { echo good > a; exit 1; }"]);
+    let group = |id: &str, more: Value| {
+        let mut group = json!({"id":id,"run":run,"needs":["a"]});
+        let more = more.as_object().unwrap().clone();
+        group.as_object_mut().unwrap().extend(more);
+        group
+    };
+    let repo = Repo::new(
+        json!([
+            group("plain", json!({})),
+            group("kept", json!({"keep":["out"]})),
+            group("built", json!({"first":["true"]}))
+        ]),
+        &[("a", "bad\n")],
+    );
+    let (ok, said) = repo.check(&[]);
+    assert!(!ok, "{said}");
+    assert_eq!(said["failed"].as_array().unwrap().len(), 3, "{said}");
+    assert_eq!(said["unsteady"], json!([]));
+}
+
+#[test]
+fn a_second_try_finds_what_the_build_made_beside_what_is_kept() {
+    let repo = Repo::new(json!([]), &[("a", "1\n")]);
+    let there = repo.0.path().display().to_string();
+    let build =
+        format!("echo once >> {there}/builds; mkdir -p gen empty; echo 2 > gen/a; echo 2 > a");
+    // The first try leaves something, and the other check also breaks what was built.
+    let check = |id: &str, breaks: &str| {
+        let run = format!(
+            "test ! -e litter && grep -q 2 a && grep -q 2 gen/a && test -d empty || exit 1; \
+             test -e {there}/{id} && exit 0; touch {there}/{id} litter; {breaks}; exit 1"
+        );
+        json!({"id":id,"run":["sh","-c",run],"needs":["a"],"first":["sh","-c",build],"keep":["out"]})
+    };
+    for (id, breaks, builds) in [("leaves", "true", 1), ("breaks", "rm gen/a", 3)] {
+        let plan = json!({"version":1,"groups":[check(id, breaks)]});
+        repo.write("checks.json", &plan.to_string());
+        let (ok, said) = repo.check(&[]);
+        assert!(ok && said["unsteady"][0]["id"] == id, "{said}");
+        let ran = fs::read_to_string(repo.0.path().join("builds")).unwrap();
+        assert_eq!(ran.lines().count(), builds, "{id}");
+    }
+}
+
+#[test]
 fn a_failure_says_which_file_the_check_does_not_get() {
     let build = json!([
         "sh",

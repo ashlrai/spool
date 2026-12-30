@@ -846,7 +846,7 @@ impl<'a> Project<'a> {
         }
         let mut kept = Kept::take(room.memory, &group.id, &[])?;
         // From nothing, or what an earlier try built would not be opened again.
-        Kept::clear(&kept.dir, Path::new(""), &Files::new(), &[])?;
+        Kept::clear(&kept.dir, Path::new(""), &[], &mut |_| false)?;
         kept.was = Files::new();
         kept.lay(&room.source, files)?;
         let [reads, lists] = notes(&kept.dir)?;

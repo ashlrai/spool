@@ -1134,7 +1134,7 @@ impl Room<'_> {
     }
 
     /// A check failed. That can come from what `first` made, so it is made anew.
-    fn forget(&self, check: &Check, kept: Option<&Kept>) {
+    fn forget(&self, check: &Check, kept: Option<&Shared>) {
         let (Some(keep), Some(kept)) = (check.build.and_then(|b| b.keep.first()), kept) else {
             return;
         };
@@ -1170,7 +1170,13 @@ impl Room<'_> {
 
     /// Where its group was built, or in a fresh folder with a few files and what
     /// another group built.
-    fn check(&self, check: &Check, files: &Files, kept: Option<&Kept>, limit: u64) -> Result<bool> {
+    fn check(
+        &self,
+        check: &Check,
+        files: &Files,
+        kept: Option<&Shared>,
+        limit: u64,
+    ) -> Result<bool> {
         let (id, env) = (&check.id, &check.group.env);
         let run = |dir: &Path| self.command(id, &check.run, env, &[], limit, dir);
         if let Some(kept) = kept.filter(|_| check.group.built()) {
@@ -1529,6 +1535,11 @@ pub(crate) struct Kept {
     pub(crate) dir: PathBuf,
     list: PathBuf,
     was: Files,
+    /// When each of these was laid out.
+    laid: Map<Stamp>,
+    /// What `first` made outside of `keep`, and each file of the project that it changed.
+    /// A folder has a slash at its end.
+    made: Map<Stamp>,
     _guard: File,
 }
 
@@ -1592,11 +1603,15 @@ impl Kept {
                 keep.iter().any(|k| Path::new(path).starts_with(k))
                     || at.is_some() && laid.get(path) == Some(&at)
             });
-            Self::clear(&dir, Path::new(""), &was, keep)?;
+            Self::clear(&dir, Path::new(""), keep, &mut |name| {
+                was.contains_key(name)
+            })?;
             return Ok(Self {
                 dir,
                 list,
                 was,
+                laid,
+                made: Map::new(),
                 _guard: guard,
             });
         }
@@ -1644,14 +1659,76 @@ impl Kept {
         // Interrupted halfway, the folder is laid out again from nothing.
         let _ = fs::remove_file(&self.list);
         source.lay(&self.dir, &self.was, files)?;
-        let stamps = files.keys().map(|p| (p, stamp(&self.dir.join(p))));
-        let laid: BTreeMap<_, _> = stamps.collect();
-        save(&self.list, &(files, laid))?;
+        let stamps = files.iter().map(|(path, id)| {
+            // One that lay there already keeps its time, because `first` can have changed it.
+            let known = self.laid.get(path);
+            let known = known.filter(|_| self.was.get(path) == Some(id)).copied();
+            let at = || stamp(&self.dir.join(path));
+            (path.clone(), known.unwrap_or_else(at))
+        });
+        self.laid = stamps.collect();
+        save(&self.list, &(files, &self.laid))?;
         self.was = files.clone();
         Ok(())
     }
 
-    fn clear(top: &Path, at: &Path, was: &Files, keep: &[String]) -> Result<()> {
+    /// Take note of all that `first` made here, so that it can stay.
+    fn note(&mut self, keep: &[String]) -> Result<()> {
+        let mut made = Map::new();
+        for (path, laid) in &self.laid {
+            let now = stamp(&self.dir.join(path));
+            if now != *laid {
+                made.insert(path.clone(), now);
+            }
+        }
+        Self::clear(&self.dir, Path::new(""), keep, &mut |name| {
+            if !self.was.contains_key(name) {
+                let folder = name.ends_with('/');
+                let at = (!folder).then(|| stamp(&self.dir.join(name))).flatten();
+                made.insert(name.to_owned(), at);
+            }
+            true
+        })?;
+        self.made = made;
+        Ok(())
+    }
+
+    /// Bring all but `keep` back to what it was after `first`. False if some of what that
+    /// made is not there any more, so that it has to run again.
+    fn restore(&mut self, source: &Source, files: &Files, keep: &[String]) -> Result<bool> {
+        let dir = &self.dir;
+        let whole = self
+            .made
+            .iter()
+            .all(|(name, at)| match name.ends_with('/') {
+                true => dir.join(name).is_dir(),
+                false => stamp(&dir.join(name)) == *at,
+            });
+        let made = match whole {
+            true => self.made.clone(),
+            false => Map::new(),
+        };
+        let laid = &self.laid;
+        self.was.retain(|path, _| {
+            let at = stamp(&dir.join(path));
+            made.contains_key(path) || at.is_some() && laid.get(path) == Some(&at)
+        });
+        let was = &self.was;
+        Self::clear(dir, Path::new(""), keep, &mut |name| {
+            was.contains_key(name) || made.contains_key(name)
+        })?;
+        self.lay(source, files)?;
+        Ok(whole)
+    }
+
+    /// Take away what is not to stay here. A folder has a slash at its end, and goes only
+    /// when it is empty.
+    fn clear(
+        top: &Path,
+        at: &Path,
+        keep: &[String],
+        stays: &mut dyn FnMut(&str) -> bool,
+    ) -> Result<()> {
         for item in fs::read_dir(top.join(at))? {
             let item = item?;
             let path = at.join(item.file_name());
@@ -1660,12 +1737,37 @@ impl Kept {
                 continue;
             }
             if item.file_type()?.is_dir() {
-                Self::clear(top, &path, was, keep)?;
-                // Fails unless empty, which is the point.
-                let _ = fs::remove_dir(item.path());
-            } else if !was.contains_key(&name) {
+                Self::clear(top, &path, keep, stays)?;
+                if !stays(&format!("{name}/")) {
+                    // Fails unless empty, which is the point.
+                    let _ = fs::remove_dir(item.path());
+                }
+            } else if !stays(&name) {
                 fs::remove_file(item.path())?;
             }
+        }
+        Ok(())
+    }
+}
+
+/// A folder in which `first` ran once for several checks.
+struct Shared<'a, 'b> {
+    dir: PathBuf,
+    group: &'a Group,
+    gets: Files,
+    own: Vec<&'b Check<'a>>,
+    kept: Mutex<Kept>,
+}
+
+impl Shared<'_, '_> {
+    /// Without what the checks before this one left or changed here.
+    fn restore(&self, room: &Room) -> Result<()> {
+        let mut kept = self.kept.lock().expect("folder");
+        let keep = &self.group.keep;
+        if !kept.restore(&room.source, &self.gets, keep)? {
+            let works = room.first(self.group, &self.gets, &self.dir, &self.own)?;
+            ensure!(works, "{} failed when it ran once more", first(self.group));
+            kept.note(keep)?;
         }
         Ok(())
     }
@@ -1769,10 +1871,10 @@ fn plan_checks<'a>(
 
 enum Task<'a, 'b> {
     Build(&'a Group, Vec<&'b Check<'a>>),
-    Check(&'b Check<'a>, Option<Arc<Kept>>),
+    Check(&'b Check<'a>, Option<Arc<Shared<'a, 'b>>>),
     /// A busy computer can fail a good check. Once more, with nothing beside
     /// it. A pass is reported, but not remembered: it has to be earned cleanly.
-    Again(&'b Check<'a>, Option<Arc<Kept>>, Outcome),
+    Again(&'b Check<'a>, Option<Arc<Shared<'a, 'b>>>, Outcome),
 }
 
 impl Task<'_, '_> {
@@ -2084,7 +2186,7 @@ fn run_on(
     let (before, habits) = (habits.clone(), Mutex::new(habits));
     let builds = Mutex::new(vec![]);
     // Whether it passes, and if not, whether only its time was up.
-    let run = |check: &Check, gets: &Files, kept: Option<&Kept>, limit: u64| {
+    let run = |check: &Check, gets: &Files, kept: Option<&Shared>, limit: u64| {
         let limit = until.map_or(limit, |end| limit.min(left(end)).max(1));
         let began = Instant::now();
         let passed = room.check(check, gets, kept, limit)?;
@@ -2094,7 +2196,7 @@ fn run_on(
         }
         Ok::<_, anyhow::Error>((passed, late))
     };
-    let one = |check: &Check, kept: Option<&Kept>| -> Result<Outcome> {
+    let one = |check: &Check, kept: Option<&Shared>| -> Result<Outcome> {
         let began = Instant::now();
         let mut key = check.key.clone();
         let (mut passed, mut late) = run(check, &check.files, kept, check.limit)?;
@@ -2226,6 +2328,10 @@ fn run_on(
                                 true => 2 * check.group.seconds,
                                 false => check.limit,
                             };
+                            // The first try can have repaired what it found, as a formatter does.
+                            if let Some(kept) = kept.as_deref().filter(|_| check.group.built()) {
+                                kept.restore(&room)?;
+                            }
                             (outcome.passed, outcome.late) =
                                 run(check, all, kept.as_deref(), limit)?;
                             if !outcome.passed {
@@ -2248,7 +2354,17 @@ fn run_on(
                                 let row = json!({"id":group.id,"seconds":seconds});
                                 builds.lock().expect("builds").push(row);
                                 loan.built(group, began.elapsed().as_secs_f64());
-                                let kept = Arc::new(kept);
+                                if !group.first.is_empty() {
+                                    kept.note(&group.keep)?;
+                                }
+                                let dir = kept.dir.clone();
+                                let kept = Arc::new(Shared {
+                                    dir,
+                                    group,
+                                    gets,
+                                    own: own.clone(),
+                                    kept: Mutex::new(kept),
+                                });
                                 let own = own.iter().filter(|c| wanted(c));
                                 let next = own.map(|c| Task::Check(c, Some(kept.clone())));
                                 return Ok((vec![], next.collect()));
