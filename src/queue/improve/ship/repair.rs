@@ -569,6 +569,34 @@ mod tests {
         Ok(tree)
     }
 
+    #[test]
+    fn repair_evidence_groups_only_matching_matrix_diagnostics() {
+        let log = "missing file\nfailed (timeout)";
+        let key = failure_key("test (a)", log);
+        assert!(key.is_some());
+        assert_eq!(
+            key,
+            failure_key(
+                "test (b)",
+                "  missing 12ms file \n\n  failed (3.5s timeout)  "
+            )
+        );
+        assert_ne!(key, failure_key("build (a)", log));
+        assert_ne!(
+            key,
+            failure_key("test (b)", "missing file failed (timeout)")
+        );
+        assert_ne!(
+            key,
+            failure_key("test (b)", "missing  file\nfailed (timeout)")
+        );
+        assert!(failure_key("test", log).is_none());
+        assert!(failure_key("test (a) extra", log).is_none());
+        assert!(failure_key("test (a)", "\n 12ms 3s\n").is_none());
+        let names = "file12ms file1.2s 3s_extra 10msLater";
+        assert_eq!(without_durations(names), names);
+    }
+
     #[cfg(unix)]
     #[test]
     fn repair_evidence_combines_identical_matrix_failures() -> Result<()> {
