@@ -1131,7 +1131,9 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
         tools: vec![],
     };
     let files = room.source.files(&room.source.tree(None)?)?;
-    let files = room.source.as_they_lie(files)?;
+    let mut files = room.source.as_they_lie(files)?;
+    let ways_out = ways_out(&room.source, &files)?;
+    files.retain(|path, _| !ways_out.contains(path));
     let known = |p: &str, mode: &str| {
         let any = |ends: &str| ends.split(' ').any(|end| p.ends_with(end));
         let program = mode == "100755" && !p.rsplit('/').next().is_some_and(|n| n.contains('.'));
@@ -1186,7 +1188,8 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
     loop {
         let mut staged = vec![];
         for mut draft in batch(&mut found, jobs) {
-            let probe = project.stage(&room, &mut draft)?;
+            let probe = project.stage(&room, &mut draft);
+            let probe = probe.unwrap_or_else(|why| Err((format!("{why:#}"), String::new())));
             staged.push((draft, probe));
         }
         if staged.is_empty() {
@@ -1253,6 +1256,11 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
     plan.tools.retain(|tool| works.contains(tool));
     while !drafts.is_empty() {
         plan.groups = drafts.iter().map(|d| d.group.clone()).collect();
+        for group in &mut plan.groups {
+            // Such a link stops every check that gets it.
+            let links = ways_out.iter().map(|path| format!("!{path}"));
+            group.needs.extend(links);
+        }
         let raw = serde_json::to_vec(&plan)?;
         let said = run_all(repo, None, Some(&raw), memory, jobs, Choice::default())?;
         out["unsteady"] = said["unsteady"].clone();

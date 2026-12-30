@@ -1141,6 +1141,7 @@ impl<'x, 'a, 'b> Loan<'x, 'a, 'b> {
                 wide,
                 late: false,
                 first: None,
+                error: None,
                 log: self.room.log(id),
             });
             board.take_back(n, true);

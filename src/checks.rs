@@ -738,6 +738,13 @@ impl Source<'_> {
     fn lay(&self, dir: &Path, was: &Files, files: &Files) -> Result<()> {
         for path in was.keys().filter(|p| !files.contains_key(*p)) {
             let _ = fs::remove_file(dir.join(path));
+            // A file can have the name of its folder now.
+            let folders = Path::new(path).ancestors().skip(1);
+            let mut folders = folders.take_while(|at| at.file_name().is_some());
+            while folders
+                .next()
+                .is_some_and(|at| fs::remove_dir(dir.join(at)).is_ok())
+            {}
         }
         let changed: Vec<_> = files
             .iter()
@@ -758,7 +765,7 @@ impl Source<'_> {
                 let target = Path::new(std::ffi::OsStr::from_bytes(body));
                 ensure!(
                     stays_inside(dir, &to, target),
-                    "check symlink leaves its folder: {path}"
+                    "the link {path} leads out of the project. Leave it out of `needs` with \"!{path}\""
                 );
                 std::os::unix::fs::symlink(target, &to)?;
                 continue;
@@ -773,6 +780,28 @@ impl Source<'_> {
             let _ = mode;
         }
         Ok(())
+    }
+}
+
+/// The links of a project that lead out of it. No check can have one.
+fn ways_out(source: &Source, files: &Files) -> Result<Vec<String>> {
+    #[cfg(unix)]
+    {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+        let links = files.iter().filter(|(_, id)| id.1 == LINK);
+        let bodies = source.contents(links.clone().map(|(_, id)| id.0.as_str()).collect())?;
+        let top = Path::new("/project");
+        let inside = |path: &str, id: &str| {
+            let target = Path::new(OsStr::from_bytes(&bodies[id]));
+            stays_inside(top, &top.join(path), target)
+        };
+        let out = links.filter(|(path, id)| !inside(path, &id.0));
+        Ok(out.map(|(path, _)| path.clone()).collect())
+    }
+    #[cfg(windows)]
+    {
+        let _ = (source, files);
+        Ok(vec![])
     }
 }
 
@@ -940,6 +969,8 @@ struct Outcome {
     late: bool,
     /// What the first try said, when there was a second.
     first: Option<String>,
+    /// What went wrong on this computer, so the check itself said nothing.
+    error: Option<String>,
     log: PathBuf,
 }
 
@@ -1087,6 +1118,23 @@ fn link(there: &Path, here: &Path) -> Result<()> {
 /// A name for these versions of the tools.
 fn versions(tools: &[String]) -> String {
     hash(&tools).expect("they are texts")[..16].into()
+}
+
+/// What was built, also where the project has files of its own in the same folder.
+fn lend(there: &Path, here: &Path) -> Result<()> {
+    match here.symlink_metadata() {
+        Ok(own) if own.is_dir() && there.is_dir() => {
+            for item in fs::read_dir(there)? {
+                let item = item?;
+                lend(&item.path(), &here.join(item.file_name()))?;
+            }
+            return Ok(());
+        }
+        Ok(own) if own.is_dir() => wipe(here)?,
+        Ok(_) => fs::remove_file(here)?,
+        Err(_) => {}
+    }
+    link(there, here)
 }
 
 impl Room<'_> {
@@ -1363,10 +1411,36 @@ impl Room<'_> {
         self.source.lay(&path, &Files::new(), files)?;
         if let (Some(kept), Some(build)) = (kept, check.build) {
             for name in build.keep.iter().filter(|n| kept.dir.join(n).exists()) {
-                link(&kept.dir.join(name), &path.join(name))?;
+                lend(&kept.dir.join(name), &path.join(name))?;
             }
         }
         run(&path)
+    }
+
+    /// The computer stood in its way, such as with a full disk, so it could not even begin or
+    /// was not brought to its end.
+    fn broke(&self, id: String, why: &anyhow::Error, second: bool, began: Instant) -> Outcome {
+        let (log, seconds) = (self.log(&id), began.elapsed().as_secs_f64());
+        eprintln!("✗ {id} {seconds:.1} s");
+        // Before a second try, it has what the first one said.
+        let file = File::options()
+            .create(true)
+            .append(second)
+            .write(true)
+            .truncate(!second)
+            .open(&log);
+        let error = format!("{why:#}");
+        let _ = file.and_then(|mut file| writeln!(file, "\nspool: {error}"));
+        Outcome {
+            id,
+            seconds,
+            passed: false,
+            wide: false,
+            late: false,
+            first: None,
+            error: Some(error),
+            log,
+        }
     }
 
     /// The file is there, and the check says that it is not. Whoever reads that needs a hint.
@@ -2134,6 +2208,13 @@ enum Task<'a, 'b> {
 }
 
 impl<'a> Task<'a, '_> {
+    fn id(&self) -> String {
+        match self {
+            Self::Build(group, _) if group.first.is_empty() => group.id.clone(),
+            Self::Build(group, _) => first(group),
+            Self::Check(check, _) | Self::Again(check, ..) => check.id.clone(),
+        }
+    }
     /// The folder that it shares with other groups, and its own group.
     fn place(&self) -> Option<(&'a str, &'a str)> {
         match self {
@@ -2264,7 +2345,6 @@ struct Board<'a, 'b> {
     done: Vec<Outcome>,
     /// Nothing new starts, because one failure was enough.
     over: bool,
-    error: Option<anyhow::Error>,
     away: away::Away<'a, 'b>,
 }
 
@@ -2288,8 +2368,7 @@ impl<'a> Board<'a, '_> {
         }
     }
     fn finished(&self) -> bool {
-        let still = self.running > 0 || !self.open.is_empty() || self.away.works();
-        self.error.is_some() || !still
+        !(self.running > 0 || !self.open.is_empty() || self.away.works())
     }
 }
 
@@ -2581,6 +2660,7 @@ fn run_on(
             wide,
             late,
             first: None,
+            error: None,
             log: room.log(&check.id),
         })
     };
@@ -2652,6 +2732,8 @@ fn run_on(
                     } else {
                         continue;
                     };
+                    let (id, began) = (task.id(), Instant::now());
+                    let second = matches!(task, Task::Again(..));
                     let done: Result<(Vec<Outcome>, Vec<Task>)> = match task {
                         Task::Check(check, kept) => {
                             let ready = match kept.as_deref().filter(|_| check.group.built()) {
@@ -2743,40 +2825,39 @@ fn run_on(
                                     wide: false,
                                     late: false,
                                     first: None,
+                                    error: None,
                                 }],
                                 vec![],
                             ))
                         })(),
                     };
+                    // What goes wrong with one says nothing about the others.
+                    let (outcomes, next) = done
+                        .unwrap_or_else(|why| (vec![room.broke(id, &why, second, began)], vec![]));
                     let mut b = board.lock().expect("checks");
                     b.running -= 1;
                     b.busy -= cores;
                     if let Some((at, _)) = place {
                         b.leave(at);
                     }
-                    match done {
-                        Ok((outcomes, next)) => {
-                            for o in &outcomes {
-                                loan.tell(o);
-                                if o.passed && o.first.is_none() {
-                                    b.away.works_here(&o.id);
-                                }
-                            }
-                            let over = quick && outcomes.iter().any(|o| !o.passed);
-                            b.done.extend(outcomes);
-                            for task in next {
-                                // The first in the list comes last.
-                                let again = matches!(task, Task::Again(..));
-                                let late = matches!(&task, Task::Again(_, _, o) if o.late);
-                                b.failed += usize::from(again && !late);
-                                let at = if again { 0 } else { b.open.len() };
-                                b.open.insert(at, task);
-                            }
-                            if over || b.over {
-                                b.end();
-                            }
+                    for o in &outcomes {
+                        loan.tell(o);
+                        if o.passed && o.first.is_none() {
+                            b.away.works_here(&o.id);
                         }
-                        Err(error) => b.error = Some(error),
+                    }
+                    let over = quick && outcomes.iter().any(|o| !o.passed);
+                    b.done.extend(outcomes);
+                    for task in next {
+                        // The first in the list comes last.
+                        let again = matches!(task, Task::Again(..));
+                        let late = matches!(&task, Task::Again(_, _, o) if o.late);
+                        b.failed += usize::from(again && !late);
+                        let at = if again { 0 } else { b.open.len() };
+                        b.open.insert(at, task);
+                    }
+                    if over || b.over {
+                        b.end();
                     }
                     drop(b);
                     changed.notify_all();
@@ -2786,9 +2867,6 @@ fn run_on(
     });
     let board = board.into_inner().expect("checks");
     transport::leave_if_interrupted();
-    if let Some(error) = board.error {
-        return Err(error);
-    }
     let mut outcomes = board.done;
     let elsewhere = board.away.report()?;
     if !elsewhere.is_empty() {
@@ -2797,8 +2875,10 @@ fn run_on(
     let mut habits = habits.into_inner().expect("habits");
     habits.retain(|id, habit| before.get(id) != Some(habit));
     learn(memory, habits)?;
-    for item in fs::read_dir(memory.join("passed"))?.filter_map(|e| e.ok()) {
-        let age = item.metadata()?.modified()?.elapsed().unwrap_or_default();
+    for item in fs::read_dir(memory.join("passed"))?.flatten() {
+        // Another run can put one down in this moment, and then its first name is gone.
+        let at = item.metadata().and_then(|about| about.modified()).ok();
+        let age = at.and_then(|at| at.elapsed().ok()).unwrap_or_default();
         if age.as_secs() > 30 * DAY {
             let _ = fs::remove_file(item.path());
         }
@@ -2824,7 +2904,13 @@ fn run_on(
     let failed: Vec<_> = outcomes
         .iter()
         .filter(|o| !o.passed)
-        .map(|o| json!({"id":o.id,"log":o.log,"end":tail(&o.log),"first":o.first}))
+        .map(|o| {
+            let mut row = json!({"id":o.id,"log":o.log,"end":tail(&o.log),"first":o.first});
+            if let Some(error) = &o.error {
+                row["error"] = json!(error);
+            }
+            row
+        })
         .collect();
     let unsteady: Vec<_> = outcomes
         .iter()

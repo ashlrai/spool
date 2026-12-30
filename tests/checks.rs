@@ -2140,6 +2140,118 @@ fn a_first_plan_tries_a_failing_install_once() {
 }
 
 #[test]
+fn what_goes_wrong_with_one_group_stops_no_other() {
+    let group = |id: &str, needs: &str| json!({"id":id,"run":["ls"],"needs":[needs]});
+    let mut built = group("built", "a.txt");
+    built["keep"] = json!(["out"]);
+    let repo = Repo::new(
+        json!([group("links", "**"), built, group("fine", "a.txt")]),
+        &[("a.txt", "")],
+    );
+    // No check can have this one, and where the build should lie is something else.
+    std::os::unix::fs::symlink("/etc/hostname", repo.root().join("host")).unwrap();
+    assert!(repo.check(&["--only", "fine"]).0);
+    fs::write(repo.memory().join("built"), "").unwrap();
+    let (ok, said) = repo.check(&["--all"]);
+    assert!(
+        !ok && said["ran"] == 3 && said["unsteady"] == json!([]),
+        "{said}"
+    );
+    let mut failed = said["failed"].as_array().unwrap().clone();
+    failed.sort_by_key(|row| row["id"].to_string());
+    assert_eq!(
+        (&failed[0]["id"], &failed[1]["id"]),
+        (&json!("built"), &json!("links"))
+    );
+    let end = failed[1]["end"].as_str().unwrap();
+    assert!(
+        end.contains("the link host leads out of the project"),
+        "{end}"
+    );
+    assert!(end.contains(failed[1]["error"].as_str().unwrap()), "{end}");
+    assert!(
+        said["told"].as_str().unwrap().contains("✗ built 0."),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_first_plan_leaves_out_a_link_that_leads_out_of_the_project() {
+    let repo = Repo::plain(&[("Makefile", "test:\n\tcat a.txt\n"), ("a.txt", "")]);
+    std::os::unix::fs::symlink("/etc/hostname", repo.root().join("host")).unwrap();
+    std::os::unix::fs::symlink("a.txt", repo.root().join("own")).unwrap();
+    let said = drafted(&repo).unwrap();
+    assert_eq!(ids(&said), ["make-test"], "{said}");
+    let plan = fs::read_to_string(repo.root().join("checks.json")).unwrap();
+    assert!(
+        plan.contains("\"!host\"") && !plan.contains("own"),
+        "{plan}"
+    );
+    assert_eq!(repo.check(&[]).1["known"], 1);
+}
+
+#[test]
+fn a_folder_of_the_project_can_become_a_file_and_the_other_way() {
+    let repo = Repo::new(
+        json!([{"id":"b","run":["ls"],"needs":["conf*","conf/**"],"keep":["out"]}]),
+        &[("conf/deep/a", ""), ("conf/b", "")],
+    );
+    assert!(repo.check(&[]).0);
+    fs::remove_dir_all(repo.root().join("conf")).unwrap();
+    repo.write("conf", "");
+    let (ok, said) = repo.check(&[]);
+    assert!(ok && said["ran"] == 1, "{said}");
+    fs::remove_file(repo.root().join("conf")).unwrap();
+    repo.write("conf/deep/c", "");
+    assert!(repo.check(&[]).0);
+}
+
+#[test]
+fn a_group_finds_what_another_one_built_beside_its_own_files() {
+    let build = "mkdir -p dist/deep && echo new | tee dist/app dist/deep/app";
+    let reads = "test $(cat dist/app dist/deep/app | grep -c new) = 2 && \
+        test -f dist/.gitkeep && test -f dist/deep/own";
+    let repo = Repo::new(
+        json!([
+            {"id":"build","run":["true"],"needs":["src"],"first":["sh","-c",build],"keep":["dist"]},
+            {"id":"test","run":["sh","-c",reads],"needs":["**"],"from":"build"}
+        ]),
+        &[
+            ("src", ""),
+            ("dist/.gitkeep", ""),
+            ("dist/app", "old\n"),
+            ("dist/deep/own", ""),
+        ],
+    );
+    let (ok, said) = repo.check(&[]);
+    assert!(ok && said["unsteady"] == json!([]), "{said}");
+}
+
+#[test]
+fn a_pass_that_another_run_puts_down_meanwhile_stops_nothing() {
+    let repo = Repo::new(json!([{"id":"fine","run":["true"],"needs":["*"]}]), &[]);
+    assert!(repo.check(&[]).0);
+    let passed = repo.memory().join("passed");
+    let over = std::sync::atomic::AtomicBool::new(false);
+    thread::scope(|scope| {
+        // A new pass first has a name of its own.
+        scope.spawn(|| {
+            while !over.load(std::sync::atomic::Ordering::Relaxed) {
+                for n in 0..300 {
+                    fs::write(passed.join(format!("new-{n}")), "").unwrap();
+                }
+                for n in 0..300 {
+                    fs::remove_file(passed.join(format!("new-{n}"))).unwrap();
+                }
+            }
+        });
+        let done = (0..15).all(|_| repo.start(&[]).wait().unwrap().success());
+        over.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(done);
+    });
+}
+
+#[test]
 fn only_a_build_can_be_used_by_another_group() {
     let group = |id| json!({"id":id,"run":["true"],"needs":["*"]});
     for (field, value) in [("keep", json!(["out"])), ("from", json!("gone"))] {
