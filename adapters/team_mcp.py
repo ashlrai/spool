@@ -384,8 +384,7 @@ class Native:
                     raise Told("There is no such version. Leave out `version` to read the changelog.")
                 said.seek(0)
                 # All else that it says can name a path of this computer.
-                told = decode(said.read(9999)).get("tell")
-                if told:
+                if plain(told := decode(said.read(9999)).get("tell")):
                     raise Told(told)
             require(output[0])
             if public:
