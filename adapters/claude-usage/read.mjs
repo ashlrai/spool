@@ -446,7 +446,12 @@ async function main() {
         `Set ${name} to a full path of an existing folder, ${IN_ENV}`,
     );
   }
-  const directories = PATH ? [...new Set(PATH.split(delimiter).filter(isAbsolute))] : [];
+  // Windows lets PATH wrap a folder in double quotes, often when its name has a space.
+  const unquote = (dir) =>
+    windows && dir.startsWith("\"") && dir.indexOf("\"", 1) === dir.length - 1
+      ? dir.slice(1, -1)
+      : dir;
+  const directories = PATH ? [...new Set(PATH.split(delimiter).map(unquote).filter(isAbsolute))] : [];
   const binary = executable(directories, windows);
   if (!binary) {
     if (windows && windowsShim(directories)) {

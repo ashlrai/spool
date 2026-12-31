@@ -415,6 +415,67 @@ test("a Windows shim on PATH says why Spool skipped it instead of blaming missin
   );
 });
 
+test("read quoted PATH folders on Windows", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "spool-win-quote-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const spaced = join(root, "Program Files");
+  const sdk = join(root, "node_modules", "@anthropic-ai", "claude-agent-sdk");
+  mkdirSync(spaced);
+  mkdirSync(sdk, { recursive: true });
+  copyFileSync(new URL("./read.mjs", import.meta.url), join(root, "read.mjs"));
+  writeFileSync(join(sdk, "package.json"), JSON.stringify({ type: "module", main: "read.mjs" }));
+  writeFileSync(join(sdk, "read.mjs"), `
+    export function query({prompt, options}) {
+      if (options.env.PATH !== ${JSON.stringify(spaced)}) throw new Error("bad path");
+      return {
+        async supportedCommands() { return ${JSON.stringify([builtin])} },
+        async *[Symbol.asyncIterator]() { await prompt.next(); yield* ${JSON.stringify(events())} },
+        close() {},
+      };
+    }
+  `);
+  const asWindows = "data:text/javascript,Object.defineProperty(process,'platform',{value:'win32'})";
+  const run = (pathEnv, extra = ["--import", asWindows]) =>
+    spawnSync(process.execPath, [...extra, join(root, "read.mjs")], {
+      cwd: root,
+      env: {
+        PATH: pathEnv,
+        HOME: root,
+        USERPROFILE: root,
+        TMPDIR: root,
+        TEMP: root,
+        TMP: root,
+        SYSTEMROOT: root,
+      },
+      timeout: 5000,
+      encoding: "utf8",
+    });
+  const shim = join(spaced, "claude.cmd");
+  writeFileSync(shim, "", { mode: 0o700 });
+  const shimmed = run(`"${spaced}"`);
+  assert.equal(shimmed.status, 1, shimmed.stderr);
+  assert.match(JSON.parse(shimmed.stdout).reason, /\.cmd or \.bat shim/);
+  rmSync(shim);
+  writeFileSync(join(spaced, "claude.exe"), "", { mode: 0o700 });
+  for (const pathEnv of [
+    [`"${spaced}"`, `"relative"`, `""`, `"${spaced}" "${spaced}"`].join(delimiter),
+    [`"${spaced}"`, spaced].join(delimiter),
+  ]) {
+    const end = run(pathEnv);
+    assert.equal(end.status, 0, end.stdout + end.stderr);
+    assert.equal(JSON.parse(end.stdout).windows["claude-week"].remaining_bps, 3998);
+  }
+  if (process.platform !== "win32") {
+    writeFileSync(join(spaced, "claude"), "", { mode: 0o700 });
+    const posix = run(`"${spaced}"`, []);
+    assert.equal(posix.status, 1, posix.stderr);
+    assert.match(
+      JSON.parse(posix.stdout).reason,
+      /^Could not start claude\. Check that it is installed/,
+    );
+  }
+});
+
 test("probe and pass each repeated PATH directory only once", (t) => {
   const root = mkdtempSync(join(tmpdir(), "spool-dedup-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
