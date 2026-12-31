@@ -727,6 +727,7 @@ impl Mission {
     }
 
     pub fn verifier(&self, base: &Path) -> Result<Map<String>> {
+        crate::kit::stays(&self.verify)?;
         let mut inputs = Map::new();
         for name in &self.verify_files {
             no_parent("verify_files", name)?;

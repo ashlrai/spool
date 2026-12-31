@@ -549,7 +549,8 @@ pub fn run(action: Action, state: &Path, pool: &Path, allow_sleep: bool) -> Resu
             let passing = env::temp_dir().canonicalize();
             ensure!(
                 !passing.is_ok_and(|dir| pool.starts_with(dir)),
-                "temporary files do not last, so nothing is kept going for {}. Move its folder first",
+                "temporary files do not last, so nothing is kept going for {}. Move its folder first, \
+                 then run `spool pool --moved` in it",
                 pool.display()
             );
             if command.len() > 1 && command[0] == "spool" {

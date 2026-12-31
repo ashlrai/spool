@@ -36,7 +36,7 @@ const READERS: usize = 4;
 #[serde(deny_unknown_fields)]
 pub struct Collector {
     #[schemars(length(min = 1))]
-    command: Vec<String>,
+    pub(crate) command: Vec<String>,
     #[serde(default)]
     env: Vec<String>,
     #[schemars(length(min = 1))]

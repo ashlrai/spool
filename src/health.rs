@@ -24,6 +24,9 @@ pub fn authorize(pool: &Pool, permissions: &Permissions, id: &str) -> Result<()>
     let r = &pool.resources[id];
     let billing = &pool.groups[&r.group].billing;
     ensure!(!r.disabled, "resource disabled: {id}");
+    if r.host.is_none() {
+        crate::kit::stays(&r.command)?;
+    }
     ensure!(
         billing == "local"
             || permissions.allow.contains(billing)

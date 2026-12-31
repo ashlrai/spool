@@ -553,6 +553,90 @@ fn a_factory_gets_a_plan_later_as_if_it_had_been_made_with_it() {
     }
 }
 
+#[test]
+fn a_factory_that_was_moved_says_so_until_its_file_has_the_new_place() {
+    let desk = Desk::new(&[], &[]);
+    let (done, said) = desk.spool("init new --all-in --track codex --connect codex");
+    assert!(done, "{said}");
+    let root = desk.0.path().canonicalize().unwrap();
+    let mut own = desk.pool();
+    own["groups"]["codex"]["name"] = json!("Mine");
+    // Whatever another computer has there, and what a person wrote, stays.
+    own["resources"]["mini-codex"]["command"][1] = json!(root.join("new/worker.py"));
+    own["resources"]["ollama"]["command"][5] = json!(root.join("new/gone.gguf"));
+    fs::write(root.join("new/pool.json"), own.to_string()).unwrap();
+    fs::rename(root.join("new"), root.join("there")).unwrap();
+
+    let why = format!(
+        "This factory was moved from {}.",
+        root.join("new").display()
+    );
+    let how = "`spool pool --moved`";
+    let pool = "--pool there/pool.json";
+    for asked in [
+        "status",
+        "doctor --all-in",
+        "usage --refresh",
+        "plan there/mission.json --all-in",
+        "queue add there/mission.json --id first",
+    ] {
+        let (_, said) = desk.spool(&format!("{pool} {asked}"));
+        assert!(said.contains(&why) && said.contains(how), "{asked}: {said}");
+        assert!(!said.contains("did not say why"), "{asked}: {said}");
+    }
+    for asked in ["--on codex", "--connect claude --track claude-cli"] {
+        desk.refuses(&format!("{pool} pool {asked}"), &why);
+        assert!(!root.join("new").exists(), "{asked}");
+    }
+
+    let file = |name: &str| fs::read_to_string(root.join("there").join(name)).unwrap();
+    let read = |text: String| serde_json::from_str::<Value>(&text).unwrap();
+    let mission = read(file("mission.json"));
+    let (done, said) = desk.spool(&format!("{pool} pool --moved"));
+    assert!(done && said.contains("The app asks once"), "{said}");
+    for id in ["codex", "claude", "ollama"] {
+        own["resources"][id]["command"][2] = json!(root.join("there/worker.py"));
+    }
+    for name in [
+        "local",
+        "grok",
+        "agy",
+        "devin",
+        "glm",
+        "openai",
+        "anthropic",
+    ] {
+        own["resources"][name]["command"][2] = json!(root.join("there/worker.py"));
+    }
+    own["collectors"]["codex"]["command"][2] = json!(root.join("there/usage.py"));
+    assert_eq!(read(file("pool.json")), own);
+    let mut settled = mission.clone();
+    settled["verify"][3] = json!(root.join("there/check.py"));
+    settled["verify_files"][0] = json!(root.join("there/check.py"));
+    assert_eq!(read(file("mission.json")), settled);
+
+    let (done, said) = desk.spool(&format!("{pool} pool --moved"));
+    assert!(done && said.contains("Nothing was changed"), "{said}");
+    let add = format!("{pool} pool --connect claude --track claude-cli");
+    assert!(desk.spool(&add).0);
+    assert!(root.join("there/claude-usage/read.mjs").exists() && !root.join("new").exists());
+    assert!(!desk.spool(&format!("{pool} status")).1.contains(how));
+
+    // What a file does not have is not put there, and one without such a path stays.
+    let desk = Desk::new(&[], &[]);
+    assert!(desk.spool("init new").0);
+    let file = |name: &str| fs::read_to_string(desk.0.path().join(name)).unwrap();
+    let mut mission = read(file("new/mission.json"));
+    mission["verify"] = json!(["true"]);
+    mission.as_object_mut().unwrap().remove("verify_files");
+    fs::write(desk.0.path().join("new/mission.json"), mission.to_string()).unwrap();
+    fs::rename(desk.0.path().join("new"), desk.0.path().join("there")).unwrap();
+    assert!(desk.spool(&format!("{pool} pool --moved")).0);
+    assert_eq!(file("there/mission.json"), mission.to_string());
+    assert_eq!(read(file("there/pool.json")).get("collectors"), None);
+    assert!(desk.spool(&format!("{pool} doctor")).0);
+}
+
 /// Cloud session routes the factory can list. Jules is left out.
 const ROUTES: [&str; 6] = ["codex", "claude", "devin", "grok", "antigravity", "gemini"];
 

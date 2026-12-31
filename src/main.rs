@@ -335,6 +335,9 @@ enum Command {
         /// Pin a model for --connect claude-console.
         #[arg(long, requires = "connect", conflicts_with_all = ["project", "track", "may_cost_money"])]
         anthropic_model: Option<String>,
+        /// Write the new place of this factory into its file, after you moved its folder.
+        #[arg(long, conflicts_with_all = ["off", "on", "uses", "connect", "trust", "trust_policy"])]
+        moved: bool,
     },
     /// See which workers can take work now, and why others cannot.
     Doctor {
@@ -953,6 +956,7 @@ fn app(cli: Cli) -> Result<Value> {
             may_cost_money,
             track,
             anthropic_model,
+            moved,
         } => {
             if trust.is_some() || trust_policy {
                 let file = spec::find(&path)?;
@@ -971,6 +975,14 @@ fn app(cli: Cli) -> Result<Value> {
             // Switching one off stops something, and that anybody can do.
             if !connect.is_empty() || !on.is_empty() || !uses.is_empty() {
                 inbox::by_a_person("choose the workers")?;
+            }
+            // What they start is not there, and what a new one needs would go to the old folder.
+            if !connect.is_empty() || !on.is_empty() {
+                kit::all_stay(&pool)?;
+            }
+            if moved {
+                inbox::by_a_person("write where a factory is")?;
+                return kit::settle(&path);
             }
             if let Some(model) = anthropic_model {
                 ensure!(

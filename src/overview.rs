@@ -434,6 +434,10 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         usage["status"] == "blocked",
         p.all_in && opts.refresh,
     );
+    // Then nothing can work, and none of the other steps helps.
+    let moved = crate::kit::all_stay(pool).err().map(|why| why.to_string());
+    let message = moved.as_deref().unwrap_or(message);
+    let next = moved.as_ref().map_or(next, |_| "moved");
     snapshot["next"] = json!(next);
     let passed = queue::passed(&snapshot["queue"]["jobs"], &snapshot["queue"]["counts"]);
     let passed = passed.filter(|_| matches!(next, "idle" | "listening" | "check_capacity"));

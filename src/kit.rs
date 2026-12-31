@@ -4,15 +4,16 @@
 use crate::{
     peer,
     queue::improve::newest,
-    spec::{Map, digest, read},
+    spec::{Map, Pool, digest, read},
     store::{lock, replace, save},
 };
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
+use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
     fs,
     io::{ErrorKind, IsTerminal, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 pub(crate) const SCRIPTS: [(&str, &str); 15] = [
@@ -94,8 +95,98 @@ pub(crate) fn add(dir: &Path, name: &str) -> Result<()> {
     put(dir, &script.collect::<Vec<_>>(), notes)
 }
 
+/// What else of a kit is named by its whole path, in the pool or in a mission.
+const ALSO: [&str; 2] = ["check.py", ".spool/claude-console"];
+
+/// The folder of the kit that this word names, and the same file here, where only that is there.
+fn moved(here: &Path, word: &str) -> Option<(PathBuf, PathBuf)> {
+    let path = Path::new(word);
+    if !path.is_absolute() || !matches!(path.try_exists(), Ok(false)) {
+        return None;
+    }
+    let mut names = SCRIPTS.iter().map(|(name, _)| *name).chain(ALSO);
+    let name = names.find(|name| path.ends_with(name))?;
+    let old = path.ancestors().nth(Path::new(name).components().count())?;
+    let new = here.join(name);
+    new.exists().then(|| (old.into(), new))
+}
+
+/// Refuses a command that names a script where it was before somebody moved the factory.
+pub(crate) fn stays(command: &[String]) -> Result<()> {
+    let here = crate::hands::pool().and_then(Path::parent);
+    let old = here.and_then(|here| command.iter().find_map(|word| moved(here, word)));
+    if let Some((old, _)) = old {
+        bail!(
+            "This factory was moved from {}. `spool pool --moved` writes its new place into its pool file.",
+            old.display()
+        );
+    }
+    Ok(())
+}
+
+/// The same for all that the pool starts on this computer.
+pub(crate) fn all_stay(pool: &Pool) -> Result<()> {
+    let own = pool.resources.values().filter(|r| r.host.is_none());
+    own.map(|r| &r.command)
+        .chain(pool.collectors.values().map(|c| &c.command))
+        .try_for_each(|command| stays(command))
+}
+
+/// The commands of a pool or a mission that start something on this computer.
+fn commands(file: &mut Value) -> Vec<&mut Value> {
+    let mut all = vec![];
+    for (key, part) in file.as_object_mut().into_iter().flatten() {
+        match (key.as_str(), part) {
+            ("resources" | "collectors", Value::Object(part)) => {
+                // Elsewhere its path is one of another computer.
+                let here = part.values_mut().filter(|entry| entry["host"].is_null());
+                all.extend(here.filter_map(|entry| entry.get_mut("command")));
+            }
+            ("verify" | "verify_files", part) => all.push(part),
+            _ => {}
+        }
+    }
+    all
+}
+
+/// Write the new place of a factory that was moved into its file, and into the mission that
+/// came with it. Nothing else in them changes.
+pub(crate) fn settle(path: &Path) -> Result<Value> {
+    let here = path.parent().context("no folder")?;
+    let (mut from, mut files) = (BTreeSet::new(), vec![]);
+    for file in [path.to_owned(), here.join("mission.json")] {
+        let Ok(old) = read::<Value>(&file) else {
+            continue;
+        };
+        let mut new = old.clone();
+        for words in commands(&mut new) {
+            for word in words.as_array_mut().into_iter().flatten() {
+                if let Some((old, new)) = word.as_str().and_then(|word| moved(here, word)) {
+                    *word = json!(new.to_str().context("expected a UTF-8 path")?);
+                    from.insert(old.display().to_string());
+                }
+            }
+        }
+        if new != old {
+            files.push((file, new));
+        }
+    }
+    for (file, new) in &files {
+        save(file, new)?;
+    }
+    let summary = match files.is_empty() {
+        true => "All that this factory starts is where its pool file says. Nothing was changed.",
+        false => {
+            "The pool file names the new place of this factory now, and all else in it is as \
+             before. The app asks once about the changed file.\n\n\
+             Start a running `spool queue work` again."
+        }
+    };
+    Ok(json!({"moved_from":from,"pool":path,"summary":summary}))
+}
+
 /// How the workers of this computer are started: Python and the script in the kit.
-pub(crate) fn worker(pool: &crate::spec::Pool) -> Result<[String; 2]> {
+pub(crate) fn worker(pool: &Pool) -> Result<[String; 2]> {
     let commands = pool.resources.values().map(|r| &r.command);
     commands
         .filter(|words| words.len() > 2 && words[2].ends_with("worker.py"))
