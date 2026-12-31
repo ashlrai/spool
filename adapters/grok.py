@@ -467,7 +467,11 @@ def parse(args):
     commands = parser.add_subparsers(dest="operation", required=True)
     local = commands.add_parser("inventory", allow_abbrev=False, help="Read local CLI metadata")
     local.add_argument("--usage", action="store_true", help="Ask the CLI for its plan-level JSON")
-    commands.add_parser("cloud", allow_abbrev=False, help="Read Grok Build's cloud model list")
+    cloud_help = (
+        "Read Grok Build's cloud model list. "
+        f"If cloud reports 'missing', set {KEY} in your environment."
+    )
+    commands.add_parser("cloud", allow_abbrev=False, help=cloud_help, description=cloud_help)
     return parser.parse_args(args)
 
 
