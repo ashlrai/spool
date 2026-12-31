@@ -169,9 +169,84 @@ fn ids() -> Result<Ids> {
     }
 }
 
+/// What the state folder says of itself. The home folder keeps the ID and the lease of a factory
+/// under a hash of that folder, so this leads to them after somebody renamed or moved it. Nothing
+/// here opens anything: the tokens stay in the home folder.
+#[derive(Default, Deserialize, Serialize)]
+struct Place {
+    folder: PathBuf,
+    /// What the site or a lease calls this factory.
+    names: BTreeSet<String>,
+}
+
+impl Place {
+    fn load(state: &Path) -> Self {
+        let raw = fs::read(state.join("place.json")).unwrap_or_default();
+        serde_json::from_slice(&raw).unwrap_or_default()
+    }
+
+    /// Without it only a later move goes unnoticed, so nothing fails with it. A folder that is
+    /// gone stays gone, also when a service of it still asks.
+    fn save(&self, state: &Path) {
+        let _ = fs::create_dir(state);
+        let _ = save(&state.join("place.json"), self);
+    }
+}
+
+/// Notes where a factory is that is known by this name.
+fn stay(state: &Path, name: &str) {
+    let mut place = Place::load(state);
+    if place.names.insert(name.to_owned()) || place.folder != state {
+        place.folder = state.to_owned();
+        place.save(state);
+    }
+}
+
+/// A folder that somebody renamed or moved is still the same factory, and what is kept here
+/// about it comes along. A copy is another factory: what it was made from is still there.
+fn follow(state: &Path) -> Result<()> {
+    let mut place = Place::load(state);
+    let was = std::mem::replace(&mut place.folder, state.to_owned());
+    // Without a home folder nothing was kept.
+    if was.as_os_str().is_empty() || was == state || !store::home().is_ok_and(|home| home.is_dir())
+    {
+        return Ok(());
+    }
+    let there = match was.canonicalize() {
+        // It can lead here, by a link that was left behind, or because the disk takes large and
+        // small letters for the same. And another project can be there by now.
+        Ok(real) => real != state && Place::load(&real).folder == was,
+        Err(err) => err.kind() != std::io::ErrorKind::NotFound,
+    };
+    if there {
+        place.names.clear();
+    } else {
+        let _alone = store::wait(&ids_path()?.with_extension("lock"))?;
+        let (mut ids, old) = (ids()?, folder(&was));
+        // The folder can come from another computer, and this one had a factory of that path too.
+        if ids.get(&old).is_some_and(|id| place.names.contains(id)) {
+            let id = ids.remove(&old).unwrap_or_default();
+            ids.insert(folder(state), id);
+            keep_private(&ids_path()?, &ids)?;
+        }
+        let lease = Lease::kept(&was).ok().flatten();
+        if lease.is_some_and(|lease| place.names.contains(&lease.factory)) {
+            fs::rename(lease_path(&was)?, lease_path(state)?)?;
+        }
+    }
+    place.save(state);
+    Ok(())
+}
+
+fn factory_id(state: &Path) -> Result<String> {
+    let id = id_here(state)?;
+    stay(state, &id);
+    Ok(id)
+}
+
 /// Two projects on one computer have a queue each. cloud.json has room for one ID, and an older
 /// Spool reads only that, so it stays there and belongs to the folder that asked first.
-fn factory_id(state: &Path) -> Result<String> {
+fn id_here(state: &Path) -> Result<String> {
     let folder = folder(state);
     if let Some(id) = ids()?.get(&folder) {
         return Ok(id.clone());
@@ -309,6 +384,7 @@ fn without_token(mut value: Value) -> Value {
 }
 
 pub fn run(pool: &Pool, state: &Path, options: Options) -> Result<Value> {
+    follow(state)?;
     match options.action {
         Action::Standby { url, name, .. } => standby(state, url, name),
         Action::Login => login(),
@@ -571,9 +647,11 @@ impl Lease {
     /// What the variables say, or what was kept for this factory. Without either, an account
     /// that is signed in has a lease at the site.
     pub(crate) fn load(state: &Path) -> Result<Option<Self>> {
+        follow(state)?;
         let url = env::var("SPOOL_LEASE_URL").unwrap_or_default();
         let direct = !url.is_empty();
         if !direct && let Some(lease) = Self::kept(state)? {
+            stay(state, &lease.factory);
             return Ok(Some(lease));
         }
         let saved = match load() {
