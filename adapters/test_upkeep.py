@@ -889,6 +889,19 @@ class UpkeepTests(unittest.TestCase):
         self.assertEqual({row["state"] for row in rows.values()}, {"available"})
         self.assertEqual(calls, images)
 
+    def test_shared_scan_classifies_each_normalized_process_path_once(self):
+        images = [f"/usr/bin/worker-{i}" for i in range(50)] + ["grok", "GROK"]
+        keys = {u.path_key(image) for image in images}
+        scan = u.shared_scan()
+        with (
+            patch.object(u, "process_images", return_value=images),
+            patch.object(os.path, "isabs", wraps=os.path.isabs) as check,
+        ):
+            u.ensure_stopped(self.claude, self.root, scan)
+            with self.assertRaisesRegex(u.Refusal, "process_running"):
+                u.ensure_stopped(self.grok, self.root, scan)
+        self.assertCountEqual([call.args[0] for call in check.call_args_list if call.args[0] in keys], keys)
+
     def test_process_keys_normalizes_duplicate_process_images_once(self):
         images = ["/usr/bin/python3"] * 50
         calls = []

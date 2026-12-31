@@ -1131,7 +1131,12 @@ def process_images(cwd):
 
 def process_keys(cwd):
     unique = dict.fromkeys(image.strip() for image in process_images(cwd))
-    return tuple(dict.fromkeys(path_key(image) for image in unique))
+    keys = {}
+    for image in unique:
+        norm = path_key(image)
+        if norm not in keys:
+            keys[norm] = os.path.isabs(norm)
+    return keys
 
 
 def shared_scan():
@@ -1187,10 +1192,10 @@ def ensure_stopped(install, cwd, scan=None):
     aliases = {path_key(alias) for alias in aliases}
     images = (scan or process_keys)(cwd)
     require(images, "process_state_unavailable")
-    for norm in images:
+    for norm, absolute in images.items():
         # When only a process title is available, err on the side of waiting.
         # A complete path outside these roots belongs to a separate install.
-        if os.path.isabs(norm):
+        if absolute:
             busy = norm in exact or norm.startswith(prefixes)
         else:
             busy = norm.rsplit(sep, 1)[-1] in aliases
