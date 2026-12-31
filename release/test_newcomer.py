@@ -484,6 +484,17 @@ class IssueTests(unittest.TestCase):
         self.assertEqual(read, ["issues/5/comments?per_page=100"])
         self.assertEqual(sent, ["issues/5/comments"])
 
+    def test_comments_before_the_newest_state_on_a_page_are_not_decoded(self):
+        old = "<!-- newcomer {} -->"
+        newest = newcomer.describe({FEDORA: {"demo": "no Python"}}, LINK)
+        bodies = [old] * 98 + [newest, "Someone looks into it."]
+        issue = {"number": 3, "body": old, "comments": len(bodies)}
+        page = "".join(json.dumps({"body": body}) + "\n" for body in bodies)
+        with patch.object(newcomer, "github", return_value=page), \
+                patch.object(newcomer.json, "loads", wraps=json.loads) as counted:
+            self.assertEqual(newcomer.thread(issue), [old, newest])
+        self.assertEqual(counted.call_count, 2)
+
     def test_comment_pages_are_read_backward_until_the_newest_state(self):
         rows = results(Fedora={"demo": "no Python"})
         comment = newcomer.describe(newcomer.trouble(rows), LINK)

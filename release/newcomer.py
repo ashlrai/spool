@@ -343,10 +343,14 @@ def github(route, *options, **more):
 
 def written(route, paginate=True):
     """What this workflow wrote there, oldest first. Anyone can copy its words, nobody its name."""
+    return [json.loads(row) for row in written_lines(route, paginate)]
+
+
+def written_lines(route, paginate):
     options = ("--paginate",) if paginate else ()
     text = github(f"{route}per_page=100", *options, "--jq", AUTHORED)
     # Not splitlines, because JSON may hold other line breaks, like U+2028, as they are.
-    return [json.loads(row) for row in text.split("\n") if row]
+    return [row for row in text.split("\n") if row]
 
 
 def thread(row):
@@ -355,7 +359,8 @@ def thread(row):
     if total is None:
         return [row["body"], *(c["body"] for c in written(f"issues/{number}/comments?"))]
     for page in range((total + 99) // 100, 0, -1):
-        for comment in reversed(written(f"issues/{number}/comments?page={page}&", paginate=False)): 
+        lines = written_lines(f"issues/{number}/comments?page={page}&", paginate=False)
+        for comment in map(json.loads, reversed(lines)):
             if STATE.search(comment["body"]):
                 return [row["body"], comment["body"]]
     return [row["body"]]
