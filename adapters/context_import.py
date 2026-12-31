@@ -407,9 +407,8 @@ def check_selection(args):
         require(args.project is None or (isinstance(args.project, str) and REFERENCE.fullmatch(args.project)),
                 "project_mismatch")
     else:
-        require(args.conversation is None, "remove_conversation_flag_for_non_chatgpt_source")
-        require(args.project is None, "remove_project_flag_for_non_chatgpt_source")
-        require(args.message is None, "remove_message_flag_for_non_chatgpt_source")
+        for flag in ("conversation", "project", "message"):
+            require(getattr(args, flag) is None, f"remove_{flag}_flag_for_non_chatgpt_source")
     if args.lines is not None:
         line_bounds(args.lines)
     elif args.heading is not None:
