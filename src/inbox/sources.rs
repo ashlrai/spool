@@ -13,7 +13,7 @@ use crate::{
     sign_ins,
     store::Ledger,
     team, teammates, topology,
-    trace::long,
+    trace::{long, many},
     upkeep,
 };
 use std::{cell::OnceCell, collections::BTreeMap, time::UNIX_EPOCH};
@@ -450,13 +450,27 @@ impl<'a> See<'a> {
                 "" => format!("It is {} and has the label that you chose.", draft.place),
                 by => format!("{by} asked for it in {}.", draft.place),
             };
-            if title != whole {
-                write!(why, " All of it: “{}”", excerpt(&whole, 1000)).expect("a string");
+            let linked = draft.link.starts_with("https://");
+            // A yes is for all of the words, so whatever is not shown here is named.
+            let rest = match linked {
+                true => "Read all of it there first.",
+                false => "The job has the rest.",
+            };
+            let shown = excerpt(&whole, 1000);
+            if shown != whole {
+                let words = many(whole.split(' ').count() as u64, "word");
+                write!(why, " The beginning of {words}: “{shown}” {rest}").expect("a string");
+            } else if title != whole {
+                write!(why, " All of it: “{whole}”").expect("a string");
+            }
+            if draft.more > 0 {
+                let words = many(draft.more as u64, "word");
+                write!(why, " It also has {words} of text. {rest}").expect("a string");
             }
             let mission = draft.mission.to_str()?;
             let add = ["queue", "add", mission, "--id", &draft.id];
             let mut answers = vec![Answer::new("yes", "", &add), Answer::go("")];
-            if draft.link.starts_with("https://") {
+            if linked {
                 answers.push(Answer::open("", &draft.link, &[]));
             }
             Some(Entry {

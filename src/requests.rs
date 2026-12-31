@@ -402,6 +402,8 @@ pub(crate) struct Draft {
     pub place: String,
     pub link: String,
     pub request: String,
+    /// How many words the job gets besides these.
+    pub more: usize,
 }
 
 pub(crate) fn waiting(state: &Path) -> Vec<Draft> {
