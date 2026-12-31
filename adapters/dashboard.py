@@ -251,7 +251,7 @@ def discard_output():
                 null = duplicate
             for fd, (inheritable, _) in copies.items():
                 redirect_fd(null, fd, inheritable=inheritable)
-            with open(null, "w", closefd=False) as sink, \
+            with open(null, "w", closefd=False, errors="replace") as sink, \
                     contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
                 # The original streams may write somewhere other than descriptors 1 and 2.
                 sys.__stdout__ = sys.__stderr__ = sink

@@ -395,6 +395,28 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(errors.getvalue(), "")
         self.assertEqual(result["windows"]["main"]["remaining_bps"], 0)
 
+    def test_unencodable_page_reader_noise_never_fails_the_capture(self):
+        rows = [["This week", "100% used", "Resets Thursday 6:00 PM"]]
+
+        def capture(browser, source, account):
+            # Half of an emoji, as left behind by text cut in the middle.
+            print("page noise \ud83d")
+            print("page secret \ud83d", file=D["sys"].stderr)
+            return rows
+
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "This week=main",
+        ]
+        output = io.StringIO()
+        with mock.patch.object(D["runpy"], "run_path", return_value={"capture_dashboard": capture}), \
+                mock.patch.object(D["time"], "time", lambda: NOW), \
+                mock.patch.object(D["sys"], "argv", argv), \
+                contextlib.redirect_stdout(output):
+            D["main"]()
+        result = json.loads(output.getvalue())
+        self.assertEqual(result["windows"]["main"]["remaining_bps"], 0)
+
     def test_page_reader_file_descriptor_noise_never_reaches_output_or_log(self):
         rows = [["This week", "100% used", "Resets Thursday 6:00 PM"]]
 
