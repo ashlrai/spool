@@ -38,7 +38,9 @@ beside the remaining source.
 An area left with no files is left out, and `missing` names the first that it lacks.
 
 Before a writer is asked, the area's test command runs on the base. If it fails, no change
-can prove itself there, so the area waits and `failing` in `spool improve status` says so.
+can prove itself there, so the area waits and `failing` in `spool improve status` says so,
+with the last line that it printed. It runs in a copy of the project without the packages in
+your folder, so let the command install them, as in `["sh", "-c", "npm ci && npm test"]`.
 It is tried again on every new commit, because the repair can be in another file, and after
 you change the command. Three things do not wait:
 
@@ -175,8 +177,10 @@ runs as written.
 
 If an area's tests can run at the same time without sharing any writable
 resources outside their checkouts, set `parallel_proof_seconds` on the area.
-It gives each proof run that many seconds, from 1 to 1190. The upper limit
-leaves room for a retry and checkout setup within the one-hour job limit.
+It gives each proof run that many seconds, from 1 to 890. The upper limit
+leaves room for four runs, two with the change and two without it, and for checkout
+setup within the one-hour job limit. A loop that already ran with more, up to 1190, goes
+on with it and says so.
 With two or more allotted
 cores, the two versions run in separate checkouts. Tests that need to reuse
 one build folder still run in order unless both can use independent copies
@@ -229,9 +233,14 @@ makes one pass. A paused loop or a plan does not start repairs.
 
 A pass that takes over eight minutes gets a shorter pause, so that a new advisory
 still has its repair within the hour. From 30 minutes on that is no longer possible,
-and the loop says so. The pause is not a deadline: repairs run in sequence, and
-other loop work can delay the next check. A stopped loop picks up nothing until
-it runs again.
+and the loop says so. Then the pause is as long as the pass. The pause is not a
+deadline: repairs run in sequence, and other loop work can delay the next check. A
+stopped loop picks up nothing until it runs again.
+
+In a pass, no repair of a project starts after 25 minutes. What is left has its turn in the
+next one, before anything that was tested already, and so has a new advisory. Then come those
+that were tested the longest time ago. `spool improve status` says under `dependency_repairs`
+which project is being tested, since when, and how many repairs have not been tested yet.
 
 The standalone repair command does not need workers or run the improvement
 loop. Both commands only create local branches by default, even when the
