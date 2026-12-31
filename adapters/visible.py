@@ -52,6 +52,8 @@ _PREAMBLE = r"""
     const concealed = new Map(), invisible = new Set();
     const hidden = el => {
         if (invisible.has(el)) return true;
+        // Text under a parent already known to be faded needs no style of its own.
+        if (concealed.get(el.parentElement)) { concealed.set(el, true); return true; }
         let result = false;
         const path = [];
         for (let p = el; p; p = p.parentElement) {
