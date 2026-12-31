@@ -250,8 +250,11 @@ def limits(raw):
         raise QuotaError(NO_READING)
     if "error" in data:
         raise QuotaError("The quota service reported an error. Try again later.")
-    if code is MISSING:
-        require(success is not MISSING)
+    if code is MISSING and success is MISSING:
+        raise QuotaError(
+            "The quota response is missing both the code and success fields. "
+            "Use the full response from Z.ai."
+        )
     if success is not True and success is not MISSING:
         raise QuotaError(
             "Invalid success flag in the quota response. "

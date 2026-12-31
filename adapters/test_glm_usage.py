@@ -313,6 +313,12 @@ class GlmTests(unittest.TestCase):
                 self.invoke(data, "--summary", reason=reason)
                 self.invoke(data, "--fetch", *MAPS, reason=reason)
 
+    def test_missing_code_and_success_names_both_fields(self):
+        reason = "missing both the code and success fields"
+        self.invoke({}, reason=reason)
+        self.invoke({}, "--summary", reason=reason)
+        self.invoke({}, "--fetch", *MAPS, reason=reason)
+
     def test_error_without_code_or_success_says_to_retry(self):
         data = {"error": PRIVATE}
         reason = "service reported an error. Try again later."
