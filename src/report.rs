@@ -207,7 +207,7 @@ pub fn table(report: &Value) -> String {
         .as_object()
         .is_some_and(|c| c.values().any(|ok| *ok == false));
     let mut unread = false;
-    let mut unobserved = vec![];
+    let (mut unobserved, mut enter) = (vec![], vec![]);
     let (mut going, mut stops) = (vec![], false);
     let mut doubted = vec![];
     let mut doubted_refresh = false;
@@ -288,7 +288,9 @@ pub fn table(report: &Value) -> String {
                 Some(_) => going.push(id.as_str()),
                 None => stops = true,
             }
-            if row["reads"] != true {
+            if let Some(how) = row["enter"].as_str() {
+                enter.push(format!("{id}: {how}"));
+            } else if row["reads"] != true {
                 unobserved.push(id.as_str());
             } else if !(failed && refresh_failed) {
                 // If its own source has just failed, the reason stands below.
@@ -306,7 +308,7 @@ pub fn table(report: &Value) -> String {
     } else {
         text.push_str("\nPercentages come from providers. Units include local reservations.");
     }
-    if stops && (unread || !unobserved.is_empty()) {
+    if stops && (unread || !unobserved.is_empty() || !enter.is_empty()) {
         text.push_str("\nWindows without a current reading offer no units.");
     }
     if let [first, rest @ ..] = &going[..] {
@@ -323,6 +325,13 @@ pub fn table(report: &Value) -> String {
     }
     if unread {
         text.push_str(" Run spool usage --refresh.");
+    }
+    for how in enter {
+        write!(
+            text,
+            "\nThe page of its provider says what is left of {how}"
+        )
+        .unwrap();
     }
     if !unobserved.is_empty() {
         write!(

@@ -341,6 +341,24 @@ fn the_usage_says_why_a_credit_gives_nothing() {
 }
 
 #[test]
+fn who_has_entered_no_credit_yet_reads_how() {
+    let f = Fixture::new();
+    let how = "spool credit anthropic --left LEFT --of ALL --ends DAY";
+    let (_, said) = f.run("first");
+    let said = said.to_string();
+    assert!(said.contains(how), "{said}");
+    assert!(!said.contains("usage --refresh"), "{said}");
+    let (_, said) = f.cli(&["doctor", "--all-in"]);
+    let why = said["resources"]["api"]["why"].as_str().unwrap();
+    assert!(why.contains(how), "{why}");
+    let (_, said) = f.cli(&["usage"]);
+    assert_eq!(said["windows"]["anthropic-grant"]["enter"], how, "{said}");
+    f.enter("150", now() + 20 * DAY, &[]);
+    let (_, said) = f.cli(&["usage"]);
+    assert!(said["windows"]["anthropic-grant"]["enter"].is_null());
+}
+
+#[test]
 fn what_cannot_be_a_credit_is_refused() {
     let f = Fixture::new();
     let later = (now() + DAY).to_string();
@@ -507,6 +525,10 @@ fn a_credit_that_gave_its_share_gets_no_job_of_a_queue_and_no_second_try() {
     let mut mission: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
     mission["attempts"] = json!(2);
     fs::write(&file, mission.to_string()).unwrap();
+    // The doctor says the same as the queue.
+    let (_, said) = f.cli(&["doctor", "--all-in"]);
+    let why = said["resources"]["api"]["why"].as_str().unwrap();
+    assert!(why.contains("gave its share for today"), "{why}");
     // The plan has one call and gets it wrong. Only the credit could try again.
     fs::write(f.0.path().join("wrong"), "").unwrap();
     let (fine, said) = f.run("twice");

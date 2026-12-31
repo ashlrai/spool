@@ -69,6 +69,7 @@ test("resolve symlinked kits, including mixed argument failures, with a local SD
   writeFileSync(join(sdk, "read.mjs"), `
     export function query({prompt, options}) {
       if (options.persistSession || options.tools.length) throw new Error();
+      if (options.env.CLAUDE_CONFIG_DIR !== process.env.CLAUDE_CONFIG_DIR) throw new Error();
       return {
         async supportedCommands() { return ${JSON.stringify([builtin])} },
         async *[Symbol.asyncIterator]() { await prompt.next(); yield* ${JSON.stringify(events())} },
@@ -85,6 +86,10 @@ test("resolve symlinked kits, including mixed argument failures, with a local SD
   });
   const sample = run("--fable");
   assert.equal(sample.status, 0, sample.stderr);
+  // The settings folder of a second account comes along, if the pool names one.
+  env.CLAUDE_CONFIG_DIR = join(root, "second");
+  assert.equal(run("--fable").status, 0);
+  delete env.CLAUDE_CONFIG_DIR;
   assert.equal(JSON.parse(sample.stdout).windows.fable.remaining_bps, 9000);
   for (const invalid of [run("--fable", "--fable"), run("--usage")]) {
     assert.equal(invalid.status, 1);

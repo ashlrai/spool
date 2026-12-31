@@ -43,6 +43,9 @@ SEARCH = tuple(dict.fromkeys(p for p in map(Path, SEARCH)
 SEARCH = tuple(dict.fromkeys(Path(p) for p in map(os.path.realpath, SEARCH)
                              if os.pathsep not in p and (not WINDOWS or re.match(r"[A-Za-z]:[\\/]", p))))
 PATH_LISTINGS = local()
+# Spool puts the further accounts of a tool in front of this: the name of each, with its
+# tool and the variables of its settings folder.
+ACCOUNTS = globals().get("ACCOUNTS", {})
 
 
 class Unavailable(Exception):
@@ -203,6 +206,11 @@ def environment(folder, status):
     elif status:
         user = getattr(PATH_LISTINGS, "user", posix_user)()
         env.update(USER=user, LOGNAME=user)
+    if status:
+        for name, given in getattr(PATH_LISTINGS, "account", {}).items():
+            path = Path(given).expanduser()
+            require(path.is_absolute())
+            env[name] = str(path)
     return env
 
 
@@ -388,7 +396,7 @@ def advertised(text, usage, name):
     ))
 
 
-def inspect(tool, deadline):
+def inspect(tool, deadline, organization=False):
     exe = executable(tool)
     if exe is None:
         return result("missing", "missing")
@@ -420,25 +428,33 @@ def inspect(tool, deadline):
             usage = " ".join((tool, *group))
             if not advertised(command(*group, "--help")[1], usage, name):
                 return result(evidence="unsupported")
-        return {**classify(tool, *command(*args)), "version": matched.group(1)}
+        code, text = command(*args)
+        said = classify(tool, code, text)
+        # A plan is no organization.
+        if organization and code == 0 and json.loads(text).get("authMethod") == "claude.ai":
+            said = result("signed_out", "status")
+        return {**said, "version": matched.group(1)}
 
 
 def observe(names=COMMANDS):
     end = time.monotonic() + DEADLINE
     names = tuple(dict.fromkeys(names))
-    entries = path_listings(names)
+    entries = path_listings(tuple(dict.fromkeys([*names, *(a["tool"] for a in ACCOUNTS.values())])))
     user = cached(posix_user)
 
     def probe(name):
         PATH_LISTINGS.current = entries
         PATH_LISTINGS.user = user
+        account = ACCOUNTS.get(name)
+        PATH_LISTINGS.account = account["env"] if account else {}
         try:
-            return inspect(name, end)
+            return inspect(account["tool"], end, account["organization"]) if account else inspect(name, end)
         finally:
             del PATH_LISTINGS.current
             del PATH_LISTINGS.user
+            del PATH_LISTINGS.account
 
-    probes = {name: background(probe, name) for name in names}
+    probes = {name: background(probe, name) for name in (*names, *ACCOUNTS)}
     providers = {}
     for name, probe in probes.items():
         try:

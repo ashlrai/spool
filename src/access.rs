@@ -3,7 +3,7 @@
 use crate::{
     agents,
     fleet::{self, LOCAL, Scope, Snapshot},
-    integrations,
+    integrations, sign_ins,
     spec::{Map, Pool, hash, unique_map},
     store::{held, lock, now, save},
 };
@@ -126,7 +126,23 @@ fn refresh_host(
     let programs: Vec<_> = agents::programs()
         .map(|(_, name)| name.to_owned())
         .collect();
-    let row = fleet::invoke_script::<Access>(pool, host, SCRIPT, &programs, 25_000)?;
+    // Text and lists look the same in JSON and in Python.
+    let further: Map<_> = sign_ins::accounts(pool, host)
+        .into_iter()
+        .filter_map(|(name, account)| {
+            let console = account.tool != "claude" && account.tool.starts_with("claude");
+            let tool = if console { "claude" } else { &account.tool };
+            let said = json!({"tool":tool,"env":account.env?,"organization":console});
+            Some((name, said))
+        })
+        .collect();
+    let mut script = Vec::new();
+    if !further.is_empty() {
+        let text = json!(further).to_string();
+        script.extend(format!("import json\nACCOUNTS = json.loads({})\n", json!(text)).bytes());
+    }
+    script.extend(SCRIPT);
+    let row = fleet::invoke_script::<Access>(pool, host, &script, &programs, 25_000)?;
     let cache_error = match row.store_at(path) {
         Ok(()) => None,
         Err(error) => {
@@ -208,6 +224,10 @@ fn scan_with_hash(
             continue;
         }
         if let ("cli", Some(id)) = integrations::adapter(w, &pool.groups[&w.group].billing) {
+            // What its tool says of the first account is not so of this one.
+            if sign_ins::kept(pool, worker).is_some_and(|(_, name)| name != id) {
+                continue;
+            }
             by_host
                 .entry(host)
                 .or_default()
@@ -343,6 +363,15 @@ fn scan_with_hash(
                 .unwrap_or_else(|| json!({"state":"unknown","evidence":"unavailable"}));
             info["workers"] = json!(workers);
             out["providers"][id] = info;
+        }
+        for (name, account) in sign_ins::accounts(pool, host) {
+            let said = view.as_ref().and_then(|v| v.providers.get(&name));
+            let mut info = said.map_or_else(
+                || json!({"state":"unknown","evidence":"unavailable"}),
+                |row| json!(row),
+            );
+            info["workers"] = json!(account.workers);
+            out["accounts"][name] = info;
         }
         out
     })

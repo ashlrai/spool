@@ -83,9 +83,13 @@ pub struct Observation {
     models: Map<Offer>,
     #[serde(skip)]
     recovery: bool,
-    /// The program that is not on this computer, so that nobody could be asked.
+    /// The program that is not on this computer, or the variable that has no value here, so
+    /// that nobody could be asked.
     #[serde(skip)]
     missing: Option<String>,
+    /// The command that opens its sign-in.
+    #[serde(skip)]
+    sign_in: Option<String>,
     /// The computer it was asked on, if that is another one.
     #[serde(skip)]
     host: Option<String>,
@@ -104,6 +108,7 @@ impl Observation {
             models: Map::new(),
             recovery: false,
             missing: None,
+            sign_in: None,
             host: None,
             away: false,
         }
@@ -123,6 +128,12 @@ impl Observation {
                 .is_some_and(|target| target.kind == hosted),
             ..Self::unknown("probe_failed")
         };
+        if let Some(variable) = transport::unnamed_account(&r.env) {
+            result.missing = Some(variable.clone());
+            result.state = "unavailable".into();
+            result.evidence = "settings_missing".into();
+            return result;
+        }
         // Some workers can't use apps. Better to learn that before a task.
         let hands = crate::hands::offer(pool, id, "probe").unwrap_or_default();
         let Ok(out) = transport::worker(r, None, None, hands) else {
@@ -182,6 +193,9 @@ impl Observation {
         }
         result.state = reply.state;
         result.evidence = reply.evidence;
+        if result.evidence == "signed_out" {
+            result.sign_in = sign_ins::opened_by(pool, id);
+        }
         let plain = |offer: Offer| offer.shown(|text| crate::trace::shown(text, &[]));
         let models = reply.models.into_iter();
         result.models = models.map(|(id, offer)| (id, plain(offer))).collect();
@@ -236,6 +250,7 @@ impl Observation {
             "server_unreachable" => ". Start its server.",
             "model_missing" => ". Load its model, for Ollama with ollama pull.",
             "cli_missing" => ". Install its program, or put it on PATH.",
+            "signed_out" if self.sign_in.is_some() => "",
             "signed_out" => ". Sign in to its program.",
             "sandbox_missing" => {
                 ". Its sandbox needs bubblewrap and socat. On Debian and Ubuntu: \
@@ -251,6 +266,7 @@ impl Observation {
                 ". This page names its keys and settings: \
                  https://github.com/ashlrai/spool/blob/main/docs/hosted.md"
             }
+            "settings_missing" if self.missing.is_some() => "",
             "settings_missing" => {
                 ". This page names its keys and settings: \
                  https://github.com/ashlrai/spool/blob/main/docs/providers.md"
@@ -263,6 +279,14 @@ impl Observation {
                  `spool peer --host {host} --check` whether its worker is there."
             ),
             (Some(host), "invalid_probe") => format!(". {}", transport::hidden(host)),
+            (_, "signed_out") => match self.sign_in.as_deref() {
+                Some(command) => format!(". Sign in with `{command}`."),
+                None => String::new(),
+            },
+            (_, "settings_missing") => match self.missing.as_deref() {
+                Some(variable) => format!(". {}", transport::name_account(variable)),
+                None => String::new(),
+            },
             _ => match self.missing.as_deref() {
                 Some(python) if python == transport::PYTHON => {
                     ". It starts with Python 3.9 or newer, which is not on PATH. Install that"
@@ -294,11 +318,11 @@ fn keep_lists(pool: &Pool, state: &Path, reports: &Map<Observation>) -> Result<(
     let mut news: Vec<_> = reports
         .iter()
         .filter(|(_, seen)| !seen.models.is_empty())
-        .filter_map(|(id, seen)| Some((name::tool(&pool.resources[id])?, &seen.models)))
+        .filter_map(|(id, seen)| Some((name::list(&pool.resources[id])?, &seen.models)))
         .collect();
     if !news.is_empty() {
         let known = Ledger::load(state)?.listed;
-        news.retain(|(tool, models)| known.get(*tool).is_none_or(|old| old.models != **models));
+        news.retain(|(tool, models)| known.get(tool).is_none_or(|old| old.models != **models));
     }
     if news.is_empty() {
         return Ok(());
@@ -306,7 +330,7 @@ fn keep_lists(pool: &Pool, state: &Path, reports: &Map<Observation>) -> Result<(
     change(state, |l| {
         for (tool, models) in news {
             let models = models.clone();
-            l.listed.insert(tool.into(), Listed { at: now(), models });
+            l.listed.insert(tool, Listed { at: now(), models });
         }
         Ok(())
     })
@@ -490,7 +514,11 @@ pub fn doctor(pool: &Pool, state: &Path, permissions: &Permissions) -> Result<Va
             })
     });
     let reports = inspect(pool, state, permissions, ids);
-    let ledger = Ledger::load(state)?;
+    let mut ledger = Ledger::load(state)?;
+    if permissions.all_in {
+        // A shift with these permissions keeps back what an account gave for today.
+        ledger.given = crate::leftover::standing(pool, state, &ledger, now()).given;
+    }
     let mut report = diagnose(pool, permissions, &reports, &ledger, now())?;
     let sessions = sign_ins::sessions(pool, &ledger, now());
     if !sessions.is_empty() {
@@ -557,7 +585,11 @@ pub(crate) fn diagnose(
         };
         // The next call may try whether the tool is right. Until then nobody counts on it.
         let out = || out.contains(id).then(|| sign_ins::missing(pool, id));
-        let blocked = why(false).or_else(out);
+        let how = |why: String| match why == format!("nobody is signed in for {id}") {
+            true => sign_ins::missing(pool, id),
+            false => why,
+        };
+        let blocked = why(false).map(how).or_else(out);
         let leads = blocked.as_ref().and_then(|_| why(true).or_else(out));
         let said = blocked
             .as_ref()

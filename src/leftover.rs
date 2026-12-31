@@ -887,7 +887,7 @@ pub(crate) struct Standing {
     /// taking all.
     pub(crate) given: BTreeSet<String>,
     pub(crate) unused: BTreeMap<String, u64>,
-    /// Those of `early` that have less than a tenth left.
+    /// Those of `early` that have less than a tenth left, and something.
     pub(crate) last: BTreeSet<String>,
     /// Limits whose time begins with the first request, and there was none yet.
     pub(crate) unbegun: BTreeSet<String>,
@@ -902,7 +902,8 @@ pub(crate) fn standing(pool: &Pool, state: &Path, ledger: &Ledger, at: u64) -> S
             .chain(pool.groups[*id].windows.first()?)
             .first()
             .copied()?;
-        Some(view.all[longest].last()?.left_bps < FULL / 10)
+        let left = view.all[longest].last()?.left_bps;
+        Some(left > 0 && left < FULL / 10)
     };
     Standing {
         last: early

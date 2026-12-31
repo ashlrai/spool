@@ -68,6 +68,33 @@ A call that already runs finishes. The [leader](lead.md#who-answers) may still a
 A session on the computers of Claude, Codex, Devin or Grok is [connected with one command
 too](hosted.md#sessions-in-the-cloud).
 
+### A second plan of one maker
+
+A tool keeps its sign-in in a settings folder. A second plan needs a folder of its own, and
+the tool finds it by a variable: `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `GROK_HOME`. Sign in
+there once:
+
+```sh
+CODEX_HOME=~/.codex-work codex login
+```
+
+Then copy the worker, its action, its group, its windows and its collector in `pool.json`, and
+give the copies names of their own, such as `codex-2`. Both commands get the folder in front,
+as a full path:
+
+```json
+{"command": ["env", "CODEX_HOME=/home/you/.codex-work", "python3", "-I", "worker.py", "codex", "--allow-remote"]}
+```
+
+You can also write `"CODEX_HOME"` into the `env` of both and set it where Spool runs. Where it is
+not set, that worker gets no job, since the tool would take your first plan.
+
+Each plan has its own limits, its own models and its own sign-in. `spool access --sign-in codex-2`
+opens the sign-in of the second one. On Windows only the way with `env` in the pool works.
+
+If you give an account or a worker another name in the file, choose again how much Spool may
+use of it. The inbox reminds you.
+
 ## See who is signed in
 
 ```sh

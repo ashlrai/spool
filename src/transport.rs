@@ -304,6 +304,25 @@ pub(crate) fn holder(argv: &[String], pass_env: &[String]) -> Result<Command> {
     command(argv, &std::env::temp_dir(), pass_env)
 }
 
+/// Each names the settings folder of a tool, with the sign-in in it. A pool names one for a
+/// second account of that tool.
+const FOLDERS: [&str; 3] = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "GROK_HOME"];
+
+/// The variable that says which account is meant, if it has no value here. Without it the tool
+/// would take the first account.
+pub(crate) fn unnamed_account(env: &[String]) -> Option<&String> {
+    let names = env.iter().filter(|name| FOLDERS.contains(&name.as_str()));
+    names.into_iter().find(|name| !crate::vault::has(name))
+}
+
+/// What a person can do about that.
+pub(crate) fn name_account(variable: &str) -> String {
+    format!(
+        "`{variable}` is not set where Spool runs, and without it this would be your first \
+         account. Set it there, or put `env {variable}=FOLDER` in front of its command in pool.json"
+    )
+}
+
 /// A probe shares the exact route with dispatch. No mission bytes are
 /// accessible through this variant and its output limit is independent. A call
 /// can keep the worker's steps in a file, and beside it the group that works
@@ -315,6 +334,9 @@ pub fn worker(
     ear: Option<crate::trace::Ear>,
     hands: Option<String>,
 ) -> Result<Output> {
+    if let Some(variable) = unnamed_account(&r.env) {
+        anyhow::bail!(name_account(variable));
+    }
     let mut argv = vec![];
     let mut env = r.env.clone();
     if let Some(alias) = &r.host {

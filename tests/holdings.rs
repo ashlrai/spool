@@ -321,3 +321,53 @@ fn an_organization_is_no_computer_without_a_bill() {
         assert_eq!(account["cost"], "What a job costs is not known yet.");
     }
 }
+
+/// Two plans of one maker can have other models.
+#[cfg(unix)]
+#[test]
+fn each_plan_offers_the_models_that_its_own_tool_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let source = "import json, os, sys, time\n\
+        own = os.environ.get('CODEX_HOME', '')\n\
+        models = ['gpt-7-codex'] if own == '/second' else ['gpt-6-codex']\n\
+        offer = lambda id: dict(model=id, effort='low', efforts=['low'])\n\
+        listed = dict({id: offer(id) for id in models}, default=offer(models[0]))\n\
+        window = dict(remaining_bps=9000, reset_at=int(time.time()) + 9999)\n\
+        print(json.dumps(dict(version=1, observed_at=int(time.time()), windows={sys.argv[1]: window},\n\
+                              models=dict(codex=listed))))\n";
+    let file = root.join("source.py");
+    fs::write(&file, source).unwrap();
+    let file = file.to_str().unwrap();
+    let mut pool = pool();
+    for (name, folder) in [("codex", None), ("codex-2", Some("CODEX_HOME=/second"))] {
+        let week = format!("{name}-week");
+        let start = folder.map_or(vec![], |folder| vec!["env", folder]);
+        let of = |words: &[&str]| json!([&start[..], &["python3"], words].concat());
+        pool["windows"][&week] = pool["windows"]["claude-week"].clone();
+        pool["groups"][name] =
+            json!({"billing":"subscription","slots":1,"limit":100,"windows":[week]});
+        pool["resources"][name] = json!({"group":name,"units":1,"context_bytes":4096,
+            "command":of(&["worker.py", "codex"])});
+        pool["actions"][name] = json!({"writer":name});
+        pool["collectors"][name] = json!({"command":of(&[file, &week]),"windows":[week]});
+    }
+    fs::write(root.join("pool.json"), pool.to_string()).unwrap();
+    // Whichever was read last says nothing about the other one.
+    for last in ["codex", "codex-2"] {
+        for name in ["codex", "codex-2", last] {
+            let args = ["usage", "--refresh", "--collector", name];
+            spool(root, &args, &Value::Null).unwrap();
+        }
+        let said = spool(root, &["models"], &Value::Null).unwrap();
+        let rows = said["offered"].as_array().unwrap().iter();
+        let mut rows: Vec<_> = rows
+            .filter(|row| row["account"] != "claude")
+            .map(|row| (&row["account"], &row["model"]))
+            .collect();
+        rows.sort_by_key(|row| row.0.to_string());
+        let of = |name: &str, model: &str| (json!(name), json!(model));
+        let (one, two) = (of("codex", "GPT-6-Codex"), of("codex-2", "GPT-7-Codex"));
+        assert_eq!(rows, [(&one.0, &one.1), (&two.0, &two.1)], "{said}");
+    }
+}

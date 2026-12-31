@@ -48,6 +48,25 @@ mod integrations {
 #[path = "../src/access.rs"]
 mod access;
 
+/// Nobody has a further account of a tool here.
+mod sign_ins {
+    use crate::spec::{Map, Pool};
+
+    pub struct Account {
+        pub tool: String,
+        pub env: Option<Map<String>>,
+        pub workers: Vec<String>,
+    }
+
+    pub fn accounts(_: &Pool, _: &str) -> Map<Account> {
+        Map::new()
+    }
+
+    pub fn kept<'a>(_: &'a Pool, _: &str) -> Option<(&'a str, String)> {
+        None
+    }
+}
+
 mod agents {
     pub fn programs() -> impl Iterator<Item = (&'static str, &'static str)> {
         [("claude", "claude"), ("devin", "devin")].into_iter()

@@ -1,6 +1,7 @@
 //! Read-only commands translate a provider's public usage signal to a small
 //! allowlisted envelope. They never receive the mission, ledger, or other meters.
 use crate::{
+    credit,
     models::name,
     quota::{self, Reading, Window},
     spec::*,
@@ -129,6 +130,10 @@ fn no_number(bytes: &[u8]) -> Option<&'static str> {
 /// read, and knows what its source said about that.
 pub(crate) fn plain(pool: &Pool, ledger: &Ledger, why: &str) -> String {
     if let Some(window) = why.strip_prefix("missing observation for ") {
+        if credit::by_hand(pool, window) {
+            let how = credit::enter(window);
+            return format!("nobody has entered what is left of its credit. {how}");
+        }
         return format!("nobody has read yet how much is left of {window}");
     }
     let Some(window) = why.strip_prefix("collector unavailable for ") else {
@@ -811,6 +816,10 @@ pub(crate) fn snapshot(
     for (id, row) in report["windows"].as_object_mut().into_iter().flatten() {
         // Whether Spool reads it, or waits until another program does.
         row["reads"] = json!(reads.contains(id.as_str()));
+        let unread = |why: &str| why.starts_with("missing observation");
+        if row["error"].as_str().is_some_and(unread) && credit::by_hand(pool, id) {
+            row["enter"] = json!(credit::enter(id));
+        }
     }
     if !failed.is_empty() {
         report["failed"] = json!(failed);

@@ -60,6 +60,7 @@ pub(super) fn all(pool: &Pool, state: &Path, book: &Book, data: &Value) -> Vec<E
         See::computers,
         See::sign_ins,
         See::outgrown_tools,
+        See::strays,
         See::credits,
         See::page,
         See::endings,
@@ -108,7 +109,7 @@ fn on(host: &str) -> String {
 }
 
 /// A person signs in in a terminal, which Spool opens where it can.
-fn sign_in(tool: &str, host: &str, done: String) -> Answer {
+fn sign_in(tool: &str, kept: &str, host: &str, done: String) -> Answer {
     if !sign_ins::opens(tool) {
         return Answer::open(
             "Sign in",
@@ -116,7 +117,7 @@ fn sign_in(tool: &str, host: &str, done: String) -> Answer {
             &["access", "--refresh", "--host", host],
         );
     }
-    let run = ["access", "--sign-in", tool, "--host", host];
+    let run = ["access", "--sign-in", sign_ins::word(kept), "--host", host];
     let doing = "Sign in in the window that opened. Spool goes on when you are done.";
     let press = Answer::new(SIGN_IN, "Sign in", &run).slow(doing, done);
     if sign_ins::by_code(tool) {
@@ -897,7 +898,8 @@ impl<'a> See<'a> {
                 )
             };
             let mut answers = Vec::from_iter(
-                (key.is_none() && !tool.is_empty()).then(|| sign_in(tool, host, done.clone())),
+                (key.is_none() && !tool.is_empty())
+                    .then(|| sign_in(tool, &kept, host, done.clone())),
             );
             if let Some(key) = replacement {
                 answers.push(Answer::open(
@@ -929,7 +931,9 @@ impl<'a> See<'a> {
                 )
             }
         };
-        let ended = out.keys().map(|(host, tool, _)| (*host, *tool)).collect();
+        let ended = out.keys();
+        let ended = ended.map(|(host, tool, kept)| (*host, *tool, kept.clone()));
+        let ended = ended.collect();
         let soon = self.sign_ins_that_end(&ended);
         out.into_iter().map(entry).chain(soon).collect()
     }
@@ -984,16 +988,19 @@ impl<'a> See<'a> {
     }
 
     /// Those that nobody has to renew yet, once, and early enough that no job waits.
-    fn sign_ins_that_end(&self, ended: &BTreeSet<(&str, &str)>) -> Vec<Entry> {
+    fn sign_ins_that_end(&self, ended: &BTreeSet<(&str, &str, String)>) -> Vec<Entry> {
         let ids = self.pool.resources.keys();
         let used = ids.filter(|id| self.data["workers"][id]["off"] == false);
-        let places = used.filter_map(|id| sign_ins::place(self.pool, id));
-        let entry = |(host, tool)| {
-            let ends = access::ends_at(self.pool, self.state, host, tool)?;
-            if ended.contains(&(host, tool)) || ends > self.at + WEEK {
+        let places = used.filter_map(|id| {
+            let (host, tool) = sign_ins::place(self.pool, id)?;
+            Some((host, tool, sign_ins::kept(self.pool, id)?.1))
+        });
+        let entry = |(host, tool, kept): (&str, &str, String)| {
+            let ends = access::ends_at(self.pool, self.state, host, &kept)?;
+            if ends > self.at + WEEK {
                 return None;
             }
-            let (name, place) = (topology::title(tool), on(host));
+            let (name, place) = (sign_ins::title(&kept), on(host));
             let when = match ends.saturating_sub(self.at) {
                 0 => "at any moment".into(),
                 left => format!("in {}", countdown(left)),
@@ -1002,19 +1009,46 @@ impl<'a> See<'a> {
             Some(Entry {
                 case: "signin.soon",
                 due: Some(ends),
-                answers: vec![sign_in(tool, host, done), Answer::go("Later")],
+                answers: vec![sign_in(tool, &kept, host, done), Answer::go("Later")],
                 provider: Some(tool.into()),
                 host: Some(host.into()),
                 ..Entry::new(
                     "signin",
-                    &format!("{tool}-{host}-{ends}"),
+                    &format!("{}-{host}-{ends}", kept.replace(':', "-")),
                     format!("Sign in to {name} on {place} again."),
                     format!("The sign-in there can end {when}. Then its agents could not work."),
                 )
             })
         };
         let places: BTreeSet<_> = places.collect();
-        places.into_iter().filter_map(entry).collect()
+        places
+            .difference(ended)
+            .cloned()
+            .filter_map(entry)
+            .collect()
+    }
+
+    /// A choice for an account or a worker that has another name now. It was made to keep
+    /// something from Spool, so whoever made it has to hear that it does so no longer.
+    fn strays(&self) -> Vec<Entry> {
+        let ledger = Ledger::load(self.state).unwrap_or_default();
+        let entry = |strays: String| Entry {
+            answers: vec![
+                Answer::open("Choose again", "factory", &["pool"]),
+                Answer::go("That is fine"),
+            ],
+            ..Entry::new(
+                "strays",
+                &crate::spec::digest(strays.as_bytes())[..12],
+                "What you chose counts for nobody now.",
+                format!(
+                    "You chose this for names that are no longer in the pool: {strays}. \
+                     Choose it again for the names they have now."
+                ),
+            )
+        };
+        let strays = ledger.strays(self.pool, self.at);
+        strays.into_iter().map(entry).collect()
     }
 
     /// A monthly credit that is over asks for the next one, once a day.
