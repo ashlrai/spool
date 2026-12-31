@@ -274,6 +274,7 @@ impl Task {
             r.input_limit() >= bytes
                 && health::authorize(pool, permissions, key).is_ok()
                 && (!permissions.live || r.probe)
+                && (!pool.groups[&r.group].shared || m.shareable())
         };
         let mut actions = Vec::new();
         let budget = u64::from(m.budget);
