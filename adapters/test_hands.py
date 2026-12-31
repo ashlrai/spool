@@ -483,9 +483,11 @@ for result in (dict(protocolVersion=1), dict(sessionId="s"), dict(stopReason="en
     print(json.dumps(dict(jsonrpc="2.0", id=request["id"], result=result)), flush=True)
 """
         for trace in ("0", "1"):
-            with self.subTest(trace):
-                code, reply = self.work("pass", "acp", options=("--", sys.executable, "-c", agent), env={"LC_SPOOL_TRACE": trace})
-                self.assertEqual((code, reply.get("tokens")), (0, 7), reply)
+            for stop in ("end_turn", "max_tokens"):
+                with self.subTest(trace=trace, stop=stop):
+                    options = ("--", sys.executable, "-c", agent.replace("end_turn", stop))
+                    code, reply = self.work("pass", "acp", options=options, env={"LC_SPOOL_TRACE": trace})
+                    self.assertEqual((code, reply.get("edits"), reply.get("tokens")), (0, {"new.py": "x"}, 7), reply)
 
     def test_the_trace_skips_json_decoding_on_plain_progress_lines(self):
         event = dict(type="turn.completed", usage=dict(input_tokens=5, output_tokens=2))
