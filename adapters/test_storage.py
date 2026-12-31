@@ -1642,6 +1642,24 @@ sys.stdin.read()"""
         self.assertEqual(len(rows), 8)
         self.assertEqual(calls, 0)
 
+    def test_a_model_is_not_weighed_through_a_junction(self):
+        model = self.root / "model"
+        own = self.file(model / "own")
+        self.file(model / "away/other")
+        lstat, away = os.lstat, str(model / "away")
+
+        def joined(path, *args, **more):
+            info = lstat(path, *args, **more)
+            if str(path) != away:
+                return info
+            info = {name: getattr(info, name) for name in dir(info) if name.startswith("st_")}
+            return storage.argparse.Namespace(**{**info, "st_file_attributes": 0x400})
+
+        with patch.object(storage.os, "lstat", joined):
+            size = storage.weigh(str(model))
+        info = lstat(own)
+        self.assertEqual(size, info.st_size if storage.WINDOWS else info.st_blocks * 512)
+
     def test_a_keeper_that_changed_hides_no_other(self):
         self.file(self.home / ".ollama/models/manifests/registry.ollama.ai/library/m/latest", b"no list")
         self.file(self.home / ".lmstudio/models/maker/Chat-4bit/model.safetensors")

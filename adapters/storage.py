@@ -301,10 +301,17 @@ def clear(top):
     os.rmdir(top)
 
 
+def junction(path):
+    """Whether a folder leads elsewhere on Windows, where os.walk does not take that for a link."""
+    with contextlib.suppress(OSError):
+        return getattr(os.lstat(path), "st_file_attributes", 0) & 0x400
+
+
 def weigh(path):
     """Bytes in a folder. What a link in it leads to counts where it lies."""
     size = 0
-    for top, _, names in os.walk(path):
+    for top, inner, names in os.walk(path):
+        inner[:] = [name for name in inner if not junction(os.path.join(top, name))]
         for name in names:
             try:
                 info = os.lstat(os.path.join(top, name))
