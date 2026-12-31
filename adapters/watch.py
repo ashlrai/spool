@@ -179,6 +179,7 @@ class Pins:
             (key, self.files[key]) for key in keys
         ]
         checked_files = {}
+        rehashed = {}
         for path, (target, before, digest, kind) in files:
             try:
                 key = (target, before)
@@ -191,7 +192,9 @@ class Pins:
                     changed = (info.st_dev, info.st_ino) != before[:2]
                 if changed:
                     require(path.resolve(strict=True) == target)
-                    now, current = fingerprint(target)
+                    if target not in rehashed:
+                        rehashed[target] = fingerprint(target)
+                    now, current = rehashed[target]
                     require(digest == current)
             except PermissionError:
                 raise Refused("unreadable", kind) from None

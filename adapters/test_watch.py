@@ -2068,6 +2068,24 @@ class WatchTests(unittest.TestCase):
         direct = [c for c in check.call_args_list if c.args[0] == self.guard]
         self.assertEqual(len(direct), 10)
 
+    def test_touched_shared_verify_file_is_hashed_once_per_check(self):
+        spec = json.loads(self.mission.read_text())
+        pins = watch.Pins()
+        seen = {}
+        watch.Mission(self.mission, pins, seen)
+        for i in range(9):
+            name = f"guard-{i}.py"
+            (self.root / name).symlink_to(self.guard)
+            mission = self.root / f"mission-{i}.json"
+            mission.write_text(json.dumps(dict(spec, verify_files=[name])))
+            watch.Mission(mission, pins, seen)
+        with patch.object(watch, "fingerprint", wraps=watch.fingerprint) as read:
+            for count in range(1, 6):
+                os.utime(self.guard, (count, count))
+                pins.check()
+        direct = [c for c in read.call_args_list if c.args[0] == self.guard]
+        self.assertEqual(len(direct), 5)
+
     def test_source_root_symlink_race_at_startup_is_refused(self):
         outside = self.root / "outside"
         outside.mkdir()
