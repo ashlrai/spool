@@ -926,6 +926,7 @@ class PacketTests(unittest.TestCase):
             ["--expect-pool", "not-a-digest", "--id", "task", "--target", "instinct"],
             ["--expect-pool", "a" * 64, "--id", "_bad", "--target", "instinct"],
             ["--expect-pool", "a" * 64, "--id", "task", "--target", "user@example.invalid"],
+            ["--expect-pool", "a" * 64, "--id", "task", "--target", "1team"],
         ]:
             cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", *scope, "preview"]
             stdout = io.StringIO()
@@ -935,7 +936,9 @@ class PacketTests(unittest.TestCase):
             self.assertEqual(result["reason"], "invalid_scope")
             self.assertIn("wrote no claim and sent nothing", result["next"])
             self.assertIn("64-character lowercase hex pool_sha256", result["next"])
-            self.assertIn("lowercase local alias", result["next"])
+            self.assertIn("1 to 64 ASCII letters, digits, hyphens or underscores", result["next"])
+            self.assertIn("Start --id with a letter or digit", result["next"])
+            self.assertIn("lowercase local alias starting with a letter", result["next"])
             runner.assert_not_called()
 
     def test_missing_or_closed_stdout_after_submit_reports_the_outcome(self):
