@@ -73,6 +73,24 @@ class SlackTests(unittest.TestCase):
             self.assertEqual(held.exception.details, details)
 
 
+    def test_receive_parses_the_root_and_saved_cursor_once_each(self):
+        root, after = (f"1700000000.00000{n}" for n in "12")
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
+                      text=BODY, page_sha256="1" * 64, after=after, expect="2" * 64)
+
+        def call(action, msg, digest=None, data=None):
+            if action == "thread":
+                return packet
+            return {"state": "recorded", "id": msg, "imported": len(data["rows"])}
+
+        with patch.object(bus, "connected", return_value=USER), \
+                patch.object(bus, "api", return_value={"messages": []}) as api, \
+                patch.object(bus, "stamp", wraps=bus.stamp) as stamps:
+            result = bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
+        self.assertEqual(stamps.call_count, 2)
+        self.assertEqual(api.call_args[0][2]["oldest"], after)
+        self.assertEqual((result["matched"], result["after"]), (0, after))
+
     def test_threaded_posts_scan_their_parent_thread_from_the_post_boundary(self):
         parent = "1700000000.000001"
         posted = "1700000000.000100"
