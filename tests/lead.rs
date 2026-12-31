@@ -883,6 +883,11 @@ fn killed_shift(f: &Fixture) {
     // Its place tells it from the shifts of others.
     let start = ["--pool", pool, "queue", "work", "--background"];
     f.cli(&[&start[..], &["--for-seconds", "90"]].concat(), "", 0);
+    // It works from the moment that it has its lock, and writes down how to start it again right
+    // after that. Whoever kills it in between leaves nothing that ended by itself.
+    while !f.dir.path().join(".spool/again/queue.json").exists() {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
     let all = Command::new("ps").args(["-Awwo", "pid=,args="]).output();
     let all = String::from_utf8(all.unwrap().stdout).unwrap();
     let own = |line: &&str| line.contains(pool) && line.contains("queue work");
