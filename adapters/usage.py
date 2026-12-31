@@ -404,11 +404,6 @@ def normalize(data, provider, mappings, limit_id, group, now, *, require_complet
     exhausted = False
     for source, target in mappings.items():
         window = checked_record(limits[source])
-        if provider == "agy" and window.get("disabled") is True:
-            # When weekly quota is gone the CLI can omit the shorter
-            # reset and still show a positive, unusable fraction.
-            disabled.append(target)
-            continue
         if provider == "claude":
             remaining = remaining_bps(window["used_percentage"])
             reset = window["resets_at"]
@@ -419,8 +414,14 @@ def normalize(data, provider, mappings, limit_id, group, now, *, require_complet
             remaining = remaining_bps(min(window["usedPercent"], 100))  # It counts on beyond the plan.
             reset = window["resetsAtMs"] // 1000
         else:
+            flag = window.get("disabled", False)
+            if provider == "agy" and flag is True:
+                # When weekly quota is gone the CLI can omit the shorter
+                # reset and still show a positive, unusable fraction.
+                disabled.append(target)
+                continue
+            require(flag is False)
             # remaining_amount alone gives no denominator for a percentage.
-            require(window.get("disabled", False) is False)
             fraction = window["remaining_fraction"]
             remaining = remaining_bps(fraction, fraction=True)
             exhausted = exhausted or (provider == "agy" and fraction == 0)

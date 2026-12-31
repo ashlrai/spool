@@ -1283,6 +1283,30 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         self.check({"rateLimits": selected, "rateLimitsByLimitId": {"codex": healthy}},
                    *CODEX, "--limit-id", "codex", short=10000)
 
+    def test_agy_reads_each_mapped_disabled_flag_once(self):
+        reads = []
+
+        class Bucket(dict):
+            def get(self, key, default=None):
+                if key == "disabled":
+                    reads.append(self["window"])
+                return super().get(key, default)
+
+        data = agy()
+        group = data["command"]["data"]["groups"][-1]
+        mappings = {f"bucket{i}": f"w{i}" for i in range(64)}
+        group["buckets"] = [
+            Bucket(window=name, remaining_fraction=1, reset_time=STAMP) for name in mappings
+        ]
+        group["buckets"][0].update(disabled=False, remaining_fraction=0)
+        group["buckets"][-1]["disabled"] = True
+        result = usage.normalize(data, "agy", mappings, None, group["name"], RESET - 60)
+        self.assertEqual(reads, list(mappings))
+        self.assertEqual(result["disabled_windows"], ["w63"])
+        self.assertEqual(result["windows"], {
+            f"w{i}": {"remaining_bps": 10000 if i else 0, "reset_at": RESET} for i in range(63)
+        })
+
     def test_antigravity_reads_each_mapped_fraction_once(self):
         reads = []
 
