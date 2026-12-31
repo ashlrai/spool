@@ -3133,6 +3133,31 @@ time.sleep(60)"""
         return u.discover("cursor-cli", self.root), target, fetch
 
     @unittest.skipIf(os.name == "nt", "macOS symlink layouts")
+    def test_extract_cursor_stops_at_the_first_known_parent(self):
+        install, _, fetch = self.cursor_fixture()
+        shared = "/".join(f"d{i}" for i in range(24))
+        folder = install.path.resolve().parent / shared
+        for i in range(50):
+            (folder / f"package-{i}").mkdir(parents=True)
+        archive = self.root / "payload.tar.gz"
+        staged = self.root / "stage"
+        fetch(None, archive, None)
+        above = set(staged.parents)
+        parents = Path.parents.fget
+        calls = []
+
+        def counted(path):
+            for parent in parents(path):
+                if parent not in above:
+                    calls.append(parent)
+                yield parent
+
+        with patch.object(Path, "parents", property(counted)):
+            u.extract_cursor(archive, staged)
+        self.assertEqual(len(calls), 24 + 50)
+        self.assertTrue(all((staged / shared / f"package-{i}").is_dir() for i in range(50)))
+
+    @unittest.skipIf(os.name == "nt", "macOS symlink layouts")
     def test_extract_cursor_keeps_at_most_one_tar_header(self):
         install, _, fetch = self.cursor_fixture()
         folder = install.path.resolve().parent

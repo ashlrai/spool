@@ -1559,7 +1559,11 @@ def extract_cursor(archive, staged):
         def directory(path):
             if path not in folders:
                 path.mkdir(parents=True, exist_ok=True)
-                folders.update((path, *path.parents))
+                folders.add(path)
+                for parent in path.parents:
+                    if parent in folders:
+                        break  # Its parents are already recorded too.
+                    folders.add(parent)
 
         # tarfile keeps headers even in stream mode. We read by item and reject links.
         for count, item in enumerate(iter(bundle.next, None)):
