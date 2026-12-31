@@ -118,7 +118,10 @@ fn moved(here: &Path, word: &str) -> Option<(PathBuf, PathBuf)> {
     let name = names.find(|name| path.ends_with(name))?;
     let old = path.ancestors().nth(Path::new(name).components().count())?;
     let new = here.join(name);
-    new.exists().then(|| (old.into(), new))
+    // Only `spool init` writes this one. A pool that a person wrote can name scripts of their
+    // own by these names, and has at most a few of ours beside it.
+    let whole = here.join("watch.py").exists();
+    (whole && new.exists()).then(|| (old.into(), new))
 }
 
 /// Refuses a command that names a script where it was before somebody moved the factory.
