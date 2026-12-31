@@ -222,7 +222,9 @@ test("retain complete overlapping credit rows without adding balances or inferri
     assert.deepEqual(run("openai", [button(), table(rows)]), rows);
   }
   assert.deepEqual(run("anthropic", [button(), table([promo, extra], true)]), [promo, extra]);
-  assert.deepEqual(run("openai", [button(), table([exhausted])]), [exhausted]);
+  for (const rows of [[exhausted], [exhausted, later.with(2, "$0.00 / $60")]]) {
+    assert.deepEqual(run("openai", [button(), table(rows)]), []);
+  }
   for (const bad of [[credit, exhausted], [later, [...exhausted.slice(0, 3), "Unknown"]],
                      [later, exhausted, ["Jan 2, 2031", ...exhausted.slice(1)]]]) {
     assert.equal(run("openai", [button(), table(bad)]), null);
@@ -997,13 +999,22 @@ test("Claude usage rejects headings, meter cards and offers containing nested di
     { rows: [week], offer: { rows: [week], weekly_reset: "", boost_until: "", claim_by: "" } });
 });
 
+test("a balance on an expired or inactive OpenAI grant gives no credit", () => {
+  for (const state of ["Expired", "Inactive"]) {
+    assert.deepEqual(run("openai", [button(), table([credit.with(1, state)])]), []);
+  }
+});
+
 test("a verified grant table with nothing left is an empty reading, not a failure", () => {
   const used = credit.with(2, "$0 / $20");
   const old = ["Oct 1, 2030", "Expired", "$0 / $10", "-"];
-  assert.deepEqual(run("openai", [button(), table([used, old])]), [used, old]);
-  assert.deepEqual(run("openai", [button(), table([])]), []);
+  for (const rows of [[], [old], [used, old]]) {
+    assert.deepEqual(run("openai", [button(), table(rows)]), []);
+  }
   const drained = promo.with(1, "$0 of $30");
-  assert.deepEqual(run("anthropic", [button(), table([drained], true)], { labels: [] }), [drained]);
+  for (const rows of [[], [drained]]) {
+    assert.deepEqual(run("anthropic", [button(), table(rows, true)], { labels: [] }), []);
+  }
   // A used-up row with a bad date still fails the whole table.
   assert.equal(run("openai", [button(), table([used.with(3, "soon")])]), null);
 });

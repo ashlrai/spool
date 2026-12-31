@@ -269,6 +269,7 @@ function readDashboard(source, account, labels, offers) {
         tableButtons.some(([owner, b]) => owner === table && rendered(b) && turnsPage(b))) return null;
     const rows = [];
     const deadlines = new Set();
+    let hasCredit = false;
     const date = /^[A-Z][a-z]{2} \d{1,2}, \d{4}(?:, (?:0?[1-9]|1[0-2]):[0-5]\d [AP]M [A-Z]{2,6}(?:[+-][0-9:]{1,5})?)?$/;
     for (const body of table.tBodies) {
       for (const tr of body.rows) {
@@ -292,6 +293,7 @@ function readDashboard(source, account, labels, offers) {
           const key = JSON.stringify([openai ? "credit" : row[0], row[3]]);
           if (!date.test(row[3]) || !date.test(openai ? row[0] : row[4]) || deadlines.has(key)) return null;
           deadlines.add(key);
+          if (left > 0) hasCredit = true;
         }
         rows.push(row);
       }
@@ -299,7 +301,7 @@ function readDashboard(source, account, labels, offers) {
     const total = table.getAttribute("aria-rowcount");
     if (total !== null && total !== String(rows.length + 1)) return null;
     // Nothing left is still a verified page. The worker says so.
-    return rows;
+    return hasCredit ? rows : [];
   }
 
   try {

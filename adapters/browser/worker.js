@@ -118,7 +118,7 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
   owned.set(tab.id, state);
   try {
     // Name the tab at once. If Chrome kills this worker during the read, the
-    // pause now ends once that tab is closed, as after a lost tab.
+    // pause ends once that tab is closed.
     await chrome.storage.session.set({ [marker(source)]: tab.id });
     if (!inspect(state, tab)) return null;
     let previous, documentId, documentPage, waits = 0, same = 0;
@@ -223,15 +223,18 @@ async function sample(profile, ticket) {
   // changes, a later alarm cannot accumulate unattended tabs for this source.
   // Session storage ends with Chrome, so quitting during a read pauses nothing.
   const key = marker(profile.source);
-  if ((await chrome.storage.session.get(key))[key]) return paused;
+  const tabExists = id => chrome.tabs.get(id).then(() => true, () => false);
+  const prior = (await chrome.storage.session.get(key))[key];
+  if (prior === true || (Number.isInteger(prior) && await tabExists(prior))) return paused;
   if (generation !== ticket) return "off";
   await chrome.storage.session.set({ [key]: true });
   const lease = {};
   const reading = await capture(profile, ticket, lease).catch(() => null);
   // The tab may also be gone because the person closed it or its window.
-  const open = lease.id !== undefined && await chrome.tabs.get(lease.id).then(() => true, () => false);
+  const open = lease.id !== undefined && await tabExists(lease.id);
   if (generation !== ticket) return "off";
-  if (!open) await chrome.storage.session.remove(key);
+  if (open) await chrome.storage.session.set({ [key]: true });
+  else await chrome.storage.session.remove(key);
   if (generation !== ticket) return "off";
   const payload = {
     version: 1, source: profile.source,
