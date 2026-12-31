@@ -251,6 +251,8 @@ def archive_member(stream, name, limit):
                 and not item.flag_bits & 0x61 and item.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED),
                 "unsupported_member")
         require(0 < item.file_size <= limit and 0 < item.compress_size <= ARCHIVE_LIMIT, "source_size")
+        # zipfile trims stored data to file_size before checking its CRC.
+        require(item.compress_type != zipfile.ZIP_STORED or item.compress_size == item.file_size)
         with archive.open(item) as stream:
             chunks = []
             remaining = item.file_size + 1

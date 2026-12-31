@@ -403,6 +403,24 @@ class Import(unittest.TestCase):
             self.convert(*args)
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
 
+    def test_stored_member_with_conflicting_sizes_reports_unsupported_format(self):
+        bundle = self.root / "export.zip"
+        member = zipfile.ZipInfo("summary.md")
+        member.compress_type = zipfile.ZIP_STORED
+        args = self.args("claude-memory", bundle, "--member", member.filename)
+        data = ANS.encode()
+        body = data + b"PRIVATE_OTHER"
+        raw = bytearray(archive([(member, body)]))
+        # Both headers give the uncompressed size and CRC of only the prefix.
+        for offset in (14, raw.rfind(b"PK\x01\x02") + 16):
+            converter.struct.pack_into("<III", raw, offset, converter.zlib.crc32(data), len(body), len(data))
+        bundle.write_bytes(raw)
+        with self.assertRaisesRegex(converter.Refused, "unsupported_format"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
+        bundle.write_bytes(archive([(member, data)]))
+        self.assertEqual(self.write(args)["text"], ANS)
+
     def test_corrupted_archive_member_reports_unsupported_format(self):
         bundle = self.root / "export.zip"
         raw = archive([("summary.md", ANS)])
