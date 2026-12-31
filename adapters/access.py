@@ -422,8 +422,7 @@ def inspect(tool, deadline):
             # Installed by its long name, it also calls itself that.
             return code, text.replace("antigravity", "agy") if tool == "agy" else text
 
-        said = command("--version")[1]
-        matched = re.fullmatch(version, said)
+        matched = re.fullmatch(version, command("--version")[1])
         require(matched)
         # Some CLIs treat an unknown subcommand as a model prompt.
         for i, name in enumerate(args):
@@ -477,8 +476,7 @@ if __name__ == "__main__":
     if (helping or invalid is None) and (sys.stdout is None or getattr(sys.stdout, "closed", False)):
         closed_pipe("usage" if helping else "report")
     if helping or invalid is not None:
-        names = ", ".join(COMMANDS)
-        usage = (f"access.py takes names of programs ({names}), or none to check all. "
+        usage = (f"access.py takes names of programs ({', '.join(COMMANDS)}), or none to check all. "
                  "It prints the sign-in status of each as JSON. "
                  "A program can be signed out even when access.py exits 0. "
                  "Check that providers.<name>.state is signed_in.")
@@ -489,16 +487,17 @@ if __name__ == "__main__":
                 closed_pipe("usage")
             raise SystemExit(0)
         with suppress(BrokenPipeError):
-            if sys.argv[invalid] in help_flags:
+            arg = sys.argv[invalid]
+            if arg in help_flags:
                 reason = "is a help flag. Use -h or --help alone, or remove the flag to check programs."
-            elif sys.argv[invalid].startswith("-"):
+            elif arg.startswith("-"):
                 reason = "is an unsupported flag. access.py only accepts -h or --help; remove the flag to check programs."
-            elif re.search(r"[\\/]", sys.argv[invalid]):
+            elif re.search(r"[\\/]", arg):
                 reason = ("looks like a path. Add the program's folder to PATH using an absolute path. "
                           "Pass only the program name, such as codex.")
-            elif re.fullmatch(NAME + r"\.exe", sys.argv[invalid], re.I):
+            elif re.fullmatch(NAME + r"\.exe", arg, re.I):
                 reason = "ends in .exe. Use the lowercase name without the extension, as in access.py codex."
-            elif "," in sys.argv[invalid]:
+            elif "," in arg:
                 reason = "contains a comma. Separate program names with spaces, as in access.py codex claude."
             else:
                 reason = ("is not a valid program name. "
