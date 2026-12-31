@@ -63,6 +63,63 @@ test('the initial static panel has the chart, UTC timestamp, and exact table', (
   assert.match(html,/class="pace-data" hidden/)
 })
 
+test('a newer pace receipt keeps the exact interval table open and its summary focused', async () => {
+  // Model DOM replacement: innerHTML removes the focused node and creates
+  // a closed details element, even when the new table has the same markup.
+  const doc = { activeElement: null }, handlers = new Map()
+  let table, summary
+  const scroll = {scrollWidth:680,clientWidth:320}, hint = {}
+  const chart = {
+    set innerHTML(html) {
+      assert.match(html, /Exact counts by interval/)
+      if (doc.activeElement === summary) doc.activeElement = null
+      summary = {focus(){doc.activeElement=this}}
+      table = {open:false,querySelector:()=>summary}
+    },
+    querySelector(selector) {
+      return {'.pace-table':table,'.pace-table summary':summary,'.pace-scroll':scroll,'.pace-swipe':hint}[selector]
+    },
+    addEventListener() {},
+  }
+  const option = {value:'1800',disabled:false}
+  const period = {value:'0',addEventListener(){}}
+  const interval = {value:'1800',options:[option],selectedOptions:[option],addEventListener(){}}
+  const field = () => ({setAttribute(){}})
+  const count=field(), date=field(), source=field()
+  const panel = {
+    ownerDocument:doc, querySelectorAll:()=>[period,interval],
+    querySelector(selector) {
+      return {'.pace-data':{textContent:JSON.stringify(paceModel(report))},'.pace-chart':chart,
+        '.pace-resolution':{},'.pace-controls':{},'[data-pace-count]':count,'[data-pace-at]':date,'[data-pace-source]':source}[selector]
+    },
+    addEventListener(name,cb){handlers.set(name,cb)},
+  }
+  const saved = Object.getOwnPropertyDescriptor(globalThis,'document')
+  Object.defineProperty(globalThis,'document',{configurable:true,value:{querySelectorAll:()=>[panel]}})
+  try { await import('./pace.mjs?reading-state') } finally {
+    if (saved) Object.defineProperty(globalThis,'document',saved)
+    else delete globalThis.document
+  }
+  table.open=true
+  summary.focus()
+  const next = {...report,repository:'ashlrai/spool',branch:'main',commit:'b'.repeat(40),
+    read_at:stamp(now+900),changes:12,verified:7,pace:{bucket_seconds:900,rows:[...rows,[now+600,2,2]]}}
+  const detail = {receipt:next,accepted:false}
+  handlers.get('spool:latest-count')({detail})
+  assert.equal(detail.accepted,true)
+  assert.equal(count.textContent,'7 of 12 verified')
+  assert.equal(table.open,true)
+  assert.equal(doc.activeElement,summary)
+  table.open=false
+  const elsewhere={}
+  doc.activeElement=elsewhere
+  const later={receipt:{...next,read_at:stamp(now+1800)},accepted:false}
+  handlers.get('spool:latest-count')({detail:later})
+  assert.equal(later.accepted,true)
+  assert.equal(table.open,false)
+  assert.equal(doc.activeElement,elsewhere)
+})
+
 test('the native public count handler limits methods, upstream, output and cache', async () => {
   const {handler} = await import('./api/latest-numbers.mjs')
   const {project,readCount} = await import('./latest-numbers.mjs')
