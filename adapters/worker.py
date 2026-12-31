@@ -1989,11 +1989,14 @@ def stream_reply(provider, output, reading=None, code=0):
     for line in output:
         if not looks_like_json(line):  # A notice of the tool, or of what it runs in.
             continue
-        if code is None and not line.endswith(b"\n"):
-            break
         if reading is not None:
             reading.stage = "stream_decode"
-        value = decode(line)
+        try:
+            value = decode(line)
+        except ValueError:
+            if code is None and not line.endswith(b"\n"):
+                break  # Spool may have cut the last event short.
+            raise
         if reading is not None:
             reading.stage = "event_shape"
         for event in common(value):

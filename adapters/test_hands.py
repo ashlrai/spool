@@ -651,6 +651,17 @@ sys.exit()
                 dict(type="result", subtype="success", is_error=False, result=row, usage=dict(input_tokens=5, output_tokens=2)) for row in rows]
         return f"print({chr(10).join(map(json.dumps, rows))!r}, flush=True)\n"
 
+    def test_a_deadline_keeps_a_complete_codex_turn_without_a_final_newline(self):
+        do = """
+import time
+pathlib.Path('new.py').write_text('x')
+print(json.dumps(dict(type="item.completed", item=dict(type="agent_message", text="Done"))))
+print(json.dumps(dict(type="turn.completed", usage=dict(input_tokens=5, output_tokens=2))), end="", flush=True)
+time.sleep(60)
+"""
+        code, reply = self.work(do, "codex", options=("--timeout", "3"))
+        self.assertEqual((code, reply), (0, dict(brief="Done", edits={"new.py": "x"}, tokens=7)))
+
     def test_finished_work_counts_although_a_server_still_runs(self):
         # Claude Code waits for a command that it left in the background, long after its answer.
         do = "pathlib.Path('sum.py').write_text('a + b\\n')\n"
