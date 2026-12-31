@@ -230,22 +230,19 @@ def main(argv=None):
                      "Check the local receipt before retrying; if no claim was written, "
                      "run the command again, otherwise do not retry the same message."),
         }
-    try:
-        if sys.stdout is not None and not sys.stdout.closed:
-            print(json.dumps(result), flush=True)
-            return code
-    except OSError:
+    for fallback in (False, True):
+        stream = sys.stderr if fallback else sys.stdout
         try:
-            sys.stdout.close()  # Otherwise exit flushes the broken pipe again.
-        except OSError:
-            pass
-    if sys.stderr is not None and not sys.stderr.closed:
-        try:
+            if stream is None or stream.closed:
+                continue
+            if not fallback:
+                print(json.dumps(result), file=stream, flush=True)
+                return code
             print("Output closed before the result was written (state: %s). Check the local receipt."
-                  % result["state"], file=sys.stderr, flush=True)
+                  % result["state"], file=stream, flush=True)
         except OSError:
             try:
-                sys.stderr.close()
+                stream.close()  # Otherwise exit flushes the broken pipe again.
             except OSError:
                 pass
     return 2
