@@ -30,7 +30,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: Linux 1, os: ubuntu-latest, build: engine, part: 1/4, groups: &linux --except app --except ui --except screens --except page --except types --except bridge --long engine/improve --long lint --long engine/service --long unit --long adapters-with-engine --long engine/outside --long engine/improve_ship}
+          - {name: Linux 1, os: ubuntu-latest, build: engine, part: 1/4, groups: &linux --except app --except ui --except screens --except page --except types --except bridge --long engine/improve --long engine/newest --long engine/improve_ship --long lint --long engine/improve_land --long engine/service --long engine/contribute --long engine/teammates --long unit --long engine/improve_issues --long engine/queue --long adapters-with-engine}
     steps: &steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
