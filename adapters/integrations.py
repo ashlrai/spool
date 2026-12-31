@@ -402,7 +402,9 @@ def search_path():
 
 
 def executable(name, path=None):
-    path = shutil.which(name + (".exe" if WINDOWS else ""), path=path or search_path())
+    path = shutil.which(
+        name + (".exe" if WINDOWS else ""), path=search_path() if path is None else path
+    )
     if path and os.path.isabs(path) and (not WINDOWS or Path(path).is_absolute()):
         if WINDOWS:
             path = os.path.realpath(path)
@@ -595,7 +597,7 @@ def scan(cli, binary, keys, deadline, path=None):
                 home = pwd.getpwuid(os.getuid()).pw_dir
             require(home and Path(home).is_absolute())
         # Relative or empty entries resolve against the scratch directory below.
-        env = {"HOME": home, "PATH": path or search_path()}
+        env = {"HOME": home, "PATH": search_path() if path is None else path}
         if WINDOWS:
             env.update(USERPROFILE=home, SYSTEMROOT=os.environ["SYSTEMROOT"])
             require(Path(env["SYSTEMROOT"]).is_absolute())

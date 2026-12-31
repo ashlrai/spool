@@ -1747,6 +1747,18 @@ class Integrations(unittest.TestCase):
             scan.inventory(False)
         self.assertEqual(len(checked), len(entries))
 
+    def test_inventory_filters_an_empty_resolved_path_once(self):
+        with (
+            patch.dict(os.environ, {"PATH": "."}),
+            patch("integrations.os.defpath", "."),
+            patch("integrations.python_sdks", return_value=scan.sdks(())),
+            patch("integrations.search_path", wraps=scan.search_path) as filter_path,
+        ):
+            result = scan.inventory(False)
+        self.assertEqual(filter_path.call_count, 1)
+        for name in SOURCES - {"python_sdks"}:
+            self.assertEqual(result["sources"][name], scan.source("missing"))
+
     @patch.dict(os.environ, {"HOME": os.path.abspath(os.sep)})
     @patch("integrations.tempfile.TemporaryDirectory")
     def test_cli_resolves_relative_scratch_paths_before_changing_directory(self, scratch):
