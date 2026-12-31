@@ -102,6 +102,12 @@ class Service(BaseHTTPRequestHandler):
             except OSError:
                 pass
             return
+        if self.path == "/folded":
+            self.send_response(200)
+            self.send_header("X-Folded", "first\r\n\tsecond")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if self.path == "/hop":
             self.send_response(200)
             self.send_header("Connection", "X-Hop")
@@ -823,6 +829,11 @@ class VaultTests(unittest.TestCase):
             reply.read()
         self.assertNotIn("x-hop", self.service.seen)
         self.assertEqual(self.service.seen["x-kept"], "2")
+
+    def test_a_folded_answer_header_is_refused(self):
+        reply = self.ask(f"/{self.host}/folded", Authorization=TICKET)
+        body = reply.read()
+        self.assertEqual((reply.status, b"folded" in body), (502, True))
 
     def test_a_folded_request_header_is_refused(self):
         with socket.create_connection(("127.0.0.1", self.door.server_address[1]), 10) as conn:

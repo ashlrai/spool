@@ -518,6 +518,8 @@ class Door(BaseHTTPRequestHandler):
         found = {name: [] for name in watched}
         for name, value in fields:
             lower = name.lower()
+            if "\r" in value or "\n" in value:
+                raise Refused(502, "the service sent a folded answer header")
             if lower in found:
                 found[lower].append(value)
         lengths = [v.strip(" \t") for v in found["content-length"]]
