@@ -282,6 +282,24 @@ describe('site pages', { concurrency: 6 }, () => {
     getHighEntropyValues: () => new Promise(resolve => window.processorHint = resolve)
   }})`))
 
+  test('A manual platform choice after detection returns the hero to the installer chooser', () => withPage({
+    userAgent: macUA, viewport: { width: 393, height: 844 },
+  }, async page => {
+    const hero = page.locator('#download')
+    await expect(hero).toHaveAttribute('href', apps['x86_64-apple-darwin'].url)
+    const mac = page.getByLabel('macOS')
+    await mac.focus()
+    await page.keyboard.press('ArrowRight')
+    await expect(page.getByLabel('Windows')).toBeChecked()
+    await expect(hero).toHaveText('Choose installer')
+    await expect(hero).toHaveAttribute('href', '#get')
+    await expect(page.locator('.files a:visible')).toHaveCount(2)
+    await expect(page.locator('.files .button:visible')).toHaveAttribute('href', apps['x86_64-pc-windows-msvc'].url)
+    await hero.click()
+    await expect(page).toHaveURL(/#get$/)
+    await expect(page.getByLabel('Windows')).toBeChecked()
+  }, says('x86')))
+
   test('A phone and a browser without scripts can choose every file', async () => {
     for (const options of [{ userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Safari/604.1' }, { javaScriptEnabled: false }]) {
       await withPage(options, async page => {
