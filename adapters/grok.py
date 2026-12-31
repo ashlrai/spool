@@ -32,6 +32,7 @@ LIMIT = 1024 * 1024
 WINDOWS = os.name == "nt"
 MODEL = r"(?:grok|composer)-[1-9][0-9]{0,2}(?:\.[0-9]{1,3}){0,2}"
 MAX_MODEL_LENGTH = len("composer-999.999.999")
+MAX_PATH_ENTRIES = 128
 INDENT_END = re.compile(rb"[^ \t]").search
 TOKEN_END = re.compile(rb"[^A-Za-z0-9_]").search
 TOKEN_START = re.compile(rb"[A-Za-z0-9_\n]").search
@@ -298,7 +299,7 @@ def inventory(usage):
         entries = list(
             dict.fromkeys(
                 normalized
-                for entry in os.environ.get("PATH", "").split(os.pathsep)
+                for entry in os.environ.get("PATH", "").split(os.pathsep, MAX_PATH_ENTRIES)[:MAX_PATH_ENTRIES]
                 if os.path.isabs(entry)
                 and (normalized := os.path.normpath(entry)) in (entry, without_trailing_slash(entry))
             )

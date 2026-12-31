@@ -229,6 +229,14 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual(which.call_count, len(entries))
         self.assertEqual(normalize.call_count, len(entries))
 
+    def test_excess_path_entries_are_not_searched(self):
+        entries = [str(self.root / str(index)) for index in range(200)]
+        os.environ["PATH"] = os.pathsep.join(entries)
+        with patch("grok.shutil.which", return_value=None) as which:
+            result = self.invoke(["inventory"])
+        self.assertEqual(result["cli"], "missing")
+        self.assertEqual(which.call_count, grok.MAX_PATH_ENTRIES)
+
     def test_duplicate_path_entries_are_searched_once(self):
         os.environ["PATH"] = os.pathsep.join([str(self.root), str(self.root)])
         with patch("grok.shutil.which", return_value=None) as which:
