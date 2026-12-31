@@ -298,6 +298,29 @@ class Integrations(unittest.TestCase):
             ):
                 self.assertEqual(scan.python_sdks(), scan.sdks(["openai"]))
 
+    def test_python_sdks_ignore_pythonuserbase_in_isolated_mode(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            custom = root / "custom"
+            standard = root / "standard"
+            (custom / "openai-1.dist-info").mkdir(parents=True)
+            (standard / "anthropic-1.dist-info").mkdir(parents=True)
+            missing = root / "missing"
+
+            def user_site():
+                if "PYTHONUSERBASE" in os.environ:
+                    return str(custom)
+                return str(standard)
+
+            with (
+                patch.dict(os.environ, {"PYTHONUSERBASE": str(custom)}),
+                patch("integrations.site.getusersitepackages", side_effect=user_site),
+                patch("integrations.sysconfig.get_path", return_value=str(missing)),
+                patch("integrations.site.getsitepackages", return_value=[]),
+            ):
+                self.assertEqual(scan.python_sdks(), scan.sdks(["anthropic"]))
+                self.assertEqual(os.environ["PYTHONUSERBASE"], str(custom))
+
     def test_python_sdks_include_secondary_standard_locations(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

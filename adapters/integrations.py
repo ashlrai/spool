@@ -314,6 +314,15 @@ def real_file(path):
     return real_entry(path, stat.S_ISREG)
 
 
+def isolated_user_site():
+    override = os.environ.pop("PYTHONUSERBASE", None)
+    try:
+        return site.getusersitepackages()
+    finally:
+        if override is not None:
+            os.environ["PYTHONUSERBASE"] = override
+
+
 def python_sdks():
     # -S skips site initialization. Resolve the interpreter's own standard
     # locations without adding them to sys.path, processing .pth or importing SDKs.
@@ -321,7 +330,7 @@ def python_sdks():
     for root in (
         sysconfig.get_path("purelib"),
         sysconfig.get_path("platlib"),
-        site.getusersitepackages(),
+        isolated_user_site(),
         *(site.getsitepackages() or ()), 
     ):
         root = Path(root or "")
