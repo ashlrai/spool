@@ -883,6 +883,287 @@ fn without_a_list_of_checks_each_job_has_to_pass_its_own() {
 }
 
 #[test]
+fn two_jobs_that_add_lines_at_the_same_place_both_land() {
+    for listed in [true, false] {
+        let p = Project::new();
+        if !listed {
+            p.git(&["rm", "-q", "checks.json"]);
+            p.commit("Without a list");
+        }
+        let names = ["first", "second", "third"];
+        for name in names {
+            let line = format!("Sums.\n{name}\n");
+            let end = format!("def {name}():\n    return '{name}'\n");
+            let last = "NAMES = [\"total\", \"mean\", \"top\"]\n";
+            let edits = [
+                ("docs/notes.txt", "Sums.\n", &*line),
+                ("sums.py", last, &format!("{last}\n\n{end}")),
+            ];
+            let claim = format!(
+                "import sums; assert sums.{name}() == '{name}'; \
+                 assert '{name}' in open('docs/notes.txt').read()"
+            );
+            p.job(name, "app", &edits, &claim);
+        }
+        // This one changes the line itself, as one before it does.
+        for (name, new) in [("many", "Many sums.\n"), ("few", "Few sums.\n")] {
+            let holds = format!("assert {new:?} in open('docs/notes.txt').read()");
+            p.job(name, "app", &[("docs/notes.txt", "Sums.\n", new)], &holds);
+        }
+        p.0.json(&["work"]);
+        let done = p.land(&names);
+        assert_eq!(p.on("spool/ready"), names, "{done}");
+        assert_eq!(done["left_out_by_conflict"], json!([]));
+        let notes = p.git(&["show", "spool/ready:docs/notes.txt"]);
+        assert_eq!(notes, "Sums.\nfirst\nsecond\nthird");
+        let sums = p.git(&["show", "spool/ready:sums.py"]);
+        assert_eq!(sums.matches("def ").count(), 6, "{sums}");
+
+        let done = p.land(&["many", "few", "--branch", "other"]);
+        assert_eq!(p.on("other"), ["many"]);
+        let left = json!([{"id":"few","files":["docs/notes.txt"],"with":"many"}]);
+        assert_eq!(done["left_out_by_conflict"], left);
+    }
+}
+
+#[test]
+fn many_jobs_share_one_run_of_the_checks() {
+    for bad in [None, Some("part7")] {
+        let p = Project::new();
+        let runs = p.0.root().join("runs");
+        let check = format!(
+            "import pathlib, sys; open({runs:?}, 'a').write('x'); \
+             sys.exit(any('bad' in f.read_text() for f in pathlib.Path('.').glob('part*.txt')))"
+        );
+        let plan = json!({"version":1,"groups":[
+            {"id":"good","needs":["part*.txt"],"run":["python3","-B","-c",check]}]});
+        p.write("checks.json", &plan.to_string());
+        let names: Vec<_> = (0..12).map(|n| format!("part{n}")).collect();
+        for name in &names {
+            p.write(&format!("{name}.txt"), "old\n");
+        }
+        p.commit("In parts");
+        for name in &names {
+            let file = format!("{name}.txt");
+            let new = if Some(&**name) == bad { "bad" } else { "new" };
+            let claim = format!("assert {new:?} in open({file:?}).read()");
+            p.job(name, "app", &[(&file, "old", new)], &claim);
+        }
+        p.0.json(&["work"]);
+        let names: Vec<_> = names.iter().map(String::as_str).collect();
+        let done = p.land(&names);
+        let good: Vec<_> = names.iter().filter(|name| Some(**name) != bad).collect();
+        assert_eq!(
+            p.on("spool/ready").iter().collect::<Vec<_>>(),
+            good,
+            "{done}"
+        );
+        assert_eq!(done["landed"][good.len() - 1]["commit"], done["commit"]);
+        // Only the one that breaks something is left out.
+        let left = done["left_out_by_checks"].as_array().unwrap();
+        let left: Vec<_> = left
+            .iter()
+            .map(|row| (&row["id"], &row["checks"]))
+            .collect();
+        match bad {
+            Some(bad) => assert_eq!(left, [(&json!(bad), &json!(["good"]))]),
+            None => {
+                assert_eq!(left, []);
+                assert_eq!(fs::read_to_string(runs).unwrap(), "x");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_job_that_breaks_the_own_check_of_an_earlier_one_is_left_out() {
+    for listed in [true, false] {
+        let p = Project::new();
+        p.write("items.py", "def total():\n    return 1\n\n\nKIND = 1\n");
+        p.write("stock.py", "def count():\n    return 0\n");
+        p.write("kind.txt", "1\n");
+        let test = "from items import KIND\nassert str(KIND) in open('kind.txt').read()\n";
+        p.write("test_kind.py", test);
+        let plan = json!({"version":1,"groups":[{"id":"tests","each":"test_{name}.py",
+            "run":["python3","-B","test_{name}.py"],"needs":["*.py","kind.txt"]}]});
+        p.write("checks.json", &plan.to_string());
+        if !listed {
+            p.git(&["rm", "-qf", "checks.json"]);
+        }
+        p.commit("Add a shop");
+        let uses = [
+            (
+                "stock.py",
+                "return 0",
+                "from items import total\n    return total()",
+            ),
+            ("items.py", "total", "total"),
+        ];
+        p.job(
+            "stock",
+            "app",
+            &uses,
+            "from stock import count; assert count() == 1",
+        );
+        let rename = [("items.py", "def total", "def sum_all")];
+        let claim = "from items import sum_all; assert sum_all() == 1";
+        p.job("rename", "app", &rename, claim);
+        p.0.json(&["work"]);
+        let done = p.land(&["stock", "rename"]);
+        assert_eq!(p.on("spool/ready"), ["stock"], "{done}");
+        assert_eq!(done["landed"].as_array().unwrap().len(), 1);
+        assert_eq!(done["landed"][0]["commit"], done["commit"]);
+        let left = &done["left_out_by_checks"][0];
+        assert_eq!(left["id"], "rename");
+        assert_eq!(left["checks"], json!(["the own check of stock"]));
+        // The same when the first one had landed before.
+        let again = p.land(&["rename"]);
+        assert_eq!(again["left_out_by_checks"][0]["id"], "rename", "{again}");
+        assert_eq!(again["commit"], done["commit"]);
+        // And in the other order it is again the later one.
+        let done = p.land(&["rename", "stock", "--branch", "other"]);
+        assert_eq!(p.on("other"), ["rename"], "{done}");
+        assert_eq!(done["left_out_by_checks"][0]["id"], "stock");
+        assert_eq!(
+            done["left_out_by_checks"][0]["checks"],
+            json!(["its own check"])
+        );
+    }
+}
+
+#[test]
+fn an_own_check_that_fails_now_is_named_where_nothing_can_be_left_out() {
+    let p = Project::new();
+    p.write("items.py", "def total():\n    return 1\n\n\nKIND = 1\n");
+    p.write("stock.py", "def count():\n    return 0\n");
+    p.write("kind.txt", "1\n");
+    let test = "from items import KIND\nassert str(KIND) in open('kind.txt').read()\n";
+    p.write("test_kind.py", test);
+    let plan = json!({"version":1,"groups":[{"id":"tests","each":"test_{name}.py",
+        "run":["python3","-B","test_{name}.py"],"needs":["*.py","kind.txt"]}]});
+    p.write("checks.json", &plan.to_string());
+    p.commit("Add a shop");
+    let uses = [
+        (
+            "stock.py",
+            "return 0",
+            "from items import total\n    return total()",
+        ),
+        ("items.py", "total", "total"),
+    ];
+    p.job(
+        "stock",
+        "app",
+        &uses,
+        "from stock import count; assert count() == 1",
+    );
+    let rename = [(
+        "items.py",
+        "total():\n    return 1\n\n\nKIND = 1",
+        "sum_all():\n    return 1\n\n\nKIND = 2",
+    )];
+    let claim = "from items import sum_all; assert sum_all() == 1";
+    p.job("rename", "app", &rename, claim);
+    // The test of the project fails with one of these two and not with both.
+    p.job(
+        "kind",
+        "app",
+        &[("kind.txt", "1", "2")],
+        "assert '2' in open('kind.txt').read()",
+    );
+    p.0.json(&["work"]);
+    let done = p.land(&["stock", "rename", "kind"]);
+    assert_eq!(p.on("spool/ready"), ["stock", "rename", "kind"], "{done}");
+    assert_eq!(done["failing"], json!([]));
+    assert_eq!(
+        done["no_longer_passes"],
+        json!([{"id":"stock","with":"rename"}])
+    );
+}
+
+#[test]
+fn a_job_that_takes_checks_away_is_named() {
+    let p = Project::new();
+    let plan = json!({"version":1,"groups":[
+        {"id":"tests","each":"test_{name}.py","run":["python3","-B","test_{name}.py"],
+         "needs":["*.py"]},
+        {"id":"notes","run":["grep","-q","Sums","docs/notes.txt"],"needs":["docs/*"]},
+        {"id":"style","run":["true"],"needs":["*.py"]}]});
+    p.write("checks.json", &plan.to_string());
+    p.commit("More checks");
+    let old = fs::read_to_string(p.0.root().join("app/checks.json")).unwrap();
+    let mut new = plan.clone();
+    new["groups"][0]["each"] = json!("test_to{name}.py");
+    new["groups"][0]["run"] = json!(["true"]);
+    new["groups"][1]["on"] = json!(["windows"]);
+    let edits = [("checks.json", &*old, &*new.to_string())];
+    p.job(
+        "fewer",
+        "app",
+        &edits,
+        "assert 'windows' in open('checks.json').read()",
+    );
+    p.0.json(&["work"]);
+    let done = p.land(&["fewer"]);
+    assert_eq!(p.on("spool/ready"), ["fewer"], "{done}");
+    assert_eq!(done["failing"], json!([]));
+    let gone = ["notes", "tests/mean", "tests/top", "tests/total"];
+    let said = &done["list_of_checks"];
+    assert_eq!(said["changed_by"], json!(["fewer"]), "{done}");
+    let mut names: Vec<_> = said["no_longer_run"].as_array().unwrap().clone();
+    names.sort_by_key(ToString::to_string);
+    assert_eq!(names, gone);
+    assert_eq!(said["run_differently"], json!(["tests"]));
+}
+
+#[test]
+fn a_plan_lands_by_its_name() {
+    let p = Project::new();
+    p.four();
+    let missions = ["top.json", "total.json"];
+    // The missions of a plan need the same files, and the second one comes after the first.
+    for name in missions {
+        let path = p.0.root().join(name);
+        let mut mission: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        mission["files"] = json!(["sums.py"]);
+        mission["writable"] = json!(["sums.py"]);
+        fs::write(path, mission.to_string()).unwrap();
+    }
+    let plan = json!({"version":1,"missions":missions,"budget":2});
+    fs::write(p.0.root().join("plan.json"), plan.to_string()).unwrap();
+    p.0.json(&["advance", "plan.json", "--id", "steps"]);
+    p.0.json(&["work"]);
+    // The next agent starts from what the first one made.
+    let both = SUMS
+        .replace("max(rows)", "max(rows, default=None)")
+        .replace("sum(rows)", "sum(rows) if rows else None");
+    let reply = json!({"brief":"Both.","edits":{"sums.py":both}});
+    fs::write(p.0.root().join("total.reply"), reply.to_string()).unwrap();
+    p.0.json(&["advance", "plan.json", "--id", "steps"]);
+    p.0.json(&["work"]);
+    p.git(&["rm", "-q", "checks.json"]);
+    p.commit("Without a list");
+    let done = p.land(&["steps"]);
+    assert_eq!(
+        p.on("spool/ready"),
+        ["seq-steps-1", "seq-steps-2"],
+        "{done}"
+    );
+    let sums = p.git(&["show", "spool/ready:sums.py"]) + "\n";
+    assert_eq!(sums, both);
+    // What was made in place of a step lands instead of it.
+    let more = both.clone() + "# For no rows too.\n";
+    let reply = json!({"brief":"More.","edits":{"sums.py":more}});
+    fs::write(p.0.root().join("total.reply"), reply.to_string()).unwrap();
+    p.0.revise("seq-steps-2", "better", "Say for whom.", 0);
+    p.0.json(&["work"]);
+    let done = p.land(&["steps", "--branch", "other"]);
+    assert_eq!(p.on("other"), ["seq-steps-1", "better"], "{done}");
+    let refused = p.land_from(".", &["nothing"], 2);
+    assert!(refused.contains("no job called nothing"), "{refused}");
+}
+
+#[test]
 fn a_formatter_has_the_last_word_on_the_files_of_a_change_and_on_no_others() {
     let p = Project::new();
     let tidy = "for f in *.py docs/*.py; do sed 's/ *$//' $f > new; cat new > $f; done; rm new";
