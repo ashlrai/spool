@@ -221,6 +221,22 @@ class CommandTests(unittest.TestCase):
                     f" --json-status-fd {ours} -- tool --flag"))
                 self.assertEqual([os.get_inheritable(one) for one in held], [True, True])
 
+    def test_bubblewrap_hides_sockets_inside_a_writable_folder(self):
+        held = os.open(os.path.dirname(__file__), os.O_RDONLY)
+        self.addCleanup(os.close, held)
+        with patch("shutil.which", return_value="/usr/bin/bwrap"), patch("os.path.realpath", side_effect=str), \
+                patch("os.path.isdir", side_effect={"/me/.docker/desktop", "/me/.docker/run", "/tmp", "/run/user"}.__contains__), \
+                patch("os.path.exists", return_value=False), patch.dict(os.environ, HOME="/me"), patch("fence.HOSTS", ()), \
+                patch("fence.aside") as aside:
+            argv = fence.on_linux({"/me": held}, ["true"])
+        _, status, ours = aside.call_args[0]
+        os.close(status)
+        os.close(ours)
+        bind = argv.index("--bind-fd")
+        self.assertGreater(argv.index("/me/.docker/desktop"), bind)
+        self.assertGreater(argv.index("/me/.docker/run"), bind)
+        self.assertLess(argv.index("/tmp"), bind)
+
     def test_no_program_that_starts_containers_can_be_asked(self):
         """Such a program does outside what it is asked, so it could write anywhere."""
         there = {"/run/libvirt", "/run/podman", "/var/lib/incus", "/var/lib/lxd", "/var/snap/lxd/common"}

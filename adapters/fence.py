@@ -228,7 +228,10 @@ def on_linux(folders, program, local=False):
     # All of /run is empty without the network.
     hosts = (os.path.realpath(place) for place in HOSTS if not (local and place.startswith("/run/")))
     places = *docker, *hosts, "/tmp", "/run" if local else "/run/user"
-    hidden = [word for place in places if os.path.isdir(place) for word in ("--tmpfs", place)]
+    hidden, covered = [], []
+    for place in places:
+        if os.path.isdir(place):
+            (hidden if writable.isdisjoint(Path(place).parents) else covered).extend(("--tmpfs", place))
     binds = ["--unshare-net"] * local
     # By its name, a folder could be another one by the next call of a server.
     # Bubblewrap closes what is open here before the program starts.
@@ -236,11 +239,12 @@ def on_linux(folders, program, local=False):
         os.set_inheritable(held, True)
         binds += ("--bind-fd", str(held), folder)
     if not local and os.path.exists("/run/docker.sock"):
-        hidden += ["--ro-bind", "/dev/null", "/run/docker.sock"]
+        (hidden if writable.isdisjoint(Path("/run/docker.sock").parents) else covered).extend((
+            "--ro-bind", "/dev/null", "/run/docker.sock"))
     return [
         bwrap, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", *hidden,
         # Without the last pair, root could mount all of it again and write.
-        *binds, "--unshare-ipc", "--unshare-pid", "--die-with-parent", "--new-session", "--cap-drop", "ALL",
+        *binds, *covered, "--unshare-ipc", "--unshare-pid", "--die-with-parent", "--new-session", "--cap-drop", "ALL",
         "--json-status-fd", str(ours), "--", *program,
     ]
 
