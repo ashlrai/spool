@@ -62,6 +62,10 @@ pub(crate) struct Choice {
 }
 
 impl Choice {
+    pub(super) fn shows_next(&self) -> bool {
+        self.next
+    }
+
     pub(super) fn looks(&self) -> bool {
         !self.next && self.about.is_none() && self.quiet.is_none() && self.app.is_none()
     }
@@ -230,7 +234,9 @@ pub(crate) fn choose(state: &Path, inbox: &Value, choice: Choice) -> Result<Valu
     let mut entries = rows(inbox, "entries");
     if choice.next {
         let pool = choice.pool_waits.map(|pool| format!("pool-{pool}"));
-        entries.extend(pool.map(|id| json!({"id":id,"kind":"pool"})));
+        // There is no list while the file cannot be read.
+        let kind = if inbox.is_null() { "broken" } else { "pool" };
+        entries.extend(pool.map(|id| json!({"id":id,"kind":kind})));
         let told = next(state, &json!({"entries":entries}), &[APP])?;
         return Ok(json!({"version":1,"notice":told.map(|(_, notice)| notice)}));
     }
@@ -305,6 +311,10 @@ fn called(kind: &str) -> (&'static str, &'static str) {
         "policy" => ("updates to approve", "updates to approve"),
         "install" => ("a new version of Spool", "new versions of Spool"),
         "pool" => ("a new pool file", "new pool files"),
+        "broken" => (
+            "a pool file that cannot be read",
+            "pool files that cannot be read",
+        ),
         "proposal" => ("a change from a teammate", "changes from teammates"),
         "mate" => (
             "a persistent agent that needs you",

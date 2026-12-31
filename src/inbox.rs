@@ -2077,6 +2077,22 @@ pub fn ask(state: &Path, asked: Asked) -> Result<Value> {
     Ok(json!({"version":1,"id":id,"answer":answer,"summary":message}))
 }
 
+impl Options {
+    /// Whether the app asks what it has to show now.
+    pub(crate) fn shows_next(&self) -> bool {
+        matches!(&self.action, Some(Action::Tell(choice)) if choice.shows_next())
+    }
+
+    /// The same while the pool file cannot be read. Nothing else can be listed then.
+    pub(crate) fn without_pool(self, state: &Path) -> Result<Value> {
+        by_a_person("answer")?;
+        match self.action {
+            Some(Action::Tell(choice)) => tell::choose(state, &Value::Null, choice),
+            _ => bail!("the pool file cannot be read"),
+        }
+    }
+}
+
 pub fn run(pool: &Pool, state: &Path, path: &Path, options: Options) -> Result<Value> {
     let by_a_person = || by_a_person("answer");
     let look = || {

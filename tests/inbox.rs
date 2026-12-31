@@ -2149,6 +2149,22 @@ fn a_pool_file_that_waits_for_a_yes_is_told_once_for_each_version() {
 }
 
 #[test]
+fn a_mistake_in_the_pool_file_is_told_once_although_nothing_can_be_listed() {
+    let f = Factory::new(&["codex"]);
+    let next = || f.json(&["inbox", "tell", "--next", "--pool-waits", "bad"])["notice"].take();
+    f.json(&["inbox", "tell", "--app", "on"]);
+    fs::write(f.root().join("pool.json"), "{").unwrap();
+    assert_eq!(next(), Value::Null);
+    later(&f, 601);
+    let notice = next();
+    let said = ["title", "body", "ids"].map(|key| notice[key].as_str().unwrap());
+    let body = "A pool file that cannot be read.";
+    assert_eq!(said, ["Something needs you", body, "pool-bad"]);
+    later(&f, 601);
+    assert_eq!(next(), Value::Null);
+}
+
+#[test]
 fn a_disk_that_is_full_again_and_a_command_that_fails_again_are_told_again() {
     let f = Factory::new(&["a"]);
     f.add("one", json!({}));

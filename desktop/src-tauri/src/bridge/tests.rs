@@ -1978,12 +1978,14 @@ fn what_goes_on_in_the_background_goes_on_with_a_new_version_that_nobody_looks_a
         assert_eq!(now.token, Workspace::open(&ws.file)?.token);
         assert_eq!(now.access.trusted, trusted);
     }
-    // One that is cut off while somebody writes it is looked at again.
+    // One that is cut off while somebody writes it may do nothing until it is whole.
     let text = fs::read(&ws.file)?;
+    let whole = app.watched().unwrap().token;
     fs::write(&ws.file, "{")?;
-    assert!(app.watched().is_none());
+    let cut = app.watched().unwrap();
+    assert!(cut.token != whole && !cut.access.trusted);
     fs::write(&ws.file, text)?;
-    assert!(app.watched().is_some());
+    assert_eq!(app.watched().unwrap().token, whole);
     Ok(())
 }
 
@@ -2029,31 +2031,94 @@ fn regular_checks_of_a_usage_page_stay_after_an_edit_so_that_the_window_can_say_
     Ok(())
 }
 
+/// What the notification stands for, as the monitor asks for it where macOS would show it,
+/// and as if so many seconds had passed since the last time.
+fn shown(root: &Path, app: &Bridge, later: u64) -> Result<Vec<String>> {
+    rewrite(&root.join(".spool/inbox.json"), |book| {
+        let Some(app) = book["tell"]["places"].get_mut("app") else {
+            return;
+        };
+        let back = |at: &mut Value| *at = json!(at.as_u64().unwrap().saturating_sub(later));
+        back(&mut app["last"]);
+        let known = app["known"].as_object_mut().unwrap();
+        known.values_mut().for_each(|known| back(&mut known[0]));
+    })?;
+    app.look.lock().unwrap().asked = Instant::now().checked_sub(glance::EVERY).unwrap();
+    let ws = app.watched().unwrap();
+    app.look.lock().unwrap().pool_told = None;
+    app.notified(&ws, true);
+    Ok(app.look.lock().unwrap().shown.clone().unwrap())
+}
+
+#[test]
+fn a_mistake_in_the_pool_file_keeps_nobody_from_stopping_what_runs_and_is_told_once() -> Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let app = setup(root.path())?;
+    let ws = local_workspace(root.path(), &app)?;
+    app.handle(&ws.token, request(json!({"op":"tell","app":true})))?;
+    assert_eq!(shown(root.path(), &app, 0)?, [""; 0]);
+    let whole = fs::read_to_string(&ws.file)?;
+    fs::write(&ws.file, whole.replacen(':', "", 1))?;
+    let pool = format!("pool-{}", &Workspace::open(&ws.file)?.token[..16]);
+
+    // A dot, what is wrong with the file, and a way to pause.
+    assert_eq!(shown(root.path(), &app, 0)?, [""; 0]);
+    let view = app.glance().unwrap();
+    assert!(view.waits);
+    let has =
+        |view: &glance::View, words: &str| view.rows.iter().any(|row| row.text.contains(words));
+    assert!(
+        has(&view, "parse pool.json: ") && has(&view, " at line 1 column "),
+        "{view:?}"
+    );
+    assert!(has(&view, "Pause new work"));
+    // One notification, and only that.
+    assert_eq!(shown(root.path(), &app, 700)?, [&*pool]);
+    app.look.lock().unwrap().shown = Some(vec![]);
+    assert_eq!(shown(root.path(), &app, 700)?, [""; 0]);
+
+    let press = |token: &str, action: &str| {
+        app.handle(
+            token,
+            request(json!({"op":"control","action":action,"id":null})),
+        )
+    };
+    let token = app.opened()?;
+    assert_eq!(token, ws.token);
+    for action in ["checkpoint", "drain", "handsStop", "pause"] {
+        press(&token, action)?;
+    }
+    let why = "The pool changed. See what is different before you go on.";
+    for action in ["resume", "again", "handsResume"] {
+        assert_eq!(press(&token, action).unwrap_err().to_string(), why);
+    }
+    shown(root.path(), &app, 0)?;
+    let view = app.glance().unwrap();
+    assert!(
+        view.tip.contains("Paused") && !has(&view, "Pause new work"),
+        "{view:?}"
+    );
+
+    // The window can still have the name from before the file changed, also once it is whole.
+    fs::write(&ws.file, whole + " ")?;
+    let now = app.handle("", Request::Bootstrap {})?;
+    assert_ne!(now["token"], json!(ws.token));
+    press(&ws.token, "pause")?;
+    // One of another factory stops nothing here.
+    let (_, other) = neighbour(&app, "other")?;
+    app.handle("", Request::OpenFactory { id: other })?;
+    assert_eq!(press(&ws.token, "pause").unwrap_err().to_string(), why);
+    Ok(())
+}
+
 #[test]
 fn a_changed_pool_that_waits_for_a_yes_is_told_once_and_with_it_what_else_waits() -> Result<()> {
     let root = tempfile::tempdir()?;
     let app = setup(root.path())?;
     let ws = local_workspace(root.path(), &app)?;
     app.handle(&ws.token, request(json!({"op":"tell","app":true})))?;
-    // As the monitor does it, where macOS would show it.
-    let shown = |later: u64| -> Result<Vec<String>> {
-        let book = root.path().join(".spool/inbox.json");
-        rewrite(&book, |book| {
-            let Some(app) = book["tell"]["places"].get_mut("app") else {
-                return;
-            };
-            let back = |at: &mut Value| *at = json!(at.as_u64().unwrap().saturating_sub(later));
-            back(&mut app["last"]);
-            let known = app["known"].as_object_mut().unwrap();
-            known.values_mut().for_each(|known| back(&mut known[0]));
-        })?;
-        app.handle("", Request::Bootstrap {})?;
-        let ws = app.watched().unwrap();
-        app.handle(&ws.token, request(json!({"op":"snapshot","refresh":false})))?;
-        app.look.lock().unwrap().pool_told = None;
-        app.notified(&ws, true);
-        Ok(app.look.lock().unwrap().shown.clone().unwrap())
-    };
+    let shown = |later| shown(root.path(), &app, later);
     assert_eq!(shown(0)?, [""; 0]);
     rewrite(&ws.file, |pool| pool["groups"]["cpu"]["limit"] = json!(9))?;
     let token = Workspace::open(&ws.file)?.token;

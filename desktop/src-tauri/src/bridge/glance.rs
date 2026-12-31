@@ -2,7 +2,7 @@
 //! report, the same one the window shows, and keeps no state of its own.
 use super::{Bridge, inbox::version};
 pub mod companion;
-use crate::requests::Request;
+use crate::{requests::Request, session::Workspace};
 use anyhow::Result;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -209,12 +209,40 @@ fn menu(line: Row, more: Vec<Row>) -> Vec<Row> {
 }
 
 pub const LOST: &str = "Spool cannot read this factory";
+const PAUSE: &str = "Pause new work";
 /// The menu while there is no report.
 fn only(line: &str) -> View {
     let (tip, rows) = (format!("Spool: {line}"), menu(row("open", line), vec![]));
     View {
         tip,
         rows,
+        ..View::default()
+    }
+}
+
+/// The menu for a factory whose file has a mistake, with what the engine says of it. What
+/// runs there goes on, so a person can still pause it.
+fn broken(ws: &Workspace, why: &str, paused: bool) -> View {
+    let (file, name) = (ws.file.to_string_lossy(), ws.file.file_name());
+    let name = name.unwrap_or_default().to_string_lossy();
+    let why: String = why.replace(&*file, &name).chars().take(120).collect();
+    let line = if paused {
+        format!("Paused. {LOST}")
+    } else {
+        LOST.into()
+    };
+    let mut rows = vec![
+        Row::default(),
+        row("", "Needs you"),
+        page("overview", why),
+        Row::default(),
+        row("pause", PAUSE),
+    ];
+    rows.truncate(if paused { 3 } else { 5 });
+    View {
+        waits: true,
+        tip: format!("Spool: {line}. Needs you"),
+        rows: menu(page("overview", line), rows),
         ..View::default()
     }
 }
@@ -338,7 +366,7 @@ pub fn view(report: &Value, trusted: bool, changed: bool) -> View {
             Row::default(),
             match paused {
                 true => row("resume", "Allow new work"),
-                false => row("pause", "Pause new work"),
+                false => row("pause", PAUSE),
             },
         ]);
     }
@@ -382,18 +410,29 @@ impl Bridge {
                 let refresh = false;
                 let _ = self.handle(&ws.token, Request::Snapshot { refresh, since });
             }
+            // Its file has a mistake, and what runs in it goes on all the same.
+            let lost = selected.as_ref().err().and_then(|_| self.unread());
+            let paused = lost.as_ref().is_some_and(|ws| {
+                let queue = self.engine.json(Some(&ws.file), &["queue", "status"], None);
+                queue.is_ok_and(|queue| queue["paused"] == true)
+            });
             look = self.look.lock().unwrap();
             look.alone = true;
-            if selected.is_err() {
-                look.view = only(LOST);
+            if let Err(why) = &selected {
                 (look.status, look.read) = (None, false);
+                look.view = only(LOST);
+                if let Some(ws) = lost {
+                    look.view = broken(&ws, &why.to_string(), paused);
+                    look.waits = Some(vec![format!("pool-{}", version(&ws))]);
+                    look.news = false;
+                }
             }
         }
         look
     }
 
     /// Pass on what was read. The item sleeps until then.
-    pub(super) fn tell(&self, report: &Result<Value>, live: bool, ws: &crate::session::Workspace) {
+    pub(super) fn tell(&self, report: &Result<Value>, live: bool, ws: &Workspace) {
         let mut look = self.look.lock().unwrap();
         look.status = None;
         look.read = report.is_ok() || live && look.read;

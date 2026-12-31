@@ -808,6 +808,18 @@ fn app(cli: Cli) -> Result<Value> {
     if let Command::Ask(asked) = cmd {
         return inbox::ask(state, asked);
     }
+    let cmd = match cmd {
+        // Otherwise nobody hears of a mistake in the file while they look at something else.
+        Command::Inbox(options)
+            if options.shows_next()
+                && read::<Pool>(&path)
+                    .and_then(|pool| pool.validate())
+                    .is_err() =>
+        {
+            return options.without_pool(state);
+        }
+        cmd => cmd,
+    };
     let mut pool: Pool = read(&path)?;
     if matches!(cmd, Command::Contribute(_))
         && pool.check_inside.as_ref().is_some_and(Vec::is_empty)
