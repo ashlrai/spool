@@ -178,9 +178,14 @@ class Pins:
         files = self.files.items() if keys is None else [
             (key, self.files[key]) for key in keys
         ]
+        checked_files = {}
         for path, (target, before, digest, kind) in files:
             try:
-                changed = not unchanged(target, before)
+                key = (target, before)
+                ok = checked_files.get(key)
+                if ok is None:
+                    ok = checked_files[key] = unchanged(target, before)
+                changed = not ok
                 if not changed and path != target:
                     info = os.stat(path)
                     changed = (info.st_dev, info.st_ino) != before[:2]

@@ -1848,6 +1848,23 @@ class WatchTests(unittest.TestCase):
         ]
         self.assertEqual(len(direct), 10)
 
+    def test_shared_verify_file_is_checked_once_per_tick(self):
+        spec = json.loads(self.mission.read_text())
+        pins = watch.Pins()
+        seen = {}
+        watch.Mission(self.mission, pins, seen)
+        for i in range(9):
+            name = f"guard-{i}.py"
+            (self.root / name).symlink_to(self.guard)
+            mission = self.root / f"mission-{i}.json"
+            mission.write_text(json.dumps(dict(spec, verify_files=[name])))
+            watch.Mission(mission, pins, seen)
+        with patch.object(watch, "unchanged", wraps=watch.unchanged) as check:
+            for _ in range(10):
+                pins.check()
+        direct = [c for c in check.call_args_list if c.args[0] == self.guard]
+        self.assertEqual(len(direct), 10)
+
     def test_source_root_symlink_race_at_startup_is_refused(self):
         outside = self.root / "outside"
         outside.mkdir()
