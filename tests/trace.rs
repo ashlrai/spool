@@ -33,7 +33,8 @@ for line in (root / "steps").read_text().splitlines() if (root / "steps").exists
         sys.exit(code)
     else:
         print(line.replace("SECRET", os.environ.get("TRACE_TEST_KEY", "")), file=sys.stderr, flush=True)
-print(json.dumps(dict(brief="Done.", tokens=12, edits={"code": (root / "answer").read_text()})))
+answer = (root / "answer").read_text().replace("SECRET", os.environ.get("TRACE_TEST_KEY", ""))
+print(json.dumps(dict(brief=f"Done. {answer.splitlines()[-1]}" if "=" in answer else "Done.", tokens=12, edits={"code": answer})))
 "#;
 const CODE: &str = "one\ntwo\nthree\nfour\n";
 
@@ -132,6 +133,30 @@ fn step(n: u32, kind: &str, at: u64, end: u64, more: Value) -> Value {
         step[key] = value.clone();
     }
     step
+}
+
+/// What an agent answers can go to GitHub with nobody in between.
+#[test]
+fn an_answer_with_a_key_of_its_worker_loses_it_or_counts_for_nothing() {
+    let f = Factory::new();
+    fs::write(f.root().join("answer"), "fixed\nkey = SECRET\n").unwrap();
+    f.work("app", "one");
+    let said = serde_json::to_string(&f.events("one")).unwrap();
+    assert!(
+        said.contains("It wrote the value of TRACE_TEST_KEY into code."),
+        "{said}"
+    );
+    assert!(!said.contains("hunter2"), "{said}");
+    let jobs = f.spool(&["queue", "status"]);
+    assert!(jobs.contains("\"failed\":1"), "{jobs}");
+
+    // One that was there already is no news. Of what the agent says it is taken out all the same.
+    f.project("old", &format!("{CODE}key = hunter2-hunter2\n"));
+    f.work("old", "two");
+    let jobs = f.spool(&["queue", "status"]);
+    assert!(jobs.contains("\"verified\":1"), "{jobs}");
+    let record = fs::read_to_string(f.root().join(".spool/runs/q-two/record.json")).unwrap();
+    assert!(record.contains("Done. key = [TRACE_TEST_KEY]"), "{record}");
 }
 
 #[test]

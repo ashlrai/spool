@@ -1576,6 +1576,12 @@ impl Engine<'_> {
             }
             return unusable(&why);
         };
+        let had = |path: &str, key: &str| self.files.get(path).is_some_and(|old| old.contains(key));
+        if let Some((name, path)) = reply.keep_keys(r, had) {
+            return unusable(&format!(
+                "It wrote the value of {name} into {path}. A file must name the variable instead."
+            ));
+        }
         let found = Question::find(id, &reply.brief);
         let question = found.map(|(question, before)| (question, compact(before.into())));
         reply.brief = compact(reply.brief);

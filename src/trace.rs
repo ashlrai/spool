@@ -284,6 +284,26 @@ pub(crate) fn secrets(r: &Resource) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Those of them that are a key beyond doubt. What an agent answers can go to GitHub, and
+/// a word such as `production` may stand there.
+pub(crate) fn keys(r: &Resource) -> Vec<(String, String)> {
+    let mixed = |value: &str| {
+        let has = |kind: fn(&u8) -> bool| value.as_bytes().iter().any(kind);
+        value.len() >= 20
+            && !value.contains(|c: char| c == '/' || c.is_whitespace())
+            && has(u8::is_ascii_digit)
+            && has(u8::is_ascii_alphabetic)
+    };
+    let mut keys = secrets(r);
+    keys.retain(|(name, value)| {
+        let login = value.contains("://") && value.contains('@');
+        value.len() >= 8 && (vault::secretive(name) || login || mixed(value))
+    });
+    // One can be a part of another.
+    keys.sort_by_key(|(_, value)| std::cmp::Reverse(value.len()));
+    keys
+}
+
 /// Keep a worker's steps while it runs. The channel closes once it has said
 /// everything. Reading goes on past every limit, so that a worker that says too
 /// much never waits for a full pipe.
