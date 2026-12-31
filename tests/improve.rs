@@ -1131,6 +1131,70 @@ fn a_worktree_on_another_branch_says_how_to_go_on() {
 }
 
 #[test]
+fn a_loop_says_why_none_of_its_jobs_goes_on() {
+    let f = Factory::new();
+    f.lands_first();
+    let stuck = || {
+        let status = f.json(&["improve", "status"]);
+        status["stuck"].as_str().map(str::to_owned)
+    };
+    let run = ["improve", "run", "improve.json", "--interval-seconds", "1"];
+    let started = f.run(&[&run[..], &["--for-seconds", "3"]].concat());
+    let said = String::from_utf8_lossy(&started.stderr);
+    let nobody = "Nobody works on its jobs. `spool queue work --all-in --live` starts a shift.";
+    assert_eq!(said.matches(nobody).count(), 1, "{said}");
+    assert_eq!(stuck().as_deref(), Some(nobody));
+
+    // Only the one who wrote it is there, so nobody can read what landed.
+    f.json(&["pool", "--off", "bob"]);
+    let mut shift = f.spawn(&["queue", "work", "--live", "--for-seconds", "90"]);
+    let looping = f.spawn(&[&run[..], &["--for-seconds", "90"]].concat());
+    let end = Instant::now() + Duration::from_secs(60);
+    let why = loop {
+        let why = stuck().unwrap_or_default();
+        if why.starts_with("Nobody else can read") {
+            break why;
+        }
+        assert!(Instant::now() < end, "{why}");
+        sleep(Duration::from_millis(100));
+    };
+    assert!(why.contains("bob is turned off"), "{why}");
+    f.json(&["pool", "--on", "bob"]);
+    while stuck().is_some() {
+        assert!(Instant::now() < end);
+        sleep(Duration::from_millis(100));
+    }
+    f.json(&["queue", "stop"]);
+    shift.wait().unwrap();
+    looping.wait_with_output().unwrap();
+}
+
+#[test]
+fn a_loop_lands_nothing_in_a_project_that_its_file_no_longer_names() {
+    let f = Factory::new();
+    f.pass();
+    // Another project with the same first commit, so that nothing but its place differs.
+    let place = f.root().join("clone");
+    let clone = place.to_str().unwrap();
+    f.git(&["clone", "-q", ".", clone]);
+    f.program(json!({"repo":"clone"}));
+    let out = f.run(&["improve", "run", "improve.json"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    let from = f.root().canonicalize().unwrap();
+    let said = format!("for another project, {}", from.join("app").display());
+    assert!(!out.status.success() && err.contains(&said), "{err}");
+    // Doing what it says is enough.
+    assert!(err.contains("--id NAME"), "{err}");
+    f.json(&["improve", "run", "improve.json", "--id", "clone"]);
+    f.git(&["-C", clone, "rev-parse", "--verify", "spool/improve"]);
+
+    // The same project under another name goes on where it was.
+    fs::rename(&place, f.root().join("renamed")).unwrap();
+    f.program(json!({"repo":"renamed"}));
+    f.json(&["improve", "run", "improve.json", "--id", "clone"]);
+}
+
+#[test]
 fn unreadable_worktree_branch_is_not_reported_as_detached() {
     let f = Factory::new();
     assert_eq!(f.round()["landed"], 1);
@@ -2865,6 +2929,20 @@ fn an_idea_that_nobody_answered_goes_out_again() {
     assert_eq!(f.pass()["waiting"], 0);
 }
 
+/// 0.1.59 and those before it kept the words of a person only in the job that they made of them.
+#[test]
+fn an_idea_that_an_older_version_gave_out_goes_out_again() {
+    let f = wanted_skip();
+    let job = f.pass()["open"][0]["job"].as_str().unwrap().to_owned();
+    edit(&f.root().join(".spool/improve/main/progress.json"), |all| {
+        let idea = all["log"][0].as_object_mut().unwrap().remove("idea");
+        assert_eq!(idea.unwrap()["text"], SKIP);
+    });
+    f.ends(&job, "paused", "requires_original_mode");
+    f.pass();
+    assert_eq!(asked_to_skip(&f), 2);
+}
+
 #[test]
 fn an_idea_that_was_refused_or_whose_job_was_cancelled_is_not_asked_again() {
     let f = wanted_skip();
@@ -4259,6 +4337,16 @@ fn a_project_with_workflows_waits_longer_for_checks_to_start() {
     assert!(why.contains("workflow"), "{why}");
     // Its workflows may never run here, so it says that this ends by itself.
     assert!(why.contains("merges 30 minutes after"), "{why}");
+    // To wait is no trouble, and a step that fails is some until the next one works.
+    assert!(waiting["delivery"]["stuck"].is_null(), "{waiting}");
+    let gh = f.root().join("bin/gh");
+    let works = fs::read(&gh).unwrap();
+    fs::write(&gh, "#!/bin/sh\nexit 1\n").unwrap();
+    let broke = f.pass();
+    assert_eq!(broke["delivery"]["stuck"], true, "{broke}");
+    fs::write(&gh, works).unwrap();
+    let again = f.pass();
+    assert!(again["delivery"]["stuck"].is_null(), "{again}");
     f.age(30 * 60);
     f.pass();
     assert_eq!(f.pass()["delivery"]["merged"], 1);

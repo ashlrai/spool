@@ -22,8 +22,8 @@ async function fixture() {
   const stamp = 1800000000
   const webhook = handler({ store, env, pricing, now: () => stamp * 1000 })
   let count = 0
-  const send = async (created, type, object) => {
-    const body = JSON.stringify({ id: `evt_${++count}`, created, type, data: { object } })
+  const send = async (created, type, object, previous_attributes) => {
+    const body = JSON.stringify({ id: `evt_${++count}`, created, type, data: { object, previous_attributes } })
     const v1 = createHmac('sha256', env.STRIPE_WEBHOOK_SECRET).update(`${stamp}.${body}`).digest('hex')
     const response = await webhook(new Request('https://spoolsf.com/api/billing/webhook', {
       method: 'POST', headers: { 'stripe-signature': `t=${stamp},v1=${v1}` }, body,
@@ -36,7 +36,7 @@ async function fixture() {
   return { send, store }
 }
 
-const updated = 'customer.subscription.updated', deleted = 'customer.subscription.deleted', completed = 'checkout.session.completed'
+const begun = 'customer.subscription.created', updated = 'customer.subscription.updated', deleted = 'customer.subscription.deleted', completed = 'checkout.session.completed'
 
 test('a plan that has ended does not come back with an event from before', async () => {
   const { send } = await fixture()
@@ -47,6 +47,56 @@ test('a plan that has ended does not come back with an event from before', async
   assert.deepEqual(await send(100, completed, bought), over)
   // One that was bought after that is another one.
   assert.deepEqual(await send(290, completed, { ...bought, subscription: 'sub_2' }), ['pro', 'active', 'sub_2'])
+})
+
+test('a subscription that has ended stays ended, whatever comes for it and whenever', async () => {
+  const over = ['local', 'canceled', 'sub_1'], end = [300, deleted, plan('sub_1', 'canceled')]
+  for (const other of [
+    [300, updated, plan('sub_1', 'active')], [300, completed, bought], [301, updated, plan('sub_1', 'active', 'price_team')],
+    [400, completed, bought], [undefined, updated, plan('sub_1', 'past_due')],
+  ]) {
+    for (const order of [[end, other], [other, end]]) {
+      const { send } = await fixture()
+      await send(100, completed, bought)
+      let last
+      for (const event of order) last = await send(...event)
+      assert.deepEqual(last, over, JSON.stringify(order.map(([at, type]) => [at, type])))
+    }
+  }
+  // One that nobody ever paid for ends without an event of its own.
+  const { send } = await fixture()
+  await send(100, updated, plan('sub_1', 'incomplete'))
+  assert.deepEqual(await send(200, updated, plan('sub_1', 'incomplete_expired')), over)
+  assert.deepEqual(await send(200, updated, plan('sub_1', 'incomplete')), over)
+})
+
+test('whoever bought twice keeps what they still pay for when the first purchase is changed or ended', async () => {
+  const first = plan('sub_1', 'active'), team = { ...plan('sub_2', 'active', 'price_team'), customer: 'cus_2' }
+  team.items.data[0].quantity = 5
+  const buysTeam = { ...bought, customer: 'cus_2', subscription: 'sub_2', metadata: { plan_id: 'team' } }
+  // Two pages of Stripe were open. Each made a customer of its own then, or both use the one of the account.
+  for (const customer of ['cus_2', 'cus_1']) {
+    // A purchase begins with its subscription, or with its first payment.
+    for (const begins of [[begun], [updated, { status: 'incomplete' }]]) {
+      const { send, store } = await fixture()
+      const seats = async () => (await store.entitlement(user)).seats
+      await send(100, begun, first)
+      await send(100, completed, bought)
+      await send(160, begins[0], { ...team, customer }, begins[1])
+      assert.deepEqual(await send(160, completed, { ...buysTeam, customer }), ['team', 'active', 'sub_2'])
+      assert.equal(await seats(), 5)
+      assert.deepEqual(await send(200, updated, first), ['team', 'active', 'sub_2'])
+      assert.deepEqual(await send(300, deleted, plan('sub_1', 'canceled')), ['team', 'active', 'sub_2'])
+      assert.equal(await seats(), 5)
+      assert.deepEqual(await send(400, deleted, { ...team, customer }), ['local', 'canceled', 'sub_2'])
+    }
+  }
+})
+
+test('a purchase finds its account by its customer too', async () => {
+  const { send, store } = await fixture()
+  await store.keepCustomer(user, 'cus_1')
+  assert.deepEqual(await send(100, completed, { ...bought, client_reference_id: null }), ['pro', 'active', 'sub_1'])
 })
 
 test('of two changes the later one counts, whichever comes first', async () => {
