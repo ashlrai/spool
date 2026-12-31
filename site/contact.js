@@ -41,6 +41,15 @@ if (contact && typeof globalThis.crypto?.randomUUID === 'function' && typeof fet
         signal: controller.signal,
         body: JSON.stringify({ ...payload, idempotencyKey: attempt.key })
       })
+      // It has looked and kept nothing, so to send the same again would not help.
+      if (response.status === 400) {
+        status.textContent = 'This was not taken. Look at your email address, such as you@example.com, and send it again. Nothing was saved.'
+        return
+      }
+      if (response.status === 429) {
+        status.textContent = 'You have sent several inquiries just now. Your text is still here. Send it again in a few minutes.'
+        return
+      }
       if (!response.ok) throw new Error('No receipt')
       const receipt = await response.json()
       if (receipt?.success !== true || receipt.stored !== true ||

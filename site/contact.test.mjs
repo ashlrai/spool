@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {createHmac as expectedHmac} from 'node:crypto'
+import {readFileSync} from 'node:fs'
 import {handler as createHandler} from './api/contact.mjs'
 const endpoint='https://spoolsf.com/api/contact'
 const base={email:' CaseSensitive@Example.COM ',name:' Ada ',team:' ',message:' Hello ',idempotencyKey:'123e4567-e89b-42d3-a456-426614174000',website:''}
@@ -135,4 +136,29 @@ test('hard timeout covers fetch, upstream body and request body',async()=>{
   await status(run,req({stream:new ReadableStream({pull(){return hang()},cancel(){requestCancelled=true}})}),400)
   assert.equal(requestCancelled,true)
   assert.equal(calls.length,0)
+})
+
+test('the form says what is wrong with an inquiry that was not taken',async()=>{
+  const nodes=new Map()
+  const node=id=>nodes.get(id)??nodes.set(id,{value:'',on:{},addEventListener(what,act){this.on[what]=act},setCustomValidity(){},reportValidity:()=>true,reset(){this.cleared=true},querySelector:inner=>node(inner)}).get(id)
+  const {calls,run}=mock()
+  let answer=request=>run(request)
+  new Function('document','location','fetch',readFileSync(new URL('contact.js',import.meta.url),'utf8'))({querySelector:id=>node(id)},{search:''},
+    (path,init)=>answer(new Request('https://spoolsf.com'+path,{...init,signal:undefined,headers:{...init.headers,origin:'https://spoolsf.com','x-vercel-forwarded-for':'203.0.113.2'}})))
+  const send=async email=>{
+    node('#enterprise-email').value=email;node('#enterprise-message').value='Hello'
+    await node('#enterprise-form').on.submit({preventDefault(){}})
+    return node('#enterprise-status').textContent
+  }
+  // A browser takes an address without a dot, and the site does not.
+  assert.match(await send('ann@gmail'),/^This was not taken\. Look at your email address.*Nothing was saved\.$/)
+  assert.equal(calls.length,0)
+  answer=async()=>Response.json({error:'Please wait before retrying.'},{status:429})
+  assert.match(await send('ann@example.com'),/^You have sent several inquiries just now\. Your text is still here\./)
+  assert.ok(!node('#enterprise-form').cleared)
+  // Whether it arrived is open only while nobody has said so.
+  answer=async()=>new Response('{}',{status:502})
+  assert.doesNotMatch(await send('ann@example.com'),/Nothing was saved|several inquiries/)
+  answer=request=>run(request)
+  assert.match(await send('ann@example.com'),/CNT-1234ABCD/)
 })
