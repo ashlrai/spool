@@ -1623,6 +1623,28 @@ class WatchTests(unittest.TestCase):
         self.assertIsNone(mission.previous)
         self.assertNotIn(target, pins.cache)
 
+    def test_source_root_replacement_race_during_sampling_is_rejected(self):
+        replacement = self.root / "replacement"
+        replacement.mkdir()
+        (replacement / "a b").write_text("PRIVATE")
+        moved = self.root / "moved"
+        real_fingerprint = watch.fingerprint
+        swapped = False
+
+        def swap(path, *args):
+            nonlocal swapped
+            if path == self.source and not swapped:
+                swapped = True
+                self.source.parent.rename(moved)
+                replacement.rename(self.source.parent)
+            return real_fingerprint(path, *args)
+
+        with patch.object(watch, "fingerprint", swap):
+            pins = watch.Pins()
+            mission = watch.Mission(self.mission, pins, {})
+        self.assertIsNone(mission.previous)
+        self.assertNotIn(self.source, pins.cache)
+
     def test_source_root_symlink_race_during_sampling_is_rejected(self):
         outside = self.root / "outside"
         outside.mkdir()

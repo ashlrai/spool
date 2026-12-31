@@ -248,6 +248,7 @@ class Mission:
         self.root_keys = {root}
         if (inode := directory(self.root, False)) is None:
             raise Refused("missing", "source_root")
+        self.root_inode = inode
         pins.roots[root] = self.root, inode
         for check in checks:
             # Pin the named path; contained() already checked its resolved target.
@@ -285,8 +286,9 @@ class Mission:
             for folder in self.dirs:
                 key = ("dir", folder)
                 if key not in seen:
-                    require(directory(folder, False))
-                    seen[key] = True
+                    identity = directory(folder, False)
+                    require(identity)
+                    seen[key] = identity
             marks = []
             remaining = MAX
             for path in self.sources:
@@ -308,9 +310,11 @@ class Mission:
             marks = None
             # A missing file cannot be sized, so poll need not measure the others.
             self.gone = isinstance(error, FileNotFoundError)
+        if directory(self.root, False) != self.root_inode or not all(
+            directory(d, False) == seen.get(("dir", d)) for d in self.dirs
+        ):
+            return None
         if updates:
-            if not all(directory(d, False) for d in (self.root, *self.dirs)):
-                return None
             # Keep verified fingerprints even if a later file was missing.
             self.cache.update(updates)
             if marks is not None:
