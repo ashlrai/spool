@@ -669,6 +669,21 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual(len(children), 4)
         self.assertEqual([children[1].stdout.reads, children[2].stdout.reads], [1, 1])
 
+    def test_help_match_at_eof_stops_the_cli_without_waiting(self):
+        child = Mock()
+        child.stdout = io.BytesIO(b"  usage    Show the plan")
+        child.wait.return_value = 0
+        deadline = time.monotonic() + 5
+        with (
+            patch("grok.subprocess.Popen", return_value=child),
+            patch("grok.stop_child") as stop,
+        ):
+            self.assertTrue(
+                grok.local_scan("grok", (), str(self.root), {}, deadline, grok.UsageScan())
+            )
+        child.wait.assert_not_called()
+        stop.assert_called_once_with(child)
+
     def test_help_scans_do_not_wait_for_a_full_chunk(self):
         class Pipe(io.BytesIO):
             def read(self, size=-1):
