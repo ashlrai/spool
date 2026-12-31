@@ -462,16 +462,15 @@ def cloud():
             require(isinstance(row, dict))
             model = row.get("id")
             require(isinstance(model, str))
-            if len(model) > MAX_MODEL_LENGTH:
+            if len(model) > MAX_MODEL_LENGTH or model in seen:
                 continue
+            seen.add(model)
             if not model.startswith(("grok-", "composer-")):
                 continue
             version = model.partition("-")[2][:1]
-            if "1" <= version <= "9" and model not in seen:
-                seen.add(model)
-                if re.fullmatch(MODEL, model):
-                    found.add(model)
-                    require(len(found) <= 128)
+            if "1" <= version <= "9" and re.fullmatch(MODEL, model):
+                found.add(model)
+                require(len(found) <= 128)
         info.update(state="ok", models=sorted(found))
     except Problem as exc:
         if str(exc) in ("unauthorized", "forbidden", "rate_limited", "invalid_response", "offline", "timeout"):

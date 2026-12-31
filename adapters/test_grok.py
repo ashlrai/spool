@@ -1167,6 +1167,20 @@ print(commands[tuple(sys.argv[2:])])
         self.assertLess(match.call_count, 10)
         client.request.assert_called_once()
 
+    def test_duplicate_cloud_models_skip_prefix_checks_after_the_first(self):
+        checks = [0]
+
+        class Counted(str):
+            def startswith(self, prefixes):
+                checks[0] += 1
+                return super().startswith(prefixes)
+
+        rows = [{"id": Counted("claude-1")} for _ in range(100)]
+        with patch("grok.exchange", return_value={"items": rows}):
+            result = grok.cloud()
+        self.assertEqual((result["state"], result["models"]), ("ok", []))
+        self.assertEqual(checks[0], 1)
+
     def test_excess_cloud_models_stop_scanning_at_the_limit(self):
         items = [{"id": f"grok-{index}"} for index in range(1, 513)]
         client = self.reply(200, items)
