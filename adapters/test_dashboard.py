@@ -1181,6 +1181,19 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(len(result["windows"]), 20)
         self.assertEqual(zone.conversions, 1)
 
+    def test_claude_same_day_resets_convert_only_the_observation_time(self):
+        rows = [
+            [f"Meter {i}", "0% used", f"Resets at 1:{i:02d} PM"]
+            for i in range(20)
+        ]
+        mappings = [f"Meter {i}=win_{i}" for i in range(20)]
+        clock = mock.Mock(wraps=datetime.datetime)
+        with mock.patch.dict(D["normalize"].__globals__, {"datetime": clock}):
+            result = D["normalize"]("claude", rows, ZONE, NOW, mappings)
+        clock.fromtimestamp.assert_called_once_with(NOW, ZONE)
+        for i in range(20):
+            self.assertEqual(result["windows"][f"win_{i}"]["reset_at"], NOW + 3600 + i * 60)
+
     def test_claude_normalize_reads_shared_meter_values_once(self):
         calls = []
         real_meter = D["claude_meter"]

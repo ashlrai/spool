@@ -135,7 +135,11 @@ def next_reset(line, zone, now, *, today=None):
         if day and day not in (name, name[:3]):
             continue
         local = datetime.combine(date, clock)
-        if offset == 0:
+        try:
+            reset = timestamp(local, zone)
+        except ValueError:
+            if offset:
+                raise
             # An earlier skipped or repeated clock time should not block
             # tomorrow's reset. Every real instant must be safely past.
             # A skipped spring-forward label is past once the clock jumps.
@@ -161,7 +165,7 @@ def next_reset(line, zone, now, *, today=None):
                     != datetime.fromtimestamp(lo, zone).utcoffset()
                 ):
                     continue
-        reset = timestamp(local, zone)
+            raise
         # A minute-only label cannot distinguish a pending reset from a stale one.
         if reset // 60 == now // 60:
             raise ResetDue()
