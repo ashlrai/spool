@@ -230,7 +230,7 @@ def on_linux(folders, program, local=False):
     hidden, covered = [], []
     for place in places:
         if os.path.isdir(place):
-            (hidden if writable.isdisjoint(Path(place).parents) else covered).extend(("--tmpfs", place))
+            (hidden if outside(Path(place)) else covered).extend(("--tmpfs", place))
     binds = ["--unshare-net"] * local
     # By its name, a folder could be another one by the next call of a server.
     # Bubblewrap closes what is open here before the program starts.

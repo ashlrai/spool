@@ -261,6 +261,20 @@ class CommandTests(unittest.TestCase):
         self.assertGreater(argv.index("/me/.docker/run"), bind)
         self.assertLess(argv.index("/tmp"), bind)
 
+    def test_bubblewrap_hides_a_writable_socket_folder_itself(self):
+        held = os.open(os.path.dirname(__file__), os.O_RDONLY)
+        self.addCleanup(os.close, held)
+        with patch("shutil.which", return_value="/usr/bin/bwrap"), patch("os.path.realpath", side_effect=str), \
+                patch("os.path.isdir", side_effect={"/tmp"}.__contains__), patch("os.path.exists", return_value=False), \
+                patch.dict(os.environ, PATH="/tools"), patch("fence.HOSTS", ()), patch("fence.aside") as aside:
+            argv = fence.on_linux({"/tmp": held}, ["true"])
+        _, status, ours = aside.call_args[0]
+        os.close(status)
+        os.close(ours)
+        tmpfs = argv.index("--tmpfs")
+        self.assertEqual(argv[tmpfs + 1], "/tmp")
+        self.assertGreater(tmpfs, argv.index("--bind-fd"))
+
     def test_no_program_that_starts_containers_can_be_asked(self):
         """Such a program does outside what it is asked, so it could write anywhere."""
         there = {"/run/libvirt", "/run/podman", "/var/lib/incus", "/var/lib/lxd", "/var/snap/lxd/common"}
