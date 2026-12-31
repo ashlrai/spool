@@ -125,6 +125,7 @@ function MapSpot({n,i,active,query,s,now,current,sample,reading,slim,at,faded,sa
   const maker=n.column===2?brandKey(n.model?.mark??n.name)??(own?brandKey(first.mark):null):own?brandKey(n.name):null
   const account=n.column===1?accountFor(s,first):undefined
   const target=n.column===0?n.target:undefined
+  const layout=n.column===2?' tpModel':n.column===1&&at.width<200?' tpNarrow':''
   const launches=[...on].join(', '),targetKind=target?.kind==='computer'?'Computer use target':'Cloud execution target'
   const model=n.column===0&&!target?sample?.model:null
   const known=n.column===0&&!target&&!!sample&&!reading
@@ -138,7 +139,7 @@ function MapSpot({n,i,active,query,s,now,current,sample,reading,slim,at,faded,sa
     :[n.name,tool,state,text,since,look,you?.words,you?.say].filter(Boolean).join(', ')
   const tip=useTip(()=>target?<div className="accountTip"><header><Icon size={20}/><span><b>{n.name}</b><small>{targetKind}</small></span></header><p>{state}. {text}. Launch host: {launches}. The route is declared by the pool. A reported session belongs to its worker; its actual provider machine and capacity are not observed.</p></div>:n.column===0?<ComputerTip name={n.name} sample={sample} reading={reading} runs={agents(n.rows.length)}/>
     :<AccountTip s={s} a={account!} now={now} used={false} queueCurrent={current} outside={you?.tip}/>,!(n.column===0||account))
-  return <button data-spot={i} data-os={os??undefined} data-target={target?.kind} tabIndex={n.key===active?0:-1} className={'tpSpot tp-'+mode+(n.column===2?' tpModel':'')+faded}
+  return <button data-spot={i} data-os={os??undefined} data-target={target?.kind} tabIndex={n.key===active?0:-1} className={'tpSpot tp-'+mode+layout+faded}
     style={{left:at.x,top:n.y,width:at.width}} aria-pressed={!!query&&query===n.query}
     aria-label={[target?targetKind+', '+n.name:n.column===2?n.model?.words:n.name,model,tool,n.column===1?(n.target?'launch host '+launches:'on '+(on.size>1?on.size+' computers':first.host)):target?'launch host '+launches:'',n.column===2?'used by '+agents(n.rows.length):text,state,since,look,n.column===0&&!target&&!known?(reading?.label??notRead).toLowerCase():'',you?.words,you?.say].filter(Boolean).join(', ')}
     title={title} {...tip} onPointerEnter={()=>setOver(n)} onFocus={()=>{setActive(n.key);setOver(n)}} onBlur={()=>setOver(null)} onClick={()=>onPick(query===n.query?'':n.query)}>
