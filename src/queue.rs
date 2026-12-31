@@ -1725,6 +1725,16 @@ impl Queue<'_> {
         read::<BTreeSet<String>>(&self.dir.join(ELSEWHERE)).is_ok_and(|all| all.contains(id))
     }
 
+    /// Nobody comes back for these jobs, so they are like all others here.
+    pub(crate) fn keep_all(&self) -> Result<()> {
+        let list = self.dir.join(ELSEWHERE);
+        if list.try_exists()? {
+            let _edit = self.edit()?;
+            fs::remove_file(list)?;
+        }
+        Ok(())
+    }
+
     /// Put a job before all others that wait, or back where it was.
     fn put_first(&self, id: &str, back: bool) -> Result<Value> {
         let _lock = self.edit()?;
@@ -1743,7 +1753,7 @@ impl Queue<'_> {
             e.first = Some(since.as_nanos().try_into()?);
         }
         self.save_receipt(&old, &e)?;
-        split::pass_on(self, id)?;
+        split::pass_on(self, id, None)?;
         Ok(serde_json::to_value(e)?)
     }
 

@@ -525,7 +525,9 @@ impl Looker {
         if free == 0 {
             found.extend(unread(pool, state, &ledger, at)?);
         }
-        found.extend(waiting(state, self.loops.untouched(), free)?);
+        let usual = self.loops.usual();
+        let waits = waiting(state, self.loops.untouched(), free)?.into_iter();
+        found.extend(waits.map(|event| Event { usual, ..event }));
         let last = std::mem::take(&mut self.last);
         let began = match last.as_of + LATE > at {
             true => last.began,
