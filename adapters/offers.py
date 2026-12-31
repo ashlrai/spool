@@ -42,6 +42,15 @@ def _claude_meter(text):
 
 @lru_cache(maxsize=64)
 def _zone(name):
+    require(name.isprintable())
+    # ZoneInfo's own path check lets "../_/name" leave the time zone folder, and
+    # "." or empty parts, as in "./America/New_York", open a zone under another name.
+    # Drive syntax such as "C:/name" can leave the folder on Windows.
+    # Windows can ignore trailing spaces and recognize device names in any folder.
+    for part in name.split("/"):
+        require(part and not part.endswith(" "))
+        require(not re.fullmatch(r"CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]", part, re.I))
+    require("." not in name and "\\" not in name and ":" not in name)
     return ZoneInfo(name)
 
 
@@ -102,15 +111,7 @@ def parse(panel, now):
     require(isinstance(panel, dict))
     require(set(panel) == {"timezone", "rows", "weekly_reset", "boost_until", "claim_by"})
     tz = panel["timezone"]
-    require(type(tz) is str and 1 <= len(tz) <= 96 and tz.isprintable())
-    # ZoneInfo's own path check lets "../_/name" leave the time zone folder, and
-    # "." or empty parts, as in "./America/New_York", open a zone under another name.
-    # Drive syntax such as "C:/name" can leave the folder on Windows.
-    # Windows can ignore trailing spaces and recognize device names in any folder.
-    for part in tz.split("/"):
-        require(part and not part.endswith(" "))
-        require(not re.fullmatch(r"CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]", part, re.I))
-    require("." not in tz and "\\" not in tz and ":" not in tz)
+    require(type(tz) is str and 1 <= len(tz) <= 96)
     zone = _zone(tz)
     rows = panel["rows"]
     require(isinstance(rows, list) and 1 <= len(rows) <= 5)

@@ -191,6 +191,25 @@ class OfferReaderTests(unittest.TestCase):
                              first["weekly_expires_at"])
         self.assertEqual(calls, 1)
 
+    def test_repeated_parses_check_each_time_zone_part_once(self):
+        calls = {"America": 0, "New_York": 0}
+        re_module = D["parse"].__globals__["re"]
+        original = re_module.fullmatch
+
+        def counted(pattern, text, *args, **kwargs):
+            if text in calls:
+                calls[text] += 1
+            return original(pattern, text, *args, **kwargs)
+
+        re_module.fullmatch = counted
+        self.addCleanup(re_module.__setattr__, "fullmatch", original)
+        D["_zone"].cache_clear()
+        panel = dict(labels(), rows=[["This week", "0% used", ""]], boost_until="", claim_by="")
+        for step in range(20):
+            now = START + step * 60
+            self.assertEqual(D["parse"](panel, now)["reset_at"], now + 900)
+        self.assertEqual(calls, {"America": 1, "New_York": 1})
+
     def test_repeated_parses_reuse_time_zones(self):
         calls = 0
         parse_globals = D["parse"].__globals__
