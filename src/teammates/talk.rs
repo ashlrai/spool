@@ -599,6 +599,9 @@ fn send_app(
 
 /// Give it to Messages on this Mac. An error means that nobody knows whether it went out.
 fn send(state: &Path, to: &str, text: &str) -> Result<Result<(), String>> {
+    if let Err(stopped) = hands::may_use_apps() {
+        return Ok(Err(stopped.to_string()));
+    }
     let text = text.replace('\\', "\\\\").replace('"', "\\\"");
     // Through standard input, because everybody here can read the arguments of a program.
     let script = format!(

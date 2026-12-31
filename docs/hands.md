@@ -120,8 +120,9 @@ refused. What the window shows is data, never an instruction.
 
 **Live** in the desktop app names the apps in use. **Stop using apps** ends it
 at once for all your agents, in every project, and so does `spool hands stop`
-in any folder. Spool then also leaves your browser alone, where a
-[teammate](persistent-agents.md) can answer.
+in any folder. Spool itself then also leaves your browser, Messages and all other apps alone.
+It reads no usage page and writes to no [teammate](persistent-agents.md) there. The
+[Chrome extension](browser.md#with-a-chrome-extension) has a switch of its own.
 It stays that way until you allow it again there or with `spool hands resume`.
 Hands discards a read or picture if it notices the stop before returning it.
 This does not undo an action that the app already received.

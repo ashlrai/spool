@@ -662,6 +662,25 @@ fn a_stop_holds_for_every_program_of_the_person_and_needs_no_factory() {
     assert!(!old.exists());
 }
 
+/// Spool reads pages in the browser of the person by itself, and the names in an app.
+#[test]
+fn a_stop_also_holds_for_what_spool_reads_there_itself() {
+    let project = Project::new();
+    let reads = [
+        &["browser", "grok", "--refresh"][..],
+        &["browser", "grants", "openai", "--refresh"],
+        &["offers", "--refresh"],
+        &["team", "sync", "--grok-bot"],
+    ];
+    project.spool(&["team", "init"]);
+    project.json(&["hands", "stop"]);
+    for args in reads {
+        let (code, answer, why) = project.spool(args);
+        assert_ne!(code, 0, "{args:?} {answer}");
+        assert!(why.contains("spool hands resume"), "{args:?} {why}");
+    }
+}
+
 #[test]
 fn a_request_that_is_too_long_gets_one_answer() {
     let project = Project::new();

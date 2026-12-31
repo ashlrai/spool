@@ -2435,6 +2435,21 @@ fn a_teammate_is_left_alone_everywhere_while_the_person_stops_all_apps() {
 }
 
 #[test]
+fn nothing_goes_out_in_messages_while_the_person_stops_all_apps() {
+    let place = Place::new(json!({"dot":{"kind":"chatgpt-dot","project":"acme/app",
+        "messages":"+15550100000"}}));
+    fs::write(place.root().join("input"), r#"{"text":"Go on."}"#).unwrap();
+    place.run(&["hands", "stop"]).unwrap();
+    let write = || place.run_with(&["teammates", "--write", "dot"], "input");
+    let why = write().unwrap_err();
+    assert!(why.contains("spool hands resume"), "{why}");
+    assert!(!place.root().join("scripts").exists());
+    // It did not go out, so it can go out later.
+    place.run(&["hands", "resume"]).unwrap();
+    assert_eq!(write().unwrap()["sent"], true);
+}
+
+#[test]
 fn what_the_page_of_duet_did_not_take_was_not_sent() {
     let app = App::new("pool.json");
     let root = app.place.root();

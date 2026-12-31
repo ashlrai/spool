@@ -1160,11 +1160,13 @@ pub fn stopped(shared: &Path) -> Result<bool> {
     Ok(false)
 }
 
-/// The same for what Spool itself does in a window of the person, such as in their browser.
+/// The same for what Spool itself does in a window of the person, such as in their browser or
+/// in Messages.
 pub(crate) fn may_use_apps() -> Result<()> {
+    // The tests in here have no home of their own.
     ensure!(
-        !stopped(&shared()?)?,
-        "You stopped all use of apps, so Spool left the browser alone. \
+        cfg!(test) || !stopped(&shared()?)?,
+        "You stopped all use of apps, so Spool did nothing there. \
          `spool hands resume` allows it again."
     );
     Ok(())
