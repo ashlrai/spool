@@ -695,6 +695,23 @@ class OfferReaderTests(unittest.TestCase):
         self.assertIn(b"takes no arguments", bad.stderr)
         self.assertNotIn(b"PRIVATE", bad.stderr)
 
+    def test_interactive_stdin_says_to_pipe_json_to_stdin(self):
+        setup = (
+            "import io, runpy, sys\n"
+            "class Stdin:\n"
+            "    buffer = io.BytesIO()\n"
+            "    def isatty(self):\n"
+            "        return True\n"
+            "sys.stdin = Stdin()\n"
+            "runpy.run_path(sys.argv.pop(), run_name='__main__')\n"
+        )
+        bad = subprocess.run([sys.executable, "-I", "-S", "-c", setup, str(SCRIPT)],
+                             capture_output=True, timeout=10)
+        self.assertEqual(bad.returncode, 1)
+        self.assertEqual(bad.stdout, b"")
+        self.assertIn(b"standard input", bad.stderr)
+        self.assertIn(b"Pipe the Usage dialog labels to stdin", bad.stderr)
+
     def test_repeated_runs_compile_the_dashboard_once(self):
         program = (
             "import runpy, sys\n"

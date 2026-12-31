@@ -240,6 +240,9 @@ if __name__ == "__main__":
             sys.exit("adapters/offers.py reads JSON from standard input and takes no arguments. "
                      "Pipe the Usage dialog labels to stdin.")
         try:
+            if sys.stdin.isatty():
+                sys.exit("adapters/offers.py reads JSON from standard input. "
+                         "Pipe the Usage dialog labels to stdin.")
             raw = bytearray()
             while len(raw) < 8193:
                 chunk = sys.stdin.buffer.read(8193 - len(raw))
