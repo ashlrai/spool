@@ -348,6 +348,12 @@ class VaultTests(unittest.TestCase):
             self.assertEqual(self.service.seen["authorization"], f"Bearer {secret}")
             self.assertEqual(json.loads(reply.read())["authorization"], "Bearer [KEY]")
 
+    def test_a_non_ascii_key_with_quotes_is_scrubbed_in_utf8_json(self):
+        secret = 'sk-"r\u00e9al"-0123456789'
+        scrub = vault.Scrub([{"name": "KEY", "secret": secret}])
+        body = json.dumps({"key": secret}, ensure_ascii=False).encode()
+        self.assertEqual(json.loads(scrub.feed(body, True))["key"], "[KEY]")
+
     def test_a_lowercase_percent_encoded_key_in_an_answer_is_scrubbed(self):
         scrub = vault.Scrub([{"name": "KEY", "secret": "sk+real/0123"}])
         self.assertEqual(scrub.feed(b"url=sk%2breal%2f0123", True), b"url=[KEY]")

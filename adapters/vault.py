@@ -73,6 +73,7 @@ def forms(secret):
     text = secret.decode()
     found = {secret, secret.hex().encode(), secret.hex().upper().encode(),
              json.dumps(text)[1:-1].encode(),
+             json.dumps(text, ensure_ascii=False)[1:-1].encode(),
              encoded, encoded.rstrip(b"="), urlsafe, urlsafe.rstrip(b"="),
              pct("%%%02X"), pct("%%%02x")}
     # http.client sends header values as Latin-1.
