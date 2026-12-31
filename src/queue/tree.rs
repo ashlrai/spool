@@ -9,6 +9,7 @@ use std::{
 };
 
 mod first;
+mod left;
 pub(super) use first::Line;
 
 #[derive(Clone)]
@@ -165,6 +166,7 @@ impl Tree {
             String::from_utf8_lossy(&head.stdout).trim() != branch,
             "`{branch}` is checked out in your project. Choose a branch for Spool alone"
         );
+        left::recover(repo, &dir, Some(branch))?;
         let tree = Self {
             dir,
             branch: branch.into(),
@@ -181,10 +183,6 @@ impl Tree {
                 None,
             )?;
             let dir = tree.dir.to_str().context("expected a UTF-8 path")?;
-            // Git still knows a worktree whose folder is gone, and would refuse
-            // to add it again. One that is there without its `.git` stays.
-            let gone = ["worktree", "remove", "--force", dir];
-            transport::project_git(repo, &gone, &[], None)?;
             let args = if known.success {
                 vec!["worktree", "add", dir, branch]
             } else {
@@ -230,13 +228,6 @@ impl Tree {
 
     /// Only what this commit has, also after an interruption.
     fn clear(&self, commit: &str) -> Result<()> {
-        // Git leaves this behind then, and refuses to go on. Nobody else works
-        // here, so it is not in use.
-        let left = self.text(&["rev-parse", "--git-path", "index.lock"])?;
-        let left = self.dir.join(left);
-        if left.exists() {
-            fs::remove_file(&left).with_context(|| format!("cannot remove {}", left.display()))?;
-        }
         self.text(&["reset", "--hard", commit])?;
         // A reset keeps new files that no commit has.
         self.text(&["clean", "-fdq"])?;
@@ -247,6 +238,7 @@ impl Tree {
     /// keeps nobody from working here.
     pub(super) fn beside(&self, name: &str, commit: &str) -> Result<Self> {
         let dir = self.dir.with_file_name(name);
+        left::recover(&self.dir, &dir, None)?;
         if !dir.join(".git").exists() {
             let dir = dir.to_str().context("expected a UTF-8 path")?;
             self.text(&["worktree", "add", "--force", "--detach", dir, commit])?;

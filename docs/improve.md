@@ -150,6 +150,12 @@ spool improve continue
 
 `continue` does not start the loop.
 
+You can move the project. Correct `repo` in `improve.json`, if it names another folder now,
+and start the loop again. If Git was cut off in the loop's own folder, such as with the
+power, the next start removes the locks that are left there and on its branch. A folder that
+Git cannot use any more is made again. What was in it stays beside it as `tree.broken-1`,
+until that happens once more.
+
 On macOS and Linux, a proof can copy [packages already installed by a check](checks.md#install-packages-once).
 Set the area's `test` to the check's install and test commands joined by `&&`,
 for example `["sh", "-c", "npm ci && npm test"]`. Both runs get their own copy

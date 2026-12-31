@@ -75,11 +75,16 @@ impl Job {
         let Snapshot { mission, root, .. } = queue.stored_snapshot(&entry)?;
         let root = find(&root)?;
         let prefix = transport::project_git(&root, &["rev-parse", "--show-prefix"], &[], None)?;
-        ensure!(
-            prefix.success,
-            "{} is not in a Git repository",
-            root.display()
-        );
+        if !prefix.success {
+            let kept: Option<PathBuf> = read(&queue.path(&entry.id).join("root.json")).ok();
+            if let Some(gone) = kept.filter(|kept| !kept.is_dir()) {
+                bail!(
+                    "{} is gone. If the project was moved, run this in its new folder and name the pool with `--pool`",
+                    gone.display()
+                );
+            }
+            bail!("{} is not in a Git repository", root.display());
+        }
         let prefix = String::from_utf8(prefix.stdout)?;
         let prefix = prefix.trim_end_matches('\n').to_owned();
         // Git makes only an empty folder of it in a worktree.

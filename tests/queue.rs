@@ -1306,6 +1306,22 @@ fn what_leaves_no_room_for_a_landing_is_named() {
 }
 
 #[test]
+fn a_job_lands_from_the_new_folder_after_its_project_was_moved() {
+    let p = Project::new();
+    p.four();
+    p.0.json(&["work"]);
+    let root = p.0.root().canonicalize().unwrap();
+    fs::rename(root.join("app"), root.join("moved")).unwrap();
+    let left = p.land(&["empty"])["left_out"][0]["reason"].to_string();
+    assert!(
+        left.contains("app is gone. If the project was moved"),
+        "{left}"
+    );
+    let said = p.land_from("moved", &["empty"], 0);
+    assert!(said.contains(r#""landed":[{"#), "{said}");
+}
+
+#[test]
 fn a_change_in_a_submodule_is_left_out_and_says_so() {
     let p = Project::new();
     let lib = p.0.root().join("lib");
