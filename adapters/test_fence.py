@@ -134,6 +134,17 @@ class CommandTests(unittest.TestCase):
         self.assertIn("Could not open a folder to write in", said.getvalue())
         self.assertIn("Permission denied", said.getvalue())
 
+    def test_a_folder_to_write_in_is_opened_as_a_directory(self):
+        with tempfile.TemporaryDirectory() as place:
+            folder = os.path.realpath(place)
+            with patch("sys.platform", "linux"), patch("shutil.which", return_value="/usr/bin/bwrap"), \
+                    patch("sys.argv", ["fence.py", "--write", folder, "--", "true"]), \
+                    patch("os.open", wraps=os.open) as opened, patch("fence.enter") as enter:
+                fence.main()
+        for held in enter.call_args[0][0].values():
+            os.close(held)
+        opened.assert_called_once_with(folder, os.O_RDONLY | os.O_DIRECTORY)
+
     def test_an_outer_folder_goes_before_one_inside_it(self):
         with tempfile.TemporaryDirectory() as place:
             outer = os.path.realpath(place)
