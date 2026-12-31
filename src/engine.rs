@@ -631,7 +631,7 @@ pub(crate) fn billing<'a>(pool: &'a Pool, key: &str) -> &'a str {
 
 /// How many lines a change adds and how many it takes away. One that only moves
 /// within its file counts as neither.
-fn lines(before: &Map<String>, after: &Map<String>) -> (u64, u64) {
+pub(crate) fn lines(before: &Map<String>, after: &Map<String>) -> (u64, u64) {
     let mut more = HashMap::<_, i64>::new();
     for (files, n) in [(before, -1), (after, 1)] {
         for (name, text) in files {
@@ -2386,6 +2386,9 @@ impl Engine<'_> {
         if c.unproven {
             plan["unproven"] = json!(true);
         }
+        if let Some(whole) = &self.mission.piece_of {
+            plan["piece_of"] = json!(whole);
+        }
         let workers = self.pool.resources.iter();
         let picks: Map<_> = workers
             .filter_map(|(id, r)| Some((id.clone(), r.pick.as_ref()?)))
@@ -2684,6 +2687,9 @@ impl Engine<'_> {
                 let (added, removed) = lines(&self.files, &files);
                 detail["added"] = json!(added);
                 detail["removed"] = json!(removed);
+            }
+            if same {
+                detail["sent_back"] = json!(true);
             }
             if let Some(how) = crash {
                 detail["crashed"] = json!(how);

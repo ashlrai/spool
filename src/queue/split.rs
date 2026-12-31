@@ -470,6 +470,7 @@ fn finish(cx: &Cx, parent: &Entry, plan: &Plan, binding: &str) -> Result<()> {
         rec.note(
             "plan",
             json!({"action":"split","why":"smaller jobs with the same checks",
+                "family":snapshot.mission.family,
                 "pool_sha256":rec.pool_sha256,"input_sha256":rec.input_sha256}),
         );
         rec.note(
@@ -491,10 +492,12 @@ fn finish(cx: &Cx, parent: &Entry, plan: &Plan, binding: &str) -> Result<()> {
             },
         );
         keep_candidate(&dir, &snapshot.mission, &after)?;
+        let (added, removed) = crate::engine::lines(&snapshot.files, &after);
         rec.event(
             &dir,
             "check",
-            json!({"step":1,"passed":true,"changed":true,"snapshot_sha256":sha}),
+            json!({"step":1,"passed":true,"changed":true,"snapshot_sha256":sha,
+                "added":added,"removed":removed}),
         )?;
     }
     let join = queue.get(&plan.join)?;
