@@ -1480,6 +1480,17 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         self.assertEqual([row["weekly"] for row in rows], [{"state": "unknown"}] * 2)
         self.assertEqual([row["5h"]["state"] for row in rows], ["reported", "exhausted"])
 
+    def test_agy_decodes_repeated_fractions_once_per_snapshot(self):
+        data = agy()
+        groups = data["command"]["data"]["groups"]
+        groups[:] = [dict(groups[-1], name=f"Group {i}") for i in range(32)]
+        with _DIRECT, patch.object(usage, "Decimal", wraps=usage.Decimal) as parse:
+            data = usage.decode(json.dumps(data).encode())
+        self.assertEqual(parse.call_count, 2)
+        rows = usage.agy_inventory(data, RESET - 60)["groups"]
+        self.assertEqual([row["5h"]["remaining_bps"] for row in rows], [9876] * 32)
+        self.assertEqual([row["weekly"]["remaining_bps"] for row in rows], [100] * 32)
+
     def test_agy_inventory_converts_only_decimal_balances_to_fractions(self):
         data = agy()
         groups = data["command"]["data"]["groups"]
