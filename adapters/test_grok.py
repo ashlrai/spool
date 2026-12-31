@@ -4,7 +4,6 @@ from contextlib import redirect_stderr, redirect_stdout
 import concurrent.futures
 import io
 import json
-import ntpath
 import os
 from pathlib import Path
 import socket
@@ -100,7 +99,7 @@ class GrokTests(unittest.TestCase):
 import json,os,sys
 assert not set(os.environ)&{'GROK_BUILD_API_KEY','XAI_API_KEY','CLOAK','NODE_OPTIONS'}
 commands={
- ("--version",):"grok 1.0.116 (d45bc0d81417)",
+ ("--version",):"grok 1.0.116 (d45bc0d81417) [stable]",
  ("--help",):"  usage    Print your plan's usage limit",
  ("usage","--help"):"  --json   Print plan JSON",
  ("usage","--json"):json.dumps({"private":"SYNTHETIC_PRIVATE_VALUE","used_percent":0}),
@@ -152,6 +151,16 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual(result["cli"], "ok")
         self.assertEqual(run.call_args.args[3]["PATH"], str(self.root))
 
+    def test_a_slash_at_the_end_of_a_path_entry_hides_no_grok(self):
+        exe = self.root / ("grok.exe" if grok.WINDOWS else "grok")
+        exe.write_text("")
+        exe.chmod(0o700)
+        around = os.path.join(str(self.root), "deeper", "..")
+        for entry, state in ((str(self.root) + os.sep, "ok"), (around, "missing")):
+            os.environ["PATH"] = entry
+            with self.subTest(entry), patch("grok.local_command", return_value=b"grok 1.0.0"):
+                self.assertEqual(self.invoke(["inventory"])["cli"], state)
+
     def test_cli_temporary_files_stay_in_the_private_directory(self):
         name = "grok.exe" if grok.WINDOWS else "grok"
         if grok.WINDOWS:
@@ -190,64 +199,6 @@ print(commands[tuple(sys.argv[2:])])
             result = self.invoke(["inventory"])
         self.assertEqual(result["cli"], "missing")
         self.assertEqual(which.call_count, 1)
-
-    def test_duplicate_path_entries_are_normalized_once(self):
-        os.environ["PATH"] = os.pathsep.join([str(self.root)] * 100)
-        with (
-            patch("grok.os.path.normpath", wraps=os.path.normpath) as normpath,
-            patch("grok.shutil.which", return_value=None),
-        ):
-            result = self.invoke(["inventory"])
-        self.assertEqual(result["cli"], "missing")
-        self.assertEqual(normpath.call_count, 1)
-
-    def test_trailing_slash_path_entries_are_searched(self):
-        name = "grok.exe" if grok.WINDOWS else "grok"
-        if grok.WINDOWS:
-            os.environ["SYSTEMROOT"] = str(self.root)
-        os.environ["PATH"] = str(self.root) + os.sep
-        with (
-            patch("grok.shutil.which", return_value=str(self.root / name)) as which,
-            patch("grok.local_command", return_value=b"grok 1.0.0") as run,
-        ):
-            result = self.invoke(["inventory"])
-        self.assertEqual(result["cli"], "ok")
-        which.assert_called_once_with(str(self.root / name))
-        self.assertEqual(run.call_args.args[3]["PATH"], str(self.root))
-
-    def test_trailing_altsep_path_entries_are_searched(self):
-        name = "grok.exe" if grok.WINDOWS else "grok"
-        if grok.WINDOWS:
-            os.environ["SYSTEMROOT"] = str(self.root)
-        os.environ["PATH"] = str(self.root) + "/"
-        with (
-            patch.object(grok.os, "sep", "\\"),
-            patch.object(grok.os, "altsep", "/"),
-            patch("grok.shutil.which", return_value=str(self.root / name)) as which,
-            patch("grok.local_command", return_value=b"grok 1.0.0") as run,
-        ):
-            result = self.invoke(["inventory"])
-        self.assertEqual(result["cli"], "ok")
-        which.assert_called_once_with(str(self.root / name))
-        self.assertEqual(run.call_args.args[3]["PATH"], str(self.root))
-
-    def test_windows_path_entries_written_with_slashes_are_searched(self):
-        windows = Mock(sep="\\", altsep="/", pathsep=";", path=ntpath, environ=os.environ)
-        binary = "C:\\Tools\\grok"
-        for entry in ("C:/Tools", "C:/Tools/"):
-            os.environ["PATH"] = r"\Other;/More;" + entry
-            with (
-                # Python 3.9 through 3.12 consider all three entries absolute.
-                patch.object(ntpath, "isabs", return_value=True),
-                patch.object(grok, "os", windows),
-                patch.object(grok, "WINDOWS", False),
-                patch("grok.shutil.which", return_value=binary) as which,
-                patch("grok.local_command", return_value=b"grok 1.0.0") as run,
-            ):
-                result = self.invoke(["inventory"])
-            self.assertEqual(result["cli"], "ok")
-            which.assert_called_once_with(binary)
-            self.assertEqual(run.call_args.args[3]["PATH"], "C:\\Tools")
 
     def test_a_working_directory_match_never_shadows_absolute_path_entries(self):
         name = "grok.exe" if grok.WINDOWS else "grok"

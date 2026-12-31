@@ -256,7 +256,11 @@ def claude_plugins(raw):
         end = name.find("@", 0, MAX_LABEL_LENGTH + 1)
         return plugin(name[:end] if end >= 0 else name, row)
 
-    return collect(decode(raw), project)
+    rows = decode(raw)
+    require(isinstance(rows, list) and all(isinstance(row, dict) for row in rows))
+    # A Claude Code without any plugin lists its own parts too.
+    own = [row for row in rows if not str(row.get("id")).endswith("@builtin")]
+    return collect(own, project)
 
 
 def codex_plugins(result):

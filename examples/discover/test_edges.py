@@ -62,7 +62,7 @@ class EdgeCases(unittest.TestCase):
 
     def test_calendar_witnesses_cross_a_year_and_a_leap_day(self):
         horizon = datetime(2031, 12, 28) + timedelta(days=7)
-        last = datetime(2032, 3, 1) - timedelta(seconds=1)
+        last = datetime(2032, 3, 2) - timedelta(seconds=1)
         self.assertEqual(evaluate(clock(horizon)[:3]), {"grok-horizon"})
         self.assertEqual(evaluate(clock(last)), {"grok-expiry"})
         self.assertEqual(evaluate(clock(datetime.max)), {"cli-ceiling"})

@@ -201,24 +201,6 @@ test("waits for complete and requires consecutive matching readings across dynam
   assert.deepEqual(w.closed, [1]);
 });
 
-test("a tab that finishes loading while its ID is saved stays owned", async () => {
-  const w = worker({
-    open: (tab, { chrome }) => {
-      tab.status = "loading";
-      const { set } = chrome.storage.session;
-      chrome.storage.session.set = async values => {
-        await set(values);
-        tab.status = "complete";
-        chrome.tabs.onUpdated.fire(tab.id, { status: "complete" }, { ...tab });
-      };
-    },
-  });
-  await w.click();
-  assert.deepEqual(w.sent[0].payload.rows, rows);
-  assert.deepEqual(w.closed, [1]);
-  assert.deepEqual(w.session, {});
-});
-
 test("a loading tab waits for Chrome events instead of ownership polling", async () => {
   const w = worker({
     open: (tab, { chrome, wait }) => {
@@ -342,7 +324,7 @@ test("accepts an allowed Claude redirect while the initial blank tab is pending"
   assert.deepEqual(other.closed, []);
   assert.deepEqual(other.reads, []);
   assert.equal(other.sent[0].payload.rows, null);
-  assert.equal(other.session["paused.grok"], 1);
+  assert.equal(other.session["paused.grok"], true);
 });
 
 test("alarm wakes a fresh worker, respects persistent pauses and continues other sources", async () => {
@@ -354,13 +336,11 @@ test("alarm wakes a fresh worker, respects persistent pauses and continues other
   assert.equal(first.sent.find(msg => msg.payload.source === "claude").payload.rows, null);
   assert.deepEqual(first.closed, [2]);
   assert.deepEqual(first.local, { enabled: true });
-  assert.deepEqual(first.session, { "paused.claude": 1 });
+  assert.deepEqual(first.session, { "paused.claude": true });
   const alarm = first.timer();
   const wake = worker({ profiles, local: first.local, session: first.session });
-  // The tab left at the sign-in page is still open in this Chrome.
-  await wake.chrome.tabs.create({ url: "https://claude.ai/login", active: false });
   await wake.chrome.alarms.onAlarm.fire(alarm);
-  assert.deepEqual(wake.opened.slice(1), [{ url: "https://grok.com/dashboard/usage", active: false }]);
+  assert.deepEqual(wake.opened, [{ url: "https://grok.com/dashboard/usage", active: false }]);
   assert.equal(wake.sent.length, 1);
   assert.equal(wake.sent[0].payload.source, "grok");
   assert.match(wake.titles.at(-1), /claude: paused/);
@@ -373,35 +353,6 @@ test("alarm wakes a fresh worker, respects persistent pauses and continues other
   assert.equal(disabled.opened.length, 2);
   assert.deepEqual(disabled.local, { enabled: true });
   assert.deepEqual(disabled.session, {});
-});
-
-test("a pause without a saved tab ID still calls for a toggle", async () => {
-  const w = worker({ local: { enabled: true }, session: { "paused.claude": true } });
-  await w.restart();
-  assert.deepEqual(w.opened, []);
-  assert.match(w.titles.at(-1), /claude: paused\. Check sign-in, then toggle off and on\./);
-});
-
-test("a source paused by a lost tab resumes by itself once that tab is closed", async () => {
-  const first = worker({ open: tab => { tab.url = "https://claude.ai/login"; } });
-  await first.click();
-  const guidance = /claude: paused\. Check sign-in, then close the tab Spool left open\. Reads resume on the next poll\./;
-  assert.match(first.titles.at(-1), guidance);
-  const alarm = first.timer();
-  // A fresh worker still pauses while the tab left at the sign-in page is open.
-  const wake = worker({ local: first.local, session: first.session });
-  const get = wake.chrome.tabs.get;
-  wake.chrome.tabs.get = async id => id === 1 ? { id } : get(id);
-  await wake.chrome.alarms.onAlarm.fire(alarm);
-  assert.deepEqual(wake.opened, []);
-  assert.match(wake.titles.at(-1), guidance);
-  // Closing that tab is enough. Nobody has to toggle the extension.
-  wake.chrome.tabs.get = get;
-  await wake.chrome.alarms.onAlarm.fire(alarm);
-  assert.deepEqual(wake.opened, [{ url: start, active: false }]);
-  assert.deepEqual(wake.sent.at(-1).payload.rows, rows);
-  assert.deepEqual(wake.session, {});
-  assert.match(wake.titles.at(-1), /claude: accepted/);
 });
 
 test("a start or update of Chrome during a read neither stops nor pauses it", async () => {
@@ -489,6 +440,21 @@ test("timeout, malformed result and injection errors withdraw readings and clean
   }
 });
 
+test("a card that comes later than the others is waited for, and one that is gone is not", async () => {
+  const day = ["24-hour limit", "$3 / $12 USD used", "Resets at 3:20 PM"];
+  const both = { ...profile, labels: ["This week", "24-hour limit"] };
+  const late = worker({ profiles: [both], read: ({ result, n }) => {
+    result.result = n < 5 ? rows : [...rows, day];
+  } });
+  await late.click();
+  assert.deepEqual(late.sent[0].payload.rows, [...rows, day]);
+  assert.equal(late.reads.length, 6);
+  const gone = worker({ profiles: [both] });
+  await gone.click();
+  assert.deepEqual(gone.sent[0].payload.rows, rows);
+  assert.equal(gone.reads.length, 7);
+});
+
 test("a limit that nobody has used yet reaches the host without an end", async () => {
   const unused = [...rows, ["24-hour limit", "$0 / $12 USD used", ""]];
   const w = worker({ read: ({ result }) => { result.result = unused; } });
@@ -551,21 +517,7 @@ test("activation during the last ownership check invalidates even two matching r
   assert.equal(w.reads.length, 2);
   assert.deepEqual(w.closed, []);
   assert.equal(w.sent[0].payload.rows, null);
-  assert.equal(w.session["paused.claude"], 1);
-});
-
-test("a Claude redirect during the last ownership check invalidates matching readings", async () => {
-  for (const change of [{ url: redirect }, { status: "loading", pendingUrl: redirect }]) {
-    let checks = 0;
-    const w = worker({ get(tab) {
-      if (w.reads.length === 2 && ++checks === 2) Object.assign(tab, change);
-    } });
-    await w.click();
-    assert.equal(w.reads.length, 2);
-    assert.deepEqual(w.closed, [1]);
-    assert.equal(w.sent[0].payload.rows, null);
-    assert.deepEqual(w.session, {});
-  }
+  assert.equal(w.session["paused.claude"], true);
 });
 
 test("a poll checks a closed tab only when Chrome has not confirmed removal", async () => {
@@ -716,7 +668,7 @@ test("loading tab updates that keep ownership do not burn read attempts", async 
     await lost.click();
     assert.equal(lost.sent[0].payload.rows, null);
     assert.deepEqual(lost.closed, []);
-    assert.equal(lost.session["paused.claude"], 1);
+    assert.equal(lost.session["paused.claude"], true);
     assert.equal(lost.sent[0].payload.observed_at, 2_000_000_000);
   }
 });
@@ -868,7 +820,7 @@ test("in-flight page reads wake on stop, tab loss, or allowed redirect", async (
   assert.equal(taken.reads.length, 1);
   assert.deepEqual(taken.closed, []);
   assert.equal(taken.sent[0].payload.rows, null);
-  assert.equal(taken.session["paused.claude"], 1);
+  assert.equal(taken.session["paused.claude"], true);
   assert.equal(taken.sent[0].payload.observed_at, 2_000_000_000);
 
   let stopped, closedEarly;
@@ -963,7 +915,7 @@ test("host rejection and native host failure tooltips tell the user what to run"
   assert.equal(pausedAndMissing.badges.at(-1), "!");
   assert.match(
     pausedAndMissing.titles.at(-1),
-    /claude: paused\. Check sign-in, then close the tab Spool left open\. Reads resume on the next poll\. Native host unavailable\. Run spool browser status or spool browser register\./,
+    /claude: paused\. Check sign-in, then toggle off and on\. Native host unavailable\. Run spool browser status or spool browser register\./,
   );
   assert.doesNotMatch(pausedAndMissing.titles.at(-1), /sensitive/);
 });
@@ -974,7 +926,7 @@ test("incognito tabs are rejected without reading, closing, or reopening on alar
   assert.deepEqual(incognito.reads, []);
   assert.deepEqual(incognito.closed, []);
   assert.equal(incognito.sent[0].payload.rows, null);
-  assert.equal(incognito.session["paused.claude"], 1);
+  assert.equal(incognito.session["paused.claude"], true);
   assert.match(incognito.titles.at(-1), /paused/);
   await incognito.tick();
   assert.equal(incognito.opened.length, 1);

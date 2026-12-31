@@ -22,8 +22,43 @@ FIELDS = {"version", "pool_sha256", "id", "agent", "transport", "workspace",
           "target", "text", "expect"}
 
 
+# What nobody sees in a text, so it could hide another one.
+HIDDEN = (r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u034f\u115f\u1160\u2800\u3164\ud800-\udfff"
+          r"\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]")
+JOINER, LOOKS = "\u200d", ("\ufe0e", "\ufe0f")
+
+
 class Hold(Exception):
     """Fixed local reason codes only. Never print subprocess diagnostics."""
+    sign = None  # The one that keeps a text from going out.
+
+
+def refuse(char):
+    hold = Hold("invalid_packet")
+    if not "\ud800" <= char <= "\udfff":  # Half a sign is a broken answer and no text.
+        hold.sign = f"U+{ord(char):04X} {unicodedata.name(char, '')}".strip()
+    raise hold
+
+
+def seen(body):
+    """The text without what only joins signs that can be seen, such as the parts of a family,
+    or says how one looks, such as a red heart. Behind anything else these could hide a text."""
+    if not any(mark in body for mark in (JOINER, *LOOKS)):
+        return body
+
+    def sign(char):
+        return char == "\u2139" or bool(char) and not char.isascii() and (
+            unicodedata.category(char) in ("So", "Sm", "Sk", "Po", "Pd"))
+
+    def joins(place, char):
+        if char != JOINER and char not in LOOKS:
+            return False
+        last, after = body[:place], body[place + 1:place + 2]
+        if char in LOOKS:
+            return sign(last[-1:]) or last[-1:] in tuple("0123456789#*") and after == "\u20e3"
+        return sign(last.rstrip("\ufe0f")[-1:]) and sign(after)
+
+    return "".join(char for place, char in enumerate(body) if not joins(place, char))
 
 
 class Parser(argparse.ArgumentParser):
@@ -80,19 +115,18 @@ def packet(args, action, reviewed=None):
     check(isinstance(row["agent"], str) and re.fullmatch(KEY, row["agent"])
           and isinstance(row["expect"], str) and re.fullmatch(DIGEST, row["expect"]))
     body = row["text"]
-    check(isinstance(body, str) and len(body) <= 4096 and body)
-    ascii_body = body.isascii()
-    if not ascii_body:
-        check(len(body) <= 1024 or len(body.encode("utf-8", "surrogatepass")) <= 4096)
-    check(not body.isspace()
-          and not re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ud800-\udfff\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]", body))
-    if not ascii_body and not body.isprintable():
+    check(isinstance(body, str) and len(body) <= 4096 and body and not body.isspace())
+    text = seen(body)
+    hidden = re.search(HIDDEN, text)
+    if hidden:
+        refuse(hidden[0])
+    if not body.isascii():
         # Printable characters need no category lookup; the rest are looked up once each.
-        # Unicode word characters are printable. Invisible fillers were rejected above.
-        non_ascii = re.sub(r"[\x00-\x7f\w]+", "", body)
-        if not non_ascii.isprintable():
-            check(not any(not char.isprintable() and unicodedata.category(char) in ("Cf", "Co", "Cn", "Zl", "Zp")
-                          for char in set(non_ascii)))
+        check(len(body) <= 1024 or len(body.encode("utf-8")) <= 4096)
+        if not text.isprintable() and not text.translate({9: None, 10: None, 13: None}).isprintable():
+            for char in set(char for char in text if not char.isascii()):
+                if not char.isprintable() and unicodedata.category(char) in ("Cf", "Co", "Cn", "Zl", "Zp"):
+                    refuse(char)
     return row
 
 
@@ -223,6 +257,8 @@ def main(argv=None):
                                "return, then retry.")
         }
         result["next"] = guidance[str(reason)]
+        if reason.sign:
+            result["next"] += f" The sign in the way is {reason.sign}."
     except (Exception, KeyboardInterrupt):
         code, result = 2, {
             "state": "unavailable", "check_local_receipt": True,

@@ -6,7 +6,6 @@ See docs/team.md before sharing project context with an agent.
 """
 
 import argparse
-from contextlib import suppress
 import hashlib
 import json
 import os
@@ -351,13 +350,16 @@ class Native:
         output = []
 
         def exchange():
-            # Spool can refuse before it reads this. How it ended says so.
-            with suppress(OSError), child.stdin:
-                child.stdin.write(body)
-            with suppress(OSError), child.stdout:
+            try:
+                with child.stdin:
+                    child.stdin.write(body)
+            except OSError:
+                # Spool can refuse before it reads this. How it ended says so.
+                pass
+            with child.stdout:
                 raw = child.stdout.read(OUTPUT_LIMIT + 1)
-                if len(raw) <= OUTPUT_LIMIT:
-                    output.append(None if child.wait() else raw)
+            if len(raw) <= OUTPUT_LIMIT:
+                output.append(raw if child.wait() == 0 else None)
 
         thread = threading.Thread(target=exchange, daemon=True)
         end = time.monotonic() + TIMEOUT

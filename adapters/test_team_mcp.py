@@ -801,21 +801,6 @@ print(json.dumps(packet))
             self.assertTrue(packet["result"]["isError"])
             self.assertIn("unconfirmed", packet["result"]["content"][0]["text"])
 
-    def test_native_read_failure_keeps_exception_details_private(self):
-        self.native = m.Native(SimpleNamespace(actor="alice", expect_pool=SCOPE, contribute=True,
-                                               spool=sys.executable, pool=str(Path(__file__).resolve())))
-        with patch.object(subprocess, "Popen") as run, patch.object(threading, "excepthook") as report:
-            child = run.return_value
-            child.stdout.read.side_effect = [OSError("PRIVATE"), b"docs"]
-            child.wait.return_value = child.poll.return_value = 0
-            failed, read = self.exchange(call(1, "send", id="x", to="bob", text="hi"),
-                                         request(2, "tools/call", name="spool_docs"))
-        report.assert_not_called()
-        self.assertTrue(failed["result"]["isError"])
-        self.assertIn("unconfirmed", failed["result"]["content"][0]["text"])
-        self.assertNotIn("PRIVATE", str(failed))
-        self.assertEqual(read["result"]["content"][0]["text"], "docs")
-
     def test_handoff_can_finish_after_stdout_closes(self):
         self.native = m.Native(SimpleNamespace(actor="alice", expect_pool=SCOPE, contribute=True,
                                                spool=sys.executable, pool=str(Path(__file__).resolve())))

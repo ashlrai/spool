@@ -41,7 +41,8 @@ what would not be lost, and a local model takes part too.
 You need [`gh`](https://cli.github.com), signed in to GitHub, a
 [pool](../README.md#connect-what-you-have), and [a sandbox](sandbox.md), because the project's
 code runs on your computer. Without `check_inside` in the pool, Spool uses `sandbox-exec` on a
-Mac and `bwrap` on Linux. If neither works, it stops.
+Mac and `bwrap` on Linux. There it also hides `~/.ssh`, `~/.gnupg` and each folder where a
+program listens, up to two folders deep in your home folder. If neither works, it stops.
 
 ## What others see
 

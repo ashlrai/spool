@@ -397,7 +397,7 @@ test("Grok reads a single matching weekly meter and ignores plan and API values"
 test("reject missing, duplicate, obscured or malformed meters", () => {
   assert.equal(run("claude", [panel(), panel()]), null);
   assert.equal(run("claude", [panel()], { account: org }), null);
-  for (const labels of [[], null, ["Reading"], [week[0], week[0]], [week[0], daily[0]]]) {
+  for (const labels of [[], null, ["Reading"], [week[0], week[0]], [daily[0]]]) {
     assert.equal(run("claude", [panel()], { labels }), null);
   }
   assert.equal(run("claude", [panel()], { labels: [week[0], week[0]], offers: true }), null);
@@ -409,6 +409,21 @@ test("reject missing, duplicate, obscured or malformed meters", () => {
   const p = panel();
   p.children[1].css = { visibility: "hidden" };
   assert.equal(run("claude", [p]), null);
+});
+
+test("a card of Duet that is gone takes no other limit with it, while the week stands there", () => {
+  const credit = ["Claude Duet credit", "$1 / $20 USD used", "Resets Monday 9:45 AM"];
+  const labels = [daily[0], credit[0], week[0]];
+  for (const rows of [[daily, credit, week], [credit, week], [daily, week], [week]]) {
+    assert.deepEqual(run("claude", [panel(rows)], { labels }), rows);
+    assert.deepEqual(run("claude", [panel(rows)], { labels, offers: true }).offer.rows, rows);
+  }
+  // Without the week nothing shows that this is the page as it was.
+  for (const rows of [[daily, credit], [credit]]) {
+    assert.equal(run("claude", [panel(rows)], { labels }), null);
+  }
+  // One that is there and cannot be read is no missing card.
+  assert.equal(run("claude", [panel([[daily[0], "a lot", daily[2]], week])], { labels }), null);
 });
 
 test("a limit that nobody has used yet keeps its row, without an end", () => {
@@ -916,7 +931,8 @@ test("Claude usage caches dialog and unsafe ancestry inside the dialog instead o
   const host = panel([week]);
   nestedDialog.parentElement = host;
   host.children.push(nestedDialog);
-  assert.equal(run("claude", [host], { labels: [week[0], daily[0]] }), null);
+  assert.deepEqual(run("claude", [host], { labels: [week[0], daily[0]] }), [week]);
+  assert.equal(run("claude", [host], { labels: [daily[0]] }), null);
   assert.deepEqual(run("claude", [host], { offers: true }),
     { rows: [week], offer: { rows: [week], weekly_reset: "", boost_until: "", claim_by: "" } });
   assert.deepEqual(run("claude", [element("div", { role: "dialog" }, [panel([week])])]), [week]);

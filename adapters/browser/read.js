@@ -173,10 +173,13 @@ function readDashboard(source, account, labels, offers) {
       if (used(value) !== 0) return null;
       found.set(pending, [pending, value, ""]);
     }
-    if (found.size !== labels.length) return null;
-    const rows = requested.map(label => found.get(label));
+    // Claude can take a card of Duet away. While the week still stands there, this is the page
+    // and the other limits count.
+    if (found.size !== labels.length && !(requested.includes("This week") && found.has("This week"))) return null;
+    const there = list => list.map(label => found.get(label)).filter(Boolean);
+    const rows = there(requested);
     if (!offers) return rows;
-    const offer = bonus(labels.map(label => found.get(label)), nodes, under, blocked);
+    const offer = bonus(there(labels), nodes, under, blocked);
     return offer && { rows, offer };
   }
 

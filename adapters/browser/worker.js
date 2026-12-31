@@ -10,7 +10,7 @@ const pages = {
 };
 const alarmName = "spool-usage";
 const marker = source => "paused." + source;
-const paused = "paused. Check sign-in, then close the tab Spool left open. Reads resume on the next poll.";
+const paused = "paused. Check sign-in, then toggle off and on.";
 const owned = new Map();
 const waiting = new Map();
 let generation = 0;
@@ -117,13 +117,11 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
   const state = { id: tab.id, windowId: tab.windowId, source, url, lease };
   owned.set(tab.id, state);
   try {
-    // Inspect the initial tab before onUpdated can report a newer state.
-    inspect(state, tab);
     // Name the tab at once. If Chrome kills this worker during the read, the
     // pause now ends once that tab is closed, as after a lost tab.
     await chrome.storage.session.set({ [marker(source)]: tab.id });
-    if (owned.get(tab.id) !== state) return null;
-    let previous, documentId, documentPage, waits = 0;
+    if (!inspect(state, tab)) return null;
+    let previous, documentId, documentPage, waits = 0, same = 0;
     const deadline = Date.now() + 15000;
     for (let attempt = 0; attempt < 24; attempt++) {
       if (attempt) {
@@ -198,8 +196,10 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
       documentPage = page;
       const snapshot = JSON.stringify(offer ? {rows, offer} : rows);
       if (new TextEncoder().encode(snapshot).length > 8192) return null;
-      if (previous === snapshot && Date.now() < deadline) {
-        state.sampledPage = page;
+      // A card that is missing can still come, so look for some seconds more.
+      const whole = source !== "claude" || rows.length >= labels.length;
+      same = previous === snapshot ? same + 1 : 0;
+      if (same >= (whole ? 1 : 6) && Date.now() < deadline) {
         return { rows, offer, observed_at };
       }
       previous = snapshot;
@@ -211,9 +211,7 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
       if (!await current(state) || owned.get(tab.id) !== state) throw new Error();
       state.closing = true;
       await chrome.tabs.remove(tab.id);
-      // An allowed redirect keeps ownership but invalidates the reading.
-      if (owned.get(tab.id) !== state ||
-          (state.sampledPage && (!state.loaded || state.url !== state.sampledPage))) throw new Error();
+      if (owned.get(tab.id) !== state) throw new Error();
     } finally {
       owned.delete(tab.id);
     }
@@ -221,25 +219,19 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
 }
 
 async function sample(profile, ticket) {
-  // Store a mark before opening. If Chrome kills this worker, or ownership
+  // Store a boolean before opening. If Chrome kills this worker, or ownership
   // changes, a later alarm cannot accumulate unattended tabs for this source.
   // Session storage ends with Chrome, so quitting during a read pauses nothing.
   const key = marker(profile.source);
-  const left = (await chrome.storage.session.get(key))[key];
-  // After a lost tab the mark names it. The pause ends once that tab is closed.
-  if (left === true) return "paused. Check sign-in, then toggle off and on.";
-  if (left !== undefined && await chrome.tabs.get(left).then(() => true, () => false)) return paused;
+  if ((await chrome.storage.session.get(key))[key]) return paused;
   if (generation !== ticket) return "off";
-  if (left !== undefined) await chrome.storage.session.remove(key);
   await chrome.storage.session.set({ [key]: true });
   const lease = {};
   const reading = await capture(profile, ticket, lease).catch(() => null);
   // The tab may also be gone because the person closed it or its window.
   const open = lease.id !== undefined && await chrome.tabs.get(lease.id).then(() => true, () => false);
   if (generation !== ticket) return "off";
-  // The tab left behind keeps the pause only while it stays open.
-  if (open) await chrome.storage.session.set({ [key]: lease.id });
-  else await chrome.storage.session.remove(key);
+  if (!open) await chrome.storage.session.remove(key);
   if (generation !== ticket) return "off";
   const payload = {
     version: 1, source: profile.source,

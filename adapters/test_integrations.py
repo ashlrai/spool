@@ -1024,6 +1024,13 @@ class Integrations(unittest.TestCase):
         self.assertEqual(result["codex"]["other"], 1)
         self.assertEqual(result["claude"]["other"], 1)
 
+    def test_the_own_parts_of_claude_code_are_no_plugins(self):
+        fresh = [dict(id=name + "@builtin", enabled=True) for name in ("agents", "canva", "tasks")]
+        mine = dict(id="canva@somewhere", enabled=False)
+        for rows, items in ((fresh, []), ([*fresh, mine], [scan.item("canva", enabled=False)])):
+            self.assertEqual(scan.claude_plugins(json.dumps(rows).encode()),
+                             {"state": "ok", "items": items, "other": 0})
+
     def test_marketplace_failure_cannot_publish_partial_results(self):
         for frame, expected in [
             (

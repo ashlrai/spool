@@ -285,21 +285,12 @@ def inventory(usage):
         return info
 
     try:
-        # Windows also takes "/" as a separator, and normpath() rewrites it.
-        def slashed(path):
-            return path.replace(os.sep, "/")
-
-        entries = list(
-            dict.fromkeys(
-                norm
-                for entry in dict.fromkeys(os.environ.get("PATH", "").split(os.pathsep))
-                # Before Python 3.13, Windows isabs() accepts a single leading slash.
-                if os.path.isabs(entry)
-                and (os.path.sep != "\\" or os.path.splitdrive(entry)[0])
-                and slashed(norm := os.path.normpath(entry))
-                in ((raw := slashed(entry)), raw.rstrip("/"))
-            )
-        )
+        # A slash at the end changes nothing. Any other spelling can lead elsewhere through a link.
+        entries = [
+            os.path.normpath(entry)
+            for entry in dict.fromkeys(os.environ.get("PATH", "").split(os.pathsep))
+            if os.path.isabs(entry) and os.path.normpath(entry) in (entry, entry.rstrip(os.sep))
+        ]
         name = "grok.exe" if WINDOWS else "grok"
         candidates = (shutil.which(os.path.join(entry, name)) for entry in entries)
         binary = next(filter(None, candidates), None)
@@ -321,7 +312,7 @@ def inventory(usage):
                 return local_command(binary, args, cwd, env, deadline)
 
             version = re.fullmatch(
-                rb"grok ([0-9]{1,6}(?:\.[0-9]{1,6}){2})(?: \([a-f0-9]{7,40}\))?",
+                rb"grok ([0-9]{1,6}(?:\.[0-9]{1,6}){2})(?: \([a-f0-9]{7,40}\))?(?: \[[a-z]+\])?",
                 run("--version").strip(),
             )
             if not version:

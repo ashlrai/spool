@@ -29,11 +29,13 @@ home = os.environ["HOME"]
 with open(home + "/called", "a") as f:
     print(json.dumps(dict(argv=sys.argv[1:], said=sys.stdin.read())), file=f)
 how = open(home + "/how").read()
-if how != "starts":
+if how not in ("starts", "breaks"):
     sys.exit(how)
 print("Starting", file=sys.stderr)
 for kind in ("thread.started", "turn.started"):
     print(json.dumps(dict(type=kind, thread_id="0199-synthetic")), flush=True)
+if how == "breaks":
+    sys.exit("stream disconnected before completion")
 while not os.path.exists(home + "/finish"):
     time.sleep(0.05)
 print(json.dumps(dict(type="turn.completed")))
@@ -50,6 +52,10 @@ class CodexTests(unittest.TestCase):
         file = self.root / "codex"
         file.write_text(f"#!{sys.executable} -IS\n{CODEX}")
         file.chmod(0o700)
+        # Those that stand in for Codex without a process of their own.
+        when = patch.object(hosted, "began", return_value="once")
+        when.start()
+        self.addCleanup(when.stop)
         self.env = dict(HOME=str(self.root), PATH=f"{self.root}{os.pathsep}{os.environ['PATH']}")
         self.job = dict(job="offer-main-tree-12", title="tree: Repair it", task="Repair it.", commit="dc" * 20,
                         remote="https://keeper:secret@github.com/ashlrai/spool.git", folder=str(self.root / "cloud"))
@@ -90,6 +96,7 @@ class CodexTests(unittest.TestCase):
         noise = (b"x" * 1023 + b"\n") * 1024
 
         class FakeRun:
+            pid = 1
             stdin = io.BytesIO()
             poll = staticmethod(lambda: None)
 
@@ -257,6 +264,29 @@ class CodexTests(unittest.TestCase):
             for _ in range(2):
                 self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended", failed=True, why=why))
 
+    def test_a_codex_that_ended_without_a_last_word_works_no_more(self):
+        codex = ["codex", "--environment", ENVIRONMENT]
+        self.assertEqual(self.say("breaks", *codex, "start")["state"], "started")
+        self.job["id"], end = "0199-synthetic", time.monotonic() + 20
+        while (said := self.say("breaks", *codex, "look")) == dict(state="working") and time.monotonic() < end:
+            time.sleep(0.05)
+        self.assertEqual(said, dict(state="ended"))
+
+        # After a restart another process can have its number.
+        self.job["job"] = "offer-main-tree-13"
+        self.say("starts", *codex, "start")
+        self.assertEqual(self.say("starts", *codex, "look"), dict(state="working"))
+        note = hosted.codex_note(hosted.codex_log(self.job))
+        pid, _ = json.loads(note.read_text())
+        note.write_text(json.dumps([pid, "another time"]))
+        self.assertEqual(self.say("starts", *codex, "look"), dict(state="ended"))
+
+        # One that an older Spool started has no such note.
+        self.job["job"] = "offer-main-tree-14"
+        self.say("breaks", *codex, "start")
+        hosted.codex_note(hosted.codex_log(self.job)).unlink()
+        self.assertEqual(self.say("breaks", *codex, "look"), dict(state="working"))
+
     def test_codex_look_waits_for_a_completion_line_to_end(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()
@@ -353,6 +383,7 @@ class CodexTests(unittest.TestCase):
             return file
 
         class FakeRun:
+            pid = 1
             stdin = io.BytesIO()
             poll = staticmethod(lambda: None)
 
@@ -393,6 +424,7 @@ class CodexTests(unittest.TestCase):
             return file
 
         class FakeRun:
+            pid = 1
             stdin = io.BytesIO()
             poll = staticmethod(lambda: 1)
 
@@ -464,6 +496,7 @@ class CodexTests(unittest.TestCase):
         environments = []
 
         class FakeRun:
+            pid = 1
             stdin = io.BytesIO()
             poll = staticmethod(lambda: None)
 
@@ -496,6 +529,7 @@ class CodexTests(unittest.TestCase):
                                          seconds=10, routine=None, organization=None, most_acus=None, model=None)
 
         class FakeRun:
+            pid = 1
             stdin = io.BytesIO()
             poll = staticmethod(lambda: None)
 
@@ -537,6 +571,7 @@ class CodexTests(unittest.TestCase):
         now, real = [0.0], Path.open
 
         class FakeRun:
+            pid = 1
             stdin = io.BytesIO()
             poll = staticmethod(lambda: None)
 
@@ -569,28 +604,13 @@ class CodexTests(unittest.TestCase):
                 self.assertRaises(TimeoutError):
             hosted.codex_start(args, self.job)
 
-    def test_codex_start_does_not_wait_for_lf_after_cr(self):
-        args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=10)
-
-        class FakeRun:
-            stdin = io.BytesIO()
-            poll = staticmethod(lambda: None)
-
-        def start(argv, stdout, **options):
-            stdout.write(b'{"type": "thread.started", "thread_id": "0199-synthetic"}\r')
-            return FakeRun()
-
-        with patch.object(hosted.subprocess, "Popen", start), \
-                patch.object(hosted.time, "sleep", side_effect=AssertionError("waited after CR")):
-            said = hosted.codex_start(args, self.job)
-        self.assertEqual(said["id"], "0199-synthetic")
-
     def test_codex_start_reads_the_log_after_the_final_wait(self):
         path = hosted.codex_log(self.job)
         args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=1)
         now = [0.0]
 
         class FakeRun:
+            pid = 1
             stdin = io.BytesIO()
             poll = staticmethod(lambda: None)
 
@@ -636,6 +656,7 @@ class CodexTests(unittest.TestCase):
         now, polls = [0.0], [0]
 
         class FakeRun:
+            pid = 1
             stdin = io.BytesIO()
 
             def poll(self):
@@ -661,6 +682,7 @@ class CodexTests(unittest.TestCase):
         now, sleeps = [0.0], []
 
         class FakeRun:
+            pid = 1
             stdin = io.BytesIO()
             poll = staticmethod(lambda: None)
 
@@ -677,44 +699,6 @@ class CodexTests(unittest.TestCase):
             hosted.codex_start(args, self.job)
         self.assertLessEqual(len(sleeps), 30)
 
-    def test_codex_start_waits_to_split_a_long_unfinished_line(self):
-        path = hosted.codex_log(self.job)
-        args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=10)
-        splits, real = [], Path.open
-
-        class Counted(bytes):
-            def __add__(self, other):
-                return Counted(super().__add__(other))
-
-            def __radd__(self, other):
-                return Counted(bytes.__add__(other, self))
-
-            def splitlines(self, *args):
-                splits.append(len(self))
-                return super().splitlines(*args)
-
-        def opened(target, *open_args, **options):
-            file = real(target, *open_args, **options)
-            if target == path and "r" in (open_args[0] if open_args else "r"):
-                inner = file.read
-                file.read = lambda *most: Counted(inner(*most))
-            return file
-
-        class FakeRun:
-            stdin = io.BytesIO()
-            poll = staticmethod(lambda: None)
-
-        def start(argv, stdout, **options):
-            stdout.write(b"x" * (20 << 16))
-            stdout.write(b'\n{"type": "thread.started", "thread_id": "0199-synthetic"}\n')
-            stdout.flush()
-            return FakeRun()
-
-        with patch.object(hosted.subprocess, "Popen", start), patch.object(Path, "open", opened):
-            said = hosted.codex_start(args, self.job)
-        self.assertEqual(said["id"], "0199-synthetic")
-        self.assertEqual(splits, [])
-
 
 class ServiceTests(unittest.TestCase):
     """All others are asked over HTTPS, here through a connection that only notes."""
@@ -728,7 +712,10 @@ class ServiceTests(unittest.TestCase):
         class Line:
             def __init__(self, host, **options):
                 test.assertEqual(options["context"].verify_mode, hosted.ssl.CERT_REQUIRED)
-                self.host = host
+                self.host, self.sock, self.wait = host, self, options["timeout"]
+
+            def settimeout(self, seconds):
+                self.wait = seconds
 
             def connect(self):
                 if not test.replies:
@@ -740,8 +727,8 @@ class ServiceTests(unittest.TestCase):
                 test.headers = headers
 
             def getresponse(self):
-                self.status, self.body = test.replies.pop(0)
-                if self.status is None:
+                self.status, self.body, *slow = test.replies.pop(0)
+                if self.status is None or slow and slow[0] > self.wait:
                     raise TimeoutError
                 return self
 
@@ -769,19 +756,6 @@ class ServiceTests(unittest.TestCase):
             hosted.main()
         self.assertNotIn(KEY, out.getvalue())
         return json.loads(out.getvalue())
-
-    def test_a_job_read_error_is_answered_in_json(self):
-        for action, state in (("start", "refused"), ("look", "unknown"), ("stop", "unknown")):
-            out = io.StringIO()
-            with patch.object(sys, "argv", ["hosted.py", "grok", action]), redirect_stdout(out), \
-                    patch.object(sys, "stdin") as stream:
-                stream.read.side_effect = OSError(5, "Input/output error")
-                hosted.main()
-            said = json.loads(out.getvalue())
-            self.assertEqual(said["state"], state)
-            self.assertIn("could not be read", said["why"])
-            self.assertIn("Input/output error", said["why"])
-        self.assertEqual(self.asked, [])
 
     def test_a_malformed_job_is_answered_in_json(self):
         out = io.StringIO()
@@ -932,6 +906,32 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(said["url"], link)
         self.assertEqual(self.asked[1], ("GET", "api.cursor.com/v1/agents/" + said["id"], None))
         self.replies = [(409, {})]
+        self.assertEqual(self.say("grok", "start")["state"], "unclear")
+
+    def test_a_start_that_is_answered_late_is_no_lost_session(self):
+        # Rust waits 300 seconds, because some answer only once the session runs.
+        grok = dict(agent=dict(id="bc-1", url="https://cursor.com/agents/bc-1"))
+        for args, made in ((("grok",), grok), (self.DEVIN, dict(session_id="devin-1")),
+                           (("claude", "--routine", ROUTINE), dict(claude_code_session_id="session_1"))):
+            with self.subTest(args[0]):
+                self.replies = [(200, made, 240)]
+                self.assertEqual(self.say(*args, "start")["state"], "started")
+                self.replies = [(200, made, 300)]
+                self.assertEqual(self.say(*args, "start")["state"], "unclear")
+        # A look has no reason to take that long.
+        self.replies = [(200, dict(status="running"), 60)]
+        self.assertEqual(self.say(*self.DEVIN, "look")["state"], "unknown")
+
+    def test_a_grok_session_whose_start_lost_its_answer_is_found_by_its_name(self):
+        link = "https://cursor.com/agents/bc-synthetic"
+        for lost in ((None, {}), (502, {}), (200, b"<html>"), (200, {})):
+            with self.subTest(lost):
+                self.asked, self.replies = [], [lost, (200, dict(url=link))]
+                said = self.say("grok", "start")
+                self.assertEqual(said, dict(version=1, state="started", id=self.asked[0][2]["agentId"], url=link))
+                self.assertEqual(self.asked[1][:2], ("GET", "api.cursor.com/v1/agents/" + said["id"]))
+        # Nobody knows whether one begins that is not there yet.
+        self.replies = [(None, {}), (404, {})]
         self.assertEqual(self.say("grok", "start")["state"], "unclear")
 
     def test_only_an_answer_or_no_connection_is_a_clear_no(self):

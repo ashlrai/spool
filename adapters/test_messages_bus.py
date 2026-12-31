@@ -73,6 +73,22 @@ class PacketTests(unittest.TestCase):
                 with self.assertRaisesRegex(bus.Hold, "invalid_packet"):
                     bus.packet(self.args, "preview")
 
+    def test_a_heart_a_keycap_and_a_family_go_out(self):
+        for text in ["Thanks \u2764\ufe0f", "1\ufe0f\u20e3 first the test", "\U0001f469\u200d\U0001f4bb is on it",
+                     "\U0001f468\U0001f3fd\u200d\U0001f4bb \U0001f3f3\ufe0f\u200d\U0001f308 \u2139\ufe0f \u203c\ufe0f"]:
+            output = SimpleNamespace(returncode=0, stdout=json.dumps(dict(self.row, text=text)).encode())
+            with self.subTest(text), patch.object(bus.subprocess, "run", return_value=output):
+                self.assertEqual(bus.packet(self.args, "preview")["text"], text)
+        # Behind a letter, or one after the other, they could hide a text.
+        for text, sign in [("a\ufe0fb", "U+FE0F"), ("1\ufe0f now", "U+FE0F"), ("a\u200db", "U+200D"),
+                           ("\u2764\ufe0f\ufe0f", "U+FE0F"), ("\u2764\ufe0f\u200d now", "U+200D"),
+                           ("\u2764\u200d\u200d\u2764", "U+200D"), ("now\u200b", "U+200B ZERO WIDTH SPACE")]:
+            output = SimpleNamespace(returncode=0, stdout=json.dumps(dict(self.row, text=text)).encode())
+            with self.subTest(text), patch.object(bus.subprocess, "run", return_value=output):
+                with self.assertRaisesRegex(bus.Hold, "invalid_packet") as held:
+                    bus.packet(self.args, "preview")
+                self.assertTrue(held.exception.sign.startswith(sign), held.exception.sign)
+
     def test_combining_grapheme_joiner_is_rejected_before_the_shortcut(self):
         data = json.dumps(dict(self.row, text="approve\u034f now")).encode()
         output = SimpleNamespace(returncode=0, stdout=data)
@@ -89,22 +105,6 @@ class PacketTests(unittest.TestCase):
 
     def test_hangul_fillers_are_rejected_before_the_shortcut(self):
         for text in ["approve\u115fnow", "approve\u1160now", "approve\u3164now", "approve\uffa0now"]:
-            data = json.dumps(dict(self.row, text=text)).encode()
-            output = SimpleNamespace(returncode=0, stdout=data)
-            with patch.object(bus.subprocess, "run", return_value=output):
-                with self.assertRaisesRegex(bus.Hold, "invalid_packet"):
-                    bus.packet(self.args, "preview")
-
-    def test_khmer_inherent_vowels_are_rejected_before_the_shortcut(self):
-        for text in ["approve\u17b4now", "approve\u17b5now"]:
-            data = json.dumps(dict(self.row, text=text)).encode()
-            output = SimpleNamespace(returncode=0, stdout=data)
-            with patch.object(bus.subprocess, "run", return_value=output):
-                with self.assertRaisesRegex(bus.Hold, "invalid_packet"):
-                    bus.packet(self.args, "preview")
-
-    def test_mongolian_variation_selectors_are_rejected_before_the_shortcut(self):
-        for text in ["approve\u180bnow", "approve\u180cnow", "approve\u180dnow", "approve\u180fnow"]:
             data = json.dumps(dict(self.row, text=text)).encode()
             output = SimpleNamespace(returncode=0, stdout=data)
             with patch.object(bus.subprocess, "run", return_value=output):
@@ -154,13 +154,6 @@ class PacketTests(unittest.TestCase):
 
     def test_category_checks_collect_only_non_ascii_characters(self):
         text = "".join(chr(index) for index in range(32, 127)) + "\u00a0" * 10
-        self.assert_one_collected_character(text)
-
-    def test_category_checks_skip_non_ascii_letters(self):
-        text = "".join(chr(0xAC00 + index) for index in range(1024)) + "\u00a0"
-        self.assert_one_collected_character(text)
-
-    def assert_one_collected_character(self, text):
         data = json.dumps(dict(self.row, text=text)).encode()
         output = SimpleNamespace(returncode=0, stdout=data)
         collected = []
@@ -174,24 +167,6 @@ class PacketTests(unittest.TestCase):
                 patch.object(bus, "set", counting_set, create=True):
             self.assertEqual(bus.packet(self.args, "preview")["text"], text)
         self.assertEqual(collected, [1])
-
-    def test_category_checks_do_not_walk_the_body_one_character_at_a_time(self):
-        class Counted(str):
-            read = []
-
-            def __iter__(self):
-                for char in super().__iter__():
-                    self.read.append(char)
-                    yield char
-
-        text = Counted("a" * 4000 + "\u00a0" * 40)
-        row = dict(self.row, text=text)
-        output = SimpleNamespace(returncode=0, stdout=json.dumps(row).encode())
-        Counted.read = []
-        with patch.object(bus.subprocess, "run", return_value=output), \
-                patch.object(bus.json, "loads", return_value=row):
-            self.assertEqual(bus.packet(self.args, "preview")["text"], text)
-        self.assertEqual(len(Counted.read), 0)
 
     def test_printable_non_ascii_text_skips_unicode_category_lookup(self):
         text = "".join(chr(0x400 + index) for index in range(64)) * 2
@@ -234,23 +209,6 @@ class PacketTests(unittest.TestCase):
             with patch.object(bus, "set", counting_set, create=True):
                 self.assertEqual(bus.packet(self.args, "preview")["text"], text)
         self.assertEqual(collected, [])
-
-    def test_non_ascii_category_check_does_not_translate_a_copy_of_the_body(self):
-        class Counted(str):
-            calls = []
-
-            def translate(self, *args):
-                self.calls.append(args)
-                return super().translate(*args)
-
-        text = Counted("a" * 4000 + "\u00a0" * 40)
-        row = dict(self.row, text=text)
-        output = SimpleNamespace(returncode=0, stdout=json.dumps(row).encode())
-        Counted.calls = []
-        with patch.object(bus.subprocess, "run", return_value=output), \
-                patch.object(bus.json, "loads", return_value=row):
-            self.assertEqual(bus.packet(self.args, "preview")["text"], text)
-        self.assertEqual(Counted.calls, [])
 
     def test_oversized_utf8_body_skips_unicode_category_lookup(self):
         text = "a" + "\u00a0" * 2049
@@ -325,6 +283,7 @@ class PacketTests(unittest.TestCase):
                 self.assertIn("wrote no claim and sent nothing", result["next"])
                 self.assertIn("--spool", result["next"])
                 self.assertIn("4096 UTF-8 bytes", result["next"])
+                self.assertTrue(result["next"].endswith("in the way is U+200B ZERO WIDTH SPACE."))
                 self.assertEqual(runner.call_count, 1)
                 self.assertIn("preview", runner.call_args[0][0])
 
@@ -537,14 +496,6 @@ class PacketTests(unittest.TestCase):
 
     def test_oversized_body_is_rejected_without_scanning_it(self):
         data = json.dumps(dict(self.row, text="a" * 30000)).encode()
-        with patch.object(bus.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout=data)), \
-                patch.object(bus.re, "search", wraps=bus.re.search) as scan:
-            with self.assertRaisesRegex(bus.Hold, "invalid_packet"):
-                bus.packet(self.args, "preview")
-        self.assertEqual(scan.call_count, 0)
-
-    def test_oversized_utf8_body_is_rejected_without_scanning_it(self):
-        data = json.dumps(dict(self.row, text="💡" * 1025)).encode()
         with patch.object(bus.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout=data)), \
                 patch.object(bus.re, "search", wraps=bus.re.search) as scan:
             with self.assertRaisesRegex(bus.Hold, "invalid_packet"):

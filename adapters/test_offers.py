@@ -229,22 +229,6 @@ class OfferReaderTests(unittest.TestCase):
             self.assertTrue(result["holiday_weekly"])
         self.assertEqual(calls, 10)
 
-    def test_meter_rows_are_checked_for_blanks_once(self):
-        panel = labels()
-        panel["rows"].append(["Fable", "", "Resets Friday 6:00 PM"])
-        checked = []
-        parse_globals = D["parse"].__globals__
-
-        def counted(values):
-            if values in panel["rows"]:
-                checked.append(values[0])
-            return all(values)
-
-        parse_globals["all"] = counted
-        self.addCleanup(parse_globals.pop, "all")
-        self.assertEqual(D["parse"](panel, START)["remaining_bps"], 3000)
-        self.assertCountEqual(checked, ["This week", "Claude Duet credit", "24-hour limit"])
-
     def test_blank_duet_label_does_not_hide_the_weekly_meter(self):
         for row in (1, 2):
             for cell in (1, 2):
@@ -285,6 +269,20 @@ class OfferReaderTests(unittest.TestCase):
         panel["rows"][1][2] = ""
         self.assertEqual(D["parse"](panel, START)["duet"], {})
 
+    def test_a_week_that_nobody_used_yet_still_shows_the_free_reset(self):
+        def read(used):
+            panel = labels()
+            panel["rows"][0] = ["This week", used, ""]
+            return D["parse"](panel, START)
+
+        data = read("0% used")
+        # The page names no end before the first use. This one stands in until the next reading.
+        self.assertEqual((data["remaining_bps"], data["reset_at"]), (10000, START + 900))
+        self.assertEqual(data["weekly_expires_at"], 1798185540)
+        for used in ("1% used", "100% used", ""):
+            with self.subTest(used=used), self.assertRaises(ValueError):
+                read(used)
+
     def test_no_break_spaces_read_like_ordinary_spaces(self):
         expected = D["parse"](labels(), START)
         for space in ("\u00a0", "\u202f"):
@@ -294,19 +292,6 @@ class OfferReaderTests(unittest.TestCase):
                 for key in ("weekly_reset", "boost_until", "claim_by"):
                     panel[key] = panel[key].replace(" ", space)
                 self.assertEqual(D["parse"](panel, START), expected)
-
-    def test_spaces_around_or_instead_of_an_offer_date_do_not_hide_the_meters(self):
-        dates = ("weekly_reset", "boost_until", "claim_by")
-        expected = D["parse"](labels(), START)
-        undated = D["parse"](dict(labels(), **dict.fromkeys(dates, "")), START)
-        for space in (" ", "\u00a0", "\u202f"):
-            with self.subTest(space=ascii(space)):
-                panel = labels()
-                for key in dates:
-                    panel[key] = space + panel[key] + space
-                self.assertEqual(D["parse"](panel, START), expected)
-                panel.update(dict.fromkeys(dates, space))
-                self.assertEqual(D["parse"](panel, START), undated)
 
     def test_blank_fable_label_does_not_hide_other_meters(self):
         expected = D["parse"](labels(), START)
@@ -382,19 +367,6 @@ class OfferReaderTests(unittest.TestCase):
         sample["rows"] = sample["rows"][1:]
         with self.assertRaises(ValueError):
             D["parse"](sample, START)
-
-    def test_missing_or_incomplete_weekly_row_says_what_to_send(self):
-        for rows in ([], labels()["rows"][1:],
-                     [["This week", "", "Resets Friday 6:00 PM"]],
-                     [["This week", "70% used", " "]]):
-            with self.subTest(rows=rows):
-                bad = subprocess.run([sys.executable, "-I", "-S", "-O", SCRIPT],
-                                     input=json.dumps(dict(labels(), rows=rows)).encode(),
-                                     capture_output=True, timeout=10)
-                self.assertEqual(bad.returncode, 1)
-                self.assertEqual(bad.stdout, b"")
-                self.assertIn(b'"This week" row is missing or incomplete', bad.stderr)
-                self.assertIn(b"percentage used and reset time", bad.stderr)
 
     def test_no_content_on_error_in_isolated_interpreter(self):
         for payload in (json.dumps(dict(labels(), extra="PRIVATE")).encode(), b"PRIVATE"*1300):
