@@ -181,6 +181,22 @@ do {
     preconditionFailure("Unexpected error")
 }
 
+// A final loading poll preserves the error from the last reading.
+var finalLoad = 0
+do {
+    _ = try refreshed(selected: {
+        finalLoad += 1
+        return finalLoad <= 40 ? tab : busy
+    }, prior: { _ in throw PanelError.accountMismatch },
+                      reload: { _ in preconditionFailure("Unexpected reload") },
+                      read: { _ in fresh }, pause: { true })
+    preconditionFailure("Expected account mismatch across a final loading poll")
+} catch let error as PanelError {
+    precondition(error == .accountMismatch && finalLoad == 41)
+} catch {
+    preconditionFailure("Unexpected error")
+}
+
 // A lookup can fail once after a read without ending the refresh.
 var lookups = 0
 let recovered = try? refreshed(selected:{

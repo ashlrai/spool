@@ -841,8 +841,8 @@ func refreshed<Element: Equatable>(
             tab = try selected()
             try check(first.matches(tab))
         }
-        failure = nil
         if !tab.loading {
+            failure = nil
             do {
                 previous = try prior(tab.url)
                 break
