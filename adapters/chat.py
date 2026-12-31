@@ -407,7 +407,9 @@ class Slack:
             if ts <= after:
                 continue
             latest, after = m["ts"], ts
-            if m.get("user") == self.person and not m.get("subtype") and m.get("text"):
+            if (m.get("user") == self.person
+                    and m.get("subtype") in (None, "file_share", "thread_broadcast")
+                    and m.get("text")):
                 # Slack escapes exactly these three.
                 text = re.sub(r"&lt;|&gt;|&amp;", lambda match: {
                     "&lt;": "<", "&gt;": ">", "&amp;": "&"

@@ -182,6 +182,16 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(sent["text"], "&lt;!channel&gt; &amp; &lt;b&gt;")
         self.assertIs(sent["mrkdwn"], False)
 
+    def test_slack_reads_file_captions_and_thread_broadcasts(self):
+        rows = [dict(ts="1002.000001", user=SLACK["person"],
+                     subtype="thread_broadcast", text="pause"),
+                dict(ts="1001.000001", user=SLACK["person"],
+                     subtype="file_share", text="status")]
+        bot = chat.Slack(dict(SLACK, cursor="1000.000000"))
+        bot.room = "D1"
+        with patch.object(bot, "api", return_value=dict(messages=rows)):
+            self.assertEqual([m.get("text") for m in bot.read()], ["status", "pause"])
+
     def test_slack_escapes_a_reply_in_one_scan(self):
         class Counted(str):
             scanned = 0
