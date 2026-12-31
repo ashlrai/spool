@@ -344,11 +344,12 @@ def classify(tool, code, text):
         # Devin can exit successfully even when it reports no login.
         require(tool == "devin")
         # The macOS profile intentionally prevents writes to local CLI logs.
+        conflict = (r"\b(?:(?:logged|signed)\s+(?:in|out)|(?:un)?authenticated|invalid|expired|revoked|"
+                    r"unauthorized|forbidden|failed|error|denied|not\s+permitted|not\s+allowed|unavailable|"
+                    r"timeout|locked|offline|unable)\b|could\s+not|timed\s+out")
         lines = re.sub(
             r"(?im)^warning: could not open log file "
-            r"(?:(?!\b(?:(?:logged|signed)\s+(?:in|out)|(?:un)?authenticated|invalid|expired|revoked|"
-            r"unauthorized|forbidden|failed|error|denied|not\s+permitted|not\s+allowed|unavailable|"
-            r"timeout|locked|offline|unable)\b|could\s+not|timed\s+out)[^\r\n])+"
+            rf"(?:(?!{conflict})[^\r\n])+"
             r"operation not permitted \(os error 1\)\.?(?:\r?\n|\r|$)",
             "", text).splitlines()
         require(lines)
@@ -362,10 +363,7 @@ def classify(tool, code, text):
             # With network disabled the CLI still identifies its login method.
             if signed_in:
                 body = re.sub(r"(?im)^[^\S\n]*failed to fetch from server: connection failed[^\S\n]*$", "", body)
-            require(not re.search(r"\b(?:(?:logged|signed)\s+(?:in|out)|(?:un)?authenticated|invalid|"
-                                  r"expired|revoked|unauthorized|forbidden|failed|error|denied|not\s+permitted|"
-                                  r"not\s+allowed|unavailable|timeout|locked|offline|unable)\b"
-                                  r"|could\s+not|timed\s+out", body, re.I))
+            require(not re.search(conflict, body, re.I))
     out = result("signed_in" if signed_in else "signed_out", "status")
     if tool == "claude" and signed_in:
         # Work does not extend it. Its maker asks for a new one three days before the last moment.
