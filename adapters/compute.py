@@ -390,7 +390,7 @@ def linux_cpu(raw, selected=None):
             continue
         parts = line.split()
         counters = parts[1:9]
-        if len(counters) < 4 or any(not value.isdigit() or len(value) > 20 for value in counters):
+        if len(counters) < 4 or any(not value.isdecimal() or len(value) > 20 for value in counters):
             return None
         numbers = list(map(int, counters))
         if min(numbers) < 0 or max(numbers) >= 2**64:
