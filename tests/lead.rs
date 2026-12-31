@@ -47,6 +47,8 @@ mode = (root/key).read_text(encoding='utf-8') if (root/key).exists() else 'norma
 if mode == 'stop':
     print('{"version":1,"status":"quota_paused"}')
     sys.exit(75)
+if mode == 'broke':
+    sys.exit(1)
 if mode == 'lost':
     print('{"version":1,"status":"uncertain","stage":"transport"}')
     sys.exit(70)
@@ -1439,6 +1441,26 @@ fn a_turn_whose_first_call_was_refused_stays_in_the_history() {
     assert_eq!(history["unreadable"], 0, "{history}");
     assert_eq!(history["turns"][0]["status"], "verified");
     assert_eq!(history["turns"][0]["units"], 2);
+}
+
+#[test]
+fn a_turn_whose_call_broke_off_does_not_wait_for_a_plan_that_is_used_up() {
+    let f = Fixture::new();
+    f.write("primary", "broke");
+    f.write("remaining", "0");
+    let held = f.cli(LEAD, TURN, 1);
+    assert_eq!(held["status"], "held");
+    assert_eq!(f.cli(RESUME, "", 1)["units"], 1);
+    let path = ".spool/runs/turn/record.json";
+    let mut record = f.read(path);
+    for event in record["events"].as_array_mut().unwrap() {
+        event["at"] = json!(event["at"].as_u64().unwrap() - 600);
+    }
+    f.write(path, &record.to_string());
+    f.write("primary", "normal");
+    let result = f.cli(RESUME, "", 0);
+    assert_eq!(result["writer"], "primary");
+    assert_eq!(result["units"], 2);
 }
 
 #[test]
