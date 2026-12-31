@@ -2025,7 +2025,9 @@ def stream_reply(provider, output, reading=None, code=0):
                 if finished and (claude or not said):
                     # Grok repeats everything it said on the way here.
                     said = rejoined(parts, event.get("result"))
-                if finished and claude:
+                if claude and cut_short(event, None):
+                    finished = False
+                elif finished and claude:
                     turns.append(said)
                 failed, last, parts = failed or not finished, event, [""]
             elif kind == "error":

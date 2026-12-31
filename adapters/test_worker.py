@@ -2737,10 +2737,18 @@ sys.exit(int((home / "code").read_text()))
         ):
             with self.subTest(provider, body=body):
                 self.expect_stopped(self.invoke_mock_http(provider, 200, body), "transport")
-        init, reply, result = claude_completed('{"brief":"PRIVATE')
-        for end, receipt in ("max_tokens", cut), ("refusal", refused):
-            with self.subTest("claude", end=end):
-                self.expect_end(self.invoke_claude_stream([init, reply, dict(result, stop_reason=end)], code=0), 66, receipt)
+        self.env["ZAI_CODING_PLAN_KEY"] = "KEY_STUB"
+        for provider, quota, text in (
+            ("claude", True, '{"brief":"PRIVATE'),
+            ("claude", False, json.dumps(ANSWER)),
+            ("glm", False, json.dumps(ANSWER)),
+        ):
+            init, reply, result = claude_completed(text)
+            for end, receipt in ("max_tokens", cut), ("refusal", refused):
+                with self.subTest(provider, end=end, quota=quota):
+                    self.expect_end(self.invoke_claude_stream(
+                        [init, reply, dict(result, stop_reason=end)], code=0, provider=provider, quota=quota
+                    ), 66, receipt)
 
     def test_half_a_letter_in_the_report_costs_no_work(self):
         def said(text, edits):
