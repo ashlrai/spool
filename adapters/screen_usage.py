@@ -238,7 +238,8 @@ def elsewhere(host, words):
                           stderr=subprocess.DEVNULL, timeout=SECONDS + 15, check=False)
     if done.returncode == 255:
         raise Reason(f"{host} does not answer over ssh.")
-    said = json.loads(done.stdout)
+    # The shell there can greet at every login, before the answer.
+    said = json.loads(re.sub(rb"\A[^{].*?\n(?={)", b"", done.stdout, flags=re.S))
     if done.returncode:
         raise Reason(f"On {host}: {said['reason']}")
     return said["windows"]

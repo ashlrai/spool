@@ -106,6 +106,7 @@ const reasons:[RegExp,string,string?][]=[
   [/settings_missing/,'Its settings are missing'],
   [/workspace_invalid/,'Its folder cannot be used'],
   [/project_invalid/,'Its project cannot be used','It has to be the top folder of a Git repository with a commit.'],
+  [/sandbox_missing/,'Its sandbox cannot start','On Debian and Ubuntu: sudo apt-get install bubblewrap socat. Then choose Check now.'],
   [/placeholder/,'It is not set up yet','Fill in its command in the pool file.'],
   [/worker_unavailable/,'It did not answer'],
   [/billing_mismatch/,'Its billing does not match','Correct the billing of its group in the pool file.'],

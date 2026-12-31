@@ -414,9 +414,28 @@ impl Entry {
         self.status == Status::Held && self.reason.as_deref() == Some("lost_calls")
     }
 
+    /// It has begun, and nobody who may go on with it has room.
+    fn no_room(&self) -> bool {
+        self.status == Status::Paused && self.reason.as_deref() == Some("waiting_for_capacity")
+    }
+
     /// Its receipt alone says how it ended.
     fn closed(&self) -> bool {
         self.status.finished() && self.status != Status::Abandoned
+    }
+
+    /// It could go on at once if an account had room for it.
+    pub(crate) fn waits_for_room(&self) -> bool {
+        match (self.status, self.reason.as_deref()) {
+            (Status::Queued, _)
+            | (Status::Paused | Status::Blocked, Some("waiting_for_capacity")) => true,
+            // One that is too large for all of them waits for something else.
+            (Status::Blocked, Some("no_eligible_route")) => {
+                let why = self.why.as_deref();
+                why.and_then(crate::engine::compact_input_size).is_none()
+            }
+            _ => false,
+        }
     }
 
     /// A person cancels a job or gives it up, so that is no work of a factory.
@@ -1129,11 +1148,19 @@ impl Queue<'_> {
         // Only a call whose agent may still work is in there.
         let call = ledger.pending.get(&e.run);
         view["pending"] = json!(call.is_some());
-        if e.lost_calls()
-            && let Some(at) = self.record(e).and_then(|rec| rec.again_at())
-            && at > now()
-        {
-            view["until"] = json!(at);
+        if e.lost_calls() || e.no_room() {
+            // Who got it first, and why, says nothing about what it waits for now.
+            view.as_object_mut().map(|row| row.remove("why"));
+            let rec = self.record(e);
+            let waits = rec.as_ref().and_then(Record::waits_for);
+            if let Some(waits) = waits {
+                view["waiting_for"] = waits["waiting_for"].clone();
+            }
+            let until = rec.as_ref().and_then(|rec| rec.again_at());
+            let until = until.or_else(|| waits?["until"].as_u64());
+            if let Some(at) = until.filter(|at| *at > now()) {
+                view["until"] = json!(at);
+            }
         }
         if !e.in_hand(ledger) {
             return Ok(view);
@@ -1857,6 +1884,7 @@ fn brief(report: &mut Value, omitted: usize) {
                 "id",
                 "status",
                 "reason",
+                "waiting_for",
                 "until",
                 "stage",
                 "writer",
@@ -2133,6 +2161,22 @@ pub(crate) fn wait_asked(state: &Path, id: &str) -> Result<()> {
         let old = entry.clone();
         entry.set(Status::Held, Some("asked"));
         queue.save_receipt(&old, &entry)?;
+    }
+    Ok(())
+}
+
+/// The job that asked has its answer, so it goes on. A crash can come between the two.
+pub(crate) fn answered(state: &Path, id: &str) -> Result<()> {
+    let queue = Queue::new(state);
+    let waits = |e: &Entry| e.status == Status::Held && e.reason.as_deref() == Some("asked");
+    if waits(&queue.get(id)?) {
+        let _lock = queue.edit()?;
+        let old = queue.get(id)?;
+        if waits(&old) {
+            let mut entry = old.clone();
+            entry.set(Status::Queued, None);
+            queue.save_receipt(&old, &entry)?;
+        }
     }
     Ok(())
 }

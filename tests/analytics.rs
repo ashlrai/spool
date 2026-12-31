@@ -2182,6 +2182,18 @@ fn a_report_while_a_factory_works_does_not_write_all_that_it_knows_again() {
 
 #[test]
 fn a_look_at_one_day_keeps_what_a_look_at_a_month_found() {
+    // A day is a day of the calendar in UTC. What is saved here as of today must still be of
+    // today at the last look, so this does not begin just before midnight, or just after it.
+    let clock = || {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            % DAY
+    };
+    while !(10..DAY - 120).contains(&clock()) {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
     let p = Fleet::new();
     for i in 0..300 {
         aged(&p, &format!("old{i:04}"), 5 + i % 20);
