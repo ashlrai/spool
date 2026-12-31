@@ -1,8 +1,8 @@
 {
  "repository": "ashlrai/spool",
  "kind": "github_release_assets",
- "observed_at": "2026-12-30T23:35:36Z",
- "total": 14621,
+ "observed_at": "2026-12-31T00:09:38Z",
+ "total": 14622,
  "platforms": {
   "macOS": {
    "app": 535,
@@ -13,7 +13,7 @@
    "cli": 5747
   },
   "Windows": {
-   "app": 436,
+   "app": 437,
    "cli": 2840
   }
  },
@@ -4450,7 +4450,7 @@
    "release_id": 503825509,
    "id": 971258439,
    "name": "Spool-v0.1.59-x86_64-pc-windows-msvc-setup.exe",
-   "download_count": 22
+   "download_count": 23
   },
   {
    "release_id": 503825509,

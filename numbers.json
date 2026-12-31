@@ -2,26 +2,26 @@
  "version": 1,
  "repository": "ashlrai/spool",
  "branch": "main",
- "commit": "48b12f190fef4ab7813899cafe84414a74a35d2a",
- "read_at": "2026-12-30T23:35:10Z",
+ "commit": "a6d3c9c3804c9aa61a832444eb10ed8438fb6b2d",
+ "read_at": "2026-12-31T00:09:14Z",
  "started_at": "2026-12-21T06:02:03Z",
  "days": 9,
- "changes": 7379,
- "verified": 7211,
+ "changes": 7409,
+ "verified": 7241,
  "verified_since": "2026-12-22T08:44:16Z",
  "written_by_loop": 4356,
  "last_7_days": {
-  "changes": 4039,
-  "verified": 3995
+  "changes": 4066,
+  "verified": 4022
  },
- "merges": 1527,
- "verified_merges": 1511,
+ "merges": 1531,
+ "verified_merges": 1515,
  "required_checks": [
   "Verified"
  ],
  "minutes_to_land": 43,
  "minutes_to_release": 257,
- "changes_not_released": 1121,
+ "changes_not_released": 1151,
  "releases": 48,
  "stars": 99,
  "agents": [
@@ -29,7 +29,7 @@
    "id": "claude",
    "name": "Claude Code",
    "mark": "claude-code",
-   "changes": 2240
+   "changes": 2270
   },
   {
    "id": "agy",
@@ -162,16 +162,22 @@
     null
    ],
    [
-    "2026-12-30T23:35:10Z",
-    7379,
-    7211,
+    "2026-12-31T00:00:00Z",
+    7407,
+    7239,
+    null
+   ],
+   [
+    "2026-12-31T00:09:14Z",
+    7409,
+    7241,
     null
    ]
   ]
  },
  "star_history": {
   "kind": "observed_github_counts",
-  "observed_at": "2026-12-30T23:35:11Z",
+  "observed_at": "2026-12-31T00:09:15Z",
   "count": 99,
   "rows": [
    [
@@ -204,6 +210,10 @@
    ],
    [
     "2026-12-30T23:35:11Z",
+    99
+   ],
+   [
+    "2026-12-31T00:09:15Z",
     99
    ]
   ]
@@ -2633,8 +2643,18 @@
    ],
    [
     1798673400,
-    9,
-    9
+    15,
+    15
+   ],
+   [
+    1798674300,
+    22,
+    22
+   ],
+   [
+    1798675200,
+    2,
+    2
    ]
   ]
  },
@@ -2912,13 +2932,17 @@
    [
     "2026-12-30",
     20050
+   ],
+   [
+    "2026-12-31",
+    0
    ]
   ]
  },
  "downloads": {
   "kind": "github_release_assets",
-  "observed_at": "2026-12-30T23:35:36Z",
-  "total": 14621,
+  "observed_at": "2026-12-31T00:09:38Z",
+  "total": 14622,
   "platforms": {
    "macOS": {
     "app": 535,
@@ -2929,7 +2953,7 @@
     "cli": 5747
    },
    "Windows": {
-    "app": 436,
+    "app": 437,
     "cli": 2840
    }
   }
