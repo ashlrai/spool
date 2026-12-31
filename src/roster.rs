@@ -162,7 +162,13 @@ pub(crate) fn doctor(seen: &Value) -> String {
         let wide = sessions.keys().map(|id| self::seen(id)).max().unwrap_or(0);
         out += "\nSessions in the cloud\n";
         for (id, session) in sessions {
-            let why = session["why"].as_str().unwrap_or(CAN_START);
+            let why = session["why"].as_str().unwrap_or_else(|| {
+                if session["provider"] == "codex" {
+                    "No local blocker recorded. Model access and Persistent mode remain unverified."
+                } else {
+                    CAN_START
+                }
+            });
             out += &format!("  {id:wide$}  {why}\n");
         }
     }
@@ -223,6 +229,29 @@ Pool sha256  abc";
                 "  b      off         plan, a subscription      the cloud of its maker\n"
             )
         );
+    }
+
+    #[test]
+    fn codex_cloud_doctor_does_not_confirm_model_or_persistent_access() {
+        let mut seen = json!({"live":false,"resources":{"local":{"blocked":null}},"sessions":{
+            "codex-custom":{"provider":"codex","can_start":true,"why":null},
+            "codex-held":{"provider":"codex","can_start":false,"why":"Not enough left."},
+            "claude-cloud":{"provider":"claude","can_start":true,"why":null}
+        }});
+        for live in [false, true] {
+            seen["live"] = json!(live);
+            let said = doctor(&seen);
+            let row = said
+                .lines()
+                .find(|line| line.contains("codex-custom"))
+                .unwrap();
+            assert_eq!(
+                row.trim_start(),
+                "codex-custom  No local blocker recorded. Model access and Persistent mode remain unverified."
+            );
+            assert!(said.contains("codex-held    Not enough left."));
+            assert!(said.contains("claude-cloud  It can start one, as far as Spool knows."));
+        }
     }
 
     #[test]
