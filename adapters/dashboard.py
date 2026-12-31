@@ -74,6 +74,15 @@ def zone_names(local, zone):
     return local.tzname(), offset, offset.removesuffix("+0")
 
 
+def zone_matches(shown, local, zone):
+    local = local.replace(tzinfo=zone)
+    if shown == local.tzname():
+        return True
+    offset = local.strftime("%z")
+    offset = f"GMT{offset[0]}{int(offset[1:3])}:{offset[3:]}".removesuffix(":00")
+    return shown in (offset, offset.removesuffix("+0"))
+
+
 @lru_cache(maxsize=128)
 def offset_key(value):
     parts = re.fullmatch(
@@ -117,7 +126,7 @@ def date_time(value, zone):
         hour % 12 + (12 if marker == "PM" else 0),
         int(minute),
     )
-    if shown not in zone_names(local, zone) and shown not in zone_names(local.replace(fold=1), zone):
+    if not zone_matches(shown, local, zone) and not zone_matches(shown, local.replace(fold=1), zone):
         require(
             re.fullmatch(
                 r"(?:[A-Za-z]{2,5}|(?:GMT|UTC)[+-](?:[01]?[0-9]|2[0-3])(?::[0-5][0-9])?)",
