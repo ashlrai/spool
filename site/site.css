@@ -144,6 +144,7 @@ td:nth-child(n + 2){min-width:130px;color:var(--soft)}
   .words details[open] summary::before{content:"";position:fixed;inset:0 0 80vh;touch-action:none}
   html:has(.words details[open]){overflow:hidden}
   .wide{max-height:none;margin:0;overflow:visible;border:0;border-radius:0}
+  .step:has(.night ~ details[open]){z-index:9}
   #night,#night tbody,#night tr,#night td{display:block}
   #night thead{display:none}
   #night tr{padding:12px 0;border-top:1px solid var(--line)}
