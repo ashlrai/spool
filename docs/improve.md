@@ -510,8 +510,8 @@ Take the label away or close the issue, and what is being made for it stops. A c
 has landed on the branch stays there, but its request closes the issue no more.
 
 A label with the name of an area sends the issue there. For any other issue, one worker
-is asked once which area fits. The loop asks GitHub every ten minutes and waits
-for the next until its time is up.
+is asked which area fits, and once more if its answer is no use. The loop asks GitHub
+every ten minutes and waits for the next until its time is up.
 
 When the change ships, the pull request says `Closes #12`. A judge reads the change
 together with the issue. What it leaves out is repaired then, but the issue stays

@@ -3741,6 +3741,28 @@ fn what_somebody_else_broke_comes_before_every_other_part() {
 }
 
 #[test]
+fn the_repair_of_what_broke_waits_for_no_place() {
+    let f = four_parts("");
+    edit(&f.root().join("improve.json"), |p| p["at_once"] = json!(1));
+    f.fails("Nothing here helps.");
+    f.turns(5);
+    let breaks = |part: &str| {
+        let file = f.root().join("app").join(format!("{part}.py"));
+        fs::write(file, "def value():\n    return 2\n").unwrap();
+        f.commit("Return two");
+        let open = f.pass()["open"].clone();
+        let mut open = Vec::from_iter(open.as_array().unwrap().iter().map(|r| r["area"].clone()));
+        open.sort_by_key(Value::to_string);
+        json!(open)
+    };
+    // The one place there is has an agent that takes long.
+    assert_eq!(f.pass()["open"][0]["area"], "b");
+    assert_eq!(breaks("d"), json!(["b", "d"]));
+    // One of them is enough at a time.
+    assert_eq!(breaks("c"), json!(["b", "d"]));
+}
+
+#[test]
 fn only_a_repair_goes_without_a_new_test() {
     let f = Factory::new();
     f.program(json!({"attempts":1}));
@@ -5835,9 +5857,24 @@ fn a_worker_cannot_name_an_area_that_was_not_offered() {
     f.sorts("../secrets");
     f.turns(1);
     f.pass();
-    assert_eq!(f.waits(12), "It fits no area. Add a label that names one.");
-    // It was told so and could try once more.
+    // It was told so and could try once more. Then another job asks, and that is enough.
     assert_eq!(f.requests("area").len(), 2);
+    assert_eq!(f.waits(12), "A worker has to find its area first.");
+    f.turns(3);
+    let none = "No agent could say which area it fits. Add a label that names one.";
+    assert_eq!(f.waits(12), none);
+    assert_eq!(f.requests("area").len(), 4);
+}
+
+#[cfg(unix)]
+#[test]
+fn one_answer_that_was_no_use_does_not_leave_an_issue_without_an_area() {
+    let f = with_issues(&[issue(12, "An empty list fails", &[])]);
+    f.sorts("../secrets");
+    f.turns(1);
+    f.sorts("mean");
+    f.turns(3);
+    assert_eq!(f.asked_for("An empty list fails"), 1);
 }
 
 #[cfg(unix)]

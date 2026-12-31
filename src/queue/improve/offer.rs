@@ -3,7 +3,7 @@
 //! takes one answers with a pull request, and `pulls` looks after that.
 use super::{
     ANGLES, Area, GONE, Idea, NO_FAULT, NO_REASON, Next, Program, Round, SIMPLIFY, State, TENFOLD,
-    Track, UNCHANGED, cloud, issues, line, pulls,
+    Track, UNCHANGED, Want, cloud, issues, line, pulls,
     ship::{Hub, Ship},
     title, unlinked,
 };
@@ -470,7 +470,7 @@ fn choose(p: &mut Round, hub: &Hub) -> Result<Option<Offer>> {
         idea,
         angle,
         text,
-    }) = p.pick(Some(away), false)?
+    }) = p.pick(Some(away), Want::All)?
     else {
         return Ok(None);
     };
