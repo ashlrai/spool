@@ -941,7 +941,7 @@ test('each group closes on its own and says what matters in it',async({page})=>{
   const {pool,account}=await open(page,{accounts:full}),group=(name:string)=>pool.getByRole('button',{name,exact:true})
   await group('Subscriptions').click();await group('Persistent agents').click();await group('Organizations').click()
   await expect(headings(pool)).toHaveText(['Subscriptionsout in 2h','Persistent agentsasks you','Organizations2','Local models'])
-  await expect(pool.locator('.account')).toHaveText(['This computerready'])
+  await expect(pool.locator('.account')).toHaveText(['Model "fast"ready'])
   await shot(page,'groups-closed')
   await page.reload()
   await expect(group('Subscriptions')).toHaveAttribute('aria-expanded','false')
