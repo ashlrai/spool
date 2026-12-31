@@ -797,6 +797,8 @@ fn a_job_that_broke_off_is_tried_again_or_cancelled() {
     let check = f.root().join("check");
     fs::write(&check, "strict").unwrap();
     f.add("four", json!({"verify_files":["check"]}));
+    // The time of a file goes in steps of some milliseconds, and this one has to be later.
+    thread::sleep(Duration::from_millis(20));
     fs::write(&check, "lax").unwrap();
     f.work();
     let entry = f.entry("changed");

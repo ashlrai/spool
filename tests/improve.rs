@@ -4410,7 +4410,7 @@ spec = importlib.util.spec_from_file_location("hosted", sys.argv[1])
 hosted = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(hosted)
 hosted.token = lambda name: "synthetic-key"
-def api(host, name, method, path, body=None, headers=None):
+def api(host, name, method, path, body=None, headers=None, wait=30):
     if method == "POST" and maker == "devin":
         assert path.endswith("/sessions") and body["repos"] == ["acme/app"]
         return {"session_id": "session-12"}
