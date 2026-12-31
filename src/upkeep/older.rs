@@ -18,8 +18,8 @@ const FOLDER: &str = "queue/older";
 const LOCK: &str = "lock";
 const TRY_MS: u64 = 10_000;
 
-/// What this process starts in place of its own program from now on.
-static OWN: OnceLock<String> = OnceLock::new();
+/// What this process starts in place of its own program from now on, and where that one was.
+static OWN: OnceLock<(String, PathBuf)> = OnceLock::new();
 
 /// The file that this program is, as long as nobody may replace it.
 pub(crate) struct Program {
@@ -42,7 +42,11 @@ impl Program {
         let file = folder.join(format!("{}-{}", store::now(), std::process::id()));
         let lock = store::lock(&file.with_extension(LOCK))?;
         // From here on whatever goes wrong takes both away again.
-        let kept = Kept { file, _lock: lock };
+        let kept = Kept {
+            file,
+            was: self.path.clone(),
+            _lock: lock,
+        };
         // A link needs no room, and it is the very file. It does not reach another disk, and
         // some systems allow none to a file of somebody else.
         let there = match fs::hard_link(&self.path, &kept.file) {
@@ -60,6 +64,7 @@ impl Program {
 /// The second name, for as long as this lives.
 pub(crate) struct Kept {
     file: PathBuf,
+    was: PathBuf,
     _lock: File,
 }
 
@@ -75,7 +80,7 @@ impl Kept {
                     == concat!("spool ", env!("CARGO_PKG_VERSION")).as_bytes(),
             "it is another version"
         );
-        let _ = OWN.set(file.to_owned());
+        let _ = OWN.set((file.to_owned(), self.was.clone()));
         Ok(())
     }
 }
@@ -102,9 +107,16 @@ pub(crate) fn forget(state: &Path) {
 /// The same command with the program that this shift goes on with.
 pub(crate) fn own(argv: &[String]) -> Cow<'_, [String]> {
     match OWN.get() {
-        Some(own) => swapped(argv, own, keep::ours),
+        Some((own, was)) => swapped(argv, own, |word| keep::ours(word) || leads_to(word, was)),
         None => argv.into(),
     }
+}
+
+/// A command can name the program through other links than this process was started with, as
+/// below `/var` on a Mac.
+fn leads_to(word: &str, file: &Path) -> bool {
+    let word = Path::new(word);
+    word.is_absolute() && word.canonicalize().is_ok_and(|there| there == file)
 }
 
 fn swapped<'a>(argv: &'a [String], own: &str, ours: impl Fn(&str) -> bool) -> Cow<'a, [String]> {
@@ -163,6 +175,19 @@ mod tests {
         // This one does not start at all.
         assert!(kept.begin().is_err());
         assert!(OWN.get().is_none());
+    }
+
+    #[test]
+    fn a_name_through_a_link_is_the_same_program() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().canonicalize().unwrap().join("real");
+        fs::create_dir(&real).unwrap();
+        fs::write(real.join("spool"), "this version").unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let through = link.join("spool");
+        assert!(leads_to(through.to_str().unwrap(), &real.join("spool")));
+        assert!(!leads_to("spool", &real.join("spool")));
     }
 
     #[test]
