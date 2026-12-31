@@ -1681,10 +1681,7 @@ mod tests {
         }
         // They say which computers may help and what a person reads. The mask is the one
         // that `script` sets.
-        assert_eq!(
-            left_out,
-            BTreeSet::from(["factories", "fleet", "show", "umask"])
-        );
+        assert_eq!(left_out, BTreeSet::from(["factories", "fleet", "umask"]));
     }
 
     #[test]
