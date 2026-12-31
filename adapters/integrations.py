@@ -11,7 +11,6 @@ diagnostics, argv, arbitrary names, server URLs, credentials or tool schemas.
 from concurrent.futures import FIRST_COMPLETED, TimeoutError as FutureTimeout, wait
 from contextlib import suppress
 from functools import cache
-import io
 import json
 import os
 from pathlib import Path
@@ -528,16 +527,16 @@ def run_cli(command, cwd, env, deadline, found=None):
                 with child.stdin:
                     return server(child, found)
             # Buffered reads reserve the requested size even for short help text.
-            output, budget = io.BytesIO(), LIMIT
+            output, budget = bytearray(), LIMIT
             while True:
                 raw = child.stdout.read(min(64 * 1024, budget + 1))
                 if not raw:
                     break
                 budget -= len(raw)
                 require(budget >= 0)
-                output.write(raw)
+                output.extend(raw)
             require(exited.result(timeout=1) == 0)
-            return output.getvalue()
+            return bytes(output)
 
     def kill():
         with suppress(OSError):
