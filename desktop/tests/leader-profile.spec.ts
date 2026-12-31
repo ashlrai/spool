@@ -310,3 +310,33 @@ test('the last line of a long Leader draft stays in view when reopened',async({p
   await expect(message).toBeFocused()
   await expect.poll(lastLine).toBe(true)
 })
+
+for(const action of ['paste','drop'])
+test('the leader keeps the selected text and explains a file '+action,async({page})=>{
+  await page.setViewportSize({width:585,height:430})
+  let sent=0
+  if(action==='drop')await page.addInitScript(()=>localStorage.setItem('spool.layout',JSON.stringify({side:'bottom',low:240})))
+  await demo(page,{...action==='drop'?{}:calm,history:{turns:[],unreadable:0},get lead(){sent++;return null}})
+  await page.getByRole('button',{name:'Show leader',exact:true}).click()
+  const box=page.getByRole('textbox',{name:'Message the leader'}),notice=page.locator('.composer').getByRole('status')
+  await box.fill('Check this word')
+  for(let i=0;i<4;i++)await page.keyboard.press('Shift+ArrowLeft')
+  // A copied picture can carry fallback text. Keep the test independent of the system clipboard.
+  const paste=(picture:boolean)=>box.evaluate((field,picture)=>{
+    const data=new DataTransfer()
+    data.setData('text/plain','other text')
+    if(picture)data.items.add(new File(['fixture'],'sample.png',{type:'image/png'}))
+    return field.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}))
+  },picture)
+  if(action==='paste')expect(await paste(true),'the fallback must not overwrite the selection').toBe(false)
+  else await box.drop({files:{name:'notes.txt',mimeType:'text/plain',buffer:Buffer.from('fixture')}})
+  await expect(notice).toContainText('Files can’t be attached')
+  await expect(page.locator('#leader-dictation')).toBeInViewport({ratio:1})
+  await expect(box).toBeFocused()
+  await expect(box).toHaveValue('Check this word')
+  expect(await paste(false),'ordinary text can still be pasted').toBe(true)
+  await page.keyboard.insertText('draft')
+  await expect(box).toHaveValue('Check this draft')
+  await expect(notice).toBeEmpty()
+  expect(sent).toBe(0)
+})

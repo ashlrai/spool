@@ -624,6 +624,30 @@ test('models that differ at the end stay distinct on a narrow map and longer nam
   expect(errors).toEqual([])
 })
 
+test('a fleet card keeps the tool mark and its full reset time in both narrow layouts',async({page})=>{
+  await page.setViewportSize({width:320,height:877})
+  const {map,spot,errors}=await boot(page,s=>{
+    fleet(s)
+    s.windows.day={kind:'observed',limit:100,used:100,remaining:0,observed_at:s.as_of,observed_remaining_bps:0,
+      reset_at:s.as_of+900,expires_at:null,valid_until:s.as_of+900,expired:false,error:null}
+    s.workers.codex={...s.workers.cli,model:'example',windows:['day'],blocked:'quota exhausted in window day'}
+  })
+  const tool=spot(/^Codex, on This computer, Limited until /),detail=tool.locator('small')
+  const status=await detail.innerText()
+  expect(status).toMatch(/^Limited until \d+:\d\d/)
+  const columns=()=>map.locator('[data-spot]').evaluateAll(nodes=>new Set(nodes.map(n=>n.getBoundingClientRect().left)).size)
+  // The map stacks its columns at 320, then uses narrow side-by-side cards at 680.
+  for(const width of [320,680,1440]){
+    await page.setViewportSize({width,height:877})
+    await expect.poll(columns).toBe(width===320?1:3)
+    await expect(tool.locator('[data-brand="codex"]')).toBeVisible()
+    await expect(detail).toHaveText(status)
+    await expect(tool).toHaveAccessibleName('Codex, on This computer, '+status)
+    await expect.poll(()=>detail.evaluate(e=>Math.max(e.scrollWidth-e.clientWidth,e.scrollHeight-e.clientHeight))).toBeLessThanOrEqual(1)
+  }
+  expect(errors).toEqual([])
+})
+
 test('fleet threads and their nodes fit the smallest text-size viewport without sideways scrolling',async({page})=>{
   await page.setViewportSize({width:585,height:877})
   const {map,spot,errors}=await boot(page,s=>{

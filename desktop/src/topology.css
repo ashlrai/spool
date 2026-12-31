@@ -24,6 +24,10 @@
 .tpSpot small em{vertical-align:top}
 .tpSpot small em+em{margin-left:8px}
 .tpSpot em{display:inline-flex;align-items:center;gap:4px;font-style:normal;white-space:nowrap}
+/* On a narrow tool card the mark shares the name line, leaving the full width for the reset time. */
+.tpSpot.tpNarrow{display:grid;grid-template-columns:20px minmax(0,1fr) auto;gap:0 8px;align-content:center;padding-inline:8px}
+.tpNarrow>span{display:contents}
+.tpNarrow small{grid-area:2/1/3/-1}
 .tpSpot.tpModel{height:40px;border-radius:20px;line-height:1.3}
 /* Without a second fact the name can have both lines. */
 .tpModel b:only-child{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:normal;overflow-wrap:anywhere}
