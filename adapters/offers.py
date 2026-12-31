@@ -227,6 +227,9 @@ if __name__ == "__main__":
         if isinstance(exc, json.JSONDecodeError) and exc.msg == "Extra data":
             sys.exit("Claude offer JSON was followed by extra data. "
                      "Pipe one Usage dialog object per run.")
+        if isinstance(exc, UnicodeDecodeError) and exc.reason != "unexpected end of data":
+            sys.exit("Claude offer labels were not valid UTF-8. "
+                     "Encode the Usage dialog object as UTF-8 and run the command again.")
         sys.exit("Claude offer labels arrived empty or cut short. Read the Usage dialog again.")
     except ZoneInfoNotFoundError:
         sys.exit("Claude offer time zone was not found. Send a name such as America/New_York, "
