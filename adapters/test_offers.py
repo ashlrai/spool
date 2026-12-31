@@ -229,6 +229,22 @@ class OfferReaderTests(unittest.TestCase):
             self.assertTrue(result["holiday_weekly"])
         self.assertEqual(calls, 10)
 
+    def test_meter_rows_are_checked_for_blanks_once(self):
+        panel = labels()
+        panel["rows"].append(["Fable", "", "Resets Friday 6:00 PM"])
+        checked = []
+        parse_globals = D["parse"].__globals__
+
+        def counted(values):
+            if values in panel["rows"]:
+                checked.append(values[0])
+            return all(values)
+
+        parse_globals["all"] = counted
+        self.addCleanup(parse_globals.pop, "all")
+        self.assertEqual(D["parse"](panel, START)["remaining_bps"], 3000)
+        self.assertCountEqual(checked, ["This week", "Claude Duet credit", "24-hour limit"])
+
     def test_blank_duet_label_does_not_hide_the_weekly_meter(self):
         for row in (1, 2):
             for cell in (1, 2):

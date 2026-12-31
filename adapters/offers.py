@@ -122,7 +122,8 @@ def parse(panel, now):
         require(row[0] in {"This week", "Claude Duet credit", "24-hour limit", "Fable", "Claude Fable"})
         require(row[0] not in keys)
         # A blank Duet or Fable cell must not hide the separate weekly meter.
-        require(all(row) or row[0] != "This week")
+        if row[0] == "This week":
+            require(all(row))
         keys[row[0]] = row
     require("This week" in keys)
     weekly = keys["This week"]
