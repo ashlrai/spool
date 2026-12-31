@@ -126,6 +126,29 @@ fn a_terminal_gets_words_and_a_pipe_gets_json() {
 }
 
 #[test]
+fn the_community_guide_shows_the_case_digest_in_a_terminal() {
+    let dir = tempfile::tempdir().unwrap();
+    let guide = include_str!("../examples/community/README.md");
+    let (_, sample) = guide.split_once("```json\n").unwrap();
+    let (case, _) = sample.split_once("```").unwrap();
+    fs::write(dir.path().join("case.json"), case).unwrap();
+
+    let command = guide
+        .split('`')
+        .find(|s| s.starts_with("spool community check case.json"))
+        .unwrap();
+    let args: Vec<_> = command.split_whitespace().skip(1).collect();
+    // Run only this read-only replay, with or without the output flag.
+    assert!(["community", "check", "case.json", "--json"].starts_with(&args));
+    let (code, shown) = run(dir.path(), true, &args);
+    assert_eq!(code, 0, "{shown}");
+    let record: Value = serde_json::from_str(&shown).unwrap();
+    assert_eq!(record["case_sha256"].as_str().unwrap().len(), 64);
+    assert_eq!(record["evidence"]["before"], json!([2, 1]));
+    assert_eq!(record["evidence"]["after"], json!([2, 2]));
+}
+
+#[test]
 fn a_person_reads_what_happened_in_a_run_and_a_program_gets_every_event() {
     let dir = tempfile::tempdir().unwrap();
     run(dir.path(), false, &["up", "demo"]);
