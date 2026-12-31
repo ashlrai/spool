@@ -58,7 +58,7 @@ def _zone(name):
     # Windows can ignore trailing spaces and recognize device names in any folder.
     for part in name.split("/"):
         require(part and not part.endswith(" "))
-        require(not re.fullmatch(r"CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]", part, re.I))
+        require(not re.fullmatch(r"CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[0-9⁰¹²³]+", part, re.I))
     require("." not in name and "\\" not in name and ":" not in name)
     return ZoneInfo(name)
 
