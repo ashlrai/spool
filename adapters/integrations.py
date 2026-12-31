@@ -325,7 +325,7 @@ def python_sdks():
     def scan(root):
         try:
             entries = os.scandir(root)
-        except (FileNotFoundError, NotADirectoryError):
+        except FileNotFoundError:
             return
         with entries:
             for entry in entries:

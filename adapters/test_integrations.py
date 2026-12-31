@@ -263,6 +263,28 @@ class Integrations(unittest.TestCase):
         self.assertNotIn(PRIVATE, json.dumps(result))
         self.assertEqual(result["sources"]["python_sdks"], scan.source("failed"))
 
+    def test_python_sdk_scan_fails_when_a_site_path_is_a_file(self):
+        real_scandir = os.scandir
+        with tempfile.TemporaryDirectory() as temp:
+            marker = Path(temp) / "site-packages"
+            marker.write_text(PRIVATE)
+
+            def scan_paths(path):
+                if os.fspath(path) == os.fspath(marker):
+                    raise NotADirectoryError()
+                return real_scandir(path)
+
+            for failing in (marker, marker.parent.parent / "missing"):
+                with (
+                    patch("integrations.sysconfig.get_path", return_value=os.fspath(failing)),
+                    patch("integrations.site.getusersitepackages", return_value=os.fspath(failing)),
+                    patch("integrations.site.getsitepackages", return_value=[]),
+                    patch("integrations.os.scandir", side_effect=scan_paths if failing == marker else real_scandir),
+                ):
+                    result = scan.inventory(False)
+                expected = "failed" if failing == marker else "ok"
+                self.assertEqual(result["sources"]["python_sdks"]["state"], expected)
+
     def test_python_sdks_with_no_global_site_locations(self):
         with tempfile.TemporaryDirectory() as temp:
             (Path(temp) / "openai-1.dist-info").mkdir()
