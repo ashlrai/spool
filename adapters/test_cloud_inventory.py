@@ -840,8 +840,18 @@ class InventoryTests(unittest.TestCase):
                 cloud.write_report({})
         redirect.assert_called_once_with(3, 1)
 
+    def test_regular_file_output_error_is_not_reported_as_lost_connection(self):
+        stdout = Mock()
+        stdout.isatty.return_value = False
+        stdout.flush.side_effect = OSError(errno.EIO, "Input/output error")
+        with patch.object(cloud, "WINDOWS", False), patch.object(sys, "stdout", stdout):
+            with self.assertRaises(OSError) as error:
+                cloud.write_report({})
+        self.assertEqual(error.exception.errno, errno.EIO)
+
     def test_lost_output_connection_reports_the_interrupted_write(self):
         stdout = Mock()
+        stdout.isatty.return_value = True
         stdout.flush.side_effect = OSError(errno.EIO, "Input/output error")
         stdout.fileno.return_value = 1
         with patch.object(cloud, "WINDOWS", False), patch.object(sys, "stdout", stdout), \

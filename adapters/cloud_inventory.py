@@ -454,7 +454,7 @@ def write_report(data):
         elif isinstance(error, BlockingIOError):
             message = ("cloud inventory could not write its report because stdout would block. "
                        "Let the reader catch up or redirect stdout to a file and run it again.")
-        elif not WINDOWS and error.errno == errno.EIO:
+        elif not WINDOWS and error.errno == errno.EIO and sys.stdout.isatty():
             message = ("cloud inventory could not write its report because the output connection "
                        "was lost. Reconnect stdout or redirect it to a file, and run it again.")
         # Windows can report a closed pipe as an invalid argument on flush.
