@@ -198,6 +198,11 @@ DECODER = json.JSONDecoder(
 ENCODER = json.JSONEncoder(separators=(",", ":"))
 
 
+@lru_cache(maxsize=32)
+def reason_json(reason):
+    return ENCODER.encode({"version": 1, "reason": reason})
+
+
 def limits(raw):
     if len(raw) > MAX_BYTES:
         raise QuotaError("The quota response is too large.")
@@ -452,7 +457,7 @@ def main(argv):
     else:
         return 0 if show(output, out, err) else 1
     # Spool shows this to the person.
-    show(ENCODER.encode({"version": 1, "reason": reason}), out, err)
+    show(reason_json(reason), out, err)
     return 1
 
 
