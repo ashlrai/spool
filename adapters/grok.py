@@ -398,6 +398,8 @@ def exchange(path):
                 # http.client also leaves length unset for a malformed Content-Length.
                 require(response.getheader("Content-Length", None) is None)
             else:
+                length = response.getheader("Content-Length", "")
+                require(re.fullmatch(r"[0-9]+", length))
                 require(0 < size <= LIMIT)
             raw = response.read(size + 1 if size is not None else LIMIT + 1)
             require(size is None or size == len(raw))
