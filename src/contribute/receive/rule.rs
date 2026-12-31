@@ -52,8 +52,15 @@ pub(super) fn reasons(parts: &[Part], open: &[String], there: &BTreeSet<String>)
             code(&first.path)
         ));
     }
+    // A page can lead to one that comes with it.
+    let come = parts.iter().filter(|part| part.modes[1] != "000000");
+    let after: BTreeSet<&str> = there
+        .iter()
+        .chain(come.map(|part| &part.path))
+        .map(|path| &**path)
+        .collect();
     for part in parts {
-        if let Some(why) = shape(part, there).or_else(|| words(part)) {
+        if let Some(why) = shape(part, there).or_else(|| words(part, &after)) {
             all.push(format!("{}: {why}", code(&part.path)));
         }
     }
@@ -119,7 +126,7 @@ fn shape(part: &Part, there: &BTreeSet<String>) -> Option<String> {
 }
 
 /// What a line may not say here. The first one that does is enough.
-fn words(part: &Part) -> Option<String> {
+fn words(part: &Part, there: &BTreeSet<&str>) -> Option<String> {
     for (_, line) in &part.added {
         if let Some(odd) = line.chars().find(|c| odd(*c) && !part.was.contains(*c)) {
             return Some(format!(
@@ -141,7 +148,7 @@ fn words(part: &Part) -> Option<String> {
         }
     }
     match part.path.rsplit_once('.').map(|(_, kind)| kind) {
-        Some("md") => page::page(part),
+        Some("md") => page::page(part, there),
         Some("css") => style::style(part),
         Some("rs") => rust(part),
         _ => Some("Spool cannot tell for certain what this kind of file reaches.".into()),
@@ -188,55 +195,55 @@ pub(super) fn orders(text: &str) -> Option<&'static str> {
     .or_else(|| answer(&plain(&text)).then_some("land"))
 }
 
-/// What is wrong with the texts that its commits bring along: they stay in the history of the
-/// project, GitHub acts on some of them, and Spool reads its own lines there.
-pub(super) fn said(text: &str) -> Vec<String> {
-    let mut all = vec![];
-    if let Some(said) = orders(text) {
-        all.push(format!(
-            "What its commits say speaks to the agents that read it (\"{said}\")."
-        ));
-    }
-    if closes(text) {
-        all.push("What its commits say closes an issue.".into());
-    }
-    let own = |line: &str| {
+/// Words that keep checks or releases from running once they are in the history, such as
+/// `[skip ci]`.
+pub(super) fn skips(text: &str) -> Option<String> {
+    let text = text.to_lowercase();
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let marks = flat.split('[').skip(1);
+    let mut marks = marks.filter_map(|rest| Some(rest.split_once(']')?.0));
+    let mark = marks.find(|mark| *mark == "no ci" || mark.contains("skip"));
+    mark.map(|mark| format!("[{mark}]")).or_else(|| {
+        let own = ["skip-checks", "***no_ci***"];
+        own.into_iter()
+            .find(|own| flat.contains(own))
+            .map(String::from)
+    })
+}
+
+/// Words with which a commit closes an issue, such as "Fixes: #12".
+pub(super) fn closes(text: &str) -> Option<String> {
+    const CLOSE: [&str; 9] = [
+        "close", "closed", "closes", "fix", "fixed", "fixes", "resolve", "resolved", "resolves",
+    ];
+    let flat = text.to_lowercase().replace("://", "//").replace(':', " ");
+    let digit = |rest: &str| rest.starts_with(|c: char| c.is_ascii_digit());
+    let issue = |word: &str| {
+        let after = |mark: &str| word.split_once(mark).is_some_and(|(_, rest)| digit(rest));
+        ["#", "gh-", "/issues/", "/pull/"].into_iter().any(after)
+    };
+    let words: Vec<_> = flat.split_whitespace().collect();
+    let mut two = words.windows(2);
+    let marks = |c: char| !c.is_alphanumeric();
+    let two = two.find(|two| CLOSE.contains(&two[0].trim_matches(marks)) && issue(two[1]))?;
+    Some(two.join(" "))
+}
+
+/// The beginning of a line that `spool queue` and the improve loop put below their own commits.
+/// The map and the numbers read those.
+pub(super) fn ours(text: &str) -> Option<String> {
+    const OWN: [&str; 5] = [
+        "spool-job:",
+        "spool-change:",
+        "written-by:",
+        "reviewed by ",
+        "repairs:",
+    ];
+    text.lines().find_map(|line| {
         let line = line.trim();
         let small = line.to_ascii_lowercase();
         let key = OWN.iter().find(|key| small.starts_with(**key))?;
-        Some(line[..key.len()].to_owned())
-    };
-    if let Some(key) = text.lines().find_map(own) {
-        all.push(format!(
-            "What its commits say has a line that only Spool writes ({}).",
-            code(key.trim())
-        ));
-    }
-    all
-}
-
-/// The lines that `spool queue` and the improve loop put below their own commits.
-const OWN: [&str; 5] = [
-    "spool-job:",
-    "spool-change:",
-    "written-by:",
-    "reviewed by ",
-    "repairs:",
-];
-
-/// The words that make GitHub close an issue once a commit is in the main branch.
-fn closes(text: &str) -> bool {
-    const WORDS: [&str; 9] = [
-        "close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved",
-    ];
-    let text = text.to_ascii_lowercase().replace(":#", ": #");
-    let words: Vec<_> = text.split_whitespace().collect();
-    words.windows(2).any(|two| {
-        let word = two[0].trim_matches(|c: char| !c.is_alphanumeric());
-        let number = ["#", "/issues/", "gh-"].into_iter();
-        let number = number.filter_map(|mark| two[1].split_once(mark));
-        let mut number = number.map(|(_, rest)| rest);
-        WORDS.contains(&word) && number.any(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+        Some(line[..key.len()].trim().to_owned())
     })
 }
 
