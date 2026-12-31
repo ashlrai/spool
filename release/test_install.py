@@ -1673,6 +1673,28 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual((beside / cache / "data").read_bytes(), b"saved")
         self.assertEqual((app.base / transaction / "data").read_bytes(), b"saved")
 
+    def test_keeper_does_not_repeat_an_install_that_finished_before_the_lock(self):
+        path = Path(self.install("v1.0.0")["path"])
+        before = path.read_bytes()
+        self.release("v1.1.0")
+        self.app().run("stage", self.tag)
+        updater.fetch.reset_mock()
+        here = updater.here
+
+        def finish_install(kind, path, target):
+            found = here(kind, path, target)
+            if found == "1.0.0":
+                self.app().run("install", self.tag)
+            return found
+
+        env = {"XDG_CONFIG_HOME": str(self.home / "config"), "DISABLE_UPDATES": "0"}
+        with patch.dict(os.environ, env), patch.object(updater, "here", side_effect=finish_install):
+            updater.Keeper(self.home, self.target).run("due")
+        self.assertEqual(path.read_bytes(), self.files[self.asset])
+        updater.fetch.assert_not_called()
+        self.app().run("rollback", None)
+        self.assertEqual(path.read_bytes(), before)
+
     def test_a_damaged_staged_update_is_downloaded_again_on_retry(self):
         path = Path(self.install("v1.0.0")["path"])
         before = path.read_bytes()

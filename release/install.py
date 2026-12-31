@@ -1769,8 +1769,11 @@ class Keeper:
             with exclusive(app.base / "lock"):
                 try:
                     app.load()
-                    if app.state["pending"]:
+                    pending = app.state["pending"]
+                    if pending:
                         app.recover()
+                    # Another install may have finished before we took the lock.
+                    if pending or (app.managed and app.state["installed"]["tag"] != "v" + found):
                         row["version"] = here(kind, path, self.target)
                         if row["version"] is None:
                             return None
