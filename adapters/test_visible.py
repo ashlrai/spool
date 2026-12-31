@@ -1593,7 +1593,7 @@ class VisibleTests(unittest.TestCase):
         self.spawn.assert_not_called()
 
     def test_limit_cents_range_is_explained_before_automation(self):
-        for limit in ("-1", "0", str(10**14 + 1)):
+        for limit in ("", "500.00", "$500", PRIVATE, "-1", "0", str(10**14 + 1)):
             self.observe(["--limit-cents", limit], error=(
                 "Invalid --limit-cents. Use the original grant amount in whole cents "
                 "(1 to 100000000000000) and retry.\n"))
@@ -1605,7 +1605,7 @@ class VisibleTests(unittest.TestCase):
     def test_reject_bad_options_before_automation(self):
         for mode in ([], AMOUNT + ["--percent-used"],
                      AMOUNT + ["--url", URL], AMOUNT + ["--limit-cents=100"],
-                     ["--limit-cents", PRIVATE], ["--unknown", PRIVATE]):
+                     ["--unknown", PRIVATE]):
             self.observe(mode, error=INVALID_OPTIONS)
         previous = self.args[1]
         self.args[1] = "CHROME"

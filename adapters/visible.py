@@ -573,7 +573,7 @@ def observe(argv):
     parser.add_argument("--window", required=True)
     parser.add_argument("--reset-at", required=True)
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--limit-cents", type=int)
+    mode.add_argument("--limit-cents")
     mode.add_argument("--percent-used", action="store_true")
     mode.add_argument("--percent-remaining", action="store_true")
     args = parser.parse_args(argv)
@@ -591,9 +591,14 @@ def observe(argv):
         raise _Problem("Invalid --label. Use 1 to 96 ASCII letters, digits, spaces, "
                        "parentheses, slashes, dots, underscores or hyphens, start with "
                        "a letter or digit, and use no leading or trailing whitespace.")
-    if args.limit_cents is not None and not 1 <= args.limit_cents <= 10**14:
-        raise _Problem("Invalid --limit-cents. Use the original grant amount in whole cents "
-                       "(1 to 100000000000000) and retry.")
+    if args.limit_cents is not None:
+        try:
+            args.limit_cents = int(args.limit_cents)
+        except ValueError:
+            args.limit_cents = None
+        if args.limit_cents is None or not 1 <= args.limit_cents <= 10**14:
+            raise _Problem("Invalid --limit-cents. Use the original grant amount in whole cents "
+                           "(1 to 100000000000000) and retry.")
     def check_reset(at):
         if at >= args.reset_at:
             raise _Problem("The reset time has passed. Set --reset-at to a future Unix timestamp "
