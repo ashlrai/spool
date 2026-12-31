@@ -1889,6 +1889,24 @@ class VisibleTests(unittest.TestCase):
                              "A grant balance is blank. Wait for the usage dashboard "
                              "to finish loading and retry.")
 
+    def test_openai_grant_balances_are_dollars_within_their_total(self):
+        rows = [["Jan 1, 2031", "Active", "$4 / $10", "Feb 1, 2031"]]
+        self.read.return_value = (json.dumps(rows) + "\n").encode()
+        self.assertEqual(visible.capture_dashboard("safari", "openai"), rows)
+        rows[0][2] = "$0.19"
+        self.read.return_value = (json.dumps(rows) + "\n").encode()
+        self.assertEqual(visible.capture_dashboard("safari", "openai"), rows)
+        for balance in ("$15 / $3.48", "$05 / $15", "$3.48 / $015",
+                        "not dollars"):
+            rows[0][2] = balance
+            self.read.return_value = (json.dumps(rows) + "\n").encode()
+            with self.assertRaises(ValueError) as caught:
+                visible.capture_dashboard("safari", "openai")
+            self.assertEqual(str(caught.exception),
+                             "No matching visible usage dashboard. Open the usage dashboard "
+                             "in the front tab, check the account, wait for it to finish loading, "
+                             "and retry.")
+
     def test_organization_is_data_and_never_part_of_the_program(self):
         rows = [["Jan 1, 2031", "Active", "$0.19", "Jan 1, 2032"]]
         self.read.return_value = (json.dumps(rows) + "\n").encode()

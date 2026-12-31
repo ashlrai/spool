@@ -537,6 +537,13 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
             elif not row[2 if source == "openai" else 1].strip():
                 raise _Problem("A grant balance is blank. Wait for the usage dashboard "
                                "to finish loading and retry.")
+            elif source == "openai":
+                money = re.fullmatch(rf"({_DOLLARS})(?:\s*/\s*({_DOLLARS}))?", row[2])
+                require(money)
+                if money[2]:
+                    amount, total = (Fraction(value[1:].replace(",", ""))
+                                     for value in money.groups())
+                    require(amount <= total)
         if source == "claude":
             require(len({row[0] for row in rows}) == len(rows))
         return rows
