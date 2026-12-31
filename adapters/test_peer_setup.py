@@ -803,6 +803,27 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(self.worker.read_bytes(), OLD)
         self.assertEqual(list(self.folder.iterdir()), [self.worker])
 
+    def test_a_rename_without_write_access_names_the_folder(self):
+        if os.geteuid() == 0:
+            self.skipTest("root bypasses folder permissions")
+        self.prior()
+        original = peer.move
+
+        def read_only(fd, src, dest, exchange):
+            if dest.endswith(".bak"):
+                self.folder.chmod(0o500)
+                try:
+                    original(fd, src, dest, exchange)
+                finally:
+                    self.folder.chmod(0o700)
+            else:
+                original(fd, src, dest, exchange)
+
+        with patch.object(peer, "move", read_only):
+            self.assertEqual(self.call("unsafe", BEFORE, PAYLOAD), ("no_access", "~/spool-home"))
+        self.assertEqual(self.worker.read_bytes(), OLD)
+        self.assertEqual(list(self.folder.iterdir()), [self.worker])
+
     def test_denied_file_read_names_the_file(self):
         self.prior()
         original = os.open

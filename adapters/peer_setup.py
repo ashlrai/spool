@@ -141,8 +141,11 @@ def move(folder, source, target, exchange):
         entry = RENAME[sys.platform] = (libc, rename, create)
     _, rename, create = entry
     if rename(folder, os.fsencode(source), folder, os.fsencode(target), 2 if exchange else create) != 0:
-        if c.get_errno() in (errno.EEXIST, errno.ENOENT):
+        error = c.get_errno()
+        if error in (errno.EEXIST, errno.ENOENT):
             raise Changed()
+        if error in (errno.EACCES, errno.EPERM):
+            raise Unsafe("no_access", place())
         raise OSError()
 
 
