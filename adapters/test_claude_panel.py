@@ -1216,6 +1216,15 @@ for sibling in [blank,settings] {
     precondition((try? View())?.rows == [week] && reads[note] == 2)
 }
 extraPages = []
+// A second reset time rules out the card without reading the remaining labels.
+let weekBar = node("AXLevelIndicator",["AXSubrole":"AXMeter","AXDescription":week[0],"AXValueDescription":week[1]])
+let oneReset = [weekBar,node("AXStaticText",["AXValue":week[2]])]
+let secondReset = node("AXStaticText",["AXValue":day[2]])
+precondition(rows([],[node("AXGroup",[:],oneReset+spare)]) == [week])
+precondition(rows([],[node("AXGroup",[:],oneReset+spare+[secondReset])]) == nil)
+valueReads = [:]
+precondition(rows([],[node("AXGroup",[:],oneReset+[secondReset]+spare)]) == nil)
+precondition(valueReads.values.reduce(0,+) == 2)
 let deepDialog = node("AXGroup",["AXSubrole":"AXApplicationDialog"],[
     node("AXHeading",["AXTitle":"Usage"]),node("AXGroup",[:],[card(week[0],week[1],week[2])])])
 var shell = deepDialog

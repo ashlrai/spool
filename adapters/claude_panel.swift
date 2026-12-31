@@ -201,10 +201,12 @@ func meter(_ bar: AXUIElement, _ panel: AXUIElement, _ grouped: [AXUIElement:[AX
         let scope=try inside(p,grouped,skipping:seen)
         // Past its own card, a reset can belong to another meter.
         if scope.contains(where:{role($0)=="AXLevelIndicator"}) {break}
-        let resets=scope.filter{role($0)=="AXStaticText"}.map{text($0,"AXValue")}.filter{
-            matches($0,#"^Resets (?:at|[A-Za-z]{3,9}) [0-9]{1,2}:[0-9]{2} [AP]M$"#)
+        for node in scope where role(node)=="AXStaticText" {
+            let line=text(node,"AXValue")
+            guard matches(line,#"^Resets (?:at|[A-Za-z]{3,9}) [0-9]{1,2}:[0-9]{2} [AP]M$"#) else {continue}
+            try check(reset.isEmpty)
+            reset=line
         }
-        if !resets.isEmpty {reset=try only(resets)}
     }
     // offers.py accepts a blank only for Duet, which is separate from the week.
     try check(readable && !reset.isEmpty || ["Claude Duet credit","24-hour limit"].contains(label))
