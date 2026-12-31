@@ -173,7 +173,13 @@ def newest_main(tag=None):
 def commit(message, files, change):
     """Change these files on main, or leave everything as it was. Without files the commit is empty."""
     head = run("git", "rev-parse", "HEAD")
-    saved = {name: (ROOT / name).read_bytes() for name in files}
+    saved = {}
+    for name in files:
+        path = ROOT
+        for part in Path(name).parts:
+            path = path / part
+            require(not path.is_symlink(), f"Cannot write {name} through a symbolic link.")
+        saved[name] = path.read_bytes()
     try:
         change()
         # Names the files instead of staging them, so a failure leaves nothing staged.

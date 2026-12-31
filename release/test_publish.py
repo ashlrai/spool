@@ -673,6 +673,22 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(self.out, [tag, after])
         self.assertEqual(self.tags[tag], OLD)
 
+    def test_a_link_cannot_redirect_a_release_write(self):
+        tag = f"v{self.now}"
+        self.rows, self.tags = [self.draft(tag, False)], {tag: NEW}
+        site = self.root / publish.SITE
+        site.write_bytes(b"mine")
+        with tempfile.TemporaryDirectory() as room:
+            for path in (site, site.parent):
+                other = path.rename(Path(room) / path.name)
+                path.symlink_to(other, target_is_directory=other.is_dir())
+                with self.assertRaisesRegex(publish.ReleaseError, "symbolic link"):
+                    self.run_all()
+                self.assertEqual(site.read_bytes(), b"mine")
+                path.unlink()
+                other.rename(path)
+        self.assertFalse(any(d.startswith("git commit") for d in self.did))
+
     def test_a_stop_before_the_commit_puts_every_version_back(self):
         original = {name: (self.root / name).read_bytes() for name in (*publish.VERSIONED, publish.CHANGELOG)}
         self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
