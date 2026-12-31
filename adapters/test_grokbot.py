@@ -89,6 +89,11 @@ for pinned in [false, true] {
     precondition(textRoleReads == (pinned ? 2 : 3) && frameReads == 1)
     precondition(result.incomplete && !result.clipped && result.counts.isEmpty)
 }
+let dottedPin = Node("AXButton", css: "sand-agent-item", h: 92, text: "Synthetic · Five · active")
+dottedPin.canDescribe = true
+var dotted = Roster()
+try! walker.row(dottedPin, pinned: true, result: &dotted)
+precondition(dotted.ids == [opaqueID("Synthetic · Five")!])
 frameReads = 0
 let good = read()!
 precondition(good.state == "ok" && good.ids.count == 4 && frameReads == 9)
