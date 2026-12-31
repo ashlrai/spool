@@ -244,8 +244,9 @@ def plugin(name, row):
     key = label(name)
     if key is None:
         return None
-    require(type(row.get("enabled")) is bool)
-    return item(key, enabled=row["enabled"])
+    enabled = row.get("enabled")
+    require(type(enabled) is bool)
+    return item(key, enabled=enabled)
 
 
 def claude_plugins(raw):

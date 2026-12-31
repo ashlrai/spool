@@ -1028,6 +1028,23 @@ class Integrations(unittest.TestCase):
         self.assertEqual(found["codex_apps"], scan.source("unsupported"))
         self.assertEqual(found["codex_mcp"]["state"], "ok")
 
+    def test_plugins_read_the_enabled_flag_once_per_known_row(self):
+        reads = []
+
+        class Row(dict):
+            def get(self, key, default=None):
+                reads.append(key)
+                return super().get(key, default)
+
+            def __getitem__(self, key):
+                reads.append(key)
+                return super().__getitem__(key)
+
+        rows = [Row(enabled=True), Row(enabled=False)] * 8
+        for row in rows:
+            scan.plugin("canva", row)
+        self.assertEqual(reads.count("enabled"), len(rows))
+
     def test_plugin_json_drops_unknown_labels_available_entries_versions_and_paths(self):
         codex = dict(
             marketplaces=[
