@@ -117,12 +117,15 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
             previous = {text:name, el:el, rect:r};
             continue;
         }
+        if (!name) {
+            // On a lower line, an amount outside the label's column belongs to another label.
+            const aligned = r.top >= prior.rect.top - 4 && r.top <= prior.rect.bottom + 32 &&
+                (r.top + r.height/2 < prior.rect.bottom ||
+                 (r.left < prior.rect.right && r.right > prior.rect.left));
+            if (!aligned) continue;
+        }
         if (hit(r) !== el) continue;
-        // On a lower line, an amount outside the label's column belongs to another label.
-        if (!name && r.top >= prior.rect.top - 4 && r.top <= prior.rect.bottom + 32 &&
-            (r.top + r.height/2 < prior.rect.bottom ||
-             (r.left < prior.rect.right && r.right > prior.rect.left)) &&
-            hit(prior.rect) === prior.el) name = prior.text;
+        if (!name && hit(prior.rect) === prior.el) name = prior.text;
         if (name) rows.push([name, match[2]]);
         if (rows.length > 32) return '';
     }

@@ -804,10 +804,12 @@ if (capture(["Expired credits", [line(16)], "1", true]) !== "[]") process.exit(4
     def test_amount_in_another_column_is_not_given_to_the_last_label(self):
         body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
         harness = r"""
+let hits;
 function capture(...items) {
+    hits = 0;
     let next = 0, current = null;
     const location = {href:"page"}, window = {}, top = window;
-    const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
+    const innerWidth = 100, innerHeight = 1000, NodeFilter = {SHOW_TEXT:4};
     const root = {parentElement:null, closest:()=>null};
     const nodes = items.map(([data, left, top]) => ({data, length:data.length,
         rects:[{left, top, right:left + 40, bottom:top + 16, width:40, height:16}],
@@ -819,6 +821,7 @@ function capture(...items) {
         elementFromPoint:(x,y)=>{
             const hit = nodes.find(n => x >= n.rects[0].left && x < n.rects[0].right &&
                 y >= n.rects[0].top && y < n.rects[0].bottom);
+            hits++;
             return hit ? hit.parentElement : root;
         }};
     const result = BODY;
@@ -836,6 +839,12 @@ for (const gap of ["", " ", "\u00a0"]) {
     if (capture(label, ["$5", 50, 20]) !== read) process.exit(4);
     if (capture(label, ["$5", 0, 20]) !== "[]") process.exit(5);
 }
+const pairs = [];
+for (let top = 0; top < 800; top += 40)
+    pairs.push(["Paid credits", 0, top], ["$100", 50, top + 20]);
+if (capture(...pairs, ["Promotional credits", 50, 800], ["$5", 50, 820]) !== read) process.exit(6);
+// Only the matching label and amount need hit tests.
+if (hits !== 2) process.exit(7);
 """
         self.node(harness, body)
 
