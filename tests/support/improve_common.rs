@@ -331,8 +331,10 @@ if argv[0] == "repo" and "visibility" in argv:
     print((root / "visibility").read_text())
 elif argv[0] == "api" and "/check-runs" in verb and "details_url" in argv[-1]:
     link = "https://github.com/acme/app/actions/runs/1/job/22"
-    for name in lines("red") or [None]:
-        print(json.dumps(dict(name=name or "Linux", conclusion="failure" if name else "success", detailsUrl=link)))
+    said = root / ("runs-" + verb.split("/commits/")[1].split("/")[0])
+    runs = [[name, "failure"] for name in lines("red")] or [["Linux", "success"]]
+    for name, end in json.loads(said.read_text()) if said.exists() else runs:
+        print(json.dumps(dict(name=name, conclusion=end, detailsUrl=link)))
 elif argv[0] == "api" and "/check-runs" in verb:
     print("\n".join(lines("red")))
 elif argv[0] == "api" and verb.startswith("repos/"):

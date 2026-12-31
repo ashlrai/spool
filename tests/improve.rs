@@ -3750,10 +3750,7 @@ fn the_repair_of_what_broke_waits_for_no_place() {
         let file = f.root().join("app").join(format!("{part}.py"));
         fs::write(file, "def value():\n    return 2\n").unwrap();
         f.commit("Return two");
-        let open = f.pass()["open"].clone();
-        let mut open = Vec::from_iter(open.as_array().unwrap().iter().map(|r| r["area"].clone()));
-        open.sort_by_key(Value::to_string);
-        json!(open)
+        at_work(&f)
     };
     // The one place there is has an agent that takes long.
     assert_eq!(f.pass()["open"][0]["area"], "b");
@@ -3781,6 +3778,68 @@ fn the_repair_of_what_broke_waits_for_no_other_job_in_its_part() {
     f.commit("Return two");
     assert_eq!(open(&f), 2);
     assert_eq!(open(&f), 2);
+}
+
+/// The part that each open job is for.
+fn at_work(f: &Factory) -> Value {
+    let open = f.pass()["open"].clone();
+    let mut open = Vec::from_iter(open.as_array().unwrap().iter().map(|r| r["area"].clone()));
+    open.sort_by_key(Value::to_string);
+    json!(open)
+}
+
+#[test]
+fn two_parts_with_the_file_that_broke_get_one_repair() {
+    let f = four_parts("");
+    for file in ["check_c.py", "check_d.py"] {
+        let path = f.root().join("app").join(file);
+        let text = fs::read_to_string(&path).unwrap();
+        fs::write(path, format!("import shared\nassert shared.OK\n{text}")).unwrap();
+    }
+    fs::write(f.root().join("app/shared.py"), "OK = True\n").unwrap();
+    f.commit("Share a file");
+    edit(&f.root().join("improve.json"), |p| {
+        p["backlog"] = json!(8);
+        for at in [2, 3] {
+            let files = p["areas"][at]["files"].as_array_mut().unwrap();
+            files.push(json!("shared.py"));
+        }
+    });
+    f.fails("Nothing here helps.");
+    f.turns(6);
+    let before = at_work(&f).as_array().unwrap().len();
+    fs::write(f.root().join("app/shared.py"), "OK = False\n").unwrap();
+    f.commit("Not OK");
+    for _ in 0..2 {
+        assert_eq!(at_work(&f).as_array().unwrap().len(), before + 1);
+    }
+}
+
+#[test]
+fn a_repair_that_comes_back_keeps_its_place_before_other_ideas() {
+    let f = four_parts("");
+    edit(&f.root().join("improve.json"), |p| p["at_once"] = json!(1));
+    f.fails("Nothing here helps.");
+    f.turns(5);
+    assert_eq!(at_work(&f), json!(["b"]));
+    fs::write(f.root().join("app/d.py"), "def value():\n    return 2\n").unwrap();
+    f.commit("Return two");
+    assert_eq!(at_work(&f), json!(["b", "d"]));
+    // As if its calls had broken off, so that its idea waits again.
+    f.remember(|p| {
+        let gone = p["log"].as_array_mut().unwrap().pop().unwrap();
+        assert_eq!(gone["area"], "d");
+        p["areas"]["d"]["ideas"] = json!([gone["idea"]]);
+    });
+    for n in 0..3 {
+        let idea = format!("Say more in check_d.py about case {n}.");
+        f.json(&["improve", "idea", "d", &idea]);
+    }
+    fs::write(f.root().join("app/far.py"), "FAR = 1\n").unwrap();
+    f.commit("Something else");
+    for _ in 0..2 {
+        assert_eq!(at_work(&f), json!(["b", "d"]));
+    }
 }
 
 #[test]

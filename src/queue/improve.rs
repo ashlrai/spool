@@ -1484,7 +1484,15 @@ impl Round<'_> {
             let area = &self.program.areas[index];
             let mut files = area.files.iter().chain(&area.tests);
             let taken = files.any(|file| busy.contains(file));
-            let mended = |c: &Change| c.heals && c.state.open() && c.area == area.id;
+            // A break in a file that two parts have is one break.
+            let mended = |c: &Change| {
+                let mut has = self.program.area(&c.area).into_iter();
+                let has = has.any(|other| {
+                    let mut has = other.files.iter().chain(&other.tests);
+                    has.any(|file| area.files.contains(file) || area.tests.contains(file))
+                });
+                c.heals && c.state.open() && (has || c.area == area.id)
+            };
             if taken && (others || self.progress.log.iter().any(mended)) {
                 continue;
             }
@@ -1515,15 +1523,17 @@ impl Round<'_> {
                 let track = self.progress.areas.entry(area.id.clone()).or_default();
                 track.passed_on.get_or_insert((head, test));
             }
-            if ok.is_none() && !others && broken.is_none() && self.touched(area) {
-                broken = Some((index, source.clone(), taken || want == Want::Repair));
-            }
-            let heals = || {
-                let track = self.progress.areas.get(&self.program.areas[index].id);
-                track.is_some_and(|track| track.ideas.iter().any(Idea::heals))
-            };
             let only = taken || want == Want::Repair;
-            if only && !(ok == Some(false) && heals()) {
+            // What came back is still due, also when something else landed since.
+            let due = only && self.heals_first(index);
+            if ok.is_none()
+                && !others
+                && broken.is_none()
+                && (due || self.touched(&self.program.areas[index]))
+            {
+                broken = Some((index, source.clone(), only));
+            }
+            if only && !(ok == Some(false) && due) {
                 continue;
             }
             if let Some(turn) = self.turn(index, &source, ok != Some(false), others, sure) {
@@ -1539,7 +1549,7 @@ impl Round<'_> {
             let area = self.program.areas[index].clone();
             let ok = self.base_ok(&area, &source, &mut look)?;
             open.retain(|(_, _, at), _| *at != index);
-            if !(ok && only)
+            if !(only && (ok || !self.heals_first(index)))
                 && let Some(turn) = self.turn(index, &source, ok, others, sure)
             {
                 open.insert(turn, (source, false));
@@ -1579,6 +1589,20 @@ impl Round<'_> {
             angle,
             text,
         }))
+    }
+
+    /// Put the repair of what broke in this area before its other ideas. Whether it has one.
+    fn heals_first(&mut self, index: usize) -> bool {
+        let area = &self.program.areas[index].id;
+        let ideas = self.progress.areas.get_mut(area).map(|t| &mut t.ideas);
+        let Some((ideas, at)) = ideas.and_then(|ideas| {
+            let at = ideas.iter().position(Idea::heals)?;
+            Some((ideas, at))
+        }) else {
+            return false;
+        };
+        ideas[..=at].rotate_right(1);
+        true
     }
 
     /// When it is this area's turn, the lowest first, or None if there is nothing to ask.

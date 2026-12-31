@@ -1483,14 +1483,14 @@ impl<'a> See<'a> {
             }
             // The loop writes `red` while the checks of its own request fail, with the time it
             // began. That says nothing about the branch that the request goes to.
+            let listed = |list: &Value, between: &str| {
+                let names = list.as_array().into_iter().flatten();
+                let names = names.filter_map(Value::as_str).collect::<Vec<_>>();
+                Some(names.join(between)).filter(|names| !names.is_empty())
+            };
             if let Some(since) = d["red"]["since"].as_u64()
                 && self.at.saturating_sub(since) >= 30 * 60
             {
-                let listed = |list: &Value, between: &str| {
-                    let names = list.as_array().into_iter().flatten();
-                    let names = names.filter_map(Value::as_str).collect::<Vec<_>>();
-                    Some(names.join(between)).filter(|names| !names.is_empty())
-                };
                 let request = match d["number"].as_u64() {
                     Some(number) => format!("pull request {number}"),
                     None => "the open pull request".into(),
@@ -1518,6 +1518,25 @@ impl<'a> See<'a> {
                         &format!("{name}-{since}"),
                         format!("Look at why {request} fails."),
                         why,
+                    )
+                });
+            }
+            // The branch that requests go to. An agent tries to repair that once.
+            let theirs = &d["theirs"];
+            let over = theirs["repair"]["done"] == true && theirs["repair"]["why"].is_string();
+            if let Some(since) = theirs["since"].as_u64().filter(|_| over) {
+                let branch = said(d, "there").splitn(4, '/').nth(3).unwrap_or("main");
+                let checks = listed(&theirs["names"], ", ").unwrap_or_else(|| "A check".into());
+                out.push(Entry {
+                    since: Some(since),
+                    answers: look("See why"),
+                    ..Entry::new(
+                        "branch",
+                        &format!("{name}-{since}"),
+                        format!("Look at why {branch} fails."),
+                        format!(
+                            "{checks} failed on GitHub without any change of the loop {name}, and an agent could not repair it."
+                        ),
                     )
                 });
             }
