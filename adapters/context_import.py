@@ -29,8 +29,7 @@ NOTE_LIMIT = 4096
 TOPIC = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 REFERENCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
-JSON_STRING = re.compile(rb'"[^"\\]*(?:\\.[^"\\]*)*"', re.DOTALL)
-JSON_TOKEN = re.compile(rb"([\[{])|([\]}])")
+JSON_TOKEN = re.compile(rb'(?:"[^"\\]*(?:\\.[^"\\]*)*"|[^"\[\]{}])*(?:([\[{])|([\]}]))', re.DOTALL)
 # Joined emoji and Persian need the first two, and a soft hyphen says where a word may break.
 JOINERS = re.compile("[\u200c\u200d\u00ad\u180b-\u180d\u180f\ufe00-\ufe0f\U000e0100-\U000e01ef]")
 # What is no letter counts as a word of one.
@@ -88,13 +87,17 @@ def digest(raw):
 
 
 def decode(raw):
-    depth = 0
-    for match in JSON_TOKEN.finditer(JSON_STRING.sub(b"", raw)):
+    depth, pos = 0, 0
+    while True:
+        match = JSON_TOKEN.match(raw, pos)
+        if match is None:
+            break
         if match.lastindex == 1:
             depth += 1
             require(depth <= JSON_DEPTH, "unsupported_format")
         elif depth:
             depth -= 1
+        pos = match.end()
 
     def unique(items):
         result = dict(items)
