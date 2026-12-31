@@ -1372,6 +1372,55 @@ fn answers_from_outside_cannot_fill_the_mailbox_for_everybody() {
 }
 
 #[test]
+fn done_answers_of_a_thread_make_room_and_are_never_read_twice() {
+    let s = Workspace::new();
+    let (pool, relayed) = s.relay_source();
+    let relay = format!("bus --expect-pool {pool} relay --source {relayed} --agent qa");
+    let expect = s.ok(&relay)["expect"].take();
+    s.ok(&format!("{relay} --expect {}", expect.as_str().unwrap()));
+    let thread = s.ok("bus thread --id thread");
+    let receive = format!(
+        "bus receive --id thread --expect {}",
+        thread["expect"].as_str().unwrap()
+    );
+    let (second, _) = thread["external_id"]
+        .as_str()
+        .unwrap()
+        .split_once('.')
+        .unwrap();
+    let answer = |n: u32| {
+        let mut packet = route();
+        packet["thread"] = thread["external_id"].clone();
+        packet["external_id"] = json!(format!("{second}.{n}"));
+        packet["text"] = json!(format!("PRIVATE_ANSWER_{n}"));
+        s.input(&receive, packet, true)["id"].take()
+    };
+    let done = answer(200_000);
+    let ids = format!("{relayed},{}", done.as_str().unwrap());
+    s.ok(&format!("team ack --agent operator --id {ids}"));
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    // The copy that nobody has read yet needs the first one, and the thread hangs on its root.
+    let shown = s.ok("team prune --days 0");
+    assert_eq!(shown["ids"], json!([done]));
+    let gone = s.ok(&format!(
+        "team prune --days 0 --revision {}",
+        shown["revision"]
+    ));
+    assert_eq!(
+        (&gone["removed"], &gone["messages"]),
+        (&json!(1), &json!(3))
+    );
+    assert_eq!(answer(200_000), done);
+    let status = s.ok("bus status");
+    assert_eq!(status["mailbox"]["messages"], 3);
+    assert_eq!(status["deliveries"][0]["replies"], 2);
+    let next = answer(300_000);
+    let inbox = s.ok("team inbox --agent operator");
+    assert_eq!(inbox["messages"][0]["id"], next);
+    assert_eq!(inbox["total"], 1);
+}
+
+#[test]
 fn the_outbox_recomputes_reviewable_drafts_on_each_load_without_claims() {
     let s = Workspace::new();
     let paired = json!({"transport":"grok-bot","workspace":"shared","target":"agent"});

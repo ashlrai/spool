@@ -30,11 +30,6 @@ impl Bus {
         self.deliveries.contains_key(id)
     }
 
-    /// All that the channels keep, as text. An ID in it is still in use.
-    pub(super) fn known(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self.deliveries)?)
-    }
-
     /// The messages as they were written, the oldest first. The events count each one, while the
     /// clock only knows seconds and can go back. Those without an event are older than all others.
     pub(super) fn ordered<'a>(&self, messages: &'a Map<Message>) -> Vec<(&'a String, &'a Message)> {

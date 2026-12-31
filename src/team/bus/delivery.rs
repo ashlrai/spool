@@ -281,11 +281,16 @@ impl Delivery {
             }
             && self.received.iter().all(|(remote, local)| {
                 remote_id(&self.transport, remote)
-                    && t.messages.get(local).is_some_and(|m| {
-                        m.from == self.agent
-                            && m.to == OPERATOR
-                            && m.reply_to.as_deref() == Some(id)
-                    })
+                    && match t.messages.get(local) {
+                        Some(m) => {
+                            m.from == self.agent
+                                && m.to == OPERATOR
+                                && m.reply_to.as_deref() == Some(id)
+                        }
+                        // `team prune` took the text and left the ID, so that no later look
+                        // brings the same answer again.
+                        None => inbound_id(&self.digest, remote).is_ok_and(|id| id == *local),
+                    }
             })
     }
 }
@@ -545,9 +550,10 @@ fn apply(
                 let text = text.replace("&lt;", "<").replace("&gt;", ">");
                 text.replace("&amp;", "&")
             };
-            let kept = &t.messages[old].text;
+            // Of one that `team prune` removed nobody knows the text any more.
+            let kept = t.messages.get(old).map(|m| &m.text);
             ensure!(
-                *kept == data.text || plain(kept) == data.text,
+                kept.is_none_or(|kept| *kept == data.text || plain(kept) == data.text),
                 "reply changed"
             );
             return Ok(Applied {

@@ -177,8 +177,8 @@ enum Action {
         expect: String,
     },
     /// Make room in a full mailbox. Shows which done messages can go, and removes them with
-    /// the team revision that you have seen. Open ones stay, and what a channel, a job or a
-    /// later answer needs.
+    /// the team revision that you have seen. Open ones stay, and what you sent through a
+    /// channel, or what a job or a later answer needs.
     Prune {
         /// Only what has been done for so many days.
         #[arg(long, default_value_t = 7, value_parser = clap::value_parser!(u64).range(..=3650))]
@@ -410,7 +410,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options, path: &Path) -> Result<Valu
             let before = now().saturating_sub(days * 24 * 60 * 60);
             let team = get(pool, state)?;
             let Some(revision) = revision else {
-                let done = team.done(before)?;
+                let done = team.done(before);
                 return Ok(
                     json!({"version":1,"pool_sha256":scope,"revision":team.revision,
                     "messages":team.messages.len(),"limit":state::MAX_MESSAGES,"can_go":done.len(),"ids":done}),
@@ -423,7 +423,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options, path: &Path) -> Result<Valu
                     "team changed (now {}); run `spool team prune` again",
                     team.revision - 1
                 );
-                let done = team.done(before)?;
+                let done = team.done(before);
                 team.messages.retain(|id, _| !done.contains(id));
                 gone = done.len();
                 Ok(gone > 0)
