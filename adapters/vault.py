@@ -340,6 +340,7 @@ class Door(BaseHTTPRequestHandler):
 
     def forward(self):
         self.started = False
+        self.host = None
         try:
             self.through()
         except Refused as error:
@@ -349,11 +350,12 @@ class Door(BaseHTTPRequestHandler):
             self.close_connection = True
             if self.started:
                 return
+            who = self.host or "the service"
             if isinstance(error, socket.timeout):
                 # The request may have arrived, so asking again could repeat work.
-                self.say(504, "the service took too long, and may still have acted on the request; check whether it acted before trying again")
+                self.say(504, f"{who} took too long, and may still have acted on the request; check whether it acted before trying again")
             else:
-                self.say(502, "the service could not be reached")
+                self.say(502, f"{who} could not be reached; check the network or service status before trying again")
 
     def through(self):
         # A web page must not reach this by pointing its own name here.
@@ -372,6 +374,7 @@ class Door(BaseHTTPRequestHandler):
             allowed = ", ".join(sorted(self.allowed_hosts))
             why = f"start the path with an allowed host: {allowed}" if allowed else "no keys are available"
             raise Refused(404, why)
+        self.host = host
         # In a part of an answer, half a key would pass unseen.
         drop = HOP | {"range"} | {n.strip().lower() for v in self.headers.get_all("Connection", ()) for n in v.split(",")}
         kept = [(n, v) for n, v in self.headers.items() if n.lower() not in drop]

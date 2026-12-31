@@ -1095,6 +1095,22 @@ class VaultTests(unittest.TestCase):
             reply = self.ask(Authorization=TICKET)
         self.assertEqual((reply.status, b"could not be reached" in reply.read()), (502, True))
 
+    def test_unreachable_and_timed_out_errors_name_the_host_and_next_step(self):
+        with patch.object(vault, "connect", side_effect=OSError(SECRET)):
+            reply = self.ask(Authorization=TICKET)
+        error = json.loads(reply.read())["error"]
+        self.assertEqual(reply.status, 502)
+        self.assertIn(f"{self.host} could not be reached; check the network or service status before trying again", error)
+        self.assertNotIn(SECRET, error)
+
+        with socket.create_server(("127.0.0.1", 0)) as silent:
+            there = lambda _: http.client.HTTPConnection("127.0.0.1", silent.getsockname()[1], timeout=0.2)
+            with patch.object(vault, "connect", there):
+                reply = self.ask(Authorization=TICKET)
+        error = json.loads(reply.read())["error"]
+        self.assertEqual(reply.status, 504)
+        self.assertIn(f"{self.host} took too long", error)
+
     def test_a_key_is_not_noted_when_nothing_could_be_sent(self):
         class Down(http.client.HTTPConnection):
             def connect(self):
