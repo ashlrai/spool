@@ -917,12 +917,11 @@ impl Hands {
         app: &App,
     ) -> Result<(String, Option<bool>)> {
         let part = &line.part;
-        let mut answer = String::new();
+        let (mut answer, mut missing) = (String::new(), false);
         if part.popup() || item.is_some() {
             match self.choose(before, line, item, app)? {
                 Menu::Chosen => (),
-                Menu::Missing if item.is_none() => (),
-                Menu::Missing => answer += "No menu opened in time, so nothing was chosen.\n",
+                Menu::Missing => missing = true,
                 Menu::Closed(choices) => match item {
                     None => return Ok((choices, None)),
                     Some(item) => bail!("{} is not in this menu.\n{choices}", quote(item, 80)),
@@ -936,7 +935,20 @@ impl Hands {
             };
             self.act(part.at, &act)?;
         }
-        let after = self.settle(Some(before), SLOW)?;
+        let mut after = self.settle(Some(before), SLOW)?;
+        let menus = after.lines.iter().map(|l| &l.part);
+        let menus = menus.filter(|p| p.role == "Menu" && !before.open.contains(&p.key));
+        let menus: Vec<_> = menus.filter(|p| p.can("Cancel")).map(|p| p.at).collect();
+        if missing && !menus.is_empty() {
+            // Nobody else would close it, and it lies above everything on the screen.
+            for menu in menus {
+                self.act(menu, &Act::Do("Cancel"))?;
+            }
+            after = self.settle(Some(before), SLOW)?;
+            answer += "The menu opened too late, so it was closed again. Try once more.\n";
+        } else if missing && item.is_some() {
+            answer += "No menu opened in time, so nothing was chosen.\n";
+        }
         Ok((
             answer + &self.changes(before, &after),
             Some(after.quit || !before.same(&after)),

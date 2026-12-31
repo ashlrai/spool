@@ -33,6 +33,9 @@ struct Fake {
     cut: bool,
     /// How often it does not answer from now on.
     busy: usize,
+    /// How long a menu of it takes to open, and when the next one does.
+    slow: Duration,
+    opens: Option<Instant>,
 }
 
 /// The test keeps one end of the same app.
@@ -99,6 +102,13 @@ impl Desk for FakeDesk {
             app.busy -= 1;
             bail!("No answer.");
         }
+        if app.opens.take_if(|at| *at <= Instant::now()).is_some() {
+            let menu = Part {
+                kids: ["Small", "Large"].map(choice).to_vec(),
+                ..part("Menu", "sizes", &["Cancel"])
+            };
+            every(&mut app.windows, "Size").unwrap().kids.push(menu);
+        }
         give_keys(&mut app.windows, &mut app.keys);
         let mut look = Look {
             windows: app.windows.clone(),
@@ -142,6 +152,9 @@ impl Desk for FakeDesk {
             (Act::Do("Press"), "Front") => app.front = true,
             (Act::Do("Press"), "Import") => app.busy = usize::MAX,
             (Act::Do("Press"), "Quit") => app.running = false,
+            (Act::Do("Press"), "Size") if !app.slow.is_zero() => {
+                app.opens = Some(Instant::now() + app.slow);
+            }
             (Act::Do("Press" | "ShowMenu"), "Size" | "Things" | "Zone") => {
                 let mut menu = part("Menu", "sizes", &["Cancel"]);
                 menu.kids = ["Small", "Large"].map(choice).to_vec();
@@ -1161,6 +1174,21 @@ fn a_menu_is_opened_used_and_closed_in_one_call() {
         let item = json!({"item":format!("{item:?}")}).to_string();
         assert!(room.record().contains(item.trim_matches(['{', '}'])));
     }
+}
+
+#[test]
+fn a_menu_that_opens_too_late_does_not_stay_on_the_screen() {
+    let mut room = Room::new(vec![part("PopUpButton", "Size", &["Press"])]);
+    room.change(|app| app.slow = QUIET + Duration::from_millis(500));
+    for item in [None, Some("Large")] {
+        let ask = json!({"app":"Notes","target":"Size","item":item});
+        let said = room.ask("press", ask).unwrap();
+        assert!(said.contains("so it was closed again"), "{said}");
+        assert_eq!(room.log(), ["Press Size", "Cancel sizes"]);
+    }
+    room.change(|app| app.slow = Duration::from_secs(60));
+    let said = room.choose("Size", "Large").unwrap();
+    assert!(said.contains("No menu opened in time"), "{said}");
 }
 
 #[test]
