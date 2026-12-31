@@ -106,7 +106,7 @@ func descendants(_ root: AXUIElement, findDialogs: Bool = false, singleDialog: B
         }
         let dialog = ["AXApplicationDialog","AXApplicationAlertDialog","AXDialog","AXSheet"].contains(kind)
         // A confirmation can be inside the dialog that it covers.
-        if dialog && !findDialogs {continue}
+        if dialog && !findDialogs {throw PanelError.unavailable}
         if dialog == findDialogs {
             if singleDialog {
                 try check(out.isEmpty)
