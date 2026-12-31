@@ -496,7 +496,9 @@ def read_codex(child, *, want_models=True):
                         require(not default)  # Skipping it could hide a second default.
                         continue
                     effort = "max"
-                fast = row.get("defaultServiceTier") in ("fast", "priority")
+                default_tier = row.get("defaultServiceTier")
+                require(default_tier is None or isinstance(default_tier, str))
+                fast = default_tier in ("fast", "priority")
                 uses = {"model": model, "effort": effort, "fast": fast, "place": place}
                 require(isinstance(effort, str) and _EFFORT.fullmatch(effort))
                 efforts = []
