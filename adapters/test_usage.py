@@ -1502,12 +1502,21 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         self.assertEqual(readings, [RESET] * 64)
         self.assertEqual(fullmatch.call_count, 0)
 
+    def test_reset_seconds_cache_clear_forces_a_fresh_conversion(self):
+        parse = Mock(side_effect=datetime.fromisoformat)
+        with _DIRECT, patch.object(usage, "datetime", Mock(fromisoformat=parse)):
+            for _ in range(2):
+                usage.reset_seconds.cache_clear()
+                self.assertEqual(usage.reset_seconds(STAMP), RESET)
+        self.assertEqual(parse.call_count, 2)
+
     def test_reset_seconds_reuses_timestamp_conversion(self):
         stamp = datetime.fromtimestamp(RESET + 4801, timezone.utc).strftime(
             "%Y-%m-%dT%H:%M:%SZ"
         )
         parse = Mock(side_effect=usage.datetime.fromisoformat)
         with _DIRECT, patch.object(usage, "datetime", Mock(fromisoformat=parse)):
+            usage.reset_seconds.cache_clear()
             readings = [usage.reset_seconds(stamp) for _ in range(64)]
         self.assertEqual(readings, [RESET + 4801] * 64)
         self.assertEqual(parse.call_count, 1)
@@ -1518,6 +1527,7 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         )
         parse = Mock(side_effect=usage.datetime.fromisoformat)
         with _DIRECT, patch.object(usage, "datetime", Mock(fromisoformat=parse)):
+            usage.reset_seconds.cache_clear()
             readings = [
                 usage.reset_seconds(stamp[:-1] + f".{i:09d}Z") for i in range(64)
             ]

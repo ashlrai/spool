@@ -143,6 +143,18 @@ def reset_seconds(text):
     return _reset_instant(date + "T" + clock + offset)
 
 
+# Either cache can skip the conversion, so clear both together.
+_clear_reset_text = reset_seconds.cache_clear
+
+
+def _clear_reset_caches():
+    _clear_reset_text()
+    _reset_instant.cache_clear()
+
+
+reset_seconds.cache_clear = _clear_reset_caches
+
+
 def checked_record(record):
     require(isinstance(record, dict) and "error" not in record)
     return record
