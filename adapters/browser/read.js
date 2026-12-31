@@ -147,8 +147,7 @@ function readDashboard(source, account, labels, offers) {
     const found = new Map();
     for (const bar of meters) {
       if (inside(bar, blocked) || !rendered(bar)) continue;
-      const value = clean(bar.getAttribute("aria-valuetext") || "");
-      let p = bar, pending = null;
+      let p = bar, pending = null, value;
       for (let depth = 0; depth < 5; depth++) {
         p = p.parentElement;
         // The cap can miss a deep meter, so check only capped meters against a reached wrapper.
@@ -160,6 +159,7 @@ function readDashboard(source, account, labels, offers) {
         const resets = lines.filter(line => /^Resets\b/.test(line));
         if (!keys.some(k => labels.includes(k))) continue;
         if (keys.length !== 1 || resets.length > 1 || found.has(keys[0])) return null;
+        value ??= clean(bar.getAttribute("aria-valuetext") || "");
         pending = resets.length ? null : keys[0];
         if (pending) continue;
         if (used(value) === null) return null;

@@ -268,6 +268,28 @@ test("reads the banked weekly item and boost once, and only on an opted-in usage
   assert.equal(run("claude", [p], opts), null);
 });
 
+test("Claude reads meter values only for requested limits and offers", () => {
+  const extra = Array.from({ length: 20 }, (_, i) => ["Other " + i, "10% used", week[2]]);
+  const p = panel([week, daily, ...extra]);
+  let reads = 0;
+  for (const card of p.children.slice(1)) {
+    const bar = card.children[0];
+    const get = bar.getAttribute;
+    bar.getAttribute = function (key) {
+      if (key === "aria-valuetext") reads++;
+      return get.call(this, key);
+    };
+  }
+  const opts = { labels: [daily[0]] };
+  assert.deepEqual(run("claude", [p], opts), [daily]);
+  assert.equal(reads, 1);
+
+  reads = 0;
+  opts.offers = true;
+  assert.deepEqual(run("claude", [p], opts).offer.rows, [daily, week]);
+  assert.equal(reads, 2);
+});
+
 test("Claude usage skips offer controls unless requested", () => {
   const p = panel();
   const buttons = Array.from({ length: 20 }, () => button("Details"));
