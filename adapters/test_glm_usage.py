@@ -678,6 +678,18 @@ class GlmTests(unittest.TestCase):
                 connection.request("GET", "/")
             connect.assert_not_called()
 
+    def test_windows_timeout_during_request_skips_the_headers(self):
+        connections = []
+
+        def expire(*args, **kwargs):
+            connections.append(None)  # windows_fetch timed out during request().
+
+        self.connection.request.side_effect = expire
+        with self.assertRaises(TimeoutError):
+            glm_usage.fetch(connections)
+        self.connection.getresponse.assert_not_called()
+        self.connection.close.assert_called_once_with()
+
     def test_windows_timeout_during_headers_skips_the_body(self):
         connections = []
 
