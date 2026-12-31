@@ -209,6 +209,8 @@ class Readiness(unittest.TestCase):
             ("grok", 0, "You are not authenticated.\nUnable to read keychain"),
             ("grok", 0, "Keychain lookup timed out\nYou are not authenticated."),
             ("grok", 0, "Keychain locked\nYou are not authenticated."),
+            ("grok", 0, "Keychain unavailable\nYou are not authenticated."),
+            ("grok", 0, "You are not authenticated.\nKeychain lookup timeout"),
             ("grok", 0, "You are not authenticated.\nPermission denied"),
             ("grok", 0, "Keychain: Operation not permitted\nYou are not authenticated."),
         ]:
