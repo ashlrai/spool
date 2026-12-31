@@ -50,20 +50,22 @@ def seen(body):
         return char == "\u2139" or bool(char) and not char.isascii() and (
             unicodedata.category(char) in ("So", "Sm", "Sk", "Po", "Pd"))
 
-    def joins(place, char):
-        if char != JOINER and char not in LOOKS:
-            return False
-        after = body[place + 1:place + 2]
-        while char == JOINER and place and body[place - 1] == "\ufe0f":
-            place -= 1
-        if not place:
-            return False
-        last = body[place - 1]
+    kept = []
+    last = base = ""
+    for place, char in enumerate(body):
         if char in LOOKS:
-            return sign(last) or last in "0123456789#*" and after == "\u20e3"
-        return sign(last) and sign(after)
-
-    return "".join(char for place, char in enumerate(body) if not joins(place, char))
+            joined = (sign(last) or last in "0123456789#*"
+                      and body[place + 1:place + 2] == "\u20e3")
+        elif char == JOINER:
+            joined = sign(base) and sign(body[place + 1:place + 2])
+        else:
+            joined = False
+        if not joined:
+            kept.append(char)
+        last = char
+        if char != "\ufe0f":
+            base = char
+    return "".join(kept)
 
 
 class Parser(argparse.ArgumentParser):

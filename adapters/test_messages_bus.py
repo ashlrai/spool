@@ -87,6 +87,19 @@ class PacketTests(unittest.TestCase):
         self.assertEqual(bus.seen(body), "\U0001f3f3\U0001f308" * 256)
         self.assertLessEqual(body.copied, len(body))
 
+    def test_joiner_checks_do_not_reread_variation_selector_runs(self):
+        class Counted(str):
+            def __getitem__(self, key):
+                value = super().__getitem__(key)
+                self.reads += len(value)
+                return value
+
+        unit = "🙂" + "\ufe0f" * 32 + "\u200d🙂"
+        body = Counted(unit * 8)
+        body.reads = 0
+        self.assertEqual(bus.seen(body), ("🙂" + "\ufe0f" * 31 + "🙂") * 8)
+        self.assertLessEqual(body.reads, len(body) // 4)
+
     def test_a_heart_a_keycap_and_a_family_go_out(self):
         for text in ["Thanks \u2764\ufe0f", "1\ufe0f\u20e3 first the test", "\U0001f469\u200d\U0001f4bb is on it",
                      "\U0001f468\U0001f3fd\u200d\U0001f4bb \U0001f3f3\ufe0f\u200d\U0001f308 \u2139\ufe0f \u203c\ufe0f"]:
