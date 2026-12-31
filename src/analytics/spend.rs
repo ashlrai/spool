@@ -132,11 +132,8 @@ impl Spend {
         let (before, unknown) = Self::default().count(earlier, lead, full);
         add(&mut all, &before);
         if let Some(whole) = call.piece_of.clone().filter(|_| !lead) {
-            let (family, sums, known) = self.split.entry(whole).or_insert_with(|| {
-                let kind = call.family.clone();
-                (kind, Sums::new(), true)
-            });
-            family.clone_from(&call.family);
+            let new = || (call.family.clone(), Sums::new(), true);
+            let (_, sums, known) = self.split.entry(whole).or_insert_with(new);
             add(sums, &all);
             *known &= !gap && !unknown;
             return;
