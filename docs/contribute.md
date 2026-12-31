@@ -156,7 +156,8 @@ One that Spool cannot copy is looked at once a day, and one where something brok
 `--results` says so, with the reason.
 
 An issue goes only to an agent with room for the project's rules and for each file that the
-issue names. Without one it is left alone, that is no try, and `skipped` says `no_room`.
+issue names. Without one it is left alone, that is no try, and `skipped` says `no_room`. A project
+whose rules none of your agents has room for is looked at once a day.
 
 An agent that is at its limit, signed out or broken is no try. The next agent of yours gets the
 issue, and without one it stays open for the next time.

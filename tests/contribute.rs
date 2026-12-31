@@ -2753,3 +2753,33 @@ fn an_issue_that_takes_no_comment_holds_up_no_other() {
         "{shown}"
     );
 }
+
+#[test]
+fn rules_and_issues_that_are_too_long_are_seen_before_anybody_hears_of_it() {
+    let lab = Lab::new();
+    lab.rules(&"Run the project's check.\n".repeat(4000));
+    lab.yes(&["owner/project"]);
+    let issues = json!({"issues":[1, 2]});
+    assert_eq!(lab.round(issues.clone())["status"], "rules_too_long");
+    lab.round(issues);
+    assert_eq!(lab.calls("repo", "clone").len(), 1);
+    let shown = lab.results(json!({}))["summary"].clone();
+    assert!(
+        shown
+            .as_str()
+            .unwrap()
+            .contains("room for the project's rules"),
+        "{shown}"
+    );
+    assert!(lab.calls("issue", "comment").is_empty());
+
+    // A long log in an issue says nothing about the project, and a larger agent can take it.
+    let mut lab = Lab::new();
+    let long = json!({"issues":[1],"body":"a line of the log\n".repeat(5000)});
+    let result = report(&lab.run(long.clone(), &["--yes"], ""));
+    assert_eq!(reasons(&result["skipped"]), ["no_room"], "{result}");
+    assert!(lab.calls("issue", "comment").is_empty());
+    lab.pool["resources"]["private_worker"]["context_bytes"] = json!(262_144);
+    let result = report(&lab.run(long, &["--yes"], ""));
+    assert_eq!(result["opened"][0]["issue"], 1, "{result}");
+}

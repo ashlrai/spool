@@ -547,7 +547,7 @@ struct Comments {
     comments: Vec<Comment>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct Issue {
     number: u64,
     title: String,
@@ -1741,6 +1741,18 @@ fn visit<'a>(
         login,
         ours: gh.project()?.permissions.push,
     };
+
+    let rooms = helpers
+        .all
+        .iter()
+        .map(|id| pool.resources[*id].input_limit());
+    let room = rooms.max().unwrap_or(0);
+    if request(&job.site.clone, &Issue::default(), &job.site.names, room)?.is_none() {
+        return report.end(
+            "rules_too_long",
+            "No agent of yours has room for the project's rules together with one of its files.",
+        );
+    }
 
     let mut sound = false;
     for issue in gh.issues(&options.label)? {
