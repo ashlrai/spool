@@ -1300,6 +1300,32 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect(buttons).toHaveText(['Upgrade to Pro', 'Upgrade to Team'])
   }))
 
+  test('A customer sets what a month may cost from the keyboard', () => withPage({ canonicalContact: true, bypassCSP: true }, async page => {
+    const asked = []
+    await page.route('**/api/account', route => route.fulfill({ json: {
+      user: { login: 'someone' }, csrf: 'c', plan: { id: 'pro', name: 'Pro', status: 'active', subscribed: true }, factories: [],
+      plans: [{ id: 'pro', name: 'Pro', paid: true, hosted_factory: true }],
+    } }))
+    await page.route('**/api/cloud/resources', route => route.fulfill({ json: { resources: [] } }))
+    const meter = { used: 1, included: 2, overage_cents: 0 }
+    await page.route(/\/api\/billing\/usage/, route => route.fulfill({ json: {
+      meters: { hosted_factory_hour: meter, agent_run: meter, compute_minute: meter }, invoice_preview: { total_cents: 2900 }, projection: null,
+      spend_cap: { cap_cents: asked.length ? 2000 : 10_000, remaining_cents: 2000, state: 'ok' },
+    } }))
+    await page.route('**/api/billing/cap', route => {
+      asked.push(route.request().postDataJSON())
+      return route.fulfill({ json: { ok: true } })
+    })
+    await page.goto('/account')
+    const field = page.getByLabel('What a month may cost on top of the plan, in dollars')
+    await expect(field).toHaveValue('100')
+    await field.fill('20')
+    await field.press('Enter')
+    await expect(page.locator('#account-status')).toHaveText(/^From \$20 on top of your plan/)
+    await expect(field).toHaveValue('20')
+    assert.deepEqual(asked, [{ cap_usd: 20, csrf: 'c' }])
+  }))
+
   test('Whoever is signed in can allow a computer', () => withPage({ canonicalContact: true, bypassCSP: true }, async page => {
     const asked = []
     await page.route('**/api/account', route => route.fulfill({ json: {
