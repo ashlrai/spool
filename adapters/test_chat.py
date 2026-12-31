@@ -127,6 +127,18 @@ class ChatTests(unittest.TestCase):
             self.assertEqual(list(bot.read()), [])
         self.assertEqual(wire.sent[-1][3]["offset"], 6)
 
+    def test_telegram_skips_stored_and_repeated_update_ids(self):
+        def update(n):
+            return dict(update_id=n, message={
+                "from": dict(id=7, is_bot=False), "chat": dict(id=70, type="private"),
+                "date": 1000, "text": "status"})
+
+        bot = chat.Telegram(dict(TELEGRAM, cursor="9"))
+        rows = [update(10), update(8), update(9), update(10)]
+        with patch.object(bot, "api", return_value=rows):
+            self.assertEqual([(m["id"], m["cursor"]) for m in bot.read()],
+                             [("9", "10"), ("10", "11")])
+
     def test_telegram_converts_each_update_once(self):
         def update(n, text=None):
             row = dict(update_id=n)

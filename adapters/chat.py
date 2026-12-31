@@ -240,9 +240,11 @@ class Telegram:
             offset = self.after
         rows = self.api("getUpdates", offset=offset, timeout=25, allowed_updates=["message"])
         high, found = offset, []
-        for row in rows:
-            update = int(row["update_id"]) + 1
-            high = max(high, update)
+        stamped = ((int(row["update_id"]) + 1, row) for row in rows)
+        for update, row in sorted(stamped, key=lambda pair: pair[0]):
+            if update <= high:
+                continue
+            high = update
             m = row.get("message") or {}
             who, chat = m.get("from") or {}, m.get("chat") or {}
             # A group has other readers. Only a private chat is one person.
