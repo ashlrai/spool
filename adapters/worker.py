@@ -656,9 +656,9 @@ def whole(text):
 
 def model_feedback(request):
     """Show rejected edits separately from source. Retain legacy plain text."""
-    raw = request["feedback"]
-    if not raw.lstrip(" \t\r\n").startswith("{"):
-        return raw
+    raw = request["feedback"].lstrip(" \t\r\n\ufeff")
+    if not raw.startswith("{"):
+        return request["feedback"]
     info = decode(raw)
     require(
         isinstance(info, dict)

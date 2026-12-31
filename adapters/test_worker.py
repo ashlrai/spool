@@ -2268,8 +2268,9 @@ ThreadingHTTPServer((host, int(port)), Handler).serve_forever()
         for role in ("reader", "writer"):
             req = dict(REQUEST, role=role, feedback=json.dumps(feedback))
             task = json.loads(worker.task_text(req))
-            padded = dict(req, feedback=" \t\r\n" + req["feedback"])
-            self.assertEqual(json.loads(worker.task_text(padded)), task)
+            for prefix in (" \t\r\n", "\ufeff", "\ufeff \t\r\n", " \t\ufeff\n"):
+                padded = dict(req, feedback=prefix + req["feedback"])
+                self.assertEqual(json.loads(worker.task_text(padded)), task)
             self.assertEqual(task["files"], REQUEST["files"])
             self.assertNotIn("DO_NOT_FORWARD", json.dumps(task))
             self.assertEqual(task["feedback"]["verifier_hints"], ["Handle zero."])
@@ -2285,7 +2286,7 @@ ThreadingHTTPServer((host, int(port)), Handler).serve_forever()
         ):
             with self.assertRaises(worker.Refusal):
                 worker.task_text(dict(REQUEST, feedback=json.dumps(dict(feedback, **bad))))
-        old = dict(REQUEST, feedback="Previous proposal failed.")
+        old = dict(REQUEST, feedback="\ufeff Previous proposal failed.")
         self.assertEqual(json.loads(worker.task_text(old))["feedback"], old["feedback"])
 
     def test_task_validation_without_rendering(self):
