@@ -10,7 +10,7 @@ use crate::{
     still::{ENDED, Event, KEYS, known},
     store::{now, save},
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -496,9 +496,15 @@ pub(crate) fn none(state: &Path) -> bool {
 pub(crate) fn all(state: &Path) -> Result<Value> {
     let gone = gone(state);
     for (name, run) in &gone {
-        let what = if name == SHIFT { "shift" } else { "loop" };
-        let started = again(state, name, run.clone());
-        started.with_context(|| format!("the {what} could not start"))?;
+        // Whichever of the two still runs looks for the other one too, and can be faster.
+        let there = || runs(state, name);
+        if !there()
+            && let Err(error) = again(state, name, run.clone())
+            && !there()
+        {
+            let what = if name == SHIFT { "shift" } else { "loop" };
+            return Err(error.context(format!("the {what} could not start")));
+        }
     }
     let names: Vec<_> = gone.keys().collect();
     let summary = match names.len() {

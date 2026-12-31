@@ -456,6 +456,44 @@ fn a_stop_also_reaches_what_is_just_being_started_again() {
     }
 }
 
+/// A loop starts the shift again by itself, also while somebody asks for both.
+#[test]
+fn whoever_asks_for_both_can_find_one_of_them_there_already() {
+    let f = Factory::new();
+    let note = |name: &str| f.root().join(format!(".spool/again/{name}.json"));
+    let mut improve = f.command(&LOOP);
+    let improve = improve.stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    let mut improve = improve.unwrap();
+    assert!(f.cli(&SHIFT).status.success());
+    soon("both work", || {
+        f.working() && f.improving() && note("queue").exists() && note("improve-main").exists()
+    });
+    f.kill("");
+    improve.wait().unwrap();
+    soon("both are gone", || !f.working() && !f.improving());
+
+    let fast = f.root().join("fast-loop");
+    let pool = f.root().join("pool.json");
+    let script = format!(
+        "#!/bin/sh\n'{SPOOL}' --pool '{}' {} > /dev/null || exit 1\nexec '{SPOOL}' \"$@\"\n",
+        pool.display(),
+        SHIFT.join(" ")
+    );
+    fs::write(&fast, script).unwrap();
+    fs::set_permissions(&fast, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = note("improve-main");
+    let mut run: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    run["program"] = json!(fast);
+    fs::write(&path, run.to_string()).unwrap();
+    assert_eq!(
+        f.json(&["queue", "again"])["started"],
+        json!(["improve-main", "queue"])
+    );
+    assert!(f.working() && f.improving());
+    assert_eq!(f.processes("queue work").len(), 1);
+    assert_eq!(f.says(), "");
+}
+
 /// Whoever types Ctrl-C ends it for good, also when something else gets what it says.
 #[test]
 fn a_shift_that_is_ended_in_its_terminal_does_not_come_back() {
