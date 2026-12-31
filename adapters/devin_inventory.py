@@ -117,7 +117,8 @@ def parse_plan(text):
         r"\b(?:(?:not(?:[ \t\r\n]+currently)?|no[ \t\r\n]+longer)[ \t\r\n]+"
         r"(?:authenticated|(?:signed|logged)[ \t\r\n]+in)|unauthenticated|"
         r"(?:authenticated|(?:signed|logged)[ \t\r\n]+in)[ \t\r\n]*:[ \t\r\n]*(?:no|false)|"
-        r"(?:signed|logged)[ \t\r\n]+out|(?:authentication|login)(?:[ \t\r\n]+|[ \t\r\n]*:[ \t\r\n]*)failed|expired)\b",
+        r"(?:signed|logged)[ \t\r\n]+out|(?:authentication|login)(?:[ \t\r\n]+failed|"
+        r"[ \t\r\n]*:[ \t\r\n]*(?:failed|no|false))|expired)\b",
         plain,
         re.I,
     ):

@@ -182,6 +182,9 @@ class DevinCatalogTests(unittest.TestCase):
             "Logged in\nPlan: Max\nAuthentication: failed",
             "Logged in\nPlan: Max\nAuthentication:\nfailed",
             "Logged in\nPlan: Max\nLogin: failed",
+            "Logged in\nPlan: Max\nLogin: no",
+            "Logged in\nPlan: Max\nLogin: false",
+            "Logged in\nPlan: Max\nLogin:\nno",
         ):
             self.assertEqual(devin.parse_plan(text), "unknown", text)
 
