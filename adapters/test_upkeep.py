@@ -1933,6 +1933,16 @@ class UpkeepTests(unittest.TestCase):
             self.assertEqual(go(), ("available", "busy_inside"))
             self.assertFalse(any(isinstance(call, tuple) and "app.terminate()" in call[1] for call in calls))
 
+    def test_hid_idle_matches_the_whole_property_name(self):
+        other = b'  |   "PreviousHIDIdleTime" = 400000000000\n'
+        for line, expected in (
+            (b"", None),
+            (b'  |   "HIDIdleTime" = 10000000000', 10),
+            (b"  |   HIDIdleTime = 10000000000", 10),
+        ):
+            with self.subTest(line=line), patch.object(u, "command", return_value=other + line):
+                self.assertEqual(u.hid_idle(self.root), expected)
+
     def test_quiet_checks_process_table_without_building_paths(self):
         bot = u.Install("grok-bot", "1.14.0", "app", u.MAC_APPS / "Grok Bot.app")
         main = str(bot.path / "Contents/MacOS/Grok Bot")
