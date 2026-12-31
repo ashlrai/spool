@@ -270,3 +270,25 @@ test('a changed pool explains why the leader cannot chat and leaves approval wit
   await expect(panel.getByRole('textbox',{name:'Message the leader'})).toHaveCount(0)
   expect(allowed).toBe(0)
 })
+
+for(const compact of [false,true])
+test('reopening the leader keeps '+(compact?'the selection after Escape':'the caret after Hide leader'),async({page})=>{
+  if(compact)await page.setViewportSize({width:585,height:430})
+  await demo(page,calm)
+  const button=(name:string)=>page.getByRole('button',{name,exact:true})
+  const message=page.getByRole('textbox',{name:'Message the leader'})
+  if(compact)await button('Show leader').click()
+  const draft='Review the draft.\nUse blue'
+  await message.fill(draft)
+  // Move before the last word, or select it for replacement.
+  for(let i=0;i<4;i++)await page.keyboard.press(compact?'Shift+ArrowLeft':'ArrowLeft')
+  if(compact)await page.keyboard.press('Escape')
+  else await button('Hide leader').click()
+  await expect(button('Show leader')).toBeFocused()
+  if(compact)await page.keyboard.press('ControlOrMeta+l')
+  else await button('Show leader').click()
+  await expect(message).toBeFocused()
+  await expect(message).toHaveValue(draft)
+  await page.keyboard.insertText(compact?'green':'dark ')
+  await expect(message).toHaveValue('Review the draft.\nUse '+(compact?'green':'dark blue'))
+})
