@@ -101,7 +101,9 @@ class SourceBuild:
         receipt = {"version": 1, "tag": tag, "sha": sha, "files": hashes}
         metadata = json.dumps(receipt, sort_keys=True, separators=(",", ":")).encode("ascii")
         payload = io.BytesIO()
-        with tarfile.open(fileobj=payload, mode="w", format=tarfile.USTAR_FORMAT) as archive:
+        # Each file is already in memory. Let tarfile read it in one piece.
+        with tarfile.open(fileobj=payload, mode="w", format=tarfile.USTAR_FORMAT,
+                          copybufsize=cls.MAX // 8) as archive:
             for path, body in [("SOURCE.json", metadata), *sorted(files.items())]:
                 entry = tarfile.TarInfo(f"Spool-{tag}/{path}")
                 entry.size = len(body)
