@@ -341,6 +341,7 @@ impl Options {
             requires: vec![],
             allow_resources: self.resource,
             public: false,
+            piece_of: None,
             last_time: String::new(),
             limits: Map::new(),
             revision: None,
