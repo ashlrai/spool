@@ -1110,7 +1110,7 @@ func panelFailure(_ arguments: [String], _ error: Error = PanelError.unavailable
     case .partialGrants:
         return "The organization grant table on \(page) appears filtered, paginated, or only partly visible. Clear any filters and keep all credit rows visible on one page (at most 32 rows), then try again.\n"
     case .duplicateGrantExpiry:
-        return "Two organization grants on \(page) expire at the same time, so Spool cannot tell them apart. Wait until one expires, or remove this grant source from `browser.json`.\n"
+        return "Two organization grants on \(page) expire at the same time, so Spool cannot tell them apart. Remove this grant source from `browser.json`.\n"
     case .unavailable:
         if arguments.first == "--redeem-free" {
             return "Spool did not confirm a free weekly reset on \(page). Read that page again before trying again; if the This week meter already reset, do not try again. If it did not, close other dialogs and extra copies and leave one signed-in copy of that page, in English, alone in a normal Chrome window that is not minimized.\n"
