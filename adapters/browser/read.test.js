@@ -403,6 +403,47 @@ test("offer capture takes reset buttons from the single dialog pass", () => {
   assert.equal(scans, 0);
 });
 
+test("offer capture checks only nodes inside the weekly reset group for its button", () => {
+  const p = panel([week]);
+  const before = Array.from({ length: 20 }, (_, i) => button("Before " + i));
+  const after = Array.from({ length: 20 }, (_, i) => button("After " + i));
+  const reset = element("div", { role: "group", "aria-label": "Weekly reset" },
+    [element("h3", {}, [], "Weekly reset"), button("Reset for free")],
+    "Weekly reset\nExpires Dec 25, 2:59 AM EST\nReset for free");
+  for (const node of [...before, reset, ...after]) {
+    node.parentElement = p;
+    p.children.push(node);
+  }
+  let containsChecks = 0, outsideButtonChecks = 0;
+  const origContains = reset.contains;
+  reset.contains = function (node) {
+    containsChecks++;
+    return origContains.call(this, node);
+  };
+  for (const b of [...before, ...after]) {
+    const origMatches = b.matches;
+    b.matches = function (selector) {
+      if (selector === "button") outsideButtonChecks++;
+      return origMatches.call(this, selector);
+    };
+  }
+  assert.equal(run("claude", [p], { offers: true }).offer.weekly_reset, "Dec 25, 2:59 AM EST");
+  assert.equal(containsChecks, 3);
+  assert.equal(outsideButtonChecks, 0);
+
+  containsChecks = 0;
+  const expiry = reset.innerText;
+  reset.innerText = "Weekly reset\nReset for free";
+  assert.equal(run("claude", [p], { offers: true }).offer.weekly_reset, "");
+  assert.equal(containsChecks, 0);
+
+  reset.innerText = expiry;
+  const duplicate = button("Reset for free");
+  duplicate.parentElement = reset;
+  reset.children.push(duplicate);
+  assert.equal(run("claude", [p], { offers: true }).offer.weekly_reset, "");
+});
+
 test("Grok reads a single matching weekly meter and ignores plan and API values", () => {
   const label = "Weekly included usage";
   const reset = "Resets Mar 4, 2031 (UTC)";

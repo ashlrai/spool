@@ -75,22 +75,35 @@ function readDashboard(source, account, labels, offers) {
   // matching banner are two views of the same benefit.
   function bonus(rows, nodes, under, blocked) {
     const item = [], promos = [];
-    for (const g of nodes) {
+    let itemAt = -1;
+    for (let i = 0; i < nodes.length; i++) {
+      const g = nodes[i];
       if (!g.matches(group)) continue;
       const title = g.getAttribute("aria-label");
       const target = title === "Weekly reset" ? item :
         title === "2x usage and a free reset" ? promos : null;
-      if (target && !under.has(g) && !inside(g, blocked) && rendered(g)) target.push(g);
+      if (target && !under.has(g) && !inside(g, blocked) && rendered(g)) {
+        if (target === item) itemAt = i;
+        target.push(g);
+      }
     }
     if (item.length > 1 || promos.length > 1) return null;
     let weekly_reset = "", boost_until = "", claim_by = "";
     if (item.length) {
-      const controls = nodes.filter(b => b.matches("button") && item[0].contains(b) &&
-        !inside(b, blocked) && rendered(b) && !b.disabled && b.getAttribute("aria-disabled") !== "true" &&
-        (text(b) === "Reset for free" || b.getAttribute("aria-label") === "Reset for free Weekly reset"));
       const matches = item[0].innerText.split(/\r?\n/).map(clean).filter(s =>
         /^Expires [A-Za-z]{3} [0-9]{1,2}, (?:0?[1-9]|1[0-2]):[0-5][0-9] [AP]M [A-Z]{2,6}(?:[+-][0-9:]{1,5})?$/.test(s));
-      if (controls.length === 1 && matches.length === 1) weekly_reset = matches[0].slice(8);
+      if (matches.length === 1) {
+        let controls = 0;
+        // Dialog nodes are in tree order, so descendants of the group follow it contiguously.
+        for (let i = itemAt + 1; i < nodes.length && item[0].contains(nodes[i]); i++) {
+          const b = nodes[i];
+          if (b.matches("button") && !inside(b, blocked) && rendered(b) && !b.disabled &&
+              b.getAttribute("aria-disabled") !== "true" &&
+              (text(b) === "Reset for free" || b.getAttribute("aria-label") === "Reset for free Weekly reset") &&
+              ++controls > 1) break;
+        }
+        if (controls === 1) weekly_reset = matches[0].slice(8);
+      }
     }
     if (promos.length) {
       const match = /(?:^| )As a holiday gift, you get up to 2x usage until ([A-Za-z]{3} [0-9]{1,2}, (?:0?[1-9]|1[0-2])(?::[0-5][0-9])? [AP]M PT), plus a limit reset to use by ([A-Za-z]{3} [0-9]{1,2}, (?:0?[1-9]|1[0-2]):[0-5][0-9] [AP]M [A-Z]{2,6}(?:[+-][0-9:]{1,5})?)\./.exec(text(promos[0]));
