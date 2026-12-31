@@ -210,8 +210,10 @@ class SourceBuild:
         for tree in (root, root / "desktop/src-tauri"):
             with (tree / "Cargo.lock").open("rb") as stream:
                 lock = tomllib.load(stream)
-            cls.check(lock["version"] == 4 and len(lock["package"]) < 4096, "unsupported_lockfile")
+            cls.check(lock["version"] == 4 and isinstance(lock["package"], list)
+                      and len(lock["package"]) < 4096, "unsupported_lockfile")
             for package in lock["package"]:
+                cls.check(isinstance(package, dict), "unsupported_lockfile")
                 if "source" not in package:
                     continue
                 name, version = package["name"], package["version"]

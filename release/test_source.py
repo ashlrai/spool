@@ -410,7 +410,9 @@ class SourceTests(unittest.TestCase):
         cases = [(lock, body) for body in ('{"packages"', '{"lockfileVersion":1}', "[]",
                                            '{"packages":{"node_modules/x":null}}')]
         if sys.version_info >= (3, 11):
-            cases += [(cargo, body) for body in ("[[package", '[[package]]\nname = "x"\n', "version = 4\n")]
+            cases += [(cargo, body) for body in ("[[package", '[[package]]\nname = "x"\n', "version = 4\n",
+                                                 'version = 4\n[package]\nname = "x"\n',
+                                                 'version = 4\npackage = ["x"]\n')]
         for file, body in cases:
             lock.write_text('{"packages":{}}')
             file.write_text(body)
