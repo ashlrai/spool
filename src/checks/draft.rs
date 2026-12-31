@@ -165,6 +165,11 @@ fn argv(line: &str) -> Vec<String> {
     line.split_whitespace().map(str::to_owned).collect()
 }
 
+/// Keep a folder name in one argument even when it contains spaces.
+fn arguments<const N: usize>(words: [&str; N]) -> Vec<String> {
+    words.map(str::to_owned).into()
+}
+
 fn one_of(word: &str, list: &str) -> bool {
     list.split_whitespace().any(|w| w == word)
 }
@@ -821,14 +826,15 @@ impl<'a> Project<'a> {
     /// The same for projects of their own below the top, if none of their kind is above them.
     fn below(&mut self) {
         let mut runs = vec![];
-        for (kind, line) in [
-            ("go.mod", "go -C {} test ./..."),
-            ("Cargo.toml", "cargo test --manifest-path {}/Cargo.toml"),
-        ] {
+        for kind in ["go.mod", "Cargo.toml"] {
             for folder in self.starts(kind).filter(|folder| !folder.is_empty()) {
                 let from = format!("{folder}/{kind}");
                 let all = self.says(&from, "[workspace");
-                let mut run = argv(&line.replace("{}", folder));
+                let mut run = if kind == "go.mod" {
+                    arguments(["go", "-C", folder, "test", "./..."])
+                } else {
+                    arguments(["cargo", "test", "--manifest-path", &from])
+                };
                 run.extend(all.then(|| "--workspace".to_owned()));
                 runs.push((format!("{} test {folder}", run[0]), run, from));
             }
@@ -1067,7 +1073,7 @@ impl<'a> Project<'a> {
         }
         if uses("go.mod") {
             group.first = match folder.strip_suffix('/') {
-                Some(folder) => argv(&format!("go -C {folder} mod download")),
+                Some(folder) => arguments(["go", "-C", folder, "mod", "download"]),
                 None => argv("go mod download"),
             };
             // Go remembers what it built there.
@@ -1087,17 +1093,17 @@ impl<'a> Project<'a> {
                 let program = program.unwrap_or_else(|| self.manager());
                 let at = folder.trim_end_matches('/');
                 group.keep.push(format!("{folder}node_modules"));
-                group.first = argv(&match program {
+                group.first = match program {
                     "npm" if self.has(&format!("{folder}package-lock.json")) => {
-                        format!("npm ci --prefix {at}")
+                        arguments(["npm", "ci", "--prefix", at])
                     }
-                    "npm" => format!("npm install --prefix {at} --no-package-lock"),
-                    "pnpm" => format!("pnpm --dir {at} install --frozen-lockfile"),
+                    "npm" => arguments(["npm", "install", "--prefix", at, "--no-package-lock"]),
+                    "pnpm" => arguments(["pnpm", "--dir", at, "install", "--frozen-lockfile"]),
                     "yarn" if self.has(&format!("{folder}.yarnrc.yml")) => {
-                        format!("yarn --cwd {at} install --immutable")
+                        arguments(["yarn", "--cwd", at, "install", "--immutable"])
                     }
-                    other => format!("{other} --cwd {at} install --frozen-lockfile"),
-                });
+                    other => arguments([other, "--cwd", at, "install", "--frozen-lockfile"]),
+                };
             }
         } else if self.has("package.json")
             && (kind == "package.json" || kind == "Makefile")
@@ -2067,6 +2073,36 @@ mod tests {
         assert_eq!(
             one(&own),
             ["unittest: python3 -m unittest tests/test_a.py, "]
+        );
+    }
+
+    #[test]
+    fn a_folder_with_spaces_stays_one_argument_for_setup_and_tests() {
+        let web = r#"{"scripts":{"test":"node --test"},"dependencies":{}}"#;
+        let names = [
+            "Math Tools/Cargo.toml",
+            "Math Core/Cargo.toml",
+            "Go API/go.mod",
+            "Web App/package.json",
+        ];
+        let files: Files = names.map(|p| (p.to_owned(), Default::default())).into();
+        let text = BTreeMap::from([("Web App/package.json", web.to_owned())]);
+        let mut project = Project::new(&files, text);
+        project.look();
+        let mut checks = BTreeMap::new();
+        for mut draft in std::mem::take(&mut project.found) {
+            project.prepare(&mut draft.group);
+            checks.insert(draft.from, draft.group);
+        }
+        for path in ["Math Tools/Cargo.toml", "Math Core/Cargo.toml"] {
+            assert_eq!(checks[path].run, ["cargo", "test", "--manifest-path", path]);
+        }
+        let go = &checks["Go API/go.mod"];
+        assert_eq!(go.run, ["go", "-C", "Go API", "test", "./..."]);
+        assert_eq!(go.first, ["go", "-C", "Go API", "mod", "download"]);
+        assert_eq!(
+            checks["Web App/package.json"].first,
+            ["npm", "install", "--prefix", "Web App", "--no-package-lock"]
         );
     }
 
