@@ -299,6 +299,29 @@ class UpkeepTests(unittest.TestCase):
             with self.assertRaises(u.Refusal):
                 u.prepare(self.claude, target, self.root)
 
+    def test_checking_claude_with_mac_apps_reads_its_settings_once(self):
+        settings = self.home / ".claude/settings.json"
+        settings.parent.mkdir()
+        settings.write_text('{"autoUpdatesChannel": "stable"}')
+
+        def lookup(tool, _):
+            if tool == "claude":
+                return self.claude
+            return u.Install(tool, "1.0.0", "app", u.MAC_APPS / (u.APPS[tool][0] + ".app"))
+
+        with (
+            patch.object(u, "discover", side_effect=lookup),
+            patch.object(u, "catalog", return_value={"version": "1.0.0"}),
+            patch.object(u, "feed_release", return_value="1.0.0"),
+            patch.object(u, "public", return_value=self.claude.current.encode()) as fetch,
+            patch.object(u, "bounded", wraps=u.bounded) as read,
+        ):
+            rows = self.cli("--check", "--tool", "claude", *(f"--tool={tool}" for tool in u.APPS))
+        self.assertEqual(set(rows), {"claude", *u.APPS})
+        self.assertEqual({row["state"] for row in rows.values()}, {"current"})
+        read.assert_called_once_with(settings)
+        fetch.assert_called_once_with("downloads.claude.ai", "/claude-code-releases/stable")
+
     def test_claude_stays_in_the_channel_that_its_settings_name(self):
         settings, other = self.home / ".claude/settings.json", self.root / "elsewhere"
         settings.parent.mkdir()
