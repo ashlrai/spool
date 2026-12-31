@@ -537,7 +537,7 @@ mod tests {
     use super::*;
     use std::{
         io::{BufRead, BufReader, Read, Write},
-        net::TcpListener,
+        net::{Shutdown, TcpListener},
     };
 
     type Heard = Arc<Mutex<Vec<String>>>;
@@ -576,6 +576,9 @@ mod tests {
                 thread::sleep(Duration::from_secs(seconds));
                 let (answer, head) = (answer.to_string(), "HTTP/1.1 200 OK\r\nContent-Length:");
                 write!(stream, "{head} {}\r\n\r\n{answer}", answer.len()).unwrap();
+                // The asker closes first: Windows can reset a connection that is closed here.
+                let _ = stream.shutdown(Shutdown::Write);
+                let _ = stream.read_to_end(&mut Vec::new());
             }
         });
         (url, heard)
