@@ -962,6 +962,15 @@ class Import(unittest.TestCase):
                         self.assertRaisesRegex(converter.Refused, "sensitive_content"):
                     converter.safe_text("Note " + secret % c)
 
+    def test_only_high_entropy_tokens_need_path_checks(self):
+        path = "src/components/dashboard/analytics/WeeklyRevenueChart"
+        note = " ".join([path, "src/v1/" * 6] * 32 + [path + "2"])
+        with mock.patch.object(converter, "path_like", wraps=converter.path_like) as check:
+            converter.safe_text(note)
+        check.assert_called_once_with(path + "2")
+        with self.assertRaisesRegex(converter.Refused, "sensitive_content"):
+            converter.safe_text("docs/WeeklyRevenueChartComponentsDashboard2")
+
     def test_a_long_path_is_no_secret(self):
         for path in ("src/components/dashboard/analytics/WeeklyRevenueChart2.tsx",
                      "/srv/web/tests/e2e/dashboard/analytics_page/weekly-revenue-2.spec.ts",

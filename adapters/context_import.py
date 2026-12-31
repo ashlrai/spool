@@ -105,6 +105,10 @@ def decode(raw):
         raise Refused("unsupported_format")
 
 
+def high_entropy(value):
+    return len(value) >= 36 and re.search(r"[0-9]", value) is not None and len(set(value)) >= 16
+
+
 def path_like(value):
     """Whether it has slashes and consists of words, a number only at the end of one. In a key
     small letters, capitals and digits take turns, so nearly all of its words are too short."""
@@ -149,9 +153,10 @@ def safe_text(text):
         speakers = SPEAKER.finditer(normalized)
         require(next(speakers, None) is None or next(speakers, None) is None, "select_one_note")
     for match in re.finditer(r"[A-Za-z0-9+/_=-]{36,}", normalized):
-        for value in match[0].split("/") if path_like(match[0]) else [match[0]]:
-            require(not (len(value) >= 36 and re.search(r"[0-9]", value) and len(set(value)) >= 16),
-                    "sensitive_content")
+        value = match[0]
+        # Splitting cannot add length, digits or distinct characters.
+        if high_entropy(value):
+            require(path_like(value) and not any(map(high_entropy, value.split("/"))), "sensitive_content")
 
 
 def resolve_exact(path, reason):
