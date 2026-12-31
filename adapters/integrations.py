@@ -113,12 +113,12 @@ def python_spellings(name):
 
 
 # SDK names may use hyphens or underscores after the first component.
-PYTHON_PREFIXES = tuple(
-    spelling + "-" + digit
-    for name in PYTHON
-    for spelling in python_spellings(name)
-    for digit in "0123456789"
-)
+PYTHON_PREFIXES = {}
+for name in PYTHON:
+    first = name.partition("_")[0]
+    PYTHON_PREFIXES[first] = PYTHON_PREFIXES.get(first, ()) + tuple(
+        spelling + "-" for spelling in python_spellings(name)
+    )
 
 NODE = {
     "@anthropic-ai/sdk": "anthropic",
@@ -327,7 +327,14 @@ def python_sdks():
                 if entry.name[-10:].lower() != ".dist-info":
                     continue
                 lower = entry.name.lower()
-                if not lower.startswith(PYTHON_PREFIXES):
+                separator = lower.find("-")
+                underscore = lower.find("_")
+                if 0 <= underscore < separator:
+                    separator = underscore
+                for prefix in PYTHON_PREFIXES.get(lower[:separator], ()):
+                    if lower.startswith(prefix) and lower[len(prefix)] in "0123456789":
+                        break
+                else:
                     continue
                 version = re.search(r"-[0-9]", lower)
                 name = lower[:version.start()].replace("-", "_")
