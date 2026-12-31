@@ -1625,6 +1625,7 @@ fn consume(
     let mut tried = None;
     // Held together with other shifts, and let go while new jobs wait for an update.
     let mut tools = take_tools(queue.state)?;
+    queue.clear_halves();
     let mut digest = hash(pool)?;
     let timed = opts.for_seconds != 0;
     let watching = timed && (opts.discover.is_some() || !opts.feed.is_empty());

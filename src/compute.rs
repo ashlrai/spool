@@ -406,7 +406,7 @@ impl Machine {
             .or(first.disk_free_bytes.zip(last.disk_free_bytes))?;
         let (before, left) = (i128::from(before), i128::from(left));
         let seconds = i128::from(last.observed_at.checked_sub(first.observed_at)?);
-        if seconds < 240 {
+        if seconds < 240 || left == 0 {
             return None;
         }
         let hourly = (before - left) * 3600 / seconds;

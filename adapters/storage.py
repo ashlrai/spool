@@ -475,6 +475,8 @@ class Storage:
         if row.build and not moved:
             row.used = max(row.used, laid(path))
         row.active = busy is None or row.key in busy
+        # What was half removed is no work of anybody.
+        kept = row.kind in ("caches", "leftovers") and not ASIDE.fullmatch(os.path.basename(row.path))
         if moved and (row.active or since is not None and row.used > since):
             return
         stack, once = [path] if stat.S_ISDIR(top.st_mode) else [], {}
@@ -490,15 +492,17 @@ class Storage:
                         raise PermissionError(item.path)
                     if folder and item.path in row.apart:
                         continue  # What is in it are rows of their own.
-                    checkout = row.kind == "caches" and item.name == ".git"
+                    # A checkout can hold work that is nowhere else.
+                    checkout = kept and item.name == ".git"
+                    row.active = row.active or checkout
                     if folder and ours(s) and not checkout:
                         stack.append(item.path)
                     if not folder and LOCK.fullmatch(item.name):
                         row.locks.append(item.path[len(path):])
                     if row.kind == "caches":
-                        # Somebody works in a checkout there, and that is no cache. Nor is a model, or
-                        # an environment such as those in `.tox`. A tool's own lie deeper in its cache.
-                        row.active = (row.active or checkout or folder and item.name.startswith(MODEL)
+                        # A model is no cache, nor is an environment such as those in `.tox`. A tool's
+                        # own lie deeper in its cache.
+                        row.active = (row.active or folder and item.name.startswith(MODEL)
                                       or item.name == ENVIRONMENT and os.path.dirname(within) == path)
                         if not folder and item.name != TAG:
                             row.used = max(row.used, s.st_atime)
@@ -769,6 +773,16 @@ class Storage:
             os.chdir(os.path.abspath(os.sep))
 
 
+def readable(value):
+    """The same with names that every reader takes. One that is not UTF-8 or has a line break
+    would make a whole report unreadable."""
+    if isinstance(value, dict):
+        return {readable(name): readable(one) for name, one in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [readable(one) for one in value]
+    return re.sub("[\\0-\\x1f\\x7f-\\x9f\\ud800-\\udfff]", "\ufffd", value) if isinstance(value, str) else value
+
+
 def alone():
     """Whether no other cleaning of this user is at work. The lock ends with this program."""
     if WINDOWS or not os.environ.get("HOME"):
@@ -836,9 +850,9 @@ def main():
         if want is None or freed < want:
             kinds["leftovers"] = dict(NONE)
             sweep(storage.leftovers, args.leftovers)
-    print(json.dumps(dict(version=1, observed_at=int(time.time()), complete=storage.complete and want != 0,
-                          busy=busy, kinds=kinds, refused=dict(storage.refused, **models.refused),
-                          models=[*models.found.values()])))
+    print(json.dumps(readable(dict(
+        version=1, observed_at=int(time.time()), complete=storage.complete and want != 0, busy=busy, kinds=kinds,
+        refused=dict(storage.refused, **models.refused), models=[*models.found.values()]))))
 
 
 if __name__ == "__main__":
