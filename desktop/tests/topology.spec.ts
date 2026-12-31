@@ -600,6 +600,24 @@ test('fleet map keeps distinct declared accelerator routes apart without claimin
   await expect(page.locator('.rsRow')).toHaveCount(1)
 })
 
+test('models that differ at the end stay distinct on a narrow map and longer names still have a tip',async({page})=>{
+  await page.setViewportSize({width:320,height:877})
+  const names=['fixture-model-large-35b','fixture-model-large-70b'],long='fixture-model-with-a-name-that-takes-more-than-two-lines'
+  const {map,errors}=await boot(page,s=>{
+    fleet(s)
+    const local={...s.workers.cli,billing:'local' as const,kind:'local_api' as const,provider:'ollama'}
+    s.workers=Object.fromEntries([...names,long].map((model,i)=>['local-'+i,{...local,model}]))
+  })
+  for(const name of names){
+    const label=map.getByText(name,{exact:true})
+    await expect(label).toBeVisible()
+    await expect.poll(()=>label.evaluate(e=>Math.max(e.scrollWidth-e.clientWidth,e.scrollHeight-e.clientHeight))).toBeLessThanOrEqual(1)
+  }
+  await map.getByText(long,{exact:true}).hover()
+  await expect(page.getByRole('tooltip')).toContainText(long)
+  expect(errors).toEqual([])
+})
+
 test('fleet threads and their nodes fit the smallest text-size viewport without sideways scrolling',async({page})=>{
   await page.setViewportSize({width:585,height:877})
   const {map,spot,errors}=await boot(page,s=>{
