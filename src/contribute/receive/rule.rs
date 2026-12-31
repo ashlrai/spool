@@ -200,15 +200,16 @@ pub(super) fn said(text: &str) -> Vec<String> {
     if closes(text) {
         all.push("What its commits say closes an issue.".into());
     }
-    let own = |line: &&str| {
-        let line = line.trim().to_ascii_lowercase();
-        OWN.iter().any(|key| line.starts_with(key))
+    let own = |line: &str| {
+        let line = line.trim();
+        let small = line.to_ascii_lowercase();
+        let key = OWN.iter().find(|key| small.starts_with(**key))?;
+        Some(line[..key.len()].to_owned())
     };
-    if let Some(line) = text.lines().find(own) {
-        let key = line.trim().split(' ').next().unwrap_or_default();
+    if let Some(key) = text.lines().find_map(own) {
         all.push(format!(
             "What its commits say has a line that only Spool writes ({}).",
-            code(key)
+            code(key.trim())
         ));
     }
     all

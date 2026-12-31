@@ -745,20 +745,64 @@ pub(crate) fn ended(state: &Path, since: u64) -> Vec<Value> {
 /// Without the paths of this computer, which can have the name of a person in them. What is
 /// said can reach a model, a commit or everybody. The place of a file in a project stays.
 pub(crate) fn plain(text: &str) -> String {
-    // A name can have a space in it.
-    let home = std::env::home_dir().filter(|home| home.components().count() > 1);
-    let home = home.as_ref().and_then(|home| home.to_str());
-    let text = home.map_or_else(|| text.to_owned(), |home| text.replace(home, "…"));
-    let words = text.split_inclusive(char::is_whitespace).map(|word| {
-        let end = word.trim_end().len();
-        let own = if local(&word[..end]) {
-            "…"
-        } else {
-            &word[..end]
+    // The folder that this runs in and the home folder are known, also where they have a
+    // space in their name.
+    let mut text = text.to_owned();
+    for root in [std::env::current_dir().ok(), std::env::home_dir()] {
+        let root = root.filter(|root| root.components().count() > 1);
+        if let Some(root) = root.as_ref().and_then(|root| root.to_str()) {
+            text = text.replace(root, "~/…");
+        }
+    }
+    let words: Vec<_> = text.split_inclusive(char::is_whitespace).collect();
+    let (mut out, mut at) = (String::new(), 0);
+    while let Some(word) = words.get(at) {
+        at += 1;
+        if !local(word.trim_end()) {
+            out.push_str(word);
+            continue;
+        }
+        at += further(word, &words[at..]);
+        let last = words[at - 1];
+        out.push('…');
+        out.push_str(&last[last.trim_end().len()..]);
+    }
+    out
+}
+
+/// How many of the next words belong to a path that begins in this one: a name in it can
+/// have a space. Better a word too many is gone than a part of a name stays.
+fn further(first: &str, next: &[&str]) -> usize {
+    let open = first.trim_start_matches(['(', '[', '{']).chars().next();
+    if let Some(quote) = open.filter(|c| "\"'`".contains(*c))
+        && first.matches(quote).count() == 1
+    {
+        let line = next.iter().take_while(|word| !word.contains('\n')).count();
+        let line = next.iter().take(line + 1);
+        if let Some(end) = line.clone().position(|word| word.contains(quote)) {
+            return if first.ends_with('\n') { 0 } else { end + 1 };
+        }
+    }
+    let named = |word: &str| {
+        let end = word.rsplit(['/', '\\']).next().unwrap_or_default();
+        let end = end.trim_end_matches(|c: char| c.is_ascii_digit() || c == ':');
+        let kind = end.rsplit_once('.').map(|(_, kind)| kind);
+        kind.is_some_and(|kind| {
+            matches!(kind.len(), 1..=5) && kind.bytes().all(|b| b.is_ascii_alphanumeric())
+        })
+    };
+    let belongs = |(last, word): &(&str, &str)| {
+        let Some(before) = last.strip_suffix(' ') else {
+            return false;
         };
-        [own, &word[end..]].concat()
-    });
-    words.collect()
+        let ends = !before.ends_with(|c: char| c.is_alphanumeric() || "_-~\\…".contains(c));
+        let own = word.trim_end();
+        let name = own != "I" && own.starts_with(|c: char| c.is_uppercase() || c.is_numeric());
+        before.ends_with('\\')
+            || !ends && !named(before) && (name || own.contains(['/', '\\']) || named(own))
+    };
+    let before = [first].into_iter().chain(next.iter().copied());
+    before.zip(next.iter().copied()).take_while(belongs).count()
 }
 
 /// Whether a word has a path in it that begins at the top of a computer or at a home folder.
@@ -1016,7 +1060,9 @@ mod tests {
     fn what_goes_out_names_no_place_on_this_computer() {
         let home = std::env::home_dir().unwrap();
         let own = format!("cat {}: gone", home.join("a b.txt").display());
-        assert!(!plain(&own).contains(home.to_str().unwrap()), "{own}");
+        assert_eq!(plain(&own), "cat … gone");
+        let own = format!("in {} and {}/ANN", home.display(), home.display());
+        assert_eq!(plain(&own), "in … and …");
         for (said, left) in [
             ("See /home/ann/app.", "See …"),
             (
@@ -1026,6 +1072,13 @@ mod tests {
             ("path=/srv/ann/x\tand (/Users/ann)", "…\tand …"),
             ("in C:\\Users\\ann\\x and \\\\nas\\ann", "in … and …"),
             ("file:///home/ann/x, ~/x and ../ann/x", "… … and …"),
+            ("in /Volumes/Client Disk/ann/a.py, line 2", "in … line 2"),
+            ("in /srv/ann/My Drive is", "in … is"),
+            ("open '/srv/ann/my old list': gone", "open … gone"),
+            ("/srv/ann/my\\ old\\ list has it", "… has it"),
+            ("C:\\Program Files\\ann\\x.exe Failed", "… Failed"),
+            ("/srv/ann/a.rs:3 Error in src/a.rs", "… Error in src/a.rs"),
+            ("/srv/ann/x\nError", "…\nError"),
         ] {
             assert_eq!(plain(said), left);
         }
