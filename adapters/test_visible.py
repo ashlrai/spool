@@ -1717,6 +1717,13 @@ class VisibleTests(unittest.TestCase):
             self.observe(error=(
                 "The visible amount is a percentage. Check the label and retry with "
                 "--percent-used or --percent-remaining instead of --limit-cents.\n"))
+        for result in (b"-0.5%\n", b"foo%bar\n"):
+            self.read.return_value = result
+            self.observe()
+        for result in (b"$10.99 $20.00\n", b"$1.999\n"):
+            self.read.return_value = result
+            for flag in ("--percent-used", "--percent-remaining"):
+                self.observe([flag])
 
     def test_timeout_failure_and_expired_sample(self):
         self.child.wait.side_effect = subprocess.TimeoutExpired(PRIVATE, 5)
