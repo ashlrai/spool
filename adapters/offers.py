@@ -157,7 +157,10 @@ def parse(panel, now):
         _, used, end = day
         # The 24 hours start with the first use. Until then the page shows no end
         # for them, and this reading only stands in until the next one.
-        unused = bool(used) and not end and _claude_meter(used) == 10000
+        try:
+            unused = bool(used) and not end and _claude_meter(used) == 10000
+        except ValueError:
+            unused = False  # A partial amount cannot establish that the day is unused.
         if all(day) or unused:
             duet_rows = [credit] if unused else [credit, day]
             windows = ["Claude Duet credit=duet-week", "24-hour limit=duet-day"][:len(duet_rows)]

@@ -276,6 +276,12 @@ class OfferReaderTests(unittest.TestCase):
                         self.assertEqual(result["weekly_expires_at"], 1798185540)
                         self.assertEqual(result["duet"], {})
 
+    def test_partial_duet_day_does_not_hide_the_weekly_meter(self):
+        panel = labels()
+        panel["rows"][2] = ["24-hour limit", "$3.21 /", ""]
+        weekly = dict(panel, rows=panel["rows"][:1])
+        self.assertEqual(D["parse"](panel, START), D["parse"](weekly, START))
+
     def test_an_unused_day_of_duet_does_not_hide_its_weekly_credit(self):
         week = D["parse"](labels(), START)["duet"]["duet-week"]
         for used in ("$0 / $20 USD used", "0% used"):
