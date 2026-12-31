@@ -711,6 +711,44 @@ class CodexTests(unittest.TestCase):
             hosted.codex_start(args, self.job)
         self.assertLessEqual(len(sleeps), 30)
 
+    def test_codex_start_waits_to_split_a_long_unfinished_line(self):
+        path = hosted.codex_log(self.job)
+        args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=10)
+        splits, real = [], Path.open
+
+        class Counted(bytes):
+            def __add__(self, other):
+                return Counted(super().__add__(other))
+
+            def __radd__(self, other):
+                return Counted(bytes.__add__(other, self))
+
+            def splitlines(self, *args):
+                splits.append(len(self))
+                return super().splitlines(*args)
+
+        def opened(target, *open_args, **options):
+            file = real(target, *open_args, **options)
+            if target == path and "r" in (open_args[0] if open_args else "r"):
+                inner = file.read
+                file.read = lambda *most: Counted(inner(*most))
+            return file
+
+        class FakeRun:
+            stdin = io.BytesIO()
+            poll = staticmethod(lambda: None)
+
+        def start(argv, stdout, **options):
+            stdout.write(b"x" * (20 << 16))
+            stdout.write(b'\n{"type": "thread.started", "thread_id": "0199-synthetic"}\n')
+            stdout.flush()
+            return FakeRun()
+
+        with patch.object(hosted.subprocess, "Popen", start), patch.object(Path, "open", opened):
+            said = hosted.codex_start(args, self.job)
+        self.assertEqual(said["id"], "0199-synthetic")
+        self.assertEqual(splits, [])
+
 
 class ServiceTests(unittest.TestCase):
     """All others are asked over HTTPS, here through a connection that only notes."""

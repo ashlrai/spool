@@ -140,7 +140,7 @@ def codex_start(args, job):
     except BrokenPipeError:
         pass  # It has ended, and says why below.
     end = time.monotonic() + args.seconds
-    pending, signed_out, last, delay = b"", False, b"nothing", 0.2
+    pending, signed_out, last, delay = [], False, b"nothing", 0.2
     with path.open("rb") as log:
         while True:
             over = run.poll() is not None
@@ -153,9 +153,17 @@ def codex_start(args, job):
                     if not (over and pending):
                         break
                 delay = 0.2
-                pending += chunk
-                lines = pending.splitlines(True)
-                pending = b"" if over and not chunk or lines[-1].endswith(b"\n") else lines.pop()
+                if chunk:
+                    has_end = b"\n" in chunk or b"\r" in chunk or (pending and pending[-1].endswith(b"\r"))
+                    pending.append(chunk)
+                    if not has_end:
+                        if not over and time.monotonic() >= end:
+                            over = run.poll() is not None
+                            if not over:
+                                break
+                        continue
+                lines = b"".join(pending).splitlines(True)
+                pending = [] if over and not chunk or lines[-1].endswith(b"\n") else [lines.pop()]
                 signed_out = signed_out or any(b"Not logged in" in line for line in lines)
                 last = next((line for line in reversed(lines) if line.strip()), last)
                 for event in codex_events(lines, "thread.started"):
