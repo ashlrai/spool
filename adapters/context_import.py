@@ -43,7 +43,7 @@ SENSITIVE = re.compile(
     r"|\bbearer\s+[a-z0-9._~+/-]{6,}|\bbasic\s+[a-z0-9+/]{16,}={0,2}"
     r"|\beyJ[a-z0-9_-]{6,}\.[a-z0-9_-]{5,}\.[a-z0-9_-]{5,}"
     r"|//[^\s/]*:[^\s/]+@"
-    r"|(?:authorization|set.cookie|cookie|password|passwd|passphrase|pass[ _-]?code|credentials?|private[ _-]?key|"
+    r"|(?:authorization|set.cookie|cookie|password|passwd|pass[ _-]?(?:phrase|code)|credentials?|private[ _-]?key|"
     r"api[ _-]?key|access[ _-]?key(?:_id)?|secret(?:[ _-]?key)?|token|session[ _-]?id|"
     r"signing[ _-]?key|client[ _-]?secret|recovery[ _-]?codes?|seed[ _-]?phrase)"
     r"""[\s"'*_\x60]*(?:[:=]|\bis\b)"""
