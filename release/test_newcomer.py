@@ -870,6 +870,46 @@ class PersonTests(unittest.TestCase):
             code, _, _ = newcomer.start(sys.executable, "-c", script)
         self.assertEqual((code, copied), (0, 0))
 
+    def test_a_failing_command_is_not_copied_to_check_its_final_byte(self):
+        copies = []
+        real_file = tempfile.TemporaryFile
+
+        class CountedText(str):
+            def __add__(self, other):
+                if len(self) >= 1000:
+                    copies.append(len(self) + len(other))
+                return str.__add__(self, other)
+
+        class DecodedBytes(bytes):
+            def decode(self, encoding="utf-8", errors="strict"):
+                return CountedText(super().decode(encoding, errors))
+
+        class CountedFile:
+            def __init__(self, file):
+                self.file = file
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                self.file.close()
+
+            def __getattr__(self, name):
+                return getattr(self.file, name)
+
+            def read(self):
+                return DecodedBytes(self.file.read())
+
+        def counted_file():
+            return CountedFile(real_file())
+
+        script = ("import sys; sys.stdout.write('o' * 1000); "
+                  "sys.exit(1)")
+        with patch.object(tempfile, "TemporaryFile", counted_file), contextlib.redirect_stdout(io.StringIO()):
+            code, _, log = newcomer.start(sys.executable, "-c", script)
+        self.assertEqual((code, copies), (1, []))
+        self.assertIn("It exited 1.", log)
+
     def test_stdout_and_stderr_are_kept_apart_in_the_log(self):
         for err, expected in ((b"err\n", "out\nerr\n"), (b"\r\nerr\n", "out\r\nerr\n")):
             script = f"import sys; sys.stdout.buffer.write(b'out'); sys.stderr.buffer.write({err!r})"

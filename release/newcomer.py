@@ -120,7 +120,8 @@ def start(*argv, **options):
             err += note
     out, err = (text.decode("utf-8", "replace") for text in (out, err))
     if code and not note:
-        prefix = "" if not (out or err) or (out + err).endswith("\n") else "\n"
+        last = err or out
+        prefix = "" if not last or last.endswith("\n") else "\n"
         err += f"{prefix}It exited {code}.\n"
     log = f"$ {' '.join(argv)}\n{out}{between}{err}\n"
     show(log)
