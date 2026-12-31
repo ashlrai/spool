@@ -13,6 +13,8 @@ that does it.
 | **Keep it safe** | [Keys and accounts](vault.md) · [What all-in may spend](all-in.md) · [Checks in a sandbox](sandbox.md) · [What holds when an input is hostile](attacks.md) · [Disk space](storage.md) |
 | **Build on it** | [Commands and files](protocol.md) · [Coding assistants](assistants.md) · [Notes and requests for a team](team.md) · [Public numbers](numbers.md) · [Changes proposed by others](proposals.md) · [Channels](bus.md) · [Signing the Mac app](signing.md) |
 
+[Try an offline POS return-ledger repair](https://github.com/ashlrai/spool/blob/main/examples/pos-stock/README.md) with synthetic stock data and a local stand-in worker.
+
 The program has the same pages, for its own version and without a network. `spool docs`
 lists them, and `spool docs --find "use two accounts"` finds the place that says how.
 
