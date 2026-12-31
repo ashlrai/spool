@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useMemo, useState } from 'react'
 import { ChevronRight, ClipboardCheck, FileDiff, Gauge, Hourglass, ListTodo, MessageSquareText, Plus, RefreshCw, TriangleAlert } from 'lucide-react'
 import { absolute, clock, count, currentJobs, duration, elapsed, elsewhere, ended, failing, formatNum, headline, jobName, jobSays, ofPool, ownName, recent, running, toReview, until, views, waiting, waitingJobs, waits, workerName, type Wait } from './model'
-import { allWork, countAtWork, inputSizes, pretty, sizeHeading, splitAdvice, staleQueue } from './model'
+import { allWork, countAtWork, inputSizes, isVerdict, pretty, sizeHeading, splitAdvice, staleQueue } from './model'
 import { useLasting } from './lasting'
 import { Count, Slide } from './motion'
 import type { Account, Job, Page, Snapshot } from './types'
@@ -32,12 +32,12 @@ function rangeCount(n:number,single:string){return n+' '+single+(n===1?'':'s')}
 /** What came out while nobody looked. `left` is 0 for a person who took no break. */
 function Summary({app,left}:{app:App;left:number}){
   const jobs=allWork(app.snapshot!),since=left||app.now-86400
-  const count=(status:string)=>{const n=jobs.filter(j=>j.status===status&&j.updated_at>=since).length;return <Count n={n}>{formatNum(n)}</Count>}
+  const count=(status:string)=>{const n=jobs.filter(j=>j.status===status&&j.updated_at>=since&&!(status==='verified'&&isVerdict(j))).length;return <Count n={n}>{formatNum(n)}</Count>}
   if(!jobs.length)return null
   return <div className="summary">
     <p>{left?<><span>Since you left</span><b>{elapsed(left,app.now)}</b></>:<><span>In the last</span><b>24 hours</b></>}</p>
-    <div><button onClick={()=>app.navigate('changes')}><span>Verified</span><b>{count('verified')}</b></button>
-      <button onClick={()=>app.navigate('queue','failed')}><span>Failed</span><b>{count('failed')}</b></button></div>
+    <div><button onClick={()=>app.navigate('changes','',true)}><span>Verified</span><b>{count('verified')}</b></button>
+      <button onClick={()=>app.navigate('queue','failed',true)}><span>Failed</span><b>{count('failed')}</b></button></div>
   </div>
 }
 
@@ -235,10 +235,10 @@ function queueSays(s:Snapshot,stale=false):[string,string?]{
 export function Work({app,changes=false}:{app:App;changes?:boolean}){
   const s=app.snapshot!, q=s.queue
   const [filter,setFilter]=useLasting('queue.filter','All')
-  const [earlier,setEarlier]=useLasting('queue.earlier',false)
+  const [earlier,setEarlier]=useLasting('queue.earlier',app.earlier)
   const old=q.jobs.length-currentJobs(s).length
   // What needs a person is always here, also when it is of an earlier pool.
-  const list=useMemo(()=>recent(allWork(s).filter(j=>(earlier||j.away||ofPool(s,j)||toReview(s,j))&&(!changes||j.status==='verified'))),[s,earlier,changes])
+  const list=useMemo(()=>recent(allWork(s).filter(j=>(earlier||j.away||ofPool(s,j)||toReview(s,j))&&(!changes||j.status==='verified'&&!isVerdict(j)))),[s,earlier,changes])
   const parts:Record<string,Job[]>=useMemo(()=>{
     const All=list.filter(j=>matches(app.query,j.id,jobName(j.id),j.writer,...j.calling?.workers??[],j.action,j.status,j.reason,toReview(s,j)?'review':''))
     const is=(...states:string[])=>All.filter(j=>states.includes(j.status)&&!toReview(s,j))
@@ -250,7 +250,7 @@ export function Work({app,changes=false}:{app:App;changes?:boolean}){
     return [jobs.filter(j=>toReview(s,j)),now.sort((a,b)=>since(a)-since(b)),waiting(s,go),go.filter(j=>j.status!=='running'&&!waits.includes(j.status))]
   },[s,jobs])
   const plans=q.other_pool_pending-q.jobs.filter(j=>!ofPool(s,j)&&(j.status==='running'||toReview(s,j))).length
-  const [says,more]=changes?[count(list.length,'change')+' passed','Each passed its check. Open one to read it and save it as a patch.']:queueSays(s,staleQueue(s,app.readError))
+  const [says,more]=changes?[count(list.length,'change')+' passed','Each passed its check. Open one to read it and save it as a patch.'+(list.some(j=>j.id.startsWith('improve-'))?' Improve says what became of its own.':'')]:queueSays(s,staleQueue(s,app.readError))
   const last=!changes&&later.length>0&&staleQueue(s,app.readError)
   const part=(title:string,n:number,body:React.ReactNode)=>n>0&&<section><div className="sectionHead"><h2>{title}</h2><span className="secondary">{formatNum(n)}</span><span className="push"/></div>{body}</section>
   return <div className="view">
