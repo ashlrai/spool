@@ -122,6 +122,7 @@ struct Reader {
         try check()
         var item = cell
         if !pinned && role(cell) == "AXGroup" {
+            guard subrole(cell) != "AXLandmarkMain" else { result.incomplete = true; return }
             let controls = try children(cell)
             guard controls.count == 1 else { result.incomplete = true; return }
             item = controls[0]

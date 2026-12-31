@@ -91,6 +91,10 @@ frameReads = 0
 let good = read()!
 precondition(good.state == "ok" && good.ids.count == 4 && frameReads == 9)
 precondition(good.ids == good.ids.sorted() && good.ids.allSatisfy { $0.hasPrefix("gb-") && $0.count == 35 })
+list.items.insert(main, at: 0)
+let mixed = read()!
+precondition(mixed.incomplete && mixed.state == "partial" && mixed.ids == good.ids)
+list.items.removeFirst()
 list.items.reverse()
 precondition(read() == good)
 precondition(opaqueID("  SYNTHETIC ONE ") == opaqueID("Synthetic One"))
