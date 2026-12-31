@@ -20,6 +20,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod inline;
+
 /// A proof infrastructure failure names only one of these. Never a path or error text.
 const STAGES: [&str; 4] = ["prerequisites", "source", "cache", "setup"];
 
@@ -249,6 +251,12 @@ fn lay(here: &Path, name: &str, top: &Path) -> Result<()> {
         fs::remove_file(&to)?;
     }
     place(&here.join(name), &to)
+}
+
+/// What a named test file holds without the change, if that is not all that it holds now.
+fn tests_alone(here: &Path, name: &str, original: &Path) -> Option<String> {
+    let read = |top: &Path| fs::read_to_string(top.join(name)).ok();
+    inline::with_tests_of(name, &read(original)?, &read(here)?)
 }
 
 /// Whether the tests pass, or nothing when their time was up. `last` is how
@@ -567,7 +575,15 @@ impl Proof {
         if !opts.shorter {
             let was = tagged("prerequisites", few(&opts.original))?;
             let mut paths: BTreeMap<_, _> = was.keys().map(|n| at(&opts.original, n)).collect();
-            paths.extend(opts.test_file.iter().map(|name| at(here, name)));
+            let mixed = tagged("setup", Folder::new())?;
+            for (i, name) in opts.test_file.iter().enumerate() {
+                let mut from = here.join(name);
+                if let Some(text) = tests_alone(here, name, &opts.original) {
+                    from = mixed.path().join(i.to_string());
+                    tagged("setup", fs::write(&from, text))?;
+                }
+                paths.insert(name.clone(), from);
+            }
             proof.without = Some(tagged("source", source.with(&files, &paths))?);
             proof.alone = alone(&opts.command, &was, &own, &opts.test_file);
         }
@@ -758,6 +774,9 @@ fn refusal(opts: &Options) -> Result<Option<&'static str>> {
     tagged("prerequisites", copy(original, without.path()))?;
     for name in &opts.test_file {
         tagged("prerequisites", lay(&here, name, without.path()))?;
+        if let Some(text) = tests_alone(&here, name, original) {
+            tagged("prerequisites", fs::write(without.path().join(name), text))?;
+        }
     }
     let again = || {
         tried(

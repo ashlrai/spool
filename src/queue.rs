@@ -1310,7 +1310,7 @@ impl Queue<'_> {
         let workspace = if self.has_job(id)? {
             None
         } else {
-            workspace::prepare(&submission)?
+            workspace::prepare(&submission, &snapshot.root)?
         };
         // A look adds nothing. The hash that it shows is for the same command again.
         if let Some(shown) = &workspace

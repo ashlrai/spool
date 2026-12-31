@@ -516,6 +516,16 @@ pub fn doctor(pool: &Pool, state: &Path, permissions: &Permissions) -> Result<Va
         report["checks"]["note"] =
             json!("Checks run with all your rights. Name a sandbox in check_inside to limit them.");
     }
+    let open = crate::sandbox::in_reach(pool);
+    if !open.is_empty() {
+        let words = open.iter().map(|at| format!("\"--tmpfs\", {at:?}"));
+        let words: Vec<_> = words.collect();
+        report["checks"]["note"] = json!(format!(
+            "This sandbox leaves folders open where keys lie or a program listens. Add {} \
+             before \"--chdir\" in check_inside, as docs/sandbox.md says.",
+            words.join(", ")
+        ));
+    }
     Ok(report)
 }
 
