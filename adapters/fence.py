@@ -144,7 +144,7 @@ def end_the_rest(name, *starters):
         # Another fence may refuse everything. Only this one tells the two names apart.
         inside = [pid for pid in map(int, listed) if refused(pid, own) > 0 and refused(pid, other) == 0]
         for pid in inside:
-            with suppress(ProcessLookupError):
+            with suppress(ProcessLookupError, PermissionError):
                 os.kill(pid, signal.SIGKILL)
         if not inside:
             return

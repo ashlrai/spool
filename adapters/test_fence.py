@@ -241,6 +241,16 @@ class CommandTests(unittest.TestCase):
             fence.end_the_rest("fence", 1)
         kill.assert_not_called()
 
+    def test_end_the_rest_keeps_killing_after_a_permission_error(self):
+        listings = [Mock(stdout=b" 7\n 8\n"), Mock(stdout=b" 1\n")]
+        with patch("fence.select"), patch("ctypes.CDLL") as library, \
+                patch("subprocess.run", side_effect=listings), \
+                patch("os.kill", side_effect=[PermissionError(errno.EPERM, "Operation not permitted"), None]) as kill:
+            library.return_value.sandbox_check.side_effect = (
+                lambda pid, operation, kind, service: pid in (7, 8) and service.value == b"fence")
+            fence.end_the_rest("fence", 1)
+        self.assertEqual([args for args, _ in kill.call_args_list], [(7, signal.SIGKILL), (8, signal.SIGKILL)])
+
     def test_it_takes_a_program_or_serves_a_folder(self):
         for words in [], ["--write", "."], ["--serve"], ["--serve", "."], ["--write", ".", "--serve", "--", "true"]:
             with self.subTest(words), patch("sys.argv", ["fence.py", *words]), redirect_stderr(io.StringIO()) as said, \
