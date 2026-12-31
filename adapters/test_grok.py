@@ -2,6 +2,7 @@
 
 from contextlib import redirect_stderr, redirect_stdout
 import concurrent.futures
+import errno
 import io
 import json
 import os
@@ -982,6 +983,18 @@ print(commands[tuple(sys.argv[2:])])
         ):
             result = self.invoke(["inventory"])
         self.assertEqual(result["cli"], "missing")
+
+    def test_a_cli_with_an_unknown_executable_format_is_unsupported(self):
+        if grok.WINDOWS:
+            os.environ["SYSTEMROOT"] = str(self.root)
+        name = "grok.exe" if grok.WINDOWS else "grok"
+        error = OSError(errno.ENOEXEC, "Exec format error")
+        with (
+            patch("grok.shutil.which", return_value=str(self.root / name)),
+            patch("grok.subprocess.Popen", side_effect=error),
+        ):
+            result = self.invoke(["inventory"])
+        self.assertEqual((result["cli"], result["cli_version"]), ("unsupported", None))
 
     def test_a_cli_without_execute_permission_is_missing(self):
         if grok.WINDOWS:

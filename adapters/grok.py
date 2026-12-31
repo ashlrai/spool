@@ -9,6 +9,7 @@ A session in that cloud is started by hosted.py.
 
 import argparse
 import concurrent.futures
+import errno
 import http.client
 import os
 from pathlib import Path
@@ -215,6 +216,10 @@ def local_process(binary, args, cwd, env, deadline, consume):
         )
     except (FileNotFoundError, NotADirectoryError, PermissionError):
         raise Problem("missing") from None
+    except OSError as exc:
+        if exc.errno == errno.ENOEXEC:
+            raise Problem("unsupported") from None
+        raise
 
     def read():
         with child.stdout:
@@ -370,7 +375,7 @@ def inventory(usage):
         reason = str(exc)
         if info["cli"] == "ok" and reason in ("timeout", "invalid_response", "oversized"):
             info["usage"] = "invalid_response" if reason == "oversized" else reason
-        elif reason in ("missing", "timeout"):
+        elif reason in ("missing", "timeout", "unsupported"):
             return unavailable(reason)
         elif reason == "oversized":
             return unavailable("unsupported")
