@@ -4,6 +4,7 @@
 The marks and their notices are the app's own, in desktop/public/brands.
 """
 import re
+from html import escape
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -38,5 +39,30 @@ def picture():
             f'width="{size[0]}" height="{size[1]}">{"".join(views)}{"".join(cells)}</svg>\n')
 
 
+def readme():
+    """A single sheet of linked labels. A mark stays with its name at any width."""
+    labels = re.findall(r'src="site/images/tool-marks\.svg#([\w-]+)" alt="([^"]+)" width="(\d+)" height="34"',
+                        (ROOT / "README.md").read_text())
+    tiles = []
+    for i, (name, label, width) in enumerate(labels):
+        path = SITE / "images/workspaces/orca.svg" if name == "orca" else MARKS / f"{name}.svg"
+        svg = re.search(r"<svg\b.*</svg>", path.read_text(), re.S)[0]
+        head, body = svg.split(">", 1)
+        head = re.sub(r'\s+(?:height|width)="[^"]+"', '', head)
+        color = "#101828" if name == "orca" else "#f6f8fa"
+        y = i * 34
+        tiles.append(f'<view id="{name}" viewBox="0 {y} {width} 34"/>'
+                     f'<g transform="translate(0 {y})">'
+                     f'<rect class="card" x=".5" y=".5" width="{int(width) - 1}" height="33" rx="7"/>'
+                     f'<rect x="5" y="5" width="24" height="24" rx="5" fill="{color}"/>'
+                     f'{head} x="8" y="8" width="18" height="18">{body}'
+                     f'<text x="35" y="22">{escape(label)}</text></g>')
+    return ('<svg xmlns="http://www.w3.org/2000/svg" width="256" height="' + str(len(labels) * 34) + '">\n'
+            '<style>text{font:14px Arial,sans-serif;fill:#0969da}.card{fill:#fff;stroke:#d0d7de}'
+            '@media(prefers-color-scheme:dark){text{fill:#79c0ff}.card{fill:#151b23;stroke:#3d444d}}</style>\n'
+            + "\n".join(tiles) + "\n</svg>\n")
+
+
 if __name__ == "__main__":
     (SITE / "logos.svg").write_text(picture())
+    (ROOT / "site/images/tool-marks.svg").write_text(readme())

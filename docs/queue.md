@@ -559,12 +559,14 @@ the memory back. The samples of a shift tell. Spool stops no server but
 Each job goes to an agent, and that calls a model. Spool keeps how each went, one line for
 each agent it asked. With `--learn`, this decides who gets the next one:
 
-- **Who delivers sooner goes first.** Spool adds up the time of each agent's last 200
+- **Who delivers sooner goes first.** Spool adds up the time of each agent's last 40
   jobs of this `family` within two weeks and divides it by those that went well. A
   failure costs extra, because somebody has to do the job again. Whoever needs more than
   twice as long as the best goes after the others. An agent without such a job counts
   like the best, to get a chance. So does one with a failure among fewer than five jobs.
   Until somebody did such a job well, whoever failed least goes first.
+- **Who got better comes back.** If most of the last 40 went wrong and then five in a row
+  went well, only the newest count, as long as five of six are good.
 - **A job can wait for a busy agent** that should still deliver before one that has room. If
   that agent takes much longer than usual, the other one gets the job after all. What a
   [loop of improvements](improve.md) writes does not wait for a quicker one, because
@@ -593,6 +595,8 @@ each agent it asked. With `--learn`, this decides who gets the next one:
   changes one thing at a time: the model, or the effort by one step. Judging and other
   urgent jobs are left out. After 5 tries Spool compares, and what takes more than twice
   as long as the best gets no more. After 20 tries it counts like everything else.
+  Half of these jobs go to an agent that goes last because most of its jobs went wrong, or
+  all of them if there is nothing new. Only so it can show that it got better.
 
 A job went well when its check passed. In a [loop of improvements](improve.md) its change
 must not have broken the project either, nor had a fault that somebody had to repair, and

@@ -787,6 +787,41 @@ fn jobs_land_in_order_and_what_does_not_go_with_the_others_is_left_out() {
 }
 
 #[test]
+fn a_job_lands_on_a_branch_that_has_very_many() {
+    let p = Project::new();
+    let edits = [("sums.py", "max(rows)", "max(rows, default=None)")];
+    p.job(
+        "top",
+        "app",
+        &edits,
+        "from sums import top; assert top([]) is None",
+    );
+    p.0.json(&["work"]);
+    let mut import = Command::new("git")
+        .current_dir(p.0.root().join("app"))
+        .args(["fast-import", "--quiet"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (mut all, from) = (String::new(), "from refs/heads/main^0\n");
+    for n in 0..2500 {
+        let said = format!("Change\n\nSpool-Job: {n}{}\n", "-long".repeat(200));
+        all += "commit refs/heads/main\ncommitter A <a@localhost> 1700000000 +0000\n";
+        all += &format!(
+            "data {}\n{said}{}\n",
+            said.len(),
+            if n == 0 { from } else { "" }
+        );
+    }
+    let mut to = import.stdin.take().unwrap();
+    to.write_all(all.as_bytes()).unwrap();
+    drop(to);
+    assert!(import.wait().unwrap().success());
+    assert_eq!(p.land(&["top"])["landed"][0]["id"], "top");
+    assert_eq!(p.land(&["top"])["already_there"], json!(["top"]));
+}
+
+#[test]
 fn another_order_can_land_another_set() {
     let p = Project::new();
     p.four();
@@ -1421,6 +1456,31 @@ fn a_job_that_cannot_be_tried_says_why_and_the_rest_go_on() {
     let refused = p.land_from(".", &["empty", "apart"], 2);
     assert!(refused.contains("different repositories"), "{refused}");
     assert_eq!(p.on("spool/ready"), ["top", "none", "total"]);
+}
+
+#[test]
+fn a_job_with_a_folder_of_its_own_lands_in_the_project_that_you_are_in() {
+    let p = Project::new();
+    let loose = p.0.root().join("runs/jobs/top/files");
+    fs::create_dir_all(&loose).unwrap();
+    fs::write(loose.join("sums.py"), SUMS).unwrap();
+    let top = [("sums.py", "max(rows)", "max(rows, default=None)")];
+    let claim = "from sums import top; assert top([]) is None";
+    p.job("top", "runs/jobs/top/files", &top, claim);
+    p.0.json(&["work"]);
+    let done = p.land(&["top"]);
+    let why = done["left_out"][0]["reason"].as_str().unwrap();
+    assert!(
+        why.starts_with("run this in the project that the job is for"),
+        "{why}"
+    );
+    // Only a folder that has these files is the one.
+    p.land_from("app/docs", &["top"], 0);
+    assert_eq!(p.git(&["branch", "--list", "spool/ready"]), "");
+    p.land_from("app", &["top"], 0);
+    assert_eq!(p.on("spool/ready"), ["top"]);
+    let sums = p.git(&["show", "spool/ready:sums.py"]);
+    assert!(sums.contains("default=None"), "{sums}");
 }
 
 #[test]

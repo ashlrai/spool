@@ -18,7 +18,7 @@ keeps what a test proves, and asks only what you alone can decide. It is free an
 source, for macOS, Linux and Windows.
 
 [Install Spool](#install) · [Get the desktop app](https://spoolsf.com/#get) ·
-[Read the docs](docs) · [★ Star Spool on GitHub](https://github.com/ashlrai/spool) ·
+[Find your agent](#what-it-works-with) · [Read the docs](docs) · [★ Star Spool on GitHub](https://github.com/ashlrai/spool) ·
 [Join Discord](https://discord.gg/rtBcPuDJxG)
 
 Building business software? [SMB, enterprise and government contracting examples](docs/business-software.md) · [Contact the team](https://spoolsf.com/contact).
@@ -240,9 +240,84 @@ times there was nothing worth changing. They are in this repository, by the auth
 
 ## What it works with
 
-| | |
+### Coding agents
+
+**Built-in workers** · [Track plan limits](docs/providers.md#choose-the-accounts).
+
+[<img src="site/images/tool-marks.svg#antigravity" alt="Antigravity" width="121" height="34">](docs/providers.md#antigravity)
+[<img src="site/images/tool-marks.svg#claude-code" alt="Claude Code" width="133" height="34">](docs/providers.md#claude-code)
+[<img src="site/images/tool-marks.svg#codex" alt="Codex" width="88" height="34">](docs/providers.md#codex)
+[<img src="site/images/tool-marks.svg#devin" alt="Devin" width="85" height="34">](docs/providers.md#devin)
+[<img src="site/images/tool-marks.svg#grok" alt="Grok Build TUI" width="144" height="34">](docs/providers.md#grok-build)
+
+**Project workers with a completed job here** · [Connect a project](docs/providers.md#use-any-other-agent).
+
+[<img src="site/images/tool-marks.svg#aider" alt="Aider" width="81" height="34">](https://aider.chat/docs/install.html)
+[<img src="site/images/tool-marks.svg#continue" alt="Continue" width="107" height="34">](https://docs.continue.dev/cli/headless-mode)
+[<img src="site/images/tool-marks.svg#goose" alt="Goose" width="88" height="34">](https://goose-docs.ai/docs/quickstart)
+[<img src="site/images/tool-marks.svg#cursor" alt="Grok Build ACP (Cursor)" width="210" height="34">](docs/providers.md#grok-build)
+[<img src="site/images/tool-marks.svg#kilocode" alt="Kilo Code" width="110" height="34">](https://kilo.ai/docs/code-with-ai/platforms/cli)
+[<img src="site/images/tool-marks.svg#opencode" alt="OpenCode" width="118" height="34">](https://opencode.ai/docs/cli)
+[<img src="site/images/tool-marks.svg#openhands" alt="OpenHands" width="126" height="34">](https://docs.openhands.dev/openhands/usage/cli/installation)
+[<img src="site/images/tool-marks.svg#pi" alt="Pi" width="57" height="34">](https://github.com/earendil-works/pi)
+[<img src="site/images/tool-marks.svg#qwen" alt="Qwen Code" width="125" height="34">](https://qwenlm.github.io/qwen-code-docs/)
+
+**Setups awaiting a first completed job** · [Share a first run](docs/providers.md#hand-in-a-first-run).
+
+[<img src="site/images/tool-marks.svg#amp" alt="Amp (amp-acp)" width="153" height="34">](https://github.com/tao12345666333/amp-acp)
+[<img src="site/images/tool-marks.svg#auggie" alt="Auggie" width="93" height="34">](https://docs.augmentcode.com/cli/overview)
+[<img src="site/images/tool-marks.svg#crush" alt="Charm Crush" width="136" height="34">](https://github.com/charmbracelet/crush)
+[<img src="site/images/tool-marks.svg#cline" alt="Cline" width="80" height="34">](https://docs.cline.bot/usage/cli-overview)
+[<img src="site/images/tool-marks.svg#codebuddy" alt="CodeBuddy" width="125" height="34">](https://www.workbuddy.ai/docs/cli/acp)
+[<img src="site/images/tool-marks.svg#droid" alt="Droid" width="82" height="34">](https://docs.factory.ai/cli/getting-started/quickstart)
+[<img src="site/images/tool-marks.svg#gemini" alt="Gemini CLI" width="120" height="34">](https://geminicli.com/docs/)
+[<img src="site/images/tool-marks.svg#github-copilot" alt="GitHub Copilot" width="147" height="34">](https://docs.github.com/en/copilot/how-tos/copilot-cli)
+[<img src="site/images/tool-marks.svg#gitlab" alt="GitLab Duo" width="123" height="34">](https://docs.gitlab.com/user/gitlab_duo_cli/)
+[<img src="site/images/tool-marks.svg#hermes" alt="Hermes Agent" width="145" height="34">](https://hermes-agent.nousresearch.com/docs/)
+[<img src="site/images/tool-marks.svg#ibm-bob" alt="IBM Bob" width="102" height="34">](https://bob.ibm.com/docs/shell/features/acp)
+[<img src="site/images/tool-marks.svg#junie" alt="Junie" width="79" height="34">](https://junie.jetbrains.com/docs/junie-cli.html)
+[<img src="site/images/tool-marks.svg#kimi" alt="Kimi Code" width="115" height="34">](https://moonshotai.github.io/kimi-code/)
+[<img src="site/images/tool-marks.svg#kiro" alt="Kiro" width="72" height="34">](https://kiro.dev/docs/cli)
+[<img src="site/images/tool-marks.svg#mistral" alt="Mistral Vibe" width="127" height="34">](https://docs.mistral.ai/vibe/code/overview)
+[<img src="site/images/tool-marks.svg#muse" alt="Muse Code" width="122" height="34">](https://dev.meta.ai/docs/muse-code)
+[<img src="site/images/tool-marks.svg#openclaw" alt="OpenClaw" width="116" height="34">](https://docs.openclaw.ai/cli/agent)
+[<img src="site/images/tool-marks.svg#poolside" alt="Poolside" width="102" height="34">](https://github.com/poolsideai/pool)
+[<img src="site/images/tool-marks.svg#qoder" alt="Qoder" width="87" height="34">](https://docs.qoder.com/cli/acp)
+[<img src="site/images/tool-marks.svg#stakpak" alt="Stakpak" width="101" height="34">](https://github.com/stakpak/agent)
+[<img src="site/images/tool-marks.svg#warp" alt="Warp" width="81" height="34">](https://docs.warp.dev/reference/cli/)
+
+**Other tools** · [Check the interface first](docs/providers.md#tools-outside-the-catalog).
+
+Ante, Autohand Code, Command Code, DeepSeek Harness, MiMo Code, MiniMax Code
+and TRAE CN document ACP. oh-my-pi, OpenClaude, Prime Agent, Rovo Dev and ZCode
+document a command for a single task. Spool has no named setup or recorded job for
+these tools. [Manual setup](docs/providers.md#connect-one-by-hand) requires a Git project.
+
+See [limits for Codebuff, Freebuff and Reasonix](docs/providers.md#tools-outside-the-catalog).
+
+### Work requests
+
+Choose which requests become jobs in your [inbox](docs/requests.md).
+
+[<img src="site/images/tool-marks.svg#github" alt="GitHub" width="93" height="34">](docs/requests.md#github)
+[<img src="site/images/tool-marks.svg#linear" alt="Linear" width="88" height="34">](docs/requests.md#linear-and-jira)
+[<img src="site/images/tool-marks.svg#jira" alt="Jira" width="67" height="34">](docs/requests.md#linear-and-jira)
+[<img src="site/images/tool-marks.svg#slack" alt="Slack" width="82" height="34">](docs/requests.md#slack)
+
+### Workspace handoff
+
+[<img src="site/images/tool-marks.svg#orca" alt="Orca" width="77" height="34">](docs/apps-many-agents.md#orca)
+
+Hand off a reviewed Git commit and connect a worker in Spool.
+Sessions and approvals stay in Orca.
+
+Spool is independent of the tools shown. [Agent and service logos](desktop/public/brands/NOTICE.txt)
+and [Orca artwork](https://spoolsf.com/images/workspaces/NOTICE.txt) belong to their owners.
+
+### Other connections
+
+| Connection | How it works |
 | --- | --- |
-| Agents | Claude Code, Codex, Grok Build, Devin and Antigravity. [By their name](docs/providers.md#use-any-other-agent) also Muse Code, Grok Build's former Cursor ACP connection, GitHub Copilot, OpenCode, Goose, OpenClaw and many more, and any that speaks the Agent Client Protocol |
 | Persistent agents | OpenAI's dot, Claude Duet, Instinct, Grok Bot, Devin Bot and Meta Muse. They can [take jobs from one list](docs/persistent-agents.md) and so work on a project together. Nobody has seen Meta Muse do a job here yet |
 | Apps for many agents | Conductor, Paradev, Emdash and T3 Code. Spool [goes on from their workspaces](docs/providers.md#go-on-from-another-app) |
 | Models by key | OpenAI, Anthropic, xAI, Meta and Z.ai's coding plan |

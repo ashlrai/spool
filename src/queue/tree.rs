@@ -578,7 +578,7 @@ impl Tree {
         let start = ["--literal-pathspecs", "diff-tree", "--stdin"];
         let args = [&start[..], how, &["--"], files].concat();
         let out = match self.git(&args, (ids.join("\n") + "\n").as_bytes()) {
-            Err(error) if ids.len() > 1 && error.to_string() == "command output exceeds limit" => {
+            Err(error) if ids.len() > 1 && transport::too_long(&error) => {
                 let (first, second) = ids.split_at(ids.len() / 2);
                 let mut told = self.tell(how, first, files)?;
                 told.append(&mut self.tell(how, second, files)?);
@@ -702,7 +702,7 @@ impl Tree {
         let (mut made, mut left) = (vec![], String::new());
         match self.text(&["log", "--reverse", "-z", form, range]) {
             Ok(all) => Self::read_changes(&all, &mut made, &mut left),
-            Err(error) if error.to_string() == "command output exceeds limit" => {
+            Err(error) if transport::too_long(&error) => {
                 // Take the traversal order once, using only object IDs. Looking
                 // up each group without walking cannot introduce its ancestors.
                 // The IDs keep the snapshot fixed even if refs move later.
@@ -740,9 +740,7 @@ impl Tree {
         args.push("--");
         match self.text(&args) {
             Ok(all) => Self::read_changes(&all, made, left),
-            Err(error)
-                if commits.len() > 1 && error.to_string() == "command output exceeds limit" =>
-            {
+            Err(error) if commits.len() > 1 && transport::too_long(&error) => {
                 let (first, second) = commits.split_at(commits.len() / 2);
                 self.read_group(form, first, made, left)?;
                 self.read_group(form, second, made, left)?;
@@ -1268,7 +1266,9 @@ impl Tree {
         let Ok(want) = self.text(&["rev-parse", &format!("{base}^{{tree}}")]) else {
             return Ok(base.to_owned());
         };
-        let log = self.text(&["log", "--first-parent", "--format=%H %T", tip])?;
+        // No batch is longer, and the list of a long history would be too long to read.
+        let newest = ["log", "-5000", "--first-parent", "--format=%H %T", tip];
+        let log = self.text(&newest)?;
         for line in log.lines() {
             let Some((commit, tree)) = line.split_once(' ') else {
                 continue;
@@ -1607,7 +1607,7 @@ pub(super) mod tests {
         let range = format!("{base}..{last}");
         let format = "--format=%H %P%n%(trailers:key=Left-out,valueonly,separator=%x20)%n%s%n%n%b";
         let raw = tree.text(&["log", "--reverse", "-z", format, &range]);
-        assert_eq!(raw.unwrap_err().to_string(), "command output exceeds limit");
+        assert!(transport::too_long(&raw.unwrap_err()));
 
         let messages = BTreeMap::from([
             (one.as_str(), one_msg.trim()),
@@ -1643,10 +1643,7 @@ pub(super) mod tests {
             &format!("Too big\n\n{}", "x".repeat(crate::spec::MAX)),
         )?;
         let oversized = tree.every(&format!("{last}..{huge}"));
-        assert_eq!(
-            oversized.unwrap_err().to_string(),
-            "command output exceeds limit"
-        );
+        assert!(transport::too_long(&oversized.unwrap_err()));
         assert!(tree.every("not-a-valid-ref..HEAD").is_err());
         Ok(())
     }
@@ -1693,7 +1690,7 @@ pub(super) mod tests {
         let range = format!("{base}..{last}");
         let form = "--format=%H %P%n%(trailers:key=Left-out,valueonly,separator=%x20)%n%s%n%n%b";
         let raw = tree.text(&["log", "--reverse", "-z", form, &range]);
-        assert_eq!(raw.unwrap_err().to_string(), "command output exceeds limit");
+        assert!(transport::too_long(&raw.unwrap_err()));
 
         let revs = tree.text(&["rev-list", "--reverse", &range, "--"])?;
         let ids = revs.lines().collect::<Vec<_>>();
@@ -1812,6 +1809,31 @@ pub(super) mod tests {
             let count = self.tree.text(&["count-objects"])?;
             Ok(count.split(' ').next().context("a count")?.parse()?)
         }
+    }
+
+    #[test]
+    fn a_log_points_at_its_change_after_a_very_long_history() -> Result<()> {
+        let long = Long::new()?;
+        let mut all = String::new();
+        for n in 0..26_000 {
+            all +=
+                "commit refs/heads/own\ncommitter A <a@localhost> 1700000000 +0000\ndata 4\nMore\n";
+            all += if n == 0 {
+                "from refs/heads/own^0\n"
+            } else {
+                "\n"
+            };
+        }
+        let args = ["fast-import", "--quiet"];
+        assert!(long.tree.git(&args, all.as_bytes())?.success);
+        let base = long.tree.head()?;
+        let change = long.change("Change", &[("shared", "line 30\n => line thirty\n")])?;
+        let made = std::iter::once(&change);
+        let found = long
+            .tree
+            .pointed("shared:31: line thirty", &change, &base, made)?;
+        assert_eq!(found, Some(&change));
+        Ok(())
     }
 
     #[test]

@@ -143,8 +143,18 @@ impl Job {
         let (before, after, brief) = queue.verified(&entry)?;
         // They have just been compared with what was checked.
         let Snapshot { mission, root, .. } = queue.stored_snapshot(&entry)?;
-        let root = find(&root)?;
-        let prefix = transport::project_git(&root, &["rev-parse", "--show-prefix"], &[], None)?;
+        let mut root = find(&root)?;
+        let mut prefix = transport::project_git(&root, &["rev-parse", "--show-prefix"], &[], None)?;
+        // A job can have a folder of its own, as one of a graph of jobs has. Then it lands in the
+        // project that you are in, if that has all of its files.
+        let here = Path::new(".");
+        let has = |name: &String| here.join(name).is_file();
+        if !prefix.success && root.is_dir() && mission.files.iter().all(has) {
+            let there = transport::project_git(here, &["rev-parse", "--show-prefix"], &[], None)?;
+            if there.success {
+                (root, prefix) = (here.canonicalize()?, there);
+            }
+        }
         if !prefix.success {
             let kept: Option<PathBuf> = read(&queue.path(&entry.id).join("root.json")).ok();
             if let Some(gone) = kept.filter(|kept| !kept.is_dir()) {
@@ -153,7 +163,10 @@ impl Job {
                     gone.display()
                 );
             }
-            bail!("{} is not in a Git repository", root.display());
+            bail!(
+                "run this in the project that the job is for, since {} is not in a Git repository",
+                root.display()
+            );
         }
         let prefix = String::from_utf8(prefix.stdout)?;
         let prefix = prefix.trim_end_matches('\n').to_owned();
@@ -659,8 +672,10 @@ fn checks_changed(tree: &Tree, base: &str) -> Result<Option<Value>> {
 fn landed(tree: &Tree, range: &str) -> Result<Vec<(String, String, String)>> {
     let who = "--format=%H %(trailers:key=Spool-Job,valueonly,separator=%x2C) \
                %(trailers:key=Spool-Change,valueonly,separator=%x2C)";
-    let log = tree.text(&["log", "--reverse", "--grep=^Spool-Job: ", who, range])?;
-    let rows = log.lines().filter_map(|row| {
+    // Not `log`, whose answer Spool reads only up to the size of a message.
+    let log = tree.text(&["rev-list", "--reverse", "--grep=^Spool-Job: ", who, range])?;
+    let rows = log.lines().filter(|row| !row.starts_with("commit "));
+    let rows = rows.filter_map(|row| {
         let (commit, rest) = row.split_once(' ')?;
         let (id, mark) = rest.split_once(' ').unwrap_or((rest, ""));
         Some((commit.to_owned(), id.to_owned(), mark.to_owned()))

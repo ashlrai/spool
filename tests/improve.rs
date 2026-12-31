@@ -839,27 +839,6 @@ fn a_loop_whose_files_have_all_moved_names_them_until_the_program_does() {
     }
 }
 
-/// Give the project more history, without any of its files on the disk.
-fn history(f: &Factory, commits: &str) {
-    let mut git = Command::new("git")
-        .current_dir(f.root().join("app"))
-        .args(["fast-import", "--quiet", "--force"])
-        .stdin(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut said = git.stdin.take().unwrap();
-    said.write_all(commits.as_bytes()).unwrap();
-    drop(said);
-    assert!(git.wait().unwrap().success());
-    f.git(&["reset", "-q", "--hard"]);
-}
-
-/// One commit for it. The first of a branch begins at `main`.
-fn commit(branch: &str, first: &str, files: &str) -> String {
-    let by = "committer Op <op@localhost> 1700000000 +0000";
-    format!("commit refs/heads/{branch}\n{by}\ndata 4\nMore\n{first}{files}\n")
-}
-
 #[test]
 fn a_deleted_file_leaves_its_area_whatever_its_name_and_wherever_it_went() {
     let f = Factory::new();
@@ -1295,6 +1274,46 @@ fn only_a_repair_goes_without_a_new_test() {
     assert!(last.contains("Give zero for an empty list"), "{last}");
     assert!(last.contains("Add a test in check.py that fails"), "{last}");
     assert_eq!(done["landed"], 0, "{done}");
+}
+
+#[test]
+fn your_own_idea_goes_out_without_a_rule_against_it() {
+    let f = Factory::new();
+    f.lands_first();
+    f.json(&[
+        "improve",
+        "idea",
+        "mean",
+        "Rename mean to average everywhere.",
+    ]);
+    f.round();
+    let asked = f.asked(false);
+    let goal = |n: usize| asked[n]["goal"].as_str().unwrap();
+    assert!(
+        goal(0).contains("Rename mean to average everywhere."),
+        "{}",
+        goal(0)
+    );
+    assert!(!goal(0).contains("No new dependencies"), "{}", goal(0));
+    assert!(
+        goal(0).contains("rename or reformatting that this does not need"),
+        "{}",
+        goal(0)
+    );
+    assert!(
+        goal(0).contains("Make the smallest change that does all of it."),
+        "{}",
+        goal(0)
+    );
+    // What the loop thought of itself keeps the rule.
+    f.round();
+    let own = f.asked(false).last().unwrap()["goal"].clone();
+    let own = own.as_str().unwrap();
+    assert!(!own.contains("Rename mean to average everywhere."), "{own}");
+    assert!(
+        own.contains("No new dependencies, options, renames or reformatting."),
+        "{own}"
+    );
 }
 
 #[test]
