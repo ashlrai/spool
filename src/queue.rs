@@ -354,6 +354,12 @@ impl Entry {
         Some(&self.identity.piece.as_ref()?.of)
     }
 
+    /// Whether it is a smaller piece that has ended. One that is open is work like any other,
+    /// and after that only the whole job counts.
+    fn over_as_a_piece(&self) -> bool {
+        self.piece_of().is_some() && self.status.finished()
+    }
+
     /// Whether its check says something about its change.
     fn proves(&self) -> bool {
         self.identity.piece.as_ref().is_none_or(|piece| piece.last)
@@ -422,6 +428,20 @@ impl Entry {
     /// Its receipt alone says how it ended.
     fn closed(&self) -> bool {
         self.status.finished() && self.status != Status::Abandoned
+    }
+
+    /// It could go on at once if an account had room for it.
+    pub(crate) fn waits_for_room(&self) -> bool {
+        match (self.status, self.reason.as_deref()) {
+            (Status::Queued, _)
+            | (Status::Paused | Status::Blocked, Some("waiting_for_capacity")) => true,
+            // One that is too large for all of them waits for something else.
+            (Status::Blocked, Some("no_eligible_route")) => {
+                let why = self.why.as_deref();
+                why.and_then(crate::engine::compact_input_size).is_none()
+            }
+            _ => false,
+        }
     }
 
     /// A person cancels a job or gives it up, so that is no work of a factory.
@@ -1205,10 +1225,13 @@ impl Queue<'_> {
         let mut counts = Map::new();
         let mut jobs = Vec::new();
         let mut units = 0u64;
-        for view in spread(&entries, |e| self.bare_view(e, &ledger, active)) {
+        let views = spread(&entries, |e| self.bare_view(e, &ledger, active));
+        for (e, view) in entries.iter().zip(views) {
             let view = view?;
             let key = view["status"].as_str().context("invalid receipt status")?;
-            *counts.entry(key.into()).or_default() += 1;
+            if !e.over_as_a_piece() {
+                *counts.entry(key.into()).or_default() += 1;
+            }
             units = units
                 .checked_add(view["units"].as_u64().context("invalid units")?)
                 .context("unit overflow")?;
@@ -1330,13 +1353,14 @@ impl Queue<'_> {
 
     /// An open-ended job from the operator's own mission. Its test command
     /// must pass with the change and fail on the new tests without it. With no
-    /// tests to extend, it must pass and leave less code than before.
+    /// tests to extend, it must pass and leave less code than before. If it is `failing`
+    /// already, the change needs no new test.
     pub(crate) fn improve(
         &self,
         id: &str,
         pool: &Pool,
         mission: &Path,
-        tests: &[String],
+        (tests, failing): (&[String], bool),
         note: &str,
         project: Option<([&Path; 3], Option<improve::Lot>, Option<u64>)>,
     ) -> Result<Value> {
@@ -1380,6 +1404,9 @@ impl Queue<'_> {
         } else if let Some(seconds) = project.as_ref().and_then(|(_, _, seconds)| *seconds) {
             verify.extend(["--parallel".into(), "--seconds".into(), seconds.to_string()]);
         }
+        if failing {
+            verify.push("--failing".into());
+        }
         verify.push("--".into());
         verify.append(&mut mission.verify);
         mission.verify = verify;
@@ -1396,10 +1423,10 @@ impl Queue<'_> {
         // Only the loop supplies optional history. A news job needs its whole note.
         mission.goal.push_str(note);
         // On the original files, prove always returns this hint before the first call.
-        let hint = if tests.is_empty() {
-            "not-shorter"
-        } else {
-            "no-new-test"
+        let hint = match (tests.is_empty(), failing) {
+            (true, _) => "not-shorter",
+            (_, true) => "tests-fail",
+            _ => "no-new-test",
         };
         let history = (project.is_some() && !note.is_empty()).then_some((note, hint));
         let parent = path.parent().context("missing parent")?;
@@ -1804,11 +1831,12 @@ impl Queue<'_> {
             let dir = run_dir(self.state, &e.run)?;
             let _lock = lock(&dir.join("lock"))?;
             let mut rec = self.record(&e).context("run changed")?;
-            e.update_route(&rec);
-            e.units = rec.units;
             if rec.open() {
                 rec.abandon(self.state, &dir)?;
             }
+            // Only now it says what a call took that broke off.
+            e.update_route(&rec);
+            e.units = rec.units;
         }
         e.set(Status::Cancelled, why);
         self.save_receipt(old, &e)?;
@@ -2039,7 +2067,11 @@ pub(crate) fn activity(
         older = too_many;
     }
     for (pool, sums) in &known.rest {
-        for (status, n) in sums.statuses.iter().filter(|(_, n)| **n > 0) {
+        let whole = sums.statuses.iter().map(|(status, n)| {
+            let pieces = sums.pieces.get(status).copied().unwrap_or(0);
+            (status, n.saturating_sub(pieces))
+        });
+        for (status, n) in whole.filter(|(_, n)| *n > 0) {
             *all_counts.entry(status.clone()).or_default() += n;
             if pool == pool_hash {
                 *counts.entry(status.clone()).or_default() += n;
@@ -2072,14 +2104,19 @@ pub(crate) fn activity(
             last_finished = last_finished.max(Some(e.updated_at));
         }
         let status = row["status"].as_str().context("invalid receipt status")?;
-        *all_counts.entry(status.into()).or_default() += 1;
+        let counts_too = !e.over_as_a_piece();
+        if counts_too {
+            *all_counts.entry(status.into()).or_default() += 1;
+        }
         // The next shift takes the others along to its pool.
         if e.identity.pool_sha256 == pool_hash || e.open() && !e.pinned() {
-            *counts.entry(status.into()).or_default() += 1;
+            if counts_too {
+                *counts.entry(status.into()).or_default() += 1;
+            }
             units = units
                 .checked_add(row["units"].as_u64().context("invalid units")?)
                 .context("unit overflow")?;
-            if status == "verified" {
+            if status == "verified" && counts_too {
                 last_verified = last_verified.max(Some(e.updated_at));
             }
         } else if e.open() {
@@ -2147,6 +2184,22 @@ pub(crate) fn wait_asked(state: &Path, id: &str) -> Result<()> {
         let old = entry.clone();
         entry.set(Status::Held, Some("asked"));
         queue.save_receipt(&old, &entry)?;
+    }
+    Ok(())
+}
+
+/// The job that asked has its answer, so it goes on. A crash can come between the two.
+pub(crate) fn answered(state: &Path, id: &str) -> Result<()> {
+    let queue = Queue::new(state);
+    let waits = |e: &Entry| e.status == Status::Held && e.reason.as_deref() == Some("asked");
+    if waits(&queue.get(id)?) {
+        let _lock = queue.edit()?;
+        let old = queue.get(id)?;
+        if waits(&old) {
+            let mut entry = old.clone();
+            entry.set(Status::Queued, None);
+            queue.save_receipt(&old, &entry)?;
+        }
     }
     Ok(())
 }

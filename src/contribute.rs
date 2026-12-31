@@ -66,6 +66,9 @@ mod weekly;
 use ask::{Answer, Helpers, ask, call};
 pub(crate) use weekly::{told, waiting};
 
+/// The label of issues that anybody's agents may take.
+const LABEL: &str = "agent ready";
+
 #[derive(clap::Args, Default)]
 pub struct Options {
     /// Projects on GitHub that offer jobs to agents. The first that has one gets it.
@@ -95,7 +98,7 @@ pub struct Options {
     #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..))]
     limit: u32,
     /// The label of the issues that agents may take.
-    #[arg(long, default_value = "agent ready")]
+    #[arg(long, default_value = LABEL)]
     label: String,
     /// Say yes to all that is listed, without being asked.
     #[arg(long)]
@@ -581,7 +584,10 @@ fn files(clone: &Path) -> Result<Result<Vec<String>, &'static str>> {
         &["ls-files", "--stage", "-z"],
         "could not list the project's files",
     )?;
-    let listed = std::str::from_utf8(&listed)?.split_terminator('\0');
+    let Ok(listed) = std::str::from_utf8(&listed) else {
+        return Ok(Err(ODD_NAME));
+    };
+    let listed = listed.split_terminator('\0');
     let mut names = vec![];
     for entry in listed {
         let (mode, name) = entry.split_once('\t').context("odd entry in Git's index")?;

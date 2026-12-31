@@ -284,6 +284,7 @@ impl Outside {
                 "PATH",
                 format!("{}:{path}", self.root().join("bin").display()),
             )
+            .env("HOME", self.root())
             .env("XDG_CONFIG_HOME", self.root().join("config"))
             .env("XDG_CACHE_HOME", self.root().join("cache"))
             .args(args)
@@ -1242,6 +1243,33 @@ fn a_session_gets_one_job_and_a_place_of_its_own() {
     assert_eq!(f.state(50), "MERGED");
     let next = &f.started()[1];
     assert_eq!(next["job"], "improve-main-low-2");
+}
+
+#[test]
+fn a_session_that_a_command_connected_waits_for_the_program_to_name_it() {
+    let f = Outside::new(json!({}));
+    let codex = f.root().join("bin/codex");
+    fs::write(&codex, "#!/bin/sh\ntouch \"$0.asked\"\n").unwrap();
+    fs::set_permissions(&codex, fs::Permissions::from_mode(0o755)).unwrap();
+    let connect = "pool --connect codex-cloud --environment asenvcfg_7 --limit 3";
+    let connect: Vec<_> = connect.split(' ').collect();
+    assert_eq!(f.json(&connect)["can_start"], true);
+    f.pass();
+    f.pass();
+    let trouble = || f.json(&["improve", "status"])["issues"]["why"].take();
+    assert_eq!(f.status(41), "Open for others.");
+    assert_eq!(trouble(), json!(null));
+
+    f.program(json!({"cloud":["codex-cloud"]}));
+    let plan = f.json(&["improve", "run", "improve.json", "--plan"]);
+    assert_eq!(plan["status"], "plan");
+    assert_eq!(trouble(), json!(null));
+    // Now it is asked. A folder stands in for GitHub here, and there no session finds one.
+    f.pass();
+    let why = trouble();
+    let refused = "codex-cloud: The project is not on github.com";
+    assert!(why.as_str().unwrap_or("").contains(refused), "{why}");
+    assert!(!codex.with_extension("asked").exists());
 }
 
 #[test]

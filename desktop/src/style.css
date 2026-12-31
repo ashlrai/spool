@@ -277,6 +277,12 @@ tr:has(.rowButton):hover td{background-color:var(--float)}
 /* A line has only four things, so none is far from the next. */
 .results td:first-child{width:44%}
 .results td:last-child{color:var(--quiet);text-align:right}
+.results:not(.asks){table-layout:fixed}
+.results:not(.asks) td:nth-child(2){width:128px}
+.results:not(.asks) td:last-child{width:112px}
+/* A model can have a long name. It gives way, so that a row stays one line. */
+:is(.jobs,.results) .resourceNames{max-width:100%;white-space:nowrap}
+@container(min-width:761px){.jobs td:nth-child(3){width:240px}}
 .jobs td>small{display:block;overflow:hidden;text-overflow:ellipsis;line-height:16px}
 /* One thing to know: its mark in the column of all marks, what it is, and what to do about it. */
 .markLine{display:flex;align-items:center;gap:8px;min-height:40px;max-width:none;white-space:nowrap;color:var(--soft)}
@@ -329,9 +335,9 @@ tr:has(.rowButton):hover td{background-color:var(--float)}
 .mini .navList .badge{display:block;position:absolute;top:0;left:22px;height:16px;min-width:16px;padding:0 4px;border-radius:8px;text-align:center;line-height:16px;background:var(--tint)}.mini .navList .badge b{color:var(--brand)}
 .mini .railTools{flex-direction:column;align-items:center}
 @media(max-width:1139px){.shell.showLeader{grid-template-columns:var(--rail) minmax(0,1fr)}}
-@container(max-width:720px){.intro{align-items:flex-start}.view{gap:24px}}
+@container(max-width:720px){.intro{align-items:flex-start}.view{gap:24px}.results:not(.asks) td:first-child{width:36%}}
 /* The sheet of a job has what goes here. */
-@container(max-width:560px){.jobs td:is(:nth-child(3),:nth-child(4)){display:none}.jobs td:nth-child(2){width:96px}.filterRow .segmented{flex-wrap:wrap}}
+@container(max-width:560px){.jobs td:is(:nth-child(3),:nth-child(4)),.results:not(.asks) td:nth-child(3){display:none}.jobs td:nth-child(2){width:96px}.filterRow .segmented{flex-wrap:wrap}}
 @media(max-width:680px){:root{--pad:16px;--bar:52px}.shell.mini{--rail:52px}.mini .rail{padding:0 8px}.topbar .railToggle{display:none}.topbar{gap:4px}.topbar .systemState,.topbar .divider{display:none}
   .topbar .btn{padding:4px 8px}.topbar h2{font-size:22px}.view{padding-top:16px}.btn{font-size:12px}.topbar .btn{min-height:28px}}
 @media(max-width:495px){.topbar h2{display:none}.topbar .btn{gap:4px}.topbar .push{display:none}.topbar{justify-content:space-between}

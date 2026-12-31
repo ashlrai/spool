@@ -71,6 +71,9 @@ pub struct Options {
     /// Ask for less code than before instead of a new test.
     #[arg(long, conflicts_with = "test_file")]
     shorter: bool,
+    /// The tests fail before the change already, so it needs no new one.
+    #[arg(long, conflicts_with = "shorter")]
+    failing: bool,
     /// The Git repository these files belong to. They are placed over a clean
     /// copy of one commit, so a small task is tested inside the whole project.
     #[arg(long, requires_all = ["at", "memory"])]
@@ -713,6 +716,12 @@ fn refused(opts: &Options, here: &Path) -> Result<Option<&'static str>> {
         let (was, is) = (size(&was.files), size(&is.files));
         return Ok((is.0 >= was.0 || is.1 >= was.1).then_some("not-shorter"));
     }
+    if opts.failing && !changed {
+        // Whoever says so has seen them fail on these files, and they may never end.
+        let was = tagged("prerequisites", gather(&opts.original))?;
+        let is = tagged("prerequisites", gather(here))?;
+        return Ok((was.files == is.files).then_some("tests-fail"));
+    }
     Ok((!changed).then_some("no-new-test"))
 }
 
@@ -795,23 +804,22 @@ fn refusal(opts: &Options) -> Result<Option<&'static str>> {
     Ok(None)
 }
 
-/// Whether the command passes on these files, if wanted at the second try. A red base
-/// must not spend a writer call.
+/// Whether the command passes on these files, if wanted at the second try. None if it does not
+/// come to an end. A red base must not spend a writer call.
 pub(crate) fn on_base(
     command: &[String],
     dir: &Path,
     timeout_ms: u64,
     twice: bool,
-) -> Result<bool> {
+) -> Result<Option<bool>> {
     // Do not wait for the cores door. The loop holds it while the computer is
     // full, and pick() still has to decide where the next job goes.
     let seconds = Some((timeout_ms / 1000).clamp(1, 3600));
-    let passed = if twice {
+    Ok(if twice {
         tried(seconds, command, dir, None, None)?.0
     } else {
         passes(seconds, command, dir, None, None)?
-    };
-    Ok(passed == Some(true))
+    })
 }
 
 pub fn run(opts: &Options) -> Result<Value> {
@@ -890,6 +898,36 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn tests_that_fail_already_run_only_once_something_has_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let [was, is] = ["was", "is"].map(|name| dir.path().join(name));
+        for at in [&was, &is] {
+            fs::create_dir(at).unwrap();
+            fs::write(at.join("code"), "old").unwrap();
+            fs::write(at.join("check"), "").unwrap();
+        }
+        let mut opts = Options {
+            original: was,
+            test_file: vec!["check".into()],
+            shorter: false,
+            failing: true,
+            project: None,
+            at: None,
+            memory: None,
+            seconds: None,
+            parallel: false,
+            command: vec!["true".into()],
+        };
+        // They can take for ever, and whoever says that they fail has seen it.
+        assert_eq!(refused(&opts, &is).unwrap(), Some("tests-fail"));
+        fs::write(is.join("code"), "new").unwrap();
+        assert_eq!(refused(&opts, &is).unwrap(), None);
+        opts.failing = false;
+        assert_eq!(refused(&opts, &is).unwrap(), Some("no-new-test"));
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_test_that_hangs_ends_the_proof_long_before_its_job() {
         let dir = tempfile::tempdir().unwrap();
         let [app, original, work, memory] =
@@ -908,6 +946,7 @@ mod tests {
             original,
             test_file: vec!["check".into()],
             shorter: false,
+            failing: false,
             project: Some(app.clone()),
             at: Some("main".into()),
             memory: Some(memory.clone()),

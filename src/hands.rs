@@ -1368,7 +1368,7 @@ fn peer_call(pool: &Pool, host: &str, action: &str, failure: &str) -> Result<Vec
         out.success,
         "{failure}. Check SSH and install the current Spool CLI there."
     );
-    Ok(out.stdout)
+    Ok(transport::after_greeting(out.stdout))
 }
 
 fn peer_status(pool: &Path, host: &str) -> Result<Value> {

@@ -425,6 +425,25 @@ fn an_uncertain_call_keeps_its_joined_wait_in_latency() {
 }
 
 #[test]
+fn a_model_that_only_its_call_names_counts_with_and_without_the_size_of_its_context() {
+    let p = Fleet::new();
+    for (id, model) in [
+        ("long", "claude-opus-5-6[1m]"),
+        ("usual", "claude-opus-5-6"),
+    ] {
+        let mut run = one(id, &p.current, p.now);
+        let events = run["events"].as_array_mut().unwrap();
+        let reply = events.iter_mut().find(|e| e["event"] == "reply").unwrap();
+        reply["detail"]["model"] = json!(model);
+        p.save(id, &run);
+    }
+    let r = p.analytics(&[]);
+    assert_eq!(r["coverage"]["unmodeled_calls"], 0);
+    assert_eq!(r["models"]["claude-opus-5-6"]["calls"], 2, "{r}");
+    assert_eq!(r["models"].as_object().unwrap().len(), 1);
+}
+
+#[test]
 fn separates_the_leaders_receipts_from_user_work() {
     let p = Fleet::new();
     let lead = p.save("team", &one("team", &p.current, p.now));
@@ -1026,6 +1045,26 @@ fn what_a_waiting_job_took_is_in_the_cost_of_those_that_passed() {
     ] {
         assert_eq!(total[name], n, "{name}");
     }
+}
+
+#[test]
+fn a_call_that_nobody_ended_is_one_without_a_price_once_its_job_is_over() {
+    let p = Fleet::new();
+    let sent = paid("one", p.now, json!({}), ("reply", json!({})), None);
+    let mut open = sent.clone();
+    open["events"].as_array_mut().unwrap().truncate(3);
+    let total = |status: &str| {
+        let mut run = open.clone();
+        run["status"] = json!(status);
+        p.save("one", &run);
+        p.analytics(&[])["spend"].take()
+    };
+    // While it works nobody knows yet, and an older Spool gave it up without a word.
+    assert!(total("running")["total"]["unpriced_calls"].is_null());
+    let spend = total("abandoned");
+    assert_eq!(spend["total"]["unpriced_calls"], 1, "{spend}");
+    assert_eq!(spend["outcomes"]["no_answer"]["calls"], 1, "{spend}");
+    assert_eq!(spend["summary"], "Without a price: 1 of 1 calls.");
 }
 
 #[test]
@@ -2163,6 +2202,18 @@ fn a_report_while_a_factory_works_does_not_write_all_that_it_knows_again() {
 
 #[test]
 fn a_look_at_one_day_keeps_what_a_look_at_a_month_found() {
+    // A day is a day of the calendar in UTC. What is saved here as of today must still be of
+    // today at the last look, so this does not begin just before midnight, or just after it.
+    let clock = || {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            % DAY
+    };
+    while !(10..DAY - 120).contains(&clock()) {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
     let p = Fleet::new();
     for i in 0..300 {
         aged(&p, &format!("old{i:04}"), 5 + i % 20);

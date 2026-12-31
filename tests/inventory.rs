@@ -270,6 +270,14 @@ mod transport {
 
     pub const PYTHON: &str = "python3";
 
+    pub fn after_greeting(said: Vec<u8>) -> Vec<u8> {
+        said
+    }
+
+    pub fn hidden(host: &str) -> String {
+        host.to_owned()
+    }
+
     pub struct Output {
         pub success: bool,
         pub stdout: Vec<u8>,
@@ -798,6 +806,28 @@ fn new_machine_readings_are_reported_when_history_cannot_be_saved() {
     assert_eq!(report["machines"][PEER]["fresh"], true);
     assert!(report.get("history_error").is_none());
     assert!(path.is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn what_a_computer_prints_at_login_hides_no_reading() {
+    let p = Pool::new();
+    p.stub("ssh", &sample(p.now));
+    let ssh = p.root().join("bin/ssh");
+    let quiet = fs::read_to_string(&ssh).unwrap();
+    let greets = |text: &str| {
+        let greeting = format!("\nprintf '{text}'\n");
+        write(&ssh, quiet.replacen('\n', &greeting, 1));
+        private(&ssh, 0o700);
+        p.ok(&["compute", "--host", PEER, "--refresh"])["machines"][PEER].clone()
+    };
+    assert_eq!(greets(r"Welcome\n\n* Ask us first.\n")["fresh"], true);
+    // In one line with its answer, nobody can tell where that begins.
+    let peer = greets("Welcome ");
+    assert_eq!(peer["scan_failed"], true);
+    let error = peer["scan_error"].as_str().unwrap();
+    let expected = format!("Text that {PEER} prints at login");
+    assert!(error.contains(&expected), "{error}");
 }
 
 #[cfg(unix)]
@@ -2811,8 +2841,16 @@ fn a_busy_shift_holds_new_jobs_until_an_update_is_in_place() {
     assert_eq!(job("second")["status"], "queued");
     assert_eq!(status["counts"]["held"].as_u64().unwrap_or(0), 0);
     let report = p.ok(&["status", "--jobs"]);
-    assert_eq!(report["queue"]["hold"], status["hold"]);
     assert_eq!(report["next"], "holding");
+    let hold = &report["queue"]["hold"];
+    assert_eq!(hold["reason"], "update");
+    // The pass puts the end off for as long as it waits, so it can be another second by now.
+    let after = p.ok(&["queue", "status"])["hold"]["until"].as_u64();
+    let told = hold["until"].as_u64();
+    assert!(
+        Some(until) <= told && told <= after,
+        "{until} {hold} {after:?}"
+    );
     // The running call still holds the software lock with the shift.
     let lock = File::open(p.state().join("software.lock")).unwrap();
     assert!(lock.try_lock().is_err());
