@@ -216,6 +216,8 @@ function readDashboard(source, account, labels, offers) {
     let count = 0;
     const owners = new Map();
     for (const b of controls) {
+      // A sibling may already have shown that the whole menu is hidden.
+      if (visible.get(b.parentElement) === false) continue;
       const container = b.closest("form,table");
       if (!container) {
         if (!rendered(b)) continue;

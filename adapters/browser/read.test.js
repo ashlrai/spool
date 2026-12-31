@@ -594,6 +594,26 @@ test("an old OpenAI grant row allows fixed no-expiry words only when inactive", 
   }
 });
 
+test("billing searches for a form or table only once in a hidden menu", () => {
+  const items = Array.from({ length: 59 }, () => button("Details"));
+  items.push(button("Next page"));
+  const menu = element("nav", { hidden: "" }, items);
+  let walks = 0;
+  for (const b of items) {
+    const closest = b.closest;
+    b.closest = function (selector) {
+      walks++;
+      return closest.call(this, selector);
+    };
+  }
+  assert.deepEqual(run("openai", [button(), menu, table()]), [credit]);
+  assert.equal(walks, 1);
+
+  delete menu.attrs.hidden;
+  items[0].attrs.hidden = "";
+  assert.equal(run("openai", [button(), menu, table()]), null);
+});
+
 test("hidden subtrees and visible ancestors are checked once per read", () => {
   let styles = 0;
   const hidden = Array.from({ length: 60 }, (_, i) => {
