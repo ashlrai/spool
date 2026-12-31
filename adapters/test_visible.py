@@ -761,6 +761,36 @@ if (scans !== 1) process.exit(2);
 """
         self.node(harness, body)
 
+    def test_hidden_text_in_a_blank_dashboard_cell_rejects_the_row(self):
+        body = visible._DASHBOARD.replace("EXPECTED_URL", '\"page\"').replace(
+            "COLLECT_ROWS", "for (const cell of cells) if (visible(cell)) rows.push([text(cell)]);")
+        harness = r"""
+function capture() {
+    let scans = 0;
+    const location = {href:"page"}, window = {}, top = window;
+    const innerWidth = 100, innerHeight = 100;
+    const rect = {left:0, top:0, right:90, bottom:16};
+    const child = {parentElement:null, opacity:"1", display:"none", innerText:"secret", textContent:"secret",
+        closest:()=>null, getBoundingClientRect:()=>rect,
+        contains:hit=>hit===child, querySelectorAll:()=>[]};
+    const cell = {parentElement:null, opacity:"1", display:"block", innerText:"", textContent:"secret",
+        closest:()=>null, getBoundingClientRect:()=>rect,
+        contains:hit=>hit===cell || hit===child,
+        querySelectorAll:s=>{ scans++; return s === "*" ? [child] : []; }};
+    child.parentElement = cell;
+    const getComputedStyle = el => ({visibility:"visible", display:el.display, opacity:el.opacity, color:"black"});
+    const cells = [cell];
+    const document = {visibilityState:"visible", hasFocus:()=>true,
+        elementFromPoint:()=>cell};
+    const result = BODY;
+    return {scans, result};
+}
+const {scans, result} = capture();
+if (result !== "") process.exit(1);
+if (scans !== 1) process.exit(2);
+"""
+        self.node(harness, body)
+
     def test_dashboard_cell_length_counts_astral_characters(self):
         body = visible._DASHBOARD.replace("EXPECTED_URL", '"page"').replace(
             "COLLECT_ROWS", "for (const cell of cells) if (visible(cell)) rows.push([text(cell)]);")

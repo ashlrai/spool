@@ -158,7 +158,7 @@ _DASHBOARD = _PREAMBLE.replace("EXTRA_HIDDEN", "style.display === 'none'") + r""
     const clean = s => (s || '').trim().replace(/\s+/g, ' ');
     const text = el => {
         const value = clean(el.innerText);
-        if (value && el.querySelectorAll)
+        if (el.querySelectorAll && (value || clean(el.textContent)))
             for (const child of el.querySelectorAll('*'))
                 if (clean(child.innerText || '') && !visible(child)) return null;
         return value;
