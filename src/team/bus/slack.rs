@@ -421,7 +421,7 @@ fn invoke(
     token: &str,
 ) -> Option<transport::Output> {
     let exe = crate::upkeep::program().ok()?.canonicalize().ok()?;
-    let script = transport::with_runtime(SCRIPT);
+    let script = transport::uncommented(&transport::with_runtime(SCRIPT));
     let mut cmd = transport::isolated_python(&script)?;
     cmd.arg("--spool")
         .arg(&exe)

@@ -498,6 +498,8 @@ token = os.environ['SPOOL_SLACK_TOKEN']
 assert token == 'PRIVATE_SYNTHETIC_SLACK_TOKEN' and not any(token in a for a in sys.argv)
 assert not any('HANDOFF_BODY' in a for a in sys.argv)
 script = sys.argv[7]
+# With its quotes. Windows takes 32,767 letters, so this leaves 3,000 for the paths and options.
+assert len(subprocess.list2cmdline([script])) < 29500
 sys.argv = ['-c'] + sys.argv[8:]
 assert sys.argv[1::2][:4] == ['--spool','--pool','--expect-pool','--id']
 assert all(Path(sys.argv[i]).is_absolute() for i in (2,4))
