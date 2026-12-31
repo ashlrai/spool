@@ -287,11 +287,13 @@ def inventory(usage):
 
     try:
         # A slash at the end changes nothing. Any other spelling can lead elsewhere through a link.
-        entries = [
-            os.path.normpath(entry)
-            for entry in dict.fromkeys(os.environ.get("PATH", "").split(os.pathsep))
-            if os.path.isabs(entry) and os.path.normpath(entry) in (entry, entry.rstrip(os.sep))
-        ]
+        entries = list(
+            dict.fromkeys(
+                os.path.normpath(entry)
+                for entry in os.environ.get("PATH", "").split(os.pathsep)
+                if os.path.isabs(entry) and os.path.normpath(entry) in (entry, entry.rstrip(os.sep))
+            )
+        )
         name = "grok.exe" if WINDOWS else "grok"
         candidates = (shutil.which(os.path.join(entry, name)) for entry in entries)
         binary = next(filter(None, candidates), None)
