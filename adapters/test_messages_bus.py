@@ -1106,6 +1106,8 @@ class PacketTests(unittest.TestCase):
             self.assertEqual(result["state"], "unavailable")
             self.assertTrue(result["check_local_receipt"])
             self.assertIn("Check the local receipt", result["next"])
+            self.assertIn("deliveries", result["next"])
+            self.assertIn("SPOOL --pool POOL bus status", result["next"])
             self.assertIn("do not retry the same message", result["next"])
             self.assertNotIn("PRIVATE", stdout.getvalue())
 

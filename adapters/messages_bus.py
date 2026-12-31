@@ -284,7 +284,9 @@ def main(argv=None):
         code, result = 2, {
             "state": "unavailable", "check_local_receipt": True,
             "next": ("The bridge was interrupted or hit an unexpected local error. "
-                     "Check the local receipt before retrying; if no claim was written, "
+                     "Check the local receipt in the deliveries listed by "
+                     "SPOOL --pool POOL bus status using the same --spool and --pool paths "
+                     "before retrying; if no claim was written, "
                      "run the command again, otherwise do not retry the same message."),
         }
     for fallback in (False, True):
