@@ -2371,7 +2371,7 @@ time.sleep(60)"""
     @unittest.skipIf(os.name == "nt", "POSIX process image paths")
     def test_each_scan_resolves_a_shared_node_script_once(self):
         rows = "".join(f"{pid} node\n" for pid in range(100, 130)).encode()
-        args = b"node /nowhere/bin/gemini -p PRIVATE\n" * 30
+        args = "".join(f"{pid} node /nowhere/bin/gemini -p PRIVATE\n" for pid in range(100, 130)).encode()
         with (
             patch.multiple(u, PLATFORM="linux", PROC=self.root / "proc"),
             patch.object(u, "command", side_effect=[rows, args] * 2) as ps,
@@ -2440,11 +2440,24 @@ time.sleep(60)"""
             live.clear()
             u.ensure_stopped(gemini, self.root)
 
+    def test_partial_node_scan_checks_only_the_missing_process(self):
+        rows = b"22 node\n33 /usr/bin/node"
+        for args in (b"22 node -e 1", b"22 node -e 1\n33"):
+            with (
+                self.subTest(args=args),
+                patch.object(u, "command", side_effect=[rows, args] * 2),
+                patch.object(u, "alive", side_effect=[True, False]) as alive,
+            ):
+                with self.assertRaisesRegex(u.Refusal, "process_state_unavailable"):
+                    u.process_images(self.root)
+                self.assertEqual(u.process_images(self.root), ["node", "/usr/bin/node"])
+                self.assertEqual([call.args[0] for call in alive.call_args_list], [33, 33])
+
     def test_process_scan_checks_each_executable_for_node_once(self):
         rows = "".join(f"{pid} /usr/bin/python3\n" for pid in range(100, 130)).encode()
         rows += b"200 /usr/bin/node\n201 /usr/bin/node\n"
         with (
-            patch.object(u, "command", side_effect=[rows, b"node -e 1\nnode -e 2\n"]) as ps,
+            patch.object(u, "command", side_effect=[rows, b"200 node -e 1\n201 node -e 2\n"]) as ps,
             patch.object(os.path, "basename", wraps=os.path.basename) as basename,
         ):
             u.process_images(self.root)
@@ -2453,9 +2466,10 @@ time.sleep(60)"""
 
     def test_a_mac_is_asked_what_only_its_node_programs_run(self):
         said = {
-            "pid=,comm=": b"   1 /sbin/launchd\n  22 /opt/homebrew/bin/node\n 333 node\n 444 /Applications/A B.app/A B\n",
-            "args=": b"node --max-old-space-size=8043 /nowhere/bin/gemini -p PRIVATE\n"
-            b"node -r ./PRIVATE.js /nowhere/app.js\nnode -e PRIVATE /nowhere/x.js\nnode PRIVATE\n",
+            "pid=,comm=": b"   1 /sbin/launchd\n  22 /opt/homebrew/bin/node\n 333 node\n"
+            b" 334 node\n 335 node\n 444 /Applications/A B.app/A B\n",
+            "pid=,args=": b"  22 node --max-old-space-size=8043 /nowhere/bin/gemini -p PRIVATE\n"
+            b"333 node -r ./PRIVATE.js /nowhere/app.js\n334 node -e PRIVATE /nowhere/x.js\n335 node PRIVATE\n",
         }
         asked = []
 
@@ -2465,7 +2479,7 @@ time.sleep(60)"""
 
         with patch.object(u, "command", side_effect=command):
             images = u.process_images(self.root)
-            self.assertEqual(asked[1][-2:], ["-p", "22,333"])
+            self.assertEqual(asked[1][-2:], ["-p", "22,333,334,335"])
             self.assertNotIn("PRIVATE", str(images))
             self.assertIn("/Applications/A B.app/A B", images)
             self.assertIn("/nowhere/bin/gemini", images)

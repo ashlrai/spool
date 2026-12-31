@@ -1107,13 +1107,17 @@ def process_images(cwd):
     nodes = [pid for pid, image in rows if is_node(image.strip())]
     if nodes:
         try:
-            raw = command(["/bin/ps", "-ww", "-o", "args=", "-p", ",".join(nodes)], cwd)
+            raw = command(["/bin/ps", "-ww", "-o", "pid=,args=", "-p", ",".join(nodes)], cwd)
         except Refusal:
-            # ps can fail when every Node process has ended since the first scan.
-            require(not any(alive(int(pid)) for pid in nodes), "process_state_unavailable")
-        else:
-            for line in raw.decode("utf-8", "replace").splitlines():
-                images.extend(node_script(line.split()[1:], resolve))
+            raw = b""
+        # ps can omit processes that ended between scans, or fail if all ended.
+        missing = set(nodes)
+        for line in raw.decode("utf-8", "replace").splitlines():
+            words = line.split()
+            if len(words) >= 2 and words[0] in missing:
+                missing.remove(words[0])
+                images.extend(node_script(words[2:], resolve))
+        require(not any(alive(int(pid)) for pid in missing), "process_state_unavailable")
     return images
 
 
