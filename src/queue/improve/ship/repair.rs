@@ -62,6 +62,9 @@ pub(super) struct Request {
     /// Since when its patch waits for an answer of `gh` or `git`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     waits_since: Option<u64>,
+    /// The commit that it became.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) landed: Option<String>,
     /// It is about the branch that requests go to, not about one of them.
     #[serde(default, skip_serializing_if = "crate::spec::is_false")]
     there: bool,
@@ -90,6 +93,7 @@ impl Request {
             done: false,
             why: None,
             waits_since: None,
+            landed: None,
             there: false,
         })
     }
@@ -107,6 +111,7 @@ impl Request {
             done: false,
             why: None,
             waits_since: None,
+            landed: None,
             there: true,
         }
     }
@@ -532,6 +537,7 @@ fn advance(p: &mut Round<'_>, held: bool, theirs: bool) -> Result<bool> {
             // reads it, and what follows a merge waits for that.
             Ok((Adopted::Commit(commit), by)) => {
                 request.done = true;
+                request.landed = Some(commit.clone());
                 *told = None;
                 p.progress.log.push(Change {
                     job,

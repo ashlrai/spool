@@ -851,9 +851,8 @@ fn nobody_repairs_a_main_that_somebody_else_repaired_meanwhile() {
         let f = broken_outside();
         f.theirs_waits();
         if begun {
-            // It leaves the break in place, so that nothing but GitHub tells.
-            let note = "@@ -1 +1,2 @@\n READY = False\n+NOTE = 1\n";
-            repairs_with(&f, "outside.py", note);
+            // Here it would help. Only GitHub tells that nobody needs it.
+            repairs_with(&f, "outside.py", READY);
         }
         // Something else goes out in hours. That is no reason not to look.
         edit(&f.root().join("improve.json"), |p| {
@@ -893,24 +892,33 @@ fn a_repair_of_main_goes_out_also_where_its_check_cannot_run_here() {
 #[cfg(unix)]
 #[test]
 fn a_repair_that_did_not_help_main_is_put_to_a_person() {
-    let f = broken_outside();
-    f.theirs_waits();
-    let asks = || {
-        let all = f.json(&["inbox"])["entries"].clone();
-        let all = all.as_array().unwrap().clone().into_iter();
-        all.filter(|entry| entry["kind"] == "branch" || entry["kind"] == "red")
-            .map(|entry| entry["ask"].as_str().unwrap().to_owned())
-            .collect::<Vec<_>>()
-    };
-    assert!(asks().is_empty());
     let note = "@@ -1 +1,2 @@\n READY = False\n+NOTE = 1\n";
-    repairs_with(&f, "outside.py", note);
-    let told = f.theirs();
-    assert!(told.contains("still fails these checks: slow"), "{told}");
-    assert_eq!(asks(), ["Look at why main fails."]);
-    // It is asked for once, however long that lasts.
-    assert!(f.theirs_after(9000).contains("still fails these checks"));
-    assert_eq!(f.repairs().len(), 1);
+    // One fails here already. The other one passes, and GitHub still says no.
+    for (patch, said) in [
+        (note, "still fails these checks: slow"),
+        (READY, "Its repair is there and did not help"),
+    ] {
+        let f = broken_outside();
+        f.theirs_waits();
+        let asks = || {
+            let all = f.json(&["inbox"])["entries"].clone();
+            let all = all.as_array().unwrap().clone().into_iter();
+            all.filter(|entry| entry["kind"] == "branch" || entry["kind"] == "red")
+                .map(|entry| entry["ask"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        repairs_with(&f, "outside.py", patch);
+        assert!(asks().is_empty());
+        if patch == READY {
+            f.until("merged", json!(1));
+        }
+        let told = f.theirs();
+        assert!(told.contains(said), "{told}");
+        assert_eq!(asks(), ["Look at why main fails."]);
+        // It is asked for once, however long that lasts.
+        assert!(f.theirs_after(9000).contains(said));
+        assert_eq!(f.repairs().len(), 1);
+    }
 }
 
 #[cfg(unix)]

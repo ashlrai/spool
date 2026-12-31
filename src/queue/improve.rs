@@ -1485,14 +1485,12 @@ impl Round<'_> {
             let mut files = area.files.iter().chain(&area.tests);
             let taken = files.any(|file| busy.contains(file));
             // A break in a file that two parts have is one break.
-            let mended = |c: &Change| {
-                let mut has = self.program.area(&c.area).into_iter();
-                let has = has.any(|other| {
-                    let mut has = other.files.iter().chain(&other.tests);
-                    has.any(|file| area.files.contains(file) || area.tests.contains(file))
-                });
-                c.heals && c.state.open() && (has || c.area == area.id)
+            let shares = |other: &Area| {
+                let mut has = other.files.iter().chain(&other.tests);
+                has.any(|file| area.files.contains(file) || area.tests.contains(file))
             };
+            let same = |id: &str| id == area.id || self.program.area(id).is_some_and(shares);
+            let mended = |c: &Change| c.heals && c.state.open() && same(&c.area);
             if taken && (others || self.progress.log.iter().any(mended)) {
                 continue;
             }

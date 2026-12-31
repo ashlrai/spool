@@ -1545,6 +1545,9 @@ impl<'a> Hub<'a> {
             && store::now() < at + RETRY.as_secs()
             && *had == state(&head)?
         {
+            d.stage = Stage::Failing;
+            d.search = None;
+            d.again = true;
             return Ok(None);
         }
         loop {
@@ -2326,6 +2329,12 @@ impl<'a> Hub<'a> {
         if quiet && red.repair.is_none() && waited > STUCK_THERE_TOO && !hopes {
             red.repair = Some(repair::Request::there(&head, &base, &bad));
         }
+        if let Some(repair) = red.repair.as_mut() {
+            let there = |commit: &String| self.within(commit, &head).unwrap_or(false);
+            if repair.landed.take_if(|commit| there(commit)).is_some() {
+                repair.why = Some("Its repair is there and did not help".into());
+            }
+        }
         d.theirs = Some(red);
         Ok(())
     }
@@ -2901,6 +2910,7 @@ pub fn step(
 ) -> bool {
     let Some(ship) = &program.ship else {
         progress.delivery.there.clear();
+        progress.delivery.theirs = None;
         return false;
     };
     let hub = Hub {
