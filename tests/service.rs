@@ -380,13 +380,15 @@ impl Place {
         row
     }
 
+    fn until_failed(&self, name: &str) {
+        let failed = || self.record()["commands"][name]["error"].is_string();
+        self.until("a failure", failed);
+    }
     /// One with a second for each run fails, and waits a minute for the next supervisor.
     fn pause_a_short_command(&self) {
         let command = ["improve", "run", "--for-seconds", "1", "missing.json"];
         self.run(&[&["service", "start"][..], &command].concat());
-        self.until("a failure", || {
-            self.record()["commands"]["improve"]["error"].is_string()
-        });
+        self.until_failed("improve");
         let old = self.supervisor();
         self.system("power-off");
         self.until("end of the old one", || !kill(old, 0));
@@ -1414,7 +1416,9 @@ fn upkeep_does_not_take_flags_from_positional_arguments() {
         "--",
         "--all-in",
     ]);
-    assert_eq!(out.status.code(), Some(1));
+    // `start` says so only of one that fails within a second or two.
+    assert!([Some(0), Some(1)].contains(&out.status.code()), "{out:?}");
+    place.until_failed("improve");
     place.update();
     place.until("an upkeep", || !place.calls(" upkeep ").is_empty());
     let args = &place.calls(" upkeep ")[0][4];

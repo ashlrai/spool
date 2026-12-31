@@ -197,6 +197,16 @@ pub(crate) fn pause(next: Option<&Path>) {
     });
 }
 
+/// This one still has its lock and ends now, or only makes a pause for another version. Without
+/// a word before the lock is free, whoever looks right then takes it for one that fell. That
+/// starts a second one, and counts against a new version that has not even begun.
+pub(crate) fn lets_go(goes_on: bool) {
+    match goes_on {
+        true => pause(None),
+        false => leave(),
+    }
+}
+
 /// Another one may begin now, while this one still finishes what it does.
 pub(crate) fn leave() {
     if let Some(path) = own() {
