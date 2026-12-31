@@ -431,6 +431,11 @@ def observe(argv):
     return dict(sample, source="glm-coding-plan", windows=windows)
 
 
+@lru_cache(maxsize=32)
+def error_reply(reason):
+    return ENCODER.encode({"version": 1, "reason": reason})
+
+
 def show(line, out, err):
     try:
         require(out is not None)
@@ -473,7 +478,7 @@ def main(argv):
     else:
         return 0 if show(output, out, err) else 1
     # Spool shows this to the person.
-    show(ENCODER.encode({"version": 1, "reason": reason}), out, err)
+    show(error_reply(reason), out, err)
     return 1
 
 

@@ -1398,6 +1398,17 @@ class GlmTests(unittest.TestCase):
                 self.invoke(data, expected={"5h": short, "weekly": week})
         self.assertEqual(make_encoder.call_count, 0)
 
+    def test_repeated_fetch_refusals_encode_each_reason_once(self):
+        if hasattr(glm_usage, "error_reply"):
+            glm_usage.error_reply.cache_clear()
+        encode = self.mock("glm_usage.ENCODER.encode", wraps=glm_usage.ENCODER.encode)
+        for _ in range(5):
+            for status, reason in ((401, "Plan Overview"), (429, "rate limited")):
+                self.response.status = status
+                self.invoke(b"", "--fetch", reason=reason)
+        self.assertEqual(self.connection.request.call_count, 10)
+        self.assertEqual(encode.call_count, 2)
+
     def test_main_reuses_json_encoder_on_error_replies(self):
         with patch.object(glm_usage.json, "dumps", wraps=glm_usage.json.dumps) as dump:
             for _ in range(10):
