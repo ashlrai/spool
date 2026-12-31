@@ -340,7 +340,7 @@ class SourceTests(unittest.TestCase):
         spec = {"resolved":"https://registry.npmjs.org/x/-/x.tgz",
                 "integrity":"sha512-" + base64.b64encode(checksum).decode()}
         lock = self.root / "package-lock.json"
-        lock.write_text(json.dumps({"packages":{"node_modules/x":spec}}))
+        lock.write_text(json.dumps({"lockfileVersion":3,"packages":{"node_modules/x":spec}}))
         Builder.npm_cache(lock, home, self.output)
         self.assertEqual((self.output / path).read_bytes(), data)
         self.assertEqual(len([p for p in self.output.rglob("*") if p.is_file()]), 1)
@@ -349,7 +349,7 @@ class SourceTests(unittest.TestCase):
             Builder.npm_cache(lock, home, self.output)
         self.assertFalse((self.output / path).exists())
         spec["resolved"] = "file:../x"
-        lock.write_text(json.dumps({"packages":{"node_modules/x":spec}}))
+        lock.write_text(json.dumps({"lockfileVersion":3,"packages":{"node_modules/x":spec}}))
         with self.assertRaisesRegex(Stop, "unsupported_lockfile"):
             Builder.npm_cache(lock, home, self.output)
 
@@ -367,7 +367,7 @@ class SourceTests(unittest.TestCase):
                     "integrity": "sha512-" + base64.b64encode(checksum).decode()}
             packages[f"node_modules/{name}"] = packages[f"node_modules/z/node_modules/{name}"] = spec
         lock = self.root / "package-lock.json"
-        lock.write_text(json.dumps({"packages": packages}))
+        lock.write_text(json.dumps({"lockfileVersion": 3, "packages": packages}))
         with patch.object(Builder, "copy_cache", wraps=Builder.copy_cache) as copy, \
                 patch.object(base64, "b64decode", wraps=base64.b64decode) as decode:
             Builder.npm_cache(lock, home, self.output)
@@ -408,11 +408,11 @@ class SourceTests(unittest.TestCase):
         spec = {"resolved": "https://registry.npmjs.org/x/-/x.tgz",
                 "integrity": "sha512-" + base64.b64encode(hashlib.sha512(b"pinned").digest()).decode()}
         lock = self.root / "package-lock.json"
-        lock.write_text(json.dumps({"packages": {"": {}, "node_modules/x/node_modules/@scope/y": spec}}))
+        lock.write_text(json.dumps({"lockfileVersion": 3, "packages": {"": {}, "node_modules/x/node_modules/@scope/y": spec}}))
         Builder.npm_cache(lock, self.root, self.output)
         for key in ("../../profile/x", "/tmp/x", "node_modules/../../x", "node_modules/x/..", "src/x",
                     "node_modules/", "node_modules/.", "node_modules//x", "node_modules/./x"): 
-            lock.write_text(json.dumps({"packages": {"node_modules/x": spec, key: spec}}))
+            lock.write_text(json.dumps({"lockfileVersion": 3, "packages": {"node_modules/x": spec, key: spec}}))
             with self.subTest(key=key), self.assertRaisesRegex(Stop, "unsupported_lockfile"):
                 Builder.npm_cache(lock, self.root, self.output)
 
@@ -421,7 +421,7 @@ class SourceTests(unittest.TestCase):
                 "integrity": "sha512-" + base64.b64encode(hashlib.sha512(b"pinned").digest()).decode(),
                 "link": True}
         lock = self.root / "package-lock.json"
-        lock.write_text(json.dumps({"packages": {"node_modules/x": spec}}))
+        lock.write_text(json.dumps({"lockfileVersion": 3, "packages": {"node_modules/x": spec}}))
         with self.assertRaisesRegex(Stop, "unsupported_lockfile"):
             Builder.npm_cache(lock, self.root, self.output)
 
@@ -434,6 +434,12 @@ class SourceTests(unittest.TestCase):
             lock.write_text(json.dumps({"lockfileVersion": version, "packages": {}}))
             with self.subTest(version=version), self.assertRaisesRegex(Stop, "unsupported_lockfile"):
                 Builder.npm_cache(lock, self.root, self.output)
+
+    def test_an_npm_lockfile_without_a_version_is_refused(self):
+        lock = self.root / "package-lock.json"
+        lock.write_text(json.dumps({"packages": {}, "dependencies": {"x": {"version": "1.0.0"}}}))
+        with self.assertRaisesRegex(Stop, "unsupported_lockfile"):
+            Builder.npm_cache(lock, self.root, self.output)
 
     def test_an_npm_lockfile_that_exceeds_the_json_recursion_limit_is_refused(self):
         lock = self.root / "package-lock.json"
@@ -462,7 +468,7 @@ class SourceTests(unittest.TestCase):
                                                  'version = 4\n[package]\nname = "x"\n',
                                                  'version = 4\npackage = ["x"]\n')]
         for file, body in cases:
-            lock.write_text('{"packages":{}}')
+            lock.write_text('{"lockfileVersion":3,"packages":{}}')
             file.write_text(body)
             with self.subTest(file=file.name, body=body), patch.object(Builder, "run"), \
                     self.assertRaisesRegex(Stop, "unsupported_lockfile"):
@@ -478,7 +484,7 @@ class SourceTests(unittest.TestCase):
         spec = {"resolved": "https://registry.npmjs.org/x/-/x.tgz",
                 "integrity": "sha512-" + base64.b64encode(checksum).decode()}
         lock.parent.mkdir()
-        lock.write_text(json.dumps({"packages": {"node_modules/x": spec}}))
+        lock.write_text(json.dumps({"lockfileVersion": 3, "packages": {"node_modules/x": spec}}))
         with patch.object(Builder, "run"), \
                 patch("shutil.copyfile", side_effect=PermissionError("root only")) as copy, \
                 self.assertRaisesRegex(Stop, "unsafe_dependency_cache"):
@@ -495,7 +501,7 @@ class SourceTests(unittest.TestCase):
         spec = {"resolved": "https://registry.npmjs.org/x/-/x.tgz",
                 "integrity": "sha512-" + base64.b64encode(checksum).decode()}
         lock.parent.mkdir()
-        lock.write_text(json.dumps({"packages": {"node_modules/x": spec}}))
+        lock.write_text(json.dumps({"lockfileVersion": 3, "packages": {"node_modules/x": spec}}))
         with patch.object(Builder, "run"), \
                 patch("shutil.copyfile", side_effect=OSError(28, "No space left on device")) as copy, \
                 self.assertRaisesRegex(Stop, "source_build_failed"):

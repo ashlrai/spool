@@ -193,7 +193,7 @@ class SourceBuild:
         except RecursionError as error:
             raise SourceError("unsupported_lockfile") from error
         packages = data["packages"]
-        cls.check(data.get("lockfileVersion", 3) in (2, 3) and len(packages) < 4096, "unsupported_lockfile")
+        cls.check(data.get("lockfileVersion") in (2, 3) and len(packages) < 4096, "unsupported_lockfile")
         decoded, copied = set(), set()
         for key, package in packages.items():
             if not key:
