@@ -1466,6 +1466,37 @@ sys.stdin.read()"""
         self.assertEqual(row["ids"], [["oMLX", "z"], ["oMLX", "a"]])
         self.assertEqual(row["used_at"], 7200)
 
+    @unittest.skipUnless(POSIX, "links")
+    def test_an_omlx_link_is_resolved_when_it_is_looked_up(self):
+        import sqlite3
+        base = self.home / ".omlx"
+        models = base / "models"
+        for name in ("b", "c"):
+            self.file(models / name / "model.safetensors")
+        link = models / "a"
+        link.symlink_to(models / "b", target_is_directory=True)
+        with contextlib.closing(sqlite3.connect(base / "usage.sqlite3")) as db:
+            db.execute("create table model_usage_hourly (timestamp_hour integer, model_id text)")
+            db.execute("insert into model_usage_hourly values (7200, 'a')")
+            db.commit()
+        realpath = os.path.realpath
+        changed = False
+
+        def resolving(path):
+            nonlocal changed
+            resolved = realpath(path)
+            if path == str(link) and not changed:
+                changed = True
+                link.unlink()
+                link.symlink_to(models / "c", target_is_directory=True)
+            return resolved
+
+        with patch.object(storage.os.path, "realpath", resolving):
+            rows = self.models()
+        self.assertEqual(rows["b"]["ids"], [["oMLX", "b"]])
+        self.assertEqual(rows["c"]["ids"], [["oMLX", "c"], ["oMLX", "a"]])
+        self.assertEqual(rows["c"]["used_at"], 7200)
+
     def test_an_omlx_model_folder_named_with_a_tilde_is_read(self):
         base = self.home / ".omlx"
         self.file(self.home / "kept/own/model.safetensors")
