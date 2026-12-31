@@ -3767,6 +3767,19 @@ fn add_job_within(
     q.invoke(&["add", &format!("{id}/m.json"), "--id", id], 0);
 }
 
+/// What `spool` says of the whole factory.
+fn factory(q: &Queue, args: &[&str]) -> Value {
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(q.root())
+        .env("HOME", q.root())
+        .args(["--pool", "fleet.json"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{args:?} {out:?}");
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
 fn job_ids(q: &Queue) -> Vec<String> {
     q.all()
         .as_array()
@@ -3803,15 +3816,27 @@ fn an_oversized_job_splits_and_keeps_the_original_checks() {
     );
     // Two calls were made, wherever they are counted.
     assert_eq!(q.json(&["status"])["units"], 2);
-    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
-        .current_dir(q.root())
-        .args(["--pool", "fleet.json", "analytics"])
-        .output()
-        .unwrap();
-    let seen: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let seen = factory(&q, &["analytics"]);
     assert_eq!(seen["coverage"]["unreadable"], 0, "{seen}");
     // The last job asked nobody, its checks passed.
     assert_eq!(seen["coverage"]["records"], 3, "{seen}");
+    // It is one job and one change, and only its cost is that of the smaller ones.
+    let workload = &seen["workload"];
+    let counted = ["runs", "writer_runs", "verified", "checks", "calls"].map(|key| &workload[key]);
+    assert_eq!(json!(counted), json!([1, 1, 1, 1, 2]), "{workload}");
+    assert_eq!(seen["workers"]["a"]["verified"], 1, "{seen}");
+    assert_eq!(seen["spend"]["total"]["finished"], 1, "{seen}");
+    assert_eq!(seen["spend"]["total"]["added_lines"], 2, "{seen}");
+    // So it is where the jobs of the queue are counted, and in the picture.
+    let one = json!({"verified":1});
+    let status = factory(&q, &["status"])["queue"].take();
+    assert_eq!((&status["counts"], &status["all_counts"]), (&one, &one));
+    assert_eq!(q.json(&["status"])["counts"], one);
+    assert_eq!(q.json(&["status", "--all"])["counts"], one);
+    let runs = factory(&q, &["activity", "--all"])["runs"].take();
+    let runs = runs.as_array().unwrap().iter();
+    let whole = runs.filter(|run| run["piece_of"].is_null());
+    assert_eq!(whole.count(), 1);
     let calls = q.calls();
     assert_eq!(calls.lines().count(), 2, "{calls}");
     let again = q.json(&["work"]);
@@ -4213,15 +4238,7 @@ fn a_smaller_job_neither_lands_nor_counts_without_the_whole() {
     assert_eq!(landed["landed"], json!([]), "{landed}");
     let why = landed["left_out"][0]["reason"].as_str().unwrap();
     assert!(why.ends_with("Land wide"), "{why}");
-    let map = || {
-        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
-            .current_dir(q.root())
-            .args(["--pool", "fleet.json", "map"])
-            .output()
-            .unwrap();
-        let map: Value = serde_json::from_slice(&out.stdout).unwrap();
-        map["numbers"]["day"].clone()
-    };
+    let map = || factory(&q, &["map"])["numbers"]["day"].take();
     // The last one asked again, with all files, and that did not help.
     let day = map();
     assert_eq!(
@@ -4230,6 +4247,15 @@ fn a_smaller_job_neither_lands_nor_counts_without_the_whole() {
         "{day}"
     );
     assert!(day["good"].is_null() || day["good"] == 0, "{day}");
+    // Two of the smaller ones passed, and still no job did.
+    let seen = factory(&q, &["analytics"]);
+    let workload = &seen["workload"];
+    let counted = ["calls", "runs", "verified"].map(|key| &workload[key]);
+    assert_eq!(json!(counted), json!([3, 1, 0]), "{workload}");
+    assert!(seen["spend"]["total"]["finished"].is_null(), "{seen}");
+    let status = factory(&q, &["status"])["queue"].take();
+    assert_eq!(status["counts"], json!({"failed":1}), "{status}");
+    assert!(status["last_verified_at"].is_null(), "{status}");
     // What is known of an agent comes from checks that say something.
     let known = fs::read_to_string(q.root().join(".spool/queue/results.jsonl")).unwrap();
     assert!(known.contains(r#""passed":false"#), "{known}");
@@ -4685,6 +4711,10 @@ fn a_change_sent_back_is_made_again_from_the_same_files() {
     q.json(&["work"]);
     // It got the same change again, and that is not what was asked for.
     q.status("repair-c", "failed", 1);
+    let checked = q.events("repair-c").into_iter();
+    let checked = checked.filter(|e| e["event"] == "check");
+    let said: Vec<_> = checked.map(|e| e["detail"]["sent_back"].clone()).collect();
+    assert_eq!(said, [json!(true)]);
     assert!(q.goals()[2].2.contains("+fixed\n+alias\n"));
 }
 

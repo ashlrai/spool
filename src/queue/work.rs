@@ -235,6 +235,7 @@ impl Task {
             ensure!(hash(&revision)? == *expected, "changed revision");
             mission.revision = Some(revision);
         }
+        mission.piece_of = entry.piece_of().map(str::to_owned);
         mission.source.at.clone_from(&entry.identity.origin);
         if let Some((dir, _)) = &mut mission.source.at
             && !dir.is_dir()

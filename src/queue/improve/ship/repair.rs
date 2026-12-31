@@ -587,6 +587,7 @@ pub(in crate::queue::improve) fn advance_repair(p: &mut Round<'_>, held: bool) -
         requires: vec![],
         allow_resources: vec![],
         public: false,
+        piece_of: None,
         last_time: String::new(),
         limits: Map::new(),
         revision: None,

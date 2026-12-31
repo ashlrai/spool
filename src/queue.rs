@@ -352,6 +352,12 @@ impl Entry {
         Some(&self.identity.piece.as_ref()?.of)
     }
 
+    /// Whether it is a smaller piece that has ended. One that is open is work like any other,
+    /// and after that only the whole job counts.
+    fn over_as_a_piece(&self) -> bool {
+        self.piece_of().is_some() && self.status.finished()
+    }
+
     /// Whether its check says something about its change.
     fn proves(&self) -> bool {
         self.identity.piece.as_ref().is_none_or(|piece| piece.last)
@@ -1190,10 +1196,13 @@ impl Queue<'_> {
         let mut counts = Map::new();
         let mut jobs = Vec::new();
         let mut units = 0u64;
-        for view in spread(&entries, |e| self.bare_view(e, &ledger, active)) {
+        let views = spread(&entries, |e| self.bare_view(e, &ledger, active));
+        for (e, view) in entries.iter().zip(views) {
             let view = view?;
             let key = view["status"].as_str().context("invalid receipt status")?;
-            *counts.entry(key.into()).or_default() += 1;
+            if !e.over_as_a_piece() {
+                *counts.entry(key.into()).or_default() += 1;
+            }
             units = units
                 .checked_add(view["units"].as_u64().context("invalid units")?)
                 .context("unit overflow")?;
@@ -1784,11 +1793,12 @@ impl Queue<'_> {
             let dir = run_dir(self.state, &e.run)?;
             let _lock = lock(&dir.join("lock"))?;
             let mut rec = self.record(&e).context("run changed")?;
-            e.update_route(&rec);
-            e.units = rec.units;
             if rec.open() {
                 rec.abandon(self.state, &dir)?;
             }
+            // Only now it says what a call took that broke off.
+            e.update_route(&rec);
+            e.units = rec.units;
         }
         e.set(Status::Cancelled, why);
         self.save_receipt(old, &e)?;
@@ -2018,7 +2028,11 @@ pub(crate) fn activity(
         older = too_many;
     }
     for (pool, sums) in &known.rest {
-        for (status, n) in sums.statuses.iter().filter(|(_, n)| **n > 0) {
+        let whole = sums.statuses.iter().map(|(status, n)| {
+            let pieces = sums.pieces.get(status).copied().unwrap_or(0);
+            (status, n.saturating_sub(pieces))
+        });
+        for (status, n) in whole.filter(|(_, n)| *n > 0) {
             *all_counts.entry(status.clone()).or_default() += n;
             if pool == pool_hash {
                 *counts.entry(status.clone()).or_default() += n;
@@ -2051,14 +2065,19 @@ pub(crate) fn activity(
             last_finished = last_finished.max(Some(e.updated_at));
         }
         let status = row["status"].as_str().context("invalid receipt status")?;
-        *all_counts.entry(status.into()).or_default() += 1;
+        let counts_too = !e.over_as_a_piece();
+        if counts_too {
+            *all_counts.entry(status.into()).or_default() += 1;
+        }
         // The next shift takes the others along to its pool.
         if e.identity.pool_sha256 == pool_hash || e.open() && !e.pinned() {
-            *counts.entry(status.into()).or_default() += 1;
+            if counts_too {
+                *counts.entry(status.into()).or_default() += 1;
+            }
             units = units
                 .checked_add(row["units"].as_u64().context("invalid units")?)
                 .context("unit overflow")?;
-            if status == "verified" {
+            if status == "verified" && counts_too {
                 last_verified = last_verified.max(Some(e.updated_at));
             }
         } else if e.open() {

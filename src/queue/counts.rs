@@ -40,11 +40,18 @@ pub(super) struct Counts {
     asking: Vec<(u64, String)>,
     /// Their runs can know more than their receipts.
     abandoned: Vec<String>,
+    /// How many of these are smaller pieces of a job that was split. An older Spool does not
+    /// say it, and then all are counted anew.
+    #[serde(default)]
+    pieces: Option<Map<usize>>,
 }
 
 #[derive(Default, Deserialize, Serialize)]
 pub(super) struct Sums {
     pub(super) statuses: Map<usize>,
+    /// How many of these are smaller pieces of another job, which stands for them.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub(super) pieces: Map<usize>,
     pub(super) units: u64,
     pub(super) last_verified: Option<u64>,
     /// The jobs that ended last, for a phone. They can be fewer than it lists, as after an
@@ -81,6 +88,8 @@ struct Recent {
     submitted: u64,
     status: Status,
     units: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    piece: bool,
 }
 
 impl Recent {
@@ -92,6 +101,7 @@ impl Recent {
             submitted: e.submitted_ns,
             status: e.status,
             units: e.units,
+            piece: e.piece_of().is_some(),
         }
     }
 }
@@ -116,6 +126,20 @@ fn subtract(statuses: &mut Map<usize>, units: &mut u64, e: &Entry) -> Option<()>
     Some(())
 }
 
+/// The same for how many of them are pieces, by `add` one more or one less.
+fn piece(pieces: &mut Map<usize>, e: &Entry, add: bool) -> Option<()> {
+    if e.piece_of().is_none() {
+        return Some(());
+    }
+    let key = name(e.status).ok()?;
+    let n = pieces.entry(key.clone()).or_default();
+    *n = if add { *n + 1 } else { n.checked_sub(1)? };
+    if *n == 0 {
+        pieces.remove(&key);
+    }
+    Some(())
+}
+
 impl Sums {
     fn total(&self) -> usize {
         self.statuses.values().sum()
@@ -137,7 +161,8 @@ impl Sums {
         }
         *self.statuses.entry(name(e.status)?).or_default() += 1;
         self.units = self.units.checked_add(e.units).context("unit overflow")?;
-        if e.status == Status::Verified {
+        piece(&mut self.pieces, e, true);
+        if e.status == Status::Verified && e.piece_of().is_none() {
             self.last_verified = self.last_verified.max(Some(e.updated_at));
         }
         Ok(())
@@ -146,6 +171,7 @@ impl Sums {
     /// None if it was never added.
     fn take(&mut self, e: &Entry) -> Option<()> {
         self.last.remove(&ended(e));
+        piece(&mut self.pieces, e, false)?;
         subtract(&mut self.statuses, &mut self.units, e)
     }
 }
@@ -162,6 +188,7 @@ impl Counts {
             last_finished: None,
             asking: Vec::new(),
             abandoned: Vec::new(),
+            pieces: Some(Map::new()),
         }
     }
 
@@ -181,6 +208,7 @@ impl Counts {
         }
         *self.statuses.entry(name(e.status)?).or_default() += 1;
         self.units = self.units.checked_add(e.units).context("unit overflow")?;
+        piece(self.pieces.get_or_insert_default(), e, true);
         self.latest.push(Recent::of(e));
         self.latest.sort_by(|a, b| {
             let key = |r: &Recent| (r.at, Reverse(r.priority), r.submitted);
@@ -209,6 +237,7 @@ impl Counts {
             self.pools.remove(&e.identity.pool_sha256);
         }
         subtract(&mut self.statuses, &mut self.units, e)?;
+        piece(self.pieces.as_mut()?, e, false)?;
         self.asking.retain(|(_, id)| id != &e.id);
         self.abandoned.retain(|id| id != &e.id);
         Some(())
@@ -216,19 +245,28 @@ impl Counts {
 
     pub(super) fn add_omitted(&self, counts: &mut Map<usize>, units: &mut u64) -> Result<usize> {
         let mut statuses = self.statuses.clone();
+        let mut pieces = self.pieces.clone().context("missing pieces")?;
         let mut left = self.units;
-        for row in &self.latest {
-            let total = statuses
-                .get_mut(&name(row.status)?)
-                .context("invalid queue counts")?;
+        let less = |from: &mut Map<usize>, status: &String| {
+            let total = from.get_mut(status).context("invalid queue counts")?;
             *total = total.checked_sub(1).context("invalid queue counts")?;
+            anyhow::Ok(())
+        };
+        for row in &self.latest {
+            let status = name(row.status)?;
+            less(&mut statuses, &status)?;
+            if row.piece {
+                less(&mut pieces, &status)?;
+            }
             left = left.checked_sub(row.units).context("invalid queue units")?;
         }
         let mut older = 0;
         for (key, n) in statuses {
-            if n != 0 {
-                *counts.entry(key).or_default() += n;
-                older += n;
+            older += n;
+            let pieces = pieces.get(&key).copied().unwrap_or(0);
+            let whole = n.checked_sub(pieces).context("invalid queue counts")?;
+            if whole != 0 {
+                *counts.entry(key).or_default() += whole;
             }
         }
         *units = units.checked_add(left).context("unit overflow")?;

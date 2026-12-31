@@ -1029,6 +1029,26 @@ fn what_a_waiting_job_took_is_in_the_cost_of_those_that_passed() {
 }
 
 #[test]
+fn a_call_that_nobody_ended_is_one_without_a_price_once_its_job_is_over() {
+    let p = Fleet::new();
+    let sent = paid("one", p.now, json!({}), ("reply", json!({})), None);
+    let mut open = sent.clone();
+    open["events"].as_array_mut().unwrap().truncate(3);
+    let total = |status: &str| {
+        let mut run = open.clone();
+        run["status"] = json!(status);
+        p.save("one", &run);
+        p.analytics(&[])["spend"].take()
+    };
+    // While it works nobody knows yet, and an older Spool gave it up without a word.
+    assert!(total("running")["total"]["unpriced_calls"].is_null());
+    let spend = total("abandoned");
+    assert_eq!(spend["total"]["unpriced_calls"], 1, "{spend}");
+    assert_eq!(spend["outcomes"]["no_answer"]["calls"], 1, "{spend}");
+    assert_eq!(spend["summary"], "Without a price: 1 of 1 calls.");
+}
+
+#[test]
 fn a_change_costs_its_tries_from_before_the_report_too() {
     let p = Fleet::new();
     let told = json!({"used":[{"model":"claude-haiku-4-5","input":M}]});

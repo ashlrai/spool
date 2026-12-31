@@ -671,7 +671,8 @@ impl<'a> World<'a> {
         for (e, state) in &jobs {
             let ended = matches!(state.as_str(), "verified" | "already_passing" | "failed");
             let age = self.at.saturating_sub(e.updated_at);
-            if !ended || age >= 7 * DAY {
+            // One that was given up brought nothing and still took what it took.
+            if !e.status.finished() || age >= 7 * DAY {
                 continue;
             }
             let mut add = |ids: &[String], change: &dyn Fn(&mut Sum)| {
@@ -688,7 +689,7 @@ impl<'a> World<'a> {
             let own = |way: &&String| way.split(' ').next() == Some(who);
             let way = e.spent.keys().find(own).map_or(who, String::as_str);
             // What came of a split job is counted once, for the whole. Its pieces have the calls.
-            let whole = e.piece_of().is_none();
+            let whole = ended && e.piece_of().is_none();
             add(&self.behind(way), &|sum| {
                 sum.uncounted += u64::from(e.units > 0 && e.spent.is_empty());
                 if !whole {

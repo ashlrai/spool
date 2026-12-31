@@ -1,6 +1,6 @@
 //! What the work cost: tokens, and dollars at the makers' public prices. Work that
 //! a plan includes, credits and money paid with a key each have a sum of their own.
-use super::{Call, DAY, row};
+use super::{Call, DAY, Detail, Whole, row};
 use crate::{
     credit,
     models::name::{key, noted},
@@ -23,6 +23,15 @@ fn add(to: &mut Sums, from: &Sums) {
     for (name, n) in from {
         *to.entry(name).or_default() += n;
     }
+}
+
+/// One change that passed, and its lines where the record says them.
+fn finished(added: Option<u64>, removed: Option<u64>) -> Sums {
+    let mut sums = Sums::from([("finished", 1)]);
+    sums.extend(added.map(|n| ("added_lines", n)));
+    sums.extend(added.map(|_| ("counted", 1)));
+    sums.extend(removed.map(|n| ("removed_lines", n)));
+    sums
 }
 
 /// How a call ends that brought nothing.
@@ -107,6 +116,8 @@ pub(super) struct Spend {
     /// the kind of job, and each of them.
     known: Map<Sums>,
     runs: HashMap<String, Sums>,
+    /// What the pieces of each split job took, of which kind it is, and whether all is known.
+    split: Map<(Option<String>, Sums, bool)>,
 }
 
 impl Spend {
@@ -120,6 +131,16 @@ impl Spend {
         let (mut all, gap) = self.count(calls, lead, full);
         let (before, unknown) = Self::default().count(earlier, lead, full);
         add(&mut all, &before);
+        if let Some(whole) = call.piece_of.clone().filter(|_| !lead) {
+            let (family, sums, known) = self.split.entry(whole).or_insert_with(|| {
+                let kind = call.family.clone();
+                (kind, Sums::new(), true)
+            });
+            family.clone_from(&call.family);
+            add(sums, &all);
+            *known &= !gap && !unknown;
+            return;
+        }
         if !gap
             && !lead
             && !unknown
@@ -136,12 +157,17 @@ impl Spend {
     fn count(&mut self, calls: &[Call], lead: bool, full: &mut bool) -> (Sums, bool) {
         let (mut all, mut gap) = (Sums::new(), false);
         for call in calls {
-            // It still works, so nobody knows yet.
-            let Some(end) = &call.ended else {
-                gap = true;
-                continue;
+            let lost = Detail::default();
+            let (event, end) = match &call.ended {
+                Some(end) => (end.event.as_str(), &end.detail),
+                None if call.gone => ("unknown", &lost),
+                // It still works, so nobody knows yet.
+                None => {
+                    gap = true;
+                    continue;
+                }
             };
-            let outcome = match end.event.as_str() {
+            let outcome = match event {
                 _ if call.verified => "passed",
                 _ if call.check.is_some() => "failed_check",
                 "reply" => "answered",
@@ -150,14 +176,11 @@ impl Spend {
                 "asked" => "asked",
                 _ => "no_answer",
             };
-            let refused = credit::refused(&end.event, end.detail.stage.as_deref());
-            let end = &end.detail;
+            let refused = credit::refused(event, end.stage.as_deref());
             let mut base = Sums::from([("calls", 1)]);
-            if let Some(check) = call.check.as_ref().filter(|_| call.verified && !lead) {
-                base.insert("finished", 1);
-                base.extend(check.added.map(|n| ("added_lines", n)));
-                base.extend(check.added.map(|_| ("counted", 1)));
-                base.extend(check.removed.map(|n| ("removed_lines", n)));
+            let counts = call.verified && !lead && call.piece_of.is_none();
+            if let Some(check) = call.check.as_ref().filter(|_| counts) {
+                add(&mut base, &finished(check.added, check.removed));
                 // An older record does not say it.
                 gap |= check.added.is_none();
             }
@@ -303,7 +326,34 @@ impl Spend {
         summary.join(" ")
     }
 
-    pub(super) fn report(mut self, state: &Path, all: bool) -> Value {
+    /// Counts each split job as the one change that it is, once all its pieces are in.
+    fn join(&mut self, wholes: &Map<Whole>) {
+        for (id, (family, mut sums, known)) in std::mem::take(&mut self.split) {
+            let whole = wholes.get(&id);
+            let mut known = known;
+            if let Some(whole) = whole {
+                let mut change = finished(whole.added, whole.removed);
+                add(&mut sums, &change);
+                known &= whole.added.is_some();
+                // Without a price of all its pieces it would make the others look cheaper.
+                if sums.contains_key("unpriced_calls") {
+                    change.insert("unpriced_finished", 1);
+                }
+                let jobs = family.as_ref().and_then(|kind| self.jobs.get_mut(kind));
+                let day = self.days.entry(whole.at / DAY * DAY).or_default();
+                let rows = jobs.into_iter().chain(self.outcomes.get_mut("passed"));
+                rows.chain([day, &mut self.total])
+                    .for_each(|row| add(row, &change));
+            }
+            if known && let Some(family) = family {
+                add(self.known.entry(family).or_default(), &sums);
+                self.runs.insert(format!("q-{id}"), sums);
+            }
+        }
+    }
+
+    pub(super) fn report(mut self, state: &Path, wholes: &Map<Whole>, all: bool) -> Value {
+        self.join(wholes);
         let summary = self.summary();
         let tables = [&mut self.accounts, &mut self.jobs, &mut self.outcomes];
         let rows = tables.into_iter().flat_map(|table| table.values_mut());

@@ -57,6 +57,11 @@ pub fn text(result: &Value) -> String {
     }
 }
 
+/// The same with every row of its tables, for somebody who asked for all of them.
+pub(crate) fn all(result: &Value) -> String {
+    laid(result, width(), usize::MAX)
+}
+
 /// A character that steers a terminal, or shows text in another order than it
 /// has. Either can hide what a person is asked to judge.
 pub fn hides(c: char) -> bool {
@@ -101,10 +106,53 @@ pub fn wrap(text: &str) -> String {
     wrapped(text, width())
 }
 
-/// Letters that take room. A color is an escape sequence that ends in m.
+/// How many places of a terminal a letter takes. Chinese, Japanese and Korean ones and most
+/// pictures take two, and a mark that stands on another letter none.
+pub(crate) fn places(c: char) -> usize {
+    match u32::from(c) {
+        0x300..=0x36f | 0x200b..=0x200f | 0x20d0..=0x20ff | 0xfe00..=0xfe0f => 0,
+        0x1100..=0x115f
+        | 0x2e80..=0x303e
+        | 0x3041..=0xa4cf
+        | 0xac00..=0xd7a3
+        | 0xf900..=0xfaff
+        | 0xfe30..=0xfe6f
+        | 0xff00..=0xff60
+        | 0xffe0..=0xffe6
+        | 0x1f300..=0x1f64f
+        | 0x1f680..=0x1f6ff
+        | 0x1f900..=0x1f9ff
+        | 0x20000..=0x3fffd => 2,
+        _ => 1,
+    }
+}
+
+/// The places that a text takes. A color is an escape sequence that ends in m.
 pub fn seen(s: &str) -> usize {
     let colors = s.split('\x1b').skip(1);
-    s.chars().count() - colors.map(|s| 2 + s.find('m').unwrap_or(0)).sum::<usize>()
+    let all: usize = s.chars().map(places).sum();
+    all - colors.map(|s| 2 + s.find('m').unwrap_or(0)).sum::<usize>()
+}
+
+/// A cell of a table, filled up to its width.
+pub(crate) fn fill(text: &str, width: usize) -> String {
+    text.to_owned() + &" ".repeat(width.saturating_sub(seen(text)))
+}
+
+/// The beginning of a text that is too long for so many places, and a sign for the rest.
+pub(crate) fn cut(text: &str, most: usize, rest: char) -> String {
+    if seen(text) <= most {
+        return text.into();
+    }
+    let mut left = most.saturating_sub(1);
+    let fits = |c: &char| match left.checked_sub(places(*c)) {
+        Some(less) => {
+            left = less;
+            true
+        }
+        None => false,
+    };
+    text.chars().take_while(fits).chain([rest]).collect()
 }
 
 pub fn wrapped(text: &str, width: usize) -> String {
@@ -161,8 +209,13 @@ fn broken(text: &str, width: usize, column: impl Fn(&str) -> Option<usize>) -> S
 }
 
 fn page(result: &Value, width: usize) -> String {
+    laid(result, width, ROWS)
+}
+
+fn laid(result: &Value, width: usize, rows: usize) -> String {
     let mut page = Page {
         width,
+        rows,
         ..Page::default()
     };
     page.lay(result, 0);
@@ -434,6 +487,8 @@ fn short(value: &Value, unit: Option<Unit>) -> Option<String> {
 struct Page {
     out: String,
     width: usize,
+    /// So many rows a table has at most.
+    rows: usize,
     left_out: usize,
 }
 
@@ -470,13 +525,13 @@ impl Page {
                 None => parts.push((name, value)),
             }
         }
-        let wide = facts.iter().map(|(name, _)| name.chars().count()).max();
+        let wide = facts.iter().map(|(name, _)| seen(name)).max();
         let wide = wide.unwrap_or(0);
         for (name, value) in facts {
             // These two are commands to copy. A value can have two spaces of its own.
             let command = matches!(name.as_str(), "Next" | "Verify");
             let column = (!command).then_some(wide + 2);
-            let fact = format!("{name:wide$}  {value}");
+            let fact = format!("{}  {value}", fill(&name, wide));
             self.put(depth, |width| broken(&fact, width, |_| column));
         }
         let empty = parts.iter().filter(|(_, value)| nothing(value));
@@ -504,7 +559,7 @@ impl Page {
     /// As many columns as fit, in the order of their names. The first one says which row
     /// it is, so it is always there. What a cell cannot hold goes below its row.
     fn table(&mut self, rows: &[(&str, &Map<String, Value>)], depth: usize) {
-        let shown = &rows[..rows.len().min(ROWS)];
+        let shown = &rows[..rows.len().min(self.rows)];
         let mut keys: Vec<_> = shown.iter().flat_map(|row| fields(row.1)).collect();
         keys.sort_by_key(|(key, _)| (rank(key), *key));
         keys.dedup_by_key(|(key, _)| *key);
@@ -527,7 +582,7 @@ impl Page {
                 let cell = value.map_or(Some(String::new()), |(_, v)| {
                     waits(row, key, v).or_else(|| short(v, unit))
                 });
-                let cell = cell.filter(|cell| cell.chars().count() <= CELL);
+                let cell = cell.filter(|cell| seen(cell) <= CELL);
                 if cell.is_none() {
                     below.insert(key.clone(), row[key].clone());
                 }
@@ -538,7 +593,7 @@ impl Page {
         columns.retain(|column| column[1..].iter().any(|cell| !cell.is_empty()));
         let mut room = self.width.saturating_sub(2 * depth);
         let widest = |column: &[String]| {
-            let cells = column.iter().map(|cell| cell.chars().count());
+            let cells = column.iter().map(|cell| seen(cell));
             cells.max().unwrap_or(0)
         };
         let most = room.saturating_sub(2);
@@ -547,10 +602,7 @@ impl Page {
             let next = columns.get(1).map_or(0, |next| widest(next) + 2);
             let most = if next <= most / 2 { most - next } else { most };
             for cell in &mut columns[0] {
-                if cell.chars().count() > most {
-                    let start = cell.chars().take(most.saturating_sub(1));
-                    *cell = start.chain(['…']).collect();
-                }
+                *cell = cut(cell, most, '…');
             }
         }
         let all = columns.len();
@@ -564,9 +616,7 @@ impl Page {
             .collect();
         self.left_out += all - columns.len();
         let line = |n: usize| {
-            let cells = columns
-                .iter()
-                .map(|(wide, column)| format!("{:wide$}", column[n]));
+            let cells = columns.iter().map(|(wide, column)| fill(&column[n], *wide));
             cells.collect::<Vec<_>>().join("  ").trim_end().to_owned()
         };
         self.line(depth, &line(0));
@@ -714,6 +764,10 @@ Jobs
         assert!(narrow.ends_with("1 more column with --json"), "{narrow}");
         let many = json!({"jobs": vec![json!({"id": "a"}); ROWS + 2]});
         assert!(page(&many, 80).ends_with("  a\n  and 2 more"));
+        assert_eq!(
+            laid(&many, 80, usize::MAX).matches("  a\n").count(),
+            ROWS + 1
+        );
     }
 
     #[test]
@@ -735,6 +789,27 @@ Jobs
         // Half of a command is another command.
         let narrow = page(&json!({"verify":["python3", "-c", "assert 1 == 1"]}), 24);
         assert_eq!(narrow, "Verify  python3 -c 'assert 1 == 1'");
+    }
+
+    #[test]
+    fn a_letter_that_takes_two_places_counts_as_two() {
+        for (text, long) in [
+            ("Ada", 3),
+            ("开发", 4),
+            ("Zoe\u{301}", 3),
+            ("\x1b[31mok\x1b[0m", 2),
+        ] {
+            assert_eq!(seen(text), long, "{text}");
+        }
+        assert_eq!(fill("开发", 6) + "|", "开发  |");
+        // Half of such a letter is none.
+        assert_eq!(cut("开发者", 4, '~'), "开~");
+        assert_eq!(cut("开发", 4, '~'), "开发");
+        let rows = json!({"jobs":[{"id":"开发","units":1},{"id":"abcd","units":2}]});
+        let shown = page(&rows, 80);
+        let at = |row: &str| seen(&row[..row.rfind(' ').unwrap()]);
+        let rows: Vec<_> = shown.lines().rev().take(2).map(at).collect();
+        assert_eq!(rows[0], rows[1], "{shown}");
     }
 
     #[test]
