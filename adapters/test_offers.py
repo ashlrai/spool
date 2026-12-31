@@ -539,6 +539,13 @@ class OfferReaderTests(unittest.TestCase):
                 ">6l lbb 4s", 0, 0, 0, 0, 1, 4, -5 * 3600, 0, 0, b"EST"))
             self.addCleanup(zoneinfo.reset_tzpath)
             zoneinfo.reset_tzpath(to=[str(inside), *zoneinfo.TZPATH])
+            try:
+                (inside / "Linked").symlink_to(outside / "Outside")
+            except (OSError, NotImplementedError):
+                pass
+            else:
+                with self.assertRaises(ValueError):
+                    D["parse"](dict(labels(), timezone="Linked"), START)
             with self.assertRaises(ValueError):
                 D["parse"](dict(labels(), timezone="../_/Outside"), START)
 

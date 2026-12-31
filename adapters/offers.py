@@ -9,6 +9,7 @@ import os
 import re
 import sys
 import time
+import zoneinfo
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
@@ -60,6 +61,12 @@ def _zone(name):
         require(part and not part.endswith(" "))
         require(not re.fullmatch(r"CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[0-9⁰¹²³]+", part, re.I))
     require("." not in name and "\\" not in name and ":" not in name)
+    for folder in map(Path, zoneinfo.TZPATH):
+        candidate = folder / name
+        if candidate.exists():
+            resolved = candidate.resolve()
+            require(resolved.is_file() and folder.resolve() in resolved.parents)
+            break
     return ZoneInfo(name)
 
 
