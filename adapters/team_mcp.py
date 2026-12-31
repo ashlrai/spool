@@ -358,7 +358,7 @@ class Native:
                 and self.pool.is_file() and not cancelled.is_set())
         env = {"SYSTEMROOT": os.environ["SYSTEMROOT"]} if os.name == "nt" else {}
         said = tempfile.TemporaryFile()
-        child = subprocess.Popen(argv, cwd=spool.parent, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=said)
+        child = None
         # Drain with a byte cap so a stalled CLI cannot block cancellation.
         output = []
 
@@ -377,6 +377,7 @@ class Native:
         thread = threading.Thread(target=exchange, daemon=True)
         end = time.monotonic() + TIMEOUT
         try:
+            child = subprocess.Popen(argv, cwd=spool.parent, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=said)
             thread.start()
             while thread.is_alive() and not cancelled.is_set():
                 if time.monotonic() >= end:
@@ -407,7 +408,7 @@ class Native:
             return page
         finally:
             said.close()
-            if child.poll() is None:
+            if child is not None and child.poll() is None:
                 child.kill()
                 child.wait(timeout=1)
 

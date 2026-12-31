@@ -639,6 +639,24 @@ print(json.dumps(packet))
         self.assertTrue(all(packet["result"]["isError"] for packet in replies))
         self.native.call.assert_not_called()
 
+    def test_native_closes_stderr_tempfile_when_popen_fails(self):
+        self.native = m.Native(SimpleNamespace(actor="alice", expect_pool=SCOPE, contribute=False,
+                                               spool=sys.executable, pool=str(Path(__file__).resolve())))
+        opened = []
+        real_temp = tempfile.TemporaryFile
+
+        def track_temp(*args, **kwargs):
+            handle = real_temp(*args, **kwargs)
+            opened.append(handle)
+            return handle
+
+        with patch.object(tempfile, "TemporaryFile", track_temp), \
+                patch.object(subprocess, "Popen", side_effect=OSError("boom")), \
+                self.assertRaises(OSError):
+            self.native.call("spool_docs", {}, threading.Event())
+        self.assertEqual(len(opened), 1)
+        self.assertTrue(opened[0].closed)
+
     def test_a_program_that_cannot_start_does_not_mean_a_missing_page(self):
         self.native = m.Native(SimpleNamespace(actor="alice", expect_pool=SCOPE, contribute=False,
                                                spool=sys.executable, pool=str(Path(__file__).resolve())))
