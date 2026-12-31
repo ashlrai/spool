@@ -996,6 +996,18 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual(checks, 2)
         client.request.assert_called_once()
 
+    def test_overlong_cloud_model_ids_skip_version_checks(self):
+        items = [{"id": f"composer-123.456.{index}"} for index in range(1000, 1100)]
+        longest = "composer-999.999.999"
+        items.append({"id": longest})
+        client = self.reply(200, items)
+        with patch("grok.re.fullmatch", wraps=grok.re.fullmatch) as match:
+            result = self.invoke(["cloud"])
+        self.assertEqual((result["state"], result["models"]), ("ok", [longest]))
+        checks = sum(call.args[0] == grok.MODEL for call in match.call_args_list)
+        self.assertEqual(checks, 1)
+        client.request.assert_called_once()
+
     def test_duplicate_cloud_models_are_matched_once(self):
         client = self.reply(200, [{"id": MODEL}] * 100)
         with patch("grok.re.fullmatch", wraps=grok.re.fullmatch) as match:
