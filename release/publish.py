@@ -136,13 +136,19 @@ def wait(what, look, minutes):
 
 def newest_build(tag, sha=None, legacy=False):
     exact = f"&head_sha={sha}" if sha else ""
-    rows = api(f"/actions/workflows/release.yml/runs?branch=main&event=workflow_dispatch{exact}&per_page=100")
+    route = f"/actions/workflows/release.yml/runs?branch=main&event=workflow_dispatch{exact}"
     titles = {f"Build {tag}"}
     if legacy:
         titles.add("Draft release")
-    return next((r for r in rows["workflow_runs"]
-                 if r["display_title"] in titles and re.fullmatch("[a-f0-9]{40}", r["head_sha"])
-                 and (not sha or r["head_sha"] == sha)), None)
+    # Look back through all 100 only if the newest five did not name this build.
+    for count in (5, 100):
+        rows = api(f"{route}&per_page={count}")["workflow_runs"]
+        found = next((r for r in rows
+                      if r["display_title"] in titles and re.fullmatch("[a-f0-9]{40}", r["head_sha"])
+                      and (not sha or r["head_sha"] == sha)), None)
+        if found or len(rows) < count:
+            return found
+    return None
 
 
 def red():

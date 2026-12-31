@@ -563,6 +563,25 @@ class PublishTests(unittest.TestCase):
             rows.insert(0, stopped)
             self.assertIsNone(publish.red())
 
+    def test_newest_build_reads_only_five_runs_unless_it_is_older(self):
+        other = dict(id=1, display_title="Build v0.1.0", head_sha=OLD)
+        wanted = dict(id=2, display_title="Build v0.1.1", head_sha=NEW)
+        rows = [other, wanted] + [other] * 98
+        read = []
+
+        def api(route):
+            runs = rows[:int(route.rsplit("=", 1)[1])]
+            read.append(len(runs))
+            return dict(workflow_runs=runs)
+
+        with patch.object(publish, "api", api):
+            self.assertEqual(publish.newest_build("v0.1.1"), wanted)
+            self.assertEqual(read, [5])
+            rows = [other] * 99 + [wanted]
+            self.assertEqual(publish.newest_build("v0.1.1"), wanted)
+            rows.insert(0, other)
+            self.assertIsNone(publish.newest_build("v0.1.1"))
+
     def test_checks_that_need_action_or_could_not_start_make_main_red(self):
         self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
         for conclusion in ("action_required", "startup_failure"):
