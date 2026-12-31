@@ -103,6 +103,10 @@ spool access --sign-in codex --host studio
 This needs macOS, or a Linux with `xdg-terminal-exec`. Elsewhere Spool says which command
 to run yourself.
 
+A second account of Codex, Claude Code or Grok on this computer has a settings folder of its
+own, and its worker names `CODEX_HOME`, `CLAUDE_CONFIG_DIR` or `GROK_HOME` in its `env`. Spool
+asks for each folder by itself. The name of that sign-in is then `grok:GROK_HOME`.
+
 Codex and Grok can also sign in from [your phone](phone.md). There **Sign in** opens no
 window. The entry shows a code from the tool and opens the page of the provider, and you enter
 the code there yourself. With `--code` the command does the same.
