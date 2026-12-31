@@ -5,8 +5,8 @@
     python3 -I fence.py --write FOLDER [--write FOLDER ...] --serve
 
 It can still read what you can read, and use the network. On Linux, /tmp,
-/run/user and the folders where Docker Desktop, LXD, Incus, libvirt and Podman
-listen are empty for it. The exit code is its own. Its output ends only when all that it started is gone, even
+/run/user and the folders where Docker Desktop, Rancher Desktop, LXD, Incus,
+libvirt and Podman listen are empty for it. The exit code is its own. Its output ends only when all that it started is gone, even
 after a kill.
 
 With --local it has no network. On this computer it reaches only the servers
@@ -227,10 +227,10 @@ def on_linux(folders, program, local=False):
     status, ours = os.pipe()
     os.set_inheritable(ours, True)
     aside(wait_for_the_rest, status, ours)
-    # Sockets of other programs are mostly in these. Docker Desktop has its own in
-    # the home folder. The whole folder goes, so that it also holds when that
-    # starts later.
-    docker = (os.path.realpath(os.path.expanduser("~/.docker/" + name)) for name in ("desktop", "run"))
+    # Sockets of other programs are mostly in these. Docker Desktop and Rancher
+    # Desktop have their own in the home folder. The whole folder goes, so that it
+    # also holds when that starts later.
+    docker = (os.path.realpath(os.path.expanduser(name)) for name in ("~/.docker/desktop", "~/.docker/run", "~/.rd"))
     # All of /run is empty without the network.
     hosts = (os.path.realpath(place) for place in HOSTS if not (local and place.startswith("/run/")))
     places = *docker, *hosts, "/tmp", "/run" if local else "/run/user"

@@ -276,7 +276,7 @@ class CommandTests(unittest.TestCase):
                 # A later place covers an earlier one.
                 self.assertEqual(" ".join(argv), (
                     "/usr/bin/bwrap --ro-bind / / --dev /dev --proc /proc"
-                    f" --tmpfs /me/.docker/desktop --tmpfs /me/.docker/run --tmpfs {hidden}"
+                    f" --tmpfs /me/.docker/desktop --tmpfs /me/.docker/run --tmpfs /me/.rd --tmpfs {hidden}"
                     f" {binds}"
                     " --unshare-ipc --unshare-pid --die-with-parent --new-session --cap-drop ALL"
                     f" --json-status-fd {ours} -- tool --flag"))
@@ -297,6 +297,16 @@ class CommandTests(unittest.TestCase):
         self.assertGreater(argv.index("/me/.docker/desktop"), bind)
         self.assertGreater(argv.index("/me/.docker/run"), bind)
         self.assertLess(argv.index("/tmp"), bind)
+
+    def test_bubblewrap_hides_rancher_desktop_in_the_home_folder(self):
+        with patch("shutil.which", return_value="/usr/bin/bwrap"), patch("os.path.realpath", side_effect=str), \
+                patch("os.path.isdir", side_effect={"/me/.rd"}.__contains__), patch("os.path.exists", return_value=False), \
+                patch.dict(os.environ, HOME="/me"), patch("fence.HOSTS", ()), patch("fence.aside") as aside:
+            argv = fence.on_linux({}, ["true"])
+        _, status, ours = aside.call_args[0]
+        os.close(status)
+        os.close(ours)
+        self.assertEqual([argv[at + 1] for at, word in enumerate(argv) if word == "--tmpfs"], ["/me/.rd"])
 
     def test_bubblewrap_hides_a_writable_socket_folder_itself(self):
         held = os.open(os.path.dirname(__file__), os.O_RDONLY)
