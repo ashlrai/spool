@@ -517,6 +517,8 @@ def read_codex(child, *, want_models=True):
                         require("error" not in item)
                         levels.append(item["reasoningEffort"])
                     if "max" not in levels:
+                        for tier in row.get("serviceTiers") or ():
+                            require("error" not in tier)
                         require(not default)  # Skipping it could hide a second default.
                         continue
                     effort = "max"
