@@ -109,6 +109,7 @@ spool contribute --stop
 ```
 
 One press on Stop in the app does the same. A job at work then ends without sending anything.
+So does one for a project or with an account that a new yes does not name.
 What is open on GitHub stays there.
 
 ## What the makers allow

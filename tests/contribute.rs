@@ -235,6 +235,9 @@ if "slots.py" in task["files"]:
     sys.exit(0)
 state = json.loads((root / "scenario").read_text())
 mode = state.get("mode")
+# What the person says while the agent works.
+for name, words in state.get("meanwhile", {}).items():
+    (root / ".spool" / name).write_text(json.dumps(words))
 project = json.loads(task["goal"].splitlines()[-1])
 if "maintainers_say" in project:
     with (root / "answers").open("a") as log:
@@ -1543,6 +1546,47 @@ fn a_yes_taken_back_while_the_agent_works_holds_for_that_job_too() {
     lab.round(json!({"issues":[1, 2]}));
     let sent = lab.published();
     assert!(body(&sent[0]).contains("Closes #1."), "{sent:?}");
+}
+
+#[test]
+fn what_the_person_says_while_the_agent_works_holds_for_that_job_too() {
+    let lab = Lab::open();
+    lab.yes(&["owner/project"]);
+    let file = lab.dir().join(".spool/leftovers.json");
+    let mut yes: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    yes["answers"] = json!(true);
+    let with = |what: &str, now: Value| {
+        let mut yes = yes.clone();
+        yes[what] = now;
+        json!({"leftovers.json":yes})
+    };
+    let no = json!({"owner/project":{"at":1,"url":"","why":"","then":"never"}});
+    for (case, meanwhile) in [
+        ("project", with("projects", json!(["other/place"]))),
+        ("account", with("accounts", json!(["another"]))),
+        ("no", json!({"contribute-no.json":no})),
+    ] {
+        fs::write(&file, yes.to_string()).unwrap();
+        let (jobs, answers) = (lab.records("workers").len(), lab.told().len());
+        lab.round(json!({"became":"OPEN","said":asks("Say more."),"meanwhile":meanwhile}));
+        assert_eq!(lab.told().len(), answers + 1, "{case}");
+        lab.silent(case);
+        fs::write(&file, yes.to_string()).unwrap();
+        _ = fs::remove_file(lab.dir().join(".spool/contribute-no.json"));
+        lab.later();
+        lab.round(json!({"became":"OPEN","issues":[2],"meanwhile":meanwhile}));
+        assert_eq!(lab.records("workers").len(), jobs + 1, "{case}");
+        assert_eq!(lab.published().len(), 1, "{case}");
+        _ = fs::remove_file(lab.dir().join(".spool/contribute-no.json"));
+        lab.later();
+    }
+    // It goes on without the numbers, because that is what the person wants now.
+    fs::write(&file, yes.to_string()).unwrap();
+    let meanwhile = with("no_numbers", json!(true));
+    lab.round(json!({"became":"OPEN","issues":[2],"meanwhile":meanwhile}));
+    let sent = lab.published();
+    assert_eq!(sent.len(), 2);
+    assert!(body(&sent[0]).contains("spool-numbers") && !body(&sent[1]).contains("spool-numbers"));
 }
 
 #[test]

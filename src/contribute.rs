@@ -1457,8 +1457,7 @@ struct Job<'a> {
 }
 
 impl Job<'_> {
-    fn full(&self, pulls: &[Pull]) -> bool {
-        let most = self.site.options.max_open_prs;
+    fn full(&self, pulls: &[Pull], most: usize) -> bool {
         full(pulls, self.login, most, self.gh.repo, self.ours)
     }
 
@@ -1493,10 +1492,19 @@ impl Job<'_> {
         if transport::interrupted() {
             return stopped();
         }
-        if site.options.standing && !weekly::on(site.state) {
+        // The person can have said something else meanwhile. What holds now counts.
+        let account = &pool.resources[worker].group;
+        let (mut most, mut no_numbers) = (site.options.max_open_prs, site.options.no_numbers);
+        if site.options.standing {
+            let Some(yes) = weekly::yes_to(site.state, self.gh.repo, account) else {
+                return stopped();
+            };
+            (most, no_numbers) = (yes.open, yes.no_numbers);
+        }
+        if weekly::away(site.state, self.gh.repo).is_some() {
             return stopped();
         }
-        if self.full(&pulls) {
+        if self.full(&pulls, most) {
             return Ok(Err(Miss::but(OPEN_PR_LIMIT)));
         }
         if pulls.iter().any(|pull| pull.answers(self.gh.repo, issue)) {
@@ -1508,7 +1516,7 @@ impl Job<'_> {
              The check, {label}, passed before the change and with it.",
             issue.number
         );
-        if !site.options.no_numbers {
+        if !no_numbers {
             let [agent, model, effort] = words(pool, &Ledger::load(site.state)?, worker);
             let tokens = reply.tokens.map_or("not known".into(), |n| n.to_string());
             let minutes = start.elapsed().as_secs_f64() / 60.0;
@@ -1726,7 +1734,7 @@ fn visit<'a>(
             continue;
         }
         let pulls = gh.pulls()?;
-        if job.full(&pulls) {
+        if job.full(&pulls, options.max_open_prs) {
             return report.end(OPEN_PR_LIMIT, TOO_MANY_PRS);
         }
         if issue.comments.iter().any(|c| c.takes(now()))

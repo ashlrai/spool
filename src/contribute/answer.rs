@@ -922,7 +922,13 @@ impl Desk<'_> {
             return Ok(Err(Miss::but("it_changed_meanwhile")));
         }
         // From here on it goes to the end, so that nothing is left half done.
-        if transport::interrupted() || options.standing && !weekly::answers(state) {
+        let repo = self.gh.repo;
+        // The person can have said something else meanwhile. What holds now counts.
+        let yes = || weekly::yes_to(state, repo, &took.account).is_some_and(|yes| yes.answers);
+        if transport::interrupted()
+            || options.standing && !yes()
+            || weekly::away(state, repo).is_some()
+        {
             return Ok(Err(Miss::but(STOPPED)));
         }
         Ok(Ok((commit, site.check.label)))

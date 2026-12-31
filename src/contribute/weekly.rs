@@ -47,7 +47,7 @@ pub(super) const DISCORD: &str = "https://discord.gg/rtBcPuDJxG";
 /// What the person said yes to. Nothing beyond it happens, also if the pool gets another
 /// account later.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-struct Yes {
+pub(super) struct Yes {
     version: u8,
     /// The first that offers a job gets it.
     projects: Vec<String>,
@@ -56,14 +56,14 @@ struct Yes {
     /// So many percent of each of these accounts in a week.
     most: u8,
     /// So many open requests in one project.
-    open: usize,
-    no_numbers: bool,
+    pub open: usize,
+    pub no_numbers: bool,
     check: Vec<String>,
     since: u64,
     /// That it also answers what a maintainer says to an open request. Whoever said yes
     /// before Spool could do that has not said yes to it.
     #[serde(default)]
-    answers: bool,
+    pub answers: bool,
 }
 
 /// One job that an agent did for a project, or tried to.
@@ -233,8 +233,16 @@ fn load<T: serde::de::DeserializeOwned>(state: &Path, name: &str) -> Result<Opti
     path.try_exists()?.then(|| spec::read(&path)).transpose()
 }
 
-pub(super) fn on(state: &Path) -> bool {
+fn on(state: &Path) -> bool {
     matches!(load::<Yes>(state, YES), Ok(Some(_)))
+}
+
+/// The yes that lasts, if it is about this project and this account.
+pub(super) fn yes_to(state: &Path, repo: &str, account: &str) -> Option<Yes> {
+    let yes: Yes = load(state, YES).ok()??;
+    let mut projects = yes.projects.iter();
+    let here = projects.any(|project| project.eq_ignore_ascii_case(repo));
+    (here && yes.accounts.iter().any(|id| id == account)).then_some(yes)
 }
 
 /// Keep a job that begins. Its time is its name, so no two have the same one.
@@ -271,16 +279,11 @@ pub(super) fn sending(state: &Path, repo: &str) -> Result<Option<u64>> {
 /// else, take back what says under an issue that somebody works on it. Returns what was opened.
 pub(super) fn sweep(state: &Path, asked: Option<&Options>) -> Result<Vec<Value>> {
     let mut opened = vec![];
-    let yes: Option<Yes> = load(state, YES)?;
     // Whether with its numbers.
     let may = |done: &Done| {
-        let has = |all: &[String]| all.iter().any(|repo| repo.eq_ignore_ascii_case(&done.repo));
-        let asked = asked.filter(|asked| has(&asked.repos));
-        let lasting = || {
-            let yes = yes.as_ref()?;
-            let still = has(&yes.projects) && yes.accounts.contains(&done.account);
-            still.then_some(!yes.no_numbers)
-        };
+        let has = |repo: &String| repo.eq_ignore_ascii_case(&done.repo);
+        let asked = asked.filter(|asked| asked.repos.iter().any(has));
+        let lasting = || Some(!yes_to(state, &done.repo, &done.account)?.no_numbers);
         asked.map(|asked| !asked.no_numbers).or_else(lasting)
     };
     let left = || -> Result<Vec<Done>> {
@@ -626,11 +629,16 @@ pub(super) fn pass(pool: &Pool, state: &Path, seconds: u64) -> Result<Value> {
 }
 
 /// What the yes allows for these projects now, or why nothing happens. It can change at any
-/// time, and what holds now counts. Null if it was taken back.
+/// time, and what holds now counts. Null if it was taken back, or names none of them now.
 fn allowed(pool: &Pool, state: &Path, projects: &[String]) -> Result<Result<Options, Value>> {
     let Some(yes) = load::<Yes>(state, YES)? else {
         return Ok(Err(Value::Null));
     };
+    let mut repos = projects.to_vec();
+    repos.retain(|repo| yes.projects.contains(repo));
+    if repos.is_empty() {
+        return Ok(Err(Value::Null));
+    }
     // An account that has gone from the pool since then gives nothing.
     let mut accounts = yes.accounts;
     accounts.retain(|id| pool.groups.contains_key(id));
@@ -645,7 +653,7 @@ fn allowed(pool: &Pool, state: &Path, projects: &[String]) -> Result<Result<Opti
         ));
     }
     Ok(Ok(Options {
-        repos: projects.to_vec(),
+        repos,
         label: yes.label,
         limit: 1,
         max_open_prs: yes.open,
