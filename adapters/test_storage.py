@@ -1435,6 +1435,26 @@ sys.stdin.read()"""
         self.assertEqual(row["ids"], [["oMLX", "z"], ["oMLX", "a"]])
         self.assertEqual(row["used_at"], 7200)
 
+    def test_an_unreadable_omlx_model_folder_hides_no_other_models(self):
+        base = self.home / ".omlx"
+        denied = self.root / "denied"
+        denied.mkdir()
+        self.file(base / "models/own/model.safetensors")
+        settings = {"model": {"model_dirs": [str(denied), str(base / "models")]}}
+        self.file(base / "settings.json", json.dumps(settings).encode())
+        listdir = os.listdir
+
+        def listing(path):
+            if path == str(denied):
+                raise PermissionError(13, "Permission denied")
+            return listdir(path)
+
+        with patch.object(storage.os, "listdir", listing):
+            report = self.sweep("--free", 0)
+        self.assertEqual([row["name"] for row in report["models"]], ["own"])
+        self.assertEqual(list(report["refused"]), [str(denied)])
+        self.assertIn("cannot be read (Permission denied)", report["refused"][str(denied)])
+
     def test_hugging_face_checks_ownership_only_for_model_folders(self):
         hub = self.root / "cache/huggingface/hub"
         self.file(hub / "models--org--name/snapshots/1/model.safetensors")

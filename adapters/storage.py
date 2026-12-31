@@ -442,7 +442,16 @@ class Models:
             return hit[1] if hit else None
 
         for root in (dirs if isinstance(dirs, list) else []) or [os.path.join(base, "models")]:
-            for name in sorted(os.listdir(root)) if isinstance(root, str) and os.path.isdir(root) else []:
+            try:
+                names = sorted(os.listdir(root)) if isinstance(root, str) and os.path.isdir(root) else []
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            except OSError as error:
+                self.refused[root] = (
+                    f"cannot be read ({error.strerror}), "
+                    "check that this model folder is yours and can be read")
+                continue
+            for name in names:
                 if keys is None:
                     for place, (other, row) in enumerate(self.found.items()):
                         prefixes.setdefault(str(other) + os.sep, (place, row))
