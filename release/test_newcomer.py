@@ -690,6 +690,18 @@ class IssueTests(unittest.TestCase):
         self.assertNotIn("::", message)
         self.assertNotIn("##[", message)
 
+    def test_unreadable_result_errors_cannot_run_github_actions_workflow_commands(self):
+        with tempfile.TemporaryDirectory() as room, contextlib.redirect_stdout(io.StringIO()) as log:
+            path = Path(room) / FEDORA / "result.json"
+            path.parent.mkdir()
+            path.write_text("{}", encoding="utf-8")
+            error = OSError("::error::bad\n##[add-mask]secret")
+            with patch.object(Path, "read_text", side_effect=error):
+                self.assertEqual(list(newcomer.received(room)), [])
+        self.assertIn(f"Cannot read {path}:", log.getvalue())
+        self.assertNotIn("::", log.getvalue())
+        self.assertNotIn("##[", log.getvalue())
+
 
 @unittest.skipIf(os.name == "nt", "stands in for the tools of a Unix shell")
 class PersonTests(unittest.TestCase):

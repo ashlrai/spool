@@ -403,7 +403,7 @@ def received(folder):
                 raise ValueError("not a result")
             yield row
         except (OSError, ValueError, RuntimeError) as error:
-            print(f"Cannot read {path}: {error}")
+            show(f"Cannot read {path}: {error}")
 
 
 def threads(rows, failing):
