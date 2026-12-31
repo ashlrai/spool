@@ -95,6 +95,11 @@ AUTHORED = (f'.[] | select(.user.login == "{BOT}" and .pull_request == null) | '
             '{number, body: (.body // ""), comments}')
 
 
+def show(log):
+    # A line starting with `::` is a workflow command in GitHub Actions logs, and so is `##[` anywhere in one.
+    print(log.replace("::", ":\u200b:").replace("##[", "##\u200b["), flush=True)
+
+
 def start(*argv, **options):
     """Run it and show what it says. Return its exit code, its answer and its log."""
     # Files, not pipes: a process it leaves running would hold a pipe open.
@@ -115,8 +120,7 @@ def start(*argv, **options):
         prefix = "" if not (out or err) or (out + err).endswith("\n") else "\n"
         err += f"{prefix}It exited {code}.\n"
     log = f"$ {' '.join(argv)}\n{out}{err}\n"
-    # A line starting with `::` is a workflow command in GitHub Actions logs, and so is `##[` anywhere in one.
-    print(log.replace("::", ":\u200b:").replace("##[", "##\u200b["), flush=True)
+    show(log)
     return code, out, log
 
 
@@ -445,6 +449,9 @@ def main(argv):
     if person:
         failed = {step: person.clean(log) for step, log in failed.items()}
     Path("result.json").write_text(json.dumps({"system": options.system, "failed": failed}), encoding="utf-8")
+    # The issue may cut a log short and sends readers to the run for the whole of it.
+    for log in failed.values():
+        show(log)
     return "It fails: " + ", ".join(failed) if failed else None
 
 

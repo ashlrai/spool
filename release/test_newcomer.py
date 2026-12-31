@@ -724,7 +724,7 @@ class PersonTests(unittest.TestCase):
         self.addCleanup(os.chdir, here)
         os.chdir(self.root)
         with patch.dict(os.environ, env), patch.object(tempfile, "tempdir", str(self.root)), \
-                contextlib.redirect_stdout(io.StringIO()):
+                contextlib.redirect_stdout(io.StringIO()) as self.printed:
             ended = newcomer.main(["try", system])
         told = json.loads((self.root / "result.json").read_bytes())
         self.assertEqual(told["system"], system)
@@ -829,6 +829,15 @@ class PersonTests(unittest.TestCase):
             code, out, log = newcomer.start(sys.executable, "-c", "import sys; sys.exit(7)")
         self.assertEqual((code, out), (7, ""))
         self.assertIn("It exited 7.", log)
+
+    def test_the_run_has_the_whole_of_each_failure_and_obeys_none_of_it(self):
+        self.program = PROGRAM.replace("9.8.7", "9.8.6")
+        failed = self.tried()
+        self.assertIn(failed["version"], self.printed.getvalue())
+        with patch.object(tempfile, "mkdtemp", side_effect=OSError("::error::no room")):
+            self.tried()
+        self.assertIn(":\u200b:error:\u200b:no room", self.printed.getvalue())
+        self.assertNotIn("::", self.printed.getvalue())
 
     def test_an_installer_that_fails_or_never_came_ends_it(self):
         self.installer = "echo 'no room' >&2; exit 1"
