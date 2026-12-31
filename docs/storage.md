@@ -106,6 +106,9 @@ disks of their own, or in memory. The fullest of these disks decides, and Spool 
 Those two count as full when less than a hundredth is left, or 512 MiB on a large one, and
 let go at twice that. Spool frees nothing there but its own work folders.
 
+On Linux a disk is also full once it holds nearly as many files as it can, whatever room it
+has. `df -i` shows that number.
+
 `spool queue status` names the computer under **Storage**, with `cleaning` while
 Spool makes room and `full` when that did not help enough. There, in the app, on
 your phone and in your linked chats you read what takes the space.
