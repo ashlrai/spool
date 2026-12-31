@@ -398,8 +398,9 @@ def normalize(data, provider, mappings, limit_id, group, now, *, require_complet
     elif provider == "muse":
         limits = checked_record(data["usage"])
         # Meta says when it counted, which is not always now.
-        require(type(limits["observedAtMs"]) is int)
-        observed = limits["observedAtMs"] // 1000
+        observed_ms = limits["observedAtMs"]
+        require(type(observed_ms) is int)
+        observed = observed_ms // 1000
         # The clock of a computer is often a few seconds off.
         if abs(observed - now) <= 30:
             observed = now
@@ -418,9 +419,12 @@ def normalize(data, provider, mappings, limit_id, group, now, *, require_complet
         elif provider == "codex":
             remaining, reset, _ = single or codex_reading(limits, alias, source, now)
         elif provider == "muse":
-            require(type(window["usedPercent"]) is int and type(window["resetsAtMs"]) is int)
-            remaining = remaining_bps(min(window["usedPercent"], 100))  # It counts on beyond the plan.
-            reset = window["resetsAtMs"] // 1000
+            used = window["usedPercent"]
+            require(type(used) is int)
+            reset_ms = window["resetsAtMs"]
+            require(type(reset_ms) is int)
+            remaining = remaining_bps(min(used, 100))  # It counts on beyond the plan.
+            reset = reset_ms // 1000
         else:
             flag = window.get("disabled", False)
             if provider == "agy" and flag is True:

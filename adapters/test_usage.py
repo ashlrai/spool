@@ -299,6 +299,28 @@ print(json.dumps({"jsonrpc":"2.0","id":2,**%r}), flush=True)
             self.assertGreaterEqual(said["observed_at"], began)
             self.assertLessEqual(said["observed_at"], int(time.time()))
 
+    def test_muse_reads_each_usage_field_once(self):
+        reads = []
+
+        class Record(dict):
+            def __getitem__(self, key):
+                reads.append(key)
+                return super().__getitem__(key)
+
+        now = int(time.time())
+        window = Record(usedPercent=37, resetsAtMs=RESET * 1000)
+        data = {"usage": Record(observedAtMs=now * 1000, window=window)}
+        result = None
+        for _ in range(32):
+            result = usage.normalize(
+                data, "muse", {"window": "short"}, None, None, now
+            )
+        for key in ("observedAtMs", "usedPercent", "resetsAtMs"):
+            self.assertEqual(reads.count(key), 32, key)
+        self.assertEqual(
+            result["windows"], {"short": {"remaining_bps": 6300, "reset_at": RESET}}
+        )
+
     def test_error_snapshots_never_authorize_work(self):
         self.reject(
             {"error": PRIVATE, "rate_limits": {"five_hour": {"used_percentage": 0, "resets_at": RESET}}},
