@@ -5,7 +5,7 @@ import { once } from 'node:events'
 import { sha256 } from '../site/lib/cloud.mjs'
 import { requestCode } from './delivery.mjs'
 import { stagingServer } from './server.mjs'
-import { fixture, first, origin, start, callback, session, account, signout, pair } from './fixture.mjs'
+import { fixture, simulatedEmail, first, origin, start, callback, session, account, signout, pair } from './fixture.mjs'
 
 function safe(response) {
   assert.match(response.headers.get('cache-control'), /no-store/)
@@ -441,5 +441,247 @@ test('a provider outage or failed check cannot start another delivery or disclos
     const result = await requestCode(input, async () => ({ error: { code, message: 'private detail' } }))
     assert.equal(result.step, step)
     assert.doesNotMatch(result.message, /private detail/)
+  }
+})
+
+const emailPath = '/api/auth/email'
+
+test('only the offline fixture can start an email trial for the invited GitHub browser', async () => {
+  const f = fixture({ emailAuth: () => assert.fail('opening the form must not contact the provider') })
+  const headers = await f.signIn()
+  const form = await f.ask(emailPath, { headers })
+  assert.equal(form.status, 200)
+  assert.match(await form.text(), /Link a test email/)
+  await closed(await fixture().ask(emailPath, { headers }), 404)
+  // An explicit ingress proof goes to the unchanged preview even in this harness.
+  await closed(await f.ask(emailPath, { headers }, {}), 404)
+  await closed(await f.ask(emailPath + '?next=/account', { headers }), 404)
+})
+
+const trialCookie = '__Host-spool_email_trial'
+async function emailBrowser(provider = simulatedEmail()) {
+  const f = fixture(provider)
+  const github = await f.signIn()
+  let browser = github.cookie, marker, nonce
+  const cookies = () => [browser, marker].filter(Boolean).join('; ')
+  function update(response) {
+    const value = pair(response, trialCookie)
+    if (value) marker = value.endsWith('=') ? null : value
+    assert.equal(pair(response, 'spool_session'), undefined)
+    assert.match(response.headers.get('cache-control'), /no-store/)
+  }
+  async function page() {
+    const response = await f.ask(emailPath, { headers: { cookie: cookies() } })
+    update(response)
+    assert.equal(response.status, 200)
+    const html = await response.text()
+    nonce = html.match(/name="attempt" value="([^"]+)"/)?.[1]
+    return html
+  }
+  const input = (step, code) => ({
+    method: 'POST', headers: { origin, cookie: cookies(), 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ attempt: nonce, step, ...(code ? { code } : {}) }).toString(),
+  })
+  async function submit(step, code) {
+    const response = await f.ask(emailPath, input(step, code))
+    update(response)
+    if (response.status !== 303) return response.text()
+    assert.equal(response.headers.get('location'), origin + emailPath)
+    return page()
+  }
+  async function begin() {
+    assert.match(await page(), /Link a test email/)
+    assert.match(await submit('add'), /Email code/)
+  }
+  async function verify() {
+    assert.match(await submit('email', '012345'), /Authenticator code/)
+    return submit('totp', '065432')
+  }
+  async function leave() {
+    const { csrf } = await (await f.ask(account, { headers: github })).json()
+    assert.equal((await f.ask(signout, post(github.cookie, { csrf }))).status, 200)
+    browser = null
+  }
+  return { f, provider, cookies, page, input, submit, begin, verify, leave }
+}
+
+test('the trial consumes one exact form per browser and never treats email verification as sign-in', async () => {
+  const { f, provider, page, submit, input, leave } = await emailBrowser()
+  await page()
+  const start = input('add')
+  for (const extra of [
+    { headers: { ...start.headers, origin: 'null' } },
+    { headers: { ...start.headers, origin: 'https://other.example.invalid' } },
+    { headers: { ...start.headers, cookie: '' } },
+    { headers: { ...start.headers, cookie: start.headers.cookie + '; ' + trialCookie + '=other' } },
+    { headers: { ...start.headers, authorization: 'Bearer test' } },
+    { body: start.body + '&subject=test-subject' }, { body: start.body + '&step=add' },
+    { body: 'step=add&attempt=old' }, { body: input('confirm').body },
+  ]) assert.ok([400, 403].includes((await f.ask(emailPath, { ...start, ...extra })).status))
+  assert.deepEqual(provider.calls, [])
+  assert.match(await submit('add'), /Email code/)
+  assert.equal((await f.ask(emailPath, start)).status, 403)
+  assert.equal((await f.ask(emailPath, input('email', '12345'))).status, 400)
+  assert.match(await submit('email', '012345'), /Authenticator code/)
+  assert.deepEqual(provider.calls, ['send', 'email', 'claims', 'user', 'challenge'])
+  assert.equal((await f.ask(emailPath, input('confirm'))).status, 400)
+  assert.match(await submit('totp', '065432'), /Confirm the link/)
+  const confirm = input('confirm')
+  await submit('cancel')
+  assert.equal((await f.ask(emailPath, confirm)).status, 403)
+  assert.equal(provider.calls.at(-1), 'out-local')
+  await leave()
+  // The canceled form has no link. A separate unsigned browser still needs GitHub.
+  const guest = await f.ask(emailPath)
+  assert.equal(guest.status, 200)
+  assert.match(await guest.text(), /Start with GitHub/)
+})
+
+test('unverified email, mixed identities, missing factors and invalid first proofs stay closed', async () => {
+  for (const change of [
+    p => { p.person.email_confirmed_at = null }, p => { p.person.email = 'different@example.invalid' },
+    p => { p.person.identities = [] }, p => { p.person.identities[0].user_id = 'other' },
+    p => { p.person.identities.push({ provider: 'google', user_id: p.person.id }) },
+    p => { p.person.identities[0].provider = 'google' }, p => { p.person.identities[0].identity_id = '' },
+    p => { p.person.factors = [] }, p => { p.person.factors[0].status = 'unverified' },
+    p => { p.person.factors[0].factor_type = 'phone' }, p => { p.before.iss = 'https://other.example.invalid' },
+    p => { p.before.exp = first }, p => { p.before.aud = 'other' }, p => { p.before.sub = 'another' },
+    p => { p.before.amr = [{ method: 'oauth', timestamp: first }] },
+    p => { p.client.getClaims = () => { throw new Error('private detail') } },
+  ]) {
+    const t = await emailBrowser()
+    await t.begin()
+    change(t.provider)
+    const html = await t.submit('email', '012345')
+    assert.match(html, /Start again/)
+    assert.doesNotMatch(html, /private detail|test-subject|test-session|Confirm the link|Authenticator code/)
+    assert.equal(t.provider.calls.includes('challenge'), false)
+    assert.equal(t.provider.calls.at(-1), 'out-local')
+  }
+})
+
+test('a second proof needs a current TOTP challenge on the same subject, session and factor', async () => {
+  for (const change of [
+    p => { p.after.aal = 'aal1' }, p => { p.after.session_id = 'different' },
+    p => { p.after.sub = p.person.id = p.person.identities[0].user_id = 'other' },
+    p => { p.person.identities[0].identity_id = 'different' },
+    p => { p.person.factors[0].id = 'other' },
+    p => { p.after.amr[1].method = 'phone' }, p => { p.after.amr[1].timestamp = first - 10 },
+    p => { p.client.mfa.verify = () => ({ error: null, data: {} }) },
+    (p, f) => { f.clock.ms += 45000 },
+  ]) {
+    const t = await emailBrowser()
+    await t.begin()
+    await t.submit('email', '012345')
+    change(t.provider, t.f)
+    const html = await t.submit('totp', '065432')
+    assert.match(html, /Start again/)
+    assert.doesNotMatch(html, /Confirm the link|Test sign-in complete/)
+    assert.equal(t.provider.calls.at(-1), 'out-local')
+  }
+})
+
+test('the trial checks confirmed identity again on later sign-in and never changes the Spool owner', async () => {
+  const t = await emailBrowser(), { f, provider } = t
+  const { user_id } = await f.records.userByGithub('42')
+  await f.records.saveInstallation({ user_id, installation_id: 'existing', token_hash: 'test-device' })
+  await f.records.saveEntitlement({ user_id, plan: 'pro', status: 'active' })
+  await f.records.addFactory({ user_id, factory_id: 'existing' })
+  await f.records.saveGrant({ user_id, grant_id: 'existing' })
+  await t.begin()
+  await t.verify()
+  assert.match(await t.submit('confirm'), /Test email linked/)
+  await t.leave()
+  f.events.length = 0
+  for (const id of ['replacement', 'test-identity']) {
+    provider.person.identities[0].identity_id = id
+    assert.match(await t.page(), /Sign in with email/)
+    await t.submit('enter')
+    const html = await t.verify()
+    assert.match(html, id === 'replacement' ? /Start again/ : /Test sign-in complete/)
+  }
+  const headers = { cookie: t.cookies() }
+  for (const path of [account, session]) assert.equal((await f.ask(path, { headers })).status, 401)
+  for (const path of ['/api/cloud/device', '/api/cloud/link', '/api/cloud/grants', '/api/billing/checkout']) {
+    await closed(await f.ask(path, { headers, method: 'POST' }), 404)
+  }
+  assert.equal((await f.records.userByGithub('42')).user_id, user_id)
+  assert.equal((await f.records.installationByToken('test-device')).user_id, user_id)
+  assert.equal((await f.records.entitlement(user_id)).plan, 'pro')
+  assert.deepEqual(await f.records.factories(user_id), [{ user_id, factory_id: 'existing' }])
+  assert.deepEqual(await f.records.grants(user_id), [{ user_id, grant_id: 'existing' }])
+  assert.equal(f.events.some(name => ['createSession', 'upsertUser', 'saveOauth'].includes(name)), false)
+  f.clock.ms += 90000
+  assert.equal((await f.ask(emailPath, { headers })).status, 403)
+  assert.equal(provider.calls.at(-1), 'out-local')
+})
+
+test('provider errors and wrong codes disclose nothing and require a fresh trial', async () => {
+  for (const bad of ['email', 'totp', 'confirm']) {
+    const t = await emailBrowser()
+    await t.begin()
+    if (bad !== 'email') await t.submit('email', '012345')
+    if (bad === 'confirm') {
+      await t.submit('totp', '065432')
+      t.provider.person.identities.push({ provider: 'google' })
+    }
+    const html = await t.submit(bad, bad === 'confirm' ? undefined : '000000')
+    assert.match(html, /Start again/)
+    assert.doesNotMatch(html, /private detail|000000|test-identity|Test sign-in complete|Test email linked/)
+    await t.leave()
+    assert.match(await t.page(), /Start with GitHub/)
+  }
+})
+
+test('an in-flight trial cannot be submitted twice or complete after logout or withdrawal', async () => {
+  for (const abandon of [t => t.leave(), t => { delete t.f.env.SPOOL_STAGING_GITHUB_ID }]) {
+    const t = await emailBrowser()
+    await t.begin()
+    await t.submit('email', '012345')
+    const started = Promise.withResolvers(), resume = Promise.withResolvers()
+    const verify = t.provider.client.mfa.verify
+    t.provider.client.mfa.verify = async input => { started.resolve(); await resume.promise; return verify(input) }
+    const body = t.input('totp', '065432')
+    const first = t.f.ask(emailPath, body)
+    await started.promise
+    assert.equal((await t.f.ask(emailPath, body)).status, 409)
+    await abandon(t)
+    resume.resolve()
+    const result = await first
+    assert.equal(result.status, 403)
+    assert.equal(result.headers.get('location'), null)
+    assert.equal(t.provider.calls.filter(call => call === 'totp').length, 1)
+    assert.equal(t.provider.calls.at(-1), 'out-local')
+  }
+})
+
+test('send errors and throttling never advance the form or disclose provider details', async () => {
+  for (const limited of [true, false]) {
+    const provider = simulatedEmail(), create = provider.emailAuth
+    provider.emailAuth = () => {
+      const client = create()
+      client.signInWithOtp = () => ({ error: { message: 'private detail', code: limited ? 'over_request_rate_limit' : undefined } })
+      return client
+    }
+    const t = await emailBrowser(provider)
+    await t.page()
+    const html = await t.submit('add')
+    assert.match(html, limited ? /Try again later/ : /Check the details/)
+    assert.doesNotMatch(html, /private detail|Email code|Authenticator code/)
+    assert.deepEqual(provider.calls, ['out-local'])
+  }
+})
+
+test('confirmation requires provider cleanup and a still signed-in owner after it finishes', async () => {
+  for (const change of [() => ({ error: {} }), async t => { await t.leave(); return { error: null } }]) {
+    const t = await emailBrowser()
+    await t.begin()
+    await t.verify()
+    t.provider.client.signOut = () => change(t)
+    const result = await t.f.ask(emailPath, t.input('confirm'))
+    assert.equal(result.headers.get('location'), null)
+    assert.match(pair(result, trialCookie), /=$/)
+    const next = await t.f.ask(emailPath, { headers: { cookie: t.cookies() } })
+    assert.match(await next.text(), /Link a test email|Start with GitHub/)
   }
 })
