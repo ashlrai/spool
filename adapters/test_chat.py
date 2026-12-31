@@ -577,6 +577,26 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(fresh("stop\r\n\r\nSent from my iPhone"), "stop")
         self.assertEqual(fresh("On Friday we ship.\nReady?"), "On Friday we ship.\nReady?")
 
+    def test_words_below_the_quoted_mail_count_when_none_stand_above_it(self):
+        fresh = chat.Email.fresh
+        quote = "On 12/31/26 3:00 AM, Spool wrote:\r\n> 2 things need you\r\n>\r\n> 1: You decide\r\n"
+        wrapped = "\nOn Mon, Dec 21, 2026 at 9:00 PM Spool\n<me@x> wrote:\n\n> stop\n>> run\n"
+        for asked in (quote, wrapped, "> stop\n"):
+            self.assertEqual(fresh(asked + "\r\npause\r\n-- \r\nMe"), "pause")
+            self.assertEqual(fresh("1\n\n" + asked + "\npause"), "1")
+            self.assertEqual(fresh(asked + "\nfirst\n> next\nsecond"), "first")
+            self.assertEqual(fresh(asked), "")
+        # Nothing marks this one as a quote.
+        self.assertEqual(fresh("On 12/31/26 3:00 AM, Spool wrote:\nstop"), "")
+
+    def test_the_subject_of_a_reply_is_no_message(self):
+        box = chat.Email(EMAIL)
+        quote = "On 12/31/26 3:00 AM, Spool wrote:\n> 1: You decide\n"
+        text = lambda **more: box.parse(self.letter(box, body=quote, **more))["text"]
+        self.assertEqual(text(Subject="Re: Spool"), "")
+        self.assertEqual(text(Subject="AW: Spool", In_Reply_To="<spool@mail>"), "")
+        self.assertEqual(text(Subject="pause"), "pause")
+
     def test_only_the_words_before_a_quote_are_copied(self):
         class Counted(str):
             copies = 0

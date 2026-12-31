@@ -1993,6 +1993,9 @@ fn a_chat_command_that_goes_on_below_is_a_question_and_does_not_act() {
     assert!(!chat.ask("status").contains("is paused"));
 
     // A mail signature below an empty line changes nothing.
+    // A mail in which nothing stands but what it quotes.
+    let said = chat.ask("");
+    assert!(said.starts_with("There are no words of yours"), "{said}");
     let said = chat.ask("pause\n\nSent from my phone");
     assert!(said.contains("Paused"), "{said}");
     assert!(chat.ask("status").contains("is paused"));

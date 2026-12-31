@@ -989,6 +989,15 @@ impl Server {
             line.send(&message.chat, &text, &message.id);
             return;
         }
+        // Only a mail can be without any.
+        if message.text.trim().is_empty() {
+            line.send(
+                &message.chat,
+                "There are no words of yours in this mail, so nothing was done. Write them above the quoted text.",
+                &message.id,
+            );
+            return;
+        }
         let what = self.picked(&device, &message.text);
         let what = what.unwrap_or_else(|| order(&self.spoken(&message.text)));
         if what != Order::Ask {
