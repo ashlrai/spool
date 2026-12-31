@@ -1981,6 +1981,24 @@ class UpdateTests(unittest.TestCase):
                     updater.receive(folder)
         self.assertEqual(list(folder.iterdir()), [])
 
+    def test_worker_active_searches_command_lines_without_rewriting_them(self):
+        class Command(bytes):
+            rewrites = 0
+
+            def replace(self, *args):
+                Command.rewrites += 1
+                return super().replace(*args)
+
+        commands = [Command(b"python3\0/home/spool-home/\0worker.py\0")] * 31
+        commands.append(Command(b"python3\0/home/spool-home/worker.py\0"))
+        entries = [self.home / f"cmdline-{i}" for i in range(len(commands))]
+        with patch.object(updater.sys, "platform", "linux"), \
+             patch.object(Path, "glob", return_value=iter(entries)), \
+             patch.object(Path, "read_bytes", side_effect=commands) as read:
+            self.assertTrue(updater.worker_active())
+        self.assertEqual(read.call_count, 32)
+        self.assertEqual(Command.rewrites, 0)
+
     def test_worker_active_stops_scanning_proc_once_a_worker_is_found(self):
         entries = []
         for index, content in enumerate((b"python3\0/home/spool-home/worker.py\0", b"sleep\060\0", b"sh\0")):

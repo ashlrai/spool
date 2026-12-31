@@ -2024,7 +2024,7 @@ def worker_active():
     if sys.platform == "linux":
         for entry in Path("/proc").glob("[0-9]*/cmdline"):
             with contextlib.suppress(OSError):
-                if b"spool-home/worker.py" in entry.read_bytes().replace(b"\0", b" "):
+                if b"spool-home/worker.py" in entry.read_bytes():
                     return True
         return False
     called = execute(["ps", "-ax", "-o", "args="], "processes_unknown")[1]
