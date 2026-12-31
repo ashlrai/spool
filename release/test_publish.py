@@ -1447,6 +1447,12 @@ class PublishTests(unittest.TestCase):
         with patch.multiple(publish, ROOT=root, run=run), patch.object(publish.time, "sleep"):
             self.assertEqual(publish.written("v0.1.0", []), "Better.")
 
+    def test_the_first_release_without_a_changelog_entry_has_no_none_compare_link(self):
+        with patch.object(publish, "ROOT", self.root):
+            page = publish.notes("v9.9.9", None, self.draft("v9.9.9"))
+        self.assertNotIn("compare/None...", page)
+        self.assertIn("into one team. The first release.", page)
+
 
 if __name__ == "__main__":
     unittest.main()
