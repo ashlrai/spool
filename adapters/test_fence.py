@@ -403,6 +403,18 @@ class CommandTests(unittest.TestCase):
         os.close(ours)
         self.assertEqual(sum(call.args == ("/tools/bwrap",) for call in resolve.call_args_list), 1)
 
+    def test_bubblewrap_target_is_not_resolved_for_skipped_path_entries(self):
+        path = os.pathsep.join(f"/writable/{number}/bin" for number in range(100)) + os.pathsep + "/tools"
+        folders = {f"/writable/{number}": number for number in range(100)}
+        with patch.dict(os.environ, PATH=path), patch("os.path.realpath", side_effect=str) as resolve, \
+                patch("shutil.which", return_value="/tools/bwrap"), patch("os.set_inheritable"), \
+                patch("fence.aside") as aside:
+            fence.on_linux(folders, ["true"])
+        _, status, ours = aside.call_args[0]
+        os.close(status)
+        os.close(ours)
+        self.assertEqual(sum(call.args[0].endswith("/bwrap") for call in resolve.call_args_list), 1)
+
     def test_empty_path_entries_do_not_take_bubblewrap_from_cwd(self):
         with tempfile.TemporaryDirectory() as place:
             room, here, tools = (os.path.join(os.path.realpath(place), name) for name in ("room", "here", "tools"))
