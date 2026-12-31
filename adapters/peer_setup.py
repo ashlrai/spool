@@ -111,14 +111,18 @@ def read(folder, name):
         fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
     except PermissionError:
         raise Unsafe("no_access", place(name))
-    with os.fdopen(fd, "rb") as source:
-        seen = stamp(before)
+    seen = stamp(before)
 
-        def check(info):
-            unchanged(info is not None and stamp(info) == seen
-                      and info.st_ctime_ns == before.st_ctime_ns)
+    def check(info):
+        unchanged(info is not None and stamp(info) == seen
+                  and info.st_ctime_ns == before.st_ctime_ns)
 
+    try:
         check(os.fstat(fd))
+    except BaseException:
+        os.close(fd)
+        raise
+    with os.fdopen(fd, "rb") as source:
         data = source.read(before.st_size + 1)
         unchanged(len(data) == before.st_size)
         check(os.fstat(fd))

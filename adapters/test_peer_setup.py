@@ -802,6 +802,40 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(closed, opened)
         self.assertEqual(self.worker.read_bytes(), OLD)
 
+    def test_a_file_replaced_by_a_directory_before_read_reports_changed(self):
+        self.prior()
+        original_lookup = peer.lookup
+        original_open, original_close = os.open, os.close
+        replaced = False
+        opened = []
+        closed = []
+
+        def race(fd, name):
+            nonlocal replaced
+            info = original_lookup(fd, name)
+            if name == "worker.py" and not replaced:
+                replaced = True
+                self.worker.unlink()
+                self.worker.mkdir()
+            return info
+
+        def open_file(path, flags, *args, **kwargs):
+            descriptor = original_open(path, flags, *args, **kwargs)
+            if replaced and path == "worker.py":
+                opened.append(descriptor)
+            return descriptor
+
+        def close(descriptor):
+            original_close(descriptor)
+            if descriptor in opened:
+                closed.append(descriptor)
+
+        with patch.object(peer, "lookup", race), patch.object(os, "open", open_file), \
+                patch.object(os, "close", close):
+            self.call("changed")
+        self.assertEqual(len(opened), 1)
+        self.assertEqual(closed, opened)
+
     def test_reused_backup_is_synced_before_replacing_worker(self):
         self.prior()
         self.backup.write_bytes(OLD)
