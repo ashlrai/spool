@@ -985,6 +985,14 @@ class CommandTests(unittest.TestCase):
             argv = fence.on_mac({}, ["-p", "(version 1)(allow default)", "true"])
         self.assertEqual(argv[-4:], ["--", "-p", "(version 1)(allow default)", "true"])
 
+    def test_macos_closes_the_terminal_after_detaching_from_it(self):
+        with patch("os.open", return_value=7) as opened, patch("fcntl.ioctl") as ioctl, \
+                patch("os.close") as close, patch("fence.aside"):
+            fence.on_mac({}, ["true"])
+        opened.assert_called_once_with("/dev/tty", os.O_RDWR)
+        ioctl.assert_called_once()
+        close.assert_called_once_with(7)
+
     def test_aside_waits_only_for_its_own_child(self):
         with patch("os.fork", return_value=42), patch("os.waitpid", return_value=(42, 0)) as waitpid:
             fence.aside(lambda: None)

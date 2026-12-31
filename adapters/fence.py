@@ -168,7 +168,11 @@ def on_mac(folders, program, local=False):
         rules += FOLDER.format(f"FOLDER{number}")
         settings += ["-D", f"FOLDER{number}={folder}"]
     with suppress(OSError):  # It could type into the terminal that this was started from.
-        fcntl.ioctl(os.open("/dev/tty", os.O_RDWR), termios.TIOCNOTTY)
+        tty = os.open("/dev/tty", os.O_RDWR)
+        try:
+            fcntl.ioctl(tty, termios.TIOCNOTTY)
+        finally:
+            os.close(tty)
     aside(end_the_rest, name, os.getpid(), os.getppid())
     return ["/usr/bin/sandbox-exec", *settings, "-p", rules, "--", *program]
 
