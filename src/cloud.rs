@@ -529,6 +529,8 @@ fn off(state: &Path) -> Result<Value> {
             true => Some(Value::Null),
             false => alone(&lease)?,
         };
+        // The lease had what the standby did, and that goes with it.
+        let last = book.as_ref().is_some_and(|book| book["holder"] == HOSTS[1]);
         // One of the two keeps the lease, and it ends for both.
         if let Some(host) = lease.ssh().map(str::to_owned) {
             // Who did not answer is not asked a second time, because that takes long.
@@ -536,6 +538,10 @@ fn off(state: &Path) -> Result<Value> {
                 Some(true) => {
                     summary =
                         format!("This computer goes on alone, and {host} leaves its queue alone.");
+                    if last {
+                        summary += " What that one did since it had the queue is only there. spool \
+                                    peer --checkpoint writes that there for this computer.";
+                    }
                 }
                 // Another computer has this place, and goes on with the lease.
                 Some(false) => {}
@@ -551,12 +557,12 @@ fn off(state: &Path) -> Result<Value> {
                 }
             }
         } else if lease.url == HERE && lease.forget()? {
-            summary =
-                "This computer shares its queue no more. The laptop starts nothing until you \
-                       say spool cloud standby --off there, too. What this one has in its queue it \
-                       still does: spool service stop queue ends that."
-                    .into();
-            if book.is_some_and(|book| book["holder"] == HOSTS[1]) {
+            summary = String::from(
+                "This computer shares its queue no more. The laptop starts nothing until you say \
+                 spool cloud standby --off there, too. What this one has in its queue it still \
+                 does: spool service stop queue ends that.",
+            );
+            if last {
                 summary += " What it did since the laptop left is only here. spool peer \
                             --checkpoint writes that for the laptop.";
             }

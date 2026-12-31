@@ -156,18 +156,20 @@ class OverSshTests(Pair):
         self.assertIn("spool cloud standby --off", self.fails(self.laptop, "ssh:mini"))
 
     def test_an_end_while_the_standby_has_the_queue_loses_nothing(self):
-        self.share()
-        self.standby.spool("lease", "claim", "--host", "standby")
-        self.assertEqual(self.laptop.spool("lease", "status")["holder"], "standby")
-        self.assertIn("the other computer works on this queue now", self.fails(self.laptop, "--off"))
-        self.assertIn("the laptop does not have what it did", self.fails(self.standby, "--off"))
-        self.assertTrue(self.lease.exists())
-        # Once nothing works there any more, a person can end it. What it did last stays there.
-        time.sleep(26 / PACE)
-        said = self.standby.spool("cloud", "standby", "--off")["summary"]
-        self.assertIn("spool peer --checkpoint writes that for the laptop", said)
-        self.assertFalse(self.lease.exists())
-        self.assertIn("desk leaves its queue alone", self.laptop.spool("cloud", "standby", "--off")["summary"])
+        laptop, standby = self.laptop, self.standby
+        for first, second, only in ((standby, laptop, "is only here. spool peer --checkpoint writes that for the laptop"),
+                                    (laptop, standby, "is only there. spool peer --checkpoint writes that there")):
+            self.share()
+            standby.spool("lease", "claim", "--host", "standby")
+            self.assertEqual(laptop.spool("lease", "status")["holder"], "standby")
+            self.assertIn("the other computer works on this queue now", self.fails(laptop, "--off"))
+            self.assertIn("the laptop does not have what it did", self.fails(standby, "--off"))
+            self.assertTrue(self.lease.exists())
+            # Nothing has worked there for long. Then a person can end it, and hears where the rest is.
+            standby.spool("lease", "--at", "1", "claim", "--host", "standby")
+            self.assertIn(only, first.spool("cloud", "standby", "--off")["summary"])
+            self.assertFalse(self.lease.exists())
+            self.assertNotIn("is only", second.spool("cloud", "standby", "--off")["summary"])
 
     def copy(self, old):
         """A new computer with a copy of the home folder and of the queue of that one."""
