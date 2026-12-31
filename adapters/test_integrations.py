@@ -1129,6 +1129,19 @@ class Integrations(unittest.TestCase):
             scan.plugin("canva", row)
         self.assertEqual(reads.count("enabled"), len(rows))
 
+    def test_codex_plugins_read_the_name_once_per_known_row(self):
+        reads = []
+
+        class Row(dict):
+            def __getitem__(self, key):
+                reads.append(key)
+                return super().__getitem__(key)
+
+        rows = [Row(CODEX_PLUGIN), Row(CODEX_PLUGIN, enabled=True)] * 8
+        result = scan.codex_plugins({"marketplaces": [{"plugins": rows}]})
+        self.assertEqual(reads.count("name"), len(rows))
+        self.assertEqual(result["items"], [scan.item("figma")])
+
     def test_plugin_json_drops_unknown_labels_available_entries_versions_and_paths(self):
         codex = dict(
             marketplaces=[
