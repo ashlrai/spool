@@ -299,6 +299,24 @@ describe('site pages', { concurrency: 6 }, () => {
     }
   })
 
+  test('With reduced motion the installer highlight follows the keyboard choice immediately', () => withPage({
+    viewport: { width: 320, height: 568 }, userAgent: macUA, reducedMotion: 'reduce',
+  }, async page => {
+    const systems = page.getByRole('group', { name: 'Your computer' })
+    await systems.scrollIntoViewIfNeeded()
+    await systems.getByRole('radio', { name: 'macOS' }).focus()
+    // Measure at selection time, before a transition could finish.
+    await systems.evaluate(el => el.addEventListener('change', () => {
+      window.highlightGap = parseFloat(getComputedStyle(el, '::after').left) - el.querySelector(':checked + .bead').offsetLeft
+    }, { once: true }))
+    await page.keyboard.press('ArrowRight')
+    const windows = systems.getByRole('radio', { name: 'Windows' })
+    await expect(windows).toBeChecked()
+    await expect(windows).toBeFocused()
+    const gap = await page.evaluate(() => window.highlightGap)
+    assert.ok(Math.abs(gap) < 1, `Highlight is ${gap}px from the selected system`)
+  }))
+
   for (const width of [320, 1440]) test(`Both architecture choices are clear and keyboard reachable at ${width}px`, () => withPage({ viewport: { width, height: 900 }, javaScriptEnabled: false }, async page => {
     await page.locator('#get').scrollIntoViewIfNeeded()
     const mac = page.getByLabel('macOS')
