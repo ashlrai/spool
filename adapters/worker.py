@@ -189,6 +189,11 @@ def decode(raw, *, parse_constant=None):
     return json.loads(raw, object_pairs_hook=unique, parse_constant=parse_constant)
 
 
+def table(value):
+    """An optional JSON object or an empty one. Missing token counts must not cost the answer."""
+    return value if isinstance(value, dict) else {}
+
+
 def string_map(data):
     return isinstance(data, dict) and all(isinstance(v, str) for v in data.values())
 
@@ -889,13 +894,12 @@ def spending_limit(said):
 def hear_limit(event):
     """Raise QuotaPaused if a tool says in an error of its own that its plan is used up or
     that no money is left. No model can write such an event."""
-    error = event.get("error")
-    error = error if isinstance(error, dict) else {}
-    data = error.get("data")
+    error = table(event.get("error"))
+    data = table(error.get("data"))
     said = event.get("message") or error.get("message")
     said = said if isinstance(said, str) else ""
     full = r"You['\u2019]ve (?:hit|reached|used|run out of)\b.*\b(?:usage|credits|quota|(?:rate|hourly|daily|weekly|monthly) limit)\b"
-    if isinstance(data, dict) and data.get("statusCode") in (402, 429) or re.match(full + r"|Quota exceeded\b", said):
+    if data.get("statusCode") in (402, 429) or re.match(full + r"|Quota exceeded\b", said):
         raise QuotaPaused(try_again(said), "usage limit for " in said)
 
 
@@ -1859,17 +1863,13 @@ def common(event):
         return {"type": role, "message": {"model": model, "content": [block] if block else []}}
 
     def called(key, name, given):
-        return said(type="tool_use", id=key, name=name, input=given if isinstance(given, dict) else {})
+        return said(type="tool_use", id=key, name=name, input=table(given))
 
     def back(key, failed):
         return said("user", type="tool_result", tool_use_id=key, is_error=failed)
 
     def used(key, model=None, **usage):
         return {"type": "assistant", "message": {"id": key, "model": model, "stop_reason": "end", "content": [], "usage": usage}}
-
-    def table(value):
-        """What it says of its tokens. One that it leaves out must not cost the answer."""
-        return value if isinstance(value, dict) else {}
 
     def ended(well, error=None):
         return {"type": "turn.completed" if well else "turn.failed", "error": error}
@@ -2061,8 +2061,7 @@ def effort_word(value):
 
 def read_json(path):
     with suppress(OSError, ValueError, AttributeError):
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
+        return table(json.loads(Path(path).read_text(encoding="utf-8")))
     return {}
 
 
@@ -2715,8 +2714,7 @@ def acp_step(steps, message):
         return
     old = steps.open.get(name)
     if old is None or change.keys() & {"kind", "name", "title", "locations", "rawInput"}:
-        kind, raw = call.get("kind", "other"), call.get("rawInput")
-        raw = raw if isinstance(raw, dict) else {}
+        kind, raw = call.get("kind", "other"), table(call.get("rawInput"))
         given = {k: v for k, v in raw.items() if isinstance(v, str) and k != "command"}
         if kind == "execute":
             given = {"command": raw.get("command") or call.get("title", "").strip("`")}
