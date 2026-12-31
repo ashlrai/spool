@@ -138,7 +138,7 @@ function efforts(row) {
   if (levels === undefined) return levels;
   check(Array.isArray(levels) && levels.length <= EFFORTS.length);
   const copy = [...levels];
-  check(copy.every((level) => EFFORTS.includes(level)));
+  check(copy.every((level) => EFFORTS.includes(level)) && new Set(copy).size === copy.length);
   return copy;
 }
 
