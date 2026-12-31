@@ -424,6 +424,20 @@ impl Entry {
         self.status.finished() && self.status != Status::Abandoned
     }
 
+    /// It could go on at once if an account had room for it.
+    pub(crate) fn waits_for_room(&self) -> bool {
+        match (self.status, self.reason.as_deref()) {
+            (Status::Queued, _)
+            | (Status::Paused | Status::Blocked, Some("waiting_for_capacity")) => true,
+            // One that is too large for all of them waits for something else.
+            (Status::Blocked, Some("no_eligible_route")) => {
+                let why = self.why.as_deref();
+                why.and_then(crate::engine::compact_input_size).is_none()
+            }
+            _ => false,
+        }
+    }
+
     /// A person cancels a job or gives it up, so that is no work of a factory.
     fn worked(&self) -> bool {
         matches!(
@@ -2147,6 +2161,22 @@ pub(crate) fn wait_asked(state: &Path, id: &str) -> Result<()> {
         let old = entry.clone();
         entry.set(Status::Held, Some("asked"));
         queue.save_receipt(&old, &entry)?;
+    }
+    Ok(())
+}
+
+/// The job that asked has its answer, so it goes on. A crash can come between the two.
+pub(crate) fn answered(state: &Path, id: &str) -> Result<()> {
+    let queue = Queue::new(state);
+    let waits = |e: &Entry| e.status == Status::Held && e.reason.as_deref() == Some("asked");
+    if waits(&queue.get(id)?) {
+        let _lock = queue.edit()?;
+        let old = queue.get(id)?;
+        if waits(&old) {
+            let mut entry = old.clone();
+            entry.set(Status::Queued, None);
+            queue.save_receipt(&old, &entry)?;
+        }
     }
     Ok(())
 }
