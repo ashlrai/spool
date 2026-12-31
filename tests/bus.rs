@@ -1050,6 +1050,33 @@ fn a_later_operating_system_report_keeps_the_hardware_sample() {
 }
 
 #[test]
+fn a_later_report_replaces_a_sample_from_long_ago_of_another_system() {
+    let s = Workspace::new();
+    let sample = json!({"version":1,"platform":"linux","observed_at":now(),"sample_ms":100,"cpu_threads":8,
+        "cpu_busy_bps":1,"ram_total_bytes":8192,"pressure":"normal","memory_pressure":"normal",
+        "disk_free_bytes":128,"disk_total_bytes":256});
+    let status = s.input("bus device --agent assistant --measurement", sample, true);
+    s.ok("bus share --owner assistant --agent room");
+    let state = s.0.path().join(".spool/team");
+    let state = state.join(status["pool_sha256"].as_str().unwrap());
+    let state = state.join("state.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+    let device = &mut saved["bus"]["devices"]["assistant:hosted"];
+    let old = now() - 30 * 86_400;
+    (device["observed_at"], device["sample"]["observed_at"]) = (json!(old), json!(old));
+    fs::write(&state, saved.to_string()).unwrap();
+    let same = s.ok("bus device --agent assistant --hosted linux")["devices"][0].take();
+    assert_eq!(
+        (&same["state"], &same["cpu_threads"]),
+        (&json!("stale"), &json!(8))
+    );
+    let other = s.ok("bus device --agent assistant --hosted windows")["devices"][0].take();
+    let seen = [&other["state"], &other["platform"], &other["cpu_threads"]];
+    assert_eq!(seen, [&json!("reported"), &json!("windows"), &Value::Null]);
+    assert_eq!(other["shared_by"], json!(["room"]));
+}
+
+#[test]
 fn a_computer_that_was_recorded_by_mistake_can_be_removed() {
     let s = Workspace::new();
     s.ok("bus device --agent assistant,room --host local");
