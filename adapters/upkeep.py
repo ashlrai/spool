@@ -1642,7 +1642,7 @@ def stage_app(install, archive, stage, cwd):
             ]
             require(volumes == [str(mount)] and mount.is_mount(), "unexpected_volume")
             source = mount / name
-            require(source.is_dir() and not source.is_symlink())
+            require(not source.is_symlink() and source.is_dir())
             command(["/usr/bin/ditto", source, result], cwd, timeout=55, package_files=True)
         finally:
             if mount.is_mount():

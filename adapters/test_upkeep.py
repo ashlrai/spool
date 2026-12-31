@@ -2837,6 +2837,27 @@ time.sleep(60)"""
             u.validate_zip(archive, "Claude.app")
         self.assertEqual(check.call_count, 130)
 
+    @unittest.skipIf(os.name == "nt", "POSIX symlinks")
+    def test_grok_dmg_detaches_without_following_a_linked_app(self):
+        install = u.Install("grok-bot", "1.13.0", "app", u.MAC_APPS / "Grok Bot.app")
+        mount = self.root / "volume"
+
+        def command(argv, cwd, **kwargs):
+            if argv[1] == "attach":
+                (mount / "Grok Bot.app").symlink_to(self.home)
+                return plistlib.dumps({"system-entities": [{"mount-point": str(mount)}]})
+            self.assertEqual(argv, ["/usr/bin/hdiutil", "detach", mount])
+
+        with (
+            patch.object(u, "command", side_effect=command) as call,
+            patch.object(Path, "is_mount", return_value=True),
+            patch.object(Path, "is_dir", autospec=True, side_effect=Path.is_dir) as check,
+            self.assertRaisesRegex(u.Refusal, "identity_mismatch"),
+        ):
+            u.stage_app(install, self.root / "image", self.root, self.root)
+        check.assert_not_called()
+        self.assertEqual(call.call_count, 2)
+
     def test_grok_dmg_reads_only_its_private_mount_and_always_detaches(self):
         stage = self.root / "stage"
         stage.mkdir()
