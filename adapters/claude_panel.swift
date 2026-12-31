@@ -782,40 +782,31 @@ private func stableUsage<Element: Equatable>(
     pause: () -> Bool
 ) throws -> Data {
     func peek() throws -> UsageTab? {
-        do { return try lookup() }
+        let tab: UsageTab?
+        do { tab = try lookup() }
         catch PanelError.chromeNotRunning { throw PanelError.chromeNotRunning }
         catch { return nil }
+        if let tab { try check(sameTab(tab)) }
+        return tab
     }
     var last: RenderedUsage<Element>?
     var failure: PanelError?
     for _ in 0..<attempts {
         if waitFirst && !pause() { break }
-        guard let current = try peek() else {
-            last = nil
-            failure = nil
-            if !waitFirst && !pause() { break }
-            continue
-        }
-        try check(sameTab(current))
+        let current = try peek()
         var next: RenderedUsage<Element>?
         failure = nil
-        if !current.loading {
+        if let current, !current.loading {
             do { next = try read(current.url) }
             catch PanelError.chromeNotRunning { throw PanelError.chromeNotRunning }
             catch let error as PanelError { failure = error }
             catch {}
         }
-        var verified = true
         if let usage = next, previous.map({ usage.replaces($0) }) ?? true {
-            if let confirmation = try peek() {
-                try check(sameTab(confirmation))
-                if confirmation != current { verified = false }
-                else if usage == last { return usage.data }
-            } else {
-                verified = false
-            }
+            if try peek() != current { next = nil }
+            else if usage == last { return usage.data }
         }
-        last = verified ? next : nil
+        last = next
         if !waitFirst && !pause() { break }
     }
     throw failure ?? PanelError.unavailable
