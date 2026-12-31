@@ -5,6 +5,10 @@ plan is a list of [missions](protocol.md#the-mission) on the same files. Each on
 starts from the checked result of the one before, may go to another agent and may
 not break what already works. At the end you get one patch.
 
+For a big task, such as a new feature or a rename in many files, [jobs that depend on each
+other](#a-big-task-as-jobs-that-depend-on-each-other) are faster, because those that do not need
+each other run at once. If all of it fits into one mission, [add that](queue.md).
+
 ## Try it
 
 This needs a copy of the [source](https://github.com/ashlrai/spool) and no account:
@@ -64,3 +68,53 @@ A plan stays with the files, missions and pool it began with. If one of them
 changes, start a new plan with a new ID. To take one step at a time, use an ID that was
 never given with `--enqueue`, leave that out and alternate with `spool queue work`.
 `--wait-seconds 3600` waits for the jobs and goes on until then.
+
+## A big task as jobs that depend on each other
+
+A plan above does one step at a time. To split a big task into jobs that run at once, use
+`adapters/plan_graph.py` in the [source](https://github.com/ashlrai/spool). It takes up to 32
+jobs, each with `after`, the jobs that it waits for. An agent can write that plan. You write
+which files, checks and budget it may use:
+
+```json
+{"version": 1, "jobs": [
+  {"id": "new", "family": "code", "goal": "Add minor_units beside cents.",
+   "writable": ["money.py"], "check": "money", "budget": 2},
+  {"id": "stock", "family": "code", "goal": "Use minor_units in place of cents.",
+   "writable": ["stock.py"], "check": "stock", "budget": 2, "after": ["new"]},
+  {"id": "orders", "family": "code", "goal": "Use minor_units in place of cents.",
+   "writable": ["orders.py"], "check": "orders", "budget": 2, "after": ["new"]},
+  {"id": "old", "family": "code", "goal": "Take cents out.",
+   "writable": ["money.py"], "check": "all", "budget": 2, "after": ["stock", "orders"]}]}
+```
+
+```json
+{"version": 1, "root": "../my-project", "budget": 12, "full_check": "all",
+ "files": ["money.py", "stock.py", "orders.py", "test_all.py"],
+ "writable": ["money.py", "stock.py", "orders.py"],
+ "checks": {"money": ["python3", "-c", "import money; assert money.minor_units('1') == 100"],
+            "stock": ["python3", "-c", "import stock; assert stock.minor_units"],
+            "orders": ["python3", "-c", "import orders; assert orders.minor_units"],
+            "all": ["python3", "-m", "unittest", "test_all"]}}
+```
+
+While `spool queue work` runs, this adds what is ready, until all of it has passed or nothing
+goes on:
+
+```sh
+G="python3 ../spool-source/adapters/plan_graph.py plan.json --limits limits.json --id big --out runs"
+while $G --step --submit > step.json && grep -qE '"status": "(running|ready)"' step.json; do sleep 5; done
+```
+
+`step.json` says what each job waits for. Two jobs that write one file have to wait for each
+other, and a job starts from the changes of all that it waits for. The last one puts all of it
+together and runs your full check.
+
+At the end `land` in `step.json` is the command that makes a commit of each job on a
+[branch](queue.md#land-finished-changes-together). Give it in your project. Or take all of it as
+one change:
+
+```sh
+cd ../my-project
+git -C ../spool-home/runs/big diff --no-index base result | git apply -p2
+```

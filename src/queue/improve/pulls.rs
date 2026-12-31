@@ -54,6 +54,9 @@ pub struct Pull {
     /// What was last said there about this commit.
     said: Option<String>,
     proof: Option<Tried>,
+    /// The tests from before that fail with it, once it is proven.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    old_tests_that_fail: Vec<String>,
     /// GitHub's merge queue had this commit and let go of it.
     #[serde(default)]
     back: bool,
@@ -72,7 +75,8 @@ pub struct Proof {
     job: u64,
     pull: u64,
     head: String,
-    run: JoinHandle<Result<Tried>>,
+    /// The tests from before that fail with it come along with a good answer.
+    run: JoinHandle<Result<std::result::Result<Vec<String>, String>>>,
 }
 
 /// What GitHub says about an open pull request.
@@ -237,7 +241,7 @@ pub fn hear(p: &mut Round, proof: &mut Option<Proof>, wait: bool) -> Result<()> 
     let offer = p.progress.tracker.offers.jobs.get_mut(&proof.job);
     let pull = offer.and_then(|offer| offer.pulls.get_mut(&proof.pull));
     if let Some(pull) = pull.filter(|pull| pull.head == proof.head) {
-        pull.proof = Some(found);
+        pull.proof = Some(found.map(|old| pull.old_tests_that_fail = old));
     }
     Ok(())
 }
@@ -402,6 +406,13 @@ impl Desk<'_, '_> {
         }
         offer.over = Some(now());
         let (progress, pull) = (&mut self.p.progress, &offer.pulls[&id]);
+        if !pull.old_tests_that_fail.is_empty() {
+            let argv = ["gh", "pr", "comment", &id.to_string(), "--body-file", "-"];
+            let old = unlinked(&prove::old::sentence(&pull.old_tests_that_fail));
+            let body = format!("{old}\n\n{}", crate::contribute::AUTOMATIC);
+            // It landed in any case, and its row says the same.
+            _ = self.hub.text(&argv, body.as_bytes());
+        }
         self.hub.landed(&mut progress.delivery, commit);
         progress.log.push(Change {
             job: offer.job.clone(),
@@ -416,6 +427,7 @@ impl Desk<'_, '_> {
             commit: Some(commit.into()),
             lines: Some(pull.lines),
             pull: Some(id),
+            old_tests_that_fail: pull.old_tests_that_fail.clone(),
             ..Change::default()
         });
         offer.merged = Some(commit.into());
@@ -730,7 +742,7 @@ impl Desk<'_, '_> {
             // Its files have to stay until here.
             drop(folder);
             if out.success {
-                return Ok(Ok(()));
+                return Ok(Ok(prove::old::told(&command, &out.stdout)));
             }
             let said: Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
             let why = said["failed"][0].as_str();
