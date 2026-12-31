@@ -433,9 +433,9 @@ class SourceBuild:
         except OSError as error:
             raise SourceError("source_build_failed") from error
         with workspace as tmp:
-            work = Path(tmp).resolve()
-            fresh, root, checked = work / "profile", work / "checkout", work / "tested"
             try:
+                work = Path(tmp).resolve()
+                fresh, root, checked = work / "profile", work / "checkout", work / "tested"
                 fresh.mkdir(mode=0o700)
                 cls.unpack(source, row["tag"], row["sha"], root)
             except OSError as error:

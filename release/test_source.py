@@ -834,6 +834,14 @@ class SourceTests(unittest.TestCase):
                         "source_build_failed", timeout=1)
 
     @unittest.skipIf(sys.version_info < (3, 11), "development builds require Python 3.11")
+    def test_an_unresolvable_workspace_is_reported_as_a_failed_build(self):
+        with patch.object(source.sys, "platform", "darwin"), \
+                patch.object(Path, "resolve", side_effect=OSError(5, "Input/output error")), \
+                self.assertRaisesRegex(Stop, "source_build_failed"):
+            Builder.build(self.root, self.source, {"sha": SHA, "tag": TAG}, self.output)
+        self.assertFalse(self.output.exists())
+
+    @unittest.skipIf(sys.version_info < (3, 11), "development builds require Python 3.11")
     def test_a_full_disk_before_checkout_is_reported_as_a_failed_build(self):
         for call in ("tempfile.mkdtemp", "pathlib.Path.mkdir"):
             with self.subTest(call=call), patch.object(source.sys, "platform", "darwin"), \
