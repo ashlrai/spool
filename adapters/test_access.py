@@ -155,7 +155,8 @@ class Readiness(unittest.TestCase):
                 access.classify(tool, 0, text)
 
     def test_sign_in_details_reject_terminal_escapes(self):
-        for clear in ("\x1b[2K", "\x9b2K"):
+        for clear in ("\x1b[2K", "\x9b2K", "\x9d0;PRIVATE\x07",
+                      "\x90PRIVATE\x9c"):
             for tool, text in [
                 ("codex", f"Logged in using {clear}"),
                 ("agy", f"Signed in as {clear}"),
