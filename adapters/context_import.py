@@ -34,7 +34,6 @@ JSON_TOKEN = re.compile(rb'"[^"\\]*(?:\\.[^"\\]*)*"|([\[{])|([\]}])', re.DOTALL)
 JOINERS = re.compile("[\u200c\u200d\u00ad\u034f]")
 # What is no letter counts as a word of one.
 WORD = re.compile(r"[A-Z]?[a-z]+|[A-Z]+|.")
-ASCII_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 # Conservative guard for common accidentally pasted secrets. Never print
 # a match or offer to bypass the guard. A human must still inspect the note.
 SENSITIVE = re.compile(
@@ -123,23 +122,21 @@ def path_like(value):
 def safe_text(text):
     # Every character needs at least one byte, so refuse a long note before scanning it.
     require(len(text) <= NOTE_LIMIT, "select_shorter_note")
-    ascii_only = text.isascii()
     size = len(text)
-    if ascii_only:
-        require(not ASCII_CONTROL.search(text), "control_characters")
-    else:
-        seen = {}
-        # Skip printable ASCII and allowed whitespace in mixed notes.
-        for run in re.finditer(r"[^\t\n\r\x20-\x7e]+", text):
-            for c in run[0]:
-                extra = seen.get(c)
-                if extra is None:
-                    require(unicodedata.category(c) not in ("Cc", "Cf", "Cs") or JOINERS.match(c),
-                            "control_characters")
-                    code = ord(c)
-                    extra = 1 if code < 2048 else 2 if code < 65536 else 3
-                    seen[c] = extra
-                size += extra
+    ascii_only = True
+    seen = {}
+    # Skip printable ASCII and allowed whitespace.
+    for run in re.finditer(r"[^\t\n\r\x20-\x7e]+", text):
+        ascii_only = False
+        for c in run[0]:
+            extra = seen.get(c)
+            if extra is None:
+                require(unicodedata.category(c) not in ("Cc", "Cf", "Cs") or JOINERS.match(c),
+                        "control_characters")
+                code = ord(c)
+                extra = 1 if code < 2048 else 2 if code < 65536 else 3
+                seen[c] = extra
+            size += extra
     unjoined = text if ascii_only else JOINERS.sub("", text)
     require(unjoined.strip(), "select_nonempty_note")
     require(size <= NOTE_LIMIT, "select_shorter_note")

@@ -718,6 +718,17 @@ class Import(unittest.TestCase):
         with self.assertRaisesRegex(converter.Refused, "select_nonempty_note"):
             converter.safe_text(" \t\n")
 
+    def test_ascii_notes_skip_the_separate_ascii_scan(self):
+        class Text(str):
+            scans = 0
+
+            def isascii(self):
+                Text.scans += 1
+                return str.isascii(self)
+
+        converter.safe_text(Text("Ship now.\n" * 400))
+        self.assertEqual(Text.scans, 0)
+
     def test_mixed_note_joiner_scan_is_reused(self):
         with mock.patch.object(converter, "JOINERS", wraps=converter.JOINERS) as joiners:
             converter.safe_text("Café\n" + ANS)
