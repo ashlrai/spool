@@ -515,6 +515,25 @@ class PublishTests(unittest.TestCase):
         self.assertIsNone(self.run_all("failure", every=24))
         self.assertFalse([d for d in self.did if "git tag" in d])
 
+    def test_main_needs_only_five_checks_unless_all_five_were_cancelled(self):
+        stopped = dict(conclusion="cancelled")
+        failed = dict(conclusion="failure", html_url="u")
+        rows = [stopped, dict(conclusion="success")] + [failed] * 48
+        read = []
+
+        def api(route):
+            runs = rows[:int(route.rsplit("=", 1)[1])]
+            read.append(len(runs))
+            return dict(workflow_runs=runs)
+
+        with patch.object(publish, "api", api):
+            self.assertIsNone(publish.red())
+            self.assertEqual(read, [5])
+            rows = [stopped] * 49 + [failed]
+            self.assertEqual(publish.red(), "u")
+            rows.insert(0, stopped)
+            self.assertIsNone(publish.red())
+
     def test_checks_that_need_action_or_could_not_start_make_main_red(self):
         self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
         for conclusion in ("action_required", "startup_failure"):
