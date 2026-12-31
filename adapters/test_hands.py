@@ -590,6 +590,17 @@ sys.exit()
             with self.subTest(prefix):
                 self.assertEqual(self.work(prefix + do, role="reader"), (0, dict(brief="Last", edits={})))
 
+    def test_codex_can_finish_without_a_text_field(self):
+        do = """
+pathlib.Path('new.py').write_text('x')
+print(json.dumps(dict(type="item.completed", item=dict(type="agent_message"))))
+print(json.dumps(dict(type="turn.completed", usage=dict(input_tokens=5, output_tokens=2))))
+sys.exit()
+"""
+        reply = dict(brief="The agent said nothing about its changes.", edits={"new.py": "x"}, tokens=7)
+        self.assertEqual(self.work(do, "codex"), (0, reply))
+        self.assertEqual(self.work(do.replace("turn.completed", "turn.failed"), "codex")[0], 68)
+
     def test_claude_can_finish_without_a_result_field(self):
         def finish(failed):
             event = dict(type="result", subtype="success", is_error=failed, usage=dict(input_tokens=5, output_tokens=2))

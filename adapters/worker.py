@@ -1916,7 +1916,7 @@ def stream_reply(provider, output, reading=None):
             if kind == "assistant" and event.get("parent_tool_use_id") is None:
                 said = "".join(b["text"] for b in event["message"]["content"] if b["type"] == "text") or said
             elif kind == "item.completed" and event["item"]["type"] == "agent_message":
-                said = event["item"]["text"]
+                said = event["item"].get("text")
             elif kind == "result":
                 finished = event["subtype"] == "success" and event["is_error"] is False
                 if finished and (provider == "claude" or not said):
