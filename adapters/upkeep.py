@@ -448,7 +448,8 @@ def https_feed(url, suffix=""):
         path = path.rstrip("/") + suffix
     if parts.query:
         path += "?" + parts.query
-    return parts.hostname, path
+    # http.client encodes the path and query as ASCII.
+    return (parts.hostname, path) if path.isascii() else None
 
 
 def yml_fields(raw):

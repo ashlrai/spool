@@ -1285,7 +1285,12 @@ class UpkeepTests(unittest.TestCase):
         product = resources / "app/product.json"
         product.write_text('{"updateUrl":"https://updates.example/app.json"}')
         self.assertEqual(u.named_feed(u.mac_app("cursor")), ("updates.example", "/app.json"))
-        for url in ("https://bad host/feed", "https://updates.example/bad\tpath"):
+        for url in (
+            "https://bad host/feed",
+            "https://updates.example/bad\tpath",
+            "https://updates.example/caf\u00e9.json",
+            "https://updates.example/feed.json?name=caf\u00e9",
+        ):
             product.write_text(json.dumps({"updateUrl": url}))
             self.assertEqual(u.named_feed(u.mac_app("cursor")), ("updates.example", "/latest.json"), url)
 
