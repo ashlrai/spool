@@ -625,6 +625,25 @@ class PublishTests(unittest.TestCase):
                 self.run_all()
         self.assertEqual(self.out, [f"v{self.now}"])
 
+    def test_a_release_still_listed_as_a_draft_keeps_the_old_downloads(self):
+        new = publish.successor(self.now)
+        tag = f"v{new}"
+        publish.bump(self.root, new)
+        self.rows, self.tags = [self.draft(tag)], {tag: NEW}
+        stale = dict(self.rows[0], published_at=None)
+        with patch.object(publish, "drafted", return_value=stale):
+            with self.assertRaises(publish.ReleaseError) as stopped:
+                self.run_all()
+        self.assertEqual(str(stopped.exception),
+                         f"GitHub still lists {tag} as a draft. Run this again once it is public.")
+        self.assertEqual(self.site()["version"], self.now)
+        self.assertIn(f"v{self.now}", self.brew())
+        self.since = ""
+        self.assertIsNone(self.run_all())
+        self.assertEqual(self.out, [tag])
+        self.assertEqual(self.site()["version"], new)
+        self.assertIn(tag, self.brew())
+
     def test_the_website_leads_to_a_release_as_soon_as_it_is_public(self):
         self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
         new = publish.successor(self.now)

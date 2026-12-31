@@ -684,6 +684,7 @@ def publish(given, every=0, at_once=False):
     newest_main()
     published = drafted(tag)
     require(published, f"GitHub does not list {tag} after publication. Run this again.")
+    require(not published["draft"], f"GitHub still lists {tag} as a draft. Run this again once it is public.")
     website(published)
     formula(published)
 
