@@ -659,6 +659,12 @@ class OfferReaderTests(unittest.TestCase):
             if hasattr(os, "set_blocking"):
                 os.set_blocking(read_fd, False)  # Nothing has arrived and the writer is still open.
                 cases.append(("non-blocking", plain, read_fd))
+                pending, writer = os.pipe()
+                self.addCleanup(os.close, pending)
+                self.addCleanup(os.close, writer)
+                os.set_blocking(pending, False)
+                os.write(writer, json.dumps(current()).encode())  # More bytes may follow.
+                cases.append(("non-blocking after one object", plain, pending))
             for name, command, stdin in cases:
                 with self.subTest(stdin=name):
                     bad = subprocess.run(command, stdin=stdin, capture_output=True, timeout=10)

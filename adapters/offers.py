@@ -175,10 +175,15 @@ if __name__ == "__main__":
             sys.exit("adapters/offers.py reads JSON from standard input and takes no arguments. "
                      "Pipe the Usage dialog labels to stdin.")
         try:
-            raw = sys.stdin.buffer.read(8193)
+            raw = bytearray()
+            while len(raw) < 8193:
+                chunk = sys.stdin.buffer.read(8193 - len(raw))
+                if chunk is None:  # A non-blocking pipe can pause after a complete object.
+                    raise BlockingIOError
+                if not chunk:
+                    break
+                raw.extend(chunk)
         except (AttributeError, OSError, ValueError):  # Standard input is closed or cannot be read.
-            raw = None
-        if raw is None:  # A non-blocking read also gives this before any data arrives.
             sys.exit("Claude offer labels could not be read from standard input. "
                      "Pipe the Usage dialog object to it and run the command again.")
         if len(raw) > 8192:
