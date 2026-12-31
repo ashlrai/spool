@@ -546,6 +546,16 @@ class SlackTests(unittest.TestCase):
             with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
                 bus.receive(local, TOKEN, "issue")
 
+    def test_missing_thread_external_id_holds_as_invalid_receipt(self):
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", thread=None,
+                      text=BODY, page_sha256="1" * 64, after=None, expect="2" * 64)
+        local = SimpleNamespace(call=lambda *a, **kw: packet)
+        with patch.object(bus, "connected") as connected, patch.object(bus, "api") as api:
+            with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+                bus.receive(local, TOKEN, "issue")
+            connected.assert_not_called()
+            api.assert_not_called()
+
     def test_replies_never_carry_terminal_or_format_controls_into_local_mail(self):
         packet = dict(ROUTE, external_id="1700000000.000001", thread=None, text=BODY)
         base = dict(ts="1700000000.000002", thread_ts=packet["external_id"])
