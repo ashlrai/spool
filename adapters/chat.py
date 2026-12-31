@@ -342,19 +342,19 @@ class Discord:
             if len(rows) < 100 or self.after == start:
                 break
 
-    def send(self, chat, text, _reply):
-        room = self.channel(chat)
-        if room != self.room:
+    def check_room(self, chat):
+        if self.channel(chat) != self.room:
             raise ValueError("bad recipient")
+
+    def send(self, chat, text, _reply):
+        self.check_room(chat)
         post_pieces(text, 1900, lambda part: self.api(
-            "POST", f"/channels/{room}/messages",
+            "POST", f"/channels/{self.room}/messages",
             dict(content=part, allowed_mentions={"parse": []}, flags=4)))
 
     def typing(self, chat):
-        room = self.channel(chat)
-        if room != self.room:
-            raise ValueError("bad recipient")
-        self.api("POST", f"/channels/{room}/typing", {})
+        self.check_room(chat)
+        self.api("POST", f"/channels/{self.room}/typing", {})
 
 
 class Slack:
