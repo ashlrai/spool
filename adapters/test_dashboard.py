@@ -1884,3 +1884,29 @@ class Dashboard(unittest.TestCase):
                 "--map LABEL must be 1-128 printable characters with single spaces",
                 raised.exception.code,
             )
+
+    def test_named_time_zone_suffixes_skip_offset_formatting(self):
+        formats = 0
+
+        class CountedDatetime(datetime.datetime):
+            def strftime(self, fmt):
+                nonlocal formats
+                formats += 1
+                return super().strftime(fmt)
+
+        rows = [
+            [
+                "Dec 1, 2029",
+                "Active",
+                "$40 / $40",
+                f"Jan 5, 2030, 2:{minute:02d} PM EST",
+            ]
+            for minute in range(20)
+        ]
+        with mock.patch.dict(D["date_time"].__globals__, {"datetime": CountedDatetime}):
+            result = D["grants"]("openai", rows, ZONE, NOW, None)
+        self.assertEqual(
+            result,
+            (10000, int(datetime.datetime(2030, 1, 5, 19, tzinfo=ZoneInfo("UTC")).timestamp())),
+        )
+        self.assertEqual(formats, 0)
