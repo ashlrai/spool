@@ -112,6 +112,11 @@ list.items.insert(main, at: 0)
 let mixed = read()!
 precondition(mixed.incomplete && mixed.state == "partial" && mixed.ids == good.ids)
 list.items.removeFirst()
+let mainButton = Node("AXButton", [Node("AXTextArea")], sub: "AXLandmarkMain", css: "sand-agent-item", h: 92)
+list.items.insert(mainButton, at: 0)
+let mainInList = read()!
+precondition(mainInList.incomplete && mainInList.state == "partial" && mainInList.ids == good.ids)
+list.items.removeFirst()
 list.items.reverse()
 precondition(read() == good)
 precondition(opaqueID("  SYNTHETIC ONE ") == opaqueID("Synthetic One"))

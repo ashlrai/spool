@@ -131,7 +131,8 @@ struct Reader {
             item = controls[0]
             itemRole = role(item)
         }
-        guard itemRole == "AXButton", marker(item, "sand-agent-item") else {
+        guard itemRole == "AXButton", marker(item, "sand-agent-item"),
+              subrole(item) != "AXLandmarkMain" else {
             result.incomplete = true; return
         }
         let box = frame(item)
