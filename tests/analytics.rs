@@ -252,6 +252,48 @@ fn credits_only_the_winning_writer_across_a_quota_handoff() {
 }
 
 #[test]
+fn an_answer_that_was_no_use_took_its_tokens_too() {
+    let p = Fleet::new();
+    let id = "wasted";
+    let rec = record(
+        id,
+        &p.current,
+        p.now,
+        vec![
+            (
+                "dispatch",
+                json!({"step":1,"role":"writer","workers":["a"],"units":1}),
+            ),
+            (
+                "proposal_rejected",
+                json!({"step":1,"role":"writer","worker":"a","used":[{"input":90,"output":10}]}),
+            ),
+            ("joined", json!({"step":1,"role":"writer","elapsed_ms":10})),
+            (
+                "dispatch",
+                json!({"step":2,"role":"writer","workers":["a"],"units":1}),
+            ),
+            (
+                "reply",
+                json!({"step":2,"role":"writer","worker":"a","tokens":60,"used":[{"input":50,"output":10}]}),
+            ),
+            ("joined", json!({"step":2,"role":"writer","elapsed_ms":10})),
+        ],
+    );
+    p.save(id, &rec);
+    let r = p.analytics(&[]);
+    for (k, n) in [
+        ("replies", 1),
+        ("rejected", 1),
+        ("tokens", 160),
+        ("token_samples", 2),
+    ] {
+        assert_eq!(r["workers"]["a"][k], n, "{k}");
+    }
+    assert_eq!(r["spend"]["total"]["tokens"], 160);
+}
+
+#[test]
 fn historical_revisions_keep_original_attribution_and_window_boundaries() {
     let p = Fleet::new();
     let old = "b".repeat(64);
@@ -2073,6 +2115,203 @@ fn later_reports_read_a_bounded_summary_as_jobs_grow() {
             "{warm} {cold}"
         );
     }
+}
+
+/// The same record, saved so long ago.
+fn aged(p: &Fleet, id: &str, days: u64) {
+    let at = p.now - days * DAY;
+    let path = p.save(id, &one(id, &p.current, at)).join("record.json");
+    let file = fs::File::options().write(true).open(path).unwrap();
+    let saved = UNIX_EPOCH + Duration::from_secs(at);
+    file.set_modified(saved).unwrap();
+}
+
+#[test]
+fn a_report_while_a_factory_works_does_not_write_all_that_it_knows_again() {
+    let p = Fleet::new();
+    let add = |ids: std::ops::Range<u64>| {
+        for i in ids {
+            let id = format!("job{i:04}");
+            p.save(&id, &one(&id, &p.current, p.now));
+        }
+    };
+    add(0..300);
+    let (_, first) = p.measured(&[]);
+    let whole = first["bytes_written"].as_u64().unwrap();
+    assert!(whole > 100_000, "{first}");
+    // One run ends between two looks, as in a shift, and one that goes on is saved again.
+    for total in 301..=305 {
+        add(total - 1..total);
+        p.save("job0000", &one("job0000", &p.current, p.now - total));
+        let (r, counts) = p.measured(&[]);
+        assert_eq!(r["workload"]["calls"], total);
+        assert_eq!(r["workload"]["verified"], total);
+        assert_eq!(r["coverage"]["records"], total);
+        assert_eq!(counts["bytes_written"], 0, "{counts}");
+        assert_eq!(counts["files_read"], total - 300 + 3, "{counts}");
+    }
+    // Once many are new, all of them are kept with one write.
+    add(305..600);
+    let (r, counts) = p.measured(&[]);
+    assert_eq!(r["workload"]["calls"], 600);
+    assert_eq!(counts["files_written"], 1, "{counts}");
+    let (r, counts) = p.measured(&[]);
+    assert_eq!(r["workload"]["calls"], 600);
+    assert_eq!(counts["files_read"], 2, "{counts}");
+    assert_eq!(counts["files_written"], 0, "{counts}");
+}
+
+#[test]
+fn a_look_at_one_day_keeps_what_a_look_at_a_month_found() {
+    let p = Fleet::new();
+    for i in 0..300 {
+        aged(&p, &format!("old{i:04}"), 5 + i % 20);
+    }
+    let month = ["--days", "30"];
+    assert_eq!(p.analytics(&month)["workload"]["calls"], 300);
+    // It does not read for one day what is kept for the others either.
+    p.save("new0000", &one("new0000", &p.current, p.now));
+    let (r, counts) = p.measured(&["--days", "1"]);
+    assert_eq!(r["workload"]["calls"], 1);
+    assert_eq!(counts["files_written"], 0, "{counts}");
+    assert!(counts["bytes_read"].as_u64().unwrap() < 20_000, "{counts}");
+    // So many new ones that the short look writes.
+    for i in 0..300 {
+        let id = format!("new{i:04}");
+        p.save(&id, &one(&id, &p.current, p.now));
+    }
+    let (r, counts) = p.measured(&["--days", "1"]);
+    assert_eq!(r["workload"]["calls"], 300);
+    assert_eq!(counts["files_written"], 1, "{counts}");
+    let (r, counts) = p.measured(&month);
+    assert_eq!(r["workload"]["calls"], 600);
+    assert_eq!(counts["files_read"], 2, "{counts}");
+    // A run that is gone, and one that no report can ask for any more, are not kept for ever.
+    let runs = p.root.path().join(".spool/runs");
+    for i in 0..100 {
+        fs::remove_dir_all(runs.join(format!("old{i:04}"))).unwrap();
+    }
+    let kept = || {
+        let heads = p.root.path().join(".spool/analytics-heads.json");
+        let heads: Value = serde_json::from_slice(&fs::read(heads).unwrap()).unwrap();
+        heads["runs"].as_object().unwrap().len()
+    };
+    let heads = p.root.path().join(".spool/analytics-heads.json");
+    let mut ancient: Value = serde_json::from_slice(&fs::read(&heads).unwrap()).unwrap();
+    ancient["runs"]["old0100"]["saved"] = json!(p.now - 400 * DAY);
+    fs::write(&heads, ancient.to_string()).unwrap();
+    assert_eq!(kept(), 600);
+    for i in 0..300 {
+        let id = format!("new{i:04}");
+        p.save(&id, &one(&id, &p.current, p.now - 9));
+    }
+    assert_eq!(p.analytics(&["--days", "1"])["workload"]["calls"], 300);
+    assert_eq!(kept(), 499);
+}
+
+#[test]
+fn what_is_kept_of_runs_has_an_end() {
+    let p = Fleet::new();
+    aged(&p, "old00000", 9);
+    p.analytics(&["--days", "30"]);
+    let path = p.root.path().join(".spool/analytics-heads.json");
+    let mut heads: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let old = heads["runs"]["old00000"].clone();
+    for i in 1..9_900_u64 {
+        let id = format!("old{i:05}");
+        fs::create_dir(p.root.path().join(".spool/runs").join(&id)).unwrap();
+        heads["runs"][&id] = old.clone();
+        heads["runs"][&id]["saved"] = json!(old["saved"].as_u64().unwrap() + i);
+    }
+    fs::write(&path, heads.to_string()).unwrap();
+    for i in 0..300 {
+        let id = format!("new{i:04}");
+        p.save(&id, &one(&id, &p.current, p.now));
+    }
+    assert_eq!(p.analytics(&["--days", "1"])["workload"]["calls"], 300);
+    let heads: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let kept = heads["runs"].as_object().unwrap();
+    // No look reads more runs than that, and it takes the latest.
+    assert_eq!(kept.len(), 10_000);
+    assert!(kept.contains_key("new0299") && kept.contains_key("old00200"));
+    assert!(!kept.contains_key("old00199"));
+}
+
+#[test]
+fn reports_that_come_at_once_all_say_what_the_records_say() {
+    let p = Fleet::new();
+    for i in 0..300 {
+        aged(&p, &format!("old{i:04}"), 3);
+    }
+    p.analytics(&[]);
+    for i in 0..300 {
+        let id = format!("new{i:04}");
+        p.save(&id, &one(&id, &p.current, p.now));
+    }
+    std::thread::scope(|all| {
+        for (days, calls) in [("1", 300), ("7", 600), ("1", 300), ("30", 600)] {
+            let p = &p;
+            all.spawn(move || {
+                for _ in 0..3 {
+                    let r = p.analytics(&["--days", days]);
+                    assert_eq!(r["workload"]["calls"], calls);
+                    assert_eq!(r["coverage"]["unreadable"], 0);
+                }
+            });
+        }
+    });
+    let (r, counts) = p.measured(&[]);
+    assert_eq!(r["workload"]["calls"], 600);
+    assert_eq!(counts["files_read"], 2, "{counts}");
+}
+
+#[test]
+fn a_kept_summary_that_makes_no_sense_is_read_from_the_record() {
+    let p = Fleet::new();
+    for id in ["one", "two"] {
+        p.save(id, &one(id, &p.current, p.now));
+    }
+    let first = p.analytics(&[]);
+    let path = p.root.path().join(".spool/analytics-heads.json");
+    let kept = fs::read_to_string(&path).unwrap();
+    for (from, to) in [
+        (
+            "\"receipt\":{\"id\":\"one\"",
+            "\"receipt\":{\"id\":\"other\"",
+        ),
+        ("\"receipt\":{\"id\":\"one\"", "\"receipt\":{\"id\":"),
+        ("\"receipt\":{\"id\":\"two\"", "\"receipt\":{\"id\":5"),
+        ("\n\"", "\n\"\n"),
+    ] {
+        assert!(kept.contains(from));
+        fs::write(&path, kept.replace(from, to)).unwrap();
+        let again = p.analytics(&[]);
+        assert_eq!(again["workload"], first["workload"], "{to}");
+        assert_eq!(again["coverage"], first["coverage"], "{to}");
+    }
+}
+
+#[test]
+fn a_summary_that_an_older_version_kept_is_taken_over() {
+    let p = Fleet::new();
+    for i in 0..5 {
+        aged(&p, &format!("run{i}"), i);
+    }
+    let first = p.analytics(&[]);
+    let path = p.root.path().join(".spool/analytics-heads.json");
+    // Any version reads it as one object, and an older one writes it like this.
+    let kept: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(kept["version"], 2);
+    assert_eq!(kept["runs"].as_object().unwrap().len(), 5);
+    fs::write(&path, serde_json::to_vec_pretty(&kept).unwrap()).unwrap();
+    let (r, counts) = p.measured(&["--days", "1"]);
+    assert_eq!(r["workload"]["calls"], 1);
+    assert_eq!(counts["files_read"], 2, "{counts}");
+    assert_eq!(counts["files_written"], 1, "{counts}");
+    let (r, counts) = p.measured(&[]);
+    assert_eq!(r["workload"], first["workload"]);
+    assert_eq!(counts["files_read"], 2, "{counts}");
+    assert_eq!(counts["files_written"], 0, "{counts}");
 }
 
 #[test]

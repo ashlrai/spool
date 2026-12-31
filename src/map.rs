@@ -59,6 +59,27 @@ pub struct Options {
     bytes: usize,
 }
 
+impl Options {
+    /// What narrows a list, in the words of the command.
+    fn filters(&self) -> String {
+        let since = self.since.map(|seconds| format!("{}m", seconds / 60));
+        let limit = self.limit.map(|n| n.to_string());
+        let named = [
+            ("state", &self.state),
+            ("since", &since),
+            ("by", &self.by),
+            ("on", &self.on),
+            ("area", &self.area),
+            ("limit", &limit),
+        ];
+        let named = named.into_iter();
+        let named =
+            named.filter_map(|(name, value)| Some(format!(" --{name} {}", value.as_ref()?)));
+        let failed = self.failed.then(|| " --failed".to_owned());
+        failed.into_iter().chain(named).collect()
+    }
+}
+
 /// A question of a model is one line in the words of the command.
 #[derive(Parser)]
 struct Line {
@@ -360,6 +381,16 @@ impl<'a> Asker<'a> {
             Some(_) => vec![whole.clone()],
             None => options.names.clone(),
         };
+        let list = matches!(&names[..], [name] if words::kind(name).is_some());
+        let filters = options.filters();
+        if !list && !filters.is_empty() {
+            let kind = names.iter().find_map(|name| words::kind(name));
+            let kind = kind.map_or("jobs", |kind| kind.many);
+            return Ok(Err(Unknown {
+                error: format!("Only a list, such as {kind}, can be narrowed with{filters}."),
+                nearest: format!("{kind}{filters}"),
+            }));
+        }
         Ok(match &names[..] {
             [] => {
                 let numbers = Some(self.world.numbers("")?);

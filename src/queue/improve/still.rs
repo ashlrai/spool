@@ -35,6 +35,12 @@ pub(super) fn landed(state: &Path, since: u64) -> usize {
         .sum()
 }
 
+/// Whether this loop asked for nothing at some time since then.
+pub(super) fn idle(state: &Path, id: &str, since: u64) -> bool {
+    let progress = load(&state.join("improve").join(id));
+    progress.is_ok_and(|progress| progress.idle_at >= since)
+}
+
 /// What each loop saved last. It is read again only when that is new.
 #[derive(Default)]
 pub(crate) struct Loops(BTreeMap<PathBuf, (SystemTime, Progress)>);

@@ -19,7 +19,9 @@ use tauri::{Manager, RunEvent, WindowEvent};
 
 // Native supervision continues while the WebView is minimized. No
 // listener starts from a pool file alone. The selected, unchanged workspace
-// has to carry this device's consent for the corresponding activity.
+// has to carry this device's consent for the corresponding activity. While a new
+// version of its file waits for a yes, a person only hears of what waits, and their
+// phone can watch.
 #[derive(Clone, Copy)]
 enum Monitor {
     Compute,
@@ -52,10 +54,18 @@ fn observe(app: &Arc<Bridge>, monitor: Monitor) -> std::io::Result<()> {
         .spawn(move || {
             std::thread::sleep(std::time::Duration::from_secs(3));
             while let Some(app) = owner.upgrade() {
-                if let Ok(Some(ws)) = app.selected()
-                    && ws.access.trusted
-                {
+                if let Some(ws) = app.watched() {
                     let op = match monitor {
+                        #[cfg(target_os = "macos")]
+                        Monitor::Waiting => {
+                            app.notify(&ws);
+                            None
+                        }
+                        Monitor::Phone => {
+                            app.phone_again();
+                            None
+                        }
+                        _ if !ws.access.trusted => None,
                         Monitor::Maintenance if ws.maintenance.is_some() => {
                             Some(Request::Maintain { if_due: true })
                         }
@@ -69,10 +79,6 @@ fn observe(app: &Arc<Bridge>, monitor: Monitor) -> std::io::Result<()> {
                             let _ = app.check_sign_ins(&ws.token);
                             None
                         }
-                        Monitor::Phone => {
-                            app.phone_again();
-                            None
-                        }
                         Monitor::Compute if ws.access.monitor_compute => Some(Request::Compute {
                             refresh: true,
                             cores: None,
@@ -81,11 +87,6 @@ fn observe(app: &Arc<Bridge>, monitor: Monitor) -> std::io::Result<()> {
                             refresh: true,
                             open_usage: false,
                         }),
-                        #[cfg(target_os = "macos")]
-                        Monitor::Waiting => {
-                            app.notify(&ws);
-                            None
-                        }
                         #[cfg(target_os = "macos")]
                         Monitor::BrowserUsage => {
                             // Serialize Chrome reads. Each source rechecks its own

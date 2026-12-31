@@ -197,6 +197,28 @@ test('an answer that takes a while says so, and then whether it helped',async({p
   await expect(page.getByRole('alert')).toHaveText('That did not work: somebody does this already')
 })
 
+test('words that are still on their way stay until they have arrived',async({page,native})=>{
+  await page.clock.install()
+  const question:Entry={id:'question-1',kind:'question',from:'claude',ask:'What now?',why:'An agent waits for it.',waiting:0,answers:[{id:'yourself',label:'You decide',away:true}],text:{label:'Answer'}}
+  const list=await show(page,native,[question]),box=main(page).getByRole('textbox',{name:'Answer'}),words='Everything that I typed'
+  await answer(page,'answer',{version:1,answered:[],pending:true})
+  await box.fill(words)
+  list.entries=[{...question,doing:{says:'Your answer is on its way.',since:now}}]
+  await box.press('Enter')
+  await expect(page.getByRole('status').getByText('Your answer is on its way.')).toBeVisible()
+  await expect(button(page,'Send')).toHaveCount(0)
+  list.entries=[{...question,failed:'No space left on device'}]
+  await soon(page,expect=>expect(page.getByRole('alert')).toHaveText('That did not work: No space left on device'))
+  await expect(box).toHaveValue(words)
+  // The second try arrives.
+  await box.press('Enter')
+  list.entries=[]
+  await soon(page,expect=>expect(main(page).getByText('Nothing needs you.')).toBeVisible())
+  list.entries=[question]
+  await soon(page,expect=>expect(title(page)).toHaveText('What now?'))
+  await expect(box).toHaveValue('')
+})
+
 test('what only a person can do is one press away and waits until it is done',async({page,native})=>{
   await page.clock.install() // Keep soon() on the native bridge's real epoch.
   const list=await show(page,native,several),opened='Sign in in the window that opened. Spool goes on when you are done.'

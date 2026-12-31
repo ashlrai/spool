@@ -122,3 +122,19 @@ test('only a versioned POST puts the version in its JSON', async () => {
   assert.deepEqual(await versioned.json(), {stored: true, factory_id, version, unchanged: true})
   assert.equal(versioned.headers.get('etag'), `"${version}"`)
 })
+
+test('of two that save at once from the same version, the second hears that it is out of date', async () => {
+  for (const merge of ['', '&merge=1']) {
+    const store = await ready()
+    const base = sha256(JSON.stringify({factory_id, runs: [{id: 'r1'}]}))
+    await post({runs: [{id: 'r1'}]})
+    const save = (id, from) => post({runs: [{id}]}, `?base=${from}${merge}`)
+    const [first, second] = await Promise.all([save('left', base), save('right', base)])
+    assert.deepEqual([first.status, second.status], [200, 409])
+    const {body} = await store.checkpointOf(user_id, factory_id)
+    assert.deepEqual(JSON.parse(body).runs, [{id: 'left'}])
+    // It hears which version is there now, and goes on from that.
+    assert.deepEqual(await second.json(), {error: 'checkpoint_changed', version: sha256(body)})
+    assert.equal((await save('right', sha256(body))).status, 200)
+  }
+})

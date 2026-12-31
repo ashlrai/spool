@@ -302,6 +302,14 @@ fn label(key: &str) -> (String, Option<Unit>) {
     )
 }
 
+/// The same beside its value. A week is the time at which it began, or what was in it.
+fn labelled(key: &str, value: &Value) -> (String, Option<Unit>) {
+    match key {
+        "week" if value.is_object() => ("Week".into(), None),
+        _ => label(key),
+    }
+}
+
 /// Bookkeeping that programs compare and nobody reads.
 fn hidden(map: &Map<String, Value>, key: &str) -> bool {
     match key {
@@ -455,7 +463,7 @@ impl Page {
         };
         let (mut facts, mut parts) = (vec![], vec![]);
         for (key, value) in fields(map) {
-            let (name, unit) = label(key);
+            let (name, unit) = labelled(key, value);
             let told = waits(map, key, value).or_else(|| typed(key, value));
             match told.or_else(|| short(value, unit)) {
                 Some(value) => facts.push((name, value)),
@@ -511,8 +519,8 @@ impl Page {
         let names = shown.iter().map(|row| row.0);
         let mut columns: Vec<Vec<String>> =
             vec![[""].into_iter().chain(names).map(String::from).collect()];
-        for (key, _) in keys {
-            let (name, unit) = label(key);
+        for (key, value) in keys {
+            let (name, unit) = labelled(key, value);
             let mut column = vec![name];
             for ((_, row), below) in shown.iter().zip(&mut below) {
                 let value = fields(row).into_iter().find(|(k, _)| *k == key);
@@ -614,6 +622,23 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("Still"), "{text}");
+    }
+
+    #[test]
+    fn a_week_is_a_time_or_what_was_in_it() {
+        let landed = page(
+            &json!({"week":{"landed":5,"share_bps":2000,"undone":1}}),
+            80,
+        );
+        let lines: Vec<_> = landed.split_whitespace().collect();
+        assert_eq!(
+            lines.join(" "),
+            "Week Landed 5 Share 20.00% Undone 1",
+            "{landed}"
+        );
+        let trends = page(&json!([{"week":now() - 90,"tried":3}]), 80);
+        assert!(trends.contains("Week began"), "{trends}");
+        assert!(trends.contains("1m 30s ago"), "{trends}");
     }
 
     #[test]

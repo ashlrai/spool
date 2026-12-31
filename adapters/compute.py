@@ -99,17 +99,22 @@ def disk_signal(total, free, available):
     return "normal"
 
 
+def core_foundation():
+    lib, ref = c.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"), c.c_void_p
+    lib.CFNumberGetValue.restype = c.c_bool
+    lib.CFNumberGetValue.argtypes = [ref, c.c_long, ref]
+    lib.CFRelease.argtypes, lib.CFRelease.restype = [ref], None
+    return lib, ref
+
+
 def mac_available(path):
     # What macOS would free for something important, such as the deleted files
     # that local Time Machine snapshots still hold. statvfs counts those as used.
-    lib, ref = c.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"), c.c_void_p
+    lib, ref = core_foundation()
     lib.CFURLCreateFromFileSystemRepresentation.restype = ref
     lib.CFURLCreateFromFileSystemRepresentation.argtypes = [ref, c.c_char_p, c.c_long, c.c_bool]
     lib.CFURLCopyResourcePropertyForKey.restype = c.c_bool
     lib.CFURLCopyResourcePropertyForKey.argtypes = [ref, ref, ref, ref]
-    lib.CFNumberGetValue.restype = c.c_bool
-    lib.CFNumberGetValue.argtypes = [ref, c.c_long, ref]
-    lib.CFRelease.argtypes, lib.CFRelease.restype = [ref], None
     raw = os.fsencode(path)
     url = lib.CFURLCreateFromFileSystemRepresentation(None, raw, len(raw), True)
     if not url:
@@ -124,14 +129,10 @@ def mac_available(path):
 
 
 def mac_idle():
-    cf = c.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+    cf, ref = core_foundation()
     iokit = c.CDLL("/System/Library/Frameworks/IOKit.framework/IOKit")
-    ref = c.c_void_p
     cf.CFStringCreateWithCString.restype = ref
     cf.CFStringCreateWithCString.argtypes = [ref, c.c_char_p, c.c_uint32]
-    cf.CFNumberGetValue.restype = c.c_bool
-    cf.CFNumberGetValue.argtypes = [ref, c.c_long, ref]
-    cf.CFRelease.argtypes, cf.CFRelease.restype = [ref], None
     iokit.IOServiceMatching.restype = ref
     iokit.IOServiceMatching.argtypes = [c.c_char_p]
     iokit.IOServiceGetMatchingService.restype = UINT
@@ -178,7 +179,7 @@ PRIVATE = re.compile(
     r"[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|"
     r"\S+@(?:[\w-]+\.)+[a-z]{2,}|[/\\](?:home|users)[/\\]|"
     r"serial|\bs/n\b|uuid|udid|(?:asset|service).?tag|"
-    r"\b(?:user|owner)\s*[:=]|(?:\b|_)api[ _-]?key\s*[:=]|"
+    r"(?:\b|_)(?:user|owner|api[ _-]?key|password|passwd)\s*[:=]|"
     r"user.?name|host.?name|computer.?name|(?:device|machine).?name|registered.?owner|log[io]n|account.?name",
     re.I)
 BLANK = re.compile(
@@ -197,7 +198,7 @@ def label(text, limit=80):
     text = " ".join(text.split())
     if not text or len(text) > limit or PRIVATE.search(text) or BLANK.match(text):
         return None
-    if not text.isprintable():
+    if not text.isprintable() or "\ufffd" in text:
         return None
     return text
 
@@ -361,7 +362,7 @@ def proc(name):
             while line := optional(file.readline, 1024 * 1024 + 1 - read):
                 read += len(line)
                 if read > 1024 * 1024:
-                    raise ValueError
+                    return
                 yield line.decode("ascii", "replace")
 
     return lines()
@@ -704,14 +705,17 @@ class Windows:
         length_ref, memory_ref = c.byref(length), c.byref(memory)
         time_refs = tuple(map(c.byref, (made, ended, kernel, user)))
         previous = match = None
-        for pid in ids[:size.value // c.sizeof(UINT)]:
-            # PROCESS_QUERY_LIMITED_INFORMATION. Those of others stay closed.
-            program = handle(self.kernel.OpenProcess(UINT(0x1000), 0, UINT(pid)))
+        # PROCESS_QUERY_LIMITED_INFORMATION. Those of others stay closed.
+        rights, flags = UINT(0x1000), UINT(0)
+        pid, program = UINT(), handle()
+        for index in range(min(len(ids), size.value // c.sizeof(UINT))):
+            pid.value = ids[index]
+            program.value = self.kernel.OpenProcess(rights, 0, pid)
             if not program:
                 continue
             try:
                 length.value = 1024
-                if self.kernel.QueryFullProcessImageNameW(program, UINT(0), path, length_ref):
+                if self.kernel.QueryFullProcessImageNameW(program, flags, path, length_ref):
                     image = path.value
                     if image != previous:
                         previous = image
@@ -908,7 +912,8 @@ def main(argv=()):
             reason = ("the output device is full. "
                       "Redirect stdout to a volume with free space and try again")
         else:
-            reason = "the output is not writable"
+            reason = ("the output is not writable. "
+                      "Redirect stdout to a writable file or pipe and try again")
         explain(f"Compute sampling could not write its report because {reason}.")
         optional(lambda: sys.stdout.close())
         return 1

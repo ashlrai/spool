@@ -53,10 +53,11 @@ A change lands only if all of this is true, in this order:
    in the last 14 days counts with it.
 2. **A program finds nothing in it that reaches further:** no new address, no new command on a
    page, no HTML, no code that names a program, a file or the network, no character that looks
-   like another one, no sentence to the agents that read it. New links lead to files of the
-   project, and a style changes only colors, letters and spacing. No test is changed or taken
-   away, nothing comes between those that are there except whole new ones, and new code brings
-   one.
+   like another one, no sentence to the agents that read it. An address counts without
+   `https://` as well, and only a `spool` command that shows something may be new. New links
+   lead to files of the project, and a style changes only colors, letters and spacing. No test
+   is changed or taken away, nothing comes between those that are there except whole new ones,
+   and new code brings one.
 3. **The checks of your project passed** for exactly this commit. GitHub holds back the first
    ones of a new contributor. Spool lets them run once the two points above are clear.
 4. **Agents of two makers say that it belongs there.** Neither has a tool or hears of the other,

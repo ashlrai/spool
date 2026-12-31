@@ -300,6 +300,18 @@ class Import(unittest.TestCase):
         self.assertEqual(before, [min(bundle.stat().st_size, 65535 + 22)])
         self.assertLessEqual(sum(item.bytes for item in opened) * 10, bundle.stat().st_size)
 
+    def test_archive_member_read_recovers_from_short_reads(self):
+        class Short(io.BytesIO):
+            def read(self, size=-1):
+                return super().read(min(size, 3))
+
+        bundle = self.root / "export.zip"
+        bundle.write_bytes(archive([("summary.md", ANS)]))
+        args = self.args("claude-memory", bundle, "--member", "summary.md")
+        with mock.patch.object(converter.zipfile.ZipFile, "open", return_value=Short(ANS.encode())):
+            result = self.convert(*args)
+        self.assertEqual(result["memories"][0]["sha256"], converter.digest(ANS.encode()))
+
     def test_zip_for_unsupported_source_reports_unsupported_archive(self):
         bundle = self.root / "export.zip"
         bundle.write_bytes(archive([("note.md", ANS)]))
@@ -1004,6 +1016,16 @@ class Import(unittest.TestCase):
         self.note.write_text("Gemini said the check passed.\nKeep using Gemini for reviews.")
         self.assertEqual(self.convert(*self.args("markdown", self.note))["status"], "preview")
 
+    def test_unicode_line_separators_require_a_single_selected_answer(self):
+        args = self.args("markdown", self.note)
+        answer = "Assistant: " + ANS
+        for separator in ("\u2028", "\u2029"):
+            self.note.write_text("User: PRIVATE_QUESTION" + separator + answer, encoding="utf-8")
+            with self.subTest(separator=ascii(separator)), self.assertRaisesRegex(converter.Refused, "select_one_note"):
+                self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "select_one_note")
+        self.assertEqual(self.write([*args, "--lines", "2-2"])["text"], answer)
+
     def test_invalid_arguments_say_to_check_help(self):
         self.assertEqual(self.run_adapter([], ok=False)["reason"], "arguments_check_help")
 
@@ -1292,6 +1314,20 @@ class Import(unittest.TestCase):
                     else:
                         with self.assertRaisesRegex(converter.Refused, "source_changed"):
                             self.convert(*args)
+
+    def test_plain_source_read_requests_one_byte_past_checked_size(self):
+        requested = []
+
+        class Counted(io.FileIO):
+            def read(self, size=-1):
+                requested.append(size)
+                return super().read(size)
+
+        raw = ANS.encode()
+        self.note.write_bytes(raw)
+        with mock.patch.object(converter.os, "fdopen", Counted):
+            self.assertEqual(converter.source_file(self.note, converter.TEXT_LIMIT), raw)
+        self.assertEqual(requested, [len(raw) + 1])
 
     def test_source_change_with_restored_mtime_is_refused(self):
         real = converter.os.fstat

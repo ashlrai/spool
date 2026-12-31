@@ -73,3 +73,23 @@ test('a signed-out beat and a factory that is not linked are refused', async t =
   assert.equal(missing.status, 400)
   assert.deepEqual(await missing.json(), {error: 'unlinked'})
 })
+
+test('an account may ask far more often than its computers do, and not without end', async t => {
+  await signedIn()
+  t.after(() => useStore(null))
+  t.mock.timers.enable({apis: ['Date'], now: 60_000_000})
+  const beat = {factory_id: 'one', op: 'beat', host: 'laptop'}
+  const real = globalThis.fetch
+  globalThis.fetch = async () => Response.json({epoch: 1})
+  Object.assign(process.env, {SPOOL_LEASE_URL: 'https://lease.test', SPOOL_LEASE_TOKEN: 'lease-secret'})
+  t.after(() => {
+    globalThis.fetch = real
+    delete process.env.SPOOL_LEASE_URL
+    delete process.env.SPOOL_LEASE_TOKEN
+  })
+  for (let n = 0; n < 6000; n++) assert.equal((await ask(beat)).status, 200, String(n))
+  const over = await ask(beat)
+  assert.deepEqual([over.status, await over.json()], [429, {error: 'slow_down'}])
+  t.mock.timers.tick(60_000)
+  assert.equal((await ask(beat)).status, 200)
+})

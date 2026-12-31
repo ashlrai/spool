@@ -787,6 +787,8 @@ pub fn up(dir: &Path, model: Option<&str>, port: Option<u16>, probe: bool) -> Re
             .is_some_and(|mut command| command.status().is_ok_and(|status| status.success()));
     ensure!(python, "install Python 3.9 or newer to run the Spool demo");
     fs::create_dir(dir).context("choose a new demo directory")?;
+    // Inside a project, none of the example belongs into its next commit.
+    fs::write(dir.join(".gitignore"), "*\n")?;
     let root = dir.canonicalize()?;
     let state = root.join(".spool");
     let live = model.is_some();
@@ -898,11 +900,20 @@ fn story(
         "\nThe second was no better, so it kept the first and used it"
     };
     out += " on a new bug. ";
-    out += if fixed {
-        "The test passed:\n\n"
-    } else {
-        "That one is still broken.\n\n"
+    out += match (fixed, &change) {
+        (true, Some(_)) => "The test passed:\n\n",
+        (true, None) => "The test passed.\n",
+        (false, _) => "That one is still broken.\n\n",
     };
+    if fixed && change.is_none() && crate::transport::program("git").is_none() {
+        let cd = crate::init::cd(root);
+        return format!(
+            "{out}\nGit is not installed here. Spool needs it to show a change and to work on a \
+             project.\nInstall it, then print the change:\n  {cd}\n  \
+             spool patch next/mission.json --id next\n\n{}",
+            crate::help::make()
+        );
+    }
     for line in change.iter().flat_map(|c| c.lines()) {
         out += &format!("{line}\n");
     }
