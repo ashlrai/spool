@@ -202,7 +202,9 @@ def eligible(report, uid, preview):
                     if name == uid:
                         if tier != "free" or family is not None:
                             return False
-                        family = entry["id"]
+                        family = entry.get("id")
+                        if not isinstance(family, str) or not NAME.fullmatch(family):
+                            return False
     return family is not None and (preview is None or not re.match(r"swe(?:$|[._-])", family))
 
 

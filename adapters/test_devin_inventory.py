@@ -632,6 +632,17 @@ class DevinCatalogTests(unittest.TestCase):
         self.assertFalse(devin.eligible(mixed, HIGH, None))
         self.assertFalse(devin.eligible(duplicated, HIGH, None))
 
+    def test_eligible_requires_a_valid_family_id_in_plain_dict_reports(self):
+        tiers = {"free": [HIGH]}
+        valid = {"id": "swe", "tiers": tiers}
+        report = {"plan": "max", "families": [valid]}
+        self.assertTrue(devin.eligible(report, HIGH, None))
+        for fields in ({"id": None}, {"id": "hidden/slug"}, {"id": 1}, {}):
+            invalid = {**fields, "tiers": tiers}
+            for rows in ([invalid], [invalid, valid]):
+                report["families"] = rows
+                self.assertFalse(devin.eligible(report, HIGH, None), rows)
+
     def test_eligible_rejects_repeated_uid_in_same_tier_of_plain_dict_report(self):
         repeated = {
             "plan": "max",
