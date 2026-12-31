@@ -63,8 +63,12 @@ def require(ok):
         raise ValueError()
 
 
+class Deadline(BaseException):
+    """Not an OSError: socket.create_connection would drop it and try the next address."""
+
+
 def deadline(*_):
-    raise TimeoutError()
+    raise Deadline()
 
 
 def windows_fetch(timeout):
@@ -469,7 +473,7 @@ def main(argv):
             output = ENCODER.encode(observe(argv))
     except QuotaError as error:
         reason = str(error)
-    except (TimeoutError, FutureTimeout, socket.timeout):
+    except (Deadline, TimeoutError, FutureTimeout, socket.timeout):
         reason = "Quota check timed out. Check connectivity to api.z.ai and try again."
     except socket.gaierror:
         reason = "Could not resolve api.z.ai. Check DNS settings and try again."

@@ -608,6 +608,27 @@ class GlmTests(unittest.TestCase):
             )
         alarm.assert_not_called()
 
+    def test_alarm_deadline_stops_the_connection_from_trying_another_address(self):
+        self.mock("glm_usage.WINDOWS", False)
+        self.mock("glm_usage.alarm_in_use", return_value=False)
+        self.mock("glm_usage.signal.alarm", create=True)
+        handlers = self.mock("glm_usage.signal.signal")
+        address = (2, 1, 6, "", ("192.0.2.1", 443))
+        self.mock("socket.getaddrinfo", return_value=[address, address])
+        sock = self.mock("socket.socket").return_value
+
+        def expire(_):
+            if sock.connect.call_count == 1:
+                handlers.call_args_list[0].args[1](14, None)
+
+        sock.connect.side_effect = expire
+        self.connection.request.side_effect = lambda *_, **__: glm_usage.socket.create_connection(
+            ("api.z.ai", 443)
+        )
+        self.invoke(envelope(SHORT), "--fetch", reason="timed out")
+        self.assertEqual(sock.connect.call_count, 1)
+        self.connection.close.assert_called_once_with()
+
     def test_background_fetch_keeps_the_original_plan_key(self):
         background = glm_usage.background
 
