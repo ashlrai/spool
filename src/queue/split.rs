@@ -154,6 +154,12 @@ pub(super) fn owner<'a>(queue: &Queue, id: &'a str) -> Option<&'a str> {
     })
 }
 
+/// The job that this one is a piece of. An older Spool did not write that beside the piece, only
+/// into the plan of the whole job.
+pub(super) fn whole_of<'a>(queue: &Queue, entry: &'a Entry) -> Option<&'a str> {
+    entry.piece_of().or_else(|| owner(queue, &entry.id))
+}
+
 /// What a person said about a job holds for its smaller ones too: its place in line and the
 /// notes for its agents. Somebody has to hold the edit lock.
 pub(super) fn pass_on(queue: &Queue, id: &str) -> Result<()> {

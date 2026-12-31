@@ -51,6 +51,8 @@ fn misses(rec: &Record, key: &str, step: u8, role: &str) -> (usize, usize) {
             || d["worker"] != key
             || reads != (role == "reader")
             || (recovered && lost_call(event))
+            // Nobody worked on it. It can have its turn once somebody has signed in.
+            || d["stage"] == "signed_out"
         {
             continue;
         }
@@ -710,6 +712,11 @@ impl Engine<'_> {
             {
                 detail["completed_readers"] = json!(briefs.len());
                 detail["waiting_for"] = json!(waiting_for);
+                let out = |key: &&String| sign_ins::ended(&ledger, pool, key).is_some();
+                if waiting_for.iter().flatten().any(|key| out(&key)) {
+                    detail["signed_out"] = json!(true);
+                    detail["why"] = json!("an agent is signed out");
+                }
                 rec.event(dir, "paused", detail)?;
             }
             return Ok(None);

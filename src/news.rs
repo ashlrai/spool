@@ -133,8 +133,7 @@ pub enum Action {
     },
     /// Look up exact npm, RubyGems, crates.io, PyPI or Go versions in OSV. No account or pool is needed.
     Advisories {
-        /// A lockfile of npm, pnpm, Yarn, Bundler, Cargo, Pipenv, uv or Poetry, a go.mod, a go.sum or a
-        /// requirements.txt. Sends names and versions to OSV.
+        /// A lockfile of npm, pnpm, Yarn, Bundler, Cargo, uv, Poetry or Pipenv, a requirements.txt, go.mod or go.sum. Sends names and versions to OSV.
         lockfile: PathBuf,
         /// Also report fixed versions listed in each advisory.
         #[arg(long)]
@@ -1025,13 +1024,18 @@ pub fn advisories(lockfile: &Path, fixes: bool) -> Result<Value> {
     };
     security_report(
         |child| {
+            // This reader starts no other program. With `PATH` it finds what Node.js has for everybody.
+            child
+                .envs(registries())
+                .envs(given(&[
+                    "HOME",
+                    "USERPROFILE",
+                    "APPDATA",
+                    "PROGRAMDATA",
+                    "PATH",
+                ]))
+                .envs(given(&PIP));
             child.arg(flag).arg(lockfile);
-            // Some lockfiles leave out the registry, and the settings of their tool name it.
-            for key in ["HOME", "USERPROFILE"] {
-                if let Some(value) = std::env::var_os(key) {
-                    child.env(key, value);
-                }
-            }
         },
         60_000,
         4 * 1024 * 1024,
@@ -1059,6 +1063,41 @@ pub fn repair(options: &Repair) -> Result<Value> {
 
 pub(crate) fn repair_batch(project: &Path, ecosystem: RepairEcosystem) -> Result<Value> {
     run_repair(project, ecosystem, true, &[])
+}
+
+/// What tells pip where packages come from. A key can stand in it, so the adapter keeps it from
+/// the programs that it starts.
+const PIP: [&str; 5] = [
+    "PIP_INDEX_URL",
+    "PIP_EXTRA_INDEX_URL",
+    "PIP_FIND_LINKS",
+    "PIP_CONFIG_FILE",
+    "XDG_CONFIG_HOME",
+];
+
+fn given(keys: &'static [&str]) -> impl Iterator<Item = (&'static str, std::ffi::OsString)> {
+    keys.iter()
+        .filter_map(|key| std::env::var_os(key).map(|value| (*key, value)))
+}
+
+/// The settings of npm, pnpm and Yarn that say where packages come from. No key is among them. The
+/// names of packages from another registry than the public one must not reach OSV.
+fn registries() -> impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)> {
+    std::env::vars_os().filter(|(key, _)| {
+        let key = key.to_string_lossy().to_lowercase();
+        let name = key.strip_prefix('p').unwrap_or(&key);
+        let own = |name: &str| {
+            name.ends_with("registry") || ["userconfig", "globalconfig", "home"].contains(&name)
+        };
+        name.strip_prefix("npm_config_").is_some_and(own)
+            || [
+                "xdg_config_home",
+                "localappdata",
+                "yarn_rc_filename",
+                "yarn_npm_registry_server",
+            ]
+            .contains(&key.as_str())
+    })
 }
 
 fn run_repair(
@@ -1095,11 +1134,12 @@ fn run_repair(
         |child| {
             child.env("PATH", path).arg(flag).arg(project).args(pins);
             if matches!(ecosystem, RepairEcosystem::Pypi) {
-                for key in ["HOME", "PYTHONUSERBASE"] {
-                    if let Some(value) = std::env::var_os(key) {
-                        child.env(key, value);
-                    }
-                }
+                child
+                    .envs(given(&["HOME", "PYTHONUSERBASE"]))
+                    .envs(given(&PIP));
+            }
+            if matches!(ecosystem, RepairEcosystem::Npm) {
+                child.envs(registries());
             }
             if matches!(ecosystem, RepairEcosystem::Cargo) {
                 let rustup = std::env::var_os("RUSTUP_HOME")

@@ -157,8 +157,8 @@ pub(crate) fn ended(note: &Path) -> bool {
 }
 
 /// The job is already gone with the Spool that made it.
-pub(crate) fn end(note: &Path) {
-    let _ = note;
+pub(crate) fn end(note: &Path) -> bool {
+    ended(note)
 }
 
 fn read_output(mut stdout: impl Read, limit: usize) -> Result<Vec<u8>> {

@@ -1090,10 +1090,14 @@ fn stops(shared: &Path) -> Vec<PathBuf> {
     all.map(|folder| folder.join(STOP)).collect()
 }
 
+/// What a stop says that stands there only for an older Spool. A program that does not know
+/// XDG_CONFIG_HOME cannot take it back, so it means nothing without the one in `shared`.
+const COPY: &str = "For an older Spool. The stop itself is in ~/.config/spool.\n";
+
 /// Whether the operator stopped the hands of every agent, in every project.
 pub fn stopped(shared: &Path) -> Result<bool> {
     for stop in stops(shared) {
-        if stop.try_exists()? {
+        if stop.try_exists()? && !fs::read(&stop).is_ok_and(|text| text == COPY.as_bytes()) {
             return Ok(true);
         }
     }
@@ -1204,10 +1208,19 @@ struct StopReceipt {
 }
 
 fn stop_on(shared: &Path) -> Result<()> {
-    fs::create_dir_all(shared)?;
-    let stop = shared.join(STOP);
-    match File::options().write(true).create_new(true).open(&stop) {
-        Ok(_) => (),
+    let mut all = stops(shared).into_iter();
+    let own = all.next().context("no folder for the stop")?;
+    mark(&own, "")?;
+    // An older Spool may still run, or somebody goes back to it, and it looks only there.
+    let older = all.filter(|stop| *stop != own);
+    older.for_each(|stop| _ = mark(&stop, COPY));
+    Ok(())
+}
+
+fn mark(stop: &Path, text: &str) -> Result<()> {
+    fs::create_dir_all(stop.parent().context("no folder for the stop")?)?;
+    match File::options().write(true).create_new(true).open(stop) {
+        Ok(mut file) => file.write_all(text.as_bytes())?,
         Err(why) if why.kind() == std::io::ErrorKind::AlreadyExists => {
             ensure!(stop.try_exists()?, "Could not set the Hands stop marker");
         }

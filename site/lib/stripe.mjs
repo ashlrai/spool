@@ -71,6 +71,7 @@ export async function stripeForm(fetcher, secret, path, fields, headers) {
       const conflict = data?.error?.type === 'idempotency_error' || data?.error?.code === 'idempotency_key_in_use'
       const failed = new Error('stripe')
       if (conflict) failed.code = 'idempotency_conflict'
+      if (data?.error?.code === 'resource_missing' && data.error.param === 'customer') failed.code = 'customer_missing'
       if (conflict || !retryable.has(response.status)) throw failed
       await retry(failed, response.headers.get('retry-after'))
     }

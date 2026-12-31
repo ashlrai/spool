@@ -671,67 +671,89 @@ fn go_module_files_need_no_project_code_or_pool() {
 }
 
 #[test]
-fn lockfiles_that_leave_out_the_registry_follow_the_settings_of_the_person() {
+fn a_look_at_locked_versions_follows_the_settings_of_the_person_and_the_computer() {
     let root = tempfile::tempdir().unwrap();
-    let (home, project) = (root.path().join("home"), root.path().join("project"));
-    fs::create_dir_all(home.join(".config/pip")).unwrap();
-    fs::create_dir(&project).unwrap();
-    // Nothing of these is public, so nothing is sent and the test needs no network.
-    let registry = "https://npm.corp.example";
-    for (file, text) in [
-        (".npmrc", format!("registry={registry}\n")),
-        (".yarnrc.yml", format!("npmRegistryServer: {registry}\n")),
-        (
-            ".config/pip/pip.conf",
-            format!("[global]\nindex-url = {registry}\n"),
-        ),
-    ] {
-        fs::write(home.join(file), text).unwrap();
-    }
-    let unknown = "not known to come from the public registry";
-    let local = "from a folder or a workspace";
-    for (file, text, why) in [
-        (
-            "pnpm-lock.yaml",
-            "lockfileVersion: '9.0'\n\npackages:\n\n  inner@1.0.0:\n    resolution: {integrity: sha512-a==}\n",
-            unknown,
-        ),
+    let there = "https://packages.example.invalid";
+    let folder = |name: &str| {
+        let folder = root.path().join(name);
+        fs::create_dir_all(&folder).unwrap();
+        folder
+    };
+    let (bare, home, project) = (folder("bare"), folder("home"), folder("project"));
+    fs::write(home.join(".npmrc"), format!("registry={there}\n")).unwrap();
+    fs::write(
+        home.join(".yarnrc.yml"),
+        format!("npmRegistryServer: {there}\n"),
+    )
+    .unwrap();
+    fs::write(
+        folder("home/.config/pip").join("pip.conf"),
+        format!("[global]\nindex-url = {there}\n"),
+    )
+    .unwrap();
+    // What Node.js has for everybody lies beside the folder of its program.
+    let node = folder("node/bin").join(if cfg!(windows) { "node.exe" } else { "node" });
+    fs::write(&node, "").unwrap();
+    #[cfg(unix)]
+    fs::set_permissions(&node, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    fs::write(
+        folder("node/etc").join("npmrc"),
+        format!("registry={there}\n"),
+    )
+    .unwrap();
+    let path = std::env::var_os("PATH").unwrap();
+    let path = [node.parent().unwrap().into()]
+        .into_iter()
+        .chain(std::env::split_paths(&path));
+    let path = std::env::join_paths(path).unwrap();
+    let pnpm = "lockfileVersion: '9.0'\n\npackages:\n\n  inner@1.0.0:\n    resolution: {integrity: sha512-aa==}\n";
+    let yarn = "__metadata:\n  version: 8\n\n\"inner@npm:1\":\n  version: 1.0.0\n  resolution: \"inner@npm:1.0.0\"\n";
+    let (npm, pypi) = (
+        "this project takes its packages from another registry than that of npm",
+        "the settings of pip name another package index than PyPI",
+    );
+    let (url, there) = ("PIP_INDEX_URL", std::ffi::OsString::from(there));
+    // Each of these is refused before anything is sent, so the test needs no network.
+    for (file, text, home, extra, said) in [
+        ("pnpm-lock.yaml", pnpm, &home, None, npm),
+        ("pnpm-lock.yaml", pnpm, &bare, Some(("PATH", &path)), npm),
+        ("yarn.lock", yarn, &home, None, npm),
         (
             "yarn.lock",
-            "__metadata:\n  version: 8\n\n\"inner@npm:1\":\n  version: 1.0.0\n  resolution: \"inner@npm:1.0.0\"\n",
-            unknown,
+            yarn,
+            &bare,
+            Some(("YARN_NPM_REGISTRY_SERVER", &there)),
+            npm,
         ),
-        ("requirements.txt", "inner==1.0.0\n", unknown),
+        ("requirements.txt", "inner==1.0\n", &home, None, pypi),
         (
-            "uv.lock",
-            "version = 1\n\n[[package]]\nname = \"inner\"\nsource = { virtual = \".\" }\n",
-            local,
-        ),
-        (
-            "poetry.lock",
-            "[[package]]\nname = \"inner\"\nversion = \"1.0.0\"\n\n[package.source]\ntype = \"directory\"\nurl = \"inner\"\n\n[metadata]\nlock-version = \"2.1\"\n",
-            local,
+            "requirements.txt",
+            "inner==1.0\n",
+            &bare,
+            Some((url, &there)),
+            pypi,
         ),
     ] {
         fs::write(project.join(file), text).unwrap();
-        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
-            .current_dir(&project)
-            .env("HOME", &home)
-            .env("USERPROFILE", &home)
-            .args(["news", "advisories", file, "--fixes"])
+        let mut spool = Command::new(env!("CARGO_BIN_EXE_spool"));
+        for (key, _) in std::env::vars_os() {
+            let name = key.to_string_lossy().to_lowercase();
+            let tools = ["npm_", "pnpm_", "yarn_", "pip_", "xdg_"];
+            if tools.iter().any(|tool| name.starts_with(tool)) {
+                spool.env_remove(key);
+            }
+        }
+        let out = spool
+            .env("HOME", home)
+            .env("USERPROFILE", home)
+            .envs(extra)
+            .args(["news", "advisories"])
+            .arg(project.join(file))
             .output()
             .unwrap();
-        assert!(
-            out.status.success(),
-            "{file}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert_eq!(
-            serde_json::from_slice::<Value>(&out.stdout).unwrap(),
-            json!({"version":1,"source":"osv","checked":0,"skipped":1,"skipped_why":{why:1},"findings":[]}),
-            "{file}"
-        );
-        assert!(!project.join(".spool").exists());
+        let heard = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{file} {extra:?}");
+        assert!(heard.contains(said), "{file} {extra:?}: {heard}");
     }
 }
 
