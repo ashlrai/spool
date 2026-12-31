@@ -876,6 +876,27 @@ class PeerSetupTests(unittest.TestCase):
             self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
         self.assertEqual(synced, [OLD])
 
+    def test_a_denied_backup_reopen_names_the_folder(self):
+        self.prior()
+        self.backup.write_bytes(OLD)
+        self.backup.chmod(0o600)
+        original = os.open
+        opened = []
+
+        def deny(path, flags, *args, **kwargs):
+            if path == self.backup.name:
+                opened.append(path)
+                if len(opened) == 2:
+                    raise PermissionError(path)
+            return original(path, flags, *args, **kwargs)
+
+        with patch.object(os, "open", deny):
+            self.assertEqual(self.call("unsafe", BEFORE, PAYLOAD), ("no_access", "~/spool-home"))
+        self.assertEqual(len(opened), 2)
+        self.assertEqual(self.worker.read_bytes(), OLD)
+        self.assertEqual(self.backup.read_bytes(), OLD)
+        self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup})
+
     def test_reused_backup_is_made_private(self):
         self.prior()
         self.worker.chmod(0o600)

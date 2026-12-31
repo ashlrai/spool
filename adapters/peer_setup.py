@@ -402,7 +402,10 @@ def setup(worker_sha256, expected, payload_hex):
             else:
                 backup = saved
                 # The earlier attempt may have stopped before syncing its backup.
-                fd = os.open(backup_name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+                try:
+                    fd = os.open(backup_name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+                except PermissionError:
+                    raise Unsafe("no_access", place(backup_name))
                 try:
                     unchanged(stamp(os.fstat(fd)) == backup[0])
                     os.fsync(fd)
