@@ -229,7 +229,8 @@ fn inspect(
                 b.into(),
             ]);
             args.extend(now.then(|| "--now".into()));
-            timeout = 465_000;
+            // The script lets a new version load for 10 minutes.
+            timeout = 900_000;
         }
     }
     for id in tools {
@@ -420,6 +421,35 @@ pub fn broken(state: &Path, seen: &Seen) -> Vec<Broken> {
         })
     };
     rows.filter_map(held).collect()
+}
+
+/// A tool that gets no update by Spool until a person changes something.
+pub struct Hindered {
+    pub host: String,
+    pub tool: String,
+    pub detail: String,
+    pub from: String,
+    pub to: String,
+}
+
+pub fn hindered(seen: &Seen) -> impl Iterator<Item = Hindered> {
+    let rows = seen
+        .iter()
+        .flat_map(|(host, report)| report.tools.iter().map(move |row| (host, row)));
+    rows.filter_map(|(host, (tool, row))| {
+        let known = match row.detail.as_str() {
+            "npm_not_found" | "npm_too_old" | "not_writable" => row.state == "manual",
+            "does_not_start" => row.state == "failed",
+            _ => false,
+        };
+        known.then_some(Hindered {
+            host: host.clone(),
+            tool: tool.clone(),
+            detail: row.detail.clone(),
+            from: row.current.clone()?,
+            to: row.available.clone()?,
+        })
+    })
 }
 
 /// An app that has been behind for a day, and whose own updater fetched nothing.

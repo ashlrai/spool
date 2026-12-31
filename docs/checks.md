@@ -37,7 +37,8 @@ target counts by its name, such as `test`, `lint` or `format:check`. Before Spoo
 starts one, it reads the scripts, targets and shell files that this one starts in
 turn, also before and after it. If a word there says that it does more, such as
 `publish`, `docker` or `--write`, it stays out. No other command of a workflow is
-run. But words are no proof. What does run has your rights, as when you start it
+run. The result names those that check, such as `tox` or `bundle exec rspec`, among what
+was left out. But words are no proof. What does run has your rights, as when you start it
 yourself. For a project that you do not know, `spool check --write --list` shows
 the commands first and runs none of them.
 
