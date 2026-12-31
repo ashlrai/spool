@@ -212,12 +212,12 @@ function readDashboard(source, account, labels, offers) {
     if (!valid(wanted) || wanted.length > 128) return false;
     const button = 'button,[role="button"]';
     const controls = document.querySelectorAll(tableButtons ? button + ',a[href],[role="link"]' : button);
-    if (controls.length > 64) return false;
-    let count = 0;
+    let count = 0, checked = 0;
     const owners = new Map();
     for (const b of controls) {
       // A sibling may already have shown that the whole menu is hidden.
       if (visible.get(b.parentElement) === false) continue;
+      if (++checked > 64) return false;
       const container = b.closest("form,table");
       if (!container) {
         if (!rendered(b)) continue;

@@ -607,6 +607,15 @@ test("an old OpenAI grant row allows fixed no-expiry words only when inactive", 
   }
 });
 
+test("hidden menu siblings do not count toward the billing control cap", () => {
+  const items = Array.from({ length: 65 }, (_, i) => button("Item " + i));
+  const menu = element("nav", { hidden: "" }, items);
+  assert.deepEqual(run("openai", [button(), menu, table()]), [credit]);
+
+  const visibleItems = Array.from({ length: 64 }, (_, i) => button("Item " + i));
+  assert.equal(run("openai", [button(), ...visibleItems, table()]), null);
+});
+
 test("billing searches for a form or table only once in a hidden menu", () => {
   const items = Array.from({ length: 59 }, () => button("Details"));
   items.push(button("Next page"));
