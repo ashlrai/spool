@@ -49,7 +49,8 @@ you change the command. Three things do not wait:
 - An idea of yours that names the failing test.
 
 Such a repair needs no new test, because one fails without it already. Whoever judges it
-looks for a test that says less than before.
+looks for a test that says less than before. One at a time begins even when as many jobs are
+out as may be, or when another job has that part.
 
 With [`ship`](#give-it-full-authority), parts whose files somebody else changes on a pushed
 branch come last, until that branch is merged or had no commit for a day. Whoever lands
@@ -393,12 +394,13 @@ on this computer is left to GitHub.
    what failed runs here on it. If it fails as before, what the log pointed at comes back,
    and Spool tries the changes in halves until it has the one with which that check begins
    to fail. Among a thousand changes that takes about eleven runs of that one check.
-6. If no log points at a change, what failed runs once more. Meanwhile Spool looks for
-   the cause. If the log comes from `spool check`, Spool runs the checks that
-   failed on this computer, with only some of the changes each time. What fails only on
-   GitHub is looked for there, on the branch of the pull request. Among a hundred changes
-   that takes about seven runs, or fewer when the log names its files. That change is
-   left out for good, the next request for its area says why, and the rest ships.
+6. If no log points at a change, what failed runs once more, unless it fails on the commit
+   that the request began from too. Meanwhile Spool looks for the cause. If the log comes
+   from `spool check`, Spool runs the checks that failed on this computer, with only some of
+   the changes each time. What fails only on GitHub is looked for there, on the branch of
+   the pull request. Among a hundred changes that takes about seven runs, or fewer when the
+   log names its files. That change is left out for good, the next request for its area says
+   why, and the rest ships.
 7. If no change is to blame, because the check fails without them too or the branch
    may not be overwritten, what the log says goes into the next request. The fix
    goes on top of the same pull request. If the same checks still fail after an hour, or
@@ -510,15 +512,15 @@ Take the label away or close the issue, and what is being made for it stops. A c
 has landed on the branch stays there, but its request closes the issue no more.
 
 A label with the name of an area sends the issue there. For any other issue, one worker
-is asked once which area fits. The loop asks GitHub every ten minutes and waits
-for the next until its time is up.
+is asked which area fits, and once more if its answer is no use. The loop asks GitHub
+every ten minutes and waits for the next until its time is up.
 
 When the change ships, the pull request says `Closes #12`. A judge reads the change
 together with the issue. What it leaves out is repaired then, but the issue stays
 closed. If no change lands, the issue stays open and is left alone until its text
-changes. Nothing is written to it. When an agent that works with its own tools finds that
-all of it is there already, `spool improve status` shows what it said, and closing the issue
-is up to you.
+changes. Only a job that brought no usable answer is repeated once. Nothing is written to
+it. When an agent that works with its own tools finds that all of it is there already,
+`spool improve status` shows what it said, and closing the issue is up to you.
 In a worker's own words `#12` becomes `# 12`, so that it closes no issue.
 
 `spool improve status` shows each issue and what it waits for.

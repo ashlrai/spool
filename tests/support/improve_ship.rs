@@ -2168,6 +2168,16 @@ fn a_branch_that_only_moves_forward_gets_a_repair_instead() {
 
 #[cfg(unix)]
 #[test]
+fn what_fails_on_main_too_does_not_run_once_more() {
+    let f = four_go_out("c", "KeyError: 'nt'");
+    fs::write(f.root().join("red"), "Windows\n").unwrap();
+    let done = f.until("stage", json!("failing"));
+    assert_eq!((f.called("rerun"), f.tried()), (0, 1));
+    assert_eq!((&done["landed"], &done["broke"]), (&json!(4), &json!(0)));
+}
+
+#[cfg(unix)]
+#[test]
 fn what_fails_on_github_by_chance_only_runs_once_more() {
     let f = on_github();
     f.program(json!({"ship":{"every_minutes":0}}));
