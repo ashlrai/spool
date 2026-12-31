@@ -464,6 +464,23 @@ class PublishTests(unittest.TestCase):
         with patch.object(publish, "ROOT", self.root):
             self.assertEqual(publish.unlisted(), {"PREVIOUS": worker})
 
+    def test_the_worker_list_is_read_once_when_it_changes(self):
+        self.work("print(2)")
+        reads = 0
+        real = Path.read_text
+
+        def read(path, *args, **kwargs):
+            nonlocal reads
+            if path == self.root / publish.WORKERS:
+                reads += 1
+            return real(path, *args, **kwargs)
+
+        with patch.multiple(publish, ROOT=self.root, bump=lambda *_: None):
+            with patch.object(Path, "read_text", read):
+                publish.state(f"v{self.now}", "")
+        self.assertEqual(reads, 1)
+        self.assertIn(hashlib.sha256(b"print(2)  # PREVIOUS").hexdigest(), self.workers()[0])
+
     def test_a_version_that_is_taken_moves_on(self):
         self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
         done = self.run_all()
