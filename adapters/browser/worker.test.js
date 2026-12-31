@@ -1169,3 +1169,41 @@ test("a page whose grants are all used up says so and still withdraws its limits
     assert.doesNotMatch(w.titles.at(-1), /browser\.json/);
   }
 });
+
+test("tab updates while recording the tab ID do not break ownership", async () => {
+  for (const [initial, next] of [
+    [{ url: "about:blank", pendingUrl: start, status: "loading" },
+      { url: start, pendingUrl: undefined, status: "complete" }],
+    [{ url: start, status: "loading" }, { url: start, status: "complete" }],
+    [{ url: start, status: "loading" }, { url: redirect, status: "complete" }],
+  ]) {
+    let tab;
+    const w = worker({ open: created => { tab = Object.assign(created, initial); } });
+    const { set } = w.chrome.storage.session;
+    w.chrome.storage.session.set = async values => {
+      if (values["paused.claude"] === 1) {
+        Object.assign(tab, next);
+        w.chrome.tabs.onUpdated.fire(tab.id, { status: tab.status, url: tab.url }, { ...tab });
+      }
+      return set(values);
+    };
+    await w.click();
+    assert.deepEqual(w.sent[0].payload.rows, rows);
+    assert.deepEqual(w.closed, [1]);
+    assert.deepEqual(w.session, {});
+  }
+
+  let tab;
+  const lost = worker({ open: created => { tab = Object.assign(created, { status: "loading" }); } });
+  const { set } = lost.chrome.storage.session;
+  lost.chrome.storage.session.set = async values => {
+    if (values["paused.claude"] === 1) lost.chrome.tabs.onActivated.fire({ tabId: tab.id });
+    return set(values);
+  };
+  await lost.click();
+  assert.deepEqual(lost.reads, []);
+  assert.deepEqual(lost.closed, []);
+  assert.equal(lost.sent[0].payload.rows, null);
+  assert.equal(lost.sent[0].payload.observed_at, 2_000_000_000);
+  assert.equal(lost.session["paused.claude"], true);
+});

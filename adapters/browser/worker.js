@@ -117,10 +117,11 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
   const state = { id: tab.id, windowId: tab.windowId, source, url, lease };
   owned.set(tab.id, state);
   try {
+    if (!inspect(state, tab)) return null;
     // Name the tab at once. If Chrome kills this worker during the read, the
     // pause ends once that tab is closed.
     await chrome.storage.session.set({ [marker(source)]: tab.id });
-    if (!inspect(state, tab)) return null;
+    if (owned.get(tab.id) !== state) return null;
     let previous, documentId, documentPage, waits = 0, same = 0;
     const deadline = Date.now() + 15000;
     for (let attempt = 0; attempt < 24; attempt++) {
