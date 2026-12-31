@@ -2005,6 +2005,11 @@ class ComputeTests(unittest.TestCase):
             self.assertIsNone(m.label(text), text)
         self.assertEqual(m.label("API Keyboard"), "API Keyboard")
 
+    def test_label_drops_key_assignments(self):
+        for text in ("Key: private", "Model X (KEY = private)", "SSH_KEY=private"):
+            self.assertIsNone(m.label(text), text)
+        self.assertEqual(m.label("Keyboard"), "Keyboard")
+
     def test_label_drops_token_assignments(self):
         for text in ("Token: private", "Model X (TOKEN = private)", "GITHUB_TOKEN=private"):
             self.assertIsNone(m.label(text), text)
