@@ -47,7 +47,8 @@ if 'answer.json' in files and 'questions.json' in files:
     if passed:
         body['pass'] = passed
     if (root/'wrong-pass').exists():
-        body['pass'] = [dict(to='nobody', ask='What?', why='No.', choices=[])] + (body.get('pass') or [])
+        wrong = dict(to='nobody', ask='What?', why='No.', choices=[])
+        body['pass'] = [wrong, dict(wrong, why=None)] + (body.get('pass') or [])
     if (root/'pass-by-job').exists():
         for one in body['pass']:
             one['to'] = next(q['job'] for q in asked['questions'])
