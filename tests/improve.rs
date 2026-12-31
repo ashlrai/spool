@@ -1450,7 +1450,7 @@ impl Factory {
         let bin = self.root().join("bin");
         fs::create_dir_all(&bin).unwrap();
         let text = format!(
-            "#!/bin/sh\ncase \" $* \" in *\" update-ref \"*) {moves}kill -9 $PPID; exit 1;; esac\nexec {git} \"$@\"\n"
+            "#!/bin/sh\ncase \" $* \" in *\" update-ref refs/heads/\"*) {moves}kill -9 $PPID; exit 1;; esac\nexec {git} \"$@\"\n"
         );
         fs::write(bin.join("git"), text).unwrap();
         fs::set_permissions(bin.join("git"), fs::Permissions::from_mode(0o755)).unwrap();
