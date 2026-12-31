@@ -854,6 +854,28 @@ class SlackTests(unittest.TestCase):
             with self.assertRaisesRegex(bus.Hold, "different_sender_or_time"):
                 bus.reconcile(local, TOKEN, "issue", packet["expect"], "1699999999.999999", USER)
 
+    def test_reconcile_reuses_the_pending_sender_key_for_the_receipt(self):
+        stamp = "1700000001.000000"
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64,
+                      submitted=1700000000, service_time=None, thread=None)
+        packet["sender_sha256"] = bus.sender_key(packet, USER)
+        sent = dict(ts=stamp, user=USER, text=BODY)
+        local = SimpleNamespace(call=lambda action, msg, digest=None, data=None:
+                                data if action == "deliver" else packet)
+        channel = dict(id=ROUTE["target"], is_member=True, is_archived=False, is_ext_shared=False)
+        responses = {"auth.test": {"team_id": ROUTE["workspace"], "user_id": USER},
+                     "conversations.info": {"channel": channel},
+                     "conversations.history": {"messages": [sent]}}
+
+        def service(token, method, params):
+            return responses[method]
+
+        with patch.object(bus, "api", side_effect=service), \
+                patch.object(bus, "sender_key", wraps=bus.sender_key) as keys:
+            receipt = bus.reconcile(local, TOKEN, "issue", packet["expect"], stamp, USER)
+        self.assertEqual(keys.call_count, 1)
+        self.assertEqual(receipt["sender_sha256"], packet["sender_sha256"])
+
     def test_reconcile_holds_missing_submitted_time_before_calling_slack(self):
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64,
                       service_time=None, thread=None)
