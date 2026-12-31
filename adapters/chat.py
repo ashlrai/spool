@@ -645,7 +645,13 @@ class Email:
             # An empty search returns b"". A missing result must not move the cursor.
             if status != "OK" or not found or found[0] is None:
                 raise Trouble("offline")
-            for uid in sorted(int(n) for n in found[0].split()):
+            try:
+                uids = sorted(int(n) for n in found[0].split())
+            except (AttributeError, TypeError, ValueError):
+                raise Trouble("offline") from None
+            if uids and uids[0] < 1:
+                raise Trouble("offline")
+            for uid in uids:
                 if uid <= self.after:
                     continue
                 raw = self.fetch(box, uid)

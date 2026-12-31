@@ -1032,6 +1032,23 @@ class ChatTests(unittest.TestCase):
                 self.assertEqual(box.position(), "8:4")
             self.assertEqual([(m["text"], m["cursor"]) for m in box.read()], [("status", "8:5")])
 
+    def test_an_impossible_search_uid_does_not_skip_waiting_mail(self):
+        box = chat.Email(dict(EMAIL, cursor="8:4"))
+        mail = self.mailbox(8, 6, {5: self.letter(box)})
+        real = mail.uid
+
+        def uid(command, *args):
+            if command == "SEARCH":
+                return ("OK", [b"0"])
+            return real(command, *args)
+
+        mail.uid = uid
+        with patch.object(box, "inbox", return_value=mail):
+            self.trouble("offline", lambda: list(box.read()))
+            self.assertEqual(box.position(), "8:4")
+            mail.uid = real
+            self.assertEqual([(m["text"], m["cursor"]) for m in box.read()], [("status", "8:5")])
+
     def test_a_rejected_mail_search_is_offline_and_closes_the_connection(self):
         box = chat.Email(dict(EMAIL, cursor="8:4"))
         mail = self.mailbox(8, 20, {})
