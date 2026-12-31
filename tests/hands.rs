@@ -662,6 +662,38 @@ fn a_stop_holds_for_every_program_of_the_person_and_needs_no_factory() {
     assert!(!old.exists());
 }
 
+/// The same for the sessions outside Spool, which a person can turn off in a terminal.
+#[test]
+fn outside_is_off_for_every_program_of_the_person() {
+    let home = tempfile::tempdir().unwrap();
+    let on = |config: bool, args: &[&str]| {
+        let mut spool = Command::new(env!("CARGO_BIN_EXE_spool"));
+        spool.current_dir(home.path()).env_clear();
+        spool.env("HOME", home.path()).arg("outside").args(args);
+        if config {
+            spool.env("XDG_CONFIG_HOME", home.path().join("mine"));
+        }
+        let out = spool.output().unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        let said: Value = serde_json::from_slice(&out.stdout).unwrap();
+        said["on"] == true
+    };
+    for (from, back) in [(true, false), (false, true), (true, true)] {
+        assert!(!on(from, &["--off"]));
+        assert_eq!([on(true, &[]), on(false, &[])], [false, false]);
+        assert!(on(back, &["--on"]));
+        assert_eq!([on(true, &[]), on(false, &[])], [true, true]);
+    }
+
+    // An older Spool left it where this terminal keeps its settings.
+    let old = home.path().join("mine/spool");
+    fs::create_dir_all(&old).unwrap();
+    fs::write(old.join("outside.json"), r#"{"off":true}"#).unwrap();
+    assert!(!on(true, &[]));
+    assert!(on(true, &["--on"]));
+    assert!(on(true, &[]));
+}
+
 /// Spool reads pages in the browser of the person by itself, and the names in an app.
 #[test]
 fn a_stop_also_holds_for_what_spool_reads_there_itself() {
