@@ -973,6 +973,16 @@ class SlackTests(unittest.TestCase):
                 sender.assert_not_called()
                 api.assert_not_called()
 
+    def test_reconcile_holds_non_string_timestamps_as_invalid_receipt(self):
+        local = SimpleNamespace(call=lambda *args, **kwargs: self.fail("should not call local"))
+        for bad in (None, 1700000001):
+            with self.subTest(stamp=bad), patch.object(bus, "pending_sender") as sender, \
+                    patch.object(bus, "api") as api:
+                with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+                    bus.reconcile(local, TOKEN, "issue", "2" * 64, bad, USER)
+                sender.assert_not_called()
+                api.assert_not_called()
+
     def test_reconcile_holds_stale_timestamps_before_calling_slack(self):
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64,
                       submitted=1700000000, service_time=1700000005, thread=None,
