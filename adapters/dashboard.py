@@ -373,11 +373,11 @@ NO_END = ("-", "\u2013", "\u2014", "Never", "None", "N/A")
 def grants(source, rows, zone, now, grant, *, evidence=None):
     """Choose one independently attributable grant from a complete table."""
     require(source in ("anthropic", "openai"))
-    require(isinstance(rows, list) and 1 <= len(rows) <= 32)
+    require(isinstance(rows, list) and len(rows) <= 32)
     if source == "anthropic":
         require_text(grant)
     seen = set()
-    matched = False
+    matched = source == "openai"
     first = None
     issued = {}
     @cache

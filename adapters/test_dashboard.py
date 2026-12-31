@@ -687,6 +687,35 @@ class Dashboard(unittest.TestCase):
         with self.assertRaises(ValueError):
             D["grants"]("openai", [[[], "Inactive", "$0.00 / $120.00", "-"]], ZONE, NOW, None)
 
+    def test_command_says_when_the_grant_table_is_empty(self):
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        for source, options, message in (
+            (
+                "openai",
+                ["--account", "Example"],
+                "every matching grant is spent, inactive or expired",
+            ),
+            (
+                "anthropic",
+                ["--account", "Example", "--grant", "Promo"],
+                "no API grant named 'Promo' is visible",
+            ),
+        ):
+            argv = [
+                "dashboard.py", source, "--browser", "safari", *options,
+                "--timezone", "America/New_York", "--map", "credit=grant",
+            ]
+            visible = {"capture_dashboard": lambda *args: []}
+            with self.subTest(source=source), \
+                    mock.patch.object(D["runpy"], "run_path", return_value=visible), \
+                    mock.patch.object(D["time"], "time", lambda: NOW), \
+                    mock.patch.object(D["sys"], "argv", argv), \
+                    self.assertRaises(SystemExit) as raised:
+                run(path, run_name="__main__")
+            self.assertIn(message, raised.exception.code)
+            self.assertNotIn("rows do not match", raised.exception.code)
+
     def test_command_says_when_a_readable_table_has_no_usable_grant(self):
         closed = ["Nov 1, 2029", "Inactive", "$0.00 / $120.00", "-"]
         argv = [
