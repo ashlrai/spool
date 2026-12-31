@@ -38,7 +38,9 @@ beside the remaining source.
 An area left with no files is left out, and `missing` names the first that it lacks.
 
 Before a writer is asked, the area's test command runs on the base. If it fails, no change
-can prove itself there, so the area waits and `failing` in `spool improve status` says so.
+can prove itself there, so the area waits and `failing` in `spool improve status` says so,
+with the last line that it printed. It runs in a copy of the project without the packages in
+your folder, so let the command install them, as in `["sh", "-c", "npm ci && npm test"]`.
 It is tried again on every new commit, because the repair can be in another file, and after
 you change the command. Three things do not wait:
 

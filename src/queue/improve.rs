@@ -1134,20 +1134,20 @@ impl Round<'_> {
             return Ok(false);
         }
         let most = self.program.timeout_ms;
-        let passed = crate::prove::on_base(&area.test, &self.tree.dir, most, !known)?;
-        let ok = passed == Some(true);
+        let base = crate::prove::on_base(&area.test, &self.tree.dir, most, !known)?;
+        let ok = base.passed == Some(true);
         *look &= ok || !known;
-        let failing = (!ok).then(|| "The test command fails without a change.".to_owned());
+        let said = line(&crate::still::plain(&crate::show::plain(&base.said)), 400);
         // Whoever repaired it, nobody has to any more.
         track.ideas.retain(|idea| !(ok && idea.broke));
-        if failing.is_some() && track.failing != failing {
+        // What they print can differ from one time to the next.
+        if !ok && track.failing.is_none() {
             let id = &area.id;
             // One try for each time they break. After that they wait for a person or an issue.
             // Another command never passed, and a computer that was slow for once broke nothing.
             let before = track.passed_on.as_ref();
-            let before = before.filter(|(_, test)| {
-                track.failing.is_none() && passed == Some(false) && *test == area.test
-            });
+            let before =
+                before.filter(|(_, test)| base.passed == Some(false) && *test == area.test);
             if let Some((commit, _)) = before {
                 eprintln!("area {id}: its tests fail without a change, so that is repaired first");
                 let files = Vec::from_iter(area.files.iter().chain(&area.tests));
@@ -1160,10 +1160,10 @@ impl Round<'_> {
                 };
                 track.mend(idea);
             } else {
-                eprintln!("area {id} waits: its tests fail without a change");
+                eprintln!("area {id} waits, because its tests fail without a change: {said}");
             }
         }
-        track.failing = failing;
+        track.failing = (!ok).then(|| format!("The test command fails without a change: {said}"));
         track.checked = own;
         track.failed_on = if ok { String::new() } else { head.clone() };
         if ok {
@@ -2585,7 +2585,7 @@ impl Round<'_> {
         let failing = self.tree.failing(&head, &[])?;
         ensure!(
             failing.is_empty(),
-            "the project's last commit fails its own checks, so no change could pass them: {}. Run `spool check`",
+            "the project's last commit fails its own checks, so no change could pass them: {}. Run `spool check --commit HEAD`",
             failing.join(", ")
         );
         self.progress.sound = head;
@@ -3386,7 +3386,10 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             let mut out = view(&progress, None, &dir, pool, running(&dir), all)?;
             tell_ended(&mut out, &Queue::new(state), &progress);
             tell_blocked_context(&mut out, &Queue::new(state), &progress, pool);
-            if progress.serial == 0 && out["running"] == false && out["paused"] == false {
+            let waits = |t: &Track| t.failing.is_some() || t.missing.is_some();
+            let looked = progress.areas.values().any(waits);
+            if progress.serial == 0 && !looked && out["running"] == false && out["paused"] == false
+            {
                 out["summary"] = json!(FIRST);
             }
             if let Some(newest) = newest::view(state) {
