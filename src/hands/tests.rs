@@ -1692,6 +1692,53 @@ fn an_agent_can_ask_through_a_folder_of_its_own() {
     assert_eq!(ends, ["png"]);
 }
 
+/// An agent can wait for two texts at once, and they are answered one after the other.
+#[test]
+fn the_time_of_a_request_begins_with_its_turn() {
+    let ms = Duration::from_millis;
+    for (before, during, good) in [(900, 100, true), (0, 5000, false), (5000, 0, false)] {
+        let folder = tempfile::tempdir().unwrap();
+        let find = |end: &str| {
+            let files = fs::read_dir(folder.path()).unwrap();
+            let mut files = files.map(|file| file.unwrap().path());
+            files.find(|file| file.extension().is_some_and(|e| e == end))
+        };
+        std::thread::scope(|scope| {
+            let began = Instant::now();
+            let asks = scope.spawn(|| {
+                let wait = json!({"name":"see","arguments":{"app":"Notes"}});
+                folder::ask(folder.path(), &serde_json::from_value(wait).unwrap())
+            });
+            let pause = |long: u64| {
+                let end = Instant::now() + ms(long);
+                while Instant::now() < end && !asks.is_finished() {
+                    sleep(ms(5));
+                }
+                !asks.is_finished()
+            };
+            while find("ask").is_none() {
+                sleep(ms(5));
+            }
+            if pause(before) {
+                let path = find("ask").unwrap();
+                fs::remove_file(&path).unwrap();
+                if pause(during) {
+                    let told = json!({"done":true,"text":"Done.","picture":null});
+                    fs::write(path.with_extension("new"), told.to_string()).unwrap();
+                    fs::rename(path.with_extension("new"), path.with_extension("answer")).unwrap();
+                }
+            }
+            let said = asks.join().unwrap().map(|(text, _)| text);
+            match good {
+                true => assert_eq!(said.unwrap(), "Done."),
+                false => assert!(said.unwrap_err().to_string().contains("No answer")),
+            }
+            assert!(began.elapsed() < ms(4000));
+            assert!(find("ask").is_none());
+        });
+    }
+}
+
 #[test]
 fn a_folder_of_an_agent_leads_nowhere_else() {
     let mut room = Room::new(vec![part("Button", "Add", &["Press"])]);
