@@ -1086,6 +1086,8 @@ class DevinCommandTests(unittest.TestCase):
             "Logged in\nPlan: Max\nYou are no longer authenticated",
             "Logged in: true-ish\nPlan: Max",
             "Signed in: yes/no\nPlan: Max",
+            "Logged in = false\nPlan: Max",
+            "Logged in\nPlan: Max\nStatus: Signed in? No",
             "Logged in\nPlan: Max\nStatus: Signed in: pending",
         ):
             for uid, preview in ((HIGH, None), ("glm-5.3", "glm-5.3")):
@@ -1177,6 +1179,7 @@ class DevinCommandTests(unittest.TestCase):
             ("Logged in\nPlan: Enterprise", CATALOG),
             ("Plan: Pro", CATALOG),
             ("not logged in\nPlan: Pro", CATALOG),
+            ("Signed in (pending)\nPlan: Max", CATALOG),
             (PRIVATE, CATALOG),
             ("Logged in\nPlan: Max", PRIVATE),
             ("Logged in\nPlan: Max", payload(family("swe", model(MAX)))),

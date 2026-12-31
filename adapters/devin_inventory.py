@@ -80,7 +80,7 @@ def parse_plan(text):
             continue
         match = re.match(
             r"([ \t✓✔]*plan[ \t]*:)|([ \t✓✔]*plan\b(?![ \t]*:))|"
-            r"[ \t✓✔]*(?:status:[ \t✓✔]*)?(?:signed|logged) in\b(?:[ \t]*:(.*))?",
+            r"[ \t✓✔]*(?:status:[ \t✓✔]*)?(?:signed|logged) in\b(.*)",
             line,
             re.I,
         )
@@ -91,8 +91,8 @@ def parse_plan(text):
             if plan is not None or found not in PLANS:
                 return "unknown"
             plan = found
-        elif match[2] or (
-            match[3] is not None and match[3].strip().lower() not in ("yes", "true")
+        elif match[2] or not re.fullmatch(
+            r"(?:as[ \t]+.+|:[ \t]*(?:yes|true))?", match[3].strip(), re.I | re.ASCII
         ):
             return "unknown"
         else:
