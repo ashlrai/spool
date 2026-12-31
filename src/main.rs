@@ -681,7 +681,10 @@ fn app(cli: Cli) -> Result<Value> {
         Command::Patch { mission, id } => {
             // Name what was typed. A file inside the mission can be private.
             spec::find(mission)?;
-            patch::emit(state, mission, id)?;
+            let base = mission.parent().unwrap_or(std::path::Path::new(""));
+            let root = read::<spec::Mission>(mission).and_then(|mission| mission.home(base));
+            let root = root.unwrap_or_else(|_| ".".into());
+            patch::emit(state, mission, id, &root)?;
             return Ok(Value::Null);
         }
         Command::Trace(trace::Options {

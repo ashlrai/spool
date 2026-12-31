@@ -45,7 +45,12 @@ pub(super) fn recover(repo: &Path, dir: &Path, branch: Option<&str>) -> Result<(
 
 fn said(repo: &Path, args: &[&str]) -> Result<String> {
     let out = transport::project_git(repo, args, &[], None)?;
-    ensure!(out.success, "git {} failed in {}", args[0], repo.display());
+    if !out.success {
+        if let Some(why) = checks::unreadable(repo)? {
+            bail!(why);
+        }
+        bail!("git {} failed in {}", args[0], repo.display());
+    }
     Ok(String::from_utf8(out.stdout)?.trim().to_owned())
 }
 

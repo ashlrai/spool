@@ -138,7 +138,7 @@ def plan(repo, commit, name, folder):
     repo = Path(os.path.realpath(repo))
     require(repo.is_dir(), "no_repository")
     code, resolved = text(repo, "rev-parse", "--verify", f"{commit}^{{commit}}")
-    require(code == 0 and re.fullmatch(r"[a-f0-9]{40}", resolved), "unknown_commit")
+    require(code == 0 and re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", resolved), "unknown_commit")
     raw, setup, copies = configuration(repo, resolved)
     require(isinstance(name, str) and NAME.fullmatch(name), "branch_name_invalid")
     branch = f"spool/{name}"

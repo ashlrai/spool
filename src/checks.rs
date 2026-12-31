@@ -561,6 +561,9 @@ fn complaint(command: std::process::Command) -> Option<String> {
     (!why.is_empty()).then(|| format!(": {why}"))
 }
 
+/// What makes Git write a file in another form than it keeps it in, besides a filter.
+const OTHER_FORM: &[&str] = &["eol=crlf", "working-tree-encoding=", "ident"];
+
 impl Source<'_> {
     fn git(&self, args: &[&str], input: &[u8], limit: usize) -> Result<Vec<u8>> {
         self.git_on(&self.memory.join("index"), &[], args, input, limit)
@@ -696,30 +699,81 @@ impl Source<'_> {
         let info = self.objects.with_file_name("info").join("attributes");
         let lists = files.keys().filter(|path| path.ends_with(".gitattributes"));
         let mut lists = lists.map(|path| self.repo.join(path)).chain([info]);
-        if !lists.any(|at| fs::read_to_string(at).is_ok_and(|text| text.contains("filter="))) {
+        let words = [&["filter="], OTHER_FORM].concat();
+        let odd = |text: String| words.iter().any(|word| text.contains(word));
+        if !lists.any(|at| fs::read_to_string(at).is_ok_and(odd)) {
             return Ok(files);
         }
-        let asked = files
-            .keys()
-            .map(|path| format!("{path}\0"))
-            .collect::<String>();
-        let said = self.git(
-            &["check-attr", "-z", "--stdin", "filter"],
-            asked.as_bytes(),
-            256 << 20,
-        )?;
-        let said = String::from_utf8(said)?;
-        let said: Vec<_> = said.split('\0').collect();
         let mut own = BTreeMap::new();
-        for [path, _, filter] in said.as_chunks::<3>().0 {
-            let at = self.repo.join(path);
-            if !["unspecified", "unset", "set"].contains(filter)
-                && source_path(path)
-                && at.symlink_metadata().is_ok_and(|about| about.is_file())
-            {
-                own.insert((*path).to_owned(), at);
+        for path in self.in_another_form(&files, None)? {
+            let at = self.repo.join(&path);
+            if at.symlink_metadata().is_ok_and(|about| about.is_file()) {
+                own.insert(path, at);
             }
         }
+        let new = self.with(&files, &own)?;
+        self.remember(&files, &new, own);
+        Ok(new)
+    }
+
+    /// The files that Git writes into a folder in another form than it keeps them in. With an
+    /// index only by what that says, and without those of a filter, which is a program.
+    fn in_another_form(&self, files: &Files, index: Option<&Path>) -> Result<BTreeSet<String>> {
+        let asked: String = files.keys().map(|path| format!("{path}\0")).collect();
+        let mut args = vec!["check-attr", "-z", "--stdin"];
+        args.extend(index.map(|_| "--cached"));
+        args.extend(["eol", "working-tree-encoding", "ident"]);
+        args.extend(index.is_none().then_some("filter"));
+        let own = self.memory.join("index");
+        let index = index.unwrap_or(&own);
+        let said = self.git_on(index, &[], &args, asked.as_bytes(), 1 << 30)?;
+        let said = String::from_utf8(said)?;
+        let said: Vec<_> = said.split('\0').collect();
+        let mut all = BTreeSet::new();
+        for [path, name, value] in said.as_chunks::<3>().0 {
+            let other = match *name {
+                "eol" => *value == "crlf",
+                "ident" => *value == "set",
+                _ => !["unspecified", "unset", "set"].contains(value),
+            };
+            if other && source_path(path) {
+                all.insert((*path).to_owned());
+            }
+        }
+        Ok(all)
+    }
+
+    /// The files of a commit as Git writes them into a new folder.
+    fn as_written(&mut self, files: Files, tree: &str) -> Result<Files> {
+        let lists = files.iter().filter(|(path, _)| {
+            let name = path.rsplit('/').next();
+            name == Some(".gitattributes")
+        });
+        let lists = lists.map(|(_, file)| file.0.as_str()).collect();
+        let odd = |text: &Vec<u8>| {
+            let text = String::from_utf8_lossy(text);
+            OTHER_FORM.iter().any(|word| text.contains(word))
+        };
+        if !self.contents(lists)?.values().any(odd) {
+            return Ok(files);
+        }
+        let room = tempfile::tempdir()?;
+        let index = room.path().join("index");
+        self.git_on(&index, &[], &["read-tree", tree], &[], 1 << 16)?;
+        let own = self.in_another_form(&files, Some(&index))?;
+        let folder = room.path().join("files");
+        let folder = transport::for_git(&folder);
+        let folder = folder.to_str().context("expected a UTF-8 path")?;
+        let prefix = format!("--prefix={folder}/");
+        let asked: String = own.iter().map(|path| format!("{path}\0")).collect();
+        let args = ["checkout-index", "-q", "-z", "--stdin", &prefix];
+        self.git_on(&index, &[], &args, asked.as_bytes(), 1 << 16)?;
+        let own = own.into_iter().map(|path| {
+            let at = Path::new(folder).join(&path);
+            (path, at)
+        });
+        let own = own.filter(|(_, at)| at.symlink_metadata().is_ok_and(|about| about.is_file()));
+        let own = own.collect();
         let new = self.with(&files, &own)?;
         self.remember(&files, &new, own);
         Ok(new)
@@ -2597,10 +2651,14 @@ pub(crate) fn run_all(
     }
     let memory = &memory.canonicalize()?;
     let mut source = source(repo, memory)?;
-    let mut files = source.files(&source.tree(commit)?)?;
+    let tree = source.tree(commit)?;
+    let mut files = source.files(&tree)?;
     files = match commit {
         None => source.as_they_lie(files)?,
-        Some(_) => source.fetched_by_lfs(files)?,
+        Some(_) => {
+            let files = source.as_written(files, &tree)?;
+            source.fetched_by_lfs(files)?
+        }
     };
     let own;
     let plan = match plan {
@@ -3483,21 +3541,29 @@ pub fn run(opts: Options, pool: &Path, person: bool) -> Result<Value> {
     Ok(out)
 }
 
-/// Why Git shows no project here. It also says so of one that belongs to another user or
-/// whose settings it cannot read, and names the way out.
+/// Why Git shows no project here.
 fn no_repository(repo: &Path) -> Result<String> {
+    let why = unreadable(repo)?;
+    Ok(why.unwrap_or_else(|| "not inside a Git repository".into()))
+}
+
+/// Why Git shows nothing of the project that is here: it belongs to another user, or its settings
+/// cannot be read. Git names the way out. None if there is no project.
+pub(crate) fn unreadable(repo: &Path) -> Result<Option<String>> {
     let mut log = tempfile::tempfile()?;
     let ask = transport::project_command(repo, &["rev-parse", "--show-toplevel"])?;
-    transport::run_logged(ask, 10_000, log.try_clone()?)?;
+    if transport::run_logged(ask, 10_000, log.try_clone()?)? {
+        return Ok(None);
+    }
     log.rewind()?;
     let mut said = vec![];
     log.take(1 << 12).read_to_end(&mut said)?;
     let said = String::from_utf8_lossy(&said);
     let said = said.trim().trim_start_matches("fatal: ");
     if said.is_empty() || said.starts_with("not a git repository") {
-        return Ok("not inside a Git repository".into());
+        return Ok(None);
     }
-    Ok(format!("Git cannot read this project: {said}"))
+    Ok(Some(format!("Git cannot read this project: {said}")))
 }
 
 fn run_now(opts: Options, pool: &Path) -> Result<Value> {

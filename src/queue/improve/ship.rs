@@ -5,7 +5,13 @@ mod repair;
 
 use super::{Change, Idea, Program, Queue, State, Tree, line, look, unlinked};
 use crate::queue::tree::{Landing, Line, ORDER, mentions};
-use crate::{accounts::Whose, checks, flow::Sent, report::countdown, store, transport};
+use crate::{
+    accounts::{self, Whose},
+    checks,
+    flow::Sent,
+    report::countdown,
+    store, transport,
+};
 use anyhow::{Context, Result, bail, ensure};
 pub(super) use repair::advance_repair;
 pub(crate) use repair::{called_test, verify};
@@ -29,6 +35,86 @@ const RETRY: Duration = Duration::from_secs(300);
 /// loop has one thread, so each of those who ask would hold up all other work once more.
 static SILENT: Mutex<BTreeMap<PathBuf, Instant>> = Mutex::new(BTreeMap::new());
 const NO_ANSWER: &str = "GitHub gives no answer.";
+/// The project on GitHub that a loop is about, for the folder with all its worktrees. In a clone
+/// of a fork, `gh` takes the project that it was forked from unless somebody names one.
+static ABOUT: Mutex<BTreeMap<PathBuf, String>> = Mutex::new(BTreeMap::new());
+
+/// Bring what this commit has and a clone made with `--filter` lacks. Git gets it only when it
+/// needs it, and then as Spool, whom a private project does not know. Here it asks as the person.
+pub(crate) fn complete(dir: &Path, commit: &str) -> Result<()> {
+    let ask = [
+        "config",
+        "--name-only",
+        "--get-regexp",
+        r"^remote\..*\.promisor$",
+    ];
+    let named = transport::project_git(dir, &ask, &[], None)?.stdout;
+    let named = String::from_utf8(named)?;
+    let from = named.lines().next().and_then(|name| {
+        let name = name.strip_prefix("remote.")?;
+        name.strip_suffix(".promisor")
+    });
+    let Some(from) = from else {
+        return Ok(());
+    };
+    // Without its folders too, each round only shows the next level of them.
+    for _ in 0..64 {
+        let list = [
+            "rev-list",
+            "--objects",
+            "--missing=print",
+            "--no-object-names",
+        ];
+        let list = [&list[..], &["--no-walk", commit]].concat();
+        let all = transport::project_git(dir, &list, &[], None)?;
+        ensure!(all.success, "git rev-list failed in {}", dir.display());
+        let all = String::from_utf8(all.stdout)?;
+        let lacks = all.lines().filter_map(|line| line.strip_prefix('?'));
+        let lacks: String = lacks.map(|id| format!("{id}\n")).collect();
+        if lacks.is_empty() {
+            return Ok(());
+        }
+        // As Git itself does. It must not say what is here, because the other side would take
+        // it that all of that is whole.
+        let get = [
+            "git",
+            "-c",
+            "fetch.negotiationAlgorithm=noop",
+            "fetch",
+            "--quiet",
+        ];
+        let more = [
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--recurse-submodules=no",
+        ];
+        let get = [&get[..], &more, &["--filter=blob:none", "--stdin", from]].concat();
+        let got = Hub::call(dir, &get, lacks.as_bytes())?;
+        ensure!(
+            got.success,
+            "this clone lacks files of the project, as after `git clone --filter`, and Git cannot get them. \
+             `git archive {commit} > {}` in {} brings them",
+            transport::git_null(),
+            dir.display()
+        );
+    }
+    Ok(())
+}
+
+/// From now on, all that `gh` is asked in this worktree and beside it is about the repository
+/// behind `remote`.
+pub(super) fn goes_to(tree: &Path, remote: &str) -> Result<()> {
+    let dir = tree.parent().context("a worktree without a folder")?;
+    let ask = ["remote", "get-url", remote];
+    let url = transport::project_git(tree, &ask, &[], None)?;
+    let name = accounts::on_github(&String::from_utf8_lossy(&url.stdout));
+    let mut all = ABOUT.lock().unwrap_or_else(PoisonError::into_inner);
+    match name.filter(|_| url.success) {
+        Some(name) => all.insert(dir.into(), name),
+        None => all.remove(dir),
+    };
+    Ok(())
+}
 const STUCK_AFTER: u64 = 3600;
 /// The same where these checks fail on the branch it goes to as well. Then it is no change of
 /// the loop, and nothing gets through until somebody repairs it.
@@ -1038,6 +1124,12 @@ impl<'a> Hub<'a> {
             .env("GH_PROMPT_DISABLED", "1")
             .env("NO_COLOR", "1")
             .env("GIT_ATTR_NOSYSTEM", "1");
+        let all = ABOUT.lock().unwrap_or_else(PoisonError::into_inner);
+        if argv.first() == Some(&"gh")
+            && let Some(name) = dir.ancestors().find_map(|dir| all.get(dir))
+        {
+            command.env("GH_REPO", name);
+        }
         Ok(command)
     }
     fn run(&self, argv: &[&str], input: &[u8]) -> Result<transport::Output> {
@@ -1119,6 +1211,7 @@ impl<'a> Hub<'a> {
             &["git", "fetch", "--quiet", "--no-tags", remote, &spec],
             &[],
         )?;
+        complete(&self.tree.dir, there)?;
         Ok(Some(there.into()))
     }
 
@@ -1128,8 +1221,11 @@ impl<'a> Hub<'a> {
         let name = format!("refs/heads/{branch}");
         let lease = format!("--force-with-lease={name}:{}", seen.unwrap_or_default());
         let spec = format!("{commit}:{name}");
+        // `push.followTags` and `push.recurseSubmodules` of the person would send more along.
+        let alone = ["--no-follow-tags", "--recurse-submodules=no"];
         let argv = [
             &["git", "push", "--quiet"][..],
+            &alone,
             options,
             &[&lease, &self.ship.remote, &spec],
         ];

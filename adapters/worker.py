@@ -2337,6 +2337,10 @@ def project_copy(args, request, room, agent_env):
     git(args.project, "clone", "--quiet", "--shared", "--no-checkout", *source, str(room))
     git(room, "remote", "remove", "origin")
     git(room, "checkout", "--quiet", "--detach", commit)
+    # A clone made with --filter has not all files. Git leaves out what it cannot get here, and ends well.
+    if git(room, "ls-files", "-z", "--deleted"):
+        raise Refusal("The project is a clone without all of its files, as after git clone --filter. This brings them: "
+                      f"git -C {shlex.quote(str(args.project))} archive {commit} > {os.devnull}")
     if args.carry:
         # Cargo and make build again what is newer than their last build. So a file
         # that is the same in the original gets its time, and a carried build counts.

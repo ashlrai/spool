@@ -344,7 +344,14 @@ impl<'a> GitHub<'a> {
             let name = names.into_iter().find(|name| !used(name));
             let name = name.context("too many branches for this issue")?;
             let refs = format!("{branch}:refs/heads/{name}");
-            let push = ["push", &to.clone_url, &refs];
+            // Only this branch, whatever the person's own settings add.
+            let push = [
+                "push",
+                "--no-follow-tags",
+                "--recurse-submodules=no",
+                &to.clone_url,
+                &refs,
+            ];
             self.git(clone, &push, "could not send the branch")?;
             anyhow::Ok(name)
         };
@@ -1049,6 +1056,31 @@ fn write(dir: &Path, edits: &Map<String>) -> Result<()> {
     Ok(())
 }
 
+/// Stage these files and no others. In a project that began on Windows, Git would store many
+/// files with other line ends now, and `add -u` takes all of them along.
+fn stage(clone: &Path, edits: &Map<String>) -> Result<()> {
+    let failed = "could not stage the change";
+    for (name, text) in edits {
+        let kept = ["cat-file", "blob", &format!("HEAD:{name}")];
+        let kept = transport::project_git(clone, &kept, &[], None)?;
+        let windows = |text: &[u8]| text.windows(2).any(|two| two == b"\r\n");
+        if !(kept.success && windows(&kept.stdout) && windows(text.as_bytes())) {
+            git(clone, &["add", "--", name], failed)?;
+            continue;
+        }
+        // It stays as it is stored, or every line of it would be another one.
+        let args = ["hash-object", "-w", "--no-filters", "--stdin"];
+        let new = transport::project_git(clone, &args, text.as_bytes(), None)?;
+        ensure!(new.success, failed);
+        let new = std::str::from_utf8(&new.stdout)?.trim();
+        let listed = git(clone, &["ls-files", "--stage", "--", name], failed)?;
+        let mode = std::str::from_utf8(&listed)?.split(' ').next();
+        let row = format!("{},{new},{name}", mode.context(failed)?);
+        git(clone, &["update-index", "--cacheinfo", &row], failed)?;
+    }
+    Ok(())
+}
+
 /// Whether the project's check passes on a fresh copy with these edits. Code of
 /// strangers runs here, so it always has the sandbox of the pool around it.
 fn passes(
@@ -1376,10 +1408,7 @@ impl<'a> Site<'a> {
             return Ok(Err("check_failed".into()));
         }
         write(clone, edits)?;
-        git(clone, &["add", "-u"], "could not stage the change")?;
-        for name in new {
-            git(clone, &["add", "--", name], "could not stage the change")?;
-        }
+        stage(clone, edits)?;
         let changed = git(
             clone,
             &["diff", "--cached", "--name-only"],

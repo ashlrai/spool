@@ -237,6 +237,21 @@ fn owner(url: &str) -> Option<(String, String)> {
     Some((host.to_ascii_lowercase(), owner.to_ascii_lowercase()))
 }
 
+/// The project on GitHub that a Git address names, as `gh` takes it. Whoever has two accounts
+/// often calls the host github.com-work or the like in the settings of ssh. Another host can be
+/// such a name too, so it is none here.
+pub(crate) fn on_github(url: &str) -> Option<String> {
+    let (host, _) = owner(url)?;
+    let known = ["github.com", "www.github.com", "ssh.github.com"].contains(&&*host);
+    if !known && !host.starts_with("github.com-") {
+        return None;
+    }
+    let mut parts = url.trim().trim_end_matches('/').rsplit(['/', ':']);
+    let name = parts.next()?;
+    let (name, owner) = (name.strip_suffix(".git").unwrap_or(name), parts.next()?);
+    (!name.is_empty() && !owner.is_empty()).then(|| format!("{owner}/{name}"))
+}
+
 impl Account {
     fn covers(&self, (host, owner): &(String, String)) -> bool {
         self.owners.iter().any(|o| match o.split_once('/') {

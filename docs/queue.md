@@ -38,7 +38,8 @@ spool queue patch empty-mean > empty-mean.patch
 
 `verify` has the last word. It has to fail before anyone starts and pass at the
 end. A `status` of `verified` means exactly that. Read the patch, then apply it with
-`git -C ../my-project apply ../spool-home/empty-mean.patch`.
+`git -C ../my-project apply ../spool-home/empty-mean.patch`. If the project is a folder of a
+larger repository, the names in the patch begin at the top of that one, as Git wants it.
 
 If the project keeps `.spool-workspace.json`, `--workspace DIR` only shows the working
 copy it describes. The same command with the hash that it printed makes that copy, on a

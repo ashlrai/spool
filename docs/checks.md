@@ -111,9 +111,9 @@ where a sparse checkout left it out. What you ignore in every project, as with
 `core.excludesFile`, stays out. A file that you told Git to take as unchanged counts as Git
 has it. Spool never writes to the index of your project.
 
-What Git keeps in another form, as with Git LFS or git-crypt, a check gets as it lies in your
-folder, also [on another computer](#use-another-computer). With `--commit` it gets what Git
-has, and what Git LFS has fetched for it. The files of a submodule are not there, and Spool
+What Git keeps in another form, as with Git LFS, git-crypt or `eol=crlf`, a check gets as it
+lies in your folder, also [on another computer](#use-another-computer). With `--commit` it
+gets what Git would write into a new folder, and what Git LFS has fetched for it. The files of a submodule are not there, and Spool
 says so. Only its commit counts, so each check that could read them runs again with a new one.
 
 A check runs in a copy of the project. If its Python packages are in `src`, the check imports

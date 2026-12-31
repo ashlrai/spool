@@ -10,7 +10,13 @@ fn git(repo: &Path, args: &[&str]) -> Result<String> {
     let mut command = Command::new("git");
     command.arg("-C").arg(repo).args(args);
     let out = transport::run(command, b"", 10_000, 1 << 16)?;
-    ensure!(out.success, "the project is not in a Git repository");
+    if !out.success {
+        let why = checks::unreadable(repo)?;
+        bail!(why.unwrap_or_else(|| match args {
+            [.., "HEAD"] => "commit your project first".into(),
+            _ => "the project is not in a Git repository".into(),
+        }));
+    }
     Ok(String::from_utf8(out.stdout)?.trim().to_owned())
 }
 

@@ -2388,7 +2388,8 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
                     "candidate_sha256":e.candidate_sha256, "edits":edits
                 }));
             }
-            patch::emit(state, &mission, &e.run)?;
+            let root = queue.stored_snapshot(&e)?.root;
+            patch::emit(state, &mission, &e.run, &root)?;
             Ok(Value::Null)
         }
         cmd => {

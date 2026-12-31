@@ -163,6 +163,9 @@ impl Job {
                     gone.display()
                 );
             }
+            if let Some(why) = checks::unreadable(&root)? {
+                bail!(why);
+            }
             bail!(
                 "run this in the project that the job is for, since {} is not in a Git repository",
                 root.display()
@@ -747,8 +750,15 @@ pub(super) fn run(queue: &Queue, pool: &Pool, opts: Options) -> Result<Value> {
     let name = opts.onto.as_deref().unwrap_or("HEAD");
     let args = ["rev-parse", "--verify", &format!("{name}^{{commit}}")];
     let base = transport::project_git(repo, &args, &[], None)?;
-    ensure!(base.success, "there is no commit called {name}");
+    ensure!(
+        base.success,
+        match name {
+            "HEAD" => "commit your project first".to_owned(),
+            name => format!("there is no commit called {name}"),
+        }
+    );
     let base = String::from_utf8(base.stdout)?.trim().to_owned();
+    improve::complete(repo, &base)?;
     if opts.plan {
         return plan(repo, &base, &jobs, left_out);
     }
