@@ -50,9 +50,12 @@ def seen(body):
 
     def sign(char):
         if char not in signs:
-            signs[char] = char == "\u2139" or bool(char) and not char.isascii() and (
-                unicodedata.category(char) in ("So", "Sm", "Sk", "Po", "Pd"))
-        return signs[char]
+            signs[char] = ("" if char == "\u2139" or not char or char.isascii()
+                           else unicodedata.category(char))
+        return char == "\u2139" or signs[char] in ("So", "Sm", "Sk", "Po", "Pd")
+
+    def joinable(char):
+        return sign(char) and signs[char] in ("So", "Sk")
 
     kept = []
     last = base = ""
@@ -61,7 +64,7 @@ def seen(body):
             joined = (sign(last) or last and last in "0123456789#*"
                       and body[place + 1:place + 2] == "\u20e3")
         elif char == JOINER:
-            joined = sign(base) and sign(body[place + 1:place + 2])
+            joined = joinable(base) and joinable(body[place + 1:place + 2])
         else:
             joined = False
         if not joined:

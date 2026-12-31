@@ -124,6 +124,15 @@ class PacketTests(unittest.TestCase):
                     bus.packet(self.args, "preview")
                 self.assertTrue(held.exception.sign.startswith(sign), held.exception.sign)
 
+    def test_joiners_cannot_hide_between_non_emoji_symbols(self):
+        text = "\u2194\u200d\u2195"
+        data = json.dumps(dict(self.row, text=text)).encode()
+        output = SimpleNamespace(returncode=0, stdout=data)
+        with patch.object(bus.subprocess, "run", return_value=output):
+            with self.assertRaisesRegex(bus.Hold, "invalid_packet") as held:
+                bus.packet(self.args, "preview")
+        self.assertEqual(held.exception.sign, "U+200D ZERO WIDTH JOINER")
+
     def test_combining_grapheme_joiner_is_rejected_before_the_shortcut(self):
         data = json.dumps(dict(self.row, text="approve\u034f now")).encode()
         output = SimpleNamespace(returncode=0, stdout=data)
