@@ -248,7 +248,7 @@ def message(row, actor):
     require(row.get("reply_to") is None or matches(row["reply_to"], KEY) and row["reply_to"] != row["id"])
     value = pick(row, ("id", "from", "to", "at", "text", "reply_to"))
     # Relay bodies are external content; keep the warning on partial responses.
-    reserved = matches(row["id"], RELAY)
+    reserved = row["id"].startswith("relay-") and matches(row["id"], RELAY)
     if reserved or row.get("relay") is not None:
         relay = row.get("relay")
         require(reserved and row["from"] == "operator" and row.get("reply_to") is None

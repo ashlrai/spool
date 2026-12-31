@@ -1064,6 +1064,15 @@ print(json.dumps(packet))
         self.assertEqual(m.message(dict(row, id="ordinary"), "alice"), dict(row, id="ordinary"))
         self.assertEqual(m.message(dict(row, id="ordinary", relay=None), "alice"), dict(row, id="ordinary"))
 
+    def test_ordinary_inbox_messages_skip_the_relay_id_pattern_check(self):
+        messages = [{"id": f"h{i}", "from": "bob", "to": "alice", "at": 1, "text": "work"} for i in range(16)]
+        row = dict(version=1, pool_sha256=SCOPE, revision=1, agent="alice", total=16, messages=messages)
+        with patch.object(m, "matches", wraps=m.matches) as check:
+            self.assertEqual(m.project(row, "inbox", "alice", SCOPE, 0)["messages"], messages)
+        self.assertEqual(sum(1 for c in check.call_args_list if c.args[1] == m.RELAY), 0)
+        with self.assertRaises(ValueError):
+            m.message(dict(messages[0], id="relay-" + "f" * 48), "alice")
+
     def test_cannot_bind_operator_or_relative_paths(self):
         fields = dict(contribute=False, expect_pool=SCOPE, pool=str(Path(__file__).resolve()),
                       spool=sys.executable, actor="alice")
