@@ -509,15 +509,12 @@ def state(tag, text):
     """Write a version everywhere, its worker, and what is new in it."""
     bump(ROOT, tag[1:])
     known = (ROOT / WORKERS).read_text(encoding="utf-8")
-    missing = unlisted(known)
-    if missing:
-        path = ROOT / WORKERS
-        old = known
+    if missing := unlisted(known):
         for name, digest in missing.items():
             first = f"const {name}: &[&str] = &[\n"
-            require(first in old, f"{WORKERS} has no list {name}.")
-            old = old.replace(first, f'{first}    "{digest}", // {tag}\n')
-        path.write_text(old, encoding="utf-8")
+            require(first in known, f"{WORKERS} has no list {name}.")
+            known = known.replace(first, f'{first}    "{digest}", // {tag}\n')
+        (ROOT / WORKERS).write_text(known, encoding="utf-8")
     if text:
         path = ROOT / CHANGELOG
         old, date = path.read_text(encoding="utf-8"), datetime.now(timezone.utc).date()
