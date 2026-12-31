@@ -742,10 +742,11 @@ fn each_folder_on_a_computer_is_a_factory_of_its_own() {
     );
 }
 
-/// The ID with which this folder asks the site.
-fn id_of(factory: &Factory) -> String {
+/// The ID with which this folder asks the site. One that nobody linked has none.
+fn id_of(factory: &Factory) -> Option<String> {
     let (asked, _) = asks(factory, &["status"], vec![Some((200, json!({"link":{}})))]);
-    asked[0].split_once("factory_id=").unwrap().1.to_owned()
+    let (_, id) = asked[0].split_once("factory_id=")?;
+    Some(id.to_owned())
 }
 
 /// Somebody renames the folder of the first one, or moves it, to where the second one is.
@@ -766,9 +767,12 @@ fn a_folder_that_moves_is_the_same_factory_and_a_copy_is_another_one() {
     for file in fs::read_dir(state(&first)).unwrap().flatten() {
         fs::copy(file.path(), state(&copy).join(file.file_name())).unwrap();
     }
-    let own = id_of(&copy);
+    assert_eq!(id_of(&copy), None, "nobody linked this one");
+    assert!(asks(&copy, &["link"], vec![linked()]).1);
+    let own = id_of(&copy).unwrap();
     assert!(own.len() == 16 && own != "mine", "{own}");
-    assert_eq!(id_of(&first), "mine");
+    let mine = Some("mine".to_owned());
+    assert_eq!(id_of(&first), mine);
 
     let second = first.beside();
     moved(&first, &second);
@@ -776,9 +780,8 @@ fn a_folder_that_moves_is_the_same_factory_and_a_copy_is_another_one() {
     fs::create_dir(first.dir.path()).unwrap();
     let pool = |factory: &Factory| factory.dir.path().join("pool.json");
     fs::copy(pool(&second), pool(&first)).unwrap();
-    assert_eq!(id_of(&second), "mine");
-    let new = id_of(&first);
-    assert!(new != "mine" && new != own, "{new}");
+    assert_eq!(id_of(&second), mine);
+    assert_eq!(id_of(&first), None);
     // A new computer has a copy of the home folder, in which this one can be elsewhere.
     let third = Factory::new();
     fs::create_dir(third.home.path().join("spool")).unwrap();
@@ -787,21 +790,21 @@ fn a_folder_that_moves_is_the_same_factory_and_a_copy_is_another_one() {
         fs::copy(from, to).unwrap();
     }
     moved(&second, &third);
-    assert_eq!(id_of(&third), "mine");
+    assert_eq!(id_of(&third), mine);
     // The copy goes its own way, also after the first one is gone.
     fs::remove_dir_all(third.dir.path()).unwrap();
-    assert_eq!(id_of(&copy), own);
+    assert_eq!(id_of(&copy), Some(own));
 }
 
 #[cfg(unix)]
 #[test]
 fn a_folder_that_left_a_link_behind_is_the_same_factory() {
     let first = signed_in();
-    assert_eq!(id_of(&first), "mine");
+    assert_eq!(id_of(&first).unwrap(), "mine");
     let second = first.beside();
     moved(&first, &second);
     std::os::unix::fs::symlink(second.dir.path(), first.dir.path()).unwrap();
-    assert_eq!(id_of(&second), "mine");
+    assert_eq!(id_of(&second).unwrap(), "mine");
     fs::remove_file(first.dir.path()).unwrap();
 }
 
@@ -813,13 +816,12 @@ fn a_folder_from_another_computer_takes_no_factory_that_was_at_its_place_here() 
     fs::write(file, theirs.to_string()).unwrap();
     // Both computers have a project in the same place. This one is gone.
     std::mem::swap(&mut first.home, &mut other.home);
-    assert_eq!(id_of(&first), "theirs");
+    assert_eq!(id_of(&first).unwrap(), "theirs");
     let _ = fs::remove_dir_all(first.dir.path().join(".spool"));
     std::mem::swap(&mut first.home, &mut other.home);
-    assert_eq!(id_of(&first), "mine");
+    assert_eq!(id_of(&first).unwrap(), "mine");
     moved(&first, &other);
-    let new = id_of(&other);
-    assert!(new.len() == 16 && new != "mine", "{new}");
+    assert_eq!(id_of(&other), None);
 }
 
 #[test]
