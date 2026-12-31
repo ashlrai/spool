@@ -453,6 +453,27 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(row["asset"], identity["checksum"])
         self.assertEqual(backup.read_bytes(), self.files[self.asset])
 
+    def test_adopt_refuses_a_cli_changed_after_its_first_check(self):
+        app = self.app()
+        identity = self.developer_build(app.current)
+        path = app.destination
+        path.parent.mkdir(parents=True)
+        path.write_bytes(Path(identity["running"]).read_bytes())
+        path.chmod(0o700)
+        digest = updater.digest
+
+        def changed(file):
+            result = digest(file)
+            if file == path and result == identity["checksum"]:
+                path.write_bytes(b"operator data")
+            return result
+
+        with patch.object(updater, "digest", side_effect=changed):
+            with self.assertRaisesRegex(updater.Stop, "destination_changed"):
+                app.run("adopt", None, **identity)
+        self.assertEqual(path.read_bytes(), b"operator data")
+        self.assertFalse(app.record.exists())
+
     def test_adopt_drops_a_staged_release_that_is_not_newer(self):
         staged = self.app().run("stage", self.tag)
         adopted = self.app("1.0.0").run("adopt", None, **self.developer_build("1.0.0"))

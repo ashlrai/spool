@@ -1087,7 +1087,7 @@ class Installer:
             self.rollback_ready(active)
             require(trusted_source() == original, "identity_mismatch")
         else:
-            original = fingerprint(path) if existing else None
+            original = fingerprint(path) if app else checksum
         self.probe(source, tag, development=True)
         row = {"tag": tag, "slot": uuid.uuid4().hex, "adopted": True}
         asset, _ = self.paths(row)
