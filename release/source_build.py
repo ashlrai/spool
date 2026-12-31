@@ -430,11 +430,18 @@ class SourceBuild:
         cls.check(sys.version_info >= (3, 11), "source_python_required")
         try:
             # As with the targets, a busy folder must not cost the build result.
-            with tempfile.TemporaryDirectory(prefix="spool-local-", ignore_cleanup_errors=True) as tmp:
+            workspace = tempfile.TemporaryDirectory(prefix="spool-local-", ignore_cleanup_errors=True)
+        except OSError as error:
+            raise SourceError("source_build_failed") from error
+        with workspace as tmp:
+            try:
                 work = Path(tmp).resolve()
                 fresh, root, checked = work / "profile", work / "checkout", work / "tested"
                 fresh.mkdir(mode=0o700)
                 cls.unpack(source, row["tag"], row["sha"], root)
+            except OSError as error:
+                raise SourceError("source_build_failed") from error
+            else:
                 env = cls.env(home, fresh)
                 cls.preflight(root, home, fresh, env)
                 # Ask Tauri to sign ONLY the new local build for local use. No
@@ -464,16 +471,19 @@ class SourceBuild:
                     cls.run(root, env, [*python, "tests/platform_smoke.py", engine],
                             "source_smoke_failed", 300)
                 package = checked / "Spool.app.zip"
-                cls.check(not checked.is_symlink() and package.is_file() and not package.is_symlink()
-                          and 0 < package.stat().st_size <= 192 * 1024 * 1024, "invalid_app")
-                sums = checked / "SHA256SUMS"
-                cls.check(sums.is_file() and not sums.is_symlink(), "digest_mismatch")
-                with sums.open("rb") as stream:
-                    # One extra byte catches trailing data without reading the rest.
-                    line = stream.read(81)
-                match = re.fullmatch(rb"([0-9a-f]{64})  Spool\.app\.zip\n", line)
-                cls.check(match, "digest_mismatch")
-                checksum = match[1].decode("ascii")
+                try:
+                    cls.check(not checked.is_symlink() and package.is_file() and not package.is_symlink()
+                              and 0 < package.stat().st_size <= 192 * 1024 * 1024, "invalid_app")
+                    sums = checked / "SHA256SUMS"
+                    cls.check(sums.is_file() and not sums.is_symlink(), "digest_mismatch")
+                    with sums.open("rb") as stream:
+                        # One extra byte catches trailing data without reading the rest.
+                        line = stream.read(81)
+                    match = re.fullmatch(rb"([0-9a-f]{64})  Spool\.app\.zip\n", line)
+                    cls.check(match, "digest_mismatch")
+                    checksum = match[1].decode("ascii")
+                except OSError as error:
+                    raise SourceError("source_build_failed") from error
                 staged = destination.with_name(destination.name + "." + secrets.token_hex(16) + ".tmp")
                 try:
                     shutil.copyfile(package, staged)
@@ -481,10 +491,10 @@ class SourceBuild:
                         cls.check(hashlib.file_digest(stream, "sha256").hexdigest() == checksum,
                                   "digest_mismatch")
                     os.replace(staged, destination)
-                except BaseException:
+                except BaseException as error:
                     with suppress(OSError):
                         staged.unlink(missing_ok=True)
+                    if isinstance(error, OSError):
+                        raise SourceError("source_build_failed") from error
                     raise
                 return checksum
-        except OSError as error:
-            raise SourceError("source_build_failed") from error

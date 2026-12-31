@@ -873,6 +873,22 @@ class SourceTests(unittest.TestCase):
                 Builder.build(self.root, self.source, {"sha": SHA, "tag": TAG}, self.output)
         self.assertFalse(self.output.exists())
 
+    @unittest.skipIf(sys.version_info < (3, 11), "development builds require Python 3.11")
+    def test_an_oserror_from_preflight_propagates_unchanged(self):
+        self.source.write_bytes(Builder.pack(self.files, TAG, SHA))
+        error = OSError(5, "Input/output error")
+
+        def fail(root, home, fresh, env):
+            self.assertTrue((root / "src/main.rs").is_file())
+            raise error
+
+        with patch.object(source.sys, "platform", "darwin"):
+            with patch.object(Builder, "preflight", side_effect=fail):
+                with self.assertRaises(OSError) as raised:
+                    Builder.build(self.root, self.source, {"sha": SHA, "tag": TAG}, self.output)
+        self.assertIs(raised.exception, error)
+        self.assertFalse(self.output.exists())
+
     def prepare_targets(self):
         self.files["desktop/scripts/engine.mjs"] = b"process.env.SPOOL_ENGINE_TARGET_DIR"
         self.files["tests/desktop_bundle.py"] = b"parser.add_argument('--release')"
