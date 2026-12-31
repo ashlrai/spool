@@ -1457,6 +1457,21 @@ fn an_app_built_in_the_copy_starts_afresh_and_cannot_lead_out_of_it() {
     }
 }
 
+#[test]
+fn an_app_that_a_person_tries_out_is_not_quit() {
+    let mut room = Room::new(vec![button("Add")]);
+    room.change(|app| (app.front, app.idle) = (true, 1.0));
+    for verb in ["close", "open"] {
+        let why = room.fails(verb, json!({"app":"Demo"}));
+        assert!(why.contains("A person is using Demo"), "{verb}: {why}");
+        assert_eq!(room.log(), [""; 0]);
+    }
+    // One that hangs still quits.
+    room.change(|app| app.busy = 1);
+    room.ask("close", json!({"app":"Demo"})).unwrap();
+    assert_eq!(room.log(), ["quit"]);
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn an_app_can_only_name_its_own_program() {

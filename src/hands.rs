@@ -557,6 +557,14 @@ impl Hands {
         Ok(())
     }
 
+    /// A person can be trying what an agent built. An app that does not even say whether it is in
+    /// front hangs, and quits.
+    fn quit(&mut self, app: &App) -> Result<()> {
+        let front = self.desk()?.look(Read::Short).is_ok_and(|look| look.front);
+        self.free(front, app)?;
+        self.desk()?.quit()
+    }
+
     /// Two agents in one app would undo each other's work.
     fn hold(&mut self, app: &App) -> Result<()> {
         if !app.built && !self.held.contains_key(&app.path) {
@@ -748,7 +756,7 @@ impl Hands {
             Verb::Open { shown, .. } => {
                 self.hold(&app)?;
                 if open && app.built {
-                    self.desk()?.quit()?;
+                    self.quit(&app)?;
                 }
                 if !open || app.built {
                     self.running()?;
@@ -776,7 +784,7 @@ impl Hands {
                     app.name
                 );
                 if open {
-                    self.desk()?.quit()?;
+                    self.quit(&app)?;
                 }
                 "The app has quit.\n".into()
             }

@@ -152,8 +152,8 @@ saved in these results.
   it.
 - It leaves out the menu items of macOS that copy, paste, quit, hide other apps
   or fill the screen. An app's own copy button can still change your clipboard.
-- It presses and types nothing in an app that you are using, which means it is
-  in front and you touched the mouse or keyboard in the last 30 seconds.
+- It presses and types nothing in an app that you are using, and does not quit it, which
+  means it is in front and you touched the mouse or keyboard in the last 30 seconds.
 - It never lets two agents act in the same installed app at the same time,
   whatever their projects.
 - It refuses Spool, System Settings, Keychain Access, password managers,
