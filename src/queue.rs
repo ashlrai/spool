@@ -2327,7 +2327,17 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
                 }
                 Command::Advance(options) => advance::run(&queue, &pool, pool_path, options),
                 Command::Add(s) if s.group.is_some() => group::plan(&s),
-                Command::Add(s) => queue.add(s, &pool),
+                Command::Add(s) => {
+                    let mut row = queue.add(s, &pool)?;
+                    // Whoever pastes the command is where this one was typed.
+                    let name = std::env::current_dir()
+                        .map(|here| crate::service::naming(pool_path, &here))
+                        .unwrap_or_default();
+                    if let Some(said) = row["summary"].as_str() {
+                        row["summary"] = json!(said.replace("`spool ", &format!("`spool {name}")));
+                    }
+                    Ok(row)
+                }
                 Command::Revise {
                     job,
                     id,
