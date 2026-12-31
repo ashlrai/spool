@@ -239,7 +239,7 @@ async function sample(profile, ticket) {
   const payload = {
     version: 1, source: profile.source,
     observed_at: reading?.observed_at ?? Math.floor(Date.now() / 1000),
-    rows: reading?.rows?.length ? reading.rows : null,
+    rows: (reading?.rows?.length || reading?.offer) ? reading.rows : null,
   };
   if (reading?.offer) payload.offer = reading.offer;
   try {

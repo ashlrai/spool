@@ -971,6 +971,19 @@ test("a poll that cannot read the setting shows unknown and recovers on the next
   assert.match(w.titles.at(-1), /Spool usage off/);
 });
 
+test("an offer-only reading keeps its empty rows for the host", async () => {
+  const offer = { rows, weekly_reset: "", boost_until: "", claim_by: "" };
+  const w = worker({
+    profiles: [{ ...profile, labels: [], offers: true }],
+    read: ({ result }) => { result.result = { rows: [], offer }; },
+  });
+  await w.click();
+  assert.deepEqual(w.reads[0].args, ["claude", null, [], true]);
+  assert.deepEqual(w.sent[0].payload.rows, []);
+  assert.deepEqual(w.sent[0].payload.offer, offer);
+  assert.match(w.titles.at(-1), /claude: accepted/);
+});
+
 test("a slow offer capture reply within the host bounds is accepted", async () => {
   let waitForReply;
   const offer = { rows, weekly_reset: "", boost_until: "", claim_by: "" };
