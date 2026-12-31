@@ -1486,8 +1486,6 @@ def agy_model(args, tmp, env):
 
 def agy_request(args, tmp, env, prompt, *, strict=False):
     args.model = agy_model(args, tmp, env)
-    with suppress(Exception):
-        args.steps.tell("settings", **own_settings(args, Path(tmp), env))
     args.steps.tell(model=args.model)
     # Wait for configuration acknowledgement before handing over any code.
     # The outer worker alarm covers the handshake, streaming and exit.
