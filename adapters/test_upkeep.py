@@ -1720,6 +1720,15 @@ class UpkeepTests(unittest.TestCase):
             with patch.dict(os.environ, DISABLE_UPDATES="1"):
                 self.assertEqual(go("--now"), ("available", "updates_disabled"))
 
+            def ended(_):
+                # Homebrew took over while the app was closed.
+                (self.brew / "Caskroom/grok-bot" / brings).mkdir(parents=True)
+                return False
+
+            with patch.object(u, "alive", ended):
+                self.assertEqual(go("--now"), ("failed", "update_unconfirmed"))
+            self.assertEqual(calls, [(*words, "now"), "codesign"])
+
     @unittest.skipIf(os.name == "nt", "macOS app layouts")
     def test_restart_leaves_a_bundle_with_unreadable_version_closed(self):
         bot = self.bundle(u.MAC_APPS / "Grok Bot.app", "grok-bot", "1.14.0")

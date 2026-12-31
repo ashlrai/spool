@@ -762,7 +762,11 @@ def restart(install, target, now):
                 "restart_brought_nothing",
             )
             verify(observed, cwd)
-            require(observed == install or observed.current == target, "update_unconfirmed")
+            require(
+                observed == install
+                or (observed.current == target and observed.manager == install.manager),
+                "update_unconfirmed",
+            )
             command(["/usr/bin/open", "-g", install.path], cwd)
             require(observed != install, "restart_brought_nothing")
             return report("updated", "verified", observed, target)
