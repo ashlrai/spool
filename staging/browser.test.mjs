@@ -195,17 +195,20 @@ test('a sign-in email keeps one selectable code and no remote content on a narro
   assert.deepEqual(requests, [])
 })
 
-test('the offline email trial links explicitly and completes both checks without a Spool session', async t => {
+async function linkEmail(t) {
   const provider = simulatedEmail()
   const { page, leave, enter, f, context } = await preview(t, {
     viewport: { width: 320, height: 568 }, colorScheme: 'dark',
   }, fixture(provider))
   const trial = '/api/auth/email'
-  const title = text => page.getByRole('heading', { name: text, exact: true }).waitFor()
+  const title = async text => {
+    await page.getByRole('heading', { name: text, exact: true }).waitFor()
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320)
+  }
   const press = name => page.getByRole('button', { name, exact: true }).click()
-  async function verify() {
+  async function verify(totp = '065432') {
     await press('Request test code')
-    for (const [label, code] of [['Email code', '012345'], ['Authenticator code', '065432']]) {
+    for (const [label, code] of [['Email code', '012345'], ['Authenticator code', totp]]) {
       const input = page.getByLabel(label, { exact: true })
       await input.waitFor()
       await page.waitForFunction(() => document.activeElement?.id === 'code')
@@ -228,6 +231,11 @@ test('the offline email trial links explicitly and completes both checks without
   await title('Confirm the link')
   await press('Link test email')
   await title('Test email linked')
+  return { page, f, context, enter, leave, provider, title, press, verify, trial }
+}
+
+test('the offline email trial links explicitly and completes both checks without a Spool session', async t => {
+  const { page, f, context, enter, leave, provider, title, press, verify, trial } = await linkEmail(t)
   await page.getByRole('link', { name: 'Back to account' }).click()
   await leave.click()
   await enter.waitFor()
@@ -251,4 +259,40 @@ test('the offline email trial links explicitly and completes both checks without
   assert.deepEqual(await context.cookies(), [])
   assert.equal(provider.calls.filter(name => name === 'out-local').length, 2)
   assert.equal(provider.attempt, 2)
+})
+
+test('the owner pauses and restores the same test email with an approved replacement', async t => {
+  const { page, f, enter, leave, provider, title, press, verify, trial } = await linkEmail(t)
+  const original = await f.records.userByGithub('42')
+  const back = page.getByRole('link', { name: 'Back to account' })
+  async function signInAgain() {
+    await back.click()
+    await leave.click()
+    await enter.click()
+    await leave.waitFor()
+    await page.goto(trial)
+  }
+
+  await signInAgain()
+  await title('Pause email sign-in?')
+  await press('Pause email sign-in')
+  await title('Email sign-in paused')
+  assert.equal(await page.locator('form').count(), 0)
+  provider.person.factors[0].id = 'replacement'
+  provider.authenticatorCode = '045678'
+  assert.ok(f.approveReplacement({ ...provider.emailInvite, factorId: 'replacement' }))
+  await page.reload()
+  await title('Sign in again with GitHub')
+  assert.equal(await page.locator('form').count(), 0)
+  await signInAgain()
+  await title('Restore email sign-in')
+  f.events.length = 0
+  await verify('045678')
+  await title('Confirm recovery')
+  await press('Restore test email')
+  await title('Test email linked')
+  assert.equal((await f.records.userByGithub('42')).user_id, original.user_id)
+  assert.equal(f.events.some(name => ['createSession', 'upsertUser', 'deleteSession'].includes(name)), false)
+  assert.equal(provider.calls.filter(name => name === 'out-local').length, 2)
+  assert.doesNotMatch(await page.content(), /045678|test-identity|test-subject|test-factor|replacement/)
 })

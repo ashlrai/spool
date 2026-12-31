@@ -447,7 +447,7 @@ test('a provider outage or failed check cannot start another delivery or disclos
 const emailPath = '/api/auth/email'
 
 test('only the offline fixture can start an email trial for the invited GitHub browser', async () => {
-  const f = fixture({ emailAuth: () => assert.fail('opening the form must not contact the provider') })
+  const f = fixture({ ...simulatedEmail(), emailAuth: () => assert.fail('opening the form must not contact the provider') })
   const headers = await f.signIn()
   const form = await f.ask(emailPath, { headers })
   assert.equal(form.status, 200)
@@ -461,8 +461,9 @@ test('only the offline fixture can start an email trial for the invited GitHub b
 const trialCookie = '__Host-spool_email_trial'
 async function emailBrowser(provider = simulatedEmail()) {
   const f = fixture(provider)
-  const github = await f.signIn()
-  let browser = github.cookie, marker, nonce
+  let browser, marker, nonce
+  async function signIn() { browser = (await f.signIn()).cookie }
+  await signIn()
   const cookies = () => [browser, marker].filter(Boolean).join('; ')
   function update(response) {
     const value = pair(response, trialCookie)
@@ -498,11 +499,11 @@ async function emailBrowser(provider = simulatedEmail()) {
     return submit('totp', '065432')
   }
   async function leave() {
-    const { csrf } = await (await f.ask(account, { headers: github })).json()
-    assert.equal((await f.ask(signout, post(github.cookie, { csrf }))).status, 200)
+    const { csrf } = await (await f.ask(account, { headers: { cookie: browser } })).json()
+    assert.equal((await f.ask(signout, post(browser, { csrf }))).status, 200)
     browser = null
   }
-  return { f, provider, cookies, page, input, submit, begin, verify, leave }
+  return { f, provider, cookies, page, input, submit, begin, verify, leave, signIn }
 }
 
 test('the trial consumes one exact form per browser and never treats email verification as sign-in', async () => {
@@ -597,8 +598,10 @@ test('the trial checks confirmed identity again on later sign-in and never chang
     provider.person.identities[0].identity_id = id
     assert.match(await t.page(), /Sign in with email/)
     await t.submit('enter')
-    const html = await t.verify()
-    assert.match(html, id === 'replacement' ? /Start again/ : /Test sign-in complete/)
+    if (id === 'replacement') {
+      assert.match(await t.submit('email', '012345'), /Start again/)
+      assert.equal(provider.calls.at(-1), 'out-local')
+    } else assert.match(await t.verify(), /Test sign-in complete/)
   }
   const headers = { cookie: t.cookies() }
   for (const path of [account, session]) assert.equal((await f.ask(path, { headers })).status, 401)
@@ -684,4 +687,165 @@ test('confirmation requires provider cleanup and a still signed-in owner after i
     const next = await t.f.ask(emailPath, { headers: { cookie: t.cookies() } })
     assert.match(await next.text(), /Link a test email|Start with GitHub/)
   }
+})
+
+test('a provider identity with the invited address still needs its own current grant', async () => {
+  const p = simulatedEmail()
+  const t = await emailBrowser(p)
+  await t.begin()
+  p.person.identities[0].identity_id = 'uninvited'
+  assert.match(await t.submit('email', '012345'), /Start again/)
+  assert.equal(p.calls.includes('challenge'), false)
+  assert.equal(p.calls.at(-1), 'out-local')
+})
+
+test('linking requires a recent owner sign-in even when the browser session is still valid', async () => {
+  const t = await emailBrowser()
+  t.f.clock.ms += 30000
+  const html = await t.page()
+  assert.match(html, /Sign in again with GitHub/)
+  assert.doesNotMatch(html, /Request test code/)
+  assert.equal((await t.f.ask(account, { headers: { cookie: t.cookies() } })).status, 200)
+  assert.deepEqual(t.provider.calls, [])
+})
+
+test('an injected Auth client alone cannot authorize an invitation', async () => {
+  const { emailAuth, calls } = simulatedEmail()
+  const f = fixture({ emailAuth })
+  const headers = await f.signIn()
+  assert.equal((await f.ask(emailPath, { headers })).status, 403)
+  assert.deepEqual(calls, [])
+})
+
+async function linkedEmail() {
+  const t = await emailBrowser()
+  await t.begin()
+  assert.match(await t.verify(), /Confirm the link/)
+  assert.match(await t.submit('confirm'), /Test email linked/)
+  return t
+}
+
+test('a fresh owner can pause a linked email without the lost authenticator', async () => {
+  const t = await linkedEmail(), { f, provider } = t
+  assert.doesNotMatch(await t.page(), /Pause email sign-in\?/)
+  const calls = [...provider.calls]
+  await t.leave()
+  await t.signIn()
+  assert.match(await t.page(), /Pause email sign-in\?/)
+  const old = t.input('pause')
+  assert.match(await t.submit('cancel'), /Check canceled/)
+  assert.equal((await f.ask(emailPath, old)).status, 403)
+  assert.match(await t.page(), /Pause email sign-in\?/)
+  assert.match(await t.submit('pause'), /Email sign-in paused/)
+  assert.equal((await f.ask(account, { headers: { cookie: t.cookies() } })).status, 200)
+  await t.leave()
+  assert.match(await t.page(), /Start with GitHub/)
+  assert.deepEqual(provider.calls, calls)
+})
+
+test('recovery requires an independent replacement for the same principal, fresh GitHub and both codes', async () => {
+  const t = await linkedEmail(), { f, provider } = t
+  const previous = provider.emailInvite, replacement = { ...previous, factorId: 'backup' }
+  assert.equal(f.approveReplacement(replacement), false)
+  assert.equal(f.withdrawEmail(), true)
+  assert.equal(f.withdrawEmail(), false)
+  for (const change of [
+    { githubId: '43' }, { issuer: 'other' }, { provider: 'google' }, { subject: 'other' },
+    { email: 'other@example.invalid' }, { identityId: 'different' }, { factorId: previous.factorId },
+    { factorId: '' }, { factorId: ' test-factor ' }, { linked: true },
+  ]) assert.equal(f.approveReplacement({ ...replacement, ...change }), false)
+  assert.equal(f.approveReplacement(replacement), true)
+  assert.equal(f.approveReplacement(replacement), false)
+  assert.match(await t.page(), /Sign in again with GitHub/)
+  await t.leave()
+  assert.match(await t.page(), /Start with GitHub/)
+  await t.signIn()
+  assert.match(await t.page(), /Restore email sign-in/)
+  assert.match(await t.submit('recover'), /Email code/)
+  assert.match(await t.submit('email', '012345'), /Start again/)
+  provider.person.factors[0].id = replacement.factorId
+  await t.page()
+  await t.submit('recover')
+  assert.match(await t.verify(), /Confirm recovery/)
+  const confirm = t.input('restore')
+  assert.equal((await f.ask(emailPath, t.input('confirm'))).status, 400)
+  assert.match(await t.submit('restore'), /Test email linked/)
+  assert.equal((await f.ask(emailPath, confirm)).status, 403)
+  await t.leave()
+  assert.match(await t.page(), /Sign in with email/)
+  await t.submit('enter')
+  assert.match(await t.verify(), /Test sign-in complete/)
+  assert.equal(f.withdrawEmail(), true)
+  assert.equal(f.approveReplacement(previous), false)
+  const stale = await f.ask(emailPath, { headers: { cookie: t.cookies() } })
+  assert.equal(stale.status, 403)
+  assert.match(pair(stale, trialCookie), /=$/)
+})
+
+test('a valid second factor cannot finish after withdrawal during verification or sign-out', async () => {
+  for (const late of [false, true]) {
+    const t = await linkedEmail(), { f, provider } = t
+    await t.leave()
+    await t.page()
+    await t.submit('enter')
+    await t.submit('email', '012345')
+    const client = provider.client
+    const original = late ? client.signOut : client.getUser
+    const stop = input => {
+      const result = original(input)
+      assert.equal(f.withdrawEmail(), true)
+      return result
+    }
+    if (late) client.signOut = stop
+    else client.getUser = stop
+    const response = await f.ask(emailPath, t.input('totp', '065432'))
+    assert.equal(response.headers.get('location'), null)
+    assert.doesNotMatch(await response.text(), /Test sign-in complete/)
+    assert.match(pair(response, trialCookie), /=$/)
+    assert.equal(provider.calls.at(-1), 'out-local')
+    assert.match(await t.page(), /Start with GitHub/)
+  }
+})
+
+test('a later GitHub callback supersedes an old form even for the same owner', async () => {
+  const t = await emailBrowser()
+  await t.begin()
+  await t.verify()
+  const old = t.input('confirm')
+  const next = await t.f.signIn()
+  const page = await t.f.ask(emailPath, { headers: next })
+  assert.equal(page.status, 200)
+  assert.match(await page.text(), /Link a test email/)
+  assert.equal((await t.f.ask(emailPath, old)).status, 403)
+  assert.equal(t.provider.calls.at(-1), 'out-local')
+})
+
+test('an old OAuth start cannot become fresh by returning late or after a grant change', async () => {
+  for (const changed of [false, true]) {
+    const { f, provider } = await linkedEmail()
+    const complete = await f.begin()
+    if (changed) {
+      assert.equal(f.withdrawEmail(), true)
+      assert.equal(f.approveReplacement({ ...provider.emailInvite, factorId: 'backup' }), true)
+    } else f.clock.ms += 30000
+    const headers = { cookie: pair(await complete(), 'spool_session') }
+    assert.equal((await f.ask(account, { headers })).status, 200)
+    const html = await (await f.ask(emailPath, { headers })).text()
+    assert.doesNotMatch(html, /name="attempt"/)
+    assert.match(html, changed ? /Sign in again with GitHub/ : /Test email linked/)
+  }
+})
+
+test('losing the current Spool owner or the invitation prevents recovery', async () => {
+  const t = await linkedEmail()
+  const { f, provider } = t
+  await t.leave()
+  const lookup = f.records.userByGithub
+  f.records.userByGithub = async () => ({ ...await lookup('42'), user_id: 'different' })
+  assert.equal((await f.ask(emailPath)).status, 403)
+  f.records.userByGithub = lookup
+  assert.ok(f.withdrawEmail())
+  f.clock.ms += 90000
+  assert.equal(f.approveReplacement({ ...provider.emailInvite, factorId: 'backup' }), false)
+  assert.equal((await f.ask(emailPath)).status, 403)
 })
