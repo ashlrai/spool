@@ -1078,6 +1078,21 @@ test("reject non-string command names and aliases before submitting /usage", asy
   assert.deepEqual(state, { closed: true });
 });
 
+test("reject empty command names and aliases before submitting /usage", async () => {
+  for (const commands of [
+    [builtin, { name: "" }],
+    [builtin, { name: "other", aliases: [""] }],
+    [{ ...builtin, aliases: [""] }],
+  ]) {
+    const state = {};
+    await assert.rejects(
+      collect(mock(commands, events(), state), {}, {}),
+      (err) => err.constructor === Error,
+    );
+    assert.deepEqual(state, { closed: true });
+  }
+});
+
 test("stop scanning supported commands as soon as usage is custom or shadowed", async () => {
   const rest = Array.from({ length: 200 }, (_, i) => ({ name: `cmd-${i}`, aliases: ["other"] }));
   for (const [head, limit] of [

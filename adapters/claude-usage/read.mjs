@@ -261,7 +261,7 @@ export async function collect(query, options, config) {
     const seen = new Set();
     for (const item of commands) {
       const name = item.name;
-      check(typeof name === "string" && !seen.has(name));
+      check(typeof name === "string" && name.length && !seen.has(name));
       seen.add(name);
       const isUsage = USAGE_NAME.test(name);
       if (isUsage) check(name === "usage" && item.builtin === true);
@@ -270,7 +270,7 @@ export async function collect(query, options, config) {
       check(Array.isArray(list));
       for (let i = 0; i < list.length; i++) {
         const alias = list[i];
-        check(typeof alias === "string" && !seen.has(alias));
+        check(typeof alias === "string" && alias.length && !seen.has(alias));
         if (!isUsage) check(!USAGE_NAME.test(alias));
         seen.add(alias);
       }
