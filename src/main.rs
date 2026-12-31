@@ -39,6 +39,7 @@ mod hands;
 mod health;
 mod help;
 mod holdings;
+mod hosted;
 mod inbox;
 mod init;
 mod integrations;
@@ -320,9 +321,12 @@ enum Command {
         /// Go back after that, such as 18:00 or 6h.
         #[arg(long, requires = "uses", value_name = "TIME")]
         until: Option<String>,
-        /// Connect one more agent. Repeat for more.
-        #[arg(long, value_delimiter = ',', value_parser = agents::names(), conflicts_with_all = ["off", "on", "uses"])]
+        /// Connect one more agent, or a session in the cloud of its maker. Repeat for more agents.
+        #[arg(long, value_delimiter = ',', value_parser = agents::names_there(), conflicts_with_all = ["off", "on", "uses"])]
         connect: Vec<String>,
+        /// Take a session in the cloud out of the pool again.
+        #[arg(long, value_name = "WORKER", conflicts_with_all = ["off", "on", "uses", "connect", "trust", "trust_policy"])]
+        disconnect: Option<String>,
         /// Git repository it works in, in a copy of it.
         #[arg(long, requires = "connect", value_name = "PATH")]
         project: Option<PathBuf>,
@@ -335,6 +339,8 @@ enum Command {
         /// Pin a model for --connect claude-console.
         #[arg(long, requires = "connect", conflicts_with_all = ["project", "track", "may_cost_money"])]
         anthropic_model: Option<String>,
+        #[command(flatten)]
+        cloud: hosted::Settings,
     },
     /// See which workers can take work now, and why others cannot.
     Doctor {
@@ -952,10 +958,12 @@ fn app(cli: Cli) -> Result<Value> {
             uses,
             until,
             connect,
+            disconnect,
             project,
             may_cost_money,
             track,
             anthropic_model,
+            cloud,
         } => {
             if trust.is_some() || trust_policy {
                 let file = spec::find(&path)?;
@@ -969,6 +977,14 @@ fn app(cli: Cli) -> Result<Value> {
                 }
                 let safe = policy.try_exists()? && read::<bool>(&policy)?;
                 return Ok(json!({"version":1,"auto_trust_safe_updates":safe}));
+            }
+            if let Some(id) = disconnect {
+                return hosted::remove(&path, state, &id);
+            }
+            if cloud.mean(&connect) {
+                let local = project.is_some() || may_cost_money || !track.is_empty();
+                let local = local || anthropic_model.is_some();
+                return hosted::add(&path, state, &connect, &cloud, local);
             }
             if let Some(model) = anthropic_model {
                 ensure!(
@@ -1048,7 +1064,8 @@ fn app(cli: Cli) -> Result<Value> {
             }
             let workers:Map<_>=pool.resources.iter().map(|(id,r)| (id.clone(),
                 json!({"group":r.group,"units":r.units,"context_bytes":r.context_bytes,"host":r.host,
-                    "windows":r.windows,"disabled":r.disabled,"probe":r.probe,"capabilities":r.capabilities}))).collect();
+                    "windows":r.windows,"disabled":r.disabled,"probe":r.probe,"capabilities":r.capabilities,
+                    "cloud":hosted::is(r)}))).collect();
             return Ok(
                 json!({"version":1,"pool_sha256":hash(&pool)?,"groups":pool.groups,"windows":pool.windows,
                 "resources":workers,"actions":pool.actions,"default":pool.default,"may_use":l.for_all(at),"accounts":uses,"ledger":l}),
