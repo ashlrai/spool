@@ -1454,6 +1454,15 @@ sys.stdin.read()"""
         self.assertEqual(row["ids"], [["oMLX", "z"], ["oMLX", "a"]])
         self.assertEqual(row["used_at"], 7200)
 
+    def test_an_omlx_model_folder_named_with_a_tilde_is_read(self):
+        base = self.home / ".omlx"
+        self.file(self.home / "kept/own/model.safetensors")
+        settings = {"model": {"model_dirs": ["~/kept"]}}
+        self.file(base / "settings.json", json.dumps(settings).encode())
+        report = self.sweep("--free", 0)
+        self.assertEqual([row["name"] for row in report["models"]], ["own"])
+        self.assertEqual(report["refused"], {})
+
     def test_an_unreadable_omlx_model_folder_hides_no_other_models(self):
         base = self.home / ".omlx"
         denied = self.root / "denied"

@@ -441,6 +441,7 @@ class Models:
             return hit[1] if hit else None
 
         for root in (dirs if isinstance(dirs, list) else []) or [os.path.join(base, "models")]:
+            root = full(self.home, root) if isinstance(root, str) else root
             try:
                 names = sorted(os.listdir(root)) if isinstance(root, str) and os.path.isdir(root) else []
             except (FileNotFoundError, NotADirectoryError):
