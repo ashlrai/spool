@@ -1004,6 +1004,29 @@ class UpdateTests(unittest.TestCase):
             self.app().run("install", self.tag)
         self.assertFalse(self.app().destination.exists())
 
+    def test_install_rejects_a_cli_changed_during_backup(self):
+        self.install("v1.0.0")
+        app = self.app("1.0.0")
+        before = app.destination.read_bytes()
+        self.release("v1.1.0")
+        app.run("stage", self.tag)
+        link = updater.os.link
+
+        def changed(source, backup):
+            link(source, backup)
+            if source == app.destination:
+                # The version check ignores trailing whitespace.
+                backup.with_name(source.name).write_bytes(self.files[self.asset] + b"\n")
+
+        self.calls.clear()
+        with patch.object(updater.os, "link", side_effect=changed):
+            with self.assertRaisesRegex(updater.Stop, "digest_mismatch"):
+                app.run("install", self.tag)
+        self.assertFalse(any(c[1:] == ("--version",) and isinstance(c[0], Path) for c in self.calls))
+        self.assertEqual(app.destination.read_bytes(), before)
+        self.assertEqual(app.run("install", self.tag)["previous"], "1.0.0")
+        self.assertEqual(app.destination.read_bytes(), self.files[self.asset])
+
     def test_install_checks_the_final_digest_before_running_the_cli(self):
         app = self.app()
         app.run("stage", self.tag)

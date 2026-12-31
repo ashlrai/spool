@@ -1238,11 +1238,11 @@ class Installer:
                 # Whoever could start the old one can start the new one. Nobody else may write to it.
                 candidate.chmod(0o700 | (path.stat().st_mode & 0o055 if old else 0))
                 sync_file(candidate)
-                require(digest(candidate) == row["asset"], "digest_mismatch")
                 if old:
                     os.link(path, folder / "previous")
             payload = measure(candidate)
-            require(payload and (not (rollback or replacement) or payload == row["payload"]), "digest_mismatch")
+            require(payload and (app or payload == row["asset"])
+                    and (not (rollback or replacement) or payload == row["payload"]), "digest_mismatch")
             self.probe(candidate, row["tag"], development=local)
             if app:
                 sync_app(candidate)
