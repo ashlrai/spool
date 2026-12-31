@@ -2545,6 +2545,18 @@ time.sleep(60)"""
         finally:
             os.umask(old)
 
+    def test_npm_check_and_apply_refuse_a_script_with_another_version(self):
+        install = u.Install("codex", "0.179.0", "npm", self.bin / "codex", self.bin.parent)
+        with (
+            patch.object(u, "discover", return_value=install),
+            patch.object(u, "release", return_value=install.current),
+            patch.object(u, "npm_programs", return_value=(self.bin / "node", None)),
+            patch.object(u, "command", return_value=b"codex-cli 0.172.0"),
+        ):
+            for mode in ("--check", "--apply"):
+                row = self.cli(mode, "--tool", "codex")["codex"]
+                self.assertEqual((row["state"], row["detail"]), ("blocked", "identity_mismatch"), mode)
+
     def test_npm_script_verification_distinguishes_codex_from_gemini(self):
         for tool, current, good, bad in (
             ("codex", "0.172.0", b"codex-cli 0.172.0", b"0.172.0"),

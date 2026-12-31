@@ -788,9 +788,11 @@ def npm_broken(install, cwd):
     """What npm put here does not start. A slow start, or no Node.js to try it with, proves nothing."""
     try:
         node, _ = npm_programs(install.prefix)
-        return npm_answers(install.tool, node, install.prefix, cwd) is None
+        observed = npm_answers(install.tool, node, install.prefix, cwd)
     except (OSError, Refusal, FutureTimeout, subprocess.TimeoutExpired):
         return False
+    require(observed in (None, install.current))
+    return observed is None
 
 
 def npm_install(tool, root, launcher):
