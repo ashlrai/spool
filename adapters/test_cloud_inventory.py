@@ -706,6 +706,18 @@ class InventoryTests(unittest.TestCase):
                                "evidence": ["claude_print"], "active_local": None})
         self.assertEqual(other, cloud.empty("unrecognized"))
 
+    def test_recursive_cleanup_failure_does_not_lose_the_result(self):
+        real = tempfile.TemporaryDirectory.cleanup
+
+        def cleanup(folder):
+            real(folder)
+            raise RecursionError("maximum recursion depth exceeded")
+
+        with patch.object(tempfile.TemporaryDirectory, "cleanup", cleanup):
+            row = self.inspect("claude", "  -p, --print")
+        self.assertEqual(row, {"state": "ok", "cli_version": "2.1.354", "local": True, "cloud": False,
+                               "evidence": ["claude_print"], "active_local": None})
+
     def test_slow_command_at_the_deadline_does_not_lose_the_result(self):
         def run(binary, argv, cwd, deadline, **kw):
             if argv == ["--version"]:

@@ -415,7 +415,7 @@ def probe(tool, deadline):
             return inspect(tool, exe, Path(tmp.name).resolve(), deadline)
         finally:
             # A CLI's leftover child must not lose the result.
-            with suppress(OSError):
+            with suppress(OSError, RecursionError):
                 tmp.cleanup()
     except (Invalid, UnicodeError):
         return empty("unrecognized")
