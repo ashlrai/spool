@@ -644,6 +644,15 @@ test('a fleet card keeps the tool mark and its full reset time in both narrow la
     await expect(detail).toHaveText(status)
     await expect(tool).toHaveAccessibleName('Codex, on This computer, '+status)
     await expect.poll(()=>detail.evaluate(e=>Math.max(e.scrollWidth-e.clientWidth,e.scrollHeight-e.clientHeight))).toBeLessThanOrEqual(1)
+    // A wrapper with display:contents can have opacity without dimming its text.
+    await spot(/^Cloud execution target, Example hosted session,/).focus()
+    await expect.poll(()=>tool.evaluate(card=>{
+      const opacity=(el:Element):number=>el===card?1:
+        (el.getClientRects().length?Number(getComputedStyle(el).opacity):1)*opacity(el.parentElement!)
+      const mark=opacity(card.firstElementChild!)
+      return mark<1&&opacity(card.querySelector('b')!)===mark&&opacity(card.querySelector('small')!)===mark
+    })).toBe(true)
+    await tool.focus()
   }
   expect(errors).toEqual([])
 })
