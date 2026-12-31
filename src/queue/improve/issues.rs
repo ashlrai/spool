@@ -2,7 +2,7 @@
 //! as it was when the label was set. Anybody can have written that text, so it
 //! tells a worker what is wanted and decides nothing else.
 use super::{
-    Change, Flight, Idea, Progress, Round, State, Status, line,
+    Change, Flight, Idea, NO_ANSWER, Progress, Round, State, Status, line,
     offer::{self, DAY},
     ship::Hub,
     solo,
@@ -96,6 +96,9 @@ struct Issue {
     /// The job of its change, and how far that got.
     change: Option<String>,
     state: Option<State>,
+    /// Whether one job for it already ended without a usable answer.
+    #[serde(default, skip_serializing_if = "crate::spec::is_false")]
+    unheard: bool,
     /// When somebody was first seen to take it, and who. Zero is the loop itself.
     #[serde(default)]
     taken: Option<(u64, Option<String>)>,
@@ -652,7 +655,12 @@ pub fn line_up(p: &mut Round, watch: &mut Watch) -> Result<Option<u64>> {
             c.broke && !c.state.open() && !matches!(c.state, State::Landed | State::Overtaken)
         };
         let of = |c: &&Change| Some(&c.job) == issue.change.as_ref();
-        if log.iter().find(of).is_some_and(vain) {
+        let tried = log.iter().find(of);
+        // One job that brought no answer at all says nothing against it either.
+        let unheard = |c: &Change| !c.state.open() && c.why.as_deref() == Some(NO_ANSWER);
+        if tried.is_some_and(vain)
+            || tried.is_some_and(unheard) && !std::mem::replace(&mut issue.unheard, true)
+        {
             (issue.change, issue.state) = (None, None);
         }
         let mut said = None;

@@ -5857,6 +5857,24 @@ fn a_change_that_was_left_out_before_many_other_merges_has_not_landed() {
 
 #[cfg(unix)]
 #[test]
+fn an_issue_without_a_usable_answer_is_asked_about_once_more() {
+    let f = with_issues(&[issue(12, "An empty list fails", &["mean"])]);
+    f.program(json!({"issues":"agent ready","attempts":1}));
+    let nothing = json!({"brief":"","edits":{}});
+    fs::write(f.root().join("change"), nothing.to_string()).unwrap();
+    f.turns(1);
+    assert_eq!(f.asked_for("An empty list fails"), 1);
+    f.turns(1);
+    assert_eq!(f.asked_for("An empty list fails"), 2);
+    // Twice is enough. From then on a person has to say more.
+    f.turns(2);
+    assert_eq!(f.asked_for("An empty list fails"), 2);
+    let left = "No change for it landed. Edit it, then set the label again.";
+    assert_eq!(f.waits(12), left);
+}
+
+#[cfg(unix)]
+#[test]
 fn an_issue_waits_when_its_area_is_gone() {
     let f = with_issues(&[issue(12, "An empty list fails", &[])]);
     f.sorts("mean");
@@ -6319,6 +6337,8 @@ fn a_check_that_fails_on_github_is_fixed_before_the_next_issue() {
     fs::write(f.root().join("red"), "Linux\n").unwrap();
     f.until("stage", json!("failing"));
     assert_eq!(f.tried(), 1);
+    // Another run would only say once more that it is no fault of this request.
+    assert_eq!(f.called("\"rerun\""), 0);
     f.json(&["improve", "continue"]);
     f.turns(3);
     let asked = f.asked(false);

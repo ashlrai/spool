@@ -2331,7 +2331,13 @@ impl<'a> Hub<'a> {
             if ours && self.mend(d, &bad, watch)? {
                 return Ok(None);
             }
-            if !failing && !std::mem::replace(&mut d.again, true) {
+            // The branch it began from fails the same checks. Another run would say so once more,
+            // and what repairs them may be here by now.
+            let theirs = ours
+                && self
+                    .new_failures(d, &bad)
+                    .is_ok_and(|(_, new)| new.is_empty());
+            if !failing && !theirs && !std::mem::replace(&mut d.again, true) {
                 // A change whose own test fails there gets no second try.
                 if ours
                     && let Ok(out) = self.suspects(d, &bad)
