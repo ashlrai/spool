@@ -1536,6 +1536,13 @@ sys.stdin.read()"""
         self.assertEqual(list(models), ["org/name"])
         self.assertEqual(checked.call_count, 1)
 
+    def test_a_hugging_face_home_named_with_a_tilde_is_read(self):
+        self.file(self.home / "hf/hub/models--org--name/snapshots/1/model.safetensors")
+        with patch.dict(os.environ, {"HF_HOME": "~/hf"}):
+            report = self.sweep("--free", 0)
+        self.assertEqual([row["name"] for row in report["models"]], ["org/name"])
+        self.assertEqual(report["refused"], {})
+
     def test_a_tagged_folder_that_holds_models_is_never_taken(self):
         # Hugging Face tags the folder that keeps every model it downloaded.
         hub = self.root / "cache/huggingface/hub"

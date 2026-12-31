@@ -425,7 +425,7 @@ class Models:
     def hugging_face(self, base):
         cache = os.environ.get("XDG_CACHE_HOME")
         base = os.environ.get("HF_HOME") or (os.path.join(cache, "huggingface") if cache else base)
-        hub = os.environ.get("HF_HUB_CACHE") or os.path.join(base, "hub")
+        hub = full(self.home, os.environ.get("HF_HUB_CACHE") or os.path.join(base, "hub"))
         for item in folders(os.path.realpath(hub), lambda name: name.startswith(MODEL)):
             self.add(item.path, item.name.removeprefix(MODEL).replace("--", "/"), "Hugging Face", weigh(item.path))
 
