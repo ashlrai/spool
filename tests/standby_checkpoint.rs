@@ -348,7 +348,12 @@ fn symlink_out_of_state_is_not_followed() {
     std::os::unix::fs::symlink(&outside, &link).unwrap();
     #[cfg(windows)]
     std::os::windows::fs::symlink_file(&outside, &link).unwrap();
+    // A file that the mission does not name is no part of the job.
+    assert!(!export(root).to_string().contains(OUTSIDE));
 
+    let mission = json!({"version": 1, "goal": SOURCE, "files": ["mean.py", "leak.py"]});
+    let job = state(root).join("queue/jobs").join(JOB);
+    write(&job.join("mission.json"), &mission.to_string());
     let out = invoke(root, &["--pool", "pool.json", "peer", "--checkpoint"]);
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -587,6 +592,10 @@ fn what_the_finder_or_a_crash_leaves_in_the_queue_stops_no_checkpoint() {
     seed_workload(root);
     let own = state(root).join("queue/jobs").join(JOB);
     write(&own.join("source/.hidden"), "of the project");
+    write(&own.join("source/lib/part.py"), "in a folder");
+    let mission =
+        json!({"version": 1, "goal": SOURCE, "files": ["mean.py", ".hidden", "lib/part.py"]});
+    write(&own.join("mission.json"), &mission.to_string());
     let mut before = export(root);
     for place in [
         "queue/jobs/.DS_Store",
@@ -595,8 +604,14 @@ fn what_the_finder_or_a_crash_leaves_in_the_queue_stops_no_checkpoint() {
         "queue/discovery/nightly.json.4711.tmp",
         &format!("queue/jobs/{JOB}/.DS_Store"),
         &format!("runs/{RUN}/.DS_Store"),
+        // Where people look at what a job has and at what came of it.
+        &format!("queue/jobs/{JOB}/source/.DS_Store"),
+        &format!("queue/jobs/{JOB}/source/lib/.DS_Store"),
+        &format!("runs/{RUN}/candidate/.DS_Store"),
     ] {
-        write(&state(root).join(place), "\u{0}Bud1");
+        let path = state(root).join(place);
+        write(&path, "");
+        fs::write(path, b"\0\0\0\x01Bud1\xff\xfe").unwrap();
     }
     let mut after = export(root);
     (before["made_at"], after["made_at"]) = (Value::Null, Value::Null);
@@ -605,6 +620,10 @@ fn what_the_finder_or_a_crash_leaves_in_the_queue_stops_no_checkpoint() {
     assert_eq!(
         after["jobs"][0]["files"]["source/.hidden"],
         "of the project"
+    );
+    assert_eq!(
+        after["jobs"][0]["files"]["source/lib/part.py"],
+        "in a folder"
     );
 }
 
@@ -711,15 +730,6 @@ fn a_checkpoint_never_covers_what_a_factory_has() {
     refused(&restore(own_job, &checkpoint), "has jobs of its own");
     assert_eq!(kept(own_job), before);
     assert!(!state(own_job).join("runs").exists());
-
-    let other = working();
-    let own_calls = other.path();
-    write(
-        &state(own_calls).join("capacity.json"),
-        r#"{"spent":{"local":3},"pending":{}}"#,
-    );
-    refused(&restore(own_calls, &checkpoint), "already counted calls");
-    assert!(!state(own_calls).join("queue/jobs").exists());
 
     let other = working();
     let own_run = other.path();
@@ -871,6 +881,68 @@ fn what_a_check_found_is_repaired_at_the_standby() {
     refused(&restore(&laptop, &other), "scan is another campaign here");
 }
 
+#[test]
+fn a_campaign_goes_on_at_the_standby_after_an_edit_of_the_pool() {
+    let tmp = tempfile::tempdir().unwrap();
+    let laptop = tmp.path().join("laptop");
+    let made = Command::new(PYTHON)
+        .args(["-I", "-S", "examples/discover/prepare.py"])
+        .arg(&laptop)
+        .output()
+        .unwrap();
+    assert!(made.status.success());
+    // Nobody knows what stands in a command, so that does not leave the computer.
+    pooled(&laptop, |pool| {
+        let group = pool["groups"].as_object().unwrap().keys().next().unwrap();
+        pool["resources"]["other"] = json!({"group":group,"units":1,"context_bytes":8192,
+            "disabled":true,"command":["true", "--", "--key", VAULT]});
+    });
+    let args = ["discover", "profile.json", "--id", "scan"];
+    assert!(control(&laptop, &args));
+    // An edit that docs/discovery.md allows.
+    pooled(&laptop, |pool| {
+        for group in pool["groups"].as_object_mut().unwrap().values_mut() {
+            group["slots"] = json!(group["slots"].as_u64().unwrap() + 1);
+        }
+    });
+    let checkpoint = export(&laptop);
+    assert_eq!(checkpoint["pools"][0]["id"], "scan");
+    assert!(!checkpoint.to_string().contains(VAULT));
+
+    let standby = tmp.path().join("standby");
+    fs::create_dir(&standby).unwrap();
+    for item in fs::read_dir(&laptop).unwrap().map(Result::unwrap) {
+        if item.file_type().unwrap().is_file() {
+            fs::copy(item.path(), standby.join(item.file_name())).unwrap();
+        }
+    }
+    let out = restore(&standby, &checkpoint);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    let first = |root: &Path| -> Value {
+        let path = state(root).join("queue/discovery-pools/scan.json");
+        serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+    };
+    assert_eq!(first(&standby), first(&laptop));
+    let report = work(&standby);
+    assert_eq!(report["counts"], json!({"verified":2}), "{report}");
+    assert_eq!(hand_over(&standby, &laptop)["jobs"], 2);
+
+    // A computer whose pool has another command there goes on without the campaign.
+    let other = tmp.path().join("other");
+    fs::create_dir(&other).unwrap();
+    fs::copy(standby.join("pool.json"), other.join("pool.json")).unwrap();
+    pooled(&other, |pool| {
+        pool["resources"]["other"]["command"] = json!(["true"])
+    });
+    assert!(restore(&other, &checkpoint).status.success());
+    assert!(
+        !state(&other)
+            .join("queue/discovery-pools/scan.json")
+            .exists()
+    );
+}
+
 /// A laptop with one finished job and one that waits, and a standby that took over from it.
 fn both() -> (tempfile::TempDir, tempfile::TempDir) {
     let (laptop, standby) = (working(), working());
@@ -924,6 +996,36 @@ fn a_laptop_takes_back_what_the_standby_did() {
     assert_eq!((calls(standby), spent(standby)), (3, json!(5)));
 }
 
+fn copy(from: &Path, to: &Path) {
+    if from.is_dir() {
+        fs::create_dir_all(to).unwrap();
+        for item in fs::read_dir(from).unwrap().map(Result::unwrap) {
+            copy(&item.path(), &to.join(item.file_name()));
+        }
+    } else {
+        fs::copy(from, to).unwrap();
+    }
+}
+
+/// As after a move to a new computer. Nothing says that the two ever had something in common.
+#[test]
+fn a_queue_that_was_copied_by_hand_takes_what_the_other_one_did_since() {
+    let (old, new) = (working(), working());
+    let (old, new) = (old.path(), new.path());
+    add(old, "before", 10);
+    work(old);
+    add(old, "next", 10);
+    copy(&state(old), &state(new));
+    work(old);
+    assert_eq!(hand_over(old, new)["jobs"], 1);
+    assert_eq!(work(new)["counts"], json!({"verified":2}));
+    assert_eq!(
+        (calls(new), spent(new)),
+        (0, json!(2)),
+        "each call counts once"
+    );
+}
+
 #[test]
 fn what_happened_on_both_sides_stays_with_the_better_end() {
     let (laptop, standby) = both();
@@ -964,6 +1066,160 @@ fn what_happened_on_both_sides_stays_with_the_better_end() {
     older["made_at"] = json!(1);
     refused(&restore(laptop, &older), "older than the one");
     assert_eq!(kept(laptop), before);
+}
+
+/// Whether the queue is paused, and which agents are off.
+fn switches(root: &Path) -> (bool, Value) {
+    let checkpoint = export(root);
+    let paused = checkpoint["paused"].as_bool().unwrap();
+    (paused, checkpoint["capacity"]["off"].clone())
+}
+
+#[test]
+fn what_a_person_switched_on_one_side_counts_on_the_other() {
+    let (laptop, standby) = both();
+    let (laptop, standby) = (laptop.path(), standby.path());
+    let agent = |root: &Path, how: &str| {
+        let out = invoke(root, &["--pool", "pool.json", "pool", how, "cpu"]);
+        assert!(out.status.success());
+    };
+    assert!(control(laptop, &["pause"]));
+    agent(laptop, "--off");
+    hand_over(laptop, standby);
+    assert_eq!(switches(standby), (true, json!(["cpu"])));
+
+    // Here it goes on, and what comes back is what the other one had from here.
+    assert!(control(laptop, &["resume"]));
+    agent(laptop, "--on");
+    hand_over(standby, laptop);
+    assert_eq!(switches(laptop), (false, Value::Null));
+    hand_over(laptop, standby);
+    assert_eq!(switches(standby), (false, Value::Null));
+
+    // The other way round it is the same.
+    assert!(control(standby, &["pause"]));
+    agent(standby, "--off");
+    hand_over(laptop, standby);
+    assert_eq!(switches(standby), (true, json!(["cpu"])));
+    hand_over(standby, laptop);
+    assert_eq!(switches(laptop), (true, json!(["cpu"])));
+    assert!(control(standby, &["resume"]));
+    agent(standby, "--on");
+    hand_over(standby, laptop);
+    assert_eq!(switches(laptop), (false, Value::Null));
+}
+
+#[test]
+fn a_switch_that_an_older_program_said_nothing_about_stays_as_it_was_before() {
+    let (laptop, standby) = both();
+    let (laptop, standby) = (laptop.path(), standby.path());
+    let own = json!({"spent":{},"pending":{},"off":["cpu"]});
+    write(&state(standby).join("capacity.json"), &own.to_string());
+    let file = state(standby).join("queue/common.json");
+    let mut common: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let marks = common["marks"].as_object_mut().unwrap();
+    marks.retain(|key, _| key.starts_with("jobs/"));
+    fs::write(&file, common.to_string()).unwrap();
+    assert!(control(laptop, &["pause"]));
+    hand_over(laptop, standby);
+    assert_eq!(switches(standby), (true, json!(["cpu"])));
+}
+
+/// Two jobs of a laptop whose checks need a file and a program that only it has.
+fn needy(laptop: &Path, [file_id, program_id]: [&str; 2]) -> PathBuf {
+    let tools = laptop.join("tools");
+    let script =
+        "import sys\nraise SystemExit(any(open(name).read() != 'ok\\n' for name in 'ab'))\n";
+    write(&tools.join("check.py"), script);
+    let program = tools.join("mycheck");
+    write(&program, &format!("#!/usr/bin/env {PYTHON}\n{script}"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let file = tools.join("check.py");
+    for (id, verify, needs) in [
+        (file_id, json!([PYTHON, file]), json!([file])),
+        (program_id, json!([program]), json!([])),
+    ] {
+        let dir = laptop.join(id);
+        fs::create_dir(&dir).unwrap();
+        for name in ["a", "b"] {
+            fs::write(dir.join(name), "not yet\n").unwrap();
+        }
+        let mission = json!({"version":1,"family":"repair","goal":"Make both files ok.","root":".",
+            "files":["a","b"],"writable":["a","b"],"budget":2,"timeout_ms":20000,
+            "verify":verify,"verify_files":needs});
+        fs::write(dir.join("mission.json"), mission.to_string()).unwrap();
+        let add = ["add", &*format!("{id}/mission.json"), "--id", id];
+        assert!(control(laptop, &add));
+    }
+    tools
+}
+
+#[cfg(unix)]
+#[test]
+fn a_job_that_only_the_other_computer_can_check_waits_for_it() {
+    let (laptop, standby) = (working(), working());
+    let (laptop, standby) = (laptop.path(), standby.path());
+    let tools = needy(laptop, ["file", "program"]);
+    add(laptop, "plain", 10);
+    hand_over(laptop, standby);
+    let before = kept(laptop);
+    // Both computers are one here, so what only the laptop has is moved aside.
+    let away = laptop.join("away");
+    fs::rename(&tools, &away).unwrap();
+    let report = work(standby);
+    assert_eq!(report["counts"], json!({"verified":1,"blocked":2}));
+    assert_eq!(
+        report["skipped"],
+        json!({"file":"other_computer","program":"other_computer"})
+    );
+    for (id, what) in [("file", "check.py"), ("program", "mycheck")] {
+        let out = queue(standby, &["--json", "status", id]).output().unwrap();
+        let row: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(row["reason"], "other_computer", "{row}");
+        assert!(row["why"].as_str().unwrap().contains(what), "{row}");
+        assert!(!state(standby).join("runs").join(format!("q-{id}")).exists());
+    }
+    assert_eq!(
+        (calls(standby), &work(standby)["counts"]["blocked"]),
+        (1, &json!(2))
+    );
+
+    // At the laptop they wait as they did, and it can do them.
+    assert_eq!(hand_over(standby, laptop)["jobs"], 1);
+    let after = kept(laptop);
+    for id in ["file", "program"] {
+        assert_eq!(job(&after, id), job(&before, id));
+    }
+    fs::rename(&away, &tools).unwrap();
+    assert_eq!(work(laptop)["counts"], json!({"verified":3}));
+    assert_eq!(calls(laptop), 2);
+    hand_over(laptop, standby);
+    assert_eq!(work(standby)["counts"], json!({"verified":3}));
+
+    // One of its own that breaks is still held for a person.
+    let more = needy(standby, ["own-file", "own-program"]);
+    fs::remove_dir_all(more).unwrap();
+    assert_eq!(work(standby)["counts"], json!({"verified":3,"held":2}));
+}
+
+/// An older program holds such a job, and nobody at the laptop has to try it again for that.
+#[test]
+fn a_job_that_was_only_held_there_goes_on_here() {
+    let (laptop, standby) = both();
+    let (laptop, standby) = (laptop.path(), standby.path());
+    let mut back = export(standby);
+    let jobs = back["jobs"].as_array_mut().unwrap();
+    let next = jobs.iter_mut().find(|job| job["id"] == "next").unwrap();
+    let mut receipt: Value =
+        serde_json::from_str(next["files"]["receipt.json"].as_str().unwrap()).unwrap();
+    (receipt["status"], receipt["reason"]) = (json!("held"), json!("execution_error"));
+    next["files"]["receipt.json"] = json!(receipt.to_string());
+    assert!(restore(laptop, &back).status.success());
+    assert_eq!(work(laptop)["counts"], json!({"verified":2}));
 }
 
 #[test]
@@ -1130,6 +1386,52 @@ fn what_both_used_of_a_limit_counts_together() {
     assert_eq!(work(standby)["counts"], json!({"verified":4,"blocked":1}));
 }
 
+/// As somebody does who wants to see first whether its agents work.
+#[test]
+fn a_standby_that_was_tried_by_hand_takes_over_and_all_calls_add_up() {
+    let (laptop, standby) = limited(20);
+    let (laptop, standby) = (laptop.path(), standby.path());
+    add(standby, "try", 10);
+    fs::remove_dir_all(state(standby)).unwrap();
+    let args = [
+        "--pool",
+        "pool.json",
+        "run",
+        "try/mission.json",
+        "--id",
+        "by-hand",
+    ];
+    assert!(invoke(standby, &args).status.success());
+    let ledger = state(standby).join("capacity.json");
+    let mut capacity: Value = serde_json::from_slice(&fs::read(&ledger).unwrap()).unwrap();
+    let call = json!({"groups":["local"],"role":"writer","step":1,"total_units":1,
+        "until":4_102_444_800_u64});
+    capacity["pending"]["open-here"] = call;
+    capacity["uses"] = json!({"local":{"how":"leftover"}});
+    fs::write(&ledger, capacity.to_string()).unwrap();
+
+    for id in ["one", "two"] {
+        add(laptop, id, 10);
+    }
+    work(laptop);
+    add(laptop, "three", 10);
+    let checkpoint = export(laptop);
+    // The first try ends after the calls were counted.
+    let plans = state(standby).join("queue/plans");
+    write(&plans, "in the way");
+    assert!(!restore(standby, &checkpoint).status.success());
+    fs::remove_file(plans).unwrap();
+    for _ in 0..2 {
+        let out = restore(standby, &checkpoint);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{said}");
+        assert_eq!((spent(standby), used(standby)), (json!(3), json!(3)));
+    }
+    let capacity = &export(standby)["capacity"];
+    assert!(capacity["pending"]["open-here"].is_object());
+    assert_eq!(capacity["uses"]["local"]["how"], "leftover");
+}
+
 #[test]
 fn a_limit_counts_each_call_once_however_often_the_two_meet() {
     let (laptop, standby) = limited(20);
@@ -1182,6 +1484,82 @@ fn a_plan_that_began_at_the_standby_goes_on_at_the_laptop() {
         report["plans"]["plan-second"]["status"], "verified",
         "{report}"
     );
+}
+
+/// Both did its first step, each in its own words, and the next one builds on that.
+fn a_plan_that_both_began(goes_on_here: bool) {
+    let (laptop, standby) = (working(), working());
+    let (laptop, standby) = (laptop.path(), standby.path());
+    // No two answers are the same.
+    let numbered = WORKER.replace(
+        r#"name: "ok\n" for"#,
+        r#"name: "ok\n%d\n" % len(open(root / "calls").readlines()) for"#,
+    );
+    assert_ne!(numbered, WORKER);
+    fs::write(laptop.join("worker.py"), numbered).unwrap();
+    fs::copy(laptop.join("pool.json"), standby.join("pool.json")).unwrap();
+    let folder = laptop.join("code");
+    fs::create_dir(&folder).unwrap();
+    for name in ["a", "b"] {
+        fs::write(folder.join(name), "not yet\n").unwrap();
+        let check = format!("raise SystemExit(not open({name:?}).read().startswith('ok'))");
+        let mission = json!({"version":1,"family":"repair","goal":"Make this file ok.","root":".",
+            "files":["a","b"],"writable":[name],"budget":2,"timeout_ms":20000,"verify":[PYTHON,"-c",check]});
+        fs::write(folder.join(format!("{name}.json")), mission.to_string()).unwrap();
+    }
+    let plan = json!({"version":1,"missions":["a.json","b.json"],"budget":4});
+    fs::write(folder.join("plan.json"), plan.to_string()).unwrap();
+    let advance = ["advance", "code/plan.json", "--id", "both"];
+    assert!(control(laptop, &[&advance[..], &["--enqueue"]].concat()));
+
+    // The first step waits on both.
+    let agent = |how: &str| {
+        let out = invoke(laptop, &["--pool", "pool.json", "pool", how, "cpu"]);
+        assert!(out.status.success());
+    };
+    agent("--off");
+    work(laptop);
+    agent("--on");
+    hand_over(laptop, standby);
+    assert_eq!(work(standby)["plans"]["both"]["status"], "verified");
+    // The laptop still ends that one, and begins nothing more.
+    fs::write(laptop.join("hold"), "").unwrap();
+    fs::remove_file(laptop.join("started")).unwrap();
+    let mut shift = queue(laptop, &["work"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    until(|| laptop.join("started").exists());
+    assert!(control(laptop, &["stop"]));
+    fs::remove_file(laptop.join("hold")).unwrap();
+    assert!(shift.wait().unwrap().success());
+    if goes_on_here {
+        agent("--off");
+        work(laptop);
+        agent("--on");
+    }
+    assert_eq!(calls(laptop), 3);
+
+    hand_over(standby, laptop);
+    let report = work(laptop);
+    assert_eq!(report["plans"]["both"]["status"], "verified", "{report}");
+    assert_eq!(calls(laptop), 3 + usize::from(goes_on_here));
+    let patch = queue(laptop, &[&advance[..], &["--patch"]].concat())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&patch.stderr);
+    assert!(patch.status.success(), "{said}");
+}
+
+#[test]
+fn a_plan_comes_back_with_the_steps_that_it_is_made_of() {
+    a_plan_that_both_began(false);
+}
+
+#[test]
+fn a_plan_that_went_on_here_takes_no_step_from_there() {
+    a_plan_that_both_began(true);
 }
 
 #[test]

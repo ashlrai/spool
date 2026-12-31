@@ -500,7 +500,7 @@ pub fn run(pool: &Pool, path: &Path, state: &Path, opts: Options) -> Result<Valu
             return checkpoint::read_file(file);
         }
         if let Some(file) = opts.restore.as_deref() {
-            return checkpoint::restore(state, file);
+            return checkpoint::restore(state, path, file);
         }
         return checkpoint::export(state);
     }
