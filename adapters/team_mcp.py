@@ -34,7 +34,8 @@ DIGEST = r"^[0-9a-f]{64}$"
 RELAY = r"^relay-[0-9a-f]{48}$"
 CONTROL = r"\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f"
 TURNS = r"\u202a-\u202e\u2066-\u2069"
-RESERVED = frozenset({"aux", "con", "git~1", "nul", "prn", "conin$", "conout$"}
+RESERVED = frozenset({"aux", "con", "nul", "prn", "conin$", "conout$"}
+                     | {"git~" + digit for digit in "123456789"}
                      | {prefix + digit for prefix in ("com", "lpt") for digit in "123456789¹²³"})
 QUERY = r"^[A-Za-z0-9][A-Za-z0-9_-]*(?: [A-Za-z0-9][A-Za-z0-9_-]*){0,11}$"
 FIELDS = {

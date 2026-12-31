@@ -164,9 +164,10 @@ class Wire(unittest.TestCase):
 
     def test_proposal_paths_cannot_reach_git_by_its_windows_short_name(self):
         self.native.proposal, self.native.contribute = "repair", True
+        paths = ["git~1/config", "git~2/config", "src/GIT~1/hooks/pre-commit", "src/GIT~9/hooks/pre-commit"]
         replies = self.exchange(*(proposal(i, "submit", request_sha256=SCOPE, edits={path: "new"})
-                                  for i, path in enumerate(["git~1/config", "src/GIT~1/hooks/pre-commit"])))
-        self.assertEqual([p["result"]["isError"] for p in replies], [True] * 2)
+                                  for i, path in enumerate(paths)))
+        self.assertEqual([p["result"]["isError"] for p in replies], [True] * len(paths))
         self.native.call.assert_not_called()
         m.source_map({"src/git.txt": "", "git~10": ""})
 
