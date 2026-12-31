@@ -15,6 +15,7 @@ const UNKNOWN =
   "Claude Code did not answer as this version of Spool expects. Update both: run claude update, " +
   "and the install line on https://spoolsf.com again.";
 const AGAIN = "Start over in a new folder";
+const IN_ENV = "and include it in env for this collector in pool.json.";
 // Signed out, too old, or signed in with something that shows no limits. Its
 // answer is the same.
 const NO_PLAN =
@@ -432,8 +433,7 @@ async function main() {
   const name = windows ? "HOME or USERPROFILE" : "HOME";
   if (!HOME || !isAbsolute(HOME)) {
     throw told(
-      `Claude Code needs a full path in ${name} to find your sign-in. Set ${name}, ` +
-        "and include it in env for this collector in pool.json.",
+      `Claude Code needs a full path in ${name} to find your sign-in. Set ${name}, ${IN_ENV}`,
     );
   }
   try {
@@ -441,8 +441,7 @@ async function main() {
   } catch {
     throw told(
       `Claude Code cannot find your sign-in because ${name} does not name an existing folder. ` +
-        `Set ${name} to a full path of an existing folder, ` +
-        "and include it in env for this collector in pool.json.",
+        `Set ${name} to a full path of an existing folder, ${IN_ENV}`,
     );
   }
   const directories = PATH ? [...new Set(PATH.split(delimiter).filter(isAbsolute))] : [];
@@ -492,8 +491,7 @@ async function main() {
   } catch {
     const name = windows ? "TEMP or TMP" : "TMPDIR";
     throw told(
-      `Claude Code needs a temporary folder it can write in. Set ${name} to one, ` +
-        "and include it in env for this collector in pool.json.",
+      `Claude Code needs a temporary folder it can write in. Set ${name} to one, ${IN_ENV}`,
     );
   }
   try {
