@@ -290,6 +290,12 @@ def shown(text, file):
     return raw[:LONGEST - len(REST)].decode("utf8", "ignore") + REST
 
 
+def mailable(text):
+    # What local mail can hold: shown signs, tabs or newlines, and within the byte limit.
+    return (isinstance(text, str) and text.strip() and all(c.isprintable() or c in "\n\t" for c in text)
+            and len(text.encode("utf8")) <= LONGEST)
+
+
 def proof(packet, row, reply=False, senders=None, escaped=None):
     # Only our own post must stay unedited. Another author may edit a reply too.
     check(isinstance(row, dict) and (reply or not row.get("edited"))
@@ -312,9 +318,7 @@ def proof(packet, row, reply=False, senders=None, escaped=None):
     # Slack returns &, < and > as entities. Only our own exact text is restored.
     if not reply and message == (escaped if escaped is not None else html.escape(packet["text"], quote=False)):
         message = packet["text"]
-    check(isinstance(message, str) and message.strip()
-          and all(sign.isprintable() or sign in "\n\t" for sign in message)
-          and len(message.encode("utf8")) <= LONGEST)
+    check(mailable(message))
     stamp = row.get("ts")
     check(isinstance(stamp, str) and re.fullmatch(STAMP, stamp))
     thread = packet.get("thread")
@@ -344,9 +348,7 @@ def publish(local, token, msg, digest, sender):
     preview = local.call("preview", msg)
     check(preview["expect"] == digest, "preview_changed")
     text = preview.get("text")
-    check(isinstance(text, str) and text.strip()
-          and all(sign.isprintable() or sign in "\n\t" for sign in text)
-          and len(text.encode("utf8")) <= 4096)
+    check(mailable(text))
     text = html.escape(text, quote=False)
     check(len(text) <= 4000, "message_too_long")
     thread = preview.get("thread")
