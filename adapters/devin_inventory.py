@@ -311,11 +311,13 @@ def inventory(included_only=False):
                 f.seek(0)
                 raw = f.read(LIMIT + 1)
                 check_size(len(raw))
-                return raw.decode("utf-8", "replace" if stderr else "strict")
+                return raw
 
-        modern = "--process-model" in call("--help", stderr=True)
+        modern = b"--process-model" in call("--help", stderr=True)
         mode = ["--process-model", "in-process"] if modern else []
-        plan = parse_plan(call("auth", "status", *mode, stderr=True))
+        plan = parse_plan(
+            call("auth", "status", *mode, stderr=True).decode("utf-8", "replace")
+        )
         # No catalog can make another plan eligible, so do not fetch one.
         require(
             not included_only or plan in INCLUDED_PLANS,
@@ -323,7 +325,7 @@ def inventory(included_only=False):
             "sign in with a Pro, Max, or Team plan and try again",
         )
         try:
-            catalog = call("models", "list", "--format", "json", *mode)
+            catalog = call("models", "list", "--format", "json", *mode).decode("utf-8")
             report = project(catalog, plan)
         except FailedCommand:
             raise

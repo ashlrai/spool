@@ -1025,6 +1025,25 @@ class DevinCommandTests(unittest.TestCase):
             )
             self.assertEqual(" ".join(self.args[-1][:2]), target)
 
+    def test_inventory_checks_help_without_decoding_it(self):
+        decoded = 0
+
+        class CountingBytes(bytes):
+            def decode(self, *args, **kwargs):
+                nonlocal decoded
+                decoded += len(self)
+                return super().decode(*args, **kwargs)
+
+        class CountingFile(BytesIO):
+            def read(self, *args):
+                return CountingBytes(super().read(*args))
+
+        with patch.object(devin.tempfile, "TemporaryFile", lambda **options: CountingFile()):
+            report, modern = devin.inventory()
+        self.assertTrue(modern)
+        self.assertEqual(report["plan"], "max")
+        self.assertEqual(decoded, len(self.account.encode()) + len(self.catalog.encode()))
+
     def test_help_ending_in_an_error_still_shows_its_features(self):
         real = self.command
 
