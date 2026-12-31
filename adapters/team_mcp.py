@@ -472,7 +472,7 @@ class Server:
                 # Never auto-retry a killed write or leak CLI diagnostics.
                 message = ("Proposal unconfirmed. Submit exactly the same edits again."
                            if self.proposal is not None else
-                           "Team operation unconfirmed. Check access, pool revision and the local record.")
+                           "Team operation unconfirmed. Repeat exactly the same call. If it fails, ask the operator.")
                 if self.catalog[name]["annotations"]["readOnlyHint"]:
                     message = "Nothing read or changed. " + (
                         "Spool timed out. Try again." if isinstance(problem, Slow) else "Check access and pool.")

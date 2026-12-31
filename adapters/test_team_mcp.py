@@ -836,9 +836,12 @@ print(json.dumps(packet))
             self.assertIn("Nothing read or changed", packet["result"]["content"][0]["text"])
             self.assertNotIn("unconfirmed", packet["result"]["content"][0]["text"])
         self.assertIn("without offset or revision", page["result"]["content"][0]["text"])
-        for packet in (send, submit):
-            self.assertTrue(packet["result"]["isError"])
-            self.assertIn("unconfirmed", packet["result"]["content"][0]["text"])
+        self.assertTrue(send["result"]["isError"])
+        self.assertEqual(send["result"]["content"][0]["text"],
+                         "Team operation unconfirmed. Repeat exactly the same call. "
+                         "If it fails, ask the operator.")
+        self.assertTrue(submit["result"]["isError"])
+        self.assertIn("unconfirmed", submit["result"]["content"][0]["text"])
 
     def test_handoff_can_finish_after_stdout_closes(self):
         self.native = m.Native(SimpleNamespace(actor="alice", expect_pool=SCOPE, contribute=True,
