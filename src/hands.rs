@@ -42,7 +42,12 @@ const TICK: Duration = Duration::from_millis(100);
 /// an answer tells what it did.
 const QUIET: Duration = Duration::from_secs(1);
 const SLOW: Duration = Duration::from_secs(5);
-const START: Duration = Duration::from_secs(15);
+const START: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 15 });
+/// So long after that it can still come up.
+const LATE: Duration = Duration::from_secs(60);
+/// So long an agent that ends waits for a build that did not come up yet. Whoever started it
+/// gives it no more time.
+const LEAVE: Duration = Duration::from_secs(4);
 const LONGEST_WAIT: u64 = 45;
 /// While this file exists, no agent uses an app. One person has one screen, so
 /// it is in the folder that all projects share, and so are the locks.
@@ -394,6 +399,8 @@ struct Hands {
     request: String,
     /// The request that came through a folder. Whoever waits for it has it locked.
     asker: Option<File>,
+    /// A build that took too long to start, and until when it can still come up.
+    slow: Option<(PathBuf, Instant)>,
     /// What stood around each reference that this agent read.
     given: HashMap<String, Beside>,
     /// Whether the last call did something in the app, also if nobody could see what came of it.
@@ -456,6 +463,7 @@ impl Hands {
             client: None,
             request: String::new(),
             asker: None,
+            slow: None,
             given: HashMap::new(),
             done: false,
             chat: None,
@@ -555,6 +563,30 @@ impl Hands {
             app.name
         );
         Ok(())
+    }
+
+    /// Whether a build is still to come up. Once it does, it ends with the agent like all others.
+    fn late(&mut self) -> bool {
+        let Some((app, until)) = self.slow.take() else {
+            return false;
+        };
+        let here = self.desk().and_then(|desk| {
+            let here = desk.attach(&app, true)?;
+            here.then(|| desk.leash()).transpose()?;
+            Ok(here)
+        });
+        // One that was refused has quit.
+        let waits = matches!(here, Ok(false)) && Instant::now() < until;
+        self.slow = waits.then_some((app, until));
+        self.slow.is_some()
+    }
+
+    /// The agent is gone. What it built must not come up after that.
+    fn leave(&mut self) {
+        let end = Instant::now() + LEAVE;
+        while self.late() && Instant::now() < end {
+            sleep(TICK);
+        }
     }
 
     /// A person can be trying what an agent built. An app that does not even say whether it is in
@@ -763,11 +795,11 @@ impl Hands {
                     self.desk()?.start(&app.path, app.built, *shown)?;
                     let end = Instant::now() + START;
                     while !self.desk()?.attach(&app.path, app.built)? {
-                        ensure!(
-                            Instant::now() < end,
-                            "{} did not start, or quit at once.",
-                            app.name
-                        );
+                        if Instant::now() >= end {
+                            let leashed = app.built && self.client.is_some();
+                            self.slow = leashed.then(|| (app.path, Instant::now() + LATE));
+                            bail!("{} did not start, or quit at once.", app.name);
+                        }
                         sleep(TICK);
                     }
                 }

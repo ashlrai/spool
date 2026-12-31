@@ -79,8 +79,9 @@ pub fn serve(mut hands: Hands, folder: &Path) -> Result<()> {
     });
     while !client.closed.load(Relaxed) {
         answer_all(&mut hands, Path::new("."))?;
-        sleep(TICK);
+        sleep(if hands.late() { TICK * 10 } else { TICK });
     }
+    hands.leave();
     Ok(())
 }
 

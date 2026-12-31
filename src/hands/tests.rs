@@ -33,9 +33,10 @@ struct Fake {
     cut: bool,
     /// How often it does not answer from now on.
     busy: usize,
-    /// How long a menu of it takes to open, and when the next one does.
+    /// How long it takes to start or to open a menu, and when it has.
     slow: Duration,
     opens: Option<Instant>,
+    starts: Option<Instant>,
 }
 
 /// The test keeps one end of the same app.
@@ -91,7 +92,9 @@ impl Desk for FakeDesk {
         Ok(self.0.lock().unwrap().id.clone())
     }
     fn attach(&mut self, _: &Path, _: bool) -> Result<bool> {
-        Ok(self.0.lock().unwrap().running)
+        let app = &mut *self.0.lock().unwrap();
+        app.running |= app.starts.take_if(|at| *at <= Instant::now()).is_some();
+        Ok(app.running)
     }
     fn look(&mut self, read: Read) -> Result<Look> {
         let app = &mut *self.0.lock().unwrap();
@@ -205,7 +208,8 @@ impl Desk for FakeDesk {
     fn start(&mut self, _: &Path, afresh: bool, shown: bool) -> Result<()> {
         let mut app = self.0.lock().unwrap();
         app.log.push(format!("start afresh={afresh} shown={shown}"));
-        (app.running, app.hidden) = (true, !shown);
+        app.hidden = !shown;
+        app.starts = Some(Instant::now() + app.slow);
         Ok(())
     }
     fn quit(&mut self) -> Result<()> {
@@ -1486,6 +1490,28 @@ fn an_app_built_in_the_copy_starts_afresh_and_cannot_lead_out_of_it() {
         )
         .unwrap();
         assert!(room.fails("open", demo).contains("leads out"));
+    }
+}
+
+/// It comes up after the agent was told that it did not start.
+#[test]
+fn a_build_that_starts_too_late_still_ends_with_its_agent() {
+    for goes_on in [true, false] {
+        let mut room = Room::new(vec![button("Add")]);
+        room.hands.client = Some(Arc::default());
+        room.change(|app| (app.running, app.slow) = (false, START + Duration::from_secs(1)));
+        let why = room.fails("open", json!({"app":"Demo"}));
+        assert!(why.contains("did not start"), "{why}");
+        assert_eq!(room.log(), ["start afresh=true shown=false"]);
+        if goes_on {
+            assert!(room.hands.late());
+            sleep(Duration::from_millis(1100));
+            assert!(!room.hands.late());
+        } else {
+            room.hands.leave();
+        }
+        assert_eq!(room.log(), ["leash"]);
+        assert!(!room.hands.late());
     }
 }
 

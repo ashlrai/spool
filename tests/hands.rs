@@ -54,6 +54,12 @@ impl Hands {
         Ok(vec!["build/Demo.app".into()])
     }
 
+    pub fn late(&mut self) -> bool {
+        false
+    }
+
+    pub fn leave(&mut self) {}
+
     pub fn call(&mut self, _: &Verb) -> anyhow::Result<(String, Option<std::path::PathBuf>)> {
         unreachable!()
     }
