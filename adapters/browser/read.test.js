@@ -128,6 +128,20 @@ test("billing requires one rendered exact organization button", () => {
   assert.equal(run("openai", [button(), table()], { labels: ["anything"] }), null);
 });
 
+test("account choices in dialogs do not identify the active organization", () => {
+  for (const [tag, attrs] of [
+    ["dialog", { open: "" }], ["div", { role: "dialog" }], ["div", { role: "alertdialog" }],
+  ]) {
+    const picker = element(tag, attrs, [button()]);
+    assert.equal(run("openai", [button("Other org"), picker, table()]), null);
+    assert.deepEqual(run("openai", [button(), picker, table()]), [credit]);
+    const wrapper = element("div", { role: "button" }, [element(tag, attrs, [], org)], org);
+    assert.equal(run("anthropic", [wrapper, table([promo], true)]), null);
+    const more = element(tag, attrs, [button("Next page")]);
+    assert.equal(run("openai", [button(), more, table()]), null);
+  }
+});
+
 test("reject ambiguous, incomplete, paginated or non-rendered grant tables", () => {
   for (const change of [
     t => { t.tHead.rows[0].cells[0].innerText = "New heading"; },
@@ -375,6 +389,8 @@ test("Grok reads a single matching weekly meter and ignores plan and API values"
   const options = { labels: ["weekly"] };
   assert.deepEqual(run("grok", [button(), api, usage], options), [["weekly", "24% used", reset]]);
   assert.equal(run("grok", [button("Other"), usage], options), null);
+  const picker = element("div", { role: "dialog" }, [button()]);
+  assert.equal(run("grok", [button("Other"), picker, usage], options), null);
   assert.equal(run("grok", [button(), usage, region()], options), null);
   assert.equal(run("grok", [button(), usage], { labels: ["credit"] }), null);
   for (const change of [

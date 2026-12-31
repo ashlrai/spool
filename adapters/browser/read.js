@@ -2,6 +2,7 @@
 function readDashboard(source, account, labels, offers) {
   "use strict";
   const dialog = '[role="dialog"]';
+  const anyDialog = [dialog, "dialog", '[role="alertdialog"]'].join(",");
   const meter = 'div[role="meter"]';
   const unsafe = "input,textarea,select,[contenteditable],form,table,iframe";
   const heading = 'h1,h2,h3,h4,h5,h6,[role="heading"]';
@@ -202,7 +203,9 @@ function readDashboard(source, account, labels, offers) {
         if (!rendered(b)) continue;
         const label = text(b);
         if (tableButtons && turnsPage(b, label)) return false;
-        if (label === wanted && (!tableButtons || b.matches(button)) && !b.querySelector(unsafe)) count++;
+        // An account switcher can list organizations other than the active one.
+        if (label === wanted && (!tableButtons || b.matches(button)) &&
+            !b.closest(anyDialog) && !b.querySelector(unsafe + "," + anyDialog)) count++;
       } else if (tableButtons) {
         let tables = owners.get(container);
         if (tables === undefined) {
@@ -263,7 +266,7 @@ function readDashboard(source, account, labels, offers) {
     const table = tables[0];
     const pageLink = el => (el.getAttribute("rel") || "").split(/\s+/).some(token => /^(?:next|prev)$/i.test(token));
     if (table.closest('[aria-busy="true"]') ||
-        table.querySelector([unsafe, busy, dialog, "dialog", '[role="alertdialog"]', '[role="progressbar"]'].join(",")) ||
+        table.querySelector([unsafe, busy, anyDialog, '[role="progressbar"]'].join(",")) ||
         [...document.querySelectorAll('[aria-label*="pagination" i],a[rel]')].some(el =>
           rendered(el) && (el.matches('[aria-label*="pagination" i]') || pageLink(el))) ||
         tableButtons.some(([owner, b]) => owner === table && rendered(b) && turnsPage(b))) return null;
