@@ -237,6 +237,8 @@ if asked:
             dict(valid, defaultReasoningEffort="medium\n" + PRIVATE),
             dict(valid, supportedReasoningEfforts=[{"reasoningEffort": "--flag"}]),
             dict(valid, model="gpt-6.2-sol", isDefault=False,
+                 defaultReasoningEffort="persistent",
+                 supportedReasoningEfforts=[{"reasoningEffort": "persistent"}],
                  defaultServiceTier=False),
         ):
             self.fake_cli("codex", answer % (report, {"id": 3, "result": {"data": [valid, bad]}}))

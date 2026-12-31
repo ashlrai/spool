@@ -490,14 +490,14 @@ def read_codex(child, *, want_models=True):
                 # Persistent works on for hours. A new model with only those is left out,
                 # and the others are as good as before.
                 skip = ("ultra", "persistent")
+                default_tier = row.get("defaultServiceTier")
+                require(default_tier is None or isinstance(default_tier, str))
                 if effort in skip:
                     levels = [item["reasoningEffort"] for item in row.get("supportedReasoningEfforts") or ()]
                     if "max" not in levels:
                         require(not default)  # Skipping it could hide a second default.
                         continue
                     effort = "max"
-                default_tier = row.get("defaultServiceTier")
-                require(default_tier is None or isinstance(default_tier, str))
                 fast = default_tier in ("fast", "priority")
                 uses = {"model": model, "effort": effort, "fast": fast, "place": place}
                 require(isinstance(effort, str) and _EFFORT.fullmatch(effort))
