@@ -146,7 +146,10 @@ def move(folder, source, target, exchange):
 def publish(folder, name, payload, previous, guard):
     stage = ".worker-stage-" + secrets.token_hex(16)
     flags = os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_WRONLY
-    fd = os.open(stage, flags, 0o600, dir_fd=folder)
+    try:
+        fd = os.open(stage, flags, 0o600, dir_fd=folder)
+    except PermissionError:
+        raise Unsafe("no_access", place())
     cleanup = None
     try:
         with os.fdopen(fd, "wb") as output:

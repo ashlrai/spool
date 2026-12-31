@@ -762,6 +762,20 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(self.worker.read_bytes(), NEW)
         self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup})
 
+    def test_denied_stage_creation_names_the_folder(self):
+        self.prior()
+        original = os.open
+
+        def deny(path, flags, *args, **kwargs):
+            if flags & os.O_CREAT:
+                raise PermissionError(path)
+            return original(path, flags, *args, **kwargs)
+
+        with patch.object(os, "open", deny):
+            self.assertEqual(self.call("unsafe", BEFORE, PAYLOAD), ("no_access", "~/spool-home"))
+        self.assertEqual(self.worker.read_bytes(), OLD)
+        self.assertEqual(list(self.folder.iterdir()), [self.worker])
+
     def test_stage_write_failure_leaves_old_worker(self):
         self.prior()
         with patch.object(os, "fsync", side_effect=OSError("private diagnostic")):
