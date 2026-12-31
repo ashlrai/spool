@@ -305,18 +305,19 @@ print(commands[tuple(sys.argv[2:])])
         client.request.assert_called_once()
 
     def test_known_cloud_response_length_bounds_the_read(self):
-        client = self.reply(200, [{"id": MODEL}])
-        response = client.getresponse.return_value
-        response.length = len(response.read.return_value)
-        headers = {
-            "Content-Type": "application/json",
-            "Content-Length": str(response.length),
-        }
-        response.getheader.side_effect = headers.get
-        result = self.invoke(["cloud"])
-        self.assertEqual((result["state"], result["models"]), ("ok", [MODEL]))
-        response.read.assert_called_once_with(response.length + 1)
-        self.assertLess((response.length + 1) * 10, grok.LIMIT + 1)
+        for suffix in ("", " ", "\t", " \t"):
+            client = self.reply(200, [{"id": MODEL}])
+            response = client.getresponse.return_value
+            response.length = len(response.read.return_value)
+            headers = {
+                "Content-Type": "application/json",
+                "Content-Length": str(response.length) + suffix,
+            }
+            response.getheader.side_effect = headers.get
+            result = self.invoke(["cloud"])
+            self.assertEqual((result["state"], result["models"]), ("ok", [MODEL]))
+            response.read.assert_called_once_with(response.length + 1)
+            self.assertLess((response.length + 1) * 10, grok.LIMIT + 1)
 
     def test_unusable_cloud_content_length_is_rejected_before_reading(self):
         cases = (
