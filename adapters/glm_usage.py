@@ -91,10 +91,7 @@ def windows_fetch(timeout):
         connection = connections[0]
         if connection is not None:
             connection.auto_open = False  # close() alone lets request() reconnect.
-            try:
-                connection.close()
-            except OSError:
-                pass
+            close_quietly(connection.close)
         raise
 
 
@@ -239,11 +236,10 @@ def limits(raw):
             "The quota response must be a JSON object. "
             "Use the full response from Z.ai."
         )
-    has_code = True
     try:
         code = data["code"]
     except KeyError:
-        has_code = False
+        code = MISSING
     else:
         if type(code) is not int:
             raise QuotaError("The code field in the quota response must be an integer.")
@@ -254,7 +250,7 @@ def limits(raw):
         raise QuotaError(NO_READING)
     if "error" in data:
         raise QuotaError("The quota service reported an error. Try again later.")
-    if not has_code:
+    if code is MISSING:
         require(success is not MISSING)
     if success is not True and success is not MISSING:
         raise QuotaError(
@@ -349,7 +345,7 @@ def readings(rows, now, *, summary=False, mapped=False):
             windows[period]["state"] = summary_state(milliseconds, used, reset, now, period)
     if not windows and not disabled_periods:
         raise QuotaError("No model quota found. Check the personal Coding Plan and key type.")
-    if not windows or all(window.get("state") == "disabled" for window in windows.values()):
+    if all(window.get("state") == "disabled" for window in windows.values()):
         raise QuotaError(
             "All reported model quotas are disabled. Check Plan Overview in Z.ai before retrying."
         )
@@ -431,8 +427,7 @@ def observe(argv):
                 else:
                     require(stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode))
                     with ExitStack() as cleanup:
-                        guard = os.dup(descriptor)
-                        cleanup.callback(os.close, guard)
+                        cleanup.callback(os.close, os.dup(descriptor))
                         try:
                             read = stdin.read
                             # A late worker must not take the next response from the same pipe.
