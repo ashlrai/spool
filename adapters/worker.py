@@ -2375,6 +2375,8 @@ def project_copy(args, request, room, agent_env):
     git(room, "add", "--all")
     # The agent sees only its own work in `git diff`.
     git(room, "-c", "user.name=Spool", "-c", "user.email=spool@localhost", "commit", "--quiet", "--allow-empty", "-m", "Start here")
+    if request["role"] == "reader":  # Only writers report which changes were left out.
+        return lambda: []
     index = room / ".git" / "index"
     names, at = index.read_bytes(), index.stat().st_mtime_ns
 

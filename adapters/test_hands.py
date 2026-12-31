@@ -295,10 +295,19 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         self.assertEqual((done.returncode, done.stderr), (1, "using apps needs --project\n"))
 
     def test_a_reader_reports_and_changes_nothing(self):
+        git, log = self.bin / "git", self.home / "git.log"
+        git.write_text(f"""#!/bin/sh
+echo "$@" >> '{log}'
+exec {shutil.which("git")} "$@"
+""")
+        git.chmod(0o755)
         code, reply = self.work("pathlib.Path('sum.py').write_text('mine')", role="reader")
         self.assertEqual((code, reply["edits"], reply["brief"]), (0, {}, "Fixed the sum. Ran the tests."))
         self.assertIn("Change nothing", self.seen["said"])
         self.assertNotIn("edit files in place", self.seen["said"].lower())
+        self.assertEqual(log.read_text().count(" ls-files "), 0)
+        self.assertEqual(self.work("pathlib.Path('tool.py').write_text('mine')")[0], 65)
+        self.assertEqual(log.read_text().count(" ls-files "), 1)
 
     def test_reads_are_traced_without_keeping_them_as_edits(self):
         with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
