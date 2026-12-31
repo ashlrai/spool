@@ -139,13 +139,13 @@ class IssueTests(unittest.TestCase):
             self.assertIn(system, visible)
 
     def test_a_shared_log_is_cleaned_once_when_other_failures_differ(self):
-        log = "x" * 300
+        log = "✗ no Python"
         versions = {s: f"v1.{i}" for i, s in enumerate(newcomer.SYSTEMS)}
         failing = {s: {"version": version, "demo": log} for s, version in versions.items()}
         category = newcomer.unicodedata.category
         with patch.object(newcomer.unicodedata, "category", wraps=category) as counted:
             issue = newcomer.describe(failing, LINK)
-        self.assertLessEqual(counted.call_count, len(log) + sum(map(len, versions.values())))
+        counted.assert_called_once_with("✗")
         self.assertEqual(issue.count("    " + log), len(failing))
         for version in versions.values():
             self.assertIn(f"    {version}\n", issue)
@@ -167,20 +167,26 @@ class IssueTests(unittest.TestCase):
             return category(char)
 
         with patch.object(newcomer.unicodedata, "category", counted):
-            shown = newcomer.tail("x" * 10000 + "\nlast", 100)
+            shown = newcomer.tail("α" * 10000 + "β" * 95 + "\nlast", 100)
         self.assertTrue(shown.endswith("last"))
-        self.assertLessEqual(len(seen), 100)
+        self.assertEqual(seen, ["β"] * 95)
 
     def test_a_colored_log_is_read_only_until_twenty_whole_lines_fit(self):
-        line = "no \x1b[31mPython\x1b[0m\n"
+        line = "no \x1b[31mPython\u200b\x1b[0m\n"
         log = line * 1000
         category = newcomer.unicodedata.category
-        with patch.object(newcomer.unicodedata, "category", wraps=category) as counted:
-            shown = newcomer.tail(log, 21 * len(line))
-        self.assertEqual(shown, "\n".join(["    no Python"] * 20))
-        self.assertLessEqual(counted.call_count, 21 * len("no Python"))
+        shown = "\n".join(["    no Python"] * 20)
+        # The final newline is stripped before counting back from the end.
+        for most, checks in ((21 * len(line), 21), (20 * len(line) - 1, 20)):
+            with self.subTest(most=most), patch.object(newcomer.unicodedata, "category", wraps=category) as counted:
+                self.assertEqual(newcomer.tail(log, most), shown)
+                self.assertEqual(counted.call_count, checks)
         # Exactly 20 lines, with the first missing its initial n.
         self.assertEqual(newcomer.tail(log, 20 * len(line) - 2), shown)
+        # Removing the color can reveal indentation on the first line.
+        indented = "\x1b[31m  no Python\x1b[0m\n"
+        self.assertEqual(newcomer.tail(indented * 21, 20 * len(indented) - 1),
+                         "\n".join(["      no Python"] * 20))
 
     def test_noise_at_the_end_does_not_hide_the_log_or_leak_escape_text(self):
         for noise in ("\x1b[0m" * 100, "\x00" * 100):

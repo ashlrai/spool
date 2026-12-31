@@ -288,10 +288,14 @@ def tail(log, most):
             start = esc
         part = ESCAPES.sub("", log[start:end]).replace("\r\n", "\n").replace("\r", "\n")
         # Tabs, newlines and printable ASCII need no category check.
-        part = re.sub(r"[^\n\t -~]+", visible, part).strip()
+        text = re.sub(r"[^\n\t -~]+", visible, part)
+        part = text.strip()
         lines = part[-most:].splitlines()
         # The first line may be cut short. With more than 20 it will not be shown.
         if len(part) >= most or not start or len(lines) > 20:
+            break
+        # With exactly 20 lines, the first must be whole and keep its indentation.
+        if len(lines) == 20 and log[start - 1] == "\n" and not text[0].isspace():
             break
         start = max(0, end - 2 * (end - start))
     # Indented, a line stays code whatever it holds. A fence could be closed.
