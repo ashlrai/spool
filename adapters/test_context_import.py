@@ -481,6 +481,15 @@ class Import(unittest.TestCase):
         result = self.convert(*self.args("markdown", self.note, "--heading", "Notes on C#"))
         self.assertEqual(result["status"], "preview")
 
+    def test_heading_match_preserves_nonbreaking_spaces(self):
+        chosen = ["# Summary\t##\t", ANS]
+        for label in ("\u00a0Summary", "Summary\u00a0", "Summary ##\u00a0", "Summary\u00a0 ##"):
+            other = ["# " + label, "PRIVATE_OTHER"]
+            with self.subTest(label=label):
+                with self.assertRaisesRegex(converter.Refused, "select_one_heading"):
+                    converter.section(other, "Summary")
+                self.assertEqual(converter.section(other + chosen, "Summary"), chosen)
+
     def test_empty_heading_ends_the_selected_section(self):
         chosen = "# Summary\n" + ANS
         self.note.write_text(chosen + "\n#\nPRIVATE_OTHER\n", encoding="utf-8")
@@ -625,6 +634,13 @@ class Import(unittest.TestCase):
         with mock.patch.object(converter.unicodedata, "normalize", wraps=normalize) as scan:
             converter.safe_text(note + "é")
         self.assertEqual(scan.call_count, 1)
+
+    def test_printable_ascii_skips_joiner_scans(self):
+        note = "Keep\t" + ANS
+        with mock.patch.object(converter, "JOINERS", wraps=converter.JOINERS) as joiners:
+            converter.safe_text(note)
+        self.assertEqual(joiners.sub.call_count, 0)
+        self.assertEqual(joiners.search.call_count, 0)
 
     def test_mixed_note_skips_printable_ascii_in_character_loop(self):
         # Count characters passed to the loop directly or in matched runs.
@@ -948,6 +964,32 @@ class Import(unittest.TestCase):
                 self.convert(*args)
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], "select_one_note")
         self.assertEqual(self.write([*args, "--lines", "2-2"])["text"], answer)
+
+    def test_a_list_of_who_does_what_is_a_note(self):
+        for note in ("- Claude: reviews every pull request\n- Codex: writes the code\n- Grok: reads the news\n",
+                     "1. Codex: writes the change\n2. Claude: reads it before it lands\n",
+                     "- **Claude Code**: reviews\n- **Codex**: writes\n",
+                     "- Claude\n- Codex\n",
+                     "## Claude\nReviews every pull request.\n\n## Codex\nWrites the code.\n",
+                     "> Codex: one job at a time\n> Claude: two jobs at a time\n",
+                     "- User: can read reports\n- Human: approves the payment\n",
+                     # One answer that names them is still one.
+                     "Assistant: This is who does what.\n- Claude: reviews\n- Codex: writes\n"):
+            self.note.write_text(note, encoding="utf-8")
+            with self.subTest(note=note):
+                self.assertEqual(self.convert(*self.args("markdown", self.note))["status"], "preview")
+
+    def test_agents_that_speak_in_turns_require_a_single_selected_answer(self):
+        # Without a person there, only a second turn of the same one tells them from a list of agents.
+        for first, second in (("- Claude: ", "- Codex: "), ("> Claude Code: ", "> Codex: "),
+                              ("### Claude\n", "### Codex\n")):
+            self.note.write_text(first + "PRIVATE_PLAN\n" + second + ANS + "\n" + first.lower() + "Agreed.\n",
+                                 encoding="utf-8")
+            args = self.args("markdown", self.note)
+            with self.subTest(first=first):
+                with self.assertRaisesRegex(converter.Refused, "select_one_note"):
+                    self.convert(*args)
+                self.assertEqual(self.run_adapter(args, ok=False)["reason"], "select_one_note")
 
     def test_bold_speaker_headings_require_a_single_selected_answer(self):
         self.note.write_text("### **User**\nPRIVATE_QUESTION\n### **Assistant**\n" + ANS, encoding="utf-8")

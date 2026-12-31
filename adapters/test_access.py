@@ -515,6 +515,27 @@ class Readiness(unittest.TestCase):
         self.assertEqual([call.args[2] for call in run.call_args_list],
                          [("--version",), ("--help",), ("models",)])
 
+    @unittest.skipIf(access.WINDOWS, "the tool here is a shell script")
+    def test_a_second_account_is_asked_in_its_own_folder(self):
+        self.stub("grok").write_text(
+            '#!/bin/sh\ncase "$*" in\n'
+            "  --version) echo 'grok 1.0.116 (d45bc0d81417) [stable]';;\n"
+            "  --help) printf 'Usage: grok\\nCommands:\\n  models  List\\n'; [ -z \"$GROK_HOME\" ];;\n"
+            '  models) [ -e "${GROK_HOME:-$HOME/.grok}/in" ] && echo "You are logged in with grok.com." '
+            '|| echo "You are not authenticated.";;\nesac\n')
+        for first, second in ((".grok", "work"), ("work", ".grok")):
+            with self.subTest(first=first), tempfile.TemporaryDirectory(dir=self.root) as home:
+                home = Path(home)
+                for name in (".grok", "work"):
+                    (home / name).mkdir()
+                (home / first / "in").touch()
+                with patch.dict(os.environ, HOME=str(home), GROK_HOME=str(home / "work")), \
+                        patch.object(access, "SEARCH", (self.root, Path("/usr/bin"), Path("/bin"))), \
+                        patch.object(access, "MAC", False):
+                    said = access.observe(["grok", "grok+GROK_HOME"])["providers"]
+                usual, own = (IN, OUT) if first == ".grok" else (OUT, IN)
+                self.assertEqual(said, {"grok": told("grok", usual), "grok+GROK_HOME": told("grok", own)})
+
     def test_missing_and_unverified_providers_never_start_a_prompt(self):
         with patch.object(access, "run") as run:
             tools = [*access.COMMANDS, "gemini", "goose", "cursor-agent"]
@@ -571,6 +592,8 @@ class Readiness(unittest.TestCase):
             with patch.object(access, "WINDOWS", windows), patch.object(access, "SEARCH", (self.root, later)):
                 fallback = self.stub("antigravity")
                 agy = self.stub("later/agy")
+                if windows:
+                    (self.root / "antigravity.cmd").touch()
                 self.assertEqual(access.executable("agy"), agy)
                 if windows:
                     (self.root / "agy.cmd").touch()

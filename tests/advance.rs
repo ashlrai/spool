@@ -175,7 +175,7 @@ fn a_regression_cannot_earn_a_verified_receipt() {
 }
 
 #[test]
-fn a_failed_candidate_stops_before_unneeded_checks() {
+fn a_plan_runs_only_the_checks_that_its_job_did_not_run() {
     // Four checks that log their names; each passes while its flag exists.
     let checks = |d: &Example| {
         let log = d.root().join("checks");
@@ -207,45 +207,8 @@ fn a_failed_candidate_stops_before_unneeded_checks() {
     };
     let flag = |d: &Example, name: &str| fs::write(d.root().join(name), "1").unwrap();
     let ran = |d: &Example| fs::read_to_string(d.root().join("checks")).unwrap();
-    let failed = |d: &Example| {
-        let out = d
-            .cmd(&["advance", "plan.json", "--id", "fix"])
-            .output()
-            .unwrap();
-        assert_eq!(out.status.code(), Some(2), "{out:?}");
-        assert!(out.stdout.is_empty());
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            stderr.contains("candidate failed its target or regressed a passing check"),
-            "{stderr}"
-        );
-    };
 
-    // The candidate fails its own target, so nothing else has to run.
-    let d = Example::new();
-    checks(&d);
-    flag(&d, "first");
-    d.advance();
-    flag(&d, "second");
-    d.drain();
-    fs::remove_file(d.root().join("second")).unwrap();
-    fs::write(d.root().join("checks"), "").unwrap();
-    failed(&d);
-    assert_eq!(ran(&d), "second\n");
-
-    // The target passes but a previously passing check regresses.
-    let d = Example::new();
-    checks(&d);
-    flag(&d, "first");
-    d.advance();
-    flag(&d, "second");
-    d.drain();
-    fs::remove_file(d.root().join("first")).unwrap();
-    fs::write(d.root().join("checks"), "").unwrap();
-    failed(&d);
-    assert_eq!(ran(&d), "second\nfirst\n");
-
-    // A candidate that lands still runs and records every check.
+    // Its job has just run its own check and, as a guard, the one that passed before.
     let d = Example::new();
     checks(&d);
     flag(&d, "first");
@@ -258,9 +221,18 @@ fn a_failed_candidate_stops_before_unneeded_checks() {
     let result = d.advance();
     assert_eq!(result["status"], "verified", "{result}");
     assert_eq!(result["passed"], 4);
-    assert_eq!(ran(&d), "second\nfirst\nthird\nfourth\n");
+    assert_eq!(ran(&d), "third\nfourth\n");
     let history = d.get(".spool/queue/plans/fix.json");
     assert_eq!(history["promotions"][0]["passing"], json!([0, 1, 2, 3]));
+
+    // What no longer passes since, for a reason outside of the files, gives no patch. All of
+    // them run again for that.
+    for name in ["second", "first", "fourth"] {
+        fs::remove_file(d.root().join(name)).unwrap();
+        d.error(true);
+        flag(&d, name);
+    }
+    assert!(d.patch().contains("+    return sum(costs) <= limit"));
 }
 
 #[test]

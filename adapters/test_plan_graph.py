@@ -313,13 +313,78 @@ class Steps(Case):
         (self.root / "runs/big/base/parse.py").write_text("parse = 9\n")
         self.refused("base", "another --id", call=self.submit)
 
-    def test_a_plan_cannot_change_while_it_runs(self):
+    def test_what_has_begun_stays_as_it_was(self):
         self.submit()
         self.plan([PARSER, {**PRINTER, "goal": "Something else."}, PLAN[2]])
-        self.refused("changed since this run began", call=self.submit)
+        self.refused("printer has begun", "another name", call=self.submit)
+        self.plan([PARSER, last(["parser"])])
+        self.refused("printer has begun", "stay in the plan", call=self.submit)
+        early = job("early", ["show.py"], files=["show.py"])
+        self.plan([PARSER, early, {**PRINTER, "after": ["early"]}, last(["parser", "printer"])])
+        self.refused("printer has begun without", call=self.submit)
         self.plan(PLAN)
+        self.limits(LIMITS, files=["parse.py", "show.py"])
+        self.refused("the files of the limits changed", call=self.submit)
+        self.limits(LIMITS, checks={**LIMITS["checks"], "small": ["false"]})
+        self.refused("has begun", call=self.submit)
         self.limits(LIMITS, budget=11)
-        self.refused("changed since this run began", call=self.submit)
+        self.assertEqual(self.submit()["budget"]["allowed"], 11)
+
+    def test_what_has_not_begun_can_come_change_and_go(self):
+        self.plan([PARSER, PRINTER, job("extra", ["parse.py"], ["parser"]),
+                   last(["extra", "printer"])])
+        self.submit()
+        self.end("parser", "verified", {"parse.py": "parse = 2\n"})
+        # `extra` goes, `docs` comes, and the last one hears something else.
+        docs = job("docs", ["show.py"], ["parser", "printer"])
+        self.plan([PARSER, PRINTER, docs, last(["docs"], goal="Write it down.")])
+        self.assertEqual(self.submit()["added"], [])
+        self.end("printer", "verified", {"show.py": "show = 2\n"})
+        self.assertEqual(self.submit()["added"], ["big-docs"])
+        self.end("docs", "verified", {"show.py": "show = 3\n"})
+        self.assertEqual(self.submit()["added"], ["big-together"])
+        mission = json.loads(self.files("jobs", "together")["mission.json"])
+        self.assertEqual(mission["goal"], "Write it down.")
+        self.end("together", "verified")
+        self.assertEqual(self.submit()["status"], "verified")
+        self.assertEqual(self.files("result")["show.py"], "show = 3\n")
+        # Nobody may slip one in before a job that has done without it.
+        late = job("late", ["parse.py"], ["docs"])
+        self.plan([PARSER, PRINTER, docs, late, last(["docs", "late"], goal="Write it down.")])
+        self.refused("together has begun without", call=self.submit)
+
+    def revise(self, name, new, status, edits=None):
+        rows = self.queue()
+        first = rows[name]
+        rows[new] = {**first, "id": new, "revises": name, "status": status, "edits": edits or {},
+                     "units": 1}
+        (self.root / "queue.json").write_text(json.dumps(rows))
+
+    def test_a_failed_job_that_was_sent_back_counts_once_it_passes(self):
+        self.submit()
+        self.end("parser", "failed")
+        self.end("printer", "verified", {"show.py": "show = 2\n"})
+        self.assertEqual(self.submit()["status"], "stopped")
+        self.revise("big-parser", "again", "failed")
+        self.assertEqual(self.submit()["status"], "stopped")
+        self.revise("big-parser", "more", "running")
+        said = self.submit()
+        self.assertEqual((said["status"], said["jobs"][0]["job"]), ("running", "more"))
+        self.revise("big-parser", "more", "verified", {"parse.py": "parse = 2\n"})
+        self.assertEqual(self.submit()["added"], ["big-together"])
+        self.assertEqual(self.queue()["big-together"]["files"]["parse.py"], "parse = 2\n")
+        # What the tries before it cost counts too.
+        self.assertEqual(self.submit()["budget"]["spent"], 4)
+
+    def test_a_failed_job_can_leave_the_plan(self):
+        self.submit()
+        self.end("parser", "failed")
+        self.end("printer", "verified")
+        other = job("other", ["parse.py"])
+        self.plan([other, PRINTER, last(["other", "printer"])])
+        self.assertEqual(self.submit()["added"], ["big-other"])
+        self.end("other", "verified", {"parse.py": "parse = 4\n"})
+        self.assertEqual(self.submit()["added"], ["big-together"])
 
     def test_the_folder_for_the_files_is_outside_the_project(self):
         for out in (self.project, self.project / "runs"):

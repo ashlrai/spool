@@ -1248,7 +1248,7 @@ pub(crate) fn by_itself(pool: &Pool, state: &Path, path: &Path) -> Result<()> {
         let mut run = answer.run.clone();
         if entry.kind == PAGE {
             // That is no failed try. It just waits.
-            if !crate::browser::access::behind() {
+            if crate::hands::may_use_apps().is_err() || !crate::browser::access::behind() {
                 continue;
             }
             run = words(&["offers", "--refresh", "--behind"]);
