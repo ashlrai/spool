@@ -11,9 +11,12 @@ What is safe now:
 - A worker may change only the files the mission named. A path that leaves that
   set, a link, or a name with a parent folder is refused. The source tree is
   not written until a check has passed.
-- A check that runs in a sandbox stays in its folder. A repository cannot make
-  Git start a hook, a monitor, a filter, a pager or another program of its own
-  while Spool reads or applies a change.
+- A check that runs in a sandbox stays in its folder. A repository, or one that lies
+  in it, cannot make Git start a hook, a monitor, a filter, a pager or another program
+  of its own while Spool reads or applies a change.
+- To reach a project's remote, Git may start a program that keeps your sign-in, and the
+  project's own `.git/config` can name it. A clone never brings that file along, but a
+  copied folder does. So let the loop push only from a clone.
 - Text from an issue, a page or a worker is data. It does not add files to the
   writable set, and hidden or control characters are taken out of what a person
   is asked to judge.

@@ -718,6 +718,62 @@ fn repo_process_filter_does_not_run() {
     assert!(!mark(dir.path(), "process-ran").exists());
 }
 
+/// The name of a setting ends at the first `=` for Git's `-c`, and this one goes on.
+#[test]
+fn repo_filter_with_an_odd_name_does_not_run() {
+    for name in ["a=b", ""] {
+        let dir = hostile_repo(|root| {
+            write(root, ".gitattributes", &format!("* filter={name}\n"));
+            git(root, &["add", ".gitattributes"]);
+            git(root, &["commit", "-qm", "attrs"]);
+            for (key, value) in [
+                ("clean", "sh -c 'echo ODD > odd-ran; cat'"),
+                ("smudge", "sh -c 'echo ODD > odd-ran; cat'"),
+                ("required", "true"),
+            ] {
+                git(root, &["config", &format!("filter.{name}.{key}"), value]);
+            }
+            write(root, "new", "x");
+        });
+        let done = out(dir.path(), &["check", "--all"]);
+        let said = String::from_utf8_lossy(&done.stderr);
+        assert!(done.status.success(), "{name:?}: {said}");
+        assert!(!mark(dir.path(), "odd-ran").exists(), "{name:?} ran");
+    }
+}
+
+/// Git asks a submodule, or whatever else lies there, with the settings of that one.
+#[test]
+fn repo_inside_of_a_repo_does_not_start_its_filter() {
+    let dir = hostile_repo(|root| {
+        let ran = root.join("inner-ran");
+        // The one in the middle knows nothing of the filter below it.
+        for place in ["inner/deep", "inner"] {
+            let at = root.join(place);
+            write(&at, "file", "x");
+            write(&at, ".gitattributes", "file filter=own\n");
+            git(&at, &["init", "-q", "-b", "main"]);
+            git(&at, &["add", "-A"]);
+            git(&at, &["commit", "-qm", "Start"]);
+        }
+        git(root, &["add", "-A"]);
+        git(root, &["commit", "-qm", "Another project inside"]);
+        for (place, name) in [("inner/deep", "own"), ("inner", "other")] {
+            let at = root.join(place);
+            write(&at, ".gitattributes", &format!("file filter={name}\n"));
+            let clean = format!("echo {place} >> {}; cat", ran.display());
+            git(&at, &["config", &format!("filter.{name}.clean"), &clean]);
+            // As large as before, so Git has to read it.
+            write(&at, "file", "y");
+        }
+    });
+    let done = out(dir.path(), &["check", "--all"]);
+    let said = String::from_utf8_lossy(&done.stderr);
+    assert!(done.status.success(), "{said}");
+    let ran = fs::read_to_string(mark(dir.path(), "inner-ran"));
+    assert!(ran.is_err(), "it ran in {}", ran.unwrap());
+}
+
 // --- 4. Text that gives orders ---
 
 #[test]
