@@ -187,7 +187,7 @@ function inventory(rows) {
 // The limits count without it.
 async function aliases(stream) {
   try {
-    return inventory(await stream.supportedModels());
+    return await stream.supportedModels();
   } catch {
     return undefined;
   }
@@ -349,8 +349,14 @@ export async function collect(query, options, config) {
       if (report == null) throw told(NO_PLAN);
       check(typeof report === "object" && !Array.isArray(report));
       const sample = observation(report, options, observed);
-      const models = names && (await Promise.race([names, undefined]));
-      return models ? { ...sample, models: { claude: models } } : sample;
+      // Only scan a list that is ready to go with a good reading.
+      const rows = names && (await Promise.race([names, undefined]));
+      if (!rows) return sample;
+      try {
+        return { ...sample, models: { claude: inventory(rows) } };
+      } catch {
+        return sample;
+      }
     }
     const step = answered ? "finished" : "answered";
     throw late(`Claude Code closed the connection before it ${step} /usage. ` + RETRY);

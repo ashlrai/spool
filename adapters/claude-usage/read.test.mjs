@@ -638,14 +638,23 @@ test("a model that offers xhigh effort keeps the model list", async () => {
 });
 
 test("a slow model inventory never holds back the reading", async () => {
-  const rows = [{ value: "opus", resolvedModel: "claude-opus-5-6" }];
-  const query = (spec) => {
-    const stream = mock([builtin], events(), {}, rows)(spec);
-    stream.supportedModels = () =>
-      new Promise((done) => setTimeout(() => done(rows), 20));
-    return stream;
-  };
-  const sample = await collect(query, { names: true }, {});
+  let finish;
+  const pending = new Promise((done) => {
+    finish = done;
+  });
+  const state = {};
+  const sample = await collect(mock([builtin], events(), state, pending), { names: true }, {});
+  assert.deepEqual(state, { models: true, sent: "/usage", closed: true });
+  let reads = 0;
+  const rows = Array.from({ length: 256 }, (_, i) => ({
+    get value() {
+      reads++;
+      return `claude-sonnet-${i}`;
+    },
+  }));
+  finish(rows);
+  await new Promise(setImmediate);
+  assert.equal(reads, 0);
   assert.equal(sample.windows["claude-week"].remaining_bps, 3998);
   assert.ok(!("models" in sample));
 });
@@ -715,7 +724,16 @@ test("a full model list is read in one pass instead of rescanning for every mode
       supportedEffortLevels: ["low", "high"],
     };
   });
-  const sample = await collect(mock([builtin], events(), {}, rows), { names: true }, {});
+  const options = { names: true };
+  const data = events();
+  data[1].usage_report.rate_limits.extra_usage.is_enabled = true;
+  await assert.rejects(
+    collect(mock([builtin], data, {}, rows), options, {}),
+    /extra usage is switched on/,
+  );
+  assert.equal(reads, 0);
+
+  const sample = await collect(mock([builtin], events(), {}, rows), options, {});
   assert.equal(reads, rows.length);
   assert.equal(Object.keys(sample.models.claude).length, 255);
   assert.deepEqual(sample.models.claude.opus, {
