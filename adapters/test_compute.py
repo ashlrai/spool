@@ -1936,6 +1936,11 @@ class ComputeTests(unittest.TestCase):
                 self.assertIsNone(m.linux_cpu(f"cpu {counter} 0 0 0"))
             number.assert_not_called()
 
+    def test_linux_cpu_rejects_non_decimal_digits_before_conversion(self):
+        with patch.object(m, "int", wraps=int, create=True) as number:
+            self.assertIsNone(m.linux_cpu("cpu ² 0 0 0"))
+        number.assert_not_called()
+
     def test_linux_cpu_rejects_oversized_counters_before_conversion(self):
         counter = "9" * 4301
         with patch.object(m, "int", wraps=int, create=True) as number:
