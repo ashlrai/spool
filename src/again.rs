@@ -3,16 +3,18 @@
 //! note says how it was started. At its proper end it takes that away. One in a
 //! terminal leaves no note: somebody sees its end there, or ended it.
 use crate::{
+    leftover,
     queue::{Queue, improve},
     service,
-    spec::{Map, read},
-    still::{ENDED, Event, known},
+    spec::{Map, Pool, read},
+    still::{ENDED, Event, KEYS, known},
     store::{now, save},
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeSet,
     env,
     fs::{self, File},
     io::{self, IsTerminal, Write},
@@ -83,7 +85,14 @@ struct Run {
     /// How often it was started again since it last ran for long, and when.
     tries: usize,
     tried: u64,
+    /// The variables of the pool that were set where it began. Only their names.
+    keys: Vec<String>,
+    /// Those of them that are missing since it was started again from somewhere else.
+    lost: Vec<String>,
 }
+
+/// Set for one that Spool started again by itself.
+const AGAIN: &str = "SPOOL_STARTED_AGAIN";
 
 fn folder(state: &Path) -> PathBuf {
     state.join("again")
@@ -106,17 +115,48 @@ pub(crate) fn at_work(state: &Path) -> Option<PathBuf> {
     Some(runs(state, SHIFT).then(run)??.program)
 }
 
+/// Whether somebody sees its end, or ends it with Ctrl-C. That reaches all that is in front
+/// in the terminal, also when `tee` or a file gets the words.
+fn watched() -> bool {
+    #[cfg(unix)]
+    let front = File::open("/dev/tty").is_ok_and(|terminal| {
+        let terminal = std::os::fd::AsRawFd::as_raw_fd(&terminal);
+        // SAFETY: both only read which group is in front, and which one is ours.
+        unsafe { libc::tcgetpgrp(terminal) == libc::getpgrp() }
+    });
+    #[cfg(not(unix))]
+    let front = io::stdin().is_terminal();
+    front || io::stderr().is_terminal()
+}
+
 /// Say that this process has to go on for so many seconds. It has its lock by now.
 /// The work matters more than this note, so a failure stops nothing.
-pub(crate) fn begin(state: &Path, name: &str, seconds: u64, most: Option<u64>, stops: u64) {
-    if seconds == 0 || io::stderr().is_terminal() {
+pub(crate) fn begin(
+    (state, pool): (&Path, &Pool),
+    name: &str,
+    seconds: u64,
+    most: Option<u64>,
+    stops: u64,
+) {
+    if seconds == 0 || watched() {
         return;
     }
     let path = note(state, name);
     let last = read::<Run>(&path).unwrap_or_default();
     let run = Run::typed().map(|run| {
+        // What a terminal knew is gone with it, so the note remembers what that was.
+        let mut lost = match env::var_os(AGAIN) {
+            Some(_) => last.keys.clone(),
+            None => vec![],
+        };
+        lost.retain(|name| !crate::vault::has(name));
+        let named = pool.resources.values().filter(|worker| !worker.disabled);
+        let set = named.flat_map(|worker| &worker.env);
+        let set = set.filter(|name| crate::providers::present(name));
+        let keys: BTreeSet<_> = set.chain(&lost).cloned().collect();
         if last.kept && run.kept && last.stops == stops && last.program != run.program {
-            let _ = improve::newest::fell(state, name == SHIFT, &last.program);
+            let ended = last.end(&path);
+            let _ = improve::newest::fell(state, name == SHIFT, &last.program, ended);
         }
         Run {
             ends: now() + seconds,
@@ -124,6 +164,8 @@ pub(crate) fn begin(state: &Path, name: &str, seconds: u64, most: Option<u64>, s
             stops,
             tries: last.tries,
             tried: last.tried,
+            keys: keys.into_iter().collect(),
+            lost,
             ..run
         }
     });
@@ -163,6 +205,30 @@ pub(crate) fn leave() {
     }
 }
 
+/// Somebody ended what `spool service` kept going, all of it or these commands. One of them
+/// can have fallen a moment ago, and the other half would start it again.
+pub(crate) fn stopped(state: &Path, commands: Option<&[Vec<String>]>) {
+    let files = fs::read_dir(folder(state)).into_iter().flatten().flatten();
+    for path in files.map(|file| file.path()) {
+        let name = path.file_name().and_then(|name| name.to_str());
+        let name = name.and_then(|name| name.strip_suffix(".json"));
+        let (Some(name), Ok(mut run)) = (name, read::<Run>(&path)) else {
+            continue;
+        };
+        let one = |args: &Vec<String>| run.args.ends_with(args);
+        if !run.kept || !commands.is_none_or(|all| all.iter().any(one)) {
+            continue;
+        }
+        if runs(state, name) {
+            // It still finishes what it began, and does not come back.
+            run.ends = 0;
+            let _ = save(&path, &run);
+        } else {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
 /// This process ends now, as it should or with an error.
 pub(crate) fn end<T>(result: &Result<T>) {
     match (result, own()) {
@@ -192,7 +258,7 @@ impl Run {
         let kept = args.iter().any(|arg| arg == "--kept");
         args.retain(|arg| !["--kept", "--background", "--wait"].contains(&arg.as_str()));
         Ok(Self {
-            program: crate::upkeep::program()?,
+            program: crate::upkeep::lasting(crate::upkeep::program()?),
             args: service::without_time(args),
             folder: env::current_dir()?,
             path: env::var("PATH").ok(),
@@ -200,6 +266,13 @@ impl Run {
             kept,
             ..Self::default()
         })
+    }
+
+    /// When it ended, or the last time that it was seen, if it left no word.
+    fn end(&self, note: &Path) -> Option<u64> {
+        let last = || note.metadata().and_then(|note| note.modified()).ok();
+        let last = || Some(last()?.duration_since(UNIX_EPOCH).ok()?.as_secs());
+        self.ended.or_else(last)
     }
 
     /// How often it was started again in vain. One that ran for long has a new start.
@@ -219,13 +292,18 @@ impl Run {
 
     /// Start it on its own, so whatever happens to this process does not reach it.
     /// Returns once it works or had little to do, and says why if it does not.
-    fn start(&self, state: &Path, name: &str, seconds: u64) -> Result<Child> {
+    fn start(&self, state: &Path, name: &str, seconds: u64, again: bool) -> Result<Child> {
         ensure!(!runs(state, name), "it is already running");
         fs::create_dir_all(folder(state))?;
         let file = |end: &str| File::create(folder(state).join(name.to_owned() + end));
         let mut command = service::apart(&self.program);
         // The last one of each counts.
         command.args(&self.args);
+        if again {
+            // Somebody can stop the queue before this one has its lock, and is told that
+            // nothing starts any more.
+            command.args(["--stops-before", &self.stops.to_string()]);
+        }
         command.args(["--for-seconds", &seconds.to_string()]);
         if let Some(most) = self.most {
             let left = most.saturating_sub(now());
@@ -235,7 +313,8 @@ impl Run {
             command.env("PATH", path);
         }
         command.current_dir(&self.folder).stdin(Stdio::null());
-        command.env_remove("SPOOL_FROM_APP");
+        command.env_remove("SPOOL_FROM_APP").env_remove(AGAIN);
+        command.envs(again.then_some((AGAIN, "1")));
         let mut child = command
             .stdout(file(".out")?)
             .stderr(file(".log")?)
@@ -265,7 +344,7 @@ fn last_words(state: &Path, name: &str) -> String {
 
 /// Start what was typed on its own. Whoever waits for it can end before it does.
 pub(crate) fn background(state: &Path, name: &str, seconds: u64, waits: bool) -> Result<Value> {
-    let mut child = Run::typed()?.start(state, name, seconds)?;
+    let mut child = Run::typed()?.start(state, name, seconds, false)?;
     if waits {
         ensure!(child.wait()?.success(), "{}", last_words(state, name));
         let said = fs::read(folder(state).join(name.to_owned() + ".out"))?;
@@ -288,17 +367,52 @@ fn gone(state: &Path) -> Map<Run> {
         if run.stops != stops || run.ends <= at || run.back > at || runs(state, name) {
             return None;
         }
-        let last = || path.metadata().and_then(|note| note.modified()).ok();
-        let last = || Some(last()?.duration_since(UNIX_EPOCH).ok()?.as_secs());
-        run.ended = run.ended.or_else(last);
+        run.ended = run.end(&path);
         Some((name.to_owned(), run))
     });
     gone.collect()
 }
 
+/// A clock that moved back leaves a try or an update pause in the future.
+fn clock(state: &Path) {
+    let stops = Queue::new(state).stop_generation().unwrap_or(0);
+    let at = now();
+    let files = fs::read_dir(folder(state)).into_iter().flatten().flatten();
+    for path in files.map(|file| file.path()) {
+        if path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix(".json"))
+            .is_none()
+        {
+            continue;
+        }
+        let Ok(mut run) = read::<Run>(&path) else {
+            continue;
+        };
+        // Somebody stopped it, or its time is up.
+        if run.stops != stops || run.ends <= at {
+            continue;
+        }
+        let mut saved = false;
+        if run.tried > at {
+            run.tried = at;
+            saved = true;
+        }
+        if run.back > at + PAUSE {
+            run.back = 0;
+            saved = true;
+        }
+        if saved {
+            let _ = save(&path, &run);
+        }
+    }
+}
+
 /// Every ten seconds, in a shift and in a loop.
 pub(crate) fn look(state: &Path) {
     alive();
+    clock(state);
     for (name, run) in gone(state) {
         if !kept(state, &run) && run.next() <= now() {
             let state = state.to_owned();
@@ -318,14 +432,19 @@ fn kept(state: &Path, run: &Run) -> bool {
 }
 
 fn again(state: &Path, name: &str, mut run: Run) -> Result<Child> {
-    if let Some(program) = improve::newest::fell(state, name == SHIFT, &run.program) {
+    let fell = improve::newest::fell(state, name == SHIFT, &run.program, run.ended);
+    if let Some(program) = fell {
         run.program = program;
+    }
+    // An update can have taken the folder of that version away.
+    if !run.program.exists() {
+        run.program = crate::upkeep::lasting(crate::upkeep::program()?);
     }
     run.tries = run.vain() + 1;
     run.tried = now();
     let seconds = run.ends.saturating_sub(now()).max(1);
     save(&note(state, name), &run)?;
-    let started = run.start(state, name, seconds);
+    let started = run.start(state, name, seconds, true);
     if let Err(error) = &started
         && !runs(state, name)
     {
@@ -352,19 +471,28 @@ fn keep(state: &Path, name: &str) {
     let _ = kept;
 }
 
-/// How often the shift or the loop had to be started again today.
+/// How often the shift or the loop had to be started again today, by the clock on the wall.
 pub(crate) fn today(state: &Path) -> u64 {
-    let start = now() / DAY * DAY;
     let raw = fs::read(folder(state).join(RESTARTS)).unwrap_or_default();
+    since_midnight(&raw, now(), leftover::wall)
+}
+
+fn since_midnight(raw: &[u8], at: u64, wall: fn(u64) -> u64) -> u64 {
     let today = raw.split(|byte| *byte == b'\n').filter(|line| {
         serde_json::from_slice::<Restart>(line).is_ok_and(|restart| {
-            restart.at >= start && ["shift", "loop"].contains(&restart.which.as_str())
+            wall(restart.at) / DAY >= wall(at) / DAY
+                && ["shift", "loop"].contains(&restart.which.as_str())
         })
     });
     today.count() as u64
 }
 
 /// Start all of it now, because somebody asked for that.
+/// Whether nothing ended without being told to.
+pub(crate) fn none(state: &Path) -> bool {
+    gone(state).is_empty()
+}
+
 pub(crate) fn all(state: &Path) -> Result<Value> {
     let gone = gone(state);
     for (name, run) in &gone {
@@ -411,5 +539,64 @@ pub(crate) fn events(state: &Path) -> Vec<Event> {
         }
         .said("Spool", run.error.as_deref())
     };
-    gone.iter().map(event).collect()
+    let gone = gone.iter().map(event);
+    gone.chain(without(state)).collect()
+}
+
+/// What goes on without a key that was set only where it began. One that the vault has by now
+/// reaches the next call.
+fn without(state: &Path) -> Vec<Event> {
+    let files = fs::read_dir(folder(state)).into_iter().flatten().flatten();
+    let notes = files.filter_map(|file| {
+        let path = file.path();
+        let name = path.file_name()?.to_str()?.strip_suffix(".json")?;
+        let mut run: Run = read(&path).ok()?;
+        run.lost
+            .retain(|name| !crate::vault::names().contains(name));
+        (!run.lost.is_empty() && runs(state, name)).then(|| (name == SHIFT, run))
+    });
+    let events = notes.flat_map(|(shift, run)| {
+        let which = if shift { "shift" } else { "loop" };
+        run.lost.into_iter().map(move |key| Event {
+            kind: KEYS.into(),
+            key: key.clone(),
+            since: run.began,
+            evidence: known([("which", json!(which))]),
+            ..Event::new(
+                "it was set only where it first began, and agents that need it fail",
+                &format!("Keep it with spool vault set {key}, or start it again where it is set."),
+            )
+        })
+    });
+    events.collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_restart_counts_on_its_day_by_the_clock_on_the_wall() {
+        const HOUR: u64 = 3600;
+        // Midnight in UTC is 7 PM five hours west of it, and 2 AM two hours east.
+        let midnight = 20_000 * DAY;
+        let west: fn(u64) -> u64 = |at| at - 5 * HOUR;
+        let east: fn(u64) -> u64 = |at| at + 2 * HOUR;
+        let count = |restart: u64, at, wall| {
+            let line = format!("{{\"at\":{restart},\"which\":\"shift\"}}\n");
+            since_midnight(line.as_bytes(), at, wall)
+        };
+        assert_eq!(
+            count(midnight - 600, midnight + 600, west),
+            1,
+            "one evening"
+        );
+        assert_eq!(count(midnight - 600, midnight + 6 * HOUR, west), 0);
+        assert_eq!(
+            count(midnight - 3 * HOUR, midnight - HOUR, east),
+            0,
+            "it was 11 PM"
+        );
+        assert_eq!(count(midnight - HOUR, midnight + HOUR, east), 1);
+    }
 }

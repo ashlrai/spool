@@ -496,6 +496,39 @@ fn a_full_banner_cannot_truncate_a_refused_answer() {
 }
 
 #[test]
+fn a_local_sleep_lock_that_never_answers_ends_with_the_shift() {
+    use std::os::unix::fs::PermissionsExt;
+    let shift = Shift::new();
+    let (inhibit, hangs) = (
+        shift.root().join("bin/systemd-inhibit"),
+        shift.root().join("hangs"),
+    );
+    let script = format!(
+        "#!/bin/sh\necho $$ > '{}'\nexec /bin/sleep 60\n",
+        hangs.display()
+    );
+    fs::write(&inhibit, script).unwrap();
+    fs::set_permissions(&inhibit, fs::Permissions::from_mode(0o700)).unwrap();
+    let work = shift.work(&["--live"]);
+    shift.file("started");
+    shift.until("its number", || {
+        fs::read_to_string(&hangs).is_ok_and(|text| text.ends_with('\n'))
+    });
+    shift.finish(work);
+    let id = fs::read_to_string(&hangs).unwrap();
+    let lives = || {
+        let out = Command::new("kill").args(["-0", id.trim()]).output();
+        out.unwrap().status.success()
+    };
+    let start = Instant::now();
+    // Whoever takes in its end can need a moment.
+    while lives() && start.elapsed() < Duration::from_secs(3) {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!lives(), "it still holds on");
+}
+
+#[test]
 fn a_lost_local_sleep_lock_is_not_reported_as_unreachable() {
     use std::os::unix::fs::PermissionsExt;
     let shift = Shift::new();

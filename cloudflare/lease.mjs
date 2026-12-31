@@ -1,11 +1,16 @@
 /** Lease rules shared by the Durable Object and the tests. Times are seconds. */
-export const BLIP = 15
 export const OFFLINE = 25
 
 const hosts = new Set(['laptop', 'standby'])
 
+/** `other` is when the one without the lease last spoke. `works` is whether the holder is meant to,
+ * and `other_works` the same of the other one. `computers` has the ID of the one in each role, and
+ * when it last spoke. */
 export function empty() {
-  return {epoch: 1, holder: 'laptop', last_beat: 0, checkpoint: false, started: []}
+  return {
+    epoch: 1, holder: 'laptop', last_beat: 0, checkpoint: false, started: [], other: 0, works: true, other_works: true,
+    computers: {},
+  }
 }
 
 function refuse(error, status = 409) {
@@ -17,34 +22,50 @@ function hostOk(host) {
 }
 
 export function apply(book, action, at) {
-  const next = {
-    epoch: book.epoch,
-    holder: book.holder,
-    last_beat: book.last_beat,
-    checkpoint: book.checkpoint,
-    started: [...book.started],
-  }
+  const next = {...empty(), ...book, started: [...book.started]}
   const quiet = Math.max(0, at - next.last_beat)
+  // Two computers in one role would do the same jobs. An older program does not say which one it is.
+  const id = hostOk(action.host) && typeof action.computer === 'string' ? action.computer.slice(0, 64) : null
+  const last = id ? next.computers[action.host] : null
+  const another = Boolean(last) && last.id !== id
+  if (another && at - last.at < OFFLINE) return refuse('another computer has this role')
   if (action.op === 'status') return {ok: true, status: 200, book: next}
   if (!hostOk(action.host) && action.op !== 'checkpoint') return refuse('host is laptop or standby', 400)
+
+  if (id && (action.op === 'beat' || action.op === 'claim')) {
+    next.computers = {...next.computers, [action.host]: {id, at}}
+    // It goes on from what the one before it left, and that one has to ask again.
+    if (another && next.holder === action.host) {
+      next.epoch += 1
+      next.started = []
+      next.checkpoint = false
+    }
+  }
 
   if (action.op === 'beat') {
     if (next.holder === action.host || next.last_beat === 0) {
       next.holder = action.host
       next.last_beat = at
+      next.works = action.works !== false
+    } else {
+      next.other = at
+      next.other_works = action.works !== false
     }
     return {ok: true, status: 200, book: next}
   }
 
+  // Whoever holds the lease says with this that it works again, and that its last word is out of date.
   if (action.op === 'claim') {
-    if (action.host !== 'standby') return refuse('only the standby claims a quiet lease')
-    if (quiet < OFFLINE || quiet < BLIP) return refuse('the holder is not offline')
-    if (next.holder !== 'standby') {
+    if (next.holder !== action.host) {
+      if (quiet < OFFLINE) return refuse('the holder is not offline')
+      if (action.host === 'standby' && !next.works) return refuse('somebody stopped the work on the laptop')
       next.epoch += 1
-      next.holder = 'standby'
-      next.checkpoint = false
+      next.holder = action.host
       next.started = []
+      next.other = 0
+      next.works = next.other_works = true
     }
+    next.checkpoint = false
     next.last_beat = at
     return {ok: true, status: 200, book: next}
   }
@@ -73,6 +94,8 @@ export function apply(book, action, at) {
     next.checkpoint = false
     next.started = []
     next.last_beat = at
+    next.other = at
+    next.works = next.other_works = true
     return {ok: true, status: 200, book: next}
   }
 

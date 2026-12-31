@@ -473,12 +473,13 @@ fn a_slow_source_is_asked_once_in_a_while_and_work_goes_on_without_it() {
         f.pool["windows"][id]["estimate"] = json!(true);
     }
     f.mode("busy");
-    // A reading that never came. Asking again soon says the same without a new try.
-    for _ in 0..2 {
+    // A reading that never came. Asking again soon says the same without a new try, and how
+    // to have one.
+    for again in ["", " (Its last answer. --collector provider asks again.)"] {
         let failed = f.cli(&["usage", "--refresh"], "", 1);
         assert_eq!(
             failed["failed"]["provider"],
-            "Signed out. Run provider login."
+            format!("Signed out. Run provider login.{again}")
         );
         assert_eq!(
             failed["windows"]["account"]["error"],
@@ -501,6 +502,159 @@ fn a_slow_source_is_asked_once_in_a_while_and_work_goes_on_without_it() {
         assert_eq!(read["windows"]["account"]["error"], Value::Null);
     }
     assert_eq!(polls(), "busy\nok\n");
+}
+
+#[test]
+fn the_doctor_gives_the_reason_of_a_source_that_was_not_read() {
+    let f = Fixture::new();
+    f.mode("signed-out");
+    f.cli(&["usage", "--refresh"], "", 1);
+    let why = "how much is left of account could not be read. Signed out. Run provider login.";
+    let seen = f.cli(&["doctor", "--all-in"], "", 0);
+    assert_eq!(seen["resources"]["remote"]["why"], why, "{seen}");
+    // Once it was read, that is no reason any more.
+    f.mode("ok");
+    f.cli(&["usage", "--refresh"], "", 0);
+    let seen = f.cli(&["doctor", "--all-in"], "", 0);
+    assert_eq!(seen["resources"]["remote"]["why"], Value::Null, "{seen}");
+}
+
+#[test]
+fn a_slow_source_that_failed_is_asked_again_at_once_by_its_name() {
+    let mut f = Fixture::new();
+    f.pool["collectors"]["provider"]["every_seconds"] = json!(600);
+    let named = ["usage", "--refresh", "--collector", "provider"];
+    f.mode("signed-out");
+    f.cli(&["usage", "--refresh"], "", 1);
+    let failed = f.cli(&named, "", 1);
+    assert_eq!(
+        failed["failed"]["provider"],
+        "Signed out. Run provider login."
+    );
+    // They sign in, as it says.
+    f.mode("ok");
+    for _ in 0..2 {
+        let read = f.cli(&named, "", 0);
+        assert_eq!(read["windows"]["account"]["error"], Value::Null);
+        assert_eq!(read["windows"]["account"]["remaining"], 5);
+    }
+    // A reading does for its ten minutes, also by name. It takes such a source long to give one.
+    let polls = fs::read_to_string(f.dir.path().join("polls")).unwrap();
+    assert_eq!(polls, "signed-out\nsigned-out\nok\n");
+}
+
+#[test]
+fn a_source_that_is_asked_less_often_than_its_readings_count_is_named() {
+    let mut f = Fixture::new();
+    f.pool["collectors"]["provider"]["every_seconds"] = json!(300);
+    f.pool["windows"]["day"]["max_age_seconds"] = json!(900);
+    let says = "Source provider is asked every 300 seconds, but its readings of account count for 300. \
+                Then its account gets no work until the next one. In the pool file, write \
+                \"every_seconds\": 150 for provider, or give it a new window with \"max_age_seconds\": 900.";
+    // It works as before, and says so where a person looks.
+    let read = f.cli(&["usage", "--refresh"], "", 0);
+    assert_eq!(read["windows"]["account"]["remaining"], 5);
+    assert_eq!(read["slow_sources"], json!([says]));
+    assert_eq!(f.cli(&["doctor"], "", 0)["slow_sources"], json!([says]));
+    let table = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(f.dir.path())
+        .args(["usage", "--table"])
+        .output()
+        .unwrap();
+    let table = String::from_utf8(table.stdout).unwrap();
+    assert!(table.contains(&format!("\n{says}\n")), "{table}");
+
+    // What it says to write helps. So does a limit with which work goes on meanwhile.
+    f.pool["collectors"]["provider"]["every_seconds"] = json!(150);
+    assert_eq!(f.usage()["slow_sources"], Value::Null);
+    f.pool["collectors"]["provider"]["every_seconds"] = json!(600);
+    assert!(f.usage()["slow_sources"].is_array());
+    f.pool["windows"]["account"]["estimate"] = json!(true);
+    assert_eq!(f.usage()["slow_sources"], Value::Null);
+}
+
+/// The page says how to read a plan on its own screen, with the source and its window.
+#[test]
+fn the_screen_in_the_docs_is_read_before_its_last_reading_is_too_old() {
+    let page = include_str!("../docs/usage.md");
+    let part = page.split("\n## Grok and Devin Max\n").nth(1).unwrap();
+    let part = part.split("\n## ").next().unwrap();
+    let example = part.split("```json\n").nth(1).expect("an example");
+    let example: Value = serde_json::from_str(example.split("```").next().unwrap()).unwrap();
+
+    let mut f = Fixture::new();
+    f.pool["groups"]["grok"] =
+        json!({"billing":"subscription","slots":1,"limit":10,"windows":["grok-week"]});
+    f.pool["resources"]["grok"] = f.pool["resources"]["local"].clone();
+    f.pool["resources"]["grok"]["group"] = json!("grok");
+    for part in ["windows", "collectors"] {
+        let more = example[part].as_object().unwrap().clone();
+        f.pool[part].as_object_mut().unwrap().extend(more);
+    }
+    f.pool["groups"]["grok"]["windows"] = example["groups"]["grok"]["windows"].clone();
+    let read = f.usage();
+    assert_eq!(read["slow_sources"], Value::Null, "{read}");
+    let id = example["groups"]["grok"]["windows"][0].as_str().unwrap();
+    assert_eq!(read["windows"][id]["reads"], true, "{read}");
+    assert!(example["collectors"]["grok"]["every_seconds"].is_u64());
+}
+
+/// A clock can be wrong for a moment, for example until a computer that has just started
+/// hears the right time.
+#[test]
+fn a_failure_that_was_noted_for_tomorrow_closes_nothing_today() {
+    let mut f = Fixture::new();
+    f.pool["collectors"]["provider"]["every_seconds"] = json!(600);
+    let path = f.dir.path().join(".spool/capacity.json");
+    let tomorrow = || {
+        let mut ledger: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        for id in ["account", "day"] {
+            let at = &mut ledger["failures"][id]["at"];
+            *at = json!(at.as_u64().unwrap() + 86400);
+        }
+        let at = &mut ledger["asked"]["provider"][0];
+        *at = json!(at.as_u64().unwrap() + 86400);
+        fs::write(&path, ledger.to_string()).unwrap();
+    };
+    let open = |usage: Value| {
+        for id in ["account", "day"] {
+            assert_eq!(usage["windows"][id]["error"], Value::Null, "{usage}");
+        }
+    };
+    // The source is asked again, and its answer counts.
+    f.mode("offline");
+    f.cli(&["usage", "--refresh"], "", 1);
+    tomorrow();
+    f.mode("ok");
+    open(f.cli(&["usage", "--refresh"], "", 0));
+
+    // The same for a reading that somebody brings.
+    let failed = json!({"version":1,"observed_at":now(),"windows":["account","day"]});
+    f.cli(UNAVAILABLE, &failed.to_string(), 0);
+    tomorrow();
+    f.sample["observed_at"] = json!(now());
+    f.cli(&["observe"], &f.sample.to_string(), 0);
+    open(f.usage());
+}
+
+#[test]
+fn a_reading_with_a_number_in_another_form_names_it() {
+    let f = Fixture::new();
+    f.usage(); // Writes pool.json.
+    for (field, value, why) in [
+        ("remaining_bps", json!(50.5), "remaining_bps must be"),
+        ("remaining_bps", json!("PRIVATE_"), "remaining_bps must be"),
+        ("remaining_bps", json!(70_000), "remaining_bps must be"),
+        ("reset_at", json!("PRIVATE_"), "reset_at and observed_at"),
+    ] {
+        let mut sample = f.sample.clone();
+        sample["windows"]["day"][field] = value;
+        fs::write(f.dir.path().join("sample"), sample.to_string()).unwrap();
+        let said = f.cli(&["usage", "--refresh"], "", 1);
+        let said = said["failed"]["provider"].as_str().unwrap();
+        assert!(said.starts_with("invalid observation: "), "{said}");
+        assert!(said.contains(why), "{said}");
+    }
 }
 
 #[test]

@@ -1,11 +1,11 @@
 import type { Page } from '@playwright/test'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { expect, home, soon } from './app'
+import { expect, home, soon, visit } from './app'
 import { calm, demo } from './demo'
-import { answer, createFleet, nativeBridge, test } from './native'
+import { answer, createFleet, engine, nativeBridge, neighbour, test } from './native'
 import { ask, hopeless, hour, kinds, minute, now, older, several } from './waiting'
-import type { Account, Entry, Inbox, Job, Snapshot } from '../src/types'
+import type { Account, Entry, Inbox, Job, Snapshot, Workspace } from '../src/types'
 
 type Native=ReturnType<typeof nativeBridge>
 async function shots(page:Page,name:string){
@@ -34,6 +34,20 @@ async function show(page:Page,native:Native,entries:Entry[],more?:Partial<Inbox>
   await native.load(page,async(request,said)=>request.op==='snapshot'?{...busy(said as Snapshot,list.entries,list.more),...list.accounts&&{accounts:list.accounts}}:said)
   await expect(home(page)).toBeVisible()
   return list
+}
+
+/** Lets it be so many seconds later for what the app of this factory knows. */
+function later(root:string,seconds:number){
+  const book=join(root,'.spool','inbox.json'),data=JSON.parse(readFileSync(book,'utf8')),app=data.tell.places.app
+  app.last=Math.max(0,app.last-seconds)
+  for(const known of Object.values<number[]>(app.known))known[0]-=seconds
+  writeFileSync(book,JSON.stringify(data))
+}
+/** The one look of the app for its notification, and what is on the screen then. No page asks anything here. */
+async function noticed(native:Native,app=native){
+  await app.invoke({token:'',request:{op:'notify'} as never})
+  const shown=join(native.root,'macos','shown')
+  return existsSync(shown)?JSON.parse(readFileSync(shown,'utf8')):undefined
 }
 
 const main=(page:Page)=>page.getByRole('main')
@@ -148,6 +162,17 @@ test('one answer settles all of a kind, and what is left to Spool can be taken b
   await soon(page,expect=>expect(rows(page)).toHaveText([/^No agent could finish “Fourth”\. Try again\?/]))
 })
 
+test('two steps of the leader that say something else are two questions, and their words stay as they are',async({page,native})=>{
+  const begins='Keep the names that claude gave them and…'
+  const step=(id:string,end:string):Entry=>({id:'step-'+id,kind:'step',from:'leader',job:'shorter-names',ask:'Tell shorter-names: “'+begins+'”?',why:'It helps. All of it: “'+begins.slice(0,-1)+end+'”',waiting:0,since:now-minute,
+    nothing:'If you do nothing, the offer ends after a day.',answers:[{id:'yes',label:'Do it',then:'Spool does it at once.',away:true},{id:'go',label:'No',then:'Nothing changes.',away:true}]})
+  await show(page,native,[step('1',' write them down.'),step('2',' drop the rest.')])
+  await expect(title(page)).toHaveText('Tell shorter-names: “'+begins+'”?')
+  await expect(main(page)).toContainText('write them down.')
+  await expect(rows(page)).toHaveCount(1)
+  await expect(button(page,'“Do it” for all 2')).toHaveCount(0)
+})
+
 test('an answer that takes a while says so, and then whether it helped',async({page,native})=>{
   await page.clock.install()
   const list=await show(page,native,several.slice(0,1)),signIn=several[0]
@@ -170,6 +195,28 @@ test('an answer that takes a while says so, and then whether it helped',async({p
   await answer(page,'answer','somebody does this already',true)
   await button(page,'Do without it').click()
   await expect(page.getByRole('alert')).toHaveText('That did not work: somebody does this already')
+})
+
+test('words that are still on their way stay until they have arrived',async({page,native})=>{
+  await page.clock.install()
+  const question:Entry={id:'question-1',kind:'question',from:'claude',ask:'What now?',why:'An agent waits for it.',waiting:0,answers:[{id:'yourself',label:'You decide',away:true}],text:{label:'Answer'}}
+  const list=await show(page,native,[question]),box=main(page).getByRole('textbox',{name:'Answer'}),words='Everything that I typed'
+  await answer(page,'answer',{version:1,answered:[],pending:true})
+  await box.fill(words)
+  list.entries=[{...question,doing:{says:'Your answer is on its way.',since:now}}]
+  await box.press('Enter')
+  await expect(page.getByRole('status').getByText('Your answer is on its way.')).toBeVisible()
+  await expect(button(page,'Send')).toHaveCount(0)
+  list.entries=[{...question,failed:'No space left on device'}]
+  await soon(page,expect=>expect(page.getByRole('alert')).toHaveText('That did not work: No space left on device'))
+  await expect(box).toHaveValue(words)
+  // The second try arrives.
+  await box.press('Enter')
+  list.entries=[]
+  await soon(page,expect=>expect(main(page).getByText('Nothing needs you.')).toBeVisible())
+  list.entries=[question]
+  await soon(page,expect=>expect(title(page)).toHaveText('What now?'))
+  await expect(box).toHaveValue('')
 })
 
 test('what only a person can do is one press away and waits until it is done',async({page,native})=>{
@@ -209,6 +256,12 @@ test('what only a person can do is one press away and waits until it is done',as
   await shots(page,'page')
   await button(page,'See what it needs').click()
   await expect(title(page)).toHaveText('Usage')
+  await place(page,'Home').click()
+  list.entries=[...several,{id:'slow-main-github',kind:'slow',ask:'Look at what keeps your changes waiting.',why:'Checks on GitHub took most of the time.',waiting:0,
+    answers:[{id:'open',label:'See the numbers',open:'analytics',away:false},{id:'go',label:'Leave it',away:true}]}]
+  await pick('Look at what keeps your changes waiting.')
+  await button(page,'See the numbers').click()
+  await expect(title(page)).toHaveText('Analytics')
   await place(page,'Home').click()
   await pick('No agent could finish “Dark colors”. Try again?')
   await expect(button(page,'See what happened')).toBeVisible()
@@ -342,21 +395,13 @@ test('the question is the largest thing on the page, and only its answers look l
 
 test('a person who looks elsewhere is told once, for all of it, and only after they turned it on',async({page,native})=>{
   createFleet(native.root)
-  const {token}=await native.trust(true),mac=join(native.root,'macos'),book=join(native.root,'.spool','inbox.json')
+  const {token}=await native.trust(true),mac=join(native.root,'macos')
   const says=(state:string)=>writeFileSync(join(mac,'state'),state)
   mkdirSync(mac);says('unsigned')
   // The app looks every few seconds. What it shows then is in this file.
   const shown=async(app=native,pass=token)=>{
     await app.invoke({token:pass,request:{op:'snapshot',refresh:false}})
-    await app.invoke({token:'',request:{op:'notify'} as never})
-    return existsSync(join(mac,'shown'))?JSON.parse(readFileSync(join(mac,'shown'),'utf8')):undefined
-  }
-  /** Lets it be so many seconds later for what the app knows. */
-  const later=(seconds:number)=>{
-    const data=JSON.parse(readFileSync(book,'utf8')),app=data.tell.places.app
-    app.last=Math.max(0,app.last-seconds)
-    for(const known of Object.values<number[]>(app.known))known[0]-=seconds
-    writeFileSync(book,JSON.stringify(data))
+    return noticed(native,app)
   }
   // The answer to the first hours stays on its way while the person already types others.
   let first=()=>{}
@@ -395,7 +440,7 @@ test('a person who looks elsewhere is told once, for all of it, and only after t
   ask(native,'Is the launch on Tuesday?')
   native.cli('ask','Which port is free?','--from','claude')
   expect(await shown()).toBeUndefined()
-  later(700)
+  later(native.root,700)
   const notice=await shown()
   expect(notice).toMatchObject({title:'3 things need you',body:'3 questions.',answer:{id:'yourself',label:'You decide, all 3'}})
   expect(JSON.stringify(notice)).not.toMatch(/launch|port/)
@@ -417,11 +462,73 @@ test('a person who looks elsewhere is told once, for all of it, and only after t
     await expect(page.getByText('macOS does not let Spool show it.')).toBeVisible({timeout:1000})
   }).toPass()
   ask(native,'Or on Friday?')
-  await shown();later(700)
+  await shown();later(native.root,700)
   expect(await shown()).toBeNull()
   says('allowed')
-  await shown();later(700)
+  await shown();later(native.root,700)
   expect(await shown()).toMatchObject({title:'An agent asks something'})
+})
+
+test('a notification comes while the window is hidden, also without the item in the menu bar',async({native})=>{
+  createFleet(native.root)
+  mkdirSync(join(native.root,'macos'));writeFileSync(join(native.root,'macos','state'),'allowed')
+  const {token}=await native.trust(true)
+  await native.invoke({token,request:{op:'snapshot',refresh:false}})
+  await native.invoke({token,request:{op:'tell',about:'everything',app:true}})
+  await native.invoke({token:'',request:{op:'menuBar',on:false}})
+  ask(native,'Is the launch on Monday?')
+  // The window has just asked, so the first look comes after some seconds.
+  const known=()=>Object.keys(JSON.parse(readFileSync(join(native.root,'.spool','inbox.json'),'utf8')).tell.places.app?.known??{}).length
+  await expect.poll(async()=>{await noticed(native);return known()},{timeout:20_000}).toBe(1)
+  later(native.root,700)
+  await expect.poll(()=>noticed(native),{timeout:20_000}).toMatchObject({title:'An agent asks something'})
+})
+
+test('the button of a notification never answers for another factory',async({native})=>{
+  test.skip(process.platform==='win32','The engine that takes its time is a shell script.')
+  createFleet(native.root)
+  neighbour(native,'build')
+  mkdirSync(join(native.root,'macos'));writeFileSync(join(native.root,'macos','state'),'allowed')
+  const pools=[native.root,join(native.root,'..','build')].map(root=>join(root,'pool.json'))
+  // While the file `hold` is there, the words of a notification take until it is gone.
+  const own=join(native.root,'..','spool'),hold=join(native.root,'hold'),held=join(native.root,'held')
+  writeFileSync(own,`#!/bin/sh
+case "$*" in *"inbox tell --next"*) if [ -e "${hold}" ]; then touch "${held}"; while [ -e "${hold}" ]; do sleep 0.02; done; fi;; esac
+exec "${engine}" "$@"
+`,{mode:0o700})
+  const app=nativeBridge(native.root,{SPOOL_TEST_ENGINE:own})
+  try {
+    let {token}=await app.trust(true)
+    const factories=await app.invoke<{id:string;name:string}[]>({token:'',request:{op:'factories'}})
+    const go=async(name:string)=>{
+      const {id}=factories.find(row=>row.name===name)!
+      const ws=await app.invoke<Workspace>({token:'',request:{op:'openFactory',id}})
+      token=(await app.invoke<Workspace>({token:ws.token,request:{op:'settings',access:{trusted:true,allIn:true,autoRefresh:false}}})).token
+    }
+    const look=()=>app.invoke({token,request:{op:'snapshot',refresh:false}})
+    /** The engine knows of it, and its minute for more to come is over. */
+    const due=async()=>{await look();await noticed(native,app);later(native.root,700);await look()}
+    await app.invoke({token,request:{op:'tell',about:'everything',app:true}})
+    // The same question has the same ID in both.
+    for(const pool of pools)native.cli('--pool',pool,'ask','May I go on?')
+    await due()
+    expect(await noticed(native,app)).toMatchObject({title:'An agent asks something',answer:{id:'yourself'}})
+    await go('build')
+    expect(await noticed(native,app)).toBeNull()
+    await look()
+    expect(await noticed(native,app)).toBeNull()
+
+    // Nor one whose words came only after the other factory was open.
+    await go('Atlas')
+    native.cli('--pool',pools[0],'ask','May I start over?')
+    await due()
+    writeFileSync(hold,'')
+    const late=noticed(native,app)
+    await expect.poll(()=>existsSync(held)).toBe(true)
+    await go('build')
+    rmSync(hold)
+    expect(await late).toBeNull()
+  } finally {rmSync(hold,{force:true});await app.close()}
 })
 
 test('when nothing waits, Home says so, shows what came out, and Undo asks the question again',async({page})=>{
@@ -524,4 +631,60 @@ for(const hasRequest of [false,true])test('a failed snapshot does not claim curr
   await expect(main(page).getByText(unclear,{exact:true})).toHaveCount(0,{timeout:15000})
   await expect(leader.getByText(unclear,{exact:true})).toHaveCount(0,{timeout:15000})
   await expect(main(page).getByText(fresh,{exact:true})).toBeVisible()
+})
+
+test('what somebody writes about one question stays when another of its kind comes, and after a look at another page',async({page,native})=>{
+  await page.clock.install()
+  const like=several.find(e=>e.kind==='failed')!,failed=(job:string,name:string):Entry=>({...like,id:'failed-'+job,job,ask:'No agent could finish “'+name+'”. Try again?',
+    all:{ask:'No agent could finish 2 jobs. Try again?',why:like.why,answers:like.answers.map(a=>({label:a.label,then:a.then??''}))}})
+  const colors=failed('dark-colors','Dark colors'),names=failed('short-names','Short names'),words='Use the palette of the brand book, and keep'
+  const list=await show(page,native,[colors]),box=main(page).getByRole('textbox',{name:'Say what should change'})
+  await button(page,'Say what should change').click()
+  await box.fill(words)
+  list.entries=[colors,names]
+  await soon(page,expect=>expect(place(page,'Home')).toHaveText('Home2 for you'))
+  await expect(title(page)).toHaveText('No agent could finish “Dark colors”. Try again?')
+  await expect(box).toHaveValue(words)
+  await expect(box).toBeFocused()
+  await place(page,'Work').click()
+  // Beside another page it is the same question, with the same words.
+  await expect(page.getByRole('complementary',{name:'Leader'}).getByRole('textbox',{name:'Say what should change'})).toHaveValue(words)
+  await place(page,'Home').click()
+  await expect(box).toHaveValue(words)
+  // What was sent is not there again when the job fails once more.
+  await answer(page,'answer',{version:1,answered:[]})
+  await box.press('Enter')
+  list.entries=[]
+  await soon(page,expect=>expect(main(page).getByText('Nothing needs you.')).toBeVisible())
+  list.entries=[colors]
+  await soon(page,expect=>expect(button(page,'Say what should change')).toBeVisible())
+  await expect(box).toHaveCount(0)
+})
+
+test('a page with a fault leaves the rest of the window as it is',async({page})=>{
+  await demo(page,{...calm,analytics:{version:1,pool_sha256:calm.snapshot.pool_sha256}})
+  await expect(home(page)).toBeVisible()
+  await visit(page,'Analytics')
+  await expect(main(page).getByRole('alert')).toContainText('This part of Spool stopped, because Spool has a fault.')
+  await expect(page.getByLabel('Message the leader')).toBeVisible()
+  await place(page,'Live').click()
+  await expect(main(page).getByRole('heading',{level:1})).toBeVisible()
+  await expect(main(page).getByRole('alert')).toHaveCount(0)
+})
+
+test('an Undo beside an answer says when it fails, and goes out once',async({page,native})=>{
+  await show(page,native,[],{done:[{id:'held-parser-errors',says:'You canceled “Parser errors”.',at:now,undo:true}]})
+  await answer(page,'answer','Another Spool answers right now. Try again in a moment.',true)
+  await button(page,'Undo').click()
+  await expect(page.getByRole('alert')).toContainText('Another Spool answers right now.')
+  await page.evaluate(()=>{
+    const w=window as unknown as {undone:number;answered:()=>void;__TAURI_INTERNALS__:{invoke:(command:string,frame:{request:{op:string}})=>unknown}},real=w.__TAURI_INTERNALS__.invoke
+    w.undone=0
+    w.__TAURI_INTERNALS__.invoke=(command,frame)=>frame.request.op==='answer'?(w.undone++,new Promise<void>(done=>{w.answered=done})):real(command,frame)
+  })
+  await button(page,'Undo').click()
+  await expect(button(page,'Undo')).toBeDisabled()
+  await page.evaluate(()=>(window as unknown as {answered:()=>void}).answered())
+  await expect(button(page,'Undo')).toBeEnabled()
+  expect(await page.evaluate(()=>(window as unknown as {undone:number}).undone)).toBe(1)
 })

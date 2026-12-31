@@ -39,7 +39,7 @@ function latestCheck(windows:Record<string,Reading>,pin:string|undefined,mapping
 
 function GrantCard({app,source}:{app:App;source:GrantSource}){
   const snapshot=app.snapshot!,poolSha256=snapshot.pool_sha256,now=app.now
-  const label=ownName(source),saved=app.session!.grantBindings?.[source]
+  const label=ownName(source),saved=app.session!.grantBindings?.[source],reviewed=app.session!.grantPools?.[source]
   const [review,setReview]=useState('')
   const toggle=useRef<HTMLButtonElement>(null)
   const [requested,setRequested]=useState<string>()
@@ -68,7 +68,7 @@ function GrantCard({app,source}:{app:App;source:GrantSource}){
     ['ready','observed','not_due','unavailable','inactive'].includes(data.status)&&
     binding.test(data.binding_sha256)&&validInterval(data.interval_seconds)&&(!requested||requested===data.binding_sha256)&&
     row?.kind==='observed'?data:null
-  const changed=!!saved&&!!mapping&&saved!==mapping.binding_sha256
+  const changed=!!saved&&(mapping?saved!==mapping.binding_sha256:!!reviewed&&reviewed!==poolSha256)
   const missing=!mapping&&!!(data||error)
   const pin=mapping?.binding_sha256??saved
   const record=changed||missing?null:latestCheck(snapshot.windows,pin,mapping,now)
@@ -82,7 +82,7 @@ function GrantCard({app,source}:{app:App;source:GrantSource}){
     missing?'Look at the setup':changed?'Setup changed':inactive?'No credit to use now':
     failed?'Could not be read':expired?'Credit has ended':fresh?'Current':
     overdue?'Check due':record||mapping?.observed_at?'Last reading is too old':
-    mapping?'No reading yet':saved?'Regular checks are on':'Not checked'
+    mapping||saved?'No reading yet':'Not checked'
   const seconds=record?.interval??mapping?.interval_seconds
   const interval=every(seconds??0)
   const stop=saved&&<button className="link" disabled={blocked} onClick={()=>monitor(null)}>Stop regular checks</button>
@@ -125,6 +125,7 @@ function GrantCard({app,source}:{app:App;source:GrantSource}){
         </>}
       </div>
     </>:missing&&<p role="alert">The file browser.json beside the pool has to name the {label} organization{source==='anthropic'?', the credit':''} and the limit it fills.</p>}
+    {changed&&!mapping&&!busy&&!missing&&<SetupChanged/>}
     {!mapping&&!record&&<div className="benefitTop">{reload}{stop}</div>}
   </section>
 }

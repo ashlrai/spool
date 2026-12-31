@@ -28,6 +28,31 @@ who asks can choose a command, a file or a check, and nothing starts without you
 
 Spool only reads there. It writes no comment, moves no issue and sends no message.
 
+## The check has to be able to fail
+
+An agent only begins once a check of the mission fails, and is done once all of them pass. The
+tests that you have pass already, whatever somebody asks for. So let the agent add a test, and let
+[`spool prove`](news.md) be the check. It passes once there is a new
+test that fails without the change and passes with it:
+
+```json
+{
+  "version": 1,
+  "family": "fix",
+  "goal": "Do what is asked for below. Add a test to test_export.py that fails without your change.",
+  "root": "../my-project",
+  "files": ["export.py", "test_export.py"],
+  "writable": ["export.py", "test_export.py"],
+  "verify": ["spool", "prove", "--original", "/path/to/my-project", "--test-file", "test_export.py",
+             "--", "python3", "-m", "unittest"],
+  "verify_hints": {"no-new-test": "Add a test to test_export.py."}
+}
+```
+
+`--original` is your project itself, so write its whole path. If a check passes before anybody
+began, no agent does anything, and your inbox asks what to do. The mission of that one request is a
+file of its own. Change its `verify`, then answer that you did.
+
 ## GitHub
 
 You need [`gh`](https://cli.github.com), signed in with an account that can read the project.
@@ -52,6 +77,17 @@ spool requests linear --team ENG --label spool --mission fix.json
 spool requests jira --site example.atlassian.net --project APP --email you@example.com --label spool --mission fix.json
 ```
 
+The question follows its issue. The next look gives it the new words of an issue that somebody
+edited, and takes it away once the issue is closed or has lost the label. A job goes on with what it
+began with. A draft in `.spool/requests` that you changed by hand stays as you wrote it, and Spool
+says so when its issue says something else by now.
+
+Several labels, teams, projects and sites can go on side by side, each with a mission of its own. An
+issue with two of your labels is asked about once.
+
+When no issue has the label, Spool says so, and for Linear also whether the team has any open issue
+that your key can see. A name with a mistake in it shows that way.
+
 The key is in the variable `LINEAR_API_KEY` or `JIRA_API_TOKEN`, or in the [vault](vault.md) under
 the same name. `--key` names another one:
 
@@ -63,7 +99,7 @@ spool vault set LINEAR_API_KEY --for api.linear.app
 
 Whoever you name can write `@Spool fix the export forgets the last row` in one channel. The first
 word after the mention is the name of a mission in your folder, here `fix.json`. That folder holds
-nothing but such missions.
+nothing but such missions. If none has that name, or no words follow it, Spool says so once.
 
 ```sh
 spool requests slack --workspace T0123456789 --channel C0123456789 --person U0123456789 --missions missions
@@ -73,6 +109,9 @@ Repeat `--person` for more people. The token of your Slack app is in `SPOOL_SLAC
 vault under that name. The app has to be in the channel and may read its history, which is
 `channels:read` and `channels:history`, or `groups:read` and `groups:history` for a private one.
 Messages of bots, edited messages and channels that you share with another company are left out.
+The first look takes the newest hundred messages, and one after a long pause the newest 4,000.
+Answers count too, in the threads of the newest hundred messages and in up to 64 older ones. If
+Slack asks for a pause, a look waits for up to four minutes and then goes on.
 
 ## Keep it going
 
@@ -83,5 +122,5 @@ spool service stop github
 ```
 
 [`spool service`](queue.md#keep-it-running) looks again every five minutes, also after a restart.
-Give each place a name, so that several can go on side by side. After a restart no variable of your
+Give each place and label a name, so that several can go on side by side. After a restart no variable of your
 terminal is there, so keep the keys in the vault then.

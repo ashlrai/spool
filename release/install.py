@@ -58,8 +58,12 @@ DESKTOP = {**dict.fromkeys(MAC_CPU, ".app.zip"), **dict.fromkeys(DEB_ARCH, ".deb
 DEVELOPER_ID = ("=anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists"
                 " and certificate leaf[field.1.2.840.113635.100.6.1.13] exists")
 MIB = 1024 * 1024
+# No room on the disk, none left for this person, or none for a file of this size.
+FULL = (errno.ENOSPC, errno.EDQUOT, errno.EFBIG)
 SLOTS = ("installed", "previous", "staged")
 APPLICATIONS = Path("/Applications")
+# Why nobody could be asked who built a file. None of these says that the proof is wrong.
+UNASKED = ("gh_required", "gh_upgrade_required", "proof_unreachable")
 # Files that another computer has checked and sent, in place of GitHub.
 PARCEL = None
 
@@ -184,8 +188,8 @@ def fetch(url, limit, file=None):
         with (PARCEL["folder"] / url.rpartition("/")[2]).open("rb") as sent:
             shutil.copyfileobj(sent, file)
         return file.tell()
-    # A large file may take its time, at 200 KiB a second or more.
-    deadline = time.monotonic() + max(90, limit // (200 * 1024))
+    # A slow line may take its time, but not one that stands still.
+    deadline = time.monotonic() + 90
     request = Request(url, headers={"User-Agent": "Spool-public-release-check/1"})
     body = bytearray()
     total = 0
@@ -198,7 +202,10 @@ def fetch(url, limit, file=None):
                 if not chunk:
                     break
                 total += len(chunk)
-                require(total <= limit and time.monotonic() < deadline, "download_limit")
+                require(total <= limit, "download_limit")
+                require(time.monotonic() < deadline, "network_error")
+                if total // MIB > (total - len(chunk)) // MIB:
+                    deadline = time.monotonic() + 90
                 if file is None:
                     body.extend(chunk)
                 else:
@@ -211,7 +218,7 @@ def fetch(url, limit, file=None):
             return None
         raise Stop("rate_limited" if error.code in (403, 429) else "network_error") from error
     except (URLError, TimeoutError, OSError, http.client.HTTPException) as error:
-        raise Stop("network_error") from error
+        raise Stop("disk_full" if getattr(error, "errno", None) in FULL else "network_error") from error
     return parse(body) if file is None else total
 
 
@@ -351,7 +358,7 @@ def sync_dir(path):
             os.close(descriptor)
 
 
-def execute(argv, reason, timeout=20, extra=None, codes=(0,)):
+def execute(argv, reason, timeout=20, extra=None, codes=(0,), late=None, stderr=subprocess.DEVNULL):
     # No profile, provider variables or local GitHub credentials. The signed
     # bundle lets gh verify without a GitHub login or repository checkout.
     with tempfile.TemporaryDirectory(prefix="spool-verify-") as temp:
@@ -363,11 +370,13 @@ def execute(argv, reason, timeout=20, extra=None, codes=(0,)):
         try:
             with tempfile.TemporaryFile() as output:
                 proc = subprocess.run(argv, env=env, cwd=temp, timeout=timeout, stdin=subprocess.DEVNULL,
-                                      stdout=output, stderr=subprocess.DEVNULL)
+                                      stdout=output, stderr=stderr)
                 require(proc.returncode in codes and output.tell() <= 4 * MIB, reason)
                 output.seek(0)
                 return proc.returncode, output.read()
-        except (OSError, subprocess.TimeoutExpired) as error:
+        except subprocess.TimeoutExpired as error:
+            raise Stop(late or reason) from error
+        except OSError as error:
             raise Stop(reason) from error
 
 
@@ -384,6 +393,18 @@ def github():
     return program
 
 
+def roots(program):
+    """Stop with a word of its own if gh cannot get what it checks every proof against.
+
+    It has an empty home here, so it fetches that each time. Without it, it ends with 1, as it
+    does for a proof that is wrong."""
+    code, said = execute([program, "attestation", "trusted-root"], "attestation_failed", timeout=60, codes=(0, 1),
+                         late="proof_unreachable", stderr=subprocess.STDOUT)
+    # It prints one after the other, first the one for public repositories, so a part is enough. And
+    # one that says nothing or does not know this command is no excuse for a proof that it refused.
+    require(code == 0 or not said or said.startswith((b"{", b"unknown ")), "proof_unreachable")
+
+
 def verify(path, bundle, row):
     require(regular(path).st_size == row["asset_size"]
             and regular(bundle).st_size == row["bundle_size"]
@@ -391,12 +412,17 @@ def verify(path, bundle, row):
     if PARCEL:
         return  # The computer that sent it has asked who built it.
     program = github()
-    _, result = execute([
-        program, "attestation", "verify", path, "--bundle", bundle, "--repo", REPO,
-        "--signer-workflow", WORKFLOW, "--source-ref", "refs/heads/main",
-        "--source-digest", row["sha"], "--deny-self-hosted-runners",
-        "--predicate-type", PREDICATE, "--format", "json",
-    ], "attestation_failed", timeout=60)
+    try:
+        _, result = execute([
+            program, "attestation", "verify", path, "--bundle", bundle, "--repo", REPO,
+            "--signer-workflow", WORKFLOW, "--source-ref", "refs/heads/main",
+            "--source-digest", row["sha"], "--deny-self-hosted-runners",
+            "--predicate-type", PREDICATE, "--format", "json",
+        ], "attestation_failed", timeout=60, late="proof_unreachable")
+    except Stop as error:
+        if str(error) == "attestation_failed":
+            roots(program)
+        raise
     valid = False
     try:
         attestations = parse(result)
@@ -616,6 +642,13 @@ def processes():
             yield Path(os.fsdecode(name.value))
 
 
+def denied():
+    """The word for a file that nobody may write. One `sudo spool` leaves root what Spool keeps here."""
+    kept = Path.home() / ".local/share/spool/updates"
+    ours = [path for path in (kept.parent, kept, kept / "auto.lock") if exists(path)]
+    return "not_yours" if os.name != "nt" and not all(os.access(path, os.W_OK) for path in ours) else "destination_busy"
+
+
 def in_use(path):
     """Whether this app is open. On Windows, whether anybody runs this program."""
     if os.name != "nt" or path.suffix == ".app":
@@ -670,6 +703,21 @@ def exclusive(path, wait=0):
                     raise Stop("update_busy") from error
                 time.sleep(0.2)
         yield
+
+
+def broken_off(folder):
+    """Remove what somebody began to write here more than a day ago. Such a file never got its own name."""
+    for path in list(folder.iterdir()):
+        with contextlib.suppress(Stop, OSError):
+            info = path.lstat()
+            if not re.fullmatch("tmp[a-z0-9_]{8}", path.name) or info.st_mtime > time.time() - 86400:
+                continue
+            if stat.S_ISDIR(info.st_mode):
+                directory(path)
+                shutil.rmtree(path)
+            else:
+                regular(path)
+                path.unlink()
 
 
 def owned(info, executable=False):
@@ -897,7 +945,8 @@ class Installer:
                 url = f"https://github.com/{REPO}/releases/download/{row['tag']}/{file.name}"
                 with file.open("xb") as out:
                     size = row[key + "_size"]
-                    require(fetch(url, size, out) == size, "download_incomplete")
+                    # A line that broke off can end like a whole file.
+                    require(fetch(url, size, out) == size, "network_error")
                     out.flush()
                     os.fsync(out.fileno())
             verify(asset, bundle, row)
@@ -1001,7 +1050,8 @@ class Installer:
                 require(not in_use(path), "desktop_running")
             require(local_payload(path, app) == replace, "destination_changed")
         existing = self.tree(path.parent) and exists(path)
-        require(running and is_hex(checksum), "missing_executable_identity")
+        require(running and checksum and re.fullmatch("[0-9a-f]{64}", checksum),
+                "missing_executable_identity")
         binary = Path(running)
         require(binary.is_absolute() and binary.resolve(strict=True) == binary
                 and digest(binary) == checksum, "identity_mismatch")
@@ -1094,8 +1144,8 @@ class Installer:
         if actual != old:
             # An interrupted journal write can leave no folder, but then
             # the destination never changed and needs nothing from it.
+            require(actual == pending["payload"] and exists(folder), "recovery_conflict")
             directory(folder)
-            require(actual == pending["payload"], "recovery_conflict")
             if self.kind == "desktop":
                 require(not in_use(path), "desktop_running")
             if old is None:
@@ -1138,7 +1188,13 @@ class Installer:
             require(regular(asset).st_size == row["asset_size"] and digest(asset) == row["asset"],
                     "digest_mismatch")
         else:
-            verify(asset, bundle, row)
+            try:
+                verify(asset, bundle, row)
+            except Stop as error:
+                # What is not adopted was proven before it came into the record, and has the size and the
+                # checksum from there. A way back has to be open without a network, so that is enough
+                # where nobody can be asked again. What is new always needs its proof.
+                require(rollback and str(error) in UNASKED, str(error))
         if row.get("source"):
             asset = self.package(row)
             require(digest(asset) == row["local"], "digest_mismatch")
@@ -1173,7 +1229,8 @@ class Installer:
                 execute(["/usr/bin/ditto", "-x", "-k", asset, folder], "invalid_app")
             else:
                 shutil.copy2(asset, candidate)
-                candidate.chmod(0o700)
+                # Whoever could start the old one can start the new one. Nobody else may write to it.
+                candidate.chmod(0o700 | (path.stat().st_mode & 0o055 if old else 0))
                 sync_file(candidate)
                 require(digest(candidate) == row["asset"], "digest_mismatch")
                 if old:
@@ -1332,6 +1389,8 @@ def here(kind, path, target):
             data = (path / "Contents/Info.plist").read_bytes()
             found = plistlib.loads(data)["CFBundleShortVersionString"]
             check_info(data, found)
+            # That file says nothing about the chip.
+            check_binary(path / "Contents/MacOS/spool-desktop", target)
         else:
             path = path.with_name("spool" + path.suffix) if kind == "desktop" else path
             check_binary(path, target)
@@ -1340,6 +1399,14 @@ def here(kind, path, target):
         version(found)
         return found
     return None
+
+
+def other_chip(kind, path, target):
+    """The version of a Spool here that is made for another chip of this system.
+
+    A Mac with an Apple chip runs what an Intel Mac left behind, and Windows for Arm does the same."""
+    chips = next((group for group in (MAC_CPU, WIN_CPU, DEB_ARCH) if target in group), ())
+    return next(filter(None, (here(kind, path, other) for other in chips if other != target)), None)
 
 
 def around(program):
@@ -1355,7 +1422,7 @@ def because(error):
     if isinstance(error, Stop):
         return str(error)
     return ("destination_busy" if isinstance(error, PermissionError)
-            else "disk_full" if error.errno == errno.ENOSPC else "invalid_or_unavailable")
+            else "disk_full" if error.errno in FULL else "invalid_or_unavailable")
 
 
 def registry_identity(info):
@@ -1376,11 +1443,11 @@ def factory_states(registry):
         # An absent registry is normal. Both directory aliases and unreadable
         # directories are unknown; glob can silently omit the latter.
         parent = registry.parent.lstat()
-        require(stat.S_ISDIR(parent.st_mode) and not reparse(parent), "unsafe_directory")
+        require(stat.S_ISDIR(parent.st_mode) and not reparse(parent), "unsafe_settings")
         before = registry.lstat()
     except FileNotFoundError:
         return set()
-    require(stat.S_ISDIR(before.st_mode) and not reparse(before), "unsafe_directory")
+    require(stat.S_ISDIR(before.st_mode) and not reparse(before), "unsafe_settings")
     states = set()
     with contextlib.ExitStack() as stack:
         folder = None
@@ -1435,6 +1502,8 @@ class Keeper:
     EVERY = 6 * 3600
     # What is short may end first.
     BRIEF = 10
+    # So long the copies of a program stay after it is gone.
+    MONTH = 30 * 86400
     # An app that ends takes a moment. One that is open looks once a minute
     # whether the agents make a pause.
     ENDS = {"finish": 60, "pause": 90}
@@ -1529,6 +1598,10 @@ class Keeper:
         for path, kind in self.places():
             found = here(kind, path, self.target)
             if found is None:
+                other = other_chip(kind, path, self.target)
+                if other and version(other) < version(current):
+                    places.append({"kind": kind, "version": other, "state": "manual", "reason": "other_chip",
+                                   "to": current, "behind": False, "known": False, "busy": False, "staged": False})
                 continue
             packaged = kind == "desktop" and self.target not in MAC_CPU
             app = Installer(self.home, kind, self.target, found, None if packaged else path)
@@ -1568,7 +1641,9 @@ class Keeper:
             try:
                 states.update(factory_states(settings / "spool/factories"))
             except (Stop, OSError, ValueError, KeyError, TypeError) as error:
-                raise Stop("factory_registry_unreadable") from error
+                # A link stays one, so only what can pass by itself is looked at again soon.
+                linked = str(error) == "unsafe_settings"
+                raise Stop("unsafe_settings" if linked else "factory_registry_unreadable") from error
             with contextlib.ExitStack() as held:
                 try:
                     for state in sorted(states):
@@ -1630,7 +1705,10 @@ class Keeper:
                     # Its day begins again, too, or the next pass would forget what follows.
                     row.pop("tries", None)
                     row.pop("since", None)
-                self.data.update(held=None, held_for=None)
+                # A person who only looks has not taken back that they left a version. One that did
+                # not open was nobody's choice, so then looking is trying again.
+                if when == "now" or self.data.get("held_for"):
+                    self.data.update(held=None, held_for=None)
             # GitHub is asked again before every exchange, but not twice in a row.
             asked = 0 <= now - self.data.get("checked_at", 0) < 900
             self.fresh = waits and asked and when in ("due", "pause", "finish")
@@ -1654,7 +1732,8 @@ class Keeper:
                 reason, self.seen = str(error), places
             told = {reason} | {row.get("reason") for row in self.seen.values()}
             wait = (300 if told & {"in_use", "at_work", "with_app", "factory_registry_unreadable"}
-                    else 900 if told & {"network_error", "rate_limited", "update_busy"} else self.EVERY)
+                    else 900 if told & {"network_error", "proof_unreachable", "rate_limited", "update_busy"}
+                    else self.EVERY)
             self.save(places=self.seen, reason=reason, next_at=now + wait)
             self.tidy()
             return self.report("complete")
@@ -1671,28 +1750,40 @@ class Keeper:
     def visit(self, kind, path, now):
         """Bring one program up to date, as far as nobody is in its way."""
         found = here(kind, path, self.target)
-        if found is None:
+        other = None if found else other_chip(kind, path, self.target)
+        if not found and not other:
             return None
+        old = self.data["places"].get(str(path), {})
+        row = {"kind": kind, "version": found or other}
+        brew = "Cellar" in path.parts
+        if brew or other:
+            # Homebrew replaces what it brought, and no release for this chip is an update of one for another.
+            self.plan(row, old, now)
+            if self.peers and not other:
+                self.compare(row, old, path)
+            reason = "homebrew" if brew else "other_chip"
+            return {**row, "state": "manual", "reason": reason} if "to" in row else {**row, "state": "current"}
         packaged = kind == "desktop" and self.target not in MAC_CPU
         app = Installer(self.home, kind, self.target, found, None if packaged else path)
-        old = self.data["places"].get(str(path), {})
-        row = {"kind": kind, "version": found}
-        if "Cellar" in path.parts:
-            # Homebrew replaces what it brought.
-            self.plan(row, old, now)
-            return {**row, "state": "manual", "reason": "homebrew"} if "to" in row else {**row, "state": "current"}
         try:
             if not packaged:
                 require(os.access(path.parent, os.W_OK)
                         and (os.name == "nt" or path.stat().st_uid == os.getuid()), "not_writable")
             tree(self.home, app.base, create=True)
             with exclusive(app.base / "lock"):
-                app.load()
-                if app.state["pending"]:
-                    app.recover()
-                    row["version"] = here(kind, path, self.target)
-                    if row["version"] is None:
-                        return None
+                try:
+                    app.load()
+                    if app.state["pending"]:
+                        app.recover()
+                        row["version"] = here(kind, path, self.target)
+                        if row["version"] is None:
+                            return None
+                except Stop as error:
+                    # A person put this file there since, or the record came from another computer. So it
+                    # is about nothing that is here, and this file is compared with its release anew.
+                    require(str(error) in ("other_computer", "recovery_conflict"), str(error))
+                    app.record.unlink()
+                    app = Installer(self.home, kind, self.target, found, None if packaged else path)
                 self.sweep(app)
                 self.plan(row, old, now)
                 return self.renew(app, path, row, old, now)
@@ -1711,6 +1802,15 @@ class Keeper:
             if tries >= 2 and now - since >= 86400:
                 since, tries = now, 0
             row.update(to=latest, since=since, tries=tries)
+
+    def compare(self, row, old, path):
+        """Whether Homebrew's copy is the one of the release. Only then it renews other computers."""
+        with contextlib.suppress(Stop, OSError):  # The next look asks again.
+            payload = digest(path)
+            if old.get("compared") != payload:
+                release = published("cli", self.target, "v" + row["version"])
+                old = {"exact": bool(release) and release["asset"] == payload}
+            row.update(compared=payload, exact=old["exact"])
 
     def exact(self, app, path, found):
         """Whether a release brought this, so that the next one may replace it."""
@@ -1743,6 +1843,9 @@ class Keeper:
         payload = digest(path) if path.is_file() else fingerprint(path)
         own = old.get("own") == payload and kind not in self.registered
         require(own or not self.missing, self.missing)
+        if not own and not PARCEL and old.get("reason") == "proof_unreachable" and old.get("state") != "failed":
+            # What nobody could check the last time is not fetched again for nothing.
+            roots(github())
         # A build of one's own stays, and is not compared again until it changes.
         if own or not self.exact(app, path, row["version"]):
             return {**row, "state": "own", "own": payload}
@@ -1805,7 +1908,7 @@ class Keeper:
             runs = kind == "cli" and self.target in WIN_CPU and isinstance(error, PermissionError)
             if runs or reason == "desktop_running":
                 return ready
-            if reason == "factory_registry_unreadable":
+            if reason in ("factory_registry_unreadable", "unsafe_settings"):
                 # A pause cannot repair an unreadable registry. Try again when due.
                 return {**ready, "state": "waiting", "reason": reason}
             if reason == "at_work":
@@ -1842,6 +1945,60 @@ class Keeper:
             with contextlib.suppress(OSError):
                 if path.stat().st_mtime < time.time() - 86400:
                     path.unlink()
+        broken_off(self.base)
+        known = {Installer(self.home, kind, self.target, None, path).base.name: path for path, kind in self.places()}
+        for folder in list(self.base.iterdir()):
+            if not re.fullmatch("(cli|desktop)(-[0-9a-f]{16})?", folder.name):
+                continue
+            # Whoever holds the lock works there.
+            with contextlib.suppress(Stop, OSError, ValueError, KeyError, TypeError):
+                directory(folder)
+                with exclusive(folder / "lock"):
+                    broken_off(folder)
+                    if "-" not in folder.name or not self.gone(folder, known.get(folder.name)):
+                        continue
+                    for copy in list(folder.iterdir()):
+                        if re.fullmatch("cache-[0-9a-f]{32}", copy.name):
+                            directory(copy)
+                            shutil.rmtree(copy)
+                # The note goes last, so that the next look ends what breaks off here.
+                for name in ("state.json", "lock", "place.json"):
+                    with contextlib.suppress(FileNotFoundError):
+                        (folder / name).unlink()
+                folder.rmdir()
+
+    def gone(self, folder, path):
+        """Whether the program of these copies has been gone for a month. Writes down where it was.
+
+        A disk that is not connected takes the folder of a program along, or another folder shows
+        in its place. Then nobody knows whether the program is gone."""
+        note = folder / "place.json"
+        old = parse(note.read_bytes()) if exists(note) and regular(note) else {}
+        if not path and not old:
+            return False  # An older Spool did not say whose copies these are.
+        path = path or Path(old["path"])
+        require(folder.name.endswith(hashlib.sha256(os.fsencode(path)).hexdigest()[:16]), "invalid_state")
+        try:
+            path.lstat()
+            there = True
+        except FileNotFoundError:
+            there = False
+        beside = None
+        with contextlib.suppress(FileNotFoundError):
+            info = path.parent.stat()
+            # A disk can have another number after each start. Whether it is the one with this folder stays.
+            beside = [info.st_ino, 0 if info.st_dev == folder.stat().st_dev else info.st_dev]
+        now = int(time.time())
+        new = {"path": str(path), "beside": beside if there else old["beside"]}
+        if not there and beside and beside == old["beside"]:
+            since = old.get("gone", now)
+            new["gone"] = min(since, now)
+            state = folder / "state.json"
+            if now - since >= self.MONTH and not (exists(state) and parse(state.read_bytes())["pending"]):
+                return True
+        if new != old:
+            write(note, new)
+        return False
 
 
 def changes(tag):
@@ -1983,7 +2140,7 @@ def main():
     except (Stop, SourceError) as error:
         reason = str(error)
     except PermissionError:
-        reason = "destination_busy"
+        reason = denied()
     except Exception:
         # OS diagnostics, provider URLs and malformed public input stay local.
         reason = "invalid_or_unavailable"

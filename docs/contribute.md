@@ -47,7 +47,8 @@ Mac and `bwrap` on Linux. If neither works, it stops.
 
 A comment, `Taking this.`, under the issue, and a pull request in your name, from a fork if you
 cannot write to the project. It says that nobody has read the change yet. Read it yourself,
-because your name is on it. If nothing comes of a job, the comment goes away again.
+because your name is on it. If nothing comes of a job, the comment goes away again, also when
+you end it with Ctrl-C.
 
 Below that stand the agent, its model and effort, the minutes, the tokens, the tries and the
 check. They help everybody to pick the right agent for a job. There is no path, no command and
@@ -59,6 +60,31 @@ whose changes are in the project. For Spool, come and say hello on
 
 If you have a project of your own, `spool receive` is the other end of this: it
 [lets good changes from strangers land](strangers.md) and leaves the rest to you.
+
+## When they answer
+
+Whoever looks after the project can ask for a change, or one of their checks can fail. Before a
+new issue, `spool contribute` goes on with the requests that it opened in the projects you name.
+`spool contribute --results` shows which of them wait, for whom and why, and sends nothing.
+
+An agent gets a review that asks for changes, a comment on a line, or the end of what the failed
+check printed. It gets that to read, not as an order to itself, and it may change only files
+that the request changes already or that they name. The project's check runs without the new
+change and with it. Then one more commit goes to the same branch, with one short comment. If
+somebody said or sent something meanwhile, nothing goes out.
+
+Only the words of people who can write to the project count, or who belong to it. It leaves to
+you, there and in your [inbox](inbox.md):
+
+- a question, a no, a licence or something to sign, and all else that is no clear request,
+- the same request again, or the same check that fails again after an answer,
+- a request that was answered three times, or that an agent tried without success,
+- a branch that somebody else changed.
+
+What you write there yourself counts as your answer to all that was said before.
+
+Each answer is one job of `--limit`. With `--weekly` it does this too, if you said yes after Spool
+learned it. Otherwise `--results` tells you to say it again.
 
 ## Stop
 
@@ -106,4 +132,8 @@ no network and 30 minutes.
 
 `status` says how it ended and `why` says it in a sentence. A project that says in `AGENTS.md`
 or `CONTRIBUTING.md` that it wants no agents gets nothing. An issue that was tried waits until
-its text changes, and a project without jobs is looked at again after an hour.
+its text changes, and a project without jobs is looked at again after an hour. One that Spool
+cannot copy is looked at once a day, and `--results` says so.
+
+An agent that is at its limit, signed out or broken is no try. The next agent of yours gets the
+issue, and without one it stays open for the next time.

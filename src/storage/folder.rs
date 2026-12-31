@@ -104,10 +104,43 @@ impl Folder {
     }
 }
 
+/// Give the owner of a folder its rights back. Nobody can take anything out of one that is
+/// shut, and Go leaves such folders, as tests of rights do.
+pub(crate) fn reopen(dir: &Path) {
+    #[cfg(unix)]
+    if let Ok(now) = dir.symlink_metadata()
+        && now.is_dir()
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = now.permissions().mode();
+        if mode & 0o700 != 0o700 {
+            let _ = fs::set_permissions(dir, fs::Permissions::from_mode(mode | 0o700));
+        }
+    }
+    #[cfg(windows)]
+    let _ = dir;
+}
+
+/// Remove a folder with all that is in it, also where one of its folders is shut.
+pub(crate) fn wipe(dir: &Path) -> std::io::Result<()> {
+    fn open(dir: &Path) {
+        reopen(dir);
+        for item in fs::read_dir(dir).into_iter().flatten().flatten() {
+            if item.file_type().is_ok_and(|kind| kind.is_dir()) {
+                open(&item.path());
+            }
+        }
+    }
+    fs::remove_dir_all(dir).or_else(|_| {
+        open(dir);
+        fs::remove_dir_all(dir)
+    })
+}
+
 impl Drop for Folder {
     fn drop(&mut self) {
         // While anything is left the note stays too, so that a sweep finds it.
-        if fs::remove_dir_all(&self.path).is_ok() {
+        if wipe(&self.path).is_ok() {
             self.lock = None;
             let _ = fs::remove_dir_all(self.outer());
         }

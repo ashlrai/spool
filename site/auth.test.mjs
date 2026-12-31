@@ -162,6 +162,7 @@ test('checkout reads the paid plan from pricing config and refuses a missing CSR
   }
   const app = world(stripe)
   const jar = await signIn(app)
+  await app.store.keepCustomer((await app.store.userByGithub('42')).user_id, 'cus_1')
   app.options.fetcher = stripe
   const me = await (await app.account(req('/api/account', { headers: { cookie: cookieHeader(jar) } }))).json()
   const noCsrf = await app.checkout(req('/api/billing/checkout', {
@@ -184,6 +185,7 @@ async function member(settings = {}) {
   const calls = []
   const app = world()
   const jar = await signIn(app)
+  await app.store.keepCustomer((await app.store.userByGithub('42')).user_id, 'cus_1')
   app.store.hitLimit = async () => 1 // That limit has a test of its own.
   Object.assign(app.options, settings, { fetcher: async (url, { body }) => {
     calls.push(Object.fromEntries(new URLSearchParams(String(body))))
@@ -300,7 +302,8 @@ test('webhook signatures, entitlement updates and duplicate events', async () =>
   }))
   assert.equal((await app.store.entitlement(user.user_id)).status, 'past_due')
   assert.equal((await app.store.entitlement(user.user_id)).interval, 'year')
-  assert.equal((await app.store.entitlement(user.user_id)).until_at, 1800000000)
+  // What is not paid for ends now, though Stripe has begun the next period.
+  assert.equal((await app.store.entitlement(user.user_id)).until_at, Date.parse('2026-12-30T12:00:00Z') / 1000)
   const older = JSON.stringify({
     id: 'evt_3', type: 'customer.subscription.updated',
     data: { object: { id: 'sub_1', customer: 'cus_1', status: 'active', current_period_end: 1900000000, metadata: { user_id: user.user_id, plan_id: 'cloud' }, items: { data: [{ price: { id: 'price_test_cloud', recurring: { interval: 'year' } } }] } } },

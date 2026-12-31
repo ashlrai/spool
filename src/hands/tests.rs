@@ -211,7 +211,9 @@ impl Desk for FakeDesk {
         if let Some(meanwhile) = app.meanwhile.take() {
             meanwhile(app);
         }
-        Ok(fs::write(to, "image")?)
+        // The name of the window is in it, but for the usual one.
+        let name = app.windows[0].name.replace("Main", "");
+        Ok(fs::write(to, format!("image{name}"))?)
     }
 }
 
@@ -1695,6 +1697,7 @@ fn no_picture_shows_what_another_process_put_into_the_window() {
     room.ask("picture", picture.clone()).unwrap();
     let image = room.folder.path().join(".spool/hands.png");
     assert!(image.exists());
+    fs::remove_file(&image).unwrap();
     // It opens while the picture is taken.
     room.change(|app| {
         app.meanwhile = Some(Box::new(move |app| app.windows[0].kids[1] = sheet(true)));
@@ -1705,6 +1708,27 @@ fn no_picture_shows_what_another_process_put_into_the_window() {
     assert_eq!(room.log(), ["picture 7"; 2]);
     let again = room.fails("picture", picture);
     assert_eq!((again, room.log()), (answer, vec![]));
+}
+
+/// Two readers of one job write in the same folder, each at its own time.
+#[test]
+fn a_reader_gets_its_own_picture_and_not_the_one_of_another_reader() {
+    let mut room = Room::new(vec![text("Ready")]);
+    let root = room.folder.path().canonicalize().unwrap();
+    let mut other = Room::hands(&root, &room.app, ".spool");
+    let verb = json!({"name":"picture","arguments":{"app":"Notes"}});
+    let verb: Verb = serde_json::from_value(verb).unwrap();
+    let take = |hands: &mut Hands| hands.call(&verb).unwrap().1.unwrap();
+    let first = take(&mut room.hands);
+    room.change(|app| app.windows[0].name = "Second".into());
+    let second = take(&mut other);
+    assert_eq!(fs::read_to_string(&first).unwrap(), "image");
+    assert_eq!(fs::read_to_string(&second).unwrap(), "imageSecond");
+    // The last one stays with the run, and nothing else does.
+    let last = root.join(".spool/hands.png");
+    drop((room.hands, other));
+    assert_eq!(fs::read_to_string(last).unwrap(), "imageSecond");
+    assert!(!first.exists() && !second.exists());
 }
 
 #[test]

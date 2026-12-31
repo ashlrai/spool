@@ -375,6 +375,35 @@ echo '{"version":1,"status":"missing","installed_sha256":null,"backup_sha256":nu
     );
 }
 
+/// What it says helps is run there as it stands, and does.
+#[cfg(unix)]
+#[test]
+fn an_unsafe_folder_comes_with_the_command_that_helps() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = fixture();
+    let root = tmp.path();
+    fake_ssh(root);
+    let folder = root.join("remote/spool-home");
+    fs::create_dir(&folder).unwrap();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o775)).unwrap();
+    let check = peer(root, &["--check"]);
+    assert_eq!(
+        (&check["status"], &check["why"]),
+        (&json!("unsafe"), &json!("others_can_write"))
+    );
+    assert!(check["review_sha256"].is_null());
+    let help = check["help"].as_str().unwrap();
+    let (_, command) = help.split_once("Run there: ").unwrap();
+    let ran = Command::new("/bin/sh")
+        .args(["-c", command])
+        .env("HOME", root.join("remote"))
+        .status();
+    assert!(ran.unwrap().success(), "{help}");
+    let check = peer(root, &["--check"]);
+    assert_eq!(check["status"], "missing");
+    assert!(check.get("why").is_none() && check.get("help").is_none());
+}
+
 #[cfg(unix)]
 #[test]
 fn a_path_that_turns_unsafe_after_an_install_says_so() {

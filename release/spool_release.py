@@ -41,7 +41,7 @@ PLATFORMS = {
     "aarch64-pc-windows-msvc": ("nsis", "-setup.exe"),
 }
 # Keep these names aligned with ci.yml. A successful workflow may contain skipped jobs.
-REQUIRED_CI = {f"{where} {part}" for where, parts in (("Linux", 3), ("macOS", 2), ("Interface", 2), ("Windows", 4))
+REQUIRED_CI = {f"{where} {part}" for where, parts in (("Linux", 4), ("macOS", 2), ("Interface", 3), ("Windows", 4))
                for part in range(1, parts + 1)}
 # Named as Tauri reads them, except the last one, which Tauri wants as a file.
 # docs/signing.md says where each comes from.
@@ -59,6 +59,10 @@ class Unfinished(ReleaseError):
     pass
 
 
+class Lost(ReleaseError):
+    """A program did not answer. For one that asks GitHub, that says nothing about the release."""
+
+
 def require(condition, message):
     if not condition:
         raise ReleaseError(message)
@@ -74,9 +78,9 @@ def run(*argv, timeout=60, cwd=ROOT, env=None):
         # Avoid printing arbitrary API bodies, command lines or workflow environment.
         late = isinstance(error, subprocess.TimeoutExpired)
         end = f"took more than {timeout} seconds" if late else "did not complete successfully"
-        raise ReleaseError(f"{Path(argv[0]).name} {argv[1]} {end}") from error
+        raise Lost(f"{Path(argv[0]).name} {argv[1]} {end}") from error
     except OSError as error:
-        raise ReleaseError(f"{Path(argv[0]).name} {argv[1]} could not start: {error.strerror}") from error
+        raise Lost(f"{Path(argv[0]).name} {argv[1]} could not start: {error.strerror}") from error
 
 
 def api(route=""):
@@ -179,11 +183,18 @@ def check_ci(sha):
 def wait_ci(sha, minutes=40):
     """The packages are built while the checks run. Without all of them green there is no draft."""
     end = time.monotonic() + minutes * 60
+    lost = 0
     while True:
         try:
             return check_ci(sha)
         except Unfinished:
+            lost = 0
             if time.monotonic() > end:
+                raise
+        except (Lost, ValueError):
+            # One lost answer does not throw away packages that are built. Many in a row do.
+            lost += 1
+            if lost == 15 or time.monotonic() > end:
                 raise
         time.sleep(20)
 
@@ -256,11 +267,12 @@ def source_files(sha):
         require(mode in (b"100644", b"100755") and kind == b"blob",
                 "Release sources cannot contain symlinks or submodules.")
         name = path.decode("utf-8")
-        if SourceBuild.allowed(name):
+        if SourceBuild.sends(name):
             selected[name] = int(size)
     missing = sorted(SourceBuild.REQUIRED - selected.keys())
     require(not missing, "Missing tracked build inputs: " + ", ".join(missing))
-    require(len(selected) <= 2048 and sum(selected.values()) <= SourceBuild.MAX // 2,
+    require(len(selected) <= 2048 and sum(selected.values()) <= SourceBuild.SENT
+            and max(selected.values()) <= SourceBuild.SENT // 4,
             "Source archive exceeds the release size budget.")
     data = git_bytes("archive", "--format=tar", sha, "--", *sorted(selected))
     files = {}
@@ -390,13 +402,25 @@ def check_icon(package):
                 "The Mac app lacks its icon for macOS 26. The build needs Xcode 26 or later.")
 
 
+def disk_tool(*argv):
+    """macOS looks into every new disk by itself. As long as it does, the disk is busy: `detach` ends
+    with 16, and `create`, which takes its own disk away at the end, with 1. So ask again a little later."""
+    for rest in (1, 2, 4, 8, 16, None):
+        try:
+            return run("/usr/bin/hdiutil", *argv, timeout=300)
+        except Lost as lost:
+            if rest is None or getattr(lost.__cause__, "returncode", None) not in (1, 16):
+                raise
+            time.sleep(rest)
+
+
 @contextlib.contextmanager
 def mounted(image, where, *more):
     run("/usr/bin/hdiutil", "attach", "-quiet", "-nobrowse", "-noautoopen", "-mountpoint", where, *more, image, timeout=300)
     try:
         yield where
     finally:
-        run("/usr/bin/hdiutil", "detach", "-quiet", "-force", where)
+        disk_tool("detach", "-quiet", "-force", where)
 
 
 def disk_image(package, image):
@@ -412,8 +436,8 @@ def disk_image(package, image):
                              ("icons/icon.icns", ".VolumeIcon.icns")):
             shutil.copyfile(look / source, disk / name)
         # `makehybrid` would do without mounting, but it writes on every file, and the signature forbids that.
-        run("/usr/bin/hdiutil", "create", "-quiet", "-volname", "Spool", "-srcfolder", disk, "-fs", "HFS+",
-            "-format", "UDRW", draft, timeout=300)
+        disk_tool("create", "-quiet", "-ov", "-volname", "Spool", "-srcfolder", disk, "-fs", "HFS+",
+                  "-format", "UDRW", draft)
         with mounted(draft, seen):
             # This bit of the Finder flags says that the disk has an icon of its own.
             run("/usr/bin/xattr", "-wx", "com.apple.FinderInfo", "00" * 8 + "04" + "00" * 23, seen)

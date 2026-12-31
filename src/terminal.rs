@@ -33,12 +33,15 @@ impl Drop for Filled {
     }
 }
 
-pub use system::{hide, more, show, size};
+pub use system::{hide, line, more, show, size};
 
 #[cfg(unix)]
 mod system {
     use super::{BACK, FILLED, Relaxed};
-    use std::sync::OnceLock;
+    use std::{
+        io::{BufRead, Error, ErrorKind, Result, stdin},
+        sync::OnceLock,
+    };
     static BEFORE: OnceLock<libc::termios> = OnceLock::new();
 
     extern "C" fn leave(signal: libc::c_int) {
@@ -55,12 +58,17 @@ mod system {
     fn without(flags: libc::tcflag_t, how: libc::c_int) {
         if let Some(mut now) = BEFORE.get().copied() {
             now.c_lflag &= !flags;
+            if flags & libc::ICANON != 0 {
+                // What is there comes at once, and without anything it waits.
+                (now.c_cc[libc::VMIN], now.c_cc[libc::VTIME]) = (1, 0);
+            }
             // SAFETY: async-signal-safe, with a pointer to a live value.
             unsafe { libc::tcsetattr(0, how, &now) };
         }
     }
 
-    fn change(flags: libc::tcflag_t, signals: &[libc::c_int]) -> bool {
+    /// Each key arrives at once and is not shown.
+    fn keys() -> bool {
         // SAFETY: termios is plain data, and the pointer is to a live value.
         unsafe {
             let mut now: libc::termios = std::mem::zeroed();
@@ -69,25 +77,65 @@ mod system {
             }
             let _ = BEFORE.set(now);
             let leave = leave as extern "C" fn(libc::c_int) as libc::sighandler_t;
-            for signal in signals {
-                libc::signal(*signal, leave);
+            for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT] {
+                libc::signal(signal, leave);
             }
         }
-        without(flags, libc::TCSANOW);
+        without(libc::ECHO | libc::ICANON, libc::TCSANOW);
         true
     }
 
-    /// What a person types or pastes is not shown.
+    /// What a person types or pastes is not shown. `line` reads it.
     pub fn hide() {
-        change(libc::ECHO, &[libc::SIGINT]);
+        keys();
     }
 
-    /// Each key arrives at once and is not shown.
+    /// The line that a person types or pastes, and whether something came right after it.
+    /// A terminal that edits lines itself cuts one at 4,095 letters, and on a Mac at 1,024,
+    /// without a word. So this takes back what was typed wrong.
+    pub fn line() -> Result<(String, bool)> {
+        let set = |at: usize| BEFORE.get().map(|before| before.c_cc[at]);
+        let (erase, kill, end) = (set(libc::VERASE), set(libc::VKILL), set(libc::VEOF));
+        let (mut line, mut input) = (vec![], stdin().lock());
+        let after = loop {
+            let part = match input.fill_buf() {
+                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                part => part?,
+            };
+            let long = part.len();
+            // Up to where it was read, and whether that is the end.
+            let (mut read, mut over) = (0, long == 0);
+            for byte in part {
+                read += 1;
+                match *byte {
+                    b'\n' => over = true,
+                    key if Some(key) == end => over = true,
+                    key if Some(key) == kill => line.clear(),
+                    key if Some(key) == erase => {
+                        // Of a letter with several bytes, all but the first begin like this.
+                        while line.pop().is_some_and(|byte| byte & 0xC0 == 0x80) {}
+                    }
+                    key => line.push(key),
+                }
+                if over {
+                    break;
+                }
+            }
+            input.consume(read);
+            if over {
+                break read < long;
+            }
+        };
+        let line = String::from_utf8(line)
+            .map_err(|_| Error::new(ErrorKind::InvalidData, "expected text"))?;
+        Ok((line, after))
+    }
+
+    /// The same for a picture that fills the terminal.
     pub fn alone() -> bool {
-        let ends = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT];
         // SAFETY: Ctrl-Z would leave the picture on the screen of the shell.
         unsafe { libc::signal(libc::SIGTSTP, libc::SIG_IGN) };
-        change(libc::ECHO | libc::ICANON, &ends)
+        keys()
     }
 
     pub fn show() {
@@ -110,11 +158,12 @@ mod system {
 
     /// Throw away what was pasted after the first line. The shell would show
     /// it, run it and remember it. Over a slow connection a paste comes in
-    /// parts, so once there is more, wait longer for the rest.
-    pub fn more() -> bool {
+    /// parts, so once there is more, also some that `line` took already, wait
+    /// longer for the rest.
+    pub fn more(after: bool) -> bool {
         // Otherwise a last line without an end would not count as waiting.
         without(libc::ECHO | libc::ICANON, libc::TCSANOW);
-        let mut more = false;
+        let mut more = after;
         while waiting(if more { 1000 } else { 300 }) {
             more = true;
             // SAFETY: descriptor 0 is this terminal.
@@ -166,8 +215,14 @@ mod system {
         let _ = Command::new("stty").arg("-echo").status();
     }
 
-    pub fn more() -> bool {
-        false
+    pub fn line() -> std::io::Result<(String, bool)> {
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line)?;
+        Ok((line, false))
+    }
+
+    pub fn more(after: bool) -> bool {
+        after
     }
 
     /// Whoever closes the window or presses Ctrl-C ends Spool, right after this.

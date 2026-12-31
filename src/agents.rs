@@ -1,7 +1,10 @@
 //! One table of agents, with a line for each. Those of the kind `acp` or `command`
 //! need nothing else: `--connect NAME --project REPOSITORY` writes their worker from
 //! it. A persistent one has a computer of its own, and nothing here starts it.
-use crate::spec::{Action, Group, Pool, Resource, find, unlimited};
+use crate::{
+    spec::{Action, Group, Pool, Resource, find, unlimited},
+    transport,
+};
 use anyhow::{Context, Result, bail, ensure};
 use clap::builder::PossibleValuesParser;
 use serde::Deserialize;
@@ -9,6 +12,7 @@ use serde_json::{Value, json};
 use std::{
     env,
     fmt::Write,
+    fs,
     io::{IsTerminal, stderr, stdin},
     path::{Path, PathBuf},
     sync::LazyLock,
@@ -64,13 +68,20 @@ pub fn programs() -> impl Iterator<Item = (&'static str, &'static str)> {
     ALL.iter().filter_map(each)
 }
 
-/// What `--connect` takes.
-pub fn names() -> PossibleValuesParser {
+fn ids() -> impl Iterator<Item = &'static str> {
     let here = ALL.iter().filter(|agent| !agent.persistent());
-    PossibleValuesParser::new(
-        here.map(|agent| agent.id.as_str())
-            .chain([crate::init::CONSOLE]),
-    )
+    here.map(|agent| agent.id.as_str())
+        .chain([crate::init::CONSOLE])
+}
+
+/// What `--connect` takes in a new factory.
+pub fn names() -> PossibleValuesParser {
+    PossibleValuesParser::new(ids())
+}
+
+/// What it takes in one that is there, which can also have sessions in the cloud.
+pub fn names_there() -> PossibleValuesParser {
+    PossibleValuesParser::new(ids().chain(crate::hosted::ids()))
 }
 
 /// The agents that the table alone describes.
@@ -79,24 +90,55 @@ pub fn described(ids: &[String]) -> Vec<&'static Agent> {
     found.filter(|agent| agent.kind.is_some()).collect()
 }
 
-/// Write a worker for each. Returns what a person has to know about them.
+/// The top folder of the repository that a folder lies in. Every job begins with a copy
+/// of its last commit.
+fn repository(folder: &Path) -> Result<PathBuf> {
+    let ask = |args: &[&str]| transport::project_git(folder, args, &[], None);
+    let up = ask(&["rev-parse", "--show-cdup"])?;
+    ensure!(
+        up.success,
+        "{} is in no Git repository. An agent works in a copy that Git makes",
+        folder.display()
+    );
+    let top = find(&folder.join(String::from_utf8(up.stdout)?.trim()))?;
+    ensure!(
+        ask(&["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])?.success,
+        "{} has no commit yet, and each job begins with a copy of the last one. Make one first",
+        top.display()
+    );
+    Ok(top)
+}
+
+/// Those whose plan Spool reads, and those where nobody can see who pays.
+fn read_or_not<'a>(pool: &Pool, agents: &'a [&Agent]) -> [Vec<&'a &'a Agent>; 2] {
+    let read = |agent: &&&Agent| pool.collectors.contains_key(&agent.id);
+    let (read, unread) = agents.iter().partition(read);
+    [read, unread]
+}
+
+/// Whether these may work until their provider refuses. This can wait for a person.
+pub fn may_work(pool: &Pool, agents: &[&Agent], may_cost_money: bool) -> Result<bool> {
+    let [_, unread] = read_or_not(pool, agents);
+    Ok(unread.is_empty() || may_cost_money || asked(&list(&unread))?)
+}
+
+/// Write a worker for each. Returns what a person has to know about them. `free` is
+/// what `may_work` said.
 pub fn connect(
     pool: &mut Pool,
     worker: [&str; 2],
     project: &Path,
     agents: &[&Agent],
-    may_cost_money: bool,
+    free: bool,
 ) -> Result<String> {
     ensure!(
         cfg!(unix),
         "--connect with --project needs macOS or Linux. Use WSL2 on Windows"
     );
-    let project = find(project)?;
+    let project = repository(&find(project)?)?;
     let project = project.to_str().context("expected a UTF-8 project path")?;
     let home = PathBuf::from(env::var_os("HOME").context("HOME is not set")?);
-    let (read, unread): (Vec<_>, Vec<_>) =
-        (agents.iter()).partition(|agent| pool.collectors.contains_key(&agent.id));
-    let free = unread.is_empty() || may_cost_money || asked(&list(&unread))?;
+    let [read, unread] = read_or_not(pool, agents);
     for agent in agents {
         let (id, name) = (&agent.id, &agent.name);
         let docs = agent.docs.as_deref().unwrap_or_default();
@@ -232,47 +274,53 @@ fn asked(names: &str) -> Result<bool> {
     Ok(["y", "yes"].contains(&answer.trim().to_ascii_lowercase().as_str()))
 }
 
+/// Held while something is written into the pool, so that two who do that at once do not
+/// write over each other.
+pub(crate) fn one_edit(state: &Path) -> Result<std::fs::File> {
+    std::fs::create_dir_all(state)?;
+    crate::store::wait(&state.join("pool.lock"))
+}
+
 /// Connect agents to a pool that is already there.
 pub fn add(
     path: &Path,
+    state: &Path,
     ids: &[String],
     project: &Path,
     track: &[String],
     may_cost_money: bool,
 ) -> Result<Value> {
-    let mut file: Value = crate::spec::read(path)?;
-    let mut pool: Pool = crate::spec::read(path)?;
     let agents = described(ids);
     if let Some(own) = ids.iter().find(|id| !agents.iter().any(|a| a.id == **id)) {
-        bail!("{own} is connected when you make a factory. See `spool docs providers`");
+        let how = crate::init::later(&crate::spec::read(path)?, own);
+        let how = how.map_or("a command of its own".into(), |run| format!("`{run}`"));
+        bail!("{own} works without --project, so connect it with {how}");
     }
-    let commands = pool.resources.values().map(|r| &r.command);
-    let [python, script] = commands
-        .filter(|words| words.len() > 2 && words[2].ends_with("worker.py"))
-        .map(|words| [words[0].clone(), words[2].clone()])
-        .find(|[_, script]| Path::new(script).is_absolute())
-        .context("the pool has no worker.py of this computer")?;
-    let usage = Path::new(&script).with_file_name("usage.py");
-    crate::meter::configure(&mut pool, &usage, track)?;
-    let told = connect(
-        &mut pool,
-        [&python, &script],
-        project,
-        &agents,
-        may_cost_money,
-    )?;
-    // All that was there stays as a person wrote it. The fingerprint leaves some of it
-    // out, so the pool in memory cannot give it back.
-    for (part, new) in pool.file()?.as_object().context("expected a pool")? {
-        let Some(new) = new.as_object() else { continue };
-        let old = file.as_object_mut().context("expected a pool")?;
-        let old = old.entry(part.clone()).or_insert_with(|| json!({}));
-        for (id, entry) in new {
-            let old = old.as_object_mut().context("expected a pool")?;
-            old.entry(id.clone()).or_insert_with(|| entry.clone());
+    let ready = || {
+        let mut pool: Pool = crate::spec::read(path)?;
+        let worker = crate::kit::worker(&pool)?;
+        let usage = Path::new(&worker[1]).with_file_name("usage.py");
+        crate::meter::configure(&mut pool, &usage, track)?;
+        Ok::<_, anyhow::Error>((pool, worker))
+    };
+    let free = may_work(&ready()?.0, &agents, may_cost_money)?;
+    // The person can take a while to answer, and the pool can be another one by then.
+    let _one = one_edit(state)?;
+    let read =
+        || fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()));
+    let (told, text) = loop {
+        let before = read()?;
+        let (mut pool, [python, script]) = ready()?;
+        let told = connect(&mut pool, [&python, &script], project, &agents, free)?;
+        // All that was there stays as a person wrote it. The fingerprint leaves some of it
+        // out, so the pool in memory cannot give it back.
+        let text = crate::spec::written::add(&before, &pool.file()?)?;
+        // An editor holds no lock. Whatever it saved meanwhile stays.
+        if read()? == before {
+            break (told, text);
         }
-    }
-    crate::store::save(path, &file)?;
+    };
+    crate::store::write(path, text.as_bytes())?;
     Ok(json!({
         "connected": ids,
         "pool": path,

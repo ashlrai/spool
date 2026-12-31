@@ -2,8 +2,30 @@
 //! makes the list, says when to tell somebody and in what words, and runs the
 //! command that an answer stands for.
 use super::*;
-use crate::notify;
-use std::sync::mpsc;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, mpsc},
+};
+
+/// The engine takes each version of the pool file for something new, and lets a minute
+/// pass before it says so.
+const AGAIN: Duration = Duration::from_secs(30);
+
+/// Stands for a version of the pool file that waits for a yes.
+pub(super) fn version(ws: &Workspace) -> &str {
+    &ws.token[..16]
+}
+
+/// How an answer goes that the engine has not finished, by its factory and entry.
+pub(super) enum Goes {
+    /// The page waits for it.
+    Asked,
+    /// It took too long for that.
+    Late,
+    /// It failed after that.
+    Failed(String),
+}
+pub(super) type Answers = Arc<Mutex<BTreeMap<(PathBuf, String), Goes>>>;
 
 impl Bridge {
     /// The same answer for each of these. What takes longer, such as a sign-in,
@@ -17,19 +39,50 @@ impl Bridge {
     ) -> Result<Value> {
         ws.trusted()?;
         ensure!(answer.is_some() != text.is_some(), "Choose one answer");
-        let policy = ids.starts_with("policy-");
+        let approved = ids.starts_with("policy-") && answer.as_deref() == Some("approve");
         let (engine, file) = (self.engine.clone(), ws.file.clone());
+        let keys = ids
+            .split(',')
+            .map(|id| (file.clone(), id.trim().to_owned()));
+        let keys: Vec<_> = keys.collect();
+        let mut goes = self.answers.lock().unwrap();
+        // An agent would hear the same words twice.
+        ensure!(
+            !keys
+                .iter()
+                .any(|key| matches!(goes.get(key), Some(Goes::Asked | Goes::Late))),
+            "Your answer is still on its way"
+        );
+        goes.extend(keys.iter().map(|key| (key.clone(), Goes::Asked)));
+        drop(goes);
         let (done, answered) = mpsc::channel();
+        let (answers, own) = (self.answers.clone(), keys.clone());
         thread::spawn(move || {
             // "--" keeps a leading dash from looking like a flag.
             let mut args = vec!["inbox", "answer", "--", &ids];
             args.extend(answer.as_deref());
             let text = text.map(|text| json!({"text":text}));
-            let _ = done.send(engine.json(Some(&file), &args, text));
+            let said = engine.json(Some(&file), &args, text);
+            let mut goes = answers.lock().unwrap();
+            for key in own {
+                let late = matches!(goes.remove(&key), Some(Goes::Late));
+                if late && let Err(why) = &said {
+                    goes.insert(key, Goes::Failed(why.to_string()));
+                }
+            }
+            let _ = done.send(said);
         });
-        let answered = answered.recv_timeout(Duration::from_secs(20));
-        let said = answered.unwrap_or_else(|_| Ok(json!({"version":1,"answered":[]})))?;
-        if policy {
+        let mut said = answered.recv_timeout(self.patience);
+        if said.is_err() {
+            let mut goes = self.answers.lock().unwrap();
+            // It can have come at the last moment.
+            said = answered.try_recv().or_else(|_| {
+                goes.extend(keys.into_iter().map(|key| (key, Goes::Late)));
+                Ok(Ok(json!({"version":1,"answered":[],"pending":true})))
+            });
+        }
+        let said = said??;
+        if approved {
             // What this person approved here again, the app may do again.
             let status = self
                 .engine
@@ -39,6 +92,29 @@ impl Bridge {
             self.select(ws)?;
         }
         Ok(said)
+    }
+
+    /// The list says how an answer goes that took long. The engine knows nothing of one in
+    /// words before its end, and with a full disk nothing of one that failed.
+    pub(super) fn goes(&self, ws: &Workspace, report: &mut Value) {
+        let mut goes = self.answers.lock().unwrap();
+        let since = report["as_of"].clone();
+        let entries = report["inbox"]["entries"].as_array_mut();
+        let entries = entries.map(Vec::as_mut_slice).unwrap_or_default();
+        goes.retain(|(file, id), how| {
+            let entry = entries.iter_mut().find(|entry| entry["id"] == *id);
+            let Some(entry) = entry.filter(|_| *file == ws.file) else {
+                return *file != ws.file || !matches!(how, Goes::Failed(_));
+            };
+            match how {
+                Goes::Late if entry["doing"].is_null() => {
+                    entry["doing"] = json!({"says":"Your answer is on its way.","since":since});
+                }
+                Goes::Failed(why) if entry["failed"].is_null() => entry["failed"] = json!(why),
+                _ => {}
+            }
+            true
+        });
     }
 
     /// See or change what this person is told. `mac` says whether macOS shows it.
@@ -73,8 +149,21 @@ impl Bridge {
     /// Show what came, and take away what is settled.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn notify(&self, ws: &Workspace) {
+        self.notified(ws, notify::state() == "allowed");
+    }
+
+    /// `allowed` says whether macOS shows it.
+    pub(super) fn notified(&self, ws: &Workspace, allowed: bool) {
+        // Only the app knows that a new version of the pool file waits.
+        let pool = self.waits(ws).then(|| version(ws));
         let (news, over) = {
-            let mut look = self.look.lock().unwrap();
+            // While the window is hidden and the item in the menu bar is off, nobody
+            // else reads what waits.
+            let mut look = if allowed {
+                self.looked()
+            } else {
+                self.look.lock().unwrap()
+            };
             let Some(waits) = look.waits.clone() else {
                 return;
             };
@@ -86,23 +175,33 @@ impl Bridge {
             if over {
                 shown.clear();
             }
-            (look.news, over)
+            let again = pool.is_some() && look.pool_told.is_none_or(|at| at.elapsed() >= AGAIN);
+            if again && allowed {
+                look.pool_told = Some(Instant::now());
+            }
+            (look.news || again, over)
         };
         if over {
             notify::clear();
         }
         // The engine says it once, so ask only while somebody could see it.
-        if !news || notify::state() != "allowed" {
+        if !news || !allowed {
             return;
         }
-        let args = ["inbox", "tell", "--next"];
+        let mut args = vec!["inbox", "tell", "--next"];
+        args.extend(pool.into_iter().flat_map(|pool| ["--pool-waits", pool]));
         let next = self.engine.json(Some(&ws.file), &args, None);
         if let Some(notice) = next.ok().map(|next| next["notice"].clone())
             && let Some(ids) = notice["ids"].as_str()
         {
-            notify::show(&notice);
             let shown = ids.split(',').map(str::to_owned).collect();
-            self.look.lock().unwrap().shown = Some(shown);
+            let mut look = self.look.lock().unwrap();
+            // Another factory may be open by now.
+            let open = |state: &Current| state.pool.as_ref().map(|open| open.file == ws.file);
+            if self.current().is_ok_and(|state| open(&state) == Some(true)) {
+                notify::show(&notice);
+                look.shown = Some(shown);
+            }
         }
     }
 }

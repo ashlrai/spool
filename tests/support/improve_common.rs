@@ -31,7 +31,7 @@ if kind == "verdict" and (root / "reject-verdict").exists():
     sys.exit(66)
 answer = json.loads((root / kind).read_text())
 away = root / "away"
-if kind in ("faults", "verdict") and away.exists():
+if kind in ("faults", "verdict", "area") and away.exists():
     gone = set(away.read_text().split())
     if name in gone or len(gone) < 3:
         away.write_text(" ".join(gone | {name}))
@@ -399,6 +399,8 @@ fn on_github() -> Factory {
     f
 }
 
+// Each file that includes this uses its part of it.
+#[allow(dead_code)]
 #[cfg(unix)]
 impl Factory {
     /// As if the request had been sent so many seconds earlier.

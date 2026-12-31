@@ -419,7 +419,7 @@ mod tests {
                 (
                     "failed",
                     Some("setup_failed"),
-                    "0.1.23 did not start as the app. 0.1.22 stays until the next version. The setup program did not finish",
+                    "0.1.23 could not be installed as the app. 0.1.22 stays until the next version. The setup program did not finish",
                 ),
                 ("manual", None, "The app needs you for 0.1.23"),
                 (

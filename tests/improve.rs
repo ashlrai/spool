@@ -1,6 +1,9 @@
 //! A project that improves itself may only gain changes that prove themselves
 //! and that break nothing. A worker on another account reads them, once they
 //! have landed or before. The operator's own checkout stays as it is throughout.
+#[cfg(unix)]
+#[path = "support/mod.rs"]
+mod support;
 #[path = "support/worker.rs"]
 mod worker;
 
@@ -152,6 +155,57 @@ fn the_loop_goes_on_as_soon_as_a_job_ends() {
         ended
     });
     assert!(landed && stopped == [true, true], "{landed} {stopped:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_loop_whose_program_was_replaced_goes_on_with_the_new_one() {
+    let f = Factory::new();
+    let bin = f.root().join("bin");
+    fs::create_dir(&bin).unwrap();
+    let install = || {
+        support::install_cli(&bin.join("next"));
+        fs::rename(bin.join("next"), bin.join("spool")).unwrap();
+    };
+    install();
+    // It asks for nothing before that.
+    f.json(&["improve", "pause"]);
+    let args = ["improve", "run", "improve.json", "--interval-seconds", "1"];
+    let this = f.spool(&[&args[..], &["--for-seconds", "60"]].concat());
+    let mut looping = Command::new(bin.join("spool"));
+    looping.args(this.get_args()).current_dir(f.root());
+    for (name, value) in this.get_envs() {
+        match value {
+            Some(value) => looping.env(name, value),
+            None => looping.env_remove(name),
+        };
+    }
+    let mut looping = looping.stdout(Stdio::null()).spawn().unwrap();
+    let soon = |what: &str, done: &dyn Fn() -> bool| {
+        let end = Instant::now() + Duration::from_secs(30);
+        while !done() {
+            assert!(Instant::now() < end, "{what}");
+            sleep(Duration::from_millis(50));
+        }
+    };
+    let status = || f.json(&["improve", "status"]);
+    soon("it runs", &|| status()["running"] == true);
+    install();
+    f.json(&["improve", "continue"]);
+    soon("it asks", &|| status()["open"][0].is_object());
+    let job = status()["open"][0]["job"].as_str().unwrap().to_owned();
+    let mission = f.root().join(".spool/queue/jobs").join(&job);
+    // The loop notes what it wants before it is in the queue.
+    let mission = mission.join("mission.json");
+    soon("the queue has it", &|| mission.is_file());
+    let mission = fs::read(mission).unwrap();
+    let mission: Value = serde_json::from_slice(&mission).unwrap();
+    let program = bin.canonicalize().unwrap().join("spool");
+    assert_eq!(mission["verify"][0], json!(program));
+    f.json(&["queue", "work", "--live"]);
+    assert_eq!(f.json(&["queue", "status", &job])["status"], "verified");
+    let _ = looping.kill();
+    let _ = looping.wait();
 }
 
 #[cfg(unix)]
@@ -523,6 +577,20 @@ fn an_accepted_change_lands_on_its_own_branch_and_the_checkout_never_moves() {
 }
 
 #[test]
+fn a_change_lands_also_where_a_checkout_has_other_line_ends() {
+    let f = Factory::new();
+    fs::write(f.root().join("app/.gitattributes"), "*.py eol=crlf\n").unwrap();
+    f.commit("Say how lines end");
+    let done = f.round();
+    assert_eq!(
+        f.asked(false)[0]["files"]["code_.py"],
+        CODE.replace('\n', "\r\n")
+    );
+    assert_eq!(done["landed"], 1, "{done}");
+    assert_eq!(f.git(&["show", "spool/improve:code_.py"]), FIXED.trim());
+}
+
+#[test]
 fn the_next_request_carries_what_was_measured_on_the_same_files() {
     let f = Factory::new();
     let area = |id: &str, file: &str, all: bool| json!({"id":id,"files":[file],"tests":["whole.py"],"test":[PYTHON,"-B","whole.py"],"all_runs":all});
@@ -852,6 +920,138 @@ fn an_oversized_area_keeps_its_request_while_disjoint_work_can_land() {
     }
 }
 
+/// The same four parts, three at once. What `edit` does to the pool or to the first three
+/// makes nobody able to take these.
+fn three_wait(edit: impl FnOnce(&Factory, &mut Value, &mut Value)) -> Factory {
+    let f = four_parts("import a, b, c, d");
+    let read = |name: &str| -> Value {
+        serde_json::from_slice(&fs::read(f.root().join(name)).unwrap()).unwrap()
+    };
+    let (mut program, mut pool) = (read("improve.json"), read("pool.json"));
+    program["backlog"] = json!(3);
+    edit(&f, &mut program, &mut pool);
+    fs::write(f.root().join("improve.json"), program.to_string()).unwrap();
+    fs::write(f.root().join("pool.json"), pool.to_string()).unwrap();
+    f
+}
+
+#[test]
+fn three_areas_that_no_agent_can_read_do_not_stop_the_others() {
+    let long = |f: &Factory| {
+        for name in ["a", "b", "c"] {
+            let table = "# A line of a long table.\n".repeat(3000);
+            let text = format!("def value():\n    return 0\n{table}");
+            fs::write(f.root().join("app").join(format!("{name}.py")), text).unwrap();
+        }
+        f.commit("Long tables");
+    };
+    let f = three_wait(|f, _, _| long(f));
+    // A plan says at once that nobody has room for them.
+    let plan = f.json(&["improve", "run", "improve.json", "--plan"]);
+    let next = plan["next"].as_array().unwrap();
+    assert_eq!(next.len(), 3, "{plan}");
+    for row in next {
+        let why = row["too_large"].as_str().unwrap_or_default();
+        assert!(why.contains("holds 65536 bytes"), "{row}");
+    }
+    f.turns(2);
+    let done = f.round();
+    assert!(done["landed"].as_u64() >= Some(1), "{done}");
+    assert!(f.git(&["show", "spool/improve:d.py"]).ends_with("return 1"));
+    // Each keeps its files and its request, and nobody makes a second one.
+    let told = f.json(&["improve", "status"]);
+    let waits = told["blocked_context"].as_array().unwrap();
+    let areas: Vec<_> = waits.iter().map(|row| &row["area"]).collect();
+    assert_eq!(areas, ["a", "b", "c"], "{told}");
+    assert_eq!(requests_for(&f, "improve-main-a-"), 1);
+}
+
+/// How many jobs with a name that begins like this there were.
+fn requests_for(f: &Factory, name: &str) -> usize {
+    let jobs = fs::read_dir(f.root().join(".spool/queue/jobs")).unwrap();
+    let names = jobs.map(|job| job.unwrap().file_name().into_string().unwrap());
+    names.filter(|job| job.starts_with(name)).count()
+}
+
+#[test]
+fn what_waits_for_one_agent_or_for_an_answer_leaves_the_places_to_others() {
+    // Only one agent can do three of the parts, and somebody turned it off.
+    let f = three_wait(|_, program, pool| {
+        for n in 0..3 {
+            program["areas"][n]["requires"] = json!(["tools"]);
+        }
+        pool["resources"]["ann"]["capabilities"] = json!(["tools"]);
+    });
+    f.json(&["pool", "--off", "ann"]);
+    f.turns(1);
+    assert_eq!(f.json(&["queue", "status"])["counts"]["blocked"], 3);
+    f.turns(1);
+    let writers: Vec<_> = f.asked(false).iter().map(|r| r["by"].clone()).collect();
+    assert_eq!(writers, ["bob"]);
+
+    // The agents of three parts asked something, and nobody has answered yet.
+    let f = three_wait(|_, _, _| {});
+    assert_eq!(open(&f), "abc");
+    for n in 1..=3 {
+        let job = format!(
+            ".spool/queue/jobs/improve-main-{}-{n}",
+            ["a", "b", "c"][n - 1]
+        );
+        edit(&f.root().join(job).join("receipt.json"), |job| {
+            job["status"] = json!("held");
+            job["reason"] = json!("asked");
+            job["units"] = json!(1);
+        });
+    }
+    assert_eq!(open(&f), "abcd");
+}
+
+#[test]
+fn a_job_that_agents_do_in_smaller_pieces_keeps_its_place() {
+    let f = three_wait(|f, program, _| {
+        let table = "# A line of a long table.\n".repeat(1500);
+        for name in ["a.py", "more.py"] {
+            let text = format!("def value():\n    return 0\n{table}");
+            fs::write(f.root().join("app").join(name), text).unwrap();
+        }
+        f.commit("Two long files");
+        program["areas"][0]["files"] = json!(["a.py", "more.py"]);
+        program["backlog"] = json!(1);
+    });
+    edit(&f.root().join("change"), |answer| {
+        answer["seconds"] = json!(3)
+    });
+    assert_eq!(open(&f), "a");
+    let mut shift = f.spawn(&["queue", "work", "--live"]);
+    while f.asked(false).is_empty() {
+        assert!(shift.try_wait().unwrap().is_none());
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+    let job = f.json(&["queue", "status", "improve-main-a-1"]);
+    assert_eq!(job["status"], "blocked", "{job}");
+    assert_eq!(open(&f), "a");
+    shift.wait().unwrap();
+}
+
+#[test]
+fn a_loop_does_not_ask_for_more_and_more_that_nobody_can_take() {
+    let f = three_wait(|_, _, _| {});
+    for agent in ["ann", "bob"] {
+        f.json(&["pool", "--off", agent]);
+    }
+    f.turns(3);
+    // The fourth needs as much as those that wait, so nobody could take it either.
+    assert_eq!(f.json(&["queue", "status"])["counts"]["blocked"], 3);
+    assert_eq!(requests_for(&f, "improve-"), 3);
+    // Somebody wants this one, so its job says why it waits.
+    idea(&f, "d");
+    f.turns(1);
+    assert_eq!(f.json(&["queue", "status"])["counts"]["blocked"], 4);
+    f.json(&["pool", "--on", "ann"]);
+    f.json(&["queue", "work", "--live"]);
+    assert_eq!(f.asked(false).len(), 4);
+}
+
 #[test]
 fn the_queue_adds_no_second_note_about_the_same_files() {
     let f = Factory::new();
@@ -930,26 +1130,183 @@ fn a_worktree_on_another_branch_says_how_to_go_on() {
     follow("is on spool/improve, not on `spool/next`", "spool/next");
 }
 
+/// What a Git says that is not Spool's.
+fn git_says(dir: &Path, args: &[&str]) -> std::process::Output {
+    let mut git = Command::new("git");
+    git.current_dir(dir).args(args).output().unwrap()
+}
+
 #[test]
-fn unreadable_worktree_branch_is_not_reported_as_detached() {
+fn a_loop_says_why_none_of_its_jobs_goes_on() {
     let f = Factory::new();
-    assert_eq!(f.round()["landed"], 1);
-    let tree = f.root().join(".spool/improve/main/tree");
-    let git_file = tree.join(".git");
-    let pointer = "gitdir: ../not-a-repository-fixture\n";
-    fs::write(&git_file, pointer).unwrap();
+    f.lands_first();
+    let stuck = || {
+        let status = f.json(&["improve", "status"]);
+        status["stuck"].as_str().map(str::to_owned)
+    };
+    let run = ["improve", "run", "improve.json", "--interval-seconds", "1"];
+    let started = f.run(&[&run[..], &["--for-seconds", "3"]].concat());
+    let said = String::from_utf8_lossy(&started.stderr);
+    let nobody = "Nobody works on its jobs. `spool queue work --all-in --live` starts a shift.";
+    assert_eq!(said.matches(nobody).count(), 1, "{said}");
+    assert_eq!(stuck().as_deref(), Some(nobody));
+
+    // Only the one who wrote it is there, so nobody can read what landed.
+    f.json(&["pool", "--off", "bob"]);
+    let mut shift = f.spawn(&["queue", "work", "--live", "--for-seconds", "90"]);
+    let looping = f.spawn(&[&run[..], &["--for-seconds", "90"]].concat());
+    let end = Instant::now() + Duration::from_secs(60);
+    let why = loop {
+        let why = stuck().unwrap_or_default();
+        if why.starts_with("Nobody else can read") {
+            break why;
+        }
+        assert!(Instant::now() < end, "{why}");
+        sleep(Duration::from_millis(100));
+    };
+    assert!(why.contains("bob is turned off"), "{why}");
+    f.json(&["pool", "--on", "bob"]);
+    while stuck().is_some() {
+        assert!(Instant::now() < end);
+        sleep(Duration::from_millis(100));
+    }
+    f.json(&["queue", "stop"]);
+    shift.wait().unwrap();
+    looping.wait_with_output().unwrap();
+}
+
+#[test]
+fn a_loop_lands_nothing_in_a_project_that_its_file_no_longer_names() {
+    let f = Factory::new();
+    f.pass();
+    // Another project with the same first commit, so that nothing but its place differs.
+    let place = f.root().join("clone");
+    let clone = place.to_str().unwrap();
+    f.git(&["clone", "-q", ".", clone]);
+    f.program(json!({"repo":"clone"}));
     let out = f.run(&["improve", "run", "improve.json"]);
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(!out.status.success(), "{err}");
-    assert!(
-        err.contains("cannot read Spool's own worktree branch"),
-        "{err}"
-    );
-    assert!(
-        !err.contains("no branch") && !err.contains("delete that folder"),
-        "{err}"
-    );
-    assert_eq!(fs::read_to_string(&git_file).unwrap(), pointer);
+    let from = f.root().canonicalize().unwrap();
+    let said = format!("for another project, {}", from.join("app").display());
+    assert!(!out.status.success() && err.contains(&said), "{err}");
+    // Doing what it says is enough.
+    assert!(err.contains("--id NAME"), "{err}");
+    f.json(&["improve", "run", "improve.json", "--id", "clone"]);
+    f.git(&["-C", clone, "rev-parse", "--verify", "spool/improve"]);
+
+    // The same project under another name goes on where it was.
+    fs::rename(&place, f.root().join("renamed")).unwrap();
+    f.program(json!({"repo":"renamed"}));
+    f.json(&["improve", "run", "improve.json", "--id", "clone"]);
+}
+
+#[test]
+fn a_worktree_that_leads_nowhere_works_again() {
+    let f = Factory::new();
+    assert_eq!(f.round()["landed"], 1);
+    let landed = f.git(&["rev-parse", "spool/improve"]);
+    let tree = f.root().join(".spool/improve/main/tree");
+    fs::write(tree.join(".git"), "gitdir: ../not-a-repository-fixture\n").unwrap();
+    assert_eq!(f.pass()["landed"], 1);
+    let dir = tree.to_str().unwrap();
+    let on = f.git(&["-C", dir, "symbolic-ref", "--short", "HEAD"]);
+    assert_eq!(on, "spool/improve");
+    assert_eq!(f.git(&["rev-parse", "spool/improve"]), landed);
+}
+
+#[test]
+fn a_project_that_was_moved_goes_on_with_all_that_landed() {
+    let f = Factory::new();
+    assert_eq!(f.round()["landed"], 1);
+    let landed = f.git(&["rev-parse", "spool/improve"]);
+    let (app, moved) = (f.root().join("app"), f.root().join("moved"));
+    fs::rename(&app, &moved).unwrap();
+    f.program(json!({"repo":"moved"}));
+    let out = f.run(&["improve", "run", "improve.json"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    assert!(err.contains("`git worktree repair`"), "{err}");
+    let known = git_says(&moved, &["worktree", "list", "--porcelain"]).stdout;
+    let known = String::from_utf8(known).unwrap();
+    assert!(!known.contains("prunable"), "{known}");
+    let tree = f.root().join(".spool/improve/main/tree");
+    let head = git_says(&tree, &["rev-parse", "HEAD"]).stdout;
+    assert_eq!(String::from_utf8(head).unwrap().trim(), landed);
+    // Once is enough.
+    let out = f.run(&["improve", "run", "improve.json"]);
+    assert!(out.status.success() && !String::from_utf8_lossy(&out.stderr).contains("repair"));
+}
+
+/// Where Git keeps what it knows about a worktree of the loop.
+fn notes_of(f: &Factory, name: &str) -> std::path::PathBuf {
+    let tree = f.root().join(".spool/improve/main").join(name);
+    let said = git_says(&tree, &["rev-parse", "--absolute-git-dir"]).stdout;
+    String::from_utf8(said).unwrap().trim().into()
+}
+
+#[test]
+fn every_lock_that_a_killed_git_left_in_spools_own_places_goes_and_no_other() {
+    let f = Factory::new();
+    assert_eq!(f.round()["landed"], 1);
+    let git = f.root().join("app/.git");
+    let own = [
+        notes_of(&f, "tree").join("HEAD.lock"),
+        notes_of(&f, "tree").join("ORIG_HEAD.lock"),
+        notes_of(&f, "landing").join("HEAD.lock"),
+        git.join("refs/heads/spool/improve.lock"),
+    ];
+    let others = [git.join("index.lock"), git.join("refs/heads/main.lock")];
+    let old = std::time::SystemTime::now() - Duration::from_secs(60);
+    for lock in own.iter().chain(&others) {
+        let file = fs::File::create(lock).unwrap();
+        file.set_modified(old).unwrap();
+    }
+    f.another();
+    f.turns(2);
+    let out = f.run(&["improve", "run", "improve.json"]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(f.json(&["improve", "status"])["landed"], 2);
+    assert!(own.iter().all(|lock| !lock.exists()));
+    assert!(others.iter().all(|lock| lock.exists()));
+}
+
+#[test]
+fn a_worktree_that_git_had_only_half_made_is_made_again() {
+    let f = Factory::new();
+    assert_eq!(f.round()["landed"], 1);
+    let landed = f.git(&["rev-parse", "spool/improve"]);
+    for name in ["tree", "landing"] {
+        let notes = notes_of(&f, name);
+        fs::write(notes.join("locked"), "initializing").unwrap();
+        fs::write(notes.join("commondir"), "").unwrap();
+    }
+    // Not even the person can work then.
+    let app = f.root().join("app");
+    assert!(!git_says(&app, &["worktree", "list"]).status.success());
+    f.another();
+    f.turns(2);
+    assert_eq!(f.pass()["landed"], 2);
+    assert!(git_says(&app, &["worktree", "list"]).status.success());
+    f.git(&["merge-base", "--is-ancestor", &landed, "spool/improve"]);
+}
+
+#[test]
+fn a_folder_that_is_no_worktree_any_more_is_kept_once_and_not_in_the_way() {
+    let f = Factory::new();
+    assert_eq!(f.round()["landed"], 1);
+    let main = f.root().join(".spool/improve/main");
+    for n in 1..=2 {
+        fs::remove_file(main.join("tree/.git")).unwrap();
+        fs::write(main.join("tree/mine.txt"), format!("{n}")).unwrap();
+        let out = f.run(&["improve", "run", "improve.json"]);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{err}");
+        assert!(err.contains(&format!("tree.broken-{n} now")), "{err}");
+        let kept = main.join(format!("tree.broken-{n}/mine.txt"));
+        assert_eq!(fs::read_to_string(kept).unwrap(), format!("{n}"));
+        assert!(main.join("tree/.git").exists() && !main.join("tree/mine.txt").exists());
+    }
+    assert!(!main.join("tree.broken-1").exists());
 }
 
 #[test]
@@ -965,6 +1322,97 @@ fn a_lock_that_an_interrupted_git_left_behind_does_not_stop_the_loop() {
     assert_eq!(f.pass()["landed"], 1);
     assert!(!lock.exists());
     assert_eq!(f.git(&["rev-parse", "spool/improve"]), landed);
+}
+
+#[cfg(unix)]
+impl Factory {
+    /// One pass whose `git` kills the loop right `before` or `after` it moves the branch.
+    fn killed(&self, when: &str) {
+        use std::os::unix::{fs::PermissionsExt, process::ExitStatusExt};
+        let find = Command::new("sh").args(["-c", "command -v git"]).output();
+        let git = String::from_utf8(find.unwrap().stdout).unwrap();
+        let git = git.trim();
+        let moves = match when {
+            "before" => "",
+            _ => &format!("{git} \"$@\"; "),
+        };
+        let bin = self.root().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let text = format!(
+            "#!/bin/sh\ncase \" $* \" in *\" update-ref \"*) {moves}kill -9 $PPID; exit 1;; esac\nexec {git} \"$@\"\n"
+        );
+        fs::write(bin.join("git"), text).unwrap();
+        fs::set_permissions(bin.join("git"), fs::Permissions::from_mode(0o755)).unwrap();
+        let out = self.run(&["improve", "run", "improve.json"]);
+        assert_eq!(out.status.signal(), Some(9), "{out:?}");
+        fs::remove_file(bin.join("git")).unwrap();
+    }
+
+    /// How many changes are on this branch of the project. None is empty.
+    fn on(&self, branch: &str) -> usize {
+        let log = ["log", "--no-merges", "--name-only", "-z", "--format=%x01%b"];
+        let log = self.git(&[&log[..], &[branch, "--"]].concat());
+        let own = log.split('\x01').filter(|one| one.contains("Spool-Job: "));
+        own.inspect(|one| assert!(one.contains(".py"), "a commit without a change: {one}"))
+            .count()
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_loop_that_is_killed_while_it_moves_its_branch_lands_each_change_once() {
+    let f = four_wait("import a, b, c, d");
+    f.killed("before");
+    assert_eq!(f.on("spool/improve"), 0);
+    f.killed("after");
+    assert_eq!(f.on("spool/improve"), 4);
+    // With `at_once` each lands by itself, so only some can be there.
+    f.git(&["update-ref", "refs/heads/spool/improve", "spool/improve~2"]);
+    let done = f.pass();
+    assert_eq!((&done["landed"], f.on("spool/improve")), (&json!(4), 4));
+    assert_eq!((&done["lines"], &done["broke"]), (&json!(4), &json!(0)));
+    for landed in done["landings"].as_array().unwrap() {
+        let commit = landed["commit"].as_str().unwrap();
+        let said = f.git(&["log", "-1", "--format=%B", commit]);
+        let job = landed["job"].as_str().unwrap();
+        assert!(said.contains(&format!("Spool-Job: {job}\n")), "{landed}");
+    }
+    assert_eq!(f.json(&["analytics"])["way"]["week"]["landed"], 4);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_change_is_taken_back_once_although_the_loop_is_killed_there() {
+    let f = not_repaired();
+    f.killed("after");
+    let done = f.pass();
+    assert_eq!(done["faults"]["open"], 0);
+    assert_eq!(
+        (&done["taken_back"], &done["overtaken"]),
+        (&json!(1), &json!(0))
+    );
+    assert_eq!(f.git(&["show", "spool/improve:code_.py"]), CODE.trim());
+    assert_eq!(f.on("spool/improve"), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_change_that_landed_right_before_a_kill_is_sent_merged_and_released_once() {
+    let f = Factory::new();
+    f.turns(2);
+    f.ships();
+    let count = format!("echo one >> {:?}", f.root().join("released"));
+    let ship = json!({"every_minutes":0,"then":["sh","-c",count]});
+    edit(&f.root().join("improve.json"), |plan| {
+        plan["ship"] = ship.clone()
+    });
+    f.killed("after");
+    f.until("merged", json!(1));
+    f.turns(3);
+    assert_eq!((f.called("\"create\""), f.called("\"merge\"")), (1, 1));
+    let released = fs::read_to_string(f.root().join("released")).unwrap();
+    assert_eq!(released, "one\n");
+    assert_eq!(f.on("origin/main"), 1);
 }
 
 #[test]
@@ -1034,6 +1482,38 @@ fn the_queue_hears_once_that_a_good_answer_broke_the_project() {
             // Whether a change is refused depends on who judges it.
             _ => assert!(lost.is_empty(), "{case} {lost:?}"),
         }
+    }
+}
+
+#[test]
+fn a_judge_says_whether_its_remark_may_stand_in_public() {
+    for (public, kept) in [
+        (json!(true), json!(true)),
+        (json!(false), Value::Null),
+        (json!("perhaps"), Value::Null),
+        (Value::Null, Value::Null),
+    ] {
+        let f = Factory::new();
+        let mut answer: Value =
+            serde_json::from_slice(&fs::read(f.root().join("verdict")).unwrap()).unwrap();
+        let said = answer["edits"]["verdict.json"].as_str().unwrap();
+        let mut said: Value = serde_json::from_str(said).unwrap();
+        said["public"] = public;
+        answer["edits"]["verdict.json"] = json!(said.to_string());
+        fs::write(f.root().join("verdict"), answer.to_string()).unwrap();
+        f.turns(2);
+        f.json(&["improve", "pause"]);
+        f.pass();
+        let asked = f.asked(true)[0]["goal"].to_string();
+        assert!(asked.contains("read, reach or change something they should not"));
+        f.remember(|old| {
+            let idea = &old["areas"]["mean"]["ideas"][0];
+            assert_eq!(
+                idea["text"],
+                "Reject rows that are not numbers with a clear message."
+            );
+            assert_eq!(idea["public"], kept, "{said}");
+        });
     }
 }
 
@@ -1281,6 +1761,20 @@ fn a_fault_in_what_landed_is_the_next_job_of_its_area() {
     assert_eq!(lost().len(), 1);
 }
 
+#[test]
+fn a_repair_needs_no_reason_to_change_what_it_repairs() {
+    let f = faulty();
+    let test = "assert mean([]) == 0\nassert mean(iter([1, 3])) == 2\n";
+    let counted =
+        "def mean(rows):\n    rows = list(rows)\n    return sum(rows) / max(len(rows), 1)\n";
+    f.changes(counted, test, "Take the mean of a generator.");
+    f.pass();
+    f.json(&["queue", "work", "--live"]);
+    let done = f.pass();
+    assert_eq!(done["faults"], json!({"found":1,"repaired":1,"open":0}));
+    assert_eq!(done["landed"], 2, "{done}");
+}
+
 /// Two workers try to repair it, and neither passes its own test.
 fn not_repaired() -> Factory {
     let f = faulty();
@@ -1306,11 +1800,73 @@ fn a_repair_that_nobody_began_is_no_failed_try() {
 }
 
 #[test]
+fn a_repair_that_ended_for_another_reason_is_no_failed_try() {
+    // The shift began again with other options, or an error stopped the check itself.
+    for (status, reason) in [
+        ("paused", "requires_original_mode"),
+        ("held", "execution_error"),
+    ] {
+        let f = faulty();
+        for _ in 0..2 {
+            let open = f.pass()["open"][0].take();
+            assert_eq!(open["repairs"], "improve-main-mean-1", "{reason}");
+            f.ends(open["job"].as_str().unwrap(), status, reason);
+        }
+        let done = f.pass();
+        assert_eq!(done["nothing"], 2, "{done}");
+        assert_eq!(done["faults"], json!({"found":1,"repaired":0,"open":1}));
+        assert_eq!(f.git(&["show", "spool/improve:code_.py"]), FIXED.trim());
+        assert_eq!(done["open"][0]["repairs"], "improve-main-mean-1");
+        if reason == "execution_error" {
+            // One that comes each time does not go on for ever.
+            for _ in 0..2 {
+                f.ends(f.pass()["open"][0]["job"].as_str().unwrap(), status, reason);
+            }
+            assert_eq!(f.pass()["faults"]["open"], 0);
+        }
+    }
+}
+
+#[test]
+fn a_repair_that_no_longer_fits_is_no_failed_try() {
+    let f = faulty();
+    f.changes(
+        LISTED,
+        "assert mean([]) == 0\nassert mean(iter([1, 3])) == 2\n",
+        "Take the mean of a generator. It had no length.",
+    );
+    for start in ["0", "0.0"] {
+        f.turns(1);
+        // Somebody else changes the same lines meanwhile.
+        f.git(&["merge", "-q", "spool/improve"]);
+        let theirs = format!(
+            "def mean(rows, start={start}):\n    return sum(rows, start) / len(rows) if rows else 0\n"
+        );
+        fs::write(f.root().join("app/code_.py"), theirs).unwrap();
+        f.commit("By somebody else");
+        f.pass();
+    }
+    let done = f.pass();
+    assert_eq!(done["overtaken"], 2, "{done}");
+    assert_eq!(done["faults"]["open"], 1, "{done}");
+    f.round();
+    assert_eq!(f.pass()["faults"]["repaired"], 1);
+    assert_eq!(f.git(&["show", "spool/improve:code_.py"]), LISTED.trim());
+}
+
+#[test]
 fn what_nobody_can_repair_is_taken_back() {
     let f = not_repaired();
     let done = f.pass();
     assert_eq!(done["nothing"], 2);
-    assert_eq!(done["faults"], json!({"found":1,"repaired":1,"open":0}));
+    assert_eq!(done["faults"], json!({"found":1,"repaired":0,"open":0}));
+    // It is a commit of its own and no change that landed.
+    assert_eq!(
+        (&done["landed"], &done["taken_back"]),
+        (&json!(1), &json!(1))
+    );
+    let mean = &done["areas"][0];
+    assert_eq!((&mean["landed"], &mean["closed"]), (&json!(1), &json!(3)));
     assert_eq!(f.git(&["show", "spool/improve:code_.py"]), CODE.trim());
     assert_eq!(f.git(&["show", "spool/improve:check.py"]), TEST.trim());
     let said = f.git(&["log", "-1", "--format=%B", "spool/improve"]);
@@ -1350,6 +1906,58 @@ fn what_nobody_can_repair_is_taken_back() {
         goal.contains("nobody could repair. A generator: It has no length"),
         "{goal}"
     );
+}
+
+#[test]
+fn a_change_that_was_taken_back_long_ago_is_still_counted_as_that() {
+    let f = Factory::new();
+    let row = |n: usize| {
+        let mut row = json!({"job":format!("improve-main-mean-{n}"),"area":"mean","angle":"defect",
+            "at":n,"state":"landed","judged_by":"bob","commit":"0".repeat(40)});
+        if n == 1 {
+            row["job"] = json!("undo-main-mean-1");
+            row["angle"] = json!("undo");
+        }
+        row
+    };
+    f.json(&["improve", "pause"]);
+    f.pass();
+    // The log keeps 400, so the first two leave it.
+    f.remember(|old| old["log"] = (1..=402).map(row).collect());
+    let count = || {
+        let all = f.json(&["improve", "status"]);
+        [&all["landed"], &all["taken_back"]].map(|n| n.as_u64().unwrap())
+    };
+    assert_eq!(count(), [401, 1]);
+    f.pass();
+    f.remember(|kept| assert_eq!(kept["log"].as_array().unwrap().len(), 400));
+    assert_eq!(count(), [401, 1]);
+}
+
+#[test]
+fn nobody_is_said_to_write_what_has_ended() {
+    let f = Factory::new();
+    let open = || {
+        let row = f.json(&["improve", "status"])["open"][0].take();
+        ["state", "queue_status", "why"].map(|key| row[key].as_str().unwrap_or("").to_owned())
+    };
+    f.pass();
+    assert_eq!(open(), ["writing", "", ""]);
+    f.json(&["queue", "work", "--live"]);
+    // The loop does not run, so it has not seen that.
+    let why = "It is written and waits for the loop.";
+    assert_eq!(open(), ["ended", "verified", why]);
+    f.pass();
+    assert_eq!(open(), ["judging", "", ""]);
+    f.json(&["queue", "work", "--live"]);
+    let why = "Its review is over and waits for the loop.";
+    assert_eq!(open(), ["ended", "verified", why]);
+    assert_eq!(f.pass()["landed"], 1);
+    f.fails("It does nothing.");
+    f.pass();
+    f.json(&["queue", "work", "--live"]);
+    let why = "Its job ended without a change and waits for the loop.";
+    assert_eq!(open(), ["ended", "failed", why]);
 }
 
 #[test]
@@ -1485,6 +2093,154 @@ fn a_judge_that_ends_at_once_refuses_nothing_before_the_landing_either() {
     fs::remove_file(&away).unwrap();
     let done = f.round();
     assert_eq!((&done["landed"], &done["refused"]), (&json!(1), &json!(0)));
+}
+
+#[test]
+fn a_fault_outlives_a_new_name_of_its_area() {
+    let f = faulty();
+    let area = |name: &str, file: &str| json!([{"id":name,"files":[file],"tests":["check.py"],"test":[PYTHON,"-B","check.py"]}]);
+    // Nobody who is left has its file, so it stays open and is no reason to undo anything.
+    f.program(json!({"areas":area("whole", "whole.py")}));
+    f.lands_first();
+    f.pass();
+    let done = f.pass();
+    assert_eq!(done["faults"]["open"], 1, "{done}");
+    let faults = done["open_faults"].to_string();
+    assert!(faults.contains("improve-main-mean-1"), "{faults}");
+    assert_eq!(f.git(&["show", "spool/improve:code_.py"]), FIXED.trim());
+    // Another name for the same files gets it.
+    f.program(json!({"areas":area("average", "code_.py")}));
+    f.lands_first();
+    let test = "assert mean([]) == 0\nassert mean(iter([1, 3])) == 2\n";
+    f.changes(
+        LISTED,
+        test,
+        "Take the mean of a generator. It had no length.",
+    );
+    let done = f.pass();
+    let open = done["open"].as_array().unwrap();
+    let repair = open.iter().find(|c| c["repairs"] == "improve-main-mean-1");
+    assert_eq!(repair.unwrap()["area"], "average", "{done}");
+    f.turns(2);
+    assert_eq!(f.pass()["faults"]["repaired"], 1);
+    assert_eq!(f.git(&["show", "spool/improve:code_.py"]), LISTED.trim());
+}
+
+#[test]
+fn a_fault_goes_to_the_half_of_a_split_area_that_has_its_files() {
+    let f = faulty();
+    fs::write(f.root().join("app/other.py"), "def one():\n    return 1\n").unwrap();
+    let test = "from other import one\nassert one() == 1\n";
+    fs::write(f.root().join("app/check_other.py"), test).unwrap();
+    f.commit("Another file");
+    // One half keeps the old name, and the other one gets the file with the fault.
+    f.program(json!({"areas":[
+        {"id":"mean","files":["other.py"],"tests":["check_other.py"],"test":[PYTHON,"-B","check_other.py"]},
+        {"id":"sums","files":["code_.py"],"tests":["check.py"],"test":[PYTHON,"-B","check.py"]}
+    ],"backlog":1}));
+    f.lands_first();
+    let test = "assert mean([]) == 0\nassert mean(iter([1, 3])) == 2\n";
+    f.changes(
+        LISTED,
+        test,
+        "Take the mean of a generator. It had no length.",
+    );
+    let done = f.pass();
+    let open = done["open"].as_array().unwrap();
+    let repair = open.iter().find(|c| c["repairs"] == "improve-main-mean-1");
+    assert_eq!(repair.unwrap()["area"], "sums", "{done}");
+    f.json(&["queue", "work", "--live"]);
+    assert_eq!(f.pass()["faults"]["repaired"], 1);
+    assert_eq!(f.git(&["show", "spool/improve:code_.py"]), LISTED.trim());
+}
+
+#[test]
+fn a_fault_stays_with_its_area_when_that_gets_another_test_file() {
+    for deleted in [false, true] {
+        let f = faulty();
+        let app = f.root().join("app");
+        fs::write(app.join("later.py"), TEST).unwrap();
+        if deleted {
+            fs::remove_file(app.join("check.py")).unwrap();
+        }
+        f.commit("Another test file");
+        f.program(
+            json!({"areas":[{"id":"mean","files":["code_.py"],"tests":["later.py"],
+            "test":[PYTHON,"-B","later.py"]}]}),
+        );
+        f.lands_first();
+        let done = f.pass();
+        assert_eq!(done["open"][0]["repairs"], "improve-main-mean-1", "{done}");
+    }
+}
+
+#[test]
+fn what_was_changed_in_the_folder_of_one_job_stops_no_other() {
+    let f = four_parts("import a, b, c, d");
+    f.lands_first();
+    f.pass();
+    f.json(&["queue", "work", "--live"]);
+    let made = f
+        .root()
+        .join(".spool/runs/q-improve-main-a-1/candidate/a.py");
+    fs::write(made, "def value():\n    return 7\n").unwrap();
+    // One waits for its landing when that happens, too.
+    f.pass();
+    let done = f.pass();
+    assert_eq!(done["landed"], 3, "{done}");
+    let rows = done["recent"].as_array().unwrap();
+    let row = rows.iter().find(|row| row["job"] == "improve-main-a-1");
+    assert_eq!(row.unwrap()["state"], "overtaken");
+    // Its area is free again.
+    f.json(&["queue", "work", "--live"]);
+    f.pass();
+    assert_eq!(f.pass()["landed"], 4);
+}
+
+#[test]
+fn a_judge_reads_a_change_without_the_files_around_it_or_not_at_all() {
+    // The change is small and its file is not.
+    let long = format!("{CODE}{}", "# A line of a longer file.\n".repeat(2500));
+    let f = Factory::new();
+    fs::write(f.root().join("app/code_.py"), &long).unwrap();
+    f.commit("Longer");
+    let fixed = long.replace(CODE, FIXED);
+    f.change(&fixed, "Return zero for an empty list. It divided by zero.");
+    let pool = f.root().join("pool.json");
+    edit(&pool, |pool| {
+        pool["resources"]["ann"]["context_bytes"] = json!(1 << 20);
+        pool["resources"]["bob"]["context_bytes"] = json!(1 << 16);
+    });
+    f.round();
+    let read = f.asked(true);
+    assert_eq!(read.len(), 1);
+    let files = read[0]["files"].as_object().unwrap();
+    assert!(files.contains_key("after/check.py") && !files.contains_key("after/code_.py"));
+    assert!(
+        files["change.diff"]
+            .as_str()
+            .unwrap()
+            .contains("if rows else 0")
+    );
+    assert_eq!(f.pass()["landed"], 1);
+
+    // Nobody lets a change land whose end they did not see.
+    let test = "assert mean([]) == 0\nassert mean(iter([1, 3])) == 2\n".repeat(2000);
+    f.changes(
+        &long.replace(CODE, LISTED),
+        &test,
+        "Take the mean of a generator. It had no length.",
+    );
+    f.turns(1);
+    let done = f.pass();
+    let row = done["refusals"].as_array().unwrap().last().unwrap();
+    assert!(
+        row["why"]
+            .to_string()
+            .contains("larger than any of its judges"),
+        "{done}"
+    );
+    assert_eq!(f.asked(true).len(), 1);
 }
 
 #[test]
@@ -1822,6 +2578,60 @@ fn a_change_that_nobody_has_read_stays_in_the_log() {
 }
 
 #[test]
+fn a_fault_that_nobody_can_take_keeps_only_itself_in_the_log() {
+    let f = faulty();
+    let areas = |file: &str| {
+        f.program(
+            json!({"areas":[{"id":"mean","files":[file],"tests":["check.py"],
+            "test":[PYTHON,"-B","check.py"]}]}),
+        );
+        f.lands_first();
+    };
+    f.json(&["improve", "pause"]);
+    areas("whole.py");
+    f.pass();
+    // One try to repair it came to nothing, and many other changes ended since.
+    f.remember(|old| {
+        let log = old["log"].as_array_mut().unwrap();
+        log.truncate(1);
+        let row = |n: usize, state: &str| {
+            json!({"job":format!("improve-main-mean-{n}"),"area":"mean","angle":"defect","at":n,
+                "state":state,"judged_by":"bob","commit":"0".repeat(40),"why":"Its test failed."})
+        };
+        let mut tried = row(1000, "nothing");
+        tried["repairs"] = log[0]["job"].clone();
+        log.push(tried);
+        log.extend((1001..1501).map(|n| row(n, "landed")));
+        old["serial"] = json!(2000);
+    });
+    let counts =
+        |done: &Value| ["landed", "nothing", "refused"].map(|state| done[state].as_u64().unwrap());
+    let done = f.pass();
+    assert_eq!(counts(&done), [501, 1, 0]);
+    assert_eq!(done["faults"]["open"], 1, "{done}");
+    f.remember(|kept| {
+        let kept = kept["log"].as_array().unwrap();
+        let first = [1, 1000, 1101, 1102].map(|n| format!("improve-main-mean-{n}"));
+        let jobs: Vec<_> = kept.iter().map(|c| c["job"].as_str().unwrap()).collect();
+        assert_eq!(
+            (kept.len(), &jobs[..4]),
+            (402, &first.each_ref().map(|j| &**j)[..])
+        );
+    });
+    // Somebody has its file again. One try is left, and then the change is taken back.
+    areas("code_.py");
+    f.json(&["improve", "continue"]);
+    f.fails("Count the rows.");
+    f.turns(1);
+    f.json(&["improve", "pause"]);
+    f.pass();
+    let done = f.pass();
+    assert_eq!(counts(&done), [501, 2, 0]);
+    assert_eq!(done["taken_back"], 1, "{done}");
+    assert_eq!(f.git(&["show", "spool/improve:code_.py"]), CODE.trim());
+}
+
+#[test]
 fn what_is_broken_goes_before_what_waited_longer() {
     let f = four_parts("import a, b, c, d");
     f.lands_first();
@@ -1987,10 +2797,11 @@ fn four_meet(theirs: &str, whole: &str) -> Factory {
 fn what_still_fits_after_a_merge_in_between_is_checked_all_at_once() {
     let theirs = "def value():\n    return 0 * 7\n";
     for (whole, lost, runs, tidied) in [
-        ("import a, b, c, d", "a", 1, 3),
-        // Together they fail. One is found, and the others pass without it.
-        // Only the change after it is put in order again, not the one before.
-        ("import a, b, c, d\nassert c.value() == 0", "ac", 2, 4),
+        // Only what clashes is made again, so all of it is put in order once.
+        ("import a, b, c, d", "a", 1, 1),
+        // Together they fail. A few states of the branch tell with which one, and the others
+        // pass without it.
+        ("import a, b, c, d\nassert c.value() == 0", "ac", 3, 2),
     ] {
         let f = four_meet(theirs, whole);
         assert_eq!(f.git(&["show", "spool/improve:a.py"]), theirs.trim());
@@ -2002,6 +2813,82 @@ fn what_still_fits_after_a_merge_in_between_is_checked_all_at_once() {
         assert_eq!(said.matches("Left-out: ").count(), lost.len(), "{said}");
         assert_eq!((f.counted("passed"), f.counted("tidied")), (runs, tidied));
     }
+}
+
+/// The loop landed these changes, each a file of its own, and none of them is in the project yet.
+fn landed_before(f: &Factory, names: &[String]) {
+    let mut all = String::new();
+    for (n, name) in names.iter().enumerate() {
+        let said = format!("Add {name}\n\nSpool-Job: job-{n}\n");
+        all += &format!(
+            "commit refs/heads/spool/improve\ncommitter Op <op@localhost> {n} +0000\ndata {}\n{said}",
+            said.len()
+        );
+        if n == 0 {
+            all += &format!("from {}\n", f.git(&["rev-parse", "main"]));
+        }
+        all += &format!("M 100644 inline {name}.py\ndata 2\n1\n");
+    }
+    fs::write(f.root().join("changes"), all).unwrap();
+    let import = Command::new("git")
+        .current_dir(f.root().join("app"))
+        .args(["fast-import", "--quiet"])
+        .stdin(fs::File::open(f.root().join("changes")).unwrap())
+        .status();
+    assert!(import.unwrap().success());
+}
+
+#[test]
+fn what_fails_with_the_newest_commits_is_found_without_making_a_long_branch_again() {
+    let f = Factory::new();
+    let many = |name: &str| (0..40).map(|n| format!("{name}{n}")).collect::<Vec<_>>();
+    let one = |name: &str| vec![name.to_owned()];
+    let all = [
+        one("left"),
+        many("before"),
+        one("bad"),
+        one("right"),
+        many("after"),
+    ]
+    .concat();
+    landed_before(&f, &all);
+    // Somebody forbids one of them, and two others together.
+    let whole = "from os.path import exists\nopen(RAN, 'a').write('x')\nassert not exists('bad.py')\n\
+        assert not (exists('left.py') and exists('right.py'))\n";
+    let whole = whole.replace("RAN", &format!("{:?}", f.root().join("ran")));
+    fs::write(f.root().join("app/whole.py"), whole).unwrap();
+    f.commit("By somebody else");
+    let objects = || {
+        let count = f.git(&["count-objects"]);
+        count.split(' ').next().unwrap().parse::<usize>().unwrap()
+    };
+    let before = objects();
+    f.pass();
+    // Not a commit and its files for each of the 83 changes, and no run for each either.
+    let (new, runs) = (objects() - before, f.counted("ran"));
+    assert!(new < 170 && runs < 83, "{new} {runs}");
+    let there = f.git(&["ls-tree", "--name-only", "spool/improve"]);
+    let gone = |name: &&String| !there.lines().any(|line| line == format!("{name}.py"));
+    assert_eq!(
+        all.iter().filter(gone).collect::<Vec<_>>(),
+        ["left", "bad", "right"]
+    );
+    let said = f.git(&["log", "-1", "--format=%B", "spool/improve"]);
+    assert!(
+        said.starts_with("Merge the project's latest commits\n"),
+        "{said}"
+    );
+    assert_eq!(said.matches("Left-out: ").count(), 3);
+
+    // Nobody is to blame for what fails without them.
+    fs::write(f.root().join("app/whole.py"), "assert False\n").unwrap();
+    f.commit("By somebody else again");
+    let (before, head) = (objects(), f.git(&["rev-parse", "spool/improve"]));
+    let out = f.run(&["improve", "run", "improve.json"]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("fail its own checks: whole"), "{said}");
+    assert!(objects() - before < 10);
+    assert_eq!(f.git(&["rev-parse", "spool/improve"]), head);
 }
 
 const LONG: &str = "def mean(rows):\n    total = 0\n    for row in rows:\n        total += row\n    return total / len(rows)\n";
@@ -2098,6 +2985,30 @@ fn nobody_is_asked_while_the_project_fails_its_own_checks() {
 }
 
 #[test]
+fn an_idea_for_any_area_is_heard_while_the_loop_is_paused_from_its_start() {
+    let f = Factory::new();
+    let area = |id: &str, code: &str, test: &str| json!({"id":id,"files":[code],"tests":[test],"test":[PYTHON,"-B",test]});
+    f.program(json!({"areas":[
+        area("mean", "code_.py", "check.py"),
+        area("whole", "whole.py", "check.py"),
+    ]}));
+    f.json(&["improve", "idea", "mean", "The first idea."]);
+    f.json(&["improve", "pause"]);
+    f.pass();
+    let noted = f.json(&["improve", "idea", "whole", "The second idea."]);
+    assert_eq!(
+        (&noted["noted"], &noted["waiting"]),
+        (&json!("whole"), &json!(2))
+    );
+    let wrong = f.run(&["improve", "idea", "hole", "For no area."]);
+    let said = String::from_utf8(wrong.stderr).unwrap();
+    assert!(
+        !wrong.status.success() && said.contains("Choose one of: mean, whole."),
+        "{said}"
+    );
+}
+
+#[test]
 fn an_operators_idea_goes_first_and_a_plan_costs_nothing() {
     let f = Factory::new();
     let plan = f.json(&["improve", "run", "improve.json", "--plan"]);
@@ -2112,6 +3023,14 @@ fn an_operators_idea_goes_first_and_a_plan_costs_nothing() {
 
     let noted = f.json(&["improve", "idea", "mean", "Skip rows that are None."]);
     assert_eq!(noted, json!({"version":1,"noted":"mean","waiting":1}));
+    // The plan shows the request that comes, and leaves the idea for it.
+    f.json(&["improve", "idea", "mean", "Skip rows that are empty."]);
+    for _ in 0..2 {
+        let plan = f.json(&["improve", "run", "improve.json", "--plan"]);
+        let goal = plan["next"][0]["goal"].as_str().unwrap();
+        assert!(goal.contains("Skip rows that are None."), "{goal}");
+        assert_eq!(f.json(&["improve", "status"])["waiting"], 2);
+    }
     f.pass();
     f.json(&["queue", "work", "--live"]);
     let asked = f.asked(false);
@@ -2120,6 +3039,210 @@ fn an_operators_idea_goes_first_and_a_plan_costs_nothing() {
 
     let out = f.run(&["improve", "idea", "nowhere/else", "Do it."]);
     assert!(!out.status.success());
+}
+
+const SKIP: &str = "Skip rows that are None instead of failing.";
+const SKIPS: &str = "def mean(rows):\n    return sum(r for r in rows if r is not None) / len(rows) if rows else 0\n";
+
+/// How many jobs asked for that.
+fn asked_to_skip(f: &Factory) -> usize {
+    let jobs = fs::read_dir(f.root().join(".spool/queue/jobs")).unwrap();
+    let goals = jobs.filter_map(|job| {
+        let mission = fs::read(job.unwrap().path().join("mission.json")).unwrap();
+        let mission: Value = serde_json::from_slice(&mission).unwrap();
+        Some(mission["goal"].as_str()?.to_owned())
+    });
+    goals.filter(|goal| goal.contains(SKIP)).count()
+}
+
+/// An operator had that idea, and an agent who gets it can do it.
+fn wanted_skip() -> Factory {
+    let f = Factory::new();
+    f.change(SKIPS, "Skip rows that are None. They failed.");
+    f.json(&["improve", "idea", "mean", SKIP]);
+    f
+}
+
+#[test]
+fn an_idea_whose_change_no_longer_fits_goes_out_again() {
+    for pace in ["backlog", "at_once"] {
+        let f = wanted_skip();
+        f.program(json!({pace: 1}));
+        f.lands_first();
+        f.turns(1);
+        // Its operator changes the same lines meanwhile.
+        let theirs = "def mean(rows, start=0):\n    return sum(rows, start) / len(rows)\n";
+        fs::write(f.root().join("app/code_.py"), theirs).unwrap();
+        f.commit("Mine");
+        let done = f.pass();
+        assert_eq!((&done["overtaken"], asked_to_skip(&f)), (&json!(1), 1));
+        assert_eq!(done["waiting"], 1, "{done}");
+        f.turns(1);
+        assert_eq!(f.pass()["landed"], 1, "{pace}");
+        assert_eq!(f.git(&["show", "spool/improve:code_.py"]), SKIPS.trim());
+        // It was answered, so nobody is asked a third time.
+        f.turns(3);
+        assert_eq!((asked_to_skip(&f), &f.pass()["waiting"]), (2, &json!(0)));
+    }
+}
+
+#[test]
+fn an_idea_that_nobody_answered_goes_out_again() {
+    // The shift began again with other options, or somebody edited the files of the job.
+    let f = wanted_skip();
+    for (tries, (status, reason)) in [
+        ("paused", "requires_original_mode"),
+        ("held", "input_changed"),
+        ("held", "execution_error"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let job = f.pass()["open"][0]["job"].as_str().unwrap().to_owned();
+        assert_eq!(asked_to_skip(&f), tries + 1, "{reason}");
+        f.ends(&job, status, reason);
+    }
+    // An error that comes each time does not go on for ever.
+    f.ends(
+        f.pass()["open"][0]["job"].as_str().unwrap(),
+        "held",
+        "execution_error",
+    );
+    f.pass();
+    assert_eq!(asked_to_skip(&f), 4);
+    assert_eq!(f.pass()["waiting"], 0);
+}
+
+/// 0.1.59 and those before it kept the words of a person only in the job that they made of them.
+#[test]
+fn an_idea_that_an_older_version_gave_out_goes_out_again() {
+    let f = wanted_skip();
+    let job = f.pass()["open"][0]["job"].as_str().unwrap().to_owned();
+    edit(&f.root().join(".spool/improve/main/progress.json"), |all| {
+        let idea = all["log"][0].as_object_mut().unwrap().remove("idea");
+        assert_eq!(idea.unwrap()["text"], SKIP);
+    });
+    f.ends(&job, "paused", "requires_original_mode");
+    f.pass();
+    assert_eq!(asked_to_skip(&f), 2);
+}
+
+#[test]
+fn an_idea_waits_until_somebody_is_signed_in() {
+    let f = wanted_skip();
+    let worker = f.root().join("worker.py");
+    let reads = "request = json.load(sys.stdin)\n";
+    let refuses = "if (root / 'signed-out').exists():\n    \
+        print(json.dumps(dict(version=1, status='worker_stopped', stage='signed_out')))\n    \
+        sys.exit(68)\n";
+    let script = fs::read_to_string(&worker).unwrap();
+    fs::write(&worker, script.replace(reads, &format!("{reads}{refuses}"))).unwrap();
+    fs::write(f.root().join("signed-out"), "").unwrap();
+    f.turns(3);
+    let done = f.pass();
+    assert_eq!(done["recent"], json!([]), "{done}");
+    // Nobody heard it so far, so it is still the same request.
+    assert_eq!(
+        (asked_to_skip(&f), done["open"].as_array().unwrap().len()),
+        (1, 1)
+    );
+    assert_eq!(f.asked(false).len(), 0);
+
+    fs::remove_file(f.root().join("signed-out")).unwrap();
+    f.json(&["access", "--refresh"]);
+    // Its agent, whoever judges the change, and the look that lands it.
+    f.turns(2);
+    assert_eq!(f.pass()["landed"], 1);
+    assert_eq!(f.git(&["show", "spool/improve:code_.py"]), SKIPS.trim());
+    assert_eq!(asked_to_skip(&f), 1);
+}
+
+#[test]
+fn a_request_that_nobody_answered_gives_no_reason_of_a_check() {
+    let f = Factory::new();
+    let answer = json!({"brief":"I looked.","edits":{}});
+    fs::write(f.root().join("change"), answer.to_string()).unwrap();
+    f.turns(1);
+    let done = f.pass();
+    let why = &done["recent"][0]["why"];
+    assert_eq!(why, "No agent gave an answer that could be used.", "{done}");
+}
+
+#[test]
+fn an_idea_that_was_refused_or_whose_job_was_cancelled_is_not_asked_again() {
+    let f = wanted_skip();
+    f.verdict(
+        "refuse",
+        "Nobody ever has such rows, so it only adds words.",
+    );
+    f.round();
+    f.turns(2);
+    assert_eq!((asked_to_skip(&f), &f.pass()["waiting"]), (1, &json!(0)));
+
+    let f = wanted_skip();
+    f.pass();
+    f.take_back();
+    f.turns(2);
+    assert_eq!((asked_to_skip(&f), &f.pass()["waiting"]), (1, &json!(0)));
+}
+
+#[test]
+fn an_idea_outlives_a_new_name_of_its_area() {
+    let f = wanted_skip();
+    let area = |name: &str, file: &str| json!([{"id":name,"files":[file],"tests":["check.py"],"test":[PYTHON,"-B","check.py"]}]);
+    // The loop takes it in and asks nobody yet.
+    f.json(&["improve", "pause"]);
+    f.pass();
+    f.json(&["improve", "continue"]);
+    f.program(json!({"areas":area("average", "code_.py")}));
+    let done = f.pass();
+    assert_eq!(done["open"][0]["area"], "average", "{done}");
+    assert_eq!((asked_to_skip(&f), &done["waiting"]), (1, &json!(0)));
+    f.turns(4);
+    assert_eq!((asked_to_skip(&f), &f.pass()["waiting"]), (1, &json!(0)));
+}
+
+#[test]
+fn an_idea_waits_with_a_word_while_no_area_has_its_file() {
+    let f = Factory::new();
+    f.lands_first();
+    f.pass();
+    let app = f.root().join("app");
+    fs::create_dir(app.join("src")).unwrap();
+    f.git(&["mv", "code_.py", "src/code_.py"]);
+    f.git(&["mv", "check.py", "src/check.py"]);
+    fs::write(app.join("whole.py"), "x = 1\n").unwrap();
+    f.commit("Move it");
+    let early = f.json(&["improve", "idea", "mean", SKIP]);
+    assert_eq!(early, json!({"version":1,"noted":"mean","waiting":1}));
+    f.json(&["queue", "work", "--live"]);
+    f.pass();
+    let why = "No area of the program has its files now, so its ideas wait.";
+    for args in [&["improve", "status"][..], &["improve", "status", "--all"]] {
+        let told = f.json(args);
+        assert_eq!(
+            (&told["waiting"], &told["areas"][0]["id"]),
+            (&json!(1), &json!("mean"))
+        );
+        assert!(told["areas"][0]["waits"].as_str().unwrap().starts_with(why));
+    }
+    // Whoever has another one hears it at once.
+    let noted = f.json(&["improve", "idea", "mean", "Say what a mean is."]);
+    assert_eq!(noted["waiting"], 2);
+    assert!(noted["waits"].as_str().unwrap().starts_with(why), "{noted}");
+    f.pass();
+    assert_eq!(f.json(&["improve", "status"])["waiting"], 2);
+
+    // The program names the new place.
+    f.program(
+        json!({"areas":[{"id":"mean","files":["src/code_.py"],"tests":["src/check.py"],
+        "test":[PYTHON,"-B","src/check.py"]}]}),
+    );
+    f.lands_first();
+    let done = f.pass();
+    assert_eq!(done["open"][0]["angle"], "idea", "{done}");
+    let told = f.json(&["improve", "status"]);
+    assert_eq!((&told["waiting"], &told["areas"]), (&json!(1), &json!([])));
 }
 
 #[test]
@@ -2227,14 +3350,170 @@ fn an_area_whose_files_were_deleted_is_left_out() {
         area("gone", "gone.py", "check_gone.py"),
     ]}));
     let done = f.pass();
-    let ids: Vec<_> = done["areas"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|row| row["id"].as_str().unwrap())
-        .collect();
-    assert_eq!(ids, ["mean"], "{done}");
+    assert_eq!(done["open"].as_array().unwrap().len(), 1, "{done}");
     assert_eq!(done["open"][0]["area"], "mean", "{done}");
+    // Status says which one, and what it lacks.
+    let left_out = json!([{"id":"gone","missing":"gone.py"}]);
+    assert_eq!(f.json(&["improve", "status"])["areas"], left_out);
+}
+
+#[test]
+fn a_loop_whose_files_have_all_moved_names_them_until_the_program_does() {
+    let f = Factory::new();
+    f.pass();
+    let areas = || f.json(&["improve", "status"])["areas"].take();
+    assert_eq!(areas(), json!([]));
+    fs::create_dir(f.root().join("app/lib")).unwrap();
+    for name in ["code_.py", "check.py"] {
+        f.git(&["mv", name, &format!("lib/{name}")]);
+    }
+    fs::write(f.root().join("app/whole.py"), "x = 1\n").unwrap();
+    f.commit("Move the files");
+    f.pass();
+    assert_eq!(areas(), json!([{"id":"mean","missing":"code_.py"}]));
+    // The program has their new names. Its last job is still out, so nobody looks at this area
+    // yet. Then the area gets another name, too, and nobody waits for the old one.
+    for id in ["mean", "sums"] {
+        f.program(json!({"areas":[{"id":id,"files":["lib/code_.py"],
+            "tests":["lib/check.py"],"test":[PYTHON,"-B","lib/check.py"]}]}));
+        let open = f.pass()["open"].take();
+        assert_eq!(areas(), json!([]), "{id}");
+        assert_eq!(open[0]["area"], "mean", "{open}");
+        assert_eq!(open[1]["area"].as_str(), (id == "sums").then_some(id));
+    }
+}
+
+/// Give the project more history, without any of its files on the disk.
+fn history(f: &Factory, commits: &str) {
+    let mut git = Command::new("git")
+        .current_dir(f.root().join("app"))
+        .args(["fast-import", "--quiet", "--force"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said = git.stdin.take().unwrap();
+    said.write_all(commits.as_bytes()).unwrap();
+    drop(said);
+    assert!(git.wait().unwrap().success());
+    f.git(&["reset", "-q", "--hard"]);
+}
+
+/// One commit for it. The first of a branch begins at `main`.
+fn commit(branch: &str, first: &str, files: &str) -> String {
+    let by = "committer Op <op@localhost> 1700000000 +0000";
+    format!("commit refs/heads/{branch}\n{by}\ndata 4\nMore\n{first}{files}\n")
+}
+
+#[test]
+fn a_deleted_file_leaves_its_area_whatever_its_name_and_wherever_it_went() {
+    let f = Factory::new();
+    let names = ["plain.py", "gelöscht.py", "with space.py", "odd[1].py"];
+    let add = |names: &[&str]| -> String {
+        let one = |name: &&str| format!("M 100644 inline {name}\ndata 1\nx\n");
+        names.iter().map(one).collect()
+    };
+    let drop =
+        |names: &[&str]| -> String { names.iter().map(|name| format!("D {name}\n")).collect() };
+    let from = "from refs/heads/main^0\n";
+    let commits = [
+        commit("main", from, &add(&names)),
+        commit("main", "", &drop(&names)),
+        // It came and went on a branch, so `main` itself never had it.
+        commit("side", from, &add(&["aside.py"])),
+        commit("side", "", &drop(&["aside.py"])),
+        commit("main", "", "M 100644 inline later.txt\ndata 1\nx\n"),
+        commit("main", "merge refs/heads/side\n", ""),
+    ];
+    history(&f, &commits.concat());
+    assert_eq!(f.git(&["log", "--merges", "--format=%s"]), "More");
+    let files = [&["code_.py", "aside.py"], &names[..]].concat();
+    f.program(
+        json!({"areas":[{"id":"mean","files":files,"tests":["check.py"],
+        "test":[PYTHON,"-B","check.py"]}]}),
+    );
+    let done = f.pass();
+    assert_eq!(done["areas"][0]["missing"], Value::Null, "{done}");
+    f.json(&["queue", "work", "--live"]);
+    let asked = f.asked(false);
+    assert_eq!(asked[0]["writable"], json!(["code_.py", "check.py"]));
+}
+
+#[test]
+fn a_project_that_once_removed_many_files_still_has_its_areas() {
+    let f = Factory::new();
+    // Their names alone are longer than what one answer of Git may be.
+    let folder = [&*"n".repeat(200); 4].join("/");
+    let add: String = (0..2_700)
+        .map(|n| format!("M 100644 inline {folder}/{n}.js\ndata 1\nx\n"))
+        .collect();
+    let from = "from refs/heads/main^0\n";
+    let remove = format!("D {}\n", "n".repeat(200));
+    let commits = [commit("main", from, &add), commit("main", "", &remove)];
+    history(&f, &commits.concat());
+    // Those that an area names are still known to be gone, also when they are many.
+    let mut files = vec!["code_.py".to_owned()];
+    files.extend((0..200).map(|n| format!("{folder}/{n}.js")));
+    f.program(
+        json!({"areas":[{"id":"mean","files":files,"tests":["check.py"],
+        "test":[PYTHON,"-B","check.py"]}]}),
+    );
+    let plan = f.json(&["improve", "run", "improve.json", "--plan"]);
+    assert_eq!(plan["next"][0]["area"], "mean", "{plan}");
+    f.pass();
+    f.json(&["queue", "work", "--live"]);
+    let asked = f.asked(false);
+    assert_eq!(asked[0]["writable"], json!(["code_.py", "check.py"]));
+}
+
+#[test]
+fn a_file_that_is_no_text_is_not_said_to_be_absent() {
+    let f = Factory::new();
+    let latin = b"# -*- coding: latin-1 -*-\nNAME = 'M\xfcller'\n";
+    fs::write(f.root().join("app/latin.py"), latin).unwrap();
+    f.commit("Not in UTF-8");
+    let area = |id: &str, code: &str| json!({"id":id,"files":[code],"tests":["check.py"],"test":[PYTHON,"-B","check.py"]});
+    f.program(json!({"areas":[area("mean", "latin.py"), area("later", "later.py")]}));
+    let told = f.run(&["improve", "run", "improve.json"]);
+    let told = String::from_utf8(told.stderr).unwrap();
+    for line in [
+        "area mean waits for latin.py as UTF-8 text, which the project does not have",
+        "area later waits for later.py, which the project does not have",
+    ] {
+        assert!(told.lines().any(|l| l == line), "{told}");
+    }
+    assert_eq!(
+        f.json(&["improve", "status"])["areas"],
+        json!([{"id":"later","missing":"later.py"},
+            {"id":"mean","missing":"latin.py as UTF-8 text"}])
+    );
+}
+
+#[test]
+fn a_deleted_file_can_have_any_letter_in_its_name() {
+    let f = Factory::new();
+    fs::write(f.root().join("app/größe.py"), "x = 1\n").unwrap();
+    f.commit("A part that will go");
+    fs::remove_file(f.root().join("app/größe.py")).unwrap();
+    f.commit("Drop that part");
+    f.program(json!({"areas":[{
+        "id":"mean","files":["code_.py","größe.py"],"tests":["check.py"],
+        "test":[PYTHON,"-B","check.py"]
+    }]}));
+    let done = f.pass();
+    assert_eq!(done["open"][0]["area"], "mean", "{done}");
+}
+
+#[test]
+fn an_idea_that_is_too_long_is_refused_as_a_whole() {
+    let f = Factory::new();
+    let idea = |text: &str| f.run(&["improve", "idea", "mean", text]);
+    let refused = idea(&"word ".repeat(401));
+    assert!(!refused.status.success());
+    let said = String::from_utf8_lossy(&refused.stderr);
+    assert!(said.contains("room for 2000 characters"), "{said}");
+    assert!(said.contains("has 2004"), "{said}");
+    assert!(idea(&"word ".repeat(400)).status.success());
+    assert_eq!(f.json(&["improve", "status"])["waiting"], 1);
 }
 
 #[test]
@@ -2297,6 +3576,35 @@ fn a_deleted_test_file_is_replaced_by_the_one_the_command_runs() {
     let asked = f.asked(false);
     let files = asked.last().unwrap()["files"].as_object().unwrap();
     assert!(files.contains_key("check.py"), "{files:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_among_the_files_of_one_area_keeps_only_that_one_waiting() {
+    let f = Factory::new();
+    let app = f.root().join("app");
+    std::os::unix::fs::symlink("code_.py", app.join("link.py")).unwrap();
+    fs::write(app.join("latin.py"), b"# caf\xe9\n").unwrap();
+    f.commit("Files of every kind");
+    let area = |id: &str, code: &str, read: &[&str]| json!({"id":id,"files":[code],"tests":["check.py"],"read":read,"test":[PYTHON,"-B","check.py"]});
+    f.program(json!({"areas":[area("link", "link.py", &[]), area("reads", "whole.py", &["link.py"]),
+        area("text", "whole.py", &["latin.py", "gone.py"]), area("mean", "code_.py", &["gone.py"])]}));
+    let out = f.run(&["improve", "run", "improve.json"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    assert!(
+        err.contains("area link waits for link.py as a regular file"),
+        "{err}"
+    );
+    assert_eq!(
+        f.json(&["improve", "status"])["areas"],
+        json!([{"id":"link","missing":"link.py as a regular file"},
+            {"id":"reads","missing":"link.py as a regular file"},
+            {"id":"text","missing":"latin.py as UTF-8 text"}])
+    );
+    f.json(&["queue", "work", "--live"]);
+    f.turns(1);
+    assert_eq!(f.pass()["landed"], 1);
 }
 
 #[test]
@@ -2424,6 +3732,32 @@ fn a_red_base_is_looked_at_again_once_something_could_have_repaired_it() {
 }
 
 #[test]
+fn only_the_part_whose_turn_it_is_has_to_pass_its_tests_before_it_is_asked_about() {
+    let f = Factory::new();
+    let app = f.root().join("app");
+    let runs = json!(f.root().join("runs"));
+    let mut areas = vec![];
+    for (name, more) in [("a", "assert False\n"), ("b", ""), ("c", ""), ("d", "")] {
+        let (code, check) = (format!("{name}.py"), format!("check_{name}.py"));
+        fs::write(app.join(&code), "value = 0\n").unwrap();
+        let test = format!("open({runs}, 'a').write('{name}')\n{more}");
+        fs::write(app.join(&check), test).unwrap();
+        areas.push(json!({"id":name,"files":[code],"tests":[check],"test":[PYTHON,"-B",check]}));
+    }
+    f.commit("Four parts, and the first one fails");
+    f.program(json!({"areas":areas,"backlog":1}));
+    let done = f.pass();
+    assert_eq!(done["open"][0]["area"], "b", "{done}");
+    assert_eq!(done["areas"][0]["id"], "a", "{done}");
+    let ran = || fs::read_to_string(f.root().join("runs")).unwrap();
+    // It gets a second try before it counts as failed.
+    assert_eq!(ran(), "aab");
+    f.program(json!({"areas":areas,"backlog":2}));
+    assert_eq!(f.pass()["open"][1]["area"], "c");
+    assert_eq!(ran(), "aabc");
+}
+
+#[test]
 fn a_corrected_test_command_is_tried_once() {
     let f = Factory::new();
     let area = |test: &str| {
@@ -2455,6 +3789,16 @@ fn a_paused_loop_asks_for_nothing_until_it_is_continued() {
 }
 
 impl Factory {
+    /// So the queue leaves a job that an agent had begun and that nobody goes on with.
+    fn ends(&self, job: &str, status: &str, reason: &str) {
+        let jobs = self.root().join(".spool/queue/jobs");
+        edit(&jobs.join(job).join("receipt.json"), |job| {
+            job["status"] = json!(status);
+            job["reason"] = json!(reason);
+            job["units"] = json!(1);
+        });
+    }
+
     /// A person takes back the job that waits.
     fn take_back(&self) {
         let queue = self.json(&["queue", "status"]);
@@ -2592,6 +3936,82 @@ fn a_kept_loop_ends_once_nobody_holds_its_input() {
 }
 
 #[test]
+fn an_idea_that_was_taken_right_before_a_kill_is_asked_for_once() {
+    let f = Factory::new();
+    f.pass();
+    f.json(&["improve", "idea", "mean", "Skip rows that are None."]);
+    let ideas = f.root().join(".spool/improve/main/ideas");
+    let note = fs::read_dir(&ideas)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let text = fs::read(&note).unwrap();
+    f.pass();
+    assert_eq!(f.json(&["improve", "status"])["waiting"], 1);
+    // It is in the loop's record, and its file was not removed yet.
+    fs::write(&note, text).unwrap();
+    f.pass();
+    assert_eq!(f.json(&["improve", "status"])["waiting"], 1);
+    assert!(!note.exists());
+}
+
+/// The loop writes a change down before its job is in the queue. A kill in between leaves this.
+#[test]
+fn what_never_got_into_the_queue_is_asked_for_again_with_its_words() {
+    let judges = json!({"text":"Skip rows that are None.","judge":true});
+    let persons = json!({"text":"Skip rows that are None.","at":1,"judge":false});
+    for idea in [Some(persons), Some(judges), None] {
+        let f = Factory::new();
+        let first = f.pass();
+        assert_eq!(first["granted_units"], 2);
+        f.remember(|progress| {
+            if let Some(idea) = &idea {
+                progress["log"][0]["angle"] = json!("idea");
+                progress["log"][0]["idea"] = idea.clone();
+            }
+        });
+        let jobs = f.root().join(".spool/queue/jobs");
+        fs::remove_dir_all(jobs.join("improve-main-mean-1")).unwrap();
+        let done = f.pass();
+        assert_eq!(
+            (&done["nothing"], &done["granted_units"]),
+            (&json!(0), &json!(2))
+        );
+        assert_eq!(done["open"].as_array().unwrap().len(), 1, "{done}");
+        f.json(&["queue", "work", "--live"]);
+        let asked = f.asked(false);
+        let goal = asked[0]["goal"].as_str().unwrap();
+        assert!(!goal.contains("came to nothing"), "{goal}");
+        match idea {
+            Some(_) => assert!(goal.contains("Skip rows that are None."), "{goal}"),
+            // The first question again.
+            None => assert!(goal.contains("Find one real defect"), "{goal}"),
+        }
+    }
+}
+
+#[test]
+fn an_idea_that_is_still_being_written_is_left_alone_and_does_not_wait() {
+    let f = Factory::new();
+    let ideas = f.root().join(".spool/improve/main/ideas");
+    fs::create_dir_all(&ideas).unwrap();
+    // The command gives it its name last. One that was killed never does.
+    fs::write(ideas.join(".tmpA1b2C3"), r#"["mean","Skip rows."]"#).unwrap();
+    fs::write(ideas.join(".tmpD4e5F6"), r#"["mean","Sk"#).unwrap();
+    assert_eq!(f.json(&["improve", "status"])["waiting"], 0);
+    let out = f.run(&["improve", "run", "improve.json"]);
+    assert!(out.status.success(), "{out:?}");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!err.contains("unreadable idea"), "{err}");
+    assert!(ideas.join(".tmpA1b2C3").exists());
+    f.json(&["queue", "work", "--live"]);
+    let goal = f.asked(false)[0]["goal"].to_string();
+    assert!(!goal.contains("Skip rows."), "{goal}");
+}
+
+#[test]
 fn an_unreadable_idea_does_not_stop_the_other_ideas() {
     let f = Factory::new();
     let ideas = f.root().join(".spool/improve/main/ideas");
@@ -2654,6 +4074,15 @@ fn an_idea_for_an_unknown_area_is_dropped_with_a_word() {
     };
     assert_eq!(said(), 1);
     assert_eq!(said(), 0);
+}
+
+#[test]
+fn a_program_that_is_refused_hears_which_number_is_wrong() {
+    let f = Factory::new();
+    f.program(json!({"timeout_ms":3_600_000}));
+    let out = f.run(&["improve", "run", "improve.json", "--plan"]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("a timeout_ms of 1000–1800000"), "{said}");
 }
 
 #[test]
@@ -2786,6 +4215,10 @@ fn hosted_admission(active: u64, slots: u64, limit: u64, setting: &str) -> Facto
     saved["groups"]["cloud"]["limit"] = json!(limit);
     saved["resources"]["cloud"]["disabled"] = json!(setting == "disabled");
     saved["resources"]["peer"] = saved["resources"]["cloud"].clone();
+    let worker = root.join("hosted-fixture.py");
+    for id in ["cloud", "peer"] {
+        saved["resources"][id]["command"] = json!([PYTHON, "-I", "-S", "-B", worker, id]);
+    }
     fs::write(pool, saved.to_string()).unwrap();
     let mut sessions = serde_json::Map::new();
     for n in 1..=active {
@@ -2803,22 +4236,27 @@ fn hosted_admission(active: u64, slots: u64, limit: u64, setting: &str) -> Facto
     )
     .unwrap();
     fs::write(
-        root.join("hosted-fixture.py"),
+        worker,
         r#"
 import json, sys
 from pathlib import Path
-if sys.argv[-1] == "--probe":
-    root = Path(__file__).parent
+root, name, action = Path(__file__).parent, sys.argv[1], sys.argv[-1]
+with (root / "hosted-calls").open("a") as log:
+    print(name, action, file=log)
+if action == "--probe":
     with (root / "hosted-probes").open("a") as log:
         print("probe", file=log)
-    if (root / "probe-fails").exists():
+    if (root / "probe-fails").exists() or (root / f"{name}.offline").exists():
         sys.exit(1)
+    pool = json.loads((root / "pool.json").read_text())
+    group = pool["resources"][name]["group"]
     print(json.dumps(dict(version=1, state="available", evidence="worker_ready",
-        billing_class="credit", target=dict(kind="hosted_session", provider="devin"))))
+        billing_class=pool["groups"][group]["billing"], target=dict(kind="hosted_session", provider="devin"))))
 else:
     job = json.load(sys.stdin)
-    assert sys.argv[-1] == "start" and job["remote"] == "https://github.com/acme/app.git"
-    with Path(__file__).with_name("hosted-starts").open("a") as log:
+    assert action == "start" and job["remote"] == "https://github.com/acme/app.git"
+    assert Path(job["folder"]).name == name
+    with (root / "hosted-starts").open("a") as log:
         print(job["job"], file=log)
     print(json.dumps(dict(version=1, state="started", id="synthetic-session")))
 "#,
@@ -2847,6 +4285,46 @@ if argv[:2] == ["issue", "comment"]:
     )
     .unwrap();
     f
+}
+
+#[cfg(unix)]
+#[test]
+fn hosted_jobs_prefer_included_compute_before_paid_credit() {
+    for (cloud, peer, offline, expected) in [
+        ("credit", "subscription", false, "peer"),
+        ("credit", "subscription", true, "cloud"),
+        ("subscription", "subscription", false, "cloud"),
+        ("api", "credit", false, "cloud"),
+    ] {
+        // One occupied place makes the loop probe for room before opening another offer.
+        let f = hosted_admission(1, 2, 2, "");
+        let root = f.root();
+        let file = root.join("pool.json");
+        let mut pool: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        pool["groups"]["cloud"]["billing"] = json!(cloud);
+        pool["groups"]["peer"] = json!({"billing":peer,"slots":1,"limit":1});
+        pool["resources"]["peer"]["group"] = json!("peer");
+        fs::write(file, pool.to_string()).unwrap();
+        if offline {
+            fs::write(root.join("peer.offline"), "").unwrap();
+        }
+
+        f.hosted_pass();
+        let starts = fs::read_to_string(root.join("hosted-starts")).unwrap();
+        let ledger: Value =
+            serde_json::from_slice(&fs::read(root.join(".spool/capacity.json")).unwrap()).unwrap();
+        assert_eq!(
+            ledger["sessions"][starts.trim()][0],
+            expected,
+            "{cloud}/{peer}"
+        );
+        let failed = if offline { "peer --probe\n" } else { "" };
+        assert_eq!(
+            fs::read_to_string(root.join("hosted-calls")).unwrap(),
+            format!("{failed}{expected} --probe\n{expected} start\n"),
+            "{cloud}/{peer}"
+        );
+    }
 }
 
 #[cfg(unix)]
@@ -3007,8 +4485,6 @@ fn hosted_admission_rests_failed_probes_between_ticks() {
     assert!(!f.root().join("hosted-starts").exists());
     println!("2 failed workers: one probe each on first tick, no probes on second tick");
 }
-
-include!("support/improve_ship.rs");
 
 #[test]
 fn the_longest_part_of_the_way_becomes_the_next_job() {
@@ -3189,6 +4665,16 @@ fn a_project_with_workflows_waits_longer_for_checks_to_start() {
     assert!(why.contains("workflow"), "{why}");
     // Its workflows may never run here, so it says that this ends by itself.
     assert!(why.contains("merges 30 minutes after"), "{why}");
+    // To wait is no trouble, and a step that fails is some until the next one works.
+    assert!(waiting["delivery"]["stuck"].is_null(), "{waiting}");
+    let gh = f.root().join("bin/gh");
+    let works = fs::read(&gh).unwrap();
+    fs::write(&gh, "#!/bin/sh\nexit 1\n").unwrap();
+    let broke = f.pass();
+    assert_eq!(broke["delivery"]["stuck"], true, "{broke}");
+    fs::write(&gh, works).unwrap();
+    let again = f.pass();
+    assert!(again["delivery"]["stuck"].is_null(), "{again}");
     f.age(30 * 60);
     f.pass();
     assert_eq!(f.pass()["delivery"]["merged"], 1);
@@ -3584,6 +5070,198 @@ fn hosted_stops_stay_serial_while_other_sessions_are_polled() {
     assert_eq!(fs::read_to_string(calls).unwrap(), "stop 2\n");
 }
 
+/// Here GitHub takes a word about an issue while `online` is there.
+#[cfg(unix)]
+fn with_words_on_issues(f: &Factory) {
+    let gh = f.root().join("bin/gh");
+    let words = r#"verb = argv[1]
+if argv[:2] in (["issue", "comment"], ["issue", "close"]):
+    sys.exit(0 if (root / "online").exists() else "HTTP 502")"#;
+    let script = fs::read_to_string(&gh).unwrap();
+    fs::write(gh, script.replace("verb = argv[1]", words)).unwrap();
+    fs::write(f.root().join("online"), "").unwrap();
+}
+
+/// What the maker was asked in one pass of the loop.
+#[cfg(unix)]
+fn hosted_asks(f: &Factory) -> Vec<String> {
+    let calls = f.root().join("hosted-calls");
+    fs::write(&calls, "").unwrap();
+    f.hosted_pass();
+    let calls = fs::read_to_string(calls).unwrap();
+    let action = |line: &str| {
+        line.split(['"', ' '])
+            .find(|w| w.len() > 1)
+            .unwrap()
+            .to_owned()
+    };
+    calls.lines().map(action).collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hosted_session_that_failed_does_not_use_up_the_other_jobs() {
+    let f = hosted_offer("devin", "https://github.com/acme/app.git");
+    with_words_on_issues(&f);
+    let file = f.root().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    pool["groups"]["cloud"]["limit"] = json!(100);
+    fs::write(file, pool.to_string()).unwrap();
+    f.program(
+        json!({"issues":"agent ready","ship":{"every_minutes":0},"budget":10,
+        "offer":3,"cloud":["cloud"]}),
+    );
+    f.issues(&[12, 13, 14].map(|n| issue(n, "Hosted work", &[])));
+    f.remember(|old| {
+        let jobs = &mut old["tracker"]["offers"]["jobs"];
+        for n in ["13", "14"] {
+            jobs[n] = jobs["12"].clone();
+            jobs[n]["job"] = json!(format!("offer-{n}"));
+        }
+    });
+    assert_eq!(hosted_asks(&f), ["start"]);
+
+    let again = |f: &Factory| {
+        f.remember(|old| old["tracker"]["offers"]["jobs"]["12"]["session"]["looked"] = json!(0));
+        hosted_asks(f)
+    };
+    // Without a word of its maker it did not fail.
+    fs::write(f.root().join("hosted-reply"), "{}").unwrap();
+    assert_eq!(again(&f), ["look"]);
+    f.remember(|old| {
+        let offers = &old["tracker"]["offers"];
+        assert_eq!(offers["jobs"]["12"]["session"]["over"], false);
+        assert_eq!(offers["resting"], json!({}));
+    });
+
+    let reply = json!({"status":"error","status_detail":"setup_failed"});
+    fs::write(f.root().join("hosted-reply"), reply.to_string()).unwrap();
+    assert_eq!(again(&f), ["look"]);
+    for _ in 0..2 {
+        assert_eq!(hosted_asks(&f), [""; 0]);
+    }
+    let said = f.json(&["improve", "status"])["issues"]["why"].to_string();
+    assert!(
+        said.contains("cloud: The session failed: setup_failed."),
+        "{said}"
+    );
+    f.remember(|old| {
+        let offers = &mut old["tracker"]["offers"];
+        let session = &offers["jobs"]["12"]["session"];
+        assert_eq!(session["over"], true);
+        assert_eq!(session["worked"], false);
+        for n in ["13", "14"] {
+            assert_eq!(offers["jobs"][n]["session"], Value::Null, "{n}");
+        }
+        offers["resting"]["cloud"][0] = json!(0);
+    });
+    // Later the next one gets its try, and the first one no second.
+    assert_eq!(hosted_asks(&f), ["start"]);
+    f.remember(|old| {
+        let jobs = &old["tracker"]["offers"]["jobs"];
+        assert_eq!(jobs["12"]["session"]["over"], true);
+        assert_eq!(jobs["13"]["session"]["id"], "session-12");
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hosted_session_that_does_not_stop_is_told_again_and_then_left_to_a_person() {
+    let f = hosted_offer("devin", "https://github.com/acme/app.git");
+    with_words_on_issues(&f);
+    let at = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    let page = "https://app.devin.ai/sessions/12";
+    let session = |more: Value| {
+        f.remember(|old| {
+            let offer = &mut old["tracker"]["offers"]["jobs"]["12"];
+            offer["over"] = Value::Null;
+            offer["session"] = json!({"worker":"cloud","units":1,"at":at - 7 * 3600,"looked":at,
+                "id":"session-12","url":page,"waits":false,"over":false,"worked":true,
+                "remote":"https://github.com/acme/app.git"});
+            for (key, value) in more.as_object().unwrap() {
+                offer["session"][key] = value.clone();
+            }
+        });
+    };
+    let over = || {
+        let mut over = Value::Null;
+        f.remember(|old| {
+            over = old["tracker"]["offers"]["jobs"]["12"]["session"]["over"].clone();
+        });
+        over
+    };
+    let status = || f.json(&["improve", "status"])["issues"]["why"].to_string();
+
+    // Its maker answers neither the request to stop nor a look.
+    session(json!({}));
+    assert_eq!(hosted_asks(&f), ["stop"]);
+    assert_eq!(over(), false);
+    assert_eq!(hosted_asks(&f), [""; 0]);
+    session(json!({"stops":1,"looked":at - 600}));
+    assert_eq!(hosted_asks(&f), ["stop"]);
+    assert_eq!(over(), false);
+    assert!(!status().contains("session-12"));
+
+    session(json!({"stops":11,"looked":at - 600}));
+    assert_eq!(hosted_asks(&f), ["stop"]);
+    assert_eq!(over(), true);
+    for _ in 0..2 {
+        let said = status();
+        assert!(
+            said.contains("Session session-12 could not be stopped"),
+            "{said}"
+        );
+        assert!(said.contains(page), "{said}");
+        assert_eq!(hosted_asks(&f), [""; 0]);
+    }
+
+    // It had ended by itself, so there was nothing left to stop.
+    let reply =
+        json!({"status":"exit","pull_requests":[{"pr_url":"https://github.com/acme/app/pull/55"}]});
+    fs::write(f.root().join("hosted-reply"), reply.to_string()).unwrap();
+    session(json!({"stops":3,"looked":at - 600}));
+    assert_eq!(hosted_asks(&f), ["stop"]);
+    assert_eq!(over(), true);
+    assert!(!status().contains("session-12"));
+}
+
+#[cfg(unix)]
+#[test]
+fn hosted_sessions_are_stopped_when_nothing_goes_to_github_any_more() {
+    let f = due_hosted_offers(2, 0);
+    f.program(json!({"budget":1}));
+    // One after the other, as everywhere.
+    assert_eq!(hosted_asks(&f), ["stop"]);
+    assert_eq!(hosted_asks(&f), ["stop"]);
+    assert_eq!(hosted_asks(&f), [""; 0]);
+    f.remember(|old| assert_eq!(old["tracker"]["offers"]["jobs"], json!({})));
+}
+
+#[cfg(unix)]
+#[test]
+fn who_has_a_job_is_said_on_github_once_that_answers_again() {
+    let f = hosted_offer("devin", "https://github.com/acme/app.git");
+    with_words_on_issues(&f);
+    fs::remove_file(f.root().join("online")).unwrap();
+    let said = || f.called("\"issue\", \"comment\", \"12\", \"--body\", \"Taking this. Spool\"");
+    let later = || {
+        f.remember(|old| old["tracker"]["offers"]["jobs"]["12"]["session"]["looked"] = json!(0));
+        hosted_asks(&f)
+    };
+    assert_eq!(hosted_asks(&f), ["start"]);
+    assert_eq!(said(), 1);
+    // Not at once, and not in the way of anything else.
+    assert_eq!(hosted_asks(&f), [""; 0]);
+    assert_eq!(said(), 1);
+    assert_eq!(later(), ["look"]);
+    assert_eq!(said(), 2);
+    fs::write(f.root().join("online"), "").unwrap();
+    for _ in 0..2 {
+        assert_eq!(later(), ["look"]);
+        assert_eq!(said(), 3);
+    }
+}
+
 #[cfg(unix)]
 fn measure_hosted_looks(count: u64, delay_ms: u64) {
     let f = due_hosted_offers(count, delay_ms);
@@ -3738,6 +5416,41 @@ fn an_issue_without_an_area_is_sorted_once_by_a_worker() {
     assert_eq!(f.requests("area").len(), 1);
 }
 
+/// Only an agent can say that it fits nowhere.
+#[cfg(unix)]
+#[test]
+fn an_issue_that_nobody_looked_at_still_finds_its_area() {
+    let f = with_issues(&[issue(12, "An empty list fails", &[])]);
+    f.sorts("mean");
+    let sorting = || {
+        f.pass();
+        assert!(f.waits(12).contains("find its area"), "{}", f.waits(12));
+        let mut job = Value::Null;
+        f.remember(|old| job = old["tracker"]["issues"]["12"]["sorting"].clone());
+        job
+    };
+    let first = sorting();
+    f.json(&["queue", "cancel", first.as_str().unwrap()]);
+    let second = sorting();
+    assert_ne!(first, second);
+    // The line breaks, and the job waits for it. When that happened twice, it can pay for
+    // no other call, so another one asks.
+    let away = f.root().join("away");
+    fs::write(&away, "").unwrap();
+    f.json(&["queue", "work", "--live"]);
+    if f.requests("area").len() == 1 {
+        assert_eq!(sorting(), second);
+        f.json(&["queue", "retry", second.as_str().unwrap()]);
+        f.json(&["queue", "work", "--live"]);
+    }
+    assert_eq!(f.requests("area").len(), 2);
+    fs::remove_file(&away).unwrap();
+    assert_eq!(sorting(), second);
+    f.turns(4);
+    assert_eq!(f.requests("area").len(), 3);
+    assert_eq!(f.asked_for("An empty list fails"), 1);
+}
+
 #[cfg(unix)]
 #[test]
 fn an_issue_edited_back_to_a_sorted_text_is_not_sorted_again() {
@@ -3794,6 +5507,53 @@ fn an_issue_whose_job_nobody_began_goes_again() {
         (&json!(1), &json!(1))
     );
     assert_eq!(done["recent"][0]["issue"], 12);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_issue_goes_again_after_the_shift_got_other_options() {
+    let f = with_issues(&[issue(12, "An empty list fails", &["mean"])]);
+    let job = f.pass()["open"][0]["job"].as_str().unwrap().to_owned();
+    f.ends(&job, "paused", "requires_original_mode");
+    let done = f.pass();
+    assert_eq!(done["open"][0]["issue"], 12, "{done}");
+    assert_eq!(f.waits(12), "It is being worked on.");
+    assert_eq!(f.round()["landed"], 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_change_that_was_left_out_before_many_other_merges_has_not_landed() {
+    let f = with_issues(&[issue(12, "An empty list fails", &["mean"])]);
+    f.ci("");
+    f.round();
+    f.json(&["improve", "pause"]);
+    let done = f.pass();
+    assert_eq!(
+        (&done["landed"], &done["overtaken"]),
+        (&json!(1), &json!(0))
+    );
+
+    // It was sent without this change and merged, and then many others were merged. All of
+    // that comes back at once.
+    let change = done["recent"][0]["commit"].as_str().unwrap();
+    let own = f.git(&["rev-parse", "spool/improve"]);
+    let main = f.git(&["rev-parse", "origin/main"]);
+    let tree = format!("{main}^{{tree}}");
+    let merge =
+        |on: &str, text: &str| f.git(&["commit-tree", &tree, "-p", on, "-p", &main, "-m", text]);
+    let mut newest = merge(&own, &format!("Leave it out\n\nLeft-out: {change}"));
+    for _ in 0..12 {
+        newest = merge(&newest, "Merge what somebody else did");
+    }
+    f.git(&["push", "-q", "origin", &format!("{newest}:main")]);
+    f.ci("SUCCESS");
+    f.pass();
+    let done = f.pass();
+    assert_eq!(
+        (&done["landed"], &done["overtaken"]),
+        (&json!(0), &json!(1))
+    );
 }
 
 #[cfg(unix)]
@@ -3885,6 +5645,53 @@ fn an_issue_counts_only_while_its_label_can_be_seen() {
 
 #[cfg(unix)]
 #[test]
+fn an_approval_that_is_taken_back_stops_what_was_begun_for_it() {
+    let asked = [issue(12, "An empty list fails", &["mean"])];
+    // Before an agent has it, once it is written, and while a judge reads it.
+    for begun in 0..3 {
+        let f = with_issues(&asked);
+        f.pass();
+        if begun > 0 {
+            f.json(&["queue", "work", "--live"]);
+        }
+        if begun > 1 {
+            assert_eq!(f.pass()["open"][0]["state"], "judging");
+        }
+        // Nothing else begins meanwhile.
+        f.json(&["improve", "pause"]);
+        f.issues(&[]);
+        f.pass();
+        let done = f.pass();
+        let row = done["recent"].as_array().unwrap().last().unwrap();
+        assert_eq!(row["issue"], 12, "{done}");
+        assert_eq!(row["state"], "overtaken", "{begun}: {done}");
+        f.turns(3);
+        assert_eq!(f.pass()["landed"], 0, "{begun}");
+        assert_eq!(f.asked_for("An empty list fails"), usize::from(begun > 0));
+        assert!(!f.root().join("request").exists());
+        // The label comes back, and with it the approval of the same words.
+        f.json(&["improve", "continue"]);
+        f.issues(&asked);
+        f.round();
+        assert_eq!(f.waits(12), "Landed on the branch.");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_request_closes_no_issue_that_lost_its_label_before_the_merge() {
+    let f = with_issues(&[issue(12, "An empty list fails", &["mean"])]);
+    f.ci("");
+    f.round();
+    assert!(f.request()["body"].to_string().contains("Closes #12"));
+    f.issues(&[]);
+    f.ci("SUCCESS");
+    f.until("merged", json!(1));
+    assert!(!f.request()["body"].to_string().contains("Closes"));
+}
+
+#[cfg(unix)]
+#[test]
 fn a_refused_issue_is_left_alone_until_its_text_changes() {
     let mut asked = issue(12, "An empty list fails", &["mean"]);
     let f = with_issues(&[asked.clone()]);
@@ -3966,6 +5773,41 @@ fn an_issue_edited_after_its_request_went_out_is_not_closed_by_the_merge() {
 
 #[cfg(unix)]
 #[test]
+fn an_issue_stays_open_when_its_change_is_taken_back_before_the_merge() {
+    let f = with_issues(&[issue(12, "An empty list fails", &["mean"])]);
+    f.lands_first();
+    f.ci("");
+    f.turns(1);
+    f.reads(
+        "",
+        json!([[
+            "if rows else 0",
+            "A generator.",
+            "It has no length, so this fails."
+        ]]),
+    );
+    assert_eq!(f.pass()["landed"], 1);
+    assert!(f.request()["body"].to_string().contains("Closes #12"));
+    f.json(&["queue", "work", "--live"]);
+    f.reads("", json!([]));
+
+    // Two workers try to repair it, and neither passes its own test.
+    f.changes(FIXED, "assert mean(iter([1, 3])) == 2\n", "Count the rows.");
+    f.turns(2);
+    f.pass();
+    assert_eq!(f.git(&["show", "spool/improve:code_.py"]), CODE.trim());
+    let left = "No change for it landed. Edit it, then set the label again.";
+    assert_eq!(f.waits(12), left);
+
+    // GitHub closes what the text names, and the change is on its way there still.
+    assert!(f.request()["body"].to_string().contains("Closes #12"));
+    f.ci("SUCCESS");
+    f.until("merged", json!(1));
+    assert_eq!(f.still_open(), [12]);
+}
+
+#[cfg(unix)]
+#[test]
 fn an_issue_stays_open_when_its_change_is_left_out_and_goes_again() {
     let f = with_issues(&[issue(12, "An empty list fails", &["mean"])]);
     f.ci("");
@@ -3990,6 +5832,27 @@ fn an_issue_stays_open_when_its_change_is_left_out_and_goes_again() {
     f.json(&["improve", "continue"]);
     f.turns(1);
     assert_eq!(f.asked_for("An empty list fails"), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_idea_goes_again_when_a_merge_leaves_its_change_out() {
+    let f = with_issues(&[]);
+    f.json(&["improve", "idea", "mean", SKIP]);
+    f.change(SKIPS, "Skip rows that are None. They failed.");
+    f.ci("");
+    f.round();
+    let theirs = "def mean(rows):\n    return sum(rows) / max(1, len(rows))\n";
+    f.git(&["worktree", "add", "-q", "-b", "other", "../other"]);
+    fs::write(f.root().join("other/code_.py"), theirs).unwrap();
+    f.git(&["-C", "../other", "commit", "-qam", "By somebody else"]);
+    f.git(&["push", "-q", "origin", "other:main"]);
+    f.json(&["improve", "pause"]);
+    let done = f.pass();
+    assert_eq!(
+        (&done["overtaken"], &done["waiting"]),
+        (&json!(1), &json!(1))
+    );
 }
 
 #[cfg(unix)]
@@ -4054,6 +5917,27 @@ fn a_worker_calls_nobody_on_github_with_its_words() {
     let said = f.git(&["log", "-1", "--format=%B", "spool/improve"]);
     for text in [request["body"].as_str().unwrap(), &said] {
         assert!(!text.contains("@claude"), "{text}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn what_a_worker_says_on_github_names_no_place_on_this_computer() {
+    let f = with_issues(&[issue(12, "An empty list fails", &["mean"])]);
+    f.change(
+        FIXED,
+        "Return zero in tests/app/code_.py. The one in /home/ann/app/code_.py divided by zero.",
+    );
+    assert_eq!(f.round()["landed"], 1);
+    let request = f.request()["body"].as_str().unwrap().to_owned();
+    for text in [
+        request,
+        f.git(&["log", "-1", "--format=%B", "spool/improve"]),
+    ] {
+        assert!(
+            text.contains("tests/app/code_.py. The one in … divided"),
+            "{text}"
+        );
     }
 }
 
@@ -4158,6 +6042,55 @@ fn a_check_that_fails_on_github_goes_to_the_area_its_log_names() {
 
 #[cfg(unix)]
 #[test]
+fn github_is_asked_with_the_account_of_the_owner_or_not_at_all() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = with_issues(&[]);
+    let (root, there) = (f.root(), "https://github.com/acme/app.git");
+    f.git(&["remote", "set-url", "origin", there]);
+    fs::create_dir_all(root.join("config/git")).unwrap();
+    let hub = root.join("hub.git");
+    let instead = format!("[url {hub:?}]\n\tinsteadOf = {there}\n");
+    fs::write(root.join("config/git/config"), instead).unwrap();
+    fs::rename(root.join("bin/gh"), root.join("bin/gh-real")).unwrap();
+    let who = format!(
+        "#!/bin/sh\necho \"${{GH_CONFIG_DIR:-anybody}}\" >> {:?}\nexec \"$0-real\" \"$@\"\n",
+        root.join("who")
+    );
+    fs::write(root.join("bin/gh"), who).unwrap();
+    fs::set_permissions(root.join("bin/gh"), fs::Permissions::from_mode(0o755)).unwrap();
+    let asked = || {
+        let why = f.pass()["issues"]["why"].to_string();
+        let who = fs::read_to_string(root.join("who")).unwrap_or_default();
+        _ = fs::remove_file(root.join("who"));
+        let who: std::collections::BTreeSet<_> = who.lines().map(str::to_owned).collect();
+        (who.into_iter().collect::<Vec<_>>(), why)
+    };
+    let add = |name: &str, owner: &str| {
+        f.json(&["account", "add", name, "--owner", owner]);
+        asked()
+    };
+    assert_eq!(add("other", "else").0, ["anybody"]);
+    let (who, why) = add("work", "acme");
+    assert!(
+        who.len() == 1 && who[0].ends_with("/accounts/work/gh"),
+        "{who:?} {why}"
+    );
+    // Two could be meant, or nobody knows how many are.
+    let (who, why) = add("more", "acme");
+    assert!(
+        who.is_empty() && why.contains("2 accounts are for acme: more, work"),
+        "{who:?} {why}"
+    );
+    fs::write(root.join("config/spool/accounts.json"), "{\"version\":1").unwrap();
+    let (who, why) = asked();
+    assert!(
+        who.is_empty() && why.contains("accounts.json"),
+        "{who:?} {why}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn the_loop_goes_on_when_gh_fails_or_says_something_else() {
     let f = with_issues(&[]);
     let why = |done: &Value| done["issues"]["why"].as_str().unwrap().to_owned();
@@ -4233,7 +6166,7 @@ fn a_loop_that_takes_issues_stays_for_the_next_one() {
 }
 
 #[test]
-fn a_queued_proof_has_time_for_three_test_runs() {
+fn a_queued_proof_has_time_for_four_test_runs() {
     let f = Factory::new();
     f.pass();
     f.pass();
@@ -4242,7 +6175,7 @@ fn a_queued_proof_has_time_for_three_test_runs() {
     assert!(jobs.next().is_none());
     let mission: Value =
         serde_json::from_slice(&fs::read(job.join("mission.json")).unwrap()).unwrap();
-    assert_eq!(mission["timeout_ms"], 90_000, "{mission}");
+    assert_eq!(mission["timeout_ms"], 120_000, "{mission}");
 }
 
 #[test]
@@ -4410,7 +6343,8 @@ fn a_proof_without_seconds_ends_with_whoever_began_it() {
     fs::write(original.join("check.py"), "pass\n").unwrap();
     fs::write(
         work.join("check.py"),
-        "import os, time, pathlib\npathlib.Path('sleeper.pid').write_text(str(os.getpid()))\ntime.sleep(30)\n",
+        "import fcntl, os, time, pathlib\nheld = open('sleeper.lock', 'w')\nfcntl.flock(held, fcntl.LOCK_EX)\n\
+         pathlib.Path('sleeper.new').write_text(str(os.getpid()))\nos.rename('sleeper.new', 'sleeper.pid')\ntime.sleep(60)\n",
     )
     .unwrap();
     let mut prove = Command::new(env!("CARGO_BIN_EXE_spool"))
@@ -4433,13 +6367,15 @@ fn a_proof_without_seconds_ends_with_whoever_began_it() {
         .args(["-s", "KILL", "--", group.as_str()])
         .status();
     let _ = prove.wait();
-    std::thread::sleep(std::time::Duration::from_millis(200));
-    let alive = Command::new("kill")
-        .args(["-0", sleeper.trim()])
-        .stderr(std::process::Stdio::null())
-        .status()
-        .unwrap()
-        .success();
+    // Its number can stay for a while after its end, in a container for minutes. The lock
+    // that it held does not.
+    let lock = fs::File::open(work.join("sleeper.lock")).unwrap();
+    let ended = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut alive = true;
+    while alive && std::time::Instant::now() < ended {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        alive = lock.try_lock().is_err();
+    }
     if alive {
         let _ = Command::new("kill")
             .args(["-s", "KILL", sleeper.trim()])
@@ -4476,13 +6412,14 @@ fn without_a_change_only_its_own_tests_are_built_and_run() {
     let (alone, within) = ("test --locked --test one -- new", format!("{whole} -- new"));
     let new = |word: &str| format!("{OLD}#[test]\nfn new() {{ {word} }}\n");
     for (code, test, text, said, built) in [
-        // The rest of the project has nothing to say about the new test.
+        // The rest of the project has nothing to say about the new test. Only that one has to
+        // fail twice.
         (
             "sum mean",
             "tests/one.rs",
             new("mean"),
             "proven",
-            vec![alone],
+            vec![alone, alone],
         ),
         // A test inside the crate is in none of the named test programs.
         (
@@ -4490,7 +6427,7 @@ fn without_a_change_only_its_own_tests_are_built_and_run() {
             "src/inner.rs",
             new("mean"),
             "proven",
-            vec![&within],
+            vec![&within, &within],
         ),
         // It passes without the change, and so does everything else.
         (
@@ -4506,7 +6443,7 @@ fn without_a_change_only_its_own_tests_are_built_and_run() {
             "tests/one.rs",
             new("sum").replace("helper() { sum", "helper() { mean"),
             "proven",
-            vec![alone, whole],
+            vec![alone, whole, whole],
         ),
         (
             "sum",
@@ -4712,6 +6649,76 @@ fn accounts_that_are_shared_improve_only_what_everybody_can_read() {
     assert_eq!(f.called("visibility"), 0);
 }
 
+/// The only other account is one that may not judge, and here is why.
+#[cfg(unix)]
+fn no_judge(key: &str) -> Factory {
+    let f = on_github();
+    fs::write(f.root().join("visibility"), "PRIVATE").unwrap();
+    edit(&f.root().join("pool.json"), |pool| match key {
+        "shared" => pool["groups"]["bob"]["shared"] = json!(true),
+        // One answer of a judge has only two.
+        _ => pool["resources"]["bob"]["units"] = json!(3),
+    });
+    f
+}
+
+#[cfg(unix)]
+#[test]
+fn a_change_says_when_the_only_other_account_may_not_judge_it() {
+    let nobody = "No worker on another account could judge it.";
+    for key in ["shared", "units"] {
+        // Judged before it lands.
+        let f = no_judge(key);
+        f.turns(1);
+        let done = f.pass();
+        assert_eq!(
+            (&done["landed"], &done["refused"]),
+            (&json!(0), &json!(1)),
+            "{key}"
+        );
+        assert_eq!(done["refusals"][0]["why"], nobody, "{key}");
+
+        // Judged after that. What waits for a judge goes on then.
+        let f = no_judge(key);
+        let released = f.root().join("released");
+        let then = ["sh", "-c", "echo x >> \"$0\"", released.to_str().unwrap()];
+        f.program(json!({"ship":{"every_minutes":0,"then":then}}));
+        f.lands_first();
+        f.ci("SUCCESS");
+        f.turns(2);
+        f.json(&["improve", "pause"]);
+        let done = f.until("merged", json!(1));
+        assert_eq!(done["landings"][0]["why"], nobody, "{key}: {done}");
+        assert_eq!(
+            (&done["unread"]["changes"], &done["unread"]["given_up"]),
+            (&json!(0), &json!(1)),
+            "{key}"
+        );
+        for _ in 0..3 {
+            f.pass();
+        }
+        assert!(released.exists(), "{key}");
+        assert!(f.requests("faults").is_empty(), "{key}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_shared_judge_is_asked_later_when_github_does_not_say_whether_everybody_can_read() {
+    let f = no_judge("shared");
+    fs::remove_file(f.root().join("visibility")).unwrap();
+    f.lands_first();
+    f.turns(2);
+    f.json(&["improve", "pause"]);
+    let done = f.pass();
+    assert_eq!(done["unread"]["changes"], 1, "{done}");
+    assert!(f.called("visibility") > 0 && f.requests("faults").is_empty());
+    fs::write(f.root().join("visibility"), "PUBLIC").unwrap();
+    f.turns(1);
+    let done = f.pass();
+    assert_eq!(done["landings"][0]["judged_by"], "bob", "{done}");
+}
+
 const HINT: &str =
     "The new test also passes without your change. Make it exercise the new behavior.";
 const LEAK_AGENT: &str = "LEAK_AGENT_BRIEF_TEXT";
@@ -4780,6 +6787,38 @@ fn several_failures_for_one_reason_wake_the_leader_with_spool_facts() {
     assert!(!blob.contains(LEAK_AGENT), "{blob}");
     assert!(!blob.contains(LEAK_CHECK), "{blob}");
     assert_eq!(family_of(&f, "repeats-"), "repeats");
+}
+
+#[test]
+fn the_leader_hears_of_one_reason_again_only_when_it_is_twice_as_many() {
+    let f = Factory::new();
+    // One agent costs two units, so a turn of the leader can cost four. After two changes
+    // the first budget does not have that left.
+    edit(&f.root().join("pool.json"), |pool| {
+        pool["resources"]["bob"]["units"] = json!(2);
+    });
+    let told = || {
+        let turns = f.requests("answer");
+        let facts = turns
+            .iter()
+            .map(|t| t["files"]["facts.json"].as_str().unwrap());
+        let facts = facts.map(|facts| serde_json::from_str::<Value>(facts).unwrap());
+        facts
+            .map(|facts| facts["how_many"].as_u64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    f.fails("Nothing new.");
+    f.program(json!({"attempts":1, "budget":4}));
+    f.turns(2);
+    assert_eq!(f.pass()["granted_units"], 2);
+    assert_eq!(told(), [0; 0]);
+    f.program(json!({"attempts":1}));
+    f.turns(5);
+    let done = f.pass();
+    assert_eq!(told(), [2, 4]);
+    // One for each change, the open one too, and one for each turn of the leader.
+    let changes = f.asked(false).len() as u64 + 1;
+    assert_eq!(done["granted_units"], changes + 2);
 }
 
 fn family_of(f: &Factory, prefix: &str) -> String {
@@ -4918,6 +6957,23 @@ fn a_plan_says_at_once_that_the_project_has_no_checks() {
     }
 }
 
+#[test]
+fn a_plan_says_at_once_what_is_wrong_with_the_checks() {
+    let f = Factory::new();
+    fs::write(
+        f.root().join("app/checks.json"),
+        r#"{"version":1,"groups":[]}"#,
+    )
+    .unwrap();
+    f.commit("Checks without a group");
+    for options in [&["--plan"][..], &[]] {
+        let out = f.run(&[&["improve", "run", "improve.json"], options].concat());
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{options:?}");
+        assert!(said.contains("checks.json needs"), "{options:?}: {said}");
+    }
+}
+
 /// Replay of #408: two jobs rewrite the same lines, and the second undoes the first.
 #[cfg(unix)]
 #[test]
@@ -4963,6 +7019,111 @@ fn a_change_that_undoes_one_from_the_last_days_needs_a_reason() {
     assert_eq!(week["undone"], 1, "{week}");
 }
 
+/// A Git that also writes down how many commits each question about the lines of a file
+/// makes it read.
+#[cfg(unix)]
+const COUNTING_GIT: &str = r#"#!/bin/sh
+case " $* " in *" blame "*)
+    cat > "ROOT/lines"
+    (
+        for a; do
+            shift
+            case $a in
+                --incremental | --line-porcelain) ;;
+                blame) set -- "$@" blame --show-stats ;;
+                *) set -- "$@" "$a" ;;
+            esac
+        done
+        "GIT" "$@" < "ROOT/lines" | sed -n 's/^num commits: //p' >> "ROOT/walked"
+    )
+    exec "GIT" "$@" < "ROOT/lines" ;;
+esac
+exec "GIT" "$@"
+"#;
+
+#[cfg(unix)]
+#[test]
+fn who_wrote_a_line_lately_is_asked_without_the_history_before_that() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Factory::new();
+    let code = f.root().join("app/code_.py");
+    let days = |ago: u64, message: &str| {
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+        let at = format!("{} +0000", now - ago * 86_400);
+        let out = Command::new("git")
+            .current_dir(f.root().join("app"))
+            .args(["-c", "user.name=Op", "-c", "user.email=op@localhost"])
+            .args(["-c", "commit.gpgsign=false", "commit", "-qam", message])
+            .env("GIT_COMMITTER_DATE", at)
+            .status();
+        assert!(out.unwrap().success());
+    };
+    let mut lines = vec![CODE.to_owned()];
+    for n in 0..30 {
+        lines.push(format!("# Old line {n}.\n"));
+        fs::write(&code, lines.concat()).unwrap();
+        days(60 - n, "Grow");
+    }
+    for ago in [10, 5, 2] {
+        lines.push(format!("# From {ago} days ago.\n"));
+        fs::write(&code, lines.concat()).unwrap();
+        let said = format!("Say {ago}. It was not said.\n\nSpool-Job: improve-main-mean-9{ago}\n");
+        days(ago, &said);
+    }
+    let path = std::env::var_os("PATH").unwrap();
+    let git = std::env::split_paths(&path).map(|dir| dir.join("git"));
+    let git = git.into_iter().find(|git| git.is_file()).unwrap();
+    let text = COUNTING_GIT
+        .replace("ROOT", f.root().to_str().unwrap())
+        .replace("GIT", git.to_str().unwrap());
+    let bin = f.root().join("bin");
+    fs::create_dir(&bin).unwrap();
+    fs::write(bin.join("git"), text).unwrap();
+    fs::set_permissions(bin.join("git"), fs::Permissions::from_mode(0o755)).unwrap();
+    let walked = || -> Vec<usize> {
+        let file = f.root().join("walked");
+        let said = fs::read_to_string(&file).unwrap_or_default();
+        fs::write(file, "").unwrap();
+        said.lines().map(|n| n.parse().unwrap()).collect()
+    };
+
+    // It takes back what each of them wrote, and does not say why.
+    f.change(FIXED, "Return zero for an empty list.");
+    f.turns(1);
+    let goal = f.asked(false)[0]["goal"].as_str().unwrap().to_owned();
+    assert!(goal.contains("Say 2") && !goal.contains("Say 5"), "{goal}");
+    let done = f.pass();
+    let why = done["recent"][0]["why"].as_str().unwrap_or("");
+    assert!(why.contains("\"Say 2"), "{done}");
+    f.remember(|kept| {
+        let jobs = json!(["improve-main-mean-95", "improve-main-mean-92"]);
+        assert_eq!(kept["log"][0]["undoes"], jobs);
+    });
+    // The code and its test before each of two requests, and the code once more for the
+    // answer to the first. None of them goes back to where the file began.
+    let walked = walked();
+    assert_eq!(walked.len(), 5, "{walked:?}");
+    assert!(walked.iter().all(|commits| *commits < 6), "{walked:?}");
+}
+
+#[test]
+fn what_landed_lately_is_found_in_a_long_file_too() {
+    let f = Factory::new();
+    let long = |code: &str| code.to_owned() + &"#\n".repeat(12_000);
+    fs::write(f.root().join("app/code_.py"), long(CODE)).unwrap();
+    f.commit("Grow");
+    f.change(&long(FIXED), "Return zero for an empty list.");
+    assert_eq!(f.round()["landed"], 1);
+    // The next one writes that line anew. All of the test it was proven with stays.
+    let test = "assert mean([]) == 0\nassert str(mean([])) == '0.0'\n";
+    let decimal = FIXED.replace("else 0", "else 0.0");
+    f.changes(&long(&decimal), test, "Return a decimal number.");
+    let done = f.round();
+    assert_eq!(done["landed"], 1, "{done}");
+    let why = done["recent"][0]["why"].as_str().unwrap_or("");
+    assert!(why.contains("does not say why"), "{done}");
+}
+
 fn writing(done: &Value) -> Vec<String> {
     let mut areas: Vec<_> = done["open"]
         .as_array()
@@ -4993,14 +7154,34 @@ fn at_once_starts_that_many_disjoint_areas() {
     f.program(json!({"areas": serde_json::from_slice::<Value>(&fs::read(f.root().join("improve.json")).unwrap()).unwrap()["areas"], "at_once": 2}));
     let done = f.pass();
     assert_eq!(writing(&done), ["a", "b"], "{done}");
-    let rooms = f.root().join(".spool/improve/main");
-    let trees: Vec<_> = fs::read_dir(&rooms)
-        .unwrap()
-        .filter_map(|entry| entry.ok())
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .filter(|name| name.starts_with("work-"))
-        .collect();
-    assert_eq!(trees.len(), 2, "{trees:?}");
+    // They need no folder of their own. In a large project each would take seconds to write.
+    assert_eq!(rooms(&f), Vec::<String>::new());
+}
+
+/// The worktrees that this loop has beside its own.
+fn rooms(f: &Factory) -> Vec<String> {
+    let names = fs::read_dir(f.root().join(".spool/improve/main")).unwrap();
+    let names = names.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+    names.filter(|name| name.starts_with("work-")).collect()
+}
+
+#[test]
+fn the_folder_that_an_older_version_made_for_a_job_goes_when_the_job_ends() {
+    for at_once in [json!(2), Value::Null] {
+        let f = four_parts("import a, b, c, d");
+        edit(&f.root().join("improve.json"), |program| {
+            program["at_once"] = at_once.clone();
+        });
+        let job = f.pass()["open"][0]["job"].as_str().unwrap().to_owned();
+        for name in [&job, "mine"] {
+            let room = f.root().join(format!(".spool/improve/main/work-{name}"));
+            f.git(&["worktree", "add", "--detach", room.to_str().unwrap()]);
+        }
+        f.json(&["queue", "work", "--live"]);
+        f.pass();
+        assert_eq!(rooms(&f), ["work-mine"], "{at_once}");
+        assert!(!f.git(&["worktree", "list"]).contains(&job));
+    }
 }
 
 #[test]
@@ -5030,14 +7211,19 @@ fn areas_that_share_a_file_do_not_run_together() {
 }
 
 #[test]
-fn with_at_once_accepted_changes_land_one_after_another() {
-    let f = four_parts("import a, b, c, d");
-    f.program(json!({"areas": serde_json::from_slice::<Value>(&fs::read(f.root().join("improve.json")).unwrap()).unwrap()["areas"], "at_once": 2}));
+fn with_at_once_those_that_wait_land_together() {
+    let f = four_parts("import a, b, c, d\nassert c.value() == 0");
+    edit(&f.root().join("improve.json"), |program| {
+        program["at_once"] = json!(4);
+    });
     f.turns(2);
-    let first = f.pass();
-    assert_eq!(first["landed"], 1, "{first}");
-    let second = f.pass();
-    assert_eq!(second["landed"], 2, "{second}");
+    f.counted("passed");
+    // One breaks the check. The others land without it.
+    assert_eq!(f.pass()["broke"], 1);
+    let done = f.pass();
+    assert_eq!((&done["landed"], &done["broke"]), (&json!(3), &json!(1)));
+    // Once to find it, and once for all three.
+    assert_eq!(f.counted("passed"), 2);
 }
 
 #[test]

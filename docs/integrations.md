@@ -163,6 +163,11 @@ with the maker's own updater, or, on a Mac, as an app whose signature it can che
 never installs a new program and never asks for an administrator. With `DISABLE_UPDATES=1`
 in its environment it updates none of them, and not itself.
 
+On a Mac and on Linux, npm can also have put Codex or Gemini CLI in a folder below your
+home, as nvm, fnm or a prefix of your own do. Spool then uses the npm of that folder, or else
+the one in your `PATH`. It has to be npm 11 or newer. For an older one **Detail** is `npm_too_old`,
+and `npm install --global npm@11` helps. What mise or asdf installed stays with them.
+
 Every hour Spool looks by itself, on this computer and on those that your workers run on.
 The app does that for the others only with all-in access. The page **Updates** and `spool
 upkeep status` show what waits, and `since` says since when.
@@ -175,8 +180,8 @@ and in your [inbox](inbox.md). The newest version comes from a catalog. Devin an
 Cursor have no catalog entry, so Spool reads only a feed that the app itself names
 on disk, and no web pages.
 
-If you [let it happen by itself](#let-it-happen-by-itself), Spool restarts such an app on
-this Mac in a quiet moment:
+If you [let it happen by itself](#let-it-happen-by-itself), Spool restarts such an app in
+a quiet moment:
 
 - Nobody has used the Mac for 5 minutes, and the app is not in front.
 - Nothing in the app has started a program for 15 minutes. An agent at work starts some.
@@ -185,8 +190,11 @@ this Mac in a quiet moment:
 It ends the app as **Quit** in its menu does and never forces it. Then it waits for the new
 version, checks that the same maker signed it and opens it again behind your windows. An app
 that waits for a day, or stays as it was, comes into your [inbox](inbox.md). **Restart it**
-there does not wait for a quiet moment, and neither does `spool upkeep apply --now`. On
-other computers you still quit the app yourself.
+there does not wait for a quiet moment, and neither does `spool upkeep apply --now`.
+
+The same goes for your other Macs that you name with `--host` or `--fleet`, if Spool can see
+over SSH when somebody last typed there. If it cannot, the app stays until you quit it, or
+until a Spool on that Mac restarts it.
 
 ### Windows and Linux
 
@@ -228,7 +236,7 @@ to decide whether a Windows or Linux app is current.
 | `current` | Nothing. |
 | `missing` | It is not installed. Nothing, unless you want it. |
 | `available` | Apply it. An app that has it ready waits for a restart. |
-| `running` | Finish what you do in that program, then try again. |
+| `running` | Finish what you do in that program, then try again. Gemini CLI runs in Node.js, so for each `node` Spool looks at which program it runs. |
 | `manual` | Update it the way you installed it. |
 | `blocked`, `unknown` | **Detail** says what stopped the check. |
 | `failed` | Start the program once and look at its version. Spool holds back further updates of it until the version it tried is there and the newest. |
@@ -256,7 +264,8 @@ Work may begin again while a pass looks around. If it finds an update while the 
 work, it asks the queue to hold new jobs. What is running goes on to its end. The pass waits
 at most 15 minutes. If a call is still going then, it puts the update off and the queue goes
 on. A pass that dies lets go within 20 seconds, because the request has an end time that the
-queue reads. `spool queue status` says why the queue waits and until when. The app does the
+queue reads. If the update of a tool breaks off, Spool does not try that version again and says
+so in the inbox. It goes on with the next version. `spool queue status` says why the queue waits and until when. The app does the
 same while it is open, once you allow it there. A change of `pool.json` ends the permission,
 and so does `spool upkeep disable`.
 

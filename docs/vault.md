@@ -32,8 +32,9 @@ the one already in the vault. Comments and references such as `${OTHER_KEY}` are
 left alone.
 
 Other names that end like a key, such as `ACME_API_KEY` or `DB_PASSWORD`, stay in the
-file and are listed. A password inside an address such as `DATABASE_URL` is not
-noticed. For a key that is listed, say where it may go:
+file and are listed. So does a key with a `;`, a space or a stray backtick in its value,
+because Spool cannot tell which part is the key. A password inside an address such as
+`DATABASE_URL` is not noticed. For a key that is listed, say where it may go:
 
 ```sh
 spool vault set ACME_API_KEY --for api.acme.dev
@@ -66,9 +67,9 @@ there. It has no way to show you a value.
 ## One vault for everything
 
 Keys are per person, not per project. A worker in your pool that lists
-`OPENAI_API_KEY` under `env` finds it in the vault when it isn't set. It gets
-the key itself, not a stand-in. To put a key into the vault of another of your
-computers that has Spool:
+`OPENAI_API_KEY` under `env` finds it in the vault when it isn't set. An empty value and
+the `kept-in-spool-vault` of a cleaned file count as not set. It gets the key itself, not
+a stand-in. To put a key into the vault of another of your computers that has Spool:
 
 ```sh
 spool vault send OPENAI_API_KEY --to studio
@@ -99,6 +100,11 @@ Keys that aren't for an account come along as stand-ins, except those that sign
 in to a tool, such as `GITHUB_TOKEN`. Variables of the surrounding shell that are named
 like a key or belong to one of these tools are left behind, and so are Git settings from
 `GIT_CONFIG_COUNT`. Others come along, even with a password inside: `DATABASE_URL`.
+
+[The loop](improve.md#give-it-full-authority) and what Spool asks about your
+[teammates](persistent-agents.md) choose the account by themselves. Only where none is for
+that owner do they act as whoever signed in last. Where two are, or the list cannot be
+read, they leave GitHub alone and say why.
 
 `spool account list` shows which tools have a sign-in in the files of an account. It
 does not ask the services, so one that has ended since is still listed. To change an
@@ -132,6 +138,11 @@ It works for MCP servers as well. Put `spool` in front of the server's command:
   account has its own: `--ssh-key ~/.ssh/work`. If the server refuses that key,
   an `IdentityFile` for the same host in `~/.ssh/config` is tried next. Git over
   HTTPS has a password for github.com only, from the account's `gh`.
+- With an account, Git takes no sign-in from your own files and settings: not from
+  `~/.netrc`, `http.extraHeader`, `http.cookieFile` or another credential helper. Of an
+  address in `url.*.insteadOf`, it uses all but the name and password. You can give one
+  command something else: `spool as -- git -c http.extraHeader=...`. A password in the
+  address of the repository's own remote and a certificate in `http.sslCert` still count.
 - `gh` keeps its tokens in the keychain of the whole computer, by user name.
   Before the first `gh auth login` in an account, `gh auth token` answers with
   the sign-in from outside it.

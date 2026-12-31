@@ -443,6 +443,21 @@ class StepTests(unittest.TestCase):
                 ended = next(step for step in steps.changed if step["target"])
                 self.assertEqual((ended["kind"], ended["target"], ended["failed"]), ("testing", "npx playwright test", True))
 
+    def test_a_step_that_reads_no_known_file_tells_it_apart(self):
+        with tempfile.TemporaryDirectory() as room:
+            Path(room, "LICENSE").write_text("Free.\n")
+            steps = worker.Steps()
+            steps.room = os.path.realpath(room)
+            calls = [("Bash", dict(command="cat LICENSE")), ("Bash", dict(command="cat a/b.txt")), ("Read", dict(file_path="LICENSE")),
+                     ("Bash", dict(command='cat "$ONE"')), ("Bash", dict(command='cat "$TWO"')),
+                     ("WebFetch", dict(url="https://example.com/1")), ("WebFetch", dict(url="https://example.com/2"))]
+            for at, (name, given) in enumerate(calls):
+                steps.feed(use(str(at), name, **given))
+            read = [(step["target"], step.get("digest")) for step in steps.changed if step["kind"] == "reading" and step["end"] is None]
+        self.assertEqual(read[:3], [("LICENSE", None), ("a/b.txt", None), ("LICENSE", None)])
+        self.assertEqual([target for target, _ in read[3:]], ["cat", "cat", "WebFetch", "WebFetch"])
+        self.assertEqual(len({digest for _, digest in read[3:]} - {None}), 4)
+
     def test_a_shell_line_becomes_a_kind_and_a_plain_name(self):
         cases = {
             "bash -lc 'cd /x && cargo test --locked foo 2>&1 | tail -20'": ("testing", "cargo test"),

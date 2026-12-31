@@ -21,8 +21,10 @@ open **Resources → Compute** and choose **Measure storage**.
 | --- | --- | --- |
 | **Work folders of programs** | A folder that Spool made for one program and could not remove, because Spool was stopped | When nothing changed in it for 10 minutes |
 | **Builds kept by spool check** | What `spool check` keeps | The whole cache when its repository is deleted and nobody used it for 10 minutes. Else single builds: one that was only needed while several checks ran at once, after 2 hours, and any other when space is short and no check uses it |
+| **Builds kept by spool check** | What `spool check` stored of files that no commit has | When no check needed it for a day and none is at work. The next check does that too, and then takes all of it once it is more than 1 GiB |
 | **Builds kept by spool check** | Builds left by checks run on this computer for another, in `~/spool-home/checks` | When older than 14 days and not in use. The neighboring `bin` and `home` stay |
-| **Folders tagged as a cache** | A folder with a [`CACHEDIR.TAG`](https://bford.info/cachedir/) below a root you listed, such as Cargo's `target`, or in Spool's own `build-cache` on a Mac | When space is short and nobody used it for 3 hours |
+| **Folders tagged as a cache** | A folder with a [`CACHEDIR.TAG`](https://bford.info/cachedir/) below a root you listed, such as Cargo's `target`, or in Spool's own `build-cache` on a Mac | When space is short, 3 hours after the last use that was noted. Most disks note only once a day that a file was read, so what is read and never built again can go sooner |
+| **Jobs and runs of this factory** | [What Spool keeps of its work](#what-spool-keeps) | Never |
 | **What others left in the temp folder** | A file or folder of 100 MB or more in your temp folder that is not Spool's | Only if you allow it, when space is short and nothing changed in it for 12 hours |
 
 What was used longest ago goes first, until there is enough room. Space is short
@@ -32,12 +34,26 @@ These always stay:
 
 - Everything else that is neither Spool's own nor tagged as a cache. That includes
   your code, your logs and your results.
-- What a program has open, what is locked, and what changed since it was read.
-- A Python environment, and a tagged folder with a Git checkout in it.
+- What a program has open or has loaded, what is locked, and what changed since it was read.
+- A tagged folder with a Git checkout or a model of Hugging Face in it, wherever it is.
+- A Python environment, and a tagged folder right around one, such as `.tox`. Those
+  that a tool keeps deeper in its own cache, as uv does, go with that cache.
 - What a link points to, what belongs to another user, and the roots themselves.
 
 Spool first moves a folder aside, then looks at it again and puts it back if
 anybody used it in between.
+
+## What Spool keeps
+
+Each job stays in `.spool` with its files as they were, and each run with what its agents
+said and what the checks found. The history, what a job cost and `spool queue patch` come
+from there. So Spool keeps them on purpose, and neither a shift nor `--free` removes any.
+Ten thousand jobs with small files take a little over a gigabyte, and the report says how
+much it is for you. It measures each once, and again only after it changed.
+
+Do not delete `.spool`, or jobs and runs in it, to make room. A change that has not landed
+would be gone, and Spool would forget [a call that is not
+settled](protocol.md#settle-an-uncertain-call).
 
 ## Let more go
 
@@ -54,7 +70,8 @@ every other name is one of its SSH peers.
 Every tagged folder below a root may go, so list no folder with a cache that you
 want to keep. A root starts with `~/` or `/`, or with a drive such as `C:\`. It
 has to be a real folder and cannot hold a whole home folder. The report names
-every root that was not searched, and why.
+every root that was not searched, and why. It does so too for a folder of yours that
+could not be measured, because something of another user lies in it.
 
 No job depends on this setting. It is not part of the pool's fingerprint, so jobs
 that wait stay valid. `spool storage` reads it at once, and a shift when it starts.
@@ -65,7 +82,9 @@ that wait stay valid. `spool storage` reads it at once, and a shift when it star
 on the computer. For each it tells how much it takes on the disk, how much memory it held
 when it last ran, when it last worked and which name a server gives it. Below you read
 how many of them the pool uses, how much the others take and how to remove one. Spool
-never removes a model itself. In the app the list stands under what takes the space.
+never removes a model itself. In the app the list stands under what takes the space. In the
+resource pool, the row of this computer has the name of the model that it would use, and
+pointing at it shows what that takes.
 
 Only Ollama tells how much memory a model holds, and only Ollama and oMLX when one worked.
 A second folder of Ollama is found if `OLLAMA_MODELS` names it or a worker of the pool
@@ -88,6 +107,11 @@ your phone and in your linked chats you read what takes the space.
 A Mac keeps deleted files in its snapshots until it needs the room. Spool counts
 that room as available. It takes a moment to come back, so Spool also waits when
 less than 2 GiB is free right now.
+
+If nothing more can be written at all, a shift and a loop keep what they have in hand, try
+again every two seconds and go on where they were. `spool status` says so first. A check that
+fails while the disk is full says nothing about the answer of the agent. Spool keeps that
+answer, asks nobody else, and checks it again once there is room.
 
 An idle factory cleans too after `spool upkeep configure --cleanup`, every six hours
 while the app is open. A factory inside the temp folder is a trial, and its shifts

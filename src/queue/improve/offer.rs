@@ -3,7 +3,9 @@
 //! takes one answers with a pull request, and `pulls` looks after that.
 use super::{
     ANGLES, Area, GONE, Idea, NO_FAULT, NO_REASON, Next, Program, Round, SIMPLIFY, State, TENFOLD,
-    Track, cloud, issues, line, pulls, ship::Hub, title, unlinked,
+    Track, cloud, issues, line, pulls,
+    ship::{Hub, Ship},
+    title, unlinked,
 };
 use crate::{
     spec::{Map, Pool, digest},
@@ -151,13 +153,14 @@ impl Offers {
     }
 
     /// Whether what comes next in an area can be done by somebody else. The
-    /// operator's own ideas stay here, and so does what is proven otherwise.
+    /// operator's own ideas stay here, and so does what is proven otherwise or what
+    /// nobody said may stand in public.
     pub fn fits(&self, area: &Area, track: &Track) -> bool {
         let idea = track.ideas.first();
         let (angle, _) = ANGLES[track.next % ANGLES.len()];
         let text = idea.map(|i| i.text.as_str());
         area.requires.is_empty()
-            && !idea.is_some_and(own)
+            && !idea.is_some_and(|idea| own(idea) || !idea.public)
             && (idea.is_some() || angle != SIMPLIFY)
             && !self
                 .before
@@ -185,7 +188,14 @@ impl Offers {
     pub fn trouble(&self) -> Option<String> {
         let resting = self.resting.iter().filter(|(_, (until, _))| *until > now());
         let resting = resting.map(|(id, (_, why))| format!("{id}: {why}"));
-        let all: Vec<_> = self.why.iter().cloned().chain(resting).collect();
+        let stuck = self.jobs.values().filter_map(Offer::stuck);
+        let all: Vec<_> = self
+            .why
+            .iter()
+            .cloned()
+            .chain(resting)
+            .chain(stuck)
+            .collect();
         (!all.is_empty()).then(|| all.join(" "))
     }
 }
@@ -193,6 +203,10 @@ impl Offers {
 impl Offer {
     fn hosted(&self) -> bool {
         self.session.as_ref().is_some_and(|s| !s.over)
+    }
+
+    fn stuck(&self) -> Option<String> {
+        self.session.as_ref()?.stuck()
     }
 
     /// Whether somebody may be at it. Their word holds it for a day, and so does
@@ -418,7 +432,6 @@ fn again(p: &mut Round, busy: &BTreeSet<String>) -> Result<Option<Offer>> {
     let Ok(source) = p.source(area)? else {
         return Ok(None);
     };
-    let why = crate::still::plain(why);
     let idea = format!("Changes here came to nothing more than once for this reason: {why}");
     let area = area.id.clone();
     let failed: Vec<_> = jobs.into_iter().cloned().collect();
@@ -500,7 +513,9 @@ fn void(p: &Round, offer: &Offer, kept: usize) -> Result<Option<&'static str>> {
     } else if waiting.any(own) {
         Some("Something more urgent came up for the same files.")
     } else if let Some(session) = &offer.session {
-        Some(if session.acknowledged() {
+        Some(if session.failed {
+            "Its session failed, and nothing of that was merged."
+        } else if session.acknowledged() {
             "A session worked on it, and nothing of that was merged."
         } else {
             "Spool could not confirm whether the session started."
@@ -517,6 +532,7 @@ fn void(p: &Round, offer: &Offer, kept: usize) -> Result<Option<&'static str>> {
 /// Close what became void, and let the loop have it back.
 fn close(p: &mut Round, hub: &Hub) -> Result<()> {
     let mut kept = 0;
+    let mut first_error = None;
     let numbers: Vec<_> = p.progress.tracker.offers.jobs.keys().copied().collect();
     for number in numbers {
         let offer = p.progress.tracker.offers.jobs[&number].clone();
@@ -533,12 +549,17 @@ fn close(p: &mut Round, hub: &Hub) -> Result<()> {
         };
         let (number, reason) = (number.to_string(), ["--reason", "not planned"]);
         let argv = ["gh", "issue", "close", &number, "--comment", why];
-        hub.text(&[&argv[..], &reason].concat(), &[])?;
+        if let Err(error) = hub.text(&[&argv[..], &reason].concat(), &[]) {
+            first_error.get_or_insert(error);
+            kept += 1;
+            continue;
+        }
         let track = p.progress.areas.entry(offer.area.clone()).or_default();
         if let Some(text) = &offer.idea {
             track.ideas.push(Idea {
                 text: text.clone(),
                 judge: true,
+                public: true,
                 ..Idea::default()
             });
         } else if let Some(n) = ANGLES.iter().position(|(id, _)| *id == offer.angle) {
@@ -551,20 +572,42 @@ fn close(p: &mut Round, hub: &Hub) -> Result<()> {
     }
     let old = |o: &Offer| o.over.is_some_and(|at| now() >= at + WEEK) && !o.taken();
     p.progress.tracker.offers.jobs.retain(|_, o| !old(o));
-    Ok(())
+    first_error.map_or(Ok(()), Err)
+}
+
+/// Nobody looks at GitHub any more, so nothing waits for it. What still runs on a maker's
+/// computers would go on and cost, so it is stopped before it is forgotten.
+fn leave(p: &mut Round, watch: &mut issues::Watch) -> Result<bool> {
+    let offers = &mut p.progress.tracker.offers;
+    offers.opening = None;
+    if offers.jobs.is_empty() {
+        return Ok(false);
+    }
+    let before = json!(offers);
+    offers.jobs.retain(|_, o| o.hosted() || o.stuck().is_some());
+    for offer in offers.jobs.values_mut() {
+        offer.over.get_or_insert_with(now);
+    }
+    let (ship, tree, dir) = (Ship::repair_prs("main"), p.tree.clone(), p.dir.clone());
+    let hub = Hub::new(&ship, &tree, &dir);
+    let heard = cloud::hear(p, &mut watch.offers.errands, false, &hub);
+    let done = heard.and(cloud::step(p, watch, &hub, true));
+    let offers = &mut p.progress.tracker.offers;
+    offers.why = None;
+    if let Err(error) = done {
+        issues::note(&mut offers.why, &error);
+    }
+    Ok(json!(offers) != before)
 }
 
 /// Look after the jobs for others: what came back, what became void, what to
 /// open next and who starts on it. What GitHub or a maker says never stops the
 /// loop. Returns true when something moved.
 pub fn step(p: &mut Round, watch: &mut issues::Watch, held: bool) -> Result<bool> {
-    let offers = &mut p.progress.tracker.offers;
     let Some(ship) = p.program.ship.clone() else {
-        // Nobody looks at GitHub any more, so nothing waits for it.
-        offers.jobs.clear();
-        offers.opening = None;
-        return Ok(false);
+        return leave(p, watch);
     };
+    let offers = &mut p.progress.tracker.offers;
     let idle = p.program.offer == 0 && offers.jobs.is_empty();
     if idle || watch.offers.rest.is_some_and(|t| Instant::now() < t) {
         return Ok(false);
@@ -595,7 +638,18 @@ pub fn step(p: &mut Round, watch: &mut issues::Watch, held: bool) -> Result<bool
         done = done.and(there).and(close(p, &hub));
     }
     if !held {
-        done = done.and(open(p, watch, &hub));
+        // Each call keeps to the same rules; a round fills at most three of
+        // what is missing, so free places do not wait for the next round.
+        for _ in 0..3 {
+            let jobs = p.progress.tracker.offers.jobs.len();
+            let made = open(p, watch, &hub);
+            let offers = &p.progress.tracker.offers;
+            let more = made.is_ok() && offers.opening.is_none() && offers.jobs.len() > jobs;
+            done = done.and(made);
+            if !more {
+                break;
+            }
+        }
     }
     done = done.and(cloud::step(p, watch, &hub, held));
     let offers = &mut p.progress.tracker.offers;
@@ -613,10 +667,10 @@ pub fn step(p: &mut Round, watch: &mut issues::Watch, held: bool) -> Result<bool
 
 /// What a worker was told to do and a test that is being tried are waited for.
 pub fn finish(p: &mut Round, watch: &mut Watch) {
-    let (ship, tree, dir) = (p.program.ship.clone(), p.tree.clone(), p.dir.clone());
-    let Some(ship) = ship else {
-        return;
-    };
+    let (tree, dir) = (p.tree.clone(), p.dir.clone());
+    // Without one, only what `leave` stops is waited for.
+    let ship = p.program.ship.clone();
+    let ship = ship.unwrap_or_else(|| Ship::repair_prs("main"));
     let heard = cloud::hear(p, &mut watch.errands, true, &Hub::new(&ship, &tree, &dir));
     if let Err(error) = heard.and(pulls::hear(p, &mut watch.proof, true)) {
         issues::note(&mut p.progress.tracker.offers.why, &error);

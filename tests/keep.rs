@@ -98,9 +98,12 @@ print(json.dumps(report))
 sys.exit(2 if report["status"] == "error" else 0)
 "#;
 
-/// GitHub's command line, which says yes to every file of a release.
+/// GitHub's command line, which says yes to every file of a release. Without a
+/// network it cannot say anything, and ends as it does for a wrong proof.
 const GH: &str = r#"#!/bin/sh
 [ "$1" = --version ] && { echo "gh version 2.88.1 (2026-03-12)"; exit; }
+[ -e ROOT/cut ] && { echo "Failed to verify the TUF repository: no such host" >&2; exit 1; }
+[ "$2" = trusted-root ] && { echo '{"mediaType":"a root"}'; exit; }
 [ -e ROOT/forged ] && exit 1
 sum=$(shasum -a 256 "$3" 2>/dev/null || sha256sum "$3")
 cat <<END
@@ -759,7 +762,13 @@ fn a_build_of_ones_own_and_a_forged_release_change_nothing() {
     let said = computer.update(&tool);
     assert_eq!(version(&tool), OLD, "{said}");
     let answer = said["answer"].as_str().unwrap();
-    assert!(answer.contains("proof"), "{answer}");
+    assert!(answer.contains("does not carry the proof"), "{answer}");
+    // Nobody could say. That is no reason to take it, and none to call it forged.
+    fs::rename(computer.path("forged"), computer.path("cut")).unwrap();
+    let said = computer.update(&tool);
+    assert_eq!(version(&tool), OLD, "{said}");
+    let answer = said["answer"].as_str().unwrap();
+    assert!(answer.contains("proof cannot be checked"), "{answer}");
 }
 
 #[test]
@@ -805,6 +814,83 @@ fn an_updater_that_cannot_run_says_why_and_is_not_tried_with_every_command() {
 }
 
 #[test]
+fn a_look_that_failed_is_no_success_and_says_when_the_next_one_is() {
+    let computer = Computer::new();
+    let tool = computer.tool("home");
+    computer.release();
+    fs::write(computer.path("offline"), "").unwrap();
+    let out = computer.run(&tool, &["upkeep", "self", "update"]);
+    assert_eq!(out.status.code(), Some(2));
+    let said: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(said["reason"], "GitHub cannot be reached", "{said}");
+    let answer = said["spool"]["answer"].as_str().unwrap();
+    assert!(answer.contains("It looks again in 1"), "{answer}");
+    fs::remove_file(computer.path("offline")).unwrap();
+    assert_eq!(computer.update(&tool)["updated"]["to"], json!(newer()));
+}
+
+#[test]
+fn a_link_that_stops_the_update_is_named_and_not_looked_at_every_quarter_of_an_hour() {
+    let computer = Computer::new();
+    let tool = computer.tool("home");
+    computer.release();
+    let long = || {
+        let record: Value = serde_json::from_slice(&fs::read(computer.record()).unwrap()).unwrap();
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+        assert!(
+            record["next_at"].as_u64().unwrap() > now + 5 * 3600,
+            "{record}"
+        );
+    };
+    for (path, says) in [
+        (
+            ".local/share",
+            "~/.local/share is a link, and Spool updates itself only",
+        ),
+        (
+            ".config/spool",
+            "~/.config/spool is a link, so Spool cannot see",
+        ),
+    ] {
+        let (path, disk) = (computer.path("home").join(path), computer.path("disk"));
+        fs::create_dir_all(&disk).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&disk, &path).unwrap();
+        computer.run(&tool, &["upkeep", "self", "update"]);
+        let said = computer.json(&tool, &["upkeep", "status"])["spool"].take();
+        assert!(said["answer"].as_str().unwrap().contains(says), "{said}");
+        long();
+        assert_eq!(version(&tool), OLD);
+        fs::remove_file(&path).unwrap();
+        fs::remove_dir_all(&disk).unwrap();
+    }
+    assert_eq!(computer.update(&tool)["updated"]["to"], json!(newer()));
+}
+
+#[test]
+fn what_sudo_left_to_root_is_named() {
+    let computer = Computer::new();
+    let tool = computer.tool("home");
+    computer.update(&tool);
+    let folder = computer.record().parent().unwrap().to_owned();
+    let allow = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+    allow(0);
+    // Root may still read it.
+    if fs::read(computer.record()).is_err() {
+        let says = "~/.local/share/spool belongs to somebody else";
+        let said = computer.json(&tool, &["upkeep", "status"])["spool"].take();
+        assert!(said["answer"].as_str().unwrap().contains(says), "{said}");
+        for word in ["update", "off"] {
+            let out = computer.run(&tool, &["upkeep", "self", word]);
+            assert_eq!(out.status.code(), Some(2));
+            let said = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+            assert!(said.contains(says), "{word}: {said}");
+        }
+    }
+    allow(0o700);
+}
+
+#[test]
 fn a_rollback_stays_until_the_next_version() {
     let computer = Computer::new();
     let tool = computer.tool("home");
@@ -824,9 +910,77 @@ fn a_rollback_stays_until_the_next_version() {
     assert_eq!(kept["status"], "disabled");
     assert_eq!(kept["spool"]["status"], "complete", "{kept}");
     assert_eq!(version(&tool), OLD);
+    // The button Check for updates does this.
+    computer.json(&tool, &["upkeep", "self", "update", "--unasked"]);
+    assert_eq!(version(&tool), OLD);
     let status = computer.json(&tool, &["--pool", "pool.json", "upkeep", "status"]);
     let answer = status["spool"]["answer"].as_str().unwrap();
     assert!(answer.contains("You went back"), "{answer}");
+}
+
+#[test]
+fn the_status_takes_what_a_person_did_since_the_last_look_for_done() {
+    let computer = Computer::new();
+    let tool = computer.tool("home");
+    computer.factory(None);
+    let gone = computer.path("prefix/Cellar/spool/1/bin/spool");
+    let waits = |reason: &str| json!({"kind":"cli","version":OLD,"state":"manual","reason":reason,"to":newer()});
+    let at = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+    let at = at.unwrap().as_secs();
+    let record = json!({"version":1,"checked_at":at,"next_at":at + 3600,
+        "places":{gone.to_str().unwrap():waits("homebrew"),
+            tool.to_str().unwrap():waits("not_writable")}});
+    fs::create_dir_all(computer.record().parent().unwrap()).unwrap();
+    fs::write(computer.record(), record.to_string()).unwrap();
+    let status =
+        || computer.json(&tool, &["--pool", "pool.json", "upkeep", "status"])["spool"].take();
+    let said = status();
+    let answer = said["answer"].as_str().unwrap();
+    // Homebrew deleted that one when it brought the next.
+    assert!(!answer.contains("brew"), "{said}");
+    assert!(
+        answer.contains(&format!("needs you for {}", newer())),
+        "{said}"
+    );
+
+    fs::remove_file(&tool).unwrap();
+    // As for the first one, no other test may inherit a file that is still written.
+    let copied = Command::new("cp").arg(next_engine()).arg(&tool).status();
+    assert!(copied.unwrap().success());
+    let said = status();
+    let answer = said["answer"].as_str().unwrap();
+    assert!(answer.starts_with("Everything is current"), "{said}");
+    assert_eq!(
+        said["computers"][0]["has"],
+        format!("Command line {}", newer())
+    );
+}
+
+#[test]
+fn a_program_that_a_newer_version_does_not_reach_is_not_called_current() {
+    let computer = Computer::new();
+    let tool = computer.tool("home");
+    let at = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    fs::create_dir_all(computer.record().parent().unwrap()).unwrap();
+    let answer = |places: Value| {
+        let record = json!({"version":1,"checked_at":at,"next_at":at + 3600,
+            "latest":newer(),"places":places});
+        fs::write(computer.record(), record.to_string()).unwrap();
+        let said = &computer.json(&tool, &["upkeep", "status"])["spool"];
+        said["answer"].as_str().unwrap().to_owned()
+    };
+    // An older Spool wrote nothing about one that is made for another chip.
+    let said = answer(json!({}));
+    let out = format!("Spool {} is out, and this is {OLD}.", newer());
+    assert!(said.starts_with(&out), "{said}");
+    let path = tool.to_str().unwrap();
+    let said = answer(json!({path:{"kind":"cli","version":OLD,"state":"manual",
+        "reason":"other_chip","to":newer()}}));
+    assert!(said.contains("made for another chip"), "{said}");
+    assert!(said.contains("install line"), "{said}");
+    // The one that just brought the next version is itself the old one.
+    let said = answer(json!({path:{"kind":"cli","version":newer(),"state":"current"}}));
+    assert!(said.starts_with("Everything is current"), "{said}");
 }
 
 #[test]
@@ -869,7 +1023,17 @@ fn whoever_has_only_the_command_line_can_go_back() {
     let named = ["--pool", "other.json", "upkeep", "self", "rollback"];
     assert!(!computer.run(&tool, &named).status.success());
     assert_eq!(version(&tool), newer());
-    let back = computer.json(&tool, &["upkeep", "self", "rollback"]);
+    let back = ["upkeep", "self", "rollback"];
+    fs::write(computer.path("forged"), "").unwrap();
+    let refused = computer.run(&tool, &back);
+    assert_eq!(refused.status.code(), Some(2));
+    let refused: Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(refused["reason"], "attestation_failed", "{refused}");
+    assert_eq!(version(&tool), newer());
+    // The copy was checked when it came, so without a network it is still the way back.
+    fs::rename(computer.path("forged"), computer.path("cut")).unwrap();
+    fs::write(computer.path("offline"), "").unwrap();
+    let back = computer.json(&tool, &back);
     assert_eq!(back["status"], "rolled_back", "{back}");
     assert_eq!(version(&tool), OLD);
 }

@@ -2,6 +2,7 @@
 //! one that the program names. The trial ends by itself, says what came out and leaves
 //! a part out from then on that did not help.
 use super::*;
+use std::collections::HashSet;
 
 /// So many changes each half needs before a clear result ends the trial, and at most.
 /// With equal halves this names a winner in about 5 of 100 trials. Five points more
@@ -28,6 +29,9 @@ pub(crate) enum Part {
 }
 
 impl Part {
+    /// Every part, in the order a finished trial hands over to one never tried.
+    const ALL: [Self; 4] = [Self::Measured, Self::Refused, Self::Landed, Self::LastTime];
+
     fn name(self) -> &'static str {
         match self {
             Self::Measured => "what was measured",
@@ -136,11 +140,20 @@ impl Trials {
     }
 
     /// Begin with the part that the program names, unless another one is still open.
-    /// Without a name, what is open ends without a result.
+    /// A finished trial hands over to the next part never tried, until all four have
+    /// been. Without a name, what is open ends without a result.
     pub fn follow(&mut self, named: Option<Part>) {
         match named {
             None => self.0.retain(|_, count| count.stays.is_some()),
-            Some(part) if self.running().is_none() => _ = self.0.entry(part).or_default(),
+            Some(part) if self.running().is_none() => {
+                let at = Part::ALL.iter().position(|p| *p == part).unwrap_or(0);
+                let next = (0..Part::ALL.len())
+                    .map(|n| Part::ALL[(at + n) % Part::ALL.len()])
+                    .find(|next| !self.0.contains_key(next));
+                if let Some(next) = next {
+                    _ = self.0.entry(next).or_default();
+                }
+            }
             Some(_) => {}
         }
     }
@@ -183,27 +196,61 @@ impl Trials {
     }
 }
 
-/// Count each change on trial once a day has shown what became of it. A repair that is
-/// still under way decides it, so that comes first.
+fn landed_repairs(log: &[Change]) -> HashSet<String> {
+    log.iter()
+        .filter(|c| {
+            #[cfg(test)]
+            tests::repair_check();
+            c.state == State::Landed
+        })
+        .filter_map(|c| c.repairs.clone())
+        .collect()
+}
+
+/// Count each change once a day has shown what became of it, waiting for any repair.
 pub fn count(p: &mut Progress) {
+    // A trial can end mid-log. Trials::count ignores late results, but pending lots
+    // still belong to the trial that was running when we started.
     let running = p.trials.running();
+    let mut repairs = None;
     for index in 0..p.log.len() {
         let change = &p.log[index];
         let Some(lot) = change.lot else { continue };
-        let known = now() >= change.at + STAY && !look::faulty(&p.log, change);
-        let stayed = change.state == State::Landed && !look::repaired(&p.log, change);
         if change.state == State::Overtaken || running != Some(lot.part) {
             p.log[index].lot = None;
-        } else if !change.state.open() && known {
-            p.log[index].lot = None;
-            p.trials.count(lot, stayed);
+            continue;
         }
+        if change.state.open() || now().saturating_sub(change.at) < STAY {
+            continue;
+        }
+
+        let mut stayed = change.state == State::Landed;
+        if stayed && change.fault.is_some() {
+            let repairs = repairs.get_or_insert_with(|| landed_repairs(&p.log));
+            #[cfg(test)]
+            tests::repair_check();
+            if repairs.contains(&change.job) {
+                stayed = false;
+            } else if change.why.is_none() {
+                continue;
+            }
+        }
+        p.log[index].lot = None;
+        p.trials.count(lot, stayed);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        static REPAIR_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    pub(super) fn repair_check() {
+        REPAIR_CHECKS.set(REPAIR_CHECKS.get() + 1);
+    }
 
     fn begun(part: Part) -> Trials {
         let mut trials = Trials::default();
@@ -269,6 +316,29 @@ mod tests {
     }
 
     #[test]
+    fn a_finished_trial_starts_the_next_untried_part() {
+        let finish = |trials: &mut Trials, part: Part| {
+            while trials.running() == Some(part) {
+                for left_out in [true, false] {
+                    trials.count(Lot { part, left_out }, !left_out);
+                }
+            }
+        };
+        let mut trials = begun(Part::LastTime);
+        finish(&mut trials, Part::LastTime);
+        // The trial goes on by itself through the parts that were never tried.
+        for part in [Part::Measured, Part::Refused, Part::Landed] {
+            trials.follow(Some(Part::LastTime));
+            assert!(trials.lot(part, "job").is_some(), "{part:?}");
+            finish(&mut trials, part);
+        }
+        trials.follow(Some(Part::LastTime));
+        assert_eq!(trials.running(), None);
+        trials.follow(None);
+        assert_eq!(trials.running(), None);
+    }
+
+    #[test]
     fn a_change_counts_once_a_day_shows_what_became_of_it() {
         use State::*;
         let old = now() - STAY;
@@ -311,7 +381,71 @@ mod tests {
         }
         // Nobody waits for a trial that ended.
         p.trials.follow(None);
+        REPAIR_CHECKS.set(0);
         count(&mut p);
         assert!(p.log.iter().all(|c| c.lot.is_none()));
+        assert_eq!(REPAIR_CHECKS.get(), 0);
+    }
+
+    #[test]
+    fn many_trial_faults_share_one_repair_index() {
+        use State::*;
+        let old = now() - STAY;
+        let part = Part::Landed;
+        let fault = |job: &str, state, at| Change {
+            job: job.into(),
+            state,
+            at,
+            fault: Some("It fails.".into()),
+            lot: Some(Lot {
+                part,
+                left_out: false,
+            }),
+            ..Change::default()
+        };
+        let mut p = Progress {
+            trials: begun(part),
+            log: (0..1000)
+                .map(|i| fault(&format!("job-{i}"), Landed, old))
+                .collect(),
+            ..Progress::default()
+        };
+        p.log.extend((0..1000).step_by(2).map(|i| Change {
+            job: format!("repair-{i}"),
+            state: Landed,
+            at: old,
+            repairs: Some(format!("job-{i}")),
+            ..Change::default()
+        }));
+        p.log.extend([
+            fault("new", Landed, now()),
+            Change {
+                repairs: Some("job-1".into()),
+                ..fault("open", Writing, old)
+            },
+            fault("overtaken", Overtaken, now()),
+        ]);
+
+        REPAIR_CHECKS.set(0);
+        count(&mut p);
+        let half = p.trials.0[&part].with;
+        assert_eq!((half.all, half.stayed), (500, 0));
+        let pending: Vec<_> = p
+            .log
+            .iter()
+            .filter(|c| c.lot.is_some())
+            .map(|c| c.job.as_str())
+            .collect();
+        let mut expected: Vec<_> = (1..1000).step_by(2).map(|i| format!("job-{i}")).collect();
+        expected.extend(["new".into(), "open".into()]);
+        assert_eq!(pending, expected);
+        let checks = REPAIR_CHECKS.get();
+        let limit = 20 * p.log.len();
+        assert!(
+            (1..=limit).contains(&checks),
+            "{checks} repair checks, limit {limit}"
+        );
+        // One pass over the log and one lookup per old landed fault.
+        assert_eq!(checks, p.log.len() + 1000);
     }
 }

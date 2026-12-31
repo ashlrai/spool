@@ -25,6 +25,20 @@ export function requireCsrf(request, session, body) {
 const over = new Set(['canceled', 'incomplete_expired', 'inactive'])
 export const subscribed = (subscription, status) => Boolean(subscription) && !over.has(status)
 
+/** The seats of a plan that this customer pays for, and whether Stripe said how many. Until then it is the least that the plan sells. */
+export function seatsOf(plan, row) {
+  if (plan.per_seat !== true) return { seats: 1, known: row?.plan === plan.id && Number(row?.seats) > 0 }
+  const paid = row?.plan === plan.id ? Number(row.seats) || 0 : 0
+  return { seats: Math.max(plan.min_seats, paid), known: paid > 0 }
+}
+
+/** Whether a payment that failed is still forgiven. `until` is when it failed. */
+export function withinGrace(until, env = process.env) {
+  const grace = Number(env.SPOOL_PAST_DUE_GRACE_SECONDS ?? 259200)
+  if (!Number.isSafeInteger(grace) || grace < 0) return false
+  return Number(until) > 0 && Number(until) > Math.floor(Date.now() / 1000) - grace
+}
+
 export async function readEntitlement(store, userId, pricing) {
   const row = await store.entitlement(userId)
   const planId = row?.plan || pricing?.defaultPlan || null
@@ -32,19 +46,25 @@ export async function readEntitlement(store, userId, pricing) {
   return {
     planId,
     planName: plan?.name ?? null,
-    status: row?.status || (planId ? 'active' : 'inactive'),
+    // Somebody can be a customer and have bought nothing yet.
+    status: row?.plan && row.status || (planId ? 'active' : 'inactive'),
+    seats: Number(row?.seats) || 0,
     stripeCustomerId: row?.stripe_customer_id ?? null,
     stripeSubscriptionId: row?.stripe_subscription_id ?? null,
   }
 }
 
 export async function checkQuota(store, userId, name, pricing) {
+  // The two reads do not need each other. Usage is read at once when some plan has this quota.
+  const usage = pricing?.plans.some(plan => plan.quotas && name in plan.quotas) ? store.usage(userId, name) : null
+  // Its error counts only where the answer needs it, at the await below.
+  usage?.catch(() => {})
   const entitlement = await readEntitlement(store, userId, pricing)
   const plan = planById(pricing, entitlement.planId)
   if (!plan || !(name in plan.quotas)) return { ok: false, reason: 'unknown' }
-  if (entitlement.status !== 'active' && entitlement.status !== 'trialing') return { ok: false, reason: 'inactive', limit: plan.quotas[name], used: await store.usage(userId, name) }
-  const used = await store.usage(userId, name)
   const limit = plan.quotas[name]
+  const used = await usage
+  if (entitlement.status !== 'active' && entitlement.status !== 'trialing') return { ok: false, reason: 'inactive', limit, used }
   return { ok: used < limit, reason: used < limit ? null : 'quota', limit, used }
 }
 

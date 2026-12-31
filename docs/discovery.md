@@ -81,13 +81,15 @@ the whole queue, not only these jobs.
 | `missions` | Up to 32 complete [missions](protocol.md#the-mission), from this file |
 | `mission` | In place of `missions`: one mission that becomes a job per writable file. In its check, `{file}` stands for the name and `{original}` for the absolute path |
 | `max_jobs`, `budget` | The most this campaign may ever hand in, over all restarts. Each job takes its mission's whole `budget` from it, used or not |
-| `backlog` | Hand in no more while this many jobs wait or run |
+| `backlog` | Hand in no more while this many jobs wait or run. Those of this campaign that no agent can take now count too |
 | `priority` | As in the queue |
 
 Use the same `--id` or `--campaign` name after a restart, and a new one when you
 change the profile, a mission or a check. While all of these and the files stay
 the same, a failure is handed in once. `--feed NAME=PROFILE` adds another profile with a
 budget of its own. One shift takes up to eight.
+
+Take the results one after the other, also where one changes a file that another one reads.
 
 You may edit the pool meanwhile, also while a shift runs. A campaign goes on with the budget it
 has left, as long as the pool leaves it what it began with and allows no more: the same workers,

@@ -26,6 +26,9 @@ const DAY: u64 = 24 * HOUR;
 const FULL: u64 = 10_000;
 /// With less than this a limit counts as used up. One request can take more.
 const LITTLE: u64 = 100;
+/// So many seconds an end that stays can differ between two readings, because its provider
+/// rounds it.
+const WOBBLE: u64 = 10;
 /// Readings go up and down a little by themselves. This much was given back.
 const GIVEN: u64 = 500;
 /// Some pools give a limit that never ends an enormous end. No sum with one before this
@@ -55,6 +58,12 @@ pub(crate) struct Level {
     /// When somebody looked again after that. An older Spool did not write it down.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     next_at: Option<u64>,
+    /// Of a credit, how much all of it is. A person says that and can correct it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    of: Option<u64>,
+    /// Of a limit of your own, how much it allows. A person can change that as well.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    limit: Option<u64>,
 }
 
 impl Level {
@@ -65,7 +74,42 @@ impl Level {
             ends_at,
             ended_at: None,
             next_at: None,
+            of: None,
+            limit: None,
         }
+    }
+
+    pub(crate) fn of(self, of: u64) -> Self {
+        let of = Some(of);
+        Self { of, ..self }
+    }
+
+    pub(crate) fn limit(self, limit: u64) -> Self {
+        let limit = Some(limit);
+        Self { limit, ..self }
+    }
+
+    /// What this reading would have been with the limit or credit of `new`. A credit keeps
+    /// what was left of it, and a limit of your own what was used. None if both are the same.
+    fn anew(&self, new: &Self) -> Option<Self> {
+        let changed = |was: Option<u64>, is: Option<u64>| {
+            was.zip(is).filter(|(was, is)| was != is && *is > 0)
+        };
+        let part = |bps: u64, (was, is): (u64, u64)| {
+            (u128::from(bps) * u128::from(was) / u128::from(is)).min(FULL.into()) as u64
+        };
+        let left_bps = if let Some(sizes) = changed(self.of, new.of) {
+            part(self.left_bps, sizes)
+        } else {
+            let sizes = changed(self.limit, new.limit)?;
+            FULL - part(FULL.saturating_sub(self.left_bps), sizes)
+        };
+        Some(Self {
+            left_bps,
+            of: new.of,
+            limit: new.limit,
+            ..self.clone()
+        })
     }
 
     fn makes_sense(&self) -> bool {
@@ -147,10 +191,36 @@ pub(crate) fn keep(state: &Path, ledger: &Ledger) -> Result<()> {
 /// Whether the time of a limit has begun. That of an untouched one can begin with its
 /// first use. Until then its end moves along, or its reader names one that is near.
 fn begun(levels: &[Level]) -> bool {
-    match levels {
-        [.., a, b] if a.left_bps == FULL && a.same(b) => a.ends_at.abs_diff(b.ends_at) < MINUTE,
-        [.., b] => b.left_bps < FULL || b.ends_at > b.at + HOUR,
-        [] => false,
+    let Some((last, before)) = levels.split_last() else {
+        return false;
+    };
+    let same = before.iter().rev().take_while(|l| l.same(last));
+    // Two looks right after each other tell no more than one.
+    let apart = |l: &&Level| last.at >= l.at + 2 * WOBBLE;
+    match same.filter(apart).find(|l| l.left_bps == FULL) {
+        Some(first) => {
+            let moved = first.ends_at.abs_diff(last.ends_at);
+            moved < MINUTE && moved + WOBBLE < last.at - first.at
+        }
+        None => last.left_bps < FULL || last.ends_at > last.at + HOUR,
+    }
+}
+
+/// Somebody says that the same credit or limit was larger or smaller from the start. So
+/// nothing was used or given back.
+fn corrected(levels: &mut [Level], new: &Level) {
+    let Some(last) = levels.last() else {
+        return;
+    };
+    let other = last.ends_at.abs_diff(new.ends_at) > 10 * MINUTE;
+    if new.at >= last.ends_at || other {
+        return;
+    }
+    let now = levels.iter_mut().rev().take_while(|l| l.ended_at.is_none());
+    for level in now {
+        if let Some(anew) = level.anew(new) {
+            *level = anew;
+        }
     }
 }
 
@@ -161,6 +231,7 @@ fn note(levels: &mut Vec<Level>, new: Level) {
     {
         return;
     }
+    corrected(levels, &new);
     // One reading can be wrong. What the next one takes back never happened.
     if let [.., before, doubtful] = &mut levels[..]
         && (before.ended_at.is_some() || doubtful.over(&new).is_some())
@@ -213,15 +284,28 @@ fn thin(levels: &mut Vec<Level>, now: u64) {
 }
 
 /// When each period ended, the latest first, and its last reading. There is none for one
-/// that went by while nobody looked, which only the `length` of a limit tells.
-fn ended(levels: &[Level], length: Option<u64>, at: u64) -> Vec<(u64, Option<&Level>)> {
+/// that went by while nobody looked, which only the `length` of a limit tells. Nor is there
+/// one if much was left long before the end, because somebody may have used it after that.
+/// Only if it is `whole`, the periods are there that went by between two readings.
+fn ended(
+    levels: &[Level],
+    length: Option<u64>,
+    whole: bool,
+    at: u64,
+) -> Vec<(u64, Option<&Level>)> {
     let mut all = vec![];
     for (n, level) in levels.iter().enumerate() {
         let Some(end) = level.ended_at else {
             continue;
         };
-        all.push((end, Some(level)));
+        let known = |length: u64| {
+            level.left_bps < GOAL
+                || end < level.ends_at
+                || end.saturating_sub(level.at) <= length / 20
+        };
+        all.push((end, length.is_none_or(known).then_some(level)));
         let last = n + 1 == levels.len();
+        let length = length.filter(|_| whole);
         if let (Some(length), Some(next)) = (length, level.next_at.or(last.then_some(at))) {
             let missed = next.saturating_sub(end) / length;
             all.extend((1..=missed).map(|n| (end + n * length, None)));
@@ -232,13 +316,16 @@ fn ended(levels: &[Level], length: Option<u64>, at: u64) -> Vec<(u64, Option<&Le
 }
 
 /// What a limit had left when it started over, the last time and on average of four weeks.
-fn at_resets(limit: &str, past: &[(u64, Option<&Level>)], at: u64) -> Value {
+fn at_resets(limit: &str, read: bool, past: &[(u64, Option<&Level>)], at: u64) -> Value {
     // What was there at one that came early nobody had the time to use.
     let due = |l: &Level| l.ended_at == Some(l.ends_at);
+    let early = !past.is_empty();
     let past = past.iter().filter(|(_, l)| l.is_none_or(due));
     let past: Vec<_> = past.map(|(end, l)| (*end, l.map(|l| l.left_bps))).collect();
     let mut says = match past.first() {
-        None => format!("No reset of {limit} was read yet."),
+        None if !read => format!("{limit} was not read yet."),
+        None if early => format!("{limit} started over only early lately."),
+        None => format!("{limit} has not started over since Spool reads it."),
         Some((_, None)) => format!("Nobody read what {limit} had left at its last reset."),
         Some((_, Some(left))) => {
             let left = percent(*left as f64);
@@ -267,31 +354,39 @@ fn at_resets(limit: &str, past: &[(u64, Option<&Level>)], at: u64) -> Value {
         "under_goal":average.map(|left| left < GOAL),"read":read.len(),"unread":unread.len(),"says":says})
 }
 
-/// From each reading to the next, the latest first: since when, for how many seconds
-/// and how much was used. While nothing was left, nobody could use anything. That
-/// time says nothing about how fast it goes, so it is left out.
-fn steps(levels: &[Level]) -> impl Iterator<Item = (u64, f64, f64)> {
-    levels.windows(2).rev().filter_map(|pair| {
+/// From each reading to the next, the latest first: since when, for how many seconds,
+/// how many more before a reset nobody saw, and how much was used. While nothing was left,
+/// nobody could use anything. That time says nothing about how fast it goes, so it is left
+/// out. The `length` of a limit tells when its period began. It can be hours after the last
+/// one ended.
+fn steps(levels: &[Level], length: Option<u64>) -> impl Iterator<Item = (u64, f64, f64, f64)> {
+    levels.windows(2).rev().filter_map(move |pair| {
         let (a, b) = (&pair[0], &pair[1]);
         let (from, had) = match a.ended_at {
             None if a.left_bps < LITTLE => return None,
             None => (a.at, a.left_bps),
             // Nobody saw what was used between the last reading and the reset.
             Some(end) if end < a.ends_at => (end, b.left_bps),
-            Some(end) => (end, FULL),
+            Some(end) => {
+                let began = length.map_or(end, |length| b.ends_at.saturating_sub(length));
+                (began.clamp(end, b.at.max(end)), FULL)
+            }
         };
         let seconds = b.at.saturating_sub(from) as f64;
-        Some((from, seconds, had as f64 - b.left_bps as f64))
+        let unseen = from.saturating_sub(a.at) * u64::from(a.left_bps >= LITTLE);
+        Some((from, seconds, unseen as f64, had as f64 - b.left_bps as f64))
     })
 }
 
 /// What was used in the last `span` seconds, and how many of them were seen.
-fn used(levels: &[Level], span: f64) -> (f64, f64) {
+fn used(levels: &[Level], length: Option<u64>, mut span: f64) -> (f64, f64) {
     let (mut much, mut time) = (0.0, 0.0);
-    for (_, seconds, used) in steps(levels) {
+    for (_, seconds, unseen, used) in steps(levels, length) {
         let part = ((span - time) / seconds).min(1.0);
         much += used * part;
         time += seconds * part;
+        // They went by all the same. Without them a day of last week would count as the last.
+        span -= unseen;
         if time >= span {
             break;
         }
@@ -300,11 +395,16 @@ fn used(levels: &[Level], span: f64) -> (f64, f64) {
 }
 
 /// How much of a limit was used while these jobs ran, and how many jobs that were. Each
-/// job has its end and its milliseconds, and one that was seen in part counts in part.
-/// Others may have used the limit too, so no job took more than this.
-pub(crate) fn took(levels: &[Level], since: u64, jobs: &[(u64, u64)]) -> (f64, f64) {
+/// job has the end of its last call and its milliseconds, and one that was seen in part
+/// counts in part. Others may have used the limit too, so no job took more than this.
+pub(crate) fn took(
+    levels: &[Level],
+    length: Option<u64>,
+    since: u64,
+    jobs: &[(u64, u64)],
+) -> (f64, f64) {
     let (mut much, mut seen) = (0.0, 0.0);
-    for (from, seconds, used) in steps(levels).take_while(|(from, ..)| *from >= since) {
+    for (from, seconds, _, used) in steps(levels, length).take_while(|(from, ..)| *from >= since) {
         let (from, to) = (from as f64, from as f64 + seconds);
         let part = |&(end, ms): &(u64, u64)| {
             let (end, long) = (end as f64, (ms as f64 / 1000.0).max(1.0));
@@ -341,11 +441,13 @@ impl Forecast<'_> {
 }
 
 /// None after too short a time. `length` is how long the limit runs, if that is known,
-/// and `held` how much another one lets through at most.
+/// `held` how much another one lets through at most, and `opens` until when that lets
+/// nothing through.
 fn forecast<'a>(
     levels: &[Level],
     length: Option<u64>,
     held: Option<(f64, &'a str)>,
+    opens: Option<u64>,
 ) -> Option<Forecast<'a>> {
     let (first, now) = (levels.first()?, levels.last()?);
     let left = now.left_bps as f64;
@@ -368,25 +470,34 @@ fn forecast<'a>(
     let start = start.filter(|at| *at < first.at);
     let start = start.map(|at| Level::new(at, FULL, first.ends_at));
     let all: Vec<_> = start.iter().chain(levels).cloned().collect();
-    let (much, time) = used(&all, span);
+    let (much, time) = used(&all, length, span);
     // What was seen in an hour does not carry for a week.
     if time < (ahead / 20.0).max(AN_HOUR) {
         return None;
     }
     let hours = (span / 8.0 / AN_HOUR).round().max(1.0);
     let most = held.map_or(left, |(most, _)| most.min(left));
-    let at_end = |(much, time): (f64, f64)| left - (much / time * ahead).min(most);
+    let begins = opens.map_or(now.at, |at| at.clamp(now.at, now.ends_at));
+    let open = (now.ends_at - begins) as f64;
+    let at_end = |(much, time): (f64, f64)| left - (much / time * open).min(most);
     let pace = much / time;
     let end = at_end((much, time));
+    let lately = used(levels, length, hours * AN_HOUR);
+    // Minutes after a reset that nobody saw say nothing about the hours before it. The same
+    // holds for a pause that a reset ended, whatever was read before that pause.
+    let reset = levels.iter().rposition(|l| l.ended_at.is_some());
+    let since = reset.and_then(|n| Some((&levels[n], levels.get(n + 1)?)));
+    let since = since.filter(|(last, next)| (next.at - last.at) as f64 > hours * AN_HOUR);
+    let since = since.map_or(first, |(_, next)| next);
+    let seen = (now.at - since.at) as f64 >= hours * AN_HOUR && lately.1 >= hours * AN_HOUR / 2.0;
     Some(Forecast {
         left: end,
-        lately: ((now.at - first.at) as f64 >= hours * AN_HOUR)
-            .then(|| at_end(used(levels, hours * AN_HOUR))),
+        lately: seen.then(|| at_end(lately)),
         hours: hours as u64,
-        used_up_at: (end <= 0.0).then(|| now.at + (left / pace) as u64),
+        used_up_at: (end <= 0.0).then(|| begins + (left / pace) as u64),
         per_hour: pace * AN_HOUR,
         through: held
-            .filter(|_| most < left.min(pace * ahead))
+            .filter(|_| most < left.min(pace * open))
             .map(|(_, by)| by),
     })
 }
@@ -394,13 +505,13 @@ fn forecast<'a>(
 /// How much of a limit can still be used before it starts over, if all of that work
 /// needs another one too, which lets only so much through at a time. None while the
 /// readings do not tell how much of the one goes with how much of the other.
-fn most(this: &[Level], other: &[Level], length: u64) -> Option<f64> {
+fn most((this, long): (&[Level], Option<u64>), (other, length): (&[Level], u64)) -> Option<f64> {
     let since = this.first()?.at.max(other.first()?.at);
-    let used = |levels| -> f64 {
-        let seen = steps(levels).take_while(|(from, ..)| *from >= since);
+    let used = |levels, length| -> f64 {
+        let seen = steps(levels, length).take_while(|(from, ..)| *from >= since);
         seen.map(|(.., used)| used).sum()
     };
-    let (of_this, of_other) = (used(this), used(other));
+    let (of_this, of_other) = (used(this, long), used(other, Some(length)));
     if of_this < 200.0 || of_other < 2000.0 {
         return None;
     }
@@ -409,26 +520,20 @@ fn most(this: &[Level], other: &[Level], length: u64) -> Option<f64> {
     Some(of_this / of_other * (other.left_bps + more * FULL) as f64)
 }
 
-/// A time the way people say it, such as `tomorrow at 9 AM`. Both are times on the
-/// clock on the wall. One that is only `about` right is told to the full hour.
-fn moment(then: u64, now: u64, about: bool) -> String {
-    // The first day of 1970 was a Thursday.
-    const WEEK: [&str; 7] = [
-        "Thursday",
-        "Friday",
-        "Saturday",
-        "Sunday",
-        "Monday",
-        "Tuesday",
-        "Wednesday",
-    ];
-    let (step, about) = if about {
-        (HOUR, "about ")
-    } else {
-        (MINUTE, "")
-    };
-    let then = (then + step / 2) / step * step;
-    let clock = match (then % DAY / HOUR, then % HOUR / MINUTE) {
+// The first day of 1970 was a Thursday.
+const WEEK: [&str; 7] = [
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+];
+
+/// The hour and minute of a time on the clock on the wall, such as `9:05 AM`.
+fn clock(then: u64) -> String {
+    match (then % DAY / HOUR, then % HOUR / MINUTE) {
         (12, 0) => "noon".into(),
         (hour, minute) => {
             let (hour, half) = ((hour + 11) % 12 + 1, if hour < 12 { "AM" } else { "PM" });
@@ -437,7 +542,18 @@ fn moment(then: u64, now: u64, about: bool) -> String {
                 _ => format!("{hour}:{minute:02} {half}"),
             }
         }
+    }
+}
+
+/// A time the way people say it, such as `tomorrow at 9 AM`. Both are times on the
+/// clock on the wall. One that is only `about` right is told to the full hour.
+fn moment(then: u64, now: u64, about: bool) -> String {
+    let (step, about) = if about {
+        (HOUR, "about ")
+    } else {
+        (MINUTE, "")
     };
+    let then = (then + step / 2) / step * step;
     let day = match (then / DAY) as i64 - (now / DAY) as i64 {
         0 => "today".into(),
         1 => "tomorrow".into(),
@@ -446,12 +562,58 @@ fn moment(then: u64, now: u64, about: bool) -> String {
         days @ 7.. => return format!("in {days} days"),
         days => return format!("{} days ago", -days),
     };
-    format!("{day} at {about}{clock}")
+    format!("{day} at {about}{}", clock(then))
 }
 
 /// A time the way people say it, by the clock of this computer.
 pub(crate) fn told(then: u64, now: u64) -> String {
     moment(wall(then), wall(now), false)
+}
+
+/// The same for a sentence that is kept. What is tomorrow now is today when somebody reads
+/// it then, so this names the day.
+pub(crate) fn named(then: u64, now: u64) -> String {
+    // A limit that never starts over has an end that no clock counts to.
+    if then >= FAR {
+        return "further notice".into();
+    }
+    on_a_day(wall(then), wall(now))
+}
+
+fn on_a_day(then: u64, now: u64) -> String {
+    let then = (then + MINUTE / 2) / MINUTE * MINUTE;
+    let day = then / DAY;
+    let name = match day.saturating_sub(now / DAY) {
+        ..7 => WEEK[(day % 7) as usize].to_owned(),
+        _ => date(day),
+    };
+    format!("{name} at {}", clock(then))
+}
+
+/// The month and day of so many days after 1970 began, such as `March 31`.
+fn date(day: u64) -> String {
+    const MONTHS: [&str; 12] = [
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+        "January",
+        "February",
+    ];
+    // Years begin in March here, so that a leap day is the last of its year. Every four
+    // hundred of them have as many days.
+    let day = (day + 719_468) % 146_097;
+    let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
+    let day = day - (year * 365 + year / 4 - year / 100);
+    let month = (5 * day + 2) / 153;
+    let day = day - (153 * month + 2) / 5 + 1;
+    format!("{} {day}", MONTHS[month as usize])
 }
 
 /// The clock on the wall at that time, in seconds as if it stood in UTC.
@@ -525,7 +687,7 @@ fn current(window: &Window, row: &Value, at: u64) -> Option<Level> {
         _ if !row["error"].is_null() => return None,
         _ => {
             let (left, all) = (u128::from(number("remaining")?), window.limit());
-            Level::new(at, (left * 10_000 / u128::from(all)) as u64, ends_at)
+            Level::new(at, (left * 10_000 / u128::from(all)) as u64, ends_at).limit(all)
         }
     };
     level.makes_sense().then_some(level)
@@ -539,6 +701,7 @@ fn account(id: &str) -> &str {
 
 struct View<'a> {
     pool: &'a Pool,
+    at: u64,
     all: History,
     /// The windows with a reading from the last hour. A forecast is for hours or days,
     /// so it does not go away with one poll that fails.
@@ -597,6 +760,7 @@ impl<'a> View<'a> {
         }));
         Self {
             pool,
+            at,
             all,
             now,
             users,
@@ -644,12 +808,21 @@ impl<'a> View<'a> {
             return None;
         }
         let levels = &self.all[id];
+        let length = holdings::length(self.pool, id);
         let held = self.needs(id).into_iter().filter_map(|by| {
             let other = &self.all[by];
-            Some((most(levels, other, self.length(by))?, by))
+            Some((most((levels, length), (other, self.length(by)))?, by))
         });
         let held = held.min_by(|a, b| a.0.total_cmp(&b.0));
-        forecast(levels, holdings::length(self.pool, id), held)
+        // While another one that all this work needs is used up, nobody can use this one.
+        // The pauses of one that runs for hours are in the pace of the last day already.
+        let gone = |by: &&str| {
+            let last = self.all[*by].last().filter(|l| l.left_bps < LITTLE);
+            last.filter(|_| *by != id && self.now.contains(*by) && self.length(by) > DAY)
+        };
+        let needs = self.needs(id);
+        let opens = needs.iter().filter_map(gone).map(|l| l.ends_at).max();
+        forecast(levels, length, held, opens)
     }
 
     fn early(&self) -> BTreeSet<String> {
@@ -665,10 +838,11 @@ impl<'a> View<'a> {
     fn given(&self) -> BTreeSet<String> {
         let gave = |id: &String| {
             let levels = &self.all[id];
-            let last = levels.last().filter(|l| l.ends_at > l.at);
+            // One that has ended has no share for today, and none tomorrow.
+            let last = levels.last().filter(|l| l.ends_at > self.at.max(l.at));
             last.is_some_and(|l| {
                 let days = (l.ends_at - l.at) as f64 / DAY as f64;
-                used(levels, DAY as f64).0 >= l.left_bps as f64 / days
+                used(levels, None, DAY as f64).0 >= l.left_bps as f64 / days
             })
         };
         let gave = |id: &String| holdings::is_credit(self.pool, id) && gave(id);
@@ -715,6 +889,8 @@ pub(crate) struct Standing {
     pub(crate) unused: BTreeMap<String, u64>,
     /// Those of `early` that have less than a tenth left.
     pub(crate) last: BTreeSet<String>,
+    /// Limits whose time begins with the first request, and there was none yet.
+    pub(crate) unbegun: BTreeSet<String>,
 }
 
 pub(crate) fn standing(pool: &Pool, state: &Path, ledger: &Ledger, at: u64) -> Standing {
@@ -737,6 +913,12 @@ pub(crate) fn standing(pool: &Pool, state: &Path, ledger: &Ledger, at: u64) -> S
         early,
         given: view.given(),
         unused: view.unused(),
+        unbegun: pool
+            .windows
+            .keys()
+            .filter(|id| view.now.contains(id.as_str()) && view.unstarted(id))
+            .cloned()
+            .collect(),
     }
 }
 
@@ -782,14 +964,30 @@ fn report(pool: &Pool, all: History, data: &mut Value, wall: fn(u64) -> u64) {
         let mut text = vec![];
         let row = &mut data["windows"][id];
         row["forecast"] = Value::Null;
+        if row["absent"] == true {
+            continue;
+        }
+        if let Some(until) = row["credit"]["blocked_until"].as_u64() {
+            let why = row["credit"]["blocked_by"].as_str();
+            let why = why.filter(|why| !why.is_empty());
+            let why = why.map_or(String::new(), |why| format!(": {why}"));
+            // One that ends before that or is used up never pays again.
+            let again = until < end && levels.last().is_some_and(|l| l.left_bps > 0);
+            let again = again.then(|| format!(" It pays again {}.", say(until, false)));
+            text.push(format!(
+                "{limit} is blocked{why}.{}",
+                again.unwrap_or_default()
+            ));
+        }
         if let Some(f) = found.get(id.as_str()) {
             let credit = holdings::is_credit(pool, id);
             let over = if credit { "ends" } else { "starts over" };
             text.push(match f.used_up_at {
                 Some(then) if then == read_at => format!("{limit} is used up. It {over} {ends}."),
+                // To the full hour it could be after that.
                 Some(then) => format!(
                     "At this pace {limit} is used up {}, {} before it {over}.",
-                    say(then, true),
+                    say(then, end - then >= HOUR),
                     span(end - then)
                 ),
                 None => format!("At this pace {} of {limit} is left {ends}.", share(f.left)),
@@ -839,21 +1037,25 @@ fn report(pool: &Pool, all: History, data: &mut Value, wall: fn(u64) -> u64) {
             }
         }
         let mut givers = given.iter().map(|group| &pool.groups[group]);
-        let gave = givers.any(|g| g.windows.contains(id));
+        // One that is used up has nothing to share out.
+        let empty = row["observed_remaining_bps"] == 0;
+        let gave = !empty && givers.any(|g| g.windows.contains(id));
         if gave {
             text.push("It gave its share for today, so other plans go first.".into());
         }
         row["gave_share"] = json!(gave);
         // Spool counts the others itself, so it knows them also where nothing was used.
-        let read = decides && matches!(window, Window::Observed { .. });
-        let length = holdings::length(pool, id).filter(|_| read);
-        let past = ended(levels, length, at).into_iter().enumerate();
+        let observed = matches!(window, Window::Observed { .. });
+        let length = holdings::length(pool, id).filter(|_| observed);
+        let past = ended(levels, length, decides, at).into_iter();
+        let past = past.filter(|(_, l)| decides || l.is_some()).enumerate();
         let counts = |n, end| n < SHOWN || decides && end + FOUR_WEEKS >= at;
         let past = past.take_while(|(n, (end, _))| counts(*n, *end));
         let past: Vec<_> = past.map(|(_, period)| period).collect();
         // A credit ends and does not start over, and a rolling limit never does at once.
         let starts = !holdings::is_credit(pool, id) && !matches!(window, Window::Rolling { .. });
-        row["at_resets"] = json!((decides && starts).then(|| at_resets(&limit, &past, at)));
+        let resets = || at_resets(&limit, !levels.is_empty(), &past, at);
+        row["at_resets"] = json!((decides && starts).then(resets));
         let early = |l: &Level| l.ended_at < Some(l.ends_at);
         let left = |l: Option<&Level>| l.map_or("unknown".into(), |l| percent(l.left_bps as f64));
         // What an early reset found was given back and not lost, so no period ended with it.
@@ -864,7 +1066,12 @@ fn report(pool: &Pool, all: History, data: &mut Value, wall: fn(u64) -> u64) {
             ([(when, Some(last)), ..], _) if early(last) => {
                 let when = say(*when, false);
                 let left = left(Some(last));
-                let mut told = format!("It started over early, {when}, with {left} left.");
+                // Only the next reading can tell.
+                let started = match row["doubt"] == true {
+                    true => "One reading says that it started",
+                    false => "It started",
+                };
+                let mut told = format!("{started} over early, {when}, with {left} left.");
                 // The ledger takes no other end while the one it knows is ahead.
                 if row["reset_at"] == last.ends_at && last.ends_at > at && last.ends_at != end {
                     told += &if row["doubt"] == true {
@@ -904,7 +1111,8 @@ fn report(pool: &Pool, all: History, data: &mut Value, wall: fn(u64) -> u64) {
         all => format!("At this pace {}.", all.join(", and ")),
     };
     if known && !silent.is_empty() {
-        let all = pool.windows.keys().filter(|id| view.paid(id)).count();
+        let there = |id: &&String| view.paid(id) && data["windows"][*id]["absent"] != true;
+        let all = pool.windows.keys().filter(there).count();
         summary += &format!(
             " There is no forecast for {} of {all} limits.",
             silent.len()

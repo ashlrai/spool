@@ -8,7 +8,6 @@ function system({userAgent, maxTouchPoints}) {
   return name === 'iPhone' || name === 'Mac' && maxTouchPoints > 1 ? undefined : name
 }
 
-/* A file only when both system and processor are known. */
 async function get(part) {
   const name = system(navigator)
   if (!name) return
@@ -17,7 +16,8 @@ async function get(part) {
   hero.textContent = 'Choose installer'
   const files = one(`[data-system="${name}"] .files`, part)
   try {
-    const {architecture} = await navigator.userAgentData?.getHighEntropyValues(['architecture']) ?? {}
+    const {architecture, bitness} = await navigator.userAgentData?.getHighEntropyValues(['architecture', 'bitness']) ?? {}
+    if (bitness !== '64') return
     const links = all('a', files), link = links.find(el => el.dataset.chip === architecture)
     if (!link || !choice.checked) return
     for (const el of links) el.classList.toggle('button', el === link)
@@ -50,7 +50,6 @@ for (const box of all('.copy')) {
     button.textContent = 'Copied'
     setTimeout(() => { button.textContent = 'Copy' }, 1600)
   })
-  // Phones can share the prompt.
   if ('send' in box.dataset && navigator.share && navigator.maxTouchPoints) add('Send', () => navigator.share({text: text()}).catch(() => {}))
   box.append(status)
 }

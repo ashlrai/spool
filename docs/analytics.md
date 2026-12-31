@@ -22,7 +22,7 @@ charts, in **Insights → Analytics**.
 | **Workers**, **Groups**, **Models** | A row for each |
 | **Trend** | A row for each day, in UTC. Only with `--all` |
 | **Current**, **Previous** | The same calls, split into those with the pool as it is now and those with an earlier version of it |
-| **Lead** | Questions to the [leader](lead.md), which are in no other row |
+| **Lead** | Questions to the [leader](lead.md) and the turns it takes by itself, which are in no other row |
 | **Way**, **Places** | [What a change waits for](#see-what-a-change-waits-for), and what the agents do meanwhile |
 | **Spend** | [What all of it cost](#see-what-it-costs), in tokens and dollars |
 | **Coverage** | What could not be read or was left out |
@@ -36,7 +36,8 @@ In a row:
 - **Handoffs out** were given up by this worker, and **Handoffs in** taken over from
   another one.
 - **Units** are Spool's own and not money.
-- **Tokens** is the sum of what workers reported. **Token samples** says how many did.
+- **Tokens** is the sum of what the calls reported, also those whose answer was no use.
+  **Token samples** says how many did.
 - **P50** is the usual time of an answered call, and **P95** that of a slow one.
 
 A part in which nothing happened is only named, in the last lines. A narrow terminal leaves
@@ -109,7 +110,7 @@ The report begins with the last day, whatever `--days` says:
 ```
 A change takes 65 min from the idea to main. The longest part is waiting for the
 pull request before it, 20 min. The places of the agents were at work for 37% of the
-last day. Most of the rest, 31%: no job was waiting.
+9h 12m that the queue ran in the last day. Most of the rest, 31%: no job was waiting.
 ```
 
 **Way** follows the changes that the [loop](improve.md) brought to their branch. A change
@@ -155,8 +156,9 @@ in which no loop ran is missing.
 | `conflict` | Its checks passed, but something that was merged before it is in conflict with it |
 | `ready` | Its checks passed, and nobody merged it |
 
-**Places** adds up what each place of each account did while the queue was at work. The
-places of an account are its `slots`. A place that stands idle has one reason:
+**Places** adds up what each place of each account did while the queue ran, and `ran_ms`
+is how long that was. The places of an account are its `slots`. A place that stands idle
+has one reason:
 
 | Reason | What it means |
 | --- | --- |
@@ -170,8 +172,8 @@ places of an account are its `slots`. A place that stands idle has one reason:
 | `paused`, `other` | The queue was paused, or Spool knows no reason |
 
 One waiting job is missing at one place only, however many could have taken it.
-`spool status` says how much of the last day the places stood idle, and the reason that
-took most of it.
+`spool status` says how much of that time the places stood idle, and the reason that took
+most of it.
 
 Both begin with the version that writes them down, in `queue/arrived.jsonl` and
 `queue/places.json`. Nothing of it leaves this computer.
@@ -180,7 +182,8 @@ Both begin with the version that writes them down, in `queue/arrived.jsonl` and
 
 **Spend** adds up the tokens of all calls, also those of the leader and of tests, and their
 estimated cost at public prices, not a provider bill. The app shows it in
-**Insights → Spend**. Different kinds of money are never one sum:
+**Insights → Spend**. An answer of the leader is no finished change, and a call that nobody
+took cost nothing. Different kinds of money are never one sum:
 
 - **Included** is an estimate. Your plans include this work, and with an API key it would
   have cost about that much. With it you can compare models, and see what a plan is worth.
@@ -193,8 +196,8 @@ estimated cost at public prices, not a provider bill. The app shows it in
 | Part | What it holds |
 | --- | --- |
 | **Accounts**, **Models**, **Jobs** | A row for each account, for each model with its effort and fast mode, and for each kind of job, which is the `family` of a mission |
-| **Outcomes** | What went into calls that passed the check, failed it, gave no usable answer or none at all |
-| **Per finished change** | For each kind of job, all it cost divided by the changes that passed, so failed tries count too. With the lines that such a change adds and removes |
+| **Outcomes** | What went into calls that passed the check, failed it, gave no usable answer or none at all, or ended with a question to you |
+| **Per finished change** | For each kind of job, all it cost divided by the changes that passed, so failed tries count too, also those from before the days of the report. With the lines that such a change adds and removes |
 | **Per landed change** | The same for the newest 400 changes of a [project that improves itself](improve.md), with their reviews and all that did not land |
 | **Unpriced** | Calls without a price, and why |
 | **Days** | A row for each day, in UTC. Only with `--all` |

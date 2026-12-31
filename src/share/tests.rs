@@ -108,6 +108,43 @@ fn a_route_checks_the_kept_share_across_its_readers_and_writer() {
 }
 
 #[test]
+fn what_a_person_chose_for_good_holds_again_after_a_choice_with_an_end() {
+    let pool = pool();
+    let mut l = ledger(&pool, &[("claude-week", 100), ("codex-week", 100)]);
+    let count = |l: &Ledger, worker, at| calls(&pool, l, worker, at).0;
+    let end = NOW + 60;
+    chosen(&pool, &mut l, "50% codex=20%", None);
+    for temporary in ["80% codex=all", "all codex=leftover", "leftover codex=90%"] {
+        // Also after two of them, one after the other.
+        chosen(&pool, &mut l, temporary, Some(end));
+        assert_eq!(count(&l, "opus", end), 5, "{temporary}");
+        assert_eq!(count(&l, "codex", end), 2, "{temporary}");
+        assert_eq!(l.for_all(end), json!({"how":"share","percent":50}));
+    }
+    chosen(&pool, &mut l, "all codex=80%", Some(end));
+    assert_eq!(count(&l, "opus", NOW), 10);
+    assert_eq!(count(&l, "codex", NOW), 8);
+    let says = |l: &Ledger, account| l.told(&pool, account, NOW).unwrap()["says"].clone();
+    let until = leftover::told(end, NOW);
+    let codex = format!("Up to 80%, until {until}, then up to 20%");
+    assert_eq!(says(&l, "codex"), codex);
+    let claude = format!("Everything, until {until}, then up to 50%");
+    assert_eq!(says(&l, "claude"), claude);
+    // What is chosen for good now takes the place of both.
+    chosen(&pool, &mut l, "90% codex=pool", None);
+    assert_eq!(count(&l, "opus", end), 9);
+    assert_eq!(count(&l, "codex", end), 9);
+    chosen(&pool, &mut l, "all", None);
+    assert_eq!(count(&l, "opus", end), 10);
+    // With an end an account cannot give up its own choice for a while.
+    chosen(&pool, &mut l, "codex=20%", None);
+    let order = ["codex=pool".parse().unwrap()];
+    let why = choose(&pool, &mut l, &order, Some(end)).unwrap_err();
+    assert!(why.to_string().contains("without --until"), "{why}");
+    assert_eq!(count(&l, "codex", NOW), 2);
+}
+
+#[test]
 fn a_choice_ends_by_itself() {
     let pool = pool();
     let mut l = ledger(&pool, &[("claude-week", 100)]);
@@ -143,6 +180,22 @@ fn what_nobody_can_count_is_not_used_up_to_a_share() {
         why,
         "nobody knows what is left of grok, so 20% of it cannot be kept"
     );
+    // The same for a limit whose reading of this week did not come. It is no full one.
+    let mut guessed = pool.clone();
+    let limit = json!({"kind":"observed","limit":10,"max_age_seconds":300,"estimate":true});
+    let limit = serde_json::from_value(limit).unwrap();
+    guessed.windows.insert("codex-week".into(), limit);
+    let mut read = ledger(&guessed, &[("codex-week", 60)]);
+    chosen(&guessed, &mut read, "80", None);
+    assert_eq!(calls(&guessed, &read, "codex", NOW + HOUR).0, 4);
+    let (none, why) = calls(&guessed, &read, "codex", RESET + 1);
+    assert_eq!(none, 0);
+    assert!(
+        why.starts_with("nobody knows what is left of codex"),
+        "{why}"
+    );
+    chosen(&guessed, &mut read, "all", None);
+    assert!(calls(&guessed, &read, "codex", RESET + 1).0 > 0);
     // A key has no whole, and a computer of one's own has more tomorrow.
     assert_eq!(calls(&pool, &l, "api", NOW).0, 50);
     assert_eq!(calls(&pool, &l, "own", NOW).0, 50);
@@ -326,4 +379,30 @@ fn an_order_is_short_and_a_wrong_one_is_named() {
     assert!(l.uses.is_empty());
     // Someone who never chose has the same ledger as before.
     assert!(!serde_json::to_string(&l).unwrap().contains("uses"));
+}
+
+#[test]
+fn an_older_spool_finds_the_stricter_choice_and_no_time() {
+    let share = |percent| Way::Share { percent };
+    for (way, before, strict) in [
+        (share(80), share(20), json!({"how":"share","percent":20})),
+        (share(20), share(80), json!({"how":"share","percent":20})),
+        (Way::All, Way::Leftover, json!({"how":"leftover"})),
+    ] {
+        let choice = Choice {
+            way,
+            until: Some(9),
+            before: Some(before),
+        };
+        let mut saved = serde_json::to_value(choice).unwrap();
+        let back: Choice = serde_json::from_value(saved.clone()).unwrap();
+        assert_eq!(back, choice);
+        // It knows nothing of this.
+        saved.as_object_mut().unwrap().remove("now");
+        assert_eq!(saved, strict);
+    }
+    // As `main` had it for some hours.
+    let short = json!({"how":"share","percent":80,"until":9,"before":{"how":"all"}});
+    let short: Choice = serde_json::from_value(short).unwrap();
+    assert_eq!(short.at(9), Some(Choice::for_good(Way::All)));
 }

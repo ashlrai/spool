@@ -146,6 +146,31 @@ fn a_place_that_is_idle_while_an_issue_is_open_does_not_count_as_out_of_work() {
 }
 
 #[test]
+fn status_carries_open_issue_when_labeled_issues_wait_and_no_job_is_waiting() {
+    let factory = Factory::new();
+    let issue = |status: &str| json!({"title":"","text":"","status":status});
+    let why = |statuses: &[&str]| {
+        let issues = statuses.iter().enumerate();
+        let issues = issues.map(|(n, status)| (n.to_string(), issue(status)));
+        let issues: serde_json::Map<_, _> = issues.collect();
+        factory.loop_is(&[], json!({"tracker":{"why":null,"issues":issues}}));
+        factory.status(&["status"])["idle_why"].clone()
+    };
+    let open = why(&["In line for a.", "A worker has to find its area first."]);
+    assert!(
+        open.as_object()
+            .unwrap()
+            .values()
+            .any(|reason| reason == "open_issue"),
+        "{open}"
+    );
+    let none = why(&["It is taken."]);
+    let reasons = none.as_object().unwrap();
+    assert!(!reasons.is_empty(), "{none}");
+    assert!(reasons.values().all(|reason| reason == "no_job"), "{none}");
+}
+
+#[test]
 fn changes_that_wait_while_nothing_lands_are_the_first_line_with_the_reason() {
     let factory = Factory::new();
     // Something landed every other minute. Then one change failed a check, and 43
@@ -344,11 +369,17 @@ fn a_request_that_stays_open_and_a_release_that_fails_say_so() {
     since("release", "main", 45);
     let failed = json!({"then":"abc","why":"the follow-up failed: see /home/somebody/shipped.log"});
     factory.loop_is(&[], delivery("idle", failed));
-    assert_eq!(
-        says(&factory.finds()[0]),
-        "What follows a merge did not work for 45 minutes: the command in `then` failed. Spool \
-         runs it again every five minutes."
-    );
+    let fails = "What follows a merge did not work for 45 minutes: the command in `then` failed. \
+                 Spool runs it again every five minutes.";
+    assert_eq!(says(&factory.finds()[0]), fails);
+    // The next request is open by now, and the record says how that one goes.
+    let next = json!({"then":"abc","fails":true,"why":"In GitHub's merge queue"});
+    factory.loop_is(&[], delivery("checking", next));
+    assert_eq!(says(&factory.finds()[0]), fails);
+    // And while a release waits or runs, a request can still stand still.
+    since("request", "main-162", 100);
+    factory.loop_is(&[], delivery("checking", json!({"then":"abc"})));
+    assert!(says(&factory.finds()[0]).starts_with("A pull request of the loop is open for 100"));
 }
 
 #[test]
@@ -373,6 +404,78 @@ fn agents_that_fail_since_the_pool_changed_are_one_event_at_once() {
     // What helps one worker is no command for the pool.
     let helps = found[0]["helps"].as_array().unwrap();
     assert!(helps.iter().all(|help| help["run"].is_null()));
+}
+
+/// A network that wants a sign-in answers every reader with its own page.
+#[test]
+fn jobs_that_wait_because_no_account_can_be_read_are_a_standstill() {
+    let factory = Factory::new();
+    let root = factory.dir.path();
+    let readers = |said: &str| {
+        let mut pool: Value =
+            serde_json::from_slice(&fs::read(root.join("pool.json")).unwrap()).unwrap();
+        for id in ["a", "b"] {
+            let window = format!("{id}-week");
+            pool["windows"][&window] =
+                json!({"kind":"observed","limit":100,"max_age_seconds":3600});
+            pool["groups"][id]["windows"] = json!([window]);
+            pool["collectors"][id] =
+                json!({"command":["sh","-c",said.replace("WINDOW", &window)],"windows":[window]});
+        }
+        fs::write(root.join("pool.json"), pool.to_string()).unwrap();
+        factory.cli(&["usage", "--refresh"]);
+    };
+    let since = |minutes: u64| {
+        let row = json!({"kind":"unread","key":"accounts","since":now() - minutes * MINUTE,
+            "places":0,"why":"","does":""});
+        let look = json!({"as_of":now(),"began":now() - 600 * MINUTE,"events":[],"young":[row]});
+        fs::write(factory.state().join("still.json"), look.to_string()).unwrap();
+    };
+    let asked = || {
+        let entries = factory.status(&["inbox"])["entries"].take();
+        let mut entries = entries.as_array().unwrap().clone();
+        entries.retain(|entry| entry["kind"] == "unread");
+        entries
+    };
+    readers("echo '<html>Sign in to this network</html>'");
+    fs::write(root.join("code"), "broken").unwrap();
+    let mission = json!({"version":1,"family":"fix","goal":"Repair it.","root":".","timeout_ms":20000,"budget":2,
+        "files":["code"],"writable":["code"],"verify":["grep","-qx","fixed","code"]});
+    fs::write(root.join("mission.json"), mission.to_string()).unwrap();
+    factory.status(&["queue", "add", "mission.json", "--id", "job"]);
+    // One that is only busy has answered by then.
+    since(5);
+    assert_eq!(factory.finds(), [] as [Value; 0]);
+    assert_eq!(asked(), [] as [Value; 0]);
+    since(25);
+    let found = factory.finds();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(
+        says(&found[0]),
+        "Nobody could read what is left of a and b for 25 minutes, and jobs wait: it printed a \
+         web page in place of a reading. Networks that want a sign-in first answer like that. \
+         Open a page in a browser here and see. Spool asks again every minute, and the jobs go \
+         on as soon as an answer comes."
+    );
+    assert_eq!(found[0]["helps"][0], json!({"run":["usage","--refresh"]}));
+    // A person hears of it once, with what the readers said.
+    let asked = asked();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(
+        (&asked[0]["waiting"], &asked[0]["since"]),
+        (&json!(1), &found[0]["since"])
+    );
+    assert!(
+        asked[0]["why"]
+            .as_str()
+            .unwrap()
+            .contains("printed a web page")
+    );
+
+    let good = r#"echo "{\"version\":1,\"observed_at\":$(date +%s),\"windows\":{\"WINDOW\":{\"remaining_bps\":5000,\"reset_at\":$(($(date +%s)+90000))}}}""#;
+    readers(good);
+    since(25);
+    assert_eq!(factory.finds(), [] as [Value; 0]);
 }
 
 #[test]
@@ -480,6 +583,63 @@ fn a_shift_that_hangs_itself_is_noticed_by_whoever_asks() {
     shift.lock().unwrap();
     assert!(says(&look(12)[0]).starts_with("The queue stood still for 12 minutes: "));
     assert_eq!(look(1), Value::Null);
+}
+
+/// Half a second after somebody opens the laptop, before the shift has looked again.
+#[cfg(unix)]
+#[test]
+fn a_queue_did_not_stand_still_while_the_computer_slept() {
+    let factory = Factory::new();
+    factory.finds();
+    let path = factory.state().join("still.json");
+    let mut look: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let shift = File::create(factory.state().join("queue/worker.lock")).unwrap();
+    shift.lock().unwrap();
+    let night = 9 * 60 * MINUTE;
+    look["as_of"] = json!(look["as_of"].as_u64().unwrap() - night);
+    look["events"] = json!([{"kind":"landing","key":"main","since":now() - night - 30 * MINUTE,
+        "places":3,"why":"a check fails","does":"Spool set it aside."}]);
+    let began = File::create(factory.state().join("queue/worker.json")).unwrap();
+    began
+        .set_modified(SystemTime::now() - Duration::from_secs(2 * night))
+        .unwrap();
+    let still = |look: &Value| {
+        fs::write(&path, look.to_string()).unwrap();
+        factory.status(&["queue", "status"])["still"].clone()
+    };
+    // Only the clock on the wall went on.
+    assert_eq!(still(&look), Value::Null);
+    // The other one began anew, or nobody wrote it down. Then it may well be a standstill.
+    for awake in [json!(1_u64 << 40), Value::Null] {
+        look["awake"] = awake;
+        let found = still(&look);
+        assert_eq!(found.as_array().unwrap().len(), 2, "{found}");
+        assert!(says(&found[0]).starts_with("The queue stood still for 9 hours: "));
+    }
+}
+
+#[test]
+fn a_shift_that_has_just_begun_is_not_blamed_for_the_night_before() {
+    let factory = Factory::new();
+    fs::create_dir_all(factory.state().join("queue")).unwrap();
+    let shift = File::create(factory.state().join("queue/worker.lock")).unwrap();
+    shift.lock().unwrap();
+    let row = json!({"kind":"landing","key":"main","since":now() - 1300 * MINUTE,"places":3,
+        "why":"a check fails","does":"Spool set it aside."});
+    let at = now() - 1200 * MINUTE;
+    let look = json!({"as_of":at,"began":at,"events":[row]});
+    fs::write(factory.state().join("still.json"), look.to_string()).unwrap();
+    // It runs all checks before its first look.
+    let begun = |minutes: u64| {
+        let file = File::create(factory.state().join("queue/worker.json")).unwrap();
+        let ago = Duration::from_secs(minutes * MINUTE);
+        file.set_modified(SystemTime::now() - ago).unwrap();
+        factory.status(&["queue", "status"])["still"].clone()
+    };
+    assert_eq!(begun(0), Value::Null);
+    let found = begun(12);
+    assert_eq!(found.as_array().unwrap().len(), 1, "{found}");
+    assert!(says(&found[0]).starts_with("The queue stood still for 12 minutes: "));
 }
 
 #[test]

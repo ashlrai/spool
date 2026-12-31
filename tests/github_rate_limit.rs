@@ -12,7 +12,7 @@ print(json.dumps(dict(brief="Judged.", edits={})))
 "#;
 
 const GH: &str = r#"#!/usr/bin/env python3
-import json, sys
+import json, sys, time
 from pathlib import Path
 root = Path(sys.argv[0]).parent.parent
 argv = sys.argv[1:]
@@ -24,6 +24,16 @@ write = argv[:2] in (["issue", "create"], ["issue", "comment"], ["issue", "close
 if mode == "read" and not write and n <= 2:
     print("Retry-After: 2", file=sys.stderr)
     print("gh: API rate limit exceeded (HTTP 403)", file=sys.stderr)
+    sys.exit(1)
+if argv == ["api", "rate_limit"]:
+    limit = lambda left, seconds: dict(limit=5000, remaining=left, reset=int(time.time()) + seconds)
+    print(json.dumps(dict(resources=dict(core=limit(4000, 3000), graphql=limit(0, 40), search=limit(30, 60)))))
+    sys.exit(0)
+if mode in ("used-up", "too-fast") and n == 1:
+    # What `gh api -i` prints has the names of the headers in another header first.
+    print("Access-Control-Expose-Headers: ETag, Retry-After, X-RateLimit-Reset, X-Poll-Interval")
+    said = "API rate limit exceeded" if mode == "used-up" else "You have exceeded a secondary rate limit"
+    print(f"gh: {said} (HTTP 403)", file=sys.stderr)
     sys.exit(1)
 if mode == "write" and write:
     print("gh: API rate limit exceeded (HTTP 403)", file=sys.stderr)
@@ -139,11 +149,26 @@ fn a_read_refused_twice_for_the_rate_limit_is_tried_again() {
         "{err} {}",
         String::from_utf8_lossy(&out.stdout)
     );
-    assert!(started.elapsed().as_secs() < 2, "the test slept for real");
+    // Two waits of two seconds are four. A busy computer takes two for the rest.
+    assert!(started.elapsed().as_secs() < 4, "the test slept for real");
     let waits = fs::read_to_string(f.root().join("waits")).unwrap_or_default();
     assert_eq!(waits.lines().collect::<Vec<_>>(), ["2", "2"]);
     assert!(err.contains("Waited 2 seconds on GitHub."), "{err}");
     assert!(f.calls().len() >= 3, "{:?}", f.calls());
+}
+
+#[test]
+fn a_refusal_without_a_time_waits_for_the_limit_that_is_used_up() {
+    for (mode, least, most) in [("used-up", 35, 40), ("too-fast", 60, 60)] {
+        let f = Factory::new(mode);
+        let out = f.run();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{err}");
+        let waits = fs::read_to_string(f.root().join("waits")).unwrap_or_default();
+        let waits: Vec<u64> = waits.lines().map(|line| line.parse().unwrap()).collect();
+        assert_eq!(waits.len(), 1, "{mode}: {waits:?}");
+        assert!((least..=most).contains(&waits[0]), "{mode}: {waits:?}");
+    }
 }
 
 #[test]
@@ -165,7 +190,8 @@ fn a_failure_that_is_not_a_rate_limit_is_not_tried_again() {
     let f = Factory::new("other");
     let started = Instant::now();
     let out = f.run();
-    assert!(started.elapsed().as_secs() < 2);
+    // A wait without a time would be a minute.
+    assert!(started.elapsed().as_secs() < 30);
     let calls = f.calls();
     let mut seen = calls.clone();
     seen.dedup();

@@ -1,17 +1,25 @@
 /** Account store: any Postgres, and Neon over HTTPS. Tests use memory. */
 import { readFileSync } from 'node:fs'
+import { sha256 } from './cloud.mjs'
 import { postgres } from './postgres.mjs'
 
 // Vercel gives a function only the files whose names it can read here. With a name that
 // a loop puts together, no function would start.
 const schema = [new URL('../cloud/schema.sql', import.meta.url), new URL('../cloud/auth.sql', import.meta.url)]
 
-/** Each statement with the table that it is about, in order. */
+/** Each statement with the table that it is about, in order, and whether it closes that table to others. */
 function statements() {
   return schema.flatMap(file => readFileSync(file, 'utf8').split(/;\s*(?:\n|$)/))
     .map(part => part.replace(/--.*$/gm, '').trim()).filter(Boolean)
-    .map(text => ({ text, table: /^(?:create table(?: if not exists)?|alter table|create policy \w+ on) (\w+)/i.exec(text)?.[1] }))
+    .map(text => ({ text, table: /^(?:create table(?: if not exists)?|alter table|create policy \w+ on) (\w+)/i.exec(text)?.[1], closes: /enable row level security$/i.test(text), adds: /add column if not exists (\w+)/i.exec(text)?.[1] }))
 }
+
+/** The tables with their columns, and whether each keeps its rows to whoever owns it. Supabase shows all others to anybody with its public key. */
+const THERE = `SELECT relname AS name, relrowsecurity AS closed, (
+    SELECT string_agg(attname, ' ') FROM pg_attribute WHERE attrelid = pg_class.oid AND attnum > 0
+  ) AS columns FROM pg_class
+  WHERE relkind = 'r' AND relnamespace = current_schema()::text::regnamespace`
+const DAY = 24 * 3600_000
 
 // Postgres returns bigint columns as strings.
 const meterKey = ({ user_id, meter, period, sequence }) => JSON.stringify([user_id, meter, period, Number(sequence)])
@@ -32,7 +40,7 @@ function memory() {
   const users = new Map(), byGithub = new Map(), sessions = new Map()
   const meters = new Map()
   const oauth = new Map(), codes = new Map(), byUserCode = new Map()
-  const entitlements = new Map(), billing = new Map(), factories = new Map(), events = new Set(), limits = new Map()
+  const entitlements = new Map(), billing = new Map(), turns = new Map(), factories = new Map(), events = new Set(), limits = new Map()
   const installations = new Map(), leases = new Map(), beats = new Map(), checkpoints = new Map(), grants = new Map()
   const alive = (row, now) => row && row.expires_at > Math.floor(now / 1000)
   return {
@@ -54,6 +62,11 @@ function memory() {
       return row
     },
     async deleteSession(hash) { sessions.delete(hash) },
+    async signOutAll(userId) {
+      for (const rows of [sessions, installations, codes]) {
+        for (const [hash, row] of rows) if (row.user_id === userId) rows.delete(hash)
+      }
+    },
     async saveOauth(row) { oauth.set(row.state, row) },
     async takeOauth(state, now) {
       const row = oauth.get(state)
@@ -78,7 +91,7 @@ function memory() {
     async consumeDevice(hash) {
       const row = codes.get(hash)
       if (!row || row.status !== 'approved') return null
-      row.status = 'consumed'
+      row.status = 'consumed'; row.expires_at = Math.floor(Date.now() / 1000) + 60
       return row
     },
     async hitLimit(bucket, windowStart) {
@@ -90,18 +103,40 @@ function memory() {
     async entitlement(userId) {
       const row = entitlements.get(userId)
       const pay = billing.get(userId) ?? {}
-      return row ? { ...row, ...pay } : (pay.stripe_customer_id ? { user_id: userId, plan: '', status: 'inactive', ...pay } : null)
+      return row ? { ...row, ...pay } : (pay.stripe_customer_id ? { user_id: userId, plan: '', status: 'none', ...pay } : null)
     },
     async saveEntitlement(row) {
-      entitlements.set(row.user_id, { user_id: row.user_id, plan: row.plan, status: row.status, until_at: row.until_at ?? 0, interval: row.interval ?? '' })
+      const last = turns.get(row.stripe_subscription_id) ?? { at: 0, ended: false }
+      if (!row.ended && (last.ended || row.at < last.at)) return
+      turns.set(row.stripe_subscription_id, { at: Math.max(row.at ?? 0, last.at), ended: Boolean(row.ended) })
+      entitlements.set(row.user_id, { user_id: row.user_id, plan: row.plan, status: row.status, until_at: row.until_at ?? 0, interval: row.interval ?? '', seats: row.seats ?? 0 })
       billing.set(row.user_id, { stripe_customer_id: row.stripe_customer_id ?? null, stripe_subscription_id: row.stripe_subscription_id ?? null })
+    },
+    async keepCustomer(userId, customerId, gone = null) {
+      const row = billing.get(userId) ?? {}
+      const kept = row.stripe_customer_id && row.stripe_customer_id !== gone ? row.stripe_customer_id : customerId
+      billing.set(userId, { ...row, stripe_customer_id: kept })
+      return kept
     },
     async entitlementByCustomer(customerId) {
       const userId = [...billing.entries()].find(([, row]) => row.stripe_customer_id === customerId)?.[0]
       return userId ? this.entitlement(userId) : null
     },
-    async factories(userId) { return [...factories.values()].filter(row => row.user_id === userId) },
-    async addFactory(row) { factories.set(row.user_id + ':' + row.factory_id, row) },
+    async factories(userId) {
+      const beat = row => beats.get(row.user_id + ':' + row.factory_id) ?? 0
+      const own = [...factories.values()].filter(row => row.user_id === userId)
+      return own.sort((a, b) => beat(b) - beat(a))
+    },
+    async addFactory(row) {
+      if ([...factories.values()].some(other => other.factory_id === row.factory_id && other.user_id !== row.user_id)) return false
+      factories.set(row.user_id + ':' + row.factory_id, row)
+      return true
+    },
+    async dropFactory(userId, factoryId) {
+      const key = userId + ':' + factoryId
+      for (const rows of [leases, beats, checkpoints]) rows.delete(key)
+      return factories.delete(key)
+    },
     async usage(userId, name) {
       if (name === 'factories') return (await this.factories(userId)).length
       return 0
@@ -129,6 +164,7 @@ function memory() {
     },
     async saveInstallation(row) { installations.set(row.token_hash, row) },
     async installationByToken(hash) { return installations.get(hash) ?? null },
+    async dropInstallation(hash) { installations.delete(hash) },
     async lease(userId, factoryId) { return leases.get(userId + ':' + factoryId) ?? null },
     async takeLease(row) {
       const key = row.user_id + ':' + row.factory_id
@@ -137,9 +173,15 @@ function memory() {
       return true
     },
     async beat(userId, factoryId) { beats.set(userId + ':' + factoryId, Date.now()) },
-    async saveCheckpoint(row) { checkpoints.set(row.user_id + ':' + row.factory_id, row) },
+    async saveCheckpoint(row, base = null) {
+      const key = row.user_id + ':' + row.factory_id
+      if (base !== null && (!checkpoints.has(key) || sha256(checkpoints.get(key).body) !== base)) return false
+      checkpoints.set(key, row)
+      return true
+    },
     async checkpointOf(userId, factoryId) { return checkpoints.get(userId + ':' + factoryId) ?? null },
     async saveGrant(row) { grants.set(row.grant_id, row) },
+    async dropGrant(userId, grantId) { return grants.get(grantId)?.user_id === userId && grants.delete(grantId) },
     async grants(userId) { return [...grants.values()].filter(row => row.user_id === userId) },
   }
 }
@@ -174,13 +216,22 @@ function tables(query) {
   let ready
   const one = async (text, params) => (await query(text, params))[0] ?? null
   const seconds = now => Math.floor(now / 1000)
+  /** What is over says nothing to anybody. It goes when something of its kind comes. */
+  const forget = table => query(`DELETE FROM ${table} WHERE expires_at <= $1`, [seconds(Date.now())])
   return {
-    /** Make the tables that are missing. A new process asks once, and most find them all. */
+    /** Make the tables that are missing, and close those that are not. A new process asks once, and most find nothing to do. */
     async ready() {
       ready ??= (async () => {
-        const rows = await query('SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema()')
-        const there = new Set(rows.map(row => row.table_name))
-        for (const { text, table } of statements()) if (!there.has(table)) await query(text)
+        const there = new Map((await query(THERE)).map(row => [row.name, row]))
+        for (const { text, table, closes, adds } of statements()) {
+          if (!there.has(table) || adds && !there.get(table).columns.split(' ').includes(adds)) await query(text)
+          else if (closes && !there.get(table).closed) {
+            // Only its owner may do that. Everybody else can go on without it.
+            try { await query(text) } catch (error) {
+              console.error(`The table ${table} may show its rows to others:`, error.code ?? 'no reason given')
+            }
+          }
+        }
       })()
       // The next request tries again.
       try { await ready } catch (error) { ready = undefined; throw error }
@@ -195,27 +246,42 @@ function tables(query) {
       )
       return this.userByGithub(user.github_id)
     },
-    createSession: row => query(
-      'INSERT INTO sessions (user_id, session_hash, expires_at) VALUES ($1, $2, $3)',
-      [row.user_id, row.session_hash, row.expires_at],
-    ),
+    async createSession(row) {
+      await forget('sessions')
+      await query(
+        'INSERT INTO sessions (user_id, session_hash, expires_at) VALUES ($1, $2, $3)',
+        [row.user_id, row.session_hash, row.expires_at],
+      )
+    },
     sessionByHash: (hash, now) => one(
       'SELECT * FROM sessions WHERE session_hash = $1 AND expires_at > $2',
       [hash, seconds(now)],
     ),
     deleteSession: hash => query('DELETE FROM sessions WHERE session_hash = $1', [hash]),
-    saveOauth: row => query(
-      'INSERT INTO oauth_states (state, verifier, next, expires_at) VALUES ($1, $2, $3, $4)',
-      [row.state, row.verifier, row.next, row.expires_at],
+    /** Every browser and computer, and each code that somebody could still take a sign-in for. */
+    signOutAll: userId => query(
+      `WITH browsers AS (DELETE FROM sessions WHERE user_id = $1), computers AS (DELETE FROM devices WHERE user_id = $1)
+       DELETE FROM login_codes WHERE user_id = $1`,
+      [userId],
     ),
+    async saveOauth(row) {
+      await forget('oauth_states')
+      await query(
+        'INSERT INTO oauth_states (state, verifier, next, expires_at) VALUES ($1, $2, $3, $4)',
+        [row.state, row.verifier, row.next, row.expires_at],
+      )
+    },
     takeOauth: (state, now) => one(
       'DELETE FROM oauth_states WHERE state = $1 AND expires_at > $2 RETURNING *',
       [state, seconds(now)],
     ),
-    createDevice: row => query(
-      'INSERT INTO login_codes (device_hash, user_code, status, expires_at) VALUES ($1, $2, $3, $4)',
-      [row.device_hash, row.user_code, row.status, row.expires_at],
-    ),
+    async createDevice(row) {
+      await forget('login_codes')
+      await query(
+        'INSERT INTO login_codes (device_hash, user_code, status, expires_at) VALUES ($1, $2, $3, $4)',
+        [row.device_hash, row.user_code, row.status, row.expires_at],
+      )
+    },
     deviceByHash: (hash, now) => one(
       'SELECT * FROM login_codes WHERE device_hash = $1 AND expires_at > $2',
       [hash, seconds(now)],
@@ -232,9 +298,10 @@ function tables(query) {
       )
       return rows.length === 1
     },
+    /** Whoever takes the code first gets it. It is over a minute later. */
     consumeDevice: hash => one(
-      `UPDATE login_codes SET status = 'consumed' WHERE device_hash = $1 AND status = 'approved' RETURNING *`,
-      [hash],
+      `UPDATE login_codes SET status = 'consumed', expires_at = $2 WHERE device_hash = $1 AND status = 'approved' RETURNING *`,
+      [hash, seconds(Date.now()) + 60],
     ),
     async hitLimit(bucket, windowStart) {
       const row = await one(
@@ -243,39 +310,79 @@ function tables(query) {
          RETURNING count`,
         [bucket, windowStart],
       )
+      // A bucket can hold an address, so it stays no longer than anybody counts with it.
+      if (row.count === 1) await query('DELETE FROM rate_limits WHERE window_start < $1', [windowStart - DAY])
       return row.count
     },
     async entitlement(userId) {
       const row = await one('SELECT * FROM entitlements WHERE user_id = $1', [userId])
       const pay = await one('SELECT * FROM billing_customers WHERE user_id = $1', [userId])
-      return row || pay ? { user_id: userId, plan: '', status: 'inactive', ...row, ...pay } : null
+      return row || pay ? { user_id: userId, plan: '', status: 'none', ...row, ...pay } : null
     },
-    async saveEntitlement(row) {
-      await query(
-        `INSERT INTO entitlements (user_id, plan, status, until_at, interval)
-         VALUES ($1, $2, $3, $4, $5)
+    /** Nothing changes if something later about the same subscription is saved already, or its end. `at` says
+     * when it happened, `ended` that this is the end. One statement, so of two that come at once the later one counts. */
+    saveEntitlement: row => query(
+      `WITH turn AS (
+         INSERT INTO subscription_events (subscription_id, created_at, ended) VALUES ($1, $2, $12)
+         ON CONFLICT (subscription_id) DO UPDATE SET created_at = GREATEST(subscription_events.created_at, EXCLUDED.created_at), ended = EXCLUDED.ended
+           WHERE EXCLUDED.ended OR NOT subscription_events.ended AND ($3 OR subscription_events.created_at <= EXCLUDED.created_at)
+         RETURNING subscription_id
+       ), bought AS (
+         INSERT INTO entitlements (user_id, plan, status, until_at, interval, seats)
+         SELECT $4, $5, $6, $7::bigint, $8, $11::bigint FROM turn
          ON CONFLICT (user_id) DO UPDATE SET plan = EXCLUDED.plan, status = EXCLUDED.status,
-           until_at = EXCLUDED.until_at, interval = EXCLUDED.interval`,
-        [row.user_id, row.plan, row.status, row.until_at ?? 0, row.interval ?? ''],
+           until_at = EXCLUDED.until_at, interval = EXCLUDED.interval, seats = EXCLUDED.seats
+       )
+       INSERT INTO billing_customers (user_id, stripe_customer_id, stripe_subscription_id)
+       SELECT $4, $9, $10 FROM turn
+       ON CONFLICT (user_id) DO UPDATE SET stripe_customer_id = EXCLUDED.stripe_customer_id,
+         stripe_subscription_id = EXCLUDED.stripe_subscription_id`,
+      [
+        row.stripe_subscription_id ?? '', row.at ?? 0, row.at === undefined,
+        row.user_id, row.plan, row.status, row.until_at ?? 0, row.interval ?? '',
+        row.stripe_customer_id ?? null, row.stripe_subscription_id ?? null, row.seats ?? 0, row.ended ?? false,
+      ],
+    ),
+    /** The customer of an account from now on. If it has one already, that one stays, unless it is the one that is gone. */
+    async keepCustomer(userId, customerId, gone = null) {
+      const row = await one(
+        `INSERT INTO billing_customers (user_id, stripe_customer_id) VALUES ($1, $2)
+         ON CONFLICT (user_id) DO UPDATE SET stripe_customer_id = COALESCE(NULLIF(billing_customers.stripe_customer_id, $3), EXCLUDED.stripe_customer_id)
+         RETURNING stripe_customer_id`,
+        [userId, customerId, gone],
       )
-      await query(
-        `INSERT INTO billing_customers (user_id, stripe_customer_id, stripe_subscription_id)
-         VALUES ($1, $2, $3)
-         ON CONFLICT (user_id) DO UPDATE SET stripe_customer_id = EXCLUDED.stripe_customer_id,
-           stripe_subscription_id = EXCLUDED.stripe_subscription_id`,
-        [row.user_id, row.stripe_customer_id, row.stripe_subscription_id],
-      )
+      return row.stripe_customer_id
     },
     async entitlementByCustomer(customerId) {
       const pay = await one('SELECT * FROM billing_customers WHERE stripe_customer_id = $1', [customerId])
       return pay ? this.entitlement(pay.user_id) : null
     },
-    factories: userId => query('SELECT factory_id, pool_sha256 FROM factories WHERE user_id = $1', [userId]),
-    addFactory: row => query(
-      `INSERT INTO factories (user_id, factory_id, pool_sha256) VALUES ($1, $2, $3)
-       ON CONFLICT (user_id, factory_id) DO UPDATE SET pool_sha256 = EXCLUDED.pool_sha256`,
-      [row.user_id, row.factory_id, row.pool_sha256 ?? ''],
+    /** The one that was at work last comes first. */
+    factories: userId => query(
+      `SELECT factory_id, pool_sha256 FROM factories LEFT JOIN heartbeats USING (user_id, factory_id)
+       WHERE user_id = $1 ORDER BY beat_at DESC NULLS LAST, factory_id`,
+      [userId],
     ),
+    /** Whether it is this user's now. One that somebody else linked stays with them. */
+    async addFactory(row) {
+      const rows = await query(
+        `INSERT INTO factories (user_id, factory_id, pool_sha256)
+         SELECT $1, $2, $3 WHERE NOT EXISTS (SELECT 1 FROM factories WHERE factory_id = $2 AND user_id <> $1)
+         ON CONFLICT (user_id, factory_id) DO UPDATE SET pool_sha256 = EXCLUDED.pool_sha256 RETURNING factory_id`,
+        [row.user_id, row.factory_id, row.pool_sha256 ?? ''],
+      )
+      return rows.length === 1
+    },
+    /** Whether it was this user's. What it saved goes with it. Its meters stay, because they are on a bill. */
+    async dropFactory(userId, factoryId) {
+      const own = 'WHERE user_id = $1 AND factory_id = $2'
+      const rows = await query(
+        `WITH lease AS (DELETE FROM leases ${own}), beat AS (DELETE FROM heartbeats ${own}), saved AS (DELETE FROM checkpoints ${own})
+         DELETE FROM factories ${own} RETURNING factory_id`,
+        [userId, factoryId],
+      )
+      return rows.length === 1
+    },
     async usage(userId, name) {
       if (name !== 'factories') return 0
       const row = await one('SELECT COUNT(*)::int AS n FROM factories WHERE user_id = $1', [userId])
@@ -333,6 +440,7 @@ function tables(query) {
       [row.user_id, row.installation_id, row.token_hash],
     ),
     installationByToken: hash => one('SELECT * FROM devices WHERE token_hash = $1', [hash]),
+    dropInstallation: hash => query('DELETE FROM devices WHERE token_hash = $1', [hash]),
     lease: (userId, factoryId) => one('SELECT * FROM leases WHERE user_id = $1 AND factory_id = $2', [userId, factoryId]),
     /** Whether this epoch is new. One statement, so of two that ask at once only one gets it. */
     async takeLease(row) {
@@ -349,20 +457,35 @@ function tables(query) {
        ON CONFLICT (user_id, factory_id) DO UPDATE SET beat_at = EXCLUDED.beat_at`,
       [userId, factoryId, Math.floor(Date.now() / 1000)],
     ),
-    saveCheckpoint: row => query(
-      `INSERT INTO checkpoints (user_id, factory_id, body) VALUES ($1, $2, $3)
-       ON CONFLICT (user_id, factory_id) DO UPDATE SET body = EXCLUDED.body`,
-      [row.user_id, row.factory_id, row.body],
-    ),
+    /** Whether it is kept. With a `base` it only follows the one that has this hash, in one statement, so of two
+     * that come at once the second is too late. */
+    async saveCheckpoint(row, base = null) {
+      const what = [row.user_id, row.factory_id, row.body]
+      const rows = await (base === null ? query(
+        `INSERT INTO checkpoints (user_id, factory_id, body) VALUES ($1, $2, $3)
+         ON CONFLICT (user_id, factory_id) DO UPDATE SET body = EXCLUDED.body RETURNING factory_id`,
+        what,
+      ) : query(
+        `UPDATE checkpoints SET body = $3 WHERE user_id = $1 AND factory_id = $2
+         AND encode(sha256(convert_to(body, 'UTF8')), 'hex') = $4 RETURNING factory_id`,
+        [...what, base],
+      ))
+      return rows.length === 1
+    },
     checkpointOf: (userId, factoryId) => one(
       'SELECT user_id, factory_id, body FROM checkpoints WHERE user_id = $1 AND factory_id = $2',
       [userId, factoryId],
     ),
     saveGrant: row => query(
-      'INSERT INTO grants (user_id, grant_id, ciphertext, scope) VALUES ($1, $2, $3, $4)',
-      [row.user_id, row.grant_id, row.ciphertext, row.scope],
+      'INSERT INTO grants (user_id, grant_id, ciphertext, scope, name) VALUES ($1, $2, $3, $4, $5)',
+      [row.user_id, row.grant_id, row.ciphertext, row.scope, row.name],
     ),
-    grants: userId => query('SELECT user_id, grant_id, ciphertext, scope FROM grants WHERE user_id = $1 ORDER BY grant_id', [userId]),
+    /** Whether it was this user's. */
+    async dropGrant(userId, grantId) {
+      const rows = await query('DELETE FROM grants WHERE user_id = $1 AND grant_id = $2 RETURNING grant_id', [userId, grantId])
+      return rows.length === 1
+    },
+    grants: userId => query('SELECT user_id, grant_id, ciphertext, scope, name FROM grants WHERE user_id = $1 ORDER BY grant_id', [userId]),
   }
 }
 

@@ -33,6 +33,8 @@ const QUIET: u64 = 15 * 60;
 const LATELY: u64 = 120;
 const HEAD: u64 = 16 * 1024;
 const TAIL: u64 = 64 * 1024;
+/// How far back the last message of a person is looked for. An agent can read a lot after it.
+const BACK: u64 = 8 * 1024 * 1024;
 /// What a tool notes about one session. Larger ones are not such a file.
 const NOTE: u64 = 1024 * 1024;
 /// Codex keeps its sessions by the day they began. An older one that goes on is rare.
@@ -334,6 +336,10 @@ pub fn run(options: &Options) -> Result<Value> {
     let on = note(&switch)["off"] != true;
     let sessions = if on { look(at) } else { vec![] };
     if let Some(id) = &options.brief {
+        ensure!(
+            on,
+            "Spool does not look at your own sessions. `spool outside --on` turns that on again"
+        );
         return brief::run(brief::find(&sessions, id)?);
     }
     let reported_cloud = if on { cloud_rows(&root, at) } else { vec![] };
@@ -603,6 +609,7 @@ impl Look<'_> {
     }
 
     fn codex(&self, root: &Path) -> Vec<Session> {
+        const PERSON: [&str; 2] = ["user_message", "task_started"];
         let newest = |dirs: Vec<PathBuf>| {
             let mut dirs: Vec<_> = dirs.iter().flat_map(|dir| folders(dir)).collect();
             dirs.sort_unstable_by(|a, b| b.cmp(a));
@@ -623,15 +630,11 @@ impl Look<'_> {
                 continue;
             };
             let lines = end(&path, TAIL);
-            let event = |kinds: &[&str]| {
-                let is = |line: &&Value| {
-                    line["type"] == "event_msg"
-                        && line["payload"]["type"]
-                            .as_str()
-                            .is_some_and(|kind| kinds.contains(&kind))
-                };
-                lines.iter().rev().find(is)
+            let is = |line: &Value, kinds: &[&str]| {
+                let kind = line["payload"]["type"].as_str();
+                line["type"] == "event_msg" && kind.is_some_and(|kind| kinds.contains(&kind))
             };
+            let event = |kinds: &[&str]| lines.iter().rev().find(|line| is(line, kinds));
             let turn = event(&["task_started", "task_complete", "turn_aborted"]);
             // A turn that began before what was read still goes on.
             let working = self.fresh(seen, QUIET)
@@ -662,7 +665,9 @@ impl Look<'_> {
                 since: seconds(&about["timestamp"]).unwrap_or(seen),
                 seen,
                 // Only a person starts a turn of such a session.
-                asked: event(&["user_message", "task_started"])
+                asked: event(&PERSON)
+                    .cloned()
+                    .or_else(|| latest(&path, &PERSON, &|line| is(line, &PERSON)))
                     .and_then(|line| seconds(&line["timestamp"])),
                 working,
                 ..Session::default()
@@ -809,7 +814,10 @@ impl Look<'_> {
             else {
                 continue;
             };
-            if made_by_spool(cwd) || !self.fresh(seen, HOUR) {
+            // Devin asks whether it may trust a folder, so all calls of Spool are in one that
+            // stays empty. A person has a project there.
+            let empty = fs::read_dir(cwd).is_ok_and(|mut all| all.next().is_none());
+            if empty || made_by_spool(cwd) || !self.fresh(seen, HOUR) {
                 continue;
             }
             all.push(Session {
@@ -968,6 +976,39 @@ fn start(path: &Path) -> Vec<Value> {
 
 fn end(path: &Path, most: u64) -> Vec<Value> {
     lines(&part(path, most, true))
+}
+
+/// The latest line that fits, for one from before the end of the file. Only lines with one of
+/// these words are looked at.
+fn latest(path: &Path, words: &[&str], fits: &dyn Fn(&Value) -> bool) -> Option<Value> {
+    const STEP: u64 = 512 * 1024;
+    let mut file = File::open(path).ok()?;
+    let size = file.metadata().ok()?.len();
+    // What was read last can begin within a line. The step before it has the rest.
+    let (mut from, mut cut) = (size, vec![]);
+    while from > 0 && size - from < BACK {
+        let end = from;
+        from = end.saturating_sub(STEP);
+        file.seek(SeekFrom::Start(from)).ok()?;
+        let mut raw = vec![];
+        file.by_ref().take(end - from).read_to_end(&mut raw).ok()?;
+        io_counts::read(raw.len());
+        raw.append(&mut cut);
+        let first = match from {
+            0 => 0,
+            _ => raw.iter().position(|b| *b == b'\n').unwrap_or(raw.len()),
+        };
+        cut = raw[..first].to_vec();
+        for line in raw[first..].split(|b| *b == b'\n').rev() {
+            if str::from_utf8(line).is_ok_and(|line| words.iter().any(|word| line.contains(word)))
+                && let Ok(line) = serde_json::from_slice(line)
+                && fits(&line)
+            {
+                return Some(line);
+            }
+        }
+    }
+    None
 }
 
 #[cfg(test)]
