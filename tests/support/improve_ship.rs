@@ -1882,13 +1882,15 @@ fn waiting_delivery_repair(meanwhile: impl Fn(&Factory)) -> (Factory, String) {
 #[cfg(unix)]
 #[test]
 fn a_part_that_repaired_the_open_request_meanwhile_is_as_good() {
-    let (f, _) = waiting_delivery_repair(|_| ());
-    repairs_all(&f, &[("outside.py", READY)]);
-    f.part("outside.py", "READY = True\n");
-    f.json(&["improve", "continue"]);
-    f.until("merged", json!(1));
-    assert_eq!(f.git(&["show", "origin/main:outside.py"]), "READY = True");
-    assert_eq!(f.repairs().len(), 1);
+    for text in ["READY = True", "READY = 1"] {
+        let (f, _) = waiting_delivery_repair(|_| ());
+        repairs_all(&f, &[("outside.py", READY)]);
+        f.part("outside.py", &format!("{text}\n"));
+        f.json(&["improve", "continue"]);
+        f.until("merged", json!(1));
+        assert_eq!(f.git(&["show", "origin/main:outside.py"]), text);
+        assert_eq!(f.repairs().len(), 1);
+    }
 }
 
 #[cfg(unix)]
