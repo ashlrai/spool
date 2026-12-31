@@ -1541,6 +1541,15 @@ class GlmTests(unittest.TestCase):
         self.stdin.buffer.read.assert_not_called()
         self.https.assert_not_called()
 
+    def test_stdin_reuse_during_a_delayed_read_is_rejected(self):
+        original = os.fstat(self.stdin.fileno())
+        fields = list(original)
+        fields[1] += 1
+        reused = os.stat_result(fields)
+        with patch.object(glm_usage.os, "fstat", side_effect=(original, reused)):
+            self.invoke(envelope(SHORT), reason="standard input")
+        self.stdin.buffer.read.assert_called_once_with(glm_usage.MAX_BYTES + 1)
+
 
 if __name__ == "__main__":
     unittest.main()

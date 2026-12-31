@@ -404,24 +404,34 @@ def observe(argv):
             if stdin.isatty():
                 problem = "Standard input is a terminal, not a quota response."
             else:
-                mode = os.fstat(stdin.fileno()).st_mode
+                descriptor = stdin.fileno()
+                before = os.fstat(descriptor)
+                mode = before.st_mode
                 if stat.S_ISREG(mode):
                     problem = "Standard input is a saved file, not a fresh quota response."
                 else:
                     require(stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode) or stat.S_ISCHR(mode))
-                    try:
-                        read = stdin.read
-                        # A late worker must not take the next response from the same pipe.
-                        timed_out = False
-                        pending = background(lambda: None if timed_out else read(MAX_BYTES + 1))
-                        raw = pending.result(timeout=10)
-                    except FutureTimeout:
-                        timed_out = True
-                        # An idle pipe must not hold the one-shot process open, as with --fetch.
-                        problem = "No complete response arrived on stdin within 10 seconds."
-                        suffix = " Close the pipe after sending one fresh response or add --fetch."
-                    else:
-                        problem = None if raw else "No quota response arrived on stdin."
+                    with ExitStack() as cleanup:
+                        guard = os.dup(descriptor)
+                        cleanup.callback(os.close, guard)
+                        try:
+                            read = stdin.read
+                            # A late worker must not take the next response from the same pipe.
+                            timed_out = False
+                            pending = background(lambda: None if timed_out else read(MAX_BYTES + 1))
+                            raw = pending.result(timeout=10)
+                            after = os.fstat(descriptor)
+                            require(
+                                (after.st_dev, after.st_ino, after.st_mode)
+                                == (before.st_dev, before.st_ino, before.st_mode)
+                            )
+                        except FutureTimeout:
+                            timed_out = True
+                            # An idle pipe must not hold the one-shot process open, as with --fetch.
+                            problem = "No complete response arrived on stdin within 10 seconds."
+                            suffix = " Close the pipe after sending one fresh response or add --fetch."
+                        else:
+                            problem = None if raw else "No quota response arrived on stdin."
         except (AttributeError, OSError, ValueError):
             raise QuotaError("Could not read standard input." + suffix)
         if problem:
