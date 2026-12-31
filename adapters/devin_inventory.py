@@ -198,6 +198,8 @@ def eligible(report, uid, preview):
         family = None
         for entry in report["families"]:
             for tier, names in entry["tiers"].items():
+                if not isinstance(names, list):
+                    return False
                 for name in names:
                     if name == uid:
                         if tier != "free" or family is not None:

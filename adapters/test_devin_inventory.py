@@ -643,6 +643,15 @@ class DevinCatalogTests(unittest.TestCase):
         self.assertFalse(devin.eligible(mixed, HIGH, None))
         self.assertFalse(devin.eligible(duplicated, HIGH, None))
 
+    def test_eligible_requires_model_lists_in_plain_dict_reports(self):
+        for tiers in (
+            {"free": [HIGH], "low": HIGH},
+            {"free": {HIGH: False}},
+            {"free": None},
+        ):
+            report = {"plan": "max", "families": [{"id": "swe", "tiers": tiers}]}
+            self.assertFalse(devin.eligible(report, HIGH, None), tiers)
+
     def test_eligible_requires_a_valid_family_id_in_plain_dict_reports(self):
         tiers = {"free": [HIGH]}
         valid = {"id": "swe", "tiers": tiers}
