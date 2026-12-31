@@ -108,22 +108,23 @@ impl Allowed {
                 continue;
             }
             let parts: Vec<_> = at.split('/').collect();
+            let numbers = number(old, at).zip(number(new, at));
+            let lower = || numbers.is_some_and(|(old, new)| new < old);
             let (kind, name) = match parts[..] {
                 ["resources", id, ..] if on(old, id) != on(new, id) => {
                     (if on(new, id) { "added" } else { "removed" }, id)
                 }
+                ["resources", _, "context_bytes"] if lower() => continue,
                 [part, id, "command" | "env" | "host" | "target" | "apps", ..]
                     if part != "resources" || on(new, id) =>
                 {
                     ("commands", id)
                 }
-                ["groups" | "windows", id, "limit" | "slots"] => {
-                    match number(old, at).zip(number(new, at)) {
-                        Some((old, new)) if new < old => continue,
-                        Some(_) => ("higher", id),
-                        None => ("other", parts[0]),
-                    }
-                }
+                ["groups" | "windows", id, "limit" | "slots"] => match numbers {
+                    Some(_) if lower() => continue,
+                    Some(_) => ("higher", id),
+                    None => ("other", parts[0]),
+                },
                 _ => ("other", parts[0]),
             };
             changes.entry(kind).or_default().insert(name.into());

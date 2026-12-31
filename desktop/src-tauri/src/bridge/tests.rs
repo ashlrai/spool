@@ -763,6 +763,30 @@ fn less_of_the_same_needs_no_new_answer() -> Result<()> {
     let view = bootstrap()?;
     assert_eq!(view["access"]["trusted"], false);
     assert_eq!(view["changed"], json!({"higher":["cpu"]}));
+
+    // The share of a plan, an agent that is turned off, and less for each call are the same.
+    let week = json!({"week":{"kind":"observed","limit":10000,"max_age_seconds":300}});
+    rewrite(&ws.file, |pool| pool["windows"] = week.clone())?;
+    bootstrap()?;
+    app.handle(&app.opened()?, Request::Allow {})?;
+    let edits: [(&str, Value); 3] = [
+        ("/windows/week/limit", json!(5000)),
+        ("/resources/local/context_bytes", json!(4096)),
+        ("/resources/local/disabled", json!(true)),
+    ];
+    for (at, less) in edits {
+        rewrite(&ws.file, |pool| {
+            let (row, key) = at.rsplit_once('/').unwrap();
+            pool.pointer_mut(row).unwrap()[key] = less.clone();
+        })?;
+        assert_eq!(bootstrap()?["access"], json!(ws.access), "{at}");
+    }
+    rewrite(&ws.file, |pool| {
+        pool["resources"]["local"]["disabled"] = json!(false)
+    })?;
+    let view = bootstrap()?;
+    assert_eq!(view["access"]["trusted"], false);
+    assert_eq!(view["changed"], json!({"added":["local"]}));
     Ok(())
 }
 
