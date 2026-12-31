@@ -165,10 +165,26 @@ in its environment it updates none of them, and not itself.
 
 On a Mac and on Linux, npm can also have put Codex or Gemini CLI in a folder below your
 home, as nvm, fnm or a prefix of your own do. Spool then uses the npm of that folder, or else
-the one in your `PATH`. It has to be npm 11 or newer. For an older one **Detail** is `npm_too_old`,
-and `npm install --global npm@11` helps. What mise or asdf installed stays with them. On both
-systems the app looks for programs where your login shell does. It asks the shell for its
-`PATH` when it starts, and for nothing else.
+the one in your `PATH`. What mise or asdf installed stays with them. On both systems the app
+looks for programs where your login shell does. It asks the shell for its `PATH` when it starts,
+and for nothing else.
+
+What npm brings is loaded beside the version you have, and started there. Only if it starts does it
+take that place. If it does not, the update is `failed`, the version you have stays, and Spool
+waits for the next one.
+
+Some things only you can change. If you [let Spool update](#let-it-happen-by-itself) that tool,
+they come into your [inbox](inbox.md) once:
+
+| **Detail** | What helps |
+| --- | --- |
+| `npm_too_old` | Spool needs npm 11 or newer. `npm install --global npm@11` brings it. |
+| `npm_not_found` | Put the folder of `npm` into the `PATH` that Spool starts with. |
+| `not_writable` | `sudo npm` put it there, so only that updates it. Or install it again without `sudo`. |
+| `does_not_start` | Install it again. |
+
+Claude Code stays in the channel that its own settings name, `latest` or `stable`. A new version
+has 10 minutes to load.
 
 Every hour Spool looks by itself, on this computer and on those that your workers run on.
 The app does that for the others only with all-in access. The page **Updates** and `spool

@@ -161,8 +161,9 @@ pub(super) fn whole_of<'a>(queue: &Queue, entry: &'a Entry) -> Option<&'a str> {
 }
 
 /// What a person said about a job holds for its smaller ones too: its place in line and the
-/// notes for its agents. Somebody has to hold the edit lock.
-pub(super) fn pass_on(queue: &Queue, id: &str) -> Result<()> {
+/// notes for its agents. Only `said`, the note that comes right now, can answer what one of them
+/// asked. The older ones were there before the question. Somebody has to hold the edit lock.
+pub(super) fn pass_on(queue: &Queue, id: &str, said: Option<&str>) -> Result<()> {
     let parts = known(queue, id)?;
     if parts.is_empty() {
         return Ok(());
@@ -176,9 +177,13 @@ pub(super) fn pass_on(queue: &Queue, id: &str) -> Result<()> {
             next.first = first;
             queue.save_receipt(&old, &next)?;
         }
+        let there = queue.notes(&part).unwrap_or_default();
         for note in &notes {
-            // One that has ended needs none, and one that has too many keeps those.
-            let _ = queue.put_note(&part, note.text.clone());
+            let known = there.iter().any(|old| old.text == note.text);
+            if !known || said == Some(&*note.text) {
+                // One that has ended needs none, and one that has too many keeps those.
+                let _ = queue.put_note(&part, note.text.clone());
+            }
         }
     }
     Ok(())
@@ -364,7 +369,7 @@ pub(super) fn begin(
 fn told_before(queue: &Queue, entry: &Entry) -> Result<()> {
     let told = {
         let _lock = queue.edit()?;
-        pass_on(queue, &entry.id)
+        pass_on(queue, &entry.id, None)
     };
     // It concerns only this job. The others go on.
     told.or_else(|error| hold(queue, entry, &error))
@@ -600,7 +605,7 @@ fn publish_join(queue: &Queue, pool: &Pool, parent: &Entry, plan: &Plan) -> Resu
     be_piece(queue, &mut frozen, parent, true)?;
     queue.publish(plan.join.clone(), parent.priority, frozen)?;
     let _lock = queue.edit()?;
-    pass_on(queue, &parent.id)
+    pass_on(queue, &parent.id, None)
 }
 
 /// Says of what it is a piece, and what its agent should do differently than an earlier job.

@@ -1462,10 +1462,10 @@ pub fn init(options: Options) -> Result<Value> {
     kit::put(&root, &scripts, Map::new())?;
     fs::write(root.join("slots.py"), SOURCE)?;
     fs::write(root.join("check.py"), CHECK)?;
-    fs::write(
-        root.join(".gitignore"),
-        ".spool/\npool.json\nbrowser.json\nclaude-usage/node_modules/\n",
-    )?;
+    // Inside a project, none of this belongs into its next commit or its checks.
+    let inside = crate::checks::objects(&root).is_ok();
+    let kept = ".spool/\npool.json\nbrowser.json\nclaude-usage/node_modules/\n";
+    fs::write(root.join(".gitignore"), if inside { "*\n" } else { kept })?;
     mission.snapshot(&root)?;
     mission.verifier(&root)?;
     save(&root.join("mission.json"), &mission)?;
@@ -1859,6 +1859,29 @@ mod tests {
             assert!(dir.join(file).is_file());
         }
         assert!(pool.resources.values().all(|r| r.disabled));
+        Ok(())
+    }
+
+    #[test]
+    fn a_new_folder_inside_a_project_adds_nothing_to_its_next_commit() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(temp.path())
+                .output();
+            String::from_utf8(out.unwrap().stdout).unwrap()
+        };
+        cli_init(&temp.path().join("alone"), &[])?;
+        let ignored = |name: &str| fs::read_to_string(temp.path().join(name).join(".gitignore"));
+        assert!(ignored("alone")?.contains("pool.json"));
+        assert_ne!(ignored("alone")?, "*\n");
+        fs::remove_dir_all(temp.path().join("alone"))?;
+
+        git(&["init", "-q"]);
+        cli_init(&temp.path().join("factory"), &[])?;
+        assert_eq!(ignored("factory")?, "*\n");
+        assert_eq!(git(&["status", "--short"]), "");
         Ok(())
     }
 

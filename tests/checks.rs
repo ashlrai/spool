@@ -12,6 +12,8 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+mod support;
+
 struct Repo(tempfile::TempDir);
 
 impl Repo {
@@ -432,6 +434,55 @@ fn what_git_keeps_in_another_form_is_checked_as_it_lies_in_the_folder() {
     repo.write("a.png", "another one\n");
     assert_eq!(repo.check(&["--since", "HEAD", "--list"]).1["same"], 0);
     assert!(!repo.check(&[]).0);
+}
+
+#[test]
+fn a_commit_is_checked_with_what_git_lfs_has_for_it() {
+    // The name that Git LFS has for "a real picture".
+    let name = "175359bd0398bb9d16f917ccf0821d644ff97c836d6a7d5697dd4da46e136650";
+    let note = format!("version https://git-lfs.github.com/spec/v1\noid sha256:{name}\nsize 15\n");
+    let repo = Repo::new(
+        json!([{"id":"t","run":["grep","-q","real","a.png"],"needs":["a.png"]}]),
+        &[
+            (
+                ".gitattributes",
+                "*.png filter=lfs diff=lfs merge=lfs -text\n",
+            ),
+            ("a.png", &note),
+        ],
+    );
+    let head = ["--commit", "HEAD"];
+    let (ok, said) = repo.check(&head);
+    assert!(!ok && said["ran"] == 1, "{said}");
+    let place = format!(".git/lfs/objects/{}/{}/{name}", &name[..2], &name[2..4]);
+    let place = repo.root().join(place);
+    fs::create_dir_all(place.parent().unwrap()).unwrap();
+    fs::write(place, "a real picture\n").unwrap();
+    let (ok, said) = repo.check(&head);
+    assert!(ok && said["ran"] == 1, "{said}");
+    // The project keeps what Git has.
+    assert_eq!(repo.git(&["show", "HEAD:a.png"]), note);
+}
+
+#[test]
+#[cfg(unix)]
+fn a_check_imports_the_packages_of_the_copy_that_it_gets() {
+    let elsewhere = tempfile::tempdir().unwrap();
+    let old = elsewhere.path().join("own");
+    fs::create_dir(&old).unwrap();
+    fs::write(old.join("__init__.py"), "says = 'old'\n").unwrap();
+    // As after `pip install --editable` of another folder.
+    let site = format!("import sys; sys.path.append({:?}); ", elsewhere.path());
+    let test = site + "import own; assert own.says == 'new', own.__file__";
+    let repo = Repo::new(
+        json!([{"id":"t","run":["python3","-c",test],"needs":["**"]}]),
+        &[
+            ("pyproject.toml", "[project]\nname = \"own\"\n"),
+            ("src/own/__init__.py", "says = 'new'\n"),
+        ],
+    );
+    let (ok, said) = repo.check(&[]);
+    assert!(ok, "{said}");
 }
 
 #[test]
@@ -1153,7 +1204,7 @@ fn a_folder_that_a_check_shut_stops_nothing() {
     // SAFETY: it only says who runs this.
     let root = unsafe { libc::geteuid() } == 0;
     let spool = repo.0.path().join("spool");
-    fs::copy(env!("CARGO_BIN_EXE_spool"), &spool).unwrap();
+    support::install_cli(&spool);
     let check = || {
         if root {
             let own = "find \"$0\" -exec chown -h 65534 {} +";
@@ -2940,7 +2991,7 @@ fn a_first_plan_for_node_starts_only_scripts_that_check() {
         (".npmrc", "\n"),
         ("vendor/tool", "x\n"),
         ("lib/a.js", "a\n"),
-        ("test/a.sh", "grep -q a lib/a.js && test -e made/tool\n"),
+        ("test/a.sh", "grep -q a lib/a.js && test -e made/tool.md\n"),
         ("test/b.sh", "test -d node_modules/tool\n"),
         ("unit.sh", "exit 1\n"),
         (
@@ -2948,7 +2999,7 @@ fn a_first_plan_for_node_starts_only_scripts_that_check() {
             "#!/bin/sh\ntouch ../deployed\nsh hack/more.sh\n",
         ),
         ("hack/more.sh", "gh release list\n"),
-        ("made/tool", "x\n"),
+        ("made/tool.md", "x\n"),
         ("README.md", "# A\n"),
         (
             ".github/workflows/ci.yml",
@@ -3298,6 +3349,74 @@ fn a_first_plan_leaves_no_test_of_python_unseen() {
     assert_eq!(look(&deep), (unittest.clone(), vec![left.to_owned()]));
     let package = [&deep[..], &[("tests/unit/__init__.py", "")]].concat();
     assert_eq!(look(&package), (unittest, vec![]));
+}
+
+#[test]
+fn a_first_plan_takes_no_test_of_an_installed_copy_and_tries_what_else_is_usual() {
+    let repo = Repo::plain(&[
+        ("src/rows.py", "def total(rows): return sum(rows)\n"),
+        (
+            "tests/test_rows.py",
+            "import unittest, rows\nclass T(unittest.TestCase):\n    \
+             def test_a(self): self.assertEqual(rows.total([1, 2]), 3)\n",
+        ),
+        ("go.mod", "module a\n"),
+        ("main.go", "package main\n"),
+        ("data/a.txt", "1\n"),
+        ("site/a.md", "1\n"),
+    ]);
+    // As after `pip install -e .`, the tests find the code in the folder of the person.
+    let make = format!(
+        "test:\n\tPYTHONPATH={}/src python3 -B -m unittest discover -s tests\n",
+        repo.root().display()
+    );
+    repo.write("Makefile", &make);
+    repo.git(&["add", "-A"]);
+    repo.program(
+        "go",
+        "#!/bin/sh\ncat main.go go.mod >/dev/null\necho \"?  a [no test files]\"\n",
+    );
+    let Some(said) = drafted(&repo) else { return };
+    assert!(left(&said, "make test").contains("without opening any of the code"));
+    let run = "python3 -m unittest discover -s tests";
+    assert!(left(&said, run).contains("fails here"), "it needs the path");
+    assert_eq!(ids(&said), ["go-test"]);
+    let note = said["checks"][0]["note"].as_str().unwrap();
+    assert!(note.contains("no test here"), "{note}");
+    // A test can look for data by its folder. Prose is for people.
+    assert_eq!(repo.after("data/b.txt", "2\n"), ["go-test"]);
+    assert!(repo.check(&[]).0);
+    assert_eq!(repo.after("site/a.md", "2\n"), [""; 0]);
+}
+
+#[test]
+fn a_first_plan_installs_the_packages_of_a_folder_there() {
+    let repo = Repo::plain(&[
+        (
+            "front/package.json",
+            r#"{"scripts":{"test":"tool a.js"},"devDependencies":{"tool":"1"}}"#,
+        ),
+        ("front/package-lock.json", "{}"),
+        ("front/a.js", "1\n"),
+        ("back/a.py", "1\n"),
+    ]);
+    repo.program(
+        "npm",
+        "#!/bin/sh\ncase \"$*\" in\n'ci --prefix front') cat front/package.json front/package-lock.json > /dev/null\n\
+         mkdir -p front/node_modules/tool ;;\n'--prefix front run test') cat front/package.json front/a.js > /dev/null\n\
+         test -d front/node_modules/tool ;;\n*) exit 1 ;;\nesac\n",
+    );
+    let Some(said) = drafted(&repo) else { return };
+    assert_eq!(ids(&said), ["npm-front-test"]);
+    let plan = fs::read_to_string(repo.root().join("checks.json")).unwrap();
+    assert!(
+        plan.contains("\"keep\": [\"front/node_modules\"]"),
+        "{plan}"
+    );
+    assert!(plan.contains("\"front/package-lock.json\""), "{plan}");
+    // It works in its own folder.
+    assert_eq!(repo.after("back/a.py", "2\n"), [""; 0]);
+    assert_eq!(repo.after("front/a.js", "2\n"), ["npm-front-test"]);
 }
 
 #[test]

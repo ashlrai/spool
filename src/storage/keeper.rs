@@ -274,6 +274,10 @@ fn pick(all: &[Disk], held: Option<What>) -> Option<Disk> {
     full.or_else(short).copied()
 }
 
+/// Why a disk without room can look as if it had some.
+pub(super) const MANY: &str = " If `df` shows room there, it holds as many files as it can. \
+                               Then folders with many small files have to go.";
+
 /// Why no job starts there. `takes` is known after a sweep, and an error when it failed.
 fn hold(host: &str, disk: &Disk, takes: Option<&Result<String>>, since: u64) -> Hold {
     let (left, enough) = disk.short();
@@ -281,7 +285,10 @@ fn hold(host: &str, disk: &Disk, takes: Option<&Result<String>>, since: u64) -> 
         What::Home => format!("The disk of {}", name(host)),
         other => format!("The {}", other.name()),
     };
-    let start = format!("{start} has {} left", size(left));
+    let start = match left {
+        0 => format!("{start} has no room for another file"),
+        _ => format!("{start} has {} left", size(left)),
+    };
     let what = disk.what;
     let Some(takes) = takes else {
         return Hold {
@@ -313,6 +320,9 @@ fn hold(host: &str, disk: &Disk, takes: Option<&Result<String>>, since: u64) -> 
             );
         }
         Err(_) => words += " Check the connection and Python there.",
+    }
+    if left == 0 {
+        words += MANY;
     }
     Hold {
         status: "full",

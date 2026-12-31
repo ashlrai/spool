@@ -268,6 +268,8 @@ const advice:Record<string,string>={
   process_running:'Quit and check again',process_state_unavailable:'Could not check activity',plan_changed:'Check versions again',
   managed_installation:'Managed installation',recovery_required:'Review the previous update',unsupported_package:'Package unsupported',
   app_stays_open:'It did not end when asked',restart_brought_nothing:'Its own updater did nothing',
+  npm_too_old:'It needs npm 11 or newer',npm_not_found:'Spool finds no npm for it',not_writable:'Spool may not write there',
+  does_not_start:'It does not start. Install it again',new_version_does_not_start:'The new version did not start, so the old one stays',
   signature_mismatch:'Somebody else signed it, so it stays closed',unsupported_platform:'Platform unsupported',release_unavailable:'Release check unavailable',inventory:'Check for updates',
 }
 // Why it was no good moment for a restart, or what came of it.

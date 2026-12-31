@@ -113,6 +113,18 @@ for (const [path, begin, codes] of [
   })
 }
 
+test('the code of the other sign-in is shown the page where it belongs', async () => {
+  const { store, post, call } = await world()
+  const login = await post('/api/cloud/device')
+  const page = await open('/account/device', call)
+  assert.match(await page.press(login.user_code), /^That code is not waiting here\. The one from spool cloud login belongs on the page Allow this computer\./)
+  assert.equal((await store.deviceByHash(sha256(login.device_code), Date.now())).status, 'pending')
+  // The page has the way there, and only one of the two pages asks for the code of that command.
+  const [other, right] = ['account', 'cloud'].map(name => readFileSync(new URL(`../${name}-device.html`, import.meta.url), 'utf8'))
+  assert.match(other, /The one from <code>spool cloud login<\/code> belongs on <a href="\/cloud\/device">/)
+  assert.match(right, /Enter the code from <code>spool cloud login<\/code>/)
+})
+
 test('a code is tried ten times a minute, and then the page says to wait', async () => {
   const page = await open('/cloud/device', (await world()).call)
   let said

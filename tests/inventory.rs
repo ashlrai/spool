@@ -1693,6 +1693,71 @@ fn an_update_that_broke_off_holds_back_only_its_own_version() {
 
 #[cfg(unix)]
 #[test]
+fn the_inbox_says_what_keeps_a_tool_from_its_updates() {
+    let p = Pool::new();
+    let look = |state: &str, detail: &str, current: &str| {
+        let mut said = software(p.now);
+        let row = &mut said["tools"]["codex"];
+        (row["state"], row["detail"]) = (json!(state), json!(detail));
+        (row["current"], row["available"]) = (json!(current), json!("1.1.0"));
+        p.stub("ssh", &said);
+        p.ok(&["upkeep", "check", "--host", PEER, "--tool", "codex"]);
+        let entries = p.ok(&["inbox"])["entries"].take();
+        let mut entries = entries.as_array().unwrap().clone();
+        entries.retain(|entry| entry["kind"] == "updater");
+        let text = |entry: &Value| {
+            let of = |key: &str| entry[key].as_str().unwrap().to_owned();
+            (of("ask"), of("why"))
+        };
+        entries.iter().map(text).collect::<Vec<_>>()
+    };
+    // Nobody asked Spool to update it.
+    assert_eq!(look("manual", "npm_too_old", "1.0.0"), []);
+    p.ok(&["upkeep", "configure", "--host", PEER, "--tool", "codex"]);
+    for (state, detail, current, ask, why) in [
+        (
+            "manual",
+            "npm_too_old",
+            "1.0.0",
+            format!("Update npm on {PEER}, so that Spool can update Codex."),
+            "npm install --global npm@11",
+        ),
+        (
+            "manual",
+            "npm_not_found",
+            "1.0.0",
+            format!("Update Codex on {PEER} by hand, because Spool finds no npm there."),
+            "Codex is 1.0.0, and 1.1.0 is out.",
+        ),
+        (
+            "manual",
+            "not_writable",
+            "1.0.0",
+            format!("Update Codex on {PEER} by hand, because Spool may not write there."),
+            "as with sudo",
+        ),
+        (
+            "failed",
+            "does_not_start",
+            "1.1.0",
+            format!("Install Codex on {PEER} again, because it does not start."),
+            "npm put 1.1.0 there",
+        ),
+    ] {
+        let [(said, reason)] = &look(state, detail, current)[..] else {
+            panic!("nobody says {detail}")
+        };
+        assert_eq!(*said, ask);
+        assert!(reason.contains(why), "{reason}");
+        // It holds nobody up for an update that cannot come.
+        let last = p.ok(&["upkeep", "maintain"])["last"].clone();
+        assert_eq!(last["updates"][PEER]["actions"], json!([]), "{last}");
+    }
+    assert_eq!(look("current", "matches_release", "1.1.0"), []);
+}
+
+#[cfg(unix)]
+#[test]
 fn an_update_waits_since_it_was_first_seen() {
     let p = Pool::new();
     let row = |current: &str, available: &str, more: Value| {

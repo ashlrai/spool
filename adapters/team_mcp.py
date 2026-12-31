@@ -3,7 +3,6 @@
 #
 # No shell, client-controlled CLI options, external transport or dispatch.
 # See docs/team.md before sharing project context with an agent.
-# On Windows this file goes into one command line, and there only comments cost nothing.
 
 import argparse
 import hashlib
@@ -15,6 +14,7 @@ import re
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unicodedata
@@ -98,14 +98,6 @@ class Slow(ValueError):
 
 class Told(ValueError):
     pass
-
-
-# Why the engine refused a message, in its own words, and what to do instead. The same call
-# would be refused again.
-KNOWN = {
-    b"unknown team": "Not sent. No member has this name. See spool_team_brief.",
-    b"ID already used": "Not sent. This id has other words. Take a new one.",
-}
 
 
 def encode(value):
@@ -324,18 +316,25 @@ def proposal_view(row, actor, proposal, fields):
 
 
 def program(path):
-    # Whether this can be started; an update may replace it mid-session.
+    """Whether this can be started; an update may replace it mid-session."""
     return (stat.S_ISREG(path.lstat().st_mode) and os.access(path, os.X_OK)
             and (os.name != "nt" or path.suffix.lower() == ".exe"))
+
+
+def links(path):
+    return [part for part in (path, *path.parents) if part.is_symlink()]
 
 
 class Native:
     def __init__(self, args):
         require(matches(args.actor, KEY) and args.actor != "operator" and matches(args.expect_pool, DIGEST))
         require(Path(args.spool).is_absolute() and Path(args.pool).is_absolute())
-        self.spool = Path(args.spool).resolve(strict=True)
+        # Homebrew has a folder for each version, and a link to the newest stays where it is. So a
+        # link may lead to another file later, and what was none at the start may not become one.
+        self.spool = Path(args.spool)
+        self.links = links(self.spool)
         self.pool = Path(args.pool).resolve(strict=True)
-        require(self.pool.is_file() and program(self.spool))
+        require(self.pool.is_file() and program(self.spool.resolve(strict=True)))
         self.actor, self.scope, self.contribute = args.actor, args.expect_pool, args.contribute
         self.proposal = getattr(args, "proposal", None)
         require(self.proposal is None or (matches(self.proposal, KEY) and self.actor != "leader"))
@@ -345,15 +344,16 @@ class Native:
         require(name in catalog and (self.contribute or catalog[name][0] in READS))
         command, body = checked or arguments(name, fields, self.actor, self.proposal)
         public = command[0] in PUBLIC
-        argv = [self.spool, "--pool", self.pool, *([] if public else ["team", "--expect-pool", self.scope]), *command]
-        require(program(self.spool) and self.spool.resolve(strict=True) == self.spool
-                and self.pool.resolve(strict=True) == self.pool
+        spool = self.spool.resolve(strict=True)
+        argv = [spool, "--pool", self.pool, *([] if public else ["team", "--expect-pool", self.scope]), *command]
+        require(program(spool) and links(self.spool) == self.links and self.pool.resolve(strict=True) == self.pool
                 and self.pool.is_file() and not cancelled.is_set())
         env = {"SYSTEMROOT": os.environ["SYSTEMROOT"]} if os.name == "nt" else {}
-        child = subprocess.Popen(argv, cwd=self.spool.parent, env=env, shell=False, stdin=subprocess.PIPE,
-                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        said = tempfile.TemporaryFile()
+        child = subprocess.Popen(argv, cwd=spool.parent, env=env, shell=False, stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=said)
         # Drain with a byte cap so a stalled CLI cannot block cancellation.
-        output, said = [], []
+        output = []
 
         def exchange():
             try:
@@ -362,11 +362,10 @@ class Native:
             except OSError:
                 # Spool can refuse before it reads this. How it ended says so.
                 pass
-            with child.stdout, child.stderr:
+            with child.stdout:
                 raw = child.stdout.read(OUTPUT_LIMIT + 1)
-                if len(raw) <= OUTPUT_LIMIT:
-                    output.append(raw if child.wait() == 0 else None)
-                    said.append(child.stderr.read(4096))
+            if len(raw) <= OUTPUT_LIMIT:
+                output.append(raw if child.wait() == 0 else None)
 
         thread = threading.Thread(target=exchange, daemon=True)
         end = time.monotonic() + TIMEOUT
@@ -384,10 +383,11 @@ class Native:
                     raise Told("There is no such page. Leave out `page` to list them all.")
                 if "version" in fields:
                     raise Told("There is no such version. Leave out `version` to read the changelog.")
-                # Only these are passed on. Another reason can name a file or a key.
-                for words, answer in KNOWN.items():
-                    if command[0] == "send" and words in said[0]:
-                        raise Told(answer)
+                said.seek(0)
+                # All else that it says can name a path of this computer.
+                told = decode(said.read(9999)).get("tell")
+                if told:
+                    raise Told(told)
             require(output[0])
             if public:
                 return output[0].decode("utf8")
@@ -398,6 +398,7 @@ class Native:
             require("revision" not in fields or page["revision"] == fields["revision"])
             return page
         finally:
+            said.close()
             if child.poll() is None:
                 child.kill()
                 child.wait(timeout=1)
@@ -419,8 +420,9 @@ def tool_error(text):
     return dict(isError=True, content=[dict(type="text", text=text)])
 
 
-# Serialize native calls while framing and cancellation stay responsive.
 class Server:
+    """Serialize native calls while framing and cancellation stay responsive."""
+
     def __init__(self, native, stream, structured=False):
         self.native = native
         self.stream = stream
@@ -602,9 +604,9 @@ def main():
     parser = Options(prog="team_mcp.py", allow_abbrev=False)
     for flag in ("spool", "pool", "actor", "expect-pool"):
         parser.add_argument("--" + flag, required=True)
-    parser.add_argument("--proposal", help="Only serve this assigned proposal, without ordinary team tools")
-    parser.add_argument("--contribute", action="store_true", help="Enable proposal submission or local team writes")
-    parser.add_argument("--structured", action="store_true", help="Also include structuredContent in tool replies")
+    parser.add_argument("--proposal", help="Serve only this proposal")
+    parser.add_argument("--contribute", action="store_true", help="Allow writes")
+    parser.add_argument("--structured", action="store_true", help="Add structuredContent")
     try:
         args = parser.parse_args()
         native = Native(args)

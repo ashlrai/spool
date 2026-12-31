@@ -180,6 +180,26 @@ describe('site pages', { concurrency: 6 }, () => {
     }
   }))
 
+  test('A narrow header keeps Docs between Star and Download without scripts', () => withPage({
+    viewport: { width: 351, height: 844 }, javaScriptEnabled: false,
+  }, async page => {
+    const nav = page.getByRole('navigation', { name: 'Main' })
+    const docs = nav.getByRole('link', { name: 'Docs' })
+    const download = nav.getByRole('link', { name: 'Download' })
+    const tab = browser.browserType().name() === 'webkit' ? 'Alt+Tab' : 'Tab'
+    for (const width of [351, 350, 320]) {
+      await page.setViewportSize({ width, height: 844 })
+      await expect(docs).toBeVisible()
+      await nav.getByRole('link', { name: 'Star on GitHub' }).focus()
+      await page.keyboard.press(tab)
+      await expect(docs).toBeFocused()
+      await page.keyboard.press(tab)
+      await expect(download).toBeFocused()
+    }
+    await docs.press('Enter')
+    await expect(page).toHaveURL(/\/docs$/)
+  }))
+
   for (const [who, userAgent, architecture, system, target] of [
     ['A Mac', 'Macintosh; Intel Mac OS X 10_15_7) Safari/605.1.15', undefined, 'macOS', 'aarch64-apple-darwin'],
     ['A Mac that says Intel', 'Macintosh; Intel Mac OS X 10_15_7) Chrome/140.0.0.0', 'x86', 'macOS', 'x86_64-apple-darwin'],

@@ -994,19 +994,6 @@ class Native(unittest.TestCase):
         self.assertEqual(len(by_id), len(commands))
         return [by_id[cmd["id"]]["result"] for cmd in commands]
 
-    def test_a_message_that_would_be_refused_again_says_why(self):
-        self.command("init", "--share-all")
-        _, other, nobody, late = self.bridge(
-            "alice", call(1, "send", to="bob", id="one", text="First."),
-            call(2, "send", to="bob", id="one", text="Second."),
-            call(3, "send", to="nobody", id="two", text="First."),
-            call(4, "send", to="bob", id="three", reply_to="gone", text="First."), contribute=True)
-        text = [answer["content"][0]["text"] for answer in (other, nobody, late)]
-        self.assertEqual(text, [
-            "Not sent. This id has other words. Take a new one.",
-            "Not sent. No member has this name. See spool_team_brief.",
-            "Team operation unconfirmed. Check access, pool revision and the local record."])
-
     def test_native_handoff_receipts_revision_and_revocation(self):
         status = self.command("init", "--share-all")
         first, retry, note, brief, wrong = self.bridge(

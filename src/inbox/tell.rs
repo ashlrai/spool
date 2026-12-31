@@ -328,6 +328,7 @@ fn called(kind: &str) -> (&'static str, &'static str) {
             "projects with failing checks",
         ),
         "red" => ("a failing pull request", "failing pull requests"),
+        "branch" => ("a failing main branch", "failing main branches"),
         "oversized" => ("a job that is too large", "jobs that are too large"),
         "script" => ("a changed script", "changed scripts"),
         "mac" => ("a permission", "permissions"),
