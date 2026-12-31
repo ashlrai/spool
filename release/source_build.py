@@ -200,7 +200,7 @@ class SourceBuild:
                 continue
             integrity = package.get("integrity", "")
             # npm takes the install folder of each package from its key.
-            cls.check(key.startswith("node_modules/") and ".." not in key.split("/")
+            cls.check(key.startswith("node_modules/") and {"", ".", ".."}.isdisjoint(key.split("/"))
                       and not package.get("link")
                       and package.get("resolved", "").startswith("https://registry.npmjs.org/"),
                       "unsupported_lockfile")
