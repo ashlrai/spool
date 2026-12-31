@@ -1587,6 +1587,25 @@ class DevinCommandTests(unittest.TestCase):
         self.assertEqual(stopped.exception.code, message)
         self.assertEqual(self.args, [])
 
+    def test_inventory_validates_each_duplicate_path_entry_once(self):
+        checks = 0
+        entries = (str(self.scratch), str(self.workspace))
+        real_path = devin.Path
+
+        def counting_path(value):
+            nonlocal checks
+            if value in entries:
+                checks += 1
+            return real_path(value)
+
+        repeated = os.pathsep.join(entries * 25 + (str(self.home),))
+        with (
+            patch.dict(os.environ, {"PATH": repeated}),
+            patch.object(devin, "Path", counting_path),
+        ):
+            devin.inventory()
+        self.assertEqual(checks, len(entries))
+
     def test_inventory_checks_each_path_entry_once_in_order(self):
         seen = []
 
