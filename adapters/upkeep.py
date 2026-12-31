@@ -1027,12 +1027,9 @@ def release(install, channel, cwd):
         meta = decode(public("registry.npmjs.org", "/" + name.replace("/", "%2f") + "/latest"))
         require(meta.get("name") == name and meta.get("bin", {}).get(tool) == suffix)
         return version(tool, meta.get("version"))
-    token = install.package
-    if token is None:
+    if install.package is None:
         # Devin and Cursor have no catalog entry. Only a feed the app names.
-        if install.app and PLATFORM == "macos":
-            return feed_release(install)
-        return None
+        return feed_release(install) if install.app and PLATFORM == "macos" else None
     meta = catalog(install)
     if install.manager == "homebrew-formula":
         return version(tool, meta["versions"]["stable"])
