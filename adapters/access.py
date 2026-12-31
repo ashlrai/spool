@@ -150,17 +150,18 @@ def executable(name):
                 continue
             if listed is None or program in listed:
                 candidate = parent / program
-                if WINDOWS and os.path.realpath(str(candidate)).startswith("\\\\"):
-                    blocked.add(alias)
-                    continue
                 # Path.is_file can raise on an unreadable PATH entry and end the search.
-                if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
-                    if alias == name:
-                        return candidate
-                    # Keep the first antigravity and look only for agy.
-                    fallback = candidate
-                    targets = targets[:1]
-                    break
+                if os.path.isfile(candidate):
+                    if WINDOWS and os.path.realpath(str(candidate)).startswith("\\\\"):
+                        blocked.add(alias)
+                        continue
+                    if os.access(candidate, os.X_OK):
+                        if alias == name:
+                            return candidate
+                        # Keep the first antigravity and look only for agy.
+                        fallback = candidate
+                        targets = targets[:1]
+                        break
             if any((listed is None or shim in listed)
                    and os.path.isfile(parent / shim) for shim in shims):
                 blocked.add(alias)

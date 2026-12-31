@@ -844,6 +844,18 @@ class Readiness(unittest.TestCase):
                 with self.assertRaises(access.Unavailable):
                     access.executable("codex")
 
+    def test_windows_path_search_skips_realpath_for_missing_executables(self):
+        folders = [self.root / f"folder{i}" for i in range(10)]
+        for folder in folders:
+            folder.mkdir()
+        exe = folders[-1] / "codex.exe"
+        exe.touch()
+        exe.chmod(0o700)
+        with patch.object(access, "WINDOWS", True), patch.object(access, "SEARCH", tuple(folders)), \
+                patch.object(os.path, "realpath", wraps=os.path.realpath) as realpath:
+            self.assertEqual(access.executable("codex"), exe)
+        realpath.assert_called_once_with(str(exe))
+
     def test_windows_probes_reject_unc_profiles_and_temp_folders(self):
         local = PureWindowsPath(r"C:\Users\operator")
         share = PureWindowsPath(r"\\server\share\operator")
