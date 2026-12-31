@@ -377,6 +377,12 @@ class UpkeepTests(unittest.TestCase):
             row = self.cli("--check", "--tool", "claude")["claude"]
         self.assertEqual((row["state"], row["detail"]), ("blocked", "invalid_version"))
 
+    def test_grok_can_name_its_channel_behind_the_version(self):
+        for line in (b"grok 1.0.116", b"grok 1.0.116 (d45bc0d81417)", b"grok 1.0.116 (d45bc0d81417) [stable]"):
+            self.assertEqual(u.probe_version("grok", line), "1.0.116")
+        with self.assertRaises(u.Refusal):
+            u.probe_version("grok", b"grok 1.0.116 [stable] beside something else")
+
     def test_non_ascii_version_probe_is_refused_as_invalid_version(self):
         with (
             patch.object(u, "command", return_value=b"\xff"),

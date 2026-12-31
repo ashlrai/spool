@@ -270,7 +270,7 @@ def probe_version(tool, raw):
     patterns = {
         "claude": rf"({VERSION}) \(Claude Code\)",
         "codex": rf"codex-cli ({VERSION})",
-        "grok": rf"grok ({VERSION})(?: \([0-9a-f]+\))?",
+        "grok": rf"grok ({VERSION})(?: \([0-9a-f]+\))?(?: \[[a-z]+\])?",
         "devin": rf"devin ({VERSION})(?: \([0-9a-f]+\))?",
         # Without a matching server, the binary's own version is on a second line.
         "ollama": rf"(?:(?:.*\n)?Warning: client|ollama) version is ({VERSION})",

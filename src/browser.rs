@@ -1,7 +1,7 @@
 //! Stage the optional dashboard reader separately from Chrome registration.
 //! Only normalized observations can reach a pinned pool. The extension
 //! cannot select the executable, pool, account, or destination windows.
-use crate::{meter, quota::Window, spec::*};
+use crate::{meter, offers, quota::Window, spec::*};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -185,11 +185,12 @@ impl Profile {
             ensure!(
                 !s.offers
                     || (source == "claude"
-                        && pool.windows.contains_key("claude-week")
+                        && offers::account(pool)
                         && (meter::collected(pool, "claude-week")
                             || s.windows.get("This week").map(String::as_str)
                                 == Some("claude-week"))),
-                "offers need a tracked Claude weekly meter"
+                "offers need a group named claude in the pool, with \"billing\": \"subscription\" and the \
+                 window claude-week, which this source or a collector reads"
             );
             for (label, id) in &s.windows {
                 ensure!(
