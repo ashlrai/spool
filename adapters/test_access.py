@@ -785,6 +785,15 @@ class Readiness(unittest.TestCase):
         with self.assertRaises(access.Unavailable):
             access.environment(Path("relative"), True)
 
+    def test_windows_executables_cannot_resolve_to_network_shares(self):
+        with patch.object(access, "WINDOWS", True):
+            exe = self.stub("codex")
+            self.assertEqual(access.executable("codex"), exe)
+            share = r"\\server\share\codex.exe"
+            with patch.object(os.path, "realpath", return_value=share):
+                with self.assertRaises(access.Unavailable):
+                    access.executable("codex")
+
     def test_windows_probes_reject_unc_profiles_and_temp_folders(self):
         local = PureWindowsPath(r"C:\Users\operator")
         share = PureWindowsPath(r"\\server\share\operator")
