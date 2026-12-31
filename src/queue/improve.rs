@@ -3368,6 +3368,11 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     // Until which commit this run has read what merges left out.
     let mut merges: Option<String> = None;
     let need = u64::from(p.program.attempts) + 2;
+    if let Some(ship) = &p.program.ship {
+        // This is answered at once. If it is not, nothing else here waits for GitHub.
+        let short = ["git", "ls-remote", &ship.remote, "HEAD"];
+        _ = Hub::call(&p.tree.dir, &short, &[]);
+    }
     let status = loop {
         crate::again::alive();
         // Whoever compares the hours of two versions has to know that before it does.

@@ -1351,7 +1351,9 @@ impl<'a> See<'a> {
             let run = ["improve", "status", "--id", name];
             let look = |label| vec![Answer::open(label, "improve", &run), Answer::go("Leave it")];
             let key = |text: &str| format!("{name}-{}", &digest(text.as_bytes())[..12]);
-            let since = d["at"].as_u64();
+            // Before the first request there is no such time.
+            let sent = d["at"].as_u64().filter(|at| *at > 0);
+            let since = d["failed"][0].as_u64().or(sent);
             if d["stage"] == "closed" {
                 let mut answers = vec![Answer::go("")];
                 if let Some(url) = d["url"].as_str().filter(|url| url.starts_with("https://")) {
