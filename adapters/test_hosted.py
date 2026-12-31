@@ -179,7 +179,13 @@ class CodexTests(unittest.TestCase):
         with patch.object(Path, "open", opened):
             for _ in range(16):
                 self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
-        self.assertEqual(sum(read), 1 << 16)
+            self.assertEqual(sum(read), 1 << 16)
+            for chunk in (b"x" * (1 << 16), b"x"):
+                with real(path, "ab") as log:
+                    log.write(chunk)
+                read.clear()
+                self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
+                self.assertEqual(sum(read), len(chunk))
 
     def test_codex_looks_read_an_unfinished_line_again_only_after_the_log_grows(self):
         path = hosted.codex_log(self.job)
