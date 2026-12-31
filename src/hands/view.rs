@@ -894,32 +894,49 @@ impl View {
             return Ok(None);
         }
         let name = || self.quote(target, 80, &mut HashMap::new());
-        let last = format!(" > {target}");
         let means = |l: &&Line| match target.starts_with('@') {
             true => l.reference == target,
-            false => {
-                (l.part.role != "StaticText" || l.part.usable()) && l.part.name == target
-                    || l.part.role == "MenuItem" && l.part.name.ends_with(&last)
-            }
+            false => (l.part.role != "StaticText" || l.part.usable()) && l.part.name == target,
+        };
+        let show = |found: &[&Line]| {
+            let lines: Vec<_> = found.iter().take(10).map(|l| l.text.trim()).collect();
+            list(&lines, "", "")
         };
         let found: Vec<_> = self.lines.iter().chain(&self.items).filter(means).collect();
+        // One that is off right now can be the one that is meant.
+        let count = found.iter().filter(|l| l.part.control()).count();
         let usable: Vec<_> = found.iter().copied().filter(|l| l.part.usable()).collect();
-        let found = if !usable.is_empty() { usable } else { found };
+        let none = usable.is_empty();
+        let found = if none { found } else { usable };
         let line = match found[..] {
-            [line] => line,
-            [] => return Ok(None),
+            [line] if none || count == 1 => line,
+            [] => {
+                let last = format!(" > {target}");
+                let items = self.items.iter();
+                let items: Vec<_> = items.filter(|l| l.part.name.ends_with(&last)).collect();
+                ensure!(
+                    items.is_empty(),
+                    "{} is only in a menu. Use its whole name or its reference:\n{}",
+                    name(),
+                    show(&items)
+                );
+                return Ok(None);
+            }
             _ => {
-                let lines: Vec<_> = found.iter().take(10).map(|l| l.text.trim()).collect();
-                let hint = if found[0].part.usable() {
-                    "Use a reference, such as these:"
-                } else {
+                let hint = if none {
                     "None can be used right now:"
+                } else {
+                    "Use a reference, such as these:"
+                };
+                let off = match count.saturating_sub(found.len()) {
+                    0 => String::new(),
+                    off => format!(", and {off} of them can't be used right now"),
                 };
                 bail!(
-                    "{} fits {} controls. {hint}\n{}",
+                    "{} fits {} controls{off}. {hint}\n{}",
                     name(),
-                    found.len(),
-                    list(&lines, "", "")
+                    count.max(found.len()),
+                    show(&found)
                 )
             }
         };

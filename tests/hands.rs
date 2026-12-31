@@ -1643,7 +1643,7 @@ fn target_only_quotes_the_name_on_error() {
 }
 
 #[test]
-fn a_disabled_lookalike_does_not_hide_the_one_control_that_can_act() {
+fn a_name_that_a_disabled_control_has_too_needs_a_reference() {
     let button = |disabled: bool| view::Part {
         role: "Button".into(),
         name: "Add".into(),
@@ -1662,9 +1662,13 @@ fn a_disabled_lookalike_does_not_hide_the_one_control_that_can_act() {
         ..Default::default()
     };
     let view = view::View::new(look, 200);
-    let line = view.target("Add").unwrap().expect("the enabled Add");
+    // The one that is off can be the one that is meant.
+    let error = view.target("Add").err().unwrap().to_string();
+    let why = "\"Add\" fits 2 controls, and 1 of them can't be used right now. Use a reference";
+    assert!(error.contains(why), "{error}");
+    let refers = error.split_whitespace().last().unwrap();
+    let line = view.target(refers).unwrap().expect("the enabled Add");
     assert!(!line.part.disabled);
-    assert!(line.reference.starts_with('@'));
 }
 
 #[test]
@@ -1696,7 +1700,7 @@ fn ambiguous_targets_only_list_usable_controls_for_references() {
     kids.extend([button(false), button(false)]);
     let error = view_of(kids).target("Add").err().unwrap().to_string();
     assert!(
-        error.contains("\"Add\" fits 2 controls. Use a reference, such as these:\n"),
+        error.contains("\"Add\" fits 12 controls, and 10 of them can't be used right now. "),
         "{error}"
     );
     assert!(!error.contains("disabled"), "{error}");

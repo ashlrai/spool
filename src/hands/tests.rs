@@ -1337,7 +1337,11 @@ fn menu_items_of_the_app_can_be_found_and_used_but_not_those_of_the_system() {
     let found = room.ask("see", json!({"app":"Notes","find":"e"})).unwrap();
     assert!(found.contains("menu item \"File > New\" @"), "{found}");
     assert!(!found.contains("Passwords") && !found.contains("Full"));
-    room.press("New").unwrap();
+    // A button with that name can have been there a moment ago.
+    let why = room.press("New").unwrap_err().to_string();
+    assert!(why.contains("\"New\" is only in a menu"), "{why}");
+    assert!(why.contains("menu item \"File > New\" @"), "{why}");
+    room.press("File > New").unwrap();
     for name in [
         "File",
         "Passwords",
