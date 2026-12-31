@@ -77,21 +77,23 @@ export function observation(report, options, now) {
   );
   if (rates === null) throw told(NO_PLAN);
   check(rates);
-  if (rates.extra_usage?.is_enabled === true) {
+  const extra = rates.extra_usage?.is_enabled;
+  if (extra === true) {
     throw told(
       "Paid extra usage is switched on, so a call could cost money. Switch it off for your " +
         "Claude account. In the folder of your pool, run spool usage --refresh --collector claude.",
     );
   }
-  check(rates.extra_usage?.is_enabled === false);
+  check(extra === false);
   // Null while Claude Code cannot fetch them, as when it asked too often.
-  if (rates.limits === null) {
+  const { limits } = rates;
+  if (limits === null) {
     throw late("Claude Code could not fetch your limits just now. " + RETRY);
   }
-  check(Array.isArray(rates.limits) && rates.limits.length <= 32);
-  if (!rates.limits.length) throw told(NO_PLAN);
+  check(Array.isArray(limits) && limits.length <= 32);
+  if (!limits.length) throw told(NO_PLAN);
   const windows = {};
-  for (const row of rates.limits) {
+  for (const row of limits) {
     const { scope, kind } = row;
     let id;
     if (kind === "weekly_all" && scope == null) {

@@ -1619,6 +1619,97 @@ test("read the percent and reset of a usage limit only once", () => {
   assert.deepEqual(reads, { percent: 1, resets_at: 1 });
 });
 
+test("read extra usage and the limits list once while validating a report", () => {
+  const reads = { extra: 0, enabled: 0, limits: 0 };
+  const base = report([week]);
+  const observed = observation(
+    {
+      ...base,
+      rate_limits: {
+        get extra_usage() {
+          reads.extra++;
+          return {
+            get is_enabled() {
+              reads.enabled++;
+              return false;
+            },
+          };
+        },
+        get limits() {
+          reads.limits++;
+          return [week];
+        },
+      },
+    },
+    {},
+    1,
+  );
+  assert.equal(observed.windows["claude-week"].remaining_bps, 3998);
+  assert.deepEqual(reads, { extra: 1, enabled: 1, limits: 1 });
+
+  let enabledReads = 0;
+  assert.throws(
+    () =>
+      observation(
+        {
+          ...base,
+          rate_limits: {
+            extra_usage: {
+              get is_enabled() {
+                enabledReads++;
+                return enabledReads === 1 ? undefined : false;
+              },
+            },
+            limits: [week],
+          },
+        },
+        {},
+        1,
+      ),
+    (err) => err.constructor === Error,
+  );
+  assert.equal(enabledReads, 1);
+
+  let limitReads = 0;
+  const swapped = observation(
+    {
+      ...base,
+      rate_limits: {
+        extra_usage: { is_enabled: false },
+        get limits() {
+          limitReads++;
+          return limitReads === 1 ? [week] : [short];
+        },
+      },
+    },
+    {},
+    1,
+  );
+  assert.equal(swapped.windows["claude-week"].remaining_bps, 3998);
+  assert.equal(limitReads, 1);
+
+  let paidLimitReads = 0;
+  assert.throws(
+    () =>
+      observation(
+        {
+          ...base,
+          rate_limits: {
+            extra_usage: { is_enabled: true },
+            get limits() {
+              paidLimitReads++;
+              return [week];
+            },
+          },
+        },
+        {},
+        1,
+      ),
+    /extra usage is switched on/,
+  );
+  assert.equal(paidLimitReads, 0);
+});
+
 test("every exact hundredth of a percent leaves the expected whole basis points", (t) => {
   const conversions = t.mock.method(globalThis, "BigInt");
   for (let used = 0; used <= 10000; used++) {
