@@ -383,7 +383,7 @@ def newest(report, name):
         for uid in free
         if uid.startswith("swe-")
         and uid.endswith(suffix)
-        and (suffix or uid[-1] in "0123456789")
+        and uid[-len(suffix) - 1] in "0123456789"
     )
     swe = filter(None, map(SWE.fullmatch, candidates))
     same = (m for m in swe if m[3] == suffix)

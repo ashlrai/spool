@@ -584,7 +584,15 @@ class DevinCatalogTests(unittest.TestCase):
         report = dict(devin.project(payload(family("swe", *models)), "max"))
         with patch.object(devin, "SWE", wraps=devin.SWE) as swe:
             self.assertEqual(devin.newest(report, "swe-high"), HIGH)
-        self.assertEqual(swe.fullmatch.call_count, 2)
+        self.assertEqual(swe.fullmatch.call_count, 1)
+
+    def test_newest_skips_flash_variants_when_resolving_non_flash_family(self):
+        models = [model(f"swe-{i}-flash-high") for i in range(1, 101)]
+        models.append(model(HIGH))
+        report = dict(devin.project(payload(family("swe", *models)), "max"))
+        with patch.object(devin, "SWE", wraps=devin.SWE) as swe:
+            self.assertEqual(devin.newest(report, "swe-high"), HIGH)
+        self.assertEqual(swe.fullmatch.call_count, 1)
 
     def test_newest_checks_only_digit_ending_models_for_the_bare_family(self):
         models = [model(f"swe-{i}-high") for i in range(1, 101)]
