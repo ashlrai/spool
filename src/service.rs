@@ -3,9 +3,11 @@
 //! after an update.
 //!
 //! One supervisor looks after all commands of a pool, because an update needs
-//! a moment in which none of them runs. The system starts it when the person
-//! signs in. A command finishes what it began once its standard input closes,
-//! so none outlives the supervisor for long, whatever happened to that.
+//! a moment in which none of them runs. Only a shift may still end its calls
+//! then, once it let go of all that an update replaces. The system starts the
+//! supervisor when the person signs in. A command finishes what it began once
+//! its standard input closes, so none outlives the supervisor for long,
+//! whatever happened to that.
 mod entry;
 pub(crate) mod handover;
 mod turns;
@@ -385,6 +387,10 @@ struct Book {
     version: u8,
     /// Runs the commands. An update puts a newer one at the same place.
     program: PathBuf,
+    /// Shifts that only end their calls, since the supervisor became another program. It is
+    /// the same process, so only it can clear them away.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    left: Vec<u32>,
     commands: Map<Kept>,
 }
 
@@ -905,10 +911,10 @@ fn release(program: &Path, pool: &Path, more: &[&str]) -> Result<()> {
     Ok(())
 }
 
-type Stamp = Option<(u64, SystemTime, u64)>;
+pub(crate) type Stamp = Option<(u64, SystemTime, u64)>;
 
 /// Tells a file from another one that took its place.
-fn stamp(program: &Path) -> Stamp {
+pub(crate) fn stamp(program: &Path) -> Stamp {
     let file = fs::metadata(program).ok()?;
     #[cfg(unix)]
     let id = std::os::unix::fs::MetadataExt::ino(&file);
@@ -941,6 +947,19 @@ impl Run {
         let text = String::from_utf8_lossy(&tail);
         text.trim_end().lines().next_back().unwrap_or("").to_owned()
     }
+}
+
+/// Whether this child still lives. One that has ended is cleared away.
+fn lives(_child: u32) -> bool {
+    #[cfg(unix)]
+    let lives = i32::try_from(_child).is_ok_and(|child| {
+        let mut status = 0;
+        // SAFETY: a plain call. A process that is no child of this one is an error.
+        unsafe { libc::waitpid(child, &mut status, libc::WNOHANG) == 0 }
+    });
+    #[cfg(not(unix))]
+    let lives = false;
+    lives
 }
 
 /// One change to write into the record, unless the command got a new order.
@@ -1151,8 +1170,10 @@ impl<'a> Keeper<'a> {
         }
         self.writes = 0;
         self.log(json!({"event":"began", "version":env!("CARGO_PKG_VERSION")}));
+        // Shifts that only end their calls. No round waits for them.
+        let mut finishing = vec![];
         loop {
-            if !self.round()? {
+            if !self.round(&mut finishing)? {
                 return Ok(Value::Null);
             }
             if let Some(turns) = &self.turns
@@ -1167,7 +1188,9 @@ impl<'a> Keeper<'a> {
                 if !self.refresh()? {
                     return Ok(Value::Null);
                 }
-                if self.book.wanted().next().is_none() {
+                // The system ends all that is left together with this process.
+                let left = !finishing.is_empty() || !self.book.left.is_empty();
+                if self.book.wanted().next().is_none() && !left {
                     let _ = fs::remove_file(&self.record);
                     let error = entry.remove().err().map(|err| format!("{err:#}"));
                     self.log(json!({"event":"finished", "error":error, "record_reads":self.reads, "record_writes":self.writes, "stop_checks":self.stop_checks}));
@@ -1187,6 +1210,11 @@ impl<'a> Keeper<'a> {
             self.log(json!({"event":"renewed"}));
             #[cfg(unix)]
             {
+                let more = finishing.iter().map(|(_, run): &(_, Run)| run.child.id());
+                let more: Vec<_> = more.collect();
+                if !more.is_empty() && !self.edit(|book| book.left.extend(more))? {
+                    return Ok(Value::Null);
+                }
                 // The process stays the same, so the system does not notice.
                 let mut next = crate::own_umask(Command::new(&self.book.program));
                 next.arg("--pool").arg(self.pool).args(["service", "run"]);
@@ -1201,13 +1229,19 @@ impl<'a> Keeper<'a> {
         }
     }
 
-    /// Starts all of them and comes back once all have ended.
-    fn round(&mut self) -> Result<bool> {
+    /// Starts all of them and comes back once all have ended. Only a shift can still end its
+    /// calls then, if it let go of all that the next one and an update need.
+    fn round(&mut self, finishing: &mut Vec<(String, Run)>) -> Result<bool> {
         let mut began: Option<Instant> = None;
         let queue = Queue::new(self.state);
         let mut runs: Map<Run> = Map::new();
-        let mut finishing: Map<Run> = Map::new();
         loop {
+            if self.book.left.iter().any(|child| !lives(*child)) {
+                // A look clears each of them away, so a second one finds none of them.
+                if !self.edit(|book| book.left.retain(|child| lives(*child)))? {
+                    return Ok(false);
+                }
+            }
             let over = |(name, run): (&String, &mut Run)| {
                 let status = run.child.try_wait().ok()??;
                 Some((name.clone(), status))
@@ -1218,21 +1252,41 @@ impl<'a> Keeper<'a> {
                     ended.push(self.finish(&name, run, status));
                 }
             }
-            for (name, status) in finishing.iter_mut().filter_map(over).collect::<Vec<_>>() {
-                if let Some(run) = finishing.remove(&name) {
+            for at in (0..finishing.len()).rev() {
+                if let Ok(Some(status)) = finishing[at].1.child.try_wait() {
+                    let (name, run) = finishing.remove(at);
                     let note = self.finish(&name, run, status);
                     if !runs.contains_key(&name) {
                         ended.push(note);
                     }
                 }
             }
+            // At the end of its round a shift goes aside by itself, and the next one may begin.
+            for (name, run) in runs.iter_mut().filter(|(_, run)| !run.leaves) {
+                let kept = self.book.commands.get(name);
+                if kept.is_some_and(Kept::is_queue) && queue.finishes(run.child.id()) {
+                    (run.leaves, run.child.stdin) = (true, None);
+                    let (name, order) = (name.clone(), run.order.clone());
+                    let status = Some("ends its calls".into());
+                    ended.push(Note::Ended {
+                        name,
+                        order,
+                        status,
+                        error: None,
+                        quick: false,
+                    });
+                }
+            }
+            let goes = |finishing: &[(String, Run)], name: &String| {
+                finishing.iter().any(|(other, _)| other == name)
+            };
             if !ended.is_empty()
                 && !self.edit(|book| {
                     for note in ended {
                         note.apply(book);
                     }
                     book.commands.retain(|name, kept| {
-                        !kept.stopped || runs.contains_key(name) || finishing.contains_key(name)
+                        !kept.stopped || runs.contains_key(name) || goes(finishing, name)
                     });
                 })?
             {
@@ -1266,7 +1320,7 @@ impl<'a> Keeper<'a> {
                 let held = queue.consumer_active().unwrap_or(true);
                 let let_go = |name: &String| {
                     let kept = self.book.commands.get(name);
-                    !held && !finishing.contains_key(name) && kept.is_some_and(Kept::is_queue)
+                    !held && kept.is_some_and(Kept::is_queue)
                 };
                 let (handed, others): (Map<_>, _) = std::mem::take(&mut runs)
                     .into_iter()
@@ -1285,7 +1339,7 @@ impl<'a> Keeper<'a> {
                 0
             };
             let gone = |name: &String, kept: &Kept| {
-                kept.stopped && !runs.contains_key(name) && !finishing.contains_key(name)
+                kept.stopped && !runs.contains_key(name) && !goes(finishing, name)
             };
             if (self.book.wanted().any(|(_, kept)| kept.halted(stops))
                 || self
@@ -1305,8 +1359,10 @@ impl<'a> Keeper<'a> {
             let wanted = self.book.wanted().any(|(_, kept)| kept.order.works());
             self.share(wanted);
             let busy = || {
-                let mut all = runs.values().chain(finishing.values());
-                all.any(|run| run.order.works()) || queue.consumer_active().unwrap_or(true)
+                let mut all = runs.values().chain(finishing.iter().map(|(_, run)| run));
+                all.any(|run| run.order.works())
+                    || !self.book.left.is_empty()
+                    || queue.consumer_active().unwrap_or(true)
             };
             let mine = self
                 .turns
@@ -1328,8 +1384,9 @@ impl<'a> Keeper<'a> {
             let length = longest.filter(|own| *own > 0).unwrap_or(ROUND);
             let left = began.map_or(length, |at| length.saturating_sub(at.elapsed().as_secs()));
             // One without an end of its own goes on until the others are done.
-            let mut all = runs.values().chain(finishing.values());
-            let last = left == 0 && all.all(|run| run.order.seconds == 0);
+            // Windows replaces nothing that runs, so there the round waits for all of it.
+            let waits = cfg!(windows) && !finishing.is_empty();
+            let last = left == 0 && !waits && runs.values().all(|run| run.order.seconds == 0);
             for (name, run) in &mut runs {
                 let same = |(id, kept): (&String, &Kept)| id == name && kept.order == run.order;
                 let leaves = !self.book.wanted().any(same);
@@ -1338,11 +1395,6 @@ impl<'a> Keeper<'a> {
                 }
                 // Its last jobs keep nothing from the one that takes its place.
                 run.leaves |= leaves;
-            }
-            if last {
-                for run in finishing.values_mut() {
-                    run.child.stdin = None;
-                }
             }
             let start: Vec<_> = if left > 0 {
                 self.book
@@ -1388,10 +1440,11 @@ impl<'a> Keeper<'a> {
             if let Some(err) = failed {
                 return Err(err);
             }
-            if runs.is_empty()
-                && finishing.is_empty()
-                && (left == 0 || self.book.wanted().next().is_none())
-            {
+            let over = match self.book.wanted().next() {
+                Some(_) => left == 0 && !waits,
+                None => finishing.is_empty() && self.book.left.is_empty(),
+            };
+            if runs.is_empty() && over {
                 return Ok(true);
             }
             thread::sleep(Duration::from_millis(500));
@@ -1476,7 +1529,8 @@ impl<'a> Keeper<'a> {
         }
     }
 
-    /// Nothing runs now, so agents' programs and Spool itself can be replaced.
+    /// Nothing runs now, so agents' programs and Spool itself can be replaced. While a shift
+    /// still ends its calls that is only Spool itself.
     /// Before it is time this does nothing, and other programs need permission.
     fn upkeep(&self) -> Result<()> {
         let orders = || {
