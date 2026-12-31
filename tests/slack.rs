@@ -436,6 +436,28 @@ fn a_mismatched_post_reports_preview_change_before_slack_authorization() {
 }
 
 #[test]
+fn a_draft_from_a_clock_that_was_ahead_names_the_clock() {
+    let f = Fixture::setup();
+    let state = f.root.path().join(".spool/team").join(&f.pool);
+    let state = state.join("state.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+    let at = saved["messages"]["handoff"]["at"].as_u64().unwrap() + 3600;
+    saved["messages"]["handoff"]["at"] = json!(at);
+    fs::write(&state, saved.to_string()).unwrap();
+    let expect = f.get("bus preview --id handoff")["expect"].take();
+    let post = format!(
+        "post --sender {SENDER} --expect {}",
+        expect.as_str().unwrap()
+    );
+    for action in ["check", &post] {
+        let mut command = f.slack(action);
+        command.env(TOKEN, FAKE);
+        assert_eq!(receipt(command, 1), hold("clock_mismatch"), "{action}");
+    }
+    assert_eq!(f.get("bus status")["deliveries"], json!([]));
+}
+
+#[test]
 fn missing_local_state_is_an_invalid_path() {
     let f = Fixture::setup();
     fs::rename(

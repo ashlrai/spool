@@ -1,6 +1,6 @@
 //! The local delivery ledger owns the only claim. This entry point launches
 //! one isolated adapter and never interprets a hold as permission to retry.
-use super::{Pool, delivery, key, load};
+use super::{Pool, Team, delivery, key, load, now};
 use crate::transport;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -152,7 +152,7 @@ pub(crate) fn next(state: &str) -> &'static str {
         "different_sender" => "Another account of Slack began this message. Use its token.",
         "sender_unbound" => "Another program began this message, so only that can confirm it.",
         "clock_mismatch" => {
-            "Set the clock of this computer. It differs from Slack's by over five seconds."
+            "Set the clock of this computer. It differs from Slack's by over five seconds, now or when you wrote this. If it is right now, write the message again."
         }
         "message_too_long" => "Slack takes at most 4,000 characters. Write a shorter message.",
         "pool_changed" => "The pool changed since. `spool pool` prints its new Pool sha256.",
@@ -484,6 +484,14 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
         };
         return Ok(hold(state));
     };
+    // Its own time would come after that of the post.
+    let ahead = |t: Team| {
+        let m = t.messages.get(&opts.id);
+        m.is_some_and(|m| m.at > now() + 5 && !t.bus.outgoing(&opts.id))
+    };
+    if unclaimed_only && load(pool, &state).ok().flatten().is_some_and(ahead) {
+        return Ok(hold("clock_mismatch"));
+    }
     // A claimed message can never be posted again, nor checked for a first
     // post. A pending check requires an unresolved attempt, and a reconcile
     // requires an attempt. Do not start an interpreter only to learn that
