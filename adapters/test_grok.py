@@ -202,6 +202,18 @@ print(commands[tuple(sys.argv[2:])])
         which.assert_called_once_with(str(self.root / name))
         self.assertEqual(run.call_args.args[3]["PATH"], str(self.root))
 
+    def test_each_absolute_path_entry_is_normalized_once(self):
+        entries = [str(self.root / str(index)) for index in range(100)]
+        os.environ["PATH"] = os.pathsep.join(entries)
+        with (
+            patch("grok.shutil.which", return_value=None) as which,
+            patch("grok.os.path.normpath", wraps=os.path.normpath) as normalize,
+        ):
+            result = grok.inventory(False)
+        self.assertEqual(result["cli"], "missing")
+        self.assertEqual(which.call_count, len(entries))
+        self.assertEqual(normalize.call_count, len(entries))
+
     def test_duplicate_path_entries_are_searched_once(self):
         os.environ["PATH"] = os.pathsep.join([str(self.root), str(self.root)])
         with patch("grok.shutil.which", return_value=None) as which:
