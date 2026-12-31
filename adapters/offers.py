@@ -59,15 +59,20 @@ def _resolve_year(year, stamp, tz, zone):
         return None  # A clock change in one year must not reject the other.
 
 
+@lru_cache(maxsize=64)
+def _date_parts(label):
+    parts = re.fullmatch(
+        r"([A-Z][a-z]{2} [1-9][0-9]?), ([1-9][0-9]?)(:[0-9]{2})? ([AP]M) (\S+)",
+        label
+    )
+    require(parts)
+    return parts.groups()
+
+
 def end_time(label, zone, now, *, pacific=False):
     """Resolve a yearless, minute-granularity promotional deadline."""
     require(isinstance(label, str) and 8 <= len(label) <= 40)
-    parts = re.fullmatch(
-        r"([A-Z][a-z]{2} [1-9][0-9]?), ([1-9][0-9]?)(:[0-9]{2})? ([AP]M) (\S+)",
-        plain_spaces(label)
-    )
-    require(parts)
-    day, hour, minutes, am_pm, tz = parts.groups()
+    day, hour, minutes, am_pm, tz = _date_parts(plain_spaces(label))
     if pacific:
         require(tz == "PT")
         zone, tz = _zone("America/Los_Angeles"), None

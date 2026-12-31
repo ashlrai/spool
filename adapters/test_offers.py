@@ -101,6 +101,27 @@ class OfferReaderTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             D["parse"](panel, START)
 
+    def test_repeated_parses_match_an_offer_date_once(self):
+        calls = 0
+        label = "Dec 25, 3:00 AM EST"
+        re_module = D["parse"].__globals__["re"]
+        original = re_module.fullmatch
+
+        def counted(pattern, text, *args, **kwargs):
+            nonlocal calls
+            if text == label:
+                calls += 1
+            return original(pattern, text, *args, **kwargs)
+
+        re_module.fullmatch = counted
+        self.addCleanup(re_module.__setattr__, "fullmatch", original)
+        panel = dict(labels(), weekly_reset=label, boost_until="", claim_by="")
+        for step in range(20):
+            self.assertEqual(D["parse"](panel, START + step * 60)["weekly_expires_at"], 1798185600)
+        self.assertEqual(calls, 1)
+        with self.assertRaisesRegex(ValueError, "date not within 100 days"):
+            D["parse"](panel, 1798185600)
+
     def test_repeated_parses_reuse_resolved_offer_deadlines(self):
         zone_calls = ts_calls = 0
         orig_zones, orig_ts = D["METER"]["zone_names"], D["METER"]["timestamp"]
