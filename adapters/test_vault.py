@@ -387,6 +387,11 @@ class VaultTests(unittest.TestCase):
         scrub = vault.Scrub([{"name": "KEY", "secret": ""}])
         self.assertEqual(scrub.feed(b"hello", True), b"hello")
 
+    def test_a_key_name_does_not_split_an_answer_header(self):
+        name = "KEY\r\nX-Evil: 1"
+        scrub = vault.Scrub([{"name": name, "secret": SECRET}])
+        self.assertEqual(scrub.feed(SECRET.encode(), True), b"[KEY\\r\\nX-Evil: 1]")
+
     def test_a_longer_key_is_scrubbed_before_a_shorter_prefix(self):
         scrub = vault.Scrub([
             {"name": "SHORT", "secret": "sk-real-0123"},

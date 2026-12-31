@@ -85,7 +85,8 @@ def forms(secret):
 @functools.lru_cache(maxsize=128)
 def table(pairs):
     """Every encoding of these keys. A reply used to rebuild this for each header."""
-    entries = [(form, f"[{name}]".encode()) for name, secret in pairs for form in forms(secret.encode())]
+    markers = {name: f"[{json.dumps(name)[1:-1]}]".encode() for name, _ in pairs}
+    entries = [(form, markers[name]) for name, secret in pairs for form in forms(secret.encode())]
     entries.sort(key=lambda item: len(item[0]), reverse=True)
     return tuple(entries)
 
