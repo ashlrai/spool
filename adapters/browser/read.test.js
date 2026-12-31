@@ -128,6 +128,18 @@ test("billing requires one rendered exact organization button", () => {
   assert.equal(run("openai", [button(), table()], { labels: ["anything"] }), null);
 });
 
+test("billing waits for the account button to finish updating", () => {
+  const label = element("span", {}, [], org);
+  const account = element("button", {}, [label], org);
+  const header = element("header", {}, [account]);
+  for (const node of [header, account, label]) {
+    node.attrs["aria-busy"] = "true";
+    assert.equal(run("openai", [header, table()]), null);
+    node.attrs["aria-busy"] = "false";
+    assert.deepEqual(run("openai", [header, table()]), [credit]);
+  }
+});
+
 test("account choices in dialogs do not identify the active organization", () => {
   for (const [tag, attrs] of [
     ["dialog", { open: "" }], ["div", { role: "dialog" }], ["div", { role: "alertdialog" }],
@@ -389,6 +401,7 @@ test("Grok reads a single matching weekly meter and ignores plan and API values"
   const options = { labels: ["weekly"] };
   assert.deepEqual(run("grok", [button(), api, usage], options), [["weekly", "24% used", reset]]);
   assert.equal(run("grok", [button("Other"), usage], options), null);
+  assert.equal(run("grok", [element("button", { "aria-busy": "true" }, [], org), usage], options), null);
   const picker = element("div", { role: "dialog" }, [button()]);
   assert.equal(run("grok", [button("Other"), picker, usage], options), null);
   assert.equal(run("grok", [button(), usage, region()], options), null);

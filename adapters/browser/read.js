@@ -209,7 +209,8 @@ function readDashboard(source, account, labels, offers) {
         if (tableButtons && turnsPage(b, label)) return false;
         // An account switcher can list organizations other than the active one.
         if (label === wanted && (!tableButtons || b.matches(button)) &&
-            !b.closest(anyDialog) && !b.querySelector(unsafe + "," + anyDialog)) count++;
+            !b.closest(anyDialog + "," + busy) &&
+            !b.querySelector([unsafe, anyDialog, busy].join(","))) count++;
       } else if (tableButtons) {
         let tables = owners.get(container);
         if (tables === undefined) {
