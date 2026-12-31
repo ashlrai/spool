@@ -1668,6 +1668,7 @@ def check_bundle(path, tool, target, cwd):
         "invalid_metadata",
     )
     executable = path / "Contents/MacOS" / program
+    require(not executable.parent.is_symlink(), "unrecognized_path")
     current_user(executable)
     signed(path, *APPS[tool][1:3], cwd)
     command(["/usr/bin/codesign", "--verify", "--deep", "--strict", path], cwd, timeout=25)

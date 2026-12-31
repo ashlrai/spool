@@ -3176,6 +3176,19 @@ time.sleep(60)"""
                 with self.subTest(minimum=minimum), self.assertRaisesRegex(u.Refusal, "unsupported_platform"):
                     u.check_bundle(app, "claude-desktop", "19.1.0", self.root)
 
+    @unittest.skipIf(os.name == "nt", "POSIX symlinks")
+    def test_bundle_refuses_a_linked_macos_folder_before_checking_the_executable(self):
+        app = self.bundle(u.MAC_APPS / "Claude.app", "claude-desktop", "19.1.0", CFBundleExecutable="Claude")
+        executable = app / "Contents/MacOS/Claude"
+        (self.bin / "Claude").touch()
+        executable.parent.symlink_to(self.bin)
+        with (
+            patch.object(Path, "lstat", autospec=True, side_effect=Path.lstat) as check,
+            self.assertRaisesRegex(u.Refusal, "unrecognized_path"),
+        ):
+            u.check_bundle(app, "claude-desktop", "19.1.0", self.root)
+        self.assertNotIn(executable, [call.args[0] for call in check.call_args_list])
+
     @unittest.skipIf(os.name == "nt", "macOS app layout")
     def test_bundle_requires_string_executable_metadata(self):
         app = u.MAC_APPS / "Claude.app"
