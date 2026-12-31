@@ -2044,18 +2044,12 @@ def pack(home, target, needs, number):
     # It can have been withdrawn since this computer took it.
     require((rows["cli latest"] or {}).get("tag") == "v" + number, "tag_mismatch")
     paths = []
-    packed = {}
-    for need in needs:
-        kind, _, old = need.partition("@")
-        tag = "v" + (old or number)
-        if (kind, tag) in packed:
-            rows[f"{kind} {tag if old else 'latest'}"] = packed[(kind, tag)]
-            continue
+
+    @functools.cache
+    def packed(kind, tag):
         row = published(kind, target, tag)
-        packed[(kind, tag)] = row
-        rows[f"{kind} {tag if old else 'latest'}"] = row
         if row is None:
-            continue  # Nobody published that one, so over there it is a build of one's own.
+            return None  # Nobody published that one, so over there it is a build of one's own.
         files = [folder / name for name in names(kind, target, tag)]
         for file, key in zip(files, ("asset", "bundle")):
             if not exists(file) or digest(file) != row[key]:
@@ -2064,7 +2058,13 @@ def pack(home, target, needs, number):
                     fetch(f"https://github.com/{REPO}/releases/download/{tag}/{file.name}", row[key + "_size"], out)
                     == row[key + "_size"], "download_incomplete"))
         verify(*files, row)
-        paths += [str(file) for file in files if str(file) not in paths]
+        paths.extend(str(file) for file in files if str(file) not in paths)
+        return row
+
+    for need in needs:
+        kind, _, old = need.partition("@")
+        tag = "v" + (old or number)
+        rows[f"{kind} {tag if old else 'latest'}"] = packed(kind, tag)
     return {"version": 1, "status": "packed", "rows": rows, "notes": changes("tags/v" + number), "paths": paths}
 
 
