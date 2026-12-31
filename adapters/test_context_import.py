@@ -1479,6 +1479,19 @@ class Import(unittest.TestCase):
                 self.assertFalse(os.path.lexists(out))
         self.assertEqual(read.call_count, 0)
 
+    def test_project_import_names_chatgpt_only_flags_to_remove(self):
+        path = self.root / "AGENTS.md"
+        path.write_text(ANS, encoding="utf-8")
+        args = self.args("project", path)
+        for name in ("conversation", "project", "message"):
+            invalid = [*args, "--" + name, "PRIVATE_ID"]
+            reason = f"remove_{name}_flag_for_non_chatgpt_source"
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(converter.Refused, reason):
+                    self.convert(*invalid)
+                self.assertEqual(self.run_adapter(invalid, ok=False)["reason"], reason)
+        self.assertEqual(self.write(args)["text"], ANS)
+
     def test_invalid_selector_is_refused_without_reading_source(self):
         cases = [
             self.args("chatgpt", self.chat),
