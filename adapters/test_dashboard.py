@@ -1910,3 +1910,11 @@ class Dashboard(unittest.TestCase):
             (10000, int(datetime.datetime(2030, 1, 5, 19, tzinfo=ZoneInfo("UTC")).timestamp())),
         )
         self.assertEqual(formats, 0)
+
+    def test_claude_daily_reset_within_24_hours_skips_local_conversion(self):
+        rows = [["24-hour limit", "0% used", "Resets at 9:08 AM"]]
+        clock = mock.Mock(wraps=datetime.datetime)
+        with mock.patch.dict(D["normalize"].__globals__, {"datetime": clock}):
+            result = D["normalize"]("claude", rows, ZONE, NOW, ["24-hour limit=day"])
+        self.assertEqual(result["windows"]["day"]["reset_at"], NOW + (21 * 60 + 8) * 60)
+        clock.fromtimestamp.assert_called_once_with(NOW, ZONE)
