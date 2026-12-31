@@ -75,7 +75,8 @@ export type Account = {id:string; name:string; kind:string; maker?:string; mark?
 export type Outside = {id?:string; tool:string; mark:string; app?:'desktop'|'terminal'|'editor'; folder:string; workbench?:string; title?:string
   since:number; seen:number; asked?:number; agents:number; working:boolean; steered?:boolean}
 /** A short-lived owner-local assertion about externally started cloud activity. */
-export type ReportedCloud = {id:string;tool:'Devin'|'Codex';mark:'devin'|'codex';source:'owner_local';observed_at:number;until:number;working:boolean}
+export type ReportedCloud = {id:string;tool:'Devin'|'Codex';mark:'devin'|'codex';source:'owner_local';observed_at:number;until:number;working:boolean
+  requested_model?:string;requested_mode?:string;observed_model?:string;observed_mode?:string}
 /** What the leader was told of such a session, in the words of a copy of it. */
 export type Carried = {tool:string; text:string; at:number}
 /** Whom a message is for: a worker, and what it is told where another model is asked for than its own. */
