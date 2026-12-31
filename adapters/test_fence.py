@@ -429,6 +429,7 @@ class CommandTests(unittest.TestCase):
         failed, pong = map(json.loads, said.getvalue().splitlines())
         self.assertEqual((failed["id"], failed["result"]["isError"]), (1, True))
         self.assertIn("no process left", failed["result"]["content"][0]["text"])
+        self.assertIn("Try again after other work finishes", failed["result"]["content"][0]["text"])
         self.assertEqual((pong["id"], pong["result"]), (2, {}))
         for end in pipe:
             with self.assertRaises(OSError):
