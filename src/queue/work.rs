@@ -3,6 +3,7 @@
 mod along;
 mod edited;
 mod placement;
+mod suits;
 
 use super::{finishing::Finishing, *};
 use crate::{
@@ -25,7 +26,7 @@ use edited::Source;
 pub(crate) use edited::app_allows;
 use std::{
     cell::Cell,
-    collections::BTreeSet,
+    collections::{BTreeSet, VecDeque},
     io::IsTerminal,
     sync::{
         Mutex,
@@ -833,6 +834,23 @@ fn prepare(
             if waits.is_none() {
                 waits = engine.stands_back(&choice, costs.as_ref(), ledger, at)?;
             }
+            if let Some(other) = peers.before {
+                choice.why += &format!(" It goes before {other}, which this agent does less well.");
+            } else if waits.is_none()
+                && let Some(costs) = costs.filter(|costs| !costs.unproven())
+            {
+                // Those that wait for something else cannot start instead.
+                let ready = |next: &&Entry| {
+                    let wait = cache.blocked.get(&next.id);
+                    wait.is_none_or(|wait| wait.changed(pool, ledger, at))
+                };
+                let behind = peers.entries.iter().take(suits::LINE).filter(ready);
+                let chosen = (&engine, &choice, &costs);
+                let known = (history, pool, open, ledger);
+                if (cache.suits).aside(queue, chosen, known, (e, behind), at) {
+                    return Ok(None);
+                }
+            }
         }
         if let Some(waits) = waits {
             let mut next = e.clone();
@@ -931,6 +949,7 @@ struct Checks {
     blocked: Map<Blocked>,
     history: outcomes::History,
     desk: Desk,
+    suits: suits::Suits,
 }
 
 impl Checks {
@@ -1949,6 +1968,7 @@ fn consume(
                 meter_keys.retain(|id, _| ids.contains(id.as_str()));
                 cache.blocked.retain(|id, _| ids.contains(id.as_str()));
                 checked.retain(|id, _| ids.contains(id.as_str()));
+                cache.suits.round(&ids);
                 paused.retain(|id| ids.contains(id.as_str()));
                 for mut e in entries {
                     let lost_calls = e.lost_calls();
@@ -2108,7 +2128,9 @@ fn consume(
                     };
                     let mut jobs = jobs.into_iter();
                     let mut passed = Vec::new();
-                    while let Some(e) = jobs.next() {
+                    // One that suits an agent with room better, and the job that let it go first.
+                    let mut first = VecDeque::new();
+                    while let Some(e) = first.pop_front().or_else(|| jobs.next()) {
                         if room(&active) == 0 || interrupted()? {
                             break;
                         }
@@ -2196,16 +2218,23 @@ fn consume(
                         let peers = placement::Lookahead {
                             entries: jobs.as_slice(),
                             slots: room(&active),
+                            before: first.front().map(|e: &Entry| e.id.as_str()),
                         };
                         ledger.leaves_last = e.leaves_last() && e.binding.is_none();
                         let task = prepare(queue, pool, opts, &e, &ledger, &mut cache, peers)?;
                         // This job made the round ask a worker. Those before it that
                         // waited for the answer go first.
                         let woken = cache.wake(&checked, &mut passed);
+                        let better = cache.suits.first.take();
                         let task = if woken.is_empty() {
+                            let near = |id| jobs.as_slice().iter().position(|e| e.id == id);
+                            if let Some(n) = better.and_then(near) {
+                                jobs.as_mut_slice()[..=n].rotate_right(1);
+                                first.extend(jobs.next().into_iter().chain([e.clone()]));
+                            }
                             task
                         } else {
-                            let again = task.is_some().then(|| e.clone());
+                            let again = (task.is_some() || better.is_some()).then(|| e.clone());
                             jobs = woken
                                 .into_iter()
                                 .chain(again)
