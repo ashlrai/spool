@@ -130,6 +130,21 @@ print(commands[tuple(sys.argv[2:])])
         self.assertIsNone(value["used_percent"])
         self.assertIsNone(value["reset_at"])
 
+    def test_a_cli_that_rejects_version_is_unsupported(self):
+        child = Mock()
+        child.stdout = io.BytesIO(b"")
+        child.wait.return_value = 1
+        name = "grok.exe" if grok.WINDOWS else "grok"
+        if grok.WINDOWS:
+            os.environ["SYSTEMROOT"] = str(self.root)
+        with (
+            patch("grok.shutil.which", return_value=str(self.root / name)),
+            patch("grok.subprocess.Popen", return_value=child),
+            patch("grok.stop_child"),
+        ):
+            result = self.invoke(["inventory"])
+        self.assertEqual((result["cli"], result["cli_version"]), ("unsupported", None))
+
     def test_older_cli_never_treats_usage_as_a_prompt(self):
         with (
             patch("grok.shutil.which", return_value=str(self.root / "grok.exe")),
