@@ -526,21 +526,6 @@ def read_codex(child, *, want_models=True):
                         faster = tier_id == "priority"
                 supported = row.get("supportedReasoningEfforts")
                 require(supported is None or isinstance(supported, list))
-                if effort in skip:
-                    levels = []
-                    for item in supported or ():
-                        require(isinstance(item, dict) and "error" not in item)
-                        level = item["reasoningEffort"]
-                        require(isinstance(level, str))
-                        levels.append(level)
-                    if "max" not in levels:
-                        for tier in row.get("serviceTiers") or ():
-                            require("error" not in tier)
-                        require(not default)  # Skipping it could hide a second default.
-                        continue
-                    effort = "max"
-                uses = {"model": model, "effort": effort, "fast": fast, "place": place}
-                require(isinstance(effort, str) and _EFFORT.fullmatch(effort))
                 efforts = []
                 seen = set(skip)
                 for item in supported or ():
@@ -550,10 +535,17 @@ def read_codex(child, *, want_models=True):
                     if level not in seen:
                         seen.add(level)
                         efforts.append(level)
-                        if level != effort:
-                            require(_EFFORT.fullmatch(level))
-                uses["efforts"] = efforts
-                uses["faster"] = faster
+                if effort in skip:
+                    if "max" not in seen:
+                        require(not default)  # Skipping it could hide a second default.
+                        continue
+                    effort = "max"
+                require(isinstance(effort, str) and _EFFORT.fullmatch(effort))
+                for level in efforts:
+                    if level != effort:
+                        require(_EFFORT.fullmatch(level))
+                uses = {"model": model, "effort": effort, "fast": fast, "place": place,
+                        "efforts": efforts, "faster": faster}
                 found[model] = uses
                 if default:
                     require("default" not in found)
