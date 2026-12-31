@@ -438,6 +438,9 @@ def show(line, out, err):
 def main(argv):
     # Another job may redirect either stream while we wait for a response.
     out, err = sys.stdout, sys.stderr
+    if out is None:  # Do not consume a fresh response we cannot return.
+        show(None, out, err)
+        return 1
     try:
         output = ENCODER.encode(observe(argv))
     except QuotaError as error:

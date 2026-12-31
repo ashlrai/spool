@@ -972,6 +972,17 @@ class GlmTests(unittest.TestCase):
             err.getvalue(), "Could not write the quota result to standard output.\n"
         )
 
+    def test_missing_stdout_does_not_consume_stdin_or_fetch(self):
+        raw = json.dumps(envelope(SHORT)).encode()
+        self.stdin.buffer = io.BytesIO(raw)
+        self.response.read.return_value = raw
+        with redirect_stdout(None), redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(glm_usage.main([]), 1)
+            self.assertEqual(glm_usage.main(["--fetch"]), 1)
+        self.assertEqual(self.stdin.buffer.tell(), 0)
+        self.https.assert_not_called()
+        self.assertEqual(err.getvalue().count("standard output"), 2)
+
     def test_missing_stdout_does_not_report_success(self):
         self.stdin.buffer.read.return_value = json.dumps(envelope(SHORT)).encode()
         err = io.StringIO()
