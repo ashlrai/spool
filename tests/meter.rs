@@ -781,6 +781,43 @@ fn a_failed_source_says_why_and_nothing_else_it_writes_is_shown() {
     assert_eq!(good["failed"], Value::Null);
 }
 
+/// `pool.json` has the whole path of each script, and the folder can get another name.
+#[test]
+fn a_script_that_is_gone_is_named() {
+    let mut f = Fixture::new();
+    f.mode("ok");
+    let before = f.dir.path().join("before");
+    let [reader, worker] = ["usage.py", "worker.py"].map(|name| before.join(name));
+    f.pool["collectors"]["second"] =
+        json!({"command":["python3",&reader,"codex"],"windows":["other"]});
+    let failed = f.cli(&["usage", "--refresh"], "", 1);
+    let why = failed["failed"]["second"].as_str().unwrap();
+    let says =
+        |file: &std::path::Path| format!("pool.json names {}, which is not there.", file.display());
+    assert!(why.starts_with(&says(&reader)), "{why}");
+
+    f.pool["collectors"]
+        .as_object_mut()
+        .unwrap()
+        .remove("second");
+    let (name, mut one) = {
+        let all = f.pool["resources"].as_object().unwrap();
+        let (name, one) = all.iter().next().unwrap();
+        (name.clone(), one.clone())
+    };
+    one["command"] = json!(["python3", &worker, "claude"]);
+    one["probe"] = json!(true);
+    f.pool["resources"][&name] = one;
+    f.usage();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(f.dir.path())
+        .args(["doctor", "--all-in", "--live"])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned();
+    assert!(said.contains(&says(&worker)), "{said}");
+}
+
 #[test]
 fn usage_table_says_how_to_restore_missing_readings() {
     let f = Fixture::new();

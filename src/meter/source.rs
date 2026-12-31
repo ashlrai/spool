@@ -53,9 +53,11 @@ pub(super) fn fetch(c: &Collector, limit: Duration) -> Result<Collected, Missed>
         result => result?,
     };
     if !result.success {
+        let why = refusal(&result.stdout);
+        let why = why.or_else(|| transport::gone(&c.command).map(transport::moved));
         return Err(Missed {
             late: result.code == Some(LATE),
-            why: refusal(&result.stdout).unwrap_or_else(|| NO_REASON.into()),
+            why: why.unwrap_or_else(|| NO_REASON.into()),
         });
     }
     // A network that wants a sign-in, or a proxy, answers every program with its own page.

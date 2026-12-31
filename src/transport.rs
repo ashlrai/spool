@@ -132,6 +132,25 @@ pub(crate) fn program(name: &str) -> Option<std::path::PathBuf> {
         .find(|file| runs(file))
 }
 
+/// The first file that a command names by its whole path and that is not there.
+pub(crate) fn gone(command: &[String]) -> Option<&str> {
+    let whole = |(at, word): &(usize, &String)| {
+        let file = Path::new(word);
+        file.is_absolute() && (*at == 0 || file.extension().is_some())
+    };
+    let mut files = command.iter().enumerate().filter(whole);
+    let (_, file) = files.find(|(_, file)| !Path::new(file).exists())?;
+    Some(file)
+}
+
+/// The same for a person. Mostly the folder of the factory has another name now.
+pub(crate) fn moved(file: &str) -> String {
+    format!(
+        "pool.json names {file}, which is not there. If its folder has another name now, give it \
+         the old one again, or write the new one into pool.json."
+    )
+}
+
 pub(crate) fn isolated_python(script: &str) -> Option<Command> {
     let mut cmd = Command::new(program(PYTHON)?);
     cmd.args(["-I", "-S", "-B", "-X", "utf8", "-c", script])

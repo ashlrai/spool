@@ -133,6 +133,8 @@ impl Observation {
             return result;
         };
         if !out.success {
+            let gone = transport::gone(&r.command).filter(|_| r.host.is_none());
+            result.missing = gone.map(str::to_owned);
             return result;
         }
         result.evidence = "invalid_probe".into();
@@ -267,6 +269,9 @@ impl Observation {
                 Some(python) if python == transport::PYTHON => {
                     ". It starts with Python 3.9 or newer, which is not on PATH. Install that"
                         .into()
+                }
+                Some(file) if Path::new(file).is_absolute() => {
+                    format!(". {}", transport::moved(file).trim_end_matches('.'))
                 }
                 Some(name) => format!(". `{name}` is not on PATH. Install it"),
                 None => String::new(),
