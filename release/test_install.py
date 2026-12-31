@@ -1829,6 +1829,19 @@ class UpdateTests(unittest.TestCase):
             with self.assertRaisesRegex(updater.Stop, "tag_mismatch"):
                 updater.published("cli", self.target, "v1.0.0")
 
+    def test_parcel_download_never_writes_past_the_limit(self):
+        data = b"x" * updater.MIB + b"y"
+        (self.home / "asset.bin").write_bytes(data)
+        url = "https://github.com/asset.bin"
+        with patch.object(updater, "PARCEL", {"folder": self.home}):
+            out = io.BytesIO()
+            with self.assertRaisesRegex(updater.Stop, "download_limit"):
+                self.download(url, updater.MIB, out)
+            self.assertLessEqual(len(out.getvalue()), updater.MIB)
+            out = io.BytesIO()
+            self.assertEqual(self.download(url, len(data), out), len(data))
+            self.assertEqual(out.getvalue(), data)
+
     def test_receive_rejects_an_oversized_parcel_header(self):
         folder = self.home / "parcel"
         folder.mkdir()

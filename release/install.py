@@ -186,7 +186,10 @@ def trust():
 def fetch(url, limit, file=None):
     if PARCEL:
         with (PARCEL["folder"] / url.rpartition("/")[2]).open("rb") as sent:
-            shutil.copyfileobj(sent, file)
+            for chunk in iter(lambda: sent.read(MIB), b""):
+                require(len(chunk) <= limit, "download_limit")
+                file.write(chunk)
+                limit -= len(chunk)
         return file.tell()
     # A slow line may take its time, but not one that stands still.
     deadline = time.monotonic() + 90
