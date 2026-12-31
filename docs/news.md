@@ -363,7 +363,11 @@ There is no failing check yet, so the change has to bring one. It counts only if
 2. your tests pass with it, and
 3. the same tests fail when everything else is put back as it was.
 
-The agent hears which of the three is missing and may try again if the mission has
+A change that holds nothing but the test has nothing to prove, and Spool says so before
+anything runs. A test that fails once and then passes on the same files, without the
+change, is called unsteady and counts for nothing.
+
+The agent hears what is missing and may try again if the mission has
 `attempts` left. The result is a patch in the [queue](queue.md).
 
 `spool prove` asks these three questions about any change. Start it in the changed
@@ -380,7 +384,8 @@ The folder before the change needs its packages too. If it lacks some that the c
 has, and the tests fail there even with the change in it, Spool says so and calls nothing
 proven. `--failing` is for tests that fail before the change already: it needs no new one
 then. `--shorter` in place of the test files asks for less code. It counts neither what a
-tool put into the folder nor what a link names.
+tool put into the folder nor what a link names, and it refuses a change to a test, also to
+one that stands beside the code.
 
 If the folder holds only a few files of a larger project, `--part` runs the tests without the
 change on the same few, because another test of the project can fail for reasons of its own. A job

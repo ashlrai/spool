@@ -2073,7 +2073,7 @@ impl Round<'_> {
         let job = self.id("judge", &change.area);
         let (proof, rule) = if change.angle == SIMPLIFY {
             (
-                "It is meant to do exactly the same in less code. The tests pass and were not changed.",
+                "It is meant to do exactly the same in less code. The tests pass, and none that Spool found was changed, neither in a file of its own nor beside the code.",
                 "Land it only if all of this is true: every input and state you can think of still ends the same way, including errors, limits and order; it is easier to read, not just denser; no comment or message that helps is lost; and a careful maintainer would be glad to have fewer lines this way. Name the riskiest input you compared. Refuse it if anything behaves differently, or if you are not sure.",
             )
         } else if change.heals {

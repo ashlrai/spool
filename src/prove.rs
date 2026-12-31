@@ -20,6 +20,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) mod beside;
 mod inline;
 
 /// A proof infrastructure failure names only one of these. Never a path or error text.
@@ -120,6 +121,18 @@ pub fn hints() -> Map<String> {
         (
             "test-proves-nothing",
             "The new test also passes without your change. Make it exercise the new behavior.",
+        ),
+        (
+            "test-unsteady",
+            "Without your change the tests fail once and pass once on the same files, so they say nothing. Make the new test end the same way each time.",
+        ),
+        (
+            "nothing-to-prove",
+            "Nothing but the tests is new, so there is nothing to prove. Change the code that the new test is about. If it stands in a test file, give it a file of its own.",
+        ),
+        (
+            "changes-tests",
+            "Leave every test as it is, also one that stands beside the code. Only other code may get shorter.",
         ),
         (
             "not-shorter",
@@ -504,15 +517,16 @@ fn alone(
     Some(short.into_iter().map(str::to_owned).chain(names).collect())
 }
 
-/// Whether the tests pass at the first or a second try, and how many seconds the longer
-/// one took. An unsteady test can fail once, so that says nothing about the change.
+/// Whether the tests pass at the first or a second try, how many seconds the longer one
+/// took, and whether they said both. An unsteady test can fail once, so that says nothing
+/// about the change.
 fn tried(
     seconds: Option<u64>,
     command: &[String],
     dir: &Path,
     last: Option<u64>,
     share: Option<usize>,
-) -> Result<(Option<bool>, u64)> {
+) -> Result<(Option<bool>, u64, bool)> {
     let mut took = 0;
     let mut again = || {
         let began = Instant::now();
@@ -521,10 +535,20 @@ fn tried(
         passed
     };
     let mut passed = again()?;
-    if passed == Some(false) {
+    let failed = passed == Some(false);
+    if failed {
         passed = again()?;
     }
-    Ok((passed, took))
+    Ok((passed, took, failed && passed == Some(true)))
+}
+
+/// Why tests that pass without the change are no proof of it.
+fn nothing(unsteady: bool) -> &'static str {
+    if unsteady {
+        "test-unsteady"
+    } else {
+        "test-proves-nothing"
+    }
 }
 
 /// Run the tests with the change. Says how many seconds they took, or why they
@@ -536,7 +560,7 @@ fn with(
     last: Option<u64>,
     share: Option<usize>,
 ) -> Result<std::result::Result<u64, &'static str>> {
-    let (passed, took) = tried(seconds, command, dir, last, share)?;
+    let (passed, took, _) = tried(seconds, command, dir, last, share)?;
     Ok(match passed {
         Some(true) => Ok(took),
         Some(false) => Err("tests-fail"),
@@ -681,20 +705,22 @@ impl Proof {
         there: &Path,
         took: Option<u64>,
         share: Option<usize>,
-    ) -> Result<Option<bool>> {
+    ) -> Result<(Option<bool>, bool)> {
+        let mut unsteady = false;
         // They can pass where an older test fails that uses a changed helper.
         for command in self.alone.as_deref().into_iter().chain([command]) {
-            let (passed, _) = tried(self.seconds, command, there, took, share)?;
+            let (passed, _, both) = tried(self.seconds, command, there, took, share)?;
             if passed != Some(true) {
-                return Ok(passed);
+                return Ok((passed, false));
             }
+            unsteady |= both;
         }
-        Ok(Some(true))
+        Ok((Some(true), unsteady))
     }
 
-    fn verdict(passed: Option<bool>, parallel: bool) -> Option<&'static str> {
+    fn verdict((passed, unsteady): (Option<bool>, bool), parallel: bool) -> Option<&'static str> {
         match passed {
-            Some(true) => Some("test-proves-nothing"),
+            Some(true) => Some(nothing(unsteady)),
             // Contention may slow a concurrent run; that is not evidence.
             None if parallel => Some("tests-hang"),
             _ => None,
@@ -747,6 +773,9 @@ fn refused(opts: &Options, here: &Path) -> Result<Option<&'static str>> {
     if opts.shorter {
         let was = tagged("prerequisites", gather(&opts.original))?;
         let is = tagged("prerequisites", gather(here))?;
+        if beside::changed(&was.files, &is.files) {
+            return Ok(Some("changes-tests"));
+        }
         let (was, is) = (size(&was.files), size(&is.files));
         return Ok((is.0 >= was.0 || is.1 >= was.1).then_some("not-shorter"));
     }
@@ -756,7 +785,52 @@ fn refused(opts: &Options, here: &Path) -> Result<Option<&'static str>> {
         let is = tagged("prerequisites", gather(here))?;
         return Ok((was.files == is.files).then_some("tests-fail"));
     }
-    Ok((!changed).then_some("no-new-test"))
+    if !changed {
+        return Ok(Some("no-new-test"));
+    }
+    // Both runs would have the same files then. A test that passes once and then fails would
+    // count as proof.
+    Ok(only_tests(opts, here)?.then_some("nothing-to-prove"))
+}
+
+/// Whether nothing but the tests is another one than before.
+fn only_tests(opts: &Options, here: &Path) -> Result<bool> {
+    let [mut was, is] = [&*opts.original, here].map(|top| {
+        let mut own = tagged("prerequisites", gather(top))?;
+        own.files.retain(|name, _| !opts.test_file.contains(name));
+        Ok::<_, anyhow::Error>(own)
+    });
+    if let (true, Ok(was), Ok(is)) = (opts.part, &mut was, &is) {
+        // It has the whole project, of which only these few are looked at.
+        was.files.retain(|name, _| is.files.contains_key(name));
+        was.links.retain(|name| is.links.contains(name));
+    }
+    let (was, is) = (was?, is?);
+    // One can lead to another place now, or be a program.
+    let like = |name: &String| {
+        let [was, is] = [&*opts.original, here].map(|top| {
+            let path = top.join(name);
+            let mode = fs::metadata(&path).map(|m| m.permissions());
+            (mode.ok(), fs::read_link(path).ok())
+        });
+        was == is
+    };
+    // Tests can stand in the file with the code. If they do not come alone, both runs have all of it.
+    let code = |name: &String| {
+        let text = fs::read_to_string(here.join(name)).unwrap_or_default();
+        let lines = |text: &str| {
+            text.lines()
+                .filter(|l| !l.trim().is_empty())
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        let was = tests_alone(here, name, &opts.original);
+        was.is_some_and(|was| {
+            inline::with_tests_of(name, &text, &text).is_some_and(|is| lines(&was) != lines(&is))
+        })
+    };
+    let same = was.files == is.files && was.links == is.links;
+    Ok(same && was.files.keys().chain(&was.links).all(like) && !opts.test_file.iter().any(code))
 }
 
 fn refusal(opts: &Options) -> Result<Option<&'static str>> {
@@ -818,8 +892,8 @@ fn refusal(opts: &Options) -> Result<Option<&'static str>> {
             None,
         )
     };
-    if again()?.0 == Some(true) {
-        return Ok(Some("test-proves-nothing"));
+    if let (Some(true), _, unsteady) = again()? {
+        return Ok(Some(nothing(unsteady)));
     }
     if opts.part {
         return Ok(None);

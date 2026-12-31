@@ -47,9 +47,13 @@ fn a_nonzero_test_gets_one_more_try_in_the_same_folder() {
 #[test]
 fn an_unsteady_test_proves_nothing_by_failing_once_without_the_change() {
     for (test, runs, result) in [
-        ("grep -q new code || test $(cat ../log) = xx", "xx", false),
-        ("grep -q new code", "xx", true),
-        ("exit 0", "x", false),
+        (
+            "grep -q new code || test $(cat ../log) = xx",
+            "xx",
+            Some("test-unsteady"),
+        ),
+        ("grep -q new code", "xx", None),
+        ("exit 0", "x", Some("test-proves-nothing")),
     ] {
         // From its files alone, inside a project, and there with both runs side by side.
         for way in 0..3 {
@@ -87,15 +91,125 @@ fn an_unsteady_test_proves_nothing_by_failing_once_without_the_change() {
                 .args(&args)
                 .output()
                 .unwrap();
-            let expected = if result {
-                json!({"version":1,"status":"proven"})
-            } else {
-                json!({"version":1,"failed":["test-proves-nothing"]})
+            let expected = match result {
+                None => json!({"version":1,"status":"proven"}),
+                Some(why) => json!({"version":1,"failed":[why]}),
             };
             assert_eq!(said(&out), expected, "{args:?}: {out:?}");
             assert_eq!(fs::read_to_string(&log).unwrap(), runs, "{args:?}");
         }
     }
+}
+
+#[test]
+fn a_change_that_holds_only_a_test_proves_nothing_whatever_that_test_says() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git_repo(&root.join("app"));
+    for side in ["original", "changed"] {
+        put(&root.join(side), &[("code", "old\n"), ("tool", "exit 0\n")]);
+        symlink("code", root.join(side).join("also")).unwrap();
+    }
+    let changed = root.join("changed");
+    // It passes the first time and never again, so it depends on which side comes first.
+    let once = format!("mkdir {:?}", root.join("ran"));
+    put(&changed, &[("check", &once)]);
+    let more = [
+        "--project",
+        "../app",
+        "--at",
+        "main",
+        "--memory",
+        "../memory",
+    ];
+    let says = |more: &[&str]| {
+        let _ = fs::remove_dir(root.join("ran"));
+        // The last run of Spool here left its own files.
+        let _ = fs::remove_dir_all(changed.join("cache"));
+        let args = [&["--original", "../original", "--test-file", "check"], more].concat();
+        said(&prove(
+            &changed,
+            &[&args[..], &["--", "sh", "check"]].concat(),
+        ))
+    };
+    for more in [&[][..], &more] {
+        let nothing = json!({"version":1,"failed":["nothing-to-prove"]});
+        assert_eq!(says(more), nothing, "{more:?}");
+        assert!(!root.join("ran").exists(), "nothing had to run");
+    }
+    // Something else is new, though no line of a file is.
+    let tool = changed.join("tool");
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+    put(&changed, &[("check", "./tool")]);
+    assert_eq!(says(&[])["status"], "proven");
+    put(&changed, &[("check", "test $(readlink also) = tool")]);
+    fs::remove_file(&tool).unwrap();
+    fs::copy(root.join("original/tool"), &tool).unwrap();
+    assert_eq!(says(&[])["failed"], json!(["nothing-to-prove"]));
+    fs::remove_file(changed.join("also")).unwrap();
+    symlink("tool", changed.join("also")).unwrap();
+    assert_eq!(says(&[])["status"], "proven");
+}
+
+#[test]
+fn a_new_test_beside_the_code_or_in_a_part_of_a_project_has_nothing_to_prove_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let [original, changed] = ["original", "changed"].map(|name| dir.path().join(name));
+    let source = |code: &str, test: &str| {
+        format!("fn one() {{ {code} }}\n\n#[cfg(test)]\nmod tests {{ {test} }}\n")
+    };
+    put(&original, &[("lib.rs", &source("1", "")), ("other", "")]);
+    let says = |code: &str, test: &str| {
+        let _ = fs::remove_dir_all(&changed);
+        put(&changed, &[("lib.rs", &source(code, test))]);
+        let args = [
+            "--original",
+            "../original",
+            "--part",
+            "--test-file",
+            "lib.rs",
+        ];
+        let check = ["--", "grep", "-q", "2 }", "lib.rs"];
+        said(&prove(&changed, &[&args[..], &check].concat()))
+    };
+    let nothing = json!({"version":1,"failed":["nothing-to-prove"]});
+    assert_eq!(says("1", "#[test] fn two() { 2 }"), nothing);
+    assert_eq!(says("2", "#[test] fn two() {}")["status"], "proven");
+}
+
+#[test]
+fn less_code_leaves_the_tests_beside_it_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let code = "pub fn mean(rows: &[f64]) -> Option<f64> {\n    if rows.is_empty() {\n        return None;\n    }\n    let total: f64 = rows.iter().sum();\n    Some(total / rows.len() as f64)\n}\n";
+    let empty =
+        "    #[test]\n    fn nothing_has_none() {\n        assert_eq!(mean(&[]), None);\n    }\n\n";
+    let tests = format!(
+        "\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n{empty}    #[test]\n    fn two_have_one() {{\n        assert_eq!(mean(&[1.0, 3.0]), Some(2.0));\n    }}\n}}\n"
+    );
+    let was = format!("{code}{tests}");
+    put(&root.join("original"), &[("src/lib.rs", &was)]);
+    let shorter = code.replace(
+        "    let total: f64 = rows.iter().sum();\n    Some(total / rows.len() as f64)\n",
+        "    Some(rows.iter().sum::<f64>() / rows.len() as f64)\n",
+    );
+    let broken = "pub fn mean(rows: &[f64]) -> Option<f64> {\n    Some(rows.iter().sum::<f64>() / rows.len() as f64)\n}\n";
+    let says = |text: &str| {
+        put(&root.join("changed"), &[("src/lib.rs", text)]);
+        let args = ["--original", "../original", "--shorter", "--", "true"];
+        said(&prove(&root.join("changed"), &args))
+    };
+    assert_eq!(says(&format!("{shorter}{tests}"))["status"], "proven");
+    let changes = json!(["changes-tests"]);
+    // One goes with the case that it holds, one goes alone, and one says nothing any more.
+    assert_eq!(
+        says(&format!("{broken}{}", tests.replace(empty, "")))["failed"],
+        changes
+    );
+    assert_eq!(says(&was.replace(empty, ""))["failed"], changes);
+    let quiet = tests.replace("        assert_eq!(mean(&[]), None);\n", "");
+    assert_eq!(says(&format!("{broken}{quiet}"))["failed"], changes);
 }
 
 #[test]
