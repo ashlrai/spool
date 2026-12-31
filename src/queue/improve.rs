@@ -3989,6 +3989,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     }
     // Jobs wait in the queue until a consumer runs them.
     out["workers_running"] = json!(queue.consumer_active()?);
+    crate::again::lets_go(out.get("goes_on").is_some());
     Ok(out)
 }
 
