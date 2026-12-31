@@ -286,7 +286,9 @@ def shown(text, file):
     """An answer as local mail can hold it. It stands in Slack as it was, and one that cannot
     be taken would hold up everything after it."""
     # Slack writes only these three as entities, and the ampersand last.
-    text = legible(text.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&"))
+    if "&" in text:
+        text = text.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+    text = legible(text)
     # Redact before the byte limit can split a token.
     if "xox" in text or "xapp-" in text:
         text = re.sub(SLACK_TOKEN, "[redacted]", text)
