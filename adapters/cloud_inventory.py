@@ -370,7 +370,8 @@ def inspect(tool, exe, folder, deadline):
         if record("json" in agent_flags, "claude_agents_json") and "setting-sources" in agent_flags:
             with suppress(Invalid, KeyError, *PROBE_ERRORS):
                 profile = user_home() / ".claude"
-                if local_path(profile) and stat.S_ISDIR(profile.lstat().st_mode):
+                if (local_path(profile)
+                        and stat.S_IFMT(profile.lstat().st_mode) in (stat.S_IFDIR, stat.S_IFLNK)):
                     body = run(exe, ["agents", "--json", "--setting-sources", ""], folder, deadline,
                                limit=256 * 1024, profile=profile)
                     active = active_count(body)
@@ -453,7 +454,7 @@ def write_report(data):
         elif isinstance(error, BlockingIOError):
             message = ("cloud inventory could not write its report because stdout would block. "
                        "Let the reader catch up or redirect stdout to a file and run it again.")
-        elif not WINDOWS and error.errno == errno.EIO:
+        elif not WINDOWS and error.errno == errno.EIO and sys.stdout.isatty():
             message = ("cloud inventory could not write its report because the output connection "
                        "was lost. Reconnect stdout or redirect it to a file, and run it again.")
         # Windows can report a closed pipe as an invalid argument on flush.

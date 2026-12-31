@@ -2373,10 +2373,17 @@ time.sleep(60)"""
                     child.communicate()
 
     @unittest.skipIf(os.name == "nt", "POSIX process image paths")
-    @patch.object(u, "PLATFORM", "linux")
+    def test_linux_reads_a_short_prefix_when_the_node_script_comes_first(self):
+        self.assertEqual(self.node_bytes_read(b"node\0/nowhere/bin/gemini\0"), 256)
+
+    @unittest.skipIf(os.name == "nt", "POSIX process image paths")
     def test_linux_stops_reading_node_arguments_after_the_script(self):
         # The script path crosses a read boundary.
         prefix = b"node\0-r\0" + b"x" * 4080 + b"\0/nowhere/bin/gemini\0"
+        self.assertEqual(self.node_bytes_read(prefix), 8192)
+
+    @patch.object(u, "PLATFORM", "linux")
+    def node_bytes_read(self, prefix):
         args = io.BytesIO(prefix.ljust(128 * 1024 - 1, b"x") + b"\0")
         with (
             patch.object(Path, "exists", return_value=True),
@@ -2388,13 +2395,18 @@ time.sleep(60)"""
             images = u.process_images(self.root)
         resolve.assert_called_once_with("/nowhere/bin/gemini")
         self.assertEqual(images, ["/usr/bin/node", "/nowhere/gemini.js"])
-        self.assertEqual(args.tell(), 8192)
+        return args.tell()
 
     def test_node_loader_options_do_not_hide_the_script(self):
         loader = str(self.root / "loader.mjs")
         script = str(self.bin / "gemini")
         for flag in ("--loader", "--experimental-loader"):
             self.assertEqual(u.node_script([flag, loader, script]), [script], flag)
+
+    def test_node_conditions_do_not_hide_the_script(self):
+        script = str(self.bin / "gemini")
+        for flag in ("-C", "--conditions"):
+            self.assertEqual(u.node_script([flag, "development", script]), [script], flag)
 
     def test_node_inline_code_and_arguments_are_not_script_paths(self):
         for flag in ("-e", "--eval", "-p", "--print", "-pe"):

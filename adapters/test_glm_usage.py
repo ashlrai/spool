@@ -1313,6 +1313,14 @@ class GlmTests(unittest.TestCase):
                 self.invoke(b"{", reason="not valid JSON")
         self.assertEqual(dump.call_count, 0)
 
+    def test_identical_failure_replies_are_encoded_once(self):
+        if hasattr(glm_usage, "reason_json"):
+            glm_usage.reason_json.cache_clear()
+        encode = self.mock("glm_usage.ENCODER.encode", wraps=glm_usage.ENCODER.encode)
+        for _ in range(32):
+            self.invoke(b"{", reason="not valid JSON")
+        self.assertEqual(encode.call_count, 1)
+
     def test_map_rejects_window_name_starting_with_hyphen(self):
         for target in ("-", "-short", "--fetch"):
             with self.subTest(target=target):

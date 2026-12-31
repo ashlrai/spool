@@ -1022,6 +1022,15 @@ class Import(unittest.TestCase):
         self.assertEqual(self.write([*args, "--heading", "Assistant"])["text"], answer)
         self.assertIsNone(converter.SPEAKER.search("User #\n### Assistant#"))
 
+    def test_variation_selectors_cannot_hide_a_transcript(self):
+        args = self.args("markdown", self.note)
+        answer = "Assistant: " + ANS
+        self.note.write_text("U\ufe0fser: PRIVATE_QUESTION\n" + answer, encoding="utf-8")
+        with self.assertRaisesRegex(converter.Refused, "select_one_note"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "select_one_note")
+        self.assertEqual(self.write([*args, "--lines", "2-2"])["text"], answer)
+
     def test_underscored_transcript_requires_a_single_selected_answer(self):
         self.note.write_text("__User__\nPRIVATE_QUESTION\n__Assistant__\n" + ANS)
         args = self.args("markdown", self.note)

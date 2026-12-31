@@ -237,6 +237,8 @@ if asked:
             dict(valid, defaultReasoningEffort="medium\n" + PRIVATE),
             dict(valid, supportedReasoningEfforts=[{"reasoningEffort": "--flag"}]),
             dict(valid, model="gpt-6.2-sol", isDefault=False,
+                 defaultServiceTier=False),
+            dict(valid, model="gpt-6.2-sol", isDefault=False,
                  defaultReasoningEffort="persistent",
                  supportedReasoningEfforts=[{"reasoningEffort": "persistent"}],
                  defaultServiceTier=False),
@@ -1916,6 +1918,29 @@ print(json.dumps(%r))
         self.assertTrue(models["gpt-6.0-sol"]["faster"])
         self.assertEqual(len(scans), 2 * len(rows))
 
+    def test_read_codex_drops_models_with_malformed_service_tiers(self):
+        limits = {"rateLimits": {"primary": {"usedPercent": 55, "resetsAt": RESET}}}
+        base = {
+            "model": "gpt-6.3-astra",
+            "isDefault": True,
+            "defaultReasoningEffort": "medium",
+            "supportedReasoningEfforts": [{"reasoningEffort": "medium"}],
+        }
+        for place, (tiers, tier) in enumerate((
+            (PRIVATE, "priority"),
+            ([PRIVATE], "priority"),
+            ([{"id": 1}], None),
+            (False, None),
+        )):
+            row = dict(base, serviceTiers=tiers)
+            if tier is not None:
+                row["defaultServiceTier"] = tier
+            ask = Mock(side_effect=[{}, limits, {"data": [row]}])
+            with self.subTest(place=place), _DIRECT, patch.dict(
+                usage.os.environ, {"SPOOL_MODELS": "1"}
+            ), patch.object(usage, "rpc_client", return_value=(Mock(), ask)):
+                self.assertEqual(usage.read_codex(Mock()), (limits, {}))
+
     def test_read_codex_validates_a_repeated_effort_once_per_model(self):
         rows = [
             {
@@ -2135,9 +2160,19 @@ print(json.dumps(%r))
         failed = dict(valid, model="gpt-6.2-sol", isDefault=False, error=PRIVATE)
         bad = dict(valid, supportedReasoningEfforts=[{"reasoningEffort": "max", "error": PRIVATE}])
         tiers = [{"id": "priority"}, {"id": "fast", "error": PRIVATE}]
+        skipped = dict(
+            valid,
+            model="gpt-6.2-sol",
+            isDefault=False,
+            defaultReasoningEffort="persistent",
+            supportedReasoningEfforts=[{"reasoningEffort": "persistent"}],
+            defaultServiceTier="priority",
+            serviceTiers=[{"id": "priority", "error": PRIVATE}],
+        )
         for listing in (
             {"data": [valid], "error": PRIVATE},
             {"data": [valid, failed]},
+            {"data": [valid, skipped]},
             {"data": [bad]},
             {"data": [dict(bad, defaultReasoningEffort="ultra")]},
             {"data": [dict(valid, serviceTiers=[{"id": "priority", "error": PRIVATE}])]},
