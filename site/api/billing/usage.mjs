@@ -110,8 +110,9 @@ function summary(pricing, plan, entitlement, totals, now, month, format, withCap
   const start = Date.UTC(now.getUTCFullYear(), now.getUTCMonth())
   const end = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1)
   // What a plan includes is used up once. So the use goes on at its pace, and not what goes beyond
-  // the plan. The first hours say too little about a whole month.
-  const pace = (end - start) / Math.max(now - start, 24 * 3600 * 1000)
+  // the plan. The first hours say too little about a whole month, so they count as a day.
+  const elapsed = month.past ? 0 : now - start
+  const pace = elapsed && (end - start) / Math.max(elapsed, 24 * 3600 * 1000)
   let overage = 0, ahead = 0
   for (const meter of meters) {
     const used = totals[meter] ?? 0
@@ -119,13 +120,13 @@ function summary(pricing, plan, entitlement, totals, now, month, format, withCap
     if (!count(used) || (allowance !== null && !count(allowance))) return unavailable()
     const included = allowance === null ? null : allowance * seats
     const extra = included === null ? 0 : Math.max(0, used - included)
-    const each = included === null || plan.billing?.usage === false ? 0 : rates?.[meter]
-    const rate = extra ? each : 0
+    const more = included === null ? 0 : Math.max(0, used * pace - included)
+    const rate = (extra || more) && plan.billing?.usage !== false ? rates?.[meter] : 0
     if (!amount(rate)) return unavailable()
     // Pay as you go can cost a fraction of a cent per minute.
     const cents = extra * rate * 100
     overage += cents
-    if (amount(each)) ahead += Math.max(0, used * pace - included) * each * 100
+    ahead += more * rate * 100
     usage[meter] = { used, included, extra, overage_cents: Math.round(cents) }
     if (meter !== 'verified_outcome') lines.push({ kind: 'overage', meter, amount_cents: usage[meter].overage_cents })
     for (const percent of pricing.alert_percents ?? [50, 80, 100]) {

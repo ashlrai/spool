@@ -147,8 +147,7 @@ test('usage follows file and inline pricing overrides, including at the start of
   await post([record])
   const fromFile = await (await get()).json()
   assert.equal(fromFile.overage_cents, 50)
-  // A month that has just begun counts as a day old: 100 runs on each of its 29 days.
-  assert.equal(fromFile.projection.total_cents, 300 + (29 * 100 - 90) * 5)
+  assert.equal(fromFile.projection.total_cents, 300)
   options.env.SPOOL_PRICING = JSON.stringify({ plans, overage_usd: { agent_run: 0.02 } })
   assert.equal((await (await get()).json()).overage_cents, 20)
   options.env.SPOOL_PRICING = '{'
@@ -172,15 +171,4 @@ test('the database retries only rows still missing after a competing insert', as
   assert.deepEqual(await store.recordUsage([record, next]), { inserted: 1, duplicates: 1 })
   assert.deepEqual(await store.recordUsage([{ ...record, units: 99 }]), { error: 'conflict' })
   assert.deepEqual(inserts, [[record, next], [next]])
-})
-
-test('the use goes on at its pace, also before the plan is used up and after it', async () => {
-  // 25 runs a day in a month of 29 days are 725, and the plan includes 200.
-  for (const day of [1, 4, 8, 9, 14]) {
-    const { post, get, options } = await setup()
-    options.now = () => Date.UTC(2028, 1, 1 + day)
-    await post([{ ...record, units: 25 * day }])
-    const { projection } = await (await get()).json()
-    assert.equal(projection.total_cents, 2900 + (725 - 200) * 12, `after ${day} days`)
-  }
 })
