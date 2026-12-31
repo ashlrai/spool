@@ -30,13 +30,17 @@ if "answer.json" in request["files"]:
     deadline = time.monotonic() + 20
     while (root / "think").exists() and time.monotonic() < deadline:
         time.sleep(0.02)
-    edits = {"answer.json": json.dumps(dict(answer="Two jobs are ready.", action="queue"))}
+    offers = root / "offers.json"
+    more = json.loads(offers.read_text()) if offers.exists() else {}
+    edits = {"answer.json": json.dumps({"answer": "Two jobs are ready.", "action": "queue", **more})}
 else:
     (root / "started").touch()
     deadline = time.monotonic() + 20
     while (root / "hold").exists() and time.monotonic() < deadline:
         time.sleep(0.02)
-    edits = {"code": "fixed\n"}
+    wrong = root / "wrong"
+    edits = {"code": "wrong\n" if wrong.exists() else "fixed\n"}
+    wrong.unlink(missing_ok=True)
 print(json.dumps(dict(brief="done", edits=edits)))
 "#;
 
@@ -190,6 +194,84 @@ impl Factory {
     }
 }
 
+/// What the leader offers with its next answers.
+fn offers(factory: &Factory, steps: &[&str]) {
+    let step = |what: &&str| json!({"do":what, "why":"The tests fail."});
+    let steps: Vec<_> = steps.iter().map(step).collect();
+    let more = json!({"action":"pause", "do":steps});
+    fs::write(factory.root().join("offers.json"), more.to_string()).unwrap();
+}
+
+#[test]
+fn a_phone_does_what_the_leader_offers_and_takes_it_back() {
+    let factory = Factory::new(&["--leader", "solo", "--live"]);
+    let token = factory.join();
+    offers(&factory, &["pause", "again"]);
+    let ask = json!({"message":"Stop everything."});
+    let (_, asked) = factory.post("/api/leader", &token, ask);
+    let steps = || factory.get("/api/leader", &token).1["turns"][0]["steps"].clone();
+    let offered = steps();
+    let first = &offered[0];
+    assert_eq!(
+        (&first["says"], &first["state"], &first["away"]),
+        (&json!("Pause the queue"), &json!("offered"), &json!(true))
+    );
+    let press = |step: u8, undo: bool| {
+        let body = json!({"turn":asked["id"], "step":step, "undo":undo});
+        factory.post("/api/step", &token, body)
+    };
+    let paused = || factory.get("/api/state", &token).1["queue"]["paused"].clone();
+    assert_eq!(paused(), false);
+    assert_eq!(press(1, false), (200, json!({"done":true})));
+    assert_eq!(paused(), true);
+    // A second tap, or one on another phone, does nothing twice.
+    assert_eq!(press(1, false).0, 409);
+    assert_eq!(
+        (&steps()[0]["state"], &steps()[0]["undo"]),
+        (&json!("done"), &json!(true))
+    );
+    assert_eq!(press(1, true).0, 200);
+    assert_eq!(paused(), false);
+    // Without --start nothing begins work from here, whoever proposes it.
+    assert_eq!(offered[1]["away"], false);
+    let (status, why) = press(2, false);
+    assert_eq!(status, 409, "{why}");
+    assert!(why["error"].as_str().unwrap().contains("turned off"));
+    assert_eq!(press(3, false).0, 409);
+}
+
+#[test]
+fn a_phone_whose_pairing_reply_got_lost_asks_once_more() {
+    let factory = Factory::new(&[]);
+    let code = factory.pair_code();
+    // As many letters as the field takes, whatever their size.
+    let name = "ü".repeat(40);
+    let pair = |attempt: &str| {
+        let body = json!({"code":code, "name":name, "attempt":attempt.repeat(32)});
+        factory.post("/api/pair", "", body)
+    };
+    let (status, first) = pair("a");
+    assert_eq!(status, 200, "{first}");
+    assert_eq!(pair("a"), (200, first.clone()));
+    assert_eq!(pair("b").0, 403);
+    let devices = factory.json(&["remote", "devices"])["devices"].clone();
+    assert_eq!(
+        (devices.as_array().unwrap().len(), &devices[0]["name"]),
+        (1, &json!(name))
+    );
+
+    // A page tells by this whether the same factory still answers at its address.
+    let token = first["token"].as_str().unwrap();
+    let state = factory.get("/api/state", token).1;
+    let (status, refused) = factory.get("/api/state", "another");
+    assert_eq!(status, 401);
+    for reply in [&state, &refused] {
+        assert_eq!(reply["factory"], first["factory"]);
+    }
+    let other = Factory::new(&[]).get("/api/state", "another").1;
+    assert_ne!(other["factory"], first["factory"]);
+}
+
 #[test]
 fn a_comment_on_a_change_never_reaches_a_phone() {
     let factory = Factory::new(&[]);
@@ -229,7 +311,7 @@ fn listed(factory: &Factory, token: &str) -> Vec<(String, String)> {
 }
 
 #[test]
-fn a_phone_still_lists_the_open_jobs_after_an_edit_of_the_pool() {
+fn a_phone_still_lists_the_jobs_after_an_edit_of_the_pool() {
     let factory = Factory::new(&[]);
     let token = factory.join();
     factory.json(&["queue", "add", "m.json", "--id", "over"]);
@@ -255,7 +337,8 @@ fn a_phone_still_lists_the_open_jobs_after_an_edit_of_the_pool() {
     edit_pool(&factory);
     let jobs = listed(&factory, &token);
     let jobs: Vec<_> = jobs.iter().map(|(id, is)| (&id[..], &is[..])).collect();
-    assert_eq!(jobs, [("works", "running"), ("waits", "queued")]);
+    let ended = ("over", "verified");
+    assert_eq!(jobs, [("works", "running"), ("waits", "queued"), ended]);
     let tip = factory.get("/api/companion", &token).1["tip"].clone();
     assert_eq!(tip, "Spool: 1 job at work");
     // What was done stays done.
@@ -264,6 +347,28 @@ fn a_phone_still_lists_the_open_jobs_after_an_edit_of_the_pool() {
     assert_eq!(queue["counts"], counts, "{queue}");
     fs::remove_file(factory.root().join("hold")).unwrap();
     assert!(shift.wait().unwrap().success());
+}
+
+#[test]
+fn a_phone_sees_each_try_at_a_job_and_whether_its_check_passed() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    let mission = factory.root().join("m.json");
+    let mut twice: Value = serde_json::from_slice(&fs::read(&mission).unwrap()).unwrap();
+    twice["attempts"] = json!(2);
+    fs::write(&mission, twice.to_string()).unwrap();
+    factory.json(&["queue", "add", "m.json", "--id", "job"]);
+    let tries = || factory.get("/api/jobs/job", &token).1["tries"].clone();
+    assert_eq!(tries(), json!([]));
+
+    fs::write(factory.root().join("wrong"), "").unwrap();
+    factory.json(&["queue", "work"]);
+    let tries = tries();
+    let row = |at: usize| (&tries[at]["worker"], &tries[at]["passed"]);
+    assert_eq!(tries.as_array().unwrap().len(), 2, "{tries}");
+    assert_eq!(row(0), (&json!("solo"), &json!(false)));
+    assert_eq!(row(1), (&json!("solo"), &json!(true)));
+    assert!(tries[1]["at"].as_u64().unwrap() >= tries[0]["at"].as_u64().unwrap());
 }
 
 #[test]
@@ -291,9 +396,12 @@ fn a_job_that_is_stuck_stays_on_the_phone_behind_any_number_of_newer_ones() {
     assert_eq!(jobs[0], ("stuck".into(), "blocked".into()), "{jobs:?}");
     let count = |state: &str| jobs.iter().filter(|(_, is)| is == state).count();
     assert_eq!((count("queued"), count("verified")), (39, 20), "{jobs:?}");
-    // The latest of each.
+    // The latest results, and those that begin next, in their order.
     let has = |id: &str| jobs.iter().any(|(job, _)| job == id);
-    assert!(has("waits-44") && has("over-44") && has("over-25") && !has("over-24"));
+    assert!(has("over-44") && has("over-25") && !has("over-24"));
+    let waits = jobs[1..40].iter().map(|(job, _)| job.clone());
+    let next = (0..39).map(|n| format!("waits-{n}"));
+    assert_eq!(Vec::from_iter(waits), Vec::from_iter(next));
 }
 
 #[test]
@@ -648,7 +756,13 @@ fn a_closed_page_hears_once_that_something_waits_and_only_after_the_person_said_
         let all = fs::read_to_string(factory.root().join("pushed")).unwrap_or_default();
         all.lines().count()
     };
-    let told = || factory.get("/api/tell", &token).1;
+    let told = || {
+        let mut told = factory.get("/api/tell", &token).1;
+        // The quiet hours go by this clock.
+        let clock = told.as_object_mut().unwrap().remove("clock").unwrap();
+        assert_eq!(clock.as_str().unwrap().len(), 5, "{clock}");
+        told
+    };
     let set = |body: Value| factory.post("/api/tell", &token, body);
     let file = factory.root().join(".spool/inbox.json");
     let known = || -> Value {
@@ -1076,13 +1190,16 @@ fn a_phone_sees_what_the_loop_ships_and_can_pause_it() {
     let out = git(&["rev-parse", "HEAD"]);
     git(&["commit", "-q", "--allow-empty", "-m", "Name a lost file"]);
     let private = factory.root().to_str().unwrap();
-    let record = |there: &str| {
-        let delivery = json!({"stage":"checking","at":1,"commit":out,"number":7,"merged":1,"released":out,
+    let record = |there: &str, more: Value| {
+        let mut delivery = json!({"stage":"checking","at":1,"commit":out,"number":7,"merged":1,"released":out,
             "url":"https://github.com/acme/app/pull/7","why":private,"last":[out,5],"there":there});
+        for (key, value) in more.as_object().unwrap() {
+            delivery[key] = value.clone();
+        }
         let all = json!({"serial":2,"granted":4,"areas":{},"log":[],"delivery":delivery});
         fs::write(home.join("progress.json"), all.to_string()).unwrap();
     };
-    record(main);
+    record(main, json!({"stuck":true}));
     factory.until("shipping", || improve().is_object());
     let seen = improve();
     let last = json!({"titles":["Keep the last line"],"at":5,"released":true});
@@ -1100,6 +1217,13 @@ fn a_phone_sees_what_the_loop_ships_and_can_pause_it() {
     );
     // The reason can name a private path. It is only told that there is one.
     assert!(!seen.to_string().contains(private));
+    // To wait for GitHub is no trouble, though the record says that it does.
+    let queued = json!({"queued":true,"why":"In GitHub's merge queue"});
+    record(main, queued);
+    factory.until("queue", || improve()["queued"] == true);
+    assert_eq!(improve()["trouble"], false);
+    record(main, json!({"fails":true}));
+    factory.until("follow-up", || improve()["trouble"] == true);
 
     let hold = |token: &str, on: bool| factory.post("/api/improve", token, json!({"paused":on}));
     assert_eq!(hold("", true).0, 401);
@@ -1111,9 +1235,72 @@ fn a_phone_sees_what_the_loop_ships_and_can_pause_it() {
     let log = fs::read_to_string(factory.root().join(".spool/remote.log")).unwrap();
     assert!(log.contains("\"improve-pause\"") && log.contains("\"improve-continue\""));
 
-    // A loop that keeps its changes to itself has no news for a phone.
-    record("");
+    // A loop that keeps its changes to itself has no news for a phone while it rests.
+    // What went wrong while it still sent them is over.
+    record("", json!({"stuck":true}));
     factory.until("silence", || improve().is_null());
+    // While somebody can pause it, or let it go on, it is there.
+    let held = fs::File::create(home.join("lock")).unwrap();
+    held.lock().unwrap();
+    let own = json!({"landed":0,"paused":false,"running":true,"releasing":false,"trouble":false});
+    factory.until("own branch", || improve() == own);
+    assert_eq!(hold(&token, true).0, 200);
+    drop(held);
+    factory.until("paused", || {
+        improve()["paused"] == true && improve()["running"] == false
+    });
+}
+
+#[test]
+fn a_phone_hears_why_nobody_works_after_it_started_work() {
+    let mut factory = Factory::new(&["--start"]);
+    let token = factory.join();
+    let start = |factory: &Factory| factory.post("/api/start", &token, json!({"hours":0}));
+    let refused = |why: &str| (409, json!({"error":why}));
+    let nothing = "Nothing waits for an agent. Add a job on your computer";
+    assert_eq!(start(&factory), refused(nothing));
+    factory.json(&["queue", "pause"]);
+    let paused = "The queue is paused. Resume it, and then start work";
+    assert_eq!(start(&factory), refused(paused));
+    factory.json(&["queue", "resume"]);
+
+    // The only worker is off, so nobody can take them. A server serves the pool that was
+    // there when it began.
+    let path = factory.root().join("pool.json");
+    let on: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let mut off = on.clone();
+    off["resources"]["solo"]["disabled"] = json!(true);
+    let again = |factory: &mut Factory, pool: &Value| {
+        fs::write(&path, pool.to_string()).unwrap();
+        let mut server = factory.server.take().unwrap();
+        drop(server.stdin.take());
+        server.wait().unwrap();
+        factory.serve(&["--start"]);
+    };
+    again(&mut factory, &off);
+    factory.json(&["queue", "add", "m.json", "--id", "one"]);
+    let (status, said) = start(&factory);
+    let why = said["error"].as_str().unwrap();
+    assert_eq!(status, 409, "{said}");
+    assert!(
+        why.starts_with("Nobody can take the job that waits: "),
+        "{why}"
+    );
+    factory.json(&["queue", "add", "m.json", "--id", "two"]);
+    let why = start(&factory).1["error"].clone();
+    let why = why.as_str().unwrap();
+    assert!(
+        why.starts_with("Nobody can take any of the 2 jobs that wait: "),
+        "{why}"
+    );
+
+    again(&mut factory, &on);
+    // Work that is over in a moment was started all the same.
+    assert_eq!(start(&factory), (200, json!({"started":true})));
+    factory.until("done", || {
+        let jobs = listed(&factory, &token);
+        !jobs.is_empty() && jobs.iter().all(|(_, status)| status == "verified")
+    });
 }
 
 #[test]
@@ -1188,6 +1375,8 @@ fn a_phone_starts_nothing_from_a_pool_that_changed_since_it_was_reviewed() {
     let pause = json!({"action":"pause","id":null});
     assert_eq!(factory.post("/api/queue", &token, pause).0, 200);
     fs::write(&path, reviewed).unwrap();
+    let resume = json!({"action":"resume","id":null});
+    assert_eq!(factory.post("/api/queue", &token, resume).0, 200);
     assert_eq!(start().0, 200);
 }
 
@@ -1243,6 +1432,10 @@ fn a_server_that_starts_before_the_yes_in_the_app_acts_only_after_it() {
     .concat();
     let yes = json!({"workspace":{"token":format!("{:x}", Sha256::digest(version)),"access":{"trusted":true}}});
     fs::write(factory.root().join("allowed.json"), yes.to_string()).unwrap();
+    let (status, said) = start();
+    let nothing = "Nothing waits for an agent. Add a job on your computer";
+    assert_eq!((status, &said["error"]), (409, &json!(nothing)));
+    factory.json(&["queue", "add", "m.json", "--id", "job"]);
     let (status, said) = start();
     assert_eq!(status, 200, "{said}");
 }
@@ -1868,7 +2061,7 @@ fn a_chat_hears_of_a_job_that_stopped_again_after_somebody_let_it_go_on() {
             thread::sleep(Duration::from_millis(3000));
             news().len() >= times
         });
-        let said = "Work has stopped. 0 verified changes, 1 need a look";
+        let said = "Work has stopped. 0 verified jobs, 1 need a look";
         assert_eq!(news()[times - 1], said);
     }
     // A shift that is over before anybody saw it at work is told as well.
@@ -1879,7 +2072,7 @@ fn a_chat_hears_of_a_job_that_stopped_again_after_somebody_let_it_go_on() {
     factory.json(&["queue", "add", "m.json", "--id", "short"]);
     factory.json(&["queue", "work"]);
     factory.until("news", || news().len() > before);
-    assert_eq!(news()[before], "Work has stopped. 1 verified change");
+    assert_eq!(news()[before], "Work has stopped. 1 verified job");
 }
 
 #[test]
@@ -1924,12 +2117,15 @@ fn a_chat_hears_what_was_done_when_the_pool_was_edited_meanwhile() {
     assert!(shift.wait().unwrap().success());
     factory.until("news", || chat.replies().len() > before);
     let news = &chat.replies()[before].1;
-    assert_eq!(news, "Work has stopped. 2 verified changes");
+    assert_eq!(news, "Work has stopped. 2 verified jobs");
     edit_pool(&factory);
     thread::sleep(Duration::from_secs(1));
-    assert_eq!(chat.ask("jobs"), "No jobs since your pool changed");
+    let jobs = chat.ask("jobs");
+    let mut jobs: Vec<_> = jobs.lines().collect();
+    jobs.sort_unstable();
+    assert_eq!(jobs, ["before: verified", "one: verified", "two: verified"]);
     let status = chat.ask("status");
-    assert!(status.ends_with("\n\n3 verified changes"), "{status}");
+    assert!(status.ends_with("\n\n3 verified jobs"), "{status}");
 }
 
 #[test]
@@ -2081,7 +2277,15 @@ fn a_linked_chat_steers_asks_and_hears_back_and_strangers_do_nothing() {
     assert!(!factory.root().join("goals").exists());
     assert!(chat.ask("pause").contains("Paused"));
     assert!(chat.ask("status").contains("is paused"));
-    assert_eq!(chat.ask("resume"), "Resumed");
+    assert_eq!(
+        chat.ask("run"),
+        "The queue is paused, so nothing starts. Send “resume” first"
+    );
+    assert_eq!(
+        chat.ask("resume"),
+        "Resumed. Nobody works now. Send “run” to start work"
+    );
+    assert!(chat.ask("stop").starts_with("Nothing is running."));
     assert!(chat.ask("cancel ../pool").len() < 300);
 
     // Written while this computer was off: it must not act now.
@@ -2138,7 +2342,7 @@ fn a_linked_chat_steers_asks_and_hears_back_and_strangers_do_nothing() {
     let news = &chat.replies()[before];
     assert_eq!(news.0, "c7");
     assert!(
-        news.1.contains("Work has stopped. 1 verified change"),
+        news.1.contains("Work has stopped. 1 verified job"),
         "{news:?}"
     );
 
@@ -2154,6 +2358,16 @@ fn a_linked_chat_steers_asks_and_hears_back_and_strangers_do_nothing() {
         .join(turn.as_str().unwrap());
     let asked = fs::read_to_string(turn.join("lead.json")).unwrap();
     assert!(asked.contains("the rest on GitHub now?"), "{asked}");
+    // What it offers has a number, and its words do the same.
+    offers(&factory, &["pause", "resume"]);
+    let answer = chat.ask("And now?");
+    let list = "1: Pause the queue\n2: Allow new jobs again\n\nSend a number to do that";
+    assert_eq!(answer, format!("Two jobs are ready.\n\n{list}"));
+    let left = "Done\n\n1: Allow new jobs again\n\nSend a number to do that";
+    assert_eq!(chat.ask("1"), left);
+    assert!(chat.ask("status").contains("is paused"));
+    assert_eq!(chat.ask("Allow new jobs again"), "Done");
+    assert!(!chat.ask("status").contains("is paused"));
 
     // The same id must not act twice, and the engine confirms what it stored.
     // Messages are handled in order, so the last answer comes after any other.

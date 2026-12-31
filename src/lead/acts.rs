@@ -82,7 +82,7 @@ fn can(what: &str) -> Option<&'static Can> {
 }
 
 /// One thing to do, as a model writes it.
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Step {
     #[serde(rename = "do")]
@@ -421,21 +421,24 @@ pub(super) struct May {
 }
 
 /// Do these steps, or offer them to a person. A turn that goes on after a crash does
-/// nothing twice, and one that read what others wrote does nothing by itself.
+/// nothing twice, and one that read what others wrote does nothing by itself. Nor does
+/// one with a step that nobody can read, because the others can depend on that.
 pub(super) fn take(
     (pool, state, path): (&Pool, &Path, &Path),
     turn: &str,
     by: Option<&str>,
-    steps: Vec<Step>,
+    steps: Vec<Option<Step>>,
     May { act, quoted, alone }: May,
 ) -> Result<()> {
     let known = rows(state);
+    let act = act && steps.iter().all(Option::is_some);
     for (n, step) in steps.into_iter().take(MOST).enumerate() {
         let id = format!("{turn}.{}", n + 1);
         if known.contains_key(&id) {
             continue;
         }
-        let step = step.plain();
+        let read = step.is_some();
+        let step = step.unwrap_or_default().plain();
         let mut row = Row {
             id,
             n: n + 1,
@@ -453,7 +456,10 @@ pub(super) fn take(
         };
         match row.step.command(pool, state) {
             Err(why) => {
-                row.failed = Some(why.to_string());
+                row.failed = Some(match read {
+                    true => why.to_string(),
+                    false => "Spool could not read this step".into(),
+                });
                 note(state, &mut row, State::Failed)?;
             }
             // An answer to the job that asked happens at once, even after reading

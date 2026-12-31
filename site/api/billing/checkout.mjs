@@ -11,6 +11,16 @@ function acceptsSeats(plan, seats) {
     : seats === 1
 }
 
+/** The customer at Stripe that an account buys everything with. It is there before the first purchase,
+ * because Stripe makes a new one for each checkout that names none. Two presses at once make one.
+ * `gone` is one that Stripe does not know any more. It is in the key, or Stripe would answer with it again. */
+async function customerOf(ctx, userId, gone) {
+  const { id } = await stripeForm(ctx.fetcher, ctx.env.STRIPE_SECRET_KEY, '/v1/customers', { metadata: { user_id: userId } },
+    { 'Idempotency-Key': 'customer-' + sha256(JSON.stringify([userId, gone])) })
+  if (typeof id !== 'string') throw new Error('stripe')
+  return ctx.store.keepCustomer(userId, id, gone)
+}
+
 export function handler(options = {}) {
   return async function POST(request) {
     const ctx = runtime(options)
@@ -26,9 +36,6 @@ export function handler(options = {}) {
     if (requestId !== undefined && (typeof requestId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(requestId))) {
       return fail('Invalid request', 400)
     }
-    const headers = requestId === undefined ? undefined
-      // A retry of one request reuses one Checkout session: the key names user and request, not what is bought.
-      : { 'Idempotency-Key': 'checkout-' + sha256(JSON.stringify([current.user.user_id, requestId])) }
     const pricing = pricingOf({ env: ctx.env, pricing: options.pricing, read: options.read })
     const planId = typeof body.value.plan === 'string' ? body.value.plan : ''
     const plan = pricing?.plans.find(item => item.id === planId)
@@ -54,20 +61,29 @@ export function handler(options = {}) {
         && (body.value.seats === undefined || acceptsSeats(item, seats))
       return json({ error: 'plan_factory_limit', limit, linked, suggestion: pricing.plans.find(fits)?.id ?? null }, 409)
     }
+    const { user_id } = current.user
+    const buyAs = customer => stripeForm(ctx.fetcher, ctx.env.STRIPE_SECRET_KEY, '/v1/checkout/sessions', {
+      mode: 'subscription',
+      success_url: origin + '/account?checkout=success',
+      cancel_url: origin + '/account?checkout=cancel',
+      client_reference_id: user_id,
+      customer,
+      // Or the name and the address that somebody types there are missing on their invoices.
+      customer_update: { name: 'auto', address: 'auto' },
+      line_items: [{
+        price, quantity: seats,
+        adjustable_quantity: plan.perSeat ? { enabled: true, minimum: plan.minSeats, maximum: mostSeats } : undefined,
+      }],
+      metadata: { user_id, plan_id: plan.id, interval },
+      subscription_data: { metadata: { user_id, plan_id: plan.id, interval } },
+      // A retry of one request reuses one Checkout session: the key names who asks and the request, not what is bought.
+    }, requestId === undefined ? undefined : { 'Idempotency-Key': 'checkout-' + sha256(JSON.stringify([user_id, requestId, customer])) })
     try {
-      const session = await stripeForm(ctx.fetcher, ctx.env.STRIPE_SECRET_KEY, '/v1/checkout/sessions', {
-        mode: 'subscription',
-        success_url: origin + '/account?checkout=success',
-        cancel_url: origin + '/account?checkout=cancel',
-        client_reference_id: current.user.user_id,
-        customer: entitlement.stripeCustomerId || undefined,
-        line_items: [{
-          price, quantity: seats,
-          adjustable_quantity: plan.perSeat ? { enabled: true, minimum: plan.minSeats, maximum: mostSeats } : undefined,
-        }],
-        metadata: { user_id: current.user.user_id, plan_id: plan.id, interval },
-        subscription_data: { metadata: { user_id: current.user.user_id, plan_id: plan.id, interval } },
-      }, headers)
+      const customer = entitlement.stripeCustomerId || await customerOf(ctx, user_id)
+      const session = await buyAs(customer).catch(async error => {
+        if (error.code !== 'customer_missing') throw error
+        return buyAs(await customerOf(ctx, user_id, customer))
+      })
       if (typeof session.url !== 'string' || !session.url.startsWith('https://checkout.stripe.com/')) {
         return fail('Checkout is unavailable', 503)
       }

@@ -25,6 +25,8 @@ pub struct Options {
     plan: bool,
 }
 
+const BUSY: &str = "jobs are landing on this branch already";
+
 /// A verified change, with its files named from the top of the repository.
 #[derive(Clone)]
 struct Job {
@@ -65,7 +67,7 @@ impl Queue<'_> {
 
 impl Job {
     fn load(queue: &Queue, entry: Entry) -> Result<Self> {
-        if let Some(whole) = entry.piece_of() {
+        if let Some(whole) = split::whole_of(queue, &entry) {
             bail!(
                 "it is one piece of {whole}, and only the checks of {whole} say whether it is right. Land {whole}"
             );
@@ -75,11 +77,16 @@ impl Job {
         let Snapshot { mission, root, .. } = queue.stored_snapshot(&entry)?;
         let root = find(&root)?;
         let prefix = transport::project_git(&root, &["rev-parse", "--show-prefix"], &[], None)?;
-        ensure!(
-            prefix.success,
-            "{} is not in a Git repository",
-            root.display()
-        );
+        if !prefix.success {
+            let kept: Option<PathBuf> = read(&queue.path(&entry.id).join("root.json")).ok();
+            if let Some(gone) = kept.filter(|kept| !kept.is_dir()) {
+                bail!(
+                    "{} is gone. If the project was moved, run this in its new folder and name the pool with `--pool`",
+                    gone.display()
+                );
+            }
+            bail!("{} is not in a Git repository", root.display());
+        }
         let prefix = String::from_utf8(prefix.stdout)?;
         let prefix = prefix.trim_end_matches('\n').to_owned();
         // Git makes only an empty folder of it in a worktree.
@@ -352,11 +359,13 @@ pub(super) fn run(queue: &Queue, pool: &Pool, opts: Options) -> Result<Value> {
     let dir = queue.state.join("land").join(&place[..16]);
     fs::create_dir_all(&dir)?;
     let dir = dir.canonicalize()?;
-    let _guard = lock(&dir.join("lock")).context("jobs are landing on this branch already")?;
+    let _guard = lock(&dir.join("lock")).context(BUSY)?;
+    // Git does not keep two factories apart, because neither is on the branch.
+    let place = first.home.join(format!("land-{}.lock", &place[..16]));
+    let _only = lock(&place).context(BUSY)?;
     let mut tree = Tree::open(dir.join("tree"), repo, &opts.branch, &base, false)?;
     tree.hosts = crate::fleet::checkers(pool);
     let answer = land(queue, pool, &tree, &base, &jobs, left_out);
-    // Git keeps you from a branch that another worktree has checked out.
     let dir = tree.dir.to_str().context("expected a UTF-8 path")?;
     let args = ["worktree", "remove", "--force", dir];
     transport::project_git(repo, &args, &[], None)?;
@@ -406,7 +415,10 @@ fn land(
     jobs: &[Job],
     mut left_out: Vec<Value>,
 ) -> Result<Value> {
+    let head = tree.head()?;
     let lost = tree.take(base)?;
+    // That moved the worktree alone.
+    tree.advance(&head, &tree.head()?)?;
     let gone = tree.left_out("HEAD")?;
     let known = landed(tree, "HEAD")?.into_iter();
     let mut known: BTreeMap<_, _> = known

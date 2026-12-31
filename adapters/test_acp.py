@@ -290,7 +290,7 @@ update("token_usage", model="model-3", usage="much")
             "an error": ('say(id=turn["id"], error=dict(code=-32603, message="PRIVATE"))', "the agent reported an error"),
             "gave up": ('say(id=turn["id"], result=dict(stopReason="refusal"))', "the agent did not finish"),
             "died": ("os._exit(1)", "the agent ended without an answer"),
-            "a broken line": ("print('PRIVATE', flush=True)", "worker failed or returned invalid data"),
+            "a broken line": ("os.write(1, b'{\"jsonrpc\": \"2.0\", \"PRIVATE'); os._exit(1)", "the agent ended without an answer"),
             "silent": ("talk = str", "the agent said nothing"),
             "no answer": ("time.sleep(60)", "worker deadline exceeded"),
         }
@@ -308,6 +308,24 @@ update("token_usage", model="model-3", usage="much")
                         socket.create_connection(("127.0.0.1", int((copy.kept / "port").read_text())), 5)
             jobs.append(({"ending": name}, one))
         together.cases(self, jobs)
+
+    def test_a_line_that_is_no_message_changes_nothing(self):
+        lines = {
+            "a notice": 'print("Loaded cached credentials.", flush=True)',
+            "nothing": 'print(flush=True)',
+            "a log in JSON": 'print(json.dumps(dict(level="warn", msg="retrying")), flush=True)',
+            "no object": 'print("[1]", flush=True)',
+            "not UTF-8": 'os.write(1, b"caf\\xe9\\n")',
+            # A piece of its answer without words is a message, and says nothing.
+            "no words": 'update("agent_message_chunk"); update("agent_message_chunk", content=None); talk(None)',
+        }
+
+        def one(copy, line):
+            copy.assertEqual(copy.work(FIX + line), (0, {"brief": "Fixed the sum.", "edits": {"sum.py": "a + b\n"}}))
+        together.cases(self, [({"line": name}, lambda copy, line=line: one(copy, line)) for name, line in lines.items()])
+        # An agent that says nothing else has given no answer.
+        code, reply = self.work('print("Loaded cached credentials.", flush=True)\nsys.exit()')
+        self.assertEqual((code, reply["stage"]), (68, "transport"))
 
     def test_an_agent_that_failed_can_still_save_its_sign_in(self):
         error = 'say(id=turn["id"], error=dict(code=-32603, message="x"))\n'

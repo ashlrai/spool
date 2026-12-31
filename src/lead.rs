@@ -222,16 +222,36 @@ struct Answer {
     action: String,
     /// What it wants to know first.
     #[serde(default)]
-    ask: Vec<String>,
+    ask: Option<Vec<String>>,
     /// What it does after that.
-    #[serde(default, rename = "do")]
-    steps: Vec<acts::Step>,
+    #[serde(default, rename = "do", deserialize_with = "each")]
+    steps: Vec<Option<acts::Step>>,
     /// What came of steps of earlier turns.
-    #[serde(default)]
-    came: Vec<acts::Seen>,
+    #[serde(default, deserialize_with = "each")]
+    came: Vec<Option<acts::Seen>>,
     /// Questions that only a person can decide, in the leader's own words.
-    #[serde(default)]
-    pass: Vec<Pass>,
+    #[serde(default, deserialize_with = "each")]
+    pass: Vec<Option<Pass>>,
+}
+
+/// One of these that has another form must not take the answer with it, which is paid.
+fn each<'de, D, T>(from: D) -> Result<Vec<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Said<T> {
+        Fits(T),
+        Odd(serde::de::IgnoredAny),
+    }
+    let all = Option::<Vec<Said<T>>>::deserialize(from)?.unwrap_or_default();
+    let one = |said| match said {
+        Said::Fits(one) => Some(one),
+        Said::Odd(_) => None,
+    };
+    Ok(all.into_iter().map(one).collect())
 }
 
 #[derive(Deserialize)]
@@ -258,17 +278,24 @@ impl Pass {
 }
 
 fn answer(bytes: &[u8]) -> Option<Answer> {
-    object::<Answer>(bytes)
-        .filter(|a| valid_text(&a.answer) && ACTIONS.contains(&a.action.as_str()))
-        .filter(|a| a.steps.iter().all(acts::Step::fits))
-        .filter(|a| a.came.iter().all(acts::Seen::fits))
-        .filter(|a| a.pass.iter().all(Pass::fits))
+    let mut said = object::<Answer>(bytes)
+        .filter(|a| valid_text(&a.answer) && ACTIONS.contains(&a.action.as_str()))?;
+    for step in &mut said.steps {
+        step.take_if(|step| !step.fits());
+    }
+    for seen in &mut said.came {
+        seen.take_if(|seen| !seen.fits());
+    }
+    for pass in &mut said.pass {
+        pass.take_if(|pass| !pass.fits());
+    }
+    Some(said)
 }
 
 /// What a leader asks the map instead of answering.
 pub(crate) fn asks(reply: &Reply) -> Option<Vec<String>> {
     let said: Answer = object(reply.edits.get("answer.json")?.as_bytes())?;
-    let mut ask = said.ask;
+    let mut ask = said.ask?;
     ask.truncate(QUESTIONS);
     let fits = |q: &String| q.len() <= 300 && !q.chars().any(char::is_control);
     (!ask.is_empty() && ask.iter().all(fits)).then_some(ask)
@@ -1201,6 +1228,16 @@ pub(crate) fn respond(pool: &Pool, state: &Path, job: Assignment) -> Result<Valu
     )
 }
 
+/// What a person says about one step of a turn, from wherever they are: do it, or take it back.
+pub(crate) fn step(
+    place: (&Pool, &Path, &Path),
+    turn: &str,
+    n: usize,
+    undo: bool,
+) -> Result<Value> {
+    acts::press(place, turn, n, undo)
+}
+
 pub fn run(pool: &Pool, state: &Path, path: &Path, opts: Options) -> Result<Value> {
     if let Some(n) = opts.step.or(opts.undo) {
         ensure!(
@@ -1607,7 +1644,13 @@ fn ask((pool, state, path): Place<'_>, open: Vec<(String, inbox::Question)>) -> 
         };
         acts::take((pool, state, path), &id, by, value.steps, may)?;
         let mut wrong = None;
-        for mut passed in value.pass {
+        for passed in value.pass {
+            let Some(mut passed) = passed else {
+                wrong.get_or_insert(anyhow::anyhow!(
+                    "Spool could not read a question that the leader passed on"
+                ));
+                continue;
+            };
             // An agent can name the job, which stands beside the ID.
             let mut of_job = open
                 .iter()
@@ -1852,7 +1895,8 @@ fn execute(place: Place<'_>, opts: Options, from: From<'_>) -> Result<Value> {
         result["steps"] = json!(acts::of(&acts::rows(state), id));
     }
     if snapshot.acts.is_some() && result["came"].is_array() {
-        let seen = serde_json::from_value(result["came"].take())?;
+        let seen: Vec<Option<_>> = serde_json::from_value(result["came"].take())?;
+        let seen = seen.into_iter().flatten().collect();
         acts::came(state, &snapshot.fleet[STEPS], seen, quotes)?;
     }
     let own = result.as_object_mut().context("leader receipt")?;

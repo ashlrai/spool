@@ -3,6 +3,7 @@
 
 use crate::storage::Folder;
 use anyhow::{Context, Result, ensure};
+use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{
@@ -182,6 +183,24 @@ pub(crate) fn object<T: serde::de::DeserializeOwned>(raw: &[u8]) -> Option<T> {
     serde_json::from_slice(raw).ok()
 }
 
+/// What another computer printed, from its answer on. A shell there can greet at every
+/// login, as in the images of a company. A line that begins with `{` is no greeting.
+pub(crate) fn after_greeting(mut said: Vec<u8>) -> Vec<u8> {
+    if !said.trim_ascii_start().starts_with(b"{")
+        && let Some(end) = said.windows(2).position(|two| two == b"\n{")
+    {
+        said.drain(..=end);
+    }
+    said
+}
+
+/// What else can hide the answer of another computer, for a person.
+pub(crate) fn hidden(host: &str) -> String {
+    format!(
+        "Text that {host} prints at login, from its ~/.bashrc or ~/.zshenv, can hide the answer."
+    )
+}
+
 pub struct Output {
     pub success: bool,
     pub code: Option<i32>,
@@ -327,9 +346,15 @@ pub fn worker(
         command.env("SPOOL_APPS", hands);
     }
     let here = r.computer() == Some(crate::fleet::LOCAL);
+    let answer = |mut out: Output| {
+        if r.host.is_some() {
+            out.stdout = after_greeting(out.stdout);
+        }
+        out
+    };
     let Some(mut ear) = ear else {
         let end = End { wish: None, here };
-        return watch(command, input, timeout_ms, limit, None, Some(end), None);
+        return watch(command, input, timeout_ms, limit, None, Some(end), None).map(answer);
     };
     let (told, tells) = {
         let _turn = turn();
@@ -370,7 +395,7 @@ pub fn worker(
     // Its last steps may still be in the pipe. A program it left behind can
     // hold the pipe open, so do not wait for long.
     let _ = all_read.recv_timeout(std::time::Duration::from_secs(1));
-    out
+    out.map(answer)
 }
 
 pub fn invoke(
@@ -763,6 +788,30 @@ pub(crate) fn run(
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     supervise(command, input, timeout_ms, limit, None)
+}
+
+/// Like `run`, with the start of what the program said beside its answer. There can be a key in it.
+pub(crate) fn heard(
+    mut command: Command,
+    input: &[u8],
+    timeout_ms: u64,
+    limit: usize,
+) -> Result<(Output, String)> {
+    let mut said = tempfile::tempfile()?;
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(said.try_clone()?);
+    let out = supervise(command, input, timeout_ms, limit, None)?;
+    let mut text = vec![];
+    said.rewind()?;
+    said.take(16 << 10).read_to_end(&mut text)?;
+    Ok((out, String::from_utf8_lossy(&text).into_owned()))
+}
+
+/// Whether it had no answer when its time was up.
+pub(crate) fn late(error: &anyhow::Error) -> bool {
+    error.to_string() == "command timed out"
 }
 
 /// An adapter that comes through its own input, before what belongs there. Windows takes 32 KB
