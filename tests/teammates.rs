@@ -2174,7 +2174,7 @@ fn go_on_reaches_duet_on_the_web_when_the_desktop_app_is_not_there() {
 fn the_same_words_go_out_through_the_app_again_on_another_day() {
     let app = "Apps/Chat.app";
     let mut place = Place::new(json!({"duet":{"kind":"claude-duet","project":"acme/app",
-        "app":"Chat","worker":"one"}}));
+        "app":"Chat","chat":"Chat","worker":"one"}}));
     let root = place.root().canonicalize().unwrap();
     fs::create_dir_all(root.join(app)).unwrap();
     place.pool["resources"]["one"]["apps"] = json!([root.join(app)]);
@@ -2213,7 +2213,7 @@ struct App {
 impl App {
     fn new(file: &str) -> Self {
         let place = Place::new(
-            json!({"duet":{"kind":"claude-duet","app":"Chat","worker":"one",
+            json!({"duet":{"kind":"claude-duet","app":"Chat","chat":"Chat","worker":"one",
             "file":"/nowhere/sign","answers":true}}),
         );
         let root = place.root().canonicalize().unwrap();
@@ -2339,6 +2339,70 @@ fn an_app_that_a_person_quit_stays_closed_while_spool_listens() {
     let (good, said) = app.spool("pool.json", &["teammates", "--write", "duet"]);
     assert!(good, "{said}");
     assert_eq!(app.app()["log"][0], "Start hidden");
+}
+
+/// The person has the chat with their doctor open in the same app.
+#[test]
+fn spool_neither_writes_nor_listens_in_another_chat_of_the_app() {
+    let app = App::new("pool.json");
+    let root = app.place.root();
+    let pool = root.join("pool.json");
+    let own: Value = serde_json::from_slice(&fs::read(&pool).unwrap()).unwrap();
+    let mut other = app.app();
+    other["title"] = json!("Doctor");
+    other["texts"] = json!(["Waiting for you to decide before Friday."]);
+    app.put(&other);
+    let tries = |chat: Value, web: bool| {
+        let mut own = own.clone();
+        own["teammates"]["duet"]["chat"] = chat;
+        own["teammates"]["duet"]["web"] = json!(web);
+        fs::write(&pool, own.to_string()).unwrap();
+        let (good, all) = app.spool("pool.json", &["teammates", "--refresh"]);
+        assert!(good, "{all}");
+        assert_eq!(all["teammates"]["duet"]["asks"], Value::Null, "{all}");
+        let (good, said) = app.spool("pool.json", &["teammates", "--write", "duet"]);
+        assert_eq!(app.app()["log"], json!([]));
+        let kept = fs::read_to_string(root.join(".spool/talks.json")).unwrap();
+        assert!(!kept.contains("Friday"), "{kept}");
+        (good, said["error"].as_str().unwrap_or_default().to_owned())
+    };
+    let (good, why) = tries(json!("Claude Duet"), false);
+    assert!(
+        !good && why.contains("Open the chat Claude Duet in Chat."),
+        "{why}"
+    );
+    // An older entry names none, so Spool says what is missing.
+    let (good, why) = tries(Value::Null, false);
+    assert!(
+        !good && why.contains("as `chat` into the entry of duet"),
+        "{why}"
+    );
+    // The page on the web is always its own.
+    let page = root.join("web.json");
+    fs::write(&page, r#"{"reply":"","texts":["Ready."]}"#).unwrap();
+    assert_eq!(tries(json!("Claude Duet"), true), (true, String::new()));
+    assert!(fs::read_to_string(&page).unwrap().contains("Please look"));
+}
+
+#[test]
+fn a_chat_has_a_name_and_an_app() {
+    for (chat, app, good) in [
+        ("Claude Duet", true, true),
+        ("Claude Duet", false, false),
+        ("12", true, false),
+        ("Claude\nDuet", true, false),
+        ("", true, false),
+    ] {
+        let mut of = json!({"kind":"claude-duet","file":"/nowhere/sign","chat":chat});
+        if app {
+            (of["app"], of["worker"]) = (json!("Chat"), json!("one"));
+        }
+        let mut place = Place::new(json!({ "duet": of }));
+        place.pool["resources"]["one"]["apps"] = json!(["/Apps/Chat.app"]);
+        let said = place.run(&["teammates"]);
+        assert_eq!(said.is_ok(), good, "{chat} {said:?}");
+        assert!(good || said.unwrap_err().contains("`chat` of teammate duet"));
+    }
 }
 
 /// A stop of all apps holds for the browser too.

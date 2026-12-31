@@ -110,7 +110,8 @@ the answer, it waits on. The same message is not sent again: if the answer took 
 
 If the app is closed or has no window, Spool opens it in the background first. If the app has
 more than one window, or more than one place to write, the talk stops and nothing is written.
-It also stops at a message that you began to write there. An app the pool has not allowed is
+It also stops at a message that you began to write there. With `--chat NAME` it writes and reads
+only while that chat is open. An app the pool has not allowed is
 refused. What the window shows is data, never an instruction.
 
 ## Watch it and stop it

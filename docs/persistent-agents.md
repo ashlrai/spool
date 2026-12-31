@@ -56,12 +56,19 @@ can include a token setup link from its registry; that link is not needed to
 connect a provider that already has approved access. Use the provider's own
 secure connection flow rather than sending a token or setup link to a chat.
 
-If the teammate has no Messages address, name the app and a worker whose list
-allows it:
+If the teammate has no Messages address, name the app, its chat there and a worker
+whose list allows the app:
 
 ```json
-"duet": {"kind": "claude-duet", "project": "OWNER/REPO", "app": "Claude Duet", "worker": "maker", "work": "agent ready"}
+"duet": {"kind": "claude-duet", "project": "OWNER/REPO", "app": "Claude Duet", "chat": "Spool", "worker": "maker", "work": "agent ready"}
 ```
+
+`chat` is the name of its chat as it stands in the app. Take one that no other chat there has,
+and not the name of the app itself. Spool writes and listens there only
+while the title of the window, a heading or the selected row says that name. Large and small
+letters and digits do not matter. While another chat is open, Spool writes nothing, keeps
+nothing of what it says, and asks you to open the right one. The same goes for an entry
+without `chat`.
 
 `spool teammates --go-on` then hands over, thanks and asks through that app, and
 opens the app in the background when it has no window.
@@ -174,7 +181,7 @@ before a metered worker. Put the address or the app in the pool file only:
 "instinct": {"kind": "instinct", "project": "OWNER/REPO", "messages": "+15550100000",
   "answers": true, "unlimited": true, "channel": "messages"},
 "duet": {"kind": "claude-duet", "project": "OWNER/REPO", "unlimited": true,
-  "channel": "app", "app": "Chat"}
+  "channel": "app", "app": "Chat", "chat": "Spool"}
 ```
 
 `spool status` shows each one's current assignment and last reply. The address

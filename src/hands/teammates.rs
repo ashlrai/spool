@@ -220,7 +220,7 @@ fn send_button(view: &super::View) -> Result<Option<String>> {
     }
 }
 
-fn one_window(view: &super::View) -> Result<()> {
+pub(super) fn one_window(view: &super::View) -> Result<()> {
     match view.windows() {
         1 => Ok(()),
         0 => bail!("This app has no window to talk in."),
@@ -247,14 +247,16 @@ fn ready(hands: &mut Hands, app: &str) -> Result<super::View> {
         hands.desk()?.start(&listed.path, listed.built, false)?;
         let end = Instant::now() + Duration::from_secs(super::START.as_secs());
         loop {
-            view = look(hands)?;
-            if view.windows() > 0 {
-                break;
+            let over = Instant::now() >= end;
+            match look(hands) {
+                Ok(new) if new.windows() > 0 || over => {
+                    view = new;
+                    break;
+                }
+                // Its chat can come a moment after the window.
+                Err(why) if over => return Err(why),
+                _ => sleep(TICK),
             }
-            if Instant::now() >= end {
-                break;
-            }
-            sleep(TICK);
         }
     }
     one_window(&view)?;
@@ -725,6 +727,64 @@ mod tests {
         assert_eq!(went(&room, "Chat"), Some(Some(true)));
         assert_eq!(went(&room, "Other"), None);
         assert_eq!(room.log().len(), 2);
+    }
+
+    /// A person has other chats in the same app.
+    #[test]
+    fn a_talk_with_a_named_chat_writes_and_reads_only_while_that_is_open() {
+        let mut room = Room::new(Room::chat());
+        room.hands.chat = Some(("Chat".into(), "Claude Duet".into()));
+        let title = |room: &Room, parts: Vec<Part>| {
+            let window = &mut room.app.0.lock().unwrap().windows[0];
+            window.kids.truncate(3);
+            window.kids.extend(parts);
+        };
+        let says = |text: &str| Part {
+            value: Some(text.into()),
+            ..part("StaticText", "", &[])
+        };
+        let row = |name: &str, last: &str, selected| Part {
+            selected,
+            selectable: true,
+            kids: vec![says(name), says(last)],
+            ..part("Row", "", &[])
+        };
+        for other in [
+            vec![part("Heading", "Family", &[]), says("Claude Duet")],
+            vec![
+                row("Claude Duet", "On it.", false),
+                row("Family", "Claude Duet", true),
+            ],
+            vec![row("Claude Duet, Ada", "On it.", true)],
+        ] {
+            title(&room, other);
+            let why = room.talk("Chat", "Hello.").unwrap_err().to_string();
+            assert_eq!(why, "Open the chat Claude Duet in Chat.");
+        }
+        assert_eq!(room.log(), [""; 0]);
+        assert!(!room.state.join(FILE).exists());
+
+        for (message, own) in [
+            ("One.", part("Heading", "claude duet (3)", &[])),
+            ("Two.", row("Claude Duet", "Ready.", true)),
+        ] {
+            title(&room, vec![own]);
+            assert_eq!(room.talk("Chat", message).unwrap()["reply"], "On it.");
+        }
+
+        // Its own message is out when the person goes to another chat.
+        room.app.0.lock().unwrap().reply = String::new();
+        room.talk("Chat", "Three.").unwrap_err();
+        title(
+            &room,
+            vec![part("Heading", "Doctor", &[]), says("Call me.")],
+        );
+        let why = room.talk("Chat", "Three.").unwrap_err().to_string();
+        assert_eq!(why, "Open the chat Claude Duet in Chat.");
+        let kept = fs::read_to_string(room.state.join(FILE)).unwrap();
+        assert!(!kept.contains("Call me"), "{kept}");
+        let went = went_out(&room.state, "duet", "Chat", "Three.");
+        assert_eq!(went, Some(Some(true)));
     }
 
     #[test]

@@ -151,6 +151,9 @@ enum Command {
         /// What to write. It is sent once.
         #[arg(allow_hyphen_values = true)]
         message: String,
+        /// The name of its chat as it stands there. Nothing is written while another one is open.
+        #[arg(long, value_name = "NAME", allow_hyphen_values = true)]
+        chat: Option<String>,
     },
 }
 
@@ -391,6 +394,9 @@ struct Hands {
     request: String,
     /// The request that came through a folder. Whoever waits for it has it locked.
     asker: Option<File>,
+    /// The app and the one chat of it that may be read and used. A person can open another one
+    /// at any time.
+    chat: Option<(String, String)>,
 }
 
 /// Text, and a picture when one was asked for.
@@ -446,6 +452,7 @@ impl Hands {
             client: None,
             request: String::new(),
             asker: None,
+            chat: None,
         })
     }
 
@@ -775,6 +782,11 @@ impl Hands {
 
     /// Read the app. A busy one gets some time to answer.
     fn look(&mut self, read: Read, longest: usize) -> Result<View> {
+        // The row of a chat can be the last one of a long list.
+        let read = match self.chat {
+            Some(_) if read == Read::Short => Read::Full,
+            _ => read,
+        };
         let end = Instant::now() + SLOW;
         let look = loop {
             self.running()?;
@@ -788,6 +800,10 @@ impl Hands {
         let mut view = View::new(look, longest);
         if read != Read::Short {
             view.again = Read::Full;
+        }
+        if let Some((app, chat)) = &self.chat {
+            let open = view.windows() == 0 || view.in_chat(chat);
+            ensure!(open, "Open the chat {chat} in {app}.");
         }
         Ok(view)
     }
@@ -1348,10 +1364,12 @@ pub fn run(options: Options, pool: &Path, state: &Path) -> Result<Value> {
                 teammate,
                 app,
                 message,
+                chat,
             },
             None,
         ) => {
             let mut hands = Hands::new(&options, pool, state)?;
+            hands.chat = chat.clone().map(|chat| (app.clone(), chat));
             teammates::talk(&mut hands, pool, state, teammate, app, message)
         }
         (Command::Stop(_), None) => {
@@ -1385,31 +1403,34 @@ fn for_worker(worker: &str) -> Options {
     }
 }
 
-/// Write to a teammate through its app, as `spool hands talk` does, also what it heard before.
+/// Write to a teammate in its chat, as `spool hands talk` does, also what it heard before.
 pub fn talk_to(
     pool: &Path,
     state: &Path,
     worker: &str,
     teammate: &str,
-    app: &str,
+    (app, chat): (&str, &str),
     message: &str,
 ) -> Result<Value> {
     let mut hands = Hands::new(&for_worker(worker), pool, state)?;
+    hands.chat = Some((app.into(), chat.into()));
     teammates::forget(state, teammate, app, message)?;
     teammates::talk(&mut hands, pool, state, teammate, app, message)
 }
 
 pub(crate) use teammates::went_out;
 
-/// What stands in the window of an app that runs, but for what somebody writes there. An app
-/// or a window that the person closed stays closed.
-pub fn read_app(pool: &Path, state: &Path, worker: &str, app: &str) -> Result<String> {
+/// What stands in this chat of an app that runs, but for what somebody writes there. An app
+/// or a window that the person closed stays closed, and what another chat says is not read.
+pub fn read_app(pool: &Path, state: &Path, worker: &str, app: &str, chat: &str) -> Result<String> {
     let mut hands = Hands::new(&for_worker(worker), pool, state)?;
+    hands.chat = Some((app.into(), chat.into()));
     let listed = hands.app(app)?;
     hands.running()?;
     let open = hands.desk()?.attach(&listed.path, listed.built)?;
     ensure!(open, "{} is not open", listed.name);
     let view = hands.look(Read::Full, 200)?;
-    ensure!(view.windows() > 0, "{} has no window", listed.name);
+    // Another window can show another chat.
+    teammates::one_window(&view)?;
     Ok(teammates::texts(&view).join("\n"))
 }

@@ -422,6 +422,8 @@ pub struct View {
     /// Which lines belong to one part of a window.
     parts: Vec<Range<usize>>,
     titles: Vec<String>,
+    /// What the rows that are selected are called, and the first text in each.
+    chosen: Vec<String>,
     /// The keys of the menus that are open.
     pub open: Vec<usize>,
     /// How to look again, to compare the same lists.
@@ -448,6 +450,7 @@ impl View {
                 .filter(|m| !m.foreign)
                 .map(|m| m.name.clone())
                 .collect(),
+            chosen: vec![],
             open: look.open().iter().map(|m| m.key).collect(),
             again: Read::Short,
             front: look.front,
@@ -543,6 +546,12 @@ impl View {
         // does not, because each text in it can be a choice of its own. Nor does
         // a field, because that text is what somebody typed.
         let mut told = vec![part.name.clone(), part.value.clone().unwrap_or_default()];
+        if part.role == "Row" && part.selected {
+            let mut inside = vec![];
+            Part::texts(&kids, &mut inside);
+            self.chosen.push(part.name.clone());
+            self.chosen.extend(inside.into_iter().next());
+        }
         let lists = part.lists();
         let holds = lists || part.takes_text() || matches!(part.role.as_str(), "Menu" | "TabGroup");
         if part.name.is_empty() && !holds && (part.role == "Row" || part.usable()) {
@@ -653,6 +662,22 @@ impl View {
             .iter()
             .filter(|l| l.depth == 0 && l.part.role == "Window")
             .count()
+    }
+
+    /// Whether a chat with this name is open: a heading, the title of a window or the row that is
+    /// selected says so. A count of what is new can stand beside the name.
+    pub fn in_chat(&self, name: &str) -> bool {
+        let bare = |text: &str| {
+            let text = text.replace(char::is_numeric, "").to_lowercase();
+            let words: Vec<_> = text.split_whitespace().collect();
+            let mark = |c: char| !c.is_alphanumeric();
+            words.join(" ").trim_matches(mark).to_owned()
+        };
+        let titles = self.lines.iter().map(|l| &l.part);
+        let titles = titles.filter(|p| matches!(p.role.as_str(), "Window" | "Heading"));
+        let mut titles = titles.map(|p| &p.name).chain(&self.chosen);
+        let name = bare(name);
+        !name.is_empty() && titles.any(|title| bare(title) == name)
     }
 
     /// The first window, and whether another process draws something in it or

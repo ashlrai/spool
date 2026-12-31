@@ -76,6 +76,14 @@ pub(super) fn check_feed(of: &Teammate, name: &str) -> Result<()> {
         );
     }
     ensure!(
+        of.chat.as_deref().is_none_or(|chat| {
+            // Digits do not count when Spool looks for it.
+            let named = chat.contains(char::is_alphabetic) && line(chat, 100) == chat;
+            named && of.app.is_some()
+        }),
+        "`chat` of teammate {name} is one line of at most 100 letters, and needs `app`"
+    );
+    ensure!(
         !of.answers || of.messages.is_some() || of.app.is_some() || of.web,
         "`answers` of teammate {name} needs `messages`, `app` or `web` too"
     );
@@ -553,6 +561,12 @@ fn send_app(
     text: &str,
 ) -> Result<Result<(), String>> {
     let app = of.app.as_deref().context("app")?;
+    let Some(chat) = of.chat.as_deref() else {
+        return Ok(Err(format!(
+            "Spool does not know which chat in {app} is the one with {name}. Write its name as \
+             `chat` into the entry of {name} in the pool file."
+        )));
+    };
     let worker = of
         .worker
         .as_deref()
@@ -571,8 +585,8 @@ fn send_app(
             "no worker may use {app}. Put it in the apps of one."
         )));
     };
-    let Err(error) = hands::talk_to(&hands::pool_file(state), state, worker, name, app, text)
-    else {
+    let pool = hands::pool_file(state);
+    let Err(error) = hands::talk_to(&pool, state, worker, name, (app, chat), text) else {
         return Ok(Ok(()));
     };
     match hands::went_out(state, name, app, text) {
@@ -892,8 +906,8 @@ fn hear_apps(pool: &Pool, state: &Path, heard: &mut Heard) -> Result<()> {
                         .then(|| worker.clone())
                 })
             });
-            match worker.and_then(|worker| {
-                hands::read_app(&hands::pool_file(state), state, &worker, app).ok()
+            match worker.zip(of.chat.as_deref()).and_then(|(worker, chat)| {
+                hands::read_app(&hands::pool_file(state), state, &worker, app, chat).ok()
             }) {
                 Some(text) => (text, "its app"),
                 None if of.web() => match web(state, "read", "") {
