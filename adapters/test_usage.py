@@ -514,7 +514,7 @@ print(json.dumps(%r))
             (2.5, True, [2.5]), (5.0, True, []), (5.5, False, [])
         ):
             seen.clear()
-            times = iter([100.0, 100.0 + elapsed, 100.0 + elapsed])
+            times = iter([100.0, 100.0, 100.0, 100.0 + elapsed, 100.0 + elapsed])
             with self.subTest(elapsed=elapsed), _DIRECT, patch.multiple(
                 usage,
                 WINDOWS=True,
@@ -545,7 +545,7 @@ print(json.dumps(%r))
             stop=Mock(),
             Timer=Mock(),
             agy_models=Mock(side_effect=ValueError),
-            time=Mock(monotonic=Mock(side_effect=[100.0, 102.5, 105.0])),
+            time=Mock(monotonic=Mock(side_effect=[100.0, 100.0, 100.0, 102.5, 105.0])),
         ), self.assertRaises(TimeoutError):
             usage.fetch("agy", 5)
 
@@ -577,6 +577,46 @@ print(json.dumps(%r))
             self.assertEqual(usage.fetch("agy", 30)[1], {})
         self.assertEqual(events, ["stop", "models"])
         self.assertEqual(stop.call_count, 1)
+
+    def test_ending_the_cli_group_does_not_count_toward_the_fetch_deadline(self):
+        # The CLI answered in time. Ending a helper it left behind can outlast the deadline.
+        for windows in (False, True):
+            now, armed, quiet, seen = [100.0], [0], [], []
+            timer = Mock()
+            child = Mock(
+                stdout=Mock(read=Mock(return_value=json.dumps(agy()).encode())),
+                wait=Mock(return_value=0),
+            )
+
+            def alarm(seconds):
+                left, armed[0] = armed[0], seconds
+                return left
+
+            def stop(_):
+                quiet.append(timer.cancel.called if windows else armed[0] == 0)
+                now[0] += 10
+
+            def models(*args):
+                seen.append((args[-1], armed[0]))
+                return {}
+
+            env = dict(HOME="home", PATH="path", SPOOL_MODELS="1", SYSTEMROOT="root")
+            installed = str(FILTER.resolve().with_name("agy.exe" if windows else "agy"))
+            with self.subTest(windows=windows), _DIRECT, patch.multiple(
+                usage,
+                WINDOWS=windows,
+                os=Mock(environ=env, path=usage.os.path),
+                shutil=Mock(which=Mock(return_value=installed)),
+                signal=Mock(alarm=alarm),
+                Timer=Mock(return_value=timer),
+                spawn=Mock(return_value=child),
+                stop=stop,
+                agy_models=models,
+                time=Mock(monotonic=lambda: now[0]),
+            ):
+                self.assertEqual(usage.fetch("agy", 5)[1], {})
+                self.assertEqual(quiet, [True])
+                self.assertEqual(seen, [(5.0, 0 if windows else 5)])
 
     def test_invalid_arguments_never_launch_a_command(self):
         home = self.fake_cli("codex", "raise SystemExit(2)")

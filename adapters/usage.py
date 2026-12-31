@@ -721,10 +721,19 @@ def fetch(provider, timeout, *, want_models=True):
             result, models = decode(child.stdout.read(MAX_BYTES + 1)), {}
             groups = require_agy_success(result)
             require(child.wait() == 0)
+            # The reading arrived, so the deadline does not run while the group ends.
+            if WINDOWS:
+                timer.cancel()
+            else:
+                left = signal.alarm(0)
+            began = time.monotonic()
             # A reaped CLI frees its process group's ID. End the group's helpers
             # now, before a model request gives that ID time to be another job's.
             stop(child)
             stopped = True
+            deadline += time.monotonic() - began
+            if not WINDOWS:
+                signal.alarm(left)
             if groups and want_models and os.environ.get("SPOOL_MODELS") == "1":
                 remaining = deadline - time.monotonic()
                 if remaining > 0:
