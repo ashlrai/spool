@@ -1273,6 +1273,36 @@ class WatchTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 watch.Mission(second, pins, {})
 
+    def test_verify_file_retargeted_after_containment_is_rejected(self):
+        nested = self.root / "nested"
+        (nested / "src").mkdir(parents=True)
+        (nested / "src" / "a b").write_text("ok")
+        guard = nested / "guard.py"
+        guard.write_text("ok")
+        mission = nested / "mission.json"
+        spec = json.loads(self.mission.read_text())
+        mission.write_text(json.dumps(dict(spec, verify_files=["guard_link.py"])))
+        link = nested / "guard_link.py"
+        link.symlink_to(guard)
+        outside = self.root / "outside.py"
+        outside.write_text("PRIVATE")
+        real_contained = watch.contained
+        swapped = False
+
+        def swap(parent, name, kind, cache):
+            nonlocal swapped
+            result = real_contained(parent, name, kind, cache)
+            if kind == "verify_file" and not swapped:
+                swapped = True
+                link.unlink()
+                link.symlink_to(outside)
+            return result
+
+        pins = watch.Pins()
+        with patch.object(watch, "contained", swap):
+            with self.assertRaises(ValueError):
+                watch.Mission(mission, pins, {})
+
     @unittest.skipUnless(os.name == "posix", "POSIX metadata timestamps")
     def test_idle_ticks_do_not_recheck_spool_executable(self):
         real_os = watch.os
