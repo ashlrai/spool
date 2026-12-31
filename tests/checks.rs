@@ -433,6 +433,55 @@ fn what_git_keeps_in_another_form_is_checked_as_it_lies_in_the_folder() {
 }
 
 #[test]
+fn a_commit_is_checked_with_what_git_lfs_has_for_it() {
+    // The name that Git LFS has for "a real picture".
+    let name = "175359bd0398bb9d16f917ccf0821d644ff97c836d6a7d5697dd4da46e136650";
+    let note = format!("version https://git-lfs.github.com/spec/v1\noid sha256:{name}\nsize 15\n");
+    let repo = Repo::new(
+        json!([{"id":"t","run":["grep","-q","real","a.png"],"needs":["a.png"]}]),
+        &[
+            (
+                ".gitattributes",
+                "*.png filter=lfs diff=lfs merge=lfs -text\n",
+            ),
+            ("a.png", &note),
+        ],
+    );
+    let head = ["--commit", "HEAD"];
+    let (ok, said) = repo.check(&head);
+    assert!(!ok && said["ran"] == 1, "{said}");
+    let place = format!(".git/lfs/objects/{}/{}/{name}", &name[..2], &name[2..4]);
+    let place = repo.root().join(place);
+    fs::create_dir_all(place.parent().unwrap()).unwrap();
+    fs::write(place, "a real picture\n").unwrap();
+    let (ok, said) = repo.check(&head);
+    assert!(ok && said["ran"] == 1, "{said}");
+    // The project keeps what Git has.
+    assert_eq!(repo.git(&["show", "HEAD:a.png"]), note);
+}
+
+#[test]
+#[cfg(unix)]
+fn a_check_imports_the_packages_of_the_copy_that_it_gets() {
+    let elsewhere = tempfile::tempdir().unwrap();
+    let old = elsewhere.path().join("own");
+    fs::create_dir(&old).unwrap();
+    fs::write(old.join("__init__.py"), "says = 'old'\n").unwrap();
+    // As after `pip install --editable` of another folder.
+    let site = format!("import sys; sys.path.append({:?}); ", elsewhere.path());
+    let test = site + "import own; assert own.says == 'new', own.__file__";
+    let repo = Repo::new(
+        json!([{"id":"t","run":["python3","-c",test],"needs":["**"]}]),
+        &[
+            ("pyproject.toml", "[project]\nname = \"own\"\n"),
+            ("src/own/__init__.py", "says = 'new'\n"),
+        ],
+    );
+    let (ok, said) = repo.check(&[]);
+    assert!(ok, "{said}");
+}
+
+#[test]
 fn agents_in_several_worktrees_can_begin_at_the_same_moment() {
     let repo = Repo::new(each(), FILES);
     let other = repo.0.path().join("other");

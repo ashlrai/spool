@@ -865,6 +865,8 @@ enum Look {
     Log(std::fs::File),
 }
 
+pub(crate) const ENDLESS: &str = "it printed more than 100 MB";
+
 impl Look {
     const MOST: u64 = 100_000_000;
 
@@ -873,7 +875,7 @@ impl Look {
             Self::Step(silence) => silence.check(elapsed, end),
             Self::Log(log) => {
                 let long = log.metadata().is_ok_and(|log| log.len() > Self::MOST);
-                ensure!(!long, "it printed more than 100 MB");
+                ensure!(!long, ENDLESS);
                 Ok(())
             }
         }

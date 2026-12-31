@@ -716,7 +716,7 @@ impl Source<'_> {
 
     /// The files of a commit, with what Git LFS has here for its notes in them. What it
     /// has not fetched stays a note, and most checks fail with one.
-    fn from_lfs(&mut self, files: Files) -> Result<Files> {
+    fn fetched_by_lfs(&mut self, files: Files) -> Result<Files> {
         let lists = files.iter().filter(|(path, _)| {
             let name = path.rsplit('/').next();
             name == Some(".gitattributes")
@@ -2526,7 +2526,7 @@ pub(crate) fn run_all(
     let mut files = source.files(&source.tree(commit)?)?;
     files = match commit {
         None => source.as_they_lie(files)?,
-        Some(_) => source.from_lfs(files)?,
+        Some(_) => source.fetched_by_lfs(files)?,
     };
     let own;
     let plan = match plan {

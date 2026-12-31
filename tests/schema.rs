@@ -411,7 +411,8 @@ fn rust_names_a_writable_entry_that_is_not_an_input_file() {
         String::from_utf8_lossy(&out.stdout)
     );
     assert!(
-        text.contains("writable names missing, which is not an input file"),
+        text.contains("writable names missing, which is not an input file")
+            && text.contains("For a new file, make an empty one first"),
         "{text}"
     );
 }
@@ -533,7 +534,8 @@ fn rust_names_a_missing_input_file() {
         String::from_utf8_lossy(&out.stdout)
     );
     assert!(
-        text.contains("cannot find ") && text.contains("missing_input"),
+        text.contains("for a new file, make an empty one first: cannot find ")
+            && text.contains("missing_input"),
         "{text}"
     );
 }

@@ -1057,10 +1057,8 @@ impl Round<'_> {
         let ok = said.is_none();
         *look &= ok || !known;
         if let Some(said) = said {
-            let failing = format!(
-                "The test command fails without a change: {}",
-                line(&said, 400)
-            );
+            let said = line(&crate::still::plain(&crate::show::plain(&said)), 400);
+            let failing = format!("The test command fails without a change: {said}");
             if track.failing.is_none() {
                 let id = &area.id;
                 eprintln!("area {id} waits, because its tests fail without a change: {said}");

@@ -19,13 +19,13 @@ It looks for what the project runs as a check already: in the workflows in
 `.github`, in the `Makefile` and in the scripts of `package.json`. Where none of
 these runs the tests of a Cargo project, a Go module, pytest or Python's own `unittest`,
 it adds the usual command. For Python that is pytest where its settings, a `conftest.py`,
-the requirements or a test ask for it. Where nothing at the top runs tests of Node, it
-looks at the `test` scripts of the packages below it. Then it tries each one:
+the requirements or a test ask for it. Where nothing at the top runs the tests of a language,
+it looks in the folders below, such as `backend` and `frontend`. Then it tries each one:
 
 1. It runs with every file, in a folder of its own. The disk notes which files it
    reads and which folders it lists.
-2. It runs again without the folders it never looked into, and without pictures
-   and prose if it read none. If it fails now, it gets every file.
+2. It runs again without the folders of other languages that it never looked into, and
+   without pictures and prose if it read none. If it fails now, it gets every file.
 3. What passes goes into `checks.json`. The result says what was left out and why.
 
 This takes a while, once. Each check runs at least twice, the first time one after
@@ -51,6 +51,8 @@ Read the result before you commit it. What was left out may only need your help:
 | It asks for Git | Start with `git init`, as in `["sh", "-c", "git init -q && git add -A && npm test"]` |
 | It fails here, or `npm ci` does | `end` has what it said. It gets no file that Git ignores and does not track, and only the variables that `env` names |
 | It passes without opening any of the code here | It may do nothing yet, or use an installed copy |
+| It ran no test here | Write a first test. Until then it only shows that the code compiles |
+| No check here reads its code | It names a folder. Add a command that tests what is in there |
 | Spool cannot tell that it only checks | If you can, add it yourself |
 | Only pytest finds this test | Add a command that runs it |
 | None of the commands here finds this test | The same, or put an `__init__.py` into its folder and each one above. For `unittest` a name begins with `test`, for pytest with `test_` |
@@ -111,8 +113,11 @@ has it. Spool never writes to the index of your project.
 
 What Git keeps in another form, as with Git LFS or git-crypt, a check gets as it lies in your
 folder, also [on another computer](#use-another-computer). With `--commit` it gets what Git
-has. The files of a submodule are not there, and Spool says so. Only its commit counts, so
-each check that could read them runs again with a new one.
+has, and what Git LFS has fetched for it. The files of a submodule are not there, and Spool
+says so. Only its commit counts, so each check that could read them runs again with a new one.
+
+A check runs in a copy of the project. If its Python packages are in `src`, the check imports
+those of the copy, also after `pip install --editable`, which names your own folder.
 
 **`needs` decides what it is worth.** With too many files, everything runs every
 time. With too few, it can be wrong: a command that looks for its own files, like

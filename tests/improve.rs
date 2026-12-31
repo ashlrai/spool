@@ -3367,9 +3367,11 @@ fn a_red_base_asks_no_writer() {
     let status = f.json(&["improve", "status"]);
     assert_eq!(
         status["areas"],
-        json!([{"id":"mean","failing":"The test command fails without a change."}]),
+        json!([{"id":"mean","failing":"The test command fails without a change: AssertionError"}]),
         "{status}"
     );
+    // It has looked, so nobody has to begin it.
+    assert_eq!(status.get("summary"), None, "{status}");
     fs::write(f.root().join("app/check.py"), TEST).unwrap();
     f.commit("The tests pass again");
     assert_eq!(f.pass()["open"][0]["area"], "mean");

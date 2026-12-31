@@ -873,7 +873,7 @@ impl<'a> Project<'a> {
                         .strip_prefix(*out)
                         .is_some_and(|rest| rest.starts_with('/'))
             };
-            if !aside(folder) && !out.iter().any(|out| above(&out)) {
+            if !aside(folder) && !out.iter().any(|out| above(out)) {
                 out.push(folder);
             }
         }

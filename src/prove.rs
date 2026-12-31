@@ -262,6 +262,32 @@ fn tests_alone(here: &Path, name: &str, original: &Path) -> Option<String> {
     inline::with_tests_of(name, &read(original)?, &read(here)?)
 }
 
+fn tests(command: &[String], dir: &Path, share: Option<usize>) -> Command {
+    let share = share.map(|n| ("SPOOL_CORES", n.to_string()));
+    let mut run = Command::new(&command[0]);
+    run.args(&command[1..])
+        .current_dir(dir)
+        .envs(share.or_else(cores::given))
+        .envs(transport::own_python(dir))
+        .envs(transport::lent());
+    run
+}
+
+/// Whether they pass in so many seconds, or nothing when their time was up.
+fn within(run: Command, seconds: u64, log: fs::File) -> Result<Option<bool>> {
+    match transport::run_check(run, seconds.saturating_mul(1000), log) {
+        Ok(success) => Ok(Some(success)),
+        Err(err)
+            if err
+                .chain()
+                .any(|cause| cause.to_string() == "command timed out") =>
+        {
+            Ok(None)
+        }
+        Err(err) => tagged("setup", Err(err)),
+    }
+}
+
 /// Whether the tests pass, or nothing when their time was up. `last` is how
 /// many seconds they took when they last passed. A test that hangs would hold
 /// its place until the job ends.
@@ -274,32 +300,13 @@ fn passes(
 ) -> Result<Option<bool>> {
     let limit = seconds.or(last.map(|last| 4 * last + SPARE));
     // Output could carry text from the change.
-    let mut run = Command::new(&command[0]);
-    run.args(&command[1..])
-        .current_dir(dir)
-        .envs(
-            share
-                .map(|n| ("SPOOL_CORES", n.to_string()))
-                .or_else(cores::given),
-        )
-        .envs(transport::own_python(dir))
-        .envs(transport::lent());
+    let mut run = tests(command, dir, share);
     // With --seconds the shared runner puts the test in a group of its own and
     // stops that group at the limit, including what a finished test left behind.
     if let Some(seconds) = seconds {
         let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
         let log = tagged("setup", fs::File::options().write(true).open(null))?;
-        return match transport::run_logged(run, seconds.saturating_mul(1000), log) {
-            Ok(success) => Ok(Some(success)),
-            Err(err)
-                if err
-                    .chain()
-                    .any(|cause| cause.to_string() == "command timed out") =>
-            {
-                Ok(None)
-            }
-            Err(err) => tagged("setup", Err(err)),
-        };
+        return within(run, seconds, log);
     }
     // Without --seconds the test stays in the group of whoever began the proof,
     // so a job that ends takes a hanging test with it. The first proof of a
@@ -873,41 +880,34 @@ pub(crate) fn on_base(
 ) -> Result<Option<String>> {
     // Do not wait for the cores door. The loop holds it while the computer is
     // full, and pick() still has to decide where the next job goes.
-    let seconds = Some((timeout_ms / 1000).clamp(1, 3600));
-    let passed = if twice {
-        tried(seconds, command, dir, None, None)?.0
-    } else {
-        passes(seconds, command, dir, None, None)?
+    let seconds = (timeout_ms / 1000).clamp(1, 3600);
+    let log = tempfile::NamedTempFile::new()?;
+    let once = || match within(tests(command, dir, None), seconds, log.reopen()?) {
+        Err(error) if format!("{error:#}").contains(transport::ENDLESS) => Ok(Some(false)),
+        said => said,
     };
-    Ok(match passed {
-        Some(true) => None,
-        Some(false) => Some(last_words(command, dir, timeout_ms)),
-        None => Some("Its time was up.".into()),
-    })
-}
-
-/// The last line of a command that fails on files of the project. A receipt never has it.
-fn last_words(command: &[String], dir: &Path, timeout_ms: u64) -> String {
-    let run = || {
-        let mut run = Command::new(&command[0]);
-        run.args(&command[1..]).current_dir(dir);
-        run.envs(transport::own_python(dir)).envs(transport::lent());
-        let log = tempfile::NamedTempFile::new()?;
-        transport::run_logged(run, timeout_ms.clamp(1000, 60_000), log.reopen()?)?;
-        checks::last_line(log.path())
-    };
-    // What cannot start says so itself.
-    let said = run().unwrap_or_else(|error| format!("{error:#}"));
-    let said = crate::still::plain(&crate::show::line(&said));
+    let mut passed = once()?;
+    if twice && passed == Some(false) {
+        log.as_file().set_len(0)?;
+        passed = once()?;
+    }
+    if passed == Some(true) {
+        return Ok(None);
+    }
+    // These are files of the project. A receipt never has what their tests say.
+    let said = checks::last_line(log.path())?;
     let lacks = |name: &str| dir.join("package.json").is_file() && !dir.join(name).exists();
     let installs = |word: &String| word.contains("install") || word.contains(" ci");
-    if lacks("node_modules") && !command.iter().any(installs) {
-        return format!(
+    Ok(Some(if passed.is_none() {
+        "its time was up".into()
+    } else if lacks("node_modules") && !command.iter().any(installs) {
+        format!(
             "{said}. No packages are installed there. Let the command do it first, as in \
              sh -c \"npm ci && npm test\""
-        );
-    }
-    said
+        )
+    } else {
+        said
+    }))
 }
 
 pub fn run(opts: &Options) -> Result<Value> {
@@ -932,6 +932,28 @@ pub fn run(opts: &Options) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(unix)]
+    fn a_base_that_fails_says_with_which_words() {
+        let dir = tempfile::tempdir().unwrap();
+        let on = |script: &str| {
+            let command = ["sh", "-c", script].map(str::to_owned);
+            on_base(&command, dir.path(), 20_000, true).unwrap()
+        };
+        assert_eq!(on("echo fine"), None);
+        let said = on("echo begin; echo 'jest: not found' >&2; echo; exit 1").unwrap();
+        assert_eq!(said, "jest: not found");
+        // Only the second try counts.
+        assert_eq!(on("test -e again || { touch again; exit 1; }"), None);
+
+        // A copy of a project of Node has no packages.
+        fs::write(dir.path().join("package.json"), "{}").unwrap();
+        let said = on("echo 'jest: not found'; exit 1").unwrap();
+        assert!(said.starts_with("jest: not found. ") && said.contains("npm ci && npm test"));
+        let said = on("npm() { :; }; npm ci && echo 'one test failed'; exit 1").unwrap();
+        assert_eq!(said, "one test failed");
+    }
 
     #[test]
     fn comments_count_by_the_language_of_a_file() {
