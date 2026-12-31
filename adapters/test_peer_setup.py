@@ -1105,6 +1105,28 @@ class PeerSetupTests(unittest.TestCase):
             self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
         self.assertEqual(stale.read_bytes(), b"outside")
 
+    def test_a_stale_backup_replaced_after_the_prune_stat_survives(self):
+        self.prior()
+        stale = self.folder / f".worker-{'0' * 64}.bak"
+        stale.write_bytes(b"stale")
+        original = os.stat
+        replaced = False
+
+        def race(path, *args, **kwargs):
+            nonlocal replaced
+            info = original(path, *args, **kwargs)
+            if path == stale.name and not replaced:
+                replaced = True
+                stale.unlink()
+                stale.write_bytes(b"outside")
+            return info
+
+        with patch.object(os, "stat", race):
+            self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        self.assertTrue(replaced)
+        self.assertEqual(stale.read_bytes(), b"outside")
+        self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup, stale})
+
     def test_unremovable_old_backup_does_not_fail_a_completed_upgrade(self):
         self.prior()
         old_backup = self.folder / f".worker-{'0' * 64}.bak"
@@ -1112,7 +1134,7 @@ class PeerSetupTests(unittest.TestCase):
         original = os.unlink
 
         def denied(path, *, dir_fd=None):
-            if path == old_backup.name:
+            if path == old_backup.name or path.startswith(".worker-prune-"):
                 raise PermissionError(path)
             original(path, dir_fd=dir_fd)
 

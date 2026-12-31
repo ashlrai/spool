@@ -379,10 +379,17 @@ def setup(worker_sha256, expected, payload_hex):
 
         def prune():
             for name, seen, ctime in outdated:
-                with suppress(OSError):
+                with suppress(OSError, Changed, Unsafe):
                     current = os.stat(name, dir_fd=folder, follow_symlinks=False)
                     if stamp(current) == seen and current.st_ctime_ns == ctime:
-                        os.unlink(name, dir_fd=folder)
+                        aside = ".worker-prune-" + secrets.token_hex(16)
+                        move(folder, name, aside, False)
+                        with suppress(OSError):
+                            current = os.stat(aside, dir_fd=folder, follow_symlinks=False)
+                            if stamp(current) == seen:
+                                os.unlink(aside, dir_fd=folder)
+                                continue
+                        move(folder, aside, name, False)
         if not previous:
             # A crash must not lose a new folder, even one left by an earlier attempt.
             os.fsync(root)
