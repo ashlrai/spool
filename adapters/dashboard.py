@@ -233,48 +233,105 @@ def discard_output():
             os.close(copy)
 
 
-class InvalidCommand(ValueError):
+class DashboardError(ValueError):
+    def explain(self):
+        return self.message.format(str(self))
+
+
+class InvalidCommand(DashboardError):
     """The command can never succeed as written, whatever the page shows."""
 
+    def explain(self):
+        detail = "".join(
+            ch if ch.isprintable() else repr(ch)[1:-1] for ch in str(self)
+        ).rstrip(".")
+        if len(detail) > 256:
+            detail = detail[:253] + "..."
+        return (
+            f"The page was not read because the command is invalid: {detail}. "
+            "Run --help to list valid options."
+        )
 
-class ReaderUnavailable(ValueError):
+
+class ReaderUnavailable(DashboardError):
     """The page reader beside this file is missing or damaged."""
+    message = (
+        "The page was not read because visible.py could not be loaded. "
+        "Restore it beside dashboard.py."
+    )
 
 
-class CaptureFailed(ValueError):
+class CaptureFailed(DashboardError):
     """The page reader raised an error before returning any readings."""
+    message = (
+        "The page reader raised an error before returning readings. "
+        "Check the browser connection and the focused page, then run again."
+    )
 
 
-class ReadingsMalformed(ValueError):
+class ReadingsMalformed(DashboardError):
     """The page reader returned rows outside the provider's format."""
+    message = (
+        "The page was read, but its rows do not match the provider's format. "
+        "Check the focused page, account, grant and displayed time zone."
+    )
 
 
-class MeterMissing(ValueError):
+class MeterMissing(DashboardError):
     """A mapped meter label does not appear on the focused page."""
+    message = (
+        "The page was read, but no meter labeled {0!r} is visible. "
+        "Focus the provider's usage page or correct the LABEL in --map."
+    )
 
 
-class DuplicateMeter(ValueError):
+class DuplicateMeter(DashboardError):
     """A mapped meter label appears more than once on the focused page."""
+    message = (
+        "The page was read, but more than one meter labeled {0!r} is visible. "
+        "Narrow the focused page or choose a unique LABEL in --map."
+    )
 
 
-class TimeZoneMismatch(ValueError):
+class TimeZoneMismatch(DashboardError):
     """A displayed time zone suffix does not match the chosen IANA zone."""
+    message = (
+        "The page was read, but {0}. "
+        "Correct --timezone to match the page, then run again."
+    )
 
 
-class ResetDue(ValueError):
+class ResetDue(DashboardError):
     """A meter resets this minute, so its reading may be from either window."""
+    message = (
+        "The page was read, but a meter resets this minute. "
+        "Refresh the page after a minute and run again."
+    )
 
 
-class GrantMissing(ValueError):
+class GrantMissing(DashboardError):
     """The grant table was read, but no API grant matches --grant."""
+    message = (
+        "The grant table was read, but no API grant named {0!r} is visible. "
+        "Select the right account or correct --grant."
+    )
 
 
-class NoEligibleGrant(ValueError):
+class NoEligibleGrant(DashboardError):
     """A scoped table was read, but it supplies no positive, current grant."""
+    message = (
+        "The grant table was read, but every matching grant is spent, inactive or expired. "
+        "Select an account or grant with available credit, then run again."
+    )
 
 
-class ObservationUnwritten(ValueError):
+class ObservationUnwritten(DashboardError):
     """The completed observation could not be written to standard output."""
+    message = (
+        "The page was read, but the completed observation "
+        "could not be written to standard output. "
+        "Check the output destination or pipe, then run again."
+    )
 
 
 def grants(source, rows, zone, now, grant, *, evidence=None):
@@ -547,69 +604,8 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except InvalidCommand as error:
-        detail = "".join(
-            ch if ch.isprintable() else repr(ch)[1:-1] for ch in str(error)
-        ).rstrip(".")
-        if len(detail) > 256:
-            detail = detail[:253] + "..."
-        sys.exit(
-            f"No observation. The page was not read because the command is invalid: {detail}. "
-            "Run --help to list valid options."
-        )
-    except ReaderUnavailable:
-        sys.exit(
-            "No observation. The page was not read because visible.py could not be loaded. "
-            "Restore it beside dashboard.py."
-        )
-    except CaptureFailed:
-        sys.exit(
-            "No observation. The page reader raised an error before returning readings. "
-            "Check the browser connection and the focused page, then run again."
-        )
-    except ReadingsMalformed:
-        sys.exit(
-            "No observation. The page was read, but its rows do not match the provider's format. "
-            "Check the focused page, account, grant and displayed time zone."
-        )
-    except MeterMissing as error:
-        sys.exit(
-            f"No observation. The page was read, but no meter labeled "
-            f"{str(error)!r} is visible. Focus the provider's usage page or correct "
-            "the LABEL in --map."
-        )
-    except DuplicateMeter as error:
-        sys.exit(
-            f"No observation. The page was read, but more than one meter labeled "
-            f"{str(error)!r} is visible. Narrow the focused page or choose a unique "
-            "LABEL in --map."
-        )
-    except ResetDue:
-        sys.exit(
-            "No observation. The page was read, but a meter resets this minute. "
-            "Refresh the page after a minute and run again."
-        )
-    except GrantMissing as error:
-        sys.exit(
-            f"No observation. The grant table was read, but no API grant named "
-            f"{str(error)!r} is visible. Select the right account or correct --grant."
-        )
-    except NoEligibleGrant:
-        sys.exit(
-            "No observation. The grant table was read, but every matching grant is spent, inactive or expired. "
-            "Select an account or grant with available credit, then run again."
-        )
-    except ObservationUnwritten:
-        sys.exit(
-            "No observation. The page was read, but the completed observation "
-            "could not be written to standard output. "
-            "Check the output destination or pipe, then run again."
-        )
-    except TimeZoneMismatch as error:
-        sys.exit(
-            f"No observation. The page was read, but {error}. "
-            "Correct --timezone to match the page, then run again."
-        )
+    except DashboardError as error:
+        sys.exit(f"No observation. {error.explain()}")
     except Exception:
         sys.exit(
             "No observation. Check the focused page, account, grant and displayed time zone."
