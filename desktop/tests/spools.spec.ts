@@ -155,6 +155,19 @@ test('each allowance says when it starts over and whether it lasts until then',a
   await expect(said('83% left')).toHaveText(/CreditsEnds in 12d 0h$/)
 })
 
+test('a limit that nobody began has no reset yet, however soon the end that stands in for it is',async({page})=>{
+  const {rack,errors}=await usage(page,'light',row=>{
+    const near=(old:boolean)=>{const r=row(10000,0,old?'stale observation':null),at=r.observed_at!-(old?3*3600:0);return {...r,observed_at:at,reset_at:at+300,valid_until:at+300}}
+    return {windows:{'claude-short':{...near(false),unbegun:true},'google-short':{...near(true),unbegun:true},'codex-primary':near(false)}}
+  })
+  const said=(thread:string)=>rack.locator(`.shelf[data-thread=${thread}]>ul>li`)
+  await expect(said('claude')).toHaveText(/5 hoursHas not started\. Its time begins with the first request$/)
+  await expect(said('google')).toHaveText(/5 hoursIts time begins with the first requestRead 3h 0m ago$/)
+  // An older engine does not tell.
+  await expect(said('codex')).toHaveText(/Resets in 4m$/)
+  expect(errors).toEqual([])
+})
+
 test('an old reading keeps its place, pale and with its age, and foresees nothing',async({page})=>{
   const {rack,errors}=await usage(page,'light',row=>{
     const old=(bps:number,hours:number,error:string|null)=>{const r=row(bps,hours,error);return {...r,observed_at:r.observed_at!-3*3600,valid_until:r.observed_at!-2*3600}}

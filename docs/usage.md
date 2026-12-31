@@ -56,6 +56,11 @@ A window without a fresh reading gives no work. Readings count for five minutes 
 never past the moment the limit starts over. A shift with `--all-in` or `--refresh`
 reads what it needs before it starts an agent.
 
+The time of some limits begins with the first request, such as the five hours of Claude.
+Until then such a limit has no reset, and Spool says that it has not started, also in the
+app, on a phone and in a chat. With `--json` its window has `"unbegun": true`, and its
+`reset_at` only stands in.
+
 ## Where the numbers come from
 
 | Account | Source |

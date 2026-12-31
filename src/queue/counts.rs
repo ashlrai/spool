@@ -10,7 +10,8 @@ use std::{
     time::SystemTime,
 };
 
-/// Older ones are counted anew.
+/// Older ones are counted anew. An older Spool can run beside this one, and with two numbers
+/// each would count all jobs again after the other. So what it can read keeps its number.
 const VERSION: u8 = 2;
 /// So many jobs a phone lists at most.
 pub(crate) const LAST: usize = 60;
@@ -36,6 +37,10 @@ pub(super) struct Counts {
     last_finished: Option<u64>,
     /// When a job ended that somebody may have to look at, for a week.
     asking: Vec<(u64, String)>,
+    /// Whether those whose check passed already are among them. An older Spool leaves them
+    /// out and does not write this, so then a look at every job finds them.
+    #[serde(default)]
+    passing: bool,
     /// Their runs can know more than their receipts.
     abandoned: Vec<String>,
     /// The jobs that ended last, for a phone. They can be fewer than it lists, as after an
@@ -141,6 +146,7 @@ impl Counts {
             pools: Map::new(),
             last_finished: None,
             asking: Vec::new(),
+            passing: true,
             abandoned: Vec::new(),
             last: BTreeSet::new(),
         }
@@ -239,7 +245,9 @@ impl Counts {
             .statuses
             .values()
             .try_fold(0usize, |a, b| a.checked_add(*b));
+        let passed = || self.statuses.contains_key("already_passing");
         self.version == VERSION
+            && (self.passing || !passed())
             && total.is_some_and(|n| n.min(show::LATEST) == self.latest.len())
             && self.statuses.keys().all(|s| {
                 serde_json::from_value::<Status>(Value::String(s.clone()))
@@ -260,8 +268,11 @@ impl Queue<'_> {
     }
 
     pub(super) fn read_counts(&self) -> Option<Counts> {
-        let counts: Counts = read(&self.counts_path()).ok()?;
-        (counts.jobs_changed == self.jobs_changed() && counts.valid()).then_some(counts)
+        let mut counts: Counts = read(&self.counts_path()).ok()?;
+        let fits = counts.jobs_changed == self.jobs_changed() && counts.valid();
+        // None is missing now, and the next one is counted here.
+        counts.passing = true;
+        fits.then_some(counts)
     }
 
     pub(super) fn save_counts(&self, mut counts: Counts) -> Result<()> {
@@ -527,6 +538,54 @@ mod tests {
             known += usize::from(counts.knows_last());
         }
         assert!((200..2000).contains(&known), "{known}");
+    }
+
+    #[test]
+    fn what_an_older_spool_counted_beside_this_one_lacks_no_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let q = Queue::new(dir.path());
+        fs::create_dir_all(q.active_dir()).unwrap();
+        fs::write(q.dir.join("edit.lock"), "").unwrap();
+        let ledger = Ledger::default();
+        let add = |id: &str, status: Status| {
+            let mut e = job(id, super::super::now());
+            e.status = status;
+            fs::create_dir_all(q.path(&e.id)).unwrap();
+            save(&q.receipt(&e.id), &e).unwrap();
+        };
+        // It writes the same number, without this field and without the jobs it does not know.
+        let older = || {
+            let path = q.counts_path();
+            let mut file: Value = read(&path).unwrap();
+            assert_eq!(file["version"], 2);
+            file.as_object_mut().unwrap().remove("passing");
+            let asking = file["asking"].as_array_mut().unwrap();
+            asking.retain(|row| row[1] != "passes");
+            fs::write(path, file.to_string()).unwrap();
+        };
+        let asks = || {
+            let known = q.known(&ledger, Some(u64::MAX), false).unwrap();
+            let mut ids: Vec<_> = known.entries.into_iter().map(|e| e.id).collect();
+            ids.sort();
+            ids
+        };
+        add("done", Status::Verified);
+        add("fails", Status::Failed);
+        // The first look counts all of them.
+        assert_eq!(asks(), ["done", "fails"]);
+        assert_eq!(asks(), ["fails"]);
+        // Without such a job nothing is missing, and nobody looks at all of them again.
+        older();
+        assert_eq!(asks(), ["fails"]);
+        add("passes", Status::AlreadyPassing);
+        q.invalidate_counts().unwrap();
+        assert_eq!(asks(), ["done", "fails", "passes"]);
+        for _ in 0..2 {
+            older();
+            assert_eq!(asks(), ["done", "fails", "passes"]);
+            // One look repairs it.
+            assert_eq!(asks(), ["fails", "passes"]);
+        }
     }
 
     #[test]

@@ -124,6 +124,8 @@ export function until(at:number|null,now:number){return at==null?'—':at<=now?'
 export function readingValid(r:Reading,now:number){
   return !r.error&&!r.expired&&[r.valid_until,r.reset_at,r.expires_at].every(t=>t==null || t>now)
 }
+/** When it starts over or ends. One that nobody began has no end yet, whatever its reading names. */
+export const endOf=(r:Reading)=>r.unbegun?null:r.reset_at??r.expires_at
 /** What was used when it was last read, however long ago. A credit that has ended says nothing. */
 export function lastUsed(r:Reading,now:number):number|null{
   if(r.expires_at!=null&&r.expires_at<=now)return null

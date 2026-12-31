@@ -762,8 +762,8 @@ const group = status => Object.keys(groups).find(name => groups[name].includes(s
 const tone = status => ({ verified: 'good', failed: 'bad', abandoned: 'bad', running: 'live', queued: 'live' })[status] ?? (group(status) === 'Finished' ? '' : 'warn')
 function drawJobs() {
   const stale = late() > LATE, listed = data.jobs.length
-  const scope = h('p.soft', { key: 'job-scope' }, (stale ? 'Last reading: showing ' : 'Showing ') + count(listed, 'listed job') + ' for this pool. The list holds at most 60 jobs. Queue totals on Home can include eligible work beyond this list.')
-  if (!listed) return [scope, h('p.empty', 'No jobs are listed for this pool.')]
+  const scope = h('p.soft', { key: 'job-scope' }, (stale ? 'Last reading: showing ' : 'Showing ') + count(listed, 'listed job') + ' for this factory. The list holds at most 60 jobs. Queue totals on Home can include eligible work beyond this list.')
+  if (!listed) return [scope, h('p.empty', 'No jobs are listed for this factory.')]
   return [scope, ...Object.keys(groups).map(title => {
     const jobs = data.jobs.filter(j => group(j.status) === title)
     return jobs.length > 0 && h('section', { key: title }, h('h2', title + ' ', h('span', jobs.length)), h('ol.panel.jobs', jobs.map(j => {
@@ -871,14 +871,16 @@ const percent = n => (n < 10 ? number(n) : Math.round(n)) + '%'
 function reading(id, w) {
   const at = now(), fresh = left(w), end = w.reset_at ?? w.expires_at, known = w.observed_remaining_bps, over = w.expires_at <= at
   const share = fresh ?? (known == null || over ? null : known / 100)
+  // The end that such a reading names only stands in. An older engine does not say so.
+  const idle = w.unbegun && 'Its time begins with the first request.'
   return {
     ...meter(id), share, old: fresh == null,
     value: over ? 'Ended' : share == null ? 'No reading yet' : percent(share), rest: share != null && ' left',
-    when: over ? ago(w.expires_at) : fresh == null ? w.observed_at && 'Read ' + ago(w.observed_at) : end == null ? 'No reset date' : (w.reset_at ? 'Resets in ' : 'Ends in ') + duration(end - at),
-    why: fresh != null || over ? '' : w.error === 'disabled by provider' ? 'Another limit of this plan is used up. This one waits for its reset.' :
+    when: over ? ago(w.expires_at) : fresh == null ? w.observed_at && 'Read ' + ago(w.observed_at) : idle ? 'Has not started' : end == null ? 'No reset date' : (w.reset_at ? 'Resets in ' : 'Ends in ') + duration(end - at),
+    why: over ? '' : fresh != null ? idle : w.error === 'disabled by provider' ? 'Another limit of this plan is used up. This one waits for its reset.' :
       w.error === 'collector unavailable' ? 'The last check failed.' :
       w.error && !/^(missing|stale) /.test(w.error) ? pretty(w.error) + '.' :
-      share != null ? end <= at && 'It has reset since.' :
+      share != null ? idle || end <= at && 'It has reset since.' :
       w.reads ? 'Spool reads it when agents work, or when you check usage on your computer.' : 'It needs a usage reader on your computer. None has reported yet.',
   }
 }

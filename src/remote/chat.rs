@@ -836,9 +836,16 @@ fn usage_text(state: &Value) -> String {
             // A credit that ends does not come back.
             let ends = time("reset_at").map_or("ends", |_| "resets");
             let end = time("reset_at").or(time("expires_at"));
-            let when = end.filter(|_| !stale).map_or(String::new(), |t| {
-                format!(", {ends} in {}", span(t.saturating_sub(at)))
-            });
+            // The end of one that nobody began only stands in.
+            let unbegun = w["unbegun"] == true;
+            let end = end.filter(|_| !unbegun);
+            let when = match end.filter(|_| !stale) {
+                Some(t) => format!(", {ends} in {}", span(t.saturating_sub(at))),
+                None if unbegun => {
+                    ", has not started. Its time begins with the first request".into()
+                }
+                None => String::new(),
+            };
             let text = match left {
                 Some(left) => format!("{id}: {left:.0}% left{when}"),
                 None => format!("{id}: no current reading"),
@@ -1534,6 +1541,23 @@ mod tests {
             usage_text(&state),
             "claude: 28% left, resets in 2h 0m\ntrial: 75% left, ends in 1d 2h\n\
              local: 75% left\nold: no current reading"
+        );
+    }
+
+    #[test]
+    fn a_limit_that_nobody_began_has_no_end_yet() {
+        let soon = now() + 7200;
+        let state = json!({"allowances":{
+            "a":{"kind":"observed", "observed_remaining_bps":10_000, "reset_at":soon - 7000, "unbegun":true},
+            "b":{"kind":"observed", "observed_remaining_bps":2800, "reset_at":soon + 30},
+            // Its last reading is old, and says nothing of now.
+            "c":{"kind":"observed", "observed_remaining_bps":10_000, "reset_at":1, "unbegun":true},
+        }});
+        assert_eq!(
+            usage_text(&state),
+            "b: 28% left, resets in 2h 0m\n\
+             a: 100% left, has not started. Its time begins with the first request\n\
+             c: no current reading"
         );
     }
 

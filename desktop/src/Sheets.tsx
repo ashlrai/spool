@@ -3,7 +3,7 @@ import { Check, ChevronRight, Clipboard, Copy, Download, FileDiff, GitFork, Laye
 import { Brand } from './brands'
 import { inventory, isCredit, kinds, linksOf, nodeStates, ownLimit, readAt, ties, why } from './inventory'
 import { numbered, placeOf, places } from './layout'
-import { absolute, allWork, assignmentWhy, count, currentJobs, duration, elapsed, formatNum, jobSays, jobsOf, jobTitle, lastUsed, meterName, modelName, otherCapabilities, outdated, percent, pretty, readingValid, recent, runName, running, shortId, staleQueue, targetLabel, targetReady, tones, until, views, waits, workerName, workerState } from './model'
+import { absolute, allWork, assignmentWhy, count, currentJobs, duration, elapsed, endOf, formatNum, jobSays, jobsOf, jobTitle, lastUsed, meterName, modelName, otherCapabilities, outdated, percent, pretty, readingValid, recent, runName, running, shortId, staleQueue, targetLabel, targetReady, tones, until, views, waits, workerName, workerState } from './model'
 import { hostIn, hostName, loginOf } from './names'
 import { ConnectSheet, CreditSheet } from './Connect'
 import { OfferSheet } from './Offers'
@@ -115,8 +115,8 @@ function AgentDetail({app,id,report}:{app:App;id:string;report?:TopologyReport|n
       {(w.uses?.words??w.model)&&<Detail label="Model"><span title={w.uses?.model??w.model??undefined}>{w.uses?.words??modelName(w.model!)}</span></Detail>}
       {offers.length>1&&<Detail label="Its account offers">{offers.slice(0,8).join(', ')}{offers.length>8&&' and '+(offers.length-8)+' more'}</Detail>}
       {w.windows.length>0&&<Detail label="Allowances"><span className="resourceNames">{w.windows.map(k=>{
-        const r=s.windows[k],used=r?lastUsed(r,app.now):null,end=r?.reset_at??r?.expires_at,old=used!==null&&!readingValid(r,app.now)
-        return <MeterName key={k} id={k} s={s}>{meterName(k)}{used===null?', no reading':', '+percent(100-used)+' left'+(old?', '+readAt(r,app.now).toLowerCase():'')+(end&&end>app.now?(isCredit(k,r)?', ends in ':', resets in ')+until(end,app.now):'')}</MeterName>})}</span></Detail>}
+        const r=s.windows[k],used=r?lastUsed(r,app.now):null,end=r&&endOf(r),old=used!==null&&!readingValid(r,app.now)
+        return <MeterName key={k} id={k} s={s}>{meterName(k)}{used===null?', no reading':', '+percent(100-used)+' left'+(old?', '+readAt(r,app.now).toLowerCase():'')+(r?.unbegun&&!old?', has not started':end&&end>app.now?(isCredit(k,r)?', ends in ':', resets in ')+until(end,app.now):'')}</MeterName>})}</span></Detail>}
       {own&&<Detail label="Your limit for Spool">{own.text} left</Detail>}
       {near.length>0&&<Detail label="Shares limits with"><WorkerNames ids={near}/></Detail>}
       {jobs.length>0&&<Detail label="Jobs">{formatNum(jobs.filter(j=>j.status==='verified').length)} verified of {formatNum(jobs.length)}</Detail>}
