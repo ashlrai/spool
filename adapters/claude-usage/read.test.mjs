@@ -415,6 +415,53 @@ test("a Windows shim on PATH says why Spool skipped it instead of blaming missin
   );
 });
 
+test("a non-executable claude file on PATH says to fix permissions instead of blaming PATH", (t) => {
+  if (process.platform === "win32") return;
+  const root = mkdtempSync(join(tmpdir(), "spool-chmod-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  copyFileSync(new URL("./read.mjs", import.meta.url), join(root, "read.mjs"));
+  const run = (pathEnv) => {
+    const env = { PATH: pathEnv, HOME: root, TMPDIR: root };
+    const end = spawnSync(process.execPath, [join(root, "read.mjs")], {
+      cwd: root, env, timeout: 5000, encoding: "utf8",
+    });
+    assert.equal(end.status, 1, end.stderr);
+    return JSON.parse(end.stdout);
+  };
+  const blocked = join(root, "claude");
+  writeFileSync(blocked, "", { mode: 0o600 });
+  const out = run(root);
+  assert.equal(out.version, 1);
+  assert.match(out.reason, /not executable/);
+  assert.match(out.reason, /chmod \+x/);
+  assert.ok(!out.reason.includes(root));
+  rmSync(blocked);
+
+  const target = join(root, "target");
+  writeFileSync(target, "", { mode: 0o600 });
+  symlinkSync(target, blocked);
+  assert.match(run(root).reason, /not executable/);
+  rmSync(blocked);
+  rmSync(target);
+
+  symlinkSync(join(root, "missing"), blocked);
+  assert.match(run(root).reason, /^Could not start claude\. Check that it is installed/);
+  rmSync(blocked);
+
+  mkdirSync(blocked);
+  assert.match(run(root).reason, /^Could not start claude\. Check that it is installed/);
+  rmSync(blocked, { recursive: true });
+
+  const runnable = join(root, "runnable");
+  mkdirSync(runnable);
+  writeFileSync(blocked, "", { mode: 0o600 });
+  writeFileSync(join(runnable, "claude"), "", { mode: 0o700 });
+  assert.match(
+    run([root, runnable].join(delimiter)).reason,
+    /in the folder of your pool: npm ci --prefix \.\/claude-usage /,
+  );
+});
+
 test("read quoted PATH folders on Windows", (t) => {
   const root = mkdtempSync(join(tmpdir(), "spool-win-quote-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));

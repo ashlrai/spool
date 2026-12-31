@@ -426,6 +426,17 @@ function windowsShim(directories) {
   return false;
 }
 
+function blockedBinary(directories) {
+  for (const dir of directories) {
+    try {
+      if (statSync(join(dir, "claude")).isFile()) return true;
+    } catch {
+      // Continue to the next directory.
+    }
+  }
+  return false;
+}
+
 async function main() {
   const args = process.argv.slice(2);
   const known = args.every((a) => a === "--dual" || a === "--fable");
@@ -465,6 +476,12 @@ async function main() {
         "Could not start claude because PATH has only a .cmd or .bat shim or a link to a " +
           "non-.exe file, which Spool will not run on Windows. Install native claude.exe for " +
           "Windows and put a full path to its folder in PATH.",
+      );
+    }
+    if (!windows && blockedBinary(directories)) {
+      throw told(
+        "Could not start claude because the file on PATH is not executable. Give it execute " +
+          "permission with chmod +x, or reinstall claude.",
       );
     }
     throw told(
