@@ -133,7 +133,7 @@ pub enum Action {
     },
     /// Look up exact npm, RubyGems, crates.io, PyPI or Go versions in OSV. No account or pool is needed.
     Advisories {
-        /// A lockfile of npm, pnpm, Bundler, Cargo, uv, Poetry or Pipenv, a requirements.txt, go.mod or go.sum. Sends names and versions to OSV.
+        /// A lockfile of npm, pnpm, Yarn, Bundler, Cargo, uv, Poetry or Pipenv, a requirements.txt, go.mod or go.sum. Sends names and versions to OSV.
         lockfile: PathBuf,
         /// Also report fixed versions listed in each advisory.
         #[arg(long)]
@@ -943,8 +943,14 @@ fn improve(pool: &Pool, state: &Path, id: &str, with: &Template) -> Result<Value
         with.test_file.join(" or "),
     );
     let job = format!("news-{id}");
-    let queued =
-        Queue::new(state).improve(&job, pool, &with.mission, &with.test_file, &note, None)?;
+    let queued = Queue::new(state).improve(
+        &job,
+        pool,
+        &with.mission,
+        (&with.test_file, false),
+        &note,
+        None,
+    )?;
     f.job = Some(job);
     save(&state.join("news.json"), &news)?;
     Ok(json!({"version":1,"status":"queued","job":queued}))
@@ -1024,7 +1030,18 @@ pub fn advisories(lockfile: &Path, fixes: bool) -> Result<Value> {
     };
     security_report(
         |child| {
-            child.envs(registries()).arg(flag).arg(lockfile);
+            // This reader starts no other program. With `PATH` it finds what Node.js has for everybody.
+            child
+                .envs(registries())
+                .envs(given(&[
+                    "HOME",
+                    "USERPROFILE",
+                    "APPDATA",
+                    "PROGRAMDATA",
+                    "PATH",
+                ]))
+                .envs(given(&PIP));
+            child.arg(flag).arg(lockfile);
         },
         60_000,
         4 * 1024 * 1024,
@@ -1035,7 +1052,7 @@ pub fn advisories(lockfile: &Path, fixes: bool) -> Result<Value> {
 pub fn repair(options: &Repair) -> Result<Value> {
     let ecosystem = options.ecosystem;
     if options.all {
-        return repair_batch(&options.project, ecosystem);
+        return repair_batch(&options.project, ecosystem, None);
     }
     let (Some(package), Some(advisory), Some(fixed)) =
         (&options.package, &options.advisory, &options.fixed)
@@ -1047,14 +1064,36 @@ pub fn repair(options: &Repair) -> Result<Value> {
         ecosystem,
         false,
         &[package, advisory, fixed],
+        None,
     )
 }
 
-pub(crate) fn repair_batch(project: &Path, ecosystem: RepairEcosystem) -> Result<Value> {
-    run_repair(project, ecosystem, true, &[])
+/// Whoever does this again and again passes on what had its turn before, the last one at the
+/// end, by the `cause` that the report gives it. The others come first then.
+pub(crate) fn repair_batch(
+    project: &Path,
+    ecosystem: RepairEcosystem,
+    tried: Option<&str>,
+) -> Result<Value> {
+    run_repair(project, ecosystem, true, &[], tried)
 }
 
-/// The settings of npm and pnpm that say where packages come from. No key is among them. The
+/// What tells pip where packages come from. A key can stand in it, so the adapter keeps it from
+/// the programs that it starts.
+const PIP: [&str; 5] = [
+    "PIP_INDEX_URL",
+    "PIP_EXTRA_INDEX_URL",
+    "PIP_FIND_LINKS",
+    "PIP_CONFIG_FILE",
+    "XDG_CONFIG_HOME",
+];
+
+fn given(keys: &'static [&str]) -> impl Iterator<Item = (&'static str, std::ffi::OsString)> {
+    keys.iter()
+        .filter_map(|key| std::env::var_os(key).map(|value| (*key, value)))
+}
+
+/// The settings of npm, pnpm and Yarn that say where packages come from. No key is among them. The
 /// names of packages from another registry than the public one must not reach OSV.
 fn registries() -> impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)> {
     std::env::vars_os().filter(|(key, _)| {
@@ -1064,7 +1103,13 @@ fn registries() -> impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)
             name.ends_with("registry") || ["userconfig", "globalconfig", "home"].contains(&name)
         };
         name.strip_prefix("npm_config_").is_some_and(own)
-            || ["xdg_config_home", "localappdata"].contains(&key.as_str())
+            || [
+                "xdg_config_home",
+                "localappdata",
+                "yarn_rc_filename",
+                "yarn_npm_registry_server",
+            ]
+            .contains(&key.as_str())
     })
 }
 
@@ -1073,6 +1118,7 @@ fn run_repair(
     ecosystem: RepairEcosystem,
     all: bool,
     pins: &[&str],
+    tried: Option<&str>,
 ) -> Result<Value> {
     let name = match ecosystem {
         RepairEcosystem::Npm => "npm",
@@ -1101,12 +1147,13 @@ fn run_repair(
     security_report(
         |child| {
             child.env("PATH", path).arg(flag).arg(project).args(pins);
+            if let Some(tried) = tried {
+                child.env("SPOOL_REPAIRS_TRIED", tried);
+            }
             if matches!(ecosystem, RepairEcosystem::Pypi) {
-                for key in ["HOME", "PYTHONUSERBASE"] {
-                    if let Some(value) = std::env::var_os(key) {
-                        child.env(key, value);
-                    }
-                }
+                child
+                    .envs(given(&["HOME", "PYTHONUSERBASE"]))
+                    .envs(given(&PIP));
             }
             if matches!(ecosystem, RepairEcosystem::Npm) {
                 child.envs(registries());

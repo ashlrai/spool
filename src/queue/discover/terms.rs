@@ -101,10 +101,15 @@ fn other(first: &Pool, now: &Pool) -> Result<Option<String>> {
     // A plan or a model of your own takes no money for a call.
     let paid = |id: &str| !matches!(&*now.groups[id].billing, "subscription" | "local");
     let known = |id: &str| first.resources.get(id).is_some_and(|r| !r.disabled);
+    // No job of the queue goes to a session in the cloud, unless an action names it.
+    let away = |id: &str, r: &Resource| {
+        let mut ways = now.actions.values();
+        crate::hosted::is(r) && !ways.any(|a| a.writer == id || a.readers.iter().any(|r| r == id))
+    };
     let mut new = now
         .resources
         .iter()
-        .filter(|(id, r)| !r.disabled && !known(id));
+        .filter(|(id, r)| !r.disabled && !known(id) && !away(id, r));
     let new = new.find(|(_, r)| !first.groups.contains_key(&r.group) && paid(&r.group));
     Ok(new.map(|(id, _)| format!("{id} is new and paid by the call")))
 }
@@ -220,5 +225,15 @@ mod tests {
             let said = other(&pool(&base), &pool(&new)).unwrap();
             assert_eq!(said.as_deref(), why, "{billing}");
         }
+        // The jobs of the queue never go to a session in the cloud by themselves.
+        let mut new = base.clone();
+        new["groups"]["new"] = plan("credit");
+        new["resources"]["three"] = worker("new");
+        new["resources"]["three"]["probe"] = json!(true);
+        new["resources"]["three"]["target"] = json!({"kind":"hosted_session","provider":"grok"});
+        assert_eq!(other(&pool(&base), &pool(&new)).unwrap(), None);
+        new["actions"]["three"] = json!({"writer":"three"});
+        let said = other(&pool(&base), &pool(&new)).unwrap();
+        assert_eq!(said.as_deref(), Some("three is new and paid by the call"));
     }
 }

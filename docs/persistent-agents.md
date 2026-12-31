@@ -120,8 +120,10 @@ it again. If you want Spool to read that, write `answers` into its entry:
 If a configured Messages read is blocked, [your inbox](inbox.md) reports the last blocked
 check. macOS access can depend on which app launches Spool: a successful Terminal check
 does not prove the desktop app can read Messages. Retry from the app you use, or choose
-**GitHub is enough**. Full Disk Access would let that app read all your files, not just
-Messages. It is not required for GitHub work; leave it off if you do not want that.
+**GitHub is enough**. Until then Spool does not ask that agent again and leaves its issue
+with it, because it may have answered. Full Disk Access would let that app read all your
+files, not just Messages. It is not required for GitHub work; leave it off if you do not
+want that.
 
 - Spool reads only your talk with that number or address, only what the other side wrote, and
   only since its first handoff or a confirmed message sent through `spool teammates --write`.

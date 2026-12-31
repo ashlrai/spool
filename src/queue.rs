@@ -1327,7 +1327,7 @@ impl Queue<'_> {
         let workspace = if self.has_job(id)? {
             None
         } else {
-            workspace::prepare(&submission)?
+            workspace::prepare(&submission, &snapshot.root)?
         };
         // A look adds nothing. The hash that it shows is for the same command again.
         if let Some(shown) = &workspace
@@ -1361,13 +1361,14 @@ impl Queue<'_> {
 
     /// An open-ended job from the operator's own mission. Its test command
     /// must pass with the change and fail on the new tests without it. With no
-    /// tests to extend, it must pass and leave less code than before.
+    /// tests to extend, it must pass and leave less code than before. If it is `failing`
+    /// already, the change needs no new test.
     pub(crate) fn improve(
         &self,
         id: &str,
         pool: &Pool,
         mission: &Path,
-        tests: &[String],
+        (tests, failing): (&[String], bool),
         note: &str,
         project: Option<([&Path; 3], Option<improve::Lot>, Option<u64>)>,
     ) -> Result<Value> {
@@ -1411,6 +1412,9 @@ impl Queue<'_> {
         } else if let Some(seconds) = project.as_ref().and_then(|(_, _, seconds)| *seconds) {
             verify.extend(["--parallel".into(), "--seconds".into(), seconds.to_string()]);
         }
+        if failing {
+            verify.push("--failing".into());
+        }
         verify.push("--".into());
         verify.append(&mut mission.verify);
         mission.verify = verify;
@@ -1427,10 +1431,10 @@ impl Queue<'_> {
         // Only the loop supplies optional history. A news job needs its whole note.
         mission.goal.push_str(note);
         // On the original files, prove always returns this hint before the first call.
-        let hint = if tests.is_empty() {
-            "not-shorter"
-        } else {
-            "no-new-test"
+        let hint = match (tests.is_empty(), failing) {
+            (true, _) => "not-shorter",
+            (_, true) => "tests-fail",
+            _ => "no-new-test",
         };
         let history = (project.is_some() && !note.is_empty()).then_some((note, hint));
         let parent = path.parent().context("missing parent")?;

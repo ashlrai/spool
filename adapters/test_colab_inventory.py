@@ -50,6 +50,43 @@ class ColabTests(unittest.TestCase):
         self.assertIsNone(requested["observed_accelerator"])
         self.assertEqual(requested["runtime_specs"], result["runtime_specs"])
 
+    def test_requested_cli_labels_are_case_insensitive(self):
+        for label, canonical in (
+            ("T4", "T4"), ("t4", "T4"), ("L4", "L4"), ("l4", "L4"),
+            ("G4", "G4"), ("g4", "G4"), ("A100", "A100"), ("a100", "A100"),
+            ("H100", "H100"), ("h100", "H100"),
+            ("V5E1", "V5E1"), ("v5e1", "V5E1"), ("v5E1", "V5E1"), ("V5e1", "V5E1"),
+            ("V6E1", "V6E1"), ("v6e1", "V6E1"), ("v6E1", "V6E1"), ("V6e1", "V6E1"),
+        ):
+            with self.subTest(label=label):
+                assigned = dict(GPU, accelerator="T4")
+                result = read(dict(REPORT, requested_accelerator=label, assigned_runtime_spec=assigned))
+                self.assertEqual(result["requested_accelerator"], canonical)
+                self.assertEqual(result["observed_accelerator"], "L4")
+                self.assertEqual(result["assigned_runtime_spec"], assigned)
+                self.assertEqual(result["runtime_specs"], [dict(GPU, eligible=True)])
+                for field in ("runtime_allocated", "runtime_available", "compute_unit_balance"):
+                    self.assertIsNone(result[field])
+                self.assertEqual(result["source"], "unverified_import")
+
+    def test_non_cli_labels_are_not_guessed(self):
+        for label in ("g4x", "a10O", "V100", " G4", "G4 ", "none", "V5E-1", "v5e2",
+                      "", [], {}, 1, True, "G４", "Ｇ4"):
+            with self.subTest(label=label), self.assertRaises(ValueError):
+                read(dict(REPORT, requested_accelerator=label))
+        # Preserve previously accepted REST labels and absent reports.
+        for label in ("NONE", "v5e-1", "v6e-1", None):
+            self.assertEqual(read(dict(REPORT, requested_accelerator=label))["requested_accelerator"], label)
+
+    def test_cli_case_does_not_relax_observations_or_spec_keys(self):
+        for label in ("g4", "a100", "v5e1"):
+            with self.subTest(label=label), self.assertRaises(ValueError):
+                read(dict(REPORT, observed_accelerator=label))
+        with self.assertRaises(ValueError):
+            read(dict(REPORT, assigned_runtime_spec=dict(GPU, accelerator="g4")))
+        with self.assertRaises(ValueError):
+            read({"runtimeSpecs": [{"key": dict(GPU, accelerator="g4"), "eligible": True}]})
+
     def test_saved_assignment_is_not_requested_eligible_or_measured_hardware(self):
         assigned = dict(GPU, accelerator="T4", shape="SHAPE_HIGHMEM")
         result = read(dict(REPORT, assigned_runtime_spec=assigned))
@@ -157,6 +194,9 @@ class ColabTests(unittest.TestCase):
             reply = run(raw)
             self.assertEqual(reply.returncode, 0, reply.stderr)
             self.assertEqual(json.loads(reply.stdout), read(REPORT))
+            requested = run(json.dumps(dict(REPORT, requested_accelerator="g4")).encode())
+            self.assertEqual(requested.returncode, 0, requested.stderr)
+            self.assertEqual(json.loads(requested.stdout)["requested_accelerator"], "G4")
             assigned = dict(REPORT, assigned_runtime_spec=dict(GPU, accelerator="T4"))
             projected = run(json.dumps(assigned).encode())
             self.assertEqual(projected.returncode, 0, projected.stderr)

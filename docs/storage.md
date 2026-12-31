@@ -83,7 +83,9 @@ that wait stay valid. `spool storage` reads it at once, and a shift when it star
 on the computer. For each it tells how much it takes on the disk, how much memory it held
 when it last ran, when it last worked and which name a server gives it. Below you read
 how many of them the pool uses, how much the others take and how to remove one. Spool
-never removes a model itself. In the app the list stands under what takes the space.
+never removes a model itself. In the app the list stands under what takes the space. In the
+resource pool, the row of this computer has the name of the model that it would use, and
+pointing at it shows what that takes.
 
 Only Ollama tells how much memory a model holds, and only Ollama and oMLX when one worked.
 A second folder of Ollama is found if `OLLAMA_MODELS` names it or a worker of the pool
@@ -98,6 +100,11 @@ and at once when less than 5 GiB is available. If that does not help, jobs wait
 for this computer with the reason `disk_full`. Running jobs finish, and other
 computers and cloud agents carry on. Work goes on by itself when 10 GiB is
 available.
+
+The folder of the factory and the temp folder of the computer that runs the shift can lie on
+disks of their own, or in memory. The fullest of these disks decides, and Spool names it.
+Those two count as full when less than a hundredth is left, or 512 MiB on a large one, and
+let go at twice that. Spool frees nothing there but its own work folders.
 
 `spool queue status` names the computer under **Storage**, with `cleaning` while
 Spool makes room and `full` when that did not help enough. There, in the app, on

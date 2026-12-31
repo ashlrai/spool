@@ -221,6 +221,7 @@ fn goal<'a>(mission: &'a Mission, last_time: &str, extra: Extra) -> Cow<'a, str>
 }
 
 const NO_PROPOSAL: &str = "The worker did not return a usable proposal.";
+const NO_EDITS: &str = "The proposal did not include any edits.";
 const CUT: &str = "The answer was cut off, because it was longer than --max-tokens allows.";
 const REFUSED: &str = "The model refused to answer.";
 
@@ -247,6 +248,8 @@ impl Outcome {
             | Self::QuotaPaused(..)
             | Self::Rejected("edit_rejected", _) => Some(true),
             Self::Rejected(_, Some(("stage", stage))) if stage == "signed_out" => Some(false),
+            // It read the files and changed none.
+            Self::Rejected(_, Some(("said", _))) => Some(true),
             _ => None,
         }
     }
@@ -255,6 +258,7 @@ impl Outcome {
     fn answered(&self) -> Option<bool> {
         match self {
             Self::Reply(..) | Self::Asked(_) | Self::Rejected("edit_rejected", _) => Some(true),
+            Self::Rejected(_, Some(("said", _))) => Some(true),
             // Somebody has to sign in, see `sign_ins`.
             Self::Rejected(..) if self.signed_in() == Some(false) => None,
             Self::Rejected("worker_stopped", _) | Self::Unknown(..) => Some(false),
@@ -1583,7 +1587,12 @@ impl Engine<'_> {
         } else if reply.edits.is_empty() {
             return match question {
                 Some((question, _)) => Ok(Outcome::Asked(question)),
-                None => unusable("The proposal did not include any edits."),
+                None if reply.brief.is_empty() => unusable(NO_EDITS),
+                // Often there is nothing to do, and it says why.
+                None => {
+                    let said = ("said", crate::queue::improve::line(&reply.brief, 400));
+                    Ok(Outcome::Rejected("proposal_rejected", Some(said)))
+                }
             };
         } else if !reply.edits.keys().all(allowed) {
             return unusable("The proposal edits a file that is not writable.");
@@ -1911,7 +1920,8 @@ impl Engine<'_> {
                         detail[name] = json!(text);
                     }
                     if kind == "proposal_rejected" && detail["why"].is_null() {
-                        detail["why"] = json!(NO_PROPOSAL);
+                        let nothing = !detail["said"].is_null();
+                        detail["why"] = json!(if nothing { NO_EDITS } else { NO_PROPOSAL });
                     }
                     rec.event(dir, kind, used(detail))?;
                 }
@@ -2155,16 +2165,18 @@ impl Engine<'_> {
         Ok(Verdict::new(false, Some(how)))
     }
 
-    /// Whether this is Spool's own command, and whether it proves a change.
+    /// Whether this is Spool's own command, and whether it runs tests for a proof. Inside a
+    /// project it runs none before there is a change.
     fn proves(&self, files: &Map<String>, command: &[String]) -> (bool, bool) {
         let own = crate::upkeep::ours(&command[0]);
-        let proof = command.get(1).is_some_and(|name| name == "prove") && *files != self.files;
-        (own, own && proof)
+        let proof = command.get(1).is_some_and(|name| name == "prove");
+        let project = command.iter().any(|arg| arg == "--project");
+        (own, own && proof && (!project || *files != self.files))
     }
 
     /// Room for a check on this computer. Those of Spool only read the answer,
-    /// except for the proof of a change, which runs tests. Without a change it
-    /// ends before that. A factory in a temp folder leaves all others alone.
+    /// except for the proof of a change, which runs tests. A factory in a temp folder leaves
+    /// all others alone.
     fn turn(&self, files: &Map<String>, command: &[String]) -> Option<cores::Turn> {
         let (own, proof) = self.proves(files, command);
         ((!own || proof) && !crate::storage::trial(self.state))
@@ -2217,11 +2229,20 @@ impl Engine<'_> {
                 });
             }
         };
+        // The folder has the files of the job and not all of the project.
+        let mut own = command.to_vec();
+        if self.proves(files, command).1
+            && !own
+                .iter()
+                .any(|arg| matches!(&**arg, "--project" | "--shorter" | "--part"))
+        {
+            own.insert(2, "--part".into());
+        }
         let once = || {
             let dir = crate::storage::Folder::new()?;
             self.mission.place(dir.path(), files)?;
             admitted()?;
-            let out = sandbox::run(self.pool, command, dir.path(), timeout_ms)?;
+            let out = sandbox::run(self.pool, &own, dir.path(), timeout_ms)?;
             Ok::<_, anyhow::Error>((dir, out))
         };
         let (mut dir, mut out) = once()?;

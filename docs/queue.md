@@ -472,6 +472,10 @@ Home in the app and the first page on your phone begin with it too. If it lasts 
 than 30 minutes, a [linked chat](chat.md) gets one message. The phone and the chat get
 only Spool's own words, because those of a check can name private files.
 
+A loop that tests [dependency repairs](improve.md#propose-tested-npm-repairs) counts only
+after 75 minutes, and what Spool did about it has failed after 150. The same goes for changes
+and issues that wait for a loop whose last pass of repairs took more than ten minutes.
+
 A loop that usually lands less often gets three times as long as usual. Nothing counts
 while this computer sleeps, or from before the shift began. When all goes on, you see
 nothing.

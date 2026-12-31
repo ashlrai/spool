@@ -9,6 +9,7 @@ use std::{
 };
 
 mod names;
+pub(crate) mod written;
 use names::no_parent;
 pub(crate) use names::{source_path, windows_component};
 
@@ -830,7 +831,8 @@ impl Mission {
         for name in &self.writable {
             ensure!(
                 self.files.contains(name),
-                "writable names {name}, which is not an input file. Add it to files or remove it"
+                "writable names {name}, which is not an input file. Add it to files or remove it. \
+                 For a new file, make an empty one first and add it to both"
             );
         }
         no_parent("root", &self.root)?;
@@ -846,8 +848,9 @@ impl Mission {
                 "invalid or duplicate input path {name}"
             );
             let path = root.join(name);
+            let real = find(&path).context("for a new file, make an empty one first")?;
             ensure!(
-                find(&path)? == path && path.is_file(),
+                real == path && path.is_file(),
                 "input file {name} must be a regular file without symlinks. Replace it or remove it from files"
             );
             let meta = fs::metadata(&path)?;

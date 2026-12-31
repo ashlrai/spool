@@ -19,9 +19,14 @@ mod folder;
 mod keeper;
 mod kept;
 mod models;
+mod space;
 pub(crate) use folder::{Folder, reopen, wipe};
 pub(crate) use keeper::{Keeper, trial};
 pub(crate) use models::Shelves;
+#[cfg(debug_assertions)]
+pub(crate) use space::pretend;
+pub(crate) use space::{NO_ROOM, full};
+use space::{least, space};
 
 const SCRIPT: &str = include_str!("../adapters/storage.py");
 const GIB: u64 = 1 << 30;
@@ -69,68 +74,30 @@ impl Cleaning {
     }
 }
 
-/// Why a job waits that needs room on a disk.
-pub(crate) const NO_ROOM: &str = "disk_full";
-
-/// With less than this free, a disk of this size is full.
-fn least(total: u64) -> u64 {
-    (total / 100).min(2 * GIB)
+/// What lies on a disk that jobs need. Often all of it is on one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum What {
+    Home,
+    Factory,
+    Temp,
 }
 
-/// The bytes that a test says are left. No test can fill a disk.
-fn pretended() -> Option<u64> {
-    let test = std::env::var_os("SPOOL_TEST_DISK_LEFT");
-    let test = test.filter(|_| cfg!(debug_assertions))?;
-    fs::read_to_string(test).ok()?.trim().parse().ok()
-}
-
-/// What a write meets on a disk that a test says is full.
-#[cfg(debug_assertions)]
-pub(crate) fn pretend() -> std::io::Result<()> {
-    match pretended() {
-        Some(0) => Err(std::io::ErrorKind::StorageFull.into()),
-        _ => Ok(()),
+impl What {
+    /// What a person knows it by, if it is not the one of the home folder.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Home => "disk",
+            Self::Factory => "disk with the folder of this factory",
+            Self::Temp => "disk for temporary files",
+        }
     }
-}
-
-/// How large the disk of this folder is, and how much of it is free.
-#[cfg(unix)]
-fn space(folder: &Path) -> Option<(u64, u64)> {
-    use std::os::unix::ffi::OsStrExt;
-    let folder = std::ffi::CString::new(folder.as_os_str().as_bytes()).ok()?;
-    // SAFETY: the system reads a string that ends and fills a struct that lives here.
-    let mut disk: libc::statvfs = unsafe { std::mem::zeroed() };
-    let known = unsafe { libc::statvfs(folder.as_ptr(), &mut disk) } == 0;
-    // A Mac counts in smaller numbers.
-    #[allow(clippy::unnecessary_cast)]
-    let of = |blocks| blocks as u64 * disk.f_frsize as u64;
-    known.then(|| (of(disk.f_blocks), of(disk.f_bavail)))
-}
-
-#[cfg(not(unix))]
-fn space(_: &Path) -> Option<(u64, u64)> {
-    None
-}
-
-/// Whether the disk of this factory, or the one on which checks work, is as full as one that
-/// gets no new job. What fails then says nothing about whoever made it.
-pub(crate) fn full(state: &Path) -> bool {
-    if let Some(left) = pretended() {
-        return left < GIB;
-    }
-    // A trial leaves the jobs of others alone, also where a disk is only nearly full.
-    let most = if trial(state) { 16 << 20 } else { 2 * GIB };
-    let temp = std::env::temp_dir();
-    let spaces = [state, &temp].into_iter().filter_map(space);
-    spaces
-        .into_iter()
-        .any(|(total, free)| free < least(total).min(most))
 }
 
 /// One reading of a disk. A program can really have `available`: a Mac gives
 /// back what deleted files still take in its snapshots, but not in an instant.
 #[derive(Clone, Copy)]
 pub(crate) struct Disk {
+    pub(crate) what: What,
     pub(crate) total: u64,
     pub(crate) free: u64,
     pub(crate) available: u64,
@@ -142,8 +109,41 @@ impl Disk {
         compute::reading(pool, state, host)?.disk()
     }
 
+    /// The disks of this factory and of the temp folder. They can be the one of the home folder.
+    fn others(state: &Path) -> impl Iterator<Item = Self> {
+        [
+            (What::Factory, state.to_owned()),
+            (What::Temp, folder::base()),
+        ]
+        .into_iter()
+        .filter_map(|(what, folder)| Self::under(what, &folder))
+    }
+
+    /// The disk under this folder of this computer.
+    fn under(what: What, folder: &Path) -> Option<Self> {
+        let (total, free) = space(folder).filter(|(total, free)| *total > 0 && free <= total)?;
+        Some(Self {
+            what,
+            total,
+            free,
+            available: free,
+            pressure: Pressure::Unknown,
+        })
+    }
+
+    /// Most of what jobs write goes to the home folder. The other two hold little, and a
+    /// folder in memory can be small and work well when hardly anything is left in it. So
+    /// they count as full much later.
+    fn least(&self) -> u64 {
+        let least = least(self.total);
+        match self.what {
+            What::Home => least,
+            What::Factory | What::Temp => least.min(GIB / 2),
+        }
+    }
+
     fn full(&self) -> bool {
-        self.pressure == Pressure::Critical || self.free < least(self.total)
+        self.pressure == Pressure::Critical || self.free < self.least()
     }
 
     /// Room for new jobs again after it was full.
@@ -155,10 +155,12 @@ impl Disk {
     /// What is short, and how much of it lets jobs start again.
     fn short(&self) -> (u64, u64) {
         let enough = (self.total / 10).min(10 * GIB);
-        if self.available < enough {
+        if self.what != What::Home {
+            (self.free, 2 * self.least())
+        } else if self.available < enough {
             (self.available, enough)
         } else {
-            (self.free, least(self.total))
+            (self.free, self.least())
         }
     }
 
@@ -416,6 +418,12 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
             "leftovers":pool.storage.get(&host).is_some_and(|c| c.leftovers),
             "look":look,
         });
+        if host == LOCAL {
+            let home = &out["disk"]["total_bytes"];
+            let own = Disk::others(state).filter(|disk| *home != disk.total);
+            let row = |disk: Disk| json!({"what":disk.what.name(),"total_bytes":disk.total,"available_bytes":disk.free});
+            out["others"] = own.map(row).collect();
+        }
         let mut words = String::new();
         if let Some(look) = &look {
             out["grew"] = json!(look.grew());
@@ -510,6 +518,12 @@ fn page(host: &str, row: &Value, look: Option<&Look>, free: bool) -> Result<Stri
             }
         }
         _ => text += "\n  Its disk could not be read",
+    }
+    for other in row["others"].as_array().into_iter().flatten() {
+        let bytes = |key: &str| size(other[key].as_u64().unwrap_or(0));
+        let (left, total) = (bytes("available_bytes"), bytes("total_bytes"));
+        let what = other["what"].as_str().unwrap_or_default();
+        write!(text, "\n  {left} of {total} available on the {what}")?;
     }
     let ahead = &row["forecast"];
     if let (Some(hourly), Some(at)) = (ahead["bytes_per_hour"].as_i64(), ahead["full_at"].as_u64())
@@ -721,6 +735,7 @@ mod tests {
         let need = |available: u64, free: u64, pressure| {
             let (total, free, available) = (1000 * GIB, free * GIB, available * GIB);
             let disk = Disk {
+                what: What::Home,
                 total,
                 free,
                 available,

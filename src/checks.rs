@@ -38,6 +38,7 @@ const NOTE: &str = ".spool-first";
 /// These can be used in another folder than the one they were installed in. A
 /// Python environment, for one, cannot.
 const PACKAGES: &str = "node_modules";
+const MODULES: &str = "No check gets the files of a submodule, only its commit counts";
 
 #[derive(clap::Args)]
 pub struct Options {
@@ -478,6 +479,17 @@ pub(crate) struct Source<'a> {
     _uses: File,
 }
 
+/// The name that Git LFS has for the contents that a note of it stands for.
+fn noted(text: &[u8]) -> Option<&str> {
+    let text = std::str::from_utf8(text).ok()?;
+    if !text.starts_with("version https://git-lfs.github.com/spec/") {
+        return None;
+    }
+    let name = text.lines().find_map(|l| l.strip_prefix("oid sha256:"))?;
+    let hex = |c: u8| matches!(c, b'0'..=b'9' | b'a'..=b'f');
+    (name.len() == 64 && name.bytes().all(hex)).then_some(name)
+}
+
 /// Where Git keeps something of this worktree.
 fn place(repo: &Path, what: &[&str]) -> Result<PathBuf> {
     let cmd = transport::project_command(repo, &[&["rev-parse"], what].concat())?;
@@ -707,10 +719,60 @@ impl Source<'_> {
             }
         }
         let new = self.with(&files, &own)?;
+        self.remember(&files, &new, own);
+        Ok(new)
+    }
+
+    fn remember(&mut self, files: &Files, new: &Files, own: BTreeMap<String, PathBuf>) {
         for path in own.into_keys() {
             let names = (files[&path].0.clone(), new[&path].0.clone());
             self.filtered.insert(path, names);
         }
+    }
+
+    /// The files of a commit, with what Git LFS has here for its notes in them. What it
+    /// has not fetched stays a note, and most checks fail with one.
+    fn fetched_by_lfs(&mut self, files: Files) -> Result<Files> {
+        let lists = files.iter().filter(|(path, _)| {
+            let name = path.rsplit('/').next();
+            name == Some(".gitattributes")
+        });
+        let lists = lists.map(|(_, file)| file.0.as_str()).collect();
+        let marks = |text: &Vec<u8>| String::from_utf8_lossy(text).contains("filter=lfs");
+        if !self.contents(lists)?.values().any(marks) {
+            return Ok(files);
+        }
+        let mut asked: Vec<_> = files.values().filter(|f| f.1 != MODULE).collect();
+        asked.sort();
+        asked.dedup();
+        let asked: String = asked.iter().map(|file| format!("{}\n", file.0)).collect();
+        let said = self.git(&["cat-file", "--batch-check"], asked.as_bytes(), 64 << 20)?;
+        let said = String::from_utf8(said)?;
+        // A note has three lines, and seldom one more for each extension.
+        let short = said.lines().filter_map(|row| {
+            let (id, size) = row.split_once(" blob ")?;
+            (size.parse::<u64>().ok()? <= 1024).then_some(id)
+        });
+        let short = self.contents(short.collect())?;
+        let kept = self.objects.with_file_name("lfs").join("objects");
+        let at = |file: &(String, String)| {
+            let name = noted(short.get(&file.0)?)?;
+            Some(kept.join(&name[..2]).join(&name[2..4]).join(name))
+        };
+        let notes = files
+            .iter()
+            .filter_map(|(path, file)| Some((path.clone(), at(file)?)));
+        let (own, away): (BTreeMap<_, _>, BTreeMap<_, _>) =
+            notes.partition(|(path, at)| source_path(path) && at.is_file());
+        if let Some(first) = away.keys().next() {
+            let all = away.len();
+            eprintln!(
+                "Git LFS has not fetched {all} of the files of this commit, such as {first}. \
+                 The checks get its notes about them. Fetch them with `git lfs fetch`"
+            );
+        }
+        let new = self.with(&files, &own)?;
+        self.remember(&files, &new, own);
         Ok(new)
     }
 
@@ -1126,6 +1188,14 @@ fn read_log(log: &Path) -> std::io::Result<String> {
     Ok(String::from_utf8_lossy(&text).into_owned())
 }
 
+/// The last line of a log that says something, or that says what failed.
+pub(crate) fn last_line(log: &Path) -> Result<String> {
+    let text = read_log(log)?;
+    let said = || text.lines().rev().filter(|line| !line.trim().is_empty());
+    let line = said().find(|line| fails(line)).or_else(|| said().next());
+    Ok(line.unwrap_or_default().trim().chars().take(300).collect())
+}
+
 fn tail(log: &Path) -> String {
     reason(&read_log(log).unwrap_or_default(), 30)
 }
@@ -1374,6 +1444,7 @@ impl Room<'_> {
             [&["/bin/sh".into(), "-c".into(), start], argv].concat()
         };
         let mut command = transport::command(argv, dir, env)?;
+        command.envs(transport::own_python(dir));
         for (key, value) in extra {
             command.env(key, value);
         }
@@ -2414,6 +2485,15 @@ fn found(program: &str) -> bool {
         })
 }
 
+/// Whether a command of this group names the program, also inside of a longer word such as
+/// in `sh -c "go test"`.
+fn starts(plan: &Plan, group: &Group, program: &str) -> bool {
+    let first = plan.builder(group).into_iter().flat_map(|b| &b.first);
+    let apart = |c: char| !c.is_alphanumeric() && !"._+-/".contains(c);
+    let mut words = group.run.iter().chain(first).flat_map(|w| w.split(apart));
+    words.any(|word| word == program)
+}
+
 /// What to say about a command that does not work here.
 fn lacks(tool: &[String]) -> String {
     let there = found(&tool[0]);
@@ -2507,9 +2587,10 @@ pub(crate) fn run_all(
     let memory = &memory.canonicalize()?;
     let mut source = source(repo, memory)?;
     let mut files = source.files(&source.tree(commit)?)?;
-    if commit.is_none() {
-        files = source.as_they_lie(files)?;
-    }
+    files = match commit {
+        None => source.as_they_lie(files)?,
+        Some(_) => source.fetched_by_lfs(files)?,
+    };
     let own;
     let plan = match plan {
         Some(plan) => plan,
@@ -2576,6 +2657,13 @@ fn run_on(
             Some(said) => said,
             // The other computer knows that, and wants what works without it.
             None if hear.is_some() => String::new(),
+            // Only checks that do not run now start it, such as those of another system.
+            None if !found(&tool[0])
+                && !chosen.iter().any(|g| starts(&plan, g, &tool[0]))
+                && plan.groups.iter().any(|g| starts(&plan, g, &tool[0])) =>
+            {
+                String::new()
+            }
             None => {
                 missing.insert(lacks(tool));
                 continue;
@@ -2719,7 +2807,7 @@ fn run_on(
         .map(|(p, _)| p.as_str());
     let modules = Vec::from_iter(modules.collect::<BTreeSet<_>>()).join(", ");
     if !modules.is_empty() && hear.is_none() {
-        eprintln!("No check gets the files of a submodule, only its commit counts: {modules}");
+        eprintln!("{MODULES}: {modules}");
     }
 
     // Longest first, so nothing long is left for the end. New ones count as long.
@@ -3340,10 +3428,27 @@ pub fn run(opts: Options, pool: &Path, person: bool) -> Result<Value> {
     Ok(out)
 }
 
+/// Why Git shows no project here. It also says so of one that belongs to another user or
+/// whose settings it cannot read, and names the way out.
+fn no_repository(repo: &Path) -> Result<String> {
+    let mut log = tempfile::tempfile()?;
+    let ask = transport::project_command(repo, &["rev-parse", "--show-toplevel"])?;
+    transport::run_logged(ask, 10_000, log.try_clone()?)?;
+    log.rewind()?;
+    let mut said = vec![];
+    log.take(1 << 12).read_to_end(&mut said)?;
+    let said = String::from_utf8_lossy(&said);
+    let said = said.trim().trim_start_matches("fatal: ");
+    if said.is_empty() || said.starts_with("not a git repository") {
+        return Ok("not inside a Git repository".into());
+    }
+    Ok(format!("Git cannot read this project: {said}"))
+}
+
 fn run_now(opts: Options, pool: &Path) -> Result<Value> {
     let top = transport::project_command(&opts.repo, &["rev-parse", "--show-toplevel"])?;
     let top = transport::run(top, &[], 10_000, 1 << 16)?;
-    ensure!(top.success, "not inside a Git repository");
+    ensure!(top.success, "{}", no_repository(&opts.repo)?);
     let repo = PathBuf::from(String::from_utf8(top.stdout)?.trim());
     let memory = match opts.memory {
         Some(dir) => dir,
