@@ -1462,10 +1462,9 @@ test("a person reads why their plan has no reading and what to do", async () => 
   }
   assert.equal(await why((e) => (e.usage_report.rate_limits = null)), none);
   assert.equal(await why(() => {}, {}, []), none);
-  assert.match(
-    await why((e) => (e.usage_report.rate_limits.extra_usage.is_enabled = true)),
-    /extra usage is switched on/,
-  );
+  const paid = await why((e) => (e.usage_report.rate_limits.extra_usage.is_enabled = true));
+  assert.match(paid, /extra usage is switched on/);
+  assert.match(paid, /Switch it off.*spool usage --refresh --collector claude\./);
   const plan = (...limits) => (e) => (e.usage_report.rate_limits.limits = limits);
   assert.equal(await why(plan()), none);
   assert.match(await why(plan(week, short)), /Start over in a new folder with spool init\./);
