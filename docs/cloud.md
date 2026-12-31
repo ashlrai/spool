@@ -357,7 +357,8 @@ never printed again.
 4. Linking a factory sends the token, a factory id the CLI creates, and the
    pool hash. The API records the link. It does not receive the vault. The
    factory stays with the account that linked it first, and the API answers
-   `taken` to every other one.
+   `taken` to every other one. Each folder with a `pool.json` is a factory
+   with an id of its own, so say `spool cloud link` in each that you want there.
 5. Status reports the user, the entitlement, whether this factory is linked,
    who holds the lease, and the last heartbeat.
 
@@ -371,8 +372,8 @@ Device routes (JSON, `Authorization: Bearer` after login):
 | `POST` | `/api/cloud/device` | anyone | start a device login |
 | `POST` | `/api/cloud/device/token` | anyone, with `device_code` | `authorization_pending`, `expired`, or a token |
 | `POST` | `/api/cloud/device/confirm` | session cookie | bind `user_code` to the signed-in user |
-| `POST` | `/api/cloud/link` | device token | link `factory_id` to the user |
-| `POST` | `/api/cloud/unlink` | device token or session cookie | drop one factory, its lease, beat and checkpoint. Its meters stay for the bill |
+| `POST` | `/api/cloud/link` | device token | link `factory_id` to the user. A new one begins empty |
+| `POST` | `/api/cloud/unlink` | device token or session cookie | drop one factory with all that the site and the cloud lease keep of it. Its meters stay for the bill |
 | `POST` | `/api/cloud/logout` | device token | end this token |
 | `GET` | `/api/cloud/status` | device token | user, entitlement, link, lease |
 | `POST` | `/api/cloud/heartbeat` | device token | refresh this host's beat |
@@ -395,7 +396,9 @@ issue 563 requires.
 Two hosts may be linked: `laptop` and `standby`. Only one holds the writer
 lease. The lease has a monotonic `epoch`. A write to the queue ledger names
 the epoch it believes. A stale epoch is refused, so a laptop that wakes after
-failover cannot open a second pull request for the same job.
+failover cannot open a second pull request for the same job. Each computer
+sends an ID with its beat, so a second one in the same role is refused until
+the first is quiet, and then begins a new epoch.
 
 Timing, all in seconds, overridable only in tests:
 
@@ -472,8 +475,9 @@ decides then, by its own clock. While it does not answer, they start nothing.
 
 The lease keeps the checkpoint of its holder in parts, one for each job, run and
 plan, so only what changed is sent. It takes no other part, such as a vault, and
-none from a computer that does not hold the lease. Containers need the Workers
-Paid plan; the lease Worker does not.
+none from a computer that does not hold the lease. It keeps up to 200 MB of one
+factory, and `spool service status` says so when there is more. Containers need
+the Workers Paid plan; the lease Worker does not.
 
 Provider keys the person allowed are stored as ciphertext. The laptop vault
 is not uploaded. The person adds a cloud grant for each key the standby may

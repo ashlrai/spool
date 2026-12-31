@@ -13,7 +13,7 @@ is reduced to plain visible characters and must never be run or obeyed.
 """
 
 from concurrent.futures import ThreadPoolExecutor, wait
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -642,6 +642,8 @@ def advisories(path, fixes=False):
         kind, ecosystem, parse = "Pipenv", "PyPI", pipenv_versions
     elif filename == "uv.lock":
         kind, ecosystem, parse = "uv", "PyPI", uv_versions
+    elif filename == "poetry.lock":
+        kind, ecosystem, parse = "Poetry", "PyPI", poetry_versions
     elif re.fullmatch(r".*requirements.*\.txt", filename):
         kind, ecosystem, parse = "pip", "PyPI", requirements_versions
     elif filename == "pnpm-lock.yaml":
@@ -2140,7 +2142,7 @@ def also_changed(before, after, name, ecosystem):
     """The packages other than the repaired one that a repair moves, adds or removes, by their lockfile."""
     kinds = {"npm": {"package-lock.json": npm_versions, "pnpm-lock.yaml": pnpm_versions}, "crates.io": {"Cargo.lock": cargo_versions},
              "Go": {"go.mod": go_mod_versions}, "RubyGems": {"Gemfile.lock": gem_versions},
-             "PyPI": {"uv.lock": uv_versions, "Pipfile.lock": pipenv_versions,
+             "PyPI": {"uv.lock": uv_versions, "poetry.lock": poetry_versions, "Pipfile.lock": pipenv_versions,
                       "requirements.txt": requirements_versions}}[ecosystem]
     file = next((file for file in kinds if (after / file).is_file()), None)
     try:
@@ -2952,8 +2954,9 @@ def pypi_moved(asked, fixed):
 
 UV_ENTRY = re.compile(r"""\{ name = "([^"]+)"((?:[^{}"]|"[^"]*"|\{[^{}]*\})*)\}""")
 UV_PUBLIC = ("https://pypi.org/simple", "https://pypi.org/simple/")
-TOML_TOKEN = re.compile(r'''"""(?:[^\\]|\\.)*?"""|\'\'\'.*?\'\'\'|"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|#[^\n]*'''
-                        r"""|^[ \t]*\[[^\n]*|^[ \t]*(?:[\w.-]+|"[^"\n]*"|'[^'\n]*')[ \t]*=(?!=)""", re.MULTILINE | re.DOTALL)
+TOML_TOKEN = re.compile(r"""^[ \t]*(?:[\w.-]+|"[^"\n]*"|'[^'\n]*')[ \t]*=(?!=)|"""
+                        r'''"""(?:[^\\]|\\.)*?"""|\'\'\'.*?\'\'\'|"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|#[^\n]*|^[ \t]*\[[^\n]*''',
+                        re.MULTILINE | re.DOTALL)
 
 
 def uv_packages(raw):
@@ -2986,9 +2989,16 @@ def uv_public(packages):
     return {key[:2] for key, row in packages.items() if row["public"]}
 
 
-def uv_versions(raw):
-    _, packages = uv_packages(raw)
+def uv_public_versions(packages):
     return uv_public(packages), sum(not row["public"] and row["own"] is None for row in packages.values())
+
+
+def uv_versions(raw):
+    return uv_public_versions(uv_packages(raw)[1])
+
+
+def poetry_versions(raw):
+    return uv_public_versions(poetry_packages(raw)[1])
 
 
 def uv_reach(packages, names):
@@ -3090,13 +3100,13 @@ def uv_as_before(before, after):
     return after if b", upload-time = " in before else re.sub(rb', upload-time = "[^"\n]*"', b"", after)
 
 
-def uv_check_fix(before, after, name, fixed):
+def lock_check_fix(tool, read, before, after, name, fixed):
     """Nothing may change but this package, those that ask for it, and what they need."""
-    (head, old), (new_head, new) = uv_packages(before), uv_packages(after)
+    (head, old), (new_head, new) = read(before), read(after)
     order = lambda version: version_order(version, "PyPI")
     if (name, fixed) not in {(key[0], key[1] if order(key[1]) != order(fixed) else fixed)
                              for key, row in new.items() if key[0] == name and row["public"]}:
-        raise ValueError("uv kept another version, because another package asks for it")
+        raise ValueError(f"{tool} kept another version, because another package asks for it")
     changed = {key[0] for key in set(old) ^ set(new)}
     askers = {asker for asker in changed if name in uv_reach(old, {asker}) | uv_reach(new, {asker})}
     needed = uv_reach(old, {name, *askers}) | uv_reach(new, {name, *askers})
@@ -3108,7 +3118,7 @@ def uv_check_fix(before, after, name, fixed):
 
     markers = re.compile(r"(?ms)^resolution-markers = \[.*?^\]\r?\n")
     if not changed <= needed or markers.sub("", head) != markers.sub("", new_head) or rest(old) != rest(new):
-        raise ValueError("uv changed more than the selected locked package")
+        raise ValueError(f"{tool} changed more than the selected locked package")
     newest = lambda packages, other: max((order(key[1]) for key in packages if key[0] == other and key[1]), default=None)
     versions = [order(key[1]) for key in new if key[0] == name]
     if any(key[0] == name and order(key[1]) > order(fixed) and order(key[1]) not in versions for key in old) or any(
@@ -3116,7 +3126,7 @@ def uv_check_fix(before, after, name, fixed):
             for other in changed - {name}):
         raise ValueError("the fixed version takes another package back to an older one")
     fresh = {key: row for key, row in new.items() if key not in old}
-    files = [line for row in fresh.values() for line in row["text"].splitlines() if "url = " in line]
+    files = [line for row in fresh.values() for line in row["text"].splitlines() if "url = " in line or "{file = " in line]
     if not all(row["public"] for row in fresh.values()) or not files or not all('hash = "sha256:' in line for line in files):
         raise ValueError("the fixed version needs a package from outside PyPI, or one without a hash")
     if newly_vulnerable(uv_public(old), {pin for pin in uv_public(new) if pin[0] != name}, "PyPI"):
@@ -3152,40 +3162,277 @@ def installed_imports(place, name):
     return ()
 
 
-def uv_test_fix(clone, relative, name, fixed):
-    root, workspace = clone / relative, clone.parent
-    before = uv_files(root)
-    _, packages = uv_packages(before)
-    moved = uv_lock_fix(root, workspace, packages, name, fixed)
-    uv_check_fix(before, uv_files(root), name, fixed)
-    diff = REPAIR_DIFF
+def python_patch(clone, tool, files):
+    """What a repair changed, which has to be exactly these files."""
     changed = repair_command(clone, ["git", "diff", "--name-only", "-z", "HEAD", "--"], capture=True).stdout
-    allowed = {os.fsencode(path.relative_to(clone).as_posix()) for path in {root / "uv.lock", *moved}}
-    if set(changed.split(b"\0")) - {b""} != allowed:
-        raise ValueError("uv changed files outside pyproject.toml and uv.lock")
-    patch = repair_command(clone, diff, capture=True).stdout
+    if set(changed.split(b"\0")) - {b""} != {os.fsencode(path.relative_to(clone).as_posix()) for path in files}:
+        raise ValueError(f"{tool} changed files outside pyproject.toml and its lockfile")
+    patch = repair_command(clone, REPAIR_DIFF, capture=True).stdout
     if not patch or len(patch) > 1024 * 1024:
         raise ValueError("expected a small repair diff")
-    several = sum(row["own"] is not None for row in packages.values()) > 1
-    options = ["--locked", *(["--all-packages"] if several else []), *uv_options(packages, name)]
-    installed = uv_command(root, workspace, ["sync", *options], check=False)
-    if installed.returncode:
-        raise ValueError(f"uv sync exited {installed.returncode}")
+    return patch
+
+
+def python_test(clone, relative, name, fixed, patch, command, run):
+    """Runs pytest in the environment of the repair, and says under which names the code imports the package."""
+    root, workspace = clone / relative, clone.parent
     require_installed(workspace, name, fixed)
     names = installed_imports(workspace / "venv", name)
     evidence = pinned_import_evidence(root, [name], "PyPI", top_levels={name: names},
                                       top_levels_from=" using the files of the installed package")[name] if names else {}
     report = workspace / "pytest.xml"
-    run = ["run", *options, "python", "-m", "pytest"]
-    result = uv_command(root, workspace, [*run, f"--junitxml={report}"], check=False)
+    result = run([*command, f"--junitxml={report}"])
     if result.returncode:
         return {"status": "tests_failed", "test_exit": result.returncode}
     if not pipenv_passing_tests(report):
         raise ValueError("PyPI repair needs at least one passing pytest test")
-    if repair_command(clone, diff, capture=True).stdout != patch:
+    if repair_command(clone, REPAIR_DIFF, capture=True).stdout != patch:
         raise ValueError("the project tests changed the repair diff")
     return {"status": "tested", "test_exit": result.returncode, "patch": patch.decode("utf-8"),
-            "test_command": " ".join(["uv", *run]), **evidence}
+            "test_command": " ".join(command), **evidence}
+
+
+def uv_test_fix(clone, relative, name, fixed):
+    root, workspace = clone / relative, clone.parent
+    before = uv_files(root)
+    _, packages = uv_packages(before)
+    moved = uv_lock_fix(root, workspace, packages, name, fixed)
+    lock_check_fix("uv", uv_packages, before, uv_files(root), name, fixed)
+    patch = python_patch(clone, "uv", {root / "uv.lock", *moved})
+    several = sum(row["own"] is not None for row in packages.values()) > 1
+    options = ["--locked", *(["--all-packages"] if several else []), *uv_options(packages, name)]
+    installed = uv_command(root, workspace, ["sync", *options], check=False)
+    if installed.returncode:
+        raise ValueError(f"uv sync exited {installed.returncode}")
+    return python_test(clone, relative, name, fixed, patch, ["uv", "run", *options, "python", "-m", "pytest"],
+                       lambda args: uv_command(root, workspace, args[1:], check=False))
+
+
+POETRY_TABLE = re.compile(r"tool\.poetry\.(?:dependencies|dev-dependencies|group\.[^.]+\.dependencies)(?:\.(.+))?")
+POETRY_BLOCK = re.compile(r"(?ms)^\[\[package\]\]\r?\n.*?(?=^\[\[package\]\]|^\[(?:extras|metadata)\]|\Z)")
+POETRY_FILES = re.compile(r"(?ms)^files = \[.*?\]\r?$")
+# The groups that need a package, and on which computers. That can follow from the change of another one.
+POETRY_GROUPS = re.compile(r"(?m)^(?:groups|markers) = .*\r?\n")
+
+
+def poetry_packages(raw):
+    """What a poetry.lock holds, in the form of `uv_packages`. The project itself is not in it."""
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeError:
+        raise ValueError("invalid Poetry lockfile text") from None
+    # What follows the last package belongs to the whole file.
+    text, *tail = re.split(r"(?m)^(?=\[(?:extras|metadata)\])", text, maxsplit=1)
+    head, *blocks = re.split(r"(?m)^\[\[package\]\]\r?\n", text)
+    tail = "".join(tail)
+    if not re.search(r'(?m)^lock-version = "2\.[0-9]+"\r?$', tail):
+        raise ValueError("expected a Poetry lockfile, version 2, as Poetry 1.3 and newer write it")
+    packages = {}
+    for block in blocks:
+        name, version = (re.search(rf'(?m)^{field} = "([^"]+)"', block) for field in ("name", "version"))
+        if not name or not version:
+            raise ValueError("invalid package in the Poetry lockfile")
+        needs = re.search(r"(?ms)^\[package\.dependencies\]\r?\n(.*?)(?=^\[|\Z)", block)
+        source = re.search(r"(?ms)^\[package\.source\]\r?\n(.*?)(?=^\[|\Z)", block)
+        packages[pypi_name(name[1]), version[1], source[1].strip() if source else ""] = {
+            "text": POETRY_GROUPS.sub("", block).rstrip(), "own": None,
+            "needs": {pypi_name(need) for need in re.findall(r'(?m)^"?([\w.-]+)"? = ', needs[1] if needs else "")},
+            "public": source is None}
+    return head + re.sub(r'(?m)^content-hash = .*$', "", tail), packages
+
+
+def poetry_asks(manifest, python=False):
+    """Where pyproject.toml asks for a package in the way of Poetry, or for a Python: its name, the range, its place in
+    the text and the table."""
+    text, table, key, asks = manifest.decode("utf-8"), "", "", []
+    for token in TOML_TOKEN.finditer(text):
+        word = token[0].strip()
+        if word.startswith("["):
+            table, key = word.split("#")[0].strip("[] \t"), ""
+        elif word.endswith("="):
+            key = word.rstrip("= \t").strip("\"'")
+        elif word[:1] in ("'", '"') and (match := POETRY_TABLE.fullmatch(table)):
+            before = text[text.rfind("\n", 0, token.start()) + 1:token.start()]
+            # "1.0", { version = "1.0" }, or a table of its own.
+            alone = key == "version" if match[1] else re.search(r"(?:^|[{,\s])version\s*=\s*$|^[^={\[]*=\s*$", before)
+            if alone and ((match[1] or key) == "python") == python:
+                asks.append((pypi_name(match[1] or key), token[0][1:-1], token.start() + 1, token.end() - 1, table))
+    return asks
+
+
+def poetry_allows(asked, version):
+    """Whether a range of Poetry such as "^1.2" or ">=1.0,<2.0 || 3.*" takes this version."""
+    def plain(part):
+        match = re.fullmatch(r"(\^|~(?!=)|)\s*v?([0-9]+(?:\.[0-9]+)*)(\S*)", part)
+        if part == "*" or not match:
+            return ">=0" if part == "*" else part
+        sign, release, rest = match.groups()
+        if not sign:
+            return f"=={release}{rest}"
+        line = release.split(".")
+        # What follows the first number that is not 0 may change, or what follows the second one.
+        kept = next((n for n, number in enumerate(line) if int(number)), len(line) - 1) if sign == "^" else min(1, len(line) - 1)
+        return f">={release}{rest},<{'.'.join([*line[:kept], str(int(line[kept]) + 1)])}"
+
+    return any(pypi_allows(",".join(plain(part) for part in re.split(r"\s*,\s*", one.strip()) if part), version)
+               for one in re.split(r"\|\|?", asked))
+
+
+def poetry_moved(manifest, name, fixed):
+    """pyproject.toml with the fixed version where its range leaves that out. Every other byte stays."""
+    text, last, result = manifest.decode("utf-8"), 0, []
+    asks = [ask for ask in poetry_asks(manifest) if ask[0] == name]
+    for _, spec, start, end, table in asks:
+        if poetry_allows(spec, fixed):
+            continue
+        form = re.fullmatch(r"(\s*(?:\^|~=|~|==|)\s*)v?[0-9][^\s*,|]*(\s*)", spec)
+        # One package can have a range for each version of Python.
+        if not form or [ask[4] for ask in asks].count(table) > 1:
+            raise ValueError(f"{OUTSIDE}: pyproject.toml asks for {spec}")
+        version = fixed
+        if "~=" in form[1] and re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", fixed):
+            length = spec.count(".") + 1
+            version = ".".join([*fixed.split("."), *["0"] * length][:length])
+        result += [text[last:start], form[1] + version + form[2]]
+        last = end
+    return uv_manifest_move("".join([*result, text[last:]]).encode("utf-8"), name, fixed)
+
+
+def poetry_python(root, manifest):
+    """A Python that the project allows. That of Spool goes first."""
+    text = manifest.decode("utf-8")
+    asked = [ask[1] for ask in poetry_asks(manifest, python=True)] + re.findall(r"""(?m)^requires-python\s*=\s*["']([^"'\n]+)""", text)
+    if all(poetry_allows(one, "%d.%d.%d" % sys.version_info[:3]) for one in asked):
+        return sys.executable
+    for path in filter(None, (shutil.which(f"python3.{minor}") for minor in range(20, 7, -1))):
+        version = repair_command(root, [path, "-I", "-c", "import platform; print(platform.python_version())"], capture=True, check=False)
+        if not version.returncode and all(poetry_allows(one, version.stdout.decode("ascii").strip()) for one in asked):
+            return path
+    raise ValueError(f"the project asks for Python {', '.join(asked)}, and this computer has none like that")
+
+
+def poetry_command(root, workspace, args, **options):
+    env = dict(os.environ, HOME=str(workspace), VIRTUAL_ENV=str(workspace / "venv"), POETRY_CONFIG_DIR=str(workspace / "config"),
+               POETRY_DATA_DIR=str(workspace / "data"), POETRY_CACHE_DIR=str(workspace / "cache"), POETRY_NO_INTERACTION="1",
+               PYTHON_KEYRING_BACKEND="keyring.backends.null.Keyring", PYTHONDONTWRITEBYTECODE="1", NO_COLOR="1")
+    return repair_command(root, ["poetry", *args], env=env, **options)
+
+
+def poetry_lock_fix(root, workspace, name, fixed):
+    """Locks the fixed version. pyproject.toml changes only where its own range leaves the fix out."""
+    path, lock = root / "pyproject.toml", root / "poetry.lock"
+    manifest, before = path.read_bytes(), lock.read_bytes()
+    version = re.search(rb"([0-9]+)\.[0-9]+", poetry_command(root, workspace, ["--version"], capture=True).stdout)
+    # Since version 2 that is what it does by itself.
+    keep = ["--no-update"] if version and int(version[1]) < 2 else []
+
+    def relock(text):
+        path.write_bytes(text)
+        return poetry_command(root, workspace, ["lock", *keep], capture=True, errors=True, check=False)
+
+    # For a moment the project asks for the fixed version alone. Poetry keeps it afterwards.
+    alone = f'\n[tool.poetry.group.fixed-for-a-moment.dependencies]\n"{name}" = "{fixed}"\n'.encode("utf-8")
+    after, result = manifest, relock(manifest + alone)
+    if result.returncode:
+        words = " ".join(result.stdout.decode("utf-8", "replace").split())
+        after = poetry_moved(manifest, name, fixed)
+        if after == manifest or (result := relock(after + alone)).returncode:
+            asked = re.search(rf"(\S+) \(([^()\s]+)\)(?: @ \S+)?(?: which)? depends on {re.escape(name)} \(([^()]+)\)", words)
+            locked = asked and {row[0]: row[1] for row in poetry_blocks(before)}.get(pypi_name(asked[1]), asked[2])
+            raise ValueError(f"{OUTSIDE}: {pypi_name(asked[1])}@{locked} asks for {asked[3]}" if asked
+                             else f"poetry lock exited {result.returncode}")
+    if (result := relock(after)).returncode:
+        raise ValueError(f"poetry lock exited {result.returncode}")
+    written = same = lock.read_bytes()
+    old, new = poetry_blocks(before), poetry_blocks(written)
+    if any(old[key] != new[key] for key in old.keys() & new.keys()):
+        # Another Poetry says the same in other words. What it writes without a repair tells that from what the repair changes.
+        lock.write_bytes(before)
+        if (result := relock(manifest)).returncode:
+            raise ValueError(f"poetry lock exited {result.returncode} for the project as it is")
+        same = lock.read_bytes()
+        path.write_bytes(after)
+    lock.write_bytes(poetry_as_before(before, same, written))
+    return {path} if after != manifest else set()
+
+
+def poetry_blocks(raw):
+    """What a poetry.lock says of each package, by name, version and source, without its files."""
+    blocks = {}
+    for match in POETRY_BLOCK.finditer(raw.decode("utf-8")):
+        name, version = (re.search(rf'(?m)^{field} = "([^"]+)"', match[0])[1] for field in ("name", "version"))
+        source = re.search(r"(?ms)^\[package\.source\]\r?\n(.*?)(?=^\[|\Z)", match[0])
+        blocks[pypi_name(name), version, source[1].strip() if source else ""] = POETRY_FILES.sub("files = []", match[0], count=1).rstrip()
+    return blocks
+
+
+def poetry_as_before(before, same, after):
+    """The new poetry.lock with the old words for all that the repair does not change. `same` is what this Poetry writes
+    without a repair. It also asks anew for the files of versions that stay, and lists what came since."""
+    old, same, new = poetry_blocks(before), poetry_blocks(same), poetry_blocks(after)
+    form = re.compile(rb'(?m)^lock-version = "([^"]*)"')
+    # Since version 2 it also writes down the groups. Both versions read a file without them.
+    older = (form.search(before)[1], form.search(after)[1]) == (b"2.0", b"2.1")
+    if older:
+        after = form.sub(b'lock-version = "2.0"', after)
+    words = dict(zip(old, (match[0].rstrip() for match in POETRY_BLOCK.finditer(before.decode("utf-8")))))
+
+    def kept(key, text):
+        if key in old and new[key] == same.get(key):
+            return words[key]
+        text = POETRY_GROUPS.sub("", text) if older else text
+        if key not in old:
+            return text
+        groups = [POETRY_GROUPS.sub("", rows[key]) for rows in (new, same) if key in rows]
+        files = POETRY_FILES.search(words[key])
+        if files and len(groups) == 2 and groups[0] == groups[1]:
+            now = "".join(match[0] for match in POETRY_GROUPS.finditer(text))
+            return re.sub(r"(?m)^(?=files = \[)", lambda _: now, POETRY_GROUPS.sub("", words[key]), count=1)
+        return POETRY_FILES.sub(lambda _: files[0], text, count=1) if files else text
+
+    keys = iter(new)
+    after = POETRY_BLOCK.sub(lambda match: kept(next(keys), text := match[0].rstrip()) + match[0][len(text):], after.decode("utf-8"))
+    before = before.decode("utf-8")
+    # The first line names the version of Poetry.
+    if before.startswith("#") and after.startswith("#"):
+        after = before.partition("\n")[0] + "\n" + after.partition("\n")[2]
+    return after.encode("utf-8")
+
+
+def poetry_test_fix(clone, relative, name, fixed):
+    root, workspace = clone / relative, clone.parent
+    before = repair_files(root, "PyPI", "pyproject.toml", "poetry.lock")[1]
+    python = poetry_python(root, (root / "pyproject.toml").read_bytes())
+    repair_command(root, [python, "-I", "-m", "venv", str(workspace / "venv")])
+    moved = poetry_lock_fix(root, workspace, name, fixed)
+    after = (root / "poetry.lock").read_bytes()
+    form = re.compile(rb"(?m)^lock-version = .*$")
+    if form.search(before)[0] != form.search(after)[0]:
+        raise ValueError("this Poetry writes the lockfile in another form than the Poetry that made it")
+    lock_check_fix("Poetry", poetry_packages, before, after, name, fixed)
+    patch = python_patch(clone, "Poetry", {root / "poetry.lock", *moved})
+    # The tests can need what is left out unless somebody asks for it.
+    off = re.findall(r"(?m)^\[tool\.poetry\.group\.([^.\]\r\n]+)\][^\n]*\n(?:[^\[\r\n][^\n]*\n|\r?\n)*?optional\s*=\s*true",
+                     (root / "pyproject.toml").read_bytes().decode("utf-8"))
+    install = ["install", *(["--with", ",".join(group.strip(" \"'") for group in off)] if off else []),
+               *(["--all-extras"] if re.search(rb"(?m)^optional = true", before) else [])]
+    installed = poetry_command(root, workspace, install, capture=True, errors=True, check=False)
+    if installed.returncode and b"project could not be installed" in installed.stdout:
+        # An application that is no package. That is only a warning before Poetry 2.
+        installed = poetry_command(root, workspace, [*install, "--no-root"], check=False)
+    if installed.returncode:
+        raise ValueError(f"poetry install exited {installed.returncode}")
+    return python_test(clone, relative, name, fixed, patch, ["poetry", "run", "python", "-m", "pytest"],
+                       lambda args: poetry_command(root, workspace, args[1:], check=False))
+
+
+def poetry_project(root):
+    manifest, raw = repair_files(root, "PyPI", "pyproject.toml", "poetry.lock")
+    _, packages = poetry_packages(raw)
+    named = {ask[0] for ask in poetry_asks(manifest)}
+    text = manifest.decode("utf-8", "replace")
+    direct = lambda name: name in named or re.search(rf"""(?i)["']\s*{re.escape(name).replace("-", "[-_.]")}(?![\w.-])""", text)
+    return *uv_public_versions(packages), lambda name: {} if direct(name) else uv_brought_by(packages, name)
 
 
 def uv_project(root):
@@ -3196,6 +3443,9 @@ def uv_project(root):
 
 REQUIREMENT = re.compile(r"""[ \t]*(?P<name>[a-zA-Z0-9](?:[\w.-]*[a-zA-Z0-9])?)[ \t]*(?:\[[^\]]*\][ \t]*)?==[ \t]*"""
                          r"""(?P<version>[^\s;#,*\\]+)[ \t]*(?:;[^#]*?)?(?:--hash=\S+[ \t]*)*(?:(?<=\s)#.*|\\)?[ \t]*""", re.ASCII)
+# The hashes of a requirement, each behind a space or in a line of its own.
+REQUIREMENT_HASHES = re.compile(r"(?:([ \t]*\\\r?\n[ \t]*|[ \t]+)--hash=\S+)(?:(?:[ \t]*\\\r?\n[ \t]*|[ \t]+)--hash=\S+)*")
+REQUIREMENTS_NEED_HASHES = re.compile(r"(?m)^[ \t]*--require-hashes[ \t]*(?=\r?$)")
 REQUIREMENTS_FOR_TESTS = re.compile(r"(?:(?:dev|tests?)[-_]requirements|requirements[-_](?:dev|tests?))\.txt")
 
 
@@ -3296,34 +3546,52 @@ def require_installed(workspace, name, fixed):
 
 
 def requirements_fix(root, workspace, name, version, fixed):
-    """Asks for the fixed version and installs it. Only what does not fit together with it moves too."""
-    path, raw = root / "requirements.txt", requirements_file(root)
-    text, pins, *_ = requirement_pins(raw)
-    if "--hash=" in text:
-        raise ValueError("a requirements file with hashes is not supported yet")
-    locked = {row[0]: row[1] for row in pins}
+    """Asks for the fixed version and installs it. Only what does not fit together with it moves too.
+    The packages for the tests are often in a file of their own, which pip-compile writes with the same versions."""
+    tests = sorted(file.name for file in root.iterdir() if REQUIREMENTS_FOR_TESTS.fullmatch(file.name) and not file.is_symlink())
+    before = {"requirements.txt": requirements_file(root)}
+    whole = {"requirements.txt": requirement_pins(before["requirements.txt"])[:2]}
+    for file in tests:
+        with suppress(ValueError):
+            raw = (root / file).read_bytes()
+            whole[file] = requirement_pins(raw)[:2]
+            before[file] = raw
+    hashed = any("--hash=" in text for text, _ in whole.values())
+    for other in re.findall(r"(?m)^[ \t]*(?:-r|--requirement)[ \t=]*(\S+)", whole["requirements.txt"][0]):
+        if (root / other).is_file() and b"--hash=" in (root / other).read_bytes():
+            raise ValueError(f"requirements.txt takes in {other}, which has hashes of its own, and that is not supported yet")
+    # What fits together is found without hashes. In the end pip checks each one.
+    bare = lambda text: requirement_pins(REQUIREMENTS_NEED_HASHES.sub("", REQUIREMENT_HASHES.sub("", text)).encode("utf-8"))[:2]
+    plain = {file: bare(text) if hashed else (text, pins) for file, (text, pins) in whole.items()}
+    marks = {file: raw[:len(raw) - len(whole[file][0].encode("utf-8"))] for file, raw in before.items()}
+    locked = {other: was for file in reversed(plain) for other, was, _ in plain[file][1]}
     sources = {file.name: file.read_text(encoding="utf-8") for file in sorted(root.glob("requirements*.in"))}
-    tests = sorted(file.name for file in root.iterdir() if REQUIREMENTS_FOR_TESTS.fullmatch(file.name))
+    moves = lambda other, was, versions: other in versions and (other != name or was == version)
 
     def write(versions, loose=()):
-        new = text
-        for other, was, at in reversed(pins):
-            if other in loose:
-                sign = new.rindex("==", 0, at)
-                new = new[:sign] + ">=" + new[sign + 2:]
-            elif other in versions and (other != name or was == version):
-                new = new[:at] + versions[other] + new[at + len(was):]
-        path.write_bytes(raw[:len(raw) - len(text.encode("utf-8"))] + new.encode("utf-8"))
+        for file, (text, pins) in plain.items():
+            for other, was, at in reversed(pins):
+                if other in loose:
+                    sign = text.rindex("==", 0, at)
+                    text = text[:sign] + ">=" + text[sign + 2:]
+                elif moves(other, was, versions):
+                    text = text[:at] + versions[other] + text[at + len(was):]
+            (root / file).write_bytes(marks[file] + text.encode("utf-8"))
 
-    def install():
-        files = [arg for file in ("requirements.txt", *tests) for arg in ("-r", file)]
-        return pip_command(workspace, root, ["pip", "install", *files], capture=True, errors=True, check=False)
+    def install(parts):
+        for part in parts:
+            files = [arg for file in part for arg in ("-r", file)]
+            result = pip_command(workspace, root, ["pip", "install", *files], capture=True, errors=True, check=False)
+            if result.returncode:
+                break
+        return result, part
 
+    together = [["requirements.txt", *tests]]
     repair_command(root, [sys.executable, "-I", "-m", "venv", str(workspace / "venv")])
     loose = set()
     while True:
         write({name: fixed}, loose)
-        result = install()
+        result, _ = install(together)
         if not result.returncode:
             break
         said, stuck = result.stdout.decode("utf-8", "replace"), None
@@ -3349,20 +3617,46 @@ def requirements_fix(root, workspace, name, version, fixed):
             other, want = pypi_name(asked[1]), asked[2].strip()
             if other in moved and want and not pypi_allows(want, moved[other]):
                 raise ValueError(f"{file} leaves the fixed version out: {other}{want}")
-    if loose and (result := install()).returncode:
-        raise ValueError(f"pip install exited {result.returncode}")
-    pins = [requirements_versions(file)[0] for file in (raw, path.read_bytes())]
-    no_step_back(*pins, "PyPI")
-    if newly_vulnerable(pins[0], pins[1] - {(name, fixed)}, "PyPI"):
-        raise ValueError("the fixed version needs another vulnerable package")
+    if hashed:
+        hashes = {}
+        for file, (text, pins) in whole.items():
+            for other, was, at in reversed(pins):
+                if not moves(other, was, moved):
+                    continue
+                end = at + len(was)
+                row = REQUIREMENT_HASHES.search(text, end)
+                if row and "\n" not in text[end:row.start()]:
+                    if other not in hashes:
+                        files = json.loads(fetch(f"https://pypi.org/pypi/{other}/{moved[other]}/json"))["urls"]
+                        hashes[other] = sorted({file["digests"]["sha256"] for file in files})
+                    text = text[:row.start()] + "".join(f"{row[1]}--hash=sha256:{one}" for one in hashes[other]) + text[row.end():]
+                text = text[:at] + moved[other] + text[end:]
+            (root / file).write_bytes(marks[file] + text.encode("utf-8"))
+        # pip does not check what is there already.
+        repair_command(root, [sys.executable, "-I", "-m", "venv", "--clear", str(workspace / "venv")])
+    if loose or hashed:
+        # Where one file has hashes, pip wants them of every package that it installs with it.
+        result, part = install([[file] for file in together[0]] if hashed else together)
+        if result.returncode:
+            new = re.search(rb"must have their versions pinned with ==[^:]*:\s*([\w.-]+)", result.stdout)
+            new = new and pypi_name(new[1].decode("ascii"))
+            raise ValueError(f"pip install exited {result.returncode}" if not new else f"pip wants a hash for {new}, and {part[0]} has none"
+                             if part != ["requirements.txt"] else f"the fixed version needs a package that requirements.txt does not name: {new}")
+    changed = {file for file, raw in before.items() if (root / file).read_bytes() != raw}
+    for file in changed:
+        old, new = (requirements_versions(raw)[0] for raw in (before[file], (root / file).read_bytes()))
+        no_step_back(old, new, "PyPI")
+        if newly_vulnerable(old, new - {(name, fixed)}, "PyPI"):
+            raise ValueError("the fixed version needs another vulnerable package")
+    return changed
 
 
 def requirements_test_fix(clone, relative, name, version, fixed):
     root, workspace = clone / relative, clone.parent
-    requirements_fix(root, workspace, name, version, fixed)
+    moved = requirements_fix(root, workspace, name, version, fixed)
     changed = repair_command(clone, ["git", "diff", "--name-only", "-z", "HEAD", "--"], capture=True).stdout
-    if set(changed.split(b"\0")) - {b""} != {os.fsencode((relative / "requirements.txt").as_posix())}:
-        raise ValueError("pip changed files outside requirements.txt")
+    if set(changed.split(b"\0")) - {b""} != {os.fsencode((relative / file).as_posix()) for file in moved}:
+        raise ValueError("pip changed files outside the files with requirements")
     patch = repair_command(clone, REPAIR_DIFF, capture=True).stdout
     if not patch or len(patch) > 1024 * 1024:
         raise ValueError("expected a small repair diff")
@@ -3395,6 +3689,8 @@ def python_project(root):
     committed = lambda file: not repair_command(root, ["git", "cat-file", "-e", f"HEAD:./{file}"], check=False).returncode
     if committed("uv.lock"):
         return uv_project, lambda clone, relative, name, version, fixed: uv_test_fix(clone, relative, name, fixed)
+    if committed("poetry.lock"):
+        return poetry_project, lambda clone, relative, name, version, fixed: poetry_test_fix(clone, relative, name, fixed)
     if not committed("Pipfile.lock") and committed("requirements.txt"):
         return requirements_project, requirements_test_fix
     return None

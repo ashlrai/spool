@@ -2929,6 +2929,20 @@ fn an_idea_that_nobody_answered_goes_out_again() {
     assert_eq!(f.pass()["waiting"], 0);
 }
 
+/// 0.1.59 and those before it kept the words of a person only in the job that they made of them.
+#[test]
+fn an_idea_that_an_older_version_gave_out_goes_out_again() {
+    let f = wanted_skip();
+    let job = f.pass()["open"][0]["job"].as_str().unwrap().to_owned();
+    edit(&f.root().join(".spool/improve/main/progress.json"), |all| {
+        let idea = all["log"][0].as_object_mut().unwrap().remove("idea");
+        assert_eq!(idea.unwrap()["text"], SKIP);
+    });
+    f.ends(&job, "paused", "requires_original_mode");
+    f.pass();
+    assert_eq!(asked_to_skip(&f), 2);
+}
+
 #[test]
 fn an_idea_that_was_refused_or_whose_job_was_cancelled_is_not_asked_again() {
     let f = wanted_skip();
@@ -4323,6 +4337,16 @@ fn a_project_with_workflows_waits_longer_for_checks_to_start() {
     assert!(why.contains("workflow"), "{why}");
     // Its workflows may never run here, so it says that this ends by itself.
     assert!(why.contains("merges 30 minutes after"), "{why}");
+    // To wait is no trouble, and a step that fails is some until the next one works.
+    assert!(waiting["delivery"]["stuck"].is_null(), "{waiting}");
+    let gh = f.root().join("bin/gh");
+    let works = fs::read(&gh).unwrap();
+    fs::write(&gh, "#!/bin/sh\nexit 1\n").unwrap();
+    let broke = f.pass();
+    assert_eq!(broke["delivery"]["stuck"], true, "{broke}");
+    fs::write(&gh, works).unwrap();
+    let again = f.pass();
+    assert!(again["delivery"]["stuck"].is_null(), "{again}");
     f.age(30 * 60);
     f.pass();
     assert_eq!(f.pass()["delivery"]["merged"], 1);
@@ -4386,7 +4410,7 @@ spec = importlib.util.spec_from_file_location("hosted", sys.argv[1])
 hosted = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(hosted)
 hosted.token = lambda name: "synthetic-key"
-def api(host, name, method, path, body=None, headers=None):
+def api(host, name, method, path, body=None, headers=None, wait=30):
     if method == "POST" and maker == "devin":
         assert path.endswith("/sessions") and body["repos"] == ["acme/app"]
         return {"session_id": "session-12"}

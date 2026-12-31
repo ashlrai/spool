@@ -97,6 +97,11 @@ for this computer with the reason `disk_full`. Running jobs finish, and other
 computers and cloud agents carry on. Work goes on by itself when 10 GiB is
 available.
 
+The folder of the factory and the temp folder of the computer that runs the shift can lie on
+disks of their own, or in memory. The fullest of these disks decides, and Spool names it.
+Those two count as full when less than a hundredth is left, or 512 MiB on a large one, and
+let go at twice that. Spool frees nothing there but its own work folders.
+
 `spool queue status` names the computer under **Storage**, with `cleaning` while
 Spool makes room and `full` when that did not help enough. There, in the app, on
 your phone and in your linked chats you read what takes the space.

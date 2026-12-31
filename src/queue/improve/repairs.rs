@@ -6,9 +6,23 @@ const GO_FILES: &[&str] = &["go.mod", "go.sum"];
 const CARGO_FILES: &[&str] = &["Cargo.lock", "Cargo.toml"];
 const PYPI_FILES: &[&str] = &["Pipfile", "Pipfile.lock"];
 const RUBYGEMS_FILES: &[&str] = &["Gemfile", "Gemfile.lock"];
-/// Python projects of uv, which `spool news repair --ecosystem pypi` takes as well as those of Pipenv.
+/// Python projects of uv and Poetry, which `spool news repair --ecosystem pypi` takes as well as
+/// those of Pipenv.
 const UV_FILES: &[&str] = &["pyproject.toml", "uv.lock"];
+const POETRY_FILES: &[&str] = &["poetry.lock", "pyproject.toml"];
 const PIP_FILE: &str = "requirements.txt";
+
+/// Whether this holds the packages for the tests of a project with a `requirements.txt`, such as
+/// `requirements-dev.txt`. A repair moves the version there too.
+fn for_tests(file: &str) -> bool {
+    let kind = file.strip_suffix(".txt").and_then(|name| {
+        let after = name.strip_prefix("requirements");
+        let after = after.and_then(|kind| kind.strip_prefix(['-', '_']));
+        let before = name.strip_suffix("requirements");
+        after.or_else(|| before?.strip_suffix(['-', '_']))
+    });
+    matches!(kind, Some("dev" | "test" | "tests"))
+}
 /// JavaScript projects of pnpm. The versions that all of its packages share stand in a third file.
 const PNPM_FILES: &[&str] = &["package.json", "pnpm-lock.yaml"];
 const PNPM_SHARED: &str = "pnpm-workspace.yaml";
@@ -79,6 +93,7 @@ impl Ecosystem {
             pair(self.files())
                 .or_else(|| matches!(self, Self::Npm).then(|| pair(PNPM_FILES))?)
                 .or_else(|| python.then(|| pair(UV_FILES))?)
+                .or_else(|| python.then(|| pair(POETRY_FILES))?)
                 .or_else(|| python.then(|| pair(&[PIP_FILE, PIP_FILE]))?)
         };
         let mut folders = Vec::new();
@@ -96,12 +111,18 @@ impl Ecosystem {
         match self {
             Self::Npm => files.retain(|file| !file.ends_with("/package.json")),
             Self::Cargo => files.retain(|file| !file.ends_with("/Cargo.toml")),
-            Self::Pypi => files.retain(|file| !file.ends_with("/pyproject.toml")),
+            Self::Pypi => {
+                files.retain(|file| !file.ends_with("/pyproject.toml") && !for_tests(file))
+            }
             _ => (),
         }
         // Where its range allows the fixed version, only the lock changes.
         let alone = self.locks()[0];
-        let python = matches!(self, Self::Pypi) && (files == UV_FILES || files == [PIP_FILE]);
+        let python = matches!(self, Self::Pypi)
+            && (files == UV_FILES
+                || files == POETRY_FILES
+                || files == ["poetry.lock"]
+                || files == [PIP_FILE]);
         let more = |file: &String| ![PNPM_FILES[0], PNPM_SHARED].contains(&file.as_str());
         let pnpm =
             matches!(self, Self::Npm) && files.iter().filter(|file| more(file)).eq([PNPM_FILES[1]]);
@@ -115,7 +136,7 @@ impl Ecosystem {
             Self::Cargo => &["Cargo.lock"],
             Self::Rubygems => &["Gemfile.lock"],
             Self::Go => &["go.mod"],
-            Self::Pypi => &["uv.lock", "Pipfile.lock", PIP_FILE],
+            Self::Pypi => &["uv.lock", "Pipfile.lock", "poetry.lock", PIP_FILE],
         }
     }
 
@@ -140,6 +161,7 @@ fn every_project(repo: &Path, commit: &str) -> Result<Area> {
         .iter()
         .flat_map(|eco| eco.files())
         .chain(UV_FILES)
+        .chain(["poetry.lock"].iter())
         .chain(PNPM_FILES);
     let known: Vec<&str> = known.copied().chain([PIP_FILE, PNPM_SHARED]).collect();
     let git = |args: &[&str]| transport::project_git(repo, args, &[], None);
@@ -149,16 +171,15 @@ fn every_project(repo: &Path, commit: &str) -> Result<Area> {
     let nothing = String::from_utf8(nothing.stdout)?;
     let mut args = vec!["diff-tree", "-r", "-z", "--name-only", "--no-renames"];
     args.extend([nothing.trim(), commit, "--"]);
-    let patterns: Vec<_> = known
-        .iter()
-        .map(|name| format!(":(glob)**/{name}"))
-        .collect();
+    let names = known.iter().copied().chain(["*requirements*.txt"]);
+    let patterns: Vec<_> = names.map(|name| format!(":(glob)**/{name}")).collect();
     args.extend(patterns.iter().map(String::as_str));
     let tree = git(&args)?;
     ensure!(tree.success, "cannot list the files of the project");
     let ours = |file: &&str| {
         let (folder, name) = file.rsplit_once('/').unwrap_or(("", file));
-        known.contains(&name) && !folder.split('/').any(|part| NOT_OURS.contains(&part))
+        (known.contains(&name) || for_tests(name))
+            && !folder.split('/').any(|part| NOT_OURS.contains(&part))
     };
     let files = String::from_utf8_lossy(&tree.stdout);
     let files: Vec<&str> = files.split('\0').filter(ours).collect();
@@ -191,7 +212,8 @@ pub(super) fn validate(program: &Program, repo: &Path) -> Result<()> {
                 files[1],
                 match ecosystem {
                     Ecosystem::Npm => ", or package.json and pnpm-lock.yaml",
-                    Ecosystem::Pypi => ", or pyproject.toml and uv.lock, or requirements.txt",
+                    Ecosystem::Pypi =>
+                        ", or pyproject.toml and uv.lock or poetry.lock, or requirements.txt",
                     _ => "",
                 }
             );
@@ -1703,10 +1725,11 @@ esac
     fn python_projects_of_uv_pipenv_and_pip_are_all_found() -> Result<()> {
         let area: Area = serde_json::from_value(json!({
             "id":"deps","files":["Pipfile","Pipfile.lock","requirements.txt","api/pyproject.toml","api/uv.lock",
-                "web/pyproject.toml","old/requirements.txt","old/more-requirements.txt"],
+                "web/pyproject.toml","old/requirements.txt","old/more-requirements.txt",
+                "jobs/poetry.lock","jobs/pyproject.toml"],
             "tests":["test.py"],"test":["pytest"]
         }))?;
-        assert_eq!(Ecosystem::Pypi.projects(&area), ["", "api", "old"]);
+        assert_eq!(Ecosystem::Pypi.projects(&area), ["", "api", "old", "jobs"]);
         assert!(Ecosystem::Rubygems.projects(&area).is_empty());
         let accepts = |files: &[&str]| {
             Ecosystem::Pypi.accepts(files.iter().map(|&file| file.to_owned()).collect())
@@ -1716,7 +1739,11 @@ esac
             &["uv.lock"],
             &["pyproject.toml", "uv.lock"],
             &["packages/one/pyproject.toml", "uv.lock"],
+            &["poetry.lock"],
+            &["poetry.lock", "pyproject.toml"],
             &["requirements.txt"],
+            &["requirements-dev.txt", "requirements.txt"],
+            &["requirements.txt", "test_requirements.txt"],
         ] {
             assert!(accepts(files), "{files:?}");
         }
@@ -1724,6 +1751,9 @@ esac
             &["Pipfile.lock"][..],
             &["pyproject.toml"],
             &["app.py", "uv.lock"],
+            &["poetry.lock", "uv.lock"],
+            &["requirements-dev.txt"],
+            &["requirements-docs.txt", "requirements.txt"],
         ] {
             assert!(!accepts(files), "{files:?}");
         }

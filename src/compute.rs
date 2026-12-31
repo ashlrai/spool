@@ -7,7 +7,7 @@ use crate::{
     report::countdown,
     show::size,
     spec::{Map, Pool, hash, read, unique_map},
-    storage::Disk,
+    storage::{Disk, What},
     store::{lock, now, save},
     trace::many,
     transport,
@@ -206,6 +206,7 @@ impl Sample {
     }
     pub(crate) fn disk(&self) -> Option<Disk> {
         Some(Disk {
+            what: What::Home,
             total: self.disk_total_bytes?,
             free: self.disk_free_bytes?,
             available: self.disk_available_bytes.or(self.disk_free_bytes)?,
@@ -253,8 +254,15 @@ impl Sample {
 struct Machine {
     scan_failed: bool,
     trend: Vec<Sample>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// It has a file of its own, see `days`. An older Spool refuses what it does not know in
+    /// this one, and with it all that shows a computer.
+    #[serde(default, skip_serializing)]
     today: Option<Today>,
+}
+
+/// Where the days of the computers stand that `file` has the samples of.
+fn days(file: &Path) -> PathBuf {
+    file.with_extension("days.json")
 }
 
 /// The samples of a whole day are too many to keep, so this adds them up.
@@ -575,6 +583,13 @@ impl History {
         let label = "invalid machine history";
         let parse = "invalid machine history: unreadable or duplicate entries";
         let mut data: Self = load_cache(file, 4 * 1024 * 1024, label, parse)?;
+        // Nothing but a number on a page depends on it.
+        let days: Map<Today> = load_cache(&days(file), 1 << 16, label, parse).unwrap_or_default();
+        for (host, today) in days {
+            if let Some(machine) = data.machines.get_mut(&host) {
+                machine.today = Some(today);
+            }
+        }
         ensure!(
             data.machines.len() <= 65
                 && data.machines.values().all(|m| {
@@ -731,6 +746,13 @@ fn keep(file: &Path, readings: Readings) -> (History, Option<String>) {
         // A computer that stays away changes nothing after its first failure.
         if serde_json::to_vec(&h).ok() != before {
             save(file, &h)?;
+            let machines = h.machines.iter();
+            let seen: Map<Today> = machines
+                .filter_map(|(host, machine)| Some((host.clone(), machine.today?)))
+                .collect();
+            let file = days(file);
+            owned(&file, false, "invalid machine history")?;
+            save(&file, &seen)?;
         }
         if let Some(routing) = Routing::file_for(file) {
             let _ = Routing::save(&routing, &h, at);
@@ -765,6 +787,7 @@ pub(crate) fn local_disk(pool: &Pool) -> Option<Disk> {
     } = reading;
     (total > 0 && free <= available && available <= total && pressure != Pressure::Unknown)
         .then_some(Disk {
+            what: What::Home,
             total,
             free,
             available,
