@@ -147,5 +147,8 @@ or `CONTRIBUTING.md` that it wants no agents gets nothing. An issue that was tri
 its text changes, and a project without jobs is looked at again after an hour. One that Spool
 cannot copy is looked at once a day, and `--results` says so.
 
+An issue goes only to an agent with room for the project's rules and for each file that the
+issue names. Without one it is left alone, that is no try, and `skipped` says `no_room`.
+
 An agent that is at its limit, signed out or broken is no try. The next agent of yours gets the
 issue, and without one it stays open for the next time.

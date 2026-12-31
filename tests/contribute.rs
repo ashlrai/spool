@@ -2345,3 +2345,35 @@ fn two_requests_in_a_row_that_were_closed_let_the_project_rest() {
     round(6, "CLOSED", 6);
     round(7, "CLOSED", 6);
 }
+
+#[test]
+fn an_issue_goes_only_to_an_agent_with_room_for_the_files_that_it_names() {
+    let mut lab = Lab::new();
+    fs::write(lab.dir().join("source/a_long"), "line\n".repeat(20_000)).unwrap();
+    lab.commit("A long file");
+    let long =
+        json!({"issues":[1],"body":"The last line of `a_long` is wrong.","manifests":["a_long"]});
+    // Nobody hears of it, and it is no try.
+    for _ in 0..2 {
+        let result = report(&lab.run(long.clone(), &["--yes"], ""));
+        assert_eq!(result["status"], "no_room", "{result}");
+        assert_eq!(reasons(&result["skipped"]), ["no_room"]);
+    }
+    assert!(lab.calls("issue", "comment").is_empty());
+    assert!(lab.records("workers").is_empty());
+    lab.yes(&["owner/project"]);
+    lab.round(long.clone());
+    let shown = lab.results(json!({}))["summary"].clone();
+    let shown = shown.as_str().unwrap();
+    assert!(
+        shown.contains("No agent that can work now has room"),
+        "{shown}"
+    );
+    // The first agent has no room for it, and the second one does.
+    let mut large = lab.pool["resources"]["private_worker"].clone();
+    large["context_bytes"] = json!(262_144);
+    lab.pool["resources"]["the_large_one"] = large;
+    let result = report(&lab.run(long, &["--yes"], ""));
+    assert_eq!(result["opened"][0]["issue"], 1, "{result}");
+    assert_eq!(lab.records("workers").len(), 1);
+}

@@ -33,16 +33,18 @@ impl<'a> Helpers<'a> {
         self.away.insert(helper);
     }
 
-    /// The first one that has room for a call and says that it is ready, and by when the
-    /// call has to end. Nobody hears of an issue before that.
+    /// The first one that `fits`, has room for a call and says that it is ready, and by when
+    /// the call has to end. Nobody hears of an issue before that.
     pub(super) fn next(
         &mut self,
         pool: &Pool,
         state: &Path,
         options: &Options,
+        fits: impl Fn(&String) -> bool,
     ) -> Result<Option<(&'a String, u64)>> {
         loop {
-            let there = self.all.iter().filter(|id| !self.away.contains(*id));
+            let there = self.all.iter();
+            let there = there.filter(|id| !self.away.contains(*id) && fits(id));
             let there: Vec<_> = there.copied().collect();
             let Some((id, end)) = free(pool, state, &there, options)? else {
                 return Ok(None);

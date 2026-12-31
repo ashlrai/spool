@@ -2,8 +2,8 @@
 //! until the person takes it back. What came of it is kept here and asked of GitHub.
 //! `spool service` starts a pass again and again, so one that finds nothing to do ends.
 use super::{
-    AWAY, DAY, GitHub, Helpers, OPEN_PR_LIMIT, Options, SPOOL, STOPPED, answer, consent, helpers,
-    keep_tried, person, tried, turn, visit,
+    AWAY, DAY, GitHub, Helpers, NO_ROOM, OPEN_PR_LIMIT, Options, SPOOL, STOPPED, answer, consent,
+    helpers, keep_tried, person, tried, turn, visit,
 };
 use crate::{
     holdings::{self, called},
@@ -411,6 +411,7 @@ pub(super) fn pass(pool: &Pool, state: &Path, seconds: u64) -> Result<Value> {
                     let (rest, why) = match out["status"].as_str() {
                         Some("limit_reached" | STOPPED | AWAY) => (0, None),
                         Some("no_jobs" | OPEN_PR_LIMIT) => (3600, None),
+                        Some(NO_ROOM) => (3600, out["why"].as_str()),
                         _ => (DAY, out["why"].as_str()),
                     };
                     let mut text = (now() + rest).to_string();
