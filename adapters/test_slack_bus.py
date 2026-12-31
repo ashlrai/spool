@@ -419,6 +419,15 @@ class SlackTests(unittest.TestCase):
         self.assertNotIn("PREVIEW", str(pages))
         self.assertNotIn("PRIVATE", str(pages))
 
+    def test_a_file_note_survives_when_a_long_reply_is_shortened(self):
+        packet = dict(ROUTE, external_id="1700000000.000001", thread=None, text=BODY)
+        row = dict(ts="1700000000.000002", thread_ts=packet["external_id"],
+                   text="a" * bus.LONGEST, files=[dict(name="PRIVATE.log")])
+        text = bus.proof(packet, row, True)["text"]
+        self.assertLessEqual(len(text.encode("utf8")), bus.LONGEST)
+        self.assertTrue(text.endswith(bus.FILE + bus.REST))
+        self.assertNotIn("PRIVATE", text)
+
     def test_identity_and_external_shares_are_checked_before_release(self):
         with patch.object(bus, "api", return_value={"team_id": "T1111111111"}) as api:
             with self.assertRaisesRegex(bus.Hold, "different_workspace"):

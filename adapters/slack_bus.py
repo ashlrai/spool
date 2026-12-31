@@ -280,14 +280,17 @@ def shown(text, file):
     # Redact before the byte limit can split a token.
     if "xox" in text or "xapp-" in text:
         text = re.sub(SLACK_TOKEN, "[redacted]", text)
-    if file:
-        text = "\n".join(part for part in (text, FILE) if part.strip())
     if not text.strip():
-        return EMPTY
+        if not file:
+            return EMPTY
+        text = ""
+    suffix = (("\n" if text else "") + FILE) if file else ""
     raw = text.encode("utf8", "replace")
-    if len(raw) <= LONGEST:
-        return raw.decode("utf8")
-    return raw[:LONGEST - len(REST)].decode("utf8", "ignore") + REST
+    extra = len(suffix)
+    if len(raw) + extra <= LONGEST:
+        return raw.decode("utf8") + suffix
+    end = LONGEST - len(REST) - extra
+    return raw[:end].decode("utf8", "ignore") + suffix + REST
 
 
 def mailable(text):
