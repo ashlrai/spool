@@ -49,6 +49,7 @@ INVALID_JSON = "The quota response is not valid JSON."
 MISSING = object()
 # Spool shows a reason to somebody who never started this script.
 LOOK = "Look at both with python3 -I glm_usage.py --fetch --summary in the folder of pool.json."
+CHECK_PLAN = " Check the plan in Z.ai before retrying."
 # Every fetch of this process shares one context.
 trust = lru_cache(maxsize=None)(trust)
 
@@ -272,10 +273,7 @@ def readings(rows, now, *, summary=False, mapped=False):
         except KeyError:
             kind = None
         if not isinstance(kind, str):
-            raise QuotaError(
-                "A quota entry type is missing or is not a string. "
-                "Check the plan in Z.ai before retrying."
-            )
+            raise QuotaError("A quota entry type is missing or is not a string." + CHECK_PLAN)
         if kind not in ("TOKENS_LIMIT", "CREDIT_LIMIT"):
             continue  # MCP calls and unrelated allowances never fund model work.
         unit = row.get("unit")
@@ -285,11 +283,9 @@ def readings(rows, now, *, summary=False, mapped=False):
         if type(unit) is int and type(count) is int:
             period = {(3, 5): "5h", (6, 1): "weekly"}.get((unit, count))
         if period is None:
-            raise QuotaError(
-                "An unrecognized model quota is present. Check the plan in Z.ai before retrying."
-            )
+            raise QuotaError("An unrecognized model quota is present." + CHECK_PLAN)
         if period in windows:
-            raise QuotaError("Duplicate quota periods. Check the plan in Z.ai before retrying.")
+            raise QuotaError("Duplicate quota periods." + CHECK_PLAN)
         disabled = row.get("disabled", False)
         if disabled is True:
             windows[period] = {"state": "disabled"}
@@ -305,10 +301,7 @@ def readings(rows, now, *, summary=False, mapped=False):
             except (ArithmeticError, ValueError):
                 used = None
         if type(used) not in (int, Decimal) or not (0 <= used <= 100):
-            raise QuotaError(
-                "A model quota percentage is missing or invalid. "
-                "Check the plan in Z.ai before retrying."
-            )
+            raise QuotaError("A model quota percentage is missing or invalid." + CHECK_PLAN)
         numerator, denominator = used.as_integer_ratio()
         remaining = (100 * denominator - numerator) * 100 // denominator
         milliseconds = row.get("nextResetTime")
