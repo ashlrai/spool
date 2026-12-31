@@ -145,6 +145,13 @@ class Service(BaseHTTPRequestHandler):
             self.wfile.write(b"half")
             self.close_connection = True
             return
+        if self.path == "/userinfo":
+            self.send_response(302)
+            host = self.headers["Host"]
+            self.send_header("Location", f"http://agent@{host}/next")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if self.path == "/ports":
             self.send_response(302)
             host = self.headers["Host"]
@@ -698,6 +705,11 @@ class VaultTests(unittest.TestCase):
         body = reply.read()
         self.assertEqual((reply.status, b"part" in body), (502, True))
         self.assertNotIn(SECRET[4:].encode(), body)
+
+    def test_a_moved_page_with_user_info_stays_behind_the_door(self):
+        reply = self.ask(f"/{self.host}/userinfo", Authorization=TICKET)
+        here = f"http://127.0.0.1:{self.door.server_address[1]}/{self.host}"
+        self.assertEqual(reply.headers["Location"], f"{here}/next")
 
     def test_a_moved_page_stays_behind_the_door(self):
         moved = self.ask(f"/{self.host}/moved", Authorization=TICKET).headers["Location"]

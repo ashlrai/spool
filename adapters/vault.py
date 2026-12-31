@@ -537,7 +537,7 @@ class Door(BaseHTTPRequestHandler):
             if name.lower() in ("link", "location"):
                 # Stay on this path while the service moves or continues a page.
                 here = f"http://{self.headers['Host']}/{host}"
-                there = rf"(^|<)(?:(?:https?:)?//{re.escape(host)}(?::(?:80|443))?(?=[/?#>]|$)|(?=/(?!/)))"
+                there = rf"(^|<)(?:(?:https?:)?//(?:[^\s@/?#<>]*@)?{re.escape(host)}(?::(?:80|443))?(?=[/?#>]|$)|(?=/(?!/)))"
                 value = re.sub(there, rf"\g<1>{here}", value, flags=re.I)
             kept.extend((name, value))
         raw = [part.encode("latin-1", "replace") for part in kept]
