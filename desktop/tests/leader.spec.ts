@@ -530,7 +530,7 @@ test('what the engine refuses because the pool file just changed is still in the
     expect(answers).toBe(1)
   }finally{release()}
 })
-test('a same-factory leader draft survives closing without leaking into another factory',async({page,native})=>{
+test('a leader draft survives closing and a look at another factory',async({page,native})=>{
   withModels(native.root)
   neighbour(native,'second-factory')
   await native.trust(true)
@@ -560,7 +560,7 @@ test('a same-factory leader draft survives closing without leaking into another 
   await switchTo('Atlas')
   await page.keyboard.press('ControlOrMeta+l')
   await expect(message).toBeFocused()
-  await expect(message).toHaveValue('')
+  await expect(message).toHaveValue(text)
   await expect(panel(page).locator('.question')).toHaveCount(0)
 })
 

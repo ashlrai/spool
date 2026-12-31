@@ -214,6 +214,8 @@ async function signOut(csrf, everywhere = false) {
 
 const REFUSED = {
   unknown_code: 'That code is not waiting. It lives for ten minutes. Run spool cloud login again for a new one.',
+  // Two sign-ins show a code, and this one is the answer of /account/device.
+  'That code is not waiting': 'That code is not waiting here. The one from spool cloud login belongs on the page Allow this computer. Any other lives for ten minutes, so begin that sign-in again for a new one.',
   slow_down: 'Too many tries. Wait a minute, then try again.',
   signed_out: 'You are not signed in any more. Load this page again.',
   'Sign in required': 'You are not signed in any more. Load this page again.',

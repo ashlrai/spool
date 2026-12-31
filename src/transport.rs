@@ -403,6 +403,28 @@ pub fn worker(
     out.map(answer)
 }
 
+/// Where Python finds the packages of the project in this copy of it. After
+/// `pip install --editable`, it would else import them from the folder of the person, and test
+/// what lies there.
+pub(crate) fn own_python(dir: &Path) -> Option<(&'static str, std::ffi::OsString)> {
+    let src = dir.join("src");
+    let built = ["pyproject.toml", "setup.py", "setup.cfg"];
+    if !built.iter().any(|name| dir.join(name).is_file()) {
+        return None;
+    }
+    let inside: Vec<_> = std::fs::read_dir(&src).ok()?.flatten().collect();
+    // A file there could have the name of a module of Python.
+    let module = |item: &std::fs::DirEntry| item.path().extension().is_some_and(|e| e == "py");
+    let package = |item: &std::fs::DirEntry| item.path().join("__init__.py").is_file();
+    if inside.iter().any(module) || !inside.iter().any(package) {
+        return None;
+    }
+    let more = std::env::var_os("PYTHONPATH").filter(|paths| !paths.is_empty());
+    let more: Vec<_> = more.iter().flat_map(std::env::split_paths).collect();
+    let paths = std::env::join_paths(std::iter::once(src).chain(more)).ok()?;
+    Some(("PYTHONPATH", paths))
+}
+
 pub fn invoke(
     argv: &[String],
     cwd: &Path,
@@ -897,6 +919,8 @@ enum Look {
     Log(std::fs::File),
 }
 
+pub(crate) const ENDLESS: &str = "it printed more than 100 MB";
+
 impl Look {
     const MOST: u64 = 100_000_000;
 
@@ -905,7 +929,7 @@ impl Look {
             Self::Step(silence) => silence.check(elapsed, end),
             Self::Log(log) => {
                 let long = log.metadata().is_ok_and(|log| log.len() > Self::MOST);
-                ensure!(!long, "it printed more than 100 MB");
+                ensure!(!long, ENDLESS);
                 Ok(())
             }
         }

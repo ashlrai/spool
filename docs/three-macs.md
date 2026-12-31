@@ -184,7 +184,9 @@ spool queue work --all-in --live
 - A [plan](advance.md) and what a [check of yours](discovery.md) found go on only with the
   same `pool.json`. A plan also needs its files in the same place.
 - A job whose check needs a file or a program that is only on the laptop waits for the laptop.
-  `spool queue status ID` on the other computer says what is missing there.
+  `spool queue status ID` on the other computer says what is missing there. After a move for good,
+  say `spool cloud standby --off` there. Then such a job is held, and
+  [asks you](inbox.md) like any other. A file that is there but not as it was holds the job at once.
 - What the laptop did after the file was written is not in it.
 
 Back at the laptop, do the same the other way round: end the shift on the other computer, write
