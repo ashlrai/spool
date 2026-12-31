@@ -40,7 +40,7 @@ function memory() {
   const users = new Map(), byGithub = new Map(), sessions = new Map()
   const meters = new Map()
   const oauth = new Map(), codes = new Map(), byUserCode = new Map()
-  const entitlements = new Map(), billing = new Map(), turns = new Map(), factories = new Map(), events = new Set(), limits = new Map()
+  const entitlements = new Map(), caps = new Map(), billing = new Map(), turns = new Map(), factories = new Map(), events = new Set(), limits = new Map()
   const installations = new Map(), leases = new Map(), beats = new Map(), checkpoints = new Map(), grants = new Map()
   const alive = (row, now) => row && row.expires_at > Math.floor(now / 1000)
   return {
@@ -121,6 +121,11 @@ function memory() {
     async entitlementByCustomer(customerId) {
       const userId = [...billing.entries()].find(([, row]) => row.stripe_customer_id === customerId)?.[0]
       return userId ? this.entitlement(userId) : null
+    },
+    async ownCap(userId) { return caps.get(userId) ?? null },
+    async saveCap(userId, cents) {
+      if (cents === null) caps.delete(userId)
+      else caps.set(userId, cents)
     },
     async factories(userId) {
       const beat = row => beats.get(row.user_id + ':' + row.factory_id) ?? 0
@@ -357,6 +362,14 @@ function tables(query) {
       const pay = await one('SELECT * FROM billing_customers WHERE stripe_customer_id = $1', [customerId])
       return pay ? this.entitlement(pay.user_id) : null
     },
+    /** The most that a month may cost on top of the plan, in cents, if the customer set it. */
+    async ownCap(userId) {
+      const row = await one('SELECT cents FROM spend_caps WHERE user_id = $1', [userId])
+      return row && Number(row.cents)
+    },
+    saveCap: (userId, cents) => cents === null
+      ? query('DELETE FROM spend_caps WHERE user_id = $1', [userId])
+      : query('INSERT INTO spend_caps (user_id, cents) VALUES ($1, $2::bigint) ON CONFLICT (user_id) DO UPDATE SET cents = EXCLUDED.cents', [userId, cents]),
     /** The one that was at work last comes first. */
     factories: userId => query(
       `SELECT factory_id, pool_sha256 FROM factories LEFT JOIN heartbeats USING (user_id, factory_id)

@@ -15,6 +15,12 @@
 <div id="account-month" hidden>
 <h2>This month</h2>
 <dl id="account-usage"></dl>
+<form id="account-limit" hidden>
+<label for="account-cap">What a month may cost on top of the plan, in dollars</label>
+<input id="account-cap" inputmode="numeric" autocomplete="off" aria-describedby="account-cap-help">
+<p id="account-cap-help">Then nothing hosted starts any more until the next month. Your own computers go on. With 0 you pay for nothing but the plan. Leave it empty for the usual limit of your plan.</p>
+<button class="button" type="submit">Set limit</button>
+</form>
 </div>
 <h2>Factories</h2>
 <ul id="account-factories"></ul>
