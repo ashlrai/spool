@@ -877,6 +877,23 @@ class GlmTests(unittest.TestCase):
             self.assertEqual(windows["5h"]["remaining_bps"], 10000 - used * 100)
         self.assertEqual(fraction.call_count, 0)
 
+    def test_integer_percentages_skip_remaining_bps_cache(self):
+        glm_usage.remaining_bps.cache_clear()
+        decimal = glm_usage.number("12.345")
+        self.assertEqual(
+            glm_usage.readings([dict(SHORT, percentage=decimal)], NOW)["5h"]["remaining_bps"],
+            8765,
+        )
+        for used in range(101):
+            windows = glm_usage.readings([dict(SHORT, percentage=used)], NOW)
+            self.assertEqual(windows["5h"]["remaining_bps"], 10000 - used * 100)
+        self.assertEqual(
+            glm_usage.readings([dict(SHORT, percentage=decimal)], NOW)["5h"]["remaining_bps"],
+            8765,
+        )
+        info = glm_usage.remaining_bps.cache_info()
+        self.assertEqual((info.misses, info.hits), (1, 1))
+
     def test_percentage_outside_numeric_limits_names_the_field(self):
         raw = json.dumps(envelope(SHORT, WEEK)).encode()
         reason = "model quota percentage is missing or invalid"

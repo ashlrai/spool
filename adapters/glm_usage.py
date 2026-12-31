@@ -317,7 +317,7 @@ def readings(rows, now, *, summary=False, mapped=False):
                 used = None
         if type(used) not in (int, Decimal) or not (0 <= used <= 100):
             raise QuotaError("A model quota percentage is missing or invalid." + CHECK_PLAN)
-        remaining = remaining_bps(used)
+        remaining = (100 - used) * 100 if type(used) is int else remaining_bps(used)
         milliseconds = row.get("nextResetTime")
         reset = reset_time(milliseconds, now, period)
         if mapped and used == 0 and milliseconds is None:
