@@ -246,13 +246,14 @@ def codex_look(args, job):
         with path.open("rb") as log:
             log.seek(seen)
             fresh = log.read()
-    if fresh and fresh.splitlines() != [fresh]:
+    lines = fresh.splitlines(True)
+    if any(line.endswith((b"\n", b"\r")) for line in lines):
         data = fresh
         if at < seen:
             with path.open("rb") as log:
                 log.seek(at)
                 data = log.read(seen - at) + fresh
-        lines = data.splitlines(True)
+            lines = data.splitlines(True)
         if lines and not lines[-1].endswith((b"\n", b"\r")):
             data = data[:-len(lines.pop())]
         last = next(codex_events(reversed(lines), "turn.completed", "turn.failed"), None)

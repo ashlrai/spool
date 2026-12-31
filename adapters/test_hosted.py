@@ -253,6 +253,28 @@ class CodexTests(unittest.TestCase):
             self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
         self.assertLessEqual(sum(read), 2 * path.stat().st_size)
 
+    def test_codex_look_splits_new_output_once(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        path.write_text('{"type": "turn.completed"}\n')
+        splits, real = [], Path.open
+
+        class Counted(bytes):
+            def splitlines(self, *args):
+                splits.append(len(self))
+                return super().splitlines(*args)
+
+        def opened(target, *args, **options):
+            file = real(target, *args, **options)
+            if target == path and "r" in (args[0] if args else "r"):
+                inner = file.read
+                file.read = lambda *most: Counted(inner(*most))
+            return file
+
+        with patch.object(Path, "open", opened):
+            self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
+        self.assertEqual(splits, [path.stat().st_size])
+
     def test_codex_says_why_a_session_failed_each_time_it_is_asked(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()
