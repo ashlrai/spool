@@ -1172,6 +1172,7 @@ CLAUDE_FIXTURE = r"""
 var fields = [AXUIElement:[String:Any]](), page = AXUIElementCreateApplication(900_000), extraPages = [AXUIElement]()
 var reads = [AXUIElement:Int](), subroleReads = [AXUIElement:Int](), childReads = [AXUIElement:Int](), valueReads = [AXUIElement:Int](), pressed = [AXUIElement](), modal = page
 var onPress: (() -> Void)? = nil
+var onAttr: ((AXUIElement, String) -> Void)? = nil
 var nameReads = 0
 var parentReads = [AXUIElement:Int]()
 var attrReads = 0, areaCalls = 0
@@ -1196,7 +1197,9 @@ func attr(_ node: AXUIElement, _ key: String) -> CFTypeRef? {
     if key == "AXValue" { valueReads[node,default:0] += 1 }
     if key == "AXDescription" || key == "AXTitle" { nameReads += 1 }
     if key == "AXParent" { parentReads[node,default:0] += 1 }
-    return fields[node]?[key] as CFTypeRef?
+    let value = fields[node]?[key] as CFTypeRef?
+    onAttr?(node, key)
+    return value
 }
 func areas(_ site: UsageSite = .claude) throws -> [AXUIElement] { areaCalls += 1; return [page] + extraPages }
 
@@ -1457,7 +1460,7 @@ func confirms(_ extra: [AXUIElement], _ title: String = "") -> Bool {
     return done
 }
 precondition(confirms([]) && confirms([node("AXImage")]))
-precondition(confirms([node("AXButton",["AXTitle":"Cancel"]),node("AXButton",["AXDescription":"Close"])]) && nameReads == 37)
+precondition(confirms([node("AXButton",["AXTitle":"Cancel"]),node("AXButton",["AXDescription":"Close"])]) && nameReads == 39)
 precondition(!confirms([node("AXButton",["AXTitle":"Other"])]))
 precondition(!confirms([node("AXStaticText",["AXValue":"Loading",kAXElementBusyAttribute:true])]))
 for kind in ["AXRadioGroup","AXPopUpButton","AXTable"] {
@@ -1580,6 +1583,26 @@ onPress = {
 pressed = []
 precondition((try? redeem(slowView,deadline:deadline,remaining:0)) != nil)
 precondition(pressed == [slowReset, slowConfirm] && settling[slowPrompt] == 0)
+let changedConfirm = node("AXButton",["AXTitle":"Reset for free"])
+let changedSlot = node("AXGroup")
+let (changedView, changedReset) = try redeemSetup([])
+fields[page]!["AXChildren"] = try children(page) + [changedSlot]
+fields[changedSlot]!["AXParent"] = page
+onPress = {
+    fields[changedSlot]!["AXSubrole"] = "AXApplicationAlertDialog"
+    let prompt = node("AXStaticText",["AXValue":"Use your weekly reset?"])
+    fields[changedSlot]!["AXChildren"] = [prompt, changedConfirm]
+    fields[prompt]!["AXParent"] = changedSlot
+    fields[changedConfirm]!["AXParent"] = changedSlot
+}
+onAttr = { element, key in
+    if CFEqual(element, changedConfirm) && key == "AXTitle" {
+        fields[changedConfirm]!["AXTitle"] = "Buy credits"
+    }
+}
+pressed = []
+precondition((try? redeem(changedView,deadline:deadline,remaining:0)) == nil && pressed == [changedReset])
+onAttr = nil
 onPress = nil
 // Refresh polling skips walking an unchanged document before Chrome swaps it.
 func claudePage(_ used: String, _ count: Int) -> AXUIElement {

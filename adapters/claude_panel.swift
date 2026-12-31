@@ -1059,7 +1059,7 @@ func redeem(_ view: View, deadline: Int, remaining: Int) throws {
         let controls=items.filter{role($0)=="AXButton"}
         try check(controls.allSatisfy{hasName($0,"Reset for free") || hasName($0,"Cancel") || hasName($0,"Close")})
         let confirm=try only(controls.filter{hasName($0,"Reset for free")})
-        try check(Int(Date().timeIntervalSince1970)<deadline && CFEqual(try parentArea(confirm),view.area))
+        try check(Int(Date().timeIntervalSince1970)<deadline && CFEqual(try parentArea(confirm),view.area) && named(confirm,"Reset for free"))
         try press(confirm,view.area)
         return
     }
