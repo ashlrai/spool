@@ -10,7 +10,7 @@ use anyhow::{Context, Result, bail, ensure};
 pub(super) use repair::advance_repair;
 pub(crate) use repair::verify;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -424,6 +424,7 @@ impl Delivery {
             sent: vec![],
             red: None,
             theirs: None,
+            unsent: None,
             seen: None,
             rewritten: vec![],
             ..self.clone()
@@ -2223,7 +2224,8 @@ impl<'a> Hub<'a> {
             let runs = self.text(&["gh", "api", &path, "--paginate", "--jq", form], &[])?;
             let (mut any, mut green) = (false, true);
             for run in runs.lines() {
-                let mut run: Value = serde_json::from_str(run)?;
+                let run: Map<String, Value> = serde_json::from_str(run)?;
+                let mut run = Value::Object(run);
                 let name = named(&run).to_owned();
                 if self.ship.ignore.contains(&name) {
                     continue;
