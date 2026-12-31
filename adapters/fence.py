@@ -25,6 +25,7 @@ import argparse
 from collections import deque
 from contextlib import suppress
 import ctypes
+import errno
 import heapq
 import json
 import math
@@ -123,7 +124,9 @@ def end_the_rest(name, *starters):
     gone. A program can leave its group and its parent, but not its fence."""
     events = [select.kevent(pid, select.KQ_FILTER_PROC, select.KQ_EV_ADD, select.KQ_NOTE_EXIT) for pid in starters]
     with suppress(ProcessLookupError):  # One may be gone already. Then there is nothing to wait for.
-        select.kqueue().control(events, 1)
+        for event in select.kqueue().control(events, 1):
+            if event.flags & select.KQ_EV_ERROR and event.data != errno.ESRCH:
+                raise OSError(event.data, os.strerror(event.data))
     ask = ctypes.CDLL(None).sandbox_check
     ask.argtypes = ctypes.c_int, ctypes.c_char_p, ctypes.c_int
     own, other = ctypes.c_char_p(name.encode()), ctypes.c_char_p((name + "-").encode())

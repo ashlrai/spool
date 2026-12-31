@@ -2,6 +2,7 @@
 runs here, around harmless programs in a temporary folder."""
 from contextlib import redirect_stderr, redirect_stdout
 import ctypes
+import errno
 import io
 import json
 import os
@@ -193,6 +194,21 @@ class CommandTests(unittest.TestCase):
                 lambda pid, operation, kind, service: pid == 7 and service.value == b"fence")
             with self.assertRaises(OSError):
                 fence.end_the_rest("fence", 1)
+        kill.assert_not_called()
+
+    def test_a_refused_registration_does_not_end_what_is_left(self):
+        """The kernel returns ENOMEM in an EV_ERROR event instead of raising."""
+        listings = [Mock(stdout=b" 1\n 7\n"), Mock(stdout=b" 1\n")]
+        with patch("fence.select") as waiting, patch("ctypes.CDLL") as library, \
+                patch("subprocess.run", side_effect=listings), patch("os.kill") as kill:
+            waiting.KQ_EV_ERROR = 0x4000
+            refused = Mock(flags=waiting.KQ_EV_ERROR, data=errno.ENOMEM)
+            waiting.kqueue.return_value.control.return_value = [refused]
+            library.return_value.sandbox_check.side_effect = (
+                lambda pid, operation, kind, service: pid == 7 and service.value == b"fence")
+            with self.assertRaises(OSError) as error:
+                fence.end_the_rest("fence", 1, 2)
+        self.assertEqual(error.exception.errno, errno.ENOMEM)
         kill.assert_not_called()
 
     def test_end_the_rest_encodes_the_fence_names_once(self):
