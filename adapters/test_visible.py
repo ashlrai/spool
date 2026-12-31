@@ -998,6 +998,10 @@ function project(change) {
     const text = item => item.value;
     const rows=[], accounts=[], first=row(), second=row();
     const grantTable={
+      get rows() {
+          const bodyRows = this.tBodies.flatMap(b => b.items || b.rows);
+          return this.tHead.rows.concat(bodyRows, this.tFoot ? this.tFoot.rows : []);
+      },
       tHead:{rows:[{cells:["Received","State","Balance","Expires"].map(cell), getAttribute:()=>null}]},
       tBodies:[{rows:[first,second]}], closest:()=>null, querySelector:()=>null, getAttribute:()=>null
     };
@@ -1014,6 +1018,8 @@ function project(change) {
     return rows;
 }
 if (project(()=>{}).length !== 2) process.exit(1);
+if (project(t => t.tFoot = {rows:[]}).length !== 2) process.exit(22);
+if (project(t => t.tFoot = {rows:[row()]}) !== "") process.exit(23);
 for (const bodies of [[], [{rows:[]}, {rows:[]}]]) {
     const empty = project(t => t.tBodies = bodies);
     if (scans !== 1 || empty !== "") process.exit(13);
@@ -1094,6 +1100,7 @@ function project(ambiguous = false) {
     let checks = 0;
     const cell = value => ({value, colSpan:1, rowSpan:1, getAttribute:()=>null, querySelector:()=>null});
     const makeTable = headers => ({
+        get rows() { return this.head.rows.concat(this.tBodies[0].rows); },
         reads:0, head:{rows:[{cells:headers.map(cell), getAttribute:()=>null}]},
         get tHead() { this.reads++; return this.head; },
         tBodies:[{rows:[{cells:["Jan 1, 2031","Active","$4 / $10","Feb 1, 2031"].map(cell),
@@ -1162,6 +1169,7 @@ function project() {
     const text = item => item.value;
     const rows = [], accounts = [];
     const grantTable = {
+      get rows() { return this.tHead.rows.concat(this.tBodies[0].rows); },
       tHead:{rows:[{cells:["Received","State","Balance","Expires"].map(cell), getAttribute:()=>null}]},
       tBodies:[{rows:[{cells:["Jan 1, 2031","Active","$4 / $10","Feb 1, 2031"].map(cell),
           getAttribute:()=>null, querySelector:()=>null}]}],

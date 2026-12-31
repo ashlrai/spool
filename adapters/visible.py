@@ -206,6 +206,8 @@ _TABLE = r"""
     const bodies = Array.from(table.tBodies, body => body.rows);
     const count = bodies.reduce((n, body) => n + body.length, 0);
     if (!count || count > 32) return '';
+    // table.rows also counts footer rows and rows directly under the table.
+    if (table.rows.length !== count + 1) return '';
     if (!matchesIfPresent(table, 'aria-rowcount', count + 1)) return '';
     var accountControls;
     ACCOUNT_CHECK
