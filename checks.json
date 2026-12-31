@@ -162,6 +162,13 @@
       "needs": ["site/**", "cloudflare/**", "src/peer/checkpoint.rs"]
     },
     {
+      "id": "staging",
+      "run": ["node", "--test", "staging/server.test.mjs", "staging/browser.test.mjs"],
+      "needs": ["staging/**", "site/lib/**", "site/api/account.mjs", "site/api/auth/**", "site/api/cloud/state.mjs", "site/pricing.json", "desktop/package.json", "desktop/package-lock.json"],
+      "from": "types",
+      "env": ["SPOOL_TEST_CHROME"]
+    },
+    {
       "id": "numbers",
       "run": ["node", "--test", "site/pace.test.mjs", "site/pricing.test.mjs", "site/pricing-usage.test.mjs", "site/stars.test.mjs"],
       "needs": ["site/**", "docs/**", "adapters/*.json", "desktop/src/brands/catalog.ts", "desktop/public/brands/**", "desktop/src/markdown.mjs", "desktop/src/fonts.css", "desktop/package.json", "skills/spool/**", "README.md", "CHANGELOG.md"]

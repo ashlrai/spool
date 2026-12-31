@@ -580,8 +580,8 @@ use. So a terminal asks you once whether Spool may give it work although that ca
 
 Spool sets no number of calls. Would you like one? Write a `limit` for its group.
 
-An agent that was not tried is started the way its maker documents, and nobody here has seen
-it finish a job. [Hand in its first run](#hand-in-a-first-run) if it works for you.
+Without a version under **Tried here**, Spool has no completed job on record.
+[Hand in a first run](#hand-in-a-first-run) if it works for you.
 
 ### Choose its model
 
@@ -596,7 +596,8 @@ also take one from the pool. Put it before `--` in the worker's `command` in `po
 
 ### Connect one by hand
 
-An agent that is not in the table works too. For one that speaks the
+Check the [interfaces of tools outside the catalog](#tools-outside-the-catalog).
+For an agent that speaks the
 [Agent Client Protocol](https://agentclientprotocol.com), add these three parts
 to `pool.json`:
 
@@ -663,6 +664,31 @@ computer. An update [renews them](releases.md#what-an-update-brings-to-your-pool
 
 Gemini CLI 0.74.1 started here but did no work, because Google turned down the personal account
 it was signed in to.
+
+### Tools outside the catalog
+
+Spool has no named worker or completed job on record for these tools.
+Their makers document the interfaces below. Check permissions and costs
+before you [connect one by hand](#connect-one-by-hand).
+
+- **Agent Client Protocol (ACP)**. [Ante](https://github.com/AntigmaLabs/ante),
+  [Autohand Code](https://github.com/autohandai/code-cli/blob/main/docs/guides/ACP.md),
+  [Command Code](https://commandcode.ai/docs/acp),
+  [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/acp-app/README.md),
+  [MiMo Code](https://mimo.xiaomi.com/mimocode/cli-options),
+  [MiniMax Code](https://code.minimax.io/docs/cli/quick-start),
+  [TRAE CN](https://docs.trae.cn/cli_agent-client-protocol).
+- **A command that takes one task**. [oh-my-pi](https://omp.sh/docs/headless),
+  [OpenClaude](https://github.com/Twigpine/openclaude/blob/main/README.md),
+  [Prime Agent](https://github.com/PrimeIntellect-ai/prime-agent/blob/f6c49cf4541438e2d57a5356cd6544ae7af29629/crates/pa-cli/src/args.rs#L365-L373),
+  [Rovo Dev](https://support.atlassian.com/rovo/docs/rovo-dev-cli-commands/),
+  [ZCode](https://github.com/zai-org/ZCode/blob/main/apps/zcode-cli/README.md).
+
+[Reasonix](https://github.com/esengine/DeepSeek-Reasonix) also documents ACP. Its maintainers have stopped releasing fixes.
+The [Codebuff](https://github.com/CodebuffAI/freebuff) project now points to Freebuff.
+[Freebuff](https://freebuff.com/perspectives/blog/decision-guide/how-to-pick-a-free-claude-code-alternative-when-the-pricing-keeps-changing) describes its CLI as interactive only.
+For an interactive tool, [hand off a reviewed commit](apps-many-agents.md#work-from-a-git-workspace)
+and connect a worker separately.
 
 ### Hand in a first run
 

@@ -839,27 +839,6 @@ fn a_loop_whose_files_have_all_moved_names_them_until_the_program_does() {
     }
 }
 
-/// Give the project more history, without any of its files on the disk.
-fn history(f: &Factory, commits: &str) {
-    let mut git = Command::new("git")
-        .current_dir(f.root().join("app"))
-        .args(["fast-import", "--quiet", "--force"])
-        .stdin(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut said = git.stdin.take().unwrap();
-    said.write_all(commits.as_bytes()).unwrap();
-    drop(said);
-    assert!(git.wait().unwrap().success());
-    f.git(&["reset", "-q", "--hard"]);
-}
-
-/// One commit for it. The first of a branch begins at `main`.
-fn commit(branch: &str, first: &str, files: &str) -> String {
-    let by = "committer Op <op@localhost> 1700000000 +0000";
-    format!("commit refs/heads/{branch}\n{by}\ndata 4\nMore\n{first}{files}\n")
-}
-
 #[test]
 fn a_deleted_file_leaves_its_area_whatever_its_name_and_wherever_it_went() {
     let f = Factory::new();
@@ -1298,6 +1277,46 @@ fn only_a_repair_goes_without_a_new_test() {
 }
 
 #[test]
+fn your_own_idea_goes_out_without_a_rule_against_it() {
+    let f = Factory::new();
+    f.lands_first();
+    f.json(&[
+        "improve",
+        "idea",
+        "mean",
+        "Rename mean to average everywhere.",
+    ]);
+    f.round();
+    let asked = f.asked(false);
+    let goal = |n: usize| asked[n]["goal"].as_str().unwrap();
+    assert!(
+        goal(0).contains("Rename mean to average everywhere."),
+        "{}",
+        goal(0)
+    );
+    assert!(!goal(0).contains("No new dependencies"), "{}", goal(0));
+    assert!(
+        goal(0).contains("rename or reformatting that this does not need"),
+        "{}",
+        goal(0)
+    );
+    assert!(
+        goal(0).contains("Make the smallest change that does all of it."),
+        "{}",
+        goal(0)
+    );
+    // What the loop thought of itself keeps the rule.
+    f.round();
+    let own = f.asked(false).last().unwrap()["goal"].clone();
+    let own = own.as_str().unwrap();
+    assert!(!own.contains("Rename mean to average everywhere."), "{own}");
+    assert!(
+        own.contains("No new dependencies, options, renames or reformatting."),
+        "{own}"
+    );
+}
+
+#[test]
 fn nobody_repairs_what_nobody_broke() {
     let f = Factory::new();
     f.fails("Nothing here helps.");
@@ -1352,7 +1371,7 @@ fn a_weaker_test_repairs_nothing() {
     assert_eq!(done["landed"], 0, "{done}");
     assert_eq!(done["recent"][0]["state"], "nothing", "{done}");
     let why = done["recent"][0]["why"].as_str().unwrap();
-    assert!(why.contains("also passes without your change"), "{why}");
+    assert!(why.contains("there is nothing to prove"), "{why}");
 }
 
 #[test]
@@ -1777,6 +1796,14 @@ fn a_program_that_is_refused_hears_which_number_is_wrong() {
     let out = f.run(&["improve", "run", "improve.json", "--plan"]);
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(said.contains("a timeout_ms of 1000–1800000"), "{said}");
+    f.program(
+        json!({"areas":[{"id":"mean","files":["code_.py","checks.json"],
+        "tests":["check.py"],"test":[PYTHON,"-B","check.py"]}]}),
+    );
+    let out = f.run(&["improve", "run", "improve.json", "--plan"]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    let why = "area mean names checks.json. That says what every change has to pass";
+    assert!(said.contains(why), "{said}");
 }
 
 #[test]
@@ -2021,6 +2048,7 @@ fn prove_stops_a_test_run_and_its_processes_at_the_limit() {
     fs::create_dir(&original).unwrap();
     fs::create_dir(&work).unwrap();
     fs::write(original.join("check.py"), "pass\n").unwrap();
+    fs::write(work.join("feature.py"), "").unwrap();
     fs::write(
         work.join("check.py"),
         r#"import subprocess, sys, time
@@ -2097,6 +2125,8 @@ fn a_proof_without_seconds_ends_with_whoever_began_it() {
     fs::create_dir(&original).unwrap();
     fs::create_dir(&work).unwrap();
     fs::write(original.join("check.py"), "pass\n").unwrap();
+    // With only another test it would not begin.
+    fs::write(work.join("feature.py"), "").unwrap();
     fs::write(
         work.join("check.py"),
         "import fcntl, os, time, pathlib\nheld = open('sleeper.lock', 'w')\nfcntl.flock(held, fcntl.LOCK_EX)\n\
@@ -2169,13 +2199,13 @@ fn without_a_change_only_its_own_tests_are_built_and_run() {
     let new = |word: &str| format!("{OLD}#[test]\nfn new() {{ {word} }}\n");
     for (code, test, text, said, built) in [
         // The rest of the project has nothing to say about the new test. Only that one has to
-        // fail twice.
+        // fail twice. The tests as they were run once more with all others.
         (
             "sum mean",
             "tests/one.rs",
             new("mean"),
             "proven",
-            vec![alone, alone],
+            vec![alone, alone, whole],
         ),
         // A test inside the crate is in none of the named test programs.
         (
@@ -2199,10 +2229,10 @@ fn without_a_change_only_its_own_tests_are_built_and_run() {
             "tests/one.rs",
             new("sum").replace("helper() { sum", "helper() { mean"),
             "proven",
-            vec![alone, whole, whole],
+            vec![alone, whole, whole, whole],
         ),
         (
-            "sum",
+            "sum more",
             "tests/one.rs",
             new("mean"),
             "tests-fail",

@@ -34,7 +34,8 @@ export const sides={left:'Left',right:'Right',bottom:'Bottom',float:'Floating'} 
 export type Side=keyof typeof sides
 type Order<T>={order:T[];hidden:T[]}
 export type Point=[number,number]
-export type Layout={version:2;night:'dim'|'dark';prompts:string[];rail:'open'|'mini'|null;side:Side;leader:number|null;wide:number|null;tall:number|null;low:number|null;spot:Point|null;orb:boolean;orbSpot:Point|null;accent:Accent;roomy:boolean;
+export const orbSizes=[44,48,64] as const
+export type Layout={version:2;night:'dim'|'dark';prompts:string[];rail:'open'|'mini'|null;side:Side;leader:number|null;wide:number|null;tall:number|null;low:number|null;spot:Point|null;orb:boolean;orbSpot:Point|null;orbSize:typeof orbSizes[number];accent:Accent;roomy:boolean;
   pool:Order<string>&{by:keyof typeof groupings;soon:boolean;used:boolean;full:boolean;shut:boolean;closed:string[]}
   nav:Order<Place>;tabs:Order<Page>;overview:Order<Panel>;resources:Order<Owner>&{grid:boolean;map:boolean}}
 /** How wide the leader can be, how tall over the page, and how tall at the bottom. */
@@ -79,7 +80,7 @@ export function clean(value:unknown):Layout{
   return {
     version:2,night:v.night==='dark'?'dark':'dim',prompts,rail:v.rail==='open'||v.rail==='mini'?v.rail:null,side:Object.hasOwn(sides,String(v.side))?v.side!:'right',
     leader:within(v.leader,leaderRange),tall:within(v.tall,tallRange),low:within(v.low,lowRange),spot:point(v.spot),wide:within(v.wide,railRange),
-    orb:v.orb===true,orbSpot:point(v.orbSpot),
+    orb:v.orb===true,orbSpot:point(v.orbSpot),orbSize:orbSizes.find(n=>n===v.orbSize)??48,
     accent:accents.includes(v.accent as Accent)?v.accent as Accent:'indigo',roomy:v.roomy!==false,
     // Another pool has other accounts, so what this one does not know stays.
     pool:{order:texts(v.pool?.order),hidden:texts(v.pool?.hidden),by:Object.hasOwn(groupings,String(v.pool?.by))?v.pool!.by:'kind',soon:v.pool?.soon===true,used:v.pool?.used===true,

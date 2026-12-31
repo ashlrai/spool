@@ -31,9 +31,11 @@ that puts the work together: it waits for all others and runs `full_check`.
 The first only reads the plan. The second says what the next step would add, and the third
 adds it. Repeat the third while `spool queue work` runs. Only the queue says that a job is
 verified. Your files are read once, when the run begins, and never changed. When the last job
-has passed, `result` names a folder with the files it was checked on. This prints the change:
+has passed, `result` names a folder with the files it was checked on, and `land` is the command
+that makes a commit of each job on a branch. Give it in your project, in the folder that is
+`root` in the limits. Without Git, or to have all of it as one change, give this there:
 
-    git -C runs/big diff --no-index base result
+    git -C runs/big diff --no-index base result | git apply -p2
 """
 
 import argparse
@@ -41,6 +43,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -546,6 +549,12 @@ def step(app, plan, limits, submit):
                 f"somebody changed {result}. Remove it, then repeat the step",
             )
             said["result"] = str(result)
+            # One without a change has nothing to land.
+            jobs = [state[job.id]["job"] for job in plan.order if edits[job.id]]
+            if jobs:
+                said["land"] = shlex.join(
+                    ["spool", "queue", "land", *jobs, "--pool", str(app.pool.absolute())]
+                )
     elif "added" in states:
         said["status"] = "running"
     else:
