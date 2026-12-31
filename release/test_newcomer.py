@@ -845,6 +845,12 @@ class PersonTests(unittest.TestCase):
         self.assertIn("9.8.6", failed["version"])
         self.assertIn("v9.8.7", failed["version"])
 
+    def test_the_right_version_without_the_program_name_shows_what_to_print(self):
+        self.program = PROGRAM.replace("spool 9.8.7", "9.8.7")
+        failed = self.tried()
+        self.assertEqual(list(failed), ["version"])
+        self.assertIn("spool --version must print 'spool 9.8.7'", failed["version"])
+
     def test_a_file_that_github_did_not_build_is_named(self):
         self.verifies = 1
         self.assertEqual(list(self.tried()), ["origin"])

@@ -77,7 +77,7 @@ if os.path.isfile(path):
 
 STEPS = {
     "install": "The line that installs it fails.",
-    "version": "`spool --version` is not the newest release.",
+    "version": "`spool --version` fails or gives unexpected output.",
     "origin": "`gh attestation verify` does not accept the file.",
     "again": "The same line, run again, changes the file.",
     "demo": "`spool up spool-demo` does not end with a proven change.",
@@ -224,8 +224,9 @@ def attempt(person, newest):
         log += f"It exited 0, and nothing is at {person.program}. The line has to put the program there.\n"
         return {"install": log}
     code, out, log = person.spool("--version")
-    if code or out.split() != ["spool", newest.lstrip("v")]:
-        failed["version"] = f"{log}The newest release is {newest}."
+    expected = ["spool", newest.lstrip("v")]
+    if code or out.split() != expected:
+        failed["version"] = f"{log}For the newest release ({newest}), spool --version must print {' '.join(expected)!r}."
     code, _, log = person.verify(first[0])
     if code:
         failed["origin"] = log
