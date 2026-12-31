@@ -374,7 +374,8 @@ export async function collect(query, options, config) {
     clearTimeout(timer);
     approve(false);
     try {
-      stream.close();
+      // A slow close must not hold up the reading.
+      Promise.resolve(stream.close()).catch(() => {});
     } catch {
       // A client can already be closed. That says nothing about the reading,
       // and must not hide why there is none.

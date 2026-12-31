@@ -72,7 +72,7 @@ test("resolve symlinked kits, including mixed argument failures, with a local SD
       return {
         async supportedCommands() { return ${JSON.stringify([builtin])} },
         async *[Symbol.asyncIterator]() { await prompt.next(); yield* ${JSON.stringify(events())} },
-        close() {},
+        async close() { throw new Error("PRIVATE CLOSE") },
       };
     }
   `);
@@ -85,6 +85,7 @@ test("resolve symlinked kits, including mixed argument failures, with a local SD
   });
   const sample = run("--fable");
   assert.equal(sample.status, 0, sample.stderr);
+  assert.ok(!(sample.stdout + sample.stderr).includes("PRIVATE"));
   assert.equal(JSON.parse(sample.stdout).windows.fable.remaining_bps, 9000);
   for (const invalid of [run("--fable", "--fable"), run("--usage")]) {
     assert.equal(invalid.status, 1);
