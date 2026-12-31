@@ -10,7 +10,7 @@ use crate::{
     still::{ENDED, Event, KEYS, known},
     store::{now, save},
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
