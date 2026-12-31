@@ -21,7 +21,7 @@ async function get(part) {
     const links = all('a', files), link = links.find(el => el.dataset.chip === architecture)
     if (!link || !choice.checked) return
     for (const el of links) el.classList.toggle('button', el === link)
-    files.prepend(link)
+    if (!files.matches(':focus-within')) files.prepend(link)
     if (name === 'Linux' && !/\b(Debian|Ubuntu)\b/i.test(navigator.userAgent)) return
     hero.replaceChildren(one('.mark', choice.parentNode).cloneNode(), one('b', link).textContent)
     hero.href = link.href

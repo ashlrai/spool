@@ -229,7 +229,7 @@ describe('site pages', { concurrency: 6 }, () => {
   }, says(architecture)))
 
   const macUA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Safari/605.1.15'
-  for (const [caseName, hint] of [['rejected', 'async () => { throw Error("hint unavailable") }'], ['unknown', 'async () => ({architecture:"other"})']])
+  for (const [caseName, hint] of [['rejected', 'async () => { throw Error("hint unavailable") }'], ['unknown', 'async () => ({architecture:"other",bitness:"64"})']])
     test(`${caseName === "unknown" ? "An" : "A"} ${caseName} processor hint leaves the chooser, not a guessed file`, () => withPage({ userAgent: macUA }, async page => {
       await expect(page.getByLabel('macOS')).toBeChecked()
       await expect(page.locator('#download')).toHaveText('Choose installer')
@@ -237,7 +237,13 @@ describe('site pages', { concurrency: 6 }, () => {
       await expect(page.locator('.files a:visible span')).toHaveText(['Apple silicon', 'Intel chips'])
     }, `Object.defineProperty(navigator,'userAgentData',{value:{getHighEntropyValues:${hint}}})`))
 
-  for (const [caseName, architecture, bitness] of [['32-bit x86', 'x86', '32'], ['32-bit Arm', 'arm', '32'], ['empty', 'x86', ''], ['missing', 'x86', undefined]])
+  const lateHint = `Object.defineProperty(navigator,'userAgentData',{value:{
+    getHighEntropyValues: keys => new Promise(resolve => { window.processorKeys = keys; window.processorHint = resolve })
+  }})`
+  for (const [caseName, architecture, bitness] of [
+    ['32-bit x86', 'x86', '32'], ['32-bit Arm', 'arm', '32'],
+    ['empty', 'x86', ''], ['missing', 'x86', undefined], ['malformed', 'x86', 64],
+  ])
     test(`A ${caseName} bitness hint keeps both installers and the chooser`, () => withPage({ userAgent: macUA }, async page => {
       await expect.poll(() => page.evaluate(() => typeof window.processorHint)).toBe('function')
       await page.evaluate(async reading => {
@@ -249,9 +255,7 @@ describe('site pages', { concurrency: 6 }, () => {
       await expect(page.locator('#download')).toHaveAttribute('href', '#get')
       await expect(page.locator('.files a:visible span')).toHaveText(['Apple silicon', 'Intel chips'])
       assert.deepEqual(await page.evaluate(() => window.processorKeys), ['architecture', 'bitness'])
-    }, `Object.defineProperty(navigator,'userAgentData',{value:{
-      getHighEntropyValues: keys => new Promise(resolve => { window.processorKeys = keys; window.processorHint = resolve })
-    }})`))
+    }, lateHint))
 
   for (const changed of [false, true]) test(`A late processor hint ${changed ? 'does not undo another platform choice' : 'offers the known file only when ready'}`, () => withPage({
     viewport: { width: 393, height: 844 }, userAgent: macUA,
@@ -276,11 +280,30 @@ describe('site pages', { concurrency: 6 }, () => {
       await expect(hero).toHaveAttribute('href', apps['x86_64-apple-darwin'].url)
       await expect(page.locator('.files .button:visible span')).toHaveText('Intel chips')
       await expect(page.locator('.files a:visible')).toHaveCount(2)
+      await expect(page.locator('.files a:visible').first()).toHaveAttribute('data-chip', 'x86')
     }
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1))
-  }, `Object.defineProperty(navigator,'userAgentData',{value:{
-    getHighEntropyValues: () => new Promise(resolve => window.processorHint = resolve)
-  }})`))
+  }, lateHint))
+
+  for (const [chip, width] of [['arm', 1440], ['x86', 393]]) test(`A late processor hint keeps keyboard focus on ${chip} and both links in order`, () => withPage({
+    viewport: { width, height: 844 }, userAgent: macUA, reducedMotion: 'reduce',
+  }, async page => {
+    const hero = page.locator('#download')
+    await expect(hero).toHaveText('Choose installer')
+    await hero.press('Enter')
+    await expect(page).toHaveURL(/#get$/)
+    const tab = browser.browserType().name() === 'webkit' ? 'Alt+Tab' : 'Tab'
+    await page.getByLabel('macOS').focus()
+    await page.keyboard.press(tab)
+    if (chip === 'x86') await page.keyboard.press(tab)
+    const focused = page.locator(`.files [data-chip="${chip}"]:visible`)
+    await expect(focused).toBeFocused()
+    await page.evaluate(() => window.processorHint({architecture:'x86', bitness:'64'}))
+    await expect(hero).toHaveAttribute('href', apps['x86_64-apple-darwin'].url)
+    await expect(focused).toBeFocused()
+    await expect(page.locator('.files .button:visible span')).toHaveText('Intel chips')
+    await expect(page.locator('.files a:visible span')).toHaveText(['Apple silicon', 'Intel chips'])
+  }, lateHint))
 
   test('A manual platform choice after detection returns the hero to the installer chooser', () => withPage({
     userAgent: macUA, viewport: { width: 393, height: 844 },
