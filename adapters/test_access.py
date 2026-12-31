@@ -1627,6 +1627,25 @@ class Readiness(unittest.TestCase):
         self.assertEqual(ended.exception.code, 2)
         self.assertEqual(stdout.getvalue(), "")
 
+    def test_missing_stderr_keeps_broken_pipe_errors_off_stdout(self):
+        written = []
+
+        class Closed(io.StringIO):
+            def write(self, s):
+                written.append(s)
+                return super().write(s)
+
+            def flush(self):
+                raise BrokenPipeError()
+
+        source = compile(Path(access.__file__).read_text(), access.__file__, "exec")
+        with patch.object(sys, "argv", [access.__file__, "--help"]), \
+                patch.object(sys, "stderr", None), patch.object(sys, "stdout", Closed()):
+            with self.assertRaises(SystemExit) as ended:
+                exec(source, {"__name__": "__main__"})
+        self.assertEqual(ended.exception.code, 1)
+        self.assertNotIn("could not write", "".join(written))
+
     def test_extra_arguments_explain_how_to_get_the_report(self):
         proc = subprocess.run([sys.executable, "-I", "-S", access.__file__, "codex", "PRIVATE", "claude"],
                               stdin=subprocess.DEVNULL, capture_output=True, timeout=16)
