@@ -780,7 +780,7 @@ def crowded(folder):
     # A disk that was made for a fixed number of files takes no other once they are used up,
     # whatever room it has. Some kinds have no such number and say 0.
     disk = os.statvfs(folder)
-    return disk.f_favail < min(disk.f_files // 100, 10_000)
+    return disk.f_favail < min(disk.f_files / 100, 10_000)
 
 
 def disk_fields(machine):

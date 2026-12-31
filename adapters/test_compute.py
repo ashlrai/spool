@@ -105,7 +105,8 @@ class ComputeTests(unittest.TestCase):
         self.files.stop()
         self.addCleanup(self.files.start)
         for files, left, pressure in ((6_000_000, 9_999, "critical"), (6_000_000, 10_000, "normal"),
-                                      (65_536, 600, "critical"), (0, 0, "normal")):
+                                      (65_536, 600, "critical"), (101, 1, "critical"), (100, 1, "normal"),
+                                      (64, 0, "critical"), (64, 1, "normal"), (0, 0, "normal")):
             disk = Mock(f_files=files, f_favail=left)
             with self.subTest(files=files, left=left), patch.object(m.sys, "platform", "linux"), \
                     patch.object(m.os, "statvfs", return_value=disk, create=True):
