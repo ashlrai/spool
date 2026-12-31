@@ -76,6 +76,14 @@ pub(super) fn check_feed(of: &Teammate, name: &str) -> Result<()> {
         );
     }
     ensure!(
+        of.chat.as_deref().is_none_or(|chat| {
+            // Digits do not count when Spool looks for it.
+            let named = chat.contains(char::is_alphabetic) && line(chat, 100) == chat;
+            named && of.app.is_some()
+        }),
+        "`chat` of teammate {name} is one line of at most 100 letters, and needs `app`"
+    );
+    ensure!(
         !of.answers || of.messages.is_some() || of.app.is_some() || of.web,
         "`answers` of teammate {name} needs `messages`, `app` or `web` too"
     );
@@ -553,6 +561,12 @@ fn send_app(
     text: &str,
 ) -> Result<Result<(), String>> {
     let app = of.app.as_deref().context("app")?;
+    let Some(chat) = of.chat.as_deref() else {
+        return Ok(Err(format!(
+            "Spool does not know which chat in {app} is the one with {name}. Write its name as \
+             `chat` into the entry of {name} in the pool file."
+        )));
+    };
     let worker = of
         .worker
         .as_deref()
@@ -571,8 +585,8 @@ fn send_app(
             "no worker may use {app}. Put it in the apps of one."
         )));
     };
-    let Err(error) = hands::talk_to(&hands::pool_file(state), state, worker, name, app, text)
-    else {
+    let pool = hands::pool_file(state);
+    let Err(error) = hands::talk_to(&pool, state, worker, name, (app, chat), text) else {
         return Ok(Ok(()));
     };
     match hands::went_out(state, name, app, text) {
@@ -585,6 +599,9 @@ fn send_app(
 
 /// Give it to Messages on this Mac. An error means that nobody knows whether it went out.
 fn send(state: &Path, to: &str, text: &str) -> Result<Result<(), String>> {
+    if let Err(stopped) = hands::may_use_apps() {
+        return Ok(Err(stopped.to_string()));
+    }
     let text = text.replace('\\', "\\\\").replace('"', "\\\"");
     // Through standard input, because everybody here can read the arguments of a program.
     let script = format!(
@@ -892,8 +909,8 @@ fn hear_apps(pool: &Pool, state: &Path, heard: &mut Heard) -> Result<()> {
                         .then(|| worker.clone())
                 })
             });
-            match worker.and_then(|worker| {
-                hands::read_app(&hands::pool_file(state), state, &worker, app).ok()
+            match worker.zip(of.chat.as_deref()).and_then(|(worker, chat)| {
+                hands::read_app(&hands::pool_file(state), state, &worker, app, chat).ok()
             }) {
                 Some(text) => (text, "its app"),
                 None if of.web() => match web(state, "read", "") {
@@ -966,11 +983,14 @@ fn hear_devin(pool: &Pool, state: &Path, heard: &mut Heard) -> Result<()> {
 }
 
 /// What stands on a page for the first time. A page is read whole, with all that was said before
-/// and with what Spool wrote there itself. Digits do not count, as in "2 minutes ago".
+/// and with what Spool wrote there itself. A time or an age such as "2 minutes ago" goes on by
+/// itself, so its digits do not count.
 fn news(lines: &[Line], page: &str) -> String {
     let plain = |text: &str| -> String {
-        let text: String = text.chars().filter(|c| !c.is_ascii_digit()).collect();
-        text.split_whitespace().collect::<Vec<_>>().join(" ")
+        let words: Vec<_> = text.split_whitespace().collect();
+        let (said, time) = words.split_at(words.len() - hands::when(&words));
+        let time = time.join(" ").replace(|c: char| c.is_ascii_digit(), "");
+        [said.join(" "), time].join(" ").trim().to_owned()
     };
     let mut known = Map::<usize>::new();
     let kept = lines.iter().filter(|l| l.guid.is_none());
@@ -1712,6 +1732,31 @@ mod tests {
         ] {
             assert!(asks_leave(ask) && !only_begins(ask, 12), "{ask}");
             assert!(needs(ask).is_some(), "{ask}");
+        }
+    }
+
+    #[test]
+    fn a_new_number_is_an_answer_and_a_later_time_is_none() {
+        let said = |text: &str| {
+            vec![Line {
+                by: "dot".into(),
+                ..Line::new(text.into(), "", 0, Step::Done)
+            }]
+        };
+        for (before, page) in [
+            ("It is pull request 1200.", "It is pull request 1201."),
+            ("Which of the two?", "14"),
+            ("12 or 13?", "13"),
+        ] {
+            assert_eq!(news(&said(before), page), page);
+        }
+        for (before, page) in [
+            ("Seen 2 minutes ago", "Seen 14 minutes ago"),
+            ("Merged #1200 1m ago", "Merged #1200 2m ago"),
+            ("9:58 AM", "10:03 AM"),
+            ("1m 23s", "2m 4s"),
+        ] {
+            assert_eq!(news(&said(before), page), "");
         }
     }
 

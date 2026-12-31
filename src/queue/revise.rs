@@ -432,6 +432,8 @@ impl Queue<'_> {
             ..snapshot.identity
         };
         snapshot.mission.revision = Some(revision);
-        self.publish(id, entry.priority, snapshot)
+        let made = self.publish(id.clone(), entry.priority, snapshot)?;
+        advance::inbox::instead(self, &self.get(&id)?)?;
+        Ok(made)
     }
 }

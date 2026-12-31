@@ -1986,6 +1986,7 @@ fn consume(
                 // Keep local verifier latency off the dispatch thread. At most
                 // one generation per plan can be in production at a time.
                 if can_launch_producers(&elsewhere, producers.len()) {
+                    inbox.restore(queue, pool);
                     for id in inbox.ready(queue, &digest, &mut skipped)? {
                         if producers.iter().any(|(name, _)| name == &id) {
                             continue;
@@ -2445,6 +2446,7 @@ fn consume(
                 !(left && cleaning) && source.current() && !splitting && !full
             };
             if active.is_empty() && producers.is_empty() && over && !holding {
+                inbox.restore(queue, pool);
                 break;
             }
             if !started && let Ok(id) = notices.recv_timeout(Duration::from_millis(75)) {
