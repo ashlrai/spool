@@ -204,6 +204,9 @@ class DevinCatalogTests(unittest.TestCase):
             "Logged in\nPlan: Max\nAuthenticated: unknown",
             "Logged in\nPlan: Max\nAuthenticated: pending",
             "Logged in\nPlan: Max\nAuthenticated:",
+            "Logged in\nPlan: Max\nAuthentication: pending",
+            "Logged in\nPlan: Max\nAuthentication: unknown",
+            "Logged in\nPlan: Max\nAuthentication:",
         ):
             self.assertEqual(devin.parse_plan(text), "unknown", text)
 
