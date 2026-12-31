@@ -2277,7 +2277,10 @@ runpy.run_path(sys.argv[0], run_name="__main__")
             if process.poll() is None:
                 process.kill()
                 process.wait()
-        stderr = process.stderr.read()
+        # Python says of a pipe that nobody closed that it was left open, and another test that
+        # looks at what goes to stderr just then would take that for its own.
+        with process.stderr as said:
+            stderr = said.read()
         self.assertNotEqual(code, 0)
         self.assertEqual(
             stderr.strip(), b"No observation. Writing to standard output failed."
@@ -2300,7 +2303,8 @@ runpy.run_path(sys.argv[0], run_name="__main__")
             if process.poll() is None:
                 process.kill()
                 process.wait()
-        stderr = process.stderr.read()
+        with process.stderr as said:
+            stderr = said.read()
         self.assertEqual(code, 1)
         self.assertEqual(
             stderr.strip(), b"No observation. Writing to standard output failed."
@@ -2322,7 +2326,8 @@ runpy.run_path(sys.argv[0], run_name="__main__")
             if process.poll() is None:
                 process.kill()
                 process.wait()
-        stderr = process.stderr.read()
+        with process.stderr as said:
+            stderr = said.read()
         self.assertEqual(code, 75)
         self.assertEqual(
             stderr.strip(), b"No observation. Writing to standard output failed."
