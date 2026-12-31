@@ -343,10 +343,17 @@ class Import(unittest.TestCase):
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_archive")
 
     def test_empty_member_flag_is_refused_for_regular_file(self):
-        args = self.args("markdown", self.note, "--member", "")
-        with self.assertRaisesRegex(converter.Refused, "select_one_member"):
-            self.convert(*args)
-        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "select_one_member")
+        reason = "remove_member_flag_for_non_archive_input"
+        for member in ("", "note.md"):
+            args = self.args("markdown", self.note, "--member", member)
+            with self.subTest(member=member), self.assertRaisesRegex(converter.Refused, "^" + reason + "$"):
+                self.convert(*args)
+            self.assertEqual(self.run_adapter(args, ok=False)["reason"], reason)
+        bundle = self.root / "export.zip"
+        bundle.write_bytes(archive([("note.md", ANS)]))
+        missing = self.args("claude-memory", bundle)
+        with self.assertRaisesRegex(converter.Refused, "^select_one_member$"):
+            self.convert(*missing)
 
     def test_truncated_archive_reports_unsupported_format(self):
         bundle = self.root / "export.zip"

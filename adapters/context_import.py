@@ -278,7 +278,7 @@ def read_source(args):
         require(len(args.member) <= 512 and all(p not in ("", ".", "..") for p in args.member.split("/"))
                 and "\\" not in args.member and ":" not in args.member and args.member.isprintable(), "invalid_member")
     else:
-        require(args.member is None, "select_one_member")
+        require(args.member is None, "remove_member_flag_for_non_archive_input")
     name = args.member.split("/")[-1] if archive else path.name
     if args.source == "chatgpt":
         require(re.fullmatch(r"conversations(?:[-_]?[0-9]+)?\.json", name), "conversation_file")
