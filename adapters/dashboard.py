@@ -429,7 +429,6 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
                 if expires not in NO_END:
                     end = when(expires)
                     require(start < end and (state != "Expired" or end <= now))
-                matched = True
                 continue
             require(state == "Active")
             scopes = ["API"]
