@@ -960,6 +960,19 @@ class WatchTests(unittest.TestCase):
             os.close(writer)
         self.assertEqual((result.returncode, result.stderr), (141, b""))
 
+    def test_missing_source_does_not_force_rereads_of_earlier_files(self):
+        spec = json.loads(self.mission.read_text())
+        self.mission.write_text(json.dumps(dict(spec, files=["a b", "later"])))
+        pins = watch.Pins()
+        with patch.object(watch, "fingerprint", wraps=watch.fingerprint) as read:
+            mission = watch.Mission(self.mission, pins, {})
+            self.assertIsNone(mission.previous)
+            for _ in range(5):
+                self.assertIsNone(mission.sample({}))
+            (self.source.parent / "later").write_text("ok")
+            self.assertEqual(len(mission.sample({})), 2)
+        self.assertEqual([c.args[0] for c in read.call_args_list].count(self.source), 1)
+
     def test_missions_sharing_a_source_read_it_once(self):
         second = self.root / "second.json"
         second.write_bytes(self.mission.read_bytes())

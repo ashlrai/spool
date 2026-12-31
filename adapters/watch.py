@@ -276,6 +276,7 @@ class Mission:
 
     def sample(self, seen):
         """Only source files can be transiently absent during an editor save."""
+        updates = {}
         try:
             for folder in self.dirs:
                 key = ("dir", folder)
@@ -283,7 +284,6 @@ class Mission:
                     require(directory(folder, False))
                     seen[key] = True
             marks = []
-            updates = {}
             remaining = MAX
             for path in self.sources:
                 entry = seen.get(path) or updates.get(path)
@@ -300,13 +300,16 @@ class Mission:
                 remaining -= entry[0][2]
                 require(remaining >= 0)
                 marks.append(entry)
-            if updates:
-                require(all(directory(d, False) for d in self.dirs))
-                self.cache.update(updates)
-                seen.update(updates)
-            return marks
         except (OSError, ValueError, RuntimeError):
-            return None
+            marks = None
+        if updates:
+            if not all(directory(d, False) for d in self.dirs):
+                return None
+            # Keep verified fingerprints even if a later file was missing.
+            self.cache.update(updates)
+            if marks is not None:
+                seen.update(updates)
+        return marks
 
     def poll(self, app, pins, index, seen):
         current = self.sample(seen)
