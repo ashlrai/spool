@@ -276,6 +276,16 @@ class IssueTests(unittest.TestCase):
                 self.assertEqual(issue["body"].count("### "), 1)
                 self.assertIn(f"Cannot read {Path(room) / FEDORA / 'result.json'}", log.getvalue())
 
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "needs named pipes")
+    def test_a_result_pipe_does_not_wait_for_a_writer(self):
+        with tempfile.TemporaryDirectory() as room, contextlib.redirect_stdout(io.StringIO()) as log:
+            path = Path(room) / FEDORA / "result.json"
+            path.parent.mkdir()
+            os.mkfifo(path)
+            with patch.object(Path, "read_text", side_effect=AssertionError("reading a pipe would block")):
+                self.assertEqual(newcomer.trouble(newcomer.received(room))[FEDORA], {"result": ""})
+            self.assertIn(f"Cannot read {path}: not a regular file", log.getvalue())
+
     def test_a_result_file_that_cannot_be_read_does_not_silence_the_report(self):
         calls, log = [], io.StringIO()
 
