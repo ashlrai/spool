@@ -353,6 +353,10 @@ print(json.dumps(%r))
             ("SUCCESS", {}, NO_READING),
             ("SUCCESS", {"groups": PRIVATE}, NO_READING),
             ("SUCCESS", {"groups": []}, NO_GROUP),
+            ("SUCCESS", {"groups": [{"name": "Other", "buckets": []}]}, NO_GROUP),
+            ("SUCCESS", {"groups": [{"name": "Gemini Models", "disabled": True}]},
+             "The configured agy group is disabled. Use --inventory instead of "
+             "--group and --map to find an enabled group."),
         ):
             data["status"] = status
             data["command"]["data"] = payload

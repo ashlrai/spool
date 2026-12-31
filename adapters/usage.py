@@ -672,7 +672,7 @@ def stop(child):
         child.wait(timeout=1)
 
 
-def fetch(provider, timeout, *, want_models=True):
+def fetch(provider, timeout, *, want_models=True, group=None):
     command = {"codex": ["codex", "app-server"], "agy": ["agy", "usage", "--json"], "muse": ["muse", "serve"]}[provider]
     read = {"codex": read_codex, "muse": read_muse}.get(provider)
     env = {"HOME": os.environ.get("HOME"), "PATH": os.environ.get("PATH")}
@@ -742,6 +742,8 @@ def fetch(provider, timeout, *, want_models=True):
             if not WINDOWS:
                 signal.alarm(left)
             if groups and want_models and os.environ.get("SPOOL_MODELS") == "1":
+                if group is not None:
+                    agy_limits(result, group)  # A slow model list must not hide this refusal.
                 remaining = deadline - time.monotonic()
                 if remaining > 0:
                     with suppress(Exception):  # The limits count without it.
@@ -816,7 +818,7 @@ def main():
     if args.require_complete:
         require_args(args.provider == "codex" and mappings and "primary" in mappings)
     if args.fetch:
-        data, models = fetch(args.provider, args.timeout or 30, want_models=not args.inventory)
+        data, models = fetch(args.provider, args.timeout or 30, want_models=not args.inventory, group=group)
     else:
         # A terminal sends no snapshot, and reading one would wait without a word.
         raw = b"" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.buffer.read(MAX_BYTES + 1)
