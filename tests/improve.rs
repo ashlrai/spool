@@ -4557,6 +4557,14 @@ fn a_program_that_is_refused_hears_which_number_is_wrong() {
     let out = f.run(&["improve", "run", "improve.json", "--plan"]);
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(said.contains("a timeout_ms of 1000–1800000"), "{said}");
+    f.program(
+        json!({"areas":[{"id":"mean","files":["code_.py","checks.json"],
+        "tests":["check.py"],"test":[PYTHON,"-B","check.py"]}]}),
+    );
+    let out = f.run(&["improve", "run", "improve.json", "--plan"]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    let why = "area mean names checks.json. That says what every change has to pass";
+    assert!(said.contains(why), "{said}");
 }
 
 #[test]

@@ -20,6 +20,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) mod beside;
 mod inline;
 
 /// A proof infrastructure failure names only one of these. Never a path or error text.

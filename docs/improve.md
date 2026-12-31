@@ -443,7 +443,11 @@ on this computer is left to GitHub.
    put the commits back instead, it goes on by itself. A squash or a rebase merge on GitHub rewrites nothing.
 
 Nobody is asked for approval. What stays is proof: the change's own test and the
-project's checks. A second opinion follows. To step in, push to the branch of the pull
+project's checks. A second opinion follows. A repair of a whole request (7) can wait for that
+before the merge. If it touches a test or a setting of tests, what failed runs once more with
+those as they were. If it fails then, as with a new skip, or if it does not fail here without
+the repair, a judge reads the repair first. So it is with a change to a test that stands beside
+the code. To step in, push to the branch of the pull
 request or run `spool queue stop`. If you close the pull request, the next accepted
 change opens a new one with all of them. `spool improve status --all` and a [paired
 phone](phone.md) name what was released last and what waits. The phone can also pause
