@@ -167,6 +167,17 @@ class Readiness(unittest.TestCase):
                 with self.assertRaises(access.Unavailable):
                     access.classify(tool, 0, text)
 
+    def test_sign_in_details_reject_conflicting_status_or_credential_errors(self):
+        for tool, text in [
+            ("codex", "Logged in using PRIVATE token expired"),
+            ("agy", "Signed in as PRIVATE error signed out"),
+            ("claude", json.dumps({"loggedIn": True, "authMethod": "token expired"})),
+            ("devin", "Logged in as PRIVATE signed out"),
+            ("grok", "You are logged in with PRIVATE token expired."),
+        ]:
+            with self.assertRaises(access.Unavailable):
+                access.classify(tool, 0, text)
+
     def test_sign_in_details_cannot_be_blank(self):
         for tool, text in [
             ("codex", "Logged in using  "),

@@ -323,7 +323,10 @@ def classify(tool, code, text):
     signed_in = code == 0
     # A trailing period alone cannot identify an account or login method.
     # Control characters can still introduce terminal commands after color removal.
-    detail = r"(?![\s.]*$)[^\x00-\x1f\x7f-\x9f]{1,512}"
+    conflict = (r"\b(?:(?:logged|signed)\s+(?:in|out)|(?:un)?authenticated|invalid|expired|revoked|"
+                r"unauthorized|forbidden|failed|error|denied|not\s+permitted|not\s+allowed|unavailable|"
+                r"timeout|locked|offline|unable)\b|could\s+not|timed\s+out")
+    detail = rf"(?![\s.]*$)(?:(?!(?i:{conflict}))[^\x00-\x1f\x7f-\x9f]){{1,512}}"
     if tool == "agy":
         # A keychain is locked for all that comes over SSH. A sign-in in there helps no agent.
         locked = r"W\d+ [^\r\n]+ Failed to load stored token from keyring, falling back to file: exit status 36"
@@ -367,9 +370,6 @@ def classify(tool, code, text):
         if "\r" in text:
             text = text.replace("\r\n", "\n").replace("\r", "\n")
         # The macOS profile intentionally prevents writes to local CLI logs.
-        conflict = (r"\b(?:(?:logged|signed)\s+(?:in|out)|(?:un)?authenticated|invalid|expired|revoked|"
-                    r"unauthorized|forbidden|failed|error|denied|not\s+permitted|not\s+allowed|unavailable|"
-                    r"timeout|locked|offline|unable)\b|could\s+not|timed\s+out")
         text = re.sub(
             r"(?im)^warning: could not open log file "
             rf"(?:(?!{conflict})[^\r\n])+"
