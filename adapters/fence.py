@@ -264,7 +264,7 @@ class Call:
 
     def __init__(self, request, folders, room, command, seconds):
         self.request, self.seconds, self.ends = request, seconds, time.monotonic() + seconds
-        self.size, self.kept, self.length = 0, deque(), 0
+        self.size, self.kept = 0, deque()
         self.output, theirs = os.pipe()  # One for all it says, in the order it was said.
         try:
             self.pid = os.fork()
@@ -291,18 +291,15 @@ class Call:
         """Take what it said by now. That is nothing only at its end."""
         said = os.read(self.output, 1 << 16)
         if said:
+            excess = max(min(self.size, KEPT) + len(said) - KEPT, 0)
             self.size += len(said)
             self.kept.append((said, 0))
-            self.length += len(said)
-            while self.length > KEPT:
+            while excess and len(self.kept[0][0]) - self.kept[0][1] <= excess:
+                first, at = self.kept.popleft()
+                excess -= len(first) - at
+            if excess:
                 first, at = self.kept[0]
-                left = len(first) - at
-                if left <= self.length - KEPT:
-                    self.length -= left
-                    self.kept.popleft()
-                else:
-                    self.kept[0] = first, at + self.length - KEPT
-                    self.length = KEPT
+                self.kept[0] = first, at + excess
         return said
 
     def stop(self):
