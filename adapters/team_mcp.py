@@ -404,7 +404,7 @@ class Native:
                 child.wait(timeout=1)
 
 
-def error(request_id, code, message, data=None):
+def error(request_id, code=-32602, message="Invalid parameters", data=None):
     item = dict(code=code, message=message)
     if data is not None:
         item["data"] = data
@@ -507,29 +507,28 @@ class Server:
         idx = frame["id"]
         if not valid_id(idx) or idx in self.pending:
             return error(None, -32600, "Invalid request ID")
-        invalid = error(idx, -32602, "Invalid parameters")
         if not isinstance(params, dict):
-            return invalid
+            return error(idx)
         params = dict(params)
         meta = params.pop("_meta", {})
         if not isinstance(meta, dict):
-            return invalid
+            return error(idx)
         version = meta.get(NAMESPACE + "protocolVersion")
         modern = NAMESPACE + "protocolVersion" in meta
         if modern:
             if version != VERSION:
                 if not matches(version, r"[0-9]{4}-[0-9]{2}-[0-9]{2}"):
-                    return invalid
+                    return error(idx)
                 return error(idx, -32022, "Unsupported protocol version",
                              dict(supported=[VERSION, *LEGACY], requested=version))
             if not isinstance(meta.get(NAMESPACE + "clientCapabilities"), dict):
-                return invalid
+                return error(idx)
         elif method == "initialize":
             selected = params.get("protocolVersion")
             if (self.legacy != method or not isinstance(selected, str)
                     or not isinstance(params.get("capabilities"), dict)
                     or not isinstance(params.get("clientInfo"), dict)):
-                return invalid
+                return error(idx)
             self.legacy = "notifications/initialized"
             hello = dict(protocolVersion=selected if selected in LEGACY else LEGACY[0],
                          serverInfo=self.info, capabilities=CAPABILITIES)
@@ -541,14 +540,14 @@ class Server:
         if modern:
             views["server/discover"] = dict(supportedVersions=[VERSION, *LEGACY], capabilities=CAPABILITIES, **cache)
         if method in views:
-            return invalid if params else self.result(idx, views[method], modern)
+            return error(idx) if params else self.result(idx, views[method], modern)
         if method != "tools/call":
             return error(idx, -32601, "Method not found")
         name = params.get("name")
         fields = params.get("arguments", {})
         if (params.keys() - {"name", "arguments"} or not isinstance(fields, dict)
                 or not isinstance(name, str) or name not in self.catalog):
-            return invalid
+            return error(idx)
         try:
             checked = arguments(name, fields, self.native.actor, self.proposal)
         except (ValueError, UnicodeError) as why:

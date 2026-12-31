@@ -446,6 +446,14 @@ print(json.dumps(packet))
             self.assertEqual(result["result"]["structuredContent"], {"ok": True})
         self.assertEqual(self.native.call.call_count, 2)
 
+    def test_only_invalid_parameters_build_an_error(self):
+        with patch.object(m, "error", wraps=m.error) as build:
+            *good, bad = self.exchange(*(request(i, "ping") for i in range(12)),
+                                       request(12, "ping", extra=True))
+        self.assertEqual([p["result"]["resultType"] for p in good], ["complete"] * 12)
+        self.assertEqual(bad, m.error(12, -32602, "Invalid parameters"))
+        self.assertEqual(build.call_count, 1)
+
     def test_version_and_capability_errors(self):
         wrong = request(1, "server/discover")
         wrong["params"]["_meta"] = {**META, m.NAMESPACE + "protocolVersion": "2099-01-01"}
