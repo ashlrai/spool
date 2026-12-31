@@ -125,6 +125,12 @@ def _end_time(label, zone, now, *, pacific=False):
 _END_TIMES = {}
 
 
+def _store(cache, key, value):
+    if key not in cache and len(cache) >= 64:
+        del cache[next(iter(cache))]
+    cache[key] = value
+
+
 def end_time(label, zone, now, *, pacific=False):
     """Reuse a resolved deadline while time moves toward it."""
     require(isinstance(label, str) and 8 <= len(label) <= 40)
@@ -135,9 +141,7 @@ def end_time(label, zone, now, *, pacific=False):
         if since <= now < end <= now + 100 * 86400:
             return end
     end = _end_time(label, zone, now, pacific=pacific)
-    if key not in _END_TIMES and len(_END_TIMES) >= 64:
-        del _END_TIMES[next(iter(_END_TIMES))]
-    _END_TIMES[key] = (now, end)
+    _store(_END_TIMES, key, (now, end))
     return end
 
 
@@ -153,9 +157,7 @@ def next_reset(label, zone, now):
         if since <= now < reset:
             return reset
     reset = METER["next_reset"](label, zone, now)
-    if key not in _NEXT_RESETS and len(_NEXT_RESETS) >= 64:
-        del _NEXT_RESETS[next(iter(_NEXT_RESETS))]
-    _NEXT_RESETS[key] = (now, reset)
+    _store(_NEXT_RESETS, key, (now, reset))
     return reset
 
 
@@ -174,9 +176,8 @@ def _duet_windows(duet_rows, zone, now):
     windows = ["Claude Duet credit=duet-week", "24-hour limit=duet-day"][:len(duet_rows)]
     result = METER["normalize"]("claude", duet_rows, zone, now, windows)["windows"]
     earliest = min(win["reset_at"] for win in result.values())
-    if key not in _DUET_WINDOWS and len(_DUET_WINDOWS) >= 64:
-        del _DUET_WINDOWS[next(iter(_DUET_WINDOWS))]
-    _DUET_WINDOWS[key] = (now, earliest, {name: dict(win) for name, win in result.items()})
+    _store(_DUET_WINDOWS, key,
+           (now, earliest, {name: dict(win) for name, win in result.items()}))
     return result
 
 
