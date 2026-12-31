@@ -194,16 +194,17 @@ class SourceBuild:
             raise SourceError("unsupported_lockfile") from error
         packages = data["packages"]
         cls.check(data.get("lockfileVersion") in (2, 3) and len(packages) < 4096, "unsupported_lockfile")
-        decoded, copied = set(), set()
+        decoded, copied, folded = set(), set(), set()
         for key, package in packages.items():
             if not key:
                 continue
             integrity = package.get("integrity", "")
             # npm takes the install folder of each package from its key.
             cls.check(key.startswith("node_modules/") and {"", ".", ".."}.isdisjoint(key.split("/"))
-                      and not package.get("link")
+                      and key.casefold() not in folded and not package.get("link")
                       and package.get("resolved", "").startswith("https://registry.npmjs.org/"),
                       "unsupported_lockfile")
+            folded.add(key.casefold())
             # Nested folders often repeat one package. Decode its integrity string once.
             if integrity in decoded:
                 continue

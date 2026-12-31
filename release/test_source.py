@@ -433,6 +433,17 @@ class SourceTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaisesRegex(Stop, "unsupported_lockfile"):
                 Builder.npm_cache(lock, self.root, self.output)
 
+    def test_npm_package_paths_that_differ_only_in_case_are_refused(self):
+        packages = {}
+        for key, name in (("node_modules/x", "x"), ("node_modules/X", "X")):
+            checksum = hashlib.sha512(name.encode("ascii")).digest()
+            packages[key] = {"resolved": f"https://registry.npmjs.org/{name}/-/{name}.tgz",
+                             "integrity": "sha512-" + base64.b64encode(checksum).decode()}
+        lock = self.root / "package-lock.json"
+        lock.write_text(json.dumps({"lockfileVersion": 3, "packages": packages}))
+        with self.assertRaisesRegex(Stop, "unsupported_lockfile"):
+            Builder.npm_cache(lock, self.root, self.output)
+
     def test_linked_npm_packages_are_refused(self):
         spec = {"resolved": "https://registry.npmjs.org/x/-/x.tgz",
                 "integrity": "sha512-" + base64.b64encode(hashlib.sha512(b"pinned").digest()).decode(),
