@@ -1420,6 +1420,26 @@ fn a_project_that_wants_no_agents_or_has_enough_requests_is_left_alone() {
     }
     let bot = json!({"headRefName":"updates","author":{"login":"a-bot","is_bot":true}});
     assert_eq!(open(bot), "limit_reached");
+    // The loop of the project itself opened it, and nobody has to answer a stranger there.
+    let repair =
+        json!({"headRefName":"spool/pypi-repair-prs/ab12","author":{"login":"someone-else"}});
+    assert_eq!(open(repair), "limit_reached");
+}
+
+#[test]
+fn the_dependency_repairs_of_your_own_project_leave_room_for_help_there() {
+    let open = |head: &str| {
+        let lab = Lab::new();
+        let own = json!({"headRefName":head,"author":{"login":"operator"}});
+        let out = lab.run(
+            json!({"mode":"may-write","open":[own],"issues":[1]}),
+            &["--yes", "--max-open-prs", "1"],
+            "",
+        );
+        report(&out)["status"].clone()
+    };
+    assert_eq!(open("spool/pypi-repair-prs/ab12"), "limit_reached");
+    assert_eq!(open("spool/issue-9"), "open_pr_limit");
 }
 
 #[test]

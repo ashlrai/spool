@@ -336,6 +336,55 @@ fn a_loop_that_hangs_is_noticed_from_outside_and_becomes_a_defect_once() {
 }
 
 #[test]
+fn a_pass_of_dependency_repairs_may_take_its_time_and_one_that_hangs_is_noticed() {
+    let factory = Factory::new();
+    let progress = factory.state().join("improve/main/progress.json");
+    let issues =
+        json!({"issues":{"12":{"title":"one","text":"a","sorted":{},"status":"In line for a."}}});
+    // A change waits to land and an issue to be begun, both since the pass began.
+    let pass = |minutes: u64, repairs: Value| {
+        let more = json!({"tracker":issues,"repairs":repairs});
+        factory.loop_is(&changes("landing", 1, minutes), more);
+        let file = File::options().write(true).open(&progress).unwrap();
+        let then = SystemTime::now() - Duration::from_secs(minutes * MINUTE);
+        file.set_modified(then).unwrap();
+        let since = now() - minutes * MINUTE;
+        let row = json!({"kind":"issues","key":"loop","since":since,"places":0,"why":"","does":""});
+        let look = json!({"as_of":now(),"began":now() - 600 * MINUTE,"events":[],"young":[row]});
+        fs::write(factory.state().join("still.json"), look.to_string()).unwrap();
+        factory.finds()
+    };
+    let repairs = |minutes: u64| {
+        let began = now() - minutes * MINUTE;
+        json!({"now":"npm in desktop","since":began,"began":began})
+    };
+    let defect = factory.state().join("defects");
+    // Each repair installs the packages and runs all tests.
+    assert_eq!(pass(35, repairs(35)), [] as [Value; 0]);
+    assert_eq!(pass(59, repairs(59)), [] as [Value; 0]);
+    // By then the repairs of one project have ended, or somebody has to look.
+    let found = pass(80, repairs(80));
+    let says: Vec<_> = found.iter().map(says).collect();
+    let round = "The improvement loop stood still for 80 minutes: its dependency repairs take that \
+                 long. It goes on once that ends.";
+    assert!(says.contains(&round), "{says:?}");
+    assert!(found.iter().all(|row| row["turn"] == false), "{found:?}");
+    assert!(!defect.exists());
+    let found = pass(160, repairs(160));
+    let round = found.iter().find(|row| row["kind"] == "round");
+    assert_eq!(round.unwrap()["turn"], true, "{found:?}");
+    assert!(defect.join("still-round.json").exists());
+    // Short passes hide nothing, and neither does one that is over.
+    for took in [30, 2400] {
+        let found = pass(20, json!({"took":took}));
+        let kinds: Vec<_> = found.iter().map(|row| row["kind"].as_str()).collect();
+        assert!(kinds.contains(&Some("round")), "{kinds:?}");
+        // What waits for the loop did so during the pass.
+        assert_eq!(kinds.contains(&Some("landing")), took == 30, "{kinds:?}");
+    }
+}
+
+#[test]
 fn a_request_that_stays_open_and_a_release_that_fails_say_so() {
     let factory = Factory::new();
     let delivery = |stage: &str, more: Value| {
