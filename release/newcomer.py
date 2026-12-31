@@ -227,11 +227,10 @@ def attempt(person, newest):
     """Each step that fails, with its log."""
     failed = {}
     code, first, log = person.install(person.line, person.program)
-    if code:
-        return {"install": log}
-    # A shell calls it a success when curl gave it nothing to run.
-    if not first:
-        log += f"It exited 0, and nothing is at {person.program}. The line has to put the program there.\n"
+    if code or not first:
+        # A shell calls it a success when curl gave it nothing to run.
+        if not code:
+            log += f"It exited 0, and nothing is at {person.program}. The line has to put the program there.\n"
         return {"install": log}
     code, out, log = person.spool("--version")
     expected = ["spool", newest.lstrip("v")]
@@ -249,13 +248,12 @@ def attempt(person, newest):
         failed["demo"] = log
     if person.app:
         code, first, log = person.install(person.app_line, person.app)
-        if not code and first:
-            if problem := repeat(person, person.app_line, person.app, first):
-                failed["app"] = problem
-        else:
+        if code or not first:
             if not code:
                 log += f"It exited 0, and nothing is at {person.app}. The line has to put the app there.\n"
             failed["app"] = f"{log}Before: {first}\nAfter:  {first}"
+        elif problem := repeat(person, person.app_line, person.app, first):
+            failed["app"] = problem
     return failed
 
 
