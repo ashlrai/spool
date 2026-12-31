@@ -4317,6 +4317,29 @@ fn a_file_that_needs_no_change_does_not_fail_a_split_job() {
     }
 }
 
+#[test]
+fn a_smaller_job_that_needs_no_change_can_use_its_last_call_to_say_so() {
+    // While another agent could try too, its budget ends before its tries do.
+    let q = oversized_queue(393_216);
+    q.edit_pool(|pool| {
+        let command = pool["resources"]["a"]["command"].clone();
+        let other = &mut pool["resources"]["b"];
+        (other["command"], other["disabled"]) = (command, json!(false));
+        other["context_bytes"] = json!(393_216);
+    });
+    fs::write(q.root().join("only"), "a").unwrap();
+    let only_a = "from pathlib import Path; raise SystemExit(Path('a').read_text() != 'ok\\n')";
+    add_checked_job(&q, "wide", [220_000, 220_000], only_a);
+    q.json(&["work", "--all-in", "--live"]);
+    assert_eq!(
+        q.json(&["status", "wide-s2"])["status"],
+        "already_passing",
+        "{}",
+        q.all()
+    );
+    q.status("wide", "verified", 2);
+}
+
 /// Its own check only says that one of its files changed.
 #[test]
 fn a_smaller_job_neither_lands_nor_counts_without_the_whole() {

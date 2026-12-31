@@ -415,10 +415,22 @@ fn advance(cx: &Cx, parent: &Entry, binding: &str) -> Result<()> {
     }
 }
 
-/// Whether its agent answered, and with nothing that changes a file.
+/// Whether its agent answered, and with nothing that changes a file. That can have been the last
+/// call that its budget paid for, although another agent could have tried too.
 fn unchanged(queue: &Queue, child: &Entry) -> bool {
-    let last = |rec: &Record| Some(rec.events.last()?["event"] == "no_valid_edit");
-    queue.record(child).as_ref().and_then(last) == Some(true)
+    let last = |rec: &Record| {
+        let events = rec.events.iter().rev();
+        let mut ends = events.filter_map(|e| e["event"].as_str().filter(|e| *e != "joined"));
+        match ends.next()? {
+            "no_valid_edit" => Some(()),
+            "budget_exhausted" => ends
+                .next()
+                .filter(|e| matches!(*e, "edit_rejected" | "proposal_rejected"))
+                .map(|_| ()),
+            _ => None,
+        }
+    };
+    queue.record(child).as_ref().and_then(last).is_some()
 }
 
 fn fail(queue: &Queue, parent: &Entry, why: &str) -> Result<()> {
