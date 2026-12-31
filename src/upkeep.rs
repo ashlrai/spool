@@ -363,6 +363,16 @@ pub(crate) struct Lapsed {
     pub(crate) again: Vec<String>,
 }
 
+/// What keeps the tools from their updates that somebody asked Spool to keep up to date.
+pub(crate) fn hindered(state: &Path, pool: &Pool, seen: &tools::Seen) -> Vec<tools::Hindered> {
+    let Ok(Some(policy)) = Policy::load(state, pool) else {
+        return vec![];
+    };
+    tools::hindered(seen)
+        .filter(|row| policy.hosts.contains(&row.host) && policy.tools.contains(&row.tool))
+        .collect()
+}
+
 pub(crate) fn lapsed(state: &Path, pool: &Pool) -> Result<Option<Lapsed>> {
     if let Some(policy) = Policy::load(state, pool)? {
         let changed = policy.improve.filter(|improve| !improve.unchanged());

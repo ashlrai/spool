@@ -170,10 +170,13 @@ impl Graph {
                 node.evidence
                     .push("Machine history could not be read".into())
             }
-            if let Some(s) = scan.catalog {
-                self.execution(&host, &s, recent, at);
+            if let Some(s) = &scan.catalog {
+                self.execution(&host, s, recent, at);
             }
             self.tools(&host, data, at);
+            if let Some(s) = &scan.catalog {
+                self.unread(&host, s);
+            }
             self.connectors(&host, &data["connectors"], at);
             if let Some(families) = catalogs[&host]["devin"]["families"].as_array() {
                 let plan = catalogs[&host]["devin"]["plan"]
@@ -198,17 +201,41 @@ impl Graph {
         }
     }
 
+    /// Tools that are there and whose last look failed or gave nothing known.
+    fn unread(&mut self, host: &str, s: &catalog::Catalog) {
+        for (p, row) in &s.providers {
+            let why = match row.state.as_str() {
+                "ok" if row.seen_at.is_some() => "Last look at its features failed",
+                "failed" => "Last look at its features failed",
+                "unrecognized" => "Its version or features are not known here",
+                _ => continue,
+            };
+            let tool = format!("tool:{host}:{p}");
+            if !self.nodes.contains_key(&tool) {
+                let n = self.add(&tool, title(p), "unverified", Some(p));
+                n.surface = Some(surface(p));
+                n.observed_at = Some(s.observed_at);
+                self.link(&tool, &format!("host:{host}"), "installed_on");
+            }
+            if let Some(n) = self.nodes.get_mut(&tool) {
+                n.evidence.push(why.into());
+            }
+        }
+    }
+
     fn execution(&mut self, host: &str, s: &catalog::Catalog, recent: bool, at: u64) {
-        let state = if recent { "detected" } else { "stale" };
         let machine = format!("host:{host}");
         for (p, row) in &s.providers {
             if row.state != "ok" {
                 continue;
             }
+            let seen_at = row.seen_at.unwrap_or(s.observed_at);
+            let recent = recent && fresh(at, seen_at);
+            let state = if recent { "detected" } else { "stale" };
             let tool = format!("tool:{host}:{p}");
             let n = self.add(&tool, title(p), state, Some(p));
             n.surface = Some(surface(p));
-            n.observed_at = Some(s.observed_at);
+            n.observed_at = Some(seen_at);
             if let Some(v) = &row.cli_version {
                 n.evidence.push(format!("CLI {v}"))
             }
@@ -238,11 +265,12 @@ impl Graph {
                 self.link(&tool, &cloud, "advertises");
                 if recent && let Some(surface) = self.nodes.get_mut(&cloud) {
                     surface.state = "detected".into();
-                    surface.observed_at = surface.observed_at.max(Some(s.observed_at));
+                    surface.observed_at = surface.observed_at.max(Some(seen_at));
                     surface.evidence.push(format!("CLI feature on {host}"));
                 }
             }
         }
+        let state = if recent { "detected" } else { "stale" };
         let c = &s.computer_use;
         for (key, name, provider, present) in [
             ("freefall", "Freefall", "freefall", c.freefall),

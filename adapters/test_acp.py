@@ -365,9 +365,11 @@ time.sleep(60)
         with self.assertRaises(ConnectionRefusedError):
             socket.create_connection(("127.0.0.1", int((self.kept / "port").read_text())), 5)
 
-    def test_no_change_is_no_proposal(self):
+    def test_an_agent_that_looked_and_changed_nothing_says_why(self):
         looked = 'update("tool_call", toolCallId="1", kind="read", title="sum.py", status="completed")\n'
-        self.assertEqual(self.work(looked), (65, {"version": 1, "status": "edit_rejected"}))
+        code, reply = self.work(looked)
+        self.assertEqual((code, reply["edits"]), (0, {}))
+        self.assertIn("Fixed", reply["brief"])
 
     def test_words_without_a_look_at_the_project_are_no_answer(self):
         # Cursor says in this way that nobody is signed in or that its plan is used up. Each

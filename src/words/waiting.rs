@@ -14,6 +14,7 @@ pub(crate) const WAITING: &[(&str, &str)] = &[
     ("no_agent_allowed", "No agent that is on may do it"),
     ("no_eligible_route", "No route fits this job"),
     ("other_computer", "It waits for the other computer"),
+    ("plan_unreadable", "Its plan cannot be read now"),
     ("pool_changed", "The pool changed since approval"),
     ("requires_original_mode", "It needs its first options"),
     ("run_conflict", "A saved run does not match it"),

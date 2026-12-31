@@ -20,7 +20,8 @@ PINS = [ROOT / name for name in ("dashboard.py", "glm_usage.py", "usage.py")]
 UTC = timezone.utc
 START = datetime(2031, 12, 28, tzinfo=UTC)
 NOW = timegm(START.utctimetuple())
-EXPIRY = datetime(2032, 3, 1, tzinfo=UTC)
+# The last day of a Grok week. Its page names only the day.
+LAST_DAY = datetime(2032, 3, 1, tzinfo=UTC)
 # Independent plan specification, expressed in hours.
 PERIODS = {"5h": 5, "weekly": 7 * 24}
 
@@ -68,8 +69,9 @@ def mine(sources):
          "one week ahead. Moving the observation one second earlier must reject it.")
     edge("grok-expiry", board, grok,
          "Supply [year,month,day,hour,minute,second] in UTC for the last observation "
-         "that can use a Grok balance resetting at midnight at the start of March 1, "
-         "2032. Whole seconds, 24-hour clock. One second later it is expired.")
+         "that can use a Grok balance whose page names March 1, 2032 as the day it "
+         "resets. It names no hour, so the balance counts until that day is over. "
+         "Whole seconds, 24-hour clock. One second later it is expired.")
 
     rule = find(glm, "reset_time", ast.BoolOp, lambda n: (
         isinstance(n.op, ast.And) and ast.unparse(n) ==
@@ -158,15 +160,17 @@ def snapshot(now, bps, end):
     return {"version": 1, "observed_at": now, "windows": {"w": reading(bps, end)}}
 
 
-def grok(now, end):
-    stamp = end.strftime("Resets %b %d, %Y (UTC)")
-    seconds = timegm(end.utctimetuple())
+def grok(now, day):
+    stamp = day.strftime("Resets %b %d, %Y (UTC)")
+    begins = timegm(day.utctimetuple())
     for delta in (-1, 0, 1):
         at = now + timedelta(seconds=delta)
         epoch = timegm(at.utctimetuple())
-        valid = at < end <= at + timedelta(weeks=1)
+        valid = at < day + timedelta(days=1) and day <= at + timedelta(weeks=1)
+        # On the day itself nobody says the hour, so a reading holds for a quarter of one.
+        reset = begins if at < day else min(epoch + 900, begins + 86400)
         args = ("grok", [["weekly", "25% used", stamp]], UTC, epoch, ["weekly=w"])
-        check(BOARD["normalize"], args, snapshot(epoch, 7500, seconds) if valid else None)
+        check(BOARD["normalize"], args, snapshot(epoch, 7500, reset) if valid else None)
 
 
 def cli(provider, percent, reset, expected):
@@ -187,8 +191,8 @@ def calendar_case(case):
     if len(case) == 3 and stamp - START == timedelta(weeks=1):
         grok(START, stamp)
         return {"grok-horizon"}
-    if len(case) == 6 and EXPIRY - stamp == timedelta(seconds=1):
-        grok(stamp, EXPIRY)
+    if len(case) == 6 and LAST_DAY + timedelta(days=1) - stamp == timedelta(seconds=1):
+        grok(stamp, LAST_DAY)
         return {"grok-expiry"}
     if len(case) == 6 and stamp == datetime.max.replace(microsecond=0, tzinfo=UTC):
         reset = timegm(stamp.utctimetuple())

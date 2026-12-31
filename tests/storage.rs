@@ -581,6 +581,45 @@ fn a_peer_cannot_make_up_an_earlier_look() {
 }
 
 #[test]
+fn whoever_stops_a_cleaning_stops_what_removes_too() {
+    let place = Place::new();
+    place.stand_ins();
+    // It says who it is and then takes its time, as with many large folders.
+    let slow = "#!/bin/sh\necho $$ > ROOT/remover\nexec sleep 60\n";
+    place.program("bin/python3", slow);
+    let args = ["storage", "--free"];
+    let mut child = place.command("pool", &args).spawn().unwrap();
+    let id = || fs::read_to_string(place.path("remover")).unwrap_or_default();
+    until("remover", || id().ends_with('\n'));
+    let id: i32 = id().trim().parse().unwrap();
+    // SAFETY: these only send a signal to a process that this test began.
+    let send = |to: i32, signal: i32| unsafe { libc::kill(to, signal) };
+    assert_eq!(send(child.id() as i32, libc::SIGINT), 0);
+    child.wait().unwrap();
+    until("end of the remover", || send(id, 0) != 0);
+}
+
+#[test]
+fn a_shift_takes_away_what_a_killed_add_had_begun_to_copy() {
+    let place = Place::new();
+    place.stand_ins();
+    place.disk("local", 500, 0);
+    place.add("a", "here");
+    let queue = place.path("pool/.spool/queue");
+    let [old, new] = [".tmpAbC123", ".tmpXyZ789"].map(|name| queue.join(name));
+    for folder in [&old, &new] {
+        fs::create_dir(folder).unwrap();
+        fs::write(folder.join("code"), "broken\n").unwrap();
+    }
+    let hours = SystemTime::now() - Duration::from_secs(2 * 3600);
+    fs::File::open(&old).unwrap().set_modified(hours).unwrap();
+    assert!(place.work(&[]).wait().unwrap().success());
+    assert_eq!(place.job("a").0, "verified");
+    // Another command may be making its own just now.
+    assert!(!old.exists() && new.exists());
+}
+
+#[test]
 fn local_models_are_told_with_what_they_take_and_whether_the_pool_uses_them() {
     let place = Place::new();
     place.stand_ins();
@@ -674,7 +713,10 @@ fn local_models_are_told_with_what_they_take_and_whether_the_pool_uses_them() {
 
     // Each server has its own names for a model.
     pool(&["ollama --model same --port 11434"]);
-    assert_eq!(used(&look(&big).0), users(&first));
+    let (rows, text) = look(&big);
+    assert_eq!(used(&rows), users(&first));
+    // Another pool changes nothing about what the model took.
+    assert!(text.contains("22.0 GB"), "{text}");
     for (worker, name) in [
         ("local --model fast --port 8123", "Chat-30B-4bit"),
         ("local --model maker/chat-30b --port 1234", "Chat-30B-4bit"),
@@ -1168,6 +1210,43 @@ fn jobs_wait_while_room_is_made_and_start_when_it_is_there() {
     place.json("pool", &["queue", "stop"]);
     assert!(shift.wait().unwrap().success());
     assert_eq!(status()["storage"], Value::Null);
+}
+
+#[test]
+fn a_disk_that_fills_up_during_a_sweep_holds_jobs_at_once() {
+    let place = Place::new();
+    place.stand_ins();
+    place.disk("local", 500, 0);
+    place.disk("studio", 500, 0);
+    place.write("wait", "");
+    let mut shift = place.shift(&["--for-seconds", "120"]);
+    let mut shift = shift.env("SPOOL_TEST_DISK_LOOK", "200").spawn().unwrap();
+    let sweeps = || {
+        let all = place.sweeps();
+        all.iter().filter(|line| line.starts_with("local ")).count()
+    };
+    until("sweep", || sweeps() == 1);
+    place.disk("local", 1, 0);
+    let file = place.path("pool/.spool/queue/storage.json");
+    until("hold", || {
+        fs::read_to_string(&file).is_ok_and(|text| text.contains("The disk of this computer"))
+    });
+    place.add("mine", "here");
+    until("block", || place.job("mine").1 == "disk_full");
+    assert!(!place.path("called").exists());
+    // One sweep at a time. The next one knows how much is missing.
+    assert_eq!(sweeps(), 1);
+    fs::remove_file(place.path("wait")).unwrap();
+    until("job", || place.job("mine").0 == "verified");
+
+    // No sweep keeps a shift from its end.
+    place.write("wait", "");
+    let count = sweeps();
+    place.disk("local", 1, 0);
+    until("another sweep", || sweeps() > count);
+    place.json("pool", &["queue", "stop"]);
+    assert!(shift.wait().unwrap().success());
+    fs::remove_file(place.path("wait")).unwrap();
 }
 
 #[test]

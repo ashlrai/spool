@@ -194,6 +194,9 @@ optional. The request has to fit in the worker's `context_bytes`, and both sides
 in 2 MiB. After `timeout_ms` Spool ends the worker. Stop before that, end your agent
 and say so.
 
+A writer that finds nothing to change returns `"edits": {}` too, and says why in its brief.
+That is no proposal, so another one is asked. Spool keeps what it said.
+
 A brief can end with [a question for the operator](inbox.md#let-an-agent-ask). A writer
 that asks may return no edits. The job then waits, and the answer comes with the goal of the
 next request. Spool sets `SPOOL_WORKER=1` for each worker. Pass it on to your agent, because
@@ -318,11 +321,12 @@ in full. Each part is optional, and a later line adds to the ones before it.
 Spool reads `--model` and `--effort` from the command itself. What was said comes first,
 then the command, then the settings, then what the tool's own list has as the default,
 then the default that the maker documents. A model whose maker names no default has none.
-The record of a call keeps `model`, `effort` and `fast`. Under `uses`, `spool status` has
-the words for people beside the exact ID: for each worker what it works with now, and for
-each job what its writer worked with when it answered last. A job with a running call has
-them under `calling`, for each worker in it. So a job keeps its model when the worker gets
-another one. One from before Spool wrote that down has none.
+The record of a call keeps `model`, `effort` and `fast`. It has them from the start, as the
+worker had them last, until a line of this call says something else. Under `uses`,
+`spool status` has the words for people beside the exact ID: for each worker what it works
+with now, and for each job what its writer worked with when it answered last. A job with a
+running call has them under `calling`, for each worker in it. So a job keeps its model when
+the worker gets another one. One from before Spool wrote that down has none.
 
 Where somebody [chose a model](lead.md#choose-a-model) for one call, Spool puts `--model`,
 `--effort` and `--fast` at the end of the command, in place of those that were in it. A

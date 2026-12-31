@@ -18,6 +18,8 @@ fn open() -> Vec<String> {
 fn there() -> BTreeSet<String> {
     [
         "docs/usage.md",
+        "docs/queue.md",
+        "README.md",
         "src/map/short.rs",
         "src/store.rs",
         "site/page.css",
@@ -434,9 +436,88 @@ fn a_page_says_nothing_to_those_that_judge_it() {
 fn a_command_of_the_page_can_stand_there_once_more() {
     let was = "# A\n\n```sh\nspool contribute OWNER/REPO\nspool contribute --results\n```\n\nOr `spool queue add --id ID`.\n";
     let with = |more: &str| said(&[part("docs/usage.md", was, &format!("{was}\n{more}\n"))]);
-    assert_eq!(with("Run `spool contribute OWNER/REPO --results`."), "");
+    assert_eq!(with("Run `spool contribute OWNER/REPO` once more."), "");
+    assert_eq!(with("```sh\nspool queue add --id ID\n```"), "");
     assert_eq!(with("Run `spool queue describe ID --json`."), "");
-    assert!(with("Run `spool contribute OTHER/REPO`.").contains("new command"));
+    // Words that all stand there can come to another command.
+    for new in [
+        "Run `spool contribute OTHER/REPO`.",
+        "Run `spool contribute OWNER/REPO --results`.",
+        "Run `spool queue contribute`.",
+        "```sh\nspool contribute ID\n```",
+    ] {
+        assert!(with(new).contains("new command"), "{new}");
+    }
+}
+
+#[test]
+fn a_link_leads_to_a_file_of_the_project() {
+    let with = |to: &str| said(&[page(&format!("\nSee [this]({to}).\n"))]);
+    for good in [
+        "queue.md",
+        "./queue.md#look",
+        "#usage",
+        "../README.md",
+        "../src/map/",
+        "../docs/queue.md",
+    ] {
+        assert_eq!(with(good), "", "{good}");
+    }
+    for bad in [
+        "../../README.md",
+        "../../../somebody/else",
+        "../docs/../../docs/queue.md",
+        "missing.md",
+        "../sr",
+        "/README.md",
+    ] {
+        assert!(
+            with(bad).contains("a link leads to something else"),
+            "{bad}"
+        );
+    }
+    // One page can come with another one.
+    let new = part("docs/new.md", "", "# New\n\nIt is new.\n");
+    let page = page("\nSee [what is new](new.md).\n");
+    assert_eq!(said(&[page, new]), "");
+}
+
+#[test]
+fn words_that_github_acts_on_are_known() {
+    for text in [
+        "Say it better [skip ci]",
+        "Say it\nbetter [CI  Skip]",
+        "[no ci] Say it",
+        "Better\n\nskip-checks: true",
+        "Better [skip netlify]",
+    ] {
+        assert!(skips(text).is_some(), "{text}");
+    }
+    for text in [
+        "Say it better",
+        "A [new] page",
+        "Skip the first line",
+        "[x] no more",
+    ] {
+        assert_eq!(skips(text), None, "{text}");
+    }
+    for text in [
+        "Fixes #12",
+        "Say it better, closes: #12",
+        "resolved owner/project#12",
+        "Fix\nhttps://github.com/owner/project/issues/12",
+        "(closes GH-12)",
+    ] {
+        assert!(closes(text).is_some(), "{text}");
+    }
+    for text in [
+        "Fix the 12 words",
+        "See #12",
+        "It closes the door",
+        "Fixed: a word",
+    ] {
+        assert_eq!(closes(text), None, "{text}");
+    }
 }
 
 /// Where a mistake would hurt most. A new area of this kind belongs in here as well.
