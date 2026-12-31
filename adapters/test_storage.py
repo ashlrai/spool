@@ -1408,6 +1408,20 @@ sys.stdin.read()"""
         self.assertEqual(self.models(), {})
         self.assertTrue(kept.exists())
 
+    @unittest.skipUnless(POSIX, "links")
+    def test_an_omlx_link_to_a_model_listed_later_is_known(self):
+        import sqlite3
+        base = self.home / ".omlx"
+        self.file(base / "models/z/model.safetensors")
+        (base / "models/a").symlink_to(base / "models/z", target_is_directory=True)
+        with contextlib.closing(sqlite3.connect(base / "usage.sqlite3")) as db:
+            db.execute("create table model_usage_hourly (timestamp_hour integer, model_id text)")
+            db.executemany("insert into model_usage_hourly values (?, ?)", [(3600, "z"), (7200, "a")])
+            db.commit()
+        row = self.models()["z"]
+        self.assertEqual(row["ids"], [["oMLX", "z"], ["oMLX", "a"]])
+        self.assertEqual(row["used_at"], 7200)
+
     def test_hugging_face_checks_ownership_only_for_model_folders(self):
         hub = self.root / "cache/huggingface/hub"
         self.file(hub / "models--org--name/snapshots/1/model.safetensors")

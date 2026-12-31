@@ -431,9 +431,15 @@ class Models:
                 with contextlib.suppress(sqlite3.Error):
                     with contextlib.closing(sqlite3.connect(f"file:{quote(usage)}?mode=ro", uri=True, timeout=5)) as db:
                         last = dict(db.execute("select model_id, max(timestamp_hour) from model_usage_hourly group by 1"))
-        prefixes, keys = {}, None
+        prefixes, keys, links = {}, None, []
         model = settings.get("model")
         dirs = model.get("model_dirs") if isinstance(model, dict) else None
+
+        def known(path):
+            hit = min((prefixes[path[:end + 1]] for end, char in enumerate(path)
+                       if char == os.sep and path[:end + 1] in prefixes), default=None)
+            return hit[1] if hit else None
+
         for root in (dirs if isinstance(dirs, list) else []) or [os.path.join(base, "models")]:
             for name in sorted(os.listdir(root)) if isinstance(root, str) and os.path.isdir(root) else []:
                 if keys is None:
@@ -441,12 +447,12 @@ class Models:
                         prefixes.setdefault(str(other) + os.sep, (place, row))
                     keys = sorted(prefixes)
                 path = os.path.realpath(os.path.join(root, name)) + os.sep
-                hit = min((prefixes[path[:end + 1]] for end, char in enumerate(path)
-                           if char == os.sep and path[:end + 1] in prefixes), default=None)
-                row = hit[1] if hit else None
+                row = known(path)
                 if row:  # A link to what another keeps.
                     row["ids"].append(("oMLX", name))
-                elif not os.path.islink(os.path.join(root, name)) and os.path.isdir(path):
+                elif os.path.islink(os.path.join(root, name)):
+                    links.append((root, name))
+                elif os.path.isdir(path):
                     at = bisect.bisect_left(keys, path)
                     if at == len(keys) or not keys[at].startswith(path):
                         row = self.add(path[:-1], name, "oMLX", weigh(path), "oMLX")
@@ -455,6 +461,12 @@ class Models:
                             prefixes.setdefault(path, (len(self.found), row))
                 if row:
                     row["used_at"] = max(row["used_at"] or 0, last.get(name) or 0) or None
+        for root, name in links:
+            path = os.path.realpath(os.path.join(root, name)) + os.sep
+            row = known(path)
+            if row:
+                row["ids"].append(("oMLX", name))
+                row["used_at"] = max(row["used_at"] or 0, last.get(name) or 0) or None
         cache = settings.get("cache")
         kept = cache.get("ssd_cache_dir") if isinstance(cache, dict) else None
         kept = os.path.realpath(full(self.home, kept)) if isinstance(kept, str) and kept else os.path.join(base, "kvcache")
