@@ -99,6 +99,8 @@ const IDEA: usize = 2000;
 const NOBODY: &str = "No worker on another account could judge it.";
 const TOO_LARGE: &str = "It is larger than any of its judges can read.";
 const UNFINISHED: &str = "Its review was never finished.";
+/// The project was cloned anew, or a backup of it is older.
+const ELSEWHERE: &str = "Its commit is not in this copy of the project.";
 /// For a person who asks about a loop that never made a job.
 const FIRST: &str = "This loop has not begun yet. Start it beside its improve.json:
   spool improve run improve.json --for-seconds 21600
@@ -1059,9 +1061,16 @@ impl Round<'_> {
     }
 
     fn id(&mut self, kind: &str, area: &str) -> String {
-        self.progress.serial += 1;
         let name = self.dir.file_name().unwrap_or_default().to_string_lossy();
-        format!("{kind}-{name}-{area}-{}", self.progress.serial)
+        loop {
+            self.progress.serial += 1;
+            let id = format!("{kind}-{name}-{area}-{}", self.progress.serial);
+            // An older backup of the progress can lie beside newer jobs.
+            let run = self.q.state.join("runs").join(format!("q-{id}"));
+            if !self.q.has_job(&id).unwrap_or(false) && !run.exists() {
+                return id;
+            }
+        }
     }
 
     /// What an area is made of, or the first of its files that is not there, or not as an
@@ -2996,7 +3005,8 @@ fn view(
     let unread = || log.iter().filter(|c| c.unread());
     let given_up = |c: &&Change| {
         let why = c.why.as_deref();
-        c.state == State::Landed && (why == Some(NOBODY) || why == Some(UNFINISHED))
+        let without = [NOBODY, UNFINISHED, ELSEWHERE];
+        c.state == State::Landed && why.is_some_and(|why| without.contains(&why))
     };
     let faulty = look::open(log);
     // Each was counted when its repair landed, and that was taken back since.
@@ -3463,6 +3473,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     tree.elsewhere = ship::checked(&program, &progress);
     tree.hosts = crate::fleet::checkers(pool);
     tree.follow(&repo)?;
+    look::missing(&tree, &mut progress.log)?;
     let listed = program.areas.clone();
     if !opts.plan {
         // From here on it hears an idea for any of them, also while it is paused.

@@ -120,6 +120,46 @@ pub fn faulty(log: &[Change], change: &Change) -> bool {
         && !repaired(log, change)
 }
 
+/// Give up what still waits for a judge or a repair and is not in this copy of the project, such
+/// as after it was cloned anew before anything went out.
+pub fn missing(tree: &Tree, log: &mut [Change]) -> Result<()> {
+    let waits: Vec<_> = (0..log.len())
+        .filter(|&at| log[at].unread() || faulty(log, &log[at]))
+        .collect();
+    let commits: Vec<_> = waits
+        .iter()
+        .filter_map(|&at| log[at].commit.clone())
+        .collect();
+    if commits.is_empty() {
+        return Ok(());
+    }
+    let asked = commits.join("\n") + "\n";
+    let said = tree.git(&["cat-file", "--batch-check"], asked.as_bytes())?;
+    ensure!(
+        said.success,
+        "Git could not look for the changes that landed"
+    );
+    let said = String::from_utf8(said.stdout)?;
+    let gone: BTreeSet<_> = said
+        .lines()
+        .filter_map(|line| line.strip_suffix(" missing"))
+        .collect();
+    let mut lost = 0;
+    for at in waits {
+        if log[at].commit.as_deref().is_some_and(|c| gone.contains(c)) {
+            log[at].why = Some(ELSEWHERE.into());
+            lost += 1;
+        }
+    }
+    if lost > 0 {
+        eprintln!(
+            "not in this copy of the project, so neither judged nor repaired any more: {} that landed here",
+            crate::trace::many(lost, "change")
+        );
+    }
+    Ok(())
+}
+
 /// Every fault that somebody still has to repair, the oldest first.
 pub fn open(log: &[Change]) -> Vec<Value> {
     let mut open: Vec<_> = log.iter().filter(|c| faulty(log, c)).collect();
