@@ -513,7 +513,7 @@ pub(crate) fn validate_actor(pool: &Pool, state: &Path, id: &str) -> Result<()> 
     Ok(())
 }
 
-/// What waits here for the operator: messages without an answer, proposed
+/// What waits here for the operator: messages without an answer, the oldest first, proposed
 /// changes, and drafts that nobody has read again.
 pub(crate) fn mail(pool: &Pool, state: &Path) -> Result<Value> {
     let Some(team) = load(pool, state)? else {
@@ -525,6 +525,7 @@ pub(crate) fn mail(pool: &Pool, state: &Path) -> Result<Value> {
         .filter(|m| m.from == OPERATOR)
         .filter_map(|m| m.reply_to.as_ref())
         .collect();
+    let ordered = team.bus.ordered(&team.messages);
     let waits = |(id, m): &(&String, &Message)| {
         m.to == OPERATOR && m.acknowledged_at.is_none() && !answered.contains(id)
     };
@@ -534,7 +535,7 @@ pub(crate) fn mail(pool: &Pool, state: &Path) -> Result<Value> {
         .iter()
         .filter(|(_, p)| p.event() == "proposal_submitted");
     Ok(json!({
-        "messages":team.messages.iter().filter(waits).map(message).collect::<Vec<_>>(),
+        "messages":ordered.into_iter().filter(waits).map(message).collect::<Vec<_>>(),
         "proposals":proposed.map(|(id, p)| json!({"id":id,"from":p.agent,"at":p.created_at}))
             .collect::<Vec<_>>(),
         "drafts":bus::drafts(&team),

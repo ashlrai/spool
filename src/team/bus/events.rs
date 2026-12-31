@@ -2,8 +2,7 @@
 //! messages. A consumer can replay a page, but doing so cannot spend units.
 use super::*;
 use std::{
-    collections::BTreeSet,
-    collections::VecDeque,
+    collections::{BTreeMap, BTreeSet, VecDeque},
     time::{Duration, Instant},
 };
 
@@ -193,6 +192,15 @@ impl Before {
         }
         Ok(())
     }
+}
+
+/// Which event began each message. An ID that was free again counts from its last beginning.
+pub(super) fn written(events: &VecDeque<Event>) -> BTreeMap<&str, u64> {
+    let began = |e: &&Event| matches!(&*e.kind, "queued" | "reply_verified" | "received");
+    let events = events.iter().filter(began);
+    events
+        .filter_map(|e| Some((e.id.as_deref()?, e.seq)))
+        .collect()
 }
 
 pub(super) const RETAIN: usize = 4096;
