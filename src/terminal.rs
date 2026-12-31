@@ -158,11 +158,12 @@ mod system {
 
     /// Throw away what was pasted after the first line. The shell would show
     /// it, run it and remember it. Over a slow connection a paste comes in
-    /// parts, so once there is more, wait longer for the rest.
-    pub fn more() -> bool {
+    /// parts, so once there is more, also some that `line` took already, wait
+    /// longer for the rest.
+    pub fn more(after: bool) -> bool {
         // Otherwise a last line without an end would not count as waiting.
         without(libc::ECHO | libc::ICANON, libc::TCSANOW);
-        let mut more = false;
+        let mut more = after;
         while waiting(if more { 1000 } else { 300 }) {
             more = true;
             // SAFETY: descriptor 0 is this terminal.
@@ -220,8 +221,8 @@ mod system {
         Ok((line, false))
     }
 
-    pub fn more() -> bool {
-        false
+    pub fn more(after: bool) -> bool {
+        after
     }
 
     /// Whoever closes the window or presses Ctrl-C ends Spool, right after this.

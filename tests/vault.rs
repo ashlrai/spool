@@ -347,11 +347,12 @@ if pid == 0:
 out = b""
 while b"Return: " not in out: out += os.read(fd, 4096)
 while termios.tcgetattr(fd)[3] & termios.ECHO: time.sleep(0.01)
-# A paste arrives in parts, slowly over a slow connection.
+# A paste arrives in parts, slowly over a slow connection. Spool waits a second for the next one
+# once there was more than a line, and 0.3 seconds otherwise.
 for part in json.loads(keys):
     part = part.encode()
     while part: part = part[os.write(fd, part[:512]):]
-    time.sleep(0.25)
+    time.sleep(0.4)
 try:
     while got := os.read(fd, 4096): out += got
 except OSError: pass
@@ -988,13 +989,14 @@ fn doorkeeper() -> (u16, std::sync::mpsc::Receiver<String>) {
             let mut client = client.unwrap();
             let lines = BufReader::new(&client).lines().map_while(Result::ok);
             let head: Vec<_> = lines.take_while(|line| !line.is_empty()).collect();
+            // Before the answer, because whoever asked ends with that.
+            if says.send(head.join("\n")).is_err() {
+                return;
+            }
             let _ = client.write_all(
                 b"HTTP/1.1 401 No\r\nWWW-Authenticate: Basic realm=\"x\"\r\n\
                   Content-Length: 0\r\nConnection: close\r\n\r\n",
             );
-            if says.send(head.join("\n")).is_err() {
-                return;
-            }
         }
     });
     (port, heard)

@@ -648,7 +648,7 @@ fn the_factories_of_other_computers_are_in_the_list_when_somebody_asks_for_them(
     fs::create_dir(&bin).unwrap();
     let ssh = format!(
         "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\ncase $2 in\n\
-         mini) HOME='{0}' XDG_CONFIG_HOME='{0}/config' exec sh -c \"$3\";;\n\
+         mini) echo 'Welcome to mini'; HOME='{0}' XDG_CONFIG_HOME='{0}/config' exec sh -c \"$3\";;\n\
          new) echo '{{\"version\":1,\"factories\":[]}}';;\n\
          odd) echo '{{\"factories\":[{{\"name\":\"a\\u001b[2J\",\"state\":\"working\"}},{{\"name\":\"x\",\"state\":\"on fire\"}}]}}';;\n\
          *) exit 255;;\nesac\n",
