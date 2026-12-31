@@ -5,7 +5,7 @@ import { creditDollars, creditOf, share, windowContext, observedForecast, foreca
 import { Brand } from './brands'
 import { PoolSettings, useSort } from './Customize'
 import type { LayoutState } from './layout'
-import { count, duration, formatNum, jobName, jobsOf, readingValid, staleQueue, workerName, workerState } from './model'
+import { count, duration, formatNum, jobName, jobsOf, readingValid, staleQueue, workerName, workerState, workName, workOf } from './model'
 import { hostIn, hostName, loginOf } from './names'
 import { outsideOf } from './Outside'
 import { useReportedFacts } from './ReportedFacts'
@@ -184,7 +184,7 @@ export function AccountTip({s,a,now,used,queueCurrent,outside,facts=[]}:{s:Snaps
   // What holds for all limits is said once.
   const same=<K extends 'read_at'|'help'>(key:K)=>a.limits.every(l=>l[key]===a.limits[0][key])?a.limits[0]?.[key]:undefined
   const read=(at:number)=>'Read '+(now-at<60?'just now':roughly(now-at)+' ago')+'. ',at=same('read_at'),help=same('help')
-  const jobs=a.workers.flatMap(id=>jobsOf(s,id).map(job=>[workerName(id),jobName(job.id)]))
+  const jobs=a.workers.flatMap(id=>jobsOf(s,id).map(job=>[workName(id,workOf(job,id)),jobName(job.id)]))
   // Those that do nothing now, by the reason.
   const idle=new Map<string,string[]>()
   for(const id of a.workers)if(s.workers[id]&&!jobsOf(s,id).length){

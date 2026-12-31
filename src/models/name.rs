@@ -220,10 +220,17 @@ pub fn told(way: &str) -> (&str, Option<String>) {
         parts.pop_if(|last| more && is(last))
     };
     let fast = end(&|last| last == "fast").map(|_| true);
-    let effort = end(&small);
+    // It stands alone where nobody knows the model.
+    let effort = end(&small).or_else(|| parts.pop_if(|last| EFFORTS.contains(last)));
     let model = Some(parts.join(" ")).filter(|model| !model.is_empty());
-    let used = json!({"model":model, "effort":effort, "fast":fast});
-    let words = noted(&used).and_then(|row| row["words"].as_str().map(str::to_owned));
+    let known = model.is_some() || effort.is_some();
+    let used = Use {
+        model,
+        effort: effort.map(str::to_owned),
+        fast,
+    };
+    let words = in_words(&used).filter(|_| known);
+    let words = words.and_then(|row| Some(row["words"].as_str()?.to_owned()));
     (worker, words)
 }
 
@@ -410,9 +417,10 @@ pub fn bare(id: &str) -> &str {
     named.or_else(last).unwrap_or(id)
 }
 
-/// The ID in what a tool called its model. Some say "Grok 4.7 Fast", as people do. Any other
-/// text with spaces is no model.
+/// The ID in what a tool called its model, without the size of its context. Some say
+/// "Grok 4.7 Fast", as people do. Any other text with spaces is no model.
 pub fn id(said: &str) -> Option<String> {
+    let said = said.strip_suffix("[1m]").unwrap_or(said);
     let apart = [' ', '(', ')', ','];
     let id = if said.contains(apart) {
         let name = read(said);
@@ -723,6 +731,16 @@ mod tests {
             assert_eq!(told(&way), ("one", Some(text.into())), "{way}");
         }
         assert_eq!(told("one"), ("one", None));
+        // An effort without a model is no model of that name.
+        for (used, text) in [
+            (json!({"effort":"max"}), "Model not known yet, max"),
+            (
+                json!({"effort":"xhigh","fast":true}),
+                "Model not known yet, extra high, fast",
+            ),
+        ] {
+            assert_eq!(told(&way("one", &used)), ("one", Some(text.into())));
+        }
     }
 
     #[test]
