@@ -200,7 +200,7 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect(page).toHaveURL(/\/docs$/)
   }))
 
-  for (const [who, userAgent, architecture, system, target] of [
+  for (const [who, userAgent, architecture, system, target, direct = Boolean(architecture)] of [
     ['A Mac', 'Macintosh; Intel Mac OS X 10_15_7) Safari/605.1.15', undefined, 'macOS', 'aarch64-apple-darwin'],
     ['A Mac that says Intel', 'Macintosh; Intel Mac OS X 10_15_7) Chrome/140.0.0.0', 'x86', 'macOS', 'x86_64-apple-darwin'],
     ['A Mac that says Arm', 'Macintosh; Intel Mac OS X 10_15_7) Chrome/140.0.0.0', 'arm', 'macOS', 'aarch64-apple-darwin'],
@@ -208,10 +208,13 @@ describe('site pages', { concurrency: 6 }, () => {
     ['Windows that says Arm', 'Windows NT 10.0; Win64; x64) Edg/140.0.0.0', 'arm', 'Windows', 'aarch64-pc-windows-msvc'],
     ['Ubuntu', 'X11; Ubuntu; Linux x86_64; rv:140.0) Firefox/140.0', undefined, 'Linux', 'x86_64-unknown-linux-gnu'],
     ['Ubuntu that says Arm', 'X11; Ubuntu; Linux aarch64) Chrome/140.0.0.0', 'arm', 'Linux', 'aarch64-unknown-linux-gnu'],
-  ]) test(`${who} gets ${architecture ? 'its known file with one click' : 'both processor choices'}`, () => withPage({ userAgent: `Mozilla/5.0 (${userAgent}` }, async page => {
+    ['Debian', 'X11; Debian; Linux x86_64) Chrome/140.0.0.0', 'x86', 'Linux', 'x86_64-unknown-linux-gnu'],
+    ['Fedora', 'X11; Fedora; Linux x86_64) Chrome/140.0.0.0', 'x86', 'Linux', 'x86_64-unknown-linux-gnu', false],
+    ['Linux without a distribution name', 'X11; Linux aarch64) Chrome/140.0.0.0', 'arm', 'Linux', 'aarch64-unknown-linux-gnu', false],
+  ]) test(`${who} gets ${direct ? 'its known file with one click' : 'both processor choices'}`, () => withPage({ userAgent: `Mozilla/5.0 (${userAgent}` }, async page => {
     await expect(page.getByLabel(system)).toBeChecked()
     const hero = page.locator('#download')
-    if (architecture) {
+    if (direct) {
       await expect(hero).toHaveText(`Download for ${system}`)
       await expect(hero.locator('.mark')).toHaveCSS('mask-image', new RegExp(`/systems/${system.toLowerCase()}.svg`))
       await expect(hero).toHaveAttribute('href', apps[target].url)
