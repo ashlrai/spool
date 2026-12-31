@@ -185,9 +185,11 @@ def trust():
 
 
 def fetch(url, limit, file=None):
+    # One extra byte distinguishes an exact fit from a longer download.
+    limit = max(0, limit)
     if PARCEL:
         with (PARCEL["folder"] / url.rpartition("/")[2]).open("rb") as sent:
-            for chunk in iter(lambda: sent.read(MIB), b""):
+            while chunk := sent.read(min(MIB, limit + 1)):
                 require(len(chunk) <= limit, "download_limit")
                 file.write(chunk)
                 limit -= len(chunk)
@@ -201,7 +203,7 @@ def fetch(url, limit, file=None):
         with build_opener(ProxyHandler({}), HTTPSHandler(context=trust()), Redirects()).open(request, timeout=20) as response:
             require(response.status == 200, "network_error")
             # read() waits for the whole chunk, so a trickle would outlast the deadline.
-            while chunk := response.read1(128 * 1024):
+            while chunk := response.read1(min(128 * 1024, limit - total + 1)):
                 total += len(chunk)
                 require(total <= limit, "download_limit")
                 require(time.monotonic() < deadline, "network_error")

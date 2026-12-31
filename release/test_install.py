@@ -1946,6 +1946,22 @@ class UpdateTests(unittest.TestCase):
             with self.assertRaisesRegex(updater.Stop, "tag_mismatch"):
                 updater.published("cli", self.target, "v1.0.0")
 
+    def test_download_reads_only_one_byte_past_the_limit(self):
+        class Reply(io.BytesIO):
+            status = 200
+
+        with patch.object(updater, "build_opener") as opener, patch.object(Path, "open") as opened:
+            for parcel, source in ((None, opener.return_value.open), ({"folder": self.home}, opened)):
+                for prefix in (0, updater.MIB):
+                    with self.subTest(parcel=bool(parcel), prefix=prefix), patch.object(updater, "PARCEL", parcel):
+                        reply = Reply(b"x" * (prefix + updater.MIB))
+                        source.return_value.__enter__.return_value = reply
+                        out = io.BytesIO()
+                        with self.assertRaisesRegex(updater.Stop, "download_limit"):
+                            self.download("https://github.com/asset.bin", prefix + 8191, out)
+                        self.assertEqual(reply.tell(), prefix + 8192)
+                        self.assertEqual(out.getvalue(), b"x" * prefix)
+
     def test_parcel_download_never_writes_past_the_limit(self):
         data = b"x" * updater.MIB + b"y"
         (self.home / "asset.bin").write_bytes(data)
