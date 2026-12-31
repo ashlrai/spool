@@ -497,8 +497,14 @@ async function main() {
     const temp = realpathSync.native(tmpdir());
     cwd = mkdtempSync(join(temp, "spool-claude-"));
     Object.assign(env, windows ? { TEMP: cwd, TMP: cwd } : { TMPDIR: cwd });
-  } catch {
+  } catch (error) {
     const name = windows ? "TEMP or TMP" : "TMPDIR";
+    if (error?.code === "ENOSPC") {
+      throw told(
+        "There is no space left for Claude Code's temporary folder. Free some space or " +
+          `set ${name} to a folder on another disk, ${IN_ENV}`,
+      );
+    }
     throw told(
       `Claude Code needs a temporary folder it can write in. Set ${name} to one, ${IN_ENV}`,
     );
