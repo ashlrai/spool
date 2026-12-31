@@ -239,6 +239,11 @@ test('sign-in, plans and leases are kept by a real Postgres', { skip: !real && '
     // Only the one that Stripe does not know any more gives way.
     assert.equal(await store.keepCustomer('u1', 'cus_a', 'cus_z'), 'cus')
     assert.equal(await store.keepCustomer('u1', 'cus_a', 'cus'), 'cus_a')
+    // What a month may cost is for one person, and nothing is a limit too.
+    for (const cents of [2000, 0, null]) {
+      await store.saveCap('u1', cents)
+      assert.deepEqual([await other.ownCap('u1'), await other.ownCap('u3')], [cents, null])
+    }
     const lease = { user_id: 'u1', factory_id: 'f', holder: 'a', epoch: 7 }
     await store.addFactory({ user_id: 'u1', factory_id: 'f' })
     assert.equal(await store.usage('u1', 'factories'), 1)

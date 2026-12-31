@@ -1527,7 +1527,7 @@ impl<'a> See<'a> {
                     )
                 });
             }
-            // The branch that requests go to. An agent tries to repair that once.
+            // The branch that requests go to, once no agent tries to repair that any more.
             let theirs = &d["theirs"];
             let over = theirs["repair"]["done"] == true && theirs["repair"]["why"].is_string();
             if let Some(since) = theirs["since"].as_u64().filter(|_| over) {

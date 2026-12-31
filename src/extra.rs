@@ -24,6 +24,12 @@ pub struct Extra {
     /// After "too many" it stays as it is for a while.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     refused_at: Option<u64>,
+    /// When it got the last one. What that takes shows only after a while.
+    #[serde(default)]
+    grown_at: u64,
+    /// With these the plan is used up by its end.
+    #[serde(default)]
+    enough: bool,
 }
 
 /// How many calls this account may have at once.
@@ -42,38 +48,55 @@ pub(crate) fn all(ledger: &Ledger, pool: &Pool, at: u64) -> usize {
     pool.groups.keys().map(places).sum()
 }
 
-/// Gives more places to accounts that would lose something, and takes them back from the
-/// others. `lost` says when what is left of an account expires.
-fn plan(all: &Map<Extra>, pool: &Pool, lost: &BTreeMap<String, u64>, at: u64) -> Map<Extra> {
+/// Gives more places to accounts that would lose something, and takes back what one has
+/// too many. `needed` says how many calls at once use up what an account has left, and when
+/// that expires. Within one place of that nothing changes, or it would go up and down.
+fn plan(
+    all: &Map<Extra>,
+    pool: &Pool,
+    needed: &BTreeMap<String, (f64, u64)>,
+    at: u64,
+) -> Map<Extra> {
     let mut next = all.clone();
     let quiet = |extra: &Extra| extra.refused_at.is_some_and(|then| at < then + HOUR);
-    for (id, extra) in &mut next {
-        if !lost.contains_key(id) {
-            extra.until = 0;
-        }
-    }
-    next.retain(|id, extra| lost.contains_key(id) || quiet(extra));
-    for (id, &ends_at) in lost {
+    for (id, &(needs, ends_at)) in needed {
         // A key costs only what it is used for, and a computer has more tomorrow.
         let paid = |billing: &str| !matches!(billing, "api" | "local");
         let Some(group) = pool.groups.get(id).filter(|g| paid(&g.billing)) else {
             continue;
         };
+        let slots = i64::from(group.slots);
+        let lacks = |places: i64| needs >= (slots + places) as f64 + 0.5;
+        if !next.contains_key(id) && !lacks(0) {
+            continue;
+        }
         let extra = next.entry(id.clone()).or_insert(Extra {
             places: 1,
             until: 0,
             ends_at,
             refused_at: None,
+            grown_at: at,
+            enough: false,
         });
-        if (1..=HOUR).contains(&ends_at.saturating_sub(at)) && !quiet(extra) {
-            extra.places = extra.places.max(i64::from(group.slots.clamp(1, 4)));
+        if !quiet(extra) {
+            if needs <= (slots + extra.places - 1) as f64 {
+                extra.places = needs.ceil() as i64 - slots;
+            }
+            if (1..=HOUR).contains(&ends_at.saturating_sub(at)) && lacks(extra.places) {
+                let last = (needs.min(1e6) as i64 - slots).min(slots.clamp(1, 4));
+                extra.places = extra.places.max(last);
+            }
         }
+        extra.enough = !lacks(extra.places);
         extra.ends_at = ends_at;
-        // Not in every round, or each of them would write.
-        if extra.until < ends_at.min(at + HOUR / 2) || extra.until > ends_at {
+        if extra.enough && extra.places <= 0 && !quiet(extra) {
+            extra.until = 0;
+        } else if extra.until < ends_at.min(at + HOUR / 2) || extra.until > ends_at {
+            // Not in every round, or each of them would write.
             extra.until = ends_at.min(at + HOUR);
         }
     }
+    next.retain(|_, extra| extra.until > at || quiet(extra));
     next
 }
 
@@ -82,14 +105,14 @@ pub(crate) fn look(
     pool: &Pool,
     state: &Path,
     ledger: &mut Ledger,
-    lost: &BTreeMap<String, u64>,
+    needed: &BTreeMap<String, (f64, u64)>,
 ) -> Result<bool> {
     let at = now();
-    if plan(&ledger.extra, pool, lost, at) == ledger.extra {
+    if plan(&ledger.extra, pool, needed, at) == ledger.extra {
         return Ok(false);
     }
     change(state, |l| {
-        l.extra = plan(&l.extra, pool, lost, at);
+        l.extra = plan(&l.extra, pool, needed, at);
         ledger.extra = l.extra.clone();
         Ok(())
     })?;
@@ -97,15 +120,18 @@ pub(crate) fn look(
 }
 
 /// A call of this account ended well while the ledger still has it. If every place was
-/// taken, there may be room for one more.
+/// taken, there may be room for one more. Calls that end together show that only once.
 pub(crate) fn worked(ledger: &mut Ledger, pool: &Pool, group: &str, at: u64) {
     let full = ledger.busy(pool, group) >= places(ledger, pool, group, at) as usize;
     if let Some(extra) = ledger.extra.get_mut(group)
         && full
+        && !extra.enough
+        && at >= extra.grown_at + HOUR / 4
         && extra.until > at
         && extra.refused_at.is_none_or(|then| at >= then + HOUR)
     {
         extra.places += 1;
+        extra.grown_at = at;
     }
 }
 
@@ -175,16 +201,24 @@ mod tests {
         }
     }
 
+    /// So many calls at once would use up what every account has until then.
+    fn needs(calls: f64, end: u64) -> BTreeMap<String, (f64, u64)> {
+        ["plan", "key", "own"]
+            .map(|id| (id.to_owned(), (calls, end)))
+            .into()
+    }
+
     #[test]
     fn one_place_more_while_something_would_be_lost_and_the_next_once_that_one_worked() {
         let (pool, at) = (pool(2), 1_000_000);
         let end = at + 24 * HOUR;
-        let all = ["plan", "key", "own"].map(|id| (id.to_owned(), end));
         let mut l = Ledger::default();
         let has = |l: &Ledger, at| places(l, &pool, "plan", at);
         assert_eq!(has(&l, at), 2);
+        l.extra = plan(&l.extra, &pool, &needs(2.4, end), at);
+        assert_eq!((has(&l, at), l.extra.len()), (2, 0));
 
-        l.extra = plan(&l.extra, &pool, &all.into(), at);
+        l.extra = plan(&l.extra, &pool, &needs(9.0, end), at);
         assert_eq!(has(&l, at), 3);
         assert_eq!(
             Vec::from_iter(l.extra.keys()),
@@ -194,6 +228,7 @@ mod tests {
         // A shift that ended leaves it for an hour at most.
         assert_eq!(has(&l, at + HOUR), 2);
 
+        let at = at + HOUR / 4;
         busy(&mut l, 2);
         worked(&mut l, &pool, "plan", at);
         assert_eq!(has(&l, at), 3, "the third place was not tried yet");
@@ -205,10 +240,53 @@ mod tests {
                 .unwrap()
                 .starts_with("takes up to 4 jobs at once instead of 2")
         );
+        // Four calls that end together show only once that there is room.
+        busy(&mut l, 4);
+        for _ in 0..4 {
+            worked(&mut l, &pool, "plan", at + 60);
+        }
+        assert_eq!(has(&l, at + 60), 4);
+    }
 
-        // Nothing would be lost any more.
-        l.extra = plan(&l.extra, &pool, &BTreeMap::new(), at);
-        assert_eq!((has(&l, at), l.extra.len()), (2, 0));
+    #[test]
+    fn places_stay_where_they_use_up_a_plan_and_only_what_is_too_much_goes() {
+        let (pool, start) = (pool(1), 1_000_000);
+        let end = start + 48 * HOUR;
+        let mut l = Ledger::default();
+        // Each call takes a percent in an hour, and 60 percent are left for ten hours.
+        let (mut left, mut at) = (60.0, end - 10 * HOUR);
+        let mut all = vec![];
+        while at < end {
+            let ahead = (end - at) as f64 / HOUR as f64;
+            l.extra = plan(&l.extra, &pool, &needs(left / ahead, end), at);
+            let n = places(&l, &pool, "plan", at);
+            busy(&mut l, n as usize);
+            worked(&mut l, &pool, "plan", at);
+            left -= f64::from(n) / 12.0;
+            all.push(n);
+            at += 300;
+        }
+        assert!(left < 1.0, "{left} of 60 is left: {all:?}");
+        // One more in a quarter of an hour, up to the six that it takes, or seven because the
+        // first hour was slower. They stay until the end.
+        assert_eq!(all[..13], [2, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 5]);
+        assert!(all[13..].iter().all(|n| (6..=7).contains(n)), "{all:?}");
+
+        // Somebody else took much of it.
+        let mut l = Ledger::default();
+        let has = |l: &Ledger| places(l, &pool, "plan", start);
+        l.extra = plan(&l.extra, &pool, &needs(9.0, end), start);
+        l.extra.get_mut("plan").unwrap().places = 7;
+        for (calls, places) in [(8.4, 8), (7.1, 8), (6.9, 7), (3.2, 4), (1.0, 1)] {
+            l.extra = plan(&l.extra, &pool, &needs(calls, end), start);
+            assert_eq!(has(&l), places, "{calls}");
+        }
+        assert!(l.extra.is_empty());
+        // Without a reading it keeps them for an hour at most.
+        l.extra = plan(&l.extra, &pool, &needs(9.0, end), start);
+        let later = |at| places(&l, &pool, "plan", at);
+        assert_eq!(plan(&l.extra, &pool, &BTreeMap::new(), start), l.extra);
+        assert_eq!((later(start + HOUR - 1), later(start + HOUR)), (2, 1));
     }
 
     #[test]
@@ -217,7 +295,7 @@ mod tests {
         let state = dir.path();
         let (p, at) = (pool(3), now());
         let end = at + HOUR / 2;
-        let lost = ["plan", "key", "own"].map(|id| (id.to_owned(), end)).into();
+        let lost = needs(30.0, end);
         let mut l = Ledger::default();
         assert!(look(&p, state, &mut l, &lost)?);
         assert_eq!(places(&l, &p, "plan", at), 6);
@@ -237,7 +315,7 @@ mod tests {
         assert_eq!(places(&l, &p, "plan", at), 5);
 
         let mut l = Ledger::default();
-        let later = BTreeMap::from([("plan".to_owned(), at + 2 * HOUR)]);
+        let later = needs(30.0, at + 2 * HOUR);
         l.extra = plan(&l.extra, &p, &later, at);
         assert_eq!(places(&l, &p, "plan", at), 4);
         l.extra = plan(&l.extra, &p, &later, at + HOUR);
@@ -246,6 +324,9 @@ mod tests {
         let wide = pool(10);
         l.extra = plan(&Map::new(), &wide, &lost, at);
         assert_eq!(places(&l, &wide, "plan", at), 14);
+        // Not more than it takes.
+        l.extra = plan(&Map::new(), &wide, &needs(12.2, end), at);
+        assert_eq!(places(&l, &wide, "plan", at), 12);
         Ok(())
     }
 
@@ -253,11 +334,12 @@ mod tests {
     fn expiring_credit_keeps_places_earned_by_successful_calls() {
         let (mut pool, at) = (pool(4), 1_000_000);
         pool.groups.get_mut("plan").unwrap().billing = "credit".into();
-        let lost = BTreeMap::from([("plan".to_owned(), at + 1)]);
+        let lost = needs(30.0, at + HOUR);
         let mut l = Ledger::default();
         l.extra = plan(&l.extra, &pool, &lost, at);
         assert_eq!(places(&l, &pool, "plan", at), 8);
 
+        let at = at + HOUR / 4;
         busy(&mut l, 8);
         worked(&mut l, &pool, "plan", at);
         l.extra = plan(&l.extra, &pool, &lost, at);
@@ -267,7 +349,7 @@ mod tests {
     #[test]
     fn after_too_many_calls_there_is_one_fewer_and_never_none() {
         let (pool, at) = (pool(2), 1_000_000);
-        let lost = BTreeMap::from([("plan".to_owned(), at + 24 * HOUR)]);
+        let lost = needs(9.0, at + 24 * HOUR);
         let mut l = Ledger::default();
         l.extra = plan(&l.extra, &pool, &lost, at);
         let has = |l: &Ledger, at| places(l, &pool, "plan", at);

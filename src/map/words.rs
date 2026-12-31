@@ -52,6 +52,11 @@ pub const KINDS: &[Kind] = &[
                 "When a judge approved it, if recorded.",
             ),
             ("issue", Model, "The number of the issue it came from."),
+            (
+                "milestone",
+                Model,
+                "The milestone that this issue says it belongs to, such as 3 of #12.",
+            ),
             ("pull", Model, "The number of its pull request."),
             ("title", For::Person, "The title of the change."),
             ("why", For::Person, "The recorded reason."),
