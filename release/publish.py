@@ -303,11 +303,12 @@ def outside(before, head):
         return []
     for rev in (before, head):
         require(re.fullmatch(r"[a-f0-9]{7,40}|v\d+\.\d+\.\d+", rev), f"Unexpected revision: {rev}.")
-    inside = set(run("git", "log", "--format=%H", f"{before}..{head}").split())
-    if not inside:
+    commits = [line.split() for line in
+               run("git", "log", "--first-parent", "--format=%H %cI", f"{before}..{head}").splitlines()]
+    if not commits:
         return []
-    began = min(datetime.fromisoformat(line) for line in
-                run("git", "log", "--first-parent", "--format=%cI", f"{before}..{head}").splitlines())
+    inside = {sha for sha, _ in commits}
+    began = min(datetime.fromisoformat(when) for _, when in commits)
     found = {}
     for page in range(1, 51):
         rows = api(f"/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100&page={page}")
