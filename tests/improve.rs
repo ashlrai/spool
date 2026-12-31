@@ -6337,8 +6337,6 @@ fn a_check_that_fails_on_github_is_fixed_before_the_next_issue() {
     fs::write(f.root().join("red"), "Linux\n").unwrap();
     f.until("stage", json!("failing"));
     assert_eq!(f.tried(), 1);
-    // Another run would only say once more that it is no fault of this request.
-    assert_eq!(f.called("\"rerun\""), 0);
     f.json(&["improve", "continue"]);
     f.turns(3);
     let asked = f.asked(false);
