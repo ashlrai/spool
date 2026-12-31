@@ -163,8 +163,9 @@ def passes(entries):
     whole = Whole(entries)
     prefixes = dict.fromkeys(form[:n] for form, _ in entries for n in range(len(form) - 1, 0, -1))
     part = re.compile(b"(?:" + b"|".join(map(re.escape, prefixes)) + b")\\Z")
+    used = frozenset(b"".join(part for item in entries for part in item))
     # A form that two keys share keeps the name of the first, as before.
-    return whole, part, dict(reversed(entries))
+    return whole, part, dict(reversed(entries)), used
 
 
 class Scrub:
@@ -176,7 +177,7 @@ class Scrub:
             more = table(tuple((k["name"], k["secret"]) for k in extra))
             entries = tuple(sorted((*entries, *more), key=lambda item: len(item[0]), reverse=True))
         self.keys = entries
-        self.whole, self.part, self.names = passes(entries)
+        self.whole, self.part, self.names, self.used = passes(entries)
         # No ending longer than the longest form minus one can start a form.
         self.cut = len(entries[0][0]) - 1 if entries else 0
         self.rest = b""
@@ -551,7 +552,7 @@ class Door(BaseHTTPRequestHandler):
             joined = b"".join(raw)
             boundary = next(
                 (bytes((n,)) for n in range(256)
-                 if n not in joined and all(n not in form and n not in label for form, label in scrub.keys)),
+                 if n not in scrub.used and n not in joined),
                 None,
             )
         if boundary is None:

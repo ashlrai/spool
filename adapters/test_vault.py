@@ -1030,6 +1030,29 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(reply.headers["X-Echo-0"], "Bearer [KEY]")
         self.assertEqual(reply.headers["X-Echo-19"], "Bearer [KEY]")
 
+    def test_answer_header_boundary_does_not_rescan_key_forms(self):
+        scans = 0
+        real = vault.Scrub
+
+        class Counted(tuple):
+            def __iter__(self):
+                nonlocal scans
+                scans += 1
+                return super().__iter__()
+
+        def wrap(*args, **kwargs):
+            scrub = real(*args, **kwargs)
+            scrub.keys = Counted(scrub.keys)
+            return scrub
+
+        with patch.object(vault, "Scrub", wrap):
+            for _ in range(20):
+                reply = self.ask(f"/{self.host}/many-headers", "HEAD", Authorization=TICKET)
+                self.assertEqual(reply.status, 200)
+                self.assertEqual(reply.headers["X-Echo-0"], "Bearer [KEY]")
+                reply.read()
+        self.assertEqual(scans, 0)
+
     def test_upstream_connections_are_reused_for_the_same_host(self):
         n = 0
         real = vault.connect
