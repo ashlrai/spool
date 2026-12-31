@@ -801,9 +801,14 @@ pathlib.Path(os.environ['HOME'], 'lock.json').write_text(json.dumps([lock.read()
         self.assertEqual((done.returncode, done.stderr), (68, "changed file is not valid UTF-8\n"))
         self.assertEqual(json.loads(done.stdout)["status"], "worker_stopped")
 
-    def test_no_change_a_link_and_a_failure_are_not_proposals(self):
+    def test_an_agent_that_changes_nothing_still_says_why(self):
+        code, reply = self.work("pass")
+        self.assertEqual((code, reply), (0, dict(brief="Fixed the sum. Ran the tests.", edits={}, tokens=7)))
+
+    def test_a_link_a_file_of_others_and_a_failure_are_not_proposals(self):
         cases = [
-            ("pass", 65),
+            # It changed something, only nothing that it may.
+            ("pathlib.Path('tool.py').write_text('better')", 65),
             ("pathlib.Path('sum.py').unlink(); os.symlink('/etc/hosts', 'sum.py')", 68),
             ("pathlib.Path('sum.py').unlink(); os.symlink('missing', 'sum.py')", 68),
             ("'FAIL'", 68),

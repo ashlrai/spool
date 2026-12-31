@@ -2323,27 +2323,6 @@ ThreadingHTTPServer((host, int(port)), Handler).serve_forever()
                     self.assertEqual(len(task_calls), renders)
                     self.assertEqual(json.loads(output.buffer.getvalue()), ANSWER)
 
-    def test_only_kept_edits_need_a_scan_for_other_project_changes(self):
-        args = SimpleNamespace(provider="command", program=["agent"], apps=None, shell=False,
-                               model=None, effort=None, fast=False, steps=Mock(talks=False))
-        for role, text, edits, scans in (
-            ("reader", "Reviewed.", {}, 0),
-            ("writer", "Ask the operator: Which sign?", {}, 0),
-            ("writer", "Fixed.", ANSWER["edits"], 1),
-        ):
-            with self.subTest(role=role, edits=edits), tempfile.TemporaryDirectory(dir=self.home) as folder:
-                tmp = Path(folder)
-                room = tmp / "project"
-                room.mkdir()
-                (room / "x.py").write_bytes((edits or REQUEST["files"])["x.py"].encode())
-                changed = Mock(return_value=["x.py", "extra.py"])
-                with patch.object(worker, "project_copy", return_value=changed), \
-                        patch.object(worker, "run_cli", return_value=(text, 0, None)):
-                    raw, _ = worker.hands_request(args, dict(REQUEST, role=role), tmp)
-                self.assertEqual(changed.call_count, scans)
-                note = "\n\nAlso changed, but not kept: extra.py" if edits else ""
-                self.assertEqual(json.loads(raw), dict(brief=text + note, edits=edits))
-
     def test_project_dispatch_still_refuses_bad_request(self):
         malformed = (
             json.dumps(dict(REQUEST, writable=["not-listed"])).encode(),

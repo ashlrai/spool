@@ -736,7 +736,7 @@ def bare(text):
     return parts[1] if len(parts) == 3 else text
 
 
-def proposal(request, content, tokens, *, replace=False):
+def proposal(request, content, tokens, *, replace=False, hands=False):
     require(isinstance(content, str) and len(content.encode(errors="replace")) <= LIMIT, "invalid model reply")
     require(tokens is None or type(tokens) is int and 0 <= tokens < 2**64, "invalid token usage")
     try:
@@ -758,7 +758,8 @@ def proposal(request, content, tokens, *, replace=False):
         result["edits"] = expand_replacements(request, changes) if changes or not question else {}
     edits = result["edits"]
     require(string_map(edits))
-    require(not edits if request["role"] == "reader" else edits or question)
+    # Whoever worked in the files and left them all as they are says why, and Spool keeps that.
+    require(not edits if request["role"] == "reader" else edits or question or hands)
     require(edits.keys() <= set(request["writable"]), "edit outside writable set")
     if tokens is not None:
         result["tokens"] = tokens
@@ -2561,15 +2562,16 @@ def hands_request(args, request, tmp):
     if cut:
         text = f"{text}\n\n{CUT[cut.stage]}".strip()
     brief, question = asked(text or "The agent said nothing about its changes.")
-    if request["role"] == "writer" and not edits and not question:
-        if not args.looked:
-            # It never opened a file, so these words are no answer to the task. Cursor says
-            # in this way that nobody is signed in, or that its plan is used up.
-            args.reading.stage = "no_answer"
-            raise Refusal("the agent did not begin with the task")
-        raise EditRejected("nothing changed")
+    if request["role"] == "writer" and not edits and not question and not args.looked:
+        # It never opened a file, so these words are no answer to the task. Cursor says
+        # in this way that nobody is signed in, or that its plan is used up.
+        args.reading.stage = "no_answer"
+        raise Refusal("the agent did not begin with the task")
     # A reviewer should know when a change leans on a file that is not kept.
-    if edits and (others := [name for name in changed() if name not in edits]):
+    others = [name for name in changed() if name not in edits]
+    if request["role"] == "writer" and others and not edits and not question:
+        raise EditRejected("only files that it may not write have changed")
+    if others and edits:
         # An answer is cut at its end, so a long one makes room for these names and its question.
         names = ", ".join(name if name.isprintable() else repr(name) for name in others[:20])
         end = ("\n\nAlso changed, but not kept: " + names).encode()[:1024]
@@ -3380,7 +3382,7 @@ def dispatch(args):
     args.reading.stage = "transport"
     said = answer(args, request, task)
     try:
-        reply = proposal(request, *said, replace=args.replace)
+        reply = proposal(request, *said, replace=args.replace, hands=args.provider in CLI and bool(args.project))
         wire = json.dumps(reply, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
         require(len(wire) <= LIMIT, "reply too large")
     except Ended:

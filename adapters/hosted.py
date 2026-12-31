@@ -16,7 +16,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 import uuid
 
@@ -66,23 +65,12 @@ def codex_thread(path):
     return path.with_name(path.name + ".thread")
 
 
-def codex_save(path, value):
-    # What is copied from the log must stay private even if the old file was readable.
-    try:
-        note = tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False)
-        try:
-            with note:
-                json.dump(value, note)
-            os.replace(note.name, path)
-        except OSError:
-            os.unlink(note.name)
-    except OSError:
-        pass
-
-
 def codex_note_thread(path, event):
     thread = identity(event["thread_id"])
-    codex_save(codex_thread(path), thread)
+    try:
+        codex_thread(path).write_text(json.dumps(thread))
+    except OSError:
+        pass
     return thread
 
 
@@ -212,30 +200,32 @@ def codex_look(args, job):
     size, more = path.stat().st_size, {}
     if size == seen:
         return dict(state="working")
-    if seen is None or seen > size:
-        at = seen = 0
-    at = max(at, size - (1 << 16))
-    seen = max(at, seen)
+    if seen is None or seen > size or size - at > (1 << 16):
+        at = seen = max(0, size - (1 << 16))
     fresh = b""
     if seen < size:
         with path.open("rb") as log:
             log.seek(seen)
             fresh = log.read()
-            if b"\n" in fresh or b"\r" in fresh:
-                data = fresh
-                if at < seen:
-                    log.seek(at)
-                    data = log.read(seen - at) + fresh
-                lines = data.splitlines(True)
-                if lines and not lines[-1].endswith((b"\n", b"\r")):
-                    data = data[:-len(lines.pop())]
-                last = next(codex_events(reversed(lines), "turn.completed", "turn.failed"), None)
-                ended = last is not None
-                if ended and last["type"] == "turn.failed":
-                    error = last.get("error")
-                    more = failure(error.get("message") if isinstance(error, dict) else None)
-                at += len(data)
-    codex_save(mark, dict(at=at, end=ended, seen=seen + len(fresh), more=more))
+    if fresh and fresh.splitlines() != [fresh]:
+        data = fresh
+        if at < seen:
+            with path.open("rb") as log:
+                log.seek(at)
+                data = log.read(seen - at) + fresh
+        lines = data.splitlines(True)
+        if lines and not lines[-1].endswith((b"\n", b"\r")):
+            data = data[:-len(lines.pop())]
+        last = next(codex_events(reversed(lines), "turn.completed", "turn.failed"), None)
+        ended = last is not None
+        if ended and last["type"] == "turn.failed":
+            error = last.get("error")
+            more = failure(error.get("message") if isinstance(error, dict) else None)
+        at += len(data)
+    try:
+        mark.write_text(json.dumps(dict(at=at, end=ended, seen=seen + len(fresh), more=more)))
+    except OSError:
+        pass
     return dict(state="ended" if ended else "working", **more)
 
 

@@ -3,7 +3,7 @@
 //! takes one answers with a pull request, and `pulls` looks after that.
 use super::{
     ANGLES, Area, GONE, Idea, NO_FAULT, NO_REASON, Next, Program, Round, SIMPLIFY, State, TENFOLD,
-    Track, cloud, issues, line, pulls,
+    Track, UNCHANGED, cloud, issues, line, pulls,
     ship::{Hub, Ship},
     title, unlinked,
 };
@@ -411,7 +411,9 @@ fn again(p: &mut Round, busy: &BTreeSet<String>) -> Result<Option<Offer>> {
     for change in p.progress.log.iter().filter(|c| c.state == State::Nothing) {
         let why = change.why.as_deref().unwrap_or(NO_REASON);
         // These say nothing about the area.
-        let empty = why.is_empty() || [GONE, NO_REASON].contains(&why) || NO_FAULT.contains(&why);
+        let empty = why.is_empty()
+            || [GONE, NO_REASON, UNCHANGED].contains(&why)
+            || NO_FAULT.contains(&why);
         if !empty && !offers.failed.contains(&change.job) {
             all.entry((&change.area, why))
                 .or_default()

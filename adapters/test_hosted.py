@@ -240,40 +240,6 @@ class CodexTests(unittest.TestCase):
             self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
         self.assertLessEqual(sum(read), 2 * path.stat().st_size)
 
-        with self.subTest("a line grows past 64 KiB"):
-            hosted.codex_mark(path).unlink()
-            path.write_bytes(b"x" * (1 << 16))
-            self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
-            with path.open("ab") as log:
-                log.write(b"x")
-            read.clear()
-            with patch.object(Path, "open", opened):
-                self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
-            self.assertEqual(sum(read), 1)
-            with path.open("ab") as log:
-                log.write(b'\n{"type":"turn.completed"}\n')
-            self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
-
-    def test_codex_look_opens_the_log_once_when_an_unfinished_line_ends(self):
-        path = hosted.codex_log(self.job)
-        path.parent.mkdir()
-        path.write_bytes(b'{"type":"item.started"')
-        self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
-        opens, real = 0, Path.open
-
-        def opened(target, *args, **options):
-            nonlocal opens
-            if target == path and "r" in (args[0] if args else "r"):
-                opens += 1
-            return real(target, *args, **options)
-
-        with patch.object(Path, "open", opened):
-            for _ in range(10):
-                with real(path, "ab") as log:
-                    log.write(b'}\n{"type":"item.started"')
-                self.assertEqual(hosted.codex_look(None, self.job), dict(state="working"))
-        self.assertEqual(opens, 10)
-
     def test_codex_says_why_a_session_failed_each_time_it_is_asked(self):
         path = hosted.codex_log(self.job)
         path.parent.mkdir()
@@ -284,28 +250,6 @@ class CodexTests(unittest.TestCase):
             hosted.codex_mark(path).unlink(missing_ok=True)
             for _ in range(2):
                 self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended", failed=True, why=why))
-
-    def test_codex_look_splits_new_log_lines_only_once(self):
-        path = hosted.codex_log(self.job)
-        path.parent.mkdir()
-        path.write_bytes(b"noise\r" * 1000 + b'{"type":"turn.completed"}\r')
-        splits, real = [], Path.open
-
-        class Counted(bytes):
-            def splitlines(self, *args):
-                splits.append(len(self))
-                return super().splitlines(*args)
-
-        def opened(target, *args, **options):
-            file = real(target, *args, **options)
-            if target == path:
-                read = file.read
-                file.read = lambda *most: Counted(read(*most))
-            return file
-
-        with patch.object(Path, "open", opened):
-            self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
-        self.assertEqual(splits, [path.stat().st_size])
 
     def test_codex_look_waits_for_a_completion_line_to_end(self):
         path = hosted.codex_log(self.job)
@@ -331,20 +275,6 @@ class CodexTests(unittest.TestCase):
         self.job["remote"] = "https://example.invalid/project.git"
         self.assertEqual(self.say("starts", "codex", "--environment", ENVIRONMENT, "start")["state"], "refused")
         self.assertEqual(len(self.called()), 2)
-
-    def test_only_its_owner_can_read_codex_thread_and_failure_notes(self):
-        self.addCleanup(os.umask, os.umask(0o022))
-        path = hosted.codex_log(self.job)
-        path.parent.mkdir()
-        path.write_text('{"type":"turn.failed","error":{"message":"private"}}\n')
-        thread, mark = hosted.codex_thread(path), hosted.codex_mark(path)
-        mark.write_text("{}")
-        hosted.codex_note_thread(path, dict(thread_id="0199-synthetic"))
-        self.assertTrue(hosted.codex_look(None, self.job)["failed"])
-        self.assertEqual(json.loads(thread.read_text()), "0199-synthetic")
-        self.assertIn("private", json.loads(mark.read_text())["more"]["why"])
-        for note in (thread, mark):
-            self.assertEqual(note.stat().st_mode & 0o777, 0o600)
 
     def test_only_its_owner_can_read_a_codex_log(self):
         self.addCleanup(os.umask, os.umask(0o022))

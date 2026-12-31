@@ -20,11 +20,6 @@ KEY = r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}"
 DIGEST = r"[a-f0-9]{64}"
 FIELDS = {"version", "pool_sha256", "id", "agent", "transport", "workspace",
           "target", "text", "expect"}
-RECOVERY = (" Check the local receipt before retrying: SPOOL --pool POOL bus status, where SPOOL "
-            "is the trusted binary given as --spool, lists written claims under deliveries. If no "
-            "claim was written for this ID, run the command again. Otherwise do not retry the "
-            "same message; look in Messages for the reviewed text and queue it as a new message "
-            "only if it is absent.")
 
 
 class Hold(Exception):
@@ -144,7 +139,9 @@ def bridge(args):
     except (Exception, KeyboardInterrupt):
         return 2, {"state": "claim_uncertain", "check_local_receipt": True,
                    "next": ("The engine did not return the reviewed claim packet, so nothing was "
-                            "sent but the claim may have been written." + RECOVERY)}
+                            "sent but the claim may have been written. Check the local receipt "
+                            "before retrying; if no claim was written, submit again, otherwise "
+                            "do not retry the same message.")}
 
     result = {"state": "submitted", "id": args.id, "shortcut": "uncertain"}
     outcome = ("the Shortcut did not confirm completion, "
@@ -229,7 +226,9 @@ def main(argv=None):
     except (Exception, KeyboardInterrupt):
         code, result = 2, {
             "state": "unavailable", "check_local_receipt": True,
-            "next": ("The bridge was interrupted or hit an unexpected local error." + RECOVERY),
+            "next": ("The bridge was interrupted or hit an unexpected local error. "
+                     "Check the local receipt before retrying; if no claim was written, "
+                     "run the command again, otherwise do not retry the same message."),
         }
     try:
         if sys.stdout is not None and not sys.stdout.closed:

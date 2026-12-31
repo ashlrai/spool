@@ -38,6 +38,7 @@ const NONE: &str = "none";
 const TAKES: &str = "taking this";
 /// The title of the issue GitHub opens while `main` is red.
 const REPAIR: &str = "Repair main";
+const WORKS: &str = "It is being worked on.";
 const FAILED: &str =
     "`gh` could not list the issues of this project. See what `gh auth status` says.";
 const ODD: &str = "`gh` answered with something else than issues.";
@@ -604,6 +605,9 @@ pub fn line_up(p: &mut Round, watch: &mut Watch) -> Result<Option<u64>> {
         ..
     } = &mut p.progress;
     for track in areas.values_mut() {
+        for idea in track.ideas.iter_mut().filter(|i| i.broke) {
+            idea.issue = None;
+        }
         track.ideas.retain(|i| i.issue.is_none());
     }
     // Any worker may get it, quoted twice and with the files. A job that fits
@@ -640,7 +644,17 @@ pub fn line_up(p: &mut Round, watch: &mut Watch) -> Result<Option<u64>> {
             let taking = found.taking.as_ref();
             issue.taken = taking.map(|t| (now(), t.by.clone()));
         }
+        // What the loop tried by itself is no answer to the issue, unless it landed.
+        let vain = |c: &Change| {
+            c.broke && !c.state.open() && !matches!(c.state, State::Landed | State::Overtaken)
+        };
+        let of = |c: &&Change| Some(&c.job) == issue.change.as_ref();
+        if log.iter().find(of).is_some_and(vain) {
+            (issue.change, issue.state) = (None, None);
+        }
+        let mut said = None;
         if let Some(change) = log.iter().find(|c| Some(&c.job) == issue.change.as_ref()) {
+            said = change.said.as_deref();
             issue.state = Some(match log.iter().any(|c| c.takes_back(&change.job)) {
                 true => State::Nothing,
                 false => change.state,
@@ -655,7 +669,12 @@ pub fn line_up(p: &mut Round, watch: &mut Watch) -> Result<Option<u64>> {
         ) {
             (Some(doubt), ..) => doubt.into(),
             (_, Some(State::Landed), _) => "Landed on the branch.".into(),
-            (_, Some(state), _) if state.open() => "It is being worked on.".into(),
+            (_, Some(state), _) if state.open() => WORKS.into(),
+            // Only a person closes it. What an agent says is no proof.
+            (_, Some(State::Nothing), _) if said.is_some() => format!(
+                "An agent changed nothing for it: {} Close it if it is done, or edit it and set the label again.",
+                json!(said)
+            ),
             // Others were faster. That says nothing against the issue.
             (_, Some(state), _) if state != State::Overtaken => {
                 "No change for it landed. Edit it, then set the label again.".into()
@@ -677,8 +696,19 @@ pub fn line_up(p: &mut Round, watch: &mut Watch) -> Result<Option<u64>> {
                 "It fits no area. Add a label that names one.".into()
             }
             (.., Some(area)) => {
-                let ideas = &mut areas.entry(area.clone()).or_default().ideas;
+                let track = areas.entry(area.clone()).or_default();
                 let repair = found.title == REPAIR;
+                // The loop saw it first and is at work on it.
+                let mends = |c: &&mut Change| {
+                    c.broke && c.area == *area && c.state.open() && c.issue.is_none()
+                };
+                if repair && let Some(change) = log.iter_mut().find(mends) {
+                    change.issue = Some(number);
+                    issue.change = Some(change.job.clone());
+                    issue.state = Some(change.state);
+                    issue.status = Some(WORKS.into());
+                    continue;
+                }
                 let idea = Idea {
                     text: found.text.clone(),
                     issue: Some(number),
@@ -686,9 +716,10 @@ pub fn line_up(p: &mut Round, watch: &mut Watch) -> Result<Option<u64>> {
                     urgent: repair,
                     ..Idea::default()
                 };
+                let ideas = &mut track.ideas;
                 if repair {
                     // Before every other issue and every idea of the loop.
-                    ideas.insert(0, idea);
+                    track.mend(idea);
                 } else {
                     let suggested = ideas.iter().position(|i| i.judge && !i.urgent);
                     ideas.insert(suggested.unwrap_or(ideas.len()), idea);
