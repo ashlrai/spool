@@ -615,6 +615,18 @@ class SlackTests(unittest.TestCase):
                     bus.api(token, "auth.test", {})
                 http.assert_not_called()
 
+    def test_missing_scope_names_the_scope_and_the_next_step(self):
+        body = json.dumps({"ok": False, "error": "missing_scope",
+                           "needed": "channels:read"}).encode("utf8")
+        with patch.object(bus.http.client, "HTTPSConnection") as http:
+            response = http.return_value.getresponse.return_value
+            response.status = 200
+            response.read.return_value = body
+            with self.assertRaisesRegex(bus.Hold, "missing_scope") as held:
+                bus.api(TOKEN, "conversations.info", {})
+        self.assertEqual(held.exception.details,
+                         {"next": "grant_scope", "needed_scope": "channels:read"})
+
     def test_malformed_json_or_utf8_bodies_hold_as_invalid_receipt(self):
         for body in (b"", b"<html>error</html>", b'{"ok":', b"\xff"):
             with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
