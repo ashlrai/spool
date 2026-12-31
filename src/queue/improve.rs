@@ -745,6 +745,16 @@ impl Idea {
     }
 }
 
+/// What the next job may be about.
+#[derive(Clone, Copy, PartialEq)]
+enum Want {
+    All,
+    /// Only a part whose changes mostly land.
+    Sure,
+    /// Only tests that are broken.
+    Repair,
+}
+
 /// One request about to be made: an idea, or an angle on an area.
 struct Next {
     index: usize,
@@ -1326,12 +1336,12 @@ impl Round<'_> {
         let out = self.out();
         if self.program.at_once.is_some() {
             if out >= self.cap()? {
-                return Ok(None);
+                return self.rescue();
             }
             if !self.affords(u64::from(self.program.attempts) + 2) {
                 return Ok(None);
             }
-            return self.pick(None, false);
+            return self.pick(None, Want::All);
         }
         // More than that only if somebody asked for it or it probably lands. Work that
         // only fills a place uses up a plan for nothing.
@@ -1343,12 +1353,24 @@ impl Round<'_> {
         };
         let more = out >= self.program.backlog.unwrap_or(few);
         if more && (self.program.backlog.is_some() || self.idle()? == 0) {
-            return Ok(None);
+            return self.rescue();
         }
         if !self.affords(u64::from(self.program.attempts) + 2) {
             return Ok(None);
         }
-        self.pick(None, more)
+        self.pick(None, if more { Want::Sure } else { Want::All })
+    }
+
+    /// Nothing gets through while tests are broken. So one repair goes beside as many jobs as
+    /// there may be, or some that take long would keep it back.
+    fn rescue(&mut self) -> Result<Option<Next>> {
+        let mends = |c: &Change| c.heals && c.state.open();
+        if self.progress.log.iter().any(mends)
+            || !self.affords(u64::from(self.program.attempts) + 2)
+        {
+            return Ok(None);
+        }
+        self.pick(None, Want::Repair)
     }
 
     /// These files, and those that somebody works on now.
@@ -1448,11 +1470,11 @@ impl Round<'_> {
 
     /// The next area to ask about: urgent ideas first, then all others, then
     /// whoever waited longest.
-    /// Areas being worked on are left alone, and so are any sharing a file. For
-    /// somebody else, so are files that look different on GitHub. With `sure` only
-    /// those count whose changes mostly land.
-    fn pick(&mut self, away: Option<BTreeSet<String>>, sure: bool) -> Result<Option<Next>> {
-        let others = away.is_some();
+    /// Areas being worked on are left alone, and so are any sharing a file, but for the
+    /// repair of tests that broke meanwhile. For somebody else, so are files that look
+    /// different on GitHub.
+    fn pick(&mut self, away: Option<BTreeSet<String>>, want: Want) -> Result<Option<Next>> {
+        let (others, sure) = (away.is_some(), want == Want::Sure);
         let busy = self.busy(away.unwrap_or_default());
         // Nobody here could take a job either that needs as much as one that waits for that. So
         // the loop asks for no more of them, unless a person wants to know.
@@ -1460,12 +1482,10 @@ impl Round<'_> {
         let (mut open, mut broken) = (BTreeMap::new(), None);
         for index in 0..self.program.areas.len() {
             let area = &self.program.areas[index];
-            if area
-                .files
-                .iter()
-                .chain(&area.tests)
-                .any(|f| busy.contains(f))
-            {
+            let mut files = area.files.iter().chain(&area.tests);
+            let taken = files.any(|file| busy.contains(file));
+            let mended = |c: &Change| c.heals && c.state.open() && c.area == area.id;
+            if taken && (others || self.progress.log.iter().any(mended)) {
                 continue;
             }
             let source = self.source(area)?;
@@ -1496,7 +1516,15 @@ impl Round<'_> {
                 track.passed_on.get_or_insert((head, test));
             }
             if ok.is_none() && !others && broken.is_none() && self.touched(area) {
-                broken = Some((index, source.clone()));
+                broken = Some((index, source.clone(), taken || want == Want::Repair));
+            }
+            let heals = || {
+                let track = self.progress.areas.get(&self.program.areas[index].id);
+                track.is_some_and(|track| track.ideas.iter().any(Idea::heals))
+            };
+            let only = taken || want == Want::Repair;
+            if only && !(ok == Some(false) && heals()) {
+                continue;
             }
             if let Some(turn) = self.turn(index, &source, ok != Some(false), others, sure) {
                 open.insert(turn, (source, ok.is_none()));
@@ -1507,11 +1535,13 @@ impl Round<'_> {
         let mut look = true;
         // What somebody else changed can be broken. Then its repair comes before all else, and
         // with many areas its turn could take hours. One is looked at each time.
-        if let Some((index, source)) = broken {
+        if let Some((index, source, only)) = broken {
             let area = self.program.areas[index].clone();
             let ok = self.base_ok(&area, &source, &mut look)?;
             open.retain(|(_, _, at), _| *at != index);
-            if let Some(turn) = self.turn(index, &source, ok, others, sure) {
+            if !(ok && only)
+                && let Some(turn) = self.turn(index, &source, ok, others, sure)
+            {
                 open.insert(turn, (source, false));
             }
         }

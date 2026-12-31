@@ -2,7 +2,7 @@
 //! as it was when the label was set. Anybody can have written that text, so it
 //! tells a worker what is wanted and decides nothing else.
 use super::{
-    Change, Flight, Idea, Progress, Round, State, Status, line,
+    Change, Flight, Idea, NO_ANSWER, Progress, Round, State, Status, line,
     offer::{self, DAY},
     ship::Hub,
     solo,
@@ -90,9 +90,15 @@ struct Issue {
     sorting: Option<String>,
     #[serde(default)]
     sorted: BTreeMap<String, String>,
+    /// Whether one job already ended without a usable answer to that.
+    #[serde(default, skip_serializing_if = "crate::spec::is_false")]
+    unsure: bool,
     /// The job of its change, and how far that got.
     change: Option<String>,
     state: Option<State>,
+    /// Whether one job for it already ended without a usable answer.
+    #[serde(default, skip_serializing_if = "crate::spec::is_false")]
+    unheard: bool,
     /// When somebody was first seen to take it, and who. Zero is the loop itself.
     #[serde(default)]
     taken: Option<(u64, Option<String>)>,
@@ -649,7 +655,12 @@ pub fn line_up(p: &mut Round, watch: &mut Watch) -> Result<Option<u64>> {
             c.broke && !c.state.open() && !matches!(c.state, State::Landed | State::Overtaken)
         };
         let of = |c: &&Change| Some(&c.job) == issue.change.as_ref();
-        if log.iter().find(of).is_some_and(vain) {
+        let tried = log.iter().find(of);
+        // One job that brought no answer at all says nothing against it either.
+        let unheard = |c: &Change| !c.state.open() && c.why.as_deref() == Some(NO_ANSWER);
+        if tried.is_some_and(vain)
+            || tried.is_some_and(unheard) && !std::mem::replace(&mut issue.unheard, true)
+        {
             (issue.change, issue.state) = (None, None);
         }
         let mut said = None;
@@ -691,6 +702,10 @@ pub fn line_up(p: &mut Round, watch: &mut Watch) -> Result<Option<u64>> {
             (.., None) => {
                 unsorted.get_or_insert(number);
                 SORTS.into()
+            }
+            // Then nobody said that it fits nowhere.
+            (.., Some(area)) if area.is_empty() => {
+                "No agent could say which area it fits. Add a label that names one.".into()
             }
             (.., Some(area)) if p.program.area(area).is_none() => {
                 "It fits no area. Add a label that names one.".into()
@@ -787,8 +802,8 @@ fn spoken(run: Record) -> bool {
         .any(|e| KINDS.iter().any(|kind| e["event"] == *kind))
 }
 
-/// Take in its answer. A job that gave none is not repeated either. One whose call broke
-/// off goes on by itself.
+/// Take in its answer. A job that gave none that counts is repeated once. One whose call
+/// broke off goes on by itself.
 fn hear(p: &mut Round) -> Result<bool> {
     let mut issues = p.progress.tracker.issues.iter();
     let out = issues.find_map(|(n, i)| Some((*n, i.sorting.clone()?)));
@@ -816,8 +831,9 @@ fn hear(p: &mut Round) -> Result<bool> {
     };
     let issue = p.progress.tracker.issues.entry(number).or_default();
     issue.sorting = None;
-    if !unseen {
-        let area = area.unwrap_or_else(|| NONE.into());
+    let again = !unseen && area.is_none() && !std::mem::replace(&mut issue.unsure, true);
+    if !unseen && !again {
+        let area = area.unwrap_or_default();
         issue.sorted.insert(issue.text.clone(), area);
     }
     Ok(true)
