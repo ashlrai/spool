@@ -180,6 +180,26 @@ describe('site pages', { concurrency: 6 }, () => {
     }
   }))
 
+  test('A narrow header keeps Docs between Star and Download without scripts', () => withPage({
+    viewport: { width: 351, height: 844 }, javaScriptEnabled: false,
+  }, async page => {
+    const nav = page.getByRole('navigation', { name: 'Main' })
+    const docs = nav.getByRole('link', { name: 'Docs' })
+    const download = nav.getByRole('link', { name: 'Download' })
+    const tab = browser.browserType().name() === 'webkit' ? 'Alt+Tab' : 'Tab'
+    for (const width of [351, 350, 320]) {
+      await page.setViewportSize({ width, height: 844 })
+      await expect(docs).toBeVisible()
+      await nav.getByRole('link', { name: 'Star on GitHub' }).focus()
+      await page.keyboard.press(tab)
+      await expect(docs).toBeFocused()
+      await page.keyboard.press(tab)
+      await expect(download).toBeFocused()
+    }
+    await docs.press('Enter')
+    await expect(page).toHaveURL(/\/docs$/)
+  }))
+
   for (const [who, userAgent, architecture, system, target] of [
     ['A Mac', 'Macintosh; Intel Mac OS X 10_15_7) Safari/605.1.15', undefined, 'macOS', 'aarch64-apple-darwin'],
     ['A Mac that says Intel', 'Macintosh; Intel Mac OS X 10_15_7) Chrome/140.0.0.0', 'x86', 'macOS', 'x86_64-apple-darwin'],
@@ -1280,6 +1300,32 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect(buttons).toHaveText(['Upgrade to Pro', 'Upgrade to Team'])
   }))
 
+  test('A customer sets what a month may cost from the keyboard', () => withPage({ canonicalContact: true, bypassCSP: true }, async page => {
+    const asked = []
+    await page.route('**/api/account', route => route.fulfill({ json: {
+      user: { login: 'someone' }, csrf: 'c', plan: { id: 'pro', name: 'Pro', status: 'active', subscribed: true }, factories: [],
+      plans: [{ id: 'pro', name: 'Pro', paid: true, hosted_factory: true }],
+    } }))
+    await page.route('**/api/cloud/resources', route => route.fulfill({ json: { resources: [] } }))
+    const meter = { used: 1, included: 2, overage_cents: 0 }
+    await page.route(/\/api\/billing\/usage/, route => route.fulfill({ json: {
+      meters: { hosted_factory_hour: meter, agent_run: meter, compute_minute: meter }, invoice_preview: { total_cents: 2900 }, projection: null,
+      spend_cap: { cap_cents: asked.length ? 2000 : 10_000, remaining_cents: 2000, state: 'ok' },
+    } }))
+    await page.route('**/api/billing/cap', route => {
+      asked.push(route.request().postDataJSON())
+      return route.fulfill({ json: { ok: true } })
+    })
+    await page.goto('/account')
+    const field = page.getByLabel('What a month may cost on top of the plan, in dollars')
+    await expect(field).toHaveValue('100')
+    await field.fill('20')
+    await field.press('Enter')
+    await expect(page.locator('#account-status')).toHaveText(/^From \$20 on top of your plan/)
+    await expect(field).toHaveValue('20')
+    assert.deepEqual(asked, [{ cap_usd: 20, csrf: 'c' }])
+  }))
+
   test('Whoever is signed in can allow a computer', () => withPage({ canonicalContact: true, bypassCSP: true }, async page => {
     const asked = []
     await page.route('**/api/account', route => route.fulfill({ json: {
@@ -1379,6 +1425,34 @@ describe('site pages', { concurrency: 6 }, () => {
     for (const thing of await page.locator('dt a, .pages a:visible').all()) {
       assert.ok((await thing.boundingBox()).height >= 44, `${await thing.textContent()} is too low`)
     }
+  }))
+
+  test('A phone can jump to a guide section by keyboard without scripts', () => withPage({
+    viewport: { width: 320, height: 640 }, javaScriptEnabled: false,
+  }, async page => {
+    const tab = browser.browserType().name() === 'webkit' ? 'Alt+Tab' : 'Tab'
+    await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Docs' }).press('Enter')
+    await page.locator('article a[href="/docs/start"]').press('Enter')
+    await page.getByRole('link', { name: 'Skip to content' }).press('Enter')
+    await page.keyboard.press(tab)
+    const summary = page.locator('article summary', { hasText: 'On this page' })
+    await expect(summary).toBeFocused()
+    await page.keyboard.press('Enter')
+    const headings = await page.locator('article h2').allTextContents()
+    const links = page.locator('article details a')
+    await expect(links).toHaveText(headings)
+    for (const link of await links.all()) {
+      await page.keyboard.press(tab)
+      await expect(link).toBeFocused()
+      const box = await link.boundingBox()
+      assert.ok(box.height >= 44 && box.x >= 0 && box.x + box.width <= 320)
+    }
+    await page.keyboard.press('Enter')
+    await expect(page.locator('article h2:target')).toHaveText(headings.at(-1))
+    await expect(page.locator('article h2:target')).toBeInViewport()
+    await page.setViewportSize({ width: 901, height: 640 })
+    await expect(summary).toBeHidden()
+    await expect(page.locator('.pages li li a:visible')).toHaveText(headings)
   }))
 
   test('On a phone a page ends with its own subject, and a table that a program printed stays one', () => withPage({ viewport: { width: 390, height: 780 } }, async page => {
@@ -1502,6 +1576,16 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect(box.getByRole('status')).toHaveText('Copy unavailable. Select and copy the text.')
     await expect(box.locator('code')).not.toBeEmpty()
   }, `Object.defineProperty(navigator,'clipboard',{value:undefined})`))
+
+  test('The manual agent link tells a newcomer it is for unlisted agents', () => withPage({
+    viewport: { width: 320, height: 844 }, javaScriptEnabled: false,
+  }, async page => {
+    const link = page.getByRole('link', { name: 'connect an unlisted agent manually', exact: true })
+    await expect(link).toHaveAttribute('href', '/docs/providers#connect-one-by-hand')
+    await link.click()
+    await expect(page).toHaveURL(/\/docs\/providers#connect-one-by-hand$/)
+    await expect(page.getByRole('heading', { name: 'Connect one by hand', exact: true })).toBeVisible()
+  }))
 
   for (const [width, colorScheme] of [[320, 'light'], [390, 'dark'], [1440, 'light']]) test(`Workspace links share one grid at ${width}px without scripts`, () => withPage({
     viewport: { width, height: 844 }, colorScheme, javaScriptEnabled: false, hasTouch: width < 500,
@@ -1738,8 +1822,9 @@ describe('site speed', { skip: browser.browserType().name() !== 'chromium' && 'o
 
   test('A task that does hold it up is found', async () => {
     await withPage(phone, async page => {
+      // Of this time a busy computer gives the page only a part, and that part is what counts.
       await page.evaluate(() => addEventListener('scroll', () => {
-        for (const from = performance.now(); performance.now() - from < 200;);
+        for (const from = performance.now(); performance.now() - from < 1000;);
       }, { once: true }))
       const most = await longest(page, 600)
       assert.ok(most > 50, `the longest task takes ${most} ms`)

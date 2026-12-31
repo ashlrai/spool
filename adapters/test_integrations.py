@@ -501,6 +501,42 @@ class Integrations(unittest.TestCase):
                 self.assertEqual(scan.python_sdks(), scan.sdks(["openai"]))
             self.assertEqual(normcase.call_count, 0)
 
+    def test_python_sdks_skip_full_name_lowercasing_for_other_site_entries(self):
+        lowered = []
+
+        class Name(str):
+            def lower(self):
+                lowered.append(self)
+                return super().lower()
+
+        class Entries(list):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def entry(name, marker=False):
+            return SimpleNamespace(
+                name=Name(name),
+                path=name,
+                is_dir=lambda follow_symlinks=False, marker=marker: marker,
+            )
+
+        files = [entry("openai-1.dist-info", marker=True)]
+        files.extend(entry(f"package_{i}.py") for i in range(32))
+        with tempfile.TemporaryDirectory() as temp:
+            with (
+                patch("integrations.sysconfig.get_path", return_value=temp),
+                patch("integrations.site.getusersitepackages", return_value=temp),
+                patch("integrations.site.getsitepackages", return_value=[]),
+                patch("integrations.WINDOWS", False),
+                patch("integrations.os.scandir", return_value=Entries(files)),
+            ):
+                self.assertEqual(scan.python_sdks(), scan.sdks(["openai"]))
+        full = [name for name in lowered if len(name) > len(".dist-info")]
+        self.assertEqual(full, ["openai-1.dist-info"])
+
     def test_codex_refresh_uses_only_installed_and_status_methods(self):
         child = wire(
             response(2, apps=[APP, dict(APP, runtimeName=PRIVATE)]),
@@ -922,6 +958,13 @@ class Integrations(unittest.TestCase):
         self.assertEqual(result["codex"]["other"], 1)
         self.assertEqual(result["claude"]["other"], 1)
 
+    def test_the_own_parts_of_claude_code_are_no_plugins(self):
+        fresh = [dict(id=name + "@builtin", enabled=True) for name in ("agents", "canva", "tasks")]
+        mine = dict(id="canva@somewhere", enabled=False)
+        for rows, items in ((fresh, []), ([*fresh, mine], [scan.item("canva", enabled=False)])):
+            self.assertEqual(scan.claude_plugins(json.dumps(rows).encode()),
+                             {"state": "ok", "items": items, "other": 0})
+
     def test_marketplace_failure_cannot_publish_partial_results(self):
         for frame, expected in [
             (
@@ -1128,6 +1171,17 @@ class Integrations(unittest.TestCase):
         self.assertEqual(cli.call_count, 2)
         self.assertNotIn(PRIVATE, json.dumps(result))
 
+    def test_missing_stdout_skips_the_inventory(self):
+        err = io.StringIO()
+        with (
+            patch("integrations.inventory", return_value={}) as inventory,
+            redirect_stdout(None),
+            redirect_stderr(err),
+        ):
+            self.assertEqual(scan.main(["--refresh"]), 1)
+        inventory.assert_not_called()
+        self.assertIn("Redirect stdout to a writable file and retry.", err.getvalue())
+
     def test_inventory_output_errors_suggest_a_writable_destination(self):
         for method in ("write", "flush"):
             out, err = io.StringIO(), io.StringIO()
@@ -1190,6 +1244,7 @@ class Integrations(unittest.TestCase):
             (True, b"  --all   List every scope\n", "unsupported", 3),
             (True, b"  --json   Print\n", "failed", 3),
             (True, b"  -j,--json   Print\n", "failed", 3),
+            (True, b"  -j --json   Print\n", "failed", 3),
         ]:
 
             def fake_run(command, cwd, env, deadline, found=None):
@@ -1635,14 +1690,15 @@ class Integrations(unittest.TestCase):
             find.assert_called_once_with("codex.exe", path=scan.search_path())
 
     def test_node_sdk_directory_check_rejects_windows_junctions(self):
-        tag = 0xA0000003
-        junction = SimpleNamespace(st_mode=scan.stat.S_IFDIR, st_reparse_tag=tag)
-        with (
-            patch("integrations.stat.IO_REPARSE_TAG_MOUNT_POINT", tag, create=True),
-            patch("integrations.os.stat", return_value=junction) as check,
-        ):
-            self.assertFalse(scan.real_directory("node_modules"))
-        check.assert_called_once_with("node_modules", follow_symlinks=False)
+        mount, other = 0xA0000003, 0x9000001A
+        for tag in (mount, other):
+            junction = SimpleNamespace(st_mode=scan.stat.S_IFDIR, st_reparse_tag=tag)
+            with (
+                patch("integrations.stat.IO_REPARSE_TAG_MOUNT_POINT", mount, create=True),
+                patch("integrations.os.stat", return_value=junction) as check,
+            ):
+                self.assertFalse(scan.real_directory("node_modules"))
+            check.assert_called_once_with("node_modules", follow_symlinks=False)
 
     def test_windows_node_sdks_resolve_the_executable_once(self):
         with tempfile.TemporaryDirectory() as temp:

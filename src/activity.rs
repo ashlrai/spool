@@ -2,7 +2,7 @@
 //! behind the live view. It carries IDs, times, outcomes and costs only, never a
 //! goal, a reply, a source file or the text of a note.
 use crate::{
-    hands,
+    analytics, credit, hands,
     models::name,
     prices::{Bill, Used},
     queue, show,
@@ -44,8 +44,8 @@ pub(crate) struct Call {
     pub(crate) event: usize,
     pub(crate) worker: String,
     pub(crate) role: String,
-    /// The model that did it, how hard it thought and how fast it was. Known once it
-    /// ended, or from the start where somebody picked it.
+    /// The model that did it, how hard it thought and how fast it was. While it works, what it
+    /// began with, or what its tool said since.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) uses: Option<String>,
     /// The same for programs, as `name::way` writes it.
@@ -59,6 +59,9 @@ pub(crate) struct Call {
     pub(crate) outcome: &'static str,
     #[serde(skip)]
     pub(crate) cancelled: bool,
+    /// Whether nobody took it, so that it cost nothing.
+    #[serde(skip)]
+    pub(crate) refused: bool,
     /// Why it ended without an answer, in Spool's own words.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) why: Option<String>,
@@ -97,6 +100,12 @@ struct Run {
     run: String,
     job: Option<String>,
     status: String,
+    /// A turn of the leader is no job.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    lead: bool,
+    /// The job that this one is a smaller piece of.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    piece_of: Option<String>,
     units: u64,
     calls: Vec<Call>,
     marks: Vec<Mark>,
@@ -150,7 +159,7 @@ fn why(kind: &str, detail: &Value) -> Option<String> {
         (Some("silent"), _) => "it showed no step",
         (Some("setup"), _) => "its setup command failed",
         (Some("signed_out"), _) => "nobody is signed in to it",
-        (Some("no_answer"), _) => "its model ended without a word",
+        (Some("no_answer"), _) => "its model gave no answer",
         (Some("transport"), _) => "it stopped before it was done",
         (Some(_), _) => "its answer broke off or contradicts itself",
     };
@@ -188,6 +197,7 @@ pub(crate) fn calls(record: &Record, dir: &Path, alive: bool) -> (Vec<Call>, Vec
             {
                 call.outcome = outcome;
                 call.cancelled = detail["stage"] == "dropped";
+                call.refused = credit::refused(kind, detail["stage"].as_str());
                 call.why = why(kind, detail);
                 if let Some(uses) = words(name::noted(detail)) {
                     call.uses = Some(uses);
@@ -238,6 +248,7 @@ pub(crate) fn calls(record: &Record, dir: &Path, alive: bool) -> (Vec<Call>, Vec
                         elapsed_ms: None,
                         outcome: "working",
                         cancelled: false,
+                        refused: false,
                         why: None,
                         notes: detail["notes"].as_array().map_or(0, Vec::len),
                     });
@@ -287,7 +298,7 @@ pub(crate) fn spent(calls: &[Call]) -> Map<Spent> {
     for call in calls.iter().filter(|c| c.end.is_some()) {
         let sum = all.entry(call.way.clone()).or_default();
         // A computer of your own takes no money.
-        let free = call.bill.billing.as_deref() == Some("local");
+        let free = call.refused || call.bill.billing.as_deref() == Some("local");
         sum.calls += 1;
         sum.ms += call.elapsed_ms.unwrap_or(0);
         sum.tokens += call.bill.tokens.unwrap_or(0);
@@ -453,6 +464,40 @@ fn scan_records<T: Send>(
     (rows, unreadable, truncated)
 }
 
+/// Each try of the agents who wrote in one run, the first one first, and whether its check
+/// passed. Nobody knows that where a call brought no change to check, or where the check still
+/// `runs` or `broke`.
+pub(crate) fn tries(dir: &Path) -> Vec<Value> {
+    let read = |dir: &Path, record: Record, live: bool| tries_of(&record, dir, live);
+    let (rows, ..) = scan_dirs(&[dir.to_owned()], 0, 1, read);
+    rows.into_iter().flatten().collect()
+}
+
+fn tries_of(record: &Record, dir: &Path, live: bool) -> Vec<Value> {
+    let (calls, marks) = calls(record, dir, live);
+    let writers: Vec<_> = calls.iter().filter(|call| call.role == "writer").collect();
+    let row = |call: &&Call| {
+        // Who asked something is called again in the same step. The check is of the last reply.
+        let replied = |c: &&&Call| c.step == call.step && c.outcome == "replied";
+        let last = writers.iter().rfind(replied);
+        let last = last.is_some_and(|last| last.event == call.event);
+        let checked =
+            |mark: &&Mark| mark.step == call.step && ["passed", "failed"].contains(&mark.kind);
+        let checked = marks.iter().rfind(checked).filter(|_| last);
+        let broke = |e: &Value| e["event"] == "check_broke" && e["detail"]["step"] == call.step;
+        let check = if !last || checked.is_some() {
+            None
+        } else if record.events.iter().any(broke) {
+            Some("broke")
+        } else {
+            (live && record.status == "running").then_some("runs")
+        };
+        json!({"worker":call.worker, "at":call.end.unwrap_or(call.start), "outcome":call.outcome,
+            "passed":checked.map(|mark| mark.kind == "passed"), "check":check, "why":call.why})
+    };
+    writers.iter().map(row).collect()
+}
+
 pub fn run(state: &Path, options: &Options) -> Result<Value> {
     let as_of = now();
     let since = as_of.saturating_sub(u64::from(options.minutes) * 60);
@@ -467,7 +512,14 @@ pub fn run(state: &Path, options: &Options) -> Result<Value> {
             "running" if !live => "interrupted",
             status => status,
         };
+        let first = |key: &str| {
+            let mut told = record.events.iter().map(|e| &e["detail"][key]);
+            told.find_map(|value| value.as_str().map(str::to_owned))
+        };
+        let family = first("family");
         Run {
+            lead: analytics::leads(dir, &record.id, family.as_deref()).unwrap_or(false),
+            piece_of: first("piece_of"),
             job: record.id.strip_prefix("q-").map(str::to_owned),
             status: status.into(),
             units: record.units,
@@ -520,6 +572,8 @@ pub fn run(state: &Path, options: &Options) -> Result<Value> {
         Run {
             run: a.job,
             job: None,
+            lead: false,
+            piece_of: None,
             status: match session.outcome {
                 "started" => "started".into(),
                 _ => a.status.into(),
@@ -612,7 +666,8 @@ pub fn table(report: &Value) -> String {
     if report["truncated"] == true {
         shown["older_runs"] = json!("left out at the scan limit");
     }
-    show::text(&shown)
+    // Without `--all` there are few.
+    show::all(&shown)
 }
 
 #[cfg(test)]
@@ -638,6 +693,68 @@ mod tests {
         assert_eq!(uses["g"]["words"], "Gemini 4 Neon low");
         assert_eq!(uses["h"]["words"], "Gemini 4 Neon high");
         assert_eq!(uses.as_object().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_call_that_the_plan_refused_has_a_known_cost() {
+        let sent = json!({"step":1,"role":"writer","workers":["a"],"billing":{"a":"subscription"}});
+        for (event, more, unpriced) in [
+            ("quota_paused", json!({}), 0),
+            ("dispatch_declined", json!({}), 0),
+            ("worker_stopped", json!({"stage":"signed_out"}), 0),
+            ("worker_stopped", json!({"stage":"silent"}), 1),
+            ("reply", json!({"tokens":7}), 1),
+        ] {
+            let mut ended = json!({"step":1,"worker":"a"});
+            let more = more.as_object().unwrap().clone();
+            ended.as_object_mut().unwrap().extend(more);
+            let events = json!([{"event":"dispatch","at":5,"detail":sent},
+                {"event":event,"at":6,"detail":ended}]);
+            let (calls, _) = calls(&record(events), Path::new("none"), false);
+            let sum = &spent(&calls)["a"];
+            assert_eq!((sum.calls, sum.unpriced), (1, unpriced), "{event} {ended}");
+        }
+    }
+
+    #[test]
+    fn a_try_says_whether_its_check_passed_still_runs_or_broke() {
+        let call = |step: u64, at: u64, event: &str| {
+            [
+                json!({"event":"dispatch","at":at,"detail":{"step":step,"role":"writer","workers":["a"]}}),
+                json!({"event":event,"at":at + 1,"detail":{"step":step,"worker":"a"}}),
+            ]
+        };
+        let tries = |more: Vec<Value>, live| {
+            // It asked something, and went on with the same step after the answer.
+            let events = call(1, 10, "asked").into_iter().chain(call(1, 20, "reply"));
+            let record = record(events.chain(more).collect());
+            let rows = tries_of(&record, Path::new("none"), live).into_iter();
+            let rows = rows.map(|row| (row["passed"].clone(), row["check"].clone()));
+            rows.collect::<Vec<_>>()
+        };
+        let none = (Value::Null, Value::Null);
+        assert_eq!(
+            tries(vec![], true),
+            [none.clone(), (Value::Null, json!("runs"))]
+        );
+        assert_eq!(tries(vec![], false), [none.clone(), none.clone()]);
+        let broke = json!({"event":"check_broke","at":22,"detail":{"step":1,"why":"no room"}});
+        assert_eq!(
+            tries(vec![broke.clone()], false)[1],
+            (Value::Null, json!("broke"))
+        );
+        // Then it ran after all, and the next step begins.
+        let failed = json!({"event":"check","at":23,"detail":{"step":1,"passed":false}});
+        let mut more = vec![broke, failed];
+        more.extend(call(2, 30, "reply"));
+        assert_eq!(
+            tries(more, true),
+            [
+                none,
+                (json!(false), Value::Null),
+                (Value::Null, json!("runs"))
+            ]
+        );
     }
 
     #[test]
@@ -865,7 +982,7 @@ mod tests {
         }
         for (stage, words) in [
             ("signed_out", "nobody is signed in to it"),
-            ("no_answer", "its model ended without a word"),
+            ("no_answer", "its model gave no answer"),
             ("silent", "it showed no step"),
         ] {
             let detail = json!({"step":1,"worker":"a","elapsed_ms":9500,"stage":stage});

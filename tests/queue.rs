@@ -62,6 +62,8 @@ if lost_backup:
     sys.exit(70)
 if name in ("s", "t") and job.startswith("quota") and not (root / (job + ".paused")).exists():
     (root / (job + ".paused")).touch()
+    if job == "quota-worked":
+        print('{"used":[{"input":10,"output":5}]}', file=sys.stderr, flush=True)
     print('{"version":1,"status":"quota_paused"}')
     sys.exit(75)
 if job == "lost" and not (root / "found").exists():
@@ -492,6 +494,17 @@ fn the_list_has_all_that_goes_on_and_the_latest_that_ended() {
     let shift = fs::File::create(q.root().join(".spool/queue/worker.lock")).unwrap();
     shift.lock().unwrap();
     assert_eq!(q.json(&["status", "late"])["why"], busy);
+}
+
+#[test]
+fn the_first_change_that_passed_comes_with_the_command_that_shows_it() {
+    let q = Queue::new();
+    q.define("first", &["a"]);
+    q.json(&["add", "first/m.json", "--id", "first"]);
+    let show = "spool queue patch first";
+    assert_ne!(q.json(&["status"])["more"], show);
+    assert_eq!(q.json(&["work", "--live"])["more"], show);
+    assert_eq!(q.json(&["status"])["more"], show);
 }
 
 #[test]
@@ -1329,6 +1342,101 @@ fn what_leaves_no_room_for_a_landing_is_named() {
     assert_eq!(done["landed"][0]["id"], "empty", "{done}");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_person_can_have_the_branch_while_jobs_land_and_after_that_was_cut_off() {
+    let p = Project::new();
+    let root = p.0.root();
+    let (hold, begun) = (root.join("hold"), root.join("begun"));
+    let slow = format!(
+        "import os, time\nfrom sums import top\nopen({begun:?}, 'w').close()\n\
+         while os.path.exists({hold:?}): time.sleep(0.02)\nassert top([1, 2]) == 2\n"
+    );
+    p.write("test_top.py", &slow);
+    p.commit("Wait for somebody");
+    p.four();
+    p.0.json(&["work"]);
+    fs::write(&hold, "").unwrap();
+    let land = || {
+        _ = fs::remove_file(&begun);
+        let mut land = Command::new(env!("CARGO_BIN_EXE_spool"));
+        let land = land.current_dir(root).env("TMPDIR", root);
+        let land = land.env("XDG_CACHE_HOME", root.join("cache"));
+        let land = land.args(["--pool", "fleet.json", "queue", "land", "empty"]);
+        let land = land.stdout(Stdio::piped()).stderr(Stdio::null());
+        let land = land.spawn().unwrap();
+        p.0.wait("begun");
+        land
+    };
+    let mut cut = land();
+    cut.kill().unwrap();
+    cut.wait().unwrap();
+    p.git(&["switch", "-q", "spool/ready"]);
+    p.git(&["switch", "-q", "main"]);
+    p.git(&["branch", "-D", "spool/ready"]);
+
+    // It does not pull the branch out from under who opens it meanwhile.
+    let second = land();
+    p.git(&["switch", "-q", "spool/ready"]);
+    fs::remove_file(&hold).unwrap();
+    let said = second.wait_with_output().unwrap().stdout;
+    let said: Value = serde_json::from_slice(&said).unwrap();
+    let why = said["left_out"][0]["reason"].as_str().unwrap();
+    assert!(why.contains("`spool/ready` is checked out in"), "{why}");
+    let open = p.git(&["status", "--porcelain", "--untracked-files=no"]);
+    assert_eq!((open.as_str(), p.on("spool/ready").len()), ("", 0));
+
+    p.git(&["switch", "-q", "main"]);
+    assert_eq!(p.land(&["empty"])["landed"][0]["id"], "empty");
+    assert_eq!(p.git(&["worktree", "list"]).lines().count(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn two_factories_do_not_land_on_one_branch_at_the_same_time() {
+    let p = Project::new();
+    p.four();
+    p.0.json(&["work"]);
+    let folder = |name: &str| {
+        let all = fs::read_dir(p.0.root().join(name)).unwrap();
+        all.map(|one| one.unwrap().path()).collect::<Vec<_>>()
+    };
+    p.land(&["empty"]);
+    let locks = folder("cache/spool/checks").into_iter();
+    let locks = locks.flat_map(|project| fs::read_dir(project).unwrap());
+    let is = |path: &std::path::PathBuf| {
+        let name = path.file_name().unwrap().to_str().unwrap();
+        name.starts_with("land-") && name.ends_with(".lock")
+    };
+    let lock = locks.map(|one| one.unwrap().path()).find(is).unwrap();
+    // The other factory has it.
+    let lock = fs::File::open(lock).unwrap();
+    lock.lock().unwrap();
+    let said = p.land_from(".", &["top"], 2);
+    assert!(
+        said.contains("jobs are landing on this branch already"),
+        "{said}"
+    );
+    drop(lock);
+    assert_eq!(p.land(&["top"])["landed"][0]["id"], "top");
+}
+
+#[test]
+fn a_job_lands_from_the_new_folder_after_its_project_was_moved() {
+    let p = Project::new();
+    p.four();
+    p.0.json(&["work"]);
+    let root = p.0.root().canonicalize().unwrap();
+    fs::rename(root.join("app"), root.join("moved")).unwrap();
+    let left = p.land(&["empty"])["left_out"][0]["reason"].to_string();
+    assert!(
+        left.contains("app is gone. If the project was moved"),
+        "{left}"
+    );
+    let said = p.land_from("moved", &["empty"], 0);
+    assert!(said.contains(r#""landed":[{"#), "{said}");
+}
+
 #[test]
 fn a_change_in_a_submodule_is_left_out_and_says_so() {
     let p = Project::new();
@@ -1747,6 +1855,12 @@ fn what_a_newer_spool_wrote_into_the_ledger_stays_there() {
 fn a_shift_waits_for_a_ledger_that_it_cannot_read() {
     let q = Queue::new();
     let path = q.root().join(".spool/capacity.json");
+    // As any Spool does it. Without the lock, the shift can be about to write.
+    let write = |text: &[u8]| {
+        let lock = fs::File::create(q.root().join(".spool/capacity.lock")).unwrap();
+        lock.lock().unwrap();
+        fs::write(&path, text).unwrap();
+    };
     let shift = ["work", "--jobs", "2", "--for-seconds", "60"];
     q.add("hold", &["a"], 0);
     thread::scope(|scope| {
@@ -1755,14 +1869,14 @@ fn a_shift_waits_for_a_ledger_that_it_cannot_read() {
         let ledger = fs::read(&path).unwrap();
         q.json(&["pause"]);
         q.add("late", &["b"], 1);
-        fs::write(&path, r#"{"spent":"in another way"}"#).unwrap();
+        write(br#"{"spent":"in another way"}"#);
         q.json(&["resume"]);
         fs::write(q.root().join("release"), "").unwrap();
         q.wait("hold.finished");
         thread::sleep(Duration::from_secs(3));
         assert!(!q.root().join("late.started").exists());
         assert!(!running.is_finished());
-        fs::write(&path, ledger).unwrap();
+        write(&ledger);
         q.wait("late.finished");
         q.json(&["stop"]);
         let out = running.join().unwrap();
@@ -1791,7 +1905,7 @@ fn a_shift_waits_for_a_ledger_that_it_cannot_read() {
         let hears = scope.spawn(|| said.read_line(&mut line).unwrap());
         while !hears.is_finished() {
             if fs::read(&path).unwrap() != b"{" {
-                fs::write(&path, "{").unwrap();
+                write(b"{");
             }
             thread::sleep(Duration::from_millis(50));
         }
@@ -2188,6 +2302,36 @@ fn known_quota_stops_can_handoff_or_pause_without_duplicate_spend() {
     assert_eq!(q.calls(), "quota s\nindependent a\n");
 }
 
+#[test]
+fn a_job_for_which_every_plan_is_used_up_waits_for_room() {
+    let q = Queue::new();
+    q.edit_pool(|pool| {
+        pool["windows"] = json!({"short":{"kind":"rolling","seconds":600,"limit":1}});
+        pool["groups"]["a"]["windows"] = json!(["short"]);
+        pool["groups"]["b"]["windows"] = json!(["short"]);
+        pool["resources"]["off"] = pool["resources"]["b"].clone();
+        pool["resources"]["off"]["disabled"] = json!(true);
+        pool["actions"]["off"] = json!({"writer":"off"});
+    });
+    q.add("first", &["a"], 1);
+    q.add("second", &["a", "b"], 0);
+    q.json(&["work"]);
+    let job = q.json(&["status", "second"]);
+    // Before, it had said that no worker qualifies, as if nobody ever would.
+    let said = (&job["status"], &job["reason"]);
+    assert_eq!(said, (&json!("blocked"), &json!("waiting_for_capacity")));
+    let why = job["why"].as_str().unwrap();
+    assert!(
+        why.contains("quota exhausted") && why.contains("starts over"),
+        "{why}"
+    );
+
+    // One that is off or missing gets no room with time.
+    q.add("nobody", &["off"], 0);
+    q.json(&["work"]);
+    assert_eq!(q.json(&["status", "nobody"])["reason"], "no_agent_allowed");
+}
+
 /// Nobody worked on it, and it cost nothing.
 #[test]
 fn a_call_that_the_provider_refused_takes_nothing_of_the_budget() {
@@ -2216,6 +2360,11 @@ fn a_call_that_the_provider_refused_takes_nothing_of_the_budget() {
         q.calls(),
         "quota-other s\nquota-other b\nquota-same s\nquota-same s\n"
     );
+    // This agent worked until the limit. The next one starts over and could do the same.
+    add("quota-worked", &["t", "b"]);
+    q.json(&["work", "--all-in"]);
+    q.status("quota-worked", "failed", 1);
+    assert!(!q.calls().contains("quota-worked b"));
     // A call that broke off may have cost something.
     fs::write(q.root().join("a.breaks"), "").unwrap();
     add("breaks-off", &["a", "b"]);
@@ -2779,6 +2928,24 @@ fn a_shift_puts_down_what_another_one_began_with_other_options() {
     assert_eq!(job["units"], 1);
     q.json(&["work", "--live"]);
     q.status("interrupted", "verified", 2);
+    // The inbox names the command, with each permission that the first shift had.
+    let q = Queue::new();
+    q.add("interrupted", &["a"], 1);
+    q.dies("interrupted", &["--live", "--allow", "subscription,credit"]);
+    q.ends("interrupted");
+    q.json(&["work"]);
+    let mut inbox = Command::new(env!("CARGO_BIN_EXE_spool"));
+    inbox
+        .current_dir(q.root())
+        .args(["--pool", "fleet.json", "inbox"]);
+    let inbox: Value = serde_json::from_slice(&inbox.output().unwrap().stdout).unwrap();
+    let entries = inbox["entries"].as_array().unwrap();
+    let entry = entries.iter().find(|e| e["kind"] == "mode").unwrap();
+    assert_eq!(
+        entry["answers"][0]["run"],
+        json!(["queue", "work", "--live", "--allow", "credit,subscription"]),
+        "{entry:#}"
+    );
 }
 
 #[test]
@@ -2940,7 +3107,10 @@ fn the_standby_waits_for_the_lease_and_hands_back_at_a_checkpoint() {
         let out = q.command(&["work"]).output().unwrap();
         assert!(!out.status.success());
         assert!(
-            String::from_utf8_lossy(&out.stderr).contains("another coordinator holds the lock")
+            // It says what works here, and how to end that.
+            ["a shift works on this queue already", "spool queue stop"]
+                .iter()
+                .all(|says| String::from_utf8_lossy(&out.stderr).contains(says))
         );
         assert_eq!(q.json(&["status"])["consumer_active"], true);
     };
@@ -3395,9 +3565,16 @@ fn checkpoint_stop_defers_a_quota_handoff_until_the_same_mode_resumes() {
     assert_eq!(paused["pending"], false);
     assert_eq!(paused["handoffs"], 0);
     assert_eq!(q.calls(), "quota-switch s\n");
-    let wrong = q.json(&["work", "--all-in", "--live"]);
+    let wrong = q.json(&["work", "--all-in", "--learn"]);
     assert_eq!(wrong["skipped"]["quota-switch"], "requires_original_mode");
-    q.json(&work);
+    // Whoever may do the same goes on, whether or not it learns from results.
+    let why = q.json(&["status", "quota-switch"])["why"].clone();
+    let first = "spool queue work --all-in --live";
+    assert_eq!(
+        why,
+        format!("It goes on in a shift that may do the same as the first one: {first}")
+    );
+    q.json(&["work", "--all-in", "--live"]);
     let job = &q.all()[0];
     assert_eq!(job["status"], "verified");
     assert_eq!(job["action"], "s");
@@ -3730,6 +3907,19 @@ fn add_job_within(
     q.invoke(&["add", &format!("{id}/m.json"), "--id", id], 0);
 }
 
+/// What `spool` says of the whole factory.
+fn factory(q: &Queue, args: &[&str]) -> Value {
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(q.root())
+        .env("HOME", q.root())
+        .args(["--pool", "fleet.json"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{args:?} {out:?}");
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
 fn job_ids(q: &Queue) -> Vec<String> {
     q.all()
         .as_array()
@@ -3766,15 +3956,27 @@ fn an_oversized_job_splits_and_keeps_the_original_checks() {
     );
     // Two calls were made, wherever they are counted.
     assert_eq!(q.json(&["status"])["units"], 2);
-    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
-        .current_dir(q.root())
-        .args(["--pool", "fleet.json", "analytics"])
-        .output()
-        .unwrap();
-    let seen: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let seen = factory(&q, &["analytics"]);
     assert_eq!(seen["coverage"]["unreadable"], 0, "{seen}");
     // The last job asked nobody, its checks passed.
     assert_eq!(seen["coverage"]["records"], 3, "{seen}");
+    // It is one job and one change, and only its cost is that of the smaller ones.
+    let workload = &seen["workload"];
+    let counted = ["runs", "writer_runs", "verified", "checks", "calls"].map(|key| &workload[key]);
+    assert_eq!(json!(counted), json!([1, 1, 1, 1, 2]), "{workload}");
+    assert_eq!(seen["workers"]["a"]["verified"], 1, "{seen}");
+    assert_eq!(seen["spend"]["total"]["finished"], 1, "{seen}");
+    assert_eq!(seen["spend"]["total"]["added_lines"], 2, "{seen}");
+    // So it is where the jobs of the queue are counted, and in the picture.
+    let one = json!({"verified":1});
+    let status = factory(&q, &["status"])["queue"].take();
+    assert_eq!((&status["counts"], &status["all_counts"]), (&one, &one));
+    assert_eq!(q.json(&["status"])["counts"], one);
+    assert_eq!(q.json(&["status", "--all"])["counts"], one);
+    let runs = factory(&q, &["activity", "--all"])["runs"].take();
+    let runs = runs.as_array().unwrap().iter();
+    let whole = runs.filter(|run| run["piece_of"].is_null());
+    assert_eq!(whole.count(), 1);
     let calls = q.calls();
     assert_eq!(calls.lines().count(), 2, "{calls}");
     let again = q.json(&["work"]);
@@ -4172,19 +4374,25 @@ fn a_smaller_job_neither_lands_nor_counts_without_the_whole() {
     shift_ends(&q);
     q.status("wide-s1", "verified", 1);
     q.status("wide-s2", "verified", 1);
-    let landed = q.json(&["land", "wide-s1,wide-s2"]);
-    assert_eq!(landed["landed"], json!([]), "{landed}");
-    let why = landed["left_out"][0]["reason"].as_str().unwrap();
-    assert!(why.ends_with("Land wide"), "{why}");
-    let map = || {
-        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
-            .current_dir(q.root())
-            .args(["--pool", "fleet.json", "map"])
-            .output()
-            .unwrap();
-        let map: Value = serde_json::from_slice(&out.stdout).unwrap();
-        map["numbers"]["day"].clone()
+    let refused = || {
+        let landed = q.json(&["land", "wide-s1,wide-s2"]);
+        assert_eq!(landed["landed"], json!([]), "{landed}");
+        let why = landed["left_out"][0]["reason"].as_str().unwrap();
+        assert!(why.ends_with("Land wide"), "{why}");
     };
+    refused();
+    // An older Spool did not write beside a smaller job what it is a piece of.
+    let receipt = q.root().join(".spool/queue/jobs/wide-s1/receipt.json");
+    let kept = fs::read(&receipt).unwrap();
+    let mut old: Value = serde_json::from_slice(&kept).unwrap();
+    let piece = old.as_object_mut().unwrap().remove("piece");
+    assert_eq!(piece.unwrap()["of"], "wide");
+    fs::write(&receipt, old.to_string()).unwrap();
+    refused();
+    let back = q.revise("wide-s1", "more", "Write more.", 2).to_string();
+    assert!(back.contains("Send wide back"), "{back}");
+    fs::write(&receipt, kept).unwrap();
+    let map = || factory(&q, &["map"])["numbers"]["day"].take();
     // The last one asked again, with all files, and that did not help.
     let day = map();
     assert_eq!(
@@ -4193,6 +4401,15 @@ fn a_smaller_job_neither_lands_nor_counts_without_the_whole() {
         "{day}"
     );
     assert!(day["good"].is_null() || day["good"] == 0, "{day}");
+    // Two of the smaller ones passed, and still no job did.
+    let seen = factory(&q, &["analytics"]);
+    let workload = &seen["workload"];
+    let counted = ["calls", "runs", "verified"].map(|key| &workload[key]);
+    assert_eq!(json!(counted), json!([3, 1, 0]), "{workload}");
+    assert!(seen["spend"]["total"]["finished"].is_null(), "{seen}");
+    let status = factory(&q, &["status"])["queue"].take();
+    assert_eq!(status["counts"], json!({"failed":1}), "{status}");
+    assert!(status["last_verified_at"].is_null(), "{status}");
     // What is known of an agent comes from checks that say something.
     let known = fs::read_to_string(q.root().join(".spool/queue/results.jsonl")).unwrap();
     assert!(known.contains(r#""passed":false"#), "{known}");
@@ -4648,6 +4865,10 @@ fn a_change_sent_back_is_made_again_from_the_same_files() {
     q.json(&["work"]);
     // It got the same change again, and that is not what was asked for.
     q.status("repair-c", "failed", 1);
+    let checked = q.events("repair-c").into_iter();
+    let checked = checked.filter(|e| e["event"] == "check");
+    let said: Vec<_> = checked.map(|e| e["detail"]["sent_back"].clone()).collect();
+    assert_eq!(said, [json!(true)]);
     assert!(q.goals()[2].2.contains("+fixed\n+alias\n"));
 }
 
@@ -5110,6 +5331,8 @@ fn a_hands_on_agent_gets_the_comment_and_the_change_and_must_change_something() 
     q.status("same", "failed", 1);
     assert_eq!(q.events("same").pop().unwrap()["detail"]["changed"], false);
     q.status("nothing", "failed", 1);
-    let kinds = q.events("nothing");
-    assert!(kinds.iter().any(|e| e["event"] == "edit_rejected"));
+    // What it said is kept, for whoever wants to know why nothing changed.
+    let events = q.events("nothing");
+    let refused = events.iter().find(|e| e["event"] == "proposal_rejected");
+    assert!(refused.unwrap()["detail"]["said"].is_string(), "{events:?}");
 }

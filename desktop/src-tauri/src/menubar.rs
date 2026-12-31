@@ -139,7 +139,7 @@ fn control(app: &AppHandle, action: Control) {
     let app = app.clone();
     thread::spawn(move || {
         let bridge = bridge(&app);
-        let done = bridge.selected().and_then(|ws| {
+        let done = bridge.present().and_then(|ws| {
             let token = ws.context("Open a factory first")?.token;
             bridge.handle(&token, Request::Control { action, id: None })?;
             // The menu says so when it opens again.

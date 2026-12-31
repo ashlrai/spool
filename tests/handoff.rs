@@ -1281,8 +1281,10 @@ fn lost_calls_hold_the_job_without_an_ask_until_a_worker_answers() {
             .len(),
         3
     );
-    assert_eq!(f.cli(&["inbox"], 0)["entries"], json!([]));
-    // So nothing sends a person there.
+    // It goes on by itself, so a person is only asked for a shift, as `spool status` does.
+    let inbox = f.cli(&["inbox"], 0);
+    assert_eq!(inbox["entries"].as_array().unwrap().len(), 1, "{inbox}");
+    assert_eq!(inbox["entries"][0]["kind"], "start");
     assert_eq!(f.cli(&["status"], 0)["next"], "start_consumer");
     let table = f.invoke(&["status", "--table"], 0);
     assert!(table.contains("1 waiting   0 to inspect"), "{table}");
@@ -1386,6 +1388,182 @@ fn a_job_whose_only_agent_broke_off_goes_on_when_asked_and_after_a_while() {
     assert_eq!(calls(&f), 6);
     let trace = f.invoke(&["trace", "q-one", "--json"], 0);
     assert!(trace.contains("retry"), "{trace}");
+}
+
+/// Ends the wait of a job after its calls broke off, as if an hour had gone by.
+fn an_hour_later(f: &Fixture, run: &str) {
+    let path = f.dir.path().join(format!(".spool/runs/{run}/record.json"));
+    let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for event in record["events"].as_array_mut().unwrap() {
+        event["at"] = json!(event["at"].as_u64().unwrap() - 3600);
+    }
+    fs::write(path, record.to_string()).unwrap();
+}
+
+/// Changes what is saved about the accounts.
+fn ledger(f: &Fixture, changes: Value) {
+    let path = f.dir.path().join(".spool/capacity.json");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let saved = fs::read(&path).map(|saved| serde_json::from_slice(&saved).unwrap());
+    let mut ledger: Value = saved.unwrap_or_else(|_| json!({"spent":{},"pending":{}}));
+    for (key, value) in changes.as_object().unwrap() {
+        ledger[key] = value.clone();
+    }
+    fs::write(path, ledger.to_string()).unwrap();
+}
+
+const FAR: u64 = 4102444800;
+
+#[test]
+fn a_call_that_broke_off_is_not_kept_waiting_by_who_else_may_do_it() {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let soon = now.as_secs() + 240;
+    for why in ["used up", "off", "away", "used up for minutes"] {
+        let mut f = Fixture::repeated_solo();
+        f.mission["attempts"] = json!(1);
+        let root = f.dir.path().to_owned();
+        fs::write(root.join("primary"), STOPPED).unwrap();
+        match why {
+            "used up" => ledger(&f, json!({"cooldowns":{"second":FAR}})),
+            "off" => ledger(&f, json!({"off":["backup"]})),
+            "away" => fs::write(root.join("backup.offline"), "").unwrap(),
+            _ => ledger(&f, json!({"cooldowns":{"second":soon}})),
+        }
+        let shift = ["queue", "work", "--all-in", "--live"];
+        f.cli(&["queue", "add", "mission.json", "--id", "repair"], 0);
+        f.cli(&shift, 0);
+        let waits = f.cli(&["queue", "status", "repair"], 0);
+        let listed = f.cli(&["queue", "status"], 0)["jobs"][0].clone();
+        assert_eq!(waits["units"], 1, "{why}");
+        // It has begun, so why it began there says nothing about the wait.
+        assert!(waits.get("why").is_none(), "{waits}");
+        // Whoever cannot be back before is not waited for.
+        let held = why == "used up";
+        let (state, reason) = match held {
+            true => ("held", "lost_calls"),
+            false => ("paused", "waiting_for_capacity"),
+        };
+        for row in [&waits, &listed] {
+            assert_eq!(
+                (&row["status"], &row["reason"]),
+                (&json!(state), &json!(reason))
+            );
+            let who = json!([["backup"], ["primary"]]);
+            assert_eq!(row["waiting_for"], if held { NULL } else { who }, "{why}");
+            let until = row["until"].as_u64().unwrap();
+            match why {
+                "used up for minutes" => assert_eq!(until, soon),
+                _ => assert_eq!(
+                    (until - row["updated_at"].as_u64().unwrap()).div_ceil(60),
+                    10
+                ),
+            }
+        }
+
+        // Ten minutes later it goes on, whatever became of the other one.
+        fs::write(root.join("primary"), "solo").unwrap();
+        an_hour_later(&f, "q-repair");
+        f.cli(&shift, 0);
+        let done = f.cli(&["queue", "status", "repair"], 0);
+        assert_eq!(
+            (&done["status"], &done["units"]),
+            (&json!("verified"), &json!(2)),
+            "{why}"
+        );
+        assert_eq!(f.calls(), "primary\nprimary\n", "{why}");
+        assert_eq!((&done["waiting_for"], &done["until"]), (&NULL, &NULL));
+    }
+}
+
+#[test]
+fn whoever_is_back_first_goes_on_after_a_call_that_broke_off() {
+    let mut f = Fixture::repeated_solo();
+    f.mission["attempts"] = json!(1);
+    fs::write(f.dir.path().join("primary"), STOPPED).unwrap();
+    let offline = f.dir.path().join("backup.offline");
+    fs::write(&offline, "").unwrap();
+    assert_eq!(f.run(1)["status"], "paused");
+    assert_eq!(f.resume(1)["status"], "paused");
+    fs::remove_file(offline).unwrap();
+    assert_eq!(f.resume(0)["writer"], "backup");
+    assert_eq!(f.calls(), "primary\nbackup\n");
+}
+
+const NULL: Value = Value::Null;
+
+#[test]
+fn an_answer_of_no_use_does_not_hide_a_call_that_broke_off() {
+    // The last attempt has no other one after it, so it waits.
+    for order in [["primary", "alias"], ["alias", "primary"]] {
+        let mut f = Fixture::repeated_solo();
+        f.pool["default"] = json!("one");
+        f.pool["actions"] = json!({"one":{"writer":order[0]},"other":{"writer":order[1]},
+            "next":{"writer":"backup"}});
+        f.mission["allow_resources"] = json!(["primary", "alias", "backup"]);
+        f.mission["attempts"] = json!(1);
+        f.mission["budget"] = json!(6);
+        fs::write(f.dir.path().join("primary"), STOPPED).unwrap();
+        fs::write(f.dir.path().join("alias"), "edit").unwrap();
+        ledger(&f, json!({"cooldowns":{"second":FAR}}));
+        assert_eq!(f.run(1)["status"], "held");
+        assert_eq!(f.calls().lines().count(), 2);
+        fs::write(f.dir.path().join("primary"), "solo").unwrap();
+        an_hour_later(&f, "live");
+        assert_eq!(f.resume(0)["writer"], "primary", "{order:?}");
+        assert_eq!(f.calls().lines().count(), 3);
+    }
+}
+
+#[test]
+fn who_is_only_busy_is_waited_for_after_a_call_that_broke_off_but_not_for_long() {
+    for ends in ["with room", "used up", "never"] {
+        let f = Fixture::repeated_solo();
+        fs::write(f.dir.path().join("primary"), STOPPED).unwrap();
+        let busy = json!({"other":{"groups":["second"],"step":1,"role":"writer",
+            "total_units":1,"until":FAR}});
+        ledger(&f, json!({"pending":busy}));
+        assert_eq!(f.run(1)["status"], "paused");
+        let waits = event(&f, "live", "paused");
+        assert_eq!(waits["waiting_for"], json!([["backup"], ["primary"]]));
+        fs::write(f.dir.path().join("primary"), "solo").unwrap();
+        match ends {
+            "with room" => ledger(&f, json!({"pending":{}})),
+            "used up" => ledger(&f, json!({"pending":{},"cooldowns":{"second":FAR}})),
+            _ => {}
+        }
+        let next = if ends == "with room" {
+            f.resume(0)
+        } else {
+            let status = if ends == "never" { "paused" } else { "held" };
+            assert_eq!(f.resume(1)["status"], status);
+            assert_eq!(f.calls(), "primary\n");
+            an_hour_later(&f, "live");
+            f.resume(0)
+        };
+        let writer = if ends == "with room" {
+            "backup"
+        } else {
+            "primary"
+        };
+        assert_eq!(next["writer"], writer, "{ends}");
+    }
+}
+
+#[test]
+fn the_last_call_a_job_can_pay_for_is_not_for_an_agent_that_broke_off_twice() {
+    let f = Fixture::repeated_solo();
+    fs::write(f.dir.path().join("primary"), STOPPED).unwrap();
+    ledger(&f, json!({"cooldowns":{"second":FAR}}));
+    assert_eq!(f.run(1)["status"], "held");
+    an_hour_later(&f, "live");
+    // Its budget pays for three calls, and two of them broke off.
+    assert_eq!(f.resume(1)["status"], "paused");
+    assert_eq!(event(&f, "live", "paused")["until"], FAR);
+    an_hour_later(&f, "live");
+    assert_eq!(f.resume(1)["status"], "paused");
+    ledger(&f, json!({"cooldowns":{}}));
+    assert_eq!(f.resume(0)["writer"], "backup");
+    assert_eq!(f.calls(), "primary\nprimary\nbackup\n");
 }
 
 #[test]

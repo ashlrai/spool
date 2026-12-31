@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -215,11 +216,21 @@ class UpkeepTests(unittest.TestCase):
         text = " ".join(out.getvalue().split())
         self.assertIn("Require this installed version from --check before --apply", text)
         self.assertIn("Require this target version from --check before --apply", text)
-        self.assertIn("Native Claude Code release channel (default: latest)", text)
+        self.assertIn("(default: the one in its settings, or else latest)", text)
         self.assertNotIn("app launches, or restarts", text)
         self.assertIn("Use --check without --apply to preview updates.", text)
         self.assertIn("If --check reports restart_to_update, the Mac app has downloaded an update.", text)
         self.assertIn("When the app is idle, --apply can quit and reopen it without --now.", text)
+        self.assertIn(
+            "For busy_inside, the app or one of its subprocesses started recently. "
+            "Retry when all have run for at least 15 minutes.",
+            text,
+        )
+        self.assertIn(
+            "If upkeep cannot read idle time (idle_unknown) or see the app (desktop_unseen) "
+            "over SSH, retry from a terminal on the Mac's desktop.",
+            text,
+        )
         self.assertIn("Even with --now, upkeep will not quit the app that launched it.", text)
         self.assertIn("For asked_from_inside, retry from a terminal outside the app.", text)
         self.assertIn(
@@ -277,6 +288,44 @@ class UpkeepTests(unittest.TestCase):
             with self.assertRaises(u.Refusal):
                 u.prepare(self.claude, target, self.root)
 
+    def test_claude_stays_in_the_channel_that_its_settings_name(self):
+        settings, other = self.home / ".claude/settings.json", self.root / "elsewhere"
+        settings.parent.mkdir()
+        other.mkdir()
+
+        def asked(*words):
+            with (
+                patch.object(u, "discover", return_value=self.claude),
+                patch.object(u, "public", return_value=b"2.1.345") as release,
+            ):
+                self.cli("--check", "--tool", "claude", *words)
+            return release.call_args.args[1].rsplit("/", 1)[1]
+
+        self.assertEqual(asked(), "latest")
+        settings.write_text('{"autoUpdatesChannel": "stable"}')
+        self.assertEqual(asked(), "stable")
+        self.assertEqual(asked("--claude-channel", "latest"), "latest", "whoever says it here means it")
+        settings.rename(other / "settings.json")
+        if os.name != "nt":
+            settings.symlink_to(other / "settings.json")
+            self.assertEqual(asked(), "stable", "a link to where somebody keeps it")
+            settings.unlink()
+        with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(other)}):
+            self.assertEqual(asked(), "stable")
+        settings.write_text("PRIVATE, and no JSON")
+        self.assertEqual(asked(), "latest")
+
+    def test_an_update_that_loads_itself_gets_as_long_as_one_that_spool_loads(self):
+        newer = u.Install("claude", "2.1.354", "native", self.claude.path)
+        with (
+            patch.object(u, "process_images", return_value=["/usr/bin/python3"]),
+            patch.object(u, "discover", side_effect=[self.claude, newer]),
+            patch.object(u, "command") as launch,
+        ):
+            self.assertEqual(u.apply(self.claude, "2.1.354")["state"], "updated")
+        # 230 MB with 6 Mbit/s.
+        self.assertGreater(launch.call_args.kwargs["timeout"], 230 * 8 / 6)
+
     def test_disabling_updates_still_allows_read_only_checks(self):
         with (
             patch.dict(os.environ, {"DISABLE_UPDATES": "1"}),
@@ -328,12 +377,37 @@ class UpkeepTests(unittest.TestCase):
             row = self.cli("--check", "--tool", "claude")["claude"]
         self.assertEqual((row["state"], row["detail"]), ("blocked", "invalid_version"))
 
+    def test_grok_can_name_its_channel_behind_the_version(self):
+        for line in (b"grok 1.0.116", b"grok 1.0.116 (d45bc0d81417)", b"grok 1.0.116 (d45bc0d81417) [stable]"):
+            self.assertEqual(u.probe_version("grok", line), "1.0.116")
+        with self.assertRaises(u.Refusal):
+            u.probe_version("grok", b"grok 1.0.116 [stable] beside something else")
+
     def test_non_ascii_version_probe_is_refused_as_invalid_version(self):
         with (
             patch.object(u, "command", return_value=b"\xff"),
             self.assertRaisesRegex(u.Refusal, "invalid_version"),
         ):
             u.probed("claude", self.claude.path, self.root)
+
+    def test_bounded_skips_oversized_local_metadata(self):
+        path = self.root / "package.json"
+        data = b"x" * u.LIMIT
+        path.write_bytes(data)
+        self.assertEqual(u.bounded(path), data)
+        at_limit = path.stat()
+        path.write_bytes(data + b"x")
+        with (
+            path.open("rb") as file,
+            patch.object(Path, "open", return_value=contextlib.nullcontext(file)),
+        ):
+            with self.assertRaisesRegex(u.Refusal, "identity_mismatch"):
+                u.bounded(path)
+            self.assertEqual(file.tell(), 0)
+            # The file can grow between the size check and the read.
+            with patch.object(os, "fstat", return_value=at_limit), self.assertRaises(u.Refusal):
+                u.bounded(path)
+            self.assertEqual(file.tell(), u.LIMIT + 1)
 
     def test_metadata_skips_a_body_known_to_exceed_the_limit(self):
         class Response(io.BytesIO):
@@ -1018,6 +1092,33 @@ class UpkeepTests(unittest.TestCase):
         self.assertEqual((row["state"], row["detail"]), ("blocked", "invalid_metadata"))
         read.assert_not_called()
 
+    @unittest.skipIf(os.name == "nt", "POSIX symlinks")
+    def test_inventory_refuses_a_linked_plist_before_checking_its_target(self):
+        app = self.bundle(u.MAC_APPS / "Claude Duet.app", "claude-duet", "1.261214")
+        plist = app / "Contents/Info.plist"
+        outside = plist.rename(self.root / "PRIVATE")
+        plist.symlink_to(outside)
+        with (
+            patch.object(Path, "is_file", autospec=True, side_effect=Path.is_file) as check,
+            self.assertRaisesRegex(u.Refusal, "invalid_metadata"),
+        ):
+            u.mac_app("claude-duet")
+        check.assert_not_called()
+
+    @unittest.skipIf(os.name == "nt", "POSIX symlinks")
+    def test_dangling_ollama_app_link_blocks_cli_fallback(self):
+        app = u.MAC_APPS / "Ollama.app"
+        app.parent.mkdir()
+        app.symlink_to(self.root / "PRIVATE")
+        with (
+            patch.object(Path, "exists", autospec=True, side_effect=Path.exists) as check,
+            patch("shutil.which", return_value=None) as lookup,
+            self.assertRaisesRegex(u.Refusal, "identity_mismatch"),
+        ):
+            u.discover("ollama", self.root)
+        check.assert_not_called()
+        lookup.assert_not_called()
+
     def test_missing_or_malformed_bundle_metadata_is_named(self):
         app = u.MAC_APPS / "Claude Duet.app"
         folder = app / "Contents"
@@ -1101,6 +1202,26 @@ class UpkeepTests(unittest.TestCase):
             row = self.cli("--check", "--tool", "cursor")["cursor"]
         read.assert_called_once_with("updates.example", "/cursor/latest-mac.yml")
         self.assertEqual((row["available"], row["detail"]), ("1.3.0", "use_vendor_updater"))
+
+    def test_cursor_keeps_the_query_after_the_update_path(self):
+        app = self.bundle(u.MAC_APPS / "Cursor.app", "cursor", "1.0.0")
+        install = u.mac_app("cursor")
+        resources = app / "Contents/Resources"
+        resources.mkdir()
+        config = resources / "app-update.yml"
+        query = "?channel=stable"
+        for path, yml, product in (
+            ("/updates", "/updates/latest-mac.yml", "/updates/api/update/darwin-arm64/stable/abc1234"),
+            ("/feed.json", "/feed.json", "/feed.json"),
+        ):
+            url = f"https://updates.example{path}{query}"
+            config.write_text(f"url: {url}\n")
+            self.assertEqual(u.named_feed(install), ("updates.example", yml + query))
+            config.unlink()
+            meta = {"updateUrl": url, "quality": "stable", "commit": "abc1234"}
+            (resources / "product.json").write_text(json.dumps(meta))
+            with patch.object(u.platform, "machine", return_value="arm64"):
+                self.assertEqual(u.named_feed(install), ("updates.example", product + query))
 
     def test_cursor_skips_malformed_feed_urls(self):
         app = self.bundle(
@@ -1431,6 +1552,9 @@ class UpkeepTests(unittest.TestCase):
                 patch.object(u, "alive", side_effect=lambda pid: stays):
             for row, why in (((13, 12, "14:59", "/bin/sh"), "busy_inside"),
                              ((13, 1, "00:01", helper), "busy_inside"),
+                             ((13, 12, "00-00:00:01", "/bin/sh"), "busy_inside"),
+                             ((13, 12, "bad-00:00:01", "/bin/sh"), "process_state_unavailable"),
+                             ((13, 12, "15:60", "/bin/sh"), "process_state_unavailable"),
                              ((13, 20, "05:00:00", str(bot / "Contents/Resources/codex")), "used_elsewhere"),
                              ((os.getpid(), 12, "05:00:00", "/usr/bin/python3"), "asked_from_inside")):
                 table = [*rests, row]
@@ -1449,6 +1573,14 @@ class UpkeepTests(unittest.TestCase):
                     self.assertEqual(go(*mode), ("available", "process_state_unavailable"))
                     self.assertEqual(calls, [])
             table = rests
+            for ready in (None, ("1.15.1", 1001)):
+                with patch.object(u, "downloaded", side_effect=[("1.15.0", 1000), ready]):
+                    self.assertEqual(go("--now"), ("blocked", "plan_changed"))
+                    self.assertEqual(calls, [])
+            with patch.object(u, "quiet", side_effect=lambda *_: version("1.14.1")):
+                self.assertEqual(go(), ("blocked", "plan_changed"))
+                self.assertEqual(calls, [])
+            version("1.14.0")
             for said in (
                 "person_at_work",
                 "app_in_front",
@@ -1511,6 +1643,7 @@ class UpkeepTests(unittest.TestCase):
         with (
             patch.object(u, "command", side_effect=command),
             patch.object(u, "alive", return_value=False),
+            patch.object(u, "downloaded", return_value=("1.15.0", 1000)),
             patch.object(u, "PATIENCE", 0),
         ):
             result = u.restart(install, "1.15.0", False)
@@ -1534,6 +1667,8 @@ class UpkeepTests(unittest.TestCase):
             if name == "ps":
                 return f"10 1 01:00:00 {bot}/Contents/MacOS/Grok Bot".encode()
             if name == "osascript":
+                self.assertEqual(len(reads), 1, "check the installed version before quitting")
+                reads.clear()
                 return b"10"
             if name in {"codesign", "open"}:
                 return b""
@@ -1550,6 +1685,7 @@ class UpkeepTests(unittest.TestCase):
         with (
             patch.object(u, "command", side_effect=command),
             patch.object(u, "alive", return_value=False),
+            patch.object(u, "downloaded", return_value=("1.15.0", 1000)),
             patch.object(u, "PATIENCE", 10),
             patch.object(u.time, "monotonic", monotonic),
             patch.object(u.time, "sleep", sleep),
@@ -1665,9 +1801,11 @@ class UpkeepTests(unittest.TestCase):
         with (
             patch.object(u, "command", return_value=raw),
             patch.object(u, "Path", wraps=Path) as path,
+            patch.object(u.re, "fullmatch", wraps=u.re.fullmatch) as match,
         ):
             u.quiet(bot, self.root, False)
         self.assertEqual(path.call_count, 0)
+        self.assertEqual([call.args[1] for call in match.call_args_list], ["02-01:00:00", "01:00:00"])
 
     def test_quiet_normalizes_duplicate_process_images_once(self):
         bot = u.Install("grok-bot", "1.14.0", "app", u.MAC_APPS / "Grok Bot.app")
@@ -1896,6 +2034,7 @@ class UpkeepTests(unittest.TestCase):
         (self.brew / "bin/npm").symlink_to(npm / "bin/npm-cli.js")
         (self.brew / "bin/node").touch()
         root = self.brew / "lib/node_modules/@openai/codex"
+        root.mkdir(parents=True)
         install = u.Install("codex", "0.172.0", "npm", self.brew / "bin/codex", self.brew)
         old = {"name": "@openai/codex", "path": str(root), "version": "0.172.0"}
         new = dict(old, version="0.179.0")
@@ -2006,6 +2145,9 @@ class UpkeepTests(unittest.TestCase):
         # npm itself, as far as an update needs it. What is loaded is kept in the folder of --cache.
         npm = f"""#!{sys.executable}
 import json, os, pathlib, sys, time
+if sys.argv[1].endswith("codex.js"):
+    exec(pathlib.Path(sys.argv[1]).read_text())
+    sys.exit()
 words = sys.argv[2:]
 after = lambda flag: pathlib.Path(words[words.index(flag) + 1])
 prefix, target = after("--prefix"), next(word for word in words if word.startswith("@openai/codex@")).split("@")[-1]
@@ -2013,7 +2155,10 @@ root = prefix / "lib/node_modules/@openai/codex"
 def put(version):
     (root / "bin").mkdir(parents=True)
     name = root / "bin/codex.js"
-    name.write_text("#!{sys.executable}\\nprint('codex-cli " + version + "')\\n")
+    # npm leaves the part for this system out if it does not come, and calls it done.
+    part = (pathlib.Path(sys.argv[0]).parent / "no-part").exists()
+    text = "raise SystemExit('Missing optional dependency')" if part else f"print('codex-cli {{version}}')"
+    name.write_text("#!{sys.executable}\\n" + text + "\\n")
     name.chmod(0o755)
     (root / "package.json").write_text(json.dumps(
         dict(name="@openai/codex", version=version, bin=dict(codex="bin/codex.js"))))
@@ -2062,8 +2207,23 @@ put(target)
                 receipt = u.apply(install, "0.179.0")
             self.assertEqual((receipt["state"], receipt["detail"]), ("blocked", "preflight_timeout"))
             self.assertEqual(u.probed("codex", launcher, self.root), "0.172.0", "it still works")
-            # What the loading takes does not count for the rest.
             slow.write_text("0")
+            (self.brew / "bin/no-part").touch()
+            receipt = u.apply(install, "0.178.0")
+            self.assertEqual(
+                (receipt["state"], receipt["current"], receipt["detail"]),
+                ("failed", "0.172.0", "new_version_does_not_start"),
+            )
+            self.assertEqual(u.probed("codex", launcher, self.root), "0.172.0", "it still works")
+            # Another program put one there that does not start. A look says so, and the next
+            # version takes its place.
+            shutil.rmtree(self.brew / "lib/node_modules/@openai")
+            u.command(argv, self.root, mutate=True)
+            with patch.object(u, "release", return_value="0.172.0"):
+                row = self.cli("--check", "--tool", "codex")["codex"]
+            self.assertEqual((row["state"], row["detail"]), ("failed", "does_not_start"))
+            (self.brew / "bin/no-part").unlink()
+            # What the loading takes does not count for the rest.
             gone, now, load = [], time.monotonic, u.npm_load
             with (
                 patch.object(u, "npm_load", lambda *args: gone.append(150) or load(*args)),
@@ -2073,7 +2233,45 @@ put(target)
             self.assertEqual((receipt["state"], receipt["current"]), ("updated", "0.179.0"))
             self.assertEqual(u.probed("codex", launcher, self.root), "0.179.0")
             loaded = (self.brew / "bin/loaded").read_text().split()
-            self.assertEqual(loaded, ["0.172.0", "0.179.0"], "nothing is loaded twice")
+            self.assertEqual(loaded, ["0.172.0", "0.178.0", "0.179.0"], "nothing is loaded twice")
+            with patch.object(u, "release", return_value="0.179.0"):
+                row = self.cli("--check", "--tool", "codex")["codex"]
+            self.assertEqual((row["state"], row["detail"]), ("current", "matches_release"))
+            # A slow start proves nothing.
+            with (
+                patch.object(u, "release", return_value="0.179.0"),
+                patch.object(u, "npm_answers", side_effect=subprocess.TimeoutExpired("codex", 8)),
+            ):
+                self.assertEqual(self.cli("--check", "--tool", "codex")["codex"]["state"], "current")
+
+    @unittest.skipIf(os.name == "nt", "POSIX npm layout")
+    def test_a_look_says_what_keeps_npm_from_an_update(self):
+        prefix = self.home / ".npm-global"
+        base = self.npm_folder(prefix, "@openai/codex", "codex", "bin/codex.js", "0.172.0")
+        npm = self.npm_folder(prefix, "npm", "npm", "bin/npm-cli.js", "11.21.3")
+        (prefix / "bin/node").touch()
+
+        def look():
+            with (
+                patch.dict(os.environ, {"PATH": str(prefix / "bin")}),
+                patch.object(u, "release", return_value="0.179.0"),
+                patch.object(u, "process_images", return_value=["/usr/bin/python3"]),
+            ):
+                row = self.cli("--check", "--tool", "codex")["codex"]
+            self.assertEqual((row["current"], row["available"]), ("0.172.0", "0.179.0"))
+            return row["state"], row["detail"]
+
+        self.assertEqual(look(), ("available", "newer_release"))
+        # As `sudo npm install --global` leaves it.
+        for theirs in (base, base.parent, prefix / "bin"):
+            allowed = os.access
+            with patch.object(u.os, "access", lambda path, mode: path != theirs and allowed(path, mode)):
+                self.assertEqual(look(), ("manual", "not_writable"), theirs)
+        meta = json.loads((npm / "package.json").read_text())
+        (npm / "package.json").write_text(json.dumps(dict(meta, version="10.9.9")))
+        self.assertEqual(look(), ("manual", "npm_too_old"))
+        (prefix / "bin/npm").unlink()
+        self.assertEqual(look(), ("manual", "npm_not_found"))
 
     @unittest.skipIf(os.name == "nt", "Windows has no such signal")
     def test_an_installer_that_takes_too_long_may_put_the_old_version_back(self):
@@ -2095,7 +2293,7 @@ time.sleep(60)"""
         root = self.brew / "lib/node_modules/@google/gemini-cli/bundle"
         root.mkdir(parents=True)
         (self.brew / "bin").mkdir()
-        (root / "gemini.js").write_text("read line")
+        (root / "gemini.js").write_text("echo open; read line")
         launcher, node = self.brew / "bin/gemini", self.brew / "bin/node"
         launcher.symlink_to(root / "gemini.js")
         node.write_bytes(Path("/bin/sh").read_bytes())
@@ -2104,7 +2302,7 @@ time.sleep(60)"""
         link = self.bin / "gemini"
         link.symlink_to(launcher)
         other = self.root / "server.js"
-        other.write_text("read line")
+        other.write_text("echo open; read line")
         for script, words, waits in (
             (launcher, [], True),
             (link, [], True),
@@ -2112,8 +2310,9 @@ time.sleep(60)"""
             (other, [str(launcher), "PRIVATE"], False),
         ):
             with self.subTest(script=script):
-                child = subprocess.Popen([node, script, *words], stdin=subprocess.PIPE)
+                child = subprocess.Popen([node, script, *words], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
                 try:
+                    child.stdout.readline()  # Its words are not in the list of programs before it runs.
                     self.assertNotIn("PRIVATE", str(u.process_images(self.root)))
                     if waits:
                         with self.assertRaisesRegex(u.Refusal, "process_running"):
@@ -2140,6 +2339,12 @@ time.sleep(60)"""
         resolve.assert_called_once_with("/nowhere/bin/gemini")
         self.assertEqual(images, ["/usr/bin/node", "/nowhere/gemini.js"])
         self.assertEqual(args.tell(), 8192)
+
+    def test_node_loader_options_do_not_hide_the_script(self):
+        loader = str(self.root / "loader.mjs")
+        script = str(self.bin / "gemini")
+        for flag in ("--loader", "--experimental-loader"):
+            self.assertEqual(u.node_script([flag, loader, script]), [script], flag)
 
     def test_node_inline_code_and_arguments_are_not_script_paths(self):
         for flag in ("-e", "--eval", "-p", "--print", "-pe"):
@@ -2218,6 +2423,17 @@ time.sleep(60)"""
                 u.ensure_stopped(gemini, self.root)
             live.clear()
             u.ensure_stopped(gemini, self.root)
+
+    def test_process_scan_checks_each_executable_for_node_once(self):
+        rows = "".join(f"{pid} /usr/bin/python3\n" for pid in range(100, 130)).encode()
+        rows += b"200 /usr/bin/node\n201 /usr/bin/node\n"
+        with (
+            patch.object(u, "command", side_effect=[rows, b"node -e 1\nnode -e 2\n"]) as ps,
+            patch.object(os.path, "basename", wraps=os.path.basename) as basename,
+        ):
+            u.process_images(self.root)
+        self.assertEqual(basename.call_count, 2)
+        self.assertEqual(ps.call_args.args[0][-2:], ["-p", "200,201"])
 
     def test_a_mac_is_asked_what_only_its_node_programs_run(self):
         said = {

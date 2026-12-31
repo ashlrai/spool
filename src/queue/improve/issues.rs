@@ -2,12 +2,13 @@
 //! as it was when the label was set. Anybody can have written that text, so it
 //! tells a worker what is wanted and decides nothing else.
 use super::{
-    Change, Flight, Idea, Progress, Round, State, Status, line,
+    Change, Flight, Idea, NO_ANSWER, Progress, Round, State, Status, line,
     offer::{self, DAY},
     ship::Hub,
     solo,
 };
 use crate::{
+    accounts::Whose,
     show,
     spec::{Map, digest, read},
     store::{Record, now},
@@ -29,7 +30,7 @@ const RETRY: Duration = Duration::from_secs(30);
 /// The words of a request end at 64 KB, and quoting can double a text.
 const LONGEST: usize = 16 << 10;
 /// What GitHub calls those who work on the project.
-const RIGHTS: [&str; 3] = ["OWNER", "MEMBER", "COLLABORATOR"];
+pub(crate) const RIGHTS: [&str; 3] = ["OWNER", "MEMBER", "COLLABORATOR"];
 /// A worker is given the areas, and fills in the one an issue belongs to.
 pub const AREAS: &str = "areas.json";
 const AREA: &str = "area.json";
@@ -37,6 +38,7 @@ const NONE: &str = "none";
 const TAKES: &str = "taking this";
 /// The title of the issue GitHub opens while `main` is red.
 const REPAIR: &str = "Repair main";
+const WORKS: &str = "It is being worked on.";
 const FAILED: &str =
     "`gh` could not list the issues of this project. See what `gh auth status` says.";
 const ODD: &str = "`gh` answered with something else than issues.";
@@ -88,9 +90,15 @@ struct Issue {
     sorting: Option<String>,
     #[serde(default)]
     sorted: BTreeMap<String, String>,
+    /// Whether one job already ended without a usable answer to that.
+    #[serde(default, skip_serializing_if = "crate::spec::is_false")]
+    unsure: bool,
     /// The job of its change, and how far that got.
     change: Option<String>,
     state: Option<State>,
+    /// Whether one job for it already ended without a usable answer.
+    #[serde(default, skip_serializing_if = "crate::spec::is_false")]
+    unheard: bool,
     /// When somebody was first seen to take it, and who. Zero is the loop itself.
     #[serde(default)]
     taken: Option<(u64, Option<String>)>,
@@ -374,7 +382,8 @@ pub fn seen(text: &str) -> String {
 
 /// GitHub closes every issue that a merged text says it fixes. A worker does
 /// not decide that, so the numbers in its words lose their link. Nor does it
-/// call a person or a bot in the operator's name, so an `@` loses its own.
+/// call a person or a bot in the operator's name, so an `@` loses its own. And
+/// all of this can be read by everybody, so the paths of this computer go too.
 pub fn unlinked(text: &str) -> String {
     let mut out = String::new();
     for c in text.chars() {
@@ -396,13 +405,17 @@ pub fn unlinked(text: &str) -> String {
         }
         out.push(c);
     }
-    out
+    crate::still::plain(&out)
 }
 
 /// Ask GitHub, as the operator. `-f` takes a value as it is, whatever it starts
 /// with, and `gh` puts the names of this project in the braces.
 fn ask(dir: &Path, label: &str) -> Result<BTreeMap<u64, Found>> {
-    let raw = asked(dir, ["-F", "owner={owner}", "-F", "name={repo}"], label)?;
+    let raw = asked(
+        dir.into(),
+        ["-F", "owner={owner}", "-F", "name={repo}"],
+        label,
+    )?;
     listed(&raw, label).context(ODD)
 }
 
@@ -442,18 +455,19 @@ fn available(found: &Found, tracked: Option<&Issue>) -> bool {
 
 /// The issues of any project that somebody can begin with now. Repair main
 /// comes first, then the oldest.
-pub fn ready(dir: &Path, project: &str, label: &str) -> Result<Vec<u64>> {
-    Ok(ready_issues(dir, project, label)?
+pub fn ready(project: &str, label: &str) -> Result<Vec<u64>> {
+    Ok(ready_issues(project, label)?
         .into_iter()
         .map(|(number, _)| number)
         .collect())
 }
 
 /// The same issues, each with the text that names its files.
-pub fn ready_issues(dir: &Path, project: &str, label: &str) -> Result<Vec<(u64, String)>> {
+pub fn ready_issues(project: &str, label: &str) -> Result<Vec<(u64, String)>> {
     let (owner, name) = project.split_once('/').context("project")?;
     let (owner, name) = (format!("owner={owner}"), format!("name={name}"));
-    let raw = asked(dir, ["-f", &owner, "-f", &name], label)?;
+    let whose = Whose::Project(project);
+    let raw = asked(whose, ["-f", &owner, "-f", &name], label)?;
     let mut found = listed(&raw, label).context(ODD)?;
     found.retain(|_, f| available(f, None));
     // Not every agent may comment. A branch says the same.
@@ -475,14 +489,14 @@ pub fn ready_issues(dir: &Path, project: &str, label: &str) -> Result<Vec<(u64, 
         .collect())
 }
 
-fn asked(dir: &Path, project: [&str; 4], label: &str) -> Result<Vec<u8>> {
+fn asked(whose: Whose, project: [&str; 4], label: &str) -> Result<Vec<u8>> {
     let (with, query) = (format!("label={label}"), format!("query={QUERY}"));
     let argv = [
         &["gh", "api", "graphql", "--paginate"][..],
         &project,
         &["-f", &with, "-f", &query],
     ];
-    let out = Hub::gh(dir, &argv.concat(), FAILED)?;
+    let out = Hub::gh(whose, &argv.concat(), FAILED)?;
     ensure!(out.success, FAILED);
     Ok(out.stdout)
 }
@@ -534,11 +548,27 @@ fn withdraw(p: &mut Round, watch: &Watch) -> Result<()> {
     if let Some(ship) = &p.program.ship
         && p.progress.log.iter().any(landed)
     {
-        let there = Hub::new(ship, &p.tree, &p.dir).there();
-        let here = p.tree.text(&["rev-list", &format!("{there}..HEAD")])?;
-        let here: Vec<_> = here.lines().collect();
-        for change in p.progress.log.iter_mut().filter(|c| landed(c)) {
-            if change.commit.as_deref().is_some_and(|c| here.contains(&c)) {
+        let hub = Hub::new(ship, &p.tree, &p.dir);
+        let out = || {
+            p.tree
+                .text(&["rev-list", &format!("{}..HEAD", hub.there())])
+        };
+        let waits = |out: &str, c: &Change| {
+            let commit = c.commit.as_deref();
+            commit.is_some_and(|commit| out.lines().any(|line| line == commit))
+        };
+        let mut here = out()?;
+        let log = &mut p.progress.log;
+        if log.iter().any(|c| landed(c) && waits(&here, c)) {
+            // The merge of the change itself can have closed it, and that may be news here. If
+            // GitHub does not say now, the next look asks again.
+            here = match hub.fetch_target() {
+                Ok(()) => out()?,
+                Err(_) => String::new(),
+            };
+        }
+        for change in log.iter_mut().filter(|c| landed(c)) {
+            if waits(&here, change) {
                 change.issue = None;
             }
         }
@@ -597,6 +627,9 @@ pub fn line_up(p: &mut Round, watch: &mut Watch) -> Result<Option<u64>> {
         ..
     } = &mut p.progress;
     for track in areas.values_mut() {
+        for idea in track.ideas.iter_mut().filter(|i| i.broke) {
+            idea.issue = None;
+        }
         track.ideas.retain(|i| i.issue.is_none());
     }
     // Any worker may get it, quoted twice and with the files. A job that fits
@@ -633,7 +666,22 @@ pub fn line_up(p: &mut Round, watch: &mut Watch) -> Result<Option<u64>> {
             let taking = found.taking.as_ref();
             issue.taken = taking.map(|t| (now(), t.by.clone()));
         }
+        // What the loop tried by itself is no answer to the issue, unless it landed.
+        let vain = |c: &Change| {
+            c.broke && !c.state.open() && !matches!(c.state, State::Landed | State::Overtaken)
+        };
+        let of = |c: &&Change| Some(&c.job) == issue.change.as_ref();
+        let tried = log.iter().find(of);
+        // One job that brought no answer at all says nothing against it either.
+        let unheard = |c: &Change| !c.state.open() && c.why.as_deref() == Some(NO_ANSWER);
+        if tried.is_some_and(vain)
+            || tried.is_some_and(unheard) && !std::mem::replace(&mut issue.unheard, true)
+        {
+            (issue.change, issue.state) = (None, None);
+        }
+        let mut said = None;
         if let Some(change) = log.iter().find(|c| Some(&c.job) == issue.change.as_ref()) {
+            said = change.said.as_deref();
             issue.state = Some(match log.iter().any(|c| c.takes_back(&change.job)) {
                 true => State::Nothing,
                 false => change.state,
@@ -648,7 +696,12 @@ pub fn line_up(p: &mut Round, watch: &mut Watch) -> Result<Option<u64>> {
         ) {
             (Some(doubt), ..) => doubt.into(),
             (_, Some(State::Landed), _) => "Landed on the branch.".into(),
-            (_, Some(state), _) if state.open() => "It is being worked on.".into(),
+            (_, Some(state), _) if state.open() => WORKS.into(),
+            // Only a person closes it. What an agent says is no proof.
+            (_, Some(State::Nothing), _) if said.is_some() => format!(
+                "An agent changed nothing for it: {} Close it if it is done, or edit it and set the label again.",
+                json!(said)
+            ),
             // Others were faster. That says nothing against the issue.
             (_, Some(state), _) if state != State::Overtaken => {
                 "No change for it landed. Edit it, then set the label again.".into()
@@ -666,12 +719,27 @@ pub fn line_up(p: &mut Round, watch: &mut Watch) -> Result<Option<u64>> {
                 unsorted.get_or_insert(number);
                 SORTS.into()
             }
+            // Then nobody said that it fits nowhere.
+            (.., Some(area)) if area.is_empty() => {
+                "No agent could say which area it fits. Add a label that names one.".into()
+            }
             (.., Some(area)) if p.program.area(area).is_none() => {
                 "It fits no area. Add a label that names one.".into()
             }
             (.., Some(area)) => {
-                let ideas = &mut areas.entry(area.clone()).or_default().ideas;
+                let track = areas.entry(area.clone()).or_default();
                 let repair = found.title == REPAIR;
+                // The loop saw it first and is at work on it.
+                let mends = |c: &&mut Change| {
+                    c.broke && c.area == *area && c.state.open() && c.issue.is_none()
+                };
+                if repair && let Some(change) = log.iter_mut().find(mends) {
+                    change.issue = Some(number);
+                    issue.change = Some(change.job.clone());
+                    issue.state = Some(change.state);
+                    issue.status = Some(WORKS.into());
+                    continue;
+                }
                 let idea = Idea {
                     text: found.text.clone(),
                     issue: Some(number),
@@ -679,9 +747,10 @@ pub fn line_up(p: &mut Round, watch: &mut Watch) -> Result<Option<u64>> {
                     urgent: repair,
                     ..Idea::default()
                 };
+                let ideas = &mut track.ideas;
                 if repair {
                     // Before every other issue and every idea of the loop.
-                    ideas.insert(0, idea);
+                    track.mend(idea);
                 } else {
                     let suggested = ideas.iter().position(|i| i.judge && !i.urgent);
                     ideas.insert(suggested.unwrap_or(ideas.len()), idea);
@@ -749,8 +818,8 @@ fn spoken(run: Record) -> bool {
         .any(|e| KINDS.iter().any(|kind| e["event"] == *kind))
 }
 
-/// Take in its answer. A job that gave none is not repeated either. One whose call broke
-/// off goes on by itself.
+/// Take in its answer. A job that gave none that counts is repeated once. One whose call
+/// broke off goes on by itself.
 fn hear(p: &mut Round) -> Result<bool> {
     let mut issues = p.progress.tracker.issues.iter();
     let out = issues.find_map(|(n, i)| Some((*n, i.sorting.clone()?)));
@@ -778,8 +847,9 @@ fn hear(p: &mut Round) -> Result<bool> {
     };
     let issue = p.progress.tracker.issues.entry(number).or_default();
     issue.sorting = None;
-    if !unseen {
-        let area = area.unwrap_or_else(|| NONE.into());
+    let again = !unseen && area.is_none() && !std::mem::replace(&mut issue.unsure, true);
+    if !unseen && !again {
+        let area = area.unwrap_or_default();
         issue.sorted.insert(issue.text.clone(), area);
     }
     Ok(true)

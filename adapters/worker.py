@@ -135,6 +135,15 @@ class ProposalRejected(Ended):
     code, status = 66, "proposal_rejected"
 
 
+class Unfinished(Refusal):
+    """The agent ended before its last words were complete, and perhaps after all its work.
+    `stage` says why, where that makes the call a used attempt."""
+
+    def __init__(self, reason, stage=None, said="", tokens=None):
+        super().__init__(reason)
+        self.stage, self.said, self.tokens = stage, said, tokens
+
+
 class DispatchDeclined(Ended, Refusal):
     """The included Devin writer stopped before invoking --print."""
 
@@ -281,7 +290,7 @@ def command_step(text, room, nested=False):
 
 def grok_piece(event):
     """A part of what Grok says. All of it follows once more as one message."""
-    return event["type"] == "assistant" and "timestamp_ms" in event and "model_call_id" not in event
+    return event.get("type") == "assistant" and "timestamp_ms" in event and "model_call_id" not in event
 
 
 # What the makers call the same count, and which of these are a part of the input.
@@ -391,7 +400,8 @@ class Steps:
                 row = {k: v for k, v in row.items() if k not in ("output", "thinking")}
             self.record(message.get("id"), row)
         elif change.get("usage"):
-            self.record(change.get("step_index", len(self.spent)), counts(change["usage"], model=change.get("model")))
+            index = change.get("step_index")
+            self.record(index if index is not None else object(), counts(change["usage"], model=change.get("model")))
 
     def add_usage(self, row):
         sums = self.sums.setdefault((row.get("model"), row.get("fast")), {})
@@ -583,6 +593,8 @@ class Steps:
                 if self.on:  # Windows has no pread, so only the end tells what was used.
                     output.seek(0)
                     for line in output:
+                        if b"{" not in line:
+                            continue
                         with suppress(Exception):
                             self.spend(json.loads(line))
             return
@@ -601,6 +613,8 @@ class Steps:
                             if line.startswith(b"Model: "):  # Aider prints no events.
                                 named = re.match(r"Model: (\S+) with ", line.decode())
                                 self.tell(model=named and named[1])
+                                continue
+                            if b"{" not in line:  # Even with a byte order mark, an event needs an opening brace.
                                 continue
                             for event in common(json.loads(line)):
                                 self.feed(event)
@@ -713,11 +727,18 @@ def expand_replacements(request, operations):
     return edits
 
 
-def proposal(request, content, tokens, *, replace=False):
+def bare(text):
+    """An answer without the lines of three backticks around it and without what is said
+    beside them. With more than one block nobody can tell which of them it is."""
+    parts = re.split(r"(?m)^[ \t]*```[\w-]*[ \t]*$", text)
+    return parts[1] if len(parts) == 3 else text
+
+
+def proposal(request, content, tokens, *, replace=False, hands=False):
     require(isinstance(content, str) and len(content.encode(errors="replace")) <= LIMIT, "invalid model reply")
     require(tokens is None or type(tokens) is int and 0 <= tokens < 2**64, "invalid token usage")
     try:
-        result = decode(content)
+        result = decode(bare(content))
     except ValueError:
         raise Refusal("the answer is not JSON") from None
     field = "replacements" if replace and request["role"] == "writer" else "edits"
@@ -735,7 +756,8 @@ def proposal(request, content, tokens, *, replace=False):
         result["edits"] = expand_replacements(request, changes) if changes or not question else {}
     edits = result["edits"]
     require(string_map(edits))
-    require(not edits if request["role"] == "reader" else edits or question)
+    # Whoever worked in the files and left them all as they are says why, and Spool keeps that.
+    require(not edits if request["role"] == "reader" else edits or question or hands)
     require(edits.keys() <= set(request["writable"]), "edit outside writable set")
     if tokens is not None:
         result["tokens"] = tokens
@@ -860,6 +882,32 @@ def spending_limit(said):
                      r"on (\d{4}-\d\d-\d\d) at (\d\d:\d\d) UTC", said)
     with suppress(ValueError):
         return until and calendar.timegm(time.strptime(" ".join(until.groups()), "%Y-%m-%d %H:%M"))
+
+
+def hear_limit(event):
+    """Raise QuotaPaused if a tool says in an error of its own that its plan is used up or
+    that no money is left. No model can write such an event."""
+    error = event.get("error")
+    error = error if isinstance(error, dict) else {}
+    data = error.get("data")
+    said = event.get("message") or error.get("message")
+    said = said if isinstance(said, str) else ""
+    full = r"You['\u2019]ve (?:hit|reached|used|run out of)\b.*\b(?:usage|credits|quota|(?:rate|hourly|daily|weekly|monthly) limit)\b"
+    if isinstance(data, dict) and data.get("statusCode") in (402, 429) or re.match(full + r"|Quota exceeded\b", said):
+        raise QuotaPaused(try_again(said), "usage limit for " in said)
+
+
+def try_again(said):
+    """When Codex says that its limit starts over. It names the time of this computer,
+    and the day only if that is another one."""
+    found = re.search(r"try again at (?:([A-Z][a-z]{2} \d{1,2})(?:st|nd|rd|th), (\d{4}) )?(\d{1,2}:\d\d [AP]M)", said)
+    if not found:
+        return None
+    day, year, clock = found.groups()
+    day = f"{day} {year}" if day else time.strftime("%b %d %Y")
+    with suppress(ValueError, OverflowError):
+        until = int(time.mktime(time.strptime(f"{day} {clock}", "%b %d %Y %I:%M %p"))) + 60
+        return until if until > time.time() else None
 
 
 def answers(port):
@@ -1008,7 +1056,8 @@ def api_request(args, task, role):
         response = conn.getresponse()
         # For HTTP workers, require a status from a fixed HTTPS provider.
         # A CLI exit, a loopback server or model text cannot attest to this.
-        if provider in HTTPS and response.status == 429:
+        # OpenRouter is paid in advance and says with 402 that nothing is left.
+        if provider in HTTPS and response.status == 429 or provider == "openrouter" and response.status == 402:
             wait = response.headers.get("retry-after", "")
             raise QuotaPaused(int(time.time()) + int(wait) + 1 if wait.isdecimal() else None)
         if provider in HTTPS and response.status == 401:
@@ -1227,6 +1276,25 @@ def shows_only(event):
     return isinstance(kind, str) and kind not in ("assistant", "user", "result", "rate_limit_event")
 
 
+def cut_short(event, error):
+    """Why the last answer of Claude Code is not whole, if its model did not want to go on
+    or came to the limit of its length. `error` is the word for it in its last message."""
+    if event.get("stop_reason") == "refusal":
+        return "refused"
+    return "reply_size" if error == "max_output_tokens" or event.get("stop_reason") == "max_tokens" else None
+
+
+def rejoined(parts, last):
+    """Claude Code asks its model by itself to go on where an answer was cut off. What it calls
+    its result is then only the rest, unless the model began again."""
+    if len(parts) > 1:
+        with suppress(ValueError, TypeError):
+            json.loads(bare(last))
+            return last
+        return "".join(parts)
+    return last
+
+
 def claude_result(text, code, *, reading=None, expected_model=None):
     """Validate one complete Claude Code stream. Never search generated text for errors."""
     reading = reading or Reading()
@@ -1240,12 +1308,16 @@ def claude_result(text, code, *, reading=None, expected_model=None):
     ]
     reading.stage = "event_shape"
     require(all(isinstance(line, dict) for line in lines))
-    events = [line for line in lines if not shows_only(line)]
+    # Before the first event nothing was asked yet, and a status says only that it is now.
+    events, shown = [], False
+    for line in lines:
+        if not shows_only(line):
+            events.append(line)
+        elif events and line.get("subtype") != "status":
+            shown = True
     reading.stage = "stream_decode"
     require(2 <= len(events) <= 256)
     init, result = events[0], events[-1]
-    # Before the first event nothing was asked yet, and a status says only that it is now.
-    shown = [line for line in lines[lines.index(init):] if shows_only(line) and line.get("subtype") != "status"]
     reading.stage = "session"
     session = init["session_id"]
     require(
@@ -1257,7 +1329,10 @@ def claude_result(text, code, *, reading=None, expected_model=None):
     require_claude_builtins(init.get("plugins") or [])
     reading.stage = "terminal"
     require(result["type"] == "result" and result["subtype"] == "success")
-    require(type(result["num_turns"]) is int and result["num_turns"] in (0, 1))
+    # It asks its model again by itself, after an answer that is empty, was cut off or was
+    # refused, and shows the words for that as a user's. Nobody else says anything here.
+    again = sum(event.get("type") == "user" and event.get("isSynthetic") is True for event in events)
+    require(type(result["num_turns"]) is int and result["num_turns"] in (0, 1, 1 + again))
     # What is null or missing did not happen. That counts for all details beside the text.
     others = ("permission_denials", "deferred_tool_use", "queued_turn_count", "earlier_results")
     require(not any(map(result.get, others)))
@@ -1267,6 +1342,8 @@ def claude_result(text, code, *, reading=None, expected_model=None):
 
     assistants = []
     texts = []
+    parts = []
+    began = False
     retries = []
     status = None
     for event in events[1:-1]:
@@ -1284,8 +1361,16 @@ def claude_result(text, code, *, reading=None, expected_model=None):
             reading.stage = "event_retry"
             # A retry is not a terminal refusal. Earlier ambiguous failures
             # also preclude a pause, even if a later request hit a limit.
-            require(not assistants)
+            require(not began)
             retries.append((event["error"], event["error_status"]))
+        elif kind == "user" and event.get("isSynthetic") is True:
+            reading.stage = "event_parent"
+            require(event.get("parent_tool_use_id") is None and event.get("agent_id") is None)
+            reading.stage = "event_block_kind"
+            require(all(b["type"] == "text" for b in event["message"]["content"]))
+            if not event.get("refused_message_id"):  # Nobody wants that part.
+                parts.append("".join(texts))
+            texts, began = [], False
         else:
             reading.stage = "event_kind"
             require(kind == "assistant")
@@ -1303,18 +1388,23 @@ def claude_result(text, code, *, reading=None, expected_model=None):
             reading.stage = "event_block_payload"
             texts.extend(b["text"] for b in blocks if b["type"] == "text")
             assistants.append(event)
+            began = True
 
     reading.stage = "terminal"
     # SDKResultMessage keeps subtype=success even for a terminal API error.
     # https://code.claude.com/docs/en/agent-sdk/typescript#sdkresultmessage
     if result["is_error"] is True:
-        _, until, model = claude_error(events)
+        error, until, model = claude_error(events)
+        cut = cut_short(result, error)
+        if cut:
+            raise ProposalRejected(cut)
         # The model may have begun, or something new happened. Only a refusal without that is a pause.
         require(not shown)
         require(code == 1 and status in (None, "rejected"))
         require(
             all(
-                error == "rate_limit" and type(http) is int and http == 429
+                # A server that is overloaded has not begun either.
+                type(http) is int and (error, http) in (("rate_limit", 429), ("overloaded", 529))
                 for error, http in retries
             )
         )
@@ -1336,7 +1426,7 @@ def claude_result(text, code, *, reading=None, expected_model=None):
         raise QuotaPaused(limit or until, model and limit is None)
 
     require(code == 0 and result["is_error"] is False)
-    require(result["num_turns"] == 1)
+    require(result["num_turns"] == 1 + again)
     ended_early(result["stop_reason"])
     require(result["stop_reason"] == "end_turn")
     require((result.get("terminal_reason") or "completed") == "completed")
@@ -1367,7 +1457,7 @@ def claude_result(text, code, *, reading=None, expected_model=None):
         require(not any(((part.get("usage") or {}).get("server_tool_use") or {}).values()))
     for used in (result.get("modelUsage") or {}).values():
         require(not (used or {}).get("webSearchRequests"))
-    return result["result"], total(at_the_end(result))
+    return rejoined([*parts, "".join(texts)], result["result"]), total(at_the_end(result))
 
 
 # A line with any other name is for a display that a new version added.
@@ -1435,12 +1525,12 @@ def agy_result(stream, session, *, strict=False, steps=None):
         step = item.get("step_update")
         require(item.get("event") == "step_update" and isinstance(step, dict))
         require(step.get("conversation_id") == session and step.get("state") in ("ACTIVE", "DONE"))
-        require(step.get("step_type") in ("user_input", "agent_response", "checkpoint"))
-        require(not any(k in step for k in ("tool_name", "tool_info", "subagent_info", "error")))
-        if step["step_type"] == "user_input" and step["state"] == "DONE":
+        # New versions add kinds, such as one for its thoughts. What it did shows in these.
+        require("tool" not in str(step.get("step_type")) and not any(k in step for k in ("tool_name", "tool_info", "subagent_info", "error")))
+        if step.get("step_type") == "user_input" and step["state"] == "DONE":
             require(not received and not complete)
             received = True
-        if step["step_type"] == "agent_response" and step["state"] == "DONE":
+        if step.get("step_type") == "agent_response" and step["state"] == "DONE":
             require(received)
             complete = True
     else:
@@ -1765,6 +1855,10 @@ def common(event):
     def used(key, model=None, **usage):
         return {"type": "assistant", "message": {"id": key, "model": model, "stop_reason": "end", "content": [], "usage": usage}}
 
+    def table(value):
+        """What it says of its tokens. One that it leaves out must not cost the answer."""
+        return value if isinstance(value, dict) else {}
+
     def ended(well, error=None):
         return {"type": "turn.completed" if well else "turn.failed", "error": error}
 
@@ -1773,7 +1867,7 @@ def common(event):
         item, done = told.get("item") or {}, method == "item/completed"
         if item.get("kind") == "toolCall" and method == "item/started":
             given = None
-            with suppress(ValueError, KeyError):  # The model wrote it, so it can be broken.
+            with suppress(ValueError, KeyError, TypeError):  # The model wrote it, so it can be broken.
                 given = json.loads(item["args"])
             yield called(item["itemId"], item["tool"], given)
         elif item.get("kind") == "toolCall" and done:
@@ -1781,16 +1875,18 @@ def common(event):
         elif item.get("kind") in ("agentMessage", "reasoning") and done:
             yield said(type="text" if item["kind"] == "agentMessage" else "thinking", text=item.get("text", ""))
         elif method == "session/tokenUsage":
-            now = told["usage"]
-            yield used(told["viewCursor"], told["modelId"], input_tokens=told["promptTokens"], cached_input_tokens=now["cachedTokens"],
-                       output_tokens=now["outputTokens"], thinking_tokens=now["reasoningTokens"])
+            now = table(told.get("usage"))
+            yield used(told.get("viewCursor"), told.get("modelId"), input_tokens=told.get("promptTokens"),
+                       cached_input_tokens=now.get("cachedTokens"), output_tokens=now.get("outputTokens"),
+                       thinking_tokens=now.get("reasoningTokens"))
         elif method == "turn/completed":
             yield ended(told["terminal"] == "completed", told.get("error"))
     elif kind == "message_end" and event["message"]["role"] == "assistant":
-        message, now = event["message"], event["message"]["usage"]
+        message, now = event["message"], event["message"].get("usage")
         yield said(model=message.get("model"), type="text", text="".join(b["text"] for b in message["content"] if b["type"] == "text"))
-        yield used(message["timestamp"], message.get("model"), input_tokens=now["input"], cache_read_input_tokens=now["cacheRead"],
-                   cache_creation_input_tokens=now["cacheWrite"], output_tokens=now["output"], thinking_tokens=now.get("reasoning"))
+        if isinstance(now, dict):
+            yield used(message.get("timestamp"), message.get("model"), input_tokens=now.get("input"), cache_read_input_tokens=now.get("cacheRead"),
+                       cache_creation_input_tokens=now.get("cacheWrite"), output_tokens=now.get("output"), thinking_tokens=now.get("reasoning"))
         yield ended(message["stopReason"] == "stop")
     elif kind == "tool_execution_start":
         yield called(event["toolCallId"], event["toolName"], event["args"])
@@ -1802,16 +1898,19 @@ def common(event):
         yield called(part["id"], part["tool"], part["state"].get("input"))
         yield back(part["id"], part["state"]["status"] == "error")
     elif kind == "step_finish" and part:
-        now = part["tokens"]  # Its output leaves the thinking out.
-        yield used(part["id"], input_tokens=now["input"], cache_read_input_tokens=now["cache"]["read"],
-                   cache_creation_input_tokens=now["cache"]["write"], output_tokens=now["output"] + now["reasoning"], thinking_tokens=now["reasoning"])
+        now = table(part.get("tokens"))
+        cache, output, thinking = table(now.get("cache")), now.get("output"), now.get("reasoning")
+        if type(output) is type(thinking) is int:  # Its output leaves the thinking out.
+            output += thinking
+        yield used(part.get("id"), input_tokens=now.get("input"), cache_read_input_tokens=cache.get("read"),
+                   cache_creation_input_tokens=cache.get("write"), output_tokens=output, thinking_tokens=thinking)
         yield ended(part["reason"] == "stop")
     else:
         yield event
 
 
 def looks_like_json(line):
-    return line.lstrip().startswith(b"{")
+    return line.removeprefix(b"\xef\xbb\xbf").lstrip().startswith(b"{")
 
 
 def speaks_in_events(output):
@@ -1854,21 +1953,33 @@ def messages_reply(output):
     return None
 
 
-def stream_reply(provider, output, reading=None):
+def all_said(turns):
+    """What Claude Code said in each of its turns. It takes one more by itself when a command
+    that it left in the background ends. A question to the operator comes last, so that it is one."""
+    turns = dict.fromkeys(turn.strip() for turn in turns if turn and turn.strip())
+    return "\n\n".join(sorted(turns, key=lambda turn: bool(asked(turn)[1])))
+
+
+def stream_reply(provider, output, reading=None, code=0):
     """The last thing the agent said and the tokens it used, from an event
-    stream. None when the CLI printed only text."""
+    stream. None when the CLI printed only text. `code` is how it ended, or None if
+    Spool ended it, which can cut its last line off."""
     said = messages_reply(output)
     if said is not None:
+        require(not code, "the agent failed")
         return said, None
-    finished, wrong, steps = False, {}, Steps()
+    finished, wrong, steps, claude = False, {}, Steps(), provider in ("claude", "glm")
+    turns, parts, last, failed = [], [""], {}, False
     if not speaks_in_events(output):
         return None
     for line in output:
         if not looks_like_json(line):  # A notice of the tool, or of what it runs in.
             continue
+        if code is None and not line.endswith(b"\n"):
+            break
         if reading is not None:
             reading.stage = "stream_decode"
-        value = decode(line.decode())
+        value = decode(line)
         if reading is not None:
             reading.stage = "event_shape"
         for event in common(value):
@@ -1878,28 +1989,49 @@ def stream_reply(provider, output, reading=None):
             if grok_piece(event):
                 continue
             if kind == "assistant" and event.get("parent_tool_use_id") is None:
-                said = "".join(b["text"] for b in event["message"]["content"] if b["type"] == "text") or said
+                if event.get("error"):  # These words are not from its model.
+                    continue
+                text = "".join(b["text"] for b in event["message"]["content"] if b["type"] == "text")
+                parts[-1] += text
+                said = text or said
+            elif kind == "user" and event.get("parent_tool_use_id") is None:
+                asks = event.get("isSynthetic") is True
+                parts = [*(parts[:-1] if event.get("refused_message_id") else parts), ""] if asks else [""]
             elif kind == "item.completed" and event["item"]["type"] == "agent_message":
                 said = event["item"]["text"]
             elif kind == "result":
                 finished = event["subtype"] == "success" and event["is_error"] is False
-                if finished:
+                if finished and (claude or not said):
                     # Grok repeats everything it said on the way here.
-                    said = event["result"] if provider == "claude" else said or event.get("result")
+                    said = rejoined(parts, event.get("result"))
+                if finished and claude:
+                    turns.append(said)
+                failed, last, parts = failed or not finished, event, [""]
+            elif kind == "error":
+                # OpenCode can go on by itself after one, but still ends as if it had failed.
+                failed, wrong = True, event
             elif kind in ("turn.completed", "turn.failed"):
-                finished, wrong = kind == "turn.completed", event.get("error") or {}
+                finished = kind == "turn.completed"
+                wrong = event["error"] if isinstance(event.get("error"), dict) else wrong
     if reading is not None:
         reading.stage = "terminal"
+    if turns:  # What came of its first answer cannot take that back.
+        finished, said = True, all_said(turns)
     if not finished:
         if wrong.get("kind") == "authRequired":
             raise SignedOut("the agent is not signed in")
         if wrong.get("quota"):
             raise QuotaPaused((wrong["quota"].get("resetsAtMs") or 0) // 1000 or None)
+        hear_limit(wrong)
         output.seek(0)
-        error, until, model = claude_error(decode(line.decode()) for line in output if looks_like_json(line))
+        error, until, model = claude_error(decode(line) for line in output if looks_like_json(line))
         if error == "rate_limit":
             raise QuotaPaused(until, model)
+        cut = cut_short(last, error)
+        if cut:
+            raise Unfinished("the last answer was cut off or refused", cut, said or "", total(steps.used()))
     require(finished and len((said or "").encode(errors="replace")) <= LIMIT, "the agent did not finish")
+    require(not code or failed, "the agent failed")
     return said or "", total(steps.used())
 
 
@@ -1971,13 +2103,11 @@ def claude_settings(args, room, env):
     if env.get("CLAUDE_CODE_EFFORT_LEVEL") in ("auto", "unset"):
         return {}
     level = effort_word(env.get("CLAUDE_CODE_EFFORT_LEVEL"))
-    files = []
-    if args.project:
-        files += [(room / ".claude" / "settings.local.json", False), (room / ".claude" / "settings.json", False)]
+    project = [(room / ".claude", False)] if args.project else []
     home = Path(env.get("CLAUDE_CONFIG_DIR") or Path(env["HOME"], ".claude"))
-    files += [(home / "settings.local.json", True), (home / "settings.json", True)]
-    for path, user_file in files:
-        level = level or claude_file_effort(read_json(path), args.model, user_file)
+    for folder, user_file in (*project, (home, True)):
+        for name in ("settings.local.json", "settings.json"):
+            level = level or claude_file_effort(read_json(folder / name), args.model, user_file)
     return {"effort": level} if level else {}
 
 
@@ -2015,6 +2145,21 @@ def own_settings(args, room, env):
     return {}
 
 
+def to_its_end(args, argv, prompt, how):
+    """How an agent ended, or None if its time was up. It can wait for a server that it left
+    running, so this comes a moment before the alarm, while there is time to read its answer."""
+    left = signal.getitimer(signal.ITIMER_REAL)[0] or args.timeout
+    with subprocess.Popen(argv, stdin=subprocess.PIPE, **how) as agent:
+        try:
+            agent.communicate(prompt, timeout=max(0.1, left - min(3, args.timeout / 10)))
+            return agent.returncode
+        except subprocess.TimeoutExpired:
+            end_children(args)
+            return None
+        finally:
+            agent.kill()
+
+
 def run_cli(args, argv, prompt, cwd, env, tmp, errors=subprocess.DEVNULL):
     with suppress(Exception):  # Only people read it. The call goes on without.
         args.steps.tell("settings", **own_settings(args, Path(cwd), env))
@@ -2029,38 +2174,43 @@ def run_cli(args, argv, prompt, cwd, env, tmp, errors=subprocess.DEVNULL):
         argv = [str(old), *argv[1:]] if os.access(old, os.X_OK) else argv
     # Stay in Spool's process group so the supervisor can terminate descendants.
     with tempfile.TemporaryFile(dir=tmp) as output:
+        how = dict(stdout=output, stderr=errors, cwd=cwd, env=env)
         with args.steps.follow(output, cwd):
-            completed = subprocess.run(
-                cli_argv(argv),
-                input=prompt,
-                stdout=output,
-                stderr=errors,
-                cwd=cwd,
-                env=env,
+            if args.project:
+                code = to_its_end(args, cli_argv(argv), prompt, how)
+            else:
                 # The alarm has to come first. It also ends what the agent started.
-                timeout=args.timeout if WINDOWS else 2 * args.timeout,
-                check=False,
-            )
+                wait = args.timeout if WINDOWS else 2 * args.timeout
+                code = subprocess.run(cli_argv(argv), input=prompt, timeout=wait, check=False, **how).returncode
         # A stream repeats the assistant reply in the final result.
         limit = 3 * LIMIT if args.quota_events else LIMIT
         output.seek(0)
         # These fixed Codex stages distinguish an ended CLI from a bad stream.
         # Its health/cooldown policy still treats them like an unexplained transport stop.
         reading = args.reading if args.provider == "codex" else None
-        reply = None if args.quota_events else stream_reply(args.provider, output, reading)
-        if not args.quota_events:
+        reply = None
+        if code is None:
+            # The time is up. If its answer is complete, only something that it left in the
+            # background still ran, and then all its work counts.
+            with suppress(Exception):
+                reply = stream_reply(args.provider, output, code=None)
+            if not reply:
+                deadline()
+        elif not args.quota_events:
+            reply = stream_reply(args.provider, output, reading, code)
             if reading is not None:
                 reading.stage = "terminal"
-            completed.check_returncode()
+            if not reply and code:
+                raise subprocess.CalledProcessError(code, argv[0])
         if reply:
-            return reply[0], completed.returncode, reply[1]
+            return reply[0], code, reply[1]
         output.seek(0)
         raw = output.read(limit + 1)
         args.reading.stage = "reply_size"
         require(len(raw) <= limit, "CLI output too large")
         args.reading.stage = "stream_decode"
         text = raw.decode()
-        return text, completed.returncode, None
+        return text, code, None
 
 
 # Setup gets a process group of its own, so that all it started can be ended. Its
@@ -2175,7 +2325,9 @@ def project_copy(args, request, room, agent_env):
         return os.fsdecode(done.stdout)  # On Linux a name can be any bytes.
 
     try:
-        commit = git(args.project, "rev-parse", "--verify", "--end-of-options", args.at + "^{commit}").strip()
+        revision = git(args.project, "rev-parse", "--show-prefix", "--verify", "--end-of-options", args.at + "^{commit}")
+        require(revision.startswith("\n"), "--project points to a subfolder. Use the root of the Git repository")
+        commit = revision.strip()
     except subprocess.CalledProcessError:
         raise Refusal("Git could not resolve --at to a commit in --project") from None
     source = ["."]
@@ -2228,7 +2380,7 @@ def project_copy(args, request, room, agent_env):
     return changed
 
 
-HANDS = """You are in a private copy of the project. Work the way you normally would: read what you need and run the project's own tools and tests. Nothing you do here reaches the original, and nothing outside this folder can be changed. Do not commit.
+HANDS = """You are in a private copy of the project. Work the way you normally would: read what you need and run the project's own tools and tests. Nothing you do here reaches the original, and nothing outside this folder can be changed. Do not commit. Before your last words, end what you started in the background, such as a server.
 """
 
 
@@ -2283,7 +2435,8 @@ def hands_command(args, room, env, prompt):
     if args.provider in ANY:
         return args.program, prompt.read_bytes()
     if args.provider == "claude":
-        sandbox = {"enabled": True, "autoAllowBashIfSandboxed": True, "allowUnsandboxedCommands": False}
+        # Where its sandbox cannot start, Claude Code would go on without one.
+        sandbox = {"enabled": True, "failIfUnavailable": True, "autoAllowBashIfSandboxed": True, "allowUnsandboxedCommands": False}
         told = {name: {"command": words[0], "args": words[1:], "alwaysLoad": True} for name, words in servers.items()}
         use = ["--mcp-config", json.dumps({"mcpServers": told}), "--allowedTools", ",".join("mcp__" + name for name in told)] if told else []
         deny = ["--disallowedTools", "Agent", "Task"] if args.no_subagents else []
@@ -2343,6 +2496,14 @@ def leaving_nothing(args, scratch):
         end_children(args, 3)
 
 
+# What a brief says when its end is missing, by the stage of Unfinished.
+CUT = {
+    "refused": "Its model did not finish these last words. Its maker's safeguards stopped it.",
+    "reply_size": "Its last words were cut off at the limit of their length.",
+    None: "It came to its own limit of steps before its last words.",
+}
+
+
 def hands_request(args, request, tmp):
     """Let the agent work in a copy of the project with its own tools, and turn
     what it left in the writable files into an ordinary proposal."""
@@ -2350,7 +2511,7 @@ def hands_request(args, request, tmp):
     scratch.mkdir()
     # What the operator's pool passed on, except SSH details and keys. A key
     # could turn a call on the plan into a paid one.
-    env = {k: v for k, v in os.environ.items() if not KEYS.search(k) and not k.startswith("SSH_") and k not in ("SSLKEYLOGFILE", "SPOOL_PROJECT")}
+    env = {k: v for k, v in os.environ.items() if not KEYS.search(k) and not k.upper().startswith("SSH_") and k not in ("SSLKEYLOGFILE", "SPOOL_PROJECT")}
     # With the last one, Spool knows an agent from a person.
     env.update(LC_ALL="en_US.UTF-8", TMPDIR=str(scratch), SPOOL_WORKER="1")
     if args.provider in ("claude", *ANY) and sys.platform == "darwin":
@@ -2359,11 +2520,14 @@ def hands_request(args, request, tmp):
         env["USER"] = pwd.getpwuid(os.geteuid()).pw_name
     if args.effort:  # Claude Code takes the variable before its own option.
         env.pop("CLAUDE_CODE_EFFORT_LEVEL", None)
-    changed = project_copy(args, request, room, env)
+    changed, cut = project_copy(args, request, room, env), None
     with leaving_nothing(args, scratch), desk(args, room, scratch, env) as apps:
         prompt.write_bytes(hands_prompt(request, args, apps))
         argv, given = hands_command(args, room, env, prompt)
-        text, _, tokens = run_cli(args, argv, given, room, env, tmp)
+        try:
+            text, _, tokens = run_cli(args, argv, given, room, env, tmp)
+        except Unfinished as end:
+            text, tokens, cut = end.said, end.tokens, end
     text = whole(text).strip()
     edits, writable = {}, request["writable"] if request["role"] == "writer" else ()
     for name in writable:
@@ -2379,15 +2543,25 @@ def hands_request(args, request, tmp):
         if after != request["files"][name]:
             edits[name] = after
     # The check judges its work. Only without any its words are all there is.
+    if cut and not edits:
+        raise cut
     require(text or edits, "the agent said nothing")
+    if cut:
+        text = f"{text}\n\n{CUT[cut.stage]}".strip()
     brief, question = asked(text or "The agent said nothing about its changes.")
-    if request["role"] == "writer" and not edits and not question:
-        raise EditRejected("nothing changed")
+    if request["role"] == "writer" and not edits and not question and not args.looked:
+        # It never opened a file, so these words are no answer to the task. Cursor says
+        # in this way that nobody is signed in, or that its plan is used up.
+        args.reading.stage = "no_answer"
+        raise Refusal("the agent did not begin with the task")
     # A reviewer should know when a change leans on a file that is not kept.
     others = [name for name in changed() if name not in edits]
+    if request["role"] == "writer" and others and not edits and not question:
+        raise EditRejected("only files that it may not write have changed")
     if others and edits:
         # An answer is cut at its end, so a long one makes room for these names and its question.
-        end = ("\n\nAlso changed, but not kept: " + ", ".join(others[:20])).encode()[:1024]
+        names = ", ".join(name if name.isprintable() else repr(name) for name in others[:20])
+        end = ("\n\nAlso changed, but not kept: " + names).encode()[:1024]
         left = BRIEF - len(end) - (min(len(question.encode()) + 2, BRIEF // 2) if question else 0)
         brief = (brief.encode()[:left] + end).decode(errors="ignore")
     brief = "\n\n".join(part for part in (brief, question) if part)
@@ -2465,14 +2639,16 @@ def run_any(args, task, room, env, tmp):
         done = False
         try:
             if speaks:
-                text, tokens = acp_reply(agent.stdin, lines(), task, room, scratch, steps=args.steps), None
+                text, args.looked = acp_reply(agent.stdin, lines(), task, room, scratch, steps=args.steps)
+                tokens = None
             else:
                 for _ in lines():
                     pass
                 output.seek(0)
-                text, tokens = stream_reply(args.provider, output) or (None, None)
-                require(agent.wait() == 0, "the agent failed")
+                code = agent.wait()
+                text, tokens = stream_reply(args.provider, output, code=code) or (None, None)
                 if text is None:  # Not events but text. Its answer comes last.
+                    require(code == 0, "the agent failed")
                     output.seek(max(0, output.seek(0, os.SEEK_END) - 3000))
                     text = output.read().decode(errors="ignore")
             done = True
@@ -2561,7 +2737,7 @@ def acp_reply(stdin, lines, task, room, scratch, *, steps=None):
         nonlocal said, before
         kind = change["sessionUpdate"]
         if kind == "agent_message_chunk":
-            said += change["content"].get("text", "")
+            said += (change.get("content") or {}).get("text") or ""
         elif kind == "tool_call":
             said, before = "", said or before
         if kind in ("tool_call", "tool_call_update"):
@@ -2579,7 +2755,11 @@ def acp_reply(stdin, lines, task, room, scratch, *, steps=None):
         while True:
             line = next(lines, b"")
             require(line.endswith(b"\n"), "the agent ended without an answer")
-            message = decode(line)
+            message = None
+            with suppress(ValueError):
+                message = decode(line)
+            if not isinstance(message, dict) or "jsonrpc" not in message:
+                continue  # A notice of the tool, or of what it runs in.
             method = message.get("method")
             if method == "session/update":
                 if steps and not steps.on:  # With a trace, follow() counts these already.
@@ -2594,6 +2774,8 @@ def acp_reply(stdin, lines, task, room, scratch, *, steps=None):
                 error = message.get("error")
                 if error and error["code"] == -32000:
                     raise SignedOut("the agent is not signed in")
+                if error and error["code"] == 429:  # As Gemini CLI says it.
+                    raise QuotaPaused
                 require(not error, "the agent reported an error")
                 return message["result"]
 
@@ -2602,8 +2784,11 @@ def acp_reply(stdin, lines, task, room, scratch, *, steps=None):
     require(about["protocolVersion"] == 1, "the agent speaks another version of the protocol")
     session = ask(1, "session/new", cwd=str(room), mcpServers=[])
     end = ask(2, "session/prompt", sessionId=session["sessionId"], prompt=[{"type": "text", "text": task}])
-    require(end["stopReason"] == "end_turn", "the agent did not finish")
-    return said if said.strip() else before
+    words, why = said if said.strip() else before, end["stopReason"]
+    if why in ("refusal", "max_tokens", "max_turn_requests"):
+        raise Unfinished("the agent did not finish", {"refusal": "refused", "max_tokens": "reply_size"}.get(why), words)
+    require(why == "end_turn", "the agent did not finish")
+    return words, bool(calls)
 
 
 class WorkerParser(argparse.ArgumentParser):
@@ -2668,7 +2853,7 @@ def options():
         "--project", type=Path, metavar="REPOSITORY",
         help="let Claude Code, Codex or Grok use its own tools in a private, sandboxed copy of this Git repository",
     )
-    parser.add_argument("--at", default="HEAD", metavar="COMMIT", help="with --project, the commit or branch to copy")
+    parser.add_argument("--at", metavar="COMMIT", help="with --project, the commit or branch to copy")
     parser.add_argument(
         "--no-subagents", action="store_true", help="with --project, disable built-in sub-agents in Claude Code, Codex or Grok"
     )
@@ -2762,6 +2947,10 @@ def options():
     require(args.provider not in ANY or args.project, "acp and command need --project")
     require(args.provider not in ANY or not args.model or "{model}" in program, "this agent takes its model from its own words after --")
     require(args.provider in ANY or not args.keep, "--keep needs acp or command")
+    if args.at is None:
+        args.at = "HEAD"
+    else:
+        require(args.project, "--at needs --project")
     if args.project:
         args.project = args.project.expanduser()
         require(args.provider in ("claude", "codex", "grok", *ANY) and not WINDOWS, "--project needs Claude Code, Codex, Grok, acp or command on macOS or Linux")
@@ -2828,6 +3017,7 @@ def options():
         args.max_tokens = 32768 if args.console else 4096
     args.program = filled(program, args.model, args.effort)
     args.steps, args.reading, args.models = Steps(), Reading(), {}
+    args.looked = True  # Whether the agent used any tool, where that is known.
     return args
 
 
@@ -2916,6 +3106,16 @@ def project_ready(args):
     return done.returncode == 0 and done.stdout.startswith(b"\n")
 
 
+def claude_sandbox():
+    """Whether the sandbox of Claude Code can start here. On Linux it needs two programs, and
+    some systems do not let the first of them start."""
+    if sys.platform != "linux":
+        return True
+    fence = shutil.which("bwrap") and shutil.which("socat") and ["bwrap", "--ro-bind", "/", "/", "--", "true"]
+    return bool(fence) and subprocess.run(
+        fence, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False).returncode == 0
+
+
 def prerequisites(args):
     if args.model in {
         "MODEL_ID",
@@ -2970,6 +3170,8 @@ def prerequisites(args):
             return "unavailable", "workspace_invalid"
     if not cli_binary("claude" if args.provider == "glm" else args.provider):
         return "unavailable", "cli_missing"
+    if args.provider == "claude" and args.project and not claude_sandbox():
+        return "unavailable", "sandbox_missing"
     if args.provider == "devin" and args.devin_included and not devin_companion():
         return "unavailable", "settings_missing"
     try:
@@ -3138,8 +3340,10 @@ def answer(args, request, task):
                 return cli_request(args, task, request["role"], tmp)
             except Ended:
                 raise
-            except Exception:
+            except Exception as error:
                 end_children(args)  # While their folder is still there.
+                if isinstance(error, Unfinished) and error.stage:
+                    raise ProposalRejected(error.stage) from error
                 raise
     if WINDOWS:
         return windows_request(args.timeout, api_request, args, task, request["role"])
@@ -3164,7 +3368,7 @@ def dispatch(args):
     args.reading.stage = "transport"
     said = answer(args, request, task)
     try:
-        reply = proposal(request, *said, replace=args.replace)
+        reply = proposal(request, *said, replace=args.replace, hands=args.provider in CLI and bool(args.project))
         wire = json.dumps(reply, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
         require(len(wire) <= LIMIT, "reply too large")
     except Ended:

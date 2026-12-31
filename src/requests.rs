@@ -37,7 +37,7 @@ pub struct Options {
     #[command(subcommand)]
     from: Place,
     /// Look again every five minutes for so long. `spool service start requests` keeps it going.
-    #[arg(long, global = true, default_value_t = 0, value_name = "SECONDS")]
+    #[arg(long, global = true, default_value_t = 0, value_name = "SECONDS", value_parser = clap::value_parser!(u64).range(0..=604800))]
     for_seconds: u64,
 }
 
@@ -405,6 +405,13 @@ pub(crate) struct Draft {
 }
 
 pub(crate) fn waiting(state: &Path) -> Vec<Draft> {
+    let mut all = drafts(state);
+    all.retain(|draft| !state.join("queue/jobs").join(&draft.id).exists());
+    all
+}
+
+/// All that somebody asked for, also what is a job already.
+pub(crate) fn drafts(state: &Path) -> Vec<Draft> {
     let folder = state.join(FOLDER);
     let files = fs::read_dir(folder.join("from")).into_iter().flatten();
     let draft = |file: fs::DirEntry| {
@@ -412,8 +419,8 @@ pub(crate) fn waiting(state: &Path) -> Vec<Draft> {
         let id = name.strip_suffix(".json")?.to_lowercase();
         let at = file.metadata().and_then(|meta| meta.modified()).ok();
         let mission = folder.join(&name);
-        let open = mission.is_file() && !state.join("queue/jobs").join(&id).exists();
-        open.then_some(Draft {
+        let there = mission.is_file();
+        there.then_some(Draft {
             id,
             mission,
             at: at.and_then(|at| Some(at.duration_since(UNIX_EPOCH).ok()?.as_secs())),

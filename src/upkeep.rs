@@ -23,7 +23,9 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 #[cfg(windows)]
 pub(crate) use keep::ORIGINAL;
-pub(crate) use keep::{asks, begin, go_on, lasting, off, pause, program, text};
+pub(crate) use keep::{
+    asks, begin, go_on, lasting, off, ours, pause, program, renewed, spool, text,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -359,6 +361,16 @@ pub(crate) struct Lapsed {
     pub(crate) why: String,
     /// The command that approves it again. Empty if a person has to look first.
     pub(crate) again: Vec<String>,
+}
+
+/// What keeps the tools from their updates that somebody asked Spool to keep up to date.
+pub(crate) fn hindered(state: &Path, pool: &Pool, seen: &tools::Seen) -> Vec<tools::Hindered> {
+    let Ok(Some(policy)) = Policy::load(state, pool) else {
+        return vec![];
+    };
+    tools::hindered(seen)
+        .filter(|row| policy.hosts.contains(&row.host) && policy.tools.contains(&row.tool))
+        .collect()
 }
 
 pub(crate) fn lapsed(state: &Path, pool: &Pool) -> Result<Option<Lapsed>> {

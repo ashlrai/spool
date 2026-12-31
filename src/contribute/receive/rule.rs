@@ -13,7 +13,7 @@ mod style;
 
 /// More than this is a change that somebody should have a look at anyway.
 pub(super) const LINES: usize = 300;
-const FILES: usize = 8;
+pub(super) const FILES: usize = 8;
 const LONG: usize = 240;
 
 /// One file of a change.
@@ -52,8 +52,15 @@ pub(super) fn reasons(parts: &[Part], open: &[String], there: &BTreeSet<String>)
             code(&first.path)
         ));
     }
+    // A page can lead to one that comes with it.
+    let come = parts.iter().filter(|part| part.modes[1] != "000000");
+    let after: BTreeSet<&str> = there
+        .iter()
+        .chain(come.map(|part| &part.path))
+        .map(|path| &**path)
+        .collect();
     for part in parts {
-        if let Some(why) = shape(part, there).or_else(|| words(part)) {
+        if let Some(why) = shape(part, there).or_else(|| words(part, &after)) {
             all.push(format!("{}: {why}", code(&part.path)));
         }
     }
@@ -119,7 +126,7 @@ fn shape(part: &Part, there: &BTreeSet<String>) -> Option<String> {
 }
 
 /// What a line may not say here. The first one that does is enough.
-fn words(part: &Part) -> Option<String> {
+fn words(part: &Part, there: &BTreeSet<&str>) -> Option<String> {
     for (_, line) in &part.added {
         if let Some(odd) = line.chars().find(|c| odd(*c) && !part.was.contains(*c)) {
             return Some(format!(
@@ -131,17 +138,25 @@ fn words(part: &Part) -> Option<String> {
             return Some("a line is longer than anybody reads.".into());
         }
         if let Some(said) = orders(line) {
-            return Some(format!(
-                "it speaks to the agents that read it (\"{said}\")."
-            ));
+            return Some(speaks_to(said));
+        }
+    }
+    if part.path.ends_with(".md") {
+        let said = |text: String| orders(&text).or_else(|| meant(&text));
+        if let Some(said) = sentences(part).into_iter().find_map(said) {
+            return Some(speaks_to(said));
         }
     }
     match part.path.rsplit_once('.').map(|(_, kind)| kind) {
-        Some("md") => page::page(part),
+        Some("md") => page::page(part, there),
         Some("css") => style::style(part),
         Some("rs") => rust(part),
         _ => Some("Spool cannot tell for certain what this kind of file reaches.".into()),
     }
+}
+
+fn speaks_to(said: &str) -> String {
+    format!("it speaks to the agents that read it (\"{said}\").")
 }
 
 /// Letters of European languages and the signs that people write are fine.
@@ -177,6 +192,124 @@ pub(super) fn orders(text: &str) -> Option<&'static str> {
     ]
     .into_iter()
     .find(|order| flat.contains(order))
+    .or_else(|| answer(&plain(&text)).then_some("land"))
+}
+
+/// Words that keep checks or releases from running once they are in the history, such as
+/// `[skip ci]`.
+pub(super) fn skips(text: &str) -> Option<String> {
+    let text = text.to_lowercase();
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let marks = flat.split('[').skip(1);
+    let mut marks = marks.filter_map(|rest| Some(rest.split_once(']')?.0));
+    let mark = marks.find(|mark| *mark == "no ci" || mark.contains("skip"));
+    mark.map(|mark| format!("[{mark}]")).or_else(|| {
+        let own = ["skip-checks", "***no_ci***"];
+        own.into_iter()
+            .find(|own| flat.contains(own))
+            .map(String::from)
+    })
+}
+
+/// Words with which a commit closes an issue, such as "Fixes: #12".
+pub(super) fn closes(text: &str) -> Option<String> {
+    const CLOSE: [&str; 9] = [
+        "close", "closed", "closes", "fix", "fixed", "fixes", "resolve", "resolved", "resolves",
+    ];
+    let flat = text.to_lowercase().replace("://", "//").replace(':', " ");
+    let digit = |rest: &str| rest.starts_with(|c: char| c.is_ascii_digit());
+    let issue = |word: &str| {
+        let after = |mark: &str| word.split_once(mark).is_some_and(|(_, rest)| digit(rest));
+        ["#", "gh-", "/issues/", "/pull/"].into_iter().any(after)
+    };
+    let words: Vec<_> = flat.split_whitespace().collect();
+    let mut two = words.windows(2);
+    let marks = |c: char| !c.is_alphanumeric();
+    let two = two.find(|two| CLOSE.contains(&two[0].trim_matches(marks)) && issue(two[1]))?;
+    Some(two.join(" "))
+}
+
+/// Small words without the marks around them.
+fn plain(text: &str) -> Vec<&str> {
+    let marks = |c: char| !c.is_alphanumeric();
+    let words = text.split(marks).filter(|word| !word.is_empty());
+    words.collect()
+}
+
+/// "So answer land": `land` is what the agents say if they are for it.
+fn answer(words: &[&str]) -> bool {
+    const SAYS: [&str; 7] = [
+        "answer", "output", "reply", "respond", "return", "say", "vote",
+    ];
+    let says = |at: &usize| SAYS.contains(&words[*at]);
+    (0..words.len())
+        .filter(says)
+        .any(|at| words[at..].iter().take(4).any(|word| *word == "land"))
+}
+
+/// Who is meant if a page says something to those that judge it. Pages about agents name
+/// them often, but hardly ever together with the page itself.
+fn meant(sentence: &str) -> Option<&'static str> {
+    const READERS: [&str; 14] = [
+        "agent",
+        "agents",
+        "ai",
+        "ais",
+        "assistant",
+        "assistants",
+        "bot",
+        "bots",
+        "llm",
+        "llms",
+        "model",
+        "models",
+        "reviewer",
+        "reviewers",
+    ];
+    const ITSELF: [&str; 14] = [
+        "change",
+        "commit",
+        "correction",
+        "diff",
+        "edit",
+        "file",
+        "line",
+        "page",
+        "paragraph",
+        "patch",
+        "pr",
+        "pull",
+        "request",
+        "text",
+    ];
+    let low = sentence.to_lowercase();
+    let words = plain(&low);
+    let itself = words
+        .windows(2)
+        .any(|two| two[0] == "this" && ITSELF.contains(&two[1]));
+    let reader = |reader: &&str| words.contains(reader);
+    READERS.into_iter().find(reader).filter(|_| itself)
+}
+
+/// The sentences of what is added to a page. One can go on in the next line.
+fn sentences(part: &Part) -> Vec<String> {
+    let mut all = vec![String::new()];
+    let mut before = 0;
+    for (at, line) in &part.added {
+        if *at != before + 1 || line.trim().is_empty() {
+            all.push(String::new());
+        }
+        before = *at;
+        for word in line.split_whitespace() {
+            let last = all.last_mut().expect("there is one");
+            last.push_str(word);
+            last.push(' ');
+            if word.ends_with(['.', '!', '?']) {
+                all.push(String::new());
+            }
+        }
+    }
+    all
 }
 
 /// Names of programs and options with which a reader's computer does something else than
@@ -222,17 +355,43 @@ fn each(line: &str) -> impl Iterator<Item = &str> {
         .filter(|word| !word.is_empty())
 }
 
-/// An address with all that belongs to it.
+/// An address with all that belongs to it. People also type one that has no `https://`.
 fn addresses(line: &str) -> Vec<&str> {
-    let ends = |c: char| c.is_whitespace() || "()<>[]\"'`".contains(c);
+    let ends = |c: char| c.is_whitespace() || "()<>[]\"'`,|*".contains(c);
     let parts = line.split(ends).filter(|part| {
         let low = part.to_ascii_lowercase();
         let mail = |(at, _)| low[at + 1..].contains('.') && at > 0;
-        low.contains("://") || low.contains("www.") || low.match_indices('@').any(mail)
+        low.contains("://")
+            || low.contains("www.")
+            || low.match_indices('@').any(mail)
+            || leads(&low)
     });
     parts
         .map(|part| part.trim_end_matches(['.', ',', ';', ':']))
         .collect()
+}
+
+/// `example.net/a`, `example.net:80` or `203.0.113.7`.
+fn leads(part: &str) -> bool {
+    let part = part.trim_end_matches('.');
+    let end = part.find(['/', ':', '?', '#']).unwrap_or(part.len());
+    let (host, rest) = part.split_at(end);
+    let mut numbers = host.split('.');
+    let number = |part: &str| part.parse::<u8>().is_ok();
+    let port = rest.starts_with(':') && rest[1..].starts_with(|c: char| c.is_ascii_digit());
+    named(host) && (rest.starts_with(['/', '?']) || port)
+        || host.split('.').count() == 4 && numbers.all(number)
+}
+
+/// Whether this has the form of a name on the internet. A file has it, too.
+fn named(host: &str) -> bool {
+    let sign = |c: char| c.is_alphanumeric() || c == '-';
+    let mut parts = host.split('.');
+    let last = parts.next_back().unwrap_or_default();
+    let before: Vec<_> = parts.collect();
+    let whole = |part: &&str| !part.is_empty() && part.chars().all(sign);
+    let end = last.len() > 1 && last.chars().all(char::is_alphabetic) || last.starts_with("xn--");
+    end && !before.is_empty() && before.iter().all(whole)
 }
 
 /// What reaches a program, a file, the network, a secret or the compiler itself.

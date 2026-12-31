@@ -472,7 +472,7 @@ fn prepare(
             && resources.iter().collect::<BTreeSet<_>>().len() == resources.len(),
         "select distinct, enabled resources from --pool"
     );
-    let exe = std::env::current_exe()?;
+    let exe = crate::upkeep::spool()?;
     let offline = resources.is_empty();
     let pool: Pool = if offline {
         resources.push("search".into());

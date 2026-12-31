@@ -41,7 +41,8 @@ what would not be lost, and a local model takes part too.
 You need [`gh`](https://cli.github.com), signed in to GitHub, a
 [pool](../README.md#connect-what-you-have), and [a sandbox](sandbox.md), because the project's
 code runs on your computer. Without `check_inside` in the pool, Spool uses `sandbox-exec` on a
-Mac and `bwrap` on Linux. If neither works, it stops.
+Mac and `bwrap` on Linux. There it also hides `~/.ssh`, `~/.gnupg` and each folder where a
+program listens, up to two folders deep in your home folder. If neither works, it stops.
 
 ## What others see
 
@@ -60,6 +61,33 @@ whose changes are in the project. For Spool, come and say hello on
 
 If you have a project of your own, `spool receive` is the other end of this: it
 [lets good changes from strangers land](strangers.md) and leaves the rest to you.
+
+## When they answer
+
+Whoever looks after the project can ask for a change, or one of their checks can fail. Before a
+new issue, `spool contribute` goes on with the requests that it opened in the projects you name.
+`spool contribute --results` shows which of them wait, for whom and why, and sends nothing.
+
+An agent gets a review that asks for changes, a comment on a line, or the end of what the failed
+check printed. It gets that to read, not as an order to itself, and it may change only files
+that the request changes already or that they name. The project's check runs without the new
+change and with it. Then one more commit goes to the same branch, with one short comment. If
+somebody said or sent something meanwhile, nothing goes out.
+
+Only the words of people who can write to the project count, or who belong to it. It leaves to
+you, there and in your [inbox](inbox.md):
+
+- a question, a no, a licence or something to sign, and all else that is no clear request,
+- the same request again, or the same check that fails again after an answer,
+- a request that was answered three times, or that an agent tried without success,
+- a branch that somebody else changed.
+
+What you write there yourself counts as your answer to all that was said before. While your
+[queue](queue.md) works, Spool looks once an hour at what waits for you, and takes from the inbox
+what you answered or what landed. `--results` looks at once.
+
+Each answer is one job of `--limit`. With `--weekly` it does this too, if you said yes after Spool
+learned it. Otherwise `--results` tells you to say it again.
 
 ## Stop
 

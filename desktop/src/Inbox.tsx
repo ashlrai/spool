@@ -4,8 +4,8 @@ import { helpFor } from './accounts'
 import { Brand, brandKey } from './brands'
 import { differences } from './Factories'
 import { LeaderAvatar, LeaderIdentity, leaderName, type Profile } from './LeaderProfile'
-import { draftsOf } from './lasting'
-import { absolute, count, duration, elapsed, named, workerName } from './model'
+import { draftsOf, late } from './lasting'
+import { absolute, count, duration, elapsed, named, workerName, workName, workOf } from './model'
 import { Slide } from './motion'
 import { nameOf, services } from './names'
 import { CheckRow, JobName, Kbd, Mark, Modal, useMore, WorkerMark } from './ui'
@@ -17,7 +17,7 @@ import './inbox.css'
 export function asks({session,snapshot}:App):Entry[]{
   const pool=(ask:string,why:string,label:string):Entry[]=>[{id:'pool',kind:'pool',ask,why,waiting:0,answers:[{id:'open',label,open:'pool',away:false}]}]
   return [...!session||session.access.trusted?[]:session.changed?
-    pool('Allow the new version of your pool file?','It changed since you allowed it, so you can only look for now. '+differences(session.changed),'Allow this version'):
+    pool('Allow the new version of your pool file?','It changed since you allowed it, so for now you can only look, pause and stop. '+differences(session.changed),'Allow this version'):
     pool('Do you trust the pool file of this factory?','Until then you can only look, and no agent runs.','Review access'),
   ...snapshot?.inbox?.entries??[]]
 }
@@ -30,10 +30,10 @@ function parts({snapshot}:App,{kind,ask}:Entry):[string,string?]{
 }
 /** Whom it is about: who asks, the account or tool that it needs, or whose job it is. */
 function about({snapshot}:App,{from,provider,account,job}:Entry,size:number,profile:Profile):[ReactNode,string?]{
-  const id=from??(provider?null:snapshot?.queue.jobs.find(j=>j.id===job)?.writer)
+  const asks=snapshot?.queue.jobs.find(j=>j.id===job),id=from??(provider?null:asks?.writer),work=asks&&id?workOf(asks,id):undefined
   if(id==='leader')return [<LeaderAvatar size={size} profile={profile}/>,leaderName(profile)]
   // Who did not say more is "agent".
-  if(id)return [<WorkerMark id={id} of="model" size={size}/>,id==='agent'?'An agent':workerName(id)]
+  if(id)return [<WorkerMark id={id} of="model" size={size} work={work}/>,id==='agent'?'An agent':work?workName(id,work):workerName(id)]
   const tool=services.find(x=>x.id===provider)
   const of=account?snapshot?.accounts?.find(a=>a.id===account):undefined
   const mark=of?.mark??(account&&brandKey(account)?account:undefined)??tool?.mark??provider
@@ -232,7 +232,10 @@ export function Inbox({app,first=false,compact=false,children}:{app:App;first?:b
     mine.current=!!section.current?.contains(document.activeElement)
     note({says})
     let failed
-    try{await app.call({op:'answer',ids:all.map(e=>e.id).join(),...said});for(const e of all)delete draft[e.id]}catch(e){failed=e instanceof Error?e.message:String(e)}
+    try{
+      const answered=await app.call<{pending?:boolean}|null>({op:'answer',ids:all.map(e=>e.id).join(),...said})
+      for(const e of all)if(answered?.pending)late.set(e.id,draft);else delete draft[e.id]
+    }catch(e){failed=e instanceof Error?e.message:String(e)}
     await app.pull();note(failed===undefined?undefined:{failed})
   }
   const pick=(id:string)=>{setAt(id);section.current?.focus()}

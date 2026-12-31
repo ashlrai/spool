@@ -1,6 +1,8 @@
 //! What of a loop stands still. It is read by whoever looks, also while the loop
 //! itself hangs.
-use super::{BTreeMap, Change, PathBuf, Progress, State, fs, issues::Tracker, load, running, ship};
+use super::{
+    BTreeMap, Change, PathBuf, Progress, State, fs, load, repairs::Repairs, running, ship,
+};
 use crate::{
     still::{Event, LANDING, ROUND, known},
     store::saved,
@@ -35,6 +37,12 @@ pub(super) fn landed(state: &Path, since: u64) -> usize {
         .sum()
 }
 
+/// Whether this loop asked for nothing at some time since then.
+pub(super) fn idle(state: &Path, id: &str, since: u64) -> bool {
+    let progress = load(&state.join("improve").join(id));
+    progress.is_ok_and(|progress| progress.idle_at >= since)
+}
+
 /// What each loop saved last. It is read again only when that is new.
 #[derive(Default)]
 pub(crate) struct Loops(BTreeMap<PathBuf, (SystemTime, Progress)>);
@@ -43,19 +51,25 @@ impl Loops {
     /// How many open issues with the label of a loop waited for a worker at the last look.
     /// A person who paused a loop wants them to wait.
     pub(crate) fn issues(&self) -> usize {
-        self.open().map(Tracker::waiting).sum()
+        self.open().map(|open| open.tracker.waiting()).sum()
     }
 
     /// The same, without the loops that have begun one of theirs.
     pub(crate) fn untouched(&self) -> usize {
-        let idle = self.open().filter(|tracker| !tracker.begun());
-        idle.map(Tracker::waiting).sum()
+        let idle = self.open().filter(|open| !open.tracker.begun());
+        idle.map(|open| open.tracker.waiting()).sum()
     }
 
-    fn open(&self) -> impl Iterator<Item = &Tracker> {
+    /// How many seconds an issue usually waits for these loops, where that is known.
+    pub(crate) fn usual(&self) -> u64 {
+        let all = self.open().map(|open| open.repairs.usual());
+        all.max().unwrap_or(0)
+    }
+
+    fn open(&self) -> impl Iterator<Item = &Progress> {
         let all = self.0.iter();
         let open = all.filter(|(dir, _)| !dir.join("paused").exists());
-        open.map(|(_, (_, progress))| &progress.tracker)
+        open.map(|(_, (_, progress))| progress)
     }
 
     pub(crate) fn look(&mut self, state: &Path) -> Vec<Event> {
@@ -79,15 +93,22 @@ impl Loops {
                 ..row
             };
             let time = time.duration_since(UNIX_EPOCH).unwrap_or_default();
-            // It saves at the end of each round, whatever came of that.
+            let progress = self.0.get(&dir).map(|(_, progress)| progress);
+            let (why, usual) = match progress.is_some_and(|progress| progress.repairs.busy()) {
+                true => ("its dependency repairs take that long", Repairs::USUAL),
+                false => ("one step takes that long", 0),
+            };
+            // It saves at the end of each round, whatever came of that. A pass of dependency
+            // repairs is part of a round, and it also saves before each project and request.
             let round = Event {
                 since: time.as_secs(),
                 // The step before has ended, however long that took.
                 after: time.as_secs(),
-                ..Event::new("one step takes that long", "It goes on once that ends.")
+                usual,
+                ..Event::new(why, "It goes on once that ends.")
             };
             rows.push(row((ROUND, round)));
-            if let Some((_, progress)) = self.0.get(&dir) {
+            if let Some(progress) = progress {
                 rows.extend(landing(progress).map(|found| row((LANDING, found))));
                 rows.extend(ship::still(&progress.delivery).into_iter().map(row));
             }
@@ -123,6 +144,7 @@ fn landing(progress: &Progress) -> Option<Event> {
         ("landed_at", json!(landed)),
         ("job", json!(job)),
     ];
+    let usual = gaps.get(gaps.len() / 2).map_or(0, |minutes| minutes * 60);
     let broke = taken.and_then(|c| c.why.as_deref());
     let said = progress.trouble.as_deref().or(broke);
     let (why, does) = match (&progress.trouble, broke) {
@@ -144,7 +166,8 @@ fn landing(progress: &Progress) -> Option<Event> {
         // The one that waited longest can be taken out.
         after: last.max(1),
         evidence: known(evidence),
-        usual: gaps.get(gaps.len() / 2).map_or(0, |minutes| minutes * 60),
+        // Nothing lands while the loop repairs dependencies.
+        usual: usual.max(progress.repairs.usual()),
         ..Event::new(why, does).said("a check", said)
     })
 }

@@ -30,6 +30,9 @@ pub struct Options {
     /// Also those that are over and that somebody may have to look at.
     #[arg(skip)]
     asking: bool,
+    /// Also those of this pool that ended last, as many as a phone lists.
+    #[arg(skip)]
+    last: bool,
     /// Show a compact operator view instead of JSON.
     #[arg(long)]
     pub table: bool,
@@ -206,6 +209,7 @@ impl Options {
             jobs: true,
             since: 0,
             asking: false,
+            last: false,
             table: false,
             refresh: false,
             permissions: Permissions::default(),
@@ -218,6 +222,15 @@ impl Options {
         Self {
             since: u64::MAX,
             asking: true,
+            ..Self::offline()
+        }
+    }
+
+    /// The same with only the jobs that a phone lists.
+    pub(crate) fn phone() -> Self {
+        Self {
+            since: u64::MAX,
+            last: true,
             ..Self::offline()
         }
     }
@@ -273,6 +286,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         &ledger,
         usage["pool_sha256"].as_str().unwrap(),
         opts.jobs.then_some(opts.since),
+        opts.last,
     )?;
     let mut workers = Map::new();
     let mut available = Map::new();
@@ -421,7 +435,12 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         p.all_in && opts.refresh,
     );
     snapshot["next"] = json!(next);
-    snapshot["message"] = json!(message);
+    let passed = queue::passed(&snapshot["queue"]["jobs"], &snapshot["queue"]["counts"]);
+    let passed = passed.filter(|_| matches!(next, "idle" | "listening" | "check_capacity"));
+    snapshot["message"] = json!(match passed {
+        Some(patch) => format!("{message} See the change that passed last with {patch}."),
+        None => message.to_owned(),
+    });
     let jobs = &mut snapshot["queue"]["jobs"];
     if opts.jobs {
         if !opts.asking {
@@ -448,6 +467,26 @@ pub fn jobs(q: &Value) -> [(u64, &'static str); 6] {
     ]
 }
 
+/// These side by side behind a name. What has no room left goes on below the first.
+fn in_a_row(name: &str, parts: &[String], width: usize) -> String {
+    let start = name.len().max(11) + 2;
+    let mut out = show::fill(name, start);
+    let mut used = start;
+    for (n, part) in parts.iter().enumerate() {
+        let long = show::seen(part);
+        if n > 0 && used + 3 + long > width {
+            out += &format!("\n{}", " ".repeat(start));
+            used = start;
+        } else if n > 0 {
+            out += "   ";
+            used += 3;
+        }
+        out += part;
+        used += long;
+    }
+    out
+}
+
 pub fn table(data: &Value) -> String {
     let q = &data["queue"];
     let at = data["as_of"].as_u64().unwrap();
@@ -464,13 +503,16 @@ pub fn table(data: &Value) -> String {
         "stopped"
     };
     let mut out = still::lines(data);
+    let width = show::width();
+    let row = |name: &str, parts: &[String]| in_a_row(name, parts, width);
     out += &format!(
-        "Spool  ·  {}  ·  consumer {active}  ·  {mode}\n{}\n\nThis pool    {}",
+        "Spool  ·  {}  ·  consumer {active}  ·  {mode}\n{}\n\n{}",
         data["next"].as_str().unwrap().replace('_', " "),
         data["message"].as_str().unwrap(),
-        jobs(q)
-            .map(|(count, state)| format!("{count} {state}"))
-            .join("   "),
+        row(
+            "This pool",
+            &jobs(q).map(|(count, state)| format!("{count} {state}"))
+        ),
     );
     if let Some(n) = q["too_large"].as_u64().filter(|n| *n > 0) {
         let wait = if n == 1 { "waits" } else { "wait" };
@@ -489,16 +531,16 @@ pub fn table(data: &Value) -> String {
         out += &format!("\nStarted again  {n} today");
     }
     if let Some(says) = data["idle"]["says"].as_str() {
-        out += &format!("\nIdle places  {says}");
+        out += &format!(
+            "\n{}",
+            show::wrap(&format!("Idle places  {says}")).trim_end()
+        );
     }
     if q["all_counts"] != q["counts"] {
         let all = &q["all_counts"];
-        out += &format!(
-            "\nAll revisions    {} verified   {} failed   {} abandoned",
-            all["verified"].as_u64().unwrap_or(0),
-            all["failed"].as_u64().unwrap_or(0),
-            all["abandoned"].as_u64().unwrap_or(0)
-        );
+        let all = ["verified", "failed", "abandoned"]
+            .map(|state| format!("{} {state}", all[state].as_u64().unwrap_or(0)));
+        out += &format!("\n{}", row("All revisions", &all));
     }
     if let Some(t) = q["last_verified_at"].as_u64() {
         out += &format!(
@@ -559,4 +601,20 @@ pub fn table(data: &Value) -> String {
     }
     let routes = crate::trace::many(routes as u64, "eligible route");
     out + &format!("\n\n{routes} before mission checks. Funded calls can overlap.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_row_of_counts_goes_on_below_itself_in_a_narrow_window() {
+        let parts = ["0 running", "2 waiting", "3 verified"].map(str::to_owned);
+        let wide = "This pool    0 running   2 waiting   3 verified";
+        assert_eq!(in_a_row("This pool", &parts, wide.len()), wide);
+        assert_eq!(
+            in_a_row("This pool", &parts, wide.len() - 1),
+            "This pool    0 running   2 waiting\n             3 verified"
+        );
+    }
 }

@@ -106,6 +106,7 @@ spool teammates --hand dot --issue 12 --send
   the provider's own permissions still apply.
 - `spool teammates --talk dot` shows all that was said. What the agent answers in Messages is
   in there only [if you allow it](#read-what-it-answers). What it writes on GitHub always counts.
+  The app [shows the same](#write-to-it-yourself).
 
 ## Read what it answers
 
@@ -119,8 +120,10 @@ it again. If you want Spool to read that, write `answers` into its entry:
 If a configured Messages read is blocked, [your inbox](inbox.md) reports the last blocked
 check. macOS access can depend on which app launches Spool: a successful Terminal check
 does not prove the desktop app can read Messages. Retry from the app you use, or choose
-**GitHub is enough**. Full Disk Access would let that app read all your files, not just
-Messages. It is not required for GitHub work; leave it off if you do not want that.
+**GitHub is enough**. Until then Spool does not ask that agent again and leaves its issue
+with it, because it may have answered. Full Disk Access would let that app read all your
+files, not just Messages. It is not required for GitHub work; leave it off if you do not
+want that.
 
 - Spool reads only your talk with that number or address, only what the other side wrote, and
   only since its first handoff or a confirmed message sent through `spool teammates --write`.
@@ -185,12 +188,21 @@ spool teammates --go-on
 
 ## Write to it yourself
 
-What you write goes out once and as it is, from your own account in Messages, and stands in the
-talk:
+In the app, press the agent in the resource pool. You read what was said, the oldest first, with
+the time, the issue and whether it went out. A line that did not go out says why. Below it you
+write to the agent. This works for an agent whose entry has `messages`, `app` or `web`.
+
+What you write goes out once and as it is, from your own account, and stands in the talk. In a
+terminal:
 
 ```sh
 printf '%s\n' '{"text": "The name is fine, go on."}' | spool teammates --write dot
 ```
+
+- Words that did not go out stay in their field in the app. Repair what the talk names, and press again.
+- If nobody can tell whether they went out, the talk says so. Look there before you write again.
+  Spool does not send the same words twice within a day.
+- What you began to write is still there after you closed the talk.
 
 ## When it asks something
 

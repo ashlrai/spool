@@ -61,8 +61,9 @@ NONE = dict(items=0, bytes=0, removable=0, freed=0)
 class Row:
     """A folder that may go, or one that `stays` and only counts."""
 
-    def __init__(self, kind, path, fits=None, quiet=0, dead=False, stays=False, build=False):
+    def __init__(self, kind, path, fits=None, quiet=0, dead=False, stays=False, build=False, part=False, apart=()):
         self.kind, self.path, self.quiet, self.dead, self.stays = kind, path, quiet, dead, stays
+        self.part, self.apart = part, apart  # One in `apart` has a row of its own, as a `part` that is no item.
         self.fits = fits or (lambda path: True)  # Is it still what it was taken for?
         self.build, self.within = build, False  # A build has its lock and its list beside it.
 
@@ -474,6 +475,8 @@ class Storage:
         if row.build and not moved:
             row.used = max(row.used, laid(path))
         row.active = busy is None or row.key in busy
+        # What was half removed is no work of anybody.
+        kept = row.kind in ("caches", "leftovers") and not ASIDE.fullmatch(os.path.basename(row.path))
         if moved and (row.active or since is not None and row.used > since):
             return
         stack, once = [path] if stat.S_ISDIR(top.st_mode) else [], {}
@@ -487,17 +490,19 @@ class Storage:
                     folder = stat.S_ISDIR(s.st_mode)
                     if s.st_uid != USER or s.st_dev != top.st_dev and not WINDOWS:
                         raise PermissionError(item.path)
-                    if folder and row.stays and item.name == "built":
-                        continue  # Its builds are rows of their own.
-                    checkout = row.kind == "caches" and item.name == ".git"
+                    if folder and item.path in row.apart:
+                        continue  # What is in it are rows of their own.
+                    # A checkout can hold work that is nowhere else.
+                    checkout = kept and item.name == ".git"
+                    row.active = row.active or checkout
                     if folder and ours(s) and not checkout:
                         stack.append(item.path)
                     if not folder and LOCK.fullmatch(item.name):
                         row.locks.append(item.path[len(path):])
                     if row.kind == "caches":
-                        # Somebody works in a checkout there, and that is no cache. Nor is a model, or
-                        # an environment such as those in `.tox`. A tool's own lie deeper in its cache.
-                        row.active = (row.active or checkout or folder and item.name.startswith(MODEL)
+                        # A model is no cache, nor is an environment such as those in `.tox`. A tool's
+                        # own lie deeper in its cache.
+                        row.active = (row.active or folder and item.name.startswith(MODEL)
                                       or item.name == ENVIRONMENT and os.path.dirname(within) == path)
                         if not folder and item.name != TAG:
                             row.used = max(row.used, s.st_atime)
@@ -567,7 +572,15 @@ class Storage:
                     yield Row("checks", cache.path, lambda path, name=cache.name: gone(path, name), 600, dead=True)
                     continue
                 yield from self.builds(cache.path)
-                yield Row("checks", cache.path, stays=True)
+                apart = [os.path.join(cache.path, "built")]
+                for item in folders(cache.path):
+                    # What Git stored of files that no commit has. A check stores again what it needs.
+                    # An older version had no lock, so nobody knows whether it is at work there.
+                    stored = item.name == "objects" and os.path.lexists(item.path + ".lock")
+                    if stored or ASIDE.fullmatch(item.name):
+                        apart.append(item.path)
+                        yield Row("checks", item.path, quiet=24 * HOUR if stored else 0, build=stored, dead=True, part=True)
+                yield Row("checks", cache.path, stays=True, apart=apart)
 
     def builds(self, cache, quiet=0, ascii_only=False):
         for group in folders(os.path.join(cache, "built")):
@@ -760,6 +773,16 @@ class Storage:
             os.chdir(os.path.abspath(os.sep))
 
 
+def readable(value):
+    """The same with names that every reader takes. One that is not UTF-8 or has a line break
+    would make a whole report unreadable."""
+    if isinstance(value, dict):
+        return {readable(name): readable(one) for name, one in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [readable(one) for one in value]
+    return re.sub("[\\0-\\x1f\\x7f-\\x9f\\ud800-\\udfff]", "\ufffd", value) if isinstance(value, str) else value
+
+
 def alone():
     """Whether no other cleaning of this user is at work. The lock ends with this program."""
     if WINDOWS or not os.environ.get("HOME"):
@@ -800,7 +823,7 @@ def main():
         for row in filter(None, rows()):
             kind = kinds[row.kind]
             if not row.within:
-                kind["items"] += not row.stays
+                kind["items"] += not (row.stays or row.part)
                 kind["bytes"] += row.bytes
             kind["removable"] += row.bytes * row.idle
             idle += [row] * row.idle
@@ -827,9 +850,9 @@ def main():
         if want is None or freed < want:
             kinds["leftovers"] = dict(NONE)
             sweep(storage.leftovers, args.leftovers)
-    print(json.dumps(dict(version=1, observed_at=int(time.time()), complete=storage.complete and want != 0,
-                          busy=busy, kinds=kinds, refused=dict(storage.refused, **models.refused),
-                          models=[*models.found.values()])))
+    print(json.dumps(readable(dict(
+        version=1, observed_at=int(time.time()), complete=storage.complete and want != 0, busy=busy, kinds=kinds,
+        refused=dict(storage.refused, **models.refused), models=[*models.found.values()]))))
 
 
 if __name__ == "__main__":

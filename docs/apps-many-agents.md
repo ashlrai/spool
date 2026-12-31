@@ -41,6 +41,17 @@ A workspace in the cloud may only be available in its own app.
 #### Orca
 
 [Orca](https://github.com/stablyai/orca) organizes parallel agent worktrees with chat and terminal views.
+Its [worktree guide](https://orca.dev/docs/model/worktrees) describes keeping tasks on
+separate branches and reviewing changes before shipping. Use Orca when you want to
+interactively steer and compare those sessions.
+
+To continue a reviewed change in Spool, commit it in Orca and select that accessible
+Git workspace as a [Spool project](start.md#4-take-a-project). Connect a
+[supported worker](providers.md#use-any-other-agent) separately. Spool can queue
+bounded changes across connected resources and verify their results against your
+declared checks; Orca remains responsible for its own sessions, settings, approvals
+and accounts. Hand off the committed revision, not the session, and avoid simultaneous
+writers in one checkout. This is a Git handoff, not automatic Orca integration.
 
 #### Jean
 
@@ -74,6 +85,27 @@ committed changes before a handoff.
 #### Agent Deck
 
 [Agent Deck](https://github.com/asheshgoplani/agent-deck) shows agent sessions and their status in a terminal workspace.
+
+#### Herdr and Pinocchio
+
+[Herdr](https://github.com/herdrdev/herdr) runs coding-agent terminals and shows
+their status. [Pinocchio](https://github.com/chiedo/pinocchio) adds separate local
+memory to named Copilot CLI agents, and lets them keep scheduled jobs that run
+in a live local session or in GitHub Actions. The two tools can be used together.
+
+For engineering work you want to continue in Spool, review and commit it in the
+accessible Git workspace, then use the [Copilot worker catalog](providers.md#use-any-other-agent).
+The catalog starts Copilot over ACP; this route has not yet been tried here.
+Spool does not select a Pinocchio agent profile or import its memory, schedule,
+session, tools or approvals. Herdr's pane status is not a Spool verification.
+
+Pinocchio's [manual runner contract](https://github.com/chiedo/pinocchio/blob/main/docs/NON-PINOCCHIO-JOBS.md)
+describes portable job definitions. An operator can review a definition and its
+prompt at the same commit, choose the approved workspace and translate a bounded
+engineering task into [Spool's mission format](protocol.md#the-mission).
+Keep Pinocchio's schedules with its own runner; Spool does not interpret those
+YAML files or inherit their permissions. Treat the run result and Spool's checks
+separately. Do not transfer memory databases or conversation history.
 
 ### Team workspaces
 

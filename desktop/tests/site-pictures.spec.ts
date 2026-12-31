@@ -83,7 +83,7 @@ for(const theme of ['light','dark'] as const)test('example factory in '+theme,as
   await shoot('home')
   await page.getByRole('navigation',{name:'Factory'}).getByRole('button',{name:'Live',exact:true}).click()
   expect(activity.runs.flatMap(r=>r.calls)).toHaveLength(114)
-  await expect(page.locator('.liveView .lead')).toHaveText('18 agents at work')
+  await expect(page.locator('.liveView .lead')).toHaveText('6 agents at work on 18 calls')
   await expect(page.locator('.lanePlot .call.working')).toHaveCount(18)
   await expect(page.locator('.laneLegend')).toBeInViewport({ratio:1})
   await expect(page.locator('.lanePlot .call.passed')).toHaveCount(snapshot.queue.counts.verified!)

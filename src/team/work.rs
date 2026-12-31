@@ -415,10 +415,32 @@ pub(super) fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
                     .cmp(&right["message_id"].as_str())
             })
     });
-    Ok(json!({
+    // This report keeps what a worker says to itself. Asked alone, it says why it refused.
+    let refused = |row: &&Value| row["reason"] == "admission_or_claim";
+    let refused = report.results.iter().find(refused);
+    let next = refused
+        .and_then(|row| row["message_id"].as_str())
+        .map(|id| {
+            let may = &opts.permissions;
+            let all_in = if may.all_in { " --all-in" } else { "" };
+            let allow: Vec<_> = may.allow.iter().map(String::as_str).collect();
+            let allow = match &*allow {
+                [] => String::new(),
+                some => format!(" --allow {}", some.join(",")),
+            };
+            format!(
+                "`spool team respond --id {id}{all_in}{allow} --live` asks for {id} alone, and \
+                 says why if nobody can take it"
+            )
+        });
+    let mut out = json!({
         "version":1,"pool_sha256":team.pool_sha256,"revision":team.revision,
         "jobs":opts.jobs,"limit":opts.limit,"eligible":eligible,"attempted":report.attempted,
         "verified":report.verified,"restored":report.restored,"held":report.held,
         "deferred":queue.len(),"units":report.units,"omitted":report.omitted,"results":report.results
-    }))
+    });
+    if let Some(next) = next {
+        out["next"] = json!(next);
+    }
+    Ok(out)
 }

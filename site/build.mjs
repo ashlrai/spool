@@ -363,7 +363,10 @@ write('404.html', fill(read('site/404.html'), files))
 const link = (file, name, here) => `<a href="${pages.get(file)}"${file === here ? ' aria-current="page"' : ''}>${safe(name)}</a>`
 const papers = named('docs.css')
 const paper = (here, { body, parts }, more = `<a href="${REPO}/edit/main/${here}">Change this page</a>`) => {
-  const item = ({ file, name }) => `<li>${link(file, name, here)}${file === here && parts.length > 1 ? `<ul>${parts.map(([id, text]) => `<li><a href="#${id}">${safe(text)}</a></li>`).join('')}</ul>` : ''}</li>`
+  const sections = parts.length > 1 ? `<ul>${parts.map(([id, text]) => `<li><a href="#${id}">${safe(text)}</a></li>`).join('')}</ul>` : ''
+  const item = ({ file, name }) => `<li>${link(file, name, here)}${file === here ? sections : ''}</li>`
+  if (sections && here.startsWith('docs/')) body = body.replace('</h1>', () =>
+    `</h1>\n<details class="sections"><summary>On this page</summary>${sections}</details>`)
   return `<link rel="stylesheet" href="${papers}">
 <main id="content" class="doc">
 <article>

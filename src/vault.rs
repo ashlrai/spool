@@ -318,6 +318,11 @@ impl Vault {
     }
 
     fn put(&mut self, name: &str, value: &str, hosts: Vec<String>) -> Result<()> {
+        // Their files would be one and the same on most Macs.
+        let same = |n: &&String| **n != name && n.eq_ignore_ascii_case(name);
+        if let Some(other) = self.list.keys.keys().find(same) {
+            bail!("there is a key called {other} already, so nothing was kept");
+        }
         // Cut short after the value, the list must not send it to the old hosts.
         let old = self
             .list
@@ -734,24 +739,25 @@ pub(crate) fn hidden(what: &str) -> Result<String> {
     if std::io::stdin().is_terminal() {
         terminal::hide();
         eprint!("Paste the {what}, then press Return: ");
-        let read = std::io::stdin().read_line(&mut secret);
-        let more = terminal::more();
+        let read = terminal::line();
+        let more = terminal::more(matches!(read, Ok((_, true))));
         terminal::show();
         eprintln!();
-        read?;
+        let (line, _) = read?;
         ensure!(
             !more,
             "that was more than one line, so nothing was kept. Put it in a file and add < FILE to the command"
         );
+        secret = line;
     } else {
         std::io::stdin()
             .take(MOST + 1)
             .read_to_string(&mut secret)?;
-        ensure!(
-            secret.len() as u64 <= MOST,
-            "expected at most 16 KB on stdin"
-        );
     }
+    ensure!(
+        secret.len() as u64 <= MOST,
+        "expected at most 16 KB, so nothing was kept"
+    );
     // The desktop app sends a JSON string. A person pastes the key itself.
     Ok(serde_json::from_str(&secret).unwrap_or_else(|_| secret.trim().to_owned()))
 }
@@ -834,6 +840,19 @@ fn dotenv(line: &str) -> Option<(&str, &str)> {
     Some((name.trim(), value))
 }
 
+/// Whether the value stands somewhere else, as with `${KEY}`, `$KEY` or `op://vault/key`. A
+/// password can have a `$` as well, and in single quotes it never means more than itself.
+fn refers(line: &str, value: &str) -> bool {
+    let plain = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let rest = line.split_once('=').map_or("", |(_, rest)| rest.trim());
+    let name = value.strip_prefix('$');
+    value.contains("://")
+        || !rest.starts_with('\'')
+            && (value.contains("${")
+                || value.contains("$(")
+                || name.is_some_and(|name| name.chars().all(plain)))
+}
+
 /// Put the new text in place in one step, so that a write cut short loses
 /// nothing. A link stays a link, and the file keeps its permissions.
 fn rewrite(file: &Path, text: &str) -> Result<()> {
@@ -849,12 +868,14 @@ fn import(file: &Path, clean: bool) -> Result<Value> {
         || fs::read_to_string(file).with_context(|| format!("cannot read {}", file.display()));
     let contents = text()?;
     let (mut different, mut unknown, mut found) = (Vec::new(), Vec::new(), Vec::new());
-    for (name, value) in contents.lines().filter_map(dotenv) {
-        if value.is_empty() || value == CLEANED {
+    for line in contents.lines() {
+        let Some((name, value)) = dotenv(line) else {
+            continue;
+        };
+        if value.is_empty() || value == CLEANED || refers(line, value) {
             continue;
         }
-        let reference = value.contains('$') || value.contains("://");
-        if !reference && value.contains([';', ' ', '\t', '`']) {
+        if value.contains([';', ' ', '\t', '`']) {
             // A shell ends a value at these or runs it, and dotenv does not. So only a person
             // can say what the key is. An earlier line with this name does not count anyway.
             found.retain(|&(other, _, _): &(&str, _, _)| other != name);
@@ -868,12 +889,20 @@ fn import(file: &Path, clean: bool) -> Result<Value> {
             }
             continue;
         }
-        match KNOWN.iter().find(|k| k.0 == name) {
-            // No known key has these. They are in a reference such as ${KEY} or
-            // op://vault/key, and in the first line of a longer value.
-            Some(_) if value.contains(['$', ':', '"', '\'']) => {}
-            Some((_, host, _)) if usable(value, false).is_ok() => found.push((name, value, *host)),
-            None if secretive(name) && !reference && !unknown.contains(&name) => unknown.push(name),
+        let known = KNOWN.iter().find(|k| k.0 == name);
+        // No known key has these. They are in the first line of a longer value.
+        let odd = value.contains(['$', ':', '"', '\'']);
+        match known {
+            Some((_, host, _)) if !odd && usable(value, false).is_ok() => {
+                found.push((name, value, *host));
+            }
+            // What stays in the file is listed.
+            _ if (known.is_some() && odd || known.is_none() && secretive(name))
+                && !unknown.contains(&name) =>
+            {
+                found.retain(|&(other, _, _)| other != name);
+                unknown.push(name);
+            }
             _ => {}
         }
     }

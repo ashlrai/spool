@@ -1,15 +1,15 @@
-import { useContext, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
 import { ArrowUp, Check, ChevronDown, CircleAlert, CircleDashed, ListRestart, LoaderCircle, MessageSquareText, PanelRight, PictureInPicture2, RefreshCw, Search, Undo2, X } from 'lucide-react'
 import { mapOf } from './inventory'
-import { count, jobTitle, ms, named, ownName, pretty, time, usesOf, workerName } from './model'
+import { absolute, count, jobTitle, ms, named, ownName, pretty, usesOf, when, workerName } from './model'
 import type { Action, Sheet, Trace, TraceCall, Turn } from './types'
 import { useSeconds, type App } from './useSpool'
 import { leaderRange, type LayoutState } from './layout'
 import { Corner, Head } from './LeaderPlace'
 import { LeaderAvatar, LeaderIdentity, leaderName } from './LeaderProfile'
 import { Resize } from './Resize'
-import { useLasting } from './lasting'
+import { useDraft, useLasting } from './lasting'
 import { Empty, IconButton, Mark, WorkerMark } from './ui'
 import { find, manner, obstacle, order, Picker, useAsked, Who } from './Picker'
 import { spent } from './Spend'
@@ -40,7 +40,7 @@ function lookingSheet(of:Sheet):{map:string;says:string}|null{
       return node?mapOf(node):null
     }
     case 'access':case 'work':case 'add':case 'command':case 'route':case 'phone':case 'switch':case 'alone':case 'leftovers':
-    case 'factory':case 'draft':case 'challenge':case 'setup':case 'offer':case 'keys':
+    case 'factory':case 'draft':case 'challenge':case 'setup':case 'offer':case 'keys':case 'talk':
       return null
     default:{
       const never:never=of
@@ -61,7 +61,7 @@ const actions:Record<Exclude<Action,'none'>,string>={
 
 /** Who answers: use only recorded model information for a historical turn. */
 const receiptSpeaker=(id?:string|null)=>id?'Worker '+id+', model not recorded':'Model not recorded'
-function Speaker({id,uses,at,local,recorded}:{id?:string|null;uses?:{name:string;mark?:string|null;effort?:string|null;fast?:boolean};at:string;local?:boolean;recorded?:boolean}){
+function Speaker({id,uses,at,local,recorded}:{id?:string|null;uses?:{name:string;mark?:string|null;effort?:string|null;fast?:boolean};at:ReactNode;local?:boolean;recorded?:boolean}){
   const {profile}=useContext(LeaderIdentity)
   return <div className="speaker">{uses?<Who mark={uses.mark} name={uses.name} way={uses} size={20}/>:
     <>{id&&!recorded?<WorkerMark id={id} of="model" size={20}/>:local?<Mark size={16}/>:<LeaderAvatar profile={profile} size={16}/>}<b>{local?'Spool':recorded?receiptSpeaker(id):id?workerName(id):leaderName(profile)}</b></>}<small>{at}</small></div>
@@ -141,7 +141,7 @@ function Reply({app,turn}:{app:App;turn:Turn}){
   return <div className="turn">
     {turn.focus&&<div className="turnMeta" title={turn.focus.id}><MessageSquareText size={13}/>With a message from {turn.focus.from==='operator'?'you':ownName(turn.focus.from)}</div>}
     {turn.message&&<div className="question">{turn.message}</div>}
-    <Speaker id={turn.writer} uses={uses} at={time(turn.at)} local={local} recorded/>
+    <Speaker id={turn.writer} uses={uses} at={<time title={absolute(turn.at)}>{when(turn.at,app.now)}</time>} local={local} recorded/>
     <Looked up={turn.looked}/>
     {local?<div className="answer mapAnswer">{turn.answer}</div>:turn.status==='verified'&&turn.answer?<div className="answer"><Markdown app={app} text={turn.answer} title={'Reply from '+(uses?.name??receiptSpeaker(turn.writer))}/></div>:turn.status==='running'?<div className="turnMeta"><LoaderCircle size={13} className="spin"/><span role="status">It answers now</span></div>:<div className="held">
       <CircleAlert size={16}/><div><strong>{pretty(turn.status)}</strong>
@@ -166,7 +166,8 @@ type LeaderProps={app:App;state:LayoutState;close:()=>void;dock:()=>void;carry:{
 type Wrote={token:string;from:number;to:number}|null
 /** A draft belongs to the current factory, not whether its panel is open or which version its pool file has. */
 export function Leader(props:LeaderProps){
-  const [input,setInput]=useLasting('leader.text',''),wrote=useRef<Wrote>(null),{token}=props.app.session!
+  const {token,file}=props.app.session!,[input,change]=useDraft(file,'leader.text'),wrote=useRef<Wrote>(null)
+  const setInput=(text:string)=>change(()=>text)
   return props.app.panel||props.state.layout.orb?<LeaderPanel key={token} {...props} input={input} setInput={setInput} wrote={wrote}/>:null
 }
 function LeaderPanel({app,state,close,dock,carry,drop,input,setInput,wrote}:LeaderProps&{input:string;setInput:(text:string)=>void;wrote:RefObject<Wrote>}){

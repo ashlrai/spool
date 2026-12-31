@@ -251,6 +251,26 @@ class StorageTests(unittest.TestCase):
         self.assertEqual({p.name for p in built.iterdir()}, {"0.lock", "1.lock"})
         self.assertTrue((built.parent.parent / "objects/ab/cdef").exists())
 
+    def test_what_checks_stored_of_files_without_a_commit_goes_after_a_day(self):
+        (self.root / "clones/app").mkdir(parents=True)
+        cache = self.cache(self.root / "clones/app")
+        removable = lambda hours: self.sweep(hours=hours)["kinds"]["checks"]["removable"]
+        whole = lambda: [self.sweep()["kinds"]["checks"][key] for key in ("bytes", "items")]
+        builds, before = removable(25), whole()
+        lock = self.file(cache / "objects.lock", b"")
+        self.assertEqual(whole(), before)
+        self.assertEqual(removable(23), builds)
+        self.assertGreaterEqual(removable(25), builds + len(BLOCK))
+        handle = storage.hold(str(lock))  # a check is at work
+        self.freed("--free", "all", hours=25)
+        self.assertTrue((cache / "objects/ab/cdef").exists())
+        os.close(handle)
+        # What nobody needs any more goes also while there is room. So does what an interrupted cleaning left.
+        left = self.file(cache / (".spool-removing-" + 32 * "0") / "ab/cdef")
+        self.assertEqual(self.freed("--free", 0, hours=25), {"checks"})
+        self.assertFalse(left.parent.parent.exists() or (cache / "objects").exists())
+        self.assertTrue(lock.exists() and (cache / "repository").exists())
+
     def test_a_check_build_named_with_a_non_ascii_digit_is_reported(self):
         (self.root / "clones/app").mkdir(parents=True)
         built = self.cache(self.root / "clones/app") / "built/unit"
@@ -735,6 +755,35 @@ class StorageTests(unittest.TestCase):
         self.assertEqual((short["leftovers"]["bytes"], short["leftovers"]["freed"]), (report["bytes"], 0))
         self.assertEqual(self.freed("--free", "all", "--leftovers"), {"leftovers"})
         self.assertEqual(list(self.temp.iterdir()), [small])
+
+    def test_a_checkout_in_the_temp_folder_stays(self):
+        # Its commits may be nowhere else, and neither is what was changed since.
+        fix, deeper = self.temp / "fix-login", self.temp / "agent/work"
+        for n in range(6):
+            self.file(fix / f"assets/{n}")
+            self.file(deeper / f"assets/{n}")
+        self.file(fix / ".git/objects/ab/cdef")
+        self.file(deeper / ".git", b"gitdir: /somewhere/else")
+        # What a killed cleaning of an older Spool had begun with is no work of anybody.
+        half = self.temp / (".spool-removing-" + "0" * 32)
+        self.file(half / ".git/objects/ab/cdef")
+        self.assertEqual(self.freed("--free", "all", "--leftovers"), {"leftovers"})
+        self.assertTrue(fix.exists() and deeper.exists())
+        self.assertFalse(half.exists())
+
+    @unittest.skipUnless(sys.platform == "linux", "other systems take no such names")
+    def test_a_name_that_is_no_text_hides_nothing_else(self):
+        for name in (b"Entw\xfcrfe", b"two\nlines"):
+            folder = os.fsencode(self.temp) + b"/" + name
+            os.mkdir(folder)
+            with open(folder + b"/file", "wb") as file:
+                file.write(BLOCK)
+        with patch.object(storage.Storage, "measure", side_effect=PermissionError):
+            report = self.sweep()
+        names = sorted(os.path.basename(path) for path in report["refused"])
+        self.assertEqual(names, ["Entw\ufffdrfe", "two\ufffdlines"])
+        # A reader in another language takes no half of a letter.
+        json.dumps(report, ensure_ascii=False).encode()
 
     def test_only_the_temp_folder_of_the_system_has_leftovers(self):
         kept = [self.file(folder / "film", BLOCK * 6) for folder in (self.home / "Movies", self.work)]

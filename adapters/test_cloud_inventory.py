@@ -18,7 +18,7 @@ import together
 
 VERSION = {
     "codex": "codex-cli 0.179.0", "claude": "2.1.354 (Claude Code)",
-    "devin": "devin 3000.17.27 (42de450d5a72)", "grok": "grok 1.0.116 (d45bc0d81417)",
+    "devin": "devin 3000.17.27 (42de450d5a72)", "grok": "grok 1.0.116 (d45bc0d81417) [stable]",
 }
 ACTIVE = ("agents", "--json", "--setting-sources", "")
 AGENT = {"kind": "interactive", "startedAt": 42, "cwd": "PRIVATE_path", "pid": 123, "status": "busy",
@@ -147,6 +147,26 @@ class InventoryTests(unittest.TestCase):
             self.assertIn("claude_agents_json", row["evidence"])
             self.assertEqual(self.calls.count(ACTIVE), 1)
 
+    def test_claude_looks_up_each_session_key_once(self):
+        lookups = []
+
+        class Seen(set):
+            def __contains__(self, key):
+                lookups.append(key)
+                return super().__contains__(key)
+
+            def add(self, key):
+                lookups.append(key)
+                super().add(key)
+
+        pids = list(range(1, 17))
+        rows = [{**AGENT, "pid": pid} for pid in pids]
+        with patch.object(cloud, "set", Seen, create=True):
+            self.assertEqual(cloud.active_count(json.dumps(rows)), len(rows))
+        self.assertEqual(lookups, pids)
+        with self.assertRaises(cloud.Invalid):
+            cloud.active_count(json.dumps(rows + [rows[0]]))
+
     def test_claude_ignores_flags_before_agents_usage(self):
         help_text = ("Unsupported options:\n  --setting-sources\n"
                      "Usage: claude agents [options]\n  --json")
@@ -155,6 +175,16 @@ class InventoryTests(unittest.TestCase):
         self.assertIn("claude_agents_json", row["evidence"])
         self.assertNotIn(ACTIVE, self.calls)
         self.assertIsNone(row["active_local"])
+
+    def test_claude_ignores_unsupported_agent_flags(self):
+        for heading in ("Unsupported options:", "  Removed Flags:"):
+            help_text = (f"Usage: claude agents [options]\n{heading}\n    --setting-sources <list>\n"
+                         "Options:\n  --json")
+            row = self.inspect("claude", "Commands:\n  agents [options]",
+                               {("agents", "--help"): help_text, ACTIVE: "[]"})
+            self.assertIn("claude_agents_json", row["evidence"])
+            self.assertNotIn(ACTIVE, self.calls)
+            self.assertIsNone(row["active_local"])
 
     def test_claude_ignores_flags_from_the_next_usage_block(self):
         help_text = ("Usage: claude agents [options]\n  --json\n\n"
@@ -383,6 +413,16 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"],"1")
         with self.assertRaises(cloud.Invalid):
             cloud.run("never",["--help"],self.root,time.monotonic()+5,profile=self.root)
+
+    def test_run_skips_a_probe_if_a_symlink_replaces_its_home(self):
+        folder = self.root / "probe"
+        folder.mkdir()
+        cloud.environment(folder)
+        folder.rmdir()
+        folder.symlink_to(self.root / ".claude", target_is_directory=True)
+        with patch.object(subprocess, "Popen", side_effect=AssertionError("launched")):
+            with self.assertRaises(cloud.Invalid):
+                cloud.run("never", ["--help"], folder, time.monotonic() + 5)
 
     def test_run_skips_claude_if_the_profile_disappears(self):
         profile = self.root / ".claude"
@@ -707,14 +747,16 @@ class InventoryTests(unittest.TestCase):
 
     def test_closed_stdout_descriptor_reports_the_interrupted_write(self):
         stdout = Mock()
-        stdout.flush.side_effect = OSError(errno.EBADF, "Bad file descriptor")
         stdout.fileno.return_value = 1
-        with patch.object(sys, "stdout", stdout), \
-                patch.object(os, "open", return_value=3), patch.object(os, "dup2") as redirect, \
-                patch.object(os, "close"):
-            with self.assertRaisesRegex(SystemExit, "open stdout"):
-                cloud.write_report({})
-        redirect.assert_called_once_with(3, 1)
+        for error in (OSError(errno.EBADF, "Bad file descriptor"),
+                      ConnectionResetError(), ConnectionAbortedError()):
+            stdout.flush.side_effect = error
+            with self.subTest(error=error), patch.object(sys, "stdout", stdout), \
+                    patch.object(os, "open", return_value=3), patch.object(os, "dup2") as redirect, \
+                    patch.object(os, "close"):
+                with self.assertRaisesRegex(SystemExit, "open stdout"):
+                    cloud.write_report({})
+                redirect.assert_called_once_with(3, 1)
 
     def test_devnull_opened_as_stdout_is_not_closed_again(self):
         stdout = Mock()
@@ -746,6 +788,18 @@ class InventoryTests(unittest.TestCase):
                 patch.object(os, "open", return_value=3), patch.object(os, "dup2") as redirect, \
                 patch.object(os, "close"):
             with self.assertRaisesRegex(SystemExit, "disk is full.*Free space.*run it again"):
+                cloud.write_report({})
+        redirect.assert_called_once_with(3, 1)
+
+    @unittest.skipUnless(hasattr(errno, "EDQUOT"), "EDQUOT is unavailable")
+    def test_disk_quota_says_how_to_retry_the_report(self):
+        stdout = Mock()
+        stdout.flush.side_effect = OSError(errno.EDQUOT, "Disk quota exceeded")
+        stdout.fileno.return_value = 1
+        with patch.object(sys, "stdout", stdout), \
+                patch.object(os, "open", return_value=3), patch.object(os, "dup2") as redirect, \
+                patch.object(os, "close"):
+            with self.assertRaisesRegex(SystemExit, "disk quota.*Free space.*redirect stdout.*run it again"):
                 cloud.write_report({})
         redirect.assert_called_once_with(3, 1)
 

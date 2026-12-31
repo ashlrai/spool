@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs::File,
     io::{Read, Seek, SeekFrom, Write},
     path::Path,
@@ -215,8 +215,8 @@ pub(crate) fn ways(pool: &Pool, ledger: &Ledger) -> Map<String> {
 /// all its calls in this job, whether the job ended well with its change, and when
 /// the last of these calls was over. Who was asked only later had the help of that
 /// check, and a job with a note or an earlier change that of the operator, so neither
-/// counts. A quota pause, a question, a declined call and one whose end is unknown say
-/// nothing about an agent.
+/// counts. A quota pause, a missing sign-in, a question, a declined call and one whose end
+/// is unknown say nothing about an agent.
 fn needed(rec: &Record) -> Vec<(&str, u64, bool, Option<u64>)> {
     let mut found: Vec<(&str, u64, bool, Option<u64>)> = vec![];
     let (mut step, mut action) = (None, rec.action.as_str());
@@ -237,6 +237,7 @@ fn needed(rec: &Record) -> Vec<(&str, u64, bool, Option<u64>)> {
                 calls = true;
             }
             "quota_paused" | "dispatch_declined" | "unknown" | "asked" => calls = false,
+            _ if crate::sign_ins::refused(e) => calls = false,
             "joined" if std::mem::take(&mut calls) => {
                 let (ms, at) = (d["elapsed_ms"].as_u64().unwrap_or(0), e["at"].as_u64());
                 match found.iter_mut().find(|(id, ..)| *id == action) {
@@ -322,7 +323,7 @@ pub(crate) fn keep(engine: &Engine<'_>, job: &str, rec: &Record) -> Result<()> {
             passed,
             ended,
             micro_usd: own
-                .map(|call| call.bill.micro_usd)
+                .map(|call| call.bill.micro_usd.or(call.refused.then_some(0)))
                 .reduce(|sum, more| Some(sum? + more?))
                 .flatten(),
         }))
@@ -342,6 +343,9 @@ pub(crate) struct History {
     /// How many were tried in each week and how many passed. `tries` has only the latest,
     /// and a week that is over keeps its numbers. A line takes no room here.
     weeks: BTreeMap<(String, String), BTreeMap<u64, (u64, u64)>>,
+    /// In which week each of these jobs is, and whether it passed, for a line that comes later
+    /// and says that it did not.
+    counted: BTreeMap<(String, String), HashMap<String, (u64, bool)>>,
     /// A long file is not read from its beginning, so of this week some may be missing.
     cut: Option<u64>,
     read: u64,
@@ -476,11 +480,14 @@ impl History {
             Line::Try(t) => {
                 let key = (t.family.clone(), t.way.clone());
                 let weeks = self.weeks.entry(key.clone()).or_default();
+                let counted = self.counted.entry(key.clone()).or_default();
                 let tries = self.tries.entry(key).or_default();
                 // A crash can have a job counted twice.
-                for old in tries.extract_if(.., |old| old.job == t.job) {
-                    if let Some(sum) = weeks.get_mut(&old.week()) {
-                        *sum = (sum.0 - 1, sum.1 - u64::from(old.passed));
+                let old = counted.insert(t.job.clone(), (t.week(), t.passed));
+                if let Some((week, passed)) = old {
+                    tries.retain(|old| old.job != t.job);
+                    if let Some(sum) = weeks.get_mut(&week) {
+                        *sum = (sum.0 - 1, sum.1 - u64::from(passed));
                     }
                 }
                 let sum = weeks.entry(t.week()).or_default();
@@ -491,13 +498,18 @@ impl History {
                 tries.push(t);
             }
             Line::Lost { lost } => {
-                for (key, tries) in &mut self.tries {
-                    for t in tries.iter_mut().filter(|t| t.passed && t.job == lost) {
+                for (key, counted) in &mut self.counted {
+                    let Some((week, passed @ true)) = counted.get_mut(&lost) else {
+                        continue;
+                    };
+                    *passed = false;
+                    let weeks = self.weeks.get_mut(key);
+                    if let Some(sum) = weeks.and_then(|weeks| weeks.get_mut(week)) {
+                        sum.1 -= 1;
+                    }
+                    let tries = self.tries.get_mut(key).into_iter().flatten();
+                    for t in tries.filter(|t| t.job == lost) {
                         t.passed = false;
-                        let weeks = self.weeks.get_mut(key);
-                        if let Some(sum) = weeks.and_then(|weeks| weeks.get_mut(&t.week())) {
-                            sum.1 -= 1;
-                        }
                     }
                 }
             }
@@ -1661,6 +1673,13 @@ mod tests {
         assert_eq!(
             told(&lines)?,
             [(10, 180, 179), (11, 250, 249), (12, 220, 218)]
+        );
+        // The same for jobs that the same agent did long before its latest ones.
+        lines.push(line("11-7".into(), 11 * WEEK + 300, true));
+        lines.push(json!({"lost":"11-8"}));
+        assert_eq!(
+            told(&lines)?,
+            [(10, 180, 179), (11, 250, 248), (12, 220, 218)]
         );
         // The beginning of a long file is not read, so nobody knows all of that week.
         let long = |n: u64| {

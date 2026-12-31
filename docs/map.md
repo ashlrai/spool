@@ -93,8 +93,10 @@ more. It keeps the recorded state even after a repair: a repaired
 change is still `landed`. The separate outcome is `faulty`, `repaired` or
 `taken_back`. A repair or reversal counts only after it lands; with
 `--state repaired` or `--state taken_back`, `--since` uses when that happened.
-The cost, where available, comes from the writing job's receipt. The leader's
-decision log says what a step was about, not whether it caused a change.
+`milestone` is there if its `issue` says of which issue and milestone it is a part, as
+`Part of #12, milestone 3` does, and the job of the change is still in the queue. The cost, where available, comes
+from the writing job's receipt. The leader's decision log says what a step was about, not
+whether it caused a change.
 
 ## Ask who works and what is left
 
@@ -154,9 +156,10 @@ known is left out, and never guessed.
 
 The cost is what the tokens cost at API prices, whoever paid. A call without a known
 price counts in `unpriced_calls`, so a sum with such calls is too low. The numbers of a
-week count jobs that ended in it. Jobs of version 0.1.11 or older did not note what they
-took. Spool reads the records of the newest 500 of them, and `uncounted_jobs` says how
-many are missing in the sums.
+week count jobs that ended in it, also those that `spool run` or `spool batch` did without
+a queue. A question to the leader is no job. Jobs of version 0.1.11 or older did not note
+what they took. Spool reads the records of the newest 500 of them, and `uncounted_jobs`
+says how many are missing in the sums.
 
 ## What a model gets to see
 

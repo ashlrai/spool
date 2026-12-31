@@ -844,6 +844,47 @@ fn hold_details_are_bounded_and_do_not_consume_the_new_request_allowance() {
 }
 
 #[test]
+fn a_pass_that_nobody_could_take_says_how_to_learn_why() {
+    let mut f = Fixture::new();
+    // Nobody ever read how much of this plan is used.
+    f.pool.as_object_mut().unwrap().remove("collectors");
+    f.init();
+    f.send("first", "operator", "plan", None);
+    f.send("second", "operator", "plan", None);
+    let report = f.ok(&["work", "--agent", "plan", "--all-in", "--live"]);
+    let reason = |at: usize| report["results"][at]["reason"].as_str().unwrap();
+    assert_eq!(
+        [reason(0), reason(1)],
+        ["admission_or_claim", "worker_unavailable"]
+    );
+    let next = report["next"].as_str().unwrap();
+    assert!(
+        next.contains("`spool team respond --id first --all-in --live`"),
+        "{next}"
+    );
+    // The command allows what this one allowed.
+    let allowed = [
+        "work",
+        "--agent",
+        "plan",
+        "--allow",
+        "subscription",
+        "--live",
+    ];
+    let next = f.ok(&allowed)["next"].clone();
+    let next = next.as_str().unwrap();
+    assert!(
+        next.contains("first --allow subscription --live`"),
+        "{next}"
+    );
+    let alone = ["respond", "--id", "first", "--all-in", "--live"];
+    let why = f.child(&alone, None).wait_with_output().unwrap();
+    assert!(!why.status.success());
+    let why = String::from_utf8(why.stderr).unwrap();
+    assert!(why.contains("Nobody can take this job now"), "{why}");
+}
+
+#[test]
 fn new_held_attempts_do_not_reduce_the_historical_hold_detail_limit() {
     let f = Fixture::new();
     f.init();

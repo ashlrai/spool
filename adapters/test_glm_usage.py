@@ -279,6 +279,14 @@ class GlmTests(unittest.TestCase):
                 self.invoke(envelope(SHORT), "--fetch", reason="timed out")
                 step.side_effect = None
 
+    def test_invalid_quota_code_names_the_field(self):
+        reason = "code field in the quota response must be an integer"
+        for code in (None, False, True, "200", 200.0, PRIVATE):
+            with self.subTest(code=code):
+                data = dict(envelope(SHORT, WEEK), code=code)
+                self.invoke(data, reason=reason)
+                self.invoke(data, "--fetch", *MAPS, reason=reason)
+
     def test_refusal_inside_a_successful_http_reply_names_the_cause(self):
         for code, reason in ((401, "Plan Overview"), (403, "Plan Overview"), (429, "rate limited")):
             with self.subTest(code=code):
@@ -782,6 +790,20 @@ class GlmTests(unittest.TestCase):
             self.assertEqual(windows["5h"]["remaining_bps"], 10000 - used * 100)
         self.assertEqual(fraction.call_count, 0)
 
+    def test_percentage_outside_numeric_limits_names_the_field(self):
+        raw = json.dumps(envelope(SHORT, WEEK)).encode()
+        reason = "model quota percentage is missing or invalid"
+        for token in (
+            b"1" * (glm_usage.MAX_NUMBER_CHARS + 1),
+            b"0." + b"1" * glm_usage.MAX_NUMBER_CHARS,
+            b"1e-129",
+            b"1e" + b"9" * 20,
+        ):
+            with self.subTest(token=token):
+                data = raw.replace(b"12.345", token)
+                self.invoke(data, "--summary", reason=reason)
+                self.invoke(data, "--fetch", *MAPS, reason=reason)
+
     def test_missing_or_invalid_percentage_names_the_field(self):
         reason = "model quota percentage is missing or invalid"
         for value in (None, PRIVATE, True, -1, 100.01):
@@ -943,6 +965,13 @@ class GlmTests(unittest.TestCase):
             self.assertEqual(glm_usage.main([]), 1)
         self.assertEqual(out.getvalue(), "{")
 
+    def test_show_checks_for_missing_stdout_before_using_line(self):
+        err = io.StringIO()
+        self.assertIs(glm_usage.show(None, None, err), False)
+        self.assertEqual(
+            err.getvalue(), "Could not write the quota result to standard output.\n"
+        )
+
     def test_missing_stdout_does_not_report_success(self):
         self.stdin.buffer.read.return_value = json.dumps(envelope(SHORT)).encode()
         err = io.StringIO()
@@ -951,6 +980,16 @@ class GlmTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("standard output", err.getvalue())
         self.assertNotIn(PRIVATE, err.getvalue())
+
+    def test_binary_output_streams_do_not_raise(self):
+        self.stdin.buffer.read.return_value = json.dumps(envelope(SHORT)).encode()
+        with redirect_stdout(io.BytesIO()) as out, redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(glm_usage.main([]), 1)
+            self.assertIn("standard output", err.getvalue())
+            self.assertNotIn(PRIVATE, err.getvalue())
+            with redirect_stderr(io.BytesIO()):
+                self.assertEqual(glm_usage.main([]), 1)
+        self.assertEqual(out.getvalue(), b"")
 
     def test_closed_text_streams_do_not_raise(self):
         self.stdin.buffer.read.return_value = json.dumps(envelope(SHORT)).encode()
@@ -1053,6 +1092,21 @@ class GlmTests(unittest.TestCase):
             "--summary",
             reason="unrecognized",
         )
+
+    def test_missing_or_mistyped_row_type_names_the_field(self):
+        reason = "quota entry type is missing or is not a string"
+        for row in (
+            dict(SHORT, type=None),
+            dict(SHORT, type=3),
+            dict(SHORT, type=True),
+        ):
+            with self.subTest(row=row):
+                self.invoke(envelope(row), reason=reason)
+                self.invoke(envelope(row), "--fetch", *MAPS, reason=reason)
+        row = dict(SHORT)
+        del row["type"]
+        self.invoke(envelope(row), reason=reason)
+        self.invoke(envelope(row), "--fetch", *MAPS, reason=reason)
 
     def test_missing_or_mistyped_model_period_fields(self):
         for field, value in (("unit", "3"), ("number", 5.0)):

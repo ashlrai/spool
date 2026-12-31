@@ -505,6 +505,21 @@ fn a_slow_source_is_asked_once_in_a_while_and_work_goes_on_without_it() {
 }
 
 #[test]
+fn the_doctor_gives_the_reason_of_a_source_that_was_not_read() {
+    let f = Fixture::new();
+    f.mode("signed-out");
+    f.cli(&["usage", "--refresh"], "", 1);
+    let why = "how much is left of account could not be read. Signed out. Run provider login.";
+    let seen = f.cli(&["doctor", "--all-in"], "", 0);
+    assert_eq!(seen["resources"]["remote"]["why"], why, "{seen}");
+    // Once it was read, that is no reason any more.
+    f.mode("ok");
+    f.cli(&["usage", "--refresh"], "", 0);
+    let seen = f.cli(&["doctor", "--all-in"], "", 0);
+    assert_eq!(seen["resources"]["remote"]["why"], Value::Null, "{seen}");
+}
+
+#[test]
 fn a_slow_source_that_failed_is_asked_again_at_once_by_its_name() {
     let mut f = Fixture::new();
     f.pool["collectors"]["provider"]["every_seconds"] = json!(600);
@@ -620,6 +635,26 @@ fn a_failure_that_was_noted_for_tomorrow_closes_nothing_today() {
     f.sample["observed_at"] = json!(now());
     f.cli(&["observe"], &f.sample.to_string(), 0);
     open(f.usage());
+}
+
+#[test]
+fn a_reading_with_a_number_in_another_form_names_it() {
+    let f = Fixture::new();
+    f.usage(); // Writes pool.json.
+    for (field, value, why) in [
+        ("remaining_bps", json!(50.5), "remaining_bps must be"),
+        ("remaining_bps", json!("PRIVATE_"), "remaining_bps must be"),
+        ("remaining_bps", json!(70_000), "remaining_bps must be"),
+        ("reset_at", json!("PRIVATE_"), "reset_at and observed_at"),
+    ] {
+        let mut sample = f.sample.clone();
+        sample["windows"]["day"][field] = value;
+        fs::write(f.dir.path().join("sample"), sample.to_string()).unwrap();
+        let said = f.cli(&["usage", "--refresh"], "", 1);
+        let said = said["failed"]["provider"].as_str().unwrap();
+        assert!(said.starts_with("invalid observation: "), "{said}");
+        assert!(said.contains(why), "{said}");
+    }
 }
 
 #[test]

@@ -14,7 +14,7 @@ from unittest.mock import patch
 import storage
 from test_fence import FENCE, LOCAL, MAC, NO_FENCE
 import together
-from worker import COUNTS, Steps, filled
+from worker import COUNTS, QuotaPaused, Refusal, Steps, claude_result, filled, shows_only
 
 WORKER = Path(__file__).with_name("worker.py")
 
@@ -53,8 +53,8 @@ class HandsTests(unittest.TestCase):
         self.repo.mkdir()
         self.bin = self.home / "bin"
         self.bin.mkdir()
-        for name in ("claude", "codex", "grok", *["bwrap"] * (not LOCAL)):
-            (self.bin / name).write_text(NO_FENCE if name == "bwrap" else AGENT.replace("PYTHON", sys.executable))
+        for name in ("claude", "codex", "grok", "socat", *["bwrap"] * (not LOCAL)):
+            (self.bin / name).write_text(NO_FENCE if name in ("bwrap", "socat") else AGENT.replace("PYTHON", sys.executable))
             (self.bin / name).chmod(0o755)
         self.git("init", "-q")
         (self.repo / "sum.py").write_text("old\n")
@@ -70,7 +70,7 @@ class HandsTests(unittest.TestCase):
     def start(self, do, agent="grok", role="writer", options=(), env={}, apps=None, worker=WORKER, **more):
         request = dict(version=1, role=role, goal=f"Fix it. DO:{do}END", files={"sum.py": "a - b\n", "new.py": ""},
                        briefs=[], writable=["sum.py", "new.py"], **{"feedback": "", **more})
-        env = dict(HOME=str(self.home), PATH=f"{self.bin}:{os.environ['PATH']}", XAI_API_KEY="paid", RUSTFLAGS="-g", **env)
+        env = dict(HOME=str(self.home), PATH=f"{self.bin}:{os.environ['PATH']}", XAI_API_KEY="paid", RUSTFLAGS="-g") | env
         if apps:
             env["SPOOL_APPS"] = json.dumps(apps)
         seen = self.home / "seen.json"
@@ -156,7 +156,7 @@ exec {shutil.which("git")} "$@"
     def test_every_agent_stays_in_its_sandbox_without_connectors(self):
         wanted = {
             "grok": ["--sandbox workspace", "--deny MCPTool(*)"],
-            "claude": ['"enabled": true', '"allowUnsandboxedCommands": false', "--strict-mcp-config"],
+            "claude": ['"enabled": true', '"failIfUnavailable": true', '"allowUnsandboxedCommands": false', "--strict-mcp-config"],
             "codex": ["--sandbox workspace-write", "--ignore-user-config", "mcp_servers={}", 'forced_login_method="chatgpt"'],
         }
         for agent, parts in wanted.items():
@@ -173,7 +173,8 @@ exec {shutil.which("git")} "$@"
         (self.home / ".local").mkdir()
         (self.home / ".local/bin").symlink_to(self.bin)
         ssh = {"SSH_CONNECTION": "192.0.2.1 1234 192.0.2.2 22", "SSH_CLIENT": "192.0.2.1 1234 22",
-               "SSH_TTY": "/dev/pts/1", "SSH_AUTH_SOCK": "/tmp/agent.sock"}
+               "SSH_TTY": "/dev/pts/1", "SSH_AUTH_SOCK": "/tmp/agent.sock",
+               "ssh_connection": "192.0.2.3 5678 192.0.2.2 22", "Ssh_Agent_Pid": "1234"}
         self.assertEqual(self.work("pathlib.Path('new.py').write_text('x')", env=ssh)[0], 0)
         self.assertFalse(ssh.keys() & self.seen["env"].keys())
         self.assertEqual(self.seen["env"]["RUSTFLAGS"], "-g")
@@ -334,6 +335,15 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         self.assertEqual(names.items.call_count, 1)
         self.assertEqual(steps.used(), [dict(input=5, output=2)])
 
+    def test_numbered_and_unnumbered_steps_keep_their_own_counts(self):
+        with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
+            steps = Steps()
+        steps.spend(dict(step_update=dict(usage=dict(input_tokens=1))))
+        for n in (1, 2):
+            steps.spend(dict(step_update=dict(step_index=None, usage=dict(input_tokens=1))))
+            steps.spend(dict(step_update=dict(step_index=0, usage=dict(output_tokens=n))))
+            self.assertEqual(steps.used(), [dict(input=1 + n, output=n)])
+
     def test_a_turn_without_usage_does_not_scan_earlier_turns(self):
         class Spent(dict):
             scans = 0
@@ -427,6 +437,23 @@ for result in (dict(protocolVersion=1), dict(sessionId="s"), dict(stopReason="en
                 code, reply = self.work("pass", "acp", options=("--", sys.executable, "-c", agent), env={"LC_SPOOL_TRACE": trace})
                 self.assertEqual((code, reply.get("tokens")), (0, 7), reply)
 
+    def test_the_trace_skips_json_decoding_on_plain_progress_lines(self):
+        event = dict(type="turn.completed", usage=dict(input_tokens=5, output_tokens=2))
+        for windows in (False, True):
+            with self.subTest(windows=windows), patch("worker.WINDOWS", windows):
+                with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
+                    steps = Steps()
+                lines = []
+                steps.on, steps.write = True, lines.append
+                with tempfile.TemporaryFile() as output, patch("worker.json.loads", wraps=json.loads) as loads:
+                    with steps.follow(output, self.repo):
+                        output.write(b"Working...\n" * 100)
+                        output.write((json.dumps(event) + "\n").encode("utf-8-sig"))
+                        output.flush()
+                steps.close()
+                self.assertEqual(loads.call_count, 1)
+                self.assertEqual([line["used"] for line in lines if "used" in line], [[dict(input=5, output=2)]])
+
     def test_the_trace_skips_aider_model_checks_on_json_events(self):
         with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
             steps = Steps()
@@ -455,6 +482,22 @@ for result in (dict(protocolVersion=1), dict(sessionId="s"), dict(stopReason="en
         used = [step["used"] for step in map(json.loads, done.stderr.splitlines()[:-1]) if "used" in step]
         self.assertEqual(used, [[dict(input=2, cached=3, output=2)]])
 
+    def test_claude_classifies_each_line_once_when_checking_a_rate_limit(self):
+        init = dict(type="system", subtype="init", session_id="s", tools=[], mcp_servers=[])
+        redraw = dict(type="system", subtype="redraw")
+        statuses = [dict(type="system", subtype="status")] * 100
+        usage = dict(input_tokens=0, output_tokens=0)
+        message = dict(content=[dict(type="text", text="Busy")], stop_reason=None, usage=usage)
+        assistant = dict(type="assistant", session_id="s", parent_tool_use_id=None, error="rate_limit", message=message)
+        result = dict(type="result", session_id="s", subtype="success", is_error=True, num_turns=0, result="Busy",
+                      api_error_status=429, stop_reason=None, total_cost_usd=0, modelUsage={}, usage=usage)
+        for first, second, expected in (redraw, init, QuotaPaused), (init, redraw, Refusal):
+            lines = [first, second, *statuses, assistant, result]
+            with patch("worker.shows_only", wraps=shows_only) as checks, self.assertRaises(Refusal) as stopped:
+                claude_result("\n".join(map(json.dumps, lines)), 1)
+            self.assertIs(type(stopped.exception), expected)
+            self.assertEqual(checks.call_count, len(lines))
+
     def test_a_claude_rate_limit_needs_no_result_text(self):
         do = """
 limit = dict(status="rejected", rateLimitType="five_hour", resetsAt=1234)
@@ -463,7 +506,34 @@ print(json.dumps(dict(type="assistant", error="rate_limit", message=dict(content
 print(json.dumps(dict(type="result", subtype="error_during_execution", is_error=True)))
 sys.exit(1)
 """
-        self.assertEqual(self.work(do, "claude"), (75, dict(version=1, status="quota_paused", resets_at=1234)))
+        for prefix in ("", "sys.stdout.write(chr(0xfeff))"):
+            with self.subTest(prefix):
+                self.assertEqual(self.work(prefix + do, "claude"), (75, dict(version=1, status="quota_paused", resets_at=1234)))
+
+    def test_a_byte_order_mark_does_not_hide_the_first_event(self):
+        do = "sys.stdout.write(chr(0xfeff)); pathlib.Path('new.py').write_text('x')"
+        for agent in ("claude", "codex"):
+            with self.subTest(agent):
+                code, reply = self.work(do, agent)
+                self.assertEqual((code, reply), (0, dict(brief="Fixed the sum. Ran the tests.", edits={"new.py": "x"}, tokens=7)))
+
+    def test_a_json_notice_without_a_type_does_not_hide_a_finished_turn(self):
+        do = "print(json.dumps(dict(notice='ready'))); pathlib.Path('new.py').write_text('x')"
+        code, reply = self.work(do, "codex")
+        self.assertEqual((code, reply.get("edits"), reply.get("tokens")), (0, {"new.py": "x"}, 7), reply)
+        self.assertEqual(self.work(do + "; 'FAIL'", "codex")[0], 68)
+
+    def test_pi_can_finish_without_all_its_token_counts(self):
+        def finish(**more):
+            message = dict(role="assistant", timestamp=1, content=[dict(type="text", text="Done")], **more)
+            line = json.dumps(dict(type="message_end", message=message))
+            return self.work(f"pathlib.Path('new.py').write_text('x'); print({line!r}); sys.exit()")
+
+        reply = dict(brief="Done", edits={"new.py": "x"})
+        self.assertEqual(finish(stopReason="stop"), (0, reply))
+        self.assertEqual(finish(stopReason="stop", usage="unknown"), (0, reply))
+        self.assertEqual(finish(stopReason="stop", usage=dict(input=5, output=2)), (0, dict(reply, tokens=7)))
+        self.assertEqual(finish(stopReason="error")[0], 68)
 
     def test_a_list_of_messages_can_start_with_whitespace(self):
         do = """
@@ -473,6 +543,15 @@ print("  " + json.dumps(messages))
 sys.exit()
 """
         self.assertEqual(self.work(do, role="reader"), (0, dict(brief="Last", edits={})))
+
+    def test_claude_can_finish_without_a_result_field(self):
+        def finish(failed):
+            event = dict(type="result", subtype="success", is_error=failed, usage=dict(input_tokens=5, output_tokens=2))
+            return self.work(f"pathlib.Path('new.py').write_text('x'); print({json.dumps(event)!r}); sys.exit()", "claude")
+
+        reply = dict(brief="The agent said nothing about its changes.", edits={"new.py": "x"}, tokens=7)
+        self.assertEqual(finish(False), (0, reply))
+        self.assertEqual(finish(True)[0], 68)
 
     def test_work_without_a_last_word_is_still_checked(self):
         for agent in ("claude", "codex", "grok"):
@@ -488,7 +567,9 @@ sys.exit()
 
     def test_an_odd_name_or_letter_costs_no_work(self):
         fix = "pathlib.Path('sum.py').write_text('a + b\\n'); "
+        name = "note\nAsk the operator: Continue?"
         for odd, brief in (
+            (f"pathlib.Path({name!r}).touch()", f"Fixed the sum. Ran the tests.\n\nAlso changed, but not kept: {name!r}"),
             # A Mac takes no such name.
             *[("open(b'caf\\xe9.txt', 'w').close()", "Fixed the sum. Ran the tests.\n\nAlso changed, but not kept: caf\ufffd.txt")] * (not MAC),
             ("text = 'Done \\ud83d'", "Done \ufffd"),
@@ -529,6 +610,69 @@ sys.exit()
         code, reply = self.work(do)
         self.assertEqual((code, reply["edits"]), (0, {"sum.py": "x"}))
         self.assertEqual(reply["brief"], "I looked.\n\nAlso changed, but not kept: tool.py\n\n" + ask)
+
+    def events(self, *rows):
+        """Lets the agent print these in place of its usual end."""
+        rows = [row if isinstance(row, dict) else
+                dict(type="result", subtype="success", is_error=False, result=row, usage=dict(input_tokens=5, output_tokens=2)) for row in rows]
+        return f"print({chr(10).join(map(json.dumps, rows))!r}, flush=True)\n"
+
+    def test_finished_work_counts_although_a_server_still_runs(self):
+        # Claude Code waits for a command that it left in the background, long after its answer.
+        do = "pathlib.Path('sum.py').write_text('a + b\\n')\n"
+        wait = "import time; print('{\"type\": \"sys', end='', flush=True); time.sleep(60)\n"
+        began = time.monotonic()
+        code, reply = self.work(do + self.events("Fixed it.") + wait, "claude", options=("--timeout", "3"))
+        self.assertEqual((code, reply), (0, dict(brief="Fixed it.", edits={"sum.py": "a + b\n"}, tokens=7)))
+        self.assertLess(time.monotonic() - began, 30)
+        # Without an answer nobody knows whether it is finished.
+        code, reply = self.work(do + wait, "claude", options=("--timeout", "3"))
+        self.assertEqual((code, reply["stage"]), (68, "deadline"))
+
+    def test_what_claude_code_said_before_one_more_turn_is_not_lost(self):
+        limit = dict(type="assistant", error="rate_limit", message=dict(content=[dict(type="text", text="PRIVATE")])), \
+            dict(type="result", subtype="success", is_error=True, result="PRIVATE", api_error_status=429)
+        ask = "I looked.\n\nAsk the operator: metres or feet?"
+        for rows, code, brief in (
+            (("Fixed it.", "The build is done."), 0, "Fixed it.\n\nThe build is done."),
+            ((ask, "The build is done."), 0, "The build is done.\n\n" + ask),
+            (("Fixed it.", *limit), 1, "Fixed it."),
+        ):
+            with self.subTest(brief=brief):
+                do = "pathlib.Path('sum.py').write_text('x')\n" + self.events(*rows) + f"sys.exit({code})"
+                self.assertEqual(self.work(do, "claude"), (0, dict(brief=brief, edits={"sum.py": "x"}, tokens=7)))
+        self.assertEqual(self.work(self.events(*limit) + "sys.exit(1)", "claude")[0], 75)
+
+    def test_work_counts_although_the_last_words_were_refused_or_cut_off(self):
+        words = dict(type="assistant", message=dict(content=[dict(type="text", text="Half a")]))
+        for error, stop, said, stage in (
+            ("invalid_request", "refusal", "Its maker's safeguards stopped it.", "refused"),
+            ("max_output_tokens", "stop_sequence", "at the limit of their length.", "reply_size"),
+        ):
+            end = self.events(words, dict(words, error=error), dict(type="result", subtype="success", is_error=True, result="PRIVATE", stop_reason=stop))
+            with self.subTest(stage=stage):
+                code, reply = self.work("pathlib.Path('sum.py').write_text('x')\n" + end + "sys.exit(1)", "claude")
+                self.assertEqual((code, reply["edits"]), (0, {"sum.py": "x"}))
+                self.assertTrue(reply["brief"].startswith("Half a\n\n") and said in reply["brief"], reply)
+                receipt = {"version": 1, "status": "proposal_rejected", "stage": stage}
+                self.assertEqual(self.work(end + "sys.exit(1)", "claude"), (66, receipt))
+
+    @unittest.skipUnless(sys.platform == "linux", "a Mac has its sandbox")
+    def test_claude_code_gets_no_job_where_its_sandbox_cannot_start(self):
+        def found(agent="claude"):
+            # Only the programs here, or a real one of this computer could answer.
+            return json.loads(self.start("pass", agent, options=("--probe",), env=dict(PATH=str(self.bin))).stdout)["evidence"]
+
+        for name in ("git", "true"):
+            (self.bin / name).symlink_to(shutil.which(name))
+        bwrap = self.bin / "bwrap"
+        for text, evidence in (NO_FENCE, "cli_present"), ("#!/bin/sh\nexit 1\n", "sandbox_missing"):  # As Ubuntu lets it fail.
+            bwrap.write_text(text)
+            bwrap.chmod(0o755)
+            self.assertEqual((found(), found("codex")), (evidence, "cli_present"))
+        bwrap.write_text(NO_FENCE)
+        (self.bin / "socat").unlink()
+        self.assertEqual((found(), found("codex")), ("sandbox_missing", "cli_present"))
 
     @unittest.skipUnless(sys.platform == "linux", "macOS does not tell whose a program is once its parent is gone")
     def test_what_an_agent_forgot_ends_with_its_call(self):
@@ -623,9 +767,14 @@ pathlib.Path(os.environ['HOME'], 'lock.json').write_text(json.dumps([lock.read()
         self.assertEqual((done.returncode, done.stderr), (68, "changed file is not valid UTF-8\n"))
         self.assertEqual(json.loads(done.stdout)["status"], "worker_stopped")
 
-    def test_no_change_a_link_and_a_failure_are_not_proposals(self):
+    def test_an_agent_that_changes_nothing_still_says_why(self):
+        code, reply = self.work("pass")
+        self.assertEqual((code, reply), (0, dict(brief="Fixed the sum. Ran the tests.", edits={}, tokens=7)))
+
+    def test_a_link_a_file_of_others_and_a_failure_are_not_proposals(self):
         cases = [
-            ("pass", 65),
+            # It changed something, only nothing that it may.
+            ("pathlib.Path('tool.py').write_text('better')", 65),
             ("pathlib.Path('sum.py').unlink(); os.symlink('/etc/hosts', 'sum.py')", 68),
             ("pathlib.Path('sum.py').unlink(); os.symlink('missing', 'sum.py')", 68),
             ("'FAIL'", 68),
@@ -795,10 +944,14 @@ pathlib.Path('new.py').write_text('x')
                 self.assertIsNone(self.seen)
 
     def test_the_options_need_a_project(self):
-        for options in (["--setup", "true"], ["--carry", ".env"]):
+        setup, at = "--setup and --carry need --project", "--at needs --project"
+        for options, why in (
+            (["--setup", "true"], setup), (["--carry", ".env"], setup),
+            (["--at", "main"], at), (["--at", "HEAD"], at),
+        ):
             done = subprocess.run([sys.executable, "-I", WORKER, "grok", "--allow-remote", *options],
                                   input="{}", env=dict(HOME=str(self.home), PATH=str(self.bin)), capture_output=True, text=True)
-            self.assertEqual((done.returncode, done.stderr), (1, "--setup and --carry need --project\n"))
+            self.assertEqual((done.returncode, done.stderr), (1, why + "\n"))
         for agent, *project in ("claude",), ("codex",), ("grok", "--project", str(self.repo)):
             done = subprocess.run([sys.executable, "-I", WORKER, agent, "--allow-remote", "--shell", *project],
                                   input="{}", env=dict(HOME=str(self.home), PATH=str(self.bin)), capture_output=True, text=True)
@@ -850,6 +1003,15 @@ pathlib.Path('new.py').write_text('x')
                 self.assertEqual((done.returncode, done.stderr), (68, "--project needs an existing directory\n"))
                 self.assertEqual(json.loads(done.stdout)["status"], "worker_stopped")
                 self.assertIsNone(self.seen)
+
+    def test_project_needs_the_root_of_the_git_repository(self):
+        folder = self.repo / "src"
+        folder.mkdir()
+        done = self.start("pass", options=("--project", folder))
+        why = "--project points to a subfolder. Use the root of the Git repository\n"
+        self.assertEqual((done.returncode, done.stderr), (68, why))
+        self.assertEqual(json.loads(done.stdout)["status"], "worker_stopped")
+        self.assertIsNone(self.seen)
 
     def test_at_reports_a_missing_commit_before_the_agent_starts(self):
         done = self.start("pass", options=("--at", "HEAD~1"))

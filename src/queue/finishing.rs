@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 static NEXT_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -452,6 +452,28 @@ impl Drop for Finishing {
     }
 }
 
+/// What the files say once nobody is at work on them. Only the rests between the looks count:
+/// on a busy computer a single look can take longer than all of them, and says nothing about
+/// the shift that writes.
+fn settled(
+    mut look: impl FnMut() -> std::result::Result<BTreeSet<String>, Half>,
+) -> Result<BTreeSet<String>> {
+    let (mut waited, mut wait) = (Duration::ZERO, LOCK_WAIT);
+    loop {
+        match look() {
+            Ok(jobs) => return Ok(jobs),
+            Err(Half::Changing(_)) if waited < PATIENCE => thread::sleep(wait),
+            Err(Half::Changing(file) | Half::Broken(file)) => anyhow::bail!(
+                "nothing new starts, because {} does not say which jobs an older shift still \
+                 finishes. If no other Spool works here, move it away",
+                file.display()
+            ),
+        }
+        waited += wait;
+        wait = (wait * 2).min(Duration::from_millis(50));
+    }
+}
+
 impl Queue<'_> {
     /// Fails with the file or folder that no shift can have made.
     fn scan_finishing_entries(&self) -> std::result::Result<BTreeMap<String, Pair>, PathBuf> {
@@ -497,19 +519,7 @@ impl Queue<'_> {
 
     /// The same, or an error that names the file in the way.
     pub(super) fn known_finishing(&self) -> Result<BTreeSet<String>> {
-        let (began, mut wait) = (Instant::now(), LOCK_WAIT);
-        loop {
-            match self.look_at_finishing() {
-                Ok(jobs) => return Ok(jobs),
-                Err(Half::Changing(_)) if began.elapsed() < PATIENCE => thread::sleep(wait),
-                Err(Half::Changing(file) | Half::Broken(file)) => anyhow::bail!(
-                    "nothing new starts, because {} does not say which jobs an older shift still \
-                     finishes. If no other Spool works here, move it away",
-                    file.display()
-                ),
-            }
-            wait = (wait * 2).min(Duration::from_millis(50));
-        }
+        settled(|| self.look_at_finishing())
     }
 
     fn look_at_finishing(&self) -> std::result::Result<BTreeSet<String>, Half> {
@@ -625,6 +635,7 @@ impl Queue<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
     use tempfile::tempdir;
 
     #[test]
@@ -1015,6 +1026,21 @@ mod tests {
         });
     }
 
+    /// The one who looks can lose its turn for that long, too.
+    #[test]
+    fn a_look_that_takes_long_is_not_the_last_one() {
+        let mut looks = 0;
+        let jobs = settled(|| {
+            looks += 1;
+            if looks == 1 {
+                thread::sleep(PATIENCE);
+                return Err(Half::Changing("list".into()));
+            }
+            Ok(BTreeSet::new())
+        });
+        assert!(jobs.unwrap().is_empty());
+    }
+
     /// On a busy computer a program can lose its turn between two steps, for longer than one
     /// would think.
     #[test]
@@ -1095,6 +1121,11 @@ mod tests {
         assert!(crate::store::held(&new_shift.lock_path));
 
         drop(old_lock);
+        // A program that another test starts right now holds a copy of it for a moment.
+        let end = Instant::now() + std::time::Duration::from_secs(5);
+        while crate::store::held(&old_lock_path) && Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         assert_eq!(
             queue.finishing(),
             Inventory::Known(BTreeSet::from(["new-job".into()]))

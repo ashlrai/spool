@@ -77,6 +77,9 @@ struct Shelf {
 
 impl Snapshot for Shelf {
     const NAME: &'static str = "models";
+    fn place(state: &Path, _: &str, host: &str) -> std::path::PathBuf {
+        crate::fleet::of_computer(state, Self::NAME, host)
+    }
     fn observed_at(&self) -> u64 {
         self.observed_at
     }
@@ -146,7 +149,6 @@ pub(super) fn remember(
 pub(crate) struct Shelves<'a> {
     pool: &'a Pool,
     state: &'a Path,
-    pool_sha256: Option<String>,
     read: BTreeMap<&'a str, Vec<Model>>,
 }
 
@@ -155,7 +157,6 @@ impl<'a> Shelves<'a> {
         Self {
             pool,
             state,
-            pool_sha256: None,
             read: BTreeMap::new(),
         }
     }
@@ -164,12 +165,8 @@ impl<'a> Shelves<'a> {
     pub(crate) fn behind(&mut self, worker: &str) -> Option<&Model> {
         let worker = self.pool.resources.get(worker)?;
         let host = worker.computer()?;
-        if self.pool_sha256.is_none() {
-            self.pool_sha256 = Some(hash(self.pool).ok()?);
-        }
-        let sha = self.pool_sha256.as_ref()?;
         let models = self.read.entry(host).or_insert_with(|| {
-            let shelf = Shelf::open(&Shelf::place(self.state, sha, host));
+            let shelf = Shelf::open(&Shelf::place(self.state, "", host));
             shelf.ok().flatten().map_or(vec![], |shelf| shelf.models)
         });
         models.iter().find(|model| model.serves(worker))

@@ -22,6 +22,7 @@ MAC = sys.platform == "darwin"
 SSH = "SSH_CONNECTION" in os.environ
 PLATFORM = "windows" if WINDOWS else "macos" if MAC else "linux"
 DEADLINE = 12
+LISTING_LIMIT = 64
 NAME = r"[a-z][a-z0-9-]{0,31}"
 VERSION = r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}"
 # Those that have a command which tells it and asks no model.
@@ -75,7 +76,9 @@ def path_listings(names=None):
         except (FileNotFoundError, NotADirectoryError):
             return listed
         with directory as files:
-            for entry in files:
+            for count, entry in enumerate(files, 1):
+                if wanted is not None and count > LISTING_LIMIT:
+                    return None
                 name = entry.name.casefold()
                 if wanted is None or name in wanted:
                     listed.add(name)
@@ -128,6 +131,7 @@ def executable(name):
     aliases = ("agy", "antigravity") if name == "agy" else (name,)
     suffix = ".exe" if WINDOWS else ""
     blocked = set()
+    fallback = None
     for parent in SEARCH:
         listed = entries(parent) if entries else None
         if listed is not None and not listed:
@@ -140,16 +144,19 @@ def executable(name):
                 candidate = parent / program
                 # Path.is_file can raise on an unreadable PATH entry and end the search.
                 if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
-                    return candidate
+                    if alias == name:
+                        return candidate
+                    # Keep the first antigravity and look only for agy.
+                    fallback = candidate
+                    aliases = (name,)
             shims = (alias + ".cmd", alias + ".bat") if WINDOWS else ()
-            if shims and any((listed is None or shim in listed)
-                             and os.path.isfile(parent / shim) for shim in shims):
+            if any((listed is None or shim in listed)
+                   and os.path.isfile(parent / shim) for shim in shims):
                 blocked.add(alias)
         if len(blocked) == len(aliases):
-            raise Unavailable()
-    if blocked:
-        raise Unavailable()
-    return None
+            break
+    require(not blocked or fallback is not None)
+    return fallback
 
 
 def background(fn, *args):
@@ -175,8 +182,11 @@ def environment(folder, status):
     # status command can see the host's default profile via the official CLI.
     home = Path.home() if status else folder
     # Windows network shares are absolute too.
-    for path in (folder, home):
+    for path in (folder, home) if status else (folder,):
         require(path.is_absolute() and (not path.drive or re.fullmatch(r"[A-Za-z]:", path.drive)))
+    # inspect resolves the working folder. Check the profile's target too.
+    if status and home.drive:
+        require(re.match(r"[A-Za-z]:[\\/]", os.path.realpath(str(home))))
     env = dict(PATH=join_search_path(SEARCH), HOME=str(home), USERPROFILE=str(home),
                TMPDIR=str(folder), TMP=str(folder), TEMP=str(folder), LANG="C", CI="true",
                DISABLE_AUTOUPDATER="1", DISABLE_UPDATES="1", DISABLE_TELEMETRY="1",
@@ -313,7 +323,7 @@ def classify(tool, code, text):
         said, error = [], False
         for found in re.finditer(
                 rf"(?m)^You are (not authenticated|using XAI_API_KEY|logged in with {detail})\.\r?$"
-                r"|(?i:\b(?:error|failed|denied|not permitted|locked|could not|unable to|timed out)\b)", text):
+                r"|(?i:\b(?:error|failed|denied|not\s+permitted|locked|could\s+not|unable\s+to|timed\s+out)\b)", text):
             if found.group(1):
                 said.append(found.group(1))
             else:
@@ -340,10 +350,10 @@ def classify(tool, code, text):
             # With network disabled the CLI still identifies its login method.
             if signed_in:
                 body = re.sub(r"(?im)^[^\S\n]*failed to fetch from server: connection failed[^\S\n]*$", "", body)
-            require(not re.search(r"\b(?:(?:logged|signed) (?:in|out)|(?:un)?authenticated|invalid|"
-                                  r"expired|revoked|unauthorized|forbidden|failed|error|denied|not permitted|"
+            require(not re.search(r"\b(?:(?:logged|signed)\s+(?:in|out)|(?:un)?authenticated|invalid|"
+                                  r"expired|revoked|unauthorized|forbidden|failed|error|denied|not\s+permitted|"
                                   r"unavailable|timeout|locked|offline|unable)\b"
-                                  r"|could not|timed out", body, re.I))
+                                  r"|could\s+not|timed\s+out", body, re.I))
     out = result("signed_in" if signed_in else "signed_out", "status")
     if tool == "claude" and signed_in:
         # Work does not extend it. Its maker asks for a new one three days before the last moment.
@@ -451,8 +461,8 @@ if __name__ == "__main__":
     help_flags = ("-h", "--help")
     helping = len(sys.argv) == 2 and sys.argv[1] in help_flags
     invalid = next((i for i, name in enumerate(sys.argv[1:], 1) if not re.fullmatch(NAME, name)), None)
-    # With stdout closed at startup, print silently discards its output.
-    if sys.stdout is None and (helping or invalid is None):
+    # A missing stdout discards output silently. A closed one raises ValueError.
+    if (helping or invalid is None) and (sys.stdout is None or getattr(sys.stdout, "closed", False)):
         closed_pipe("usage" if helping else "report")
     if helping or invalid is not None:
         names = ", ".join(COMMANDS)
@@ -470,6 +480,8 @@ if __name__ == "__main__":
             elif re.search(r"[\\/]", sys.argv[invalid]):
                 reason = ("looks like a path. Add the program's folder to PATH using an absolute path. "
                           "Pass only the program name, such as codex.")
+            elif re.fullmatch(NAME + r"\.exe", sys.argv[invalid], re.I):
+                reason = "ends in .exe. Use the lowercase name without the extension, as in access.py codex."
             elif "," in sys.argv[invalid]:
                 reason = "contains a comma. Separate program names with spaces, as in access.py codex claude."
             else:

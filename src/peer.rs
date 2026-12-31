@@ -52,6 +52,7 @@ const REPAIRS: [(&str, &str); 5] = [
 // to one of them leaves these lists alone.
 // Locally modified, unrecognized and custom-path adapters remain untouched.
 const PREVIOUS: &[&str] = &[
+    "b7eb44622de5f9660a8fd486eb2561f715a82b9e5b04f26f019609e9610b8b3f", // v0.1.60
     "9456878c7ac254eb15fa4eebddf55181d89538abbacf0b4ea5417d453ef9e479", // v0.1.55
     "afc92b82b24c2f080a410eae330557912629bb62b8d2ba4eea564db01d5de430", // v0.1.27
     "4f1bff6c8eb6df0585de24f611dfdbad314dede43ebd655dcff3f10a89e45d93", // v0.1.25
@@ -113,6 +114,7 @@ const PREVIOUS: &[&str] = &[
 
 /// The same for adapters/fence.py, which goes with the worker.
 const PREVIOUS_FENCES: &[&str] = &[
+    "327fd997450d53563f657019f5f6eeda86c0f9b69a8c5984b9139885f511abcf", // v0.1.60
     "6962f9a82d15a99192b912b4293d21555475634931b6850fcad1f1cd031cbd68", // v0.1.25
     "7532944fe5995e5e3346c951b5ed9940c89d32f433ab2d051cf1e0475f18b548", // v0.1.24
     "85070cc4133ea65c57405c601173446aa28fd7efcee94f48bcd8cec9946363d7", // v0.1.19
@@ -131,8 +133,14 @@ const PREVIOUS_FENCES: &[&str] = &[
 
 #[derive(clap::Args, Default)]
 pub struct Options {
-    /// One enabled SSH alias. By default only list local route metadata.
-    #[arg(long, default_value = "", required_unless_present = "checkpoint")]
+    /// One enabled SSH alias of the pool. Alone, it shows what the pool says about that
+    /// computer and connects to nothing.
+    #[arg(
+        long,
+        default_value = "",
+        hide_default_value = true,
+        required_unless_present = "checkpoint"
+    )]
     host: String,
     /// Inspect the standard worker on the peer without running it.
     #[arg(long, conflicts_with = "install")]
@@ -494,7 +502,7 @@ pub fn run(pool: &Pool, path: &Path, state: &Path, opts: Options) -> Result<Valu
             return checkpoint::read_file(file);
         }
         if let Some(file) = opts.restore.as_deref() {
-            return checkpoint::restore(state, file);
+            return checkpoint::restore(state, path, file);
         }
         return checkpoint::export(state);
     }

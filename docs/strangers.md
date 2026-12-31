@@ -37,6 +37,8 @@ spool service start receive OWNER/REPO
 spool service stop receive
 ```
 
+For a second project, give each a name: `spool service start --name other receive OWNER/OTHER`.
+
 Run them in the folder of your factory, where its `pool.json` is, or add `--pool` with the path
 of that file. `spool factories` lists your factories. `gh auth status` says whether you are
 signed in.
@@ -53,17 +55,22 @@ A change lands only if all of this is true, in this order:
    in the last 14 days counts with it.
 2. **A program finds nothing in it that reaches further:** no new address, no new command on a
    page, no HTML, no code that names a program, a file or the network, no character that looks
-   like another one, no sentence to the agents that read it. New links lead to files of the
-   project, and a style changes only colors, letters and spacing. No test is changed or taken
-   away, nothing comes between those that are there except whole new ones, and new code brings
-   one.
+   like another one, no sentence to the agents that read it. An address counts without
+   `https://` as well, and only a `spool` command that shows something may be new. New links
+   lead to files of the project, and a style changes only colors, letters and spacing. No test
+   is changed or taken away, nothing comes between those that are there except whole new ones,
+   and new code brings one. It closes no issue but one with the label `agent ready`, and its
+   title has no words that GitHub acts on, such as `[skip ci]`.
 3. **The checks of your project passed** for exactly this commit. GitHub holds back the first
    ones of a new contributor. Spool lets them run once the two points above are clear.
 4. **Agents of two makers say that it belongs there.** Neither has a tool or hears of the other,
    and each has to quote a line of the change. They also read what the same person changed
    before.
 
-Then GitHub merges this commit and no other. Whoever adds something meanwhile starts over.
+Then it comes into your project as one commit, with a text by Spool. Whoever adds something
+meanwhile, or changes the text or the branch, starts over. If your project has a merge queue or
+does not allow squash merges, GitHub keeps each commit as it is. Then only a request with one
+commit lands by itself, so allow squash merges if you can.
 
 ## What waits for you
 
@@ -73,8 +80,13 @@ is added to it. No button there merges. Its author hears that somebody of the pr
 it, and why.
 
 A request also waits for you if no two makers could read it for a day, or if no check of your
-project ran with it, or if Spool could not finish it for an hour, for example because GitHub
-wants a review first. What only fails a check or conflicts waits for its author, who is told once.
+project ran with it or one has not ended for a day, or if Spool could not finish it for an hour,
+for example because GitHub wants a review first. What only fails a check or conflicts waits for
+its author, who is told once.
+
+A no stays a no. Once an agent did not let a request land, only you do, whatever is added to it.
+For 14 days that also holds for whatever says the same as one that did not land, and for what the
+same person sends for the same files.
 
 In a day, agents read up to four changes of one person and up to 40 of all. A stranger pays
 nothing for sending one, and you do for reading it.

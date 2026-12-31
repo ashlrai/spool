@@ -66,6 +66,10 @@ fn a_terminal_gets_words_and_a_pipe_gets_json() {
     assert!(story.contains("\n  One quick writer            fixed 1 of 3 for 3 units\n"));
     assert!(story.contains("The test passed:\n\n def solve(times):\n-    return min("));
 
+    // Inside a project, none of it goes into the next commit.
+    let ignored = fs::read_to_string(demo.join(".gitignore")).unwrap();
+    assert_eq!(ignored, "*\n");
+
     let again = "spool: demo is already there. Delete it or name another folder.\n\
                  More with spool docs start#2-see-it-work\n";
     assert_eq!(run(true, &["up", "demo"]), (2, again.into()));
@@ -119,6 +123,29 @@ fn a_terminal_gets_words_and_a_pipe_gets_json() {
         error.starts_with("cannot open pool.json. Make a factory with"),
         "{error}"
     );
+}
+
+#[test]
+fn the_community_guide_shows_the_case_digest_in_a_terminal() {
+    let dir = tempfile::tempdir().unwrap();
+    let guide = include_str!("../examples/community/README.md");
+    let (_, sample) = guide.split_once("```json\n").unwrap();
+    let (case, _) = sample.split_once("```").unwrap();
+    fs::write(dir.path().join("case.json"), case).unwrap();
+
+    let command = guide
+        .split('`')
+        .find(|s| s.starts_with("spool community check case.json"))
+        .unwrap();
+    let args: Vec<_> = command.split_whitespace().skip(1).collect();
+    // Run only this read-only replay, with or without the output flag.
+    assert!(["community", "check", "case.json", "--json"].starts_with(&args));
+    let (code, shown) = run(dir.path(), true, &args);
+    assert_eq!(code, 0, "{shown}");
+    let record: Value = serde_json::from_str(&shown).unwrap();
+    assert_eq!(record["case_sha256"].as_str().unwrap().len(), 64);
+    assert_eq!(record["evidence"]["before"], json!([2, 1]));
+    assert_eq!(record["evidence"]["after"], json!([2, 2]));
 }
 
 #[test]
@@ -245,6 +272,32 @@ fn small_factory(dir: &Path, goal: &str, mark: &str) {
     fs::write(dir.join("a.txt"), "a\n").unwrap();
     fs::write(dir.join("mission.json"), format!("{mark}{mission}")).unwrap();
     fs::write(dir.join("pool.json"), format!("{mark}{pool}")).unwrap();
+}
+
+#[test]
+fn a_run_that_is_not_there_and_a_look_that_is_off_are_named() {
+    let dir = tempfile::tempdir().unwrap();
+    small_factory(dir.path(), "Fix the file.", "");
+    let said = |args: &[&str]| {
+        let (code, said) = run(dir.path(), false, args);
+        assert_eq!(code, 2, "{said}");
+        let said: Value = serde_json::from_str(&said).unwrap_or_else(|_| panic!("{said}"));
+        said["error"].as_str().unwrap().to_owned()
+    };
+    let none = said(&["resume", "mission.json", "--id", "nothing"]);
+    assert_eq!(none, "there is no run called nothing");
+    assert_eq!(run(dir.path(), false, &["outside", "--off"]).0, 0);
+    let off = said(&["outside", "--brief", "any"]);
+    assert!(
+        off.contains("does not look") && off.contains("spool outside --on"),
+        "{off}"
+    );
+    // Agents read lines there, and a program that asks for JSON gets JSON.
+    let whose = said(&["hands", "open", "Demo", "--json"]);
+    assert_eq!(
+        run(dir.path(), false, &["hands", "open", "Demo"]).1.trim(),
+        whose
+    );
 }
 
 #[test]
@@ -657,6 +710,29 @@ fn without_an_agent_the_first_step_is_a_local_model() {
     assert!(summary.contains("Install one"), "{hello}");
     // Nothing that is not installed can be connected.
     assert!(!summary.contains("--connect"), "{hello}");
+}
+
+#[test]
+fn the_demo_says_what_is_missing_without_git() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    let path = std::env::var_os("PATH").unwrap();
+    let mut python = std::env::split_paths(&path).map(|dir| dir.join("python3"));
+    let python = python.find(|file| file.is_file()).unwrap();
+    std::os::unix::fs::symlink(python, bin.join("python3")).unwrap();
+    let mut spool = Command::new(env!("CARGO_BIN_EXE_spool"));
+    let out = spool.args(["up", "demo"]).env("PATH", &bin);
+    let out = out
+        .env("XDG_CONFIG_HOME", dir.path().join("config"))
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    let said = String::from_utf8(out.stdout).unwrap();
+    let said: Value = serde_json::from_str(&said).unwrap();
+    let said = said["summary"].as_str().unwrap();
+    assert!(said.contains("The test passed.\n\nGit is not installed here."));
+    assert!(!said.contains("The test passed:"), "{said}");
 }
 
 #[test]

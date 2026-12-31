@@ -57,6 +57,9 @@ for. A thing that is settled in another way goes from the list by itself.
 | A [chat app](chat.md#when-something-waits-for-you) | `inbox` says how much waits and of what kind, never what is asked |
 | A terminal | `spool inbox`, and `spool inbox answer ID` with the number of an answer, its name or your own words. If it asks for a number, write the number itself |
 
+A question has one answer. Whoever gives another one at the same moment, such as on a
+phone, reads that it is settled already. The same button pressed twice is one answer.
+
 Where an answer can be taken back, **Undo** stands beside the line that says what was
 done, and `spool inbox answer ID undo` does the same. One Undo takes back all that one
 press answered, or nothing of it. An answer to an agent, a sign-in, a message that was
@@ -72,8 +75,11 @@ other kinds they offer it below the first. In a terminal, put commas between the
 | --- | --- |
 | A question of an agent | One of its choices, **You decide**, or your own words |
 | Work that somebody [asked for](requests.md) on GitHub, or in Linear, Jira or Slack | Give it to an agent, no, or read it there |
+| Such work that no agent did, because its [check passed already](requests.md#the-check-has-to-be-able-to-fail) | Try it again with a changed check, or leave it |
 | A step of the [leader](lead.md#it-acts) that can cost money, or that nobody can take back | Do it, or no |
-| A job whose check broke, or that needs a file as it was | Try it again, or cancel it |
+| A job whose check broke or cannot start | Try it again, or cancel it. The question says what broke |
+| A job that needs a file as it was | Try it again, cancel it, or see which file it is |
+| A job whose [sandbox](sandbox.md#what-spool-tries-first) does not start | Repair it, then try the job again, or cancel it |
 | A step of a plan, or another job that was approved for the pool as it was before you changed it | Cancel it, or leave it |
 | A job that failed | Try it again, drop it, see what happened, or say what should change. With your words an agent starts again |
 | A change that you [sent back](queue.md#send-a-patch-back) | It is good, or say what should still change |
@@ -82,6 +88,7 @@ other kinds they offer it below the first. In a terminal, put commas between the
 | A job that was too large for every allowed route for a day, and that Spool cannot split | See how large it is, cancel it, or leave it. Split it yourself, or [give a worker more room](providers.md#give-a-worker-more-room) |
 | Jobs for agents that are off, not allowed or missing | Turn one on, choose who may work, or connect an account |
 | A sign-in that ended, or a key that was refused | **Sign in** [opens a terminal](providers.md#see-who-is-signed-in). **Enter the new key** replaces a local key in Spool's vault; the next call shows whether it works. For a key supplied outside the vault, replace it there and choose **I replaced it** |
+| Accounts of which nobody can read what is left, while jobs wait for them | See what each of them says |
 | A tool update that Spool no longer understands | See updates, update Spool or use a version of the tool it understands. The entry shows how many jobs wait and goes away when the affected agents can use the tool again. If an earlier version already works for them, no entry appears |
 | A monthly [credit](usage.md#credits-that-expire) that is over | The next one is there, or not yet. Or enter what its page says |
 | A sign-in that ends within a week | Sign in again before it does, or later |
@@ -96,6 +103,7 @@ other kinds they offer it below the first. In a terminal, put commas between the
 | A message of yours to a [channel](bus.md) | Read and send it, or do not send it |
 | The [improvement loop](improve.md) | Leave a pull request closed, look at why a release or a check fails, or at what [keeps changes waiting](improve.md#shorten-what-takes-the-longest) |
 | A [change from a stranger](strangers.md) that cannot land by itself | Open it on GitHub, or leave it |
+| What somebody says to [your request in another project](contribute.md#when-they-answer) and only you can answer | Open it on GitHub, or leave it |
 | [Updates](integrations.md) that you approved, and that something has changed since | Approve them again |
 | A [new version of Spool](releases.md#keep-spool-up-to-date) about which macOS asks you something | Install it while you are at the computer |
 | An app of an agent that [waits for a restart](integrations.md#keep-tools-up-to-date) for a day | Restart it |
@@ -137,9 +145,11 @@ in front or closed.
 The [improvement loop](improve.md) takes care of its own jobs, so they are never in the
 list. With all-in, a call that broke off is not there either: its job goes on by itself.
 
-This happens while the queue runs. The second try comes after ten minutes, the third
-after an hour. What still does not work comes to you. Nothing else has such a switch:
-sign-ins, keys, spending, messages to others and what may run are always yours.
+This happens while the queue runs. Once it has stopped, the list asks you to start the
+agents, also when nothing waits but a job that broke off or a question. The second try comes
+after ten minutes, the third after an hour. What still does not work comes to you. Nothing
+else has such a switch: sign-ins, keys, spending, messages to others and what may run are
+always yours.
 
 ## When the leader answers
 
@@ -218,7 +228,9 @@ Ask the operator: Which name should the option get? I would take quiet.
 ```
 
 An agent that gave no change along with its question gets the job again once you
-answered. With a change, its job goes on, and your answer comes with the next attempt.
+answered. With a change, its job goes on, and your answer comes with the next attempt. Once
+that job is done, an answer starts it again, unless you choose what the agent said it would
+take. Then it is done already.
 Behind the first words there has to be a question. "None" or "No questions" asks nothing.
 
 ```sh
