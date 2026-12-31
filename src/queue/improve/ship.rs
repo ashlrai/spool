@@ -341,7 +341,29 @@ pub struct Delivery {
     /// Where it delivers to, as Git calls it here. Empty while it does not.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     there: String,
+    /// The name of that branch, and the commit it ended with when it was last looked at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    seen: Option<(String, String)>,
+    /// Commits it ended with before, which are not in its history any more. Somebody
+    /// rewrote it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    rewritten: Vec<String>,
+    /// While this is here, nothing goes out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    held: Option<Held>,
 }
+
+/// What somebody took out of the branch there by force, and ours still has.
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct Held {
+    since: u64,
+    titles: Vec<String>,
+    /// The project's own folder has it too, and the loop begins with what is there.
+    here: bool,
+}
+
+/// In the folder of the loop, once a person said that its branch may begin anew.
+pub(super) const ANEW: &str = "anew";
 
 impl Delivery {
     /// A step of it ended with this.
@@ -381,6 +403,11 @@ impl Delivery {
         matches!(self.stage, Stage::Checking | Stage::Failing) || self.then.is_some()
     }
 
+    /// Whether nothing goes out until a person says what happens to our branch.
+    pub(super) fn held(&self) -> bool {
+        self.held.is_some()
+    }
+
     /// The record, and in the words of its commits what waits and what went
     /// out last, or only how many those are.
     pub(super) fn view(&self, tree: &Tree, words: bool) -> Value {
@@ -389,6 +416,8 @@ impl Delivery {
             out: vec![],
             sent: vec![],
             red: None,
+            seen: None,
+            rewritten: vec![],
             ..self.clone()
         };
         let mut all = json!(own);
@@ -1316,6 +1345,11 @@ impl<'a> Hub<'a> {
         let tried = |c: &&String| d.search.as_ref().is_some_and(|s| s.steps.contains(c));
         let own = |c: &&String| **c == d.commit || tried(c);
         if let Some(theirs) = seen.as_ref().filter(|c| !own(c)) {
+            ensure!(
+                self.brings_back(d, theirs)?.is_empty(),
+                "{branch} on GitHub has commits of somebody else, and also what was taken out of {} by force. Save what you need of it and delete it there",
+                self.ship.into
+            );
             self.tree.take(theirs)?;
         }
         let left = self.tree.take(&self.there())?;
@@ -1326,7 +1360,89 @@ impl<'a> Hub<'a> {
         Ok((seen, left))
     }
 
+    /// What this commit would bring back that somebody took out of the branch there by
+    /// force, by its titles. Our own changes may go out again.
+    fn brings_back(&self, d: &Delivery, commit: &str) -> Result<BTreeSet<String>> {
+        let there = self.there();
+        let mut back = BTreeSet::new();
+        if d.rewritten.is_empty() || commit.is_empty() {
+            return Ok(back);
+        }
+        let with = self.tree.made(&format!("{there}..{commit}"))?;
+        let with: BTreeSet<_> = with.into_iter().map(|(change, _)| change).collect();
+        for was in &d.rewritten {
+            let gone = self.tree.made(&format!("{there}..{was}"))?.into_iter();
+            let gone = gone
+                .filter(|(change, text)| with.contains(change) && !text.contains("\nSpool-Job: "));
+            let mut gone: Vec<_> = gone.collect();
+            // Most of it can be there with other commits. A person looks for the rest.
+            let args = ["rev-list", "--cherry-pick", "--right-only", "--no-merges"];
+            let only = self
+                .tree
+                .text(&[&args[..], &[&format!("{there}...{was}")]].concat())?;
+            let only: BTreeSet<_> = only.lines().collect();
+            if gone
+                .iter()
+                .any(|(change, _)| only.contains(change.as_str()))
+            {
+                gone.retain(|(change, _)| only.contains(change.as_str()));
+            }
+            let title = |text: &str| line(text.lines().next().unwrap_or_default(), 100);
+            back.extend(gone.iter().map(|(_, text)| title(text)));
+        }
+        Ok(back)
+    }
+
+    /// Look at where the branch there is, and whether nothing may go out because ours still
+    /// has what somebody took out of that one by force.
+    fn held(&self, d: &mut Delivery) -> Result<bool> {
+        let there = self.there();
+        let now = self.tree.text(&["rev-parse", &there])?;
+        let before = d.seen.replace((there, now.clone()));
+        let before = before.filter(|(name, _)| Some(name) == d.seen.as_ref().map(|(name, _)| name));
+        d.rewritten.extend(before.map(|(_, was)| was));
+        // It is in there: nobody rewrote it, or somebody put it back. What Git does not have
+        // any more is on no branch here.
+        let mut rewritten = std::mem::take(&mut d.rewritten);
+        rewritten.retain(|was| {
+            self.tree
+                .git(&["cat-file", "-e", was], &[])
+                .is_ok_and(|o| o.success)
+        });
+        for was in rewritten {
+            if !self.within(&was, &now)? {
+                d.rewritten.push(was);
+            }
+        }
+        let titles = Vec::from_iter(self.brings_back(d, "HEAD")?);
+        if titles.is_empty() {
+            if d.held.take().is_some() {
+                d.why = None;
+            }
+            return Ok(false);
+        }
+        let here = self.brings_back(d, "main-worktree/HEAD");
+        let here = here.is_ok_and(|back| !back.is_empty());
+        d.why = Some(format!(
+            "Somebody rewrote {} on GitHub, and {}{} still has what was taken out: {}",
+            self.ship.into,
+            self.tree.branch,
+            if here { ", like your own folder," } else { "" },
+            titles.join(", ")
+        ));
+        let since = d.held.take().map_or_else(store::now, |held| held.since);
+        d.held = Some(Held {
+            since,
+            titles,
+            here,
+        });
+        Ok(true)
+    }
+
     fn send(&self, d: &mut Delivery) -> Result<()> {
+        if self.held(d)? {
+            return Ok(());
+        }
         let (seen, left) = self.prepare(d)?;
         let mut head = self.rest(d)?;
         if let Some(red) = &d.red {
@@ -1471,7 +1587,24 @@ impl<'a> Hub<'a> {
             self.text(&["gh", "pr", "close", &number, "--comment", &said], &[])?;
             return self.closed(d, "Every change in it failed a check.");
         }
+        let old = !self.brings_back(d, &d.commit)?.is_empty();
         self.push(branch, head, seen, &[])?;
+        if made.is_empty() && old {
+            // Its request would only bring back what was taken out.
+            if let Some(open) = self.pull(&[], branch, "open", Some(self.target()))? {
+                let number = open["number"]
+                    .as_u64()
+                    .context("missing number")?
+                    .to_string();
+                let said = format!(
+                    "Nothing of this is left that {} does not have.",
+                    self.target()
+                );
+                self.text(&["gh", "pr", "close", &number, "--comment", &said], &[])?;
+            }
+            (d.stage, d.commit, d.why) = (Stage::Idle, head.into(), None);
+            return Ok(());
+        }
         let (title, body) = self.words(&made);
         if let Some(open) = self.pull(&[], branch, "open", Some(self.target()))? {
             d.number = open["number"].as_u64();
@@ -2259,6 +2392,15 @@ impl<'a> Hub<'a> {
             }
             return Ok(None);
         }
+        // Somebody can have rewritten the branch there since this went out.
+        self.fetch_target()?;
+        if self.held(d)? {
+            return Ok(None);
+        }
+        if !self.brings_back(d, head)?.is_empty() {
+            self.send(d)?;
+            return Ok(None);
+        }
         // The issue may have been edited since the request went out. GitHub
         // closes whatever the merged text still names.
         self.refresh(d, head)?;
@@ -2457,6 +2599,51 @@ pub fn finish(dir: &Path, progress: &mut super::Progress, watch: &mut Watch) {
     }
 }
 
+/// Begin our branch anew, if a person said so because of what somebody took out of the
+/// one that it goes to. Nothing else may be on its way to it now.
+pub fn anew(
+    tree: &Tree,
+    dir: &Path,
+    progress: &mut super::Progress,
+    watch: &mut Watch,
+) -> Result<bool> {
+    let said = dir.join(ANEW);
+    if !said.try_exists()? {
+        return Ok(false);
+    }
+    let d = &mut progress.delivery;
+    if d.held.is_some() {
+        match tree.anew(&d.there) {
+            Ok(moved) => {
+                for (old, new) in moved {
+                    let mut log = progress.log.iter_mut();
+                    if let Some(change) = log.find(|c| c.commit.as_ref() == Some(&old)) {
+                        if new.is_none() {
+                            change.state = State::Overtaken;
+                        }
+                        change.commit = new;
+                    }
+                }
+                (d.held, d.why, d.search, d.red) = (None, None, None, None);
+                d.out.clear();
+                if d.stage == Stage::Checking {
+                    // The open request still has the old ones, so this goes out at once.
+                    d.stage = Stage::Failing;
+                }
+            }
+            Err(error) => {
+                d.why = Some(line(
+                    &format!("The branch did not begin anew: {error}"),
+                    400,
+                ))
+            }
+        }
+        watch.next = None;
+    }
+    fs::remove_file(said)?;
+    Ok(true)
+}
+
 /// Move the delivery one step on. A failure here never stops the improving.
 /// Returns true when something changed.
 pub fn step(
@@ -2502,12 +2689,19 @@ pub fn step(
                 }
             }
             hub.fetch_target()?;
+            if hub.held(&mut d)? {
+                // Git compares both whole histories for it.
+                watch.next = Some(Instant::now() + RETRY);
+                return Ok(None);
+            }
             let head = tree.head()?;
             let made = tree.made(&format!("{}..{head}", hub.there()))?;
             let new = !made.is_empty() && !hub.within(&head, &d.commit)?;
             let behind = !hub.within(&hub.there(), &head)?;
             let failing = d.stage == Stage::Failing;
             let cured = failing && hub.cured(q, &mut d, &mut progress.granted)?;
+            // Our branch began anew, and the open request still has the one before.
+            let old = failing && !hub.brings_back(&d, &d.commit)?.is_empty();
             if failing
                 && !cured
                 && d.red
@@ -2518,6 +2712,7 @@ pub fn step(
             }
             // What came in there since can be the cause, or the cure.
             if cured
+                || old
                 || failing && (new || behind)
                 || new && store::now() >= d.at + ship.every_minutes * 60
             {

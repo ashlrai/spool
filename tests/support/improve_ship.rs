@@ -52,6 +52,172 @@ fn files_that_a_pushed_branch_changes_come_last() {
     assert_eq!(order(0, &asked), "abcd");
 }
 
+#[cfg(unix)]
+impl Factory {
+    /// Somebody puts a key on `main` with a commit of its own.
+    fn leaks(&self) {
+        fs::write(self.root().join("app/secret.env"), "KEY=abc\n").unwrap();
+        self.commit("Oops, a key");
+        self.git(&["push", "-q", "origin", "main"]);
+    }
+    /// Then they take it out of the history and push by force. Whatever came after stays.
+    fn takes_it_out(&self) {
+        self.git(&["fetch", "-q", "origin", "main"]);
+        self.git(&["checkout", "-q", "-B", "main", "FETCH_HEAD"]);
+        let oops = self.git(&["log", "-1", "--format=%H", "--grep=Oops", "main"]);
+        let onto = format!("{oops}^");
+        self.git(&["rebase", "-q", "--rebase-merges", "--onto", &onto, &oops, "main"]);
+        self.git(&["push", "-qf", "origin", "main"]);
+    }
+    /// One more change of Spool's own is on its branch.
+    fn lands(&self, name: &str) {
+        let work = "../.spool/improve/main/tree";
+        let tree = self.root().join(".spool/improve/main/tree");
+        fs::write(tree.join(name), "# More.\n").unwrap();
+        let said = format!("Add {name}\n\nSpool-Job: {name}");
+        self.git(&["-C", work, "add", "-A"]);
+        self.git(&["-C", work, "commit", "-qm", &said]);
+    }
+    /// Every file that was ever on a branch at GitHub.
+    fn ever(&self, branch: &str) -> String {
+        self.git(&["fetch", "-q", "origin", branch]);
+        self.git(&["log", "-m", "--format=", "--name-only", "FETCH_HEAD"])
+    }
+    fn begins_anew(&self) {
+        let inbox = self.json(&["inbox"]);
+        let all = inbox["entries"].as_array().unwrap().iter();
+        let mut all = all.filter(|entry| entry["id"].to_string().contains("release-"));
+        let (Some(entry), None) = (all.next(), all.next()) else {
+            panic!("{inbox}")
+        };
+        assert_eq!(entry["ask"], "Begin Spool's branch anew?");
+        let why = entry["why"].as_str().unwrap();
+        assert!(why.contains("rewrote origin/main") && why.contains("Oops, a key"), "{why}");
+        self.json(&["inbox", "answer", entry["id"].as_str().unwrap(), "anew"]);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn what_somebody_takes_out_of_main_by_force_does_not_come_back() {
+    let f = four_wait("import a, b, c, d");
+    f.ships();
+    f.leaks();
+    f.until("merged", json!(1));
+    f.takes_it_out();
+    f.lands("later.py");
+    let sent = f.called("\"create\"");
+    for _ in 0..3 {
+        let done = f.pass();
+        let held = &done["delivery"]["held"];
+        assert_eq!(held["titles"], json!(["Oops, a key"]), "{}", done["delivery"]);
+        assert_eq!(done["delivery"]["merged"], 1);
+        f.recall("at", json!(1));
+    }
+    assert_eq!(f.called("\"create\""), sent);
+    assert!(!f.ever("main").contains("secret.env"));
+    // The loop begins with what the project's own folder has.
+    let good = f.git(&["rev-parse", "main"]);
+    f.git(&["reset", "-q", "--hard", "spool/improve"]);
+    assert_eq!(f.pass()["delivery"]["held"]["here"], true);
+    let why = f.json(&["inbox"])["entries"].to_string();
+    assert!(why.contains("Your own folder has it too"), "{why}");
+    f.git(&["reset", "-q", "--hard", &good]);
+    f.recall("at", json!(1));
+    f.pass();
+
+    f.begins_anew();
+    let done = f.until("merged", json!(2));
+    assert_eq!(done["delivery"]["held"], Value::Null);
+    assert_eq!(done["landed"], 4);
+    for branch in ["main", "spool/improve"] {
+        let ever = f.ever(branch);
+        assert!(!ever.contains("secret.env") && ever.contains("later.py"), "{ever}");
+    }
+    assert!(f.git(&["show", "origin/main:a.py"]).ends_with("return 1"));
+    // Only the change that was not there yet went out, and what the branch had is kept here.
+    assert_eq!(f.request()["body"].to_string().matches("### ").count(), 1);
+    f.git(&["cat-file", "-e", "refs/spool/before/spool/improve:secret.env"]);
+    let again = f.run(&["improve", "anew"]);
+    let said = String::from_utf8_lossy(&again.stderr);
+    assert!(said.contains("nothing was taken out"), "{said}");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_open_request_brings_nothing_back_that_was_taken_out_by_force() {
+    for landed_there in [false, true] {
+        let f = four_wait("import a, b, c, d");
+        f.ships();
+        f.leaks();
+        f.checks(json!([{"name":"Linux"}]));
+        assert_eq!(f.pass()["delivery"]["stage"], "checking");
+        assert!(f.ever("spool/improve").contains("secret.env"));
+        f.takes_it_out();
+        if landed_there {
+            // The person takes what Spool made by hand.
+            let own = ["log", "--reverse", "--format=%H", "--grep=^Spool-Job: "];
+            let own = f.git(&[&own[..], &["main..spool/improve"]].concat());
+            let own: Vec<_> = own.lines().collect();
+            f.git(&[&["cherry-pick"][..], &own].concat());
+            f.git(&["push", "-q", "origin", "main"]);
+        }
+        f.checks(json!([{"name":"Linux","conclusion":"SUCCESS"}]));
+        let done = f.pass();
+        assert_eq!(done["delivery"]["held"]["titles"], json!(["Oops, a key"]));
+        assert_eq!(done["delivery"]["merged"], 0);
+
+        f.begins_anew();
+        if landed_there {
+            f.until("stage", json!("idle"));
+            assert_eq!(f.request()["state"], "CLOSED");
+        } else {
+            f.until("merged", json!(1));
+        }
+        for branch in ["main", "spool/improve"] {
+            assert!(!f.ever(branch).contains("secret.env"), "{branch}");
+        }
+        assert!(f.git(&["show", "origin/main:d.py"]).ends_with("return 1"));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_squash_or_a_rebase_on_github_rewrites_nothing() {
+    let f = four_wait("import a, b, c, d");
+    f.ships();
+    f.checks(json!([{"name":"Linux"}]));
+    assert_eq!(f.pass()["delivery"]["stage"], "checking");
+    // Somebody squashes the request, so its commits never get there.
+    f.git(&["fetch", "-q", "origin", "main", "spool/improve"]);
+    f.git(&["merge", "-q", "--squash", "origin/spool/improve"]);
+    f.git(&["commit", "-qm", "Four changes (#7)"]);
+    f.git(&["push", "-q", "origin", "main"]);
+    let mut request = f.request();
+    request["state"] = json!("MERGED");
+    request["mergeCommit"] = json!({"oid":f.git(&["rev-parse", "main"])});
+    fs::write(f.root().join("request"), request.to_string()).unwrap();
+    f.checks(json!([{"name":"Linux","conclusion":"SUCCESS"}]));
+    assert_eq!(f.pass()["delivery"]["merged"], 1);
+    // And a branch of theirs lands by a rebase, as other commits than those it had.
+    f.git(&["checkout", "-q", "-b", "theirs", "main^"]);
+    for n in ["one", "two"] {
+        fs::write(f.root().join("app").join(n), n).unwrap();
+        f.commit(n);
+    }
+    f.git(&["push", "-q", "origin", "theirs"]);
+    f.git(&["rebase", "-q", "main"]);
+    f.git(&["push", "-q", "origin", "theirs:main"]);
+    f.git(&["checkout", "-q", "main"]);
+    f.lands("later.py");
+    f.recall("at", json!(1));
+    // First goes out once more what somebody squashed.
+    let done = f.until("merged", json!(3));
+    assert_eq!(done["delivery"]["held"], Value::Null);
+    let there = f.ever("main");
+    assert!(there.contains("later.py") && there.contains("two"), "{there}");
+}
+
 /// The four are out, and one of them fails there.
 #[cfg(unix)]
 fn four_go_out(culprit: &str, log: &str) -> Factory {

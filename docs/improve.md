@@ -403,6 +403,15 @@ on this computer is left to GitHub.
    out and the job is cancelled. What was on `main` before the job goes out like this only
    if nobody has begun it for an hour.
 
+10. What somebody takes out of `main` by force does not come back. Spool keeps where that
+   branch was. If it was rewritten, and Spool's branch still has a commit of somebody else
+   that is no longer there, nothing goes out, also no request that is open. Your
+   [inbox](inbox.md) names what it is. `spool improve anew` or its button begins Spool's
+   branch anew from what is there now, with its own changes that are not there yet. What
+   it had before stays here under `refs/spool/before/`. If your own folder still has the
+   commit, bring that up to date first, because the loop begins with what is there. If you
+   put the commits back instead, it goes on by itself. A squash or a rebase merge on GitHub rewrites nothing.
+
 Nobody is asked for approval. What stays is proof: the change's own test and the
 project's checks. A second opinion follows. To step in, push to the branch of the pull
 request or run `spool queue stop`. If you close the pull request, the next accepted
