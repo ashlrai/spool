@@ -30,8 +30,8 @@ What failed, was refused or taken back goes into the next request with the reaso
 the same idea does not come back. A job that touches lines another landed job wrote in
 the last three days sees that job's title and reason. If it decides otherwise, it says
 why. Without that reason the change is not written. A repair needs none for the change that it repairs. When several fail for one reason, the [leader](lead.md#when-the-loop-fails-for-one-reason) hears of it. A part rests once no question finds anything new, and wakes up when
-its files change. If one of them is gone, not there yet or no UTF-8 text, that part waits
-and the others go on. `missing` in `spool improve status` names the file. A path the project
+its files change. If one of them is gone, not there yet, a symbolic link or no UTF-8 text, that
+part waits and the others go on. `missing` in `spool improve status` names the file. A path the project
 deleted is dropped from the area. If the listed tests are gone, or the area's command
 names another test, the loop uses the one that the command names, or the usual test
 beside the remaining source.
@@ -100,10 +100,10 @@ much, unless it is for an idea of yours. `spool improve status` says why it wait
 `too_large` in a plan says so before.
 
 To keep a large pool busy, set `"at_once": 8`, or `"at_once": "auto"` to follow free
-slots. Each of those jobs gets a worktree of its own, and areas that share a file
-never run together. Accepted changes then land one after another: each is put on
-what landed before it and checked again. A patch that no longer fits goes back
-for another try. Without `at_once` the loop keeps the pace above.
+slots. Areas that share a file never run together. What is accepted while the checks of a
+landing run lands together after it, with one more run of them. One that breaks a check is
+found and left out, and a patch that no longer fits goes back for another try. Without
+`at_once` the loop keeps the pace above.
 
 `--plan` shows the first requests and starts no agent. Changes land on the branch
 `spool/improve`. Your own checkout is never touched. Read them in the project
@@ -149,6 +149,12 @@ spool improve continue
 ```
 
 `continue` does not start the loop.
+
+You can move the project. Correct `repo` in `improve.json`, if it names another folder now,
+and start the loop again. If Git was cut off in the loop's own folder, such as with the
+power, the next start removes the locks that are left there and on its branch. A folder that
+Git cannot use any more is made again. What was in it stays beside it as `tree.broken-1`,
+until that happens once more.
 
 On macOS and Linux, a proof can copy [packages already installed by a check](checks.md#install-packages-once).
 Set the area's `test` to the check's install and test commands joined by `&&`,
@@ -397,6 +403,15 @@ on this computer is left to GitHub.
    out and the job is cancelled. What was on `main` before the job goes out like this only
    if nobody has begun it for an hour.
 
+10. What somebody takes out of `main` by force does not come back. Spool keeps where that
+   branch was. If it was rewritten, and Spool's branch still has a commit of somebody else
+   that is no longer there, nothing goes out, also no request that is open. Your
+   [inbox](inbox.md) names what it is. `spool improve anew` or its button begins Spool's
+   branch anew from what is there now, with its own changes that are not there yet. What
+   it had before stays here under `refs/spool/before/`. If your own folder still has the
+   commit, bring that up to date first, because the loop begins with what is there. If you
+   put the commits back instead, it goes on by itself. A squash or a rebase merge on GitHub rewrites nothing.
+
 Nobody is asked for approval. What stays is proof: the change's own test and the
 project's checks. A second opinion follows. To step in, push to the branch of the pull
 request or run `spool queue stop`. If you close the pull request, the next accepted
@@ -409,6 +424,12 @@ It uses `git` and [`gh`](https://cli.github.com) as you, or as the
 owner. If it is not clear which one that is, it does nothing on GitHub and
 `spool improve status` says why. Spool gives the workers no sign-in for GitHub, but one
 that uses its own tools [can read what you can](providers.md#let-an-agent-use-its-own-tools).
+
+If nothing can go out, changes go on landing here, and Spool tries again every five
+minutes. The [inbox](inbox.md) says since when that is so. `spool improve status` has the
+first line that `git` or `gh` said about it, without keys. After a call that gets no
+answer at all, for example because a VPN is down, nothing here asks GitHub for five
+minutes.
 
 ## Run the Spool that this loop improves
 

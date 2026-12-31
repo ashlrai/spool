@@ -37,8 +37,8 @@ const BEAT: Duration = Duration::from_secs(2);
 const SILENCE: Duration = Duration::from_secs(12);
 /// A computer with nothing to do for this long is free for other runs.
 const REST: Duration = Duration::from_secs(3);
-/// Contents there are sent anew when they take more than this.
-const CONTENTS: u64 = 1 << 30;
+/// Contents there are sent anew when they take more than this, and stored anew here.
+pub(super) const CONTENTS: u64 = 1 << 30;
 /// Runs of this computer on one other at once, even if that says it has room for more.
 const MOST: usize = 16;
 /// For how many seconds it is known here what another computer did.
@@ -1558,6 +1558,7 @@ fn answer(top: &Path, heard: &Receiver<Heard>) -> Result<()> {
             repo: bare,
             memory: &memory,
             filtered: Files::new(),
+            _uses: uses,
         };
         say(&json!({"missing":source.missing(&work.contents())?}));
         let pack = loop {
