@@ -468,7 +468,7 @@ class Models:
                 if row:  # A link to what another keeps.
                     row["ids"].append(("oMLX", name))
                 elif os.path.islink(os.path.join(root, name)):
-                    links.append((root, name))
+                    links.append((path, name))
                 elif os.path.isdir(path):
                     at = bisect.bisect_left(keys, path)
                     if at == len(keys) or not keys[at].startswith(path):
@@ -478,8 +478,7 @@ class Models:
                             prefixes.setdefault(path, (len(self.found), row))
                 if row:
                     row["used_at"] = max(row["used_at"] or 0, last.get(name) or 0) or None
-        for root, name in links:
-            path = os.path.realpath(os.path.join(root, name)) + os.sep
+        for path, name in links:
             row = known(path)
             if row:
                 row["ids"].append(("oMLX", name))
