@@ -564,6 +564,31 @@ const CONFIGS: [&str; 5] = [
     "GIT_CONFIG_NOSYSTEM",
 ];
 
+/// How this person reaches a server over SSH, by their own settings and not by those of the
+/// repository. A key or an agent of its own can be the only way.
+fn own_ssh(repo: &Path) -> Option<String> {
+    let ask = [
+        "git",
+        "config",
+        "-z",
+        "--show-scope",
+        "--get-all",
+        "core.sshCommand",
+    ];
+    let git = command(
+        &ask.map(String::from),
+        &for_git(repo),
+        &CONFIGS.map(String::from),
+    )
+    .ok()?;
+    let told = run(git, &[], 10_000, 1 << 16).ok()?;
+    let told = String::from_utf8(told.success.then_some(told.stdout)?).ok()?;
+    let told: Vec<_> = told.split('\0').collect();
+    let own = told.as_chunks::<2>().0.iter().rev();
+    let mut own = own.filter(|[scope, _]| ["global", "system"].contains(scope));
+    own.next().map(|[_, command]| (*command).to_owned())
+}
+
 /// Git reads no folder of somebody else unless its reader trusts it. Spool keeps the
 /// person's settings out of Git, so it passes on this one. It asks outside of every
 /// repository, because one must not be able to name itself.
@@ -603,6 +628,9 @@ fn trusted(repo: &Path) -> Vec<String> {
 /// Whoever uses them passes on `GUARD_ENV` too.
 pub(crate) fn git_guard(repo: &Path, isolate: bool) -> Result<Vec<String>> {
     let mut args = git_defaults();
+    if !isolate && let Some(ssh) = own_ssh(repo) {
+        args.extend(["-c".into(), format!("core.sshCommand={ssh}")]);
+    }
     args.extend(blanks(repo, isolate)?);
     Ok(args)
 }

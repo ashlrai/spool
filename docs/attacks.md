@@ -16,7 +16,8 @@ What is safe now:
   of its own while Spool reads or applies a change.
 - To reach a project's remote, Git may start a program that keeps your sign-in, and the
   project's own `.git/config` can name it. A clone never brings that file along, but a
-  copied folder does. So let the loop push only from a clone.
+  copied folder does. So let the loop push only from a clone. Your own
+  `core.sshCommand` counts there, and one of the project does not.
 - Text from an issue, a page or a worker is data. It does not add files to the
   writable set, and hidden or control characters are taken out of what a person
   is asked to judge.

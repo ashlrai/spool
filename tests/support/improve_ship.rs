@@ -273,6 +273,31 @@ fn a_line_to_github_that_hangs_holds_up_no_change() {
     assert_eq!(done["delivery"]["why"], "GitHub gives no answer.");
 }
 
+/// What the project says about it counts for nothing.
+#[cfg(unix)]
+#[test]
+fn a_remote_over_ssh_is_reached_as_the_person_set_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = four_wait("import a, b, c, d");
+    f.ships();
+    let (hub, ssh) = (f.root().join("hub.git"), f.root().join("bin/own-ssh"));
+    // It gets a host and what to run there.
+    let text = "#!/bin/sh\nfor last; do :; done\nexec sh -c \"$last\"\n";
+    fs::write(&ssh, text).unwrap();
+    fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
+    let config = f.root().join("config/git/config");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(config, format!("[core]\nsshCommand = {ssh:?}\n")).unwrap();
+    let there = format!("ssh://hub.invalid{}", hub.display());
+    f.git(&["remote", "set-url", "origin", &there]);
+    let ran = f.root().join("ran");
+    let theirs = format!("touch {ran:?}; false");
+    f.git(&["config", "core.sshCommand", &theirs]);
+    let done = f.until("merged", json!(1));
+    assert_eq!(done["delivery"]["why"], Value::Null);
+    assert!(!ran.exists());
+}
+
 #[cfg(unix)]
 #[test]
 fn what_does_not_go_out_says_why_and_since_when() {
