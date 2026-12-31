@@ -29,6 +29,65 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// How a refusal begins, and what an agent can do about it that has no terminal. Of all others an
+/// assistant only hears that it failed, because they can name a path of this computer.
+const REFUSED: [(&str, &str); 12] = [
+    (
+        "message ID already used",
+        "Not sent. This ID belongs to another message. Choose a new one.",
+    ),
+    (
+        "Spool keeps message IDs",
+        "Not sent. Spool keeps this ID for itself. Choose another one.",
+    ),
+    (
+        "unknown team member",
+        "Not sent. Nobody has this name. spool_team_brief lists all members.",
+    ),
+    (
+        "invalid handoff",
+        "Not sent. A message goes to somebody else, and its text is not empty.",
+    ),
+    (
+        "wrong reply thread",
+        "Not sent. `reply_to` has to name a message that this member sent to you.",
+    ),
+    (
+        "team storage limit reached",
+        "Not saved. The team has no room for more. A person has to run `spool team prune`.",
+    ),
+    (
+        "memory changed",
+        "Not saved. A note has this ID. Read it in spool_team_brief, then pass its `sha256` as `expect`.",
+    ),
+    (
+        "expected memory is missing",
+        "Not saved. No note has this ID. Leave out `expect` to begin one.",
+    ),
+    (
+        "expired memory",
+        "Not saved. The time of the note with this ID is over. Choose another one.",
+    ),
+    (
+        "only the author or operator",
+        "Not saved. Somebody else wrote the note with this ID. Choose another one.",
+    ),
+    (
+        "unknown message",
+        "No message has this ID. spool_team_inbox lists yours.",
+    ),
+    (
+        "only the recipient",
+        "This message is not for you. spool_team_inbox lists yours.",
+    ),
+];
+
+/// What the MCP server passes on of an error of this command.
+pub(crate) fn told(why: &str) -> Option<&'static str> {
+    let row = REFUSED.iter().find(|(begins, _)| why.starts_with(begins));
+    row.map(|(_, told)| *told)
+}
+
 const OPERATOR: &str = "operator";
 const LEADER: &str = "leader";
 

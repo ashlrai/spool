@@ -290,7 +290,7 @@ what would run out unused. [CONTRIBUTING.md](CONTRIBUTING.md) is for people, and
 [How attribution is counted](docs/numbers.md#the-other-numbers).
 
 [Spool Checks on GitHub Marketplace](https://github.com/marketplace/actions/spool-checks) ·
-[Spool agent skill](https://skills.sh/ashlrai/spool/spool).
+[Spool agent skill](skills/spool/SKILL.md).
 
 ## Star history
 

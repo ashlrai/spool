@@ -49,7 +49,11 @@ test that fails without the change and passes with it:
 }
 ```
 
-`--original` is your project itself, so write its whole path. If a check passes before anybody
+`--original` is your project itself, so write its whole path. The tests run with the `files` of the
+mission alone. So name each file that they need, such as `pyproject.toml`, and let the command
+install packages, as in `["sh", "-c", "npm ci && npm test"]`. If they pass in your project and not
+with these files, the job waits, says so and asks no agent. For a test in a new file, make an empty
+one first. If a check passes before anybody
 began, no agent does anything, and your inbox asks what to do. The mission of that one request is a
 file of its own. Change its `verify`, then answer that you did.
 
