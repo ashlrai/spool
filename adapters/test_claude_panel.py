@@ -634,6 +634,11 @@ let expected = [["weekly","1% used",line]]
 precondition(captured == expected)
 precondition(panel.titleReads == 0 && bar.titleReads == 0)
 precondition(button.titleReads == 1 && credits.titleReads == 1)
+let navRegion = Node("AXGroup","AXLandmarkRegion",[button])
+navRegion.fields["AXTitle"] = week
+nav.items = [navRegion]
+precondition(result() == expected && navRegion.titleReads == 0)
+nav.items = [button]
 precondition(result() == expected && result("Other") == nil)
 let precomposed = "Caf\u{E9} Plan"
 let decomposed = "Cafe\u{301} Plan"

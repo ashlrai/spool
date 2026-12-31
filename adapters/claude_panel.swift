@@ -333,8 +333,7 @@ func grokRows<Element>(
             next = .navigation
         case "AXLandmarkRegion":
             try check(scope != .weekly)
-            if hasName(node,label) {
-                try check(scope == .page)
+            if scope == .page && hasName(node,label) {
                 panels.append(node)
                 next = .weekly
             }
