@@ -288,6 +288,23 @@ class UpkeepTests(unittest.TestCase):
             with self.assertRaises(u.Refusal):
                 u.prepare(self.claude, target, self.root)
 
+    def test_cask_checks_skip_claude_settings(self):
+        settings = self.home / ".claude/settings.json"
+        settings.parent.mkdir()
+        settings.write_text('{"autoUpdatesChannel": "stable"}')
+
+        def lookup(tool, _):
+            return u.Install(tool, "2.1.345", "homebrew-cask", self.brew / "bin" / tool, self.brew)
+
+        with (
+            patch.object(u, "discover", side_effect=lookup),
+            patch.object(u, "catalog", return_value={"version": "2.1.345"}),
+            patch.object(u, "bounded", wraps=u.bounded) as read,
+        ):
+            rows = self.cli("--check", "--tool", "claude", "--tool", "agy", "--tool", "devin")
+        self.assertEqual({row["state"] for row in rows.values()}, {"current"})
+        read.assert_not_called()
+
     def test_claude_stays_in_the_channel_that_its_settings_name(self):
         settings, other = self.home / ".claude/settings.json", self.root / "elsewhere"
         settings.parent.mkdir()
