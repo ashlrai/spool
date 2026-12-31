@@ -87,14 +87,29 @@ fn targets(line: &str) -> impl Iterator<Item = &str> {
         })
 }
 
-/// A place on this page, or a file beside it.
-fn near(target: &str) -> bool {
+/// A place on this page, or a file or a folder of the project, named from where the page is.
+fn near(target: &str, page: &str, there: &BTreeSet<&str>) -> bool {
     let plain = |c: char| c.is_ascii_alphanumeric() || "._-/".contains(c);
     let (file, place) = target.split_once('#').unwrap_or((target, "."));
-    !target.is_empty()
-        && !target.starts_with('/')
-        && !target.contains("//")
-        && file.chars().chain(place.chars()).all(plain)
+    if target.is_empty()
+        || target.starts_with('/')
+        || target.contains("//")
+        || !file.chars().chain(place.chars()).all(plain)
+    {
+        return false;
+    }
+    let mut at: Vec<_> = page.split('/').collect();
+    at.pop();
+    for step in file.split('/').filter(|step| !matches!(*step, "" | ".")) {
+        // Beyond the top folder of the project is the page of anybody.
+        if step != ".." {
+            at.push(step);
+        } else if at.pop().is_none() {
+            return false;
+        }
+    }
+    let (at, below) = (at.join("/"), at.join("/") + "/");
+    file.is_empty() || there.contains(&*at) || there.iter().any(|path| path.starts_with(&below))
 }
 
 /// `&colon;` is a colon for whoever opens the page.
@@ -122,7 +137,7 @@ fn site(line: &str) -> Option<&str> {
 }
 
 /// A comment, a command that only shows something, or one that this page has already, with
-/// nothing for the shell. `had` is every word that stood in a command here.
+/// nothing for the shell. `had` is every command that stood here.
 fn harmless(text: &str, had: &BTreeSet<&str>) -> bool {
     const SHOW: [&str; 7] = [
         "doctor",
@@ -155,11 +170,10 @@ fn harmless(text: &str, had: &BTreeSet<&str>) -> bool {
         }
         _ => false,
     };
-    // Behind `--` stands a program of its own.
-    shows || !words.contains(&"--") && words.iter().all(|word| had.contains(word))
+    shows || had.contains(text)
 }
 
-pub(super) fn page(part: &Part) -> Option<String> {
+pub(super) fn page(part: &Part, there: &BTreeSet<&str>) -> Option<String> {
     let (was, is) = (blocks(&part.was), blocks(&part.is));
     let lines: Vec<_> = part.is.split('\n').collect();
     let turns = |(old, new): (usize, usize)| was[old] != is[new] && !lines[new].trim().is_empty();
@@ -174,8 +188,8 @@ pub(super) fn page(part: &Part) -> Option<String> {
     let had: BTreeSet<_> = was_code
         .map(|(line, _)| line)
         .chain(shown.iter().copied())
-        .filter(|text| text.trim().starts_with("spool "))
-        .flat_map(str::split_whitespace)
+        .map(str::trim)
+        .filter(|text| text.starts_with("spool "))
         .collect();
     for (at, line) in &part.added {
         let text = line.trim();
@@ -194,7 +208,7 @@ pub(super) fn page(part: &Part) -> Option<String> {
         if ["script:", "data:", "file:"]
             .iter()
             .any(|to| low.contains(to))
-            || targets(line).any(|to| !ends.contains(to) && !near(to))
+            || targets(line).any(|to| !ends.contains(to) && !near(to, &part.path, there))
         {
             return Some("a link leads to something else than a page of this project.".into());
         }
