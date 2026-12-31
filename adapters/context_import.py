@@ -213,7 +213,12 @@ def archive_entries(stream):
     size = stream.seek(0, os.SEEK_END)
     width = min(size, 65535 + 22)
     base = stream.seek(size - width)
-    tail = stream.read(width)
+    tail = b""
+    while len(tail) < width:
+        chunk = stream.read(width - len(tail))
+        if not chunk:
+            break
+        tail += chunk
     entries = None
     end = len(tail)
     while end:

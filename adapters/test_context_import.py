@@ -328,6 +328,14 @@ class Import(unittest.TestCase):
             result = self.convert(*args)
         self.assertEqual(result["memories"][0]["sha256"], converter.digest(ANS.encode()))
 
+    def test_archive_tail_read_recovers_from_short_reads(self):
+        class Short(io.BytesIO):
+            def read(self, size=-1):
+                return super().read(min(size, 3))
+
+        raw = archive([("summary.md", ANS)])
+        self.assertEqual(converter.archive_entries(Short(raw)), 1)
+
     def test_zip_for_unsupported_source_reports_unsupported_archive(self):
         bundle = self.root / "export.zip"
         bundle.write_bytes(archive([("note.md", ANS)]))
