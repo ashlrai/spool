@@ -101,9 +101,12 @@ impl Change {
     }
 }
 
-/// Whether a change has landed that repairs this one or takes it back.
+/// Whether a change has landed that repairs this one or takes it back. A repair that was
+/// taken back itself left the fault where it was.
 pub fn repaired(log: &[Change], change: &Change) -> bool {
-    let repairs = |c: &Change| c.state == State::Landed && c.repairs.as_ref() == Some(&change.job);
+    let kept = |c: &Change| !log.iter().any(|other| other.takes_back(&c.job));
+    let repairs =
+        |c: &Change| c.state == State::Landed && c.repairs.as_ref() == Some(&change.job) && kept(c);
     change.fault.is_some() && log.iter().any(repairs)
 }
 
@@ -824,10 +827,17 @@ mod tests {
             repairs("repaired", "", State::Landed),
             repairs("back", UNDO, State::Landed),
             repairs("trying", "", State::Writing),
+            // Its repair was wrong itself and is gone again.
+            change("again", 9, Some(80)),
+            Change {
+                job: "wrong".into(),
+                ..repairs("again", "", State::Landed)
+            },
+            repairs("wrong", UNDO, State::Landed),
         ];
         let found = open(&log);
         let jobs: Vec<_> = found.iter().map(|row| row["job"].as_str()).collect();
-        assert_eq!(jobs, ["old", "early", "late", "trying"].map(Some));
+        assert_eq!(jobs, ["old", "early", "late", "trying", "again"].map(Some));
         assert_eq!(
             found[1],
             json!({"job":"early","area":"of early","title":null,"found_at":50,

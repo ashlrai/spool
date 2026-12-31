@@ -52,8 +52,9 @@ BREW_ROOTS = (Path("/opt/homebrew"), Path("/usr/local"), Path("/home/linuxbrew/.
 MAC_APPS = Path("/Applications")
 # How long the updater of an app may take once the app has ended.
 PATIENCE = 180
-# How long npm may load a new version, and how long an installer may take to end when asked to.
-LOADING, GRACE = 200, 20
+# How long a new version may take to load, and how long an installer may take to end when asked
+# to. 230 MB take 5 minutes with 6 Mbit/s.
+LOADING, GRACE = 600, 20
 LIMIT = 1024 * 1024
 MAX_ARCHIVE = 768 * LIMIT
 MAX_INSTALL = 2 * 1024 * LIMIT
@@ -269,7 +270,7 @@ def probe_version(tool, raw):
     patterns = {
         "claude": rf"({VERSION}) \(Claude Code\)",
         "codex": rf"codex-cli ({VERSION})",
-        "grok": rf"grok ({VERSION})(?: \([0-9a-f]+\))?",
+        "grok": rf"grok ({VERSION})(?: \([0-9a-f]+\))?(?: \[[a-z]+\])?",
         "devin": rf"devin ({VERSION})(?: \([0-9a-f]+\))?",
         # Without a matching server, the binary's own version is on a second line.
         "ollama": rf"(?:(?:.*\n)?Warning: client|ollama) version is ({VERSION})",
@@ -774,6 +775,25 @@ def npm_modules(prefix):
     return prefix / ("node_modules" if PLATFORM == "windows" else "lib/node_modules")
 
 
+def npm_answers(tool, node, prefix, cwd, timeout=8):
+    """The version that the program itself reports, or nothing if it does not start."""
+    package, script = NPM[tool]
+    try:
+        argv = [node, npm_modules(prefix) / package / script, "--version"]
+        return probe_version(tool, command(argv, cwd, timeout=timeout))
+    except Refusal:
+        return None
+
+
+def npm_broken(install, cwd):
+    """What npm put here does not start. A slow start, or no Node.js to try it with, proves nothing."""
+    try:
+        node, _ = npm_programs(install.prefix)
+        return npm_answers(install.tool, node, install.prefix, cwd) is None
+    except (OSError, Refusal, FutureTimeout, subprocess.TimeoutExpired):
+        return False
+
+
 def npm_install(tool, root, launcher):
     package, suffix = NPM[tool]
     base = npm_modules(root) / package
@@ -942,6 +962,17 @@ def catalog(install):
     else:
         require(isinstance(meta.get("version"), str), "invalid_metadata")
     return meta
+
+
+def claude_channel():
+    """The channel that this person chose in Claude Code itself."""
+    folder = os.environ.get("CLAUDE_CONFIG_DIR") or HOME / ".claude"
+    try:
+        # Many keep this file elsewhere, with a link here.
+        chosen = decode(bounded((Path(folder) / "settings.json").resolve(strict=True)))
+    except (OSError, ValueError, Refusal):
+        return "latest"
+    return "stable" if chosen.get("autoUpdatesChannel") == "stable" else "latest"
 
 
 def release(install, channel, cwd):
@@ -1164,22 +1195,35 @@ def npm_programs(prefix):
         return root / "node.exe", root / "node_modules/npm/bin/npm-cli.js"
     active = None if (prefix / "bin/npm").exists() else shutil.which("npm")
     root = Path(active).parent.resolve(strict=True).parent if active else prefix
+    require((root / "bin/npm").exists(), "npm_not_found")
     npm = (root / "bin/npm").resolve(strict=True)
     require(npm.is_relative_to(root) and npm.parts[-4:] == ("node_modules", "npm", "bin", "npm-cli.js"))
     return root / "bin/node", npm
 
 
-def npm_command(install, target, cwd):
+def npm_ready(install):
+    """Node.js and an npm that can update this. What stands in the way does not go by itself, so
+    a look says it already, and nothing waits or loads for an update that cannot come."""
     package, _ = NPM[install.tool]
-    prefix = install.prefix
-    node, npm = npm_programs(prefix)
-    modules = npm_modules(prefix)
+    node, npm = npm_programs(install.prefix)
     require(node.is_file() and node.resolve().is_relative_to(node.parent.parent))
     meta = decode(bounded(npm.parent.parent / "package.json"))
     require(meta.get("name") == "npm" and meta.get("bin", {}).get("npm") == "bin/npm-cli.js")
     # Since npm 11 the plan includes absolute paths for every change. A summary
     # containing just counters cannot establish that global siblings survive.
     require(number(version("npm", meta["version"]))[0] >= 11, "npm_too_old")
+    # npm moves the old version aside, and writes the new one and its launcher in its place.
+    base = npm_modules(install.prefix) / package
+    folders = (base, base.parent, install.path.parent)
+    require(all(os.access(folder, os.W_OK | os.X_OK) for folder in folders), "not_writable")
+    return node, npm
+
+
+def npm_command(install, target, cwd):
+    package, _ = NPM[install.tool]
+    prefix = install.prefix
+    node, npm = npm_ready(install)
+    modules = npm_modules(prefix)
     argv = [
         node,
         npm,
@@ -1218,13 +1262,17 @@ def npm_command(install, target, cwd):
     return argv, {}
 
 
-def npm_load(argv, cwd):
-    """Load all that this command needs, beside what is installed. npm moves the old version
-    aside before it downloads the new one, so a slow line would leave none."""
+def npm_load(tool, argv, target, cwd):
+    """Load all that this command needs, beside what is installed, and start it there. npm moves
+    the old version aside before it downloads the new one, so a slow line would leave none. It
+    also calls it done when the part for this system did not come."""
     stage, cache = cwd / "stage", ["--cache", cwd / "npm"]
     stage.mkdir()
     at = argv.index("--prefix") + 1
     command([*argv[:at], stage, *argv[at + 1 :], *cache], cwd, timeout=LOADING, mutate=True)
+    # The first start of a large program can take a while.
+    said = npm_answers(tool, argv[0], stage, cwd, timeout=30)
+    require(said == target, "new_version_does_not_start")
     shutil.rmtree(stage, ignore_errors=True)
     return [*argv, *cache, "--prefer-offline"]
 
@@ -1886,6 +1934,13 @@ def report(state, detail, install=None, target=None, since=None):
     return {**row, "since": since} if since else row
 
 
+# What only a person can change.
+BY_HAND = {
+    "unsupported_package", "managed_installation", "unsupported_platform",
+    "npm_not_found", "npm_too_old", "not_writable",
+}
+
+
 def inspect(tool, args, scan):
     install = None
     target = None
@@ -1912,7 +1967,7 @@ def inspect(tool, args, scan):
                     return install, report("available", "restart_to_update", install, *ready)
             if not args.check and not args.apply:
                 return install, report("installed", "inventory", install)
-            target = release(install, args.claude_channel, cwd)
+            target = release(install, args.claude_channel or claude_channel(), cwd)
             if not target:
                 return install, report("manual", "use_app_updater", install)
             if args.expect_available and target != args.expect_available:
@@ -1921,11 +1976,15 @@ def inspect(tool, args, scan):
             if target == install.current:
                 if args.apply:
                     verify(install, cwd)
+                elif install.manager == "npm" and npm_broken(install, cwd):
+                    return install, report("failed", "does_not_start", install, target)
                 return install, report("current", "matches_release", install, target)
             if args.expect_current and install.current != args.expect_current:
                 raise Refusal("plan_changed")
             if not supported(install):
                 return install, report("manual", "use_vendor_updater", install, target)
+            if install.manager == "npm":
+                npm_ready(install)
             # A stopped app with a download already passed this check on the same list.
             if not ready:
                 ensure_stopped(install, cwd, scan)
@@ -1935,7 +1994,7 @@ def inspect(tool, args, scan):
                     verify(install, cwd)
             return install, report("available", "newer_release", install, target)
     except Refusal as exc:
-        if str(exc) in {"unsupported_package", "managed_installation", "unsupported_platform"}:
+        if str(exc) in BY_HAND:
             return install, report("manual", str(exc), install, target)
         state = "running" if str(exc) == "process_running" else "blocked"
         return install, report(state, str(exc), install, target)
@@ -1953,13 +2012,15 @@ def apply(install, target):
             ensure_stopped(install, cwd)
             if install.manager != "native":
                 require(discover(install.tool, cwd) == install, "plan_changed")
-            verify(install, cwd)
+            # The new version repairs one that does not start.
+            if install.manager != "npm" or not npm_broken(install, cwd):
+                verify(install, cwd)
             if native_package(install):
                 return apply_package(install, target, cwd)
             argv, env = prepare(install, target, cwd)
             if install.manager == "npm":
                 began = time.monotonic()
-                argv = npm_load(argv, cwd)
+                argv = npm_load(install.tool, argv, target, cwd)
                 deadline += time.monotonic() - began
             require(discover(install.tool, cwd) == install, "plan_changed")
             ensure_stopped(install, cwd)
@@ -1972,7 +2033,9 @@ def apply(install, target):
             error = None
             try:
                 shared = install.manager == "npm" and install.prefix in (*BREW_ROOTS, Path("/usr"))
-                command(argv, cwd, env=env, timeout=min(115, remaining), mutate=True, package_files=shared)
+                # Homebrew and the updaters of the makers load the new version in this step.
+                limit = min(115, remaining) + (0 if install.manager == "npm" else LOADING)
+                command(argv, cwd, env=env, timeout=limit, mutate=True, package_files=shared)
             except Exception as exc:
                 error = exc
             observed = discover(install.tool, cwd)
@@ -2002,7 +2065,9 @@ def apply(install, target):
             reason = "preflight_timeout"
         else:
             reason = "preflight_failed"
-        return report("running" if reason == "process_running" else "blocked", reason, install, target)
+        # A version that does not start is not loaded a second time.
+        states = {"process_running": "running", "new_version_does_not_start": "failed"}
+        return report(states.get(reason, "blocked"), reason, install, target)
 
 
 class Parser(argparse.ArgumentParser):
@@ -2062,8 +2127,7 @@ def parse(argv):
     parser.add_argument(
         "--claude-channel",
         choices=("latest", "stable"),
-        default="latest",
-        help="Native Claude Code release channel (default: latest)",
+        help="Native Claude Code release channel (default: the one in its settings, or else latest)",
     )
     args = parser.parse_args(argv)
     if args.apply and len(args.tool or []) != 1:

@@ -109,13 +109,14 @@ def parse(panel, now):
         require(row[0] in {"This week", "Claude Duet credit", "24-hour limit", "Fable", "Claude Fable"})
         require(row[0] not in keys)
         # A blank Duet or Fable cell must not hide the separate weekly meter.
-        require(all(row) or row[0] != "This week")
+        require(all(row[:2]) or row[0] != "This week")
         keys[row[0]] = row
     require("This week" in keys)
     weekly = keys["This week"]
     require(weekly[1].endswith("% used"))
     bps = _claude_meter(weekly[1])
-    reset = METER["next_reset"](weekly[2], zone, now)
+    # Its time starts with the first use, as with Duet's day below.
+    reset = METER["next_reset"](weekly[2], zone, now) if weekly[2] or bps != 10000 else now + 900
     require(all(type(panel[k]) is str for k in ["weekly_reset", "boost_until", "claim_by"]))
     expires = end_time(panel["weekly_reset"], zone, now) if panel["weekly_reset"] else None
     boost = deadline = None

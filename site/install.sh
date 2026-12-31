@@ -70,6 +70,33 @@ python() {
   "$found" -I -S -c 'import sys; sys.exit(sys.version_info < (3, 9))'
 }
 
+# How each new terminal finds it, for the shell of this person. A Mac starts a login shell in each,
+# and bash reads only the first of three files then.
+path() {
+  line="export PATH=\"$to:\$PATH\""
+  shell=${SHELL:-}
+  case ${shell##*/} in
+    fish) line="fish_add_path \"$to\"" profile= ;;
+    zsh) profile=.zshrc ;;
+    bash)
+      profile=.bashrc
+      if [ "$(uname -s)" = Darwin ]; then
+        profile=.bash_profile
+        for each in .profile .bash_login .bash_profile; do
+          if [ -e "$HOME/$each" ]; then profile=$each; fi
+        done
+      fi
+      ;;
+    *) profile=.profile ;;
+  esac
+  if [ -z "$profile" ]; then
+    echo "Add it to your path: $line"
+    return
+  fi
+  echo "Add it to your path for each new terminal: echo '$line' >> ~/$profile"
+  echo "In this one: $line"
+}
+
 main() {
   from=${SPOOL_RELEASES:-https://github.com/ashlrai/spool/releases}
   build='Build it from source instead: https://github.com/ashlrai/spool#install'
@@ -149,7 +176,7 @@ main() {
   fi
   first=$(command -v spool || true)
   if [ -z "$first" ]; then
-    echo "Add it to your path: export PATH=\"$to:\$PATH\""
+    path
   elif ! [ "$first" -ef "$to/spool" ]; then
     echo "Another one comes first in your path: $first"
   fi

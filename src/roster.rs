@@ -36,7 +36,10 @@ pub(crate) fn text(pool: &Value) -> String {
                 false => "on",
             };
             let pays = paid(account["billing"].as_str().unwrap_or_default());
-            let place = r["host"].as_str().unwrap_or("this computer");
+            let place = match r["cloud"] == true {
+                true => "the cloud of its maker",
+                false => r["host"].as_str().unwrap_or("this computer"),
+            };
             [
                 id.clone(),
                 state.into(),
@@ -159,7 +162,13 @@ pub(crate) fn doctor(seen: &Value) -> String {
         let wide = sessions.keys().map(|id| self::seen(id)).max().unwrap_or(0);
         out += "\nSessions in the cloud\n";
         for (id, session) in sessions {
-            let why = session["why"].as_str().unwrap_or(CAN_START);
+            let why = session["why"].as_str().unwrap_or_else(|| {
+                if session["provider"] == "codex" {
+                    "No local blocker recorded. Model access and Persistent mode remain unverified."
+                } else {
+                    CAN_START
+                }
+            });
             out += &format!("  {id:wide$}  {why}\n");
         }
     }
@@ -190,7 +199,7 @@ mod tests {
         let agent = |group: &str, disabled: bool| json!({"group":group,"disabled":disabled});
         let mut far = agent("own", false);
         far["host"] = json!("mini");
-        let pool = json!({"default":"solo","pool_sha256":"abc","may_use":{"how":"all"},
+        let mut pool = json!({"default":"solo","pool_sha256":"abc","may_use":{"how":"all"},
             "groups":{"plan":{"billing":"subscription"},"own":{"billing":"local"},"key":{"billing":"api"}},
             "resources":{"a":agent("key", true),"b":agent("plan", false),"c":far},
             "ledger":{"off":["b"]},
@@ -214,6 +223,35 @@ How much Spool may use
 Default      solo
 Pool sha256  abc";
         assert_eq!(said, want);
+        pool["resources"]["b"]["cloud"] = json!(true);
+        assert!(
+            text(&pool).contains(
+                "  b      off         plan, a subscription      the cloud of its maker\n"
+            )
+        );
+    }
+
+    #[test]
+    fn codex_cloud_doctor_does_not_confirm_model_or_persistent_access() {
+        let mut seen = json!({"live":false,"resources":{"local":{"blocked":null}},"sessions":{
+            "codex-custom":{"provider":"codex","can_start":true,"why":null},
+            "codex-held":{"provider":"codex","can_start":false,"why":"Not enough left."},
+            "claude-cloud":{"provider":"claude","can_start":true,"why":null}
+        }});
+        for live in [false, true] {
+            seen["live"] = json!(live);
+            let said = doctor(&seen);
+            let row = said
+                .lines()
+                .find(|line| line.contains("codex-custom"))
+                .unwrap();
+            assert_eq!(
+                row.trim_start(),
+                "codex-custom  No local blocker recorded. Model access and Persistent mode remain unverified."
+            );
+            assert!(said.contains("codex-held    Not enough left."));
+            assert!(said.contains("claude-cloud  It can start one, as far as Spool knows."));
+        }
     }
 
     #[test]

@@ -343,6 +343,53 @@ fn changed(f: &Factory) {
 }
 
 #[test]
+fn a_fault_whose_repair_was_taken_back_is_there_again() {
+    let f = Factory::new();
+    let row = |job: &str, more: Value| {
+        let mut row = json!({"job":job,"state":"landed","area":"usage","angle":"defect",
+            "title":"Change","by":"good","judged_by":"poor"});
+        let more = more.as_object().unwrap().clone();
+        row.as_object_mut().unwrap().extend(more);
+        row
+    };
+    let (first, second) = ("improve-main-usage-1", "improve-main-usage-2");
+    fs::create_dir_all(f.root().join(".spool/improve/main")).unwrap();
+    let faults = |log: &mut [Value]| {
+        // The loop notes each one whose repair has landed.
+        let repaired = log.len() - 1;
+        for change in &mut log[..repaired] {
+            change["told"] = json!(true);
+        }
+        let progress = json!({"serial":3,"granted":0,"areas":{},"faults":[2,repaired],"log":log});
+        f.write(".spool/improve/main/progress.json", &progress);
+        let things = f.map(&["changes", "--state", "faulty"])["things"].take();
+        let things = things.as_array().unwrap().iter();
+        let things: Vec<_> = things.map(|t| t["id"].clone()).collect();
+        (things, f.ask(&["improve", "status"])["faults"].take())
+    };
+    let mut log = [
+        row(
+            first,
+            json!({"at":100,"fault":"An empty list divides by zero."}),
+        ),
+        row(
+            second,
+            json!({"at":200,"fault":"It returns a text.","repairs":first}),
+        ),
+        row(
+            "undo-main-usage-3",
+            json!({"at":300,"angle":"undo","repairs":second,"undoes":[second]}),
+        ),
+    ];
+    let (things, counts) = faults(&mut log[..2]);
+    assert_eq!(things, [json!(format!("change:{second}"))]);
+    assert_eq!(counts, json!({"found":2,"repaired":1,"open":1}));
+    let (things, counts) = faults(&mut log);
+    assert_eq!(things, [json!(format!("change:{first}"))]);
+    assert_eq!(counts, json!({"found":2,"repaired":0,"open":1}));
+}
+
+#[test]
 fn the_change_and_decision_questions_have_recorded_answers() {
     let f = Factory::new();
     let a = "improve-main-usage-1";
@@ -629,6 +676,29 @@ fn a_cause_ends_with_one_full_stop() {
     let job = &f.map(&["job:lost"])["things"][0];
     let cause = "poor: The answer is not in the format of a reply.";
     assert_eq!(job["cause"], cause, "{job}");
+}
+
+#[test]
+fn what_an_unanswered_job_took_is_in_every_number() {
+    let f = Factory::new();
+    // One that Spool adds for itself, whose agent gives no answer that can be used.
+    f.add("read", "poor");
+    f.ask(&["queue", "cancel", "read"]);
+    let mut mission: Value =
+        serde_json::from_slice(&fs::read(f.root().join("mission.json")).unwrap()).unwrap();
+    mission["family"] = json!("review");
+    f.write("mission.json", &mission);
+    f.ask(&["queue", "add", "mission.json", "--id", "judge"]);
+    f.ask(&["queue", "work", "--allow", "subscription"]);
+    let job = &f.map(&["job:judge"])["things"][0];
+    assert_eq!(job["state"], "unanswered", "{job}");
+    // It is neither good nor failed, but it ended and its call took something.
+    for whose in [&["agent:poor"][..], &["computer:local"]] {
+        let day = &f.map(whose)["things"][0]["numbers"]["day"];
+        assert_eq!((&day["jobs"], &day["calls"]), (&json!(1), &json!(1)));
+        assert_eq!((&day["good"], &day["failed"]), (&Value::Null, &Value::Null));
+    }
+    assert_eq!(f.map(&[])["numbers"]["day"]["jobs"], 1);
 }
 
 #[test]
