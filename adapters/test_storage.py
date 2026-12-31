@@ -257,6 +257,26 @@ class StorageTests(unittest.TestCase):
         self.assertEqual({p.name for p in built.iterdir()}, {"0.lock", "1.lock"})
         self.assertTrue((built.parent.parent / "objects/ab/cdef").exists())
 
+    def test_what_checks_stored_of_files_without_a_commit_goes_after_a_day(self):
+        (self.root / "clones/app").mkdir(parents=True)
+        cache = self.cache(self.root / "clones/app")
+        removable = lambda hours: self.sweep(hours=hours)["kinds"]["checks"]["removable"]
+        whole = lambda: [self.sweep()["kinds"]["checks"][key] for key in ("bytes", "items")]
+        builds, before = removable(25), whole()
+        lock = self.file(cache / "objects.lock", b"")
+        self.assertEqual(whole(), before)
+        self.assertEqual(removable(23), builds)
+        self.assertGreaterEqual(removable(25), builds + len(BLOCK))
+        handle = storage.hold(str(lock))  # a check is at work
+        self.freed("--free", "all", hours=25)
+        self.assertTrue((cache / "objects/ab/cdef").exists())
+        os.close(handle)
+        # What nobody needs any more goes also while there is room. So does what an interrupted cleaning left.
+        left = self.file(cache / (".spool-removing-" + 32 * "0") / "ab/cdef")
+        self.assertEqual(self.freed("--free", 0, hours=25), {"checks"})
+        self.assertFalse(left.parent.parent.exists() or (cache / "objects").exists())
+        self.assertTrue(lock.exists() and (cache / "repository").exists())
+
     def test_a_check_build_named_with_a_non_ascii_digit_is_reported(self):
         (self.root / "clones/app").mkdir(parents=True)
         built = self.cache(self.root / "clones/app") / "built/unit"

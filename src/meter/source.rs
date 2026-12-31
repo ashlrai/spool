@@ -58,6 +58,12 @@ pub(super) fn fetch(c: &Collector, limit: Duration) -> Result<Collected, Missed>
             why: refusal(&result.stdout).unwrap_or_else(|| NO_REASON.into()),
         });
     }
+    // A network that wants a sign-in, or a proxy, answers every program with its own page.
+    if result.stdout.trim_ascii_start().starts_with(b"<") {
+        let why = "It printed a web page in place of a reading. Networks that want a sign-in \
+                   first answer like that. Open a page in a browser here and see.";
+        return Err(anyhow::anyhow!(why).into());
+    }
     let sample: Collected = parse(&result.stdout)?;
     sample.validate(c, start)?;
     Ok(sample)

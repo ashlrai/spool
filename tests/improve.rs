@@ -7154,30 +7154,34 @@ fn at_once_starts_that_many_disjoint_areas() {
     f.program(json!({"areas": serde_json::from_slice::<Value>(&fs::read(f.root().join("improve.json")).unwrap()).unwrap()["areas"], "at_once": 2}));
     let done = f.pass();
     assert_eq!(writing(&done), ["a", "b"], "{done}");
-    let rooms = f.root().join(".spool/improve/main");
-    let trees: Vec<_> = fs::read_dir(&rooms)
-        .unwrap()
-        .filter_map(|entry| entry.ok())
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .filter(|name| name.starts_with("work-"))
-        .collect();
-    assert_eq!(trees.len(), 2, "{trees:?}");
+    // They need no folder of their own. In a large project each would take seconds to write.
+    assert_eq!(rooms(&f), Vec::<String>::new());
+}
+
+/// The worktrees that this loop has beside its own.
+fn rooms(f: &Factory) -> Vec<String> {
+    let names = fs::read_dir(f.root().join(".spool/improve/main")).unwrap();
+    let names = names.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+    names.filter(|name| name.starts_with("work-")).collect()
 }
 
 #[test]
-fn a_loop_without_at_once_clears_the_folders_of_the_time_with_it() {
-    let f = four_parts("import a, b, c, d");
-    let file = f.root().join("improve.json");
-    let without: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-    edit(&file, |program| program["at_once"] = json!(2));
-    f.pass();
-    fs::write(&file, without.to_string()).unwrap();
-    f.json(&["queue", "work", "--live"]);
-    f.pass();
-    let names = fs::read_dir(f.root().join(".spool/improve/main")).unwrap();
-    let names = names.map(|entry| entry.unwrap().file_name().into_string().unwrap());
-    let rooms: Vec<_> = names.filter(|name| name.starts_with("work-")).collect();
-    assert!(rooms.is_empty(), "{rooms:?}");
+fn the_folder_that_an_older_version_made_for_a_job_goes_when_the_job_ends() {
+    for at_once in [json!(2), Value::Null] {
+        let f = four_parts("import a, b, c, d");
+        edit(&f.root().join("improve.json"), |program| {
+            program["at_once"] = at_once.clone();
+        });
+        let job = f.pass()["open"][0]["job"].as_str().unwrap().to_owned();
+        for name in [&job, "mine"] {
+            let room = f.root().join(format!(".spool/improve/main/work-{name}"));
+            f.git(&["worktree", "add", "--detach", room.to_str().unwrap()]);
+        }
+        f.json(&["queue", "work", "--live"]);
+        f.pass();
+        assert_eq!(rooms(&f), ["work-mine"], "{at_once}");
+        assert!(!f.git(&["worktree", "list"]).contains(&job));
+    }
 }
 
 #[test]
@@ -7207,14 +7211,19 @@ fn areas_that_share_a_file_do_not_run_together() {
 }
 
 #[test]
-fn with_at_once_accepted_changes_land_one_after_another() {
-    let f = four_parts("import a, b, c, d");
-    f.program(json!({"areas": serde_json::from_slice::<Value>(&fs::read(f.root().join("improve.json")).unwrap()).unwrap()["areas"], "at_once": 2}));
+fn with_at_once_those_that_wait_land_together() {
+    let f = four_parts("import a, b, c, d\nassert c.value() == 0");
+    edit(&f.root().join("improve.json"), |program| {
+        program["at_once"] = json!(4);
+    });
     f.turns(2);
-    let first = f.pass();
-    assert_eq!(first["landed"], 1, "{first}");
-    let second = f.pass();
-    assert_eq!(second["landed"], 2, "{second}");
+    f.counted("passed");
+    // One breaks the check. The others land without it.
+    assert_eq!(f.pass()["broke"], 1);
+    let done = f.pass();
+    assert_eq!((&done["landed"], &done["broke"]), (&json!(3), &json!(1)));
+    // Once to find it, and once for all three.
+    assert_eq!(f.counted("passed"), 2);
 }
 
 #[test]
