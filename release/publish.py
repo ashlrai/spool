@@ -678,6 +678,9 @@ def publish(given, every=0, at_once=False):
     needed = {name for target in PLATFORMS for name in asset_names(tag, target)} | {"SHA256SUMS"}
     missing = needed - {asset["name"] for asset in release["assets"]}
     require(not missing, f"{tag} is missing {', '.join(sorted(missing))}. Delete the draft and run this again.")
+    for asset in release["assets"]:
+        require(asset["size"] > 0,
+                f"{asset['name']} is empty in {tag}. Delete the draft and run this again.")
     if sent is None:
         sent = outside(before, head)
     subprocess.run(["gh", "release", "edit", tag, "--repo", REPO, "--draft=false", "--latest",

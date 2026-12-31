@@ -1163,6 +1163,17 @@ class PublishTests(unittest.TestCase):
             self.run_all()
         self.assertEqual(self.out, [])
 
+    def test_a_draft_with_an_empty_file_is_not_published(self):
+        tag = f"v{self.now}"
+        self.rows, self.tags = [self.draft(tag)], {tag: NEW}
+        asset = self.rows[0]["assets"][0]
+        asset["size"] = 0
+        with self.assertRaises(publish.ReleaseError) as stopped:
+            self.run_all()
+        self.assertEqual(str(stopped.exception),
+                         f"{asset['name']} is empty in {tag}. Delete the draft and run this again.")
+        self.assertEqual(self.out, [])
+
     def test_an_extra_file_does_not_make_a_draft_complete(self):
         tag = f"v{self.now}"
         for name in (publish.names(tag, "x86_64-pc-windows-msvc")[0], "SHA256SUMS"):
