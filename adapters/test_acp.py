@@ -288,7 +288,7 @@ update("token_usage", model="model-3", usage="much")
             "signed out": ("", "the agent is not signed in"),
             "newer": ("", "the agent speaks another version of the protocol"),
             "an error": ('say(id=turn["id"], error=dict(code=-32603, message="PRIVATE"))', "the agent reported an error"),
-            "gave up": ('say(id=turn["id"], result=dict(stopReason="refusal"))', "the agent did not finish"),
+            "gave up": ('say(id=turn["id"], result=dict(stopReason="cancelled"))', "the agent did not finish"),
             "died": ("os._exit(1)", "the agent ended without an answer"),
             "a broken line": ("os.write(1, b'{\"jsonrpc\": \"2.0\", \"PRIVATE'); os._exit(1)", "the agent ended without an answer"),
             "silent": ("talk = str", "the agent said nothing"),
@@ -365,8 +365,50 @@ time.sleep(60)
         with self.assertRaises(ConnectionRefusedError):
             socket.create_connection(("127.0.0.1", int((self.kept / "port").read_text())), 5)
 
-    def test_no_change_is_no_proposal(self):
-        self.assertEqual(self.work("pass"), (65, {"version": 1, "status": "edit_rejected"}))
+    def test_an_agent_that_looked_and_changed_nothing_says_why(self):
+        looked = 'update("tool_call", toolCallId="1", kind="read", title="sum.py", status="completed")\n'
+        code, reply = self.work(looked)
+        self.assertEqual((code, reply["edits"]), (0, {}))
+        self.assertIn("Fixed", reply["brief"])
+
+    def test_words_without_a_look_at_the_project_are_no_answer(self):
+        # Cursor says in this way that nobody is signed in or that its plan is used up. Each
+        # waiting job would lose an attempt to that.
+        do = 'talk("Upgrade your plan to continue")\ntalk = str\n'
+        self.assertEqual(self.work(do), (68, {"version": 1, "status": "worker_stopped", "stage": "no_answer"}))
+        code, reply = self.work('talk("Ask the operator: may it be negative?")\ntalk = str\n')
+        self.assertEqual((code, reply["edits"]), (0, {}))
+        self.assertEqual(self.work(do, role="reader", writable=[])[0], 0)
+
+    def test_work_counts_although_the_last_words_are_missing(self):
+        end = 'talk("Half a")\nsay(id=turn["id"], result=dict(stopReason="%s"))\nsys.stdin.read()\nsys.exit()\n'
+        for why, words, receipt in (
+            ("refusal", "Its maker's safeguards stopped it.", {"status": "proposal_rejected", "stage": "refused"}),
+            ("max_tokens", "at the limit of their length.", {"status": "proposal_rejected", "stage": "reply_size"}),
+            ("max_turn_requests", "its own limit of steps", {"status": "worker_stopped", "stage": "transport"}),
+        ):
+            with self.subTest(why=why):
+                code, reply = self.work(FIX + end % why)
+                self.assertEqual((code, reply.get("edits")), (0, {"sum.py": "a + b\n"}), reply)
+                self.assertTrue(reply["brief"].startswith("Half a\n\n") and words in reply["brief"], reply)
+                self.assertEqual(self.work(end % why), (68 if why == "max_turn_requests" else 66, {"version": 1, **receipt}))
+
+    def test_a_limit_that_an_agent_tells_as_an_error_is_heard(self):
+        do = 'say(id=turn["id"], error=dict(code=429, message="PRIVATE"))\nsys.stdin.read()\nsys.exit()\n'
+        self.assertEqual(self.work(do), (75, {"version": 1, "status": "quota_paused"}))
+        event = {"type": "error", "sessionID": "s", "error": {"name": "APIError", "data": {"message": "PRIVATE", "statusCode": 429}}}
+        do = f"print({json.dumps(event)!r})\nsys.exit(1)"
+        self.assertEqual(self.work(do, provider="command", program=("takes-a-task", "-p")), (75, {"version": 1, "status": "quota_paused"}))
+
+    def test_an_agent_that_went_on_after_an_error_of_its_own_has_answered(self):
+        # OpenCode ends with 1 whenever it met an error, also one that it got over.
+        error = {"type": "error", "error": {"name": "ContextOverflowError", "data": {"statusCode": 413}}}
+        end = [{"type": "text", "part": {"text": "Done."}},
+               {"type": "step_finish", "part": {"id": "2", "reason": "stop", "tokens": {"input": 5, "output": 2, "reasoning": 0, "cache": {"read": 0, "write": 0}}}}]
+        for events, code in ([error, *end], 0), (end, 68), ([*end[:1], error], 68):
+            do = FIX + f"print({chr(10).join(map(json.dumps, events))!r})\nsys.exit(1)"
+            with self.subTest(events=events):
+                self.assertEqual(self.work(do, provider="command", program=("takes-a-task", "-p"))[0], code)
 
     def test_a_change_without_a_word_is_one(self):
         code, reply = self.work(FIX + "talk = str")
