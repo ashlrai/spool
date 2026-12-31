@@ -1076,20 +1076,21 @@ class PublishTests(unittest.TestCase):
     def test_a_write_that_stops_puts_every_version_back(self):
         original = {name: (self.root / name).read_text(encoding="utf-8") for name in publish.VERSIONED}
         real = Path.write_text
-        calls = {"n": 0}
+        for error in (OSError("disk full"), KeyboardInterrupt()):
+            calls = {"n": 0}
 
-        def write(self, text, *args, **kwargs):
-            calls["n"] += 1
-            if calls["n"] == 2:
-                real(self, "", *args, **kwargs)
-                raise OSError("disk full")
-            return real(self, text, *args, **kwargs)
+            def write(self, text, *args, **kwargs):
+                calls["n"] += 1
+                if calls["n"] == 2:
+                    real(self, "", *args, **kwargs)
+                    raise error
+                return real(self, text, *args, **kwargs)
 
-        with patch.object(Path, "write_text", write):
-            with self.assertRaises(OSError):
-                publish.bump(self.root, "9.8.7")
-        for name, text in original.items():
-            self.assertEqual((self.root / name).read_text(encoding="utf-8"), text, name)
+            with patch.object(Path, "write_text", write):
+                with self.assertRaises(type(error)):
+                    publish.bump(self.root, "9.8.7")
+            for name, text in original.items():
+                self.assertEqual((self.root / name).read_text(encoding="utf-8"), text, name)
 
     def test_a_missing_notes_file_is_named_when_a_release_stops(self):
         missing = self.root / "notes-that-are-not-there.md"
