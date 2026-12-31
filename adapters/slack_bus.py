@@ -393,7 +393,7 @@ def publish(local, token, msg, digest, sender):
         receipt = proof(packet, sent, senders={user: key}, escaped=text)
         return local.call("deliver", msg, digest, receipt)
     except Hold as err:
-        err.details["next"] = "reconcile"
+        err.details.setdefault("next", "reconcile")
         raise
 
 

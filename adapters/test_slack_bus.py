@@ -831,6 +831,24 @@ class SlackTests(unittest.TestCase):
                     bus.publish(local, TOKEN, "issue", packet["expect"], USER)
         self.assertEqual(held.exception.details, {"next": "reconcile"})
 
+    def test_a_missing_post_scope_keeps_the_grant_step_after_the_claim(self):
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64)
+        calls = []
+
+        def call(action, msg, digest=None, data=None, **kw):
+            calls.append(action)
+            return packet
+
+        failure = bus.Hold("missing_scope", next="grant_scope", needed_scope="chat:write")
+        local = SimpleNamespace(call=call)
+        with patch.object(bus, "connected", return_value=(USER, 1700000000)):
+            with patch.object(bus, "api", side_effect=failure):
+                with self.assertRaisesRegex(bus.Hold, "missing_scope") as held:
+                    bus.publish(local, TOKEN, "issue", packet["expect"], USER)
+        self.assertEqual(calls, ["preview", "claim"])
+        self.assertEqual(held.exception.details,
+                         {"next": "grant_scope", "needed_scope": "chat:write"})
+
     def test_a_failure_after_the_claim_says_to_reconcile(self):
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64)
         sent = dict(user=USER, ts="1700000000.000001", text=BODY)
