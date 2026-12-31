@@ -803,6 +803,18 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(self.worker.read_bytes(), OLD)
         self.assertEqual(list(self.folder.iterdir()), [self.worker])
 
+    def test_denied_file_read_names_the_file(self):
+        self.prior()
+        original = os.open
+
+        def deny(path, flags, *args, **kwargs):
+            if path == "worker.py":
+                raise PermissionError(path)
+            return original(path, flags, *args, **kwargs)
+
+        with patch.object(os, "open", deny):
+            self.assertEqual(self.call("unsafe"), ("no_access", "~/spool-home/worker.py"))
+
     def test_stage_write_failure_leaves_old_worker(self):
         self.prior()
         with patch.object(os, "fsync", side_effect=OSError("private diagnostic")):
