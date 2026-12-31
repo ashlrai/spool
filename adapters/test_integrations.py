@@ -1203,7 +1203,8 @@ class Integrations(unittest.TestCase):
         self.assertNotIn(PRIVATE, err.getvalue())
         self.assertEqual(
             err.getvalue(),
-            "Unknown arguments. Run python3 -I -S integrations.py to check local SDKs only. "
+            "Unknown arguments. From the adapters directory, run "
+            "python3 -I -S integrations.py to check local SDKs only. "
             "Add --refresh to also ask local CLIs for metadata.\n",
         )
         self.assertEqual(out.getvalue(), "")

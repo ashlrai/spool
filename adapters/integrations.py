@@ -638,7 +638,8 @@ def main(args):
 
     if args not in ([], ["--refresh"]):
         report(
-            "Unknown arguments. Run python3 -I -S integrations.py to check local SDKs only. "
+            "Unknown arguments. From the adapters directory, run "
+            "python3 -I -S integrations.py to check local SDKs only. "
             "Add --refresh to also ask local CLIs for metadata."
         )
         return 2
