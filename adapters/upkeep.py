@@ -2152,7 +2152,15 @@ def parse(argv):
     parser.add_argument(
         "--tool", choices=NAMES, action="append", help="Select a tool. Repeat to check several."
     )
-    parser.add_argument("--apply", action="store_true", help="Update one named installation")
+    parser.add_argument(
+        "--apply",
+        action="store_true",
+        help=(
+            "Update one named installation. For insufficient_space, free up space on the volume "
+            "that holds the app or launcher. Retry when it has more than "
+            f"{(MAX_INSTALL + MAX_ARCHIVE) // (1024 * 1024)} MiB free."
+        ),
+    )
     parser.add_argument(
         "--now",
         action="store_true",

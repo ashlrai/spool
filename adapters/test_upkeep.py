@@ -220,6 +220,11 @@ class UpkeepTests(unittest.TestCase):
         self.assertNotIn("app launches, or restarts", text)
         self.assertIn("Use --check without --apply to preview updates.", text)
         self.assertIn(
+            "For insufficient_space, free up space on the volume that holds the app or launcher. "
+            "Retry when it has more than 2816 MiB free.",
+            text,
+        )
+        self.assertIn(
             "If --apply reports update_unconfirmed, the new version may already be installed. "
             "Run --check without --apply and compare current with the requested version before retrying.",
             text,
