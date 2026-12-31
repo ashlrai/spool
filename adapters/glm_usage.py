@@ -290,6 +290,7 @@ def summary_state(milliseconds, used, reset, now, period):
 
 def readings(rows, now, *, summary=False, mapped=False):
     windows = {}
+    disabled_periods = set()
     for row in rows:
         if not isinstance(row, dict):
             raise plan_error("A quota entry must be an object.")
@@ -309,11 +310,14 @@ def readings(rows, now, *, summary=False, mapped=False):
             period = {(3, 5): "5h", (6, 1): "weekly"}.get((unit, count))
         if period is None:
             raise plan_error("An unrecognized model quota is present.")
-        if period in windows:
+        if period in windows or period in disabled_periods:
             raise plan_error("Duplicate quota periods.")
         disabled = row.get("disabled", False)
         if disabled is True:
-            windows[period] = {"state": "disabled"}
+            if summary or mapped:
+                windows[period] = {"state": "disabled"}
+            else:
+                disabled_periods.add(period)
             continue
         if disabled is not False:
             raise QuotaError(
@@ -339,9 +343,9 @@ def readings(rows, now, *, summary=False, mapped=False):
         windows[period] = {"remaining_bps": remaining, "reset_at": reset}
         if summary:
             windows[period]["state"] = summary_state(milliseconds, used, reset, now, period)
-    if not windows:
+    if not windows and not disabled_periods:
         raise QuotaError("No model quota found. Check the personal Coding Plan and key type.")
-    if all(window.get("state") == "disabled" for window in windows.values()):
+    if not windows or all(window.get("state") == "disabled" for window in windows.values()):
         raise QuotaError(
             "All reported model quotas are disabled. Check Plan Overview in Z.ai before retrying."
         )
@@ -465,10 +469,6 @@ def observe(argv):
         if states:
             raise QuotaError("A selected period or future reset is missing. " + LOOK)
         return dict(sample, windows=selected)
-    # A disabled period has no reading. Leave it out, like a missing one.
-    windows = {
-        period: window for period, window in windows.items() if window.get("state") != "disabled"
-    }
     return dict(sample, source="glm-coding-plan", windows=windows)
 
 

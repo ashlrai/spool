@@ -984,6 +984,34 @@ class GlmTests(unittest.TestCase):
         )
         self.assertEqual([window.reads for window in counted], [1, 1])
 
+    def test_default_display_does_not_recheck_returned_windows(self):
+        counted = []
+
+        class CountingWindow(dict):
+            def __init__(self, window):
+                super().__init__(window)
+                self.reads = 0
+                counted.append(self)
+
+            def get(self, key, default=None):
+                self.reads += 1
+                return super().get(key, default)
+
+        original = glm_usage.readings
+
+        def counting(rows, now, **kwargs):
+            windows = original(rows, now, **kwargs)
+            return {
+                period: CountingWindow(window) for period, window in windows.items()
+            }
+
+        self.mock("glm_usage.readings", counting)
+        short = {"remaining_bps": 8765, "reset_at": NOW + 600}
+        week = {"remaining_bps": 0, "reset_at": NOW + 4 * 86400}
+        self.invoke(envelope(SHORT, WEEK), expected={"5h": short, "weekly": week})
+        self.invoke(envelope(dict(SHORT, disabled=True), WEEK), expected={"weekly": week})
+        self.assertEqual([window.reads for window in counted], [0, 0, 0])
+
     def test_row_type_is_read_once_for_each_row(self):
         class CountingRow(dict):
             def __getitem__(self, key):
