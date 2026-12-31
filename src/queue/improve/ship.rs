@@ -1033,6 +1033,7 @@ impl<'a> Hub<'a> {
         }
         let mut command = transport::command(&full, dir, &keep.map(str::to_owned))?;
         command
+            .envs(transport::GUARD_ENV)
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GH_PROMPT_DISABLED", "1")
             .env("NO_COLOR", "1")

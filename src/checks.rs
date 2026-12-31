@@ -630,7 +630,9 @@ impl Source<'_> {
             let at = at.to_str().context("expected a UTF-8 path")?;
             set.push(format!("core.excludesFile={at}"));
         }
-        let set: Vec<_> = set.iter().flat_map(|one| ["-c", one]).collect();
+        let inner = transport::guard_inner(&self.repo, &index)?;
+        let set = set.iter().flat_map(|one| ["-c", one]);
+        let set: Vec<_> = set.chain(inner.iter().map(String::as_str)).collect();
         let git = |args: &[&str]| self.git_on(&index, &set, args, &[], 1 << 20);
         // What a build or an editor writes for a moment can be gone before Git reads it.
         let look = || git(&["add", "--all", "--", ":/"]);
