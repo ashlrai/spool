@@ -150,6 +150,14 @@ class IssueTests(unittest.TestCase):
         for version in versions.values():
             self.assertIn(f"    {version}\n", issue)
 
+    def test_printable_ascii_in_a_log_needs_no_unicode_category_checks(self):
+        log = "ok\t~/spool\n" * 100 + "café\x7f\u202e"
+        category = newcomer.unicodedata.category
+        with patch.object(newcomer.unicodedata, "category", wraps=category) as counted:
+            shown = newcomer.tail(log, 2000)
+        self.assertEqual(shown, "    ok\t~/spool\n" * 19 + "    café")
+        self.assertLessEqual(counted.call_count, 3)
+
     def test_the_start_of_a_long_log_is_not_read(self):
         seen = []
         category = newcomer.unicodedata.category

@@ -270,6 +270,9 @@ def trouble(results):
 
 def tail(log, most):
     """The end of a log as text that GitHub shows and does not act on."""
+    def visible(match):
+        return "".join(c for c in match.group() if unicodedata.category(c)[0] != "C")
+
     log = log.rstrip()
     end = len(log)
     start = max(0, end - most)
@@ -283,7 +286,8 @@ def tail(log, most):
                 break
             start = esc
         part = ESCAPES.sub("", log[start:end]).replace("\r\n", "\n").replace("\r", "\n")
-        part = "".join(c for c in part if c in "\n\t" or unicodedata.category(c)[0] != "C").strip()
+        # Tabs, newlines and printable ASCII need no category check.
+        part = re.sub(r"[^\n\t -~]+", visible, part).strip()
         lines = part[-most:].splitlines()
         # The first line may be cut short. With more than 20 it will not be shown.
         if len(part) >= most or not start or len(lines) > 20:
