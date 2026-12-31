@@ -1555,8 +1555,10 @@ impl Record {
         }
     }
 
-    /// Give up a run whose lock the caller holds. What it cost stays spent.
+    /// Give up a run whose lock the caller holds. What it cost stays spent, also of a call
+    /// that broke off.
     pub(crate) fn abandon(&mut self, state: &Path, dir: &Path) -> Result<()> {
+        self.give_up_call(dir)?;
         self.status = "abandoned".into();
         self.event(dir, "abandoned", json!({"refunded":false}))?;
         release(state, &self.id)

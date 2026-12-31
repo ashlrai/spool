@@ -310,6 +310,11 @@ fn login_link_and_status_use_the_stand_in_and_never_print_the_token() {
         String::from_utf8_lossy(&link.stderr)
     );
     assert!(!link_out.contains(TOKEN), "{link_out}");
+    // From here on the site keeps the work of this factory, and that is said.
+    let said: Value = serde_json::from_slice(&link.stdout).unwrap();
+    let said = said["summary"].as_str().unwrap();
+    assert!(said.contains("jobs with their source files"), "{said}");
+    assert!(said.contains("spool cloud unlink"), "{said}");
     let status = factory.spool(&url, &["status"]);
     let status_out = String::from_utf8_lossy(&status.stdout);
     assert!(
@@ -446,6 +451,22 @@ fn a_signed_in_service_beats_and_stores_the_checkpoint_without_lease_settings() 
         "{}",
         String::from_utf8_lossy(&login.stderr)
     );
+    // Whoever only signed in has shared nothing yet.
+    let quiet = seen.lock().unwrap().len();
+    let mut lease = factory.any(&url, &["lease", "status"]);
+    assert!(lease.output().unwrap().status.success());
+    let status = factory.spool(&url, &["status"]);
+    let status: Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(status["link"], Value::Null, "{status}");
+    assert_eq!(seen.lock().unwrap().len(), quiet, "{seen:?}");
+    assert!(
+        !factory
+            .home
+            .path()
+            .join("spool/cloud-factories.json")
+            .exists()
+    );
+    assert!(factory.spool(&url, &["link"]).status.success());
     let pool = factory.dir.path().join("pool.json");
     let state = factory.dir.path().join(".spool");
     fs::create_dir_all(state.join("queue")).unwrap();
@@ -657,6 +678,12 @@ fn a_computer_that_changes_its_account_gets_an_id_of_its_own_for_it() {
     let out = factory.spool(&url, &["link"]);
     assert_eq!(out.status.code(), Some(2));
     assert_eq!(asked.lock().unwrap().len(), 2);
+    // Without a link the site hears nothing of this factory.
+    let any = Some((200, json!({"user":{"login":"octocat"}})));
+    let (asked, done) = asks(&factory, &["status"], vec![any]);
+    assert!(done);
+    assert_eq!(asked, ["GET /api/cloud/status"]);
+    assert_eq!(asks(&factory, &["unlink"], vec![None]), (vec![], true));
 }
 
 /// Runs it with these answers, and gives back what was asked and whether all went well.
@@ -677,6 +704,10 @@ fn each_folder_on_a_computer_is_a_factory_of_its_own() {
     assert!(asks(&first, &["link"], vec![linked()]).1);
     let (asked, _) = asks(&first, &["status"], vec![shown()]);
     assert_eq!(asked, ["GET /api/cloud/status?factory_id=mine"]);
+    // The other one is none of the site's business before somebody links it.
+    let (asked, _) = asks(&second, &["status"], vec![shown()]);
+    assert_eq!(asked, ["GET /api/cloud/status"]);
+    assert!(asks(&second, &["link"], vec![linked()]).1);
     let (asked, _) = asks(&second, &["status"], vec![shown()]);
     let own = asked[0].split_once("factory_id=").unwrap().1.to_owned();
     assert!(own.len() == 16 && own != "mine", "{own}");
@@ -703,9 +734,10 @@ fn each_folder_on_a_computer_is_a_factory_of_its_own() {
     assert_eq!(kept(&first), json!({"token":TOKEN,"factory_id":"mine"}));
     let (asked, _) = asks(&first, &["status"], vec![shown()]);
     assert_eq!(asked, ["GET /api/cloud/status?factory_id=mine"]);
+    assert!(asks(&second, &["link"], vec![linked()]).1);
     let (asked, _) = asks(&second, &["status"], vec![shown()]);
     assert!(
-        !asked[0].contains(&own),
+        asked[0].contains("factory_id=") && !asked[0].contains(&own),
         "it is another factory from now on"
     );
 }

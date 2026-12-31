@@ -3,6 +3,22 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.60 (2026-12-31)
+
+Spool spends less time preparing long improvement branches for delivery. It also keeps the next job moving without testing every area first.
+
+### New
+
+- **Work from Herdr and Pinocchio.** The guide explains continuing committed work without importing memory, schedules or approvals.
+
+### Repaired
+
+- When changes clash, make only the changes to the files that clash again and keep the rest of the merge.
+- Find the change that breaks a check from only the branch states the search looks at, both on this computer and on GitHub.
+- Run only the tests of the next area before asking for work there. Reuse the results that are still valid.
+- Keep Docs reachable in the narrow mobile header, without going beyond the initial page size limit.
+- Recognize valid case variations of requested Colab accelerators while keeping observations and eligibility separate.
+
 ## v0.1.59 (2026-12-30)
 
 What changed since v0.1.58, in the words of those who did it.

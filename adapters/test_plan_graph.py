@@ -183,6 +183,14 @@ class Steps(Case):
         self.assertEqual(self.files("result"), {**both, "show.py": "show = 3\n"})
         # The owner's own files stay as they were.
         self.assertEqual({p.name: p.read_text() for p in self.project.iterdir()}, FILES)
+        # Each job with a change can land, and all of it goes in as the first lines say.
+        self.assertEqual(done["land"], "spool queue land big-parser big-printer big-together "
+                         f"--pool {self.root / 'pool.json'}")
+        how = next(line.strip() for line in graph.__doc__.splitlines() if "| git apply" in line)
+        how = how.replace("runs/big", str(self.root / "runs" / "big"))
+        subprocess.run(how, shell=True, cwd=self.project, check=True)
+        self.assertEqual({p.name: p.read_text() for p in self.project.iterdir()},
+                         {**both, "show.py": "show = 3\n"})
 
     def test_a_step_without_submit_writes_and_adds_nothing(self):
         said = self.step()

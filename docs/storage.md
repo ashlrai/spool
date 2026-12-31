@@ -36,6 +36,7 @@ These always stay:
   your code, your logs and your results.
 - What a program has open or has loaded, what is locked, and what changed since it was read.
 - A tagged folder with a Git checkout or a model of Hugging Face in it, wherever it is.
+- A folder with a Git checkout in the temp folder. Its commits may be nowhere else.
 - A Python environment, and a tagged folder right around one, such as `.tox`. Those
   that a tool keeps deeper in its own cache, as uv does, go with that cache.
 - What a link points to, what belongs to another user, and the roots themselves.
@@ -104,6 +105,9 @@ The folder of the factory and the temp folder of the computer that runs the shif
 disks of their own, or in memory. The fullest of these disks decides, and Spool names it.
 Those two count as full when less than a hundredth is left, or 512 MiB on a large one, and
 let go at twice that. Spool frees nothing there but its own work folders.
+
+On Linux a disk is also full once it holds nearly as many files as it can, whatever room it
+has. `df -i` shows that number.
 
 `spool queue status` names the computer under **Storage**, with `cleaning` while
 Spool makes room and `full` when that did not help enough. There, in the app, on

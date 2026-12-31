@@ -363,7 +363,11 @@ There is no failing check yet, so the change has to bring one. It counts only if
 2. your tests pass with it, and
 3. the same tests fail when everything else is put back as it was.
 
-The agent hears which of the three is missing and may try again if the mission has
+A change that holds nothing but the test has nothing to prove, and Spool says so before
+anything runs. A test that fails once and then passes on the same files, without the
+change, is called unsteady and counts for nothing.
+
+The agent hears what is missing and may try again if the mission has
 `attempts` left. The result is a patch in the [queue](queue.md).
 
 `spool prove` asks these three questions about any change. Start it in the changed
@@ -380,7 +384,8 @@ The folder before the change needs its packages too. If it lacks some that the c
 has, and the tests fail there even with the change in it, Spool says so and calls nothing
 proven. `--failing` is for tests that fail before the change already: it needs no new one
 then. `--shorter` in place of the test files asks for less code. It counts neither what a
-tool put into the folder nor what a link names.
+tool put into the folder nor what a link names, and it refuses a change to a test, also to
+one that stands beside the code.
 
 If the folder holds only a few files of a larger project, `--part` runs the tests without the
 change on the same few, because another test of the project can fail for reasons of its own. A job
@@ -390,6 +395,14 @@ tests build.
 
 If the test command fails with the change, Spool runs it once more in the same
 folder, reusing what it built. A timeout is reported without a retry.
+
+A change can make an old test say less and still pass. So if it touches a test that was
+there, or a setting of the tests such as `conftest.py`, the tests as they were run once more at the
+end, on the new code. If they fail, the change is still proven: a test can have been wrong,
+or something else is wanted now. But `old_tests_that_fail` names them in the answer, in the
+row of the job in `spool queue status` and in its record, and one sentence tells whoever
+reads the change. Of a Rust source file only the tests go back. Any other file that holds both
+code and tests goes back whole if you name it as a test file.
 
 ## Let it run by itself
 

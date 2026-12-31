@@ -25,6 +25,8 @@ def prose(text):
 @lru_cache(None)
 def headings(page):
     """By the names that GitHub gives them."""
+    if page.suffix == ".svg":
+        return set(re.findall(r'<view id="([^"]+)"', page.read_text(encoding="utf-8")))
     titles = re.findall(r"^#+ (.*)", prose(page.read_text(encoding="utf-8")), re.M)
     plain = [re.sub(r"\]\(\S*\)", "", title).lower() for title in titles]
     return {re.sub(r"[^\w -]", "", title).strip().replace(" ", "-") for title in plain}
@@ -128,9 +130,36 @@ def check_persistent_rows():
         assert not persistent_row(row, bad), bad
 
 
+def plugin_errors(root):
+    """Keep the portable manifest and its one existing skill discoverable."""
+    try:
+        manifest = json.loads((root / "plugin.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ["plugin.json: missing or invalid JSON"]
+    # Agent Plugins 1.0 only requires schema and name. This package opts into
+    # no extension, hooks, MCP server, or release-version coupling.
+    expected = {"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+                "name": "spool", "homepage": "https://spoolsf.com",
+                "repository": "https://github.com/ashlrai/spool", "license": "MIT"}
+    if (not isinstance(manifest, dict) or manifest.keys() != expected.keys() | {"description"}
+            or any(manifest[key] != value for key, value in expected.items())
+            or not isinstance(manifest["description"], str) or not manifest["description"].strip()):
+        return ["plugin.json: expected the skills-only Agent Plugins 1.0 manifest"]
+    skill = root / "skills" / manifest["name"] / "SKILL.md"
+    if not skill.is_file() or not skill.resolve().is_relative_to(root.resolve()):
+        return ["plugin.json: skills/spool/SKILL.md is missing from the package"]
+    header = re.match(r"^---\s*\n(.*?)\n---\s*\n", skill.read_text(encoding="utf-8"), re.S)
+    if (not header or not re.search(r"^name: spool$", header[1], re.M)
+            or not re.search(r"^description: \S", header[1], re.M)):
+        return ["skills/spool/SKILL.md: expected the matching skill name and description"]
+    if any((root / name).exists() for name in ("hooks.json", "mcp.json")):
+        return ["plugin.json: the package should contain only its skill"]
+    return []
+
+
 def main(room):
     pages = [p for depth in ("*.md", "*/*.md", "*/*/*.md", "site/llms.txt") for p in sorted(ROOT.glob(depth))]
-    wrong, count = [], 0
+    wrong, count = plugin_errors(ROOT), 0
     for page in pages:
         text = page.read_text(encoding="utf-8")
         found = list(links(page, text))
