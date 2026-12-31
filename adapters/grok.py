@@ -357,17 +357,13 @@ def inventory(usage):
                 return info
             info["usage"] = "unrecognized"
     except Problem as exc:
-        if str(exc) == "missing":
-            return unavailable("missing")
-        if str(exc) == "timeout":
-            if info["cli"] == "ok":
-                info["usage"] = "timeout"
-            else:
-                return unavailable("timeout")
-        if str(exc) == "oversized" and info["cli"] != "ok":
+        reason = str(exc)
+        if info["cli"] == "ok" and reason in ("timeout", "invalid_response", "oversized"):
+            info["usage"] = "invalid_response" if reason == "oversized" else reason
+        elif reason in ("missing", "timeout"):
+            return unavailable(reason)
+        elif reason == "oversized":
             return unavailable("unsupported")
-        if str(exc) in ("invalid_response", "oversized") and info["cli"] == "ok":
-            info["usage"] = "invalid_response"
     except Exception:
         pass
     return info
