@@ -2233,6 +2233,8 @@ ThreadingHTTPServer((host, int(port)), Handler).serve_forever()
         for role in ("reader", "writer"):
             req = dict(REQUEST, role=role, feedback=json.dumps(feedback))
             task = json.loads(worker.task_text(req))
+            padded = dict(req, feedback=" \t\r\n" + req["feedback"])
+            self.assertEqual(json.loads(worker.task_text(padded)), task)
             self.assertEqual(task["files"], REQUEST["files"])
             self.assertNotIn("DO_NOT_FORWARD", json.dumps(task))
             self.assertEqual(task["feedback"]["verifier_hints"], ["Handle zero."])
