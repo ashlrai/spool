@@ -75,7 +75,7 @@ class Service(BaseHTTPRequestHandler):
             return
         if self.path == "/same-lengths":
             self.send_response(200)
-            self.send_header("Content-Length", "5")
+            self.send_header("Content-Length", "5 \t")
             self.send_header("Content-Length", "5")
             self.end_headers()
             if self.command != "HEAD":
@@ -529,6 +529,11 @@ class VaultTests(unittest.TestCase):
             self.assertEqual((reply.status, b"Transfer-Encoding" in reply.read()), (400, True))
         self.assertFalse(self.mark.exists())
 
+    def test_spaces_and_tabs_after_a_body_length_are_ignored(self):
+        reply = self.ask(method="POST", body=b"work", content_length="4 \t", Authorization=TICKET)
+        self.assertEqual(reply.status, 200)
+        self.assertEqual(json.loads(reply.read())["body"], "work")
+
     def test_a_body_length_that_is_not_a_number_is_refused(self):
         reply = self.ask(content_length="many", Authorization=TICKET)
         self.assertEqual((reply.status, b"Content-Length" in reply.read()), (400, True))
@@ -606,7 +611,7 @@ class VaultTests(unittest.TestCase):
 
     def test_an_empty_answer_with_repeated_body_length_sends_one_length(self):
         reply = self.ask(f"/{self.host}/same-lengths", "HEAD", Authorization=TICKET)
-        self.assertEqual((reply.status, reply.headers["Content-Length"]), (200, "5"))
+        self.assertEqual((reply.status, reply.headers.get_all("Content-Length")), (200, ["5"]))
         self.assertEqual(reply.read(), b"")
 
     def test_a_negative_chunk_size_is_refused(self):

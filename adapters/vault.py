@@ -406,7 +406,7 @@ class Door(BaseHTTPRequestHandler):
         ):
             raise Refused(400, "the Transfer-Encoding header is not valid")
         chunked = "chunked" in codings
-        lengths = self.headers.get_all("Content-Length", ())
+        lengths = [v.strip(" \t") for v in self.headers.get_all("Content-Length", ())]
         if len(set(lengths)) > 1 or any(not re.fullmatch(r"[0-9]+", v) for v in lengths):
             raise Refused(400, "the Content-Length header is not valid")
         if lengths and codings:
@@ -491,7 +491,7 @@ class Door(BaseHTTPRequestHandler):
 
     def back(self, answer, host, extra=()):
         empty = self.command == "HEAD" or answer.status in (204, 304)
-        lengths = answer.headers.get_all("Content-Length", ())
+        lengths = [v.strip(" \t") for v in answer.headers.get_all("Content-Length", ())]
         codings = answer.headers.get_all("Transfer-Encoding", ())
         if (
             len(set(lengths)) > 1
