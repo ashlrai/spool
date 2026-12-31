@@ -187,10 +187,9 @@ def preview_uid(uid):
 
 
 def eligible(report, uid, preview):
-    if preview is None:
-        if not included(report["plan"], uid, "free"):
-            return False
-    elif uid != preview or not preview_uid(uid) or report["plan"] not in INCLUDED_PLANS:
+    if report["plan"] not in INCLUDED_PLANS or not (
+        SWE.fullmatch(uid) if preview is None else uid == preview and preview_uid(uid)
+    ):
         return False
     free = getattr(report, "_free", None)
     if free is not None:
@@ -204,9 +203,7 @@ def eligible(report, uid, preview):
                         if tier != "free" or family is not None:
                             return False
                         family = entry["id"]
-    if family is None:
-        return False
-    return preview is None or not re.match(r"swe(?:$|[._-])", family)
+    return family is not None and (preview is None or not re.match(r"swe(?:$|[._-])", family))
 
 
 def inventory(included_only=False):
