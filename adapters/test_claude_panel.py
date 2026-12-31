@@ -902,6 +902,16 @@ do {
 }
 area.items.removeLast()
 precondition(capture() == expected)
+let precomposed = "Caf\u{E9} Plan"
+let decomposed = "Cafe\u{301} Plan"
+button.fields["AXTitle"] = decomposed
+button.fields["AXDescription"] = precomposed
+table.unreadable = true
+precondition(capture(decomposed) == nil)
+table.unreadable = false
+button.fields["AXDescription"] = decomposed
+precondition(capture(decomposed) == expected)
+button.fields["AXTitle"] = label
 button.fields["AXDescription"] = nil
 precondition(capture() == expected)
 func invalid(_ node: Node, _ key: String, _ values: [String?]) {
