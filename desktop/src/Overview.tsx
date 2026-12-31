@@ -219,17 +219,21 @@ function queueSays(s:Snapshot,stale=false):[string,string?]{
   const other=elsewhere(s)
   if(other)return ['Another computer has the queue',other]
   if(failing(s))return ['The queue failed','Spool keeps trying until you stop it: '+failing(s)]
+  const prefix=stale?'Last recorded: ':q.unreadable?'Recorded: ':''
   if(!running(s)){
     const states=['queued','blocked','paused','uncertain','interrupted','held']
     const counts=states.map(state=>q.counts[state]===undefined?0:q.counts[state]!)
     if(counts.some(n=>!Number.isSafeInteger(n)||n<0))return ['The queue is not running','Queue state counts unknown.']
-    const prefix=stale?'Last recorded: ':q.unreadable?'Recorded: ':''
     const others=states.slice(1).flatMap((state,i)=>counts[i+1]?[count(counts[i+1],state+' job')]:[])
     const queued=counts[0]?count(counts[0],'queued job')+'.':'No queued jobs.'
     const summary=!counts[0]&&!others.length&&!prefix?'No job waits.':prefix+queued+(others.length?' '+others.join(', ')+'.':'')
     return ['The queue is not running',summary]
   }
-  if(!at&&!left)return ['Nothing to do',q.kept?'The queue waits for a job, and runs until you stop it.':'The queue waits for a job.']
+  if(!at&&!left){
+    const review=allWork(s).filter(j=>toReview(s,j)).length
+    if(review)return [prefix+count(review,'job')+(review===1?' needs':' need')+' your review','Open a job in Review to see what it needs.']
+    return ['Nothing to do',q.kept?'The queue waits for a job, and runs until you stop it.':'The queue waits for a job.']
+  }
   return [(at?formatNum(at):'Nothing')+' at work'+(left?', '+formatNum(left)+wait:''),q.stopping?'The queue stops once the agents at work are done.':q.kept?'The queue runs until you stop it.':undefined]
 }
 export function Work({app,changes=false}:{app:App;changes?:boolean}){
