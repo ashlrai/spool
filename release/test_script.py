@@ -7,6 +7,7 @@ import io
 import os
 from pathlib import Path
 import platform
+import re
 import shlex
 import subprocess
 import sys
@@ -149,6 +150,55 @@ class ScriptTests(unittest.TestCase):
         self.assertNotIn("path", done.stdout)
         self.assertTrue(os.access(self.program, os.X_OK))
         self.assertEqual({p.name for p in self.to.iterdir()} - {"spool.old.exe"}, {self.program.name})
+
+    @unittest.skipIf(WINDOWS, "uses the shells of Unix")
+    def test_the_line_for_the_path_lasts_beyond_this_terminal(self):
+        self.release("v9.8.7")
+        # The computer of this test can have a Spool, which gets other words.
+        plain = "/usr/bin:/bin:/usr/sbin:/sbin"
+        for shell, system, there, profile in (
+            ("zsh", "Darwin", (), ".zshrc"),
+            ("bash", "Linux", (), ".bashrc"),
+            ("bash", "Darwin", (), ".bash_profile"),
+            ("bash", "Darwin", (".profile",), ".profile"),
+            ("bash", "Darwin", (".profile", ".bash_profile"), ".bash_profile"),
+            ("dash", "Linux", (), ".profile"),
+        ):
+            with self.subTest(shell=shell, system=system, there=there):
+                for name in (".zshrc", ".bashrc", ".bash_profile", ".profile"):
+                    (self.root / name).unlink(missing_ok=True)
+                for name in there:
+                    (self.root / name).write_text("before=1\n")
+                machine = "arm64" if system == "Darwin" else "x86_64"
+                self.tool("uname", f'[ "$1" = -m ] && echo {machine} || echo {system}')
+                with patch.dict(os.environ, PATH=plain, SHELL=f"/bin/{shell}"):
+                    done = self.install()
+                self.assertEqual(done.returncode, 0, done.stderr)
+                lasting = re.search("^Add it to your path for each new terminal: (.*)$", done.stdout, re.M)[1]
+                now = re.search("^In this one: (.*)$", done.stdout, re.M)[1]
+                env = {"HOME": str(self.root), "PATH": plain}
+                subprocess.run(["sh", "-c", lasting], env=env, check=True)
+                self.assertEqual((self.root / profile).read_text(), "before=1\n" * (profile in there) + now + "\n")
+                for line in (now, f". ~/{profile}"):
+                    said = subprocess.run(["sh", "-c", f"{line}; command -v spool"], env=env, capture_output=True,
+                                          text=True, check=True)
+                    self.assertEqual(said.stdout.strip(), str(self.program))
+        with patch.dict(os.environ, PATH=plain, SHELL="/usr/bin/fish"):
+            self.assertIn(f'Add it to your path: fish_add_path "{self.to}"\n', self.install().stdout)
+
+    @unittest.skipIf(WINDOWS, "uses a Unix shell")
+    def test_when_another_spool_comes_first_the_path_advice_selects_this_one(self):
+        self.release("v9.8.7")
+        self.tool("spool", "exit 1")
+        with patch.dict(os.environ, SHELL="/bin/bash"):
+            done = self.install()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn(f"Another one comes first in your path: {self.tools / 'spool'}", done.stdout)
+        now = re.search("^In this one: (.*)$", done.stdout, re.M)
+        self.assertIsNotNone(now, done.stdout)
+        found = subprocess.check_output(["sh", "-c", f"{now[1]}; command -v spool"],
+                                        env={"PATH": f"{self.tools}:/usr/bin:/bin"}, text=True)
+        self.assertEqual(found.strip(), str(self.program))
 
     @unittest.skipUnless(WINDOWS, "the Windows installer needs python.exe")
     def test_windows_demo_advice_requires_python_on_path(self):
