@@ -432,6 +432,26 @@ exec {shutil.which("git")} "$@"
         steps.flush()
         self.assertEqual(lines[-1]["used"], [dict(input=100, output=2)])
 
+    def test_the_trace_corrects_one_step_without_recounting_the_rest(self):
+        with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
+            steps = Steps()
+
+        def update(index, **usage):
+            steps.spend(dict(step_update=dict(step_index=index, model="m", usage=usage)))
+
+        for n in range(100):
+            update(n, input_tokens=1)
+        self.assertEqual(steps.used(), [dict(model="m", input=100)])
+        with patch.object(steps, "add_usage", wraps=steps.add_usage) as add:
+            for n in range(1, 101):
+                update(0, input_tokens=1, output_tokens=n)
+                self.assertEqual(steps.used(), [dict(model="m", input=100, output=n)])
+        self.assertEqual(add.call_count, 100)
+        update(0, input_tokens=2)
+        self.assertEqual(steps.used(), [dict(model="m", input=101)])
+        update(0, input_tokens=2, speed="fast")
+        self.assertEqual(steps.used(), [dict(model="m", input=99), dict(model="m", input=2, fast=True)])
+
     def test_a_streamed_reply_only_adds_up_new_token_counts(self):
         with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
             steps = Steps()

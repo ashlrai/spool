@@ -377,10 +377,8 @@ class Steps:
     def record(self, key, row):
         if row and (old := self.spent.get(key)) != row:
             self.spent[key] = row
-            if old is not None:  # A correction can change the model too.
-                self.sums = None
-            elif self.sums is not None:
-                self.add_usage(row)
+            if self.sums is not None:
+                self.add_usage(row, old)
             self.recount = True
 
     def spend(self, event):
@@ -408,10 +406,19 @@ class Steps:
             index = change.get("step_index")
             self.record(index if index is not None else object(), counts(change["usage"], model=change.get("model")))
 
-    def add_usage(self, row):
-        sums = self.sums.setdefault((row.get("model"), row.get("fast")), {})
+    def add_usage(self, row, old=None):
+        key = row.get("model"), row.get("fast")
+        # A correction can remove the last count of its kind or the last message of a model.
+        if old is not None and (key != (old.get("model"), old.get("fast")) or not old.keys() <= row.keys()):
+            self.sums = None
+            return
+        sums = self.sums.setdefault(key, {})
         for part, n in row.items():
-            sums[part] = sums.get(part, 0) + n if type(n) is int else n
+            if type(n) is int:
+                n += sums.get(part, 0)
+                if old is not None:
+                    n -= old.get(part, 0)
+            sums[part] = n
 
     def tokens(self):
         """A reply needs only the total. Reuse the sums if a trace already made them."""
