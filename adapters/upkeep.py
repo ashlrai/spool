@@ -1139,10 +1139,12 @@ def process_images(cwd):
         # ps can omit processes that ended between scans, or fail if all ended.
         missing = set(nodes)
         for line in raw.decode("utf-8", "replace").splitlines():
-            words = line.split()
-            if len(words) >= 2 and words[0] in missing:
-                missing.remove(words[0])
-                images.extend(node_script(words[2:], resolve))
+            # A long prompt can follow the script. Split only the words we need.
+            words = (match[0] for match in re.finditer(r"\S+", line))
+            pid = next(words, None)
+            if pid in missing and next(words, None) is not None:  # Skip Node itself.
+                missing.remove(pid)
+                images.extend(node_script(words, resolve))
         require(not any(alive(int(pid)) for pid in missing), "process_state_unavailable")
     return images
 

@@ -2608,6 +2608,27 @@ time.sleep(60)"""
                 self.assertEqual(u.process_images(self.root), ["node", "/usr/bin/node"])
                 self.assertEqual([call.args[0] for call in alive.call_args_list], [33, 33])
 
+    @unittest.skipIf(os.name == "nt", "POSIX process image paths")
+    def test_ps_stops_splitting_node_arguments_at_the_script(self):
+        args = b"22 node -r ./hook.js /nowhere/bin/gemini" + b" PRIVATE" * 100
+        words = []
+        finditer = u.re.finditer
+
+        def counted(pattern, line):
+            for match in finditer(pattern, line):
+                words.append(match[0])
+                yield match
+
+        with (
+            patch.object(u, "command", side_effect=[b"22 node", args]),
+            patch.object(u.re, "finditer", counted),
+            patch.object(os.path, "realpath", return_value="/nowhere/gemini.js") as resolve,
+        ):
+            images = u.process_images(self.root)
+        self.assertEqual((len(args.split()), len(words)), (105, 5))
+        resolve.assert_called_once_with("/nowhere/bin/gemini")
+        self.assertEqual(images, ["node", "/nowhere/gemini.js"])
+
     def test_process_scan_checks_each_executable_for_node_once(self):
         rows = "".join(f"{pid} /usr/bin/python3\n" for pid in range(100, 130)).encode()
         rows += b"200 /usr/bin/node\n201 /usr/bin/node\n"
