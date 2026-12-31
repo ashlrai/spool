@@ -499,15 +499,17 @@ def destinations(source, mappings):
                 "--map LABEL must be 1-128 printable characters with single spaces"
             ) from None
         require(re.fullmatch("[a-zA-Z0-9_-]{1,96}", dest))
-        if key in found:
+        size = len(found)
+        found[key] = dest
+        if len(found) == size:
             raise InvalidCommand(f"--map repeats LABEL {key!r}. Map each label only once")
-        if dest in used:
+        size = len(used)
+        used.add(dest)
+        if len(used) == size:
             raise InvalidCommand(
                 f"--map repeats WINDOW {dest!r}. Give each label a different window"
             )
         require(source == "claude" or key == ("weekly" if source == "grok" else "credit"))
-        found[key] = dest
-        used.add(dest)
     return found
 
 

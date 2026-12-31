@@ -1459,6 +1459,25 @@ class Dashboard(unittest.TestCase):
         with self.assertRaises(ValueError):
             D["destinations"]("claude", ["Meter 1=same", "Meter 2=same"])
 
+    def test_destinations_indexes_each_window_once(self):
+        hashes = 0
+
+        class Window(str):
+            def __hash__(self):
+                nonlocal hashes
+                hashes += 1
+                return super().__hash__()
+
+        class Mapping(str):
+            def split(self, sep=None, maxsplit=-1):
+                key, dest = super().split(sep, maxsplit)
+                return [key, Window(dest)]
+
+        mappings = [Mapping(f"Meter {i}=win_{i}") for i in range(20)]
+        result = D["destinations"]("claude", mappings)
+        self.assertEqual(len(result), 20)
+        self.assertEqual(hashes, 20)
+
     def test_claude_malformed_rows_raise_value_error(self):
         valid = ["This week", "0% used", "Resets Thursday 6:00 PM"]
         for rows in (
