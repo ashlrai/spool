@@ -1206,6 +1206,24 @@ class DevinCommandTests(unittest.TestCase):
                 devin.inventory()
         self.assertEqual(read_bytes, len(b"--process-model") + len(self.account.encode()))
 
+    def test_output_file_setup_counts_toward_the_inventory_deadline(self):
+        now = 0
+
+        def slow_file(**options):
+            nonlocal now
+            now += 7
+            return BytesIO()
+
+        with (
+            patch("devin_inventory.time.monotonic", side_effect=lambda: now),
+            patch.object(devin.tempfile, "TemporaryFile", slow_file),
+            self.assertRaises(TimeoutError),
+        ):
+            devin.inventory()
+        self.assertEqual(
+            [call.kwargs["timeout"] for call in subprocess.run.call_args_list], [13, 6]
+        )
+
     def test_expired_inventory_command_is_reported_as_a_deadline(self):
         with (
             patch(

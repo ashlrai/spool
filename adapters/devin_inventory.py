@@ -257,10 +257,10 @@ def inventory(included_only=False):
     with temporary(tempfile.TemporaryDirectory, prefix="spool-devin-") as tmp:
 
         def call(*args, stderr=False):
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError("Devin inventory deadline exceeded")
             with temporary(tempfile.TemporaryFile, dir=tmp) as f:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("Devin inventory deadline exceeded")
                 try:
                     result = subprocess.run(
                         [binary, *args],
