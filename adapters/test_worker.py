@@ -998,6 +998,21 @@ sys.exit({code})
             stopped(stage, [init, reply, result], code)
         together.cases(self, jobs)
 
+    def test_a_reply_totals_tokens_once_across_models(self):
+        init, reply, result = claude_completed("done")
+        result["modelUsage"] = {f"model-{n}": dict(inputTokens=3, outputTokens=4) for n in range(100)}
+        for failed in (False, True):
+            end = dict(result, is_error=failed, stop_reason="max_tokens" if failed else "end_turn")
+            stream = io.BytesIO("\n".join(map(json.dumps, (init, reply, end))).encode())
+            with self.subTest(failed=failed), patch.object(worker, "total", wraps=worker.total) as total:
+                if failed:
+                    with self.assertRaises(worker.Unfinished) as caught:
+                        worker.stream_reply("claude", stream, code=1)
+                    self.assertEqual((caught.exception.stage, caught.exception.tokens), ("reply_size", 700))
+                else:
+                    self.assertEqual(worker.stream_reply("claude", stream), ("done", 700))
+                total.assert_called_once()
+
     def test_odd_details_beside_a_complete_answer_do_not_count(self):
         init, reply, result = claude_completed("done")
         message, frame = reply["message"], claude_progress()
@@ -2900,6 +2915,7 @@ def load_tests(loader, tests, pattern):
         alone=(
             "test_what_cannot_be_ended_holds_a_call_for_seconds_only",
             "test_a_second_message_to_devin_gets_only_the_time_that_is_left",
+            "test_a_reply_totals_tokens_once_across_models",
             "test_only_macos_claude_uses_the_effective_os_username",
             "test_invalid_macos_username_is_private_and_stops_before_dispatch",
             "test_api_probe_reports_presence_only",

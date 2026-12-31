@@ -413,6 +413,10 @@ class Steps:
         for part, n in row.items():
             sums[part] = sums.get(part, 0) + n if type(n) is int else n
 
+    def tokens(self):
+        """A reply needs only the total. Reuse the sums if a trace already made them."""
+        return total((self.sums or self.spent).values())
+
     def used(self):
         """One row for each model, with the most tokens first."""
         if self.sums is None:
@@ -2046,10 +2050,10 @@ def stream_reply(provider, output, reading=None, code=0):
             raise QuotaPaused(until, model)
         cut = cut_short(last, error)
         if cut:
-            raise Unfinished("the last answer was cut off or refused", cut, said or "", total(steps.used()))
+            raise Unfinished("the last answer was cut off or refused", cut, said or "", steps.tokens())
     require(finished and len((said or "").encode(errors="replace")) <= LIMIT, "the agent did not finish")
     require(not code or failed, "the agent failed")
-    return said or "", total(steps.used())
+    return said or "", steps.tokens()
 
 
 def effort_word(value):
@@ -2683,7 +2687,7 @@ def run_any(args, task, room, env, tmp):
                 pass  # The fence keeps this open until all is gone.
             agent.wait()
             signal.setitimer(signal.ITIMER_REAL, left if done else 0)
-    return text, 0, tokens or total(args.steps.used())
+    return text, 0, tokens or args.steps.tokens()
 
 
 def acp_call(calls, change):
