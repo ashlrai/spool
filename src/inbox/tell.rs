@@ -202,6 +202,17 @@ pub(crate) fn again(state: &Path, place: &str) -> Result<()> {
     })
 }
 
+/// Whether what was new in the last word there has arrived. Until then it is as with `again`.
+pub(crate) fn arrived(state: &Path, place: &str, yes: bool) -> Result<()> {
+    Book::edit(state, |book| {
+        if let Some(Place { last, known }) = book.tell.places.get_mut(place) {
+            let new = known.values_mut().filter(|(since, _)| since == last);
+            new.for_each(|(_, told)| *told = yes);
+        }
+        Ok(())
+    })
+}
+
 /// Whether nobody wants to hear anything at this time.
 pub(crate) fn silent(state: &Path) -> bool {
     Book::load(state).is_ok_and(|book| book.tell.silent(now()))

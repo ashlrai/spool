@@ -898,6 +898,9 @@ def serve(setup):
             arrived = deliver(link, row, ended)
             if arrived:
                 works("send")
+                if "notice" in row:
+                    # Without this the engine says it again later.
+                    say(event="arrived", notice=row["notice"])
             elif arrived is False:
                 down.add("send")
 

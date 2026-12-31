@@ -1640,6 +1640,7 @@ if not setup["check"]:
                 with (root / "acks").open("a") as log: log.write(str(row["ack"]) + "\n")
                 continue
             with (root / "out").open("a") as log: log.write(line)
+            if "notice" in row: say(event="arrived", notice=row["notice"])
         (root / "gone").touch()
         import os; os._exit(0)
     threading.Thread(target=replies, daemon=True).start()
@@ -1727,6 +1728,7 @@ assert sys.stdin.errors == "replace"
 def call(_host, _method, path, _headers, body=None, timeout=20):
     from pathlib import Path
     root, what = Path("ROOT"), path.rsplit("/", 1)[1]
+    if (root / "away").exists(): raise Trouble("offline", 0.02)
     result = dict(username="my_bot")
     if what == "getUpdates":
         rows = [json.loads(row) for row in (root / "in").read_text().splitlines()] if (root / "in").exists() else []
@@ -1739,12 +1741,10 @@ def call(_host, _method, path, _headers, body=None, timeout=20):
 
 if __name__ == "__main__":"#;
 
-#[test]
-fn the_adapter_that_spool_ships_starts_links_and_answers() {
+/// A factory whose chat is linked through the adapter that Spool ships, and its token.
+fn shipped() -> (Factory, String) {
     let mut factory = Factory::new(&[]);
-    let mut server = factory.server.take().unwrap();
-    drop(server.stdin.take());
-    server.wait().unwrap();
+    factory.end();
     let root = factory.root().to_str().unwrap().replace('\\', "/");
     let shipped = include_str!("../adapters/chat.py");
     let adapter = shipped.replace(
@@ -1767,7 +1767,65 @@ fn the_adapter_that_spool_ships_starts_links_and_answers() {
         chat.ask(added["code"].as_str().unwrap())
             .contains("linked to")
     );
-    assert!(chat.ask("pause").contains("Paused"));
+    (factory, token)
+}
+
+#[test]
+fn a_word_that_never_arrived_is_said_again_and_its_numbers_do_not_count() {
+    let (factory, _) = shipped();
+    let chat = Chat(&factory);
+    let device = factory.json(&["remote", "devices"])["devices"][0]["id"].take();
+    let device = device.as_str().unwrap();
+    let ask = |what: &str| factory.json(&["ask", what, "--choice", "yes", "--from", "claude"]);
+    let place = || -> Value {
+        let book = fs::read(factory.root().join(".spool/inbox.json")).unwrap_or_default();
+        let mut book: Value = serde_json::from_slice(&book).unwrap_or_default();
+        book["tell"]["places"][device].take()
+    };
+    let told = || {
+        let known = place()["known"].as_object().cloned().unwrap_or_default();
+        known.values().filter(|row| row[1] == true).count()
+    };
+    let first = chat.replies().len();
+    ask("Is it Monday?");
+    later(&factory, device, 1);
+    factory.until("the first word", || {
+        chat.replies().len() > first && told() == 1
+    });
+    assert!(chat.replies()[first].1.contains("A question."));
+
+    // The second one gets lost, so a number still means the first.
+    fs::write(factory.root().join("away"), "").unwrap();
+    ask("May I delete all of it?");
+    later(&factory, device, 2);
+    factory.until("the second word", || {
+        place()["last"].as_u64().unwrap_or(0) + 60 > Chat::now()
+    });
+    thread::sleep(Duration::from_millis(500));
+    let chats = factory.json(&["remote", "chat", "list"]);
+    assert_eq!(chats["services"][0]["state"], "offline");
+    fs::remove_file(factory.root().join("away")).unwrap();
+    assert_eq!((told(), chat.replies().len()), (1, first + 1));
+    let said = chat.ask("1");
+    assert!(
+        said.starts_with("Done\n\nClaude Code asks something"),
+        "{said}"
+    );
+    let left = factory.json(&["inbox"])["entries"].take();
+    assert_eq!(left.as_array().unwrap().len(), 1, "{left}");
+    assert_eq!(left[0]["ask"], "May I delete all of it?");
+
+    let before = chat.replies().len();
+    later(&factory, device, 2);
+    factory.until("the second word again", || {
+        chat.replies().len() > before && told() == 2
+    });
+}
+
+#[test]
+fn the_adapter_that_spool_ships_starts_links_and_answers() {
+    let (mut factory, token) = shipped();
+    assert!(Chat(&factory).ask("pause").contains("Paused"));
 
     // One that ends without a word is not "starting" for good.
     fs::write(factory.root().join("chat.py"), "").unwrap();

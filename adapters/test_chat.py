@@ -1058,6 +1058,29 @@ class ChatTests(unittest.TestCase):
         self.assertEqual([(row["event"], row.get("state")) for row in said],
                          [("ready", None), ("trouble", "offline"), ("ready", None)])
 
+    def test_the_engine_hears_which_word_of_its_own_arrived(self):
+        done = chat.threading.Event()
+
+        class Fake:
+            pause = 0.01
+            asks = ['{"chat": "1", "text": "lost", "notice": "a"}\n', '{"chat": "1", "text": "yes", "notice": "b"}\n',
+                    '{"chat": "1", "text": "an answer", "reply": "7"}\n', '{"chat": "1", "text": "end"}\n']
+
+            def open(self):
+                return dict(name="spool", link="", chat=None)
+
+            def read(self):
+                return []
+
+            def send(self, _chat, text, _reply):
+                if text == "lost":
+                    raise chat.Trouble("offline")
+                if text == "end":
+                    done.set()
+
+        said = self.run_until(Fake(), done)
+        self.assertEqual([row for row in said if row["event"] == "arrived"], [dict(event="arrived", notice="b")])
+
     def test_input_waits_until_the_link_is_open(self):
         calls, sent, left = [], chat.threading.Event(), chat.threading.Event()
 

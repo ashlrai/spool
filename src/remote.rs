@@ -603,6 +603,8 @@ struct Server {
     lines: chat::Lines,
     /// What a number means in each chat, by the device.
     numbers: Mutex<chat::Numbers>,
+    /// The same of a word that is on its way there. Until it arrives, the ones before hold.
+    coming: Mutex<chat::Numbers>,
     open: AtomicUsize,
     /// The name that a page tells this factory from another one by, which the same address
     /// can lead to later.
@@ -688,6 +690,7 @@ fn serve(options: Serve, state: &Path, pool: &Path) -> Result<Value> {
         asking: Mutex::new(None),
         lines: Default::default(),
         numbers: Mutex::new(chat::numbers(state)),
+        coming: Default::default(),
         open: AtomicUsize::new(0),
         factory: named(state)?,
         joined: Mutex::new(None),
