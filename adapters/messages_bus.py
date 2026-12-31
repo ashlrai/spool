@@ -23,7 +23,7 @@ FIELDS = {"version", "pool_sha256", "id", "agent", "transport", "workspace",
 
 
 # What nobody sees in a text, so it could hide another one.
-HIDDEN = (r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u034f\u115f\u1160\u2800\u3164\ud800-\udfff"
+HIDDEN = (r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u034f\u180b-\u180d\u115f\u1160\u2800\u3164\ud800-\udfff"
           r"\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]")
 JOINER, LOOKS = "\u200d", ("\ufe0e", "\ufe0f")
 
