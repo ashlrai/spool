@@ -545,6 +545,9 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
 
 def remaining(value, args):
     if args.limit_cents is not None:
+        if "%" in value:
+            raise _Problem("The visible amount is a percentage. Check the label and retry with "
+                           "--percent-used or --percent-remaining instead of --limit-cents.")
         match = re.fullmatch(r"\$(0|[1-9][0-9]{0,12}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,4})(?:\.([0-9]{2}))?", value)
         require(match)
         cents = int(match[1].replace(",", "")) * 100 + int(match[2] or 0)
@@ -552,6 +555,9 @@ def remaining(value, args):
             raise _Problem("The visible balance exceeds --limit-cents. Check the account and "
                            "label, verify the original grant amount in cents, and retry.")
         return cents * 10000 // args.limit_cents
+    if value.startswith("$"):
+        raise _Problem("The visible amount is in dollars. Check the label and retry with "
+                       "--limit-cents instead of a percentage option.")
     match = re.fullmatch(r"(0|[1-9][0-9]{0,2})(\.[0-9]{1,9})?%(?: (used|remaining))?", value)
     require(match)
     percent = Fraction(match[1] + (match[2] or ""))
