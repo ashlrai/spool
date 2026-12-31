@@ -555,22 +555,20 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
 
 
 def remaining(value, args):
-    if args.limit_cents is not None:
-        if re.fullmatch(r"(0|[1-9][0-9]{0,2})(\.[0-9]{1,9})?%(?: (used|remaining))?", value):
-            raise _Problem("The visible amount is a percentage. Check the label and retry with "
-                           "--percent-used or --percent-remaining instead of --limit-cents.")
-        match = re.fullmatch(r"\$(0|[1-9][0-9]{0,12}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,4})(?:\.([0-9]{2}))?", value)
-        require(match)
+    if match := re.fullmatch(r"\$(0|[1-9][0-9]{0,12}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,4})(?:\.([0-9]{2}))?", value):
+        if args.limit_cents is None:
+            raise _Problem("The visible amount is in dollars. Check the label and retry with "
+                           "--limit-cents instead of a percentage option.")
         cents = int(match[1].replace(",", "")) * 100 + int(match[2] or 0)
         if cents > args.limit_cents:
             raise _Problem("The visible balance exceeds --limit-cents. Check the account and "
                            "label, verify the original grant amount in cents, and retry.")
         return cents * 10000 // args.limit_cents
-    if re.fullmatch(r"\$(0|[1-9][0-9]{0,12}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,4})(?:\.([0-9]{2}))?", value):
-        raise _Problem("The visible amount is in dollars. Check the label and retry with "
-                       "--limit-cents instead of a percentage option.")
     match = re.fullmatch(r"(0|[1-9][0-9]{0,2})(\.[0-9]{1,9})?%(?: (used|remaining))?", value)
     require(match)
+    if args.limit_cents is not None:
+        raise _Problem("The visible amount is a percentage. Check the label and retry with "
+                       "--percent-used or --percent-remaining instead of --limit-cents.")
     percent = Fraction(match[1] + (match[2] or ""))
     if percent > 100:
         raise _Problem("The visible percentage exceeds 100%. Check the account and "
