@@ -248,13 +248,13 @@ def require_agy_success(data):
     require(type(data["num_turns"]) is int and data["num_turns"] == 0)
     command = data["command"]
     require(command["name"] == "usage" and "error" not in command)
-    require("error" not in command["data"])
+    groups = checked_record(command["data"]).get("groups")
+    require(isinstance(groups, list))
+    return groups
 
 
 def agy_groups(data, wanted=None):
-    require_agy_success(data)
-    groups = data["command"]["data"]["groups"]
-    require(isinstance(groups, list))
+    groups = require_agy_success(data)
     if wanted is None:  # Only inventory has a group limit.
         require(1 <= len(groups) <= 32)
     # Select by exact name only after ruling out ambiguous labels.
@@ -709,9 +709,9 @@ def fetch(provider, timeout, *, want_models=True):
             if read:
                 return read_codex(child, want_models=False) if read is read_codex and not want_models else read(child)
             result, models = decode(child.stdout.read(MAX_BYTES + 1)), {}
-            require_agy_success(result)
+            groups = require_agy_success(result)
             require(child.wait() == 0)
-            if want_models and os.environ.get("SPOOL_MODELS") == "1":
+            if groups and want_models and os.environ.get("SPOOL_MODELS") == "1":
                 remaining = deadline - time.monotonic()
                 if remaining > 0:
                     with suppress(Exception):  # The limits count without it.
