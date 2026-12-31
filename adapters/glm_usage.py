@@ -466,6 +466,8 @@ def main(argv):
     # Another job may redirect either stream while we wait for a response.
     out, err = sys.stdout, sys.stderr
     try:
+        if getattr(out, "closed", False) is True:
+            out = None
         if out is None:
             parse_arguments(tuple(argv))  # Let --help exit before skipping the quota check.
             output = None

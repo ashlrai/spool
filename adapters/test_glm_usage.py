@@ -1085,10 +1085,13 @@ class GlmTests(unittest.TestCase):
         out.close()
         with redirect_stdout(out), redirect_stderr(err):
             self.assertEqual(glm_usage.main([]), 1)
-            self.assertIn("standard output", err.getvalue())
+            self.assertEqual(glm_usage.main(["--fetch"]), 1)
+            self.assertEqual(err.getvalue().count("standard output"), 2)
             self.assertNotIn(PRIVATE, err.getvalue())
             err.close()
             self.assertEqual(glm_usage.main([]), 1)
+        self.stdin.buffer.read.assert_not_called()
+        self.https.assert_not_called()
 
     def test_idle_stdin_does_not_wait_forever(self):
         class Pending:
