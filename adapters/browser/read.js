@@ -226,21 +226,20 @@ function readDashboard(source, account, labels, offers) {
             !b.closest(anyDialog + "," + busy) &&
             !b.querySelector([unsafe, anyDialog, busy].join(","))) count++;
       } else if (tableButtons) {
-        let tables = owners.get(container);
-        if (tables === undefined) {
-          tables = [];
+        let owner = owners.get(container);
+        if (owner === undefined) {
+          // grants() rejects nested tables.
           for (let p = container; p; p = p.parentElement) {
             if (p.matches("form")) {
-              tables = null;
+              owner = null;
               break;
             }
-            if (p.matches("table")) tables.push(p);
+            if (p.matches("table")) owner = p;
           }
-          owners.set(container, tables);
+          owners.set(container, owner);
         }
-        if (tables) {
-          for (const t of tables) tableButtons.push([t, b]);
-        } else if (rendered(b) && turnsPage(b)) return false;
+        if (owner) tableButtons.push([owner, b]);
+        else if (rendered(b) && turnsPage(b)) return false;
       }
     }
     return count === 1;
