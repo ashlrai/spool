@@ -166,7 +166,9 @@ def source_map(files):
     for path, text in files.items():
         require(visible(text) and visible(path) and not re.search(r'[\\:*?"<>|\r\n\t]', path))
         # HFS+ ignores these characters in names, even in .git.
-        lowered = unicodedata.normalize("NFC", re.sub(r'[\u200c\u200d\u206a-\u206f\ufeff]', '', path.lower()))
+        lowered = path.lower()
+        if not lowered.isascii():
+            lowered = unicodedata.normalize("NFC", re.sub(r'[\u200c\u200d\u206a-\u206f\ufeff]', '', lowered))
         for part in lowered.split("/"):
             require(part and part[-1] not in " ." and part != ".git"
                     and part.split(".", 1)[0].rstrip(" ") not in RESERVED)
