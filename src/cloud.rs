@@ -734,6 +734,14 @@ impl Lease {
         )
     }
 
+    /// The same once somebody ended the lease.
+    pub(crate) fn unshared(&self) -> String {
+        match self.ssh() {
+            Some(host) => format!("{host} shares this queue no more"),
+            None => "the laptop goes on alone, so nothing starts here".into(),
+        }
+    }
+
     /// The other computer, if the lease is there.
     pub(crate) fn ssh(&self) -> Option<&str> {
         self.url.strip_prefix("ssh:")
@@ -778,10 +786,7 @@ impl Line {
     pub(crate) fn ask(&mut self, lease: &Lease, action: &Value) -> Result<Value> {
         let value = self.say(lease, action)?;
         match value.get("error").and_then(Value::as_str) {
-            Some(UNSHARED) => match lease.ssh() {
-                Some(host) => bail!("{host} shares this queue no more"),
-                None => bail!("the laptop goes on alone, so nothing starts here"),
-            },
+            Some(UNSHARED) => bail!(lease.unshared()),
             Some("signed_out") if lease.site => {
                 bail!("nobody is signed in any more. Sign in again with spool cloud login")
             }

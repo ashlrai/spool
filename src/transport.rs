@@ -353,7 +353,11 @@ pub fn worker(
         out
     };
     let Some(mut ear) = ear else {
-        let end = End { wish: None, here };
+        let end = End {
+            wish: None,
+            again: false,
+            here,
+        };
         return watch(command, input, timeout_ms, limit, None, Some(end), None).map(answer);
     };
     let (told, tells) = {
@@ -370,6 +374,7 @@ pub fn worker(
     }
     let end = End {
         wish: ear.wish.take(),
+        again: ear.again,
         here,
     };
     // A disconnected worker elsewhere may still be working.
@@ -925,6 +930,8 @@ impl Silence {
 struct End {
     /// The file that says so. It can come at any moment.
     wish: Option<PathBuf>,
+    /// Whether another computer that shares this queue can make the call again.
+    again: bool,
     /// Whether the worker itself runs on this computer. Windows ends it either way.
     #[cfg_attr(not(unix), allow(dead_code))]
     here: bool,
@@ -942,7 +949,8 @@ impl End {
         if unix::lingers() {
             return true;
         }
-        self.wish.as_ref().is_some_and(|wish| wish.exists())
+        self.again && crate::service::calls_over()
+            || self.wish.as_ref().is_some_and(|wish| wish.exists())
     }
 }
 
