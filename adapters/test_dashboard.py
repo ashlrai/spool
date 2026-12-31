@@ -774,6 +774,13 @@ class Dashboard(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         D["date_time"](label + other, ZoneInfo(name))
 
+    def test_padded_numeric_offsets_match_the_same_iana_zone(self):
+        stamp = int(datetime.datetime(2030, 2, 4, 14, 23, tzinfo=ZoneInfo("UTC")).timestamp())
+        zone = ZoneInfo("Europe/Berlin")
+        for shown in ("GMT+01", "GMT+1:00", "GMT+01:00", "UTC+1", "UTC+01:00"):
+            with self.subTest(shown=shown):
+                self.assertEqual(D["date_time"](f"Feb 4, 2030, 3:23 PM {shown}", zone), stamp)
+
     def test_command_says_when_the_displayed_time_zone_does_not_match(self):
         row = ["Dec 1, 2029", "Active", "$40 / $40", "Jan 5, 2030, 2:23 PM GMT"]
         argv = [

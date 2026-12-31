@@ -74,6 +74,22 @@ def zone_names(local, zone):
     return local.tzname(), offset, offset.removesuffix("+0")
 
 
+def offset_key(value):
+    parts = re.fullmatch(
+        r"(?:GMT|UTC)([+-])([01]?[0-9]|2[0-3])(?::([0-5][0-9]))?",
+        value,
+    )
+    if not parts:
+        return value
+    sign, hour, minute = parts.groups()
+    minutes = int(hour) * 60 + int(minute or "0")
+    if sign == "-":
+        minutes = -minutes
+    hour, minute = divmod(abs(minutes), 60)
+    key = f"GMT{'-' if minutes < 0 else '+'}{hour}"
+    return key if minute == 0 else f"{key}:{minute:02d}"
+
+
 def date_time(value, zone):
     # Credit pages may display only the date. Stop at the start of that
     # date rather than assuming the grant can be used throughout it.
@@ -86,6 +102,7 @@ def date_time(value, zone):
         require(datetime.fromtimestamp(epoch, zone).date() == first.date())
         return epoch
     clock, shown = value.rsplit(" ", 1)
+    shown = offset_key(shown)
     parts = re.fullmatch(
         r"([A-Z][a-z]{2}) ([0-9]{1,2}), ([0-9]{4}), ([0-9]{1,2}):([0-9]{2}) ([AP]M)",
         clock,
