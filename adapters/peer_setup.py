@@ -112,6 +112,9 @@ def read(folder, name):
         fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
     except PermissionError:
         raise Unsafe("no_access", place(name))
+    except OSError as error:
+        unchanged(error.errno != errno.ELOOP)
+        raise
 
     def check(info):
         unchanged(info is not None and stamp(info) == seen
@@ -402,6 +405,9 @@ def setup(worker_sha256, expected, payload_hex):
                     fd = os.open(backup_name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
                 except PermissionError:
                     raise Unsafe("no_access", place(backup_name))
+                except OSError as error:
+                    unchanged(error.errno != errno.ELOOP)
+                    raise
                 try:
                     unchanged(stamp(os.fstat(fd)) == backup[0])
                     os.fsync(fd)

@@ -828,6 +828,25 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(len(opened), 1)
         self.assertEqual(closed, opened)
 
+    def test_a_file_replaced_by_a_symlink_before_read_reports_changed(self):
+        self.prior()
+        other = self.home / "other"
+        other.write_bytes(OLD)
+        original_lookup = peer.lookup
+        replaced = False
+
+        def race(fd, name):
+            nonlocal replaced
+            info = original_lookup(fd, name)
+            if name == "worker.py" and not replaced:
+                replaced = True
+                self.worker.unlink()
+                self.worker.symlink_to(other)
+            return info
+
+        with patch.object(peer, "lookup", race):
+            self.call("changed")
+
     def test_an_interrupt_while_stamping_a_file_closes_its_descriptor(self):
         self.prior()
         original_open, original_close = os.open, os.close
