@@ -44,8 +44,8 @@ pub(crate) struct Call {
     pub(crate) event: usize,
     pub(crate) worker: String,
     pub(crate) role: String,
-    /// The model that did it, how hard it thought and how fast it was. Known once it
-    /// ended, or from the start where somebody picked it.
+    /// The model that did it, how hard it thought and how fast it was. While it works, what it
+    /// began with, or what its tool said since.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) uses: Option<String>,
     /// The same for programs, as `name::way` writes it.
