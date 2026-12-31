@@ -470,14 +470,6 @@ class Server:
                 if not cancelled.is_set() and not self.disconnected:
                     self.write(self.result(request_id, value, modern))
 
-    def notify(self, method, params):
-        if method == self.legacy == "notifications/initialized":
-            self.legacy = None
-        elif method == "notifications/cancelled":
-            key = params.get("requestId")
-            if valid_id(key) and key in self.pending:
-                self.pending[key].set()
-
     def handle(self, frame):
         envelope = (isinstance(frame, dict) and frame.get("jsonrpc") == "2.0"
                     and isinstance(frame.get("method"), str))
@@ -491,7 +483,12 @@ class Server:
         params = frame.get("params", {})
         if "id" not in frame:
             if isinstance(params, dict):
-                self.notify(method, params)
+                if method == self.legacy == "notifications/initialized":
+                    self.legacy = None
+                elif method == "notifications/cancelled":
+                    key = params.get("requestId")
+                    if valid_id(key) and key in self.pending:
+                        self.pending[key].set()
             return None
         idx = frame["id"]
         if not valid_id(idx) or idx in self.pending:
