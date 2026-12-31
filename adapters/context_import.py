@@ -286,10 +286,12 @@ def read_source(args):
     archive = path.suffix.lower() == ".zip"
     if archive:
         require(args.source in ("chatgpt", "claude-memory"), "unsupported_archive")
-    require(bool(args.member) if archive else args.member is None, "select_one_member")
-    if archive:
+        require(args.member, "select_one_member")
         valid_member(args.member)
-    name = args.member.split("/")[-1] if archive else path.name
+        name = args.member.split("/")[-1]
+    else:
+        require(args.member is None, "non_zip_input_omit_member")
+        name = path.name
     if args.source == "chatgpt":
         require(re.fullmatch(r"conversations(?:[-_]?[0-9]+)?\.json", name), "conversation_file")
     elif args.source == "project":

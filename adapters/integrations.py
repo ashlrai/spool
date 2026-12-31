@@ -330,12 +330,8 @@ def python_sdks():
                 if not lower.startswith(PYTHON_PREFIXES):
                     continue
                 version = re.search(r"-[0-9]", lower)
-                if not version:
-                    continue
                 name = lower[:version.start()].replace("-", "_")
-                sdk = PYTHON.get(name)
-                if sdk is None:
-                    continue
+                sdk = PYTHON[name]
                 with suppress(FileNotFoundError, NotADirectoryError):
                     if (
                         real_directory(entry.path)

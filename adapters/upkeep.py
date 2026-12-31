@@ -982,6 +982,7 @@ def release(install, channel, cwd):
         # number, publisher schedule or update mechanism.
         return None
     if tool == "claude" and install.manager == "native":
+        channel = channel or claude_channel()
         value = public("downloads.claude.ai", "/claude-code-releases/" + channel)
         return version(tool, value.decode("ascii", "replace").strip())
     if tool == "grok" and install.manager == "native":
@@ -1107,13 +1108,17 @@ def process_images(cwd):
     nodes = [pid for pid, image in rows if is_node(image.strip())]
     if nodes:
         try:
-            raw = command(["/bin/ps", "-ww", "-o", "args=", "-p", ",".join(nodes)], cwd)
+            raw = command(["/bin/ps", "-ww", "-o", "pid=,args=", "-p", ",".join(nodes)], cwd)
         except Refusal:
-            # ps can fail when every Node process has ended since the first scan.
-            require(not any(alive(int(pid)) for pid in nodes), "process_state_unavailable")
-        else:
-            for line in raw.decode("utf-8", "replace").splitlines():
-                images.extend(node_script(line.split()[1:], resolve))
+            raw = b""
+        # ps can omit processes that ended between scans, or fail if all ended.
+        missing = set(nodes)
+        for line in raw.decode("utf-8", "replace").splitlines():
+            words = line.split()
+            if len(words) >= 2 and words[0] in missing:
+                missing.remove(words[0])
+                images.extend(node_script(words[2:], resolve))
+        require(not any(alive(int(pid)) for pid in missing), "process_state_unavailable")
     return images
 
 
@@ -1585,7 +1590,7 @@ def mac_policy(install, cwd, *, allow_disabled=False):
             parent.st_uid in {0, os.getuid()}
             and not parent.st_mode & 0o002
             and os.access(app.parent, os.W_OK)
-            and not (app / "Contents/_MASReceipt").exists(),
+            and not os.path.lexists(app / "Contents/_MASReceipt"),
             "managed_installation",
         )
         require(
@@ -1969,7 +1974,7 @@ def inspect(tool, args, scan):
                     return install, report("available", "restart_to_update", install, *ready)
             if not args.check and not args.apply:
                 return install, report("installed", "inventory", install)
-            target = release(install, args.claude_channel or claude_channel(), cwd)
+            target = release(install, args.claude_channel, cwd)
             if not target:
                 return install, report("manual", "use_app_updater", install)
             if args.expect_available and target != args.expect_available:
@@ -2112,6 +2117,8 @@ def parse(argv):
             "without keyboard or pointer input. "
             "For app_in_front, switch to another app and leave the Mac idle "
             f"for {REST // 60} minutes before retrying. "
+            "For used_elsewhere, a program from the app bundle is running separately. "
+            "Wait for that program to finish before retrying. "
             "For busy_inside, the app or one of its subprocesses started recently. "
             f"Retry when all have run for at least {PROCESS_AGE_MINUTES} minutes. "
             "If upkeep cannot read idle time (idle_unknown) or see the app (desktop_unseen) "

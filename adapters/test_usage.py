@@ -99,8 +99,8 @@ class UsageTests(unittest.TestCase):
                     usage.main()
                 except usage.Reason as why:
                     code = usage.refuse(why)
-                except usage.Arguments:
-                    print(ARGUMENTS, file=sys.stderr)
+                except usage.Arguments as why:
+                    print(str(why) or ARGUMENTS, file=sys.stderr)
                     code = 1
                 except Exception:
                     print(OBSERVATION, file=sys.stderr)
@@ -237,6 +237,8 @@ if asked:
             dict(valid, defaultReasoningEffort="medium\n" + PRIVATE),
             dict(valid, supportedReasoningEfforts=[{"reasoningEffort": "--flag"}]),
             dict(valid, model="gpt-6.2-sol", isDefault=False,
+                 defaultReasoningEffort="persistent",
+                 supportedReasoningEfforts=[{"reasoningEffort": "persistent"}],
                  defaultServiceTier=False),
         ):
             self.fake_cli("codex", answer % (report, {"id": 3, "result": {"data": [valid, bad]}}))
@@ -1317,6 +1319,14 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         help_text = b" ".join(result.stdout.split())
         self.assertIn(b"agy --map requires the exact name of an enabled group", help_text)
         self.assertIn(b"Use --inventory instead of --group and --map", help_text)
+
+    def test_agy_map_without_a_group_says_how_to_list_exact_names(self):
+        why = ("No observation. agy --map requires --group with the exact name "
+               "of an enabled group. List the exact group names with --inventory.")
+        result = self.invoke(agy(), "agy", "--map", "5h=short")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, b"")
+        self.assertEqual(result.stderr.strip(), why.encode())
 
     def test_an_absent_agy_group_says_how_to_list_exact_names(self):
         self.reject(
