@@ -1326,6 +1326,24 @@ test("check command aliases in one pass without copying lists", async () => {
   }
 });
 
+test("read the result's usage once for all four token checks", async () => {
+  const [init, answer, result] = events();
+  for (const first of [result.usage, { ...result.usage, output_tokens: 1 }]) {
+    let reads = 0;
+    const counted = {
+      ...result,
+      get usage() {
+        reads++;
+        return reads === 1 ? first : result.usage;
+      },
+    };
+    const reading = collect(mock([builtin], [init, answer, counted], {}), {}, {});
+    if (first.output_tokens) await assert.rejects(reading, (err) => err.constructor === Error);
+    else assert.equal((await reading).windows["claude-week"].remaining_bps, 3998);
+    assert.equal(reads, 1);
+  }
+});
+
 test("reject mixed sessions, tools, credit fallback and any model execution", async () => {
   for (const edit of [
     (e) => delete e[0].plugins,

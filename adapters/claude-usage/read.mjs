@@ -344,11 +344,14 @@ export async function collect(query, options, config) {
           event.is_error === false &&
           event.num_turns === 0 &&
           event.total_cost_usd === 0 &&
-          event.duration_api_ms === 0 &&
-          event.usage?.input_tokens === 0 &&
-          event.usage?.output_tokens === 0 &&
-          (event.usage?.cache_creation_input_tokens ?? 0) === 0 &&
-          (event.usage?.cache_read_input_tokens ?? 0) === 0 &&
+          event.duration_api_ms === 0,
+      );
+      const { usage } = event;
+      check(
+        usage?.input_tokens === 0 &&
+          usage.output_tokens === 0 &&
+          (usage.cache_creation_input_tokens ?? 0) === 0 &&
+          (usage.cache_read_input_tokens ?? 0) === 0 &&
           empty(event.modelUsage) &&
           none(event.permission_denials),
       );
