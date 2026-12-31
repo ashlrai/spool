@@ -114,7 +114,9 @@ def start(*argv, **options):
             code, note = 1, f"{error}\n".encode("utf-8")
         said.seek(0)
         complained.seek(0)
-        out, err = said.read(), complained.read() + note
+        out, err = said.read(), complained.read()
+        if note:
+            err += note
     out, err = (text.decode("utf-8", "replace") for text in (out, err))
     if code and not note:
         prefix = "" if not (out or err) or (out + err).endswith("\n") else "\n"
