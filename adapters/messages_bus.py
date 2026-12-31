@@ -85,18 +85,19 @@ def packet(args, action, reviewed=None):
     check(isinstance(row["agent"], str) and re.fullmatch(KEY, row["agent"])
           and isinstance(row["expect"], str) and re.fullmatch(DIGEST, row["expect"]))
     body = row["text"]
-    check(isinstance(body, str) and len(body) <= 4096 and body
-          and not body.isspace()
+    check(isinstance(body, str) and len(body) <= 4096 and body)
+    ascii_body = body.isascii()
+    if not ascii_body:
+        check(len(body) <= 1024 or len(body.encode("utf-8", "surrogatepass")) <= 4096)
+    check(not body.isspace()
           and not re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ud800-\udfff\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]", body))
-    if not body.isascii():
+    if not ascii_body and not body.isprintable():
         # Printable characters need no category lookup; the rest are looked up once each.
-        check(len(body) <= 1024 or len(body.encode("utf-8")) <= 4096)
-        if not body.isprintable():
-            # Unicode word characters are printable. Invisible fillers were rejected above.
-            non_ascii = re.sub(r"[\x00-\x7f\w]+", "", body)
-            if not non_ascii.isprintable():
-                check(not any(not char.isprintable() and unicodedata.category(char) in ("Cf", "Co", "Cn", "Zl", "Zp")
-                              for char in set(non_ascii)))
+        # Unicode word characters are printable. Invisible fillers were rejected above.
+        non_ascii = re.sub(r"[\x00-\x7f\w]+", "", body)
+        if not non_ascii.isprintable():
+            check(not any(not char.isprintable() and unicodedata.category(char) in ("Cf", "Co", "Cn", "Zl", "Zp")
+                          for char in set(non_ascii)))
     return row
 
 
