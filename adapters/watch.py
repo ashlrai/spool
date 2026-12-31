@@ -240,7 +240,7 @@ class Mission:
         root, self.root = contained(self.path.parent, spec["root"], "source_root", pins.contained)
         self.pin_keys = {path, *pins.roles.values()}
         self.root_keys = {root}
-        if (inode := directory(self.root)) is None:
+        if (inode := directory(self.root, False)) is None:
             raise Refused("missing", "source_root")
         if root in pins.roots and pins.roots[root] != (self.root, inode):
             raise Refused("trusted_input_changed", "source_root")

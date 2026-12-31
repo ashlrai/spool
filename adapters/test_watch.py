@@ -1848,6 +1848,31 @@ class WatchTests(unittest.TestCase):
         ]
         self.assertEqual(len(direct), 10)
 
+    def test_source_root_symlink_race_at_startup_is_refused(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "a b").write_text("PRIVATE")
+        real_contained = watch.contained
+        swapped = False
+
+        def swap(parent, name, kind, cache):
+            nonlocal swapped
+            result = real_contained(parent, name, kind, cache)
+            if kind == "source_root" and not swapped:
+                swapped = True
+                self.source.parent.rename(self.root / "moved")
+                self.source.parent.symlink_to(outside)
+            return result
+
+        pins = watch.Pins()
+        with patch.object(watch, "contained", swap):
+            with self.assertRaises(watch.Refused) as raised:
+                watch.Mission(self.mission, pins, {})
+        self.assertEqual(raised.exception.fields["reason"], "missing")
+        self.assertEqual(raised.exception.fields["component"], "source_root")
+        self.assertFalse(pins.roots)
+        self.assertFalse(pins.cache)
+
 
 if __name__ == "__main__":
     unittest.main()
