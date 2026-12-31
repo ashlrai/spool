@@ -1037,6 +1037,24 @@ class PersonTests(unittest.TestCase):
         self.assertIn(changed, failed["app"])
 
 
+    def test_failed_app_inspection_keeps_install_log_and_other_failures(self):
+        self.program = PROGRAM.replace("9.8.7", "9.8.6")
+        self.verifies = 1
+        self.app = f'echo "app installed" >&2; {APP}'
+        real_look = newcomer.Person.look
+
+        def look(person, program):
+            if program == person.app:
+                raise PermissionError("app inspection failed")
+            return real_look(person, program)
+
+        with patch.object(newcomer.Person, "look", look):
+            failed = self.tried()
+        self.assertEqual(list(failed), ["version", "origin", "app"])
+        self.assertIn("app installed", failed["app"])
+        self.assertIn("app inspection failed", failed["app"])
+        self.assertIn("Before: Unknown:", failed["app"])
+
     def test_failed_repeat_inspection_keeps_install_logs_and_other_failures(self):
         self.check_failed_repeat_inspection(1)
 
