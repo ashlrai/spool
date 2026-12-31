@@ -26,6 +26,11 @@ async function get(part) {
     hero.replaceChildren(one('.mark', choice.parentNode).cloneNode(), one('b', link).textContent)
     hero.href = link.href
     hero.onclick = () => part.scrollIntoView()
+    part.addEventListener('change', () => {
+      hero.textContent = 'Choose installer'
+      hero.href = '#get'
+      hero.onclick = null
+    }, {once:true})
   } catch {}
 }
 if (one('#get')) get(one('#get'))
