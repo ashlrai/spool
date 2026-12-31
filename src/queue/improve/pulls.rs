@@ -9,7 +9,7 @@ use super::{
     line,
     offer::{DAY, Offer, code, files},
     patch,
-    ship::{Hub, named, result, running},
+    ship::{Hub, There, named, result, running},
     unlinked, verdict,
 };
 use crate::{
@@ -22,7 +22,7 @@ use anyhow::{Context, Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::Path,
     thread::{JoinHandle, spawn},
 };
@@ -210,6 +210,7 @@ pub fn look(p: &mut Round, proof: &mut Option<Proof>, hub: &Hub, held: bool) -> 
         held,
         heard,
         merging,
+        fails: None,
     };
     // What goes wrong with one job holds up no other.
     let mut all = Ok(());
@@ -292,6 +293,8 @@ struct Desk<'r, 'a> {
     /// The jobs for which GitHub has a request to merge, and which one. Until that is
     /// over, no other one is merged for them.
     merging: BTreeMap<u64, u64>,
+    /// The checks that fail on the branch it all goes to, once somebody asked.
+    fails: Option<BTreeSet<String>>,
 }
 
 impl Desk<'_, '_> {
@@ -485,11 +488,25 @@ impl Desk<'_, '_> {
         }
         let open = seen.checks.iter().find(|c| running(c));
         let over = open.is_none() && self.hub.over(pull.since, &seen)?;
-        let bad: Vec<_> = seen.bad().into_iter().map(|c| code(named(c))).collect();
+        let bad: Vec<_> = seen.bad().into_iter().map(named).collect();
         if over && !bad.is_empty() {
-            let bad = list(bad);
-            fit.lacks
-                .push(format!("These checks fail on GitHub: {bad}."));
+            let into = code(self.hub.target());
+            let said = list(bad.iter().map(|name| code(name)).collect());
+            match self.inherited(&bad, pull) {
+                // Nobody can tell yet what this change does to them.
+                Some(true) if fit.lacks.is_empty() => {
+                    return Ok(Wait(format!(
+                        "These checks fail on {into} too: {said}. That is not up to you. Spool looks again once somebody has repaired it."
+                    )));
+                }
+                Some(true) => {}
+                Some(false) => fit.lacks.push(format!(
+                    "These checks failed because {into} failed them when you began: {said}. By now somebody has repaired that. Merge {into} into it."
+                )),
+                None => fit
+                    .lacks
+                    .push(format!("These checks fail on GitHub: {said}.")),
+            }
         }
         if !fit.lacks.is_empty() {
             return Ok(missing(&fit.lacks));
@@ -539,6 +556,25 @@ impl Desk<'_, '_> {
             Ok(_) => Merges,
             Err(_) => Wait("GitHub does not let Spool merge this. If a rule asks for a review, somebody with rights in this project has to give it.".into()),
         })
+    }
+
+    /// Whether these checks fail on the branch it goes to as well, or did where it began.
+    /// None if they are up to its author, as far as anybody can tell.
+    fn inherited(&mut self, bad: &[&str], pull: &Pull) -> Option<bool> {
+        let hub = self.hub;
+        let fails = self.fails.get_or_insert_with(|| match hub.checked_there() {
+            Ok(Some(There::Fails { bad, .. })) => bad.iter().map(|c| named(c).into()).collect(),
+            _ => BTreeSet::new(),
+        });
+        if bad.iter().all(|name| fails.contains(*name)) {
+            return Some(true);
+        }
+        let args = ["merge-base", &hub.there(), &pull.head];
+        let began = self.p.tree.text(&args).ok()?;
+        let failed = hub.fails_on(&began).ok()?;
+        let failed = |name: &&str| failed.lines().any(|line| line == *name);
+        let now = bad.iter().any(|name| fails.contains(*name));
+        (!now && bad.iter().all(failed)).then_some(false)
     }
 
     /// Whether the job is still open with its label. The issues are not read

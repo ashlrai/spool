@@ -88,6 +88,12 @@ elif what == "issue" and verb == "close":
     if int(argv[2]) == load("refuse", None):
         sys.exit(1)
     close(int(argv[2]), after("--reason"), after("--comment") if "--comment" in argv else None)
+elif what == "api" and "/check-runs" in verb:
+    # In `there` is what fails on each commit of the branch it goes to.
+    failed = load("there", {}).get(verb.split("/commits/")[1].split("/")[0], [])
+    whole = "details_url" in argv[-1]
+    rows = [(name, "failure") for name in failed] or [("Linux", "success")] * whole
+    print("\n".join(json.dumps(dict(name=name, conclusion=end)) if whole else name for name, end in rows))
 elif what == "api" and verb.startswith("repos/"):
     print(json.dumps([["1", "completed"]]))
 elif what == "api" and any("isInMergeQueue" in a for a in argv):
@@ -981,6 +987,39 @@ fn what_is_missing_is_said_there_once_for_each_commit() {
     f.pass();
     f.pass();
     assert_eq!((f.state(50).as_str(), f.said(50).len()), ("MERGED", 2));
+}
+
+#[test]
+fn what_fails_on_main_too_is_not_up_to_who_handed_it_in() {
+    let f = Outside::new(json!({}));
+    f.pass();
+    let main = || f.git("hub.git", &["rev-parse", "main"]);
+    f.write("there", &json!({main():["Linux"]}));
+    f.write("ci", &json!([{"name":"Linux","conclusion":"FAILURE"}]));
+    f.hand_in(50, json!({}), good);
+    for _ in 0..2 {
+        f.pass();
+    }
+    assert!(f.status(41).contains("That is not up to you"));
+    // Nobody has to do anything about it, so nothing is said at once.
+    assert!(f.said(50).is_empty(), "{:?}", f.said(50));
+
+    // Somebody repairs it. What was checked before that has to be checked again.
+    f.git(".", &["clone", "-q", "hub.git", "other"]);
+    fs::write(f.root().join("other/far.py"), "FAR = 1\n").unwrap();
+    f.git("other", &["add", "-A"]);
+    f.git("other", &["commit", "-qm", "Repair it"]);
+    f.git("other", &["push", "-q", "origin", "main"]);
+    f.later(1200);
+    f.pass();
+    let said = f.said(50);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("Merge `main` into it."), "{said:?}");
+    // What fails only there is up to whoever handed it in.
+    f.write("ci", &json!([{"name":"Docs","conclusion":"FAILURE"}]));
+    f.later(1200);
+    f.pass();
+    assert!(f.said(50)[1].contains("These checks fail on GitHub: `Docs`."));
 }
 
 #[test]

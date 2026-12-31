@@ -543,7 +543,7 @@ pub struct Watch {
 type Mending = JoinHandle<Result<Vec<u8>>>;
 
 /// What the checks say about the branch that requests go to.
-enum There {
+pub(super) enum There {
     Passes,
     Fails {
         /// The newest commit of it that failed one, and a commit from before that.
@@ -1940,7 +1940,7 @@ impl<'a> Hub<'a> {
     }
 
     /// The names of the checks that failed on this commit, one in each line.
-    fn fails_on(&self, commit: &str) -> Result<String> {
+    pub(super) fn fails_on(&self, commit: &str) -> Result<String> {
         let path = format!("repos/{{owner}}/{{repo}}/commits/{commit}/check-runs?per_page=100");
         let red = ".check_runs[] | select(.conclusion == \"failure\") | .name";
         self.text(&["gh", "api", &path, "--paginate", "--jq", red], &[])
@@ -2209,7 +2209,7 @@ impl<'a> Hub<'a> {
     }
 
     /// What the checks say about the branch that requests go to. None while they say nothing.
-    fn checked_there(&self) -> Result<Option<There>> {
+    pub(super) fn checked_there(&self) -> Result<Option<There>> {
         let range = ["rev-list", "--first-parent", "--max-count=10"];
         let made = self.tree.text(&[&range[..], &[&self.there()]].concat())?;
         let made: Vec<_> = made.lines().collect();
