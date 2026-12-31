@@ -35,6 +35,9 @@ const AWAKE: Duration = Duration::from_secs(3);
 /// Each side says something this often, and is given up after so much silence.
 const BEAT: Duration = Duration::from_secs(2);
 const SILENCE: Duration = Duration::from_secs(12);
+/// More than the names of all files in a large project. A line that never ends would take
+/// all memory.
+const LINE: u64 = 64 << 20;
 /// A computer with nothing to do for this long is free for other runs.
 const REST: Duration = Duration::from_secs(3);
 /// Contents there are sent anew when they take more than this, and stored anew here.
@@ -1202,6 +1205,16 @@ exec "$p" away 2> /dev/null"#,
     )
 }
 
+/// The next line that another computer sends, or nothing once it is gone.
+fn next(input: &mut impl BufRead) -> Result<Option<Value>> {
+    let mut line = vec![];
+    if input.take(LINE).read_until(b'\n', &mut line)? == 0 {
+        return Ok(None);
+    }
+    ensure!((line.len() as u64) < LINE, "it sends a line without an end");
+    Ok(Some(serde_json::from_slice(&line).unwrap_or_default()))
+}
+
 /// The connection to another computer. It ends with this.
 struct Line {
     child: Child,
@@ -1232,7 +1245,7 @@ impl Line {
         let mut command = transport::command(&argv, &std::env::temp_dir(), &env)?;
         let mut child = transport::spawn(&mut command).context("cannot start ssh")?;
         let mut input = child.stdin.take().context("missing pipe")?;
-        let output = BufReader::new(child.stdout.take().context("missing pipe")?);
+        let mut output = BufReader::new(child.stdout.take().context("missing pipe")?);
         let (say, said) = mpsc::channel::<(Vec<u8>, bool)>();
         thread::spawn(move || {
             let mut beats = false;
@@ -1255,11 +1268,16 @@ impl Line {
                 }
             }
         });
-        let (tell, hear) = mpsc::channel();
+        // It is read no faster than somebody listens, or many lines would take all memory too.
+        let (tell, hear) = mpsc::sync_channel(1);
         thread::spawn(move || {
-            for line in output.lines().map_while(Result::ok) {
-                let value = serde_json::from_str(&line).unwrap_or(Value::Null);
-                if tell.send(value).is_err() {
+            loop {
+                let said = match next(&mut output) {
+                    Ok(Some(said)) => said,
+                    Ok(None) => return,
+                    Err(why) => json!({"no":format!("{why:#}")}),
+                };
+                if tell.send(said).is_err() {
                     return;
                 }
             }
@@ -1365,10 +1383,8 @@ fn listen() -> Receiver<Heard> {
     thread::spawn(move || {
         let mut input = BufReader::new(stdin());
         let mut read = || -> Result<Heard> {
-            let mut line = String::new();
-            ensure!(input.read_line(&mut line)? > 0, "the connection ended");
+            let said = next(&mut input)?.context("the connection ended")?;
             *alive.lock().expect("time") = Instant::now();
-            let said: Value = serde_json::from_str(&line).unwrap_or_default();
             let Some(mut left) = said["pack"].as_u64() else {
                 return Ok(Heard::Line(said));
             };
@@ -1684,6 +1700,17 @@ mod tests {
             left_out,
             BTreeSet::from(["factories", "fleet", "show", "umask"])
         );
+    }
+
+    #[test]
+    fn a_line_has_an_end_on_both_sides() -> Result<()> {
+        let mut said = &b"{\"up\":true}\n\xff\n{\"id\":1}"[..];
+        assert_eq!(next(&mut said)?, Some(json!({"up":true})));
+        assert_eq!(next(&mut said)?, Some(Value::Null));
+        assert_eq!(next(&mut said)?, Some(json!({"id":1})));
+        assert_eq!(next(&mut said)?, None);
+        assert!(next(&mut BufReader::new(std::io::repeat(b' '))).is_err());
+        Ok(())
     }
 
     #[test]

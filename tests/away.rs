@@ -14,7 +14,8 @@ use std::{
 /// Runs a command in the other home. It notes how much was sent, says nothing while
 /// there is a file `silent`, and breaks the connection once there is a file `cut`.
 /// While there is a file `stall`, nothing more arrives in the other home. A host with a
-/// file in `asleep` is given up after as many seconds as that says.
+/// file in `asleep` is given up after as many seconds as that says, and one with a file in
+/// `endless` never ends its line.
 const SSH: &str = r#"
 import os, subprocess, sys, threading, time
 from pathlib import Path
@@ -30,6 +31,10 @@ if (top / "asleep" / host).exists():
     with open(top / "calls", "a") as log:
         print(host, "is given up", file=log)
     sys.exit(255)
+if (top / "endless" / host).exists():
+    os.write(1, b'{"up":true}\n')
+    while True:
+        os.write(1, b"a" * (1 << 16))
 home = top / "hosts" / host
 if not home.exists():
     home = top / "there"
@@ -566,6 +571,26 @@ fn a_computer_that_is_silent_or_in_use_keeps_nothing_waiting() {
         let said = place.away(&["--all"]);
         assert_eq!(said["status"], "passed", "{said}");
         assert_eq!(said["elsewhere"][0]["ended"], why, "{said}");
+    }
+}
+
+#[test]
+fn a_computer_that_never_ends_its_line_holds_up_no_other() {
+    let place = Place::new(&[("one", "there || exit 0")]);
+    place.write("endless/other", "");
+    let said = place.away(&[]);
+    assert_eq!(said["status"], "passed", "{said}");
+    let why = "it sends a line without an end";
+    assert_eq!(said["elsewhere"][0]["ended"], why, "{said}");
+
+    let place = Place::new(&[("one", "there"), ("two", "there")]);
+    place.computers(2);
+    place.write("endless/h0", "");
+    let said = place.away(&[]);
+    assert_eq!(said["status"], "passed", "{said}");
+    let told = said["told"].as_str().unwrap();
+    for id in ["one", "two"] {
+        assert!(told.contains(&format!("h1 ✓ t/{id}")), "{told}");
     }
 }
 
