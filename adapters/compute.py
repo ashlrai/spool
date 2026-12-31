@@ -12,7 +12,7 @@ import os
 import re
 import shutil
 import subprocess
-from functools import cached_property
+from functools import cached_property, lru_cache
 from itertools import groupby
 from pathlib import Path
 import sys
@@ -715,6 +715,12 @@ class Windows:
         made, ended, kernel, user = U64(), U64(), U64(), U64()
         length_ref, memory_ref = c.byref(length), c.byref(memory)
         time_refs = tuple(map(c.byref, (made, ended, kernel, user)))
+
+        # Different paths can share a name. Distinguish .lmstudio before caching it.
+        @lru_cache(maxsize=64)
+        def is_server(command):
+            return SERVER.match(command) is not None
+
         previous = match = None
         # PROCESS_QUERY_LIMITED_INFORMATION. Those of others stay closed.
         rights, flags = UINT(0x1000), UINT(0)
@@ -732,7 +738,7 @@ class Windows:
                         previous = image
                         folder, _, name = image.rpartition("\\")
                         command = "/.lmstudio/" if ".lmstudio" in folder.lower().split("\\") else name
-                        match = SERVER.match(command)
+                        match = is_server(command)
                     if match \
                             and self.kernel.K32GetProcessMemoryInfo(program, memory_ref, memory.cb) \
                             and self.kernel.GetProcessTimes(program, *time_refs):

@@ -1265,6 +1265,19 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(calls, {"memory": 1, "times": 1})
         self.assertEqual(still_open, [])
 
+        # The same executable name alternates between server and worker folders.
+        paths = {}
+        for pid in range(1, 41):
+            folder = ".lmstudio" if pid % 2 else ".lmstudio-old"
+            paths[pid] = rf"C:\jobs\{pid}\{folder}\node.exe"
+        calls = {"memory": 0, "times": 0}
+        with patch.object(m, "SERVER", wraps=m.SERVER) as server:
+            rows = list(host.running())
+        self.assertEqual(server.match.call_count, 2)
+        self.assertEqual(rows, [(2 * m.GIB, 1.5, "/.lmstudio/")] * 20)
+        self.assertEqual(calls, {"memory": 20, "times": 20})
+        self.assertEqual(still_open, [])
+
     def test_windows_running_reuses_buffers_across_processes(self):
         paths = {pid: "C:\\Program Files\\Ollama\\ollama.exe" for pid in range(1, 11)}
         paths.update({pid: f"C:\\Windows\\worker{pid}.exe" for pid in range(11, 111)})
