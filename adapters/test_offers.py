@@ -411,13 +411,15 @@ class OfferReaderTests(unittest.TestCase):
         self.assertNotIn(b"OSError", bad.stderr)
 
     def test_closed_output_says_the_output_could_not_be_written(self):
-        closed = [sys.executable, "-I", "-S", "-c",
-                  "import runpy, sys; sys.stdout = None; runpy.run_path(sys.argv.pop(), run_name='__main__')",
-                  str(SCRIPT)]
-        bad = subprocess.run(closed, input=json.dumps(current()).encode(), capture_output=True, timeout=10)
-        self.assertEqual(bad.returncode, 1)
-        self.assertIn(b"output could not be written", bad.stderr)
-        self.assertNotIn(b"Could not confirm", bad.stderr)
+        for setup in ("sys.stdout = None", "sys.stdout.close()"):
+            with self.subTest(stdout=setup):
+                closed = [sys.executable, "-I", "-S", "-c",
+                          f"import runpy, sys; {setup}; runpy.run_path(sys.argv.pop(), run_name='__main__')",
+                          str(SCRIPT)]
+                bad = subprocess.run(closed, input=json.dumps(current()).encode(), capture_output=True, timeout=10)
+                self.assertEqual(bad.returncode, 1)
+                self.assertIn(b"output could not be written", bad.stderr)
+                self.assertNotIn(b"Could not confirm", bad.stderr)
 
     def test_time_zone_cannot_open_a_drive_path(self):
         parse_globals = D["parse"].__globals__

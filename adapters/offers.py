@@ -191,8 +191,8 @@ if __name__ == "__main__":
         try:
             print(output)
             sys.stdout.flush()
-        except (AttributeError, OSError) as exc:  # A closed standard output is None.
-            if sys.stdout is not None:
+        except (AttributeError, OSError, ValueError) as exc:  # Standard output is closed or cannot be written.
+            if sys.stdout is not None and not getattr(sys.stdout, "closed", False):
                 devnull = os.open(os.devnull, os.O_WRONLY)
                 os.dup2(devnull, sys.stdout.fileno())
                 os.close(devnull)
