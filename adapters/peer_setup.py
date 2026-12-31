@@ -252,12 +252,17 @@ def setup(worker_sha256, expected, payload_hex):
         parent = None
         try:
             for part in ("/", *parts[1:-1]):
-                parent = enter(part, flags, parent, "~")
-                handles.callback(os.close, parent)
+                # The next lookup needs only the directory we just opened.
+                ancestor, parent = parent, enter(part, flags, parent, "~")
+                if ancestor is not None:
+                    os.close(ancestor)
             root, root_id = directory(parts[-1], parent, "~")
         except FileNotFoundError:
             require(lookup(None, home) is not None)
             raise
+        finally:
+            if parent is not None:
+                os.close(parent)
         initial = lookup(root, FOLDER)
         if initial is None:
             if not install:

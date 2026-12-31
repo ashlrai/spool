@@ -322,6 +322,33 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(set(outside.iterdir()), {place})
         self.assertFalse((self.home / "spool-home").exists())
 
+    def test_deep_home_keeps_only_two_directories_open(self):
+        home = self.home / ("d/" * 32)
+        home.mkdir(mode=0o700, parents=True)
+        original, close = peer.enter, os.close
+        opened = set()
+        peak = 0
+
+        def enter(*args):
+            nonlocal peak
+            fd = original(*args)
+            opened.add(fd)
+            peak = max(peak, len(opened))
+            return fd
+
+        def release(fd):
+            close(fd)
+            opened.remove(fd)
+
+        with patch.object(peer, "enter", enter), patch.object(os, "close", release):
+            for path, status in ((home, "missing"), (home / "gone" / "me", "unsafe")):
+                with patch.dict(os.environ, {"HOME": str(path)}):
+                    self.call(status)
+                self.assertFalse(opened)
+        self.assertEqual(peak, 2)
+        # Keeping every ancestor open used one descriptor per part, including /.
+        self.assertGreaterEqual(len(home.parts), 10 * peak)
+
     def test_home_under_a_traverse_only_ancestor_can_be_used(self):
         if os.geteuid() == 0:
             self.skipTest("root bypasses folder permissions")
