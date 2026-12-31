@@ -347,7 +347,7 @@ test('stale or future co-required readings do not prove a route blocked or avail
     return {windows:{'glm-short':row(10000,2),'glm-week':row(0,72,'stale observation for glm-week'),'google-short':row(10000,2),'google-week':{...future,observed_at:future.observed_at!+3600}},
       workers:{glm:worker(['glm-short','glm-week']),google:worker(['google-short','google-week'])}}
   })
-  for(const thread of ['zai','gemini']){
+  for(const thread of ['zai','antigravity']){
     const line=rack.locator('.shelf[data-thread='+thread+']>ul>li').filter({hasText:'100% left'})
     await expect(line).toContainText(/All routes: .* not current/)
     await expect(line).not.toContainText(/used up|last until|runs out/)
