@@ -211,8 +211,7 @@ def collect(rows, project):
 
 
 def app(row):
-    app_id = row["id"]
-    require(isinstance(app_id, str))
+    app_id = row.get("id")
     runtime = row.get("runtimeName")
     key = label(app_id)
     name = label(runtime) if runtime and runtime != app_id else None
