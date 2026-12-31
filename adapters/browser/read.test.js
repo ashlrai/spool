@@ -372,6 +372,20 @@ test("offer capture ignores reset buttons inside nested dialogs", () => {
   }
 });
 
+test("Claude ignores reset dates from native dialogs and alert dialogs", () => {
+  for (const [tag, attrs] of [["dialog", { open: "" }], ["div", { role: "alertdialog" }]]) {
+    const p = panel();
+    const detail = element(tag, attrs, [], "Expires Dec 25, 2:59 AM EST");
+    const reset = element("div", { role: "group", "aria-label": "Weekly reset" },
+      [detail, button("Reset for free")], "Weekly reset\n" + detail.innerText + "\nReset for free");
+    reset.parentElement = p;
+    p.children.push(reset);
+    const result = run("claude", [p], { offers: true });
+    assert.deepEqual(result.rows, [week]);
+    assert.equal(result.offer.weekly_reset, "");
+  }
+});
+
 test("offer capture takes reset buttons from the single dialog pass", () => {
   const p = panel([week]);
   const reset = element("div", { role: "group", "aria-label": "Weekly reset" },
