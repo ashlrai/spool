@@ -384,12 +384,14 @@ else:
         let expected = match mode {
             "held" => "uncertain",
             "unshared" => "verified",
+            // Whoever broke off is asked again in a while. The other one is used up for longer.
+            "crashed" => "held",
             _ => "paused",
         };
         assert_eq!(job["status"], expected, "{mode}: {job}");
         assert_eq!(job["pending"], mode == "held");
         assert_eq!(home.join("calls").exists(), mode == "unshared", "{mode}");
-        let polls = if expected == "paused" {
+        let polls = if matches!(expected, "paused" | "held") {
             "usage\nusage\n"
         } else {
             "usage\n"

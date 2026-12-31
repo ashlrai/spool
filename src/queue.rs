@@ -414,6 +414,11 @@ impl Entry {
         self.status == Status::Held && self.reason.as_deref() == Some("lost_calls")
     }
 
+    /// It has begun, and nobody who may go on with it has room.
+    fn no_room(&self) -> bool {
+        self.status == Status::Paused && self.reason.as_deref() == Some("waiting_for_capacity")
+    }
+
     /// Its receipt alone says how it ended.
     fn closed(&self) -> bool {
         self.status.finished() && self.status != Status::Abandoned
@@ -1129,11 +1134,19 @@ impl Queue<'_> {
         // Only a call whose agent may still work is in there.
         let call = ledger.pending.get(&e.run);
         view["pending"] = json!(call.is_some());
-        if e.lost_calls()
-            && let Some(at) = self.record(e).and_then(|rec| rec.again_at())
-            && at > now()
-        {
-            view["until"] = json!(at);
+        if e.lost_calls() || e.no_room() {
+            // Who got it first, and why, says nothing about what it waits for now.
+            view.as_object_mut().map(|row| row.remove("why"));
+            let rec = self.record(e);
+            let waits = rec.as_ref().and_then(Record::waits_for);
+            if let Some(waits) = waits {
+                view["waiting_for"] = waits["waiting_for"].clone();
+            }
+            let until = rec.as_ref().and_then(|rec| rec.again_at());
+            let until = until.or_else(|| waits?["until"].as_u64());
+            if let Some(at) = until.filter(|at| *at > now()) {
+                view["until"] = json!(at);
+            }
         }
         if !e.in_hand(ledger) {
             return Ok(view);
@@ -1857,6 +1870,7 @@ fn brief(report: &mut Value, omitted: usize) {
                 "id",
                 "status",
                 "reason",
+                "waiting_for",
                 "until",
                 "stage",
                 "writer",
