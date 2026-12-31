@@ -342,7 +342,8 @@ In the app, press a line of the patch. When the new job has ended, it can have o
 ## Land finished changes together
 
 Each finished change passed its check alone. This finds out which of them also work
-together, here with the IDs of three jobs, and puts those on one branch:
+together, here with the IDs of three jobs, and puts those on one branch. The name of a
+[plan](advance.md) or a [campaign](discovery.md) stands for all of its jobs:
 
 ```sh
 spool queue land empty-mean none-mean empty-total --plan
@@ -356,19 +357,29 @@ are. You can stop it at any time, and the branch has what landed until then. Whi
 the branch checked out yourself, nothing lands on it.
 
 The branch starts at your newest commit, so first commit what the jobs started from. Before
-the branch takes a change, Spool runs the [checks](checks.md) it can affect, on that
-change with all that landed before. These checks have [all your
-rights](sandbox.md#what-stays-outside). Without a `checks.json`, the job's own check has to
-pass there.
+the branch takes the changes, Spool runs the [checks](checks.md) they can affect, once on all
+of them together. If one fails, Spool finds the job that breaks it, and the others go on
+without it. While a check fails already without any of them, each job is tried by itself, after
+all that landed before. These checks have [all your rights](sandbox.md#what-stays-outside).
+Without a `checks.json`, the job's own check has to pass there.
+
+Where two jobs only add lines at the same place of a file, such as a list of changes, both
+stay, one after the other. If both change a line that was there, it is a conflict.
+
+At the end, the own check of a job runs once more if another one changed a file that it needs.
+If the two do not go together, the later one is left out, as long as all else passes without
+it. If you want that one, merge the branch and land it after that.
 
 | In the answer | What it means | What to do |
 | --- | --- | --- |
 | **Landed** | It is a commit on the branch | Read it, then merge the branch |
 | **Already there** | It landed before, or the same change came another way | Nothing |
-| **Left out by checks** | These checks fail with it and did not before | See why with `spool check --commit TRIED` in your project |
+| **Left out by checks** | These checks fail with it and did not before. **With** names the job whose own check it was, or that its own check does not go with | See why with `spool check --commit TRIED` in your project |
 | **Left out by conflict** | It does not fit after the job under **With**, or after your own commits if there is none | Try another order on another `--branch`, or merge first and add it again with a new ID |
 | **Left out** | It could not be tried, or your newest commits pushed it out | Read the reason |
 | **Failing** | These checks failed before and still do | Land a job that repairs them |
+| **No longer passes** | The own check of this job fails since the job under **With**, and leaving that out does not help | [Send one of them back](#send-a-patch-back) |
+| **List of checks** | A job on the branch changed `checks.json`. All jobs were checked with the list as it is now. It names the checks that no longer run and those that run in another way | Read that change before you merge |
 
 A change that you [sent back](#send-a-patch-back) needs no other branch. The new job takes
 the place of the first one there, and what only the first one changed goes back to how it was.

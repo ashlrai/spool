@@ -3297,6 +3297,39 @@ pub(crate) fn known(repo: &Path, ids: &[String]) -> Vec<String> {
     ids.iter().filter(has).cloned().collect()
 }
 
+/// Which checks another list no longer runs on this computer, and which it runs in another way.
+/// `files` are those of the project. A list that cannot be read has no checks.
+pub(crate) fn compared(old: &[u8], new: &[u8], files: &[&str]) -> (Vec<String>, Vec<String>) {
+    let [old, new] = [old, new].map(|plan| Plan::parse(plan).map_or_else(|_| vec![], |p| p.groups));
+    let (mut gone, mut other) = (vec![], vec![]);
+    let runs = |group: &Group| -> BTreeSet<String> {
+        let id = &group.id;
+        match &group.each {
+            Some(each) => {
+                let names = files.iter().filter_map(|file| varying(each, file));
+                names.map(|name| format!("{id}/{name}")).collect()
+            }
+            None => BTreeSet::from([id.clone()]),
+        }
+    };
+    for group in old.iter().filter(|group| group.here()) {
+        let now = new.iter().find(|new| new.id == group.id && new.here());
+        let Some(now) = now else {
+            gone.push(group.id.clone());
+            continue;
+        };
+        gone.extend(runs(group).difference(&runs(now)).cloned());
+        let how = |group: &Group| {
+            let own = (&group.run, &group.first, &group.naming, &group.from);
+            json!([own, &group.needs]).to_string()
+        };
+        if how(group) != how(now) {
+            other.push(group.id.clone());
+        }
+    }
+    (gone, other)
+}
+
 /// The commands of all checks, in which a project names the tests that it runs.
 pub(crate) fn commands(plan: &[u8]) -> String {
     let groups = Plan::parse(plan).map_or_else(|_| vec![], |plan| plan.groups);
