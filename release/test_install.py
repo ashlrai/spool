@@ -1866,6 +1866,21 @@ class UpdateTests(unittest.TestCase):
         self.app().run("rollback", None)
         self.assertEqual(path.read_bytes(), before)
 
+    def test_keeper_replaces_a_staged_update_that_lost_its_proof(self):
+        path = Path(self.install("v1.0.0")["path"])
+        self.release("v1.1.0")
+        env = {"XDG_CONFIG_HOME": str(self.home / "config"), "DISABLE_UPDATES": "0"}
+        with patch.dict(os.environ, env), patch.object(updater, "worker_active", return_value=False):
+            with patch.object(updater, "in_use", return_value=True):
+                updater.Keeper(self.home, self.target).run("due")
+            staged = Path(self.app().run("status", None)["path"])
+            keeper = updater.Keeper(self.home, self.target)
+            self.assertTrue(keeper.look("1.1.0")["places"][0]["staged"])
+            staged.with_name(self.bundle).unlink()
+            self.assertFalse(keeper.look("1.1.0")["places"][0]["staged"])
+            keeper.run("pause")
+        self.assertEqual(path.read_bytes(), self.files[self.asset])
+
     def test_a_damaged_staged_update_is_downloaded_again_on_retry(self):
         path = Path(self.install("v1.0.0")["path"])
         before = path.read_bytes()

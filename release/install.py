@@ -921,6 +921,12 @@ class Installer:
             files.append((self.package(row), "local"))
         return files
 
+    def staged_for(self, number):
+        row = self.state["staged"]
+        if row and row["tag"] == "v" + number and all(exists(path) for path, _ in self.cached(row)):
+            return row
+        return None
+
     def discard(self, row):
         if not row or any(self.state[k] and self.state[k]["slot"] == row["slot"] for k in SLOTS):
             return
@@ -1622,14 +1628,13 @@ class Keeper:
             own = bool(old.get("own")) and old["own"] == (digest(path) if path.is_file() else fingerprint(path))
             row = {key: old[key] for key in ("reason", "to") if old.get(key)} if old.get("version") == found else {}
             state = "own" if own else old.get("state", "current") if row else "current"
-            staged = app.state["staged"]
             busy = in_use(path) or working()
             places.append({
                 **row, "kind": kind, "version": found, "state": state,
                 "behind": version(found) < version(current) and not own and not (
                     row.get("to") == current and state in ("failed", "manual", "held")),
                 "known": app.managed, "busy": busy,
-                "staged": bool(staged and staged["tag"] == "v" + current)})
+                "staged": bool(app.staged_for(current))})
         return {"version": 1, "status": "busy" if worker_active() else "ready", "target": self.target, "places": places}
 
     @contextlib.contextmanager
@@ -1862,9 +1867,9 @@ class Keeper:
         if row["tries"] >= 2:
             return {**row, "state": "failed", "reason": old.get("reason")}
         source = bool(self.source and kind == "desktop" and (app.state["installed"] or {}).get("source"))
-        staged = app.state["staged"]
+        staged = app.staged_for(number)
         # Another computer sends nothing twice. What it asks for is what it checked.
-        newest = (staged if (self.fresh or PARCEL) and staged and staged["tag"] == "v" + number
+        newest = (staged if (self.fresh or PARCEL) and staged
                   else published(kind, self.target, source=source))
         require(newest and newest["tag"] == "v" + number, "tag_mismatch")
         known = bool(staged and staged["slot"] == old.get("slot") and old["version"] == row["version"]
