@@ -3251,6 +3251,15 @@ time.sleep(60)"""
                 }
             )
         )
+        executable.chmod(0o644)
+        with (
+            patch.object(u, "command", return_value=b"arm64") as command,
+            patch.object(u.platform, "machine", return_value="arm64"),
+            self.assertRaisesRegex(u.Refusal, "permissions_mismatch"),
+        ):
+            u.check_bundle(app, "claude-desktop", "19.1.0", self.root)
+        command.assert_not_called()
+        executable.chmod(0o755)
         with patch.object(u, "command", side_effect=[b"", b"", u.Refusal("gatekeeper_failed")]) as command:
             with self.assertRaisesRegex(u.Refusal, "gatekeeper_failed"):
                 u.check_bundle(app, "claude-desktop", "19.1.0", self.root)
@@ -3281,6 +3290,7 @@ time.sleep(60)"""
                 }
             )
         )
+        executable.chmod(0o755)
         with (
             patch.object(u, "command", return_value=b"arm64"),
             patch.object(u.platform, "machine", return_value="arm64"),

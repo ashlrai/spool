@@ -1714,6 +1714,7 @@ def check_bundle(path, tool, target, cwd):
     executable = path / "Contents/MacOS" / program
     require(not executable.parent.is_symlink(), "unrecognized_path")
     current_user(executable)
+    require(os.access(executable, os.X_OK), "permissions_mismatch")
     signed(path, *APPS[tool][1:3], cwd)
     command(["/usr/bin/codesign", "--verify", "--deep", "--strict", path], cwd, timeout=25)
     # A first Gatekeeper assessment of a universal app can take over 25s
