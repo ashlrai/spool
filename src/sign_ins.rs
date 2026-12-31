@@ -162,6 +162,17 @@ pub(crate) fn needed(pool: &Pool, ledger: &Ledger) -> BTreeSet<String> {
     pool.resources.keys().filter(out).cloned().collect()
 }
 
+/// What to do about it, for a person.
+pub(crate) fn missing(pool: &Pool, id: &str) -> String {
+    let how = match place(pool, id) {
+        Some((LOCAL, tool)) if signs_in(tool) => {
+            format!("`spool access --sign-in {tool}` opens the sign-in")
+        }
+        _ => "Sign in to its program there, or renew its key".into(),
+    };
+    format!("nobody is signed in for {id}. {how}, and `spool access --refresh` tells Spool")
+}
+
 /// Keep what a call told about the sign-in of its worker. One refusal can pass,
 /// because a tool renews what has run out when it starts the next time.
 pub(crate) fn heard(ledger: &mut Ledger, pool: &Pool, id: &str, works: bool) {

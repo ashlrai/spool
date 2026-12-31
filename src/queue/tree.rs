@@ -108,6 +108,46 @@ impl Tree {
         Ok(answer)
     }
 
+    /// Whether this project made the worktree, although that points to where nothing is. So
+    /// it is once the project's folder has another name.
+    fn known(&self, objects: &Path) -> bool {
+        let at = fs::read_to_string(self.dir.join(".git")).unwrap_or_default();
+        let Some(name) = at.trim().rsplit(['/', '\\']).next() else {
+            return false;
+        };
+        let kept = objects.with_file_name("worktrees").join(name);
+        let back = fs::read_to_string(kept.join("gitdir")).unwrap_or_default();
+        !back.trim().is_empty()
+            && kept.join(back.trim()).canonicalize().ok()
+                == self.dir.join(".git").canonicalize().ok()
+    }
+
+    /// A worktree has the branches and commits of the project it was made from, so work for
+    /// another one would land there and not here.
+    fn belongs(&self, repo: &Path) -> Result<()> {
+        let of = |dir: &Path| crate::checks::objects(dir);
+        let here = of(repo)?;
+        if of(&self.dir).is_err() && self.known(&here) {
+            transport::project_git(repo, &["worktree", "repair"], &[], None)?;
+        }
+        // One that cannot be read is told of below.
+        let Some(other) = of(&self.dir).ok().filter(|other| *other != here) else {
+            return Ok(());
+        };
+        // It is told as a person knows it: the folder that holds `.git`.
+        let name = |objects: &Path| {
+            let git = objects.parent().unwrap_or(objects);
+            let at = git.parent().filter(|_| git.ends_with(".git"));
+            at.unwrap_or(git).display().to_string()
+        };
+        bail!(
+            "{} holds the work for another project, {}. Start this one with `--id NAME`, so that {} has its own",
+            self.dir.display(),
+            name(&other),
+            name(&here)
+        );
+    }
+
     /// A worktree of Spool's own, on its own branch. Everything in it is a
     /// commit, so an interrupted round is undone by returning to the last one.
     pub(super) fn open(
@@ -162,6 +202,7 @@ impl Tree {
                 }
             }
         }
+        tree.belongs(repo)?;
         let on = tree.git(&["symbolic-ref", "-q", "--short", "HEAD"], &[])?;
         // With -q, Git exits 1 for a detached HEAD, but other failures (for
         // example an unreadable worktree) do not establish a detached state.
@@ -726,7 +767,14 @@ impl Tree {
     fn check_report(&self, commit: &str, choice: checks::Choice<'_>) -> Result<Value> {
         let memory = checks::home(&self.dir)?;
         let jobs = crate::cores::jobs();
-        checks::run_all(&self.dir, Some(commit), None, &memory, jobs, choice)
+        let out = checks::run_all(&self.dir, Some(commit), None, &memory, jobs, choice)?;
+        // Where this computer stood in the way, no change is to blame.
+        for row in out["failed"].as_array().into_iter().flatten() {
+            if let (Some(id), Some(why)) = (row["id"].as_str(), row["error"].as_str()) {
+                bail!("{id} could not be checked: {why}");
+            }
+        }
+        Ok(out)
     }
 
     /// Every check of the project on one exact commit, or some of them, and
@@ -848,10 +896,21 @@ impl Tree {
         let Some((_, last)) = commits.last() else {
             return Ok(Trial::Passed);
         };
-        let mut failing = self.broken(last, base)?;
+        let failing = self.broken(last, base)?;
         if failing.is_empty() {
             return Ok(Trial::Passed);
         }
+        self.breaks(base, &commits, failing)
+    }
+
+    /// Which of these commits is the first with which one of these checks fails, if the last
+    /// one does.
+    fn breaks(
+        &self,
+        base: &str,
+        commits: &[(usize, &str)],
+        mut failing: Vec<String>,
+    ) -> Result<Trial> {
         let (mut low, mut high) = (0, commits.len());
         while low < high {
             let at = (low + high) / 2;
@@ -874,8 +933,14 @@ impl Tree {
     /// GitHub checks everything. The project's own tools put them in order
     /// together, as one more commit after them. Then there is a short look. A
     /// change that a failure points at is taken out, with the reason. What points
-    /// at nobody is for GitHub to find.
-    pub(super) fn glance(&self, base: &str, changes: &[(Vec<u8>, String)]) -> Result<Glance> {
+    /// at nobody is for GitHub to find. Last come the `tests` of all parts that have a changed
+    /// file, however long they take.
+    pub(super) fn glance(
+        &self,
+        base: &str,
+        changes: &[(Vec<u8>, String)],
+        tests: &dyn Fn(&BTreeSet<String>) -> BTreeSet<String>,
+    ) -> Result<Glance> {
         let until = Instant::now() + LOOK;
         let (mut changes, mut named) = (changes.to_vec(), BTreeMap::new());
         loop {
@@ -930,10 +995,72 @@ impl Tree {
                     break;
                 }
             }
-            if !found {
-                return Ok((made, named));
+            if found {
+                continue;
             }
+            // What cannot run on this computer runs on GitHub.
+            let broke = self.breaks_another_part(base, &made[..], changes.len(), tests);
+            let broke = broke.unwrap_or_else(|error| {
+                eprintln!("The tests of other parts are left to GitHub: {error:#}");
+                None
+            });
+            let Some((n, why)) = broke else {
+                return Ok((made, named));
+            };
+            named.insert(n, why);
+            changes[n].0.clear();
         }
+    }
+
+    /// The first of so many changes with which a test of another part with the same file fails,
+    /// and why. Both parts never wait at once, so what that test wants has landed before. The
+    /// look leaves it out if it needs a build or takes long.
+    fn breaks_another_part(
+        &self,
+        base: &str,
+        made: &[Option<String>],
+        changes: usize,
+        tests: &dyn Fn(&BTreeSet<String>) -> BTreeSet<String>,
+    ) -> Result<Option<(usize, String)>> {
+        let commits = made.iter().enumerate();
+        let commits = commits.filter_map(|(n, commit)| Some((n, commit.as_deref()?)));
+        let commits: Vec<_> = commits.collect();
+        let tip = commits.last().context("missing change")?.1;
+        let own = commits.iter().filter(|(n, _)| *n < changes);
+        let own: Vec<_> = own.map(|(_, commit)| *commit).collect();
+        let files = self.files_of(&own)?.into_values().flatten().collect();
+        let plan = self.git(
+            &["cat-file", "blob", &format!("{tip}:{}", checks::FILE)],
+            &[],
+        )?;
+        let only = checks::of_tests(&plan.stdout, &tests(&files));
+        if only.is_empty() {
+            return Ok(None);
+        }
+        let choice = checks::Choice {
+            only: &only,
+            quick: true,
+            hosts: &self.hosts,
+            ..Default::default()
+        };
+        let failed = self.check_results(tip, choice)?;
+        if failed.is_empty() {
+            return Ok(None);
+        }
+        let failing = failed.iter().map(|(id, _)| id.clone()).collect();
+        // If it fails without them, or only once they are in order, no change is to blame.
+        Ok(match self.breaks(base, &commits, failing)? {
+            Trial::Broke(n, failing) if n < changes => {
+                let id = &failing[0];
+                let said = failed.iter().find(|(failed, _)| failed == id);
+                let said = said.map_or("", |(_, said)| said);
+                let why = format!(
+                    "{id} passes without this change and fails with it. Its log says: {said}"
+                );
+                Some((n, why))
+            }
+            _ => None,
+        })
     }
 
     /// Whether one check passes on a commit, unless the time is over before that is

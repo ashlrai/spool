@@ -4,11 +4,11 @@
 //! it safe for several to do this at once. It holds a path and the name
 //! somebody gave, and nothing about jobs.
 use crate::{
-    community, docs, fleet, overview,
+    activity, analytics, community, docs, fleet, overview,
     queue::{self, Queue},
     show::hides,
     spec::{Pool, digest, hash, read},
-    store::{Ledger, home, save},
+    store::{Ledger, home, run_dir, save},
     transport,
 };
 use anyhow::{Context, Result, ensure};
@@ -382,19 +382,29 @@ impl Factory {
 
     fn row(&self, all: &[Self]) -> Value {
         let state = self.state();
-        let jobs = || -> Result<Value> {
+        let jobs = || -> Result<(Value, u64)> {
             let ledger = Ledger::load(&state)?;
             let pool: Pool = read(&self.pool)?;
-            queue::activity(&state, &ledger, &hash(&pool)?, None).map(|(jobs, _)| jobs)
+            let (jobs, _) = queue::activity(&state, &ledger, &hash(&pool)?, None, false)?;
+            // What `spool run` does needs no shift.
+            let alone = ledger.pending.keys().filter(|run| {
+                let dir = run_dir(&state, run).ok().filter(|_| !run.starts_with("q-"));
+                let job = |dir: PathBuf| {
+                    activity::alive(&dir) && !analytics::leads(&dir, run, None).unwrap_or(false)
+                };
+                dir.is_some_and(job)
+            });
+            Ok((jobs, alone.count() as u64))
         };
         // A newer Spool can work with a pool that this one cannot read. Then
         // nobody here knows its jobs.
-        let jobs = jobs().ok();
+        let (jobs, alone) = jobs().ok().unzip();
+        let alone = alone.unwrap_or(0);
         let counts = jobs.as_ref().map(|jobs| {
             let [(running, _), (queued, _), (waits, _), ..] = overview::jobs(jobs);
-            (running, queued + waits)
+            (running + alone, queued + waits)
         });
-        let working = self.works();
+        let working = self.works() || alone > 0;
         let says = match &jobs {
             _ if working => "working",
             Some(_) => "resting",

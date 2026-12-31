@@ -17,18 +17,20 @@ use std::{fmt::Write, fs, path::Path};
 
 mod folder;
 mod keeper;
+mod kept;
 mod models;
-pub(crate) use folder::Folder;
+pub(crate) use folder::{Folder, reopen, wipe};
 pub(crate) use keeper::{Keeper, trial};
 pub(crate) use models::Shelves;
 
 const SCRIPT: &str = include_str!("../adapters/storage.py");
 const GIB: u64 = 1 << 30;
-/// What the script knows, in the words people read.
-const KINDS: [(&str, &str); 4] = [
+/// What the script knows and what the factory keeps, in the words people read.
+const KINDS: [(&str, &str); 5] = [
     ("checks", "builds kept by spool check"),
     ("caches", "folders tagged as a cache"),
     ("work", "work folders of programs"),
+    (kept::KEPT, "jobs and runs of this factory"),
     ("leftovers", "what others left in the temp folder"),
 ];
 
@@ -257,6 +259,11 @@ fn pass(pool: &Pool, state: &Path, host: &str, free: Option<&str>, seconds: u64)
     look.roots = allowed.caches;
     // Only a look that was saved here tells what grew, never the computer itself.
     look.before = None;
+    // Nothing of it goes. A sweep while there is room tells nobody what takes the space.
+    look.kinds.remove(kept::KEPT);
+    if host == LOCAL && free != Some("0") {
+        look.kinds.insert(kept::KEPT.into(), kept::measure(state));
+    }
     let models = std::mem::take(&mut look.models);
     let models = models::remember(pool, state, host, look.observed_at, models)?;
     if look.complete && !look.busy {
@@ -515,6 +522,13 @@ fn page(host: &str, row: &Value, look: Option<&Look>, free: bool) -> Result<Stri
     };
     if !free && !look.busy && can("checks") + can("caches") + can("work") + others > 0 {
         write!(text, "\n  Free it now: spool storage --free{place}")?;
+    }
+    if let Some(kept) = look.kinds.get(kept::KEPT).filter(|k| k.bytes >= 1_000_000) {
+        write!(
+            text,
+            "\n  Spool keeps the {} jobs and runs of this factory in .spool on purpose, and nothing removes them",
+            kept.items
+        )?;
     }
     // Something is there, and none of it goes.
     let caches = look.kinds.get("caches").filter(|k| k.bytes >= 1_000_000);

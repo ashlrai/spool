@@ -81,6 +81,20 @@ fn tests(area: &Area, dir: &Path, gone: &BTreeSet<String>) -> Vec<String> {
     keep(&area.tests, dir, gone)
 }
 
+/// The tests of all areas that have one of these files. Where only one area has it, a change
+/// there has passed them already, and nobody else wrote a test for it.
+pub(super) fn tests_of(areas: &[Area], files: &BTreeSet<String>) -> BTreeSet<String> {
+    let mut tests = BTreeSet::new();
+    for file in files {
+        let have = areas.iter().filter(|area| area.files.contains(file));
+        let have: Vec<_> = have.collect();
+        if have.len() > 1 {
+            tests.extend(have.iter().flat_map(|area| area.tests.iter().cloned()));
+        }
+    }
+    tests
+}
+
 /// Tests that the command names, if they exist, and other files that it could
 /// mean: a script among the tests, or a test with the name of an argument.
 fn named(command: &[String], dir: &Path) -> (Vec<String>, Vec<String>) {

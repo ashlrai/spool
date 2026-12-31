@@ -2,7 +2,14 @@
 //! `gh` here is made up and answers from a file, with ages in place of times.
 #![cfg(unix)]
 use serde_json::{Value, json};
-use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::Path,
+    process::Command,
+    thread::sleep,
+    time::{Duration, UNIX_EPOCH},
+};
 
 const GH: &str = r#"#!/usr/bin/env python3
 from datetime import datetime, timedelta, timezone
@@ -198,6 +205,42 @@ fn each_is_what_it_left_on_github() {
         (&json!("working"), &json!("Pushed to #5"))
     );
     assert!(later["failed"].as_str().unwrap().contains("gh auth status"));
+}
+
+#[test]
+fn its_project_is_asked_about_with_the_account_of_the_owner_or_not_at_all() {
+    let place = Place::new(json!({"dot":{"kind":"chatgpt-dot","project":"acme/app"}}));
+    let root = place.root();
+    fs::rename(root.join("bin/gh"), root.join("bin/gh-real")).unwrap();
+    let who =
+        "#!/bin/sh\necho \"${GH_CONFIG_DIR:-anybody}\" >> \"$HOME/who\"\nexec \"$0-real\" \"$@\"\n";
+    fs::write(root.join("bin/gh"), who).unwrap();
+    fs::set_permissions(root.join("bin/gh"), fs::Permissions::from_mode(0o700)).unwrap();
+    // The factory lies in a repository of somebody else, which decides nothing here.
+    for args in [
+        &["init", "-q"][..],
+        &["remote", "add", "origin", "https://github.com/else/one.git"],
+    ] {
+        let git = Command::new("git").args(args).current_dir(root).status();
+        assert!(git.unwrap().success());
+    }
+    let answer = json!({"pullRequests":{"nodes":[pull(5, "dot/a", "OPEN", MINUTE)]}});
+    let asked = |name: &str, owner: &str| {
+        let add = ["account", "add", name, "--owner", owner];
+        place.run(&add).unwrap();
+        let dot = place.look(&answer)["dot"].take();
+        let who = fs::read_to_string(root.join("who")).unwrap_or_default();
+        _ = fs::remove_file(root.join("who"));
+        (who, dot)
+    };
+    assert_eq!(asked("other", "else").0, "anybody\n");
+    let (who, dot) = asked("work", "acme");
+    assert!(who.ends_with("/accounts/work/gh\n"), "{who}");
+    assert_eq!(dot["state"], "working");
+    let (who, dot) = asked("more", "acme");
+    assert_eq!(who, "", "GitHub was asked as somebody");
+    let why = dot["failed"].as_str().unwrap();
+    assert!(why.contains("2 accounts are for acme: more, work"), "{why}");
 }
 
 #[test]
@@ -426,6 +469,13 @@ fn talk(place: &Place, name: &str) -> Vec<(String, Value)> {
         .collect()
 }
 
+/// Which lines of a talk were only written down for whoever reads it.
+fn notes(place: &Place, name: &str) -> Vec<bool> {
+    let said = place.run(&["teammates", "--talk", name]).unwrap();
+    let lines = said["lines"].as_array().unwrap().iter();
+    lines.map(|l| l["note"] == true).collect()
+}
+
 /// As if all that was said and seen had been so many seconds before.
 fn rewind(place: &Place, seconds: u64) {
     let back = |row: &mut Value| {
@@ -501,6 +551,11 @@ fn two_issues_that_a_person_hands_to_one_both_stay_with_it() {
     assert_eq!(
         talk(&place, "dot")[3..],
         ["again", "again", "back"].map(|step| (step.into(), json!(12)))
+    );
+    // That one is closed and that one is lost were no messages, and nobody has to look for them.
+    assert_eq!(
+        notes(&place, "dot"),
+        [false, false, true, false, false, true]
     );
 }
 
@@ -1013,6 +1068,7 @@ fn one_that_lost_its_issue_gets_work_again_when_a_person_says_so() {
         (&talk[2]["by"], &talk[3]["issue"], &talk[3]["sent"]),
         (&json!("you"), &json!(13), &json!(true))
     );
+    assert_eq!(notes(&place, "dot"), [false, true, true, false]);
 
     // One that is there again by itself needs nobody.
     lost();
@@ -1053,6 +1109,50 @@ fn what_an_agent_waits_for_on_github_is_in_the_inbox_until_it_goes_on() {
     assert_eq!(waits(&place)[0]["why"], "Waiting for a name.");
     look("Taking this. instinct", 0);
     assert_eq!(waits(&place), Vec::<Value>::new());
+}
+
+#[test]
+fn a_commit_from_a_clock_that_is_ahead_hides_no_question() {
+    let none = json!({"nodes":[]});
+    let state = |place: &Place, committed: i64, said: &[(&str, i64)]| {
+        let mut work = pull(7, "dot/export", "OPEN", committed);
+        work["createdAt"] = json!(2 * 60 * MINUTE);
+        let said = said
+            .iter()
+            .map(|(said, age)| issue(7, said, "MEMBER", *age));
+        let said: Vec<_> = said.map(|i| i["comments"]["nodes"][0].clone()).collect();
+        work["comments"]["nodes"] = json!(said);
+        let work = json!({"nodes":[work]});
+        let mut all = place.look(&json!({"pullRequests":work,"issues":none,"b0":none}));
+        (all["dot"]["state"].take(), all["dot"]["asks"].take())
+    };
+    let dot = json!({"dot":{"kind":"chatgpt-dot","project":"acme/app"}});
+    let key = "Waiting for the key. dot";
+    let (works, asks) = (
+        (json!("working"), Value::Null),
+        (json!("waits"), json!(key)),
+    );
+    // Both are there at the first look.
+    let ahead = -9 * 60 * MINUTE;
+    let place = Place::new(dot.clone());
+    assert_eq!(state(&place, ahead, &[(key, 10 * MINUTE)]), asks);
+    assert_eq!(state(&place, ahead, &[(key, 10 * MINUTE)]), asks);
+    // The next commit is newer than the question.
+    let later = ahead - MINUTE;
+    assert_eq!(state(&place, later, &[(key, 10 * MINUTE)]), works);
+
+    // The question comes later, and still stands once the time of the commit has come.
+    let now = || UNIX_EPOCH.elapsed().unwrap().as_secs() as i64;
+    let place = Place::new(dot);
+    let soon = now() + 4;
+    assert_eq!(state(&place, soon, &[]), works);
+    sleep(Duration::from_secs(1));
+    let asked = now();
+    assert_eq!(state(&place, soon, &[(key, asked)]), asks);
+    while now() <= soon {
+        sleep(Duration::from_millis(100));
+    }
+    assert_eq!(state(&place, soon, &[(key, asked)]), asks);
 }
 
 /// A made-up database of Messages, with these words of others. The time is an age.
@@ -1596,6 +1696,40 @@ fn a_person_writes_to_an_agent_once_and_no_agent_does() {
     );
     // Whoever wrote it knows, so the inbox says nothing more.
     assert_eq!(waits(&place), Vec::<Value>::new());
+}
+
+#[test]
+fn a_reader_hears_with_whom_a_person_can_talk_but_no_address() {
+    let place = Place::new(json!({
+        "dot":{"kind":"chatgpt-dot","project":"acme/app","messages":"+15550100000"},
+        "scout":{"kind":"instinct","project":"acme/app","messages":"scout@example.com"},
+        "far":{"kind":"instinct","project":"acme/app"}}));
+    let mates = place.run(&["teammates"]).unwrap();
+    let status = place.run(&["status"]).unwrap();
+    for rows in [&mates["teammates"], &status["teammates"]] {
+        assert_eq!(rows["dot"]["talk"], "dot");
+        assert_eq!(rows["scout"]["talk"], "scout");
+        assert!(rows["far"]["talk"].is_null(), "{rows:#}");
+    }
+    // The row of the account has the same, under a name of its own.
+    let accounts = status["accounts"].as_array().unwrap().iter();
+    let dot = accounts.clone().find(|a| a["id"] == "chatgpt-dot").unwrap();
+    assert_eq!(dot["teammate"]["talk"], "dot");
+
+    // Messages took it and said nothing, so nobody knows. That is no note.
+    let put = |name: &str, what: &str| fs::write(place.root().join(name), what).unwrap();
+    put("says", "");
+    put("hello", &json!({"text":"Hi"}).to_string());
+    let write = ["teammates", "--write", "dot"];
+    let error = place.run_with(&write, "hello").unwrap_err();
+    assert!(error.contains("Nobody knows"), "{error}");
+    let said = place.run(&["teammates", "--talk", "dot"]).unwrap();
+    assert!(said["lines"][0]["sent"].is_null(), "{said:#}");
+    assert_eq!(notes(&place, "dot"), [false]);
+    for out in [mates, status, said] {
+        let out = out.to_string();
+        assert!(!out.contains("+1555") && !out.contains("scout@"), "{out}");
+    }
 }
 
 #[test]
