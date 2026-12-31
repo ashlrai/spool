@@ -182,8 +182,9 @@ class SourceBuild:
 
     @classmethod
     def npm_cache(cls, lock, home, fresh):
-        packages = json.loads(lock.read_bytes())["packages"]
-        cls.check(len(packages) < 4096, "unsupported_lockfile")
+        data = json.loads(lock.read_bytes())
+        packages = data["packages"]
+        cls.check(data.get("lockfileVersion", 3) in (2, 3) and len(packages) < 4096, "unsupported_lockfile")
         copied = set()
         for key, package in packages.items():
             if not key:

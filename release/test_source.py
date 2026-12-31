@@ -378,6 +378,16 @@ class SourceTests(unittest.TestCase):
         with self.assertRaisesRegex(Stop, "unsupported_lockfile"):
             Builder.npm_cache(lock, self.root, self.output)
 
+    def test_unsupported_npm_lockfile_versions_are_refused(self):
+        lock = self.root / "package-lock.json"
+        for version in (2, 3):
+            lock.write_text(json.dumps({"lockfileVersion": version, "packages": {}}))
+            Builder.npm_cache(lock, self.root, self.output)
+        for version in (1, 4, "3"):
+            lock.write_text(json.dumps({"lockfileVersion": version, "packages": {}}))
+            with self.subTest(version=version), self.assertRaisesRegex(Stop, "unsupported_lockfile"):
+                Builder.npm_cache(lock, self.root, self.output)
+
     def test_a_damaged_or_outdated_lockfile_is_reported_as_unsupported(self):
         lock, cargo = self.root / "desktop/package-lock.json", self.root / "Cargo.lock"
         lock.parent.mkdir()
