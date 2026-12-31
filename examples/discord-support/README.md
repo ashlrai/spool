@@ -1,7 +1,8 @@
 # Try a public Spool help command offline
 
 Run these from the repository root with Python 3.9 or newer. The demo prints
-three synthetic replies. It accepts no input and starts no service.
+three synthetic replies. It accepts no input and starts no service. The tests
+also need Node.js 22.13 or newer for its built-in Ed25519 support.
 
 ```sh
 python3 -B examples/discord-support/support.py
@@ -21,6 +22,22 @@ Only a full question match selects a guide. Unknowns get a limit and a route
 to a person. The example makes no live version claims. It has no model, keys,
 storage, network client or access to the [paired private chat](https://github.com/ashlrai/spool/blob/f4d5eede5f497572da14dd2ab45290aced53dcd3/docs/chat.md).
 
+## Check a signed interaction offline
+
+`interaction.py` accepts a method, a list of header pairs (keep duplicates)
+and the original body as bytes. Supply the public verification key as hex
+and the application, guild and text channel IDs separately. Missing settings
+disable even the ping. The tests sign synthetic requests with disposable keys.
+
+Each check passes the signed bytes to a fixed local Node program over stdin
+with an empty environment. Only after verification does Python parse the body
+and discard member and token fields. The example limits bodies to 64 KiB and
+clock skew to 60 seconds. It stores no replay history. A repeated request
+within that window can return the same inline answer.
+
+`interaction()` returns a status and either one JSON response object (a pong
+or a private reply) or `None` on error. No request opens a connection.
+
 ## Where a future host would fit
 
 `COMMANDS` describes the three guild commands. `reply(event, application_id=…,
@@ -36,8 +53,8 @@ application with [the commands scope](https://docs.discord.com/developers/intera
 and a public HTTPS endpoint. Restrict the app in Server Settings to the one
 approved help channel. Use no bot scope, Gateway, intents or message listener.
 
-The host must [verify every signed request](https://docs.discord.com/developers/interactions/overview)
-against the original bytes, handle a verified ping itself and return an
+The host must preserve the [signed request](https://docs.discord.com/developers/interactions/overview)
+for `interaction()` and return its JSON result as an
 [inline response](https://docs.discord.com/developers/interactions/receiving-and-responding)
 within three seconds. The replies are ephemeral, with mentions and link
 previews off. Never log request bodies or send follow-ups. No host or
