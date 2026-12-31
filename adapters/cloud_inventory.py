@@ -458,7 +458,6 @@ def write_report(data, *, was_terminal=None):
     check_stdout()
     if was_terminal is None:
         was_terminal = stdout_terminal()
-    message = STDOUT_ERROR
     try:
         print(json.dumps(data, separators=(",", ":")))
         sys.stdout.flush()
@@ -470,12 +469,10 @@ def write_report(data, *, was_terminal=None):
             errno.EFBIG: "the file size limit was reached. Raise the limit or redirect stdout to a new file",
         }.get(error.errno) or (isinstance(error, BlockingIOError)
                                and "stdout would block. Let the reader catch up or redirect stdout to a file"))
-        if reason:
-            message = stdout_failed(reason)
         # Windows can report a closed pipe as an invalid argument on flush.
-        elif (not isinstance(error, ConnectionError) and error.errno != errno.EBADF
-                and not (WINDOWS and error.errno == errno.EINVAL)
-                and not (was_terminal and error.errno == errno.EIO)):
+        if not (reason or isinstance(error, ConnectionError) or error.errno == errno.EBADF
+                or (WINDOWS and error.errno == errno.EINVAL)
+                or (was_terminal and error.errno == errno.EIO)):
             raise
         with suppress(AttributeError, OSError, ValueError):
             fd = sys.stdout.fileno()
@@ -485,7 +482,7 @@ def write_report(data, *, was_terminal=None):
             finally:
                 if devnull != fd:
                     os.close(devnull)
-        sys.exit(message)
+        sys.exit(stdout_failed(reason) if reason else STDOUT_ERROR)
 
 
 if __name__ == "__main__":
