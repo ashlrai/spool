@@ -1,4 +1,4 @@
-import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
 import { ArrowUp, Check, ChevronDown, CircleAlert, CircleDashed, ListRestart, LoaderCircle, MessageSquareText, PanelRight, PictureInPicture2, RefreshCw, Search, Undo2, X } from 'lucide-react'
 import { mapOf } from './inventory'
@@ -182,6 +182,17 @@ function LeaderPanel({app,state,close,dock,carry,drop,input,setInput,wrote}:Lead
   const tag=seen&&dropped!==seen.map?seen:null
   useEffect(()=>{if(!seen)setDropped(null)},[seen?.map])
   const {token,access:{trusted}}=app.session!,ready=trusted&&(!!app.leaders.length||!!who)
+  const [fileNotice,setFileNotice]=useState(false)
+  useEffect(()=>setFileNotice(false),[input,app.panel])
+  const revealComposer=()=>box.current?.closest('.composer')?.scrollIntoView({block:'nearest'})
+  useLayoutEffect(()=>{if(fileNotice)revealComposer()},[fileNotice])
+  // A copied picture can also carry text. Don't let that text silently replace part of a draft.
+  function textOnly(e:ClipboardEvent|DragEvent){
+    const data='clipboardData' in e?e.clipboardData:e.dataTransfer
+    if(!data?.types.includes('Files'))return
+    e.preventDefault()
+    if(e.type!=='dragover')setFileNotice(true)
+  }
   function restoreSelection(){
     const field=box.current,saved=wrote.current
     if(field&&saved?.range){
@@ -264,7 +275,8 @@ function LeaderPanel({app,state,close,dock,carry,drop,input,setInput,wrote}:Lead
         <IconButton text="Remove" icon={X} run={()=>{setDropped(tag.map);drop()}}/></div>}
       {ready?<div className="composer">
         <textarea id="leader-message" ref={box} placeholder={'Message '+recipient+'…'} aria-label={'Message '+recipient} aria-describedby="leader-dictation" rows={3} value={input}
-          onFocus={e=>e.currentTarget.closest('.composer')?.scrollIntoView({block:'nearest'})}
+          onPaste={textOnly} onDragOver={textOnly} onDrop={textOnly}
+          onFocus={revealComposer}
           readOnly={app.sending} onChange={e=>setInput(e.target.value)} onKeyDown={e=>{
             if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();void send()}
           }}/>
@@ -274,7 +286,7 @@ function LeaderPanel({app,state,close,dock,carry,drop,input,setInput,wrote}:Lead
           </button>
           <button className="send" aria-label="Send message" onClick={send} disabled={!input.trim()||app.sending}><ArrowUp size={18}/></button>
         </div>
-        <p className="caption" id="leader-dictation">Use your keyboard’s dictation, then review and send.</p>
+        <p className="caption" id="leader-dictation"><span className="warn" role="status">{fileNotice&&'Files can’t be attached. Paste plain text. '}</span>Use your keyboard’s dictation, then review and send.</p>
         {picking&&<Picker app={app} state={state} asked={asked} near={picking} close={picked}/>}
       </div>:<button className="btn wideButton" onClick={pickRoute}><ListRestart size={16}/>Set up a leader</button>}
       {ready&&<details className="disclosure">
