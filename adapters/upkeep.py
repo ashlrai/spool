@@ -141,12 +141,13 @@ def decode(raw, *, allow_empty_error=False):
 
 def bounded(path):
     try:
-        mode = path.lstat().st_mode
+        checked = path.lstat()
     except (FileNotFoundError, NotADirectoryError):
         raise Refusal("identity_mismatch") from None
-    require(stat.S_ISREG(mode))
+    require(stat.S_ISREG(checked.st_mode))
     with path.open("rb") as file:
-        require(os.fstat(file.fileno()).st_size <= LIMIT)
+        opened = os.fstat(file.fileno())
+        require(os.path.samestat(checked, opened) and opened.st_size <= LIMIT)
         data = file.read(LIMIT + 1)
     require(len(data) <= LIMIT)
     return data

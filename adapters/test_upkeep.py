@@ -475,6 +475,19 @@ class UpkeepTests(unittest.TestCase):
         with self.assertRaisesRegex(u.Refusal, "identity_mismatch"):
             u.bounded(self.root / "missing.json")
 
+    def test_bounded_refuses_a_replacement_file_before_reading(self):
+        path = self.root / "package.json"
+        other = self.root / "other.json"
+        path.write_bytes(b"{}")
+        other.write_bytes(b"[]")
+        with (
+            other.open("rb") as file,
+            patch.object(Path, "open", return_value=contextlib.nullcontext(file)),
+        ):
+            with self.assertRaisesRegex(u.Refusal, "identity_mismatch"):
+                u.bounded(path)
+            self.assertEqual(file.tell(), 0)
+
     def test_bounded_skips_oversized_local_metadata(self):
         path = self.root / "package.json"
         data = b"x" * u.LIMIT
