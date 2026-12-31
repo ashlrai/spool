@@ -1119,6 +1119,9 @@ function project() {
     const buttons = [button("Selected Org", '[aria-busy="false"]'),
                      button("Previous Org", '[aria-busy="true"]'),
                      button("Other Org", '[aria-selected="false" i]'),
+                     button("Pressed Org", '[aria-pressed="true" i]'),
+                     button("Unpressed Org", '[aria-pressed="false" i]'),
+                     button("Mixed Org", '[aria-pressed="mixed" i]'),
                      button("Loading Org", null, '[aria-busy="true"]')];
     for (let i = 0; i < 10; i++) {
         buttons.push(button("Action " + i, "table"));
@@ -1132,8 +1135,8 @@ function project() {
     return {checks, accounts};
 }
 const {checks, accounts} = project();
-if (JSON.stringify(accounts) !== '["Selected Org"]') process.exit(1);
-if (checks !== 1) process.exit(2);
+if (JSON.stringify(accounts) !== '["Selected Org","Pressed Org"]') process.exit(1);
+if (checks !== 2) process.exit(2);
 """
         self.node(harness, visible._BUTTONS)
 

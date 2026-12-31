@@ -234,7 +234,7 @@ _BUTTONS = r"""
             /^(?:(?:go to )?(?:(?:next|previous|first|last)(?: page)?|page\s+[0-9]+)|(?:show|load) more)$/i.test(v));
         // An open menu offers other accounts. Only a button outside it can name this one.
         const candidate = name && Array.from(name).length <= 128 &&
-            !b.closest('form,table,[role="menu"],[role="listbox"],[aria-selected="false" i],[aria-busy="true"]') &&
+            !b.closest('form,table,[role="menu"],[role="listbox"],[aria-selected="false" i],[aria-pressed="false" i],[aria-pressed="mixed" i],[aria-busy="true"]') &&
             !b.querySelector('input,textarea,select,[contenteditable],[aria-busy="true"]');
         if (!paging && !candidate) continue;
         if (!visible(b)) continue;
