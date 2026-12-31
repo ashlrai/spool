@@ -249,11 +249,6 @@ def archive_entries(stream):
     return entries
 
 
-def valid_member(name):
-    require(name and len(name) <= 512 and all(p not in ("", ".", "..") for p in name.split("/"))
-            and "\\" not in name and ":" not in name and name.isprintable(), "invalid_member")
-
-
 def archive_member(stream, name, limit):
     # Read one regular member in memory. Never unpack, open a nested ZIP,
     # follow a link or interpret member names as local paths.
@@ -294,8 +289,10 @@ def read_source(args):
     if archive:
         require(args.source in ("chatgpt", "claude-memory"), "unsupported_archive")
         require(args.member, "select_one_member")
-        valid_member(args.member)
-        name = args.member.split("/")[-1]
+        parts = args.member.split("/")
+        require(len(args.member) <= 512 and all(p not in ("", ".", "..") for p in parts)
+                and "\\" not in args.member and ":" not in args.member and args.member.isprintable(), "invalid_member")
+        name = parts[-1]
     else:
         require(args.member is None, "non_zip_input_omit_member")
         name = path.name
