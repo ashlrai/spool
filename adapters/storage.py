@@ -418,9 +418,9 @@ class Models:
     def hugging_face(self, base):
         cache = os.environ.get("XDG_CACHE_HOME")
         base = os.environ.get("HF_HOME") or (os.path.join(cache, "huggingface") if cache else base)
-        for item in folders(os.path.realpath(os.environ.get("HF_HUB_CACHE") or os.path.join(base, "hub"))):
-            if item.name.startswith("models--"):
-                self.add(item.path, item.name[8:].replace("--", "/"), "Hugging Face", weigh(item.path))
+        hub = os.environ.get("HF_HUB_CACHE") or os.path.join(base, "hub")
+        for item in folders(os.path.realpath(hub), lambda name: name.startswith(MODEL)):
+            self.add(item.path, item.name.removeprefix(MODEL).replace("--", "/"), "Hugging Face", weigh(item.path))
 
     def omlx(self, base):
         settings, last, usage = told(os.path.join(base, "settings.json")), {}, os.path.join(base, "usage.sqlite3")

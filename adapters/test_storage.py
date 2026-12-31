@@ -1360,6 +1360,16 @@ sys.stdin.read()"""
             "Chat-4bit": ([["LM Studio", "Chat-4bit"], ["oMLX", "fast"]], 7200, False),
             "own": ([["oMLX", "own"]], None, False), "Earlier prompts": ([], None, True)})
 
+    def test_hugging_face_checks_ownership_only_for_model_folders(self):
+        hub = self.root / "cache/huggingface/hub"
+        self.file(hub / "models--org--name/snapshots/1/model.safetensors")
+        for n in range(20):
+            (hub / f"datasets--org--{n}").mkdir()
+        with patch.object(storage, "owned", wraps=storage.owned) as checked:
+            models = self.models()
+        self.assertEqual(list(models), ["org/name"])
+        self.assertEqual(checked.call_count, 1)
+
     def test_a_tagged_folder_that_holds_models_is_never_taken(self):
         # Hugging Face tags the folder that keeps every model it downloaded.
         hub = self.root / "cache/huggingface/hub"
