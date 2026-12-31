@@ -448,8 +448,9 @@ def receive(local, token, msg, after=None, replay=False):
     metadata = data.get("response_metadata", {})
     check(isinstance(metadata, dict) and isinstance(metadata.get("next_cursor", ""), str)
           and isinstance(data.get("has_more", False), bool))
+    # The parent can count toward the page limit without being a receipt.
     more = bool(data.get("has_more") or metadata.get("next_cursor")
-                or (len(receipts) == 15 and "has_more" not in data
+                or (len(rows) >= args["limit"] and "has_more" not in data
                     and "next_cursor" not in metadata))
     # Never advertise a next page that would just request this page again.
     check(len(receipts) <= 15 and (not more or receipts))

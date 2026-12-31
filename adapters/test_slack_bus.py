@@ -292,11 +292,15 @@ class SlackTests(unittest.TestCase):
             return {"state": "recorded", "id": msg, "imported": len(data["rows"])}
 
         with patch.object(bus, "connected", return_value=USER), \
-                patch.object(bus, "api", return_value={"messages": rows}):
-            result = bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
-        self.assertEqual((result["matched"], result["imported"], result["more"]), (15, 15, True))
-        self.assertEqual(result["after"], rows[-1]["ts"])
-        self.assertTrue(pages[0]["more"])
+                patch.object(bus, "api") as api:
+            for count, more in ((13, False), (14, True), (15, True)):
+                with self.subTest(replies=count):
+                    api.return_value = {"messages": rows[:count + 1]}
+                    result = bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
+                    self.assertEqual((result["matched"], result["imported"]), (count, count))
+                    self.assertEqual(result["after"], rows[count]["ts"])
+                    self.assertIs(result["more"], more)
+                    self.assertIs(pages[-1]["more"], more)
 
     def test_replies_also_sent_to_the_channel_are_received_and_do_not_block_the_thread(self):
         root = "1700000000.000001"
