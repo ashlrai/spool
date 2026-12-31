@@ -11,7 +11,7 @@ use crate::{
     engine::billing,
     health, hosted,
     quota::Debit,
-    spec::{Map, Pool, unlimited},
+    spec::{Map, Pool, is_false, unlimited},
     store::{Ledger, change, now},
     transport,
 };
@@ -71,6 +71,10 @@ pub struct Session {
     #[serde(default)]
     unsaid: u8,
     pub over: bool,
+    /// Nobody needs it any more, and only a person can stop it. It keeps its place for as
+    /// long as it may run.
+    #[serde(default, skip_serializing_if = "is_false")]
+    by_hand: bool,
 }
 
 /// What a worker was told to do for a job.
@@ -162,8 +166,7 @@ impl Away {
         let session = offer.session.as_ref()?;
         let alive = !session.over && now() < session.at + SHIFT;
         let open = offer.pulls.values().any(|p| p.by == session.worker);
-        let merged = format!("/pull/{}", offer.done.unwrap_or_default());
-        let own = session.pull.as_ref().is_some_and(|p| p.ends_with(&merged));
+        let own = session.landed(offer.done);
         let (end, outcome) = match session.handed {
             // A reservation survives a lost start reply to prevent a second start.
             _ if !session.acknowledged() => (session.handed, None),
@@ -225,6 +228,12 @@ impl Session {
         self.id.as_deref().is_some_and(|id| !id.trim().is_empty())
     }
 
+    /// Whether the request that was merged is its own.
+    fn landed(&self, done: Option<u64>) -> bool {
+        let merged = format!("/pull/{}", done.unwrap_or_default());
+        self.pull.as_ref().is_some_and(|p| p.ends_with(&merged))
+    }
+
     pub fn status(&self) -> &'static str {
         if self.over && self.stops > 0 {
             "Its session could not be stopped."
@@ -232,6 +241,8 @@ impl Session {
             "Spool waits no longer for its session."
         } else if !self.acknowledged() {
             "It was asked to start a session."
+        } else if self.by_hand {
+            "Nobody needs its session any more. Only you can stop it."
         } else if self.waits {
             "Its session waits for your answer."
         } else {
@@ -239,22 +250,29 @@ impl Session {
         }
     }
 
-    /// What only a person can end now. It is said for a day.
+    /// What only a person can end now. It is said for as long as it may run, or for a day.
     pub(super) fn stuck(&self) -> Option<String> {
-        let id = self.id.as_ref().filter(|_| self.over && self.stops > 0)?;
+        let id = self.id.as_ref()?;
         let page = self.url.as_deref().unwrap_or("its page");
-        (now() < self.looked + DAY).then(|| {
-            let worker = &self.worker;
-            let said = format!(
-                "{worker}: Session {id} could not be stopped and may still run. Stop it on {page}."
-            );
-            line(&said, 300)
-        })
+        let (until, why) = match self.over {
+            false if self.by_hand => (
+                self.at + SHIFT,
+                format!(
+                    "Nobody needs session {id} any more, and Spool cannot stop it. If it still runs, stop it on {page}. It keeps its place for up to six hours after it began."
+                ),
+            ),
+            true if self.stops > 0 => (
+                self.looked + DAY,
+                format!("Session {id} could not be stopped and may still run. Stop it on {page}."),
+            ),
+            _ => return None,
+        };
+        (now() < until).then(|| line(&format!("{}: {why}", self.worker), 300))
     }
 
     /// What there is to do about it.
     fn due(&self, done: bool, at: u64) -> Option<&'static str> {
-        let last = done || at >= self.at + SHIFT;
+        let last = done && !self.by_hand || at >= self.at + SHIFT;
         let again = at >= self.looked + LOOK;
         match self.over {
             true => None,
@@ -693,11 +711,16 @@ fn receive(p: &mut Round, errand: Errand, hub: &Hub) -> Result<()> {
         && matches!(said.state.as_str(), "working" | "waiting" | "ended")
         && !session.failed;
     if action == "stop" {
-        // One without a name cannot be told to stop, and some makers have no way at all.
+        // Some makers have no way at all. Then it may go on, unless its own request was merged.
+        session.by_hand = said.state == "by_hand"
+            && session.acknowledged()
+            && !session.landed(offer.done)
+            && now() < session.at + SHIFT;
+        // One without a name cannot be told to stop.
         let done = matches!(said.state.as_str(), "stopped" | "by_hand" | "ended")
             || !session.acknowledged();
         session.stops = if done { 0 } else { session.stops + 1 };
-        session.over = done || session.stops >= STOPS;
+        session.over = !session.by_hand && (done || session.stops >= STOPS);
     }
     let left = session.over;
     if action == "start" && said.state == "started" {

@@ -1112,6 +1112,106 @@ fn a_hosted_session_that_does_not_stop_is_told_again_and_then_left_to_a_person()
     assert!(!status().contains("session-12"));
 }
 
+/// Its maker has no way to stop it, so more would run than the pool allows.
+#[cfg(unix)]
+#[test]
+fn a_hosted_session_that_only_a_person_can_stop_keeps_its_place_while_it_may_run() {
+    let f = hosted_offer("claude", "https://github.com/acme/app.git");
+    with_words_on_issues(&f);
+    let root = f.root();
+    fs::write(
+        root.join("hosted-fixture.py"),
+        r#"
+import json, sys
+from pathlib import Path
+root, action = Path(__file__).parent, sys.argv[-1]
+if action == "--probe":
+    print(json.dumps(dict(version=1, state="available", evidence="worker_ready", billing_class="subscription",
+        target=dict(kind="hosted_session", provider="claude"))))
+    sys.exit(0)
+with (root / "hosted-calls").open("a") as log:
+    print(action, file=log)
+said = dict(start="started", stop="by_hand").get(action) or (root / "look").read_text()
+print(json.dumps(dict(version=1, state=said, id="session-13")))
+"#,
+    )
+    .unwrap();
+    edit(&root.join("pool.json"), |pool| {
+        pool["groups"]["cloud"] = json!({"billing":"subscription","slots":1});
+    });
+    f.program(
+        json!({"issues":"agent ready","ship":{"every_minutes":0},"budget":10,
+        "offer":2,"cloud":["cloud"]}),
+    );
+    let at = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    let page = "https://example.com/sessions/12";
+    let capacity = root.join(".spool/capacity.json");
+    // One of two jobs has a session, which takes the only place.
+    let begin = |more: Value| {
+        f.remember(|old| {
+            let free = json!({
+                "job":"offer-13","area":"mean","angle":"simplify","source":"","at":at - 600,
+                "title":"Hosted work","heard":0,"pulls":{},"withdrawn":false,"judged":0
+            });
+            let mut has = free.clone();
+            has["job"] = json!("offer-12");
+            has["session"] = json!({"worker":"cloud","units":1,"at":at - 600,"looked":at,
+                "id":"session-12","url":page,"waits":false,"over":false,
+                "pull":"https://github.com/acme/app/pull/55"});
+            for (key, value) in more.as_object().unwrap() {
+                has[key] = value.clone();
+            }
+            old["tracker"]["offers"]["jobs"] = json!({"12":has,"13":free});
+        });
+        let held = json!({"offer-12":["cloud",at + 20_000]});
+        let held = json!({"spent":{"cloud":1},"pending":{},"sessions":held});
+        fs::write(&capacity, held.to_string()).unwrap();
+    };
+    let session = |key: &str, value: Value| {
+        f.remember(|old| {
+            old["tracker"]["offers"]["jobs"]["12"]["session"][key] = value;
+        });
+    };
+    let why = || f.json(&["improve", "status"])["issues"]["why"].to_string();
+    f.issues(&[issue(13, "Hosted work", &[])]);
+
+    // Somebody closed the issue of a session that nobody can look at.
+    fs::write(root.join("look"), "unknown").unwrap();
+    begin(json!({}));
+    assert_eq!(hosted_asks(&f), ["stop"]);
+    assert_eq!(hosted_asks(&f), [""; 0], "its place is still taken");
+    session("looked", json!(0));
+    assert_eq!(hosted_asks(&f), ["look"]);
+    let said = why();
+    assert!(
+        said.contains("Nobody needs session session-12 any more"),
+        "{said}"
+    );
+    assert!(said.contains(page), "{said}");
+    // It works for six hours at most.
+    session("at", json!(at - 6 * 3600));
+    assert_eq!(hosted_asks(&f), ["stop"]);
+    assert!(!why().contains("session-12"));
+    assert_eq!(hosted_asks(&f), ["start"]);
+
+    // The request of somebody else was merged, and the maker says when this one ends.
+    fs::write(root.join("look"), "ended").unwrap();
+    begin(json!({"done":56,"over":at}));
+    assert_eq!(hosted_asks(&f), ["stop"]);
+    assert_eq!(hosted_asks(&f), [""; 0]);
+    assert!(why().contains("session-12"));
+    session("looked", json!(0));
+    assert_eq!(hosted_asks(&f), ["look"]);
+    assert!(!why().contains("session-12"));
+    assert_eq!(hosted_asks(&f), ["start"]);
+
+    // Its own was merged, so it has nothing left to do.
+    begin(json!({"done":55,"over":at}));
+    assert_eq!(hosted_asks(&f), ["stop"]);
+    assert!(!why().contains("session-12"));
+    assert_eq!(hosted_asks(&f), ["start"]);
+}
+
 #[cfg(unix)]
 #[test]
 fn hosted_sessions_are_stopped_when_nothing_goes_to_github_any_more() {

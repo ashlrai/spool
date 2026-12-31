@@ -209,6 +209,12 @@ goes back to the loop and gets no second session.
 you take `ship` out of `improve.json`, Spool stops its sessions in the same way, one after the other,
 while `spool improve run` goes on.
 
+**If only you can stop it,** as with Claude and Codex, a session goes on after you closed its issue
+or something else was merged for it. It keeps its place for as long as it may run, up to six hours
+after it began, so no more run than you allowed. Until then `spool improve status` names it and its
+page. A Codex session gives its place back once it ends. Spool cannot see when a
+Claude session ends.
+
 **When your own computer has no room,** because checks wait for free cores or more programs want
 to run than it has cores, more goes out. Spool then opens a job for each free place in `cloud`,
 also beyond `offer`, and beside a session it begins one job of its own at a time instead of three.
