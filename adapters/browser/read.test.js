@@ -25,6 +25,7 @@ function element(tag, attrs = {}, children = [], value = "") {
     getBoundingClientRect() { return { left: -500, top: 5000, width: 40, height: 20 }; },
     matches(selectors) {
       return selectors.split(",").some(selector => {
+        if (selector === ":popover-open") return this.openPopover === true;
         const [, tag, key, op, val] = /^(\w*)(?:\[([\w-]+)(?:(\*?=)"([^"]+)"(?: i)?)?\])?$/.exec(selector);
         if (tag && tag !== this.tag) return false;
         if (!key) return true;
@@ -493,13 +494,15 @@ test("Grok reads a single matching weekly meter and ignores plan and API values"
   }
 });
 
-test("Grok weekly ignores reset dates inside dialogs", () => {
+test("Grok weekly ignores reset dates inside dialogs and open popovers", () => {
   const label = "Weekly included usage";
   const reset = "Resets Mar 4, 2031 (UTC)";
-  for (const [tag, attrs] of [
+  for (const [tag, attrs, openPopover] of [
     ["dialog", { open: "" }], ["div", { role: "dialog" }], ["div", { role: "alertdialog" }],
+    ["div", { popover: "" }, true],
   ]) {
     const detail = element(tag, attrs, [], reset);
+    if (openPopover) detail.openPopover = true;
     const bar = element("div", { role: "meter", "aria-label": label, "aria-valuemin": "0",
       "aria-valuemax": "100", "aria-valuenow": "24", "aria-valuetext": "24% used" });
     const usage = element("div", { role: "region", "aria-label": label }, [bar, detail], reset);

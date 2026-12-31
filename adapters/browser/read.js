@@ -4,7 +4,7 @@ function readDashboard(source, account, labels, offers) {
   const dialog = '[role="dialog"]';
   const anyDialog = [dialog, "dialog", '[role="alertdialog"]'].join(",");
   const meter = 'div[role="meter"]';
-  const unsafe = "input,textarea,select,[contenteditable],form,table,iframe";
+  const unsafe = "input,textarea,select,[contenteditable],form,table,iframe,:popover-open";
   const heading = 'h1,h2,h3,h4,h5,h6,[role="heading"]';
   const busy = '[aria-busy="true"]';
   const group = 'div[role="group"]';
