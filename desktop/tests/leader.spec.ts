@@ -257,7 +257,8 @@ test('a long answer is read from its start, and who scrolls away stays there',as
   say({text:lines(40)})
   await expect(thread).toContainText('Line 39.')
   expect(await top()).toBe(16)
-  await thread.evaluate(e=>e.scrollTo(0,300))
+  // The page hears of it with its next frame. Until then it follows what comes.
+  await thread.evaluate(e=>new Promise<void>(done=>{e.scrollTo(0,300);requestAnimationFrame(()=>done())}))
   say({text:'The end.'})
   await expect(thread).toContainText('The end.')
   expect(await at()).toBe(300)

@@ -102,15 +102,42 @@ pub(crate) fn cache() -> Result<PathBuf> {
 }
 
 pub fn save<T: Serialize>(path: &Path, value: &T) -> Result<()> {
-    let dir = path.parent().unwrap();
     // One write. Straight to the file would be a system call per JSON token,
     // which was once nine tenths of the time a run took.
-    let raw = serde_json::to_vec_pretty(value)?;
-    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
-    std::io::Write::write_all(&mut temp, &raw)?;
-    crate::io_counts::written(raw.len());
-    replace(temp, path)?;
-    sync_directory(dir)
+    write(path, &serde_json::to_vec_pretty(value)?)
+}
+
+/// The same with bytes that are ready. Whoever reads the file meanwhile gets all of the old one.
+pub(crate) fn write(path: &Path, raw: &[u8]) -> Result<()> {
+    let dir = path.parent().unwrap();
+    let write = || {
+        #[cfg(debug_assertions)]
+        crate::storage::pretend()?;
+        let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+        std::io::Write::write_all(&mut temp, raw)?;
+        crate::io_counts::written(raw.len());
+        replace(temp, path)?;
+        sync_directory(dir)
+    };
+    // What an agent did is lost if it is not written down, and room can come back at any
+    // moment. So a shift and a loop wait for it with all that they have in hand.
+    loop {
+        match write() {
+            Err(error)
+                if no_room(&error) && OWN.get().is_some_and(|state| waits(state, &error)) => {}
+            said => return said,
+        }
+    }
+}
+
+/// Whether this went wrong because a disk is full.
+pub(crate) fn no_room(error: &anyhow::Error) -> bool {
+    use std::io::ErrorKind::{QuotaExceeded, StorageFull};
+    let of = |error: &(dyn std::error::Error + 'static)| {
+        let error = error.downcast_ref::<std::io::Error>().map(|e| e.kind());
+        error.is_some_and(|kind| [StorageFull, QuotaExceeded].contains(&kind))
+    };
+    error.chain().any(of)
 }
 
 /// Put a finished file in the place of an older one.
@@ -656,6 +683,21 @@ impl Ledger {
             .max(claim)
     }
 
+    /// When its limits let this worker take a call again. None if they do now, or if only
+    /// something else than a clock can tell.
+    pub(crate) fn back_at(&self, pool: &Pool, key: &str, at: u64) -> Option<u64> {
+        let r = pool.resources.get(key)?;
+        let rest = crate::rests::until(self, key, at).map(|rest| rest.until);
+        let mut back = self.paused_until(&r.group, at).max(rest);
+        for id in self.usage.windows(pool, key).ok()? {
+            let (left, end) = self.usage.left_and_end(pool, id, at);
+            if left < u64::from(r.units) {
+                back = back.max(Some(end?));
+            }
+        }
+        back
+    }
+
     /// The model of this worker has reached a limit of its own.
     pub fn pause_worker(&mut self, key: &str, named: Option<u64>, at: u64) {
         let named = named.filter(|end| (at + 1..at + LONGEST_LIMIT).contains(end));
@@ -1115,12 +1157,16 @@ fn keep(all: &Value, known: &Value, new: &mut Value) -> bool {
     found
 }
 
-/// Until when this process waits for a ledger that it cannot read.
+/// Until when this process waits for a ledger that it cannot read, or for room on a disk.
 static PATIENT: AtomicU64 = AtomicU64::new(0);
+/// The state of the shift or the loop that this process is.
+static OWN: OnceLock<PathBuf> = OnceLock::new();
 
-/// A shift goes on with what it has until then. One file that another version wrote
-/// would otherwise end it, with all the calls that it waits for.
-pub(crate) fn patient(seconds: u64) {
+/// A shift goes on with what it has until then. One file that another version wrote, or a
+/// disk that is full for a moment, would otherwise end it, with all the calls that it waits
+/// for.
+pub(crate) fn patient(state: &Path, seconds: u64) {
+    let _ = OWN.set(state.to_owned());
     PATIENT.fetch_max(now().saturating_add(seconds), Ordering::AcqRel);
 }
 
@@ -1135,7 +1181,10 @@ fn waits(state: &Path, err: &anyhow::Error) -> bool {
     }
     // Every thread comes here every few seconds.
     if SAID.fetch_max(now() + 60, Ordering::AcqRel) < now() {
-        eprintln!("spool: {err:#}. Everything waits here until that works again");
+        // Its log can be on the same disk, and a program that cannot print would end.
+        use std::io::Write;
+        let said = format!("spool: {err:#}. Everything waits here until that works again");
+        let _ = writeln!(std::io::stderr(), "{said}");
     }
     std::thread::sleep(Duration::from_secs(2));
     true
@@ -1335,8 +1384,9 @@ impl Record {
         open.then_some(last)
     }
 
-    /// The units of the calls that a provider refused because a limit was used up.
-    /// Nobody worked on them.
+    /// The units of the calls that a provider refused at once because a limit was used up.
+    /// Nobody worked on them. An agent that came to the limit in the middle of its work used
+    /// that much of the plan, and each further try from the start would do so again.
     pub(crate) fn refused(&self) -> u64 {
         let (mut call, mut units) = (None, 0);
         for e in &self.events {
@@ -1344,8 +1394,9 @@ impl Record {
             match e["event"].as_str() {
                 Some("dispatch") => call = Some(&detail["worker_units"]),
                 Some(event)
-                    if event == "quota_paused"
-                        || event == "worker_stopped" && detail["stage"] == "signed_out" =>
+                    if detail["used"].is_null()
+                        && (event == "quota_paused"
+                            || event == "worker_stopped" && detail["stage"] == "signed_out") =>
                 {
                     let each = call.zip(detail["worker"].as_str());
                     units += each.and_then(|(each, id)| each[id].as_u64()).unwrap_or(0);
@@ -1473,16 +1524,26 @@ impl Record {
         })
     }
 
+    /// Whom it waits for since it last stopped, and until when at the latest.
+    pub(crate) fn waits_for(&self) -> Option<&Value> {
+        let last = self.events.iter().rfind(|e| e["event"] != "pool_changed")?;
+        let detail = (last["event"] == "paused").then_some(&last["detail"])?;
+        detail["waiting_for"].is_array().then_some(detail)
+    }
+
+    /// Each time that it was held because calls broke off, the latest first.
+    pub(crate) fn holds(&self) -> impl Iterator<Item = &Value> {
+        let events = self.events.iter().rev();
+        events.filter(|e| e["event"] == "held" && e["detail"]["reason"] == "lost_calls")
+    }
+
     /// When such a run is tried again if no agent answers before. Without that, one that
     /// nobody else could answer for would wait for good. Each wait is longer.
     pub(crate) fn again_at(&self) -> Option<u64> {
-        let mut held = self
-            .events
-            .iter()
-            .rev()
-            .filter(|e| e["event"] == "held" && e["detail"]["reason"] == "lost_calls");
+        let mut held = self.holds();
         let last = held.next().filter(|_| self.status == "held")?;
-        Some(last["at"].as_u64()? + crate::rests::pause(held.count()))
+        let waited = last["detail"]["waited"].as_u64().unwrap_or(0);
+        Some((last["at"].as_u64()? + crate::rests::pause(held.count())).saturating_sub(waited))
     }
 
     /// What became of it, given whether a Spool works on it.

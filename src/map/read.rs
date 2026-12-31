@@ -669,7 +669,10 @@ impl<'a> World<'a> {
         }
         let mut all = Map::<[Sum; 4]>::new();
         for (e, state) in &jobs {
-            let ended = matches!(state.as_str(), "verified" | "already_passing" | "failed");
+            let ended = matches!(
+                state.as_str(),
+                "verified" | "already_passing" | "failed" | "unanswered"
+            );
             let age = self.at.saturating_sub(e.updated_at);
             // One that was given up brought nothing and still took what it took.
             if !e.status.finished() || age >= 7 * DAY {

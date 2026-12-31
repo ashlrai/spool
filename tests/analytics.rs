@@ -425,6 +425,25 @@ fn an_uncertain_call_keeps_its_joined_wait_in_latency() {
 }
 
 #[test]
+fn a_model_that_only_its_call_names_counts_with_and_without_the_size_of_its_context() {
+    let p = Fleet::new();
+    for (id, model) in [
+        ("long", "claude-opus-5-6[1m]"),
+        ("usual", "claude-opus-5-6"),
+    ] {
+        let mut run = one(id, &p.current, p.now);
+        let events = run["events"].as_array_mut().unwrap();
+        let reply = events.iter_mut().find(|e| e["event"] == "reply").unwrap();
+        reply["detail"]["model"] = json!(model);
+        p.save(id, &run);
+    }
+    let r = p.analytics(&[]);
+    assert_eq!(r["coverage"]["unmodeled_calls"], 0);
+    assert_eq!(r["models"]["claude-opus-5-6"]["calls"], 2, "{r}");
+    assert_eq!(r["models"].as_object().unwrap().len(), 1);
+}
+
+#[test]
 fn separates_the_leaders_receipts_from_user_work() {
     let p = Fleet::new();
     let lead = p.save("team", &one("team", &p.current, p.now));
@@ -2183,6 +2202,18 @@ fn a_report_while_a_factory_works_does_not_write_all_that_it_knows_again() {
 
 #[test]
 fn a_look_at_one_day_keeps_what_a_look_at_a_month_found() {
+    // A day is a day of the calendar in UTC. What is saved here as of today must still be of
+    // today at the last look, so this does not begin just before midnight, or just after it.
+    let clock = || {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            % DAY
+    };
+    while !(10..DAY - 120).contains(&clock()) {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
     let p = Fleet::new();
     for i in 0..300 {
         aged(&p, &format!("old{i:04}"), 5 + i % 20);

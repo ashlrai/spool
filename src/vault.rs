@@ -740,12 +740,12 @@ pub(crate) fn hidden(what: &str) -> Result<String> {
         terminal::hide();
         eprint!("Paste the {what}, then press Return: ");
         let read = terminal::line();
-        let more = terminal::more();
+        let more = terminal::more(matches!(read, Ok((_, true))));
         terminal::show();
         eprintln!();
-        let (line, after) = read?;
+        let (line, _) = read?;
         ensure!(
-            !more && !after,
+            !more,
             "that was more than one line, so nothing was kept. Put it in a file and add < FILE to the command"
         );
         secret = line;

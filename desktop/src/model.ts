@@ -1,7 +1,7 @@
 import agents from '../../adapters/agents.json' with { type:'json' }
 import names from './labels.json' with { type:'json' }
 import { waits } from './changed'
-import type { ExecutionTarget, Job, Page, Reading, Snapshot, Uses, Worker } from './types'
+import type { ExecutionTarget, Job, Page, Reading, Snapshot, Uses, Work, Worker } from './types'
 
 // The item in the menu bar reads the same files, so both use the same names.
 /** What the agents of the table are called. Those with workers of our own are in labels.json. */
@@ -62,6 +62,28 @@ export function ownName(id:string){
 }
 /** An agent is called by its model, in full, as soon as that is known. */
 export const workerName=(id:string)=>usesOf(id)?.title??ownName(id)
+/** The model that did a call or a job, which can be another one than its agent has now. An open call that
+ * names none follows its agent. One that is over and names none is from before Spool wrote that down. Then
+ * only the family is told, since nobody knows how hard it thought. */
+export function modelOf(id:string,{uses,end}:Work):{name:string;mark?:string|null;model?:string|null;now?:boolean}|undefined{
+  const now=usesOf(id),said:Pick<Uses,'words'|'mark'|'model'>|null|undefined=typeof uses==='string'?{words:uses}:uses
+  if(said?.words&&said.words!==now?.words)return {name:plain(said.words),mark:said.mark,model:said.model&&plain(said.model)}
+  if(!now||!now.title&&!now.exact)return
+  return said?.words||end===null?{name:now.title??now.words,mark:now.mark,model:now.model,now:true}:{name:now.name,mark:now.mark}
+}
+/** Who did a call or a job, by the model that did it. */
+export const workName=(id:string,work:Work)=>modelOf(id,work)?.name??ownName(id)
+/** What an agent of a job does right now, or else what its writer answered with last. A session picks its model where it runs. */
+export function workOf(j:Job,id:string):Work{
+  if(j.away)return {}
+  const uses=j.calling?.uses
+  return j.calling?.workers.includes(id)?{uses:uses&&Object.hasOwn(uses,id)?uses[id]:undefined,end:null}:{uses:j.writer===id?j.uses:undefined}
+}
+/** What several names have in common from their start: "Gemini 4 Neon" of its high and its low. */
+export function shared(names:string[]){
+  const [first,...rest]=names.map(name=>name.split(' ')),end=first.findIndex((word,i)=>rest.some(words=>words[i]!==word))
+  return (end<0?first:first.slice(0,end)).join(' ')
+}
 /** A sentence from Spool, with each agent called by the name the app shows. */
 export function named(text:string,s:Snapshot){
   return text.replace(/[\w-]+/g,id=>Object.hasOwn(s.workers,id)||Object.hasOwn(s.actions,id)?workerName(id):id)
@@ -77,6 +99,8 @@ const plainName=(id:string)=>id.startsWith('find-')?'Repair '+id.slice(5,13):id.
 const ownJob=/^(improve|judge)-(?:main-)?(.+?)-(\d+(?:-r\d+)?)$/
 /** What a person calls a job. The number that tells it from the last one of its kind stands beside that. */
 export function jobName(id:string){const own=ownJob.exec(id);return own?pretty(own[1]+' '+own[2]):plainName(id)}
+/** What the loop asks a second agent about a change is a job too, and changes nothing. */
+export const isVerdict=({id}:Job)=>ownJob.exec(id)?.[1]==='judge'
 export const jobNumber=(id:string)=>ownJob.exec(id)?.[3]??''
 /** Both, where a line of text is all there is. */
 export const jobTitle=(id:string)=>(jobName(id)+' '+jobNumber(id)).trim()
@@ -120,6 +144,11 @@ export function clock(){
   return (at:number)=>format(at*1000)
 }
 export const time=(at:number)=>clock()(at)
+/** The same for what can be of another day. */
+export const when=(at:number,now:number)=>{
+  const day=(s:number)=>new Date(s*1000).toDateString()
+  return (day(at)===day(now)?'':new Date(at*1000).toLocaleDateString([],{day:'numeric',month:'short'})+', ')+time(at)
+}
 export function until(at:number|null,now:number){return at==null?'—':at<=now?'Due':duration(at-now)}
 export function readingValid(r:Reading,now:number){
   return !r.error&&!r.expired&&[r.valid_until,r.reset_at,r.expires_at].every(t=>t==null || t>now)
@@ -239,11 +268,12 @@ export function jobSays(s:Snapshot,j:Job){
   if(j.away)return j.away.status
   if(j.cancels)return 'It is cancelled once its agent has ended.'
   if(outdated(s,j))return 'It was approved for the pool as it was, so nobody takes it.'+(j.pending?'':' Cancel it, and approve it again if you still want it.')
+  if(j.status==='paused'&&j.reason==='disk_full')return 'The disk was full when its check failed. Its answer is kept, and is checked again once there is room.'
   const {paused,hold}=s.queue,on=running(s)
   const again=paused?'It goes on when you allow new work.':on?'It goes on by itself.':'It goes on when you run the queue.'
   switch(j.status){
     case 'queued':return paused?'It starts when you allow new work.':hold&&hold.until>s.as_of?'It starts after the update, in '+until(hold.until,s.as_of)+' at the latest.':!on?'It starts when you run the queue.':assignmentWhy(s,j)||'It waits for its turn.'
-    case 'paused':return (j.reason==='checkpoint_requested'?'You stopped the queue. ':'No account has room for it now. ')+again
+    case 'paused':return j.reason==='requires_original_mode'?'It began with other permissions and goes on only with those. Your inbox on Home says with which, or cancel it.':(j.reason==='checkpoint_requested'?'You stopped the queue. ':j.reason==='signed_out'?'An agent that could go on with it is signed out. ':'No account has room for it now. ')+again
     case 'blocked':return j.reason==='disk_full'?'The computers that could take it have no space left. It goes on once there is room.'
       :j.reason==='no_agent_allowed'?'Nobody who is on may do it. Home says what would help.'
       :j.reason==='signed_out'?'An agent that could take it is signed out. Sign in to it again under Connections.'
@@ -253,6 +283,7 @@ export function jobSays(s:Snapshot,j:Job){
     case 'held':return j.reason==='asked'?'Its agent asked you something. Answer on Home, and it goes on.'
       :j.reason==='input_changed'?(j.why||'A file it names changed after it was added.')+' Put it back and try again, or cancel this job and add it anew.'
       :j.reason==='lost_calls'?'The calls to its agents broke off. It goes on when an agent answers again'+(on&&!paused&&(j.until??0)>s.as_of?', or in '+until(j.until!,s.as_of)+'.':'.')
+      :j.reason==='checkpoint_mismatch'?'What was saved of its work does not fit together any more. Try it again, or cancel it and add it anew.'
       :'The check itself broke. Repair it, then try again.'
     case 'uncertain':return 'An agent call broke off'+(j.pending?', and the agent may still work. ':'. ')+(j.pending&&!j.until?'':
       on&&!paused&&(j.until??0)>s.as_of?'It goes on by itself in '+until(j.until!,s.as_of)+' at the latest.':again)
@@ -270,8 +301,9 @@ export function jobSays(s:Snapshot,j:Job){
 export type Wait={says:string;worker?:string;first?:{seconds:number;text:string};jobs:Job[];route?:boolean;sizes?:InputSize[]}
 function waitsFor(s:Snapshot,j:Job):Omit<Wait,'jobs'>{
   if(j.cancels)return {says:'for cancellation'}
+  if(j.status==='paused'&&j.reason==='disk_full')return {says:'for space on a computer'}
   switch(j.status){
-    case 'paused':return {says:j.reason==='checkpoint_requested'?'since you stopped the queue':'for room on an account'}
+    case 'paused':return {says:j.reason==='checkpoint_requested'?'since you stopped the queue':j.reason==='requires_original_mode'?'for the permissions they began with':j.reason==='signed_out'?'for you to sign in':'for room on an account'}
     case 'blocked':{
       if(j.reason==='no_eligible_route'){
         if(j.pool_sha256!==s.pool_sha256)return {says:'for a route check in this pool',route:true}

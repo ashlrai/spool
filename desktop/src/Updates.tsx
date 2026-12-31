@@ -439,9 +439,10 @@ function Board({app}:Props){
     ?{...local,computers:[...local.computers.filter(c=>c.id==='local'),...report.spool.computers.filter(c=>c.id!=='local')]}
     :report?.spool??local
   const running=busy==='run'||!!report?.maintaining
-  // Local status polls every 20 seconds. As with the queue, age the reading on screen.
+  // Local status polls every 20 seconds. As with the queue, age the reading on screen. A check or a
+  // pass of this page takes longer than that, and nothing is read meanwhile.
   const problem=mismatch?'The factory changed. Reload its status before continuing.':error||
-    (report&&Math.floor(Date.now()/1000)-report.as_of>=30?'The last maintenance reading is out of date.':'')
+    ((!busy||busy==='status')&&report&&Math.floor(Date.now()/1000)-report.as_of>=30?'The last maintenance reading is out of date.':'')
   const locked=!!busy||running||app.pendingOp
   return <div className="view updatesView">
     {spool?<Itself app={app} spool={spool} showComputers={!report||mismatch}><button className="btn" disabled={locked||mismatch} onClick={()=>void load('check')}>

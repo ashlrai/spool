@@ -638,6 +638,26 @@ fn a_failure_that_was_noted_for_tomorrow_closes_nothing_today() {
 }
 
 #[test]
+fn a_reading_with_a_number_in_another_form_names_it() {
+    let f = Fixture::new();
+    f.usage(); // Writes pool.json.
+    for (field, value, why) in [
+        ("remaining_bps", json!(50.5), "remaining_bps must be"),
+        ("remaining_bps", json!("PRIVATE_"), "remaining_bps must be"),
+        ("remaining_bps", json!(70_000), "remaining_bps must be"),
+        ("reset_at", json!("PRIVATE_"), "reset_at and observed_at"),
+    ] {
+        let mut sample = f.sample.clone();
+        sample["windows"]["day"][field] = value;
+        fs::write(f.dir.path().join("sample"), sample.to_string()).unwrap();
+        let said = f.cli(&["usage", "--refresh"], "", 1);
+        let said = said["failed"]["provider"].as_str().unwrap();
+        assert!(said.starts_with("invalid observation: "), "{said}");
+        assert!(said.contains(why), "{said}");
+    }
+}
+
+#[test]
 fn a_call_that_began_after_a_reading_does_not_close_its_account() {
     let mut f = Fixture::new();
     f.sample["observed_at"] = json!(now() - 5);
