@@ -2163,7 +2163,8 @@ def main():
         # OS diagnostics, provider URLs and malformed public input stay local.
         reason = "invalid_or_unavailable"
     if app:
-        return app.result("error", reason=reason)
+        row = app.state["staged"] if reason == "source_mode_mismatch" else None
+        return app.result("error", row, reason=reason)
     return {"version":1,"status":stopped,"reason":reason}
 
 

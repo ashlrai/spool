@@ -866,6 +866,23 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(result["local_sha256"], updater.digest(Path(result["path"])))
         return result
 
+    def test_install_reports_the_staged_source_mode_on_mismatch(self):
+        staged = self.local_build("v1.0.0")
+        args = ["install.py", "install", "--kind", self.kind, "--current", "0.9.0", "--tag", self.tag]
+        updater.fetch.reset_mock()
+        with patch.object(sys, "argv", args), patch.object(Path, "home", return_value=self.home), \
+             patch.object(updater, "host", return_value=self.target):
+            reply = updater.main()
+            self.assertEqual((reply["status"], reply["reason"], reply["tag"], reply["source"]),
+                             ("error", "source_mode_mismatch", self.tag, True))
+            self.assertFalse(reply["verified"])
+            self.assertFalse(self.app().destination.exists())
+            args.append("--source")
+            installed = updater.main()
+        self.assertEqual(installed["status"], "installed")
+        self.assertEqual(installed["local_sha256"], staged["local_sha256"])
+        updater.fetch.assert_not_called()
+
     def test_local_source_is_explicit_and_rollback_binds_the_prior_product(self):
         first = self.local_build("v1.0.0")
         self.assertFalse(self.app().destination.exists())
