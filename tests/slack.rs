@@ -797,6 +797,31 @@ sys.exit(code)
         assert_eq!(f.attempts(), 1);
     }
 
+    /// It said "Nobody could confirm it." after a check that had found nothing.
+    #[test]
+    fn the_check_and_the_post_name_the_sign_that_does_not_go_to_slack() {
+        let f = Fixture::simulated();
+        let send = |id: &str, text: &str| {
+            let args = format!("team send --from operator --to room --id {id}");
+            f.write(&args, json!({"text":text}));
+            f.get(&format!("bus preview --id {id}"))
+        };
+        assert_eq!(send("lines", "One\r\nTwo")["text"], "One\nTwo");
+        let digest = send("space", "Is it done\u{a0}?")["expect"].clone();
+        let mut held = hold("hidden_sign");
+        held["sign"] = json!("U+00A0 NO-BREAK SPACE");
+        assert_eq!(f.call_for("space", "check", "ok", 1), held);
+        let post = f.post().replace(&f.digest, digest.as_str().unwrap());
+        assert_eq!(f.call_for("space", &post, "ok", 1), held);
+        assert!(!f.root.path().join("runtime/methods").exists());
+        f.unclaimed();
+        for sign in [json!("U+00a0 PRIVATE"), json!("PRIVATE"), Value::Null] {
+            let said = json!({"state":"hidden_sign","sign":sign});
+            let mode = format!("held:{said}");
+            assert_eq!(f.call("check", &mode, 1), hold("unavailable"));
+        }
+    }
+
     /// It said "Wait a minute", and after that it was never sent.
     #[test]
     fn a_post_that_slack_refused_can_go_out_later_and_one_without_an_answer_cannot() {

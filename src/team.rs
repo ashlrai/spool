@@ -462,7 +462,8 @@ pub fn run(pool: &Pool, state: &Path, opts: Options, path: &Path) -> Result<Valu
             id,
             reply_to,
         } => {
-            let text = message()?;
+            // Windows ends a line with two signs, and no service has a use for the first.
+            let text = message()?.replace("\r\n", "\n");
             edit(pool, state, None, |team| {
                 let asks = from == OPERATOR;
                 let new = team.send(id.clone(), from, to, reply_to, text, now())?;

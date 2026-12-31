@@ -16,6 +16,7 @@ import re
 import subprocess
 import sys
 import time
+import unicodedata
 from urllib.parse import urlencode
 
 
@@ -342,15 +343,24 @@ def proof(packet, row, reply=False, senders=None):
     return item
 
 
+def outgoing(packet):
+    """The text as Slack gets it. A person hears here what keeps it from going out."""
+    text = packet.get("text")
+    check(isinstance(text, str) and text.strip())
+    for sign in text:
+        if not sign.isprintable() and sign not in "\n\t":
+            name = f"U+{ord(sign):04X} {unicodedata.name(sign, '')}"
+            raise Hold("hidden_sign", sign=name.strip())
+    check(len(text.encode("utf8")) <= LONGEST)
+    text = html.escape(text, quote=False)
+    check(len(text) <= 4000, "message_too_long")
+    return text
+
+
 def publish(local, token, msg, digest, sender):
     preview = local.call("preview", msg)
     check(preview["expect"] == digest, "preview_changed")
-    text = preview.get("text")
-    check(isinstance(text, str) and text.strip()
-          and all(sign.isprintable() or sign in "\n\t" for sign in text)
-          and len(text.encode("utf8")) <= 4096)
-    text = html.escape(text, quote=False)
-    check(len(text) <= 4000, "message_too_long")
+    text = outgoing(preview)
     thread = preview.get("thread")
     check(thread is None or isinstance(thread, str) and re.fullmatch(STAMP, thread))
     check(isinstance(sender, str) and re.fullmatch(r"[UW][A-Z0-9]{7,23}", sender), "different_sender")
@@ -510,6 +520,8 @@ def main():
         token = os.getenv("SPOOL_SLACK_TOKEN")
         if args.action == "check":
             packet = local.call("pending" if args.pending else "preview", args.id)
+            if not args.pending:
+                outgoing(packet)
             labels = {} if args.labels else None
             user = (pending_sender(packet, token, labels) if args.pending else
                     connected(token, packet["workspace"], packet["target"], labels, writing=True))

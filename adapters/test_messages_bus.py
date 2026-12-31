@@ -18,6 +18,8 @@ import messages_bus as bus
 BIN = Path(os.getenv("SPOOL_BIN", "target/debug/spool")).absolute()
 ROUTE = dict(transport="imessage", workspace="local", target="instinct")
 BODY = "PRIVATE_HANDOFF\n\t$HOME 👋 «résumé»\r\n"
+# The line ends of Windows become plain ones when a message is written.
+SENT = BODY.replace("\r\n", "\n")
 REAL_RUN = subprocess.run
 
 
@@ -997,7 +999,7 @@ class BridgeTests(unittest.TestCase):
     def test_preview_is_private_and_submit_pipes_only_exact_body_once(self):
         preview = self.invoke([*self.prefix, "preview"])
         self.assertEqual(preview["expect"], self.digest)
-        self.assertEqual(preview["text"], BODY)
+        self.assertEqual(preview["text"], SENT)
         self.assertEqual(preview["shortcut"], "Spool iMessage - instinct")
         self.assertEqual(self.spool("bus status")["deliveries"], [])
         self.assertEqual(self.calls, [])
@@ -1008,8 +1010,8 @@ class BridgeTests(unittest.TestCase):
         argv, opts, pending = self.calls[0]
         self.assertEqual(argv, ["/usr/bin/shortcuts", "run", "Spool iMessage - instinct"])
         self.assertEqual(pending["expect"], self.digest)
-        self.assertEqual(pending["text"], BODY)
-        self.assertEqual(opts["input"], BODY.encode("utf-8"))
+        self.assertEqual(pending["text"], SENT)
+        self.assertEqual(opts["input"], SENT.encode("utf-8"))
         self.assertEqual(opts["env"], {"PATH": "/usr/bin:/bin"})
         self.assertEqual(opts["cwd"], "/")
         self.assertFalse(opts.get("shell"))

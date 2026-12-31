@@ -406,7 +406,7 @@ class SlackTests(unittest.TestCase):
                 patch.object(bus.http.client, "HTTPSConnection") as http, \
                 patch.object(sys, "argv", argv), \
                 patch.object(sys, "stdout", stdout):
-            factory.return_value.call.return_value = dict(ROUTE)
+            factory.return_value.call.return_value = dict(ROUTE, text=BODY)
             response = http.return_value.getresponse.return_value
             response.status = 429
             response.getheader.return_value = "17"
@@ -656,12 +656,14 @@ class SlackTests(unittest.TestCase):
 
     def test_unreceiptable_post_text_holds_before_claiming_or_calling_slack(self):
         cases = [
-            ("empty", ""), ("blank", "   "), ("control", "answer\x1b[2J"),
-            ("oversize", "π" * 2049), ("surrogate", "answer" + chr(0xD800)),
-            ("non_string", None),
+            ("empty", "", None), ("blank", "   ", None), ("control", "answer\x1b[2J", "U+001B"),
+            ("oversize", "π" * 2049, None), ("surrogate", "answer" + chr(0xD800), "U+D800"),
+            ("non_string", None, None), ("space", "Is it done\xa0?", "U+00A0 NO-BREAK SPACE"),
+            ("family", "\U0001f469\u200d\U0001f4bb", "U+200D ZERO WIDTH JOINER"),
+            ("old line end", "one\rtwo", "U+000D"),
         ]
         base = dict(ROUTE, pool_sha256="0" * 64, id="issue", expect="2" * 64)
-        for name, text in cases:
+        for name, text, sign in cases:
             packet = dict(base, text=text)
             calls = []
 
@@ -673,8 +675,10 @@ class SlackTests(unittest.TestCase):
             with self.subTest(text=name):
                 with patch.object(bus, "connected", return_value=(USER, 1700000000)) as connected:
                     with patch.object(bus, "api") as api:
-                        with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+                        with self.assertRaisesRegex(bus.Hold, "hidden_sign" if sign else "invalid_receipt") as held:
                             bus.publish(local, TOKEN, "issue", packet["expect"], USER)
+                        # A person has to know which one it is.
+                        self.assertEqual(held.exception.details, {"sign": sign} if sign else {})
                         self.assertEqual(calls, ["preview"])
                         connected.assert_not_called()
                         api.assert_not_called()

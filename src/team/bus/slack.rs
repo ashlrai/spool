@@ -154,6 +154,9 @@ pub(crate) fn next(state: &str) -> &'static str {
         "clock_mismatch" => {
             "Set the clock of this computer. It differs from Slack's by over five seconds."
         }
+        "hidden_sign" => {
+            "This sign cannot be seen or changes how others look, so it does not go to Slack. Write the message again without it."
+        }
         "message_too_long" => "Slack takes at most 4,000 characters. Write a shorter message.",
         "pool_changed" => "The pool changed since. `spool pool` prints its new Pool sha256.",
         "preview_changed" => "This is not what you saw. Look at it again with `spool bus preview`.",
@@ -198,6 +201,7 @@ struct Hold {
     state: String,
     check_local_receipt: bool,
     id: Option<String>,
+    sign: Option<String>,
     // What the adapter knows besides. None of it goes any further, because the state has its
     // own words.
     #[serde(rename = "retry_after_seconds")]
@@ -268,8 +272,20 @@ fn accepted(
             }
             return Some(json!({"state":"reconcile_required","check_local_receipt":true,"id":id}));
         }
+        if err.state == "hidden_sign" {
+            // Its number and its name in Unicode, and nothing else that an adapter could say.
+            let sign = err.sign.filter(|s| {
+                let plain =
+                    |b: u8| b.is_ascii_uppercase() || b.is_ascii_digit() || b"+- ".contains(&b);
+                s.starts_with("U+") && s.len() <= 100 && s.bytes().all(plain)
+            })?;
+            let mut held = hold(&err.state);
+            held["sign"] = json!(sign);
+            return err.check_local_receipt.then_some(held);
+        }
         return (err.check_local_receipt
             && err.id.is_none()
+            && err.sign.is_none()
             && matches!(
                 err.state.as_str(),
                 "missing_oauth"

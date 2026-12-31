@@ -54,7 +54,8 @@ saw:
 spool bus --expect-pool POOL_SHA256 slack --id qa-1 post --sender SENDER --expect DIGEST
 ```
 
-A post has at most 4,000 characters, and the clock of this computer must be right to
+A post has at most 4,000 characters and no sign that hides, such as a no-break space or what
+joins two emoji. The check names the first one. The clock of this computer must be right to
 within five seconds. If Slack says no, for example to too many requests, the message is
 back in `awaiting_review`, and the same command sends it later.
 
