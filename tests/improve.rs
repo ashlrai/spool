@@ -2779,6 +2779,19 @@ fn nobody_is_blamed_for_what_fails_without_them_too() {
     );
 }
 
+#[test]
+fn somebody_who_tidies_the_repository_during_a_landing_ends_no_loop() {
+    // Its check stands for them, because no branch leads to the change while that runs.
+    let f = four_wait(
+        "import a, b, c, d, os, subprocess\n\
+         env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}\n\
+         tidy = ['git', '-C', 'ROOT/app', 'gc', '-q', '--prune=now']\n\
+         subprocess.run(tidy, env=env, check=True)",
+    );
+    assert_eq!(f.pass()["landed"], 4);
+    f.git(&["fsck", "--connectivity-only"]);
+}
+
 /// The four are on the branch when somebody commits to the project as well.
 fn four_meet(theirs: &str, whole: &str) -> Factory {
     let f = four_wait("import a, b, c, d");

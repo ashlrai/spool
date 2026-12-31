@@ -2459,6 +2459,9 @@ impl Round<'_> {
                 return Ok((tree.glance(&at, &patches, &tests)?, Trial::Passed));
             }
             let made = tree.stack(&at, &patches, true)?;
+            if let Some(last) = made.iter().flatten().next_back() {
+                tree.hold("tried", last)?;
+            }
             let trial = tree.trial(&at, &made)?;
             Ok(((made, BTreeMap::new()), trial))
         });
