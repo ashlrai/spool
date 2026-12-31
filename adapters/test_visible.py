@@ -256,6 +256,8 @@ if (capture(true) !== read) process.exit(1);
 if (capture(false) !== read) process.exit(2);
 if (capture(false, "opacity(0)") !== "[]") process.exit(3);
 if (capture(true, "opacity(0.5)") !== read) process.exit(4);
+if (capture(false, "opacity(0.0)") !== "[]") process.exit(5);
+if (capture(false, "opacity(0.00%)") !== "[]") process.exit(6);
 """
         self.node(harness, body)
 
