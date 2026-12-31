@@ -393,27 +393,25 @@ def newest(report, name):
 
 def permit(uid, preview=None):
     """The model that may be used now, and how this version of the CLI is started."""
+    hint = "; run python3 -I -S devin_inventory.py to see available models"
     alias = False
     if preview is None:
         alias = not SWE.fullmatch(uid)
         require(
             not alias or SWE_FAMILY.fullmatch(uid),
-            "Devin included mode requires an SWE model or family such as swe-high; "
-            "run python3 -I -S devin_inventory.py to see available models",
+            "Devin included mode requires an SWE model or family such as swe-high" + hint,
         )
     else:
         require(
             uid == preview and preview_uid(uid),
-            "Devin preview mode requires an exact non-SWE model matching the preview option; "
-            "run python3 -I -S devin_inventory.py to see available models",
+            "Devin preview mode requires an exact non-SWE model matching the preview option" + hint,
         )
     report, modern = inventory(included_only=True)
     if alias:
         uid = newest(report, uid)
     require(
         eligible(report, uid, preview),
-        "Devin does not list this model as free on this account; "
-        "run python3 -I -S devin_inventory.py to see available models",
+        "Devin does not list this model as free on this account" + hint,
     )
     return uid, modern
 
