@@ -40,12 +40,12 @@ func subrole(_ n: Node) -> String { subroleReads += 1; return n.semantic }
 var frameReads = 0
 func frame(_ n: Node) -> CGRect { frameReads += 1; return n.rect }
 var childCopies = 0
-func children(_ n: Node, limit: Int = 512, max: Int = 512) throws -> [Node] {
+func children(_ n: Node, limit: Int = 512, max: Int = 512, start: Int = 0) throws -> [Node] {
     precondition(n.semantic != "AXLandmarkMain" && n.kind != "AXTextArea")
     guard n.canList, (0...max).contains(n.items.count) else { throw Unavailable.budget }
-    let copied = min(n.items.count, limit)
+    let copied = start >= n.items.count ? 0 : min(n.items.count - start, limit)
     childCopies += copied
-    return Array(n.items.prefix(copied))
+    return Array(n.items.dropFirst(start).prefix(copied))
 }
 func marker(_ n: Node, _ name: String) -> Bool { n.selector == name }
 func caption(_ n: Node) -> String? { precondition(n.canRead); return n.text }
@@ -89,7 +89,9 @@ for pinned in [false, true] {
     var result = Roster()
     textRoleReads = 0
     frameReads = 0
+    childCopies = 0
     try! walker.row(crowded, pinned: pinned, result: &result)
+    precondition(childCopies == 3)
     precondition(textRoleReads == (pinned ? 2 : 3) && frameReads == 1)
     precondition(result.incomplete && !result.clipped && result.counts.isEmpty)
 }

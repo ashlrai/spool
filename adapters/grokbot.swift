@@ -18,15 +18,15 @@ func attr(_ node: Node, _ key: String) -> CFTypeRef? {
     return value
 }
 
-func children(_ node: Node, limit: Int = 512, max: Int = 512) throws -> [Node] {
+func children(_ node: Node, limit: Int = 512, max: Int = 512, start: Int = 0) throws -> [Node] {
     var count: CFIndex = 0
     let status = AXUIElementGetAttributeValueCount(node, kAXChildrenAttribute as CFString, &count)
     if status == .noValue || status == .attributeUnsupported { return [] }
     guard status == .success, (0...max).contains(count) else { throw Unavailable.budget }
-    let copied = min(count, limit)
+    let copied = start >= count ? 0 : min(count - start, limit)
     if copied == 0 { return [] }
     var values: CFArray?
-    guard AXUIElementCopyAttributeValues(node, kAXChildrenAttribute as CFString, 0, copied,
+    guard AXUIElementCopyAttributeValues(node, kAXChildrenAttribute as CFString, start, copied,
                                        &values) == .success,
           let items = values as? [Node], items.count == copied else { throw Unavailable.layout }
     return items
@@ -160,15 +160,24 @@ struct Reader {
         // Chromium can report an offscreen item as visible with a 1×1 frame.
         guard box.width >= 40, box.height >= (pinned ? 70 : 42) else { result.clipped = true; return }
         // A row has only a few children. Do not spend the budget on a flood.
-        guard let parts = try? children(item, max: 32) else { result.incomplete = true; return }
+        guard var parts = try? children(item, limit: 3, max: 32) else { result.incomplete = true; return }
         let expected = pinned ? 1 : 2
         var labels = [Node]()
+        var start = 0
         // Each role read calls the app. One extra label rules out the row.
-        for part in parts {
-            try check()
-            guard role(part) == "AXStaticText" else { continue }
-            labels.append(part)
-            if labels.count > expected { break }
+        while true {
+            for part in parts {
+                try check()
+                guard role(part) == "AXStaticText" else { continue }
+                labels.append(part)
+                if labels.count > expected { break }
+            }
+            guard start == 0, parts.count == 3, labels.count <= expected else { break }
+            start = 3
+            guard let rest = try? children(item, limit: 29, max: 32, start: 3) else {
+                result.incomplete = true; return
+            }
+            parts = rest
         }
         // A pinned tile has no conversation preview. Some tiles expose
         // their name as the prefix of the accessible button label.
