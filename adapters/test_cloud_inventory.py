@@ -917,6 +917,17 @@ class InventoryTests(unittest.TestCase):
                 cloud.write_report({})
         redirect.assert_called_once_with(3, 1)
 
+    def test_read_only_filesystem_says_how_to_retry_the_report(self):
+        stdout = Mock()
+        stdout.flush.side_effect = OSError(errno.EROFS, "Read-only file system")
+        stdout.fileno.return_value = 1
+        with patch.object(sys, "stdout", stdout), \
+                patch.object(os, "open", return_value=3), patch.object(os, "dup2") as redirect, \
+                patch.object(os, "close"):
+            with self.assertRaisesRegex(SystemExit, "read-only.*Redirect stdout.*run it again"):
+                cloud.write_report({})
+        redirect.assert_called_once_with(3, 1)
+
     def test_regular_file_output_error_is_not_reported_as_lost_connection(self):
         class Output:
             def write(self, text):

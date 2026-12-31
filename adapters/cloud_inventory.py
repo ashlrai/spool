@@ -476,6 +476,9 @@ def write_report(data):
         elif error.errno == errno.EFBIG:
             message = ("cloud inventory could not write its report because the file size limit "
                        "was reached. Raise the limit or redirect stdout to a new file and run it again.")
+        elif error.errno == errno.EROFS:
+            message = ("cloud inventory could not write its report because the file system is read-only. "
+                       "Redirect stdout to a writable disk and run it again.")
         elif isinstance(error, BlockingIOError):
             message = ("cloud inventory could not write its report because stdout would block. "
                        "Let the reader catch up or redirect stdout to a file and run it again.")
