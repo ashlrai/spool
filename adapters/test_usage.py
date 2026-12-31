@@ -1370,6 +1370,16 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         for period in ("5h", "weekly"):
             self.assertEqual(failed[period], {"state": "unknown"})
 
+    def test_agy_inventory_marks_disabled_errors_as_unknown(self):
+        data = agy()
+        groups = data["command"]["data"]["groups"]
+        groups[0]["buckets"][0].update(disabled=True, error=PRIVATE)
+        groups[1].update(disabled=True, error=PRIVATE)
+        first, second = self.inventory(data)
+        self.assertEqual(first["5h"], {"state": "unknown"})
+        self.assertEqual(second["5h"], {"state": "unknown"})
+        self.assertEqual(second["weekly"], {"state": "unknown"})
+
     def test_agy_inventory_allows_only_failed_groups_to_omit_buckets(self):
         data = agy()
         group = data["command"]["data"]["groups"][-1]
