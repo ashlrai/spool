@@ -45,6 +45,12 @@ pub(crate) struct Revision {
 }
 
 impl Revision {
+    /// Whether it is an answer to what an agent asked beside its change. That change can be
+    /// what the answer wants, so the same one again is no mistake.
+    pub(crate) fn answers(&self) -> bool {
+        self.text.starts_with(crate::inbox::ASKED)
+    }
+
     /// The earlier change with each control character or break inside a line
     /// written out. Otherwise the text after it has no mark of a diff and can
     /// pass for the operator's words, or carry raw escape codes into the next job.
@@ -80,11 +86,18 @@ impl Revision {
         } else {
             "It is too long to show here.".into()
         };
+        let wish = if self.answers() {
+            "Its agent asked something, and the operator has answered. \
+             Make the whole change again on the files you were given, the way the answer says. \
+             If it was that way already, make the same change."
+        } else {
+            "The operator sent it back. Make the whole change again on the files you were given. \
+             Do what this comment asks and keep the rest. \
+             The same change again is not accepted."
+        };
         format!(
             "\n\nAn earlier job reached this goal and its change passed the checks. {shown}\n\
-             The operator sent it back. Make the whole change again on the files you were given. \
-             Do what this comment asks and keep the rest. \
-             The same change again is not accepted.\n- {text}"
+             {wish}\n- {text}"
         )
     }
 }
@@ -179,6 +192,8 @@ impl Queue<'_> {
                      and `--repo OWNER/NAME` names another repository"
                 }
                 "no_threads" | "no_head" | "threads_not_json" => "there is no such pull request",
+                "too_long" => "it has more than 2,000 checks or threads",
+                "changed_meanwhile" => "it got a new commit just now, so ask again",
                 other => other,
             };
             bail!("pull request {number} cannot be read: {why}");
@@ -186,17 +201,20 @@ impl Queue<'_> {
         let draft = said["draft"].take();
         let draft = draft.as_str().unwrap_or_default();
         let count = |what: &str| said[what].as_array().map_or(0, Vec::len);
-        let [strangers, outside, long] = ["strangers", "outside", "left_over"].map(count);
+        let [strangers, outside, changed, long] =
+            ["strangers", "outside", "outdated", "left_over"].map(count);
         ensure!(
             !draft.is_empty(),
-            "pull request {number} asks for nothing that this job can do. No check failed, and no \
-             comment is open from the people of the project on a file of this job. Left out: \
-             {strangers} from others, {outside} on other files, {long} too long"
+            "pull request {number} asks for nothing that this job can do. No check failed, and the \
+             people of the project left no open comment on a file of this job and no words in a \
+             review that asks for changes. Left out: {strangers} from others, {outside} on other \
+             files, {changed} on lines that a later commit changed, {long} too long. What you still \
+             want of those, you can say in words of your own"
         );
         let mut asked = Asked {
             text: format!("{words}{gap}{draft}"),
             told: json!({"number":number, "commit":said["head"], "failed_checks":said["failed"],
-                "comments":count("kept"), "left_out":{"from_others":strangers, "on_other_files":outside, "too_long":long}}),
+                "comments":count("kept"), "left_out":{"from_others":strangers, "on_other_files":outside, "on_changed_lines":changed, "too_long":long}}),
         };
         if let Some(hints) = self
             .check_hints(job, number, &said, &snapshot.mission)
@@ -294,7 +312,14 @@ impl Queue<'_> {
     /// The operator's words from standard input, and after them the notes on lines.
     pub(super) fn said(&self, job: &str) -> Result<String> {
         // Beside its text a note has the name of a file and a few numbers.
-        let said: Said = notes::input(notes::MAX_BYTES * 32)?;
+        let mut said: Said = notes::input(notes::MAX_BYTES * 32)?;
+        // Only what the operator says. The lines of the change stand there as they are.
+        said.text = crate::words::heard(&said.text, self.state);
+        for text in said.notes.iter_mut().filter_map(|n| n.get_mut("text")) {
+            if let Some(words) = text.as_str() {
+                *text = json!(crate::words::heard(words, self.state));
+            }
+        }
         if said.notes.is_empty() {
             return Ok(said.text);
         }
@@ -339,7 +364,7 @@ impl Queue<'_> {
     pub(super) fn revise(&self, job: &str, id: String, text: &str, pool: &Pool) -> Result<Value> {
         validate_id(&id)?;
         ensure!(!discover::reserved(&id), "reserved discovery ID");
-        let text = notes::clean(&crate::words::heard(text, self.state))?;
+        let text = notes::clean(text)?;
         // A taken ID for a different job or comment never matches, so do not read the change for it.
         let taken = self.path(&id);
         if taken.join("receipt.json").exists() {
@@ -357,6 +382,11 @@ impl Queue<'_> {
             );
         }
         let entry = self.get(job)?;
+        if let Some(whole) = entry.piece_of() {
+            bail!(
+                "{job} is one piece of {whole}, and only the whole change can land. Send {whole} back"
+            );
+        }
         let row = serde_json::json!(entry);
         let first = row["revises"].as_str();
         let failed = entry.status == Status::Failed && first.is_none();

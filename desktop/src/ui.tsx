@@ -3,6 +3,7 @@ import { Brand, brandKey, workerMarks } from './brands'
 import { createContext, useContext, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { Check, ChevronRight, CircleDot, Command, LoaderCircle, Monitor, Network, Search, X, type LucideIcon, Activity, Boxes, ChartNoAxesCombined, House, ListTodo } from 'lucide-react'
+import { closed } from './changed'
 import { toolOf, why } from './inventory'
 import type { Place } from './layout'
 import { agentColor, calledOn, effortSays, jobName, jobNumber, jobState, meterName, ownName, plain, pretty, usesOf, workerName, workerState, workerTitle, worksWith } from './model'
@@ -12,7 +13,10 @@ import type { App } from './useSpool'
 export const placeIcons:Record<Place,LucideIcon>={home:House,live:Activity,work:ListTodo,resources:Boxes,insights:ChartNoAxesCombined}
 
 /** The key that does the same with the command key, for screen readers and for the tip. */
-export const shortcut=(key:string)=>(navigator.platform.includes('Mac')?'Meta+':'Control+')+key
+const mac=()=>navigator.platform.includes('Mac')
+/** Whether the key for commands is held. In a text on a Mac, Control moves the cursor and deletes. */
+export const commanded=(e:{metaKey:boolean;ctrlKey:boolean})=>mac()?e.metaKey&&!e.ctrlKey:e.ctrlKey||e.metaKey
+export const shortcut=(key:string)=>(mac()?'Meta+':'Control+')+key
 export function IconButton({text,keys,icon:Icon,run,active=false,busy=false,disabled=false}:{text:string;keys?:string;icon:LucideIcon;run:()=>void;active?:boolean;busy?:boolean;disabled?:boolean}){
   return <button type="button" className={'iconButton'+(active?' active':'')} aria-label={text} title={text} aria-keyshortcuts={keys&&shortcut(keys)} onClick={run} disabled={disabled||busy}>
     {busy?<LoaderCircle className="spin" size={17}/>:<Icon size={17}/>}
@@ -66,7 +70,7 @@ export function jobWorkerEvidence(job:Job){
   if(calling?.workers.length)return calling.workers.map(id=>({
     id,source:'Selected' as const,uses:calling.uses&&Object.hasOwn(calling.uses,id)?calling.uses[id]:undefined
   }))
-  const reported=job.pending===false&&!job.away&&['verified','failed','already_passing','abandoned','cancelled','unanswered'].includes(job.status)
+  const reported=job.pending===false&&!job.away&&[...closed,'abandoned'].includes(job.status)
   return job.writer?[{id:job.writer,source:'Reported' as const,uses:reported?job.uses:undefined}]:[]
 }
 /** A job's worker identity is not proof of the model that worker used. */

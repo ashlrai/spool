@@ -254,16 +254,40 @@ impl Names {
         Self::new(&names.into_iter().map(|n| (n, BTreeSet::new())).collect())
     }
 
-    /// Code between backticks stays as it is.
+    /// Code between backticks stays as it is, and so do the exact words in quotation marks.
     pub(crate) fn fix(&self, text: &str) -> String {
         let parts = text.split('`').enumerate().map(|(n, part)| {
             let lines = part.split('\n').map(|line| match n % 2 {
-                0 => self.line(line),
+                0 => self.unquoted(line),
                 _ => line.to_owned(),
             });
             lines.collect::<Vec<_>>().join("\n")
         });
         parts.collect::<Vec<_>>().join("`")
+    }
+
+    fn unquoted(&self, line: &str) -> String {
+        let open = line.char_indices().find_map(|(at, mark)| {
+            let ends: &[char] = match mark {
+                '"' => &['"'],
+                '“' => &['”'],
+                '„' => &['“', '”'],
+                '«' => &['»'],
+                '»' => &['«'],
+                _ => return None,
+            };
+            let rest = at + mark.len_utf8();
+            let end = line[rest..].find(ends)?;
+            let end = rest + end;
+            Some((at, end + line[end..].chars().next()?.len_utf8()))
+        });
+        match open {
+            Some((from, to)) => {
+                let (before, rest) = (self.line(&line[..from]), self.unquoted(&line[to..]));
+                format!("{before}{}{rest}", &line[from..to])
+            }
+            None => self.line(line),
+        }
     }
 
     fn line(&self, line: &str) -> String {
@@ -327,6 +351,12 @@ mod tests {
                 "(fix-auth, please!) Ask Ashlr.AI.",
             ),
             ("push it to git hub\nthen", "push it to GitHub\nthen"),
+            // The exact words of somebody stay as they are.
+            (
+                "ask ashley ai for \"fix auth\" in “git hub” and fix auth",
+                "ask Ashlr.AI for \"fix auth\" in “git hub” and fix-auth",
+            ),
+            ("a 3\" screen for fix auth", "a 3\" screen for fix-auth"),
         ] {
             assert_eq!(names.fix(said), meant);
             assert_eq!(names.fix(meant), meant);
@@ -338,6 +368,7 @@ mod tests {
             "fix, auth",
             // Code, paths, links and addresses.
             "run `fix auth` or ```\nfix auth\n``` or `git hub",
+            "„fix auth“ «fix auth» »fix auth«",
             "src/fix auth",
             "https://git hub",
             "me@git hub",

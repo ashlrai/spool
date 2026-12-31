@@ -432,6 +432,8 @@ pub(crate) fn by_reset(usage: &Value) -> Value {
         let turn = next.map(|(_, turn)| turn);
         if let Some((key, at)) = turn {
             row[key] = json!(at);
+        } else if limit["state"] == "ended" {
+            row["ended_at"] = limit["ends_at"].clone();
         }
         (turn.map_or(u64::MAX, |(_, at)| at), row)
     };
@@ -741,6 +743,11 @@ impl View<'_> {
             Some(_) => "old",
         };
         let left = left.filter(|_| matches!(state, "used_up" | "current" | "old" | "blocked"));
+        let dollars_left = dollars("left_micro_usd").map(|left| match state {
+            // What was left is lost. `spool credit --ended` says how much that was.
+            "ended" => 0.0,
+            _ => left,
+        });
         let why = said["blocked_by"].as_str().filter(|why| !why.is_empty());
         let why = why.map(|why| format!("What blocks it: {}.", plain(why)));
         let note = match error.as_deref().unwrap_or_default() {
@@ -771,7 +778,7 @@ impl View<'_> {
             "id":id,"name":title(groups, id, length(self.pool, id)),"state":state,"percent_left":left,
             "units_left":units,"units":counted.then(|| window.limit()),
             "resets_at":blocked.or(end.filter(|_| !credit)),"ends_at":end.filter(|_| credit && state != "used_up"),
-            "dollars_left":dollars("left_micro_usd"),"dollars":dollars("of_micro_usd"),
+            "dollars_left":dollars_left,"dollars":dollars("of_micro_usd"),
             "estimated":(said["counted"] == true).then_some(true),
             "monthly":(said["monthly"] == true).then_some(true),
             "next_dollars":dollars("next_micro_usd"),

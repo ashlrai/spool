@@ -12,8 +12,10 @@ export const stood=load?.type==='reload'?null:told.spoolStood
 const before=new Map(Object.entries(stood?.kept??{}))
 /** It was another factory that the page showed. */
 export const forget=()=>before.clear()
+/** What somebody has written and not sent, by the file of its factory. */
+const drafts=(before.get('drafts')??{}) as Record<string,Record<string,string>>
 /** What the page would have to find again if it ended now. */
-export const lasting:Record<string,unknown>={}
+export const lasting:Record<string,unknown>={drafts}
 
 /** Like useState, but the value is still there after Spool restarted for an update.
  * It goes through a file, so never use it for a secret. */
@@ -24,18 +26,30 @@ export function useLasting<T>(name:string,first:T){
   return [value,set] as const
 }
 
-const drafts=new Map<string|undefined,Record<string,string>>()
-/** What somebody has written in this factory and not sent. It stays while they look at another page, or at another factory. */
-export function draftsOf(file?:string){
-  const known=drafts.get(file)??{}
-  drafts.set(file,known)
-  return known
+/** What somebody has written in this factory and not sent. It stays while they look at another page or factory, and through a restart. */
+export const draftsOf=(file='')=>drafts[file]??={}
+/** Questions with an answer that takes longer than the app waits, and where its words are kept. */
+export const late=new Map<string,Record<string,string>>()
+/** Such an answer is there once its question no longer waits. Only then nobody needs its words. */
+export function arrived(file:string|undefined,waiting:{id:string}[]){
+  const known=draftsOf(file)
+  for(const [id,of] of late)if(of===known&&!waiting.some(e=>e.id===id)){delete of[id];late.delete(id)}
 }
-/** The text of one field, kept there and through a restart. */
+/** The text of one field, kept there. */
 export function useDraft(file:string|undefined,name:string){
   const known=draftsOf(file),[text,set]=useLasting(name,known[name]??'')
   useEffect(()=>{known[name]=text},[known,name,text])
   // An answer can come after the page is gone. What was sent goes then, too.
   const change=useCallback((next:(was:string)=>string)=>{known[name]=next(known[name]??'');set(known[name])},[known,name,set])
   return [text,change] as const
+}
+
+/** What this person chose in a factory. An older version kept it under the content of the pool file, where any change of that file lost it. */
+export function chosenIn(name:string,{file,token}:{file:string;token:string}){
+  const old=localStorage.getItem(name+':'+token)
+  if(old!==null){
+    localStorage.removeItem(name+':'+token)
+    if(localStorage.getItem(name+':'+file)===null)localStorage.setItem(name+':'+file,old)
+  }
+  return localStorage.getItem(name+':'+file)
 }

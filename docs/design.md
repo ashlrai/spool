@@ -26,7 +26,8 @@ only you can decide.
 - **You are asked in one place.** What only you can decide lies in [one list](inbox.md), and an
   answer does at once what has to be done. The [leader](lead.md) is one of your own agents.
   It looks up [in the map](lead.md#it-looks-things-up) how everything stands, answers and
-  suggests, and never acts.
+  suggests, and can take [limited steps](lead.md#it-acts) within your permissions.
+  Decisions about paid calls or irreversible steps still wait for you.
   ([inbox.rs](../src/inbox.rs), [lead.rs](../src/lead.rs))
 - **You can see everything and have to watch nothing.** [One map](map.md) knows what there is
   and how it goes. You can follow [each step of a call](live.md), see [what it
@@ -77,8 +78,10 @@ known](all-in.md#what-a-handoff-preserves).
 ## What it is not
 
 - **No model and no agent.** It runs those you have, and buys nothing.
-- **No service.** It runs on your computers, has no account and [sends us
-  nothing](about.md#what-leaves-your-computer).
+- **Self-hosted by default.** The engine runs on your computers, needs no Spool
+  account and [sends us nothing](about.md#what-leaves-your-computer).
+  [Spool Cloud](cloud.md) is a separate optional hosted-factory contract;
+  public signup is not open yet.
 - **No sandbox.** Checks and agents run with your rights. For code you do not trust, use
   [a sandbox](sandbox.md) or another computer.
 - **No proof of more than the check proves.**
@@ -89,9 +92,11 @@ known](all-in.md#what-a-handoff-preserves).
 
 ## What is being built
 
-- **Agents elsewhere.** Spool shows what [an agent with a computer of its
-  own](team.md#agents-with-a-computer-of-their-own) works on or waits for. It does not hand
-  it jobs yet, nor a session in a maker's cloud, and its questions are not in the inbox.
+- **Continuity across computers.** Spool has [hosted workers](hosted.md) for
+  supported providers and can coordinate approved [persistent-agent
+  handoffs](persistent-agents.md). A provider-hosted job is not an always-on
+  Spool factory. The hosted factory and its continuity targets are described
+  in the separate [cloud contract](cloud.md).
 - **Help that lands by itself.** `spool contribute` opens a pull request. Somebody of the
   project still has to merge it.
 

@@ -51,6 +51,8 @@ spool map jobs --failed --since 1h --by codex
 | `--area AREA` | jobs and changes in this area |
 | `--limit N` | the first so many, instead of 20 |
 
+If nothing is in the state that you name, the answer lists the states that there are.
+
 A failed job says why it failed: the check that its change did not pass, or what
 stopped the call.
 
@@ -152,9 +154,10 @@ known is left out, and never guessed.
 
 The cost is what the tokens cost at API prices, whoever paid. A call without a known
 price counts in `unpriced_calls`, so a sum with such calls is too low. The numbers of a
-week count jobs that ended in it. Jobs of version 0.1.11 or older did not note what they
-took. Spool reads the records of the newest 500 of them, and `uncounted_jobs` says how
-many are missing in the sums.
+week count jobs that ended in it, also those that `spool run` or `spool batch` did without
+a queue. A question to the leader is no job. Jobs of version 0.1.11 or older did not note
+what they took. Spool reads the records of the newest 500 of them, and `uncounted_jobs`
+says how many are missing in the sums.
 
 ## What a model gets to see
 

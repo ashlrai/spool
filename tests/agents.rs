@@ -320,6 +320,53 @@ fn an_agent_joins_a_factory_that_is_already_there() {
     assert_eq!(desk.pool(), pool);
 }
 
+/// The question can stand there for a while, and other windows change the pool.
+#[test]
+fn what_changed_in_the_pool_while_a_person_answers_stays() {
+    let desk = Desk::new(&["goose"], &[".config/goose"]);
+    assert!(desk.spool("init new").0);
+    let script = r#"
+import json, os, pty, sys
+pid, screen = pty.fork()
+if not pid:
+    os.execv(sys.argv[1], sys.argv[1:])
+said = b""
+while b"[y/N]" not in said:
+    said += os.read(screen, 4096)
+pool = json.load(open("new/pool.json"))
+name = sorted(pool["resources"])[0]
+pool["resources"][name]["disabled"] = True
+pool["groups"][pool["resources"][name]["group"]]["limit"] = 1
+json.dump(pool, open("new/pool.json", "w"))
+os.write(screen, b"y\n")
+try:
+    while more := os.read(screen, 4096):
+        said += more
+except OSError:
+    pass  # So it ends on Linux.
+print(name)
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) and said.decode())
+"#;
+    let root = desk.0.path();
+    let out = Command::new("python3")
+        .args(["-c", script, env!("CARGO_BIN_EXE_spool")])
+        .args("--pool new/pool.json pool --connect goose --project repo".split(' '))
+        .current_dir(root)
+        .env("HOME", root.join("home"))
+        .env("PATH", format!("{}/bin:/usr/bin:/bin", root.display()))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let name = String::from_utf8(out.stdout).unwrap();
+    let pool = desk.pool();
+    let own = &pool["resources"][name.trim()];
+    assert_eq!(own["disabled"], true, "{own}");
+    let group = own["group"].as_str().unwrap();
+    assert_eq!(pool["groups"][group]["limit"], 1);
+    assert_eq!(pool["groups"]["goose"]["billing"], "subscription");
+    assert!(pool["resources"]["goose"].is_object());
+}
+
 #[test]
 fn metas_plan_is_read_where_somebody_asks_for_it() {
     let folder = ".config/muse";
@@ -360,7 +407,10 @@ fn it_says_what_is_missing_and_makes_nothing() {
             "Start aider once and sign in",
         ),
         ("--connect aider", "--connect aider needs --project"),
-        ("--connect claude", "requires --track claude and --all-in"),
+        (
+            "--connect claude",
+            "requires --track claude-cli and --all-in",
+        ),
         (
             "--connect claude --project repo",
             "--project is for agents without --track or --limit",
@@ -371,10 +421,130 @@ fn it_says_what_is_missing_and_makes_nothing() {
         assert!(!desk.0.path().join("new").exists(), "{words}");
     }
     assert!(desk.spool("init new").0);
-    desk.refuses(
-        "--pool new/pool.json pool --connect codex --project repo",
-        "codex is connected when you make a factory",
+    let pool = "--pool new/pool.json pool";
+    for (words, why) in [
+        (
+            "--connect devin",
+            "devin is connected when you make a factory",
+        ),
+        (
+            "--connect codex --project repo",
+            "with `spool pool --connect codex --track codex`",
+        ),
+        (
+            "--connect codex",
+            "`spool pool --connect codex --track codex`",
+        ),
+        ("--on codex", "`spool pool --connect codex --track codex`"),
+    ] {
+        desk.refuses(&format!("{pool} {words}"), why);
+    }
+    // What it says is enough, for one that is there too.
+    let again = "init new --all-in --track codex --connect codex";
+    desk.refuses(again, "new is a factory already");
+    assert!(
+        desk.spool(&format!("{pool} --connect codex --track codex"))
+            .0
     );
+    desk.refuses(
+        &format!("{pool} --connect codex --track codex"),
+        "codex is connected already",
+    );
+}
+
+#[test]
+fn whoever_has_no_factory_yet_hears_what_makes_one_with_the_agents_that_are_here() {
+    let desk = Desk::new(&["gemini", "cursor-agent"], &[]);
+    let make = "spool init factory --connect cursor,gemini --project PATH";
+    assert!(desk.spool("up").1.contains(make));
+    desk.refuses("status", make);
+    let desk = Desk::new(&["claude", "codex", "gemini"], &[]);
+    let agents = "--track claude-cli,codex --connect claude,codex";
+    desk.refuses("status", &format!("`spool init factory --all-in {agents}`"));
+    let (done, said) = desk.spool("init new");
+    let next = format!("spool pool {agents}");
+    assert!(done && said.contains(&next), "{said}");
+    let (_, said) = desk.spool("--pool new/pool.json doctor");
+    assert!(said.contains(r#""resources":{}"#), "{said}");
+    // What it says is enough.
+    assert!(
+        desk.spool(&format!("--pool new/pool.json {}", &next[6..]))
+            .0
+    );
+    let (_, said) = desk.spool("--pool new/pool.json doctor --all-in");
+    let why = "nobody has read yet how much is left of codex-short";
+    assert!(said.contains(why), "{said}");
+
+    // The first words of many people.
+    for (typed, closest) in [
+        ("connect codex", "spool pool --connect"),
+        ("login", "spool access --sign-in"),
+        ("sign-in", "spool access --sign-in"),
+        ("version", "spool --version"),
+        ("update", "spool upkeep self update"),
+        ("work", "spool queue work"),
+    ] {
+        desk.refuses(typed, &format!(r#""closest":"{closest}""#));
+    }
+}
+
+#[test]
+fn a_factory_gets_a_plan_later_as_if_it_had_been_made_with_it() {
+    let made = |words: &str| {
+        let desk = Desk::new(&[], &[]);
+        let (done, said) = desk.spool(&format!("init new {words}"));
+        assert!(done, "{said}");
+        desk
+    };
+    // Each has a path of its own in it.
+    let read = |desk: &Desk| {
+        let root = desk.0.path().canonicalize().unwrap();
+        let pool = desk.pool().to_string();
+        serde_json::from_str::<Value>(&pool.replace(root.to_str().unwrap(), "")).unwrap()
+    };
+    let both = "--all-in --track claude-cli,codex --connect claude,codex";
+    let whole = made(both);
+    let files = |desk: &Desk| {
+        let root = desk.0.path().join("new");
+        ["claude-usage/read.mjs", "claude-usage/package.json"]
+            .map(|name| fs::read_to_string(root.join(name)).unwrap())
+    };
+    for (first, then, track) in [
+        (
+            "--all-in --track claude-cli --connect claude",
+            "codex",
+            "codex",
+        ),
+        (
+            "--all-in --track codex --connect codex",
+            "claude",
+            "claude-cli",
+        ),
+        (
+            "--track claude-cli,codex",
+            "claude,codex",
+            "claude-cli,codex",
+        ),
+    ] {
+        let desk = made(first);
+        let path = desk.0.path().join("new/pool.json");
+        let mut own = desk.pool();
+        own["resources"]["mini-codex"]["host"] = json!("other");
+        fs::write(&path, own.to_string()).unwrap();
+        let add = format!("--pool new/pool.json pool --connect {then} --track {track}");
+        let (done, said) = desk.spool(&add);
+        assert!(done && said.contains(r#""contacted":false"#), "{said}");
+        assert_eq!(said.contains("npm ci"), first.contains("track codex"));
+
+        let mut now = read(&desk);
+        // What a person changed stays.
+        assert_eq!(now["resources"]["mini-codex"]["host"], "other");
+        now["resources"]["mini-codex"]["host"] = json!("spool-mini");
+        // Nobody works with this one, so it is as `init` leaves it without `--all-in`.
+        now["resources"]["glm"] = read(&whole)["resources"]["glm"].clone();
+        assert_eq!(now, read(&whole), "{first}");
+        assert_eq!(files(&desk), files(&whole));
+    }
 }
 
 /// Cloud session routes the factory can list. Jules is left out.

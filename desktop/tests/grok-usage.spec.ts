@@ -7,12 +7,12 @@ const inspect={op:'grokUsage',poolSha256}
 const pins={anthropic:'d'.repeat(64),openai:'e'.repeat(64)}
 const grantInspect=(source:GrantSource)=>({op:'grantUsage',source,poolSha256})
 const now=1_900_000_000
-async function factory(page:Page,options:{mac?:boolean;trusted?:boolean;watch?:boolean;grantBindings?:Workspace['grantBindings']}={}){
+async function factory(page:Page,options:{mac?:boolean;trusted?:boolean;watch?:boolean;grantBindings?:Workspace['grantBindings'];grantPools?:Workspace['grantPools']}={}){
   await page.clock.install({time:now*1000})
   const trusted=options.trusted??true
   const workspace:Workspace={name:'Example',file:'/sample/pool.json',token:'c'.repeat(64),
     access:{trusted,allIn:trusted,autoRefresh:false},grokBinding:options.watch?bindingSha256:null,
-    grantBindings:options.grantBindings}
+    grantBindings:options.grantBindings,grantPools:options.grantPools}
   const weekly={kind:'observed',limit:100,remaining:26,used:74,observed_at:now-30,observed_remaining_bps:2600,
     reset_at:now+86400,expires_at:null,expired:false,error:null,valid_until:now+900}
   const grant=(source:GrantSource,window:string,bps:number)=>{
@@ -327,6 +327,22 @@ test('changed, missing and mismatched grant mappings never expose earlier balanc
   await expect(openai).not.toContainText('89.2%')
   expect(calls).toEqual([grantInspect('anthropic'),grantInspect('openai'),
     {op:'grantMonitor',source:'openai',poolSha256,bindingSha256:null},grantInspect('openai')])
+  expect(errors).toEqual([])
+})
+
+test('regular checks that an edit of the pool file ended say so before anybody reads the setup',async({page})=>{
+  const {button,anthropic,openai,calls,errors}=await factory(page,{grantBindings:pins,
+    grantPools:{anthropic:'f'.repeat(64),openai:poolSha256}})
+  await button('Grants').click()
+  await expect(anthropic).toContainText('Setup changed')
+  await expect(anthropic).toContainText('This is not the setup you allowed.')
+  await expect(anthropic).not.toContainText('41.16%')
+  await expect(openai).toContainText('89.2%')
+  await expect(openai).not.toContainText('Setup changed')
+  expect(calls).toEqual([])
+  await anthropic.getByText('Stop regular checks').click()
+  await expect(anthropic).not.toContainText('Setup changed')
+  expect(calls).toEqual([{op:'grantMonitor',source:'anthropic',poolSha256,bindingSha256:null}])
   expect(errors).toEqual([])
 })
 

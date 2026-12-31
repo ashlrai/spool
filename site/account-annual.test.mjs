@@ -28,6 +28,8 @@ async function openAccount({ subscribed = false, checkout = () => Response.json(
         { id: 'team', name: 'Team', paid: true, checkout_available: { month: true, year: false } },
       ],
     })
+    if (path === '/api/cloud/resources') return Response.json({ resources: [] })
+    if (path.startsWith('/api/billing/usage')) return Response.json({}, { status: 503 })
     assert.equal(path, '/api/billing/checkout')
     assert.equal(options.method, 'POST')
     assert.equal(options.headers['X-CSRF-Token'], 'c')
@@ -66,4 +68,16 @@ test('subscribers can only manage billing even when yearly checkout is available
   const { buttons, requests } = await openAccount({ subscribed: true })
   assert.deepEqual(buttons.map(button => button.textContent), ['Manage billing'])
   assert.deepEqual(requests, [])
+})
+
+test('each word that a checkout is refused with is a sentence on the page', async () => {
+  const code = readFileSync(new URL('./api/billing/checkout.mjs', import.meta.url), 'utf8')
+  const words = new Set([...code.matchAll(/(?:fail\(|error: )'([^']+)'/g)].map(([, word]) => word))
+  assert.ok(words.has('plan_factory_limit') && words.has('checkout_request_conflict'), [...words].join())
+  for (const error of words) {
+    const checkout = () => Response.json({ error, limit: 5, linked: 6, suggestion: 'team' }, { status: 409 })
+    const { buttons, status } = await openAccount({ checkout })
+    await buttons[0].on.click()
+    assert.match(status.textContent, /^[A-Z][^_]*\w\.$/, error)
+  }
 })

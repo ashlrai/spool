@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test'
 import type { ComputeSample } from '../src/Compute'
-import type { Account, ActivityCall, Inbox, Issue, Job, Limit, Model, Operation, Reading, Snapshot, Still, Trace, TraceCall, Uses, Worker } from '../src/types'
+import type { Account, ActivityCall, Inbox, Issue, Job, Limit, Model, Operation, Reading, Snapshot, Still, TalkLine, Trace, TraceCall, Uses, Worker } from '../src/types'
 import type { Did } from '../src/types'
 import { kinds, now as today, several } from './waiting'
 
@@ -167,7 +167,7 @@ const analytics=(days:number)=>({...head,spend:spend(days),days,since:now-days*d
       {part:'computer',what:'waiting for a computer at GitHub',share_bps:462,mean_ms:180_000,slowest:[{job:job(14,'',0).id,ms:360_000}]},
       {part:'github',what:'the checks at GitHub',share_bps:462,mean_ms:180_000,slowest:[{job:job(15,'',0).id,ms:300_000}]},
     ]},
-  places:{says:'The places of the agents were at work for 37% of the last day. Most of the rest, 31%: no job was waiting.'}})
+  places:{says:'The places of the agents were at work for 37% of the 9h 12m that the queue ran in the last day. Most of the rest, 31%: no job was waiting.'}})
 const traceSummary={...head,since:now-7*day,runs:420,unreadable:0,truncated:false,
   workers:Object.fromEntries(writers.map((id,i)=>[id,{calls:300>>i,traced:280>>i,ms:(9-i)*hour*1000,time:{thinking:(4-i%3)*hour*900,editing:hour*700,testing:hour*1200,reading:hour*300,waiting:i*hour*150},untold_ms:hour*90}])),
   waste:[['retry','python -m pytest'],['reread','src/dates.py'],['idle',null],['failed_check',null]].map(([kind,target],i)=>({kind,worker:pick(writers,i),target,count:40-i*7,ms:(30-i*6)*minute*1000,runs:over.slice(i,i+3).map(j=>j.run)}))}
@@ -237,6 +237,16 @@ export const beside={version:1,as_of:now,on:true,sessions:[
 export const calm={snapshot:{...snapshot,inbox:{...inbox,entries:[],decided:[
   {id:'asks-quiet.1',n:1,says:'Answered quiet-option',text:'quiet',why:'The job asked which name the option should get.',undo:true,at:now-120},
 ]}}}
+/** The same factory with an address of one persistent agent, and what was said with it: what went out, an answer, what is only a note, what did not go out and what nobody knows. */
+export const talked={snapshot:{...snapshot,accounts:accounts.map(a=>a.id==='chatgpt-dot'?{...a,teammate:{kind:'chatgpt-dot',state:'idle' as const,open:[],checked_at:now-minute,talk:'dot',
+  seen:'Pushed to #12',seen_at:now-5*hour,url:'https://github.com/example/workshop/pull/12'}}:a)},talk:{with:'dot',lines:[
+  {at:now-26*hour,by:'spool',text:'This is Spool. The next one for you is issue #12 of example/workshop\nhttps://github.com/example/workshop/issues/12\n\nIt goes like the one before: write "Taking this. dot" there first, prove the change with a check that fails without it, begin the text of the pull request with "Closes #12", and watch it until it is merged.',
+    issue:12,project:'example/workshop',step:'hand',sent:true},
+  {at:now-25*hour,by:'dot',text:'On it. Is the short name of the option fine?',step:'hand',sent:null},
+  {at:now-5*hour,by:'spool',text:'Issue #12 is closed.',issue:12,project:'example/workshop',step:'done',sent:null,note:true},
+  {at:now-2*hour,by:'spool',text:'This is Spool. Issue #12 is closed, thank you. Nothing else is ready for you now. I write when there is.',issue:12,project:'example/workshop',step:'done',sent:null},
+  {at:now-9*minute,by:'you',text:'Take the short name.',step:'done',sent:false,why:'macOS did not let Spool write in Messages. Allow it in System Settings, under Privacy & Security, Automation.'},
+] satisfies (TalkLine&{step:string})[]}}
 /** The same factory before its person gave leftovers to anybody. */
 export const keeps={snapshot:{...snapshot,leftovers:null}}
 /** Two things stand still in it, and one of them holds up most agents. */

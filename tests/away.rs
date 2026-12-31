@@ -497,11 +497,14 @@ fn it_takes_as_many_runs_at_once_as_it_says_it_has_room_for() {
         found.count()
     };
     assert_eq!(learned("there/spool-home/checks", "habits.json"), 1);
-    let builds = walk(&place.at("there/spool-home/checks"));
-    assert_eq!(
-        builds.iter().filter(|at| at.ends_with("out/log")).count(),
-        2
-    );
+    let builds = walk(&place.at("there/spool-home/checks")).into_iter();
+    let builds = builds.filter(|at| at.ends_with("out/log"));
+    let builds = builds.map(|at| fs::read_to_string(at).unwrap().lines().count());
+    // One went on where another had been. That it did not get the other test is no reason
+    // to begin from nothing.
+    let mut builds: Vec<_> = builds.collect();
+    builds.sort();
+    assert_eq!(builds, [1, 2]);
 }
 
 /// All files below a folder.
@@ -742,8 +745,8 @@ fn a_change_is_proven_there_while_this_computer_is_full() {
         "{told}{}",
         String::from_utf8_lossy(&said.stderr)
     );
-    // With the change and without it.
-    assert_eq!(place.read("log"), "there\nthere\n");
+    // With the change and twice without it.
+    assert_eq!(place.read("log"), "there\n".repeat(3));
     assert_eq!(place.proven_on(), "other");
     let other = place.other(&["--refresh"]);
     assert_eq!(other["does"], "nothing from here");
@@ -781,18 +784,18 @@ fn two_changes_are_proven_there_at_once() {
         }
     });
     drop(door);
-    // Each with the change and without it.
-    assert_eq!(place.read("at").lines().count(), 4);
+    // Each with the change and twice without it.
+    assert_eq!(place.read("at").lines().count(), 6);
 }
 
 #[test]
 fn a_failure_there_counts_once_the_same_tests_have_passed_there() {
     let place = Place::new(&[("code", "broken"), ("test", PROOF)]);
     let run = |test: &str, id: &str| prove(&place, test, id);
-    // With the change and without it.
+    // With the change and twice without it.
     assert_eq!(
         run("grep -q fixed code.sh", "first"),
-        (true, "there\nthere\n".into())
+        (true, "there\n".repeat(3))
     );
     // Here it would pass. A failure is tried a second time.
     let fails = "there && exit 1\ngrep -q fixed code.sh";
@@ -822,10 +825,7 @@ fn a_new_version_of_a_tool_there_has_to_earn_it_anew() {
     place.write("app/checks.json", &plan);
     place.git(&["commit", "-qam", "Name the tool"]);
     let needs = "test \"$(tool)\" = 'tool 1' && grep -q fixed code.sh";
-    assert_eq!(
-        prove(&place, needs, "first"),
-        (true, "there\nthere\n".into())
-    );
+    assert_eq!(prove(&place, needs, "first"), (true, "there\n".repeat(3)));
     // The change is as good as before, and here its tests pass.
     version("there/.local/bin", 2);
     place.write("log", "");
@@ -903,12 +903,10 @@ fn a_change_that_is_not_proven_there_is_proven_here() {
             "{}",
             String::from_utf8_lossy(&said.stderr)
         );
-        // A failure retries there, but a hang does not. Here runs with and without the change.
-        let expected = if test == hangs {
-            "there\nhere\nhere\n"
-        } else {
-            "there\nthere\nhere\nhere\n"
-        };
+        // A failure retries there, but a hang does not. Here it runs with the change and
+        // twice without it.
+        let there = if test == hangs { 1 } else { 2 };
+        let expected = "there\n".repeat(there) + &"here\n".repeat(3);
         assert_eq!(place.read("log"), expected);
         // What did not count there did not move there either.
         assert_eq!(place.proven_on(), Value::Null);

@@ -162,6 +162,17 @@ test('one answer settles all of a kind, and what is left to Spool can be taken b
   await soon(page,expect=>expect(rows(page)).toHaveText([/^No agent could finish “Fourth”\. Try again\?/]))
 })
 
+test('two steps of the leader that say something else are two questions, and their words stay as they are',async({page,native})=>{
+  const begins='Keep the names that claude gave them and…'
+  const step=(id:string,end:string):Entry=>({id:'step-'+id,kind:'step',from:'leader',job:'shorter-names',ask:'Tell shorter-names: “'+begins+'”?',why:'It helps. All of it: “'+begins.slice(0,-1)+end+'”',waiting:0,since:now-minute,
+    nothing:'If you do nothing, the offer ends after a day.',answers:[{id:'yes',label:'Do it',then:'Spool does it at once.',away:true},{id:'go',label:'No',then:'Nothing changes.',away:true}]})
+  await show(page,native,[step('1',' write them down.'),step('2',' drop the rest.')])
+  await expect(title(page)).toHaveText('Tell shorter-names: “'+begins+'”?')
+  await expect(main(page)).toContainText('write them down.')
+  await expect(rows(page)).toHaveCount(1)
+  await expect(button(page,'“Do it” for all 2')).toHaveCount(0)
+})
+
 test('an answer that takes a while says so, and then whether it helped',async({page,native})=>{
   await page.clock.install()
   const list=await show(page,native,several.slice(0,1)),signIn=several[0]
@@ -184,6 +195,28 @@ test('an answer that takes a while says so, and then whether it helped',async({p
   await answer(page,'answer','somebody does this already',true)
   await button(page,'Do without it').click()
   await expect(page.getByRole('alert')).toHaveText('That did not work: somebody does this already')
+})
+
+test('words that are still on their way stay until they have arrived',async({page,native})=>{
+  await page.clock.install()
+  const question:Entry={id:'question-1',kind:'question',from:'claude',ask:'What now?',why:'An agent waits for it.',waiting:0,answers:[{id:'yourself',label:'You decide',away:true}],text:{label:'Answer'}}
+  const list=await show(page,native,[question]),box=main(page).getByRole('textbox',{name:'Answer'}),words='Everything that I typed'
+  await answer(page,'answer',{version:1,answered:[],pending:true})
+  await box.fill(words)
+  list.entries=[{...question,doing:{says:'Your answer is on its way.',since:now}}]
+  await box.press('Enter')
+  await expect(page.getByRole('status').getByText('Your answer is on its way.')).toBeVisible()
+  await expect(button(page,'Send')).toHaveCount(0)
+  list.entries=[{...question,failed:'No space left on device'}]
+  await soon(page,expect=>expect(page.getByRole('alert')).toHaveText('That did not work: No space left on device'))
+  await expect(box).toHaveValue(words)
+  // The second try arrives.
+  await box.press('Enter')
+  list.entries=[]
+  await soon(page,expect=>expect(main(page).getByText('Nothing needs you.')).toBeVisible())
+  list.entries=[question]
+  await soon(page,expect=>expect(title(page)).toHaveText('What now?'))
+  await expect(box).toHaveValue('')
 })
 
 test('what only a person can do is one press away and waits until it is done',async({page,native})=>{
@@ -637,4 +670,21 @@ test('a page with a fault leaves the rest of the window as it is',async({page})=
   await place(page,'Live').click()
   await expect(main(page).getByRole('heading',{level:1})).toBeVisible()
   await expect(main(page).getByRole('alert')).toHaveCount(0)
+})
+
+test('an Undo beside an answer says when it fails, and goes out once',async({page,native})=>{
+  await show(page,native,[],{done:[{id:'held-parser-errors',says:'You canceled “Parser errors”.',at:now,undo:true}]})
+  await answer(page,'answer','Another Spool answers right now. Try again in a moment.',true)
+  await button(page,'Undo').click()
+  await expect(page.getByRole('alert')).toContainText('Another Spool answers right now.')
+  await page.evaluate(()=>{
+    const w=window as unknown as {undone:number;answered:()=>void;__TAURI_INTERNALS__:{invoke:(command:string,frame:{request:{op:string}})=>unknown}},real=w.__TAURI_INTERNALS__.invoke
+    w.undone=0
+    w.__TAURI_INTERNALS__.invoke=(command,frame)=>frame.request.op==='answer'?(w.undone++,new Promise<void>(done=>{w.answered=done})):real(command,frame)
+  })
+  await button(page,'Undo').click()
+  await expect(button(page,'Undo')).toBeDisabled()
+  await page.evaluate(()=>(window as unknown as {answered:()=>void}).answered())
+  await expect(button(page,'Undo')).toBeEnabled()
+  expect(await page.evaluate(()=>(window as unknown as {undone:number}).undone)).toBe(1)
 })

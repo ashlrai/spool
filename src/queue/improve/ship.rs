@@ -3,9 +3,9 @@
 //! that fails there is looked for, and left out.
 mod repair;
 
-use super::{Change, Idea, Program, State, Tree, line, look, unlinked};
-use crate::queue::tree::{Landing, ORDER, mentions};
-use crate::{accounts, checks, flow::Sent, report::countdown, store, transport};
+use super::{Change, Idea, Program, Queue, State, Tree, line, look, unlinked};
+use crate::queue::tree::{Landing, Line, ORDER, mentions};
+use crate::{accounts::Whose, checks, flow::Sent, report::countdown, store, transport};
 use anyhow::{Context, Result, bail, ensure};
 pub(super) use repair::advance_repair;
 pub(crate) use repair::verify;
@@ -119,11 +119,18 @@ struct Search {
     said: String,
     /// What they had there before all of it.
     base: String,
-    /// Commits to try: no change, the first one, the first two and so on.
+    /// Commits to try: no change, the first one, the first two and so on. One that nobody
+    /// has asked for yet is empty.
     steps: Vec<String>,
-    /// How many of them change no file that the log names. The others are last.
+    /// How many of them change no file that the log names.
     #[serde(default)]
     others: usize,
+    /// The changes that are last.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    last: Vec<String>,
+    /// Everything but these. Each state before them is made from it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    whole: String,
     /// All before `low` pass, and `high` fails.
     low: usize,
     high: usize,
@@ -137,6 +144,51 @@ impl Search {
             others if others > 0 && (self.low..self.high).contains(&others) => others,
             _ => (self.low + self.high) / 2,
         }
+    }
+
+    /// The way from `base` to `head` with these changes at the end. None if they do not fit there.
+    fn new(tree: &Tree, base: &str, head: &str, last: Vec<String>) -> Result<Option<Self>> {
+        let Some(whole) = tree.taken_back(head, &last)? else {
+            return Ok(None);
+        };
+        let mut search = Self {
+            checks: vec![],
+            said: String::new(),
+            base: base.into(),
+            steps: vec![],
+            others: 0,
+            last,
+            whole,
+            low: 0,
+            high: 0,
+        };
+        let mut line = search.line(tree, head)?;
+        search.others = line.len();
+        search.steps.resize(line.len() + 1, String::new());
+        if !search.last.is_empty() {
+            let on = search.state(tree, &mut line, search.others)?;
+            let Some(more) = tree.once_more(&on, &search.last, head)? else {
+                return Ok(None);
+            };
+            search.steps.extend(more);
+        }
+        search.high = search.steps.len() - 1;
+        Ok(Some(search))
+    }
+
+    fn line(&self, tree: &Tree, head: &str) -> Result<Line> {
+        let mut line = Line::new(tree, &self.base, head, &self.whole)?;
+        line.skip(&self.last);
+        Ok(line)
+    }
+
+    /// The commit with so many of the changes. A branch can have thousands, so it is made
+    /// only when somebody asks for it.
+    fn state(&mut self, tree: &Tree, line: &mut Line, n: usize) -> Result<String> {
+        if self.steps[n].is_empty() {
+            self.steps[n] = line.with(tree, &self.base, n)?;
+        }
+        Ok(self.steps[n].clone())
     }
 }
 
@@ -235,6 +287,10 @@ pub struct Delivery {
     url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     why: Option<String>,
+    /// The last step ended with an error, which `why` says. Otherwise that only tells what
+    /// it waits for.
+    #[serde(default, skip_serializing_if = "crate::spec::is_false")]
+    stuck: bool,
     /// What failed was started once more, because it may have been bad luck.
     #[serde(default, skip_serializing_if = "crate::spec::is_false")]
     again: bool,
@@ -430,7 +486,7 @@ fn reason(lines: &[impl AsRef<str>]) -> String {
     text
 }
 
-fn check_lines(log: &str) -> Vec<String> {
+pub(crate) fn check_lines(log: &str) -> Vec<String> {
     // Each line begins with its job, its step and the time.
     let mut lines: Vec<_> = log
         .lines()
@@ -637,7 +693,7 @@ fn pause(seconds: u64) {
 }
 
 /// How long until GitHub answers again, as far as it says so.
-fn wait_for(dir: &Path, said: &str, attempt: u32) -> u64 {
+fn wait_for(whose: Whose, said: &str, attempt: u32) -> u64 {
     if let Some(after) = header(said, "retry-after") {
         return after;
     }
@@ -649,7 +705,7 @@ fn wait_for(dir: &Path, said: &str, attempt: u32) -> u64 {
         return MOST_WAIT;
     }
     // Asking for the limits counts for none of them.
-    let limits = spoke(dir, &["gh", "api", "rate_limit"], &[]).ok();
+    let limits = spoke(whose, &["gh", "api", "rate_limit"], &[]).ok();
     let limits = limits.and_then(|(out, _)| serde_json::from_slice::<Value>(&out.stdout).ok());
     let used_up = ["core", "graphql", "search"]
         .into_iter()
@@ -663,8 +719,8 @@ fn wait_for(dir: &Path, said: &str, attempt: u32) -> u64 {
     }
 }
 
-fn spoke(dir: &Path, argv: &[&str], input: &[u8]) -> Result<(transport::Output, String)> {
-    let mut command = Hub::command(dir, argv)?;
+fn spoke(whose: Whose, argv: &[&str], input: &[u8]) -> Result<(transport::Output, String)> {
+    let mut command = Hub::command(whose, argv)?;
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -709,15 +765,15 @@ fn spoke(dir: &Path, argv: &[&str], input: &[u8]) -> Result<(transport::Output, 
     ))
 }
 
-fn gh_call(dir: &Path, argv: &[&str], input: &[u8], retry: bool) -> Result<transport::Output> {
+fn gh_call(whose: Whose, argv: &[&str], input: &[u8], retry: bool) -> Result<transport::Output> {
     let mut attempt = 0;
     loop {
-        let (out, stderr) = spoke(dir, argv, input)?;
+        let (out, stderr) = spoke(whose, argv, input)?;
         if out.success || !retry || !reading(argv) || !limited(&out, &stderr) || attempt >= TRIES {
             return Ok(out);
         }
         let said = format!("{}\n{stderr}", String::from_utf8_lossy(&out.stdout));
-        pause(wait_for(dir, &said, attempt));
+        pause(wait_for(whose, &said, attempt));
         attempt += 1;
     }
 }
@@ -728,6 +784,22 @@ pub struct Hub<'a> {
     log: &'a [Change],
     /// Where the loop keeps its own files.
     dir: &'a Path,
+}
+
+/// What a pull request of a dependency repair is of.
+#[derive(Deserialize, Serialize)]
+pub(super) struct Repair {
+    pub folder: String,
+    pub package: String,
+    pub version: String,
+    /// Spool closed it, because the version was gone. It opens it again if that comes back.
+    #[serde(default)]
+    pub closed: bool,
+}
+
+fn about(repo: &str, ecosystem: &str, head: &str) -> Result<String> {
+    let id = crate::spec::hash(&(repo, head))?;
+    Ok(format!("refs/spool/{ecosystem}-repair-about/{id}"))
 }
 
 impl<'a> Hub<'a> {
@@ -760,16 +832,28 @@ impl<'a> Hub<'a> {
 
     /// Git and gh act as the operator here, on the account the repository
     /// belongs to when one was added.
-    pub fn call(dir: &Path, argv: &[&str], input: &[u8]) -> Result<transport::Output> {
+    pub fn call<'w>(
+        whose: impl Into<Whose<'w>>,
+        argv: &[&str],
+        input: &[u8],
+    ) -> Result<transport::Output> {
+        let whose = whose.into();
         if argv.first() != Some(&"gh") {
-            return transport::run(Self::command(dir, argv)?, input, 120_000, 8 << 20);
+            return transport::run(Self::command(whose, argv)?, input, 120_000, 8 << 20);
         }
-        gh_call(dir, argv, input, true)
+        gh_call(whose, argv, input, true)
     }
     /// What `gh` answered, also if GitHub refused. `failed` is what to say for any other reason
     /// than the two that a person can end at once.
-    pub(crate) fn gh(dir: &Path, argv: &[&str], failed: &'static str) -> Result<transport::Output> {
-        let out = Self::call(dir, argv, &[]).map_err(|error| {
+    pub(crate) fn gh<'w>(
+        whose: impl Into<Whose<'w>>,
+        argv: &[&str],
+        failed: &'static str,
+    ) -> Result<transport::Output> {
+        let whose = whose.into();
+        // GitHub has no part in this one.
+        whose.account()?;
+        let out = Self::call(whose, argv, &[]).map_err(|error| {
             let cause = error.root_cause().downcast_ref::<std::io::Error>();
             let missing = cause.is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound);
             anyhow::anyhow!(if missing { NO_GH } else { failed })
@@ -781,12 +865,14 @@ impl<'a> Hub<'a> {
         );
         Ok(out)
     }
-    pub fn command(dir: &Path, argv: &[&str]) -> Result<Command> {
+    pub fn command<'w>(whose: impl Into<Whose<'w>>, argv: &[&str]) -> Result<Command> {
+        let whose = whose.into();
+        let dir = whose.dir();
         let mut full: Vec<String> = vec![];
-        if accounts::covers(dir) {
+        if let Some(account) = whose.account()? {
             let me = crate::upkeep::program()?;
             full.push(me.to_str().context("expected a UTF-8 path")?.into());
-            full.extend(["as".into(), "--".into()]);
+            full.extend(["as".into(), account, "--".into()]);
         }
         full.extend(argv.iter().map(|a| (*a).to_owned()));
         let keep = [
@@ -914,7 +1000,7 @@ impl<'a> Hub<'a> {
             "--state",
             state,
             "--json",
-            "number,url,isCrossRepository,baseRefName",
+            "number,url,isCrossRepository,baseRefName,state",
         ];
         let base = base.map(|base| ["--base", base]);
         let known = self.hub(
@@ -953,7 +1039,9 @@ impl<'a> Hub<'a> {
         Ok((number, url.into()))
     }
 
-    pub(super) fn repair_repo(&self, base: &str) -> Result<String> {
+    /// The repository for repairs that were tested at `base`, and where its branch is now. Others
+    /// merge while a repair is tested, so the branch may have moved on.
+    pub(super) fn repair_repo(&self, base: &str) -> Result<(String, String)> {
         let origin = self.text(&["git", "remote", "get-url", self.remote()], &[])?;
         let push = self.text(
             &["git", "remote", "get-url", "--push", "--all", self.remote()],
@@ -963,8 +1051,9 @@ impl<'a> Hub<'a> {
             origin == push,
             "repair delivery needs one matching origin fetch and push URL"
         );
+        let tip = self.fetch(self.target())?.unwrap_or_default();
         ensure!(
-            self.fetch(self.target())?.as_deref() == Some(base),
+            tip == base || (!tip.is_empty() && self.within(base, &tip)?),
             "repair delivery needs the tested baseline at origin/{}",
             self.target()
         );
@@ -974,7 +1063,96 @@ impl<'a> Hub<'a> {
             .as_str()
             .and_then(|url| url.split_once("://"))
             .context("missing repository URL")?;
-        Ok(repo.trim_end_matches('/').into())
+        Ok((repo.trim_end_matches('/').into(), tip))
+    }
+
+    /// Whether this Spool pushed what is on a repair branch now, and nobody after it.
+    fn pushed_repair(&self, receipt: &str, seen: &str) -> Result<bool> {
+        let pushed = ["rev-parse", "--verify", "--quiet", receipt];
+        let pushed = self.tree.git(&pushed, &[])?;
+        Ok(pushed.success && pushed.stdout.trim_ascii() == seen.as_bytes())
+    }
+
+    /// What the repair on a branch is of. Somebody can change the title of its pull request.
+    fn repair(&self, repo: &str, ecosystem: &str, head: &str) -> Result<Option<Repair>> {
+        let name = about(repo, ecosystem, head)?;
+        let kept = self.tree.git(&["cat-file", "blob", &name], &[])?;
+        Ok(kept
+            .success
+            .then(|| serde_json::from_slice(&kept.stdout).ok())
+            .flatten())
+    }
+
+    pub(super) fn keep_repair(
+        &self,
+        repo: &str,
+        ecosystem: &str,
+        head: &str,
+        repair: &Repair,
+    ) -> Result<()> {
+        let text = serde_json::to_vec(repair)?;
+        let made = self.tree.git(&["hash-object", "-w", "--stdin"], &text)?;
+        ensure!(made.success, "cannot keep what a repair is of");
+        let made = String::from_utf8(made.stdout)?;
+        let name = about(repo, ecosystem, head)?;
+        self.tree.text(&["update-ref", &name, made.trim()])?;
+        Ok(())
+    }
+
+    /// Close the open repairs whose vulnerable version is `gone` from the branch. Another repair
+    /// often takes it along. Those that somebody else changed stay open.
+    pub(super) fn close_repairs(
+        &self,
+        repo: &str,
+        ecosystem: &str,
+        gone: impl Fn(&Repair) -> bool,
+    ) -> Result<Vec<Value>> {
+        let args = ["gh", "pr", "list", "--state", "open", "--limit", "1000"];
+        let fields = "number,title,url,headRefName,headRefOid,isCrossRepository";
+        let of = ["--base", self.target(), "--json", fields, "--repo", repo];
+        let open = self.hub(&[&args[..], &of].concat(), &[])?;
+        let mut closed = Vec::new();
+        for row in open.as_array().context("missing pull requests")? {
+            let text = |key: &str| row[key].as_str().unwrap_or_default();
+            let (title, head) = (text("title"), text("headRefName"));
+            if row["isCrossRepository"] != false
+                || !head.starts_with(&format!("spool/{ecosystem}-repair-prs/"))
+            {
+                continue;
+            }
+            let id = crate::spec::hash(&(repo, head))?;
+            let receipt = format!("refs/spool/{ecosystem}-repair-pushes/{id}");
+            let repair = self.repair(repo, ecosystem, head)?;
+            let Some(mut repair) = repair.filter(&gone) else {
+                continue;
+            };
+            if !self.pushed_repair(&receipt, text("headRefOid"))? {
+                continue;
+            }
+            let number = row["number"].as_u64().context("missing number")?;
+            let said = format!(
+                "Spool looked at `{}` again and no longer finds this vulnerable version there, so nothing is left to repair here.",
+                self.target()
+            );
+            let number = number.to_string();
+            self.text(
+                &[
+                    "gh",
+                    "pr",
+                    "close",
+                    &number,
+                    "--comment",
+                    &said,
+                    "--repo",
+                    repo,
+                ],
+                &[],
+            )?;
+            repair.closed = true;
+            self.keep_repair(repo, ecosystem, head, &repair)?;
+            closed.push(json!({"status":"closed","title":title,"url":text("url")}));
+        }
+        Ok(closed)
     }
 
     /// Publish a tested change without updating any pull request or enabling merge.
@@ -988,29 +1166,56 @@ impl<'a> Hub<'a> {
         body: &str,
     ) -> Result<Value> {
         let forge = ["--repo", repo];
-        if let Some(open) = self.pull(&forge, branch, "all", None)? {
+        let id = crate::spec::hash(&(repo, branch))?;
+        let receipt = format!("refs/spool/{ecosystem}-repair-pushes/{id}");
+        let push = |seen: Option<&str>| {
+            self.push(branch, commit, seen, &["--no-follow-tags"])?;
+            self.tree.text(&["update-ref", &receipt, commit])
+        };
+        if let Some(mut open) = self.pull(&forge, branch, "all", None)? {
             if open["baseRefName"] != self.target() {
                 return Ok(
                     json!({"status":"retargeted","url":open["url"],"base":open["baseRefName"]}),
                 );
             }
+            // Spool closed it when the version was gone, and now somebody brought that back.
+            if open["state"] == "CLOSED"
+                && self
+                    .repair(repo, ecosystem, branch)?
+                    .is_some_and(|repair| repair.closed)
+            {
+                let number = open["number"].as_u64().context("missing number")?;
+                let number = number.to_string();
+                let again = ["gh", "pr", "reopen", &number];
+                self.text(&[&again[..], &forge].concat(), &[])?;
+                open["state"] = json!("OPEN");
+            }
+            // Repairs change the same lockfile, so what is merged can shut out the others for good.
+            // Nobody else's commit is replaced, and nothing that still fits.
+            if open["state"] == "OPEN"
+                && let Some(seen) = self.fetch(branch)?.filter(|seen| seen != commit)
+                && self.pushed_repair(&receipt, &seen)?
+                && self.clashes(&json!("UNKNOWN"), &seen)?
+            {
+                let number = open["number"].as_u64().context("missing number")?;
+                let number = number.to_string();
+                let edit = ["gh", "pr", "edit", &number, "--title", title];
+                let edit = [&edit[..], &["--body-file", "-"], &forge].concat();
+                self.text(&edit, body.as_bytes())?;
+                push(Some(&seen))?;
+                return Ok(json!({"status":"renewed","url":open["url"]}));
+            }
             return Ok(json!({"status":"already_opened","url":open["url"]}));
         }
         let seen = self.fetch(branch)?;
         if seen.as_deref() != Some(commit) {
-            let id = crate::spec::hash(&(repo, branch))?;
-            let receipt = format!("refs/spool/{ecosystem}-repair-pushes/{id}");
             if let Some(seen) = &seen {
-                let owned = self
-                    .tree
-                    .git(&["rev-parse", "--verify", "--quiet", &receipt], &[])?;
                 ensure!(
-                    owned.success && owned.stdout.trim_ascii() == seen.as_bytes(),
+                    self.pushed_repair(&receipt, seen)?,
                     "remote repair branch {branch} has a different commit"
                 );
             }
-            self.push(branch, commit, seen.as_deref(), &["--no-follow-tags"])?;
-            self.tree.text(&["update-ref", &receipt, commit])?;
+            push(seen.as_deref())?;
         }
         let (_, url) = self.open(&forge, branch, title, body)?;
         Ok(json!({"status":"opened","url":url}))
@@ -1409,18 +1614,21 @@ impl<'a> Hub<'a> {
             elsewhere: false,
             ..self.tree.clone()
         };
+        let head = d.commit.clone();
         Ok(Some(std::thread::spawn(move || {
-            let fails = |n: usize| {
-                let failing = tree.failing(&search.steps[n], &ids)?;
-                Ok::<_, anyhow::Error>(!failing.is_empty())
+            let mut line = search.line(&tree, &head)?;
+            let mut fails = |search: &mut Search, n: usize| {
+                let state = search.state(&tree, &mut line, n)?;
+                Ok::<_, anyhow::Error>(!tree.failing(&state, &ids)?.is_empty())
             };
             // Only there, or only now and then.
-            if !fails(search.high)? {
+            let all = search.high;
+            if !fails(&mut search, all)? {
                 return Ok(None);
             }
             while search.low < search.high {
                 let at = search.next();
-                if fails(at)? {
+                if fails(&mut search, at)? {
                     search.high = at;
                 } else {
                     search.low = at + 1;
@@ -1532,32 +1740,24 @@ impl<'a> Hub<'a> {
         let said = self.said(bad[0]);
         let made = self.tree.every(&format!("{base}..{}", d.commit))?;
         let ids: Vec<_> = made.iter().map(|(change, _)| change.as_str()).collect();
-        let mut last = vec![];
-        for (change, files) in self.tree.files_of(&ids)? {
-            if files.iter().any(|file| mentions(&said, file)) {
-                last.push(change);
-            }
-        }
-        let patches = self.tree.step_patches(&made)?;
-        let mut steps = self.tree.replay_steps(&base, &d.commit, &patches, &last)?;
-        if steps.is_none() && !last.is_empty() {
-            // One of the others needs them. Retry the original order without
-            // reading history or extracting the same patches again.
-            last.clear();
-            steps = self.tree.replay_steps(&base, &d.commit, &patches, &last)?;
-        }
-        let Some(steps) = steps else {
-            return Ok(None);
+        let files = self.tree.files_of(&ids)?;
+        let named_there = |id: &&str| {
+            let files = files.get(*id);
+            files.is_some_and(|files| files.iter().any(|file| mentions(&said, file)))
+        };
+        let last = ids.into_iter().filter(named_there);
+        let last = last.map(str::to_owned).collect();
+        let new = |last| Search::new(self.tree, &base, &d.commit, last);
+        let search = match new(last)? {
+            // One of the others needs them.
+            None => new(vec![])?,
+            search => search,
         };
         let checks: BTreeSet<_> = bad.iter().map(|c| named(c).to_owned()).collect();
-        Ok(Some(Search {
-            base,
+        Ok(search.map(|search| Search {
             checks: checks.into_iter().collect(),
             said,
-            low: 0,
-            high: made.len(),
-            steps,
-            others: made.len() - last.len(),
+            ..search
         }))
     }
 
@@ -1583,29 +1783,40 @@ impl<'a> Hub<'a> {
         }
         let failed = search.checks.join(", ");
         if search.low < search.high {
-            let next = &search.steps[search.next()];
+            let at = search.next();
             let there = self.fetch(&self.tree.branch)?;
             let known = |c: &String| *c == d.commit || search.steps.contains(c);
             if !there.as_ref().is_some_and(known) {
                 // Somebody added something. All of it is checked once more.
                 return self.send(d);
             }
+            let left = count(search.high + 1 - search.low.max(1));
+            d.why = Some(format!(
+                "{failed} failed on GitHub. Looking for the cause among {left}"
+            ));
+            if search.steps[at].is_empty() {
+                let mut line = search.line(self.tree, &d.commit)?;
+                search.state(self.tree, &mut line, at)?;
+                // It goes out the next time, when it is on record as ours. Then a restart in
+                // between does not take it for somebody else's work.
+                if seen.is_some() {
+                    return Ok(());
+                }
+            }
+            let next = &search.steps[at];
             // GitHub can be slow to show what is there already.
             if there.as_ref() != Some(next) {
                 self.push(&self.tree.branch, next, there.as_deref(), &[])?;
                 d.at = store::now();
             }
-            let left = count(search.high + 1 - search.low.max(1));
-            d.why = Some(format!(
-                "{failed} failed on GitHub. Looking for the cause among {left}"
-            ));
             return Ok(());
         }
         let why = why(&failed, &search.said);
         let base = search.base.clone();
         let made = self.tree.every(&format!("{base}..{}", d.commit))?;
         // What was put on last to get there, or nothing.
-        let step = &search.steps[search.high];
+        let mut line = search.line(self.tree, &d.commit)?;
+        let step = &search.state(self.tree, &mut line, search.high)?;
         let text = self.tree.text(&["show", "-s", "--format=%s%n%n%b", step])?;
         let found = made.into_iter().find(|(_, own)| *own == text);
         // What somebody else pushed there is not for us to take back.
@@ -1705,6 +1916,43 @@ impl<'a> Hub<'a> {
             return Ok(true);
         }
         Ok(false)
+    }
+
+    /// Whether what they have there goes out before the repair that a request waits for. An
+    /// agent that has begun gets the request as it was. One that has not would only repair
+    /// what may work by now. So its job is cancelled, and what that was granted is free again.
+    fn cured(&self, q: &Queue, d: &mut Delivery, granted: &mut u64) -> Result<bool> {
+        let Some(red) = d.red.as_mut().filter(|red| red.repairing()) else {
+            return Ok(false);
+        };
+        let there = self.tree.text(&["rev-parse", "--verify", &self.there()])?;
+        if self.within(&there, &d.commit)? {
+            return Ok(false);
+        }
+        // It keeps to itself what it was made from, and its record says it.
+        let repair = json!(red.repair);
+        let mut cured = repair["base"] != there.as_str();
+        if let Some(job) = repair["job"].as_str() {
+            // One that is not there or cannot be read is told where the repair is looked at.
+            let Ok(entry) = q.get(job) else {
+                return Ok(false);
+            };
+            // Where others merge every few minutes, they always have something new there. So
+            // what they had when the job was made leaves an agent an hour to begin.
+            cured |= store::now() >= entry.submitted_ns / 1_000_000_000 + STUCK_AFTER;
+            if !cured || !entry.waits() || entry.counted() > 0 {
+                return Ok(false);
+            }
+            let budget = q.stored_snapshot(&entry)?.mission.budget;
+            if q.control(job, false).is_err() {
+                return Ok(false);
+            }
+            *granted = granted.saturating_sub(budget.into());
+        }
+        if cured {
+            red.repair = None;
+        }
+        Ok(cured)
     }
 
     /// What the log of a failed check says about it, as one line of text.
@@ -2040,7 +2288,7 @@ impl<'a> Hub<'a> {
         let mut command = transport::command(&self.ship.then, &room, &keep)?;
         command.env("SPOOL_COMMIT", commit);
         // It can hand a job to this factory, whatever `spool` its path has.
-        command.env("SPOOL_BIN", std::env::current_exe()?);
+        command.env("SPOOL_BIN", crate::upkeep::spool()?);
         let log = fs::File::create(dir.join("shipped.log"))?;
         Ok(std::thread::spawn(move || {
             transport::run_logged(command, THEN_MS, log)
@@ -2084,6 +2332,7 @@ fn tried(d: &mut Delivery, watch: &mut Watch) {
         Ok(Ok(false)) => d.commit.clear(),
         Ok(Err(error)) => {
             d.why = Some(line(&error.to_string(), 400));
+            d.stuck = true;
             watch.next = Some(Instant::now() + RETRY);
         }
         Err(_) => watch.next = Some(Instant::now() + RETRY),
@@ -2161,6 +2410,7 @@ pub fn finish(dir: &Path, progress: &mut super::Progress, watch: &mut Watch) {
 /// Move the delivery one step on. A failure here never stops the improving.
 /// Returns true when something changed.
 pub fn step(
+    q: &Queue,
     program: &Program,
     tree: &Tree,
     dir: &Path,
@@ -2207,7 +2457,9 @@ pub fn step(
             let new = !made.is_empty() && !hub.within(&head, &d.commit)?;
             let behind = !hub.within(&hub.there(), &head)?;
             let failing = d.stage == Stage::Failing;
+            let cured = failing && hub.cured(q, &mut d, &mut progress.granted)?;
             if failing
+                && !cured
                 && d.red
                     .as_ref()
                     .is_some_and(|r| r.repairing() || r.stuck(store::now()))
@@ -2215,7 +2467,10 @@ pub fn step(
                 return hub.look(&mut d, watch);
             }
             // What came in there since can be the cause, or the cure.
-            if failing && (new || behind) || new && store::now() >= d.at + ship.every_minutes * 60 {
+            if cured
+                || failing && (new || behind)
+                || new && store::now() >= d.at + ship.every_minutes * 60
+            {
                 hub.send(&mut d)?;
             } else if failing {
                 // It may have been a passing trouble, or run again by someone.
@@ -2226,9 +2481,11 @@ pub fn step(
             }
             Ok(None)
         })();
+        d.stuck = failed.is_err();
         match failed {
             Ok(None) => {}
-            Ok(Some(_)) if d.asked != 0 => {}
+            // Whoever gets an area again later is asked then.
+            Ok(Some(_)) if d.asked != 0 || program.areas.is_empty() => {}
             Ok(Some(bad)) => {
                 d.asked = store::now();
                 let log = hub.said(&bad);
@@ -2328,6 +2585,72 @@ mod tests {
             ["engine/a"]
         );
         assert!(failed_across_jobs([String::new(), "no check here".into()]).is_empty());
+    }
+
+    #[test]
+    fn a_search_makes_a_state_of_a_long_branch_only_when_it_looks_at_it() -> Result<()> {
+        let long = crate::queue::tree::tests::Long::new()?;
+        let tree = &long.tree;
+        let base = tree.head()?;
+        long.many("before")?;
+        let other = long.change("Needs nobody", &[("shared", "line 10\n => line ten\n")])?;
+        let first = long.change("First", &[("shared", "line 30\n => line thirty\n")])?;
+        // What landed beside the branch came with one step.
+        tree.text(&["switch", "-qc", "side"])?;
+        long.change("Beside", &[("beside", "b\n")])?;
+        tree.text(&["switch", "-q", "own"])?;
+        long.change("Between", &[("shared", "line 50\n => line fifty\n")])?;
+        // It needs the first one. Both can come last.
+        let second = long.change("Second", &[("shared", "line thirty\n => line 300\n")])?;
+        tree.text(&["merge", "-q", "--no-edit", "side"])?;
+        long.many("after")?;
+        let head = tree.head()?;
+
+        let before = long.objects()?;
+        let last = vec![first.clone(), second];
+        let mut search = Search::new(tree, &base, &head, last)?.context("they come off")?;
+        assert_eq!((search.others, search.low, search.high), (83, 0, 85));
+        assert_eq!(search.next(), 83);
+        let mut line = search.line(tree, &head)?;
+        for (n, title, files, lines) in [
+            (0, "No change", 3, [10, 30, 50].as_slice()),
+            (40, "Add before39", 43, &[10, 30, 50]),
+            (41, "Needs nobody", 43, &[30, 50]),
+            (42, "Between", 43, &[30]),
+            (43, "Beside", 44, &[30]),
+            (83, "Add after39", 84, &[30]),
+            (84, "First", 84, &[]),
+            (85, "Second", 84, &[300]),
+        ] {
+            let state = search.state(tree, &mut line, n)?;
+            assert_eq!(tree.text(&["show", "-s", "--format=%B", &state])?, title);
+            let there = tree.text(&["ls-tree", "--name-only", &state])?;
+            assert_eq!(there.lines().count(), files, "{title}");
+            let shared = tree.text(&["show", &format!("{state}:shared")])?;
+            let there = |n: &&i32| shared.lines().any(|line| line == format!("line {n}"));
+            let there: Vec<_> = [10, 30, 50, 300].iter().filter(there).copied().collect();
+            assert_eq!(there, lines, "{title}");
+            // It has them all from the project's own commit on, and is not made twice.
+            tree.text(&["merge-base", "--is-ancestor", &base, &state])?;
+            assert_eq!(search.state(tree, &mut line, n)?, state);
+        }
+        // Not a commit and its files for each of the 85 changes.
+        let new = long.objects()? - before;
+        assert!(new < 40, "{new}");
+        assert_eq!(tree.head()?, head);
+        assert_eq!(tree.text(&["status", "--porcelain"])?, "");
+
+        // Alone, the first one cannot.
+        assert!(Search::new(tree, &base, &head, vec![first, other])?.is_none());
+        assert_eq!(tree.head()?, head);
+
+        // One that a merge left out is in none of the states, so it is not looked at.
+        long.change("Clash", &[("notes", "one\n => ours\n")])?;
+        let base = long.upstream(&[("notes", "one\n => theirs\n")])?;
+        assert_eq!(tree.take(&base)?.len(), 1);
+        let search = Search::new(tree, &base, &tree.head()?, vec![])?.context("a search")?;
+        assert_eq!(search.high, 85);
+        Ok(())
     }
 
     #[test]

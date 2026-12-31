@@ -1,5 +1,7 @@
 // Shared, dependency-free public count projection and bounded response reader.
-const MAX_BYTES=256*1024, MAX_HISTORY=256, MAX_PACE=8192, QUARTER=900
+// The published file has more than what is passed on here, and gets longer by some 150 KB a year.
+const MAX_BYTES=256*1024, MAX_HISTORY=1024, MAX_PACE=8192, QUARTER=900, DAY=86400
+export const MAX_FILE=2*1024*1024
 const integer=n=>Number.isSafeInteger(n)&&n>=0
 const date=value=>typeof value==='string'&&/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(value)&&Number.isFinite(Date.parse(value))&&new Date(value).toISOString().replace('.000Z','Z')===value?Date.parse(value):NaN
 const whole=n=>n.toLocaleString('en-US')
@@ -47,6 +49,15 @@ export function downloadSnapshot(n,{now=Date.now()}={}){
   return {kind:d.kind,observed_at:d.observed_at,total,platforms:Object.fromEntries(systems.map((system,i)=>[system,{app:rows[i].app,cli:rows[i].cli}]))}
 }
 
+function byDay(rows){
+  const days=new Map()
+  for(const [at,a,v] of rows){
+    const day=Math.floor(at/DAY),sum=days.get(day)??{rows:0,all:0,verified:0}
+    days.set(day,{rows:sum.rows+1,all:sum.all+a,verified:sum.verified+v})
+  }
+  return days
+}
+
 // Accept only reconciled public model rows. A syntactically valid SHA is not
 // independent authentication of the underlying main commit.
 export function project(n,{floor=null,now=Date.now()}={}) {
@@ -79,13 +90,17 @@ export function project(n,{floor=null,now=Date.now()}={}) {
   }
   if(all!==n.changes||verified!==n.verified)return null
   // A newer receipt must not rewrite a closed earlier quarter's landing count.
-  // A recorded check can be discovered later, but must not disappear.
+  // A recorded check can be discovered later, but must not disappear. A day of
+  // more than a month ago is one row, so there the whole day has to agree.
   if(floor){
     const closed=Math.floor(date(floor.read_at)/1000/QUARTER)*QUARTER
+    const old=floor.pace.rows.filter(([at])=>at<closed), before=byDay(old), after=byDay(pieces)
     const byTime=new Map(pieces.map(row=>[row[0],row]))
-    for(const [at,a,v] of floor.pace.rows)if(at<closed){
-      const next=byTime.get(at)
-      if(!next||next[1]!==a||next[2]<v)return null
+    for(const [at,a,v] of old){
+      const next=byTime.get(at), day=Math.floor(at/DAY), was=before.get(day), is=after.get(day)
+      if(next&&next[1]===a&&next[2]>=v)continue
+      const over=(day+1)*DAY<=closed
+      if(is?.rows!==1||(over?is.all!==was.all:is.all<was.all)||is.verified<was.verified)return null
     }
   }
   const star=starSnapshot(n,{now}),downloads=downloadSnapshot(n,{now})
@@ -101,12 +116,12 @@ const abortable=(get,signal)=>new Promise((resolve,reject)=>{
   signal.addEventListener('abort',stop,{once:true})
   Promise.resolve().then(()=>{signal.throwIfAborted();return get()}).then(resolve,reject).finally(()=>signal.removeEventListener('abort',stop))
 })
-export async function readCount(fetcher,url,{plain=false,signal=AbortSignal.timeout(2000)}={}){
+export async function readCount(fetcher,url,{plain=false,most=MAX_BYTES,signal=AbortSignal.timeout(2000)}={}){
   const response=await abortable(()=>fetcher(url,{method:'GET',headers:{Accept:'application/json'},credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',signal}),signal)
   if(!response.body)return null
   const type=(response.headers.get('content-type')??'').split(';')[0].trim().toLowerCase()
   const declared=response.headers.get('content-length')
-  if(!response.ok||response.redirected||type!=='application/json'&&!(plain&&type==='text/plain')||declared!==null&&(!/^\d+$/.test(declared)||Number(declared)>MAX_BYTES)){
+  if(!response.ok||response.redirected||type!=='application/json'&&!(plain&&type==='text/plain')||declared!==null&&(!/^\d+$/.test(declared)||Number(declared)>most)){
     void response.body.cancel().catch(()=>{});return null
   }
   const reader=response.body.getReader(), decoder=new TextDecoder('utf-8',{fatal:true})
@@ -117,7 +132,7 @@ export async function readCount(fetcher,url,{plain=false,signal=AbortSignal.time
       const {done,value}=await abortable(()=>reader.read(),signal)
       signal.throwIfAborted()
       if(done)break
-      if(!(value instanceof Uint8Array)||(bytes+=value.byteLength)>MAX_BYTES)return null
+      if(!(value instanceof Uint8Array)||(bytes+=value.byteLength)>most)return null
       text+=decoder.decode(value,{stream:true})
     }
     text+=decoder.decode()

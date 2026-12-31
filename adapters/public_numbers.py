@@ -35,7 +35,7 @@ LENT = re.compile(r"<!-- spool-contribution -->\n(?:.*?^Agent: ([\w.-]{1,40})\s*
 REQUESTS = """query($owner: String!, $name: String!, $after: String) {repository(owner: $owner, name: $name) {
   pullRequests(states: MERGED, first: 50, after: $after, orderBy: {field: UPDATED_AT, direction: DESC}) {
     pageInfo {hasNextPage endCursor} nodes {number updatedAt mergedAt body author {login} mergeCommit {oid} commits(last: 1) {nodes {commit {oid
-      statusCheckRollup {contexts(first: 100) {nodes {
+      statusCheckRollup {contexts(first: 100) {pageInfo {hasNextPage} nodes {
         ... on CheckRun {name conclusion completedAt checkSuite {workflowRun {databaseId}}}
         ... on StatusContext {context state createdAt}}}}}}}}}}}"""
 
@@ -65,9 +65,9 @@ def github(path, *words):
 
 
 def published(name):
-    """A file as it was written the last time."""
+    """A file as it was written the last time. The last row of a table can end with empty fields."""
     try:
-        return git("show", f"refs/remotes/origin/{BRANCH}:{name}")
+        return call("git", "show", f"refs/remotes/origin/{BRANCH}:{name}")
     except Stop:
         return ""
 
@@ -203,6 +203,8 @@ def passed(request, required):
     when it was merged. Those that the project requires decide. Where there is none of them,
     every workflow of the project does that ran."""
     rollup = request["commits"]["nodes"][0]["commit"]["statusCheckRollup"]
+    if rollup and rollup["contexts"]["pageInfo"]["hasNextPage"]:
+        return []  # One of those that were not read can have failed.
     checks = [(one.get("name") or one.get("context"), one.get("conclusion") or one.get("state"),
                one.get("completedAt") or one.get("createdAt"), (one.get("checkSuite") or {}).get("workflowRun"))
               for one in (rollup["contexts"]["nodes"] if rollup else [])]
@@ -259,12 +261,20 @@ def curve(start, now, *counted):
 PACE_SECONDS = 15 * 60
 
 
-def pace(landed, verified):
-    """Sparse UTC quarter-hours, counted from the same landing times as history."""
+def pace(landed, verified, now):
+    """Sparse UTC quarter-hours, counted from the same landing times as history. No chart shows more than the days
+    of what is longer ago than a month, so such a day is one row, at its first quarter-hour. The website reads all
+    of this again and again, and it would grow by thousands of rows each month."""
     every = Counter(at // PACE_SECONDS * PACE_SECONDS for at in landed)
     sound = Counter(at // PACE_SECONDS * PACE_SECONDS for at in verified)
-    return {"bucket_seconds": PACE_SECONDS,
-            "rows": [[at, every[at], sound[at]] for at in sorted(every)]}
+    month, rows = (now // DAY - 30) * DAY, []
+    for at in sorted(every):
+        if at < month and rows and rows[-1][0] // DAY == at // DAY:
+            rows[-1][1] += every[at]
+            rows[-1][2] += sound[at]
+        else:
+            rows.append([at, every[at], sound[at]])
+    return {"bucket_seconds": PACE_SECONDS, "rows": rows}
 
 
 def recent_pace(numbers):
@@ -508,7 +518,7 @@ def count(repo, options, agents, now):
         "people": people, "people_without_account": others, "lent": lenders(rows, line, agents),
         "history": curve(landed[0], now, landed, sound, None),
         "star_history": star_receipt(repo, branch, stars, stars_at),
-        "pace": pace(landed, sound),
+        "pace": pace(landed, sound, now),
         # Counted here so a missing bench/red_main.py does not hold the public receipt.
         "red_main": red_main(github(f"repos/{repo}/issues?state=all&per_page=100"), landed[0], now),
     }
@@ -517,7 +527,8 @@ def count(repo, options, agents, now):
         if downloads:
             numbers["downloads"] = downloads
     if options.topic:
-        (found,) = github(f"search/repositories?q=topic:{options.topic}&per_page=1")
+        # Not all pages, since each of them has the total again.
+        found = json.loads(call("gh", "api", f"search/repositories?q=topic:{options.topic}&per_page=1"))
         numbers |= {"topic": options.topic, "projects_with_topic": found["total_count"]}
     return numbers, "\n".join([HEAD, *sorted(rows.values(), key=lambda row: row.split("\t")[2::-1])]) + "\n"
 

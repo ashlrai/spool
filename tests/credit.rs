@@ -308,6 +308,39 @@ fn nothing_goes_beyond_a_credit() {
 }
 
 #[test]
+fn the_usage_says_why_a_credit_gives_nothing() {
+    let f = Fixture::new();
+    let blocked = (now() + 9 * DAY + 60).to_string();
+    let more = ["--blocked-until", &blocked, "--because", "its own limit"];
+    f.enter("150", now() + 20 * DAY, &more);
+    let table = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(f.0.path())
+            .args(["usage", "--table"])
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let text = table();
+    assert!(text.contains("blocked for 9d 0h"), "{text}");
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        text.contains("credit is blocked: its own limit. It pays again"),
+        "{text}"
+    );
+    // Nobody has to say why, and one that ends first never pays again.
+    f.enter("150", now() + 5 * DAY, &["--blocked-until", &blocked]);
+    let text = table().split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(text.contains("credit is blocked."), "{text}");
+    assert!(!text.contains("pays again"), "{text}");
+    // One that is used up gave no share. It has nothing left.
+    f.enter("0", now() + 20 * DAY, &[]);
+    let text = table();
+    assert!(text.contains("is used up"), "{text}");
+    assert!(!text.contains("share for today"), "{text}");
+}
+
+#[test]
 fn what_cannot_be_a_credit_is_refused() {
     let f = Fixture::new();
     let later = (now() + DAY).to_string();
@@ -400,6 +433,37 @@ fn a_credit_gives_its_share_of_a_day_and_a_plan_with_more_time_goes_first() {
             .0
     );
     assert_eq!(f.calls(), 4);
+}
+
+#[test]
+fn a_credit_that_gave_its_share_and_then_ended_has_no_share_for_today() {
+    let f = Fixture::new();
+    f.enter("0.5", now() + 2 * DAY, &[]);
+    // Most of what was there went yesterday.
+    let seen = |ends: u64| {
+        let line = |hours: u64, left: u64| {
+            let at = now() - hours * 3600;
+            json!({"window":"anthropic-grant","at":at,"left_bps":left,"ends_at":ends}).to_string()
+        };
+        let lines = [line(23, 100), line(20, 25)].join("\n") + "\n";
+        fs::write(f.0.path().join(".spool/usage.jsonl"), lines).unwrap();
+    };
+    seen(now() + 2 * DAY);
+    let (fine, why) = f.run("first");
+    let why = why.to_string();
+    assert!(!fine && why.contains("its share for today"), "{why}");
+    seen(now() - 60);
+    f.end();
+    let (fine, why) = f.run("second");
+    let why = why.to_string();
+    assert!(!fine && why.contains("expired window"), "{why}");
+    assert!(!why.contains("today"), "{why}");
+    let (_, usage) = f.cli(&["usage"]);
+    let window = &usage["windows"]["anthropic-grant"];
+    assert_eq!(window["gave_share"], false, "{window}");
+    // Nobody can use what was left.
+    let limit = &usage["accounts"][0]["limits"][0];
+    assert_eq!(limit["dollars_left"], 0.0, "{limit}");
 }
 
 #[test]
@@ -512,6 +576,18 @@ fn the_next_monthly_credit_is_asked_for_once_it_should_be_there() {
     );
     assert_eq!(credit["ends_at"], ended + 30 * DAY);
     assert_eq!(f.ended().0, json!([[0, 0]]), "others used up the last one");
+    // Nobody said anything for three months. It came each month, and the last one is there.
+    let mut ledger = ledger;
+    let ended = now() - 95 * DAY;
+    ledger["usage"]["anthropic-grant"]["credit"]["ends_at"] = json!(ended);
+    fs::write(&path, ledger.to_string()).unwrap();
+    let id = entry().unwrap()["id"].as_str().unwrap().to_owned();
+    let (fine, said) = f.cli(&["inbox", "answer", &id, "came"]);
+    assert!(fine, "{said}");
+    assert_eq!(entry(), None);
+    let ledger: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let credit = &ledger["usage"]["anthropic-grant"]["credit"];
+    assert_eq!(credit["ends_at"], ended + 120 * DAY);
     // There is something left, so nothing came in its place.
     let (fine, said) = f.cli(&came);
     assert!(!fine);

@@ -1281,8 +1281,10 @@ fn lost_calls_hold_the_job_without_an_ask_until_a_worker_answers() {
             .len(),
         3
     );
-    assert_eq!(f.cli(&["inbox"], 0)["entries"], json!([]));
-    // So nothing sends a person there.
+    // It goes on by itself, so a person is only asked for a shift, as `spool status` does.
+    let inbox = f.cli(&["inbox"], 0);
+    assert_eq!(inbox["entries"].as_array().unwrap().len(), 1, "{inbox}");
+    assert_eq!(inbox["entries"][0]["kind"], "start");
     assert_eq!(f.cli(&["status"], 0)["next"], "start_consumer");
     let table = f.invoke(&["status", "--table"], 0);
     assert!(table.contains("1 waiting   0 to inspect"), "{table}");

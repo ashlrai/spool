@@ -5,6 +5,7 @@ use super::DAY;
 use crate::{
     health,
     queue::{Queue, Status},
+    report::countdown,
     spec::{Map, Pool, read},
     store::{Ledger, now, run_dir, save},
 };
@@ -18,6 +19,10 @@ use std::{
 
 const FILE: &str = "queue/places.json";
 const LOOK: Duration = Duration::from_secs(2);
+/// A job that starts can have its call at once, and the time until the next look counts as
+/// what the last one saw. So the first look after a start comes this soon, and each later
+/// one after twice the time.
+const START: Duration = Duration::from_millis(100);
 const SAVE: Duration = Duration::from_secs(60);
 const HOUR_MS: u64 = 3_600_000;
 /// Hours kept, a week and today.
@@ -27,6 +32,7 @@ pub(crate) const WORKS: &str = "works";
 const NO_JOB: &str = "no_job";
 /// Idle time that could have been used.
 const OPEN_ISSUE: &str = "open_issue";
+const RAN: &str = "ran";
 /// Why a shift gives out no more jobs.
 pub(crate) const NEW_VERSION: &str = "new_version";
 pub(crate) const SHIFT_ENDS: &str = "shift_ends";
@@ -98,7 +104,8 @@ const BEYOND: [(&str, &str, &str); 7] = [
     ("paused", "the queue was paused", "Let it go on"),
 ];
 
-/// Milliseconds by hour, account and what its places did.
+/// Milliseconds by hour, account and what its places did. The account without a name says
+/// how long a shift looked.
 type Hours = BTreeMap<u64, Map<Map<u64>>>;
 
 /// A job that waits: which accounts may do it, if that is known, and whether it
@@ -114,6 +121,8 @@ pub(crate) struct Places {
     /// Since the last look: account, what, and how many places.
     now: Vec<(String, &'static str, u64)>,
     looked: Instant,
+    /// The time until the next look.
+    next: Duration,
     saved: Instant,
 }
 
@@ -126,16 +135,23 @@ impl Places {
             path,
             now: vec![],
             looked: Instant::now(),
+            next: LOOK,
             saved: Instant::now(),
         }
     }
 
     pub(crate) fn due(&self) -> bool {
-        self.now.is_empty() || self.looked.elapsed() >= LOOK
+        self.now.is_empty() || self.looked.elapsed() >= self.next
     }
 
-    /// Count the time since the last look, and go on with what they do now.
-    pub(crate) fn turn(&mut self, now_do: Vec<(String, &'static str, u64)>) {
+    /// Count the time since the last look, and go on with what they do now. One of them may
+    /// just have `begun`.
+    pub(crate) fn turn(&mut self, now_do: Vec<(String, &'static str, u64)>, begun: bool) {
+        self.next = match now_do.iter().any(|(_, what, _)| *what == "starts") {
+            true if begun => START,
+            true => (2 * self.next).min(LOOK),
+            false => LOOK,
+        };
         let now_ms = UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as u64;
         let looked = Instant::now();
         let elapsed_ms = looked.duration_since(self.looked).as_millis() as u64;
@@ -154,7 +170,9 @@ impl Places {
         while start < now_ms {
             let hour = start / HOUR_MS;
             let ms = (now_ms - start).min(HOUR_MS - start % HOUR_MS);
-            for (group, what, places) in &self.now {
+            let ran = (String::new(), RAN, 1);
+            let ran = (!self.now.is_empty()).then_some(&ran);
+            for (group, what, places) in self.now.iter().chain(ran) {
                 let row = self
                     .hours
                     .entry(hour)
@@ -178,7 +196,7 @@ impl Places {
 
 impl Drop for Places {
     fn drop(&mut self) {
-        self.turn(vec![]);
+        self.turn(vec![], false);
         self.keep();
     }
 }
@@ -434,7 +452,11 @@ pub(crate) fn report(state: &Path) -> Result<Value> {
     let hours = hours.split_off(&((now() - DAY) / 3600 + 1));
     let mut sum = Map::<u64>::new();
     let mut accounts = Map::<Map<u64>>::new();
-    for (group, row) in hours.into_values().flatten() {
+    // An older version did not note how long it looked.
+    let looked = |hour: &Map<Map<u64>>| hour.get("")?.get(RAN).copied();
+    let ran = hours.values().map(looked).sum::<Option<u64>>();
+    let rows = hours.into_values().flatten();
+    for (group, row) in rows.filter(|(group, _)| !group.is_empty()) {
         for (what, ms) in row {
             *sum.entry(what.clone()).or_default() += ms;
             *accounts
@@ -460,7 +482,9 @@ pub(crate) fn report(state: &Path) -> Result<Value> {
     }
     let all = rows(&sum);
     let work = sum.get(WORKS).copied().unwrap_or(0) * 100 / whole;
-    let mut says = format!("The places of the agents were at work for {work}% of the last day.");
+    let long = ran.map_or("time".into(), |ms| countdown((ms / 1000).max(1)));
+    let of = format!("the {long} that the queue ran in the last day");
+    let mut says = format!("The places of the agents were at work for {work}% of {of}.");
     if let Some(most) = all.iter().find(|row| row["does"] != WORKS) {
         let share = most["share_bps"].as_u64().unwrap_or(0) / 100;
         let what = most["what"].as_str().unwrap_or_default();
@@ -469,7 +493,9 @@ pub(crate) fn report(state: &Path) -> Result<Value> {
     let accounts = accounts
         .iter()
         .map(|(id, did)| json!({"account":id, "ms":did.values().sum::<u64>(), "places":rows(did)}));
-    Ok(json!({"says":says, "ms":whole, "places":all, "accounts":accounts.collect::<Vec<_>>()}))
+    Ok(
+        json!({"says":says, "of":of, "ran_ms":ran, "ms":whole, "places":all, "accounts":accounts.collect::<Vec<_>>()}),
+    )
 }
 
 #[cfg(test)]
@@ -731,21 +757,50 @@ mod tests {
         std::fs::create_dir(dir.path().join("queue")).unwrap();
         assert_eq!(report(dir.path()).unwrap(), Value::Null);
         let mut places = Places::new(dir.path());
-        places.turn(vec![("a".into(), WORKS, 1), ("a".into(), "no_job", 3)]);
+        places.turn(
+            vec![("a".into(), WORKS, 1), ("a".into(), "no_job", 3)],
+            false,
+        );
         places.looked -= Duration::from_secs(10);
         drop(places);
         // The next shift goes on with the same file.
         let mut places = Places::new(dir.path());
-        places.turn(vec![("b".into(), WORKS, 4)]);
+        places.turn(vec![("b".into(), WORKS, 4)], false);
         places.looked -= Duration::from_secs(10);
         drop(places);
         let said = report(dir.path()).unwrap();
         assert_eq!(said["ms"].as_u64().unwrap() / 1000, 80);
         assert_eq!(
             said["says"],
-            "The places of the agents were at work for 62% of the last day. Most of the rest, 37%: no job was waiting."
+            "The places of the agents were at work for 62% of the 20s that the queue ran in the last day. Most of the rest, 37%: no job was waiting."
         );
         assert_eq!(said["accounts"][0]["places"][1]["does"], "no_job");
+        assert_eq!(said["accounts"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_job_that_starts_is_looked_at_again_before_two_seconds_have_passed() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("queue")).unwrap();
+        let mut places = Places::new(dir.path());
+        let does = |what| vec![("a".to_owned(), what, 1)];
+        places.turn(does("starts"), true);
+        // How long each look counts for what it saw, while the first check goes on.
+        let mut waits = vec![];
+        for _ in 0..7 {
+            waits.push(places.next.as_millis());
+            assert!(!places.due());
+            places.looked -= places.next;
+            assert!(places.due());
+            places.turn(does("starts"), false);
+        }
+        assert_eq!(waits, [100, 200, 400, 800, 1600, 2000, 2000]);
+        // Once it has its call, there is time again.
+        places.turn(does(WORKS), false);
+        assert_eq!(places.next, LOOK);
+        // Another start does not wait for the end of that.
+        places.turn(does("starts"), true);
+        assert_eq!(places.next, START);
     }
 
     #[test]
@@ -753,7 +808,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("queue")).unwrap();
         let mut places = Places::new(dir.path());
-        places.turn(vec![("a".into(), WORKS, 2)]);
+        places.turn(vec![("a".into(), WORKS, 2)], false);
         let hour = now() / 3600;
         places.turn_at(hour * HOUR_MS + 30_000, 90_000);
         assert_eq!(places.hours[&hour]["a"][WORKS], 60_000);
@@ -771,5 +826,6 @@ mod tests {
         let full_hours = 23 - (now() / 3600 - hour);
         let said = report(dir.path()).unwrap();
         assert_eq!(said["ms"], 2 * (full_hours * HOUR_MS + 90_000));
+        assert_eq!(said["ran_ms"], full_hours * HOUR_MS + 90_000);
     }
 }

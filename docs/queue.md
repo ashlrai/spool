@@ -183,7 +183,7 @@ Spool starts each of them again when it ends, after a crash and when you sign in
 works for every command that can run for long, `remote serve` too. A command goes by its
 first word, and `queue schedule` by `schedule`. To keep two of a kind, name one: `spool
 service start --name nights` and then the command. The same name again replaces what it
-stood for.
+stood for. A queue takes its new options at once, and jobs that run already finish beside it.
 
 They run in rounds of four hours, or as long as the longest `--for-seconds` says. At the end
 of a round each agent finishes the call it is at, and the next round goes on with its job.
@@ -258,14 +258,15 @@ second [keeps it running](#keep-it-running) beside your shift and looks every mi
   After every change of the file you approve it again. A schedule is off until `enabled` is
   `true`.
 - **When.** `kind` is `hourly` with a `minute`, `daily` or `weekdays` with `at`, or `weekly`
-  with a `weekday` and `at`. `offset` is how far your clock is from UTC. It does not
-  follow summer time.
+  with a `weekday` and `at`. `offset` is how far your clock is from UTC, also for the
+  `minute` of an hour. It does not follow summer time.
 - **The precheck** is a program of yours that starts in the folder of `schedules.json`. Of
   your terminal it sees only `PATH` and `HOME`. Only if it ends with exit code 0 is there
   something to do. It may take 60 seconds, or up to an hour with `precheck_timeout_seconds`.
 - **Never too many.** A schedule has at most one job at a time and adds up to `daily_limit` a
-  day. If the computer slept at that time, the job is added late, but no later than an
-  hour, or as long as `grace_seconds` says.
+  day. If the computer slept at that time or the queue did not answer, the job is added
+  late, but no later than an hour, or as long as `grace_seconds` says. After midnight it
+  still counts for the day before.
 
 `spool queue stop` ends this for good too, like every kept `queue`.
 
@@ -310,10 +311,12 @@ without words of your own:
 spool queue revise empty-mean --id empty-mean-3 --pull 12
 ```
 
-The agent hears which checks failed on its newest commit, and each review comment that is
-still open, with the file and line. Only comments on files of the job count, and only by
-owners, members and collaborators of the project. `pull` in the answer says how many went
-along and how many did not. Spool reads this with GitHub's `gh`. It answers nobody there.
+The agent hears which checks failed on its newest commit, what a reviewer who still asks for
+changes says about the whole change, and each review comment that is still open, with the file
+and line. Only comments on files of the job count, and only owners, members and collaborators
+of the project are heard. A comment on a line that a later commit changed is left out, since it
+may be answered already. `pull` in the answer says how many went along and how many did not.
+Spool reads this with GitHub's `gh`. It answers nobody there.
 
 A comment takes 2,000 bytes. It is private, and you can give it on standard input like a
 note. There, it can also have notes on lines of the change, on the `new` side or the `old`:
@@ -360,6 +363,9 @@ pass there.
 | **Left out** | It could not be tried, or your newest commits pushed it out | Read the reason |
 | **Failing** | These checks failed before and still do | Land a job that repairs them |
 
+A change that you [sent back](#send-a-patch-back) needs no other branch. The new job takes
+the place of the first one there, and what only the first one changed goes back to how it was.
+
 When more jobs are done, run it again. It takes in your newest commits first and
 skips what is there. `--onto` names another branch or commit to start from. A job
 that an older Spool added does not know its folder, so run the command there and
@@ -378,11 +384,16 @@ What only you can change is also in [your inbox](inbox.md), with a button for ea
 | `already_passing` | The check passed before anyone started | Write a check that fails without the change |
 | `blocked` with `no_agent_allowed` | Who could take it is off, not in the pool, or not allowed in this shift | Turn one on with `spool pool --on WORKER`, or start `queue work` with more permissions |
 | `blocked` with `no_eligible_route` | Nobody can take it | `spool queue status ID` gives the reason of each worker. Repair that. Then do the same as for `paused` |
+| `blocked` with `waiting_for_capacity` | Every plan that could take it is used up | `spool usage` says when one starts over. Then it is the same as for `paused` |
 | `blocked` with `disk_full` | The computers that could take it have no space left | [See what takes the space](storage.md). It goes on by itself once there is room |
 | `blocked` with `signed_out` | An agent that could take it is signed out | Sign in to it there, then run `spool access --refresh`. A running queue also finds out by itself, after about ten minutes |
+| `blocked` with `other_computer` | What its check needs is only on [the computer that it came from](three-macs.md#go-on-while-the-laptop-is-away) | Nothing. It goes on there. Or put what is missing here in its place, and the next shift tries it again |
+| `paused` with `signed_out` | It found out that its agent is signed out. The refused call takes nothing from its budget | The same |
 | `paused` | It waits for capacity. `waiting_for` names whose, and `until` when that should be back, if a clock can tell | With `--for-seconds` it goes on by itself. Otherwise start `queue work` again later |
+| `paused` with `requires_original_mode` | It began in a shift that had other permissions | Start `queue work` with those. `spool queue status ID` names them. `--learn` makes no difference |
 | `failed` | No attempt passed the check, or the budget is used up | Read `spool trace q-ID`. [Say what should change](#send-a-patch-back), or add it again with a larger budget |
-| `held` | The check itself broke, or a file changed | `spool queue status ID` says what broke. Repair that, then `spool queue retry ID`. An answer with which the check breaks again, and without which it works, has not passed |
+| `unanswered` | No agent gave an answer that could be used to a job of the family `review`, `changelog` or `news`, which Spool adds for itself | Nothing. It asks you nothing and changed no file. `spool trace q-ID` says what came |
+| `held` | The check itself broke, or a file changed | `spool queue status ID` says what broke, and `spool queue describe ID` which file changed. Repair that, then `spool queue retry ID`. An answer with which the check breaks again, and without which it works, has not passed |
 | `held` with `asked` | Its agent has a question | [Answer it](inbox.md) |
 | `held` with `lost_calls` | The calls to its agents broke off, and nobody is left to ask | It goes on when an agent answers again, or at `until`. If you have repaired its agent, `spool queue retry ID` tries it at once |
 | `uncertain` | A call broke off, and its agent may still work | The same as for `paused`. It goes on once [that agent has ended](protocol.md#settle-an-uncertain-call) |
@@ -427,13 +438,20 @@ aside and goes on with the others.
 | An agent whose calls only break off | 20 minutes | 4 hours |
 | The shift | 3 minutes | 15 minutes |
 | A shift or a loop that ended without being told to | at once | 10 minutes |
+| One that goes on without a key of its former terminal | at once | never |
 
-A shift is told to end by its time, by `spool queue stop` and by whoever works in its
-terminal. When one without a terminal ends in another way, for example with an error, a
-loop that still runs starts it again within ten seconds. A shift does the same for a loop.
-It gets the options and the time it had. If it fails again, the next tries come after one
-minute, then later, up to ten minutes apart. When neither runs, nobody can do that. Then
-`spool queue again` starts what ended. A linked chat hears of it after one minute.
+A shift is told to end by its time, by `spool queue stop`, by `spool service stop` if that
+kept it, and by whoever works in its terminal. Ctrl-C there ends it for good, also when
+`tee` or a file gets what it says. When one without a terminal ends in another way, for
+example with an error, a loop that still runs starts it again within ten seconds. A shift
+does the same for a loop. It gets the options and the time it had. If it fails again, the
+next tries come after one minute, then later, up to ten minutes apart. When neither runs,
+nobody can do that. Then `spool queue again` starts what ended. A linked chat hears of it
+after one minute.
+
+What starts it again may not know the keys that were set in your terminal. Spool remembers
+only their names and says which of them are missing. Keep them in
+[the vault](vault.md#one-vault-for-everything), and the next call has them again.
 
 A crash of Spool, or of a program that Spool started, counts at once, for an hour. macOS
 writes down where it happened, and Linux too if it has `coredumpctl`. Spool reads only
@@ -527,7 +545,8 @@ each agent it asked. With `--learn`, this decides who gets the next one:
   nobody waits for it. A plan or credit with room takes it at once, if at least half of its
   lately finished jobs of this kind went well.
 - **What failed its check goes to the best.** In all-in mode, whoever does best at such
-  jobs alone gets the next attempt, if a call costs no more than one of the first agent.
+  jobs alone gets the next attempt, if a call costs no more than one of the first agent. If
+  that was who failed, the next best gets it.
   While nobody is known to be good at them, somebody who had no attempt at this job gets it.
 - **An agent goes on with the model that did best.** This holds for one whose command names
   no exact model: none at all, or a family such as `opus` or `gemini-neon`. It keeps to the
@@ -549,7 +568,8 @@ None of this moves a job past a limit, to a paid API you did not allow or from a
 [model of your own](all-in.md#models-of-your-own). Spool leaves out what says nothing about
 an agent: a used-up plan, a refusal, an unknown end, a job with a note or one you sent
 back, and an attempt that already had help from a failed check. An agent counts by its name
-and model. A new model begins anew, another limit in the pool changes nothing. An agent
+and model, and a model that Spool picked for a job counts as picked, whatever its tool says
+it used. A new model begins anew, another limit in the pool changes nothing. An agent
 that got the longer jobs of a `family` still looks slower than it is.
 
 **Why** in `spool queue status ID` says what decided, with the model and its effort: what

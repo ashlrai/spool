@@ -2,8 +2,8 @@
 //! until the person takes it back. What came of it is kept here and asked of GitHub.
 //! `spool service` starts a pass again and again, so one that finds nothing to do ends.
 use super::{
-    DAY, GitHub, Helpers, OPEN_PR_LIMIT, Options, SPOOL, STOPPED, consent, helpers, keep_tried,
-    tried, turn, visit,
+    DAY, GitHub, Helpers, OPEN_PR_LIMIT, Options, SPOOL, STOPPED, answer, consent, helpers,
+    keep_tried, tried, turn, visit,
 };
 use crate::{
     holdings::{self, called},
@@ -14,7 +14,7 @@ use crate::{
     store::{Ledger, now, save},
     transport,
 };
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -52,6 +52,10 @@ struct Yes {
     no_numbers: bool,
     check: Vec<String>,
     since: u64,
+    /// That it also answers what a maintainer says to an open request. Whoever said yes
+    /// before Spool could do that has not said yes to it.
+    #[serde(default)]
+    answers: bool,
 }
 
 /// One job that an agent did for a project, or tried to.
@@ -75,6 +79,47 @@ pub(super) struct Done {
     /// For the first one that landed there: how many people had one, its author included.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub place: Option<usize>,
+    /// The newest commit that Spool sent there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    /// What it did there after it had opened it, the oldest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rounds: Vec<Round>,
+    /// Who waits there for whom, as GitHub said it last.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waits: Option<Waits>,
+}
+
+/// One answer to an open request, or a try.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct Round {
+    pub at: u64,
+    /// `sending` from before the commit goes out until its comment is there, then `sent`.
+    /// Otherwise why nothing was sent.
+    pub state: String,
+    pub account: String,
+    pub percent: Option<f64>,
+    /// What it was about, by the names that GitHub has for it, and the hashes of the words.
+    pub asked: Vec<String>,
+    pub words: Vec<String>,
+    pub commit: String,
+    /// The comment that goes with the commit.
+    pub text: String,
+}
+
+/// What an open request waits for.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct Waits {
+    /// `you` or `spool`.
+    pub on: String,
+    pub why: String,
+    /// When the last of it was said.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at: Option<u64>,
+    /// The same until something is added there.
+    pub key: String,
 }
 
 fn load<T: serde::de::DeserializeOwned>(state: &Path, name: &str) -> Result<Option<T>> {
@@ -94,6 +139,49 @@ pub(super) fn note(state: &Path, done: Done) -> Result<()> {
     save(&state.join(DONE), &all)
 }
 
+/// The open requests in these projects that Spool sent, the oldest first.
+pub(super) fn open(state: &Path, repos: &[String]) -> Result<Vec<Done>> {
+    let mut all: Vec<Done> = load(state, DONE)?.unwrap_or_default();
+    all.retain(|done| {
+        let named = repos
+            .iter()
+            .any(|repo| repo.eq_ignore_ascii_case(&done.repo));
+        named && done.state == "open" && done.url.is_some()
+    });
+    Ok(all)
+}
+
+/// Change what is kept about one request.
+pub(super) fn change(state: &Path, url: &str, change: impl FnOnce(&mut Done)) -> Result<()> {
+    let _turn = turn(state)?;
+    let mut all: Vec<Done> = load(state, DONE)?.unwrap_or_default();
+    let done = all.iter_mut().find(|done| done.url.as_deref() == Some(url));
+    change(done.context("nothing is known of this request any more")?);
+    save(&state.join(DONE), &all)
+}
+
+/// What waits for the person, for the inbox.
+pub(crate) fn waiting(state: &Path) -> Vec<Value> {
+    let all: Vec<Done> = load(state, DONE).ok().flatten().unwrap_or_default();
+    let row = |done: &Done| {
+        let waits = done
+            .waits
+            .as_ref()
+            .filter(|waits| waits.on == answer::YOU)?;
+        let open = done.state == "open";
+        open.then(|| {
+            json!({"at":waits.at.unwrap_or(done.at), "repo":done.repo, "url":done.url, "title":done.title,
+                "why":waits.why, "key":waits.key})
+        })
+    };
+    all.iter().filter_map(row).collect()
+}
+
+/// Whether the person still says that it may answer.
+pub(super) fn answers(state: &Path) -> bool {
+    matches!(load::<Yes>(state, YES), Ok(Some(yes)) if yes.answers)
+}
+
 /// Percent left of the longest limit of an account, which is its plan.
 pub(super) fn left(pool: &Pool, state: &Path, account: &str) -> Option<f64> {
     let windows = pool.groups[account].windows.iter();
@@ -105,8 +193,12 @@ pub(super) fn left(pool: &Pool, state: &Path, account: &str) -> Option<f64> {
 /// What the last seven days took of each account.
 fn took(all: &[Done], at: u64) -> Map<f64> {
     let mut took = Map::new();
-    for done in all.iter().filter(|done| done.at + WEEK > at) {
-        *took.entry(done.account.clone()).or_default() += done.percent.unwrap_or(0.0);
+    for done in all {
+        let first = [(done.at, &done.account, done.percent)].into_iter();
+        let later = done.rounds.iter().map(|r| (r.at, &r.account, r.percent));
+        for (_, account, percent) in first.chain(later).filter(|(when, ..)| when + WEEK > at) {
+            *took.entry(account.clone()).or_default() += percent.unwrap_or(0.0);
+        }
     }
     took
 }
@@ -131,7 +223,8 @@ pub(super) fn start(
     let helpers = helpers(pool, options)?;
     let folder = tempfile::tempdir()?;
     let login = GitHub::new(folder.path(), &options.repos[0]).login()?;
-    if !consent(options, &login, pool, &helpers)? {
+    let open = answer::told(state, &options.repos);
+    if !consent(options, &login, pool, &helpers, &open)? {
         return Ok(cancelled());
     }
     let accounts = helpers.iter().map(|id| pool.resources[*id].group.clone());
@@ -145,6 +238,7 @@ pub(super) fn start(
         no_numbers: options.no_numbers,
         check: options.check.clone(),
         since: now(),
+        answers: true,
     };
     fs::create_dir_all(state)?;
     save(&state.join(YES), &yes)?;
@@ -200,6 +294,25 @@ pub(super) fn pass(pool: &Pool, state: &Path, seconds: u64) -> Result<Value> {
     let folder = tempfile::tempdir()?;
     let login = GitHub::new(folder.path(), &projects[0]).login()?;
     let (mut failed, mut who) = (None, Helpers::new(vec![]));
+    let mut before = BTreeSet::new();
+    // Somebody who waits for an answer comes before every new issue.
+    while !over() && answers(state) {
+        let options = match allowed(pool, state, &projects)? {
+            Ok(options) => options,
+            Err(out) if out.is_null() => return Ok(last),
+            Err(out) => return Ok(out),
+        };
+        who.all = helpers(pool, &options)?;
+        match answer::go_on(&options, 1, &mut before, pool, state, &mut who) {
+            Ok(told) if told.attempted == 0 => break,
+            Ok(told) => last = told.alone(),
+            // A new issue can do without this one.
+            Err(error) => {
+                failed = Some(error);
+                break;
+            }
+        }
+    }
     for project in projects {
         let key = project.to_ascii_lowercase();
         if tried(state)?
@@ -209,34 +322,10 @@ pub(super) fn pass(pool: &Pool, state: &Path, seconds: u64) -> Result<Value> {
             continue;
         }
         while !over() {
-            // It can change at any time, and what holds now counts.
-            let Some(yes) = load::<Yes>(state, YES)? else {
-                return Ok(last);
-            };
-            // An account that has gone from the pool since then gives nothing.
-            let mut accounts = yes.accounts;
-            accounts.retain(|id| pool.groups.contains_key(id));
-            if accounts.is_empty() {
-                return Ok(
-                    json!({"version":1,"status":"no_account","why":"None of the accounts that you named is in this pool any more."}),
-                );
-            }
-            if Queue::new(state).at_work()? {
-                return Ok(
-                    json!({"version":1,"status":"waits","why":"Jobs of your own come first."}),
-                );
-            }
-            let options = Options {
-                repos: vec![project.clone()],
-                label: yes.label,
-                limit: 1,
-                max_open_prs: yes.open,
-                accounts,
-                most: yes.most,
-                no_numbers: yes.no_numbers,
-                check: yes.check,
-                standing: true,
-                ..Options::default()
+            let options = match allowed(pool, state, std::slice::from_ref(&project))? {
+                Ok(options) => options,
+                Err(out) if out.is_null() => return Ok(last),
+                Err(out) => return Ok(out),
             };
             // Who took no call for one project takes none for the next one either.
             who.all = helpers(pool, &options)?;
@@ -267,6 +356,39 @@ pub(super) fn pass(pool: &Pool, state: &Path, seconds: u64) -> Result<Value> {
     failed.map_or(Ok(last), Err)
 }
 
+/// What the yes allows for these projects now, or why nothing happens. It can change at any
+/// time, and what holds now counts. Null if it was taken back.
+fn allowed(pool: &Pool, state: &Path, projects: &[String]) -> Result<Result<Options, Value>> {
+    let Some(yes) = load::<Yes>(state, YES)? else {
+        return Ok(Err(Value::Null));
+    };
+    // An account that has gone from the pool since then gives nothing.
+    let mut accounts = yes.accounts;
+    accounts.retain(|id| pool.groups.contains_key(id));
+    if accounts.is_empty() {
+        return Ok(Err(
+            json!({"version":1,"status":"no_account","why":"None of the accounts that you named is in this pool any more."}),
+        ));
+    }
+    if Queue::new(state).at_work()? {
+        return Ok(Err(
+            json!({"version":1,"status":"waits","why":"Jobs of your own come first."}),
+        ));
+    }
+    Ok(Ok(Options {
+        repos: projects.to_vec(),
+        label: yes.label,
+        limit: 1,
+        max_open_prs: yes.open,
+        accounts,
+        most: yes.most,
+        no_numbers: yes.no_numbers,
+        check: yes.check,
+        standing: true,
+        ..Options::default()
+    }))
+}
+
 /// Until when a project rests, and why, if that is no matter of an hour.
 fn rest(text: &str) -> (u64, Option<&str>) {
     let (until, why) = match text.split_once(' ') {
@@ -292,10 +414,17 @@ fn refresh(state: &Path) {
         };
         if now == "landed" {
             let first = !all.iter().any(|d| d.repo == all[at].repo && d.state == now);
-            all[at].place = first.then(|| place(&all[at].repo)).flatten();
+            let url = all[at].url.as_deref().filter(|_| first);
+            all[at].place = url.and_then(|url| place(&all[at].repo, url));
         }
-        if now != all[at].state {
+        // If GitHub does not say it, what is known stays.
+        let waits = match now {
+            "open" => answer::look(&all[at]).unwrap_or_else(|_| all[at].waits.clone()),
+            _ => None,
+        };
+        if now != all[at].state || waits != all[at].waits {
             all[at].state = now.into();
+            all[at].waits = waits;
             news.insert(url, all[at].clone());
         }
     }
@@ -307,7 +436,9 @@ fn refresh(state: &Path) {
         let mut all: Vec<Done> = load(state, DONE)?.unwrap_or_default();
         for done in &mut all {
             if let Some(new) = done.url.as_ref().and_then(|url| news.get(url)) {
-                *done = new.clone();
+                done.state = new.state.clone();
+                done.place = new.place;
+                done.waits = new.waits.clone();
             }
         }
         save(&state.join(DONE), &all)
@@ -331,12 +462,15 @@ fn whereabouts(done: &Done) -> Option<&'static str> {
     })
 }
 
-/// How many people had a change land there, the one who asks included. GitHub shows that
-/// to everybody.
-pub(super) fn place(repo: &str) -> Option<usize> {
+/// Which person in a row the author of this request is whose change landed there. Nothing if
+/// it was not their first one. GitHub shows that to everybody.
+pub(super) fn place(repo: &str, url: &str) -> Option<usize> {
     #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
     struct Row {
         author: Option<Who>,
+        url: String,
+        merged_at: String,
     }
     #[derive(Deserialize)]
     struct Who {
@@ -347,15 +481,28 @@ pub(super) fn place(repo: &str) -> Option<usize> {
     let folder = tempfile::tempdir().ok()?;
     let gh = GitHub::new(folder.path(), repo);
     let args = [
-        "pr", "list", "--repo", repo, "--state", "merged", "--limit", "5000", "--json", "author",
+        "pr",
+        "list",
+        "--repo",
+        repo,
+        "--state",
+        "merged",
+        "--limit",
+        "5000",
+        "--json",
+        "author,url,mergedAt",
     ];
     let rows: Vec<Row> = gh.json(&args, "GitHub did not answer").ok()?;
-    let people = rows.into_iter().filter_map(|row| row.author);
-    let people: BTreeSet<_> = people
-        .filter(|who| !who.is_bot)
-        .map(|who| who.login)
-        .collect();
-    Some(people.len()).filter(|many| *many > 0)
+    let own = rows.iter().find(|row| row.url.eq_ignore_ascii_case(url))?;
+    let login = |row: &Row| {
+        let who = row.author.as_ref().filter(|who| !who.is_bot);
+        who.map(|who| who.login.clone())
+    };
+    let me = login(own)?;
+    // GitHub writes each time in the same way, so the text has the order of the times.
+    let before = rows.iter().filter(|row| row.merged_at < own.merged_at);
+    let before: BTreeSet<_> = before.filter_map(login).collect();
+    (!before.contains(&me)).then(|| before.len() + 1)
 }
 
 pub(super) fn nth(n: usize) -> String {
@@ -452,6 +599,19 @@ pub(super) fn results(pool: &Pool, state: &Path, ask: bool) -> Result<Value> {
     lines.extend(told["welcome"].as_str().map(|text| format!("\n{text}")));
     lines.push(String::new());
     let all: Vec<Done> = load(state, DONE)?.unwrap_or_default();
+    let agent = all.iter().find(|done| {
+        let waits = done.waits.as_ref();
+        waits.is_some_and(|waits| waits.on != answer::YOU)
+    });
+    if let Some(done) = agent.filter(|_| !answers(state)) {
+        let how = match on(state) {
+            true => {
+                "Your yes is from before Spool answered what people say to a request. Say it again to allow that: spool contribute --weekly".into()
+            }
+            false => format!("To let an agent answer: spool contribute {}", done.repo),
+        };
+        lines.push(format!("{how}\n"));
+    }
     for done in all.iter().rev().take(20) {
         let what = done
             .url
@@ -459,6 +619,14 @@ pub(super) fn results(pool: &Pool, state: &Path, ask: bool) -> Result<Value> {
             .unwrap_or_else(|| format!("{}#{}", done.repo, done.issue));
         let state = done.state.replace('_', " ");
         lines.push(format!("{state}  {what}  {}, {}", done.title, done.model));
+        if let Some(waits) = &done.waits {
+            let on = if waits.on == answer::YOU {
+                "you"
+            } else {
+                "an agent"
+            };
+            lines.push(format!("  It waits for {on}. {}", waits.why));
+        }
     }
     told["version"] = json!(1);
     told["summary"] = json!(lines.join("\n"));

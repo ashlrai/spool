@@ -2,6 +2,7 @@
 import pricing from '../../pricing.json' with {type: 'json'}
 import {planById} from '../../lib/pricing.mjs'
 import {json, route} from './device.mjs'
+import {forget} from './writer.mjs'
 
 /** An ID is a part of an address, where its lease is, so it is one plain word. */
 const plain = /^[A-Za-z0-9_-]{1,128}$/
@@ -42,6 +43,11 @@ export const POST = route('POST', async ({user, store, body}) => {
   if (existing?.pool_sha256 !== body.pool_sha256) {
     const mine = await store.addFactory({user_id: user.user_id, factory_id: body.factory_id, pool_sha256: body.pool_sha256})
     if (!mine) return json({error: 'taken'}, 409)
+  }
+  // A factory begins empty. A lease that is older than this answers 400, because it cannot do that yet.
+  if (!existing && ![200, 400].includes(await forget(body.factory_id))) {
+    await store.dropFactory(user.user_id, body.factory_id)
+    return json({error: 'still_kept'}, 503)
   }
   const result = {linked: true, factory_id: body.factory_id}
   if (body.capacity === true) {

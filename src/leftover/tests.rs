@@ -346,6 +346,23 @@ fn hours_before_a_reset_that_nobody_saw_belong_to_the_last_day_too() {
     );
     // How the last hours went is not known before most of them were seen.
     assert_eq!(week(8 * HOUR, 0), (Some(240), Some(false)));
+    // One reading a day after the reset says how that day went, and no more. That is so in a
+    // new factory, and also if there are readings from before a pause of four days.
+    let reset = NOW - DAY;
+    let first = |mut levels: Vec<Level>| {
+        note(&mut levels, Level::new(NOW, 9900, reset + 7 * DAY));
+        let data = told(&pool, history(vec![("claude-week", levels)]));
+        let row = &data["windows"]["claude-week"]["forecast"];
+        let expires = data["leftover"]["summary"].as_str().unwrap();
+        assert!(
+            expires.starts_with("At this pace up to 93% of Claude's week could expire "),
+            "{expires}"
+        );
+        (row["left_bps"].as_u64(), row["sure"].as_bool())
+    };
+    assert_eq!(first(vec![]), (Some(9300), Some(false)));
+    let before = until(reset - 3 * DAY, 24, 100, 9000 - 2400, reset);
+    assert_eq!(first(before), (Some(9300), Some(false)));
 }
 
 #[test]
@@ -444,12 +461,45 @@ fn limits_are_called_what_people_call_them() {
 }
 
 #[test]
+fn a_plan_is_not_used_up_while_a_limit_of_your_own_gives_nothing() {
+    let mut pool = pool();
+    let own = json!({"kind":"periodic","limit":40,"seconds":7 * DAY});
+    let own = serde_json::from_value(own).unwrap();
+    pool.windows.remove("google-short");
+    pool.windows.insert("google-own".into(), own);
+    let google = pool.groups.get_mut("google").unwrap();
+    google.windows = vec!["google-week".into(), "google-own".into()];
+    let forecast = |opens: u64| {
+        let week = steady(30, 200, 3000, NOW + 60 * HOUR);
+        let own = steady(30, 150, 0, NOW + opens * HOUR);
+        let all = history(vec![("google-week", week), ("google-own", own)]);
+        told(&pool, all)["windows"]["google-week"]["forecast"].take()
+    };
+    // At two percent an hour it is gone after 15, and these begin in 40.
+    let week = forecast(40);
+    assert_eq!(week["used_up_at"], NOW + 55 * HOUR, "{week}");
+    // Only the last five hours are left for it, and the rest is lost.
+    let week = forecast(55);
+    assert_eq!(week["used_up_at"], json!(null), "{week}");
+    assert_eq!(week["left_bps"], 3000 - 5 * 200);
+    assert_eq!(week["held_by"], "google-own");
+}
+
+#[test]
 fn a_longer_limit_holds_a_shorter_one_and_the_other_way_round() {
     let pool = pool();
     let google = |short, week| {
         let all = history(vec![("google-short", short), ("google-week", week)]);
         told(&pool, all)
     };
+    // To the full hour this would be five o'clock, and it starts over before that.
+    let data = google(
+        steady(3, 2000, 4000 * 104 / 120, NOW + 105 * MINUTE),
+        steady(30, 200, 3000, NOW + 60 * HOUR),
+    );
+    let says = "At this pace Antigravity's five-hour limit is used up today at 11:44 AM, \
+                less than an hour before it starts over.";
+    assert!(summary(&data, "google-short").starts_with(says), "{data:#}");
     // The week is used up tomorrow, so what is left of five hours is no loss.
     let data = google(
         steady(4, 500, 8000, NOW + 4 * HOUR),
@@ -659,6 +709,102 @@ fn a_limit_whose_time_has_not_begun_loses_nothing() {
 }
 
 #[test]
+fn an_end_that_moves_along_is_none_however_soon_somebody_looks_again() {
+    let pool = pool();
+    let starts = NOW - HOUR;
+    let end = NOW + 4 * DAY;
+    for apart in [1, 3, 59, 61, 5 * MINUTE, HOUR] {
+        // What the readers of Claude, z.ai and the pages name before the first request. Some
+        // tools ask for the time twice, so theirs is off by a second.
+        for ahead in [5 * MINUTE, 15 * MINUTE] {
+            for late in [0, 1] {
+                let near = |at: u64, late| Level::new(at, FULL, at + ahead + late);
+                let mut levels = vec![];
+                note(&mut levels, near(starts, 0));
+                note(&mut levels, near(starts + apart, late));
+                assert!(!begun(&levels), "{apart} {ahead} {late}");
+                // So nothing of it ends, when somebody looks after it as well.
+                note(&mut levels, near(starts + 2 * apart + HOUR, 0));
+                thin(&mut levels, starts + 2 * apart + HOUR);
+                assert!(levels.iter().all(|l| l.ended_at.is_none()), "{levels:?}");
+                assert!(!begun(&levels), "{apart} {ahead} {late}");
+                let again = Level::new(NOW, FULL, NOW + ahead);
+                let all = vec![Level::new(NOW - apart, FULL, NOW - apart + ahead), again];
+                let data = told(&pool, history(vec![("claude-week", all)]));
+                assert_eq!(data["windows"]["claude-week"]["forecast"], Value::Null);
+                assert_eq!(data["leftover"]["would_expire"], json!([]));
+            }
+        }
+        // One that runs keeps its end, but for the seconds that its provider rounds. That
+        // little was used shows as all of it.
+        for wobble in [0, 1, 4] {
+            let runs = |at, wobble| Level::new(at, FULL, end + wobble);
+            let mut levels = vec![];
+            note(&mut levels, runs(NOW - apart, wobble));
+            note(&mut levels, runs(NOW, 0));
+            assert!(begun(&levels), "{apart} {wobble}");
+            let last = Level::new(end - 60, FULL, end);
+            note(&mut levels, last);
+            note(&mut levels, Level::new(end + 60, FULL, end + 360));
+            let past: Vec<_> = levels.iter().filter_map(|l| l.ended_at).collect();
+            assert_eq!(past, [end], "{apart} {wobble}");
+        }
+    }
+    // In its last hour only a while between two looks tells that it runs.
+    let soon = NOW + 10 * MINUTE;
+    let runs = |ago, wobble| Level::new(NOW - ago, FULL, soon + wobble);
+    assert!(!begun(&[runs(0, 0)]) && !begun(&[runs(3, 0), runs(0, 1)]));
+    assert!(begun(&[runs(59, 2), runs(0, 0)]));
+    assert!(begun(&[runs(HOUR, 1), runs(3, 0), runs(0, 1)]));
+    // A week whose end moves along is known by that once two looks are far enough apart.
+    let moves = |ago| Level::new(NOW - ago, FULL, NOW - ago + 7 * DAY);
+    for apart in [59, 61, HOUR] {
+        assert!(!begun(&[moves(apart), moves(0)]), "{apart}");
+        assert!(!begun(&[moves(apart), moves(3), moves(0)]), "{apart}");
+    }
+}
+
+#[test]
+fn a_limit_of_your_own_that_you_change_did_not_start_over() {
+    let pool: Pool = serde_json::from_value(json!({
+        "version":1,"default":"api",
+        "windows":{"key-month":{"kind":"monthly","limit":40}},
+        "groups":{"key":{"billing":"api","slots":1,"limit":100,"windows":["key-month"]}},
+        "resources":{"api":{"group":"key","command":["work"],"context_bytes":4096,"units":1}},
+        "actions":{"api":{"writer":"api"}}
+    }))
+    .unwrap();
+    let ends = NOW + 9 * DAY;
+    let used = |at, used: u64, limit: u64| {
+        let left = limit.saturating_sub(used) * FULL / limit;
+        Level::new(at, left, ends).limit(limit)
+    };
+    // Three of twelve calls, and then the limit becomes another one.
+    for (limit, left) in [(40, 9250), (7, 5715), (3, 0), (12, 7500)] {
+        for next in [3, 4] {
+            let mut levels = vec![];
+            note(&mut levels, used(NOW - 3 * HOUR, 1, 12));
+            note(&mut levels, used(NOW - 2 * HOUR, 3, 12));
+            note(&mut levels, used(NOW, next, limit));
+            assert!(levels.iter().all(|l| l.ended_at.is_none()), "{levels:?}");
+            // What was used stays used, so the pace is right too.
+            assert_eq!(levels[1].left_bps, left);
+            assert!(levels[0].left_bps > levels[1].left_bps);
+        }
+    }
+    // The same before the next call, when only the pool knows of it.
+    let before = history(vec![("key-month", vec![used(NOW - 2 * HOUR, 3, 12)])]);
+    let row = json!({"error":null,"remaining":37,"reset_at":ends});
+    let mut data = json!({"as_of":NOW,"windows":{"key-month":row}});
+    report(&pool, before, &mut data, |at| at);
+    assert_eq!(data["windows"]["key-month"]["past"], json!([]));
+    // What really comes back early still does.
+    let mut levels = vec![used(NOW - HOUR, 9, 12)];
+    note(&mut levels, used(NOW, 1, 12));
+    assert_eq!(levels[0].ended_at, Some(NOW));
+}
+
+#[test]
 fn the_report_tells_how_the_last_periods_ended() {
     let pool = pool();
     let period = |n: u64, left| {
@@ -713,6 +859,13 @@ fn the_report_tells_how_the_last_periods_ended() {
     assert_eq!(
         summary(&data, "google-week"),
         "It started over early, yesterday at 9 AM, with 45% left."
+    );
+    let says = &data["windows"]["google-week"]["at_resets"]["says"];
+    assert!(
+        says.as_str()
+            .unwrap()
+            .ends_with("started over only early lately."),
+        "{says}"
     );
 }
 
@@ -788,6 +941,14 @@ fn a_plan_tells_four_weeks_of_resets_and_which_of_them_nobody_saw() {
     read(&mut levels, Level::new(NOW, 9000, NOW + 4 * HOUR));
     let data = told(&pool, history(vec![("google-short", levels)]));
     assert_eq!(past(&data, "google-short"), [(night, Some(2000))]);
+    // Nor does one long before the end, after which somebody may have used the rest.
+    let mut levels = vec![];
+    read(&mut levels, Level::new(night - 4 * HOUR, 9500, night));
+    read(&mut levels, Level::new(NOW, 9000, NOW + 4 * HOUR));
+    let data = told(&pool, history(vec![("google-short", levels)]));
+    assert_eq!(past(&data, "google-short"), []);
+    let says = summary(&data, "google-short");
+    assert!(!says.contains("last period"), "{says}");
 }
 
 #[test]
@@ -1141,6 +1302,10 @@ fn a_credit_gives_each_day_its_share() {
     assert!(!given(&pool, busy(24)));
     // On its last day it may give all.
     assert!(!given(&pool, steady(24, 200, 5000, NOW + 20 * HOUR)));
+    // It gave its share, and then it ended. Tomorrow it gives nothing either.
+    let last_day = |end| until(NOW - 2 * HOUR, 20, 100, 100, end);
+    assert!(given(&pool, last_day(NOW + HOUR)));
+    assert!(!given(&pool, last_day(NOW)));
     // A key without a credit costs what it is used for, and a plan has its own pace.
     pool.groups.get_mut("key").unwrap().billing = "subscription".into();
     assert!(!given(&pool, busy(20)));
@@ -1167,4 +1332,39 @@ fn what_is_left_of_a_credit_stays_known_without_a_call() {
     };
     assert_eq!(forecast(json!({"credit":{}})), Some(200.0));
     assert_eq!(forecast(json!({"credit":null})), None);
+}
+
+#[test]
+fn a_kept_sentence_names_the_day_on_which_something_ends() {
+    // It is Monday, March 22 2027, nine in the morning.
+    let now = crate::prices::day("2027-03-22").unwrap() * DAY + 9 * HOUR;
+    for (then, said) in [
+        (now + 5 * MINUTE, "Monday at 9:05 AM"),
+        // An hour earlier than it is now, tomorrow.
+        (now + 23 * HOUR, "Tuesday at 8 AM"),
+        (now + 47 * HOUR, "Wednesday at 8 AM"),
+        (now + 47 * HOUR - 1, "Wednesday at 8 AM"),
+        (now + 3 * DAY + 3 * HOUR, "Thursday at noon"),
+        (now + 6 * DAY, "Sunday at 9 AM"),
+        // The next Monday is not this one.
+        (now + 7 * DAY, "March 29 at 9 AM"),
+        (now + 10 * DAY + 14 * HOUR, "April 1 at 11 PM"),
+    ] {
+        assert_eq!(on_a_day(then, now), said);
+        // It is the same sentence an hour later.
+        assert_eq!(on_a_day(then, now + HOUR), said);
+    }
+    assert_eq!(named(u64::MAX, now), "further notice");
+    for (text, said) in [
+        ("1970-01-01", "January 1"),
+        ("2027-12-31", "December 31"),
+        ("2028-02-28", "February 28"),
+        ("2028-02-29", "February 29"),
+        ("2028-03-01", "March 1"),
+        ("2100-02-28", "February 28"),
+        ("2100-03-01", "March 1"),
+        ("2400-02-29", "February 29"),
+    ] {
+        assert_eq!(date(crate::prices::day(text).unwrap()), said);
+    }
 }

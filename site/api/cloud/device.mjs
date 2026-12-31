@@ -1,7 +1,7 @@
-/** How the command line signs in: it gets a code, a person says yes to it on the web, and then it gets a token, once. */
+/** How the command line signs in: it gets a code, a person says yes to it on the web, and then it gets its token. */
 import {randomBytes} from 'node:crypto'
 import {currentSession} from '../../lib/account.mjs'
-import {clientIp, originOk, sha256} from '../../lib/cloud.mjs'
+import {clientIp, hmac, originOk, sha256} from '../../lib/cloud.mjs'
 import {cloudStore} from './state.mjs'
 
 export function json(body, status = 200) {
@@ -11,7 +11,7 @@ export function json(body, status = 200) {
   })
 }
 
-async function bodyOf(request) {
+export async function bodyOf(request) {
   try {
     const body = request.method === 'GET' ? {} : await request.json()
     return body !== null && typeof body === 'object' ? body : {}
@@ -20,11 +20,26 @@ async function bodyOf(request) {
   }
 }
 
-async function bearer(request, store) {
+/** The token of a computer, as the store knows it, or null. */
+export function tokenHash(request) {
   const token = /^Bearer (\S+)$/.exec(request.headers.get('authorization') ?? '')?.[1]
-  const row = token ? await store.installationByToken(sha256(token)) : null
+  return token ? sha256(token) : null
+}
+
+async function bearer(request, store) {
+  const hash = tokenHash(request)
+  const row = hash ? await store.installationByToken(hash) : null
   return row ? store.userById(row.user_id) : null
 }
+
+/** The person who asks in a browser, on a page of this site. */
+export async function person(request, store) {
+  if (!originOk(request)) return null
+  return (await currentSession(request, store, Date.now(), process.env.SESSION_SECRET ?? ''))?.user ?? null
+}
+
+/** That person, or whose computer asks. */
+export const whoever = async (request, store) => await bearer(request, store) ?? person(request, store)
 
 /** A database that does not answer must not look as if somebody were signed out. */
 export async function answered(work) {
@@ -81,10 +96,10 @@ async function token(request, store) {
   const {device_code} = await bodyOf(request)
   const login = typeof device_code === 'string' ? await store.deviceByHash(sha256(device_code), Date.now()) : null
   if (login?.status === 'pending') return json({error: 'authorization_pending'}, 400)
-  // Of two that ask at once, only one takes it.
-  const taken = login && await store.consumeDevice(login.device_hash)
+  // An answer can get lost, so for a minute more the code gets the same token again. That is one sign-in.
+  const taken = login && (await store.consumeDevice(login.device_hash) ?? await store.deviceByHash(login.device_hash, Date.now()))
   if (!taken) return json({error: 'expired'}, 400)
-  const device_token = randomBytes(16).toString('hex')
+  const device_token = hmac(process.env.SESSION_SECRET ?? '', 'device:' + device_code)
   await store.saveInstallation({
     user_id: taken.user_id, installation_id: login.device_hash, token_hash: sha256(device_token),
   })

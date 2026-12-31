@@ -1,3 +1,14 @@
+/// Whoever reads the messages may leave, as `2>&1 | head -1` does. The one of the standard
+/// library then panics, which ends the thread that still runs checks or agents while others
+/// wait for it. Tests keep that one, because it keeps their messages apart.
+#[cfg(not(test))]
+macro_rules! eprintln {
+    ($($said:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($said)*);
+    }};
+}
+
 mod access;
 mod accounts;
 mod activity;
@@ -319,7 +330,7 @@ enum Command {
         #[arg(long, requires = "connect")]
         may_cost_money: bool,
         /// Read what is left of its plan, and give it work only then. Repeat for more.
-        #[arg(long, requires = "connect", value_delimiter = ',', value_parser = ["muse"])]
+        #[arg(long, requires = "connect", value_delimiter = ',', value_parser = ["muse", "codex", "claude-cli", "claude-web", "fable", "grok", "grok-cli", "agy"])]
         track: Vec<String>,
         /// Pin a model for --connect claude-console.
         #[arg(long, requires = "connect", conflicts_with_all = ["project", "track", "may_cost_money"])]
@@ -525,6 +536,9 @@ fn app(cli: Cli) -> Result<Value> {
             return checks::run(options, &cli.pool, person);
         }
         Command::Hands(ref options) if options.computer_only()? => return options.run_computer(),
+        Command::Hands(options) if options.anywhere() => {
+            return hands::run(options, &cli.pool, std::path::Path::new(""));
+        }
         Command::Away => return checks::serve(),
         Command::Outcome => return outcome::run(&cli.pool),
         Command::Vault { action } => return vault::run(action, &cli.pool),
@@ -638,9 +652,10 @@ fn app(cli: Cli) -> Result<Value> {
     }
     let path = cli.pool.canonicalize().with_context(|| {
         let name = cli.pool.display();
+        let make = help::command().unwrap_or("spool init FOLDER".into());
         format!(
-            "cannot open {name}. Make a factory with `spool init FOLDER`, or name yours with \
-             --pool. `spool factories` lists the ones you have"
+            "cannot open {name}. Make a factory with `{make}`, or name yours with --pool. \
+             `spool factories` lists the ones you have"
         )
     })?;
     ensure!(path.is_file(), "expected a pool file");
@@ -781,7 +796,7 @@ fn app(cli: Cli) -> Result<Value> {
             live::watch(state, &path, options.minutes);
         }
         let mut report = activity::run(state, &options)?;
-        report["hands_stopped"] = json!(hands::stopped(&home()?)?);
+        report["hands_stopped"] = json!(hands::stopped(&hands::shared()?)?);
         return Ok(report);
     }
     if let Command::Words { action } = cmd {
@@ -966,7 +981,13 @@ fn app(cli: Cli) -> Result<Value> {
             if let Some(project) = project {
                 return agents::add(&path, &connect, &project, &track, may_cost_money);
             }
-            ensure!(connect.is_empty(), "--connect needs --project REPOSITORY");
+            if !connect.is_empty() {
+                ensure!(
+                    agents::described(&connect).is_empty(),
+                    "--connect needs --project REPOSITORY"
+                );
+                return init::join(&path, &connect, &track);
+            }
             let chose = !uses.is_empty();
             if !off.is_empty() || !on.is_empty() || chose {
                 let until = until.map(|time| share::end(&time, now())).transpose()?;
@@ -975,7 +996,14 @@ fn app(cli: Cli) -> Result<Value> {
                         .resources
                         .get(id)
                         .with_context(|| format!("unknown worker {id}"))?;
-                    ensure!(!r.disabled, "{id} is disabled in the pool file");
+                    if r.disabled {
+                        let how =
+                            init::later(&pool, id).map(|run| format!(". `{run}` connects it"));
+                        anyhow::bail!(
+                            "{id} is disabled in the pool file{}",
+                            how.unwrap_or_default()
+                        );
+                    }
                     ensure!(
                         !(off.contains(id) && on.contains(id)),
                         "cannot switch {id} both off and on"
@@ -1266,8 +1294,9 @@ fn serve() -> std::process::ExitCode {
     );
     // A paused improvement pass finished on purpose. It is not a failed job.
     let improve = matches!(cli.command, Some(Command::Improve { .. }));
-    // What an agent reads there has many lines, also when something went wrong.
-    let hands = matches!(cli.command, Some(Command::Hands(_)));
+    // What an agent reads there has many lines, also when something went wrong. Whoever asks
+    // for JSON gets that.
+    let hands = matches!(cli.command, Some(Command::Hands(_))) && !cli.json;
     let person = std::io::IsTerminal::is_terminal(&std::io::stdout()) && !cli.json;
     let text: Option<fn(&Value) -> String> = match &mut cli.command {
         // These two can be asked for in a pipe too.

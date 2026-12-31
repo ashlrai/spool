@@ -140,6 +140,33 @@ fn the_factory_at_work_comes_first_with_what_it_does() {
 }
 
 #[test]
+fn a_factory_that_does_a_job_without_a_queue_is_at_work_too() {
+    let here = Computer::new();
+    let alone = here.factory("alone");
+    // A shift without a job writes down where it is.
+    here.run(&alone, &["queue", "work"]);
+    fs::write(alone.join("hold"), "").unwrap();
+    let mut work = here.spool(&alone, &["run", "job.json", "--id", "first"]);
+    let work = work.stdout(Stdio::piped()).spawn().unwrap();
+    until("agent at work", || alone.join("started").exists());
+    let [seen] = here.list().try_into().unwrap();
+    fs::remove_file(alone.join("hold")).unwrap();
+    assert_eq!(
+        answer(work.wait_with_output().unwrap())["status"],
+        "verified"
+    );
+    assert_eq!(
+        (&seen["state"], &seen["running"], &seen["says"]),
+        (
+            &json!("working"),
+            &json!(1),
+            &json!("The factory in alone is working: 1 job running.")
+        )
+    );
+    assert_eq!(here.list()[0]["state"], "resting");
+}
+
+#[test]
 fn a_new_factory_is_known_and_can_have_a_name() {
     let here = Computer::new();
     let elsewhere = here.path("");
@@ -230,6 +257,24 @@ fn a_factory_that_is_gone_or_only_for_practice_is_not_listed() {
     let list = here.run(&here.path("pilot"), &["factories"]);
     assert_eq!(list["factories"].as_array().unwrap().len(), 2);
     assert_eq!(here.records(), 1);
+}
+
+#[test]
+fn a_factory_keeps_its_name_while_its_disk_is_away() {
+    let here = Computer::new();
+    let (disk, away) = (here.factory("disk"), here.path("away"));
+    here.run(&disk, &["factories", "--name", "Night shift"]);
+    fs::rename(&disk, &away).unwrap();
+    assert!(here.list().is_empty());
+    assert_eq!(here.records(), 1);
+    // The folder for a disk can be there without the disk.
+    fs::create_dir(&disk).unwrap();
+    assert!(here.list().is_empty());
+    assert_eq!(here.records(), 1);
+    fs::remove_dir(&disk).unwrap();
+    fs::rename(&away, &disk).unwrap();
+    let [row] = here.list().try_into().unwrap();
+    assert_eq!(row["name"], "Night shift", "{row}");
 }
 
 #[cfg(unix)]

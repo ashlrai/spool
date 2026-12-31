@@ -61,6 +61,8 @@ fn misses(rec: &Record, key: &str, step: u8, role: &str) -> (usize, usize) {
             || d["worker"] != key
             || reads != (role == "reader")
             || (recovered && lost_call(event))
+            // Nobody worked on it. It can have its turn once somebody has signed in.
+            || d["stage"] == "signed_out"
         {
             continue;
         }
@@ -446,10 +448,19 @@ impl Engine<'_> {
             None
         };
         let missed = |key: &str| misses(rec, key, step, "writer").1 > 0;
-        // After a failed check it goes to whoever does best at this kind of job. While
-        // nobody is known to be good at it, to somebody who had no try yet.
+        // After a failed check it goes to whoever does best at this kind of job, or to the
+        // next best if that was who failed. While nobody is known to be good at it, to
+        // somebody who had no try yet.
         let plan = rec.events.first().filter(|_| initial.readers.is_empty());
-        let best = plan.and_then(|plan| plan["detail"]["best"].as_str());
+        let failed = (1..step).map(|n| Ok(saved_writer(rec, n)?.map(|(writer, _)| writer)));
+        let failed: BTreeSet<_> = failed.collect::<Result<_>>()?;
+        let good = |key: &str| plan.and_then(|plan| plan["detail"][key].as_str());
+        let goods = [good("best"), good("second")];
+        let fresh = |id: &&str| {
+            let action = pool.actions.get(*id);
+            action.is_some_and(|a| !failed.contains(&Some(a.writer.as_str())))
+        };
+        let best = goods.into_iter().flatten().find(fresh).or(goods[0]);
         let unproven = plan.is_some_and(|plan| plan["detail"]["unproven"] == true);
         let tried = |key: &str| {
             rec.events.iter().any(|e| {
@@ -755,6 +766,11 @@ impl Engine<'_> {
                 detail["waiting_for"] = json!(waiting_for);
                 if let Some(until) = back.into_iter().flatten().chain(again).min() {
                     detail["until"] = json!(until);
+                }
+                let out = |key: &&String| sign_ins::ended(&ledger, pool, key).is_some();
+                if waiting_for.iter().flatten().any(|key| out(&key)) {
+                    detail["signed_out"] = json!(true);
+                    detail["why"] = json!("an agent is signed out");
                 }
                 rec.event(dir, "paused", detail)?;
             }

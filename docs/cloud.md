@@ -172,6 +172,10 @@ The account page (owned with sign-in) shows live usage, the projected bill,
 prepaid credit left, and the spend cap. Those numbers come from
 `GET /api/billing/usage`, not from the browser guessing.
 
+It also ends what the person gave: a connection, a linked factory, or with
+**Sign out everywhere** each browser and computer of the account at once.
+`POST /api/auth/signout` with `{ "everywhere": true }` does the last.
+
 ## Plans, usage and billing
 
 The site, Checkout and the entitlement writer read one file:
@@ -321,9 +325,11 @@ hold several changes, and it is reverted once each of them was taken back.
 ### Checkout and webhooks
 
 Checkout is Stripe Checkout for a plan, an interval, a seat count, or a
-credit pack. Managing a plan is the Stripe Customer Portal. Stripe webhooks
-write the entitlement row and credit balance. The success page does not. A
-replayed webhook with the same event id changes nothing.
+credit pack. An account has one customer at Stripe, made before its first
+checkout, and buys everything with it. Managing a plan is the Stripe Customer Portal. Stripe webhooks
+write the entitlement row and credit balance. The success page does not. It
+asks for up to two minutes whether the row is there, and offers no plan
+meanwhile. A replayed webhook with the same event id changes nothing.
 
 A factory starts only when `entitlement.status` is `active` and the plan's
 `hosted_factory` is true, or when Pay as you go has credit or an unpaid
@@ -346,10 +352,13 @@ never printed again.
    `device_code`, a `user_code`, a `verification_uri`, and an `interval`.
 2. The person signs in on the website if needed and confirms `user_code`.
 3. The CLI polls until the API returns a `device_token` or the code expires.
+   If that answer gets lost, the same `device_code` gets the same token again
+   for a minute.
 4. Linking a factory sends the token, a factory id the CLI creates, and the
    pool hash. The API records the link. It does not receive the vault. The
    factory stays with the account that linked it first, and the API answers
-   `taken` to every other one.
+   `taken` to every other one. Each folder with a `pool.json` is a factory
+   with an id of its own, so say `spool cloud link` in each that you want there.
 5. Status reports the user, the entitlement, whether this factory is linked,
    who holds the lease, and the last heartbeat.
 
@@ -363,7 +372,9 @@ Device routes (JSON, `Authorization: Bearer` after login):
 | `POST` | `/api/cloud/device` | anyone | start a device login |
 | `POST` | `/api/cloud/device/token` | anyone, with `device_code` | `authorization_pending`, `expired`, or a token |
 | `POST` | `/api/cloud/device/confirm` | session cookie | bind `user_code` to the signed-in user |
-| `POST` | `/api/cloud/link` | device token | link `factory_id` to the user |
+| `POST` | `/api/cloud/link` | device token | link `factory_id` to the user. A new one begins empty |
+| `POST` | `/api/cloud/unlink` | device token or session cookie | drop one factory with all that the site and the cloud lease keep of it. Its meters stay for the bill |
+| `POST` | `/api/cloud/logout` | device token | end this token |
 | `GET` | `/api/cloud/status` | device token | user, entitlement, link, lease |
 | `POST` | `/api/cloud/heartbeat` | device token | refresh this host's beat |
 | `POST` | `/api/cloud/lease` | device token | claim or renew the writer lease |
@@ -385,7 +396,9 @@ issue 563 requires.
 Two hosts may be linked: `laptop` and `standby`. Only one holds the writer
 lease. The lease has a monotonic `epoch`. A write to the queue ledger names
 the epoch it believes. A stale epoch is refused, so a laptop that wakes after
-failover cannot open a second pull request for the same job.
+failover cannot open a second pull request for the same job. Each computer
+sends an ID with its beat, so a second one in the same role is refused until
+the first is quiet, and then begins a new epoch.
 
 Timing, all in seconds, overridable only in tests:
 
@@ -462,8 +475,9 @@ decides then, by its own clock. While it does not answer, they start nothing.
 
 The lease keeps the checkpoint of its holder in parts, one for each job, run and
 plan, so only what changed is sent. It takes no other part, such as a vault, and
-none from a computer that does not hold the lease. Containers need the Workers
-Paid plan; the lease Worker does not.
+none from a computer that does not hold the lease. It keeps up to 200 MB of one
+factory, and `spool service status` says so when there is more. Containers need
+the Workers Paid plan; the lease Worker does not.
 
 Provider keys the person allowed are stored as ciphertext. The laptop vault
 is not uploaded. The person adds a cloud grant for each key the standby may

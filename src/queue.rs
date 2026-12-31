@@ -19,8 +19,10 @@ pub(crate) mod revise;
 mod work;
 mod workspace;
 pub use advance::Plan;
+pub(crate) use counts::LAST;
 pub use discover::Discovery;
 pub(crate) use receipt::{held_why, open_receipt, proof_stage};
+pub(crate) use work::app_allows;
 
 use crate::{
     activity::{self, Spent},
@@ -47,6 +49,8 @@ use std::{
 pub(crate) static ENDED: AtomicU64 = AtomicU64::new(0);
 
 const PROOF_SETUP_MS: u64 = 30_000;
+/// Which jobs here were added on the other computer that shares this queue.
+pub(crate) const ELSEWHERE: &str = "elsewhere.json";
 
 #[derive(clap::Subcommand)]
 pub enum Command {
@@ -256,7 +260,7 @@ pub(crate) struct Entry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     grant_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    plan: Option<String>,
+    pub(crate) plan: Option<String>,
     pub(crate) run: String,
     priority: u8,
     /// When somebody put it first in line, after it had come. The last one wins.
@@ -308,6 +312,41 @@ impl Entry {
         self.refused = rec.refused();
         // The steps beside a record say more only about a call that still runs.
         self.spent = activity::spent(&activity::calls(rec, Path::new(""), false).0);
+    }
+
+    /// What `spool run` or a batch did without a queue, as if it had been a job of one,
+    /// and its state.
+    pub(crate) fn alone(rec: &Record, alive: bool) -> (Self, String) {
+        let at = |e: Option<&Value>| e.and_then(|e| e["at"].as_u64()).unwrap_or(0);
+        let state = rec.state(alive).to_owned();
+        let mut entry = Self {
+            identity: Identity::default(),
+            id: rec.id.clone(),
+            grant_sha256: None,
+            plan: None,
+            run: rec.id.clone(),
+            priority: 0,
+            first: None,
+            submitted_ns: at(rec.events.first()).saturating_mul(1_000_000_000),
+            updated_at: at(rec.events.last()),
+            // One that broke off can go on, as a paused one can.
+            status: serde_json::from_value(json!(state)).unwrap_or(Status::Paused),
+            units: rec.units,
+            refused: 0,
+            action: Some(rec.action.clone()),
+            writer: None,
+            used: None,
+            handoffs: 0,
+            binding: None,
+            reason: None,
+            candidate_sha256: None,
+            learned: false,
+            evidence_recorded: false,
+            why: None,
+            spent: Map::new(),
+        };
+        entry.update_route(rec);
+        (entry, state)
     }
 
     /// The job that it is a smaller piece of. What counts is the result of that one.
@@ -395,7 +434,8 @@ impl Entry {
 
     /// Whether somebody may have to look at it for a week after it ended.
     fn asks_after_its_end(&self) -> bool {
-        self.status == Status::Failed || self.identity.revises.is_some()
+        matches!(self.status, Status::Failed | Status::AlreadyPassing)
+            || self.identity.revises.is_some()
     }
 
     /// The run and the ledger can know more than the receipt of such a job. Any
@@ -497,6 +537,27 @@ impl Stamp {
     fn of(_: &fs::Metadata) -> Option<Self> {
         None
     }
+}
+
+/// The files that say how many jobs there are of each kind, as they look from outside.
+#[derive(PartialEq)]
+pub(crate) struct Marks(Vec<(PathBuf, Option<Stamp>)>);
+
+/// A new job, a new state of one and a new shift all change these, and a look at them reads
+/// no file. None right after a change, or if only a look at every job can tell.
+pub(crate) fn marks(state: &Path) -> Option<Marks> {
+    let q = Queue::new(state);
+    let mut open = q.active_ids(false).ok()?;
+    open.sort();
+    let mark = |path: PathBuf| match path.symlink_metadata() {
+        Ok(meta) => Some((path, Some(Stamp::of(&meta)?))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some((path, None)),
+        Err(_) => None,
+    };
+    let files = ["counts.json", "worker.json"].map(|name| q.dir.join(name));
+    let files = files.into_iter().chain([state.join(crate::store::LEDGER)]);
+    let all = files.chain(open.iter().map(|id| q.receipt(id))).map(mark);
+    all.collect::<Option<_>>().map(Marks)
 }
 
 impl<'a> Queue<'a> {
@@ -610,7 +671,7 @@ impl Snapshot {
         history: Option<(&str, &str)>,
         off: Option<&BTreeSet<String>>,
     ) -> Result<Self> {
-        let root = parent.join(&mission.root).canonicalize()?;
+        let root = mission.home(parent)?;
         mission.root = root.clone();
         let files = mission.snapshot(parent)?;
         if let Some((history, hint)) = history {
@@ -1300,7 +1361,7 @@ impl Queue<'_> {
             Ok::<_, anyhow::Error>(p.to_str().context("expected a UTF-8 path")?.to_owned())
         };
         let mut verify = vec![
-            text(&std::env::current_exe()?)?,
+            text(&crate::upkeep::spool()?)?,
             "prove".into(),
             "--original".into(),
             text(&original)?,
@@ -1324,12 +1385,12 @@ impl Queue<'_> {
         mission.verify = verify;
         mission.verify_hints = crate::prove::hints();
         mission.verify_failure_line = None;
-        // Allow two attempts with the change and one without it, even in serial fallback.
+        // Allow two attempts with the change and two without it, even in serial fallback.
         let parallel = project.as_ref().and_then(|(_, _, seconds)| *seconds);
-        let proof_ms = parallel.map_or(0, |seconds| 3000 * seconds + PROOF_SETUP_MS);
+        let proof_ms = parallel.map_or(0, |seconds| 4000 * seconds + PROOF_SETUP_MS);
         mission.timeout_ms = mission
             .timeout_ms
-            .saturating_mul(3)
+            .saturating_mul(4)
             .max(proof_ms)
             .min(3_600_000);
         // Only the loop supplies optional history. A news job needs its whole note.
@@ -1407,9 +1468,14 @@ impl Queue<'_> {
 
     fn frozen(&self, entry: &Entry) -> Result<Snapshot> {
         let snapshot = self.stored_snapshot(entry)?;
-        let verifier = snapshot.mission.verifier(&self.path(&entry.id))?;
+        // One of its files that is gone changed too. Agents can ask about a job, and the names of
+        // these files are not for them, so this says no more.
+        let verifier = snapshot.mission.verifier(&self.path(&entry.id)).ok();
+        let known = verifier
+            .map(|verifier| hash(&(&snapshot.mission, &snapshot.files, &verifier)))
+            .transpose()?;
         ensure!(
-            hash(&(&snapshot.mission, &snapshot.files, &verifier))? == entry.identity.input_sha256,
+            known.is_some_and(|known| known == entry.identity.input_sha256),
             "frozen mission or verifier changed"
         );
         Ok(snapshot)
@@ -1636,6 +1702,11 @@ impl Queue<'_> {
         Ok(serde_json::to_value(e)?)
     }
 
+    /// Whether this job was added on the other computer that shares this queue.
+    fn came_from_elsewhere(&self, id: &str) -> bool {
+        read::<BTreeSet<String>>(&self.dir.join(ELSEWHERE)).is_ok_and(|all| all.contains(id))
+    }
+
     /// Put a job before all others that wait, or back where it was.
     fn put_first(&self, id: &str, back: bool) -> Result<Value> {
         let _lock = self.edit()?;
@@ -1745,14 +1816,35 @@ impl Queue<'_> {
     }
 }
 
+/// The same for a job in a report, where its state can say more than its receipt.
+pub(crate) fn finished(job: &Value) -> bool {
+    serde_json::from_value(job["status"].clone()).is_ok_and(Status::finished)
+}
+
+/// Whether a job in a report belongs to this version of the pool. The next shift takes
+/// every open one along, but for those that were approved for the pool as it was.
+pub(crate) fn of_pool(job: &Value, pool: &Value) -> bool {
+    let pins = ["plan", "grant_sha256", "team_sha256"];
+    job["pool_sha256"] == *pool || !finished(job) && pins.iter().all(|pin| job[*pin].is_null())
+}
+
+/// The command that shows what passed last, while somebody has only a few such jobs and may not
+/// know it yet. What the loop makes has its own way into the project.
+pub(crate) fn passed(jobs: &Value, counts: &Value) -> Option<String> {
+    let jobs = jobs.as_array().into_iter().flatten();
+    let own = jobs.filter(|job| job["status"] == "verified" && job["priority"] == 0);
+    let last = own.max_by_key(|job| job["updated_at"].as_u64())?;
+    let few = counts["verified"].as_u64().is_some_and(|n| n <= 3);
+    let id = last["id"].as_str().filter(|_| few)?;
+    Some(format!("spool queue patch {id}"))
+}
+
 /// Leaves every job that is not finished and the latest that are, each with what
 /// tells what to do about it.
 fn brief(report: &mut Value, omitted: usize) {
     let Value::Array(mut jobs) = report["jobs"].take() else {
         return;
     };
-    let finished =
-        |job: &Value| serde_json::from_value(job["status"].clone()).is_ok_and(Status::finished);
     let ended = |job: &Value| finished(job).then(|| job["updated_at"].as_u64().unwrap_or(0));
     let older = omitted + show::latest(&mut jobs, ended);
     if older > 0 {
@@ -1766,6 +1858,11 @@ fn brief(report: &mut Value, omitted: usize) {
     }
     // A terminal cuts a long table, so what still needs somebody comes first.
     jobs.sort_by_key(finished);
+    if report["more"].is_null()
+        && let Some(patch) = passed(&json!(jobs), &report["counts"])
+    {
+        report["more"] = json!(patch);
+    }
     for job in &mut jobs {
         let mut row = show::pick(
             job,
@@ -1828,10 +1925,7 @@ pub(crate) fn jobs(
 
 /// A name for the job that does another one again. The app makes the same.
 pub(crate) fn next_name(state: &Path, id: &str) -> String {
-    let first = match id.rsplit_once("-r") {
-        Some((first, n)) if n.parse::<u32>().is_ok() => first,
-        _ => id,
-    };
+    let first = first_name(id);
     let first = match first.strip_prefix("find-") {
         Some(hash) if discover::reserved(first) => format!("repair-{}", &hash[..8]),
         _ => first[..first.len().min(88)].into(),
@@ -1841,6 +1935,14 @@ pub(crate) fn next_name(state: &Path, id: &str) -> String {
     names
         .find(|name| !jobs.join(name).exists())
         .expect("a name")
+}
+
+/// The name of a job without the number of its try.
+pub(crate) fn first_name(id: &str) -> &str {
+    match id.rsplit_once("-r") {
+        Some((first, n)) if n.parse::<u32>().is_ok() => first,
+        _ => id,
+    }
 }
 
 /// So many jobs that are over a report lists at most. The app takes no answer
@@ -1907,9 +2009,10 @@ pub(crate) fn activity(
     ledger: &Ledger,
     pool_hash: &str,
     since: Option<u64>,
+    last: bool,
 ) -> Result<(Value, Vec<Value>)> {
     let q = Queue::new(state);
-    let known = match q.known(ledger, since) {
+    let known = match q.known(ledger, since, last) {
         Some(known) => known,
         None => {
             let (entries, unreadable) = q.entries_at(Some(ledger))?;
@@ -1947,7 +2050,12 @@ pub(crate) fn activity(
             last_verified = sums.last_verified;
         }
     }
-    let listed = |e: &Entry| since.is_some_and(|at| !over(e) || e.updated_at >= at.max(from));
+    let ended = entries.iter().filter(|e| last && e.status.finished());
+    let ended: BTreeSet<_> = ended.map(counts::ended).collect();
+    let last: BTreeSet<_> = ended.iter().take(LAST).map(|(.., id)| id).collect();
+    let listed = |e: &Entry| {
+        last.contains(&e.id) || since.is_some_and(|at| !over(e) || e.updated_at >= at.max(from))
+    };
     let lately = now().saturating_sub(crate::inbox::WEEK);
     let asks = |e: &Entry| e.open() || e.asks_after_its_end() && e.updated_at > lately;
     let mut asking = vec![];
@@ -2019,6 +2127,17 @@ pub(crate) fn is_first(state: &Path, id: &str) -> bool {
     job.is_ok_and(|entry| entry.first.is_some())
 }
 
+/// The options of the shift in which a job began, if that is known.
+pub(crate) fn first_options(state: &Path, id: &str) -> Option<Vec<String>> {
+    work::began_with(&Queue::new(state).get(id).ok()?)
+}
+
+/// Whether a job still has a place in line.
+pub(crate) fn in_line(state: &Path, id: &str) -> bool {
+    let job = Queue::new(state).get(id);
+    job.is_ok_and(|entry| entry.waits())
+}
+
 /// A job that was queued for an answer waits for the person again.
 pub(crate) fn wait_asked(state: &Path, id: &str) -> Result<()> {
     let queue = Queue::new(state);
@@ -2063,19 +2182,19 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
                     thread::sleep(Duration::from_millis(20));
                 }
                 let free = !waits()?;
-                let inventory = queue.finishing();
-                let safe = free && inventory.is_known();
+                let jobs = queue.known_finishing();
+                let safe = free && jobs.is_ok();
                 result["handed_over"] = json!(safe);
-                if !inventory.is_known() {
+                if jobs.is_err() {
                     result["finishing_unknown"] = json!(true);
                 }
-                result["summary"] = json!(match (free, inventory) {
-                    (true, finishing::Inventory::Known(jobs)) => {
+                result["summary"] = json!(match (free, jobs) {
+                    (true, Ok(jobs)) => {
                         let jobs = crate::trace::many(jobs.len() as u64, "job");
                         format!("You can start the queue again now. The old shift finishes {jobs}.")
                     }
-                    (true, finishing::Inventory::Unknown) => {
-                        "The old shift let go of the queue, but its finishing inventory could not be verified.".into()
+                    (true, Err(why)) => {
+                        format!("The old shift let go of the queue, but {why}.")
                     }
                     (false, _) => "The queue lets go once its look for new work is over.".into(),
                 });
@@ -2131,7 +2250,11 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
         Command::Notes { id } => queue.note_report(&id),
         Command::Describe { id } => {
             let entry = queue.get(&id)?;
-            let m = queue.frozen(&entry)?.mission;
+            let m = queue.frozen(&entry).map_err(|why| {
+                let which = work::changed_files(&queue, &entry);
+                which.map_or(why, |which| anyhow::anyhow!(which))
+            });
+            let m = m?.mission;
             Ok(json!({
                 "version":1, "id":id, "family":m.family, "goal":m.goal,
                 "files":m.files, "writable":m.writable, "resources":m.allow_resources,
@@ -2178,14 +2301,15 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
                     repo,
                     text,
                 } => {
-                    let text = text.unwrap_or_default();
+                    let text = crate::words::heard(&text.unwrap_or_default(), state);
                     let asked = queue.asked(&job, number, repo.as_deref(), &text)?;
                     let mut row = queue.revise(&job, id, &asked.text, &pool)?;
                     row["pull"] = asked.told;
                     Ok(row)
                 }
                 Command::Revise { job, id, text, .. } => {
-                    let text = text.map_or_else(|| queue.said(&job), Ok)?;
+                    let heard = |text: String| Ok(crate::words::heard(&text, state));
+                    let text = text.map_or_else(|| queue.said(&job), heard)?;
                     queue.revise(&job, id, &text, &pool)
                 }
                 Command::Inspect { mission } => Ok(serde_json::to_value(
@@ -2202,7 +2326,7 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Entry, Queue, latest, read, save};
+    use super::{BTreeSet, Entry, Path, Queue, Status, fs, latest, read, save};
     use serde_json::json;
 
     #[test]
@@ -2256,6 +2380,61 @@ mod tests {
         });
         assert!(missed.unwrap().is_none());
         assert_eq!(q.stop_request().unwrap(), Some(handback));
+    }
+
+    /// The window keeps each job that is over from one look to the next. With a word that it does
+    /// not know, it lost the job, missed it in the total and read all jobs again, look by look.
+    #[test]
+    fn the_app_and_the_phone_page_know_every_word_for_how_a_job_stands() {
+        let list = |text: &str, before: &str| -> BTreeSet<String> {
+            let (_, rest) = text.split_once(before).expect(before);
+            let (words, _) = rest.split_once(']').unwrap();
+            serde_json::from_str(&format!("[{}]", words.replace('\'', "\""))).unwrap()
+        };
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let app = fs::read_to_string(root.join("desktop/src/changed.ts")).unwrap();
+        let phone = include_str!("remote/page/app.js");
+
+        // Told a word that is none of them, serde names them all.
+        let all = serde_json::from_value::<Status>(json!("?")).unwrap_err();
+        let all = all.to_string();
+        let all: Vec<&str> = all.split('`').skip(1).step_by(2).skip(1).collect();
+        assert!(
+            all.contains(&"queued") && all.contains(&"abandoned"),
+            "{all:?}"
+        );
+        let mut entry: Entry = serde_json::from_value(json!({
+            "version":1,"input_sha256":"input","pool_sha256":"pool","definition_sha256":"mission",
+            "id":"job","run":"q-job","priority":0,"submitted_ns":1,"updated_at":1,
+            "status":"queued","units":0,"handoffs":0
+        }))
+        .unwrap();
+        let mut those = |is: &dyn Fn(&Entry) -> bool| -> BTreeSet<String> {
+            let mut found = BTreeSet::new();
+            for word in &all {
+                entry.status = serde_json::from_value(json!(word)).unwrap();
+                if is(&entry) {
+                    found.insert((*word).to_owned());
+                }
+            }
+            found
+        };
+        let closed = those(&|e| e.closed());
+        assert_eq!(list(&app, "export const closed=["), closed);
+        let ended = those(&|e| e.status.finished() && e.status != Status::Cancelled);
+        assert_eq!(list(&app, "export const ended=["), ended);
+        // One whose shift has ended is told as interrupted.
+        let mut waits = those(&|e| e.resumable() && e.status != Status::Running);
+        waits.insert("interrupted".into());
+        assert_eq!(list(&app, "export const waits=["), waits);
+        // On the phone, whatever is in neither of the two is over.
+        waits.insert("held".into());
+        assert_eq!(list(phone, "Waiting: ["), waits);
+        assert_eq!(
+            list(phone, "Working: ["),
+            those(&|e| e.status == Status::Running)
+        );
+        assert_eq!(those(&|e| !e.open()), those(&|e| e.status.finished()));
     }
 
     #[test]
