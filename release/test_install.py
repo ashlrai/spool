@@ -1125,6 +1125,24 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(app.destination.read_bytes(), native_binary(self.target, b"spool 1.0.0\n"))
         self.assertEqual(self.app().run("install", self.tag)["installed"], "1.1.0")
 
+    def test_keeper_preserves_recovery_when_the_backup_is_missing(self):
+        path = self.interrupt(PowerLoss())
+        app = self.app()
+        before = app.record.read_bytes()
+        backup = app.transaction(json.loads(before)["pending"]["slot"]) / "previous"
+        saved = backup.rename(self.home / "previous")
+        env = {"XDG_CONFIG_HOME": str(self.home / "config"), "DISABLE_UPDATES": "0"}
+        with patch.dict(os.environ, env):
+            report = updater.Keeper(self.home, self.target).run("due")
+        row = report["places"][str(path)]
+        self.assertEqual(row["state"], "waiting")
+        self.assertEqual(row["reason"], "recovery_conflict")
+        self.assertEqual(app.record.read_bytes(), before)
+        self.assertEqual(path.read_bytes(), self.files[self.asset])
+        saved.rename(backup)
+        self.assertEqual(app.run("recover", None)["status"], "recovered")
+        self.assertEqual(path.read_bytes(), native_binary(self.target, b"spool 1.0.0\n"))
+
     def test_recovery_refuses_a_foreign_replacement(self):
         path = self.interrupt(PowerLoss())
         path.write_bytes(b"unexpected")

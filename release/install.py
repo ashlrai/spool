@@ -1778,6 +1778,9 @@ class Keeper:
                         if row["version"] is None:
                             return None
                 except Stop as error:
+                    # A missing backup can leave the unconfirmed update in place. Keep its journal.
+                    if str(error) == "recovery_conflict" and fingerprint(path) == pending["payload"]:
+                        return {**row, "state": "waiting", "reason": str(error)}
                     # A person put this file there since, or the record came from another computer. So it
                     # is about nothing that is here, and this file is compared with its release anew.
                     require(str(error) in ("other_computer", "recovery_conflict"), str(error))
