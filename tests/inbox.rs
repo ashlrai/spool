@@ -330,6 +330,10 @@ fn a_job_asks_waits_and_goes_on_with_the_answer() {
         (&job["status"], &job["reason"], &job["units"]),
         (&json!("held"), &json!("asked"), &json!(1))
     );
+    let asks = "Its agent asks: Which name should it get?";
+    assert!(job["why"].as_str().unwrap().starts_with(asks), "{job}");
+    let list = f.json(&["queue", "status"])["jobs"][0]["why"].clone();
+    assert!(list.as_str().unwrap().starts_with(asks), "{list}");
     // There is nothing to try again. It is about the answer.
     assert_eq!(f.kinds(), ["question"]);
     let entry = f.entry("question");
@@ -2809,6 +2813,11 @@ fn a_step_of_the_leader_is_shown_whole() {
         json!({"do":"idea","to":"core","text":"Export\u{202e} twice as fast.","why":"It is slow."});
     let steps = json!([note(short), note(&long[0]), note(&long[1]), idea]);
     f.write("steps-asks", &steps);
+    // Only a loop reads ideas.
+    f.write(
+        ".spool/improve/main/progress.json",
+        &json!({"serial":0,"granted":0,"areas":{},"log":[]}),
+    );
     f.says(&[json!({"brief":QUESTION,"edits":{}})]);
     f.json(&["queue", "work", "--all-in"]);
     let entries = f.inbox();

@@ -93,8 +93,10 @@ more. It keeps the recorded state even after a repair: a repaired
 change is still `landed`. The separate outcome is `faulty`, `repaired` or
 `taken_back`. A repair or reversal counts only after it lands; with
 `--state repaired` or `--state taken_back`, `--since` uses when that happened.
-The cost, where available, comes from the writing job's receipt. The leader's
-decision log says what a step was about, not whether it caused a change.
+`milestone` is there if its `issue` says of which issue and milestone it is a part, as
+`Part of #12, milestone 3` does, and the job of the change is still in the queue. The cost, where available, comes
+from the writing job's receipt. The leader's decision log says what a step was about, not
+whether it caused a change.
 
 ## Ask who works and what is left
 

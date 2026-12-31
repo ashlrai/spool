@@ -295,6 +295,9 @@ impl<'a> Asker<'a> {
             if list && thing.kind() == "job" {
                 self.world.detail(&mut thing, false);
             }
+            if thing.kind() == "change" {
+                self.world.issue(&mut thing);
+            }
             let row = self.row(&thing)?;
             match left.checked_sub(row.to_string().len() + 1) {
                 Some(rest) => {

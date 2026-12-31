@@ -8,7 +8,7 @@ use crate::queue::tree::{Landing, Line, ORDER, mentions};
 use crate::{accounts::Whose, checks, flow::Sent, report::countdown, store, transport};
 use anyhow::{Context, Result, bail, ensure};
 pub(super) use repair::advance_repair;
-pub(crate) use repair::verify;
+pub(crate) use repair::{called_test, verify};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{
@@ -234,11 +234,19 @@ struct Red {
     /// Only for the branch that requests go to: the commit of it that showed this first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     first: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    refused: Option<repair::Refused>,
 }
 
 impl Red {
     fn repairing(&self) -> bool {
         self.repair.as_ref().is_some_and(|repair| !repair.done)
+    }
+
+    /// A repair of it waits here to go out.
+    fn mended(&self) -> bool {
+        let repair = self.repair.as_ref();
+        repair.is_some_and(|repair| repair.landed.is_some())
     }
 
     fn repair_status(&self) -> Option<String> {
@@ -543,7 +551,7 @@ pub struct Watch {
 type Mending = JoinHandle<Result<Vec<u8>>>;
 
 /// What the checks say about the branch that requests go to.
-enum There {
+pub(super) enum There {
     Passes,
     Fails {
         /// The newest commit of it that failed one, and a commit from before that.
@@ -1025,6 +1033,7 @@ impl<'a> Hub<'a> {
         }
         let mut command = transport::command(&full, dir, &keep.map(str::to_owned))?;
         command
+            .envs(transport::GUARD_ENV)
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GH_PROMPT_DISABLED", "1")
             .env("NO_COLOR", "1")
@@ -1940,7 +1949,7 @@ impl<'a> Hub<'a> {
     }
 
     /// The names of the checks that failed on this commit, one in each line.
-    fn fails_on(&self, commit: &str) -> Result<String> {
+    pub(super) fn fails_on(&self, commit: &str) -> Result<String> {
         let path = format!("repos/{{owner}}/{{repo}}/commits/{commit}/check-runs?per_page=100");
         let red = ".check_runs[] | select(.conclusion == \"failure\") | .name";
         self.text(&["gh", "api", &path, "--paginate", "--jq", red], &[])
@@ -2209,7 +2218,7 @@ impl<'a> Hub<'a> {
     }
 
     /// What the checks say about the branch that requests go to. None while they say nothing.
-    fn checked_there(&self) -> Result<Option<There>> {
+    pub(super) fn checked_there(&self) -> Result<Option<There>> {
         let range = ["rev-list", "--first-parent", "--max-count=10"];
         let made = self.tree.text(&[&range[..], &[&self.there()]].concat())?;
         let made: Vec<_> = made.lines().collect();
@@ -2328,17 +2337,38 @@ impl<'a> Hub<'a> {
         // long, nobody waits for the next one.
         let hopes = waits && red.first.as_ref() == Some(&head) && waited <= STUCK_AFTER;
         let quiet = matches!(d.stage, Stage::Idle | Stage::Closed);
+        let mut made = Ok(());
         if quiet && red.repair.is_none() && waited > STUCK_THERE_TOO && !hopes {
-            red.repair = Some(repair::Request::there(&head, &base, &bad));
+            // What waits here to go out may have repaired it, or a part of it.
+            made = self.rest(d).and_then(|here| {
+                let repair = repair::Request::there(&here, &base, &bad);
+                red.repair = Some(repair);
+                if self.repaired(&here, &self.there(), &red.ids)? {
+                    self.tree.advance(&self.tree.head()?, &here)?;
+                    red.repair = red.repair.take().map(|repair| repair.unneeded(here));
+                }
+                Ok(())
+            });
         }
         if let Some(repair) = red.repair.as_mut() {
             let there = |commit: &String| self.within(commit, &head).unwrap_or(false);
             if repair.landed.take_if(|commit| there(commit)).is_some() {
                 repair.why = Some("Its repair is there and did not help".into());
+                // Then an agent is asked after all.
+                red.repair.take_if(|repair| !repair.asked());
             }
         }
         d.theirs = Some(red);
-        Ok(())
+        made
+    }
+
+    /// Whether these checks pass here on the one commit and not on the other. A part may have
+    /// repaired them, and that goes out with the next request. Only a check that fails here
+    /// too can tell.
+    fn repaired(&self, head: &str, before: &str, ids: &[String]) -> Result<bool> {
+        let work = self.tree.beside("delivery-repair", head)?;
+        Ok(work.delivery_checks(head, ids)?.is_empty()
+            && !work.delivery_checks(before, ids)?.is_empty())
     }
 
     fn repair_stuck(&self, d: &mut Delivery, head: &str, bad: &[&Value]) -> Result<bool> {
@@ -2648,6 +2678,9 @@ impl<'a> Hub<'a> {
             }
             return Ok(None);
         }
+        if self.doubted(d, head)? {
+            return Ok(None);
+        }
         // Somebody can have rewritten the branch there since this went out.
         self.fetch_target()?;
         if self.held(d)? {
@@ -2677,6 +2710,44 @@ impl<'a> Hub<'a> {
         // Mostly it is merged by now. If not, the next look will tell.
         _ = view().and_then(|now| self.merged(d, &now));
         Ok(None)
+    }
+
+    /// Whether a repair in this request can have made a test quiet, and still waits for a judge
+    /// or for what repairs or takes back that.
+    fn doubted(&self, d: &mut Delivery, head: &str) -> Result<bool> {
+        for change in self.log.iter().filter(|c| c.read_first) {
+            let Some(commit) = change.commit.as_deref() else {
+                continue;
+            };
+            if !self.tree.within(commit, head)? {
+                continue;
+            }
+            let better =
+                |c: &&Change| c.state == State::Landed && c.repairs.as_ref() == Some(&change.job);
+            let better = self
+                .log
+                .iter()
+                .rfind(better)
+                .and_then(|c| c.commit.as_deref());
+            let why = if change.unread() {
+                "A judge reads the repair of this request before it is merged, because it changes what a test says."
+            } else if change.judged_by.is_none() {
+                "Nobody could judge the repair of this request, and it changes what a test says. Read it, and then merge the request or close it."
+            } else if change.fault.is_none() {
+                continue;
+            } else if let Some(better) = better {
+                if self.tree.within(better, head)? {
+                    continue;
+                }
+                self.send(d)?;
+                return Ok(true);
+            } else {
+                "A judge found a fault in the repair of this request, so that is repaired or taken back first."
+            };
+            d.why = Some(why.into());
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     /// Whether a judge has read every change in this commit, and what was wrong
@@ -2900,6 +2971,16 @@ pub fn anew(
     Ok(true)
 }
 
+/// Look again right when an agent is due for it, and not up to five minutes later.
+fn sooner(next: &mut Option<Instant>, red: Option<&Red>) {
+    let red = red.filter(|red| red.repair.is_none());
+    let left = red.map(|red| (red.since + STUCK_THERE_TOO + 1).saturating_sub(store::now()));
+    if let Some(left) = left.filter(|left| *left > 0) {
+        let due = Instant::now() + Duration::from_secs(left);
+        *next = next.map(|next| next.min(due));
+    }
+}
+
 /// Move the delivery one step on. A failure here never stops the improving.
 /// Returns true when something changed.
 pub fn step(
@@ -2976,6 +3057,7 @@ pub fn step(
             if cured
                 || old
                 || failing && (new || behind)
+                || new && d.theirs.as_ref().is_some_and(Red::mended)
                 || new && store::now() >= d.at + ship.every_minutes * 60
             {
                 hub.send(&mut d)?;
@@ -3043,6 +3125,8 @@ pub fn step(
             }
         }
     }
+    sooner(&mut watch.next, d.red.as_ref());
+    sooner(&mut watch.there, d.theirs.as_ref());
     if !d.due.is_empty() {
         // The newest one has all that the others have.
         let sound = |commit: &String| hub.sound(commit).unwrap_or(false);
@@ -3072,6 +3156,18 @@ pub fn step(
         d.sent.push(d.at);
         (d.queued_seconds, d.queued_at) = (None, None);
     }
+    // A repair that nobody waits for any more is not begun.
+    let had = [&progress.delivery.red, &progress.delivery.theirs];
+    for red in had.into_iter().flatten().filter(|red| red.repairing()) {
+        let job = |red: &Red| json!(red.repair)["job"].clone();
+        let mut has = [&d.red, &d.theirs].into_iter().flatten();
+        if !has.any(|other| job(other) == job(red)) {
+            // One that an agent has begun goes on, and nobody reads it.
+            if let Err(error) = withdraw(q, &mut red.clone(), &mut progress.granted) {
+                eprintln!("a repair of the delivery: {error:#}");
+            }
+        }
+    }
     let changed = json!(d) != before;
     progress.delivery = d;
     changed
@@ -3098,6 +3194,27 @@ mod tests {
             ["engine/a"]
         );
         assert!(failed_across_jobs([String::new(), "no check here".into()]).is_empty());
+    }
+
+    #[test]
+    fn a_failure_is_looked_at_again_right_when_an_agent_is_due_for_it() {
+        let next = |ago: u64, asked: bool| {
+            let mut next = Some(Instant::now() + RETRY);
+            let red = Red {
+                since: store::now() - ago,
+                repair: asked.then(|| repair::Request::there("", "", &[])),
+                ..Red::default()
+            };
+            sooner(&mut next, Some(&red));
+            let next = next.unwrap().saturating_duration_since(Instant::now());
+            next.as_secs()
+        };
+        assert!(next(590, false) <= 11);
+        assert!(next(400, false) >= 199);
+        // It is too early, over already, or somebody is asked.
+        for (ago, asked) in [(10, false), (700, false), (590, true)] {
+            assert!(next(ago, asked) >= RETRY.as_secs() - 1);
+        }
     }
 
     #[test]
