@@ -357,6 +357,147 @@ fn a_job_asks_waits_and_goes_on_with_the_answer() {
     assert!(goal.contains(told), "{goal}");
 }
 
+/// What the agents of this job heard as answers.
+fn heard(f: &Factory, job: &str) -> Vec<String> {
+    let notes = f.json(&["queue", "notes", job])["notes"].take();
+    let text = |note: &Value| note["text"].as_str().unwrap().to_owned();
+    let notes = notes.as_array().unwrap().iter().map(text);
+    notes
+        .filter_map(|text| Some(text.split_once("The operator answers: ")?.1.into()))
+        .collect()
+}
+
+#[test]
+fn a_question_answered_in_two_places_at_once_has_one_answer() {
+    let f = Factory::new(&["a"]);
+    for (job, second) in [("other", "2"), ("same", "1")] {
+        f.add(job, json!({}));
+        f.says(&[json!({"brief":QUESTION,"edits":{}})]);
+        f.work();
+        let id = said(&f.entry("question"), "id").to_owned();
+        // Both have read the question before either can tell the job.
+        let queue = fs::File::options()
+            .append(true)
+            .open(f.root().join(".spool/queue/edit.lock"))
+            .unwrap();
+        queue.lock().unwrap();
+        let mut both = vec![];
+        for answer in ["1", second] {
+            let mut press = f.command(&["inbox", "answer", &id, answer]);
+            press.stdout(Stdio::piped()).stderr(Stdio::piped());
+            both.push(press.spawn().unwrap());
+        }
+        thread::sleep(Duration::from_secs(1));
+        assert!(both.iter_mut().all(|one| one.try_wait().unwrap().is_none()));
+        drop(queue);
+        let outs = both.into_iter().map(|one| one.wait_with_output().unwrap());
+        let (went, not): (Vec<_>, Vec<_>) = outs.partition(|out| out.status.success());
+        let notes = heard(&f, job);
+        assert_eq!(notes.len(), 1, "{went:?} {not:?}");
+        if job == "same" {
+            // One button pressed twice is one answer.
+            assert_eq!((went.len(), &*notes[0]), (2, "quiet"));
+            continue;
+        }
+        assert_eq!((went.len(), not.len()), (1, 1), "{notes:?}");
+        assert_eq!(why(&not[0]), "this is settled already");
+        let sent: Value = serde_json::from_slice(&went[0].stdout).unwrap();
+        assert_eq!(sent["sent"], *notes[0]);
+        f.json(&["queue", "cancel", job]);
+    }
+}
+
+#[test]
+fn the_same_answer_later_is_no_error_and_another_one_is() {
+    let f = Factory::new(&["a"]);
+    let ask = "Which name should it get?";
+    let choices = ["--choice", "quiet", "--choice", "silent"];
+    f.json(&[&["ask", ask][..], &choices].concat());
+    f.add("name", json!({}));
+    f.says(&[json!({"brief":QUESTION,"edits":{}})]);
+    f.work();
+    let all = f.inbox();
+    let all: Vec<_> = all.iter().filter(|e| e["kind"] == "question").collect();
+    assert_eq!(all.len(), 2, "{all:?}");
+    for entry in all {
+        let id = said(entry, "id");
+        let first = f.answer(entry, "2");
+        for same in ["2", "silent", "choice-2"] {
+            assert_eq!(f.answer(entry, same), first);
+        }
+        assert_eq!(f.say(&["inbox", "answer", id], "silent")["sent"], "silent");
+        for other in ["1", "yourself"] {
+            let why = f.refused(&["inbox", "answer", id, other]);
+            assert_eq!(why, "this is settled already");
+        }
+    }
+    assert_eq!(heard(&f, "name"), ["silent"]);
+}
+
+/// As if the last question had been asked this long ago.
+fn asked_before(f: &Factory, seconds: u64) {
+    f.change(".spool/inbox.json", |book| {
+        for question in book["questions"].as_object_mut().unwrap().values_mut() {
+            question["at"] = json!(now() - seconds);
+        }
+    });
+}
+
+#[test]
+fn an_answer_that_its_job_has_is_not_asked_for_again_after_a_crash() {
+    let f = Factory::new(&["a"]);
+    f.add("name", json!({}));
+    f.says(&[json!({"brief":QUESTION,"edits":{}})]);
+    f.work();
+    asked_before(&f, 60);
+    let id = said(&f.entry("question"), "id").to_owned();
+    let before = f.read(".spool/inbox.json");
+    f.json(&["inbox", "answer", &id, "1"]);
+    // It was killed as soon as the answer was with the job.
+    f.write(".spool/inbox.json", &before);
+    f.became("name", "held", "asked");
+    let why = f.refused(&["inbox", "answer", &id, "2"]);
+    assert_eq!(why, "this is settled already");
+    f.json(&["inbox", "answer", &id, "1"]);
+    assert_eq!(heard(&f, "name"), ["quiet"]);
+    // Nobody has to say it again, and the job goes on with it.
+    f.write(".spool/inbox.json", &before);
+    f.became("name", "held", "asked");
+    f.work();
+    assert_eq!(f.job("name")["status"], "verified");
+    // It was killed a little later, and the job has ended since.
+    f.write(".spool/inbox.json", &before);
+    assert_eq!(f.waiting(), [""; 0]);
+}
+
+#[test]
+fn the_same_question_can_get_another_answer_when_it_is_asked_again() {
+    let f = Factory::new(&["a"]);
+    f.add("name", json!({"budget":4}));
+    let ask = json!({"brief":QUESTION,"edits":{}});
+    f.says(&[ask.clone(), ask]);
+    f.work();
+    f.answer(&f.entry("question"), "1");
+    f.work();
+    f.answer(&f.entry("question"), "2");
+    assert_eq!(heard(&f, "name"), ["quiet", "silent"]);
+}
+
+#[test]
+fn undo_asks_again_also_after_the_job_has_ended() {
+    let f = Factory::new(&["a"]);
+    f.add("name", json!({}));
+    f.says(&[json!({"brief":QUESTION,"edits":{}})]);
+    f.work();
+    asked_before(&f, 60);
+    f.json(&["queue", "work", "--all-in"]);
+    f.work();
+    assert_eq!(f.job("name")["status"], "verified");
+    let id = asks_id(&f);
+    f.json(&["lead", "--id", &id, "--undo", "1"]);
+    assert_eq!(f.waiting(), ["question"]);
+}
+
 #[test]
 fn a_question_beside_a_change_stops_nothing() {
     let f = Factory::new(&["a"]);
