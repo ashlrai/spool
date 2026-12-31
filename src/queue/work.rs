@@ -2068,7 +2068,7 @@ fn consume(
                         true => crate::leftover::standing(pool, queue.state, &observed, now()),
                         false => Default::default(),
                     };
-                    if extra::look(pool, queue.state, &mut observed, &standing.unused)? {
+                    if extra::look(pool, queue.state, &mut observed, &standing.needed)? {
                         actual = hash(&observed)?;
                     }
                     if opts.jobs.is_none() {

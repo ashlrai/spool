@@ -201,6 +201,45 @@ impl Drop for Places {
     }
 }
 
+/// How long the places of each account were at work.
+pub(crate) struct Worked {
+    hours: Hours,
+    at: u64,
+    /// The part of the time in which a shift ran, for a queue that works only at night. One
+    /// that paused for days goes on longer than that.
+    pub(crate) ran: f64,
+}
+
+impl Worked {
+    pub(crate) fn load(state: &Path, at: u64) -> Self {
+        Self::new(read(&state.join(FILE)).unwrap_or_default(), at)
+    }
+
+    pub(crate) fn new(hours: Hours, at: u64) -> Self {
+        // An older version did not note how long it looked.
+        let looked = |(hour, all): (&u64, &Map<Map<u64>>)| Some((*hour, *all.get("")?.get(RAN)?));
+        let looked: Vec<_> = hours.iter().filter_map(looked).collect();
+        let first = looked.first().map_or(at, |(hour, _)| hour * 3600);
+        let ran = looked.iter().map(|(_, ms)| ms).sum::<u64>() as f64 / 1000.0;
+        let ran = (ran / at.saturating_sub(first).max(1) as f64).clamp(0.25, 1.0);
+        Self { hours, at, ran }
+    }
+
+    /// The hours of all calls of this account together, between two times.
+    pub(crate) fn hours(&self, group: &str, from: u64, to: u64) -> f64 {
+        let hours = self.hours.range(from / 3600..=to / 3600);
+        let part = |(hour, all): (&u64, &Map<Map<u64>>)| {
+            let works = *all.get(group)?.get(WORKS)? as f64 / HOUR_MS as f64;
+            // Of the hour that is not over yet, only what has gone by is written down.
+            let (start, end) = (hour * 3600, (hour + 1) * 3600);
+            let long = self.at.clamp(start + 1, end) - start;
+            let both = to.min(start + long).saturating_sub(from.max(start));
+            Some(works * both as f64 / long as f64)
+        };
+        hours.filter_map(part).sum()
+    }
+}
+
 /// What keeps every worker of an account from a call, whatever waits.
 fn held(pool: &Pool, ledger: &Ledger, group: &str, at: u64) -> Option<&'static str> {
     let own = &pool.groups[group];
@@ -536,6 +575,27 @@ mod tests {
             groups: Some(groups),
             on_purpose,
         }
+    }
+
+    #[test]
+    fn what_was_at_work_between_two_times_counts_in_part() {
+        let hours =
+            |ms: u64| json!({"":{"ran":ms / 2}, "a":{"works":ms, "limit":7}, "b":{"limit":ms}});
+        // What an older version wrote does not say how long a shift ran.
+        let old = json!({"a":{"works":HOUR_MS}});
+        let kept =
+            json!({"4":old, "10":hours(2 * HOUR_MS), "11":hours(HOUR_MS), "12":hours(HOUR_MS)});
+        let at = 12 * 3600 + 1800;
+        let worked = Worked::new(serde_json::from_value(kept).unwrap(), at);
+        assert_eq!(worked.hours("a", 10 * 3600, 11 * 3600), 2.0);
+        assert_eq!(worked.hours("a", 10 * 3600 + 1800, 11 * 3600 + 900), 1.25);
+        // Half of the last hour has gone by, with two at once.
+        assert_eq!(worked.hours("a", 12 * 3600, at), 1.0);
+        assert_eq!(worked.hours("a", at - 900, at), 0.5);
+        assert_eq!(worked.hours("b", 0, at), 0.0);
+        // A shift ran for two of the two and a half hours.
+        assert_eq!(worked.ran, 0.8);
+        assert_eq!(Worked::new(Hours::new(), at).ran, 0.25);
     }
 
     #[test]

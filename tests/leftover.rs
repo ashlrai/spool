@@ -651,16 +651,12 @@ fn most(seen: &[(u64, u64)]) -> u64 {
 }
 
 #[test]
-fn a_plan_that_would_lose_something_gets_one_place_after_the_other() {
+fn a_plan_that_would_lose_something_gets_one_place_more() {
     let (seen, account) = beside(50, 7000, None);
-    // How many that is in the end depends on how close together the calls end.
-    let after_each = seen.iter().all(|&(many, worked)| many <= 2 + worked);
-    assert!(
-        after_each && most(&seen) >= 3,
-        "one more, and the next once that one worked: {seen:?}"
-    );
+    // The next one comes once it shows what that one takes, and not in the same minute.
+    assert_eq!(most(&seen), 2, "{seen:?}");
     assert_eq!(account["slots"], 1);
-    assert!(account["places"].as_u64() >= Some(3), "{account}");
+    assert_eq!(account["places"], 2, "{account}");
     let why = account["places_why"].as_str().unwrap();
     assert!(
         why.contains(

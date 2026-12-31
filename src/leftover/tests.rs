@@ -1274,6 +1274,90 @@ fn only_a_plan_that_surely_keeps_some_has_something_to_give() {
     assert!(busy.is_empty());
 }
 
+/// What `needed` says of one account, if its places were at work for so many hours in each
+/// of the last ones, the latest first, and a shift ran in so much of them.
+fn calls_needed(all: Vec<(&str, Vec<Level>)>, id: &str, work: &[f64], ran: f64) -> Option<f64> {
+    calls_beside(&Ledger::default(), all, id, work, ran)
+}
+
+/// The same with what a person keeps.
+fn calls_beside(
+    ledger: &Ledger,
+    all: Vec<(&str, Vec<Level>)>,
+    id: &str,
+    work: &[f64],
+    ran: f64,
+) -> Option<f64> {
+    let hour = |(ago, hours): (usize, &f64)| {
+        let does = json!({id:{"works":(hours * 3_600_000.0) as u64},
+            "":{"ran":(ran * 3_600_000.0) as u64}});
+        ((NOW / HOUR - 1 - ago as u64).to_string(), does)
+    };
+    let hours: serde_json::Map<_, _> = work.iter().enumerate().map(hour).collect();
+    let worked = Worked::new(serde_json::from_value(hours.into()).unwrap(), NOW);
+    let pool = pool();
+    let view = View::new(&pool, history(all), &json!({"windows":{}}), NOW);
+    view.needed(&worked, ledger)
+        .get(id)
+        .map(|(calls, _)| *calls)
+}
+
+#[test]
+fn how_many_calls_use_up_a_plan_does_not_depend_on_how_many_there_are() {
+    let end = NOW + 40 * HOUR;
+    let near = |calls: Option<f64>, about: f64| {
+        let calls = calls.unwrap();
+        assert!((calls - about).abs() < 0.06 * about, "{calls}, not {about}");
+    };
+    // A call takes 1% in an hour. For a day it was one at a time, and four in the last hours,
+    // so the forecasts of both are far apart.
+    let mut levels = until(NOW - 3 * HOUR, 21, 100, 6_200, end);
+    let quick = steady(3, 400, 5_000, end);
+    quick.into_iter().for_each(|l| note(&mut levels, l));
+    let mut work = vec![4.0; 3];
+    work.extend([1.0; 21]);
+    let week = |levels: &Vec<Level>| vec![("claude-week", levels.clone())];
+    // It looks a little dearer than it is, by one more than the ten percent that it goes by.
+    near(calls_needed(week(&levels), "claude", &work, 1.0), 1.1);
+    let one = steady(24, 100, 5_000, end);
+    near(calls_needed(week(&one), "claude", &[1.0; 24], 1.0), 1.1);
+    let nine = steady(3, 900, 5_000, end);
+    near(calls_needed(week(&nine), "claude", &[9.0; 3], 1.0), 1.1);
+    // A queue that works for eight hours of each day has a third of the time.
+    near(
+        calls_needed(week(&nine), "claude", &[9.0; 3], 1.0 / 3.0),
+        3.5,
+    );
+    // After one hour nobody knows what a call takes. Nothing was seen to go, and with full
+    // percents that can still be nearly one.
+    let first = steady(1, 0, 5_000, end);
+    near(calls_needed(week(&first), "claude", &[1.0], 1.0), 1.2);
+    assert_eq!(calls_needed(week(&first), "claude", &[0.0], 1.0), Some(0.0));
+    // The forecast knows that something of it would be lost, and nobody that a call takes it.
+    let slow = steady(24, 10, 5_000, end);
+    assert_eq!(calls_needed(week(&slow), "claude", &[0.0], 1.0), Some(2.0));
+    // More than the five hours let through would only empty these sooner.
+    let both = |left| {
+        vec![
+            ("google-short", steady(3, 900, left, NOW + 2 * HOUR)),
+            ("google-week", steady(24, 100, 9_000, end)),
+        ]
+    };
+    near(calls_needed(both(7_000), "google", &[1.0; 24], 1.0), 2.0);
+    near(calls_needed(both(1_900), "google", &[1.0; 24], 1.0), 0.9);
+    // A fifth of the week stays with the person, so there is less to use up.
+    let uses = json!({"claude":{"how":"share","percent":80}});
+    let ledger = Ledger {
+        uses: serde_json::from_value(uses).unwrap(),
+        ..Default::default()
+    };
+    let beside = calls_beside(&ledger, week(&one), "claude", &[1.0; 24], 1.0);
+    near(beside, 0.66);
+    // Without a reading of the last hour nobody can say.
+    let old = until(NOW - 2 * HOUR, 20, 100, 5_000, end);
+    assert_eq!(calls_needed(week(&old), "claude", &[1.0; 24], 1.0), None);
+}
+
 #[test]
 fn a_credit_gives_each_day_its_share() {
     let mut pool = pool();
