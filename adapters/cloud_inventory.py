@@ -278,7 +278,7 @@ def help_fields(text, usage):
     flags = set()
     if "--" in plain:
         for block in re.split(r"(?m)\n(?=[ \t]*[A-Za-z][^:\n]*:[ \t]*$)", plain):
-            if "--" not in block or re.match(r"[ \t]*(unsupported|removed)[ \t]+", block, re.I):
+            if "--" not in block or re.match(r"[^:\n]*\b(unsupported|removed|examples?)\b", block, re.I):
                 continue
             flags.update(re.findall(r"(?m)^[ \t]{1,8}(?:-[A-Za-z],[ \t]*)?--([a-z][a-z0-9-]*)(?=[\s=<\[,]|$)", block))
     commands, section = set(), False
