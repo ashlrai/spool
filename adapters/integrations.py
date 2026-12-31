@@ -288,27 +288,23 @@ def sdks(labels):
     return dict(state="ok", items=[item(name) for name in sorted(set(labels))], other=0)
 
 
-def real_directory(path):
+def real_entry(path, check):
     try:
         info = os.stat(path, follow_symlinks=False)
-        # Windows reparse points can still have directory mode.
-        tag = getattr(info, "st_reparse_tag", 0)
-        if tag:
+        # Windows reparse points can still have directory or regular file mode.
+        if getattr(info, "st_reparse_tag", 0):
             return False
-        return stat.S_ISDIR(info.st_mode)
+        return check(info.st_mode)
     except (FileNotFoundError, NotADirectoryError):
         return False
+
+
+def real_directory(path):
+    return real_entry(path, stat.S_ISDIR)
 
 
 def real_file(path):
-    try:
-        info = os.stat(path, follow_symlinks=False)
-        # Windows reparse points can still have regular file mode.
-        if getattr(info, "st_reparse_tag", 0):
-            return False
-        return stat.S_ISREG(info.st_mode)
-    except (FileNotFoundError, NotADirectoryError):
-        return False
+    return real_entry(path, stat.S_ISREG)
 
 
 def python_sdks():
