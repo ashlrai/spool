@@ -196,9 +196,8 @@ struct Reader {
 func roster() -> [String: Any] {
     guard CommandLine.arguments.count == 1 else { return packet("unsupported") }
     let running = NSRunningApplication.runningApplications(withBundleIdentifier: "com.anysphere.sand")
-    guard !running.isEmpty else { return packet("not_running") }
-    guard running.count == 1, let app = running.first,
-          app.bundleURL?.standardizedFileURL.path == "/Applications/Grok Bot.app" else {
+    guard let app = running.first else { return packet("not_running") }
+    guard running.count == 1, app.bundleURL?.standardizedFileURL.path == "/Applications/Grok Bot.app" else {
         return packet("unsupported")
     }
     guard AXIsProcessTrusted() else { return packet("permission_unavailable") }
