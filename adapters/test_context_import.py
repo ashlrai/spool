@@ -8,6 +8,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import tracemalloc
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -1755,6 +1756,21 @@ class Import(unittest.TestCase):
                 converter.decode(payload)
         self.assertIs(counted.seen, payload)
         self.assertEqual(counted.matches, converter.JSON_DEPTH + 1)
+
+    def test_json_depth_check_skips_long_whitespace_runs(self):
+        payload = b" " * (1024 * 1024)
+        payload += b"[" * (converter.JSON_DEPTH + 1) + b"]" * (converter.JSON_DEPTH + 1)
+        self.assertLessEqual(len(payload), converter.JSON_LIMIT)
+        tracemalloc.start()
+        try:
+            base = tracemalloc.get_traced_memory()[0]
+            tracemalloc.reset_peak()
+            with self.assertRaisesRegex(converter.Refused, "unsupported_format"):
+                converter.decode(payload)
+            peak = tracemalloc.get_traced_memory()[1] - base
+        finally:
+            tracemalloc.stop()
+        self.assertLess(peak, len(payload) // 2)
 
     def test_invalid_utf8_and_json_report_unsupported_format(self):
         chat_args = self.args("chatgpt", self.chat, *SCOPE)
