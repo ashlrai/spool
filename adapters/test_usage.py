@@ -345,15 +345,23 @@ print(json.dumps(%r))
         self.assertFalse(Path((home / "called").read_text()).exists())
 
     def test_failed_agy_usage_stops_before_the_model_request(self):
-        failed = agy()
-        failed["command"]["data"]["error"] = PRIVATE
-        for data in (dict(agy(), status="ERROR"), failed):
+        data = agy()
+        valid = data["command"]["data"]
+        for status, payload, why in (
+            ("ERROR", valid, NO_READING),
+            ("SUCCESS", dict(valid, error=PRIVATE), NO_READING),
+            ("SUCCESS", {}, NO_READING),
+            ("SUCCESS", {"groups": PRIVATE}, NO_READING),
+            ("SUCCESS", {"groups": []}, NO_GROUP),
+        ):
+            data["status"] = status
+            data["command"]["data"] = payload
             home = self.fake_cli("agy", """
 (home / sys.argv[1]).touch()
 print(json.dumps(%r))
 """ % data)
             self.env["SPOOL_MODELS"] = "1"
-            self.assertEqual(self.reject({}, *AGY, "--fetch", why=NO_READING), 1)
+            self.assertEqual(self.reject({}, *AGY, "--fetch", why=why), 1)
             self.assertTrue((home / "usage").is_file())
             self.assertFalse((home / "models").exists())
 
