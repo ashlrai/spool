@@ -263,9 +263,13 @@ if __name__ == "__main__":
             sys.exit("Claude offer output could not be written. "
                      "Check the output destination and run the command again.")
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-        if isinstance(exc, json.JSONDecodeError) and exc.msg == "Extra data":
-            sys.exit("Claude offer JSON was followed by extra data. "
-                     "Pipe one Usage dialog object per run.")
+        if isinstance(exc, json.JSONDecodeError):
+            if exc.msg == "Extra data":
+                sys.exit("Claude offer JSON was followed by extra data. "
+                         "Pipe one Usage dialog object per run.")
+            if exc.pos < len(exc.doc) and not exc.msg.startswith("Unterminated string"):
+                sys.exit("Claude offer labels were not valid JSON. "
+                         "Pipe a valid Usage dialog JSON object to standard input.")
         if isinstance(exc, UnicodeDecodeError) and exc.reason != "unexpected end of data":
             sys.exit("Claude offer labels were not valid UTF-8. "
                      "Encode the Usage dialog object as UTF-8 and run the command again.")

@@ -597,6 +597,7 @@ class OfferReaderTests(unittest.TestCase):
             (whole[:-1], b"empty or cut short"),
             (b'{"timezone": "\xc3', b"empty or cut short"),
             (whole.replace(b"New_York", b"New_York\xff"), b"not valid UTF-8"),
+            (b"PRIVATE", b"not valid JSON"),
             (whole + b"\n" + whole, b"extra data. Pipe one Usage dialog object per run."),
             (whole, b"Could not confirm"),
         ):
