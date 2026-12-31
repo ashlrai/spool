@@ -3,13 +3,13 @@
 import { requestCode } from './delivery.mjs'
 
 export const address = 'reader@example.invalid'
-const issuer = 'https://identity.example.invalid/auth/v1'
+export const issuer = 'https://identity.example.invalid/auth/v1'
 const present = value => typeof value === 'string' && value.length > 0
 function requireProof(ok) {
   if (!ok) throw new Error('Incomplete test sign-in')
 }
 
-export function emailProof(auth, now, active) {
+export function emailProof(auth, now, active, grant) {
   const started = now()
   let until = started + 60, first, challengeId, challenged, verifiedToken
   const check = () => requireProof(active() && now() < until)
@@ -41,10 +41,10 @@ export function emailProof(auth, now, active) {
       && identity.provider === 'email' && identity.user_id === user.id && present(identity.identity_id)
       && factors.length === 1 && factors[0].factor_type === 'totp' && present(factors[0].id))
     const factorId = factors[0].id
-    const binding = JSON.stringify([issuer, 'email', user.id, identity.identity_id, address, factorId])
-    if (second) requireProof(binding === first.binding && claims.session_id === first.session)
+    requireProof(user.id === grant.subject && identity.identity_id === grant.identityId && factorId === grant.factorId)
+    if (second) requireProof(claims.session_id === first.session)
     until = Math.min(until, claims.exp)
-    return { binding, session: claims.session_id, factorId }
+    return { session: claims.session_id, factorId }
   }
 
   return {
@@ -69,12 +69,11 @@ export function emailProof(auth, now, active) {
     async totp(code) {
       requireProof(challengeId)
       const { access_token } = await result(() => auth.mfa.verify({ factorId: first.factorId, challengeId, code }))
-      const { binding } = await proof(access_token, true)
+      await proof(access_token, true)
       verifiedToken = access_token
-      return binding
     },
     async confirm() {
-      return (await proof(verifiedToken, true)).binding
+      await proof(verifiedToken, true)
     },
     async close() {
       // Always discard this client's state. Never sign another browser out.

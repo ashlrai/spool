@@ -22,16 +22,19 @@ async function form(request, pending) {
   return { step, code }
 }
 
-export function emailTrial({ emailAuth, identify, active, now, until }) {
-  let pending, link, busy = false
+export function emailTrial({ emailAuth, identify, active, now, until, access }) {
+  let pending, busy = false
   const renew = () => {
     pending.nonce = randomToken(16)
     pending.key = randomToken(24)
   }
-  const finish = async response => {
+  const discard = async () => {
     const old = pending
     pending = null
-    await old?.proof?.close()
+    return !old?.proof || old.proof.close()
+  }
+  const finish = async response => {
+    await discard()
     response.headers.set('Set-Cookie', clearCookie(marker))
     return response
   }
@@ -49,17 +52,29 @@ export function emailTrial({ emailAuth, identify, active, now, until }) {
     const cookies = (request.headers.get('cookie') || '').split(';')
     if (cookies.filter(part => part.trim().split('=')[0] === marker).length > 1) return closed(403)
     const key = cookie(request, marker)
-    if ((pending && pending.key !== key) || (post && !pending)) return closed(403)
+    if (post && (!pending || pending.key !== key)) return closed(403)
     const who = await identify(request)
-    if (!active() || (link && who.owner !== link.owner)) return finish(closed(403))
-    if (pending && (pending.csrf !== who.csrf || pending.owner !== who.owner)) return finish(closed(403))
+    // A lost browser must not lock out the owner. Only a new, verified GitHub
+    // session may abandon the earlier form without its cookie. Never resume it.
+    if (!post && pending && pending.csrf !== who.csrf && access.fresh(who)) {
+      if (!await discard()) return finish(emailPage('retry'))
+    }
+    if (pending && pending.key !== key) return closed(403)
+    const grant = access.forOwner(who.owner)
+    const currentGrant = () => active() && grant === access.forOwner(who.owner)
+    if (!active() || !grant || (pending && (pending.grant !== grant
+      || pending.csrf !== who.csrf || pending.owner !== who.owner))) return finish(closed(403))
 
+    const linked = grant.phase === 'linked'
+    const allowed = () => currentGrant() && (who.csrf ? access.fresh(who) : linked)
     if (pending?.proof && !pending.proof.valid()) return finish(emailPage('retry'))
+    if (pending && !allowed()) return finish(emailPage('again'))
     if (!post) {
       if (!pending) {
-        if (!who.csrf && !link) return emailPage('guest')
-        if (who.csrf && link) return emailPage('linked')
-        pending = { ...who, step: link ? 'enter' : 'add' }
+        if (!who.csrf && !linked) return emailPage('guest')
+        if (grant.phase === 'paused') return emailPage('paused')
+        if (!allowed()) return emailPage(linked ? 'linked' : 'again')
+        pending = { ...who, grant, step: linked ? (who.csrf ? 'pause' : 'enter') : grant.phase }
         renew()
       }
       return issued(emailPage(pending.step, pending.nonce))
@@ -70,8 +85,8 @@ export function emailTrial({ emailAuth, identify, active, now, until }) {
     const { step, code } = input
     if (step === 'done') return finish(emailPage('ended'))
     if (step === 'cancel') return finish(emailPage('canceled'))
-    if (step === 'add' || step === 'enter') {
-      pending.proof = emailProof(emailAuth(), now, active)
+    if (step === 'add' || step === 'enter' || step === 'recover') {
+      pending.proof = emailProof(emailAuth(), now, allowed, grant)
       const view = await pending.proof.send()
       if (view !== 'code') return finish(emailPage(view))
       pending.step = 'email'
@@ -79,22 +94,23 @@ export function emailTrial({ emailAuth, identify, active, now, until }) {
       await pending.proof.email(code)
       pending.step = 'totp'
     } else if (step === 'totp') {
-      const binding = await pending.proof.totp(code)
-      if (link && (binding !== link.binding || !await pending.proof.close())) return finish(emailPage('retry'))
-      pending.step = link ? 'done' : 'confirm'
-    } else if (step === 'confirm') {
-      const binding = await pending.proof.confirm()
-      if (link || !who.csrf || !who.owner) return finish(closed(403))
+      await pending.proof.totp(code)
+      if (linked && !await pending.proof.close()) return finish(emailPage('retry'))
+      pending.step = linked ? 'done' : grant.phase === 'recover' ? 'restore' : 'confirm'
+    } else if (step === 'confirm' || step === 'restore') {
+      await pending.proof.confirm()
       if (!await pending.proof.close()) return finish(emailPage('retry'))
-      pending.binding = binding
     }
     // Auth might have taken long enough for a logout or withdrawal.
     const current = await identify(request)
-    if (!active() || current.csrf !== who.csrf || current.owner !== who.owner) return finish(closed(403))
-    if (!pending.proof.valid()) return finish(emailPage('retry'))
-    if (step === 'confirm') {
-      link = { owner: who.owner, binding: pending.binding }
+    if (!allowed() || current.csrf !== who.csrf || current.owner !== who.owner) return finish(closed(403))
+    if (step === 'pause') {
+      if (!access.fresh(current) || !access.withdraw()) return finish(closed(403))
       return finish(next())
+    }
+    if (!pending.proof.valid()) return finish(emailPage('retry'))
+    if (step === 'confirm' || step === 'restore') {
+      return finish(access.confirm(grant, current) ? next() : closed(403))
     }
     renew()
     return issued(next())
