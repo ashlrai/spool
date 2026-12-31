@@ -1034,7 +1034,11 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(written({}, "verified", changes=[{"commit": "1" * 8, "title": "One", "text": "a" * 1500}] * 3000), "Better.")
         self.assertTrue(80_000 < len(self.files["changes.json"]) < 120_000, len(self.files["changes.json"]))
         long_titles = [{"commit": "1" * 8, "title": "T" * 200, "text": ""}] * 800
-        self.assertEqual(written({}, "verified", changes=long_titles), "Better.")
+        with patch.object(publish.json, "dumps", wraps=json.dumps) as dump:
+            self.assertEqual(written({}, "verified", changes=long_titles), "Better.")
+        sizes = [len(call.args[0]) for call in dump.call_args_list if isinstance(call.args[0], list)]
+        self.assertEqual(sizes, [800, 400])
+        self.assertEqual(json.loads(self.files["changes.json"]), long_titles[:400])
         self.assertLessEqual(len(self.files["changes.json"].encode("utf-8")), 110_000)
         for states_ in ({}, "failed"), ({}, "running", "held"), ({}, "blocked"):
             self.assertIsNone(written(*states_))
