@@ -107,11 +107,11 @@ def read(folder, name):
     require(stat.S_ISREG(before.st_mode) and before.st_nlink == 1
             and 0 < before.st_size <= LIMIT, at=place(name))
     require(before.st_mode & 0o400, "no_access", place(name))
+    seen = stamp(before)
     try:
         fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
     except PermissionError:
         raise Unsafe("no_access", place(name))
-    seen = stamp(before)
 
     def check(info):
         unchanged(info is not None and stamp(info) == seen

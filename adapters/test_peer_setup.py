@@ -828,6 +828,29 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(len(opened), 1)
         self.assertEqual(closed, opened)
 
+    def test_an_interrupt_while_stamping_a_file_closes_its_descriptor(self):
+        self.prior()
+        original_open, original_close = os.open, os.close
+        opened = []
+        closed = []
+
+        def open_file(path, flags, *args, **kwargs):
+            descriptor = original_open(path, flags, *args, **kwargs)
+            if path == "worker.py":
+                opened.append(descriptor)
+            return descriptor
+
+        def close(descriptor):
+            original_close(descriptor)
+            if descriptor in opened:
+                closed.append(descriptor)
+
+        with patch.object(peer, "stamp", side_effect=KeyboardInterrupt), \
+                patch.object(os, "open", open_file), patch.object(os, "close", close):
+            with self.assertRaises(KeyboardInterrupt):
+                self.call("changed")
+        self.assertEqual(closed, opened)
+
     def test_reused_backup_is_synced_before_replacing_worker(self):
         self.prior()
         self.backup.write_bytes(OLD)
