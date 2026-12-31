@@ -26,20 +26,28 @@ function useActivity(app:App,minutes:number,pace=1500){
   const [data,setData]=useState<Activity>()
   const [failure,setFailure]=useState('')
   const call=app.call, busy=!!app.snapshot?.queue.consumer_active||app.working
+  const delay=busy?pace:8000
+  const poll=useRef<{delay:number;wake?:()=>void}>({delay}).current
+  // A change of pace can interrupt the wait between reads. Let a read in progress finish.
+  useEffect(()=>{poll.delay=delay;poll.wake?.()},[delay,poll])
   useEffect(()=>{
     let alive=true
     let timer:ReturnType<typeof setTimeout>
     async function get(){
+      poll.wake=undefined
       if(!document.hidden)try{
         const next=await call<Activity>({op:'activity',minutes})
         if(!alive)return
         setData(next);setFailure('')
       }catch(e){if(alive)setFailure(String(e))}
-      if(alive)timer=setTimeout(get,busy?pace:8000)
+      if(alive){
+        timer=setTimeout(get,poll.delay)
+        poll.wake=()=>{clearTimeout(timer);void get()}
+      }
     }
     void get()
-    return()=>{alive=false;clearTimeout(timer)}
-  },[call,minutes,busy,pace])
+    return()=>{alive=false;clearTimeout(timer);poll.wake=undefined}
+  },[call,minutes,poll])
   return {data,failure}
 }
 
