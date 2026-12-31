@@ -99,6 +99,7 @@ func descendants(_ root: AXUIElement, findDialogs: Bool = false, singleDialog: B
     for _ in 0..<1800 {
         guard let n = todo.popLast() else { return out }
         let r = role(n)
+        try check(!r.isEmpty)
         let kind = r == "AXGroup" ? subrole(n) : r
         let frame = r == "AXWebArea"
         if excludedKinds.contains(kind) || (frame && !UsageSite.claude.urls.contains(address(n) ?? "")) {

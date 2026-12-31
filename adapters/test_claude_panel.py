@@ -1202,6 +1202,9 @@ precondition(rows([week,fable,fable]) == nil)
 // A confirmation inside Usage covers it like one beside it.
 let confirmation = node("AXGroup",["AXSubrole":"AXApplicationAlertDialog"],[node("AXButton",["AXTitle":"Cancel"])])
 precondition(rows([week],[confirmation]) == nil && (try? View()) == nil)
+let roleless = node("AXGroup")
+fields[roleless]!["AXRole"] = ""
+precondition(rows([week],[roleless]) == nil)
 let listedWeek = node("AXList",[:],[card(week[0],week[1],week[2])])
 precondition(rows([],[listedWeek]) == [week])
 for covering in [node("AXSheet"),node("AXDialog"),node("AXApplicationDialog"),
