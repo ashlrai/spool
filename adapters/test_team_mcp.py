@@ -545,6 +545,18 @@ print(json.dumps(packet))
         server.serve(io.BytesIO(frames(request(1, "ping"))))
         self.assertTrue(server.disconnected)
 
+    def test_public_replies_cannot_carry_control_or_bidi_marks(self):
+        self.native = m.Native(SimpleNamespace(actor="alice", expect_pool=SCOPE, contribute=False,
+                                               spool=sys.executable, pool=str(Path(__file__).resolve())))
+        for text in ("PRIVATE\x1b[0m", "PRIVATE\u202e"):
+            with patch.object(subprocess, "Popen") as run:
+                child = run.return_value
+                child.stdout.read.return_value = text.encode()
+                child.wait.return_value = child.poll.return_value = 0
+                [reply] = self.exchange(request(1, "tools/call", name="spool_docs", arguments={}))
+            self.assertTrue(reply["result"]["isError"])
+            self.assertNotIn("PRIVATE", str(reply))
+
     def test_exit_status_requires_a_flushed_reply(self):
         argv = ["team_mcp.py", "--spool", "spool", "--pool", "pool", "--actor", "alice", "--expect-pool", SCOPE]
         for problem in (None, BrokenPipeError("PRIVATE")):

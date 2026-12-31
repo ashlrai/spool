@@ -390,7 +390,8 @@ class Native:
                     raise Told(told)
             require(output[0])
             if public:
-                return output[0].decode("utf8")
+                require(visible(text := output[0].decode("utf8")))
+                return text
             row = decode(output[0])
             if self.proposal is not None:
                 return proposal_view(row, self.actor, self.proposal, fields)
