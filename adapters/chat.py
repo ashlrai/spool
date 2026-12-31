@@ -509,7 +509,7 @@ class Email:
     From is easy to forge, so a message must also be addressed to the secret
     tag. Mail that the provider itself marked as failing is refused.
     """
-    pause, fetches = 15, 3
+    pause, fetches, batch = 15, 3, 10
     known = {
         "gmail.com": ("imap.gmail.com", "smtp.gmail.com"),
         "googlemail.com": ("imap.gmail.com", "smtp.gmail.com"),
@@ -534,7 +534,8 @@ class Email:
         tag = field(setup, "tag", r"[a-z0-9]+", "bad_person", str.lower)
         self.tagged = f"{name}+spool-{tag}@{domain}"
         # A cursor from before generations were stored is just the UID.
-        self.validity, self.after, self.misses, self.box, self.out = None, 0, {}, None, None
+        self.validity, self.after, self.misses, self.ready = None, 0, {}, {}
+        self.box, self.out = None, None
         raw = setup.get("cursor")
         if raw:
             first, sep, uid = str(raw).partition(":")
@@ -623,6 +624,7 @@ class Email:
             # everything already in it is in the past.
             self.after = max(0, nxt - 1)
             self.misses.clear()
+            self.ready.clear()
         self.validity = validity
         return changed, nxt
 
@@ -634,6 +636,31 @@ class Email:
         if status != "OK":
             raise Trouble("offline")
         return next((part[1] for part in parts or () if isinstance(part, tuple) and len(part) > 1), None)
+
+    def fetch_many(self, box, uids):
+        if len(uids) == 1:
+            return {uids[0]: self.fetch(box, uids[0])}
+        try:
+            status, parts = box.uid("FETCH", ",".join(map(str, uids)),
+                                    "(UID BODY.PEEK[]<0.262144>)")
+        except (imaplib.IMAP4.error, OSError):
+            raise Trouble("offline") from None
+        if status != "OK":
+            raise Trouble("offline")
+        found = {}
+        for part in parts or ():
+            if not isinstance(part, tuple) or len(part) <= 1:
+                continue
+            head = part[0]
+            if isinstance(head, str):
+                head = head.encode()
+            if not isinstance(head, bytes):
+                raise Trouble("offline")
+            match = re.search(rb"\bUID ([0-9]+)\b", head)
+            if match is None:
+                raise Trouble("offline")
+            found[int(match.group(1))] = part[1]
+        return {uid: found.get(uid) for uid in uids}
 
     def read(self):
         box = self.inbox()
@@ -657,20 +684,33 @@ class Email:
                 raise Trouble("offline") from None
             if uids and uids[0] < 1:
                 raise Trouble("offline")
-            for uid in uids:
-                if uid <= self.after:
-                    continue
-                raw = self.fetch(box, uid)
-                if raw is None:
-                    # A hole has to be tried again. One that never arrives must
-                    # not hold back every later letter.
-                    self.misses[uid] = self.misses.get(uid, 0) + 1
-                    if self.misses[uid] < self.fetches:
-                        break
-                self.misses.pop(uid, None)
-                self.after = uid
-                row = self.parse(raw) if raw is not None else None
-                yield dict(row or dict(event="cursor"), cursor=self.position())
+            waiting = [uid for uid in uids if uid > self.after]
+            hole = False
+            for start in range(0, len(waiting), self.batch):
+                group = waiting[start:start + self.batch]
+                missing = [uid for uid in group if uid not in self.ready]
+                if missing:
+                    for uid, raw in self.fetch_many(box, missing).items():
+                        if raw is not None:
+                            self.ready[uid] = raw
+                for uid in group:
+                    if uid <= self.after:
+                        continue
+                    raw = self.ready.get(uid)
+                    if raw is None:
+                        # A hole has to be tried again. One that never arrives must
+                        # not hold back every later letter.
+                        self.misses[uid] = self.misses.get(uid, 0) + 1
+                        if self.misses[uid] < self.fetches:
+                            hole = True
+                            break
+                    self.misses.pop(uid, None)
+                    self.after = uid
+                    row = self.parse(raw) if raw is not None else None
+                    self.ready.pop(uid, None)
+                    yield dict(row or dict(event="cursor"), cursor=self.position())
+                if hole:
+                    break
             else:
                 if nxt - 1 > self.after:
                     self.after = nxt - 1
