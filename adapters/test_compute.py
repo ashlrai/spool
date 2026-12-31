@@ -2033,6 +2033,11 @@ class ComputeTests(unittest.TestCase):
         for key in ("Hostname", "Host Name", "host_name", "host-name"):
             self.assertIsNone(m.label(f"Model X ({key}: build-mac)"), key)
 
+    def test_label_drops_host_assignments(self):
+        for text in ("Host: build-mac", "Model X (HOST = build-mac)", "BUILD_HOST=build-mac"):
+            self.assertIsNone(m.label(text), text)
+        self.assertEqual(m.label("USB Host Controller"), "USB Host Controller")
+
     def test_label_drops_device_and_machine_names(self):
         for key in ("Device Name", "device_name", "MachineName", "machine-name"):
             self.assertIsNone(m.label(f"Model X ({key}: build-mac)"), key)
