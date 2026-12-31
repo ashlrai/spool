@@ -513,6 +513,117 @@ fn recurring_repairs_open_one_tested_pr_per_new_advisory_within_the_hour() {
     );
 }
 
+/// A Python project with these packages, whose tests take ten minutes. So a pass has time for three
+/// repairs. `holes` has the packages that are vulnerable.
+#[cfg(unix)]
+fn with_packages(names: &[&str]) -> Factory {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Factory::new();
+    let root = f.root().canonicalize().unwrap();
+    let packages: String = names.iter().map(|n| format!("{n}==1.0.0\n")).collect();
+    fs::write(root.join("app/requirements.txt"), packages).unwrap();
+    f.commit("Packages");
+    let origin = root.join("remote.git");
+    f.git(&["clone", "-q", "--bare", ".", origin.to_str().unwrap()]);
+    f.git(&["remote", "add", "origin", origin.to_str().unwrap()]);
+    f.program(json!({"budget":1,"areas":[
+        {"id":"mean","files":["code_.py"],"tests":["check.py"],"test":[PYTHON,"-B","check.py"]}],
+        "repair_prs":"main"}));
+    let helper = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/repair_turns.py");
+    let asks = ["-B", "-c", "import sys; print(sys.executable)"];
+    let python = Command::new(PYTHON).args(asks).output().unwrap();
+    let python = String::from_utf8(python.stdout).unwrap();
+    fs::create_dir(root.join("bin")).unwrap();
+    for (name, mode) in [("python3", "adapter"), ("gh", "forge")] {
+        let wrapper = root.join("bin").join(name);
+        let (python, helper, root) = (python.trim(), helper.display(), root.display());
+        let run =
+            format!("#!/bin/sh\nexec \"{python}\" -B \"{helper}\" {mode} \"{root}\" \"$@\"\n");
+        fs::write(&wrapper, run).unwrap();
+        fs::set_permissions(wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    f
+}
+
+#[cfg(unix)]
+#[test]
+fn a_repair_that_found_no_time_has_its_turn_before_the_others_have_another() {
+    let f = with_packages(&["ann", "bert", "carl", "dora", "emil", "fritz", "gus"]);
+    let holes = |names: &str| fs::write(f.root().join("holes"), names).unwrap();
+    let rows = |report: &Value| -> Vec<(String, String)> {
+        let text = |value: &Value| value.as_str().unwrap().to_owned();
+        let rows = report["repairs"].as_array().unwrap().iter();
+        rows.map(|row| (text(&row["package"]), text(&row["status"])))
+            .collect()
+    };
+    let is = |rows: &[(String, String)], tested: &[&str], left: &[&str]| {
+        let names = |status: &str| -> Vec<_> {
+            let of = rows.iter().filter(|row| row.1 == status);
+            of.map(|row| row.0.clone()).collect()
+        };
+        assert_eq!(
+            (names("tested"), names("not_tried")),
+            (
+                tested.iter().map(|n| n.to_string()).collect(),
+                left.iter().map(|n| n.to_string()).collect()
+            )
+        );
+    };
+    let waiting = || f.json(&["improve", "status"])["dependency_repairs"]["waiting"].clone();
+    holes("ann bert carl dora emil");
+    let first = &f.json(&["improve", "run", "improve.json"])["repairs"];
+    is(&rows(first), &["ann", "bert", "carl"], &["dora", "emil"]);
+    assert_eq!(
+        (&first["opened"], &first["waiting"]),
+        (&json!(3), &json!(2))
+    );
+    assert_eq!(waiting(), 2);
+
+    // Nobody merged anything. The command by itself knows whose turn it is as well.
+    let second = f.json(&["improve", "repairs", "improve.json"]);
+    is(&rows(&second), &["dora", "emil", "ann"], &["bert", "carl"]);
+    assert_eq!(
+        (&second["opened"], &second["waiting"]),
+        (&json!(2), &Value::Null)
+    );
+
+    // Somebody finds two more holes. They do not wait behind what has its request.
+    holes("ann bert carl dora emil fritz gus");
+    let third = &f.json(&["improve", "run", "improve.json"])["repairs"];
+    let left = ["carl", "dora", "emil", "ann"];
+    is(&rows(third), &["fritz", "gus", "bert"], &left);
+    assert_eq!(third["opened"], 2, "{third}");
+    assert_eq!(waiting(), Value::Null);
+    let pulls = fs::read(f.root().join("pulls.json")).unwrap();
+    let pulls: Value = serde_json::from_slice(&pulls).unwrap();
+    assert_eq!(pulls.as_array().unwrap().len(), 7, "{pulls}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_loop_that_repairs_dependencies_says_so_meanwhile() {
+    let f = with_packages(&["ann"]);
+    let root = f.root();
+    fs::write(root.join("holes"), "ann").unwrap();
+    fs::write(root.join("hold"), "").unwrap();
+    let mut run = f.spool(&["improve", "run", "improve.json"]);
+    let run = run.stdout(Stdio::null()).stderr(Stdio::null());
+    let mut run = run.spawn().unwrap();
+    let end = Instant::now() + Duration::from_secs(60);
+    while !root.join("held").exists() {
+        assert!(Instant::now() < end && run.try_wait().unwrap().is_none());
+        sleep(Duration::from_millis(20));
+    }
+    let doing = f.json(&["improve", "status"])["dependency_repairs"].clone();
+    fs::remove_file(root.join("hold")).unwrap();
+    assert!(run.wait().unwrap().success());
+    assert_eq!(doing["now"], "pypi", "{doing}");
+    assert!(doing["since"].as_u64().unwrap() > 0, "{doing}");
+    // It has ended, and nothing is left to repair.
+    let status = f.json(&["improve", "status"]);
+    assert_eq!(status["dependency_repairs"], Value::Null, "{status}");
+}
+
 #[test]
 fn an_accepted_change_lands_on_its_own_branch_and_the_checkout_never_moves() {
     let f = Factory::new();
@@ -3996,9 +4107,11 @@ fn a_red_base_asks_no_writer() {
     let status = f.json(&["improve", "status"]);
     assert_eq!(
         status["areas"],
-        json!([{"id":"mean","failing":"The test command fails without a change."}]),
+        json!([{"id":"mean","failing":"The test command fails without a change: AssertionError"}]),
         "{status}"
     );
+    // It has looked, so nobody has to begin it.
+    assert_eq!(status.get("summary"), None, "{status}");
     fs::write(f.root().join("app/check.py"), TEST).unwrap();
     f.commit("The tests pass again");
     assert_eq!(f.pass()["open"][0]["area"], "mean");
@@ -6086,6 +6199,28 @@ fn a_request_closes_no_issue_that_lost_its_label_before_the_merge() {
 
 #[cfg(unix)]
 #[test]
+fn a_change_keeps_the_issue_that_its_own_merge_has_just_closed() {
+    let f = with_issues(&[issue(12, "An empty list fails", &["mean"])]);
+    fs::write(f.root().join("queue"), "").unwrap();
+    f.turns(2);
+    f.until("queued", json!(true));
+    // GitHub merges it a while later and closes the issue, and the loop looks for issues before
+    // it hears of the merge.
+    let hub = |args: &[&str]| f.git(&[&["-C", "../hub.git"], args].concat());
+    let made = ["-p", "main", "-p", "spool/improve", "-m", "Merge"];
+    let made = hub(&[&["commit-tree", "spool/improve^{tree}"], &made[..]].concat());
+    hub(&["update-ref", "refs/heads/main", &made]);
+    let mut request = f.request();
+    (request["state"], request["mergeCommit"]) = (json!("MERGED"), json!({"oid":made}));
+    fs::write(f.root().join("request"), request.to_string()).unwrap();
+    f.issues(&[]);
+    let done = f.pass();
+    assert_eq!(done["delivery"]["merged"], 1, "{done}");
+    assert_eq!(done["landings"][0]["issue"], 12, "{done}");
+}
+
+#[cfg(unix)]
+#[test]
 fn an_issue_that_is_done_already_says_so() {
     let f = with_issues(&[issue(12, "An empty list fails", &["mean"])]);
     let answer = json!({"brief": NOTHING, "edits": {}});
@@ -6597,7 +6732,7 @@ fn a_queued_parallel_proof_budget_covers_serial_fallback_and_setup() {
     let f = Factory::new();
     f.program(
         json!({"timeout_ms":1000,"areas":[{"id":"mean","files":["code_.py"],
-        "tests":["check.py"],"test":[PYTHON,"-B","check.py"],"parallel_proof_seconds":1190}]}),
+        "tests":["check.py"],"test":[PYTHON,"-B","check.py"],"parallel_proof_seconds":890}]}),
     );
     f.pass();
     f.pass();
@@ -6609,7 +6744,29 @@ fn a_queued_parallel_proof_budget_covers_serial_fallback_and_setup() {
         .path();
     let mission: Value =
         serde_json::from_slice(&fs::read(job.join("mission.json")).unwrap()).unwrap();
-    assert_eq!(mission["timeout_ms"], 3_600_000, "{mission}");
+    // Four runs and the setup, within the hour that a job may take.
+    assert_eq!(mission["timeout_ms"], 4 * 890_000 + 30_000, "{mission}");
+}
+
+#[test]
+fn a_longer_proof_run_than_fits_is_refused_but_does_not_stop_a_loop_that_has_it() {
+    let f = Factory::new();
+    let gives = |id: &str, seconds: u64| {
+        f.program(
+            json!({"areas":[{"id":id,"files":["code_.py"],"tests":["check.py"],
+            "test":[PYTHON,"-B","check.py"],"parallel_proof_seconds":seconds}]}),
+        );
+        let out = f.run(&["improve", "run", "improve.json"]);
+        let said = String::from_utf8_lossy(&out.stderr);
+        (out.status.success(), said.matches("890 seconds").count())
+    };
+    // Four runs of it take longer than a job may.
+    assert_eq!(gives("mean", 891), (false, 1));
+    assert_eq!(gives("mean", 890), (true, 0));
+    // Until lately a program could say so, and an update must not stop its loop.
+    assert_eq!(gives("mean", 1190), (true, 1));
+    assert_eq!(gives("mean", 1191), (false, 1));
+    assert_eq!(gives("other", 1190), (false, 1));
 }
 
 #[cfg(target_os = "linux")]
