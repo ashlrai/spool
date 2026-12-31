@@ -33,6 +33,7 @@ const HOUR: u64 = 3600;
 const LATE: u64 = 50 * 60;
 const FIELDS: &str = "number,title,url,author,headRefName,headRefOid,isCrossRepository,isDraft,closingIssuesReferences,state,statusCheckRollup";
 const MERGES: &str = "Spool merges it.";
+const FAILS: &str = "These checks fail on GitHub:";
 
 /// How a new test did: well, or what is wrong with it.
 type Tried = std::result::Result<(), String>;
@@ -56,6 +57,9 @@ pub struct Pull {
     /// GitHub's merge queue had this commit and let go of it.
     #[serde(default)]
     back: bool,
+    /// The checks that failed on the branch it goes to as well when somebody looked.
+    #[serde(default)]
+    inherited: BTreeSet<String>,
     /// Who judges a stranger's change for the operator, and what they say.
     judge: Option<String>,
     pub verdict: Option<String>,
@@ -294,7 +298,7 @@ struct Desk<'r, 'a> {
     /// over, no other one is merged for them.
     merging: BTreeMap<u64, u64>,
     /// The checks that fail on the branch it all goes to, once somebody asked.
-    fails: Option<BTreeSet<String>>,
+    fails: Option<std::result::Result<BTreeSet<String>, String>>,
 }
 
 impl Desk<'_, '_> {
@@ -491,21 +495,39 @@ impl Desk<'_, '_> {
         let bad: Vec<_> = seen.bad().into_iter().map(named).collect();
         if over && !bad.is_empty() {
             let into = code(self.hub.target());
-            let said = list(bad.iter().map(|name| code(name)).collect());
-            match self.inherited(&bad, pull) {
+            let said = |names: &[&str]| list(names.iter().map(|name| code(name)).collect());
+            let theirs = self.fails_there()?;
+            let own = |name: &&str| !theirs.contains(*name);
+            let (own, both): (Vec<_>, Vec<_>) = bad.iter().copied().partition(own);
+            pull.inherited
+                .extend(both.iter().map(|&name| name.to_owned()));
+            if own.is_empty() && fit.lacks.is_empty() {
                 // Nobody can tell yet what this change does to them.
-                Some(true) if fit.lacks.is_empty() => {
-                    return Ok(Wait(format!(
-                        "These checks fail on {into} too: {said}. That is not up to you. Spool looks again once somebody has repaired it."
-                    )));
-                }
-                Some(true) => {}
-                Some(false) => fit.lacks.push(format!(
-                    "These checks failed because {into} failed them when you began: {said}. By now somebody has repaired that. Merge {into} into it."
-                )),
-                None => fit
-                    .lacks
-                    .push(format!("These checks fail on GitHub: {said}.")),
+                let text = format!(
+                    "These checks fail on {into} too: {}. That is not up to you. Spool looks again once somebody has repaired it.",
+                    said(&both)
+                );
+                // Before that branch had an answer, its author was told to repair it.
+                let told = pull.said.as_ref().is_some_and(|said| said.contains(FAILS));
+                return Ok(if told { Say(text) } else { Wait(text) });
+            }
+            let mut before = pull.inherited.clone();
+            if own.iter().any(|name| !before.contains(*name)) {
+                // Nobody looked while that was so.
+                let began = ["merge-base", &self.hub.there(), &pull.head];
+                let failed = self.hub.fails_on(&self.p.tree.text(&began)?)?;
+                before.extend(failed.lines().map(str::to_owned));
+            }
+            let (past, own): (Vec<_>, Vec<_>) =
+                own.into_iter().partition(|name| before.contains(*name));
+            if !past.is_empty() {
+                fit.lacks.push(format!(
+                    "These checks failed while {into} failed them too: {}. By now somebody has repaired that. Merge {into} into it.",
+                    said(&past)
+                ));
+            }
+            if !own.is_empty() {
+                fit.lacks.push(format!("{FAILS} {}.", said(&own)));
             }
         }
         if !fit.lacks.is_empty() {
@@ -558,23 +580,17 @@ impl Desk<'_, '_> {
         })
     }
 
-    /// Whether these checks fail on the branch it goes to as well, or did where it began.
-    /// None if they are up to its author, as far as anybody can tell.
-    fn inherited(&mut self, bad: &[&str], pull: &Pull) -> Option<bool> {
+    /// The checks that fail on the branch it all goes to.
+    fn fails_there(&mut self) -> Result<BTreeSet<String>> {
         let hub = self.hub;
-        let fails = self.fails.get_or_insert_with(|| match hub.checked_there() {
-            Ok(Some(There::Fails { bad, .. })) => bad.iter().map(|c| named(c).into()).collect(),
-            _ => BTreeSet::new(),
+        let fails = self.fails.get_or_insert_with(|| {
+            let there = hub.checked_there().map_err(|error| format!("{error:#}"))?;
+            Ok(match there {
+                Some(There::Fails { bad, .. }) => bad.iter().map(|c| named(c).into()).collect(),
+                _ => BTreeSet::new(),
+            })
         });
-        if bad.iter().all(|name| fails.contains(*name)) {
-            return Some(true);
-        }
-        let args = ["merge-base", &hub.there(), &pull.head];
-        let began = self.p.tree.text(&args).ok()?;
-        let failed = hub.fails_on(&began).ok()?;
-        let failed = |name: &&str| failed.lines().any(|line| line == *name);
-        let now = bad.iter().any(|name| fails.contains(*name));
-        (!now && bad.iter().all(failed)).then_some(false)
+        fails.clone().map_err(|why| anyhow!(why))
     }
 
     /// Whether the job is still open with its label. The issues are not read
