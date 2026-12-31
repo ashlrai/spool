@@ -1104,6 +1104,17 @@ class PersonTests(unittest.TestCase):
             self.assertEqual(kept, f"$ docker exec spool-newcomer sh\n{self.root / 'spool-newcomer'}\n{words}")
         self.assertEqual(len(logs), 1)
 
+    def test_the_working_directory_is_the_path_programs_see(self):
+        real = self.root / "real-temp"
+        real.mkdir()
+        linked = self.root / "linked-temp"
+        linked.symlink_to(real)
+        with patch.object(tempfile, "tempdir", str(linked)):
+            person = newcomer.Person("sh", None, None)
+        with contextlib.redirect_stdout(io.StringIO()):
+            code, out, _ = newcomer.start(sys.executable, "-c", "import os; print(os.getcwd())", **person.at)
+        self.assertEqual((code, out.strip()), (0, person.at["cwd"]))
+
     def test_sibling_path_sharing_working_directory_prefix_is_not_normalized(self):
         with patch.object(tempfile, "tempdir", str(self.root)):
             person = newcomer.Person("sh", None, None)

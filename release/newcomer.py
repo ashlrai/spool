@@ -150,7 +150,7 @@ class Person:
         env = {k: v for k, v in os.environ.items()
                if not k.upper().startswith(("GH_", "GITHUB_", "ACTIONS_", "RUNNER_TEMP", "RUNNER_WORKSPACE",
                                             "PSMODULEPATH"))}
-        self.at = {"cwd": tempfile.mkdtemp(), "env": env}
+        self.at = {"cwd": os.path.realpath(tempfile.mkdtemp()), "env": env}
         if image:
             # Nothing stops it. GitHub throws the whole computer away.
             self.container = need("docker", "run", "--detach", "--workdir", "/root", image, "sleep", "2147483647")
