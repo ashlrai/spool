@@ -131,8 +131,11 @@ def packet(args, action, reviewed=None):
     body = row["text"]
     check(isinstance(body, str) and len(body) <= 4096 and body)
     ascii_body = body.isascii()
-    if not ascii_body:
-        check(len(body) <= 1024 or len(body.encode("utf-8")) <= 4096)
+    if not ascii_body and len(body) > 1024:
+        try:
+            check(len(body.encode("utf-8")) <= 4096)
+        except UnicodeEncodeError:
+            raise Hold("invalid_packet") from None
     check(not body.isspace())
     text = seen(body)
     hidden = re.search(HIDDEN, text)
