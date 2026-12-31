@@ -341,6 +341,14 @@ class SlackTests(unittest.TestCase):
         self.assertEqual([row["text"] for row in pages[0]["rows"]],
                          ["key: [redacted] 鍵は[redacted]", kept, prefix + " [redacted]" + bus.REST])
 
+    def test_slack_tokens_after_url_or_log_escapes_are_redacted(self):
+        key = "xoxb-123456789012-abcdefghijklmnop"
+        for before in ("token%3D", "Bearer%20", "first\\n", "first\\r", "value\\t"):
+            with self.subTest(before=before):
+                self.assertEqual(bus.shown(before + key, False), before + "[redacted]")
+        kept = "see a%20linuxapp-configuration"
+        self.assertEqual(bus.shown(kept, False), kept)
+
     def test_repeated_reply_senders_are_keyed_once_per_page(self):
         root = "1700000000.000001"
         first, second, third = (f"1700000000.00000{n}" for n in "234")
