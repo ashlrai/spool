@@ -1551,7 +1551,7 @@ impl<'a> Hub<'a> {
         // The same fails the same way. It is tried again now and then, but not each time.
         let known = d.unsent.as_ref().map(|(_, state)| state.clone());
         if let Some((at, had)) = &d.unsent
-            && store::now() < at + RETRY.as_secs()
+            && !store::went_by(*at, RETRY.as_secs(), store::now())
             && *had == state(&head)?
         {
             d.stage = Stage::Failing;
@@ -1872,7 +1872,7 @@ impl<'a> Hub<'a> {
             } else {
                 NO_CHECKS_AFTER
             };
-            return Ok(store::now() >= since + wait);
+            return Ok(store::went_by(since, wait, store::now()));
         }
         let excused = |run: &Value| seen.excused.iter().any(|id| run[0] == *id);
         Ok(runs.iter().all(|run| run[1] == "completed" || excused(run)))
@@ -3016,7 +3016,7 @@ pub fn step(
                 || old
                 || failing && (new || behind)
                 || new && d.theirs.as_ref().is_some_and(Red::mended)
-                || new && store::now() >= d.at + ship.every_minutes * 60
+                || new && store::went_by(d.at, ship.every_minutes * 60, store::now())
             {
                 hub.send(&mut d)?;
             } else if failing {

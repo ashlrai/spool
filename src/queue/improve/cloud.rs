@@ -255,7 +255,7 @@ impl Session {
     /// What there is to do about it.
     fn due(&self, done: bool, at: u64) -> Option<&'static str> {
         let last = done || at >= self.at + SHIFT;
-        let again = at >= self.looked + LOOK;
+        let again = went_by(self.looked, LOOK, at);
         match self.over {
             true => None,
             false if last => (self.stops == 0 || again).then_some("stop"),
@@ -283,7 +283,7 @@ pub fn step(p: &mut Round, watch: &mut issues::Watch, hub: &Hub, held: bool) -> 
         if errands.contains(number) {
             continue;
         }
-        if session.unsaid > 0 && !session.over && at >= session.looked + LOOK {
+        if session.unsaid > 0 && !session.over && went_by(session.looked, LOOK, at) {
             silent.push(number);
         }
         match session.due(offer.over.is_some(), at) {
@@ -432,7 +432,7 @@ fn start(p: &mut Round, watch: &mut issues::Watch, hub: &Hub) -> Result<Option<E
             continue;
         }
         // Somebody can have taken it since the issues were last read.
-        if now() >= watch.at + LISTED {
+        if went_by(watch.at, LISTED, now()) {
             if watch.at > 0 {
                 watch.next = None;
             }

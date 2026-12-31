@@ -1228,7 +1228,7 @@ pub(crate) fn by_itself(pool: &Pool, state: &Path, path: &Path) -> Result<()> {
         let (count, last) = book.tried(&entry.id);
         let busy = book.doing(&entry.id).is_some();
         // What would only go is not in the list anyway.
-        if answer.goes() || busy || now() < last + PAUSES[count] {
+        if answer.goes() || busy || !went_by(last, PAUSES[count], now()) {
             continue;
         }
         let mut run = answer.run.clone();
@@ -1339,7 +1339,7 @@ fn answer_asks(pool: &Pool, state: &Path, path: &Path) -> Result<()> {
     let book = Book::load(state)?;
     let due = |id: &String| {
         let (count, last) = book.tried(id);
-        PAUSES.get(count).is_none_or(|pause| now() >= last + pause)
+        PAUSES.get(count).is_none_or(|pause| went_by(last, *pause, now()))
     };
     open.retain(|(id, _)| due(id));
     let tries = |id: &String| book.tried(id).0;
@@ -1655,11 +1655,11 @@ fn speak(pool: &Pool, state: &Path, path: &Path) -> Result<()> {
     let mut events = still::events(state);
     let name = |event: &still::Event| format!("{STILL}-{}", event.id);
     events.retain(|event| event.turn && !book.tries.contains_key(&name(event)));
-    let recent = |at: &u64| now() < at + 3600;
+    let recent = |at: &u64| !went_by(*at, 3600, now());
     // The number counts turns, so those of one turn count once.
     let own = book.tries.iter().filter(|(id, _)| id.starts_with(TURNS));
     let turns = own.filter(|(_, (_, at))| recent(at)).count();
-    if events.is_empty() || turns >= 3 || now() < book.tried(STILL).1 + 120 {
+    if events.is_empty() || turns >= 3 || !went_by(book.tried(STILL).1, 120, now()) {
         return Ok(());
     }
     let turn = format!("{TURNS}{}", now());

@@ -173,7 +173,7 @@ fn due<'a>(
     let seen = |page| {
         looks
             .get(page)
-            .is_some_and(|look| at < look.looked_at + DAY)
+            .is_some_and(|look| !went_by(look.looked_at, DAY, at))
     };
     offers
         .filter(|offer| !seen(offer.page))

@@ -168,7 +168,9 @@ pub(crate) fn keep(state: &Path, ledger: &Ledger) -> Result<()> {
     }
     let mut all = load(state);
     let before = all.clone();
-    for (window, level) in heard {
+    let at = now();
+    all.values_mut().for_each(|levels| past(levels, at));
+    for (window, level) in heard.into_iter().filter(|(_, level)| level.at <= at) {
         note(all.entry(window).or_default(), level);
     }
     if all == before {
@@ -176,7 +178,7 @@ pub(crate) fn keep(state: &Path, ledger: &Ledger) -> Result<()> {
     }
     let mut text = vec![];
     for (window, mut levels) in all {
-        thin(&mut levels, now());
+        thin(&mut levels, at);
         for level in levels {
             let window = window.clone();
             serde_json::to_writer(&mut text, &Line { window, level })?;
@@ -221,6 +223,17 @@ fn corrected(levels: &mut [Level], new: &Level) {
         if let Some(anew) = level.anew(new) {
             *level = anew;
         }
+    }
+}
+
+/// A clock that was ahead for a while leaves readings from the future. They would hold back
+/// each one that comes until then, and they ended no period.
+fn past(levels: &mut Vec<Level>, now: u64) {
+    levels.retain(|level| level.at <= now);
+    if let Some(last) = levels.last_mut()
+        && last.next_at.is_some_and(|next| next > now)
+    {
+        (last.ended_at, last.next_at) = (None, None);
     }
 }
 

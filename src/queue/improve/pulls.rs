@@ -344,7 +344,7 @@ impl Desk<'_, '_> {
                     since: now(),
                     ..Pull::default()
                 };
-            } else if now() < pull.looked + rest {
+            } else if !went_by(pull.looked, rest, now()) {
                 offer.pulls.insert(*id, pull);
                 continue;
             }
@@ -776,7 +776,7 @@ impl Desk<'_, '_> {
             }
             return Ok(());
         }
-        if self.held || now() < offer.judged + DAY || !self.p.affords(2) {
+        if self.held || !went_by(offer.judged, DAY, now()) || !self.p.affords(2) {
             return Ok(());
         }
         let diff = String::from_utf8(patch::diff(&fit.was, &fit.with)?)?;

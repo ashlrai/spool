@@ -9,15 +9,18 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    borrow::Cow,
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, VecDeque},
 };
 
 const WEEK: u64 = 7 * 86_400;
 
+mod clock;
 mod reading;
 mod refund;
 mod together;
+use clock::Ahead;
 pub(crate) use reading::{CLOSE, Reading, users};
 use reading::{Doubt, GrantAnchor};
 pub(crate) use refund::Debit;
@@ -221,6 +224,9 @@ struct Counter {
     /// Somebody said what is left of it. Then `used` follows from this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     credit: Option<Credit>,
+    /// What was used in a period that has not begun by the clock of now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ahead: Option<Ahead>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -276,6 +282,7 @@ struct Stamp {
     events: u64,
     observation: Option<Observation>,
     credit: Option<(u16, Option<u64>, Option<u64>)>,
+    ahead: Option<Ahead>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -318,6 +325,7 @@ impl Counter {
                 .credit
                 .as_ref()
                 .map(|credit| (credit.share(), credit.ends_at, credit.blocked_until(0))),
+            ahead: self.ahead,
         }
     }
 
@@ -413,16 +421,15 @@ impl Usage {
         }
     }
 
-    fn prior(&self, id: &str, window: Window, at: u64) -> Result<Option<&Counter>> {
-        let prior = self.0.get(id);
-        if let Some(counter) = prior {
+    fn prior(&self, id: &str, window: Window, at: u64) -> Result<Option<Cow<'_, Counter>>> {
+        let prior = self.0.get(id).map(|counter| counter.by_clock(at));
+        if let Some(counter) = &prior {
             let obsolete = matches!(window, Window::Rolling { .. }) && counter.released(at);
             ensure!(
                 obsolete || counter.window.clock() == window.clock(),
                 "window {id} schedule changed; restore {} in the pool to keep its usage",
                 json!(counter.window.with_limit(window.limit()))
             );
-            ensure!(counter.goes_on(at), "clock moved backwards for window {id}");
             let observed = matches!(window, Window::Observed { .. });
             ensure!(
                 observed == counter.observation.is_some()
@@ -508,7 +515,7 @@ impl Usage {
         #[cfg(test)]
         BALANCE_WALKS.set(BALANCE_WALKS.get() + 1);
         let prior = self.prior(id, self.schedule(id, window, at), at)?;
-        let mut used = prior.map_or(0, |c| c.used);
+        let mut used = prior.as_ref().map_or(0, |c| c.used);
         let mut prune = 0;
         let mut reset_at = None;
         let mut expired = false;
@@ -518,7 +525,7 @@ impl Usage {
             ..
         } = window
         {
-            if let Some(credit) = prior.and_then(|c| c.credit.as_ref()) {
+            if let Some(credit) = prior.as_ref().and_then(|c| c.credit.as_ref()) {
                 let expired = credit.ends_at.is_some_and(|end| at >= end);
                 let blocked = credit.blocked_until(at);
                 let open = !expired && blocked.is_none();
@@ -530,7 +537,7 @@ impl Usage {
                     prune: 0,
                 });
             }
-            let last = prior.and_then(|c| c.observation);
+            let last = prior.as_ref().and_then(|c| c.observation);
             let absent = last.is_some_and(|o| o.absent);
             if absent || estimate && last.is_none_or(|o| at >= o.reset_at) {
                 // Nobody knows this period yet, so nothing is counted in it.
@@ -648,6 +655,7 @@ impl Usage {
             if counter.credit.is_some()
                 || counter.observation.is_some()
                 || counter.grant.is_some()
+                || counter.ahead.is_some()
                 || !counter.released(at)
             {
                 return true;
@@ -731,7 +739,11 @@ impl Usage {
                 observation: None,
                 grant: None,
                 credit: None,
+                ahead: None,
             });
+            if let Cow::Owned(own) = counter.by_clock(at) {
+                *counter = own;
+            }
             // Times in a counter only go up, so nothing is free again too early.
             let at = at.max(counter.last_at);
             counter.window = window;

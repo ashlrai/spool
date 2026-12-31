@@ -192,6 +192,7 @@ impl Usage {
                 observation: Some(observation),
                 grant: None,
                 credit: None,
+                ahead: None,
             },
         );
     }
@@ -234,13 +235,14 @@ impl Usage {
         // Debits end at the provider reset. A later reading may therefore
         // start a period with a changed limit or sample lifetime.
         let schedule = self.schedule(id, window, observed_at);
-        let mut prior = self.prior(id, schedule, at)?;
-        if let Some(credit) = prior.and_then(|c| c.credit.as_ref()) {
+        let mut prior = self.prior(id, schedule, at)?.map(Cow::into_owned);
+        if let Some(credit) = prior.as_ref().and_then(|c| c.credit.as_ref()) {
             // A reading of the page is better, but does not say whether calls get through.
             ensure!(credit.blocked_until(at).is_none(), "{id} is blocked");
             prior = None;
         }
         let changing = prior
+            .as_ref()
             .and_then(|c| c.observation)
             .is_some_and(|o| observed_at < o.reset_at && reset_at != o.reset_at);
         let (credit, other) = if value.grant.is_some() || changing {
@@ -272,7 +274,7 @@ impl Usage {
             absent: false,
         };
         let mut early = None;
-        if let Some(counter) = prior {
+        if let Some(counter) = &prior {
             let mut old = counter.observation.context("missing observation")?;
             if counter.last_at > at {
                 // A call can have started while this one waited for the lock.
@@ -383,6 +385,7 @@ impl Usage {
                 observation: Some(observation),
                 grant,
                 credit: None,
+                ahead: None,
             },
         );
         Ok(early)

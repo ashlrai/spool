@@ -27,6 +27,12 @@ pub fn now() -> u64 {
         .as_secs()
 }
 
+/// Whether so many seconds went by since then. A time later than now was written while the
+/// clock was wrong, so nothing waits for it.
+pub(crate) fn went_by(since: u64, seconds: u64, at: u64) -> bool {
+    !(since..since.saturating_add(seconds)).contains(&at)
+}
+
 /// How long until `now` changes. Windows reset on whole seconds, so nothing
 /// that waits for one needs to look in between.
 pub(crate) fn next_second() -> Duration {
@@ -409,6 +415,9 @@ pub struct Ledger {
     pub grant_checks: Map<GrantCheck>,
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub cooldowns: Map<u64>,
+    /// When each of them was written down.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub cooled: Map<u64>,
     // Kept here and not in the pool, whose hash binds queued jobs and trust.
     /// Workers the operator turned off. A call that already runs finishes.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
@@ -679,7 +688,7 @@ impl Ledger {
         self.cooldowns
             .get(group)
             .copied()
-            .filter(|end| *end > at)
+            .filter(|end| *end > at && !self.cooled.get(group).is_some_and(|said| *said > at))
             .max(claim)
     }
 
@@ -753,7 +762,12 @@ impl Ledger {
             .min();
         let until = named.or(until).unwrap_or(fallback);
         let pause = self.cooldowns.entry(group.clone()).or_default();
-        *pause = (*pause).max(until);
+        // One from a clock that was ahead says nothing.
+        let ahead = self.cooled.insert(group.clone(), at);
+        *pause = match ahead.is_some_and(|said| said > at) {
+            true => until,
+            false => (*pause).max(until),
+        };
     }
 
     pub fn block_window(&mut self, id: &str, failure: MeterFailure) {
@@ -1236,6 +1250,7 @@ pub(crate) fn change_authorized(
     };
     crate::io_counts::locked();
     left(state, &mut ledger);
+    ledger.usage.by_clock(now());
     let known = ledger.usage.credited();
     f(&mut ledger)?;
     // A shift of 0.1.12 or older refuses the whole file for one new field, and ends.
@@ -1543,7 +1558,12 @@ impl Record {
         let mut held = self.holds();
         let last = held.next().filter(|_| self.status == "held")?;
         let waited = last["detail"]["waited"].as_u64().unwrap_or(0);
-        Some((last["at"].as_u64()? + crate::rests::pause(held.count())).saturating_sub(waited))
+        let at = last["at"].as_u64()?;
+        // It was held while the clock was ahead, and nobody knows for how long by now.
+        if at > now() {
+            return Some(now());
+        }
+        Some((at + crate::rests::pause(held.count())).saturating_sub(waited))
     }
 
     /// What became of it, given whether a Spool works on it.

@@ -46,7 +46,7 @@ pub(crate) fn all(ledger: &Ledger, pool: &Pool, at: u64) -> usize {
 /// others. `lost` says when what is left of an account expires.
 fn plan(all: &Map<Extra>, pool: &Pool, lost: &BTreeMap<String, u64>, at: u64) -> Map<Extra> {
     let mut next = all.clone();
-    let quiet = |extra: &Extra| extra.refused_at.is_some_and(|then| at < then + HOUR);
+    let quiet = |extra: &Extra| extra.refused_at.is_some_and(|then| !went_by(then, HOUR, at));
     for (id, extra) in &mut next {
         if !lost.contains_key(id) {
             extra.until = 0;
@@ -103,7 +103,7 @@ pub(crate) fn worked(ledger: &mut Ledger, pool: &Pool, group: &str, at: u64) {
     if let Some(extra) = ledger.extra.get_mut(group)
         && full
         && extra.until > at
-        && extra.refused_at.is_none_or(|then| at >= then + HOUR)
+        && extra.refused_at.is_none_or(|then| went_by(then, HOUR, at))
     {
         extra.places += 1;
     }

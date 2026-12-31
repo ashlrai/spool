@@ -230,7 +230,7 @@ impl Longest {
             let much = row["share_bps"].as_u64().unwrap_or(0) >= 1000;
             much && enough(before) && mean(way, part) >= 2 * mean(before, part).max(1)
         };
-        let daily = at >= self.chosen + DAY;
+        let daily = went_by(self.chosen, DAY, at);
         let found = all.into_iter().find_map(|row| {
             let part = id(row);
             let free = !self.of(&part).any(Try::pending) && !self.stuck(&part);
@@ -332,7 +332,7 @@ impl Longest {
 pub fn step(p: &mut Round) -> Result<bool> {
     let at = now();
     let owned = p.program.areas.iter().any(|a| !a.owns.is_empty());
-    if !owned || at < p.progress.longest.looked + HOUR {
+    if !owned || !went_by(p.progress.longest.looked, HOUR, at) {
         return Ok(false);
     }
     let way = flow::report(p.q.state);

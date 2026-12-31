@@ -40,6 +40,8 @@ const PAUSES: [u64; 6] = [0, 1, 2, 4, 8, 10];
 /// Each restart that nobody asked for, one in a line.
 const RESTARTS: &str = "restarts.jsonl";
 const DAY: u64 = 86_400;
+/// So many seconds are no sleep and no other clock.
+const MOVED: u64 = 5;
 
 /// One restart that nobody asked for.
 #[derive(Serialize, Deserialize)]
@@ -49,12 +51,20 @@ struct Restart {
     which: String,
 }
 
-/// The note of this process.
-static OWN: OnceLock<PathBuf> = OnceLock::new();
+/// This process and its note.
+struct Own {
+    note: PathBuf,
+    /// Its time is the hours that the computer is awake, and no clock changes them.
+    began: Instant,
+    seconds: u64,
+    most: Option<u64>,
+}
+
+static OWN: OnceLock<Own> = OnceLock::new();
 /// Set once the note is the next one's.
 static LEFT: AtomicBool = AtomicBool::new(false);
 
-fn own() -> Option<&'static PathBuf> {
+fn own() -> Option<&'static Own> {
     OWN.get().filter(|_| !LEFT.load(Ordering::Acquire))
 }
 
@@ -174,15 +184,20 @@ pub(crate) fn begin(
         save(&path, &run)
     });
     if left.is_ok() {
-        let _ = OWN.set(path);
+        let _ = OWN.set(Own {
+            note: path,
+            began: Instant::now(),
+            seconds,
+            most,
+        });
     }
 }
 
 fn change(change: impl FnOnce(&mut Run)) {
-    let Some(path) = own() else { return };
-    if let Ok(mut run) = read::<Run>(path) {
+    let Some(own) = own() else { return };
+    if let Ok(mut run) = read::<Run>(&own.note) {
         change(&mut run);
-        let _ = save(path, &run);
+        let _ = save(&own.note, &run);
     }
 }
 
@@ -199,8 +214,8 @@ pub(crate) fn pause(next: Option<&Path>) {
 
 /// Another one may begin now, while this one still finishes what it does.
 pub(crate) fn leave() {
-    if let Some(path) = own() {
-        let _ = fs::remove_file(path);
+    if let Some(own) = own() {
+        let _ = fs::remove_file(&own.note);
         LEFT.store(true, Ordering::Release);
     }
 }
@@ -232,7 +247,7 @@ pub(crate) fn stopped(state: &Path, commands: Option<&[Vec<String>]>) {
 /// This process ends now, as it should or with an error.
 pub(crate) fn end<T>(result: &Result<T>) {
     match (result, own()) {
-        (Ok(_), Some(path)) => drop(fs::remove_file(path)),
+        (Ok(_), Some(own)) => drop(fs::remove_file(&own.note)),
         (Err(error), _) => change(|run| {
             (run.back, run.ended) = (0, Some(now()));
             run.error = Some(format!("{error:#}"));
@@ -243,9 +258,21 @@ pub(crate) fn end<T>(result: &Result<T>) {
 
 /// It still runs. What ended without a word did so soon after this.
 pub(crate) fn alive() {
-    let own = own().map(|own| File::options().append(true).open(own));
-    if let Some(Ok(own)) = own {
-        let _ = own.set_modified(SystemTime::now());
+    let Some(own) = own() else { return };
+    let awake = own.began.elapsed().as_secs();
+    let until = |all: u64| now() + all.saturating_sub(awake);
+    // After a sleep, or once somebody put the clock right, its time is up at another hour
+    // than the note says. One that was told to end there has none.
+    if let Ok(mut run) = read::<Run>(&own.note)
+        && run.ends > 0
+        && run.ends.abs_diff(until(own.seconds)) > MOVED
+    {
+        run.ends = until(own.seconds);
+        run.most = own.most.map(until);
+        run.began = now().saturating_sub(awake);
+        let _ = save(&own.note, &run);
+    } else if let Ok(note) = File::options().append(true).open(&own.note) {
+        let _ = note.set_modified(SystemTime::now());
     }
 }
 
@@ -373,7 +400,7 @@ fn gone(state: &Path) -> Map<Run> {
     gone.collect()
 }
 
-/// A clock that moved back leaves a try or an update pause in the future.
+/// A clock that moved back leaves times in the future.
 fn clock(state: &Path) {
     let stops = Queue::new(state).stop_generation().unwrap_or(0);
     let at = now();
@@ -395,6 +422,14 @@ fn clock(state: &Path) {
             continue;
         }
         let mut saved = false;
+        // Whatever ended had as much time left when it was seen last.
+        let moved = run.end(&path).map_or(0, |seen| seen.saturating_sub(at));
+        if moved > MOVED {
+            let back = |time: u64| time.saturating_sub(moved);
+            (run.began, run.ends) = (back(run.began), back(run.ends));
+            (run.most, run.ended) = (run.most.map(back), run.ended.map(back));
+            saved = true;
+        }
         if run.tried > at {
             run.tried = at;
             saved = true;

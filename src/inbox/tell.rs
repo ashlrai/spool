@@ -129,8 +129,8 @@ impl Tell {
             None => Some(at),
         });
         let first = since.flatten().min();
-        first.is_some_and(|since| at >= since + GATHER)
-            && at >= place.last + PAUSE
+        first.is_some_and(|since| went_by(since, GATHER, at))
+            && went_by(place.last, PAUSE, at)
             && !self.silent(at)
     }
 

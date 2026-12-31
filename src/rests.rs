@@ -45,6 +45,9 @@ pub struct Rest {
     /// No call goes there before this.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub until: u64,
+    /// When that was decided. Later than now, the clock was wrong then.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    said: u64,
     /// Base duration of the last rest. 0 for one that still works.
     #[serde(default, skip_serializing_if = "is_zero")]
     seconds: u64,
@@ -110,7 +113,8 @@ fn is_zero(n: &u64) -> bool {
 
 /// Until when this worker rests, if it does.
 pub(crate) fn until<'a>(ledger: &'a Ledger, id: &str, at: u64) -> Option<&'a Rest> {
-    ledger.rests.get(id).filter(|rest| rest.until > at)
+    let rest = ledger.rests.get(id)?;
+    (!rest.over(at)).then_some(rest)
 }
 
 /// Whether only a probe can end its rest. Without one, its next call after that time does.
@@ -123,18 +127,18 @@ pub(crate) fn needs_probe(pool: &Pool, ledger: &Ledger, id: &str) -> bool {
 pub(crate) fn limited(ledger: &mut Ledger, id: &str, until: u64, at: u64) {
     let rest = ledger.rests.entry(id.into());
     let rest = rest.or_insert_with(|| Rest::new(at));
-    rest.until = rest.until.max(until);
+    rest.rests(until, at);
 }
 
 pub(crate) fn claim_probe(ledger: &mut Ledger, id: &str, at: u64, end: u64) -> bool {
     let Some(rest) = ledger
         .rests
         .get_mut(id)
-        .filter(|rest| rest.seconds > 0 && rest.until <= at)
+        .filter(|rest| rest.seconds > 0 && rest.over(at))
     else {
         return false;
     };
-    rest.until = end;
+    (rest.until, rest.said) = (end, at);
     true
 }
 
@@ -158,9 +162,19 @@ impl Rest {
             others: false,
             by: BTreeSet::new(),
             until: 0,
+            said: 0,
             seconds: 0,
             lately: (0, 0),
         }
+    }
+
+    fn over(&self, at: u64) -> bool {
+        self.until <= at || self.said > at
+    }
+
+    fn rests(&mut self, until: u64, at: u64) {
+        let known = if self.over(at) { 0 } else { self.until };
+        (self.until, self.said) = (known.max(until), at);
     }
 
     /// Whether it rests because its calls broke off, and not at a limit.
@@ -184,7 +198,7 @@ impl Rest {
         let mut jitter = DefaultHasher::new();
         (id, at).hash(&mut jitter);
         let delay = self.seconds.min(LONGEST - SPREAD) + jitter.finish() % (SPREAD + 1);
-        self.until = self.until.max(at + delay);
+        self.rests(at + delay, at);
     }
 }
 
@@ -225,7 +239,7 @@ pub(crate) fn heard(
         *last = (at, last.1 || newest);
         // A call from before the rest says nothing about how it is now.
         match ledger.rests.get_mut(id) {
-            Some(rest) if rest.until <= at => drop(ledger.rests.remove(id)),
+            Some(rest) if rest.over(at) => drop(ledger.rests.remove(id)),
             Some(rest) if !rest.broken() => rest.calls = 0,
             _ => {}
         }
@@ -253,7 +267,7 @@ pub(crate) fn heard(
     rest.family = family.into();
     // Calls that ran already when the rest began do not make it longer.
     let sure = rest.others || ms < UNREAD_MS;
-    if rest.until <= at && rest.calls >= CALLS && sure {
+    if rest.over(at) && rest.calls >= CALLS && sure {
         rest.again(id, at);
     }
 }

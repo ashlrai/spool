@@ -10,7 +10,7 @@ use std::{
     path::Path,
     process::{Command, Output, Stdio},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const SPOOL: &str = env!("CARGO_BIN_EXE_spool");
@@ -418,6 +418,51 @@ fn a_stopped_shift_restarts_after_the_clock_moves_back() {
     assert_eq!(f.says(), "");
     assert_eq!(f.json(&["queue", "again"])["started"], json!([]));
     assert!(!f.working());
+}
+
+/// The hours of a shift are those that the computer is awake. The clock can say anything.
+#[test]
+fn a_shift_keeps_the_time_it_had_whatever_the_clock_did() {
+    let f = Factory::new();
+    let note = f.root().join(".spool/again/queue.json");
+    let read = || serde_json::from_slice::<Value>(&fs::read(&note).ok()?).ok();
+    let now = || {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    };
+    let change = |ends: u64, seen: SystemTime| {
+        let mut run = read().unwrap();
+        run["ends"] = json!(ends);
+        fs::write(&note, run.to_string()).unwrap();
+        let note = fs::File::options().append(true).open(&note).unwrap();
+        note.set_modified(seen).unwrap();
+    };
+    let left = || read().map_or(0, |run| run["ends"].as_u64().unwrap().saturating_sub(now()));
+
+    // While it works the computer sleeps past the hour in the note.
+    assert!(f.cli(&SHIFT).status.success());
+    soon("the shift works", || f.working());
+    change(now() - 60, SystemTime::now());
+    soon("the note knows what is left", || left() > 2900);
+    assert!(left() <= 3000);
+
+    // It falls, and then the clock goes back a day.
+    f.kill("queue work");
+    soon("the shift is gone", || !f.working());
+    let day = 86_400;
+    let ahead = SystemTime::now() + Duration::from_secs(day);
+    change(now() + day + 2000, ahead);
+    let mut watch = f.command(&LOOP);
+    let watch = watch.stdout(Stdio::null()).stderr(Stdio::null());
+    let mut watch = watch.spawn().unwrap();
+    soon("it starts again", || f.working());
+    let shift = &f.processes("queue work")[0];
+    let seconds = shift.rsplit(' ').next().unwrap().parse::<u64>().unwrap();
+    assert!((1900..=2000).contains(&seconds), "{shift}");
+    assert!(f.cli(&["queue", "stop"]).status.success());
+    assert!(watch.wait().unwrap().success());
 }
 
 /// Whoever stops the queue reads that nothing starts any more. That holds for one that was

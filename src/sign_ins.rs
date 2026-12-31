@@ -587,7 +587,7 @@ fn save_program(_: &Path, _: &str) -> Result<()> {
 pub(crate) fn look<'a>(pool: &Pool, state: &Path, ids: impl Iterator<Item = &'a String>) {
     let places = ids.filter_map(|id| place(pool, id));
     for (host, tool) in places.filter(|(_, tool)| TELL.contains(tool)) {
-        let due = || access::asked(pool, state, host).is_none_or(|at| at + MINUTE <= now());
+        let due = || access::asked(pool, state, host).is_none_or(|at| went_by(at, MINUTE, now()));
         if due()
             && let Ok(Some(_guard)) = try_poll(state)
             && due()
@@ -636,7 +636,7 @@ fn poll(pool: &Pool, state: &Path, hosts: &[String], idle: bool) -> Result<Vec<S
         .iter()
         .filter(|host| {
             if idle {
-                access::asked(pool, state, host).is_none_or(|at| at + HOUR <= now())
+                access::asked(pool, state, host).is_none_or(|at| went_by(at, HOUR, now()))
             } else {
                 due(pool, state, &ledger, host)
             }
@@ -658,7 +658,7 @@ fn due(pool: &Pool, state: &Path, ledger: &Ledger, host: &str) -> bool {
     let out = tools.is_some_and(|tools| tools.iter().any(out));
     let out = out || rehearsal::waits(ledger, host);
     let pause = if out { 10 * MINUTE } else { HOUR };
-    access::asked(pool, state, host).is_none_or(|at| at + pause <= now())
+    access::asked(pool, state, host).is_none_or(|at| went_by(at, pause, now()))
 }
 
 /// Ask the tools of every computer in use now and then, until the answer of this
