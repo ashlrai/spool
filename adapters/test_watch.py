@@ -304,6 +304,30 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(result, ("unstable", 1, "input_unstable"))
         self.assertFalse(self.calls.exists())
 
+    def test_source_root_replacement_race_during_size_check_is_rejected(self):
+        replacement = self.root / "replacement"
+        replacement.mkdir()
+        (replacement / "a b").write_bytes(b"a" * (watch.MAX + 1))
+        pins = watch.Pins()
+        mission = watch.Mission(self.mission, pins, {})
+        real_stamp = watch.stamp
+        swapped = False
+
+        def swap(path):
+            nonlocal swapped
+            if path == self.source and not swapped:
+                swapped = True
+                self.source.parent.rename(self.root / "moved")
+                replacement.rename(self.source.parent)
+            return real_stamp(path)
+
+        with patch.object(mission, "sample", return_value=None), patch.object(
+            watch, "stamp", swap
+        ):
+            result = mission.poll(SimpleNamespace(once=True), pins, 1, {})
+        self.assertEqual(result, ("unstable", 1, "input_unstable"))
+        self.assertFalse(self.calls.exists())
+
     def test_once_compares_content_between_samples(self):
         for edit, code, event in (
             (lambda _: os.utime(self.source, (1, 1)), 0, "queued"),
