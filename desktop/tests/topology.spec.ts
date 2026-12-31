@@ -563,6 +563,8 @@ test('fleet map separates declared targets from measured hosts and only current 
     s.workers.reviewer.observation=null
     s.queue.away=[{id:'real-cloud',run:'real-cloud',status:'running',writer:'reviewer',updated_at:s.as_of,calling:{workers:['reviewer'],role:'writer',step:1,at:s.as_of-5},away:{number:14,title:'Cloud work',status:'A session works on it.'}} as unknown as Snapshot['queue']['jobs'][number]]
     s.queue.jobs=[{id:'unconfirmed',run:'unconfirmed',status:'running',writer:'serverless',pool_sha256:s.pool_sha256,calling:{workers:['serverless'],role:'writer',step:1,at:s.as_of},updated_at:s.as_of} as unknown as Snapshot['queue']['jobs'][number]]
+    // A job keeps its last writer while checks run between calls.
+    s.queue.jobs.push({...s.queue.jobs[0],id:'checks',run:'checks',writer:'cli',calling:undefined})
   })
   const vm=spot(/^Cloud execution target, Devin VM · T4,/),hosted=spot(/^Cloud execution target, Example hosted session,/),serverless=spot(/^Cloud execution target, Example serverless,/),computer=spot(/^Computer use target, Example computer use,/)
   await expect(vm).toHaveAccessibleName(/Target matched/)
@@ -571,9 +573,13 @@ test('fleet map separates declared targets from measured hosts and only current 
   await expect(computer).toHaveAccessibleName(/Target unconfirmed/)
   await expect(map.locator('[data-target]')).toHaveCount(4)
   for(const target of [vm,hosted,serverless,computer])await expect(target).not.toHaveAttribute('data-os',/.+/)
+  await expect(map.locator('svg g .tpLive')).toHaveCount(1)
+  await expect(page.getByText('On a call now',{exact:true})).toHaveCount(0)
+  const writer=spot(/^cli, on This computer,/)
+  await expect(writer).toHaveAccessibleName(/Running checks/)
+  await expect(writer).toContainText('Running checks')
   await expect(spot(/^This computer, 1 agent/)).toBeVisible()
   await expect(spot(/^Studio,/)).toHaveCount(0)
-  await expect(map.locator('svg g .tpLive')).toHaveCount(1)
   await hosted.focus();await page.keyboard.press('ArrowRight')
   await expect(spot(/^Example hosted session, launch host Studio/)).toBeFocused()
   await page.clock.fastForward(31_000)

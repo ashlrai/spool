@@ -216,7 +216,9 @@ export const FleetMap=memo(function FleetMap({app,s,outside,query='',shown,onPic
     :'M'+place[from.column].end+' '+y(from)+bend(place[from.column].end,y(from),place[to.column].x,y(to))
   const spoolRoute=(n:Spot)=>compact?'M29 '+(mid+38)+'C8 '+(mid+38)+' 8 '+y(n)+' '+place[n.column].x+' '+y(n)
     :'M58 '+mid+bend(58,mid,place[n.column].x,y(n))
-  const live=rows.filter(r=>r.mode==='working'),used=new Set<Mode>(rows.map(r=>r.mode==='busy'?'ready':r.mode))
+  // The last writer still owns a running job while its checks run between calls.
+  const onCall=(r:Row)=>r.mode==='working'&&jobsOf(s,r.worker!).some(j=>j.calling)
+  const live=rows.filter(onCall),used=new Set<Mode>(rows.map(r=>r.mode==='busy'?'ready':r.mode))
   const lit=over&&new Set(over.rows.map(r=>r.key))
   const faded=(list:Row[])=>(lit&&!list.some(r=>lit.has(r.key)))||(shown&&!list.some(r=>shown.has(r.worker!)))?' tpFade':''
   const at=(n:Spot)=>place[n.column]
@@ -230,10 +232,13 @@ export const FleetMap=memo(function FleetMap({app,s,outside,query='',shown,onPic
       return {mode:calls.length?'working' as const:matched?'ready' as const:'unread' as const,state,brief:state.replace('Target ','').replace('Reported session','Reported').replace('Call recorded','Call'),text:agents(rows.length)}
     }
     if(column===2)return {mode,state:'',brief:'',text:model?.more??''}
-    const state=!column&&mode!=='working'?'':all?stateOf(row):same.length+' of '+rows.length+' '+same[0].state.toLowerCase()
+    const state=!column&&!jobs.length?'':mode==='working'&&!jobs.length?'Running checks'
+      :all?stateOf(row):same.length+' of '+rows.length+' '+same[0].state.toLowerCase()
     const own=column?rows.map(r=>yours.get(r.key)).find(Boolean):undefined
-    // Leave room for the separate outside activity label.
-    const brief=state==='Activity unconfirmed'&&(width<700||own)?'Unknown':width<900?state.replace(/ of \d+/,''):state
+    // Leave room for the allowance and the separate outside activity label.
+    const brief=state==='Activity unconfirmed'&&(width<700||own)?'Unknown'
+      :state==='Running checks'&&(place[1].width<240||own)?'Checks'
+      :width<900?state.replace(/ of \d+/,''):state
     if(!column)return {mode,state,brief,text:state?'':agents(rows.length)}
     const bad=rows.filter(r=>tones[r.mode]==='warn'&&r.mode!==mode)
     const left=row.left?.old||row.left?.own||row.mode==='signin'||(row.mode==='limited'&&row.until)?'':row.left?.share==null?row.left?.text??'No limit set':row.left.text+' left'
@@ -260,7 +265,7 @@ export const FleetMap=memo(function FleetMap({app,s,outside,query='',shown,onPic
             return <path key={key} className={'tpWire tp-'+bestMode(list)+faded(list)} strokeWidth={1.4+(share??0)*(shared?.012:.026)}
               d={route(from,to)}/>
           })}
-          {wires.filter(w=>w.to.column===1&&w.rows.some(r=>yours.has(r.key))&&!w.rows.some(r=>r.mode==='working')).map(({key,from,to,rows:list})=>
+          {wires.filter(w=>w.to.column===1&&w.rows.some(r=>yours.has(r.key))&&!w.rows.some(onCall)).map(({key,from,to,rows:list})=>
             <g key={'you'+key} data-thread={list[0].mark} className={faded(list)}><path className="tpLive tpYou" d={route(from,to)}/></g>)}
           {live.map(row=>{
             // One thread from Spool to each model it calls. It passes behind the cards.
