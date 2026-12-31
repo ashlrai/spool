@@ -337,6 +337,22 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.freed("--free", 1, hours=0), {"checks"})
         self.assertEqual({p.name for p in built.iterdir()}, {"0", "0.lock", "0.json", "1.lock"})
 
+    def test_the_list_of_each_build_is_read_once_before_it_is_measured(self):
+        (self.root / "clones/app").mkdir(parents=True)
+        cache = self.cache(self.root / "clones/app")
+        built = cache / "built/unit"
+        for n in range(2, 12):
+            self.file(built / f"{n}/target/debug/spool")
+            self.file(built / f"{n}.lock", b"")
+            self.file(built / f"{n}.json", b"{}")
+        told = storage.Storage(60)
+        with patch.object(storage, "laid", wraps=storage.laid) as read:
+            rows = list(told.builds(str(cache)))
+            for row in rows:
+                told.look(row)
+        self.assertEqual(len(rows), 12)
+        self.assertEqual(read.call_count, len(rows))
+
     def test_builds_from_a_busier_time_go_even_while_there_is_room(self):
         (self.root / "clones/app").mkdir(parents=True)
         built = self.cache(self.root / "clones/app") / "built/unit"

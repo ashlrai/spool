@@ -66,6 +66,7 @@ class Row:
         self.part, self.apart = part, apart  # One in `apart` has a row of its own, as a `part` that is no item.
         self.fits = fits or (lambda path: True)  # Is it still what it was taken for?
         self.build, self.within = build, False  # A build has its lock and its list beside it.
+        self.laid = None
 
 
 def key(info):
@@ -534,7 +535,8 @@ class Storage:
         if not stat.S_ISDIR(top.st_mode):
             row.used = max(row.used, top.st_atime)
         if row.build and not moved:
-            row.used = max(row.used, laid(path))
+            at, row.laid = row.laid, None
+            row.used = max(row.used, at if at is not None else laid(path))
         row.active = busy is None or row.key in busy
         # What was half removed is no work of anybody.
         kept = row.kind in ("caches", "leftovers") and not ASIDE.fullmatch(os.path.basename(row.path))
@@ -651,8 +653,11 @@ class Storage:
                     yield Row("checks", build.path, dead=True)
                 else:
                     # Several were in use at once. The first is enough again.
-                    dead = bool(quiet) or build.name != "0" and laid(build.path) < time.time() - 2 * HOUR
-                    yield Row("checks", build.path, quiet=quiet, build=True, dead=dead)
+                    row = Row("checks", build.path, quiet=quiet, build=True)
+                    if not quiet and build.name != "0":
+                        row.laid = laid(build.path)
+                    row.dead = bool(quiet) or row.laid is not None and row.laid < time.time() - 2 * HOUR
+                    yield row
 
     def peer_builds(self):
         """Only builds, not the rest of what a peer keeps for checks."""
