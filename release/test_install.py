@@ -435,6 +435,24 @@ class UpdateTests(unittest.TestCase):
         self.assertFalse(back["verified"])
         self.assertEqual(back["local_sha256"], identity["checksum"])
 
+    def test_adopting_an_existing_cli_hashes_its_backup_once(self):
+        app = self.app(self.tag[1:])
+        path = app.destination
+        path.parent.mkdir(parents=True)
+        path.write_bytes(self.files[self.asset])
+        path.chmod(0o700)
+        identity = dict(running=str(path), checksum=updater.digest(path))
+        with patch.object(updater.shutil, "copyfile", side_effect=lambda src, dst: dst.write_bytes(b"changed")):
+            with self.assertRaisesRegex(updater.Stop, "digest_mismatch"):
+                app.run("adopt", None, **identity)
+        with patch.object(updater, "digest", wraps=updater.digest) as hashed:
+            app.run("adopt", None, **identity)
+        row = json.loads(app.record.read_bytes())["installed"]
+        backup = app.paths(row)[0]
+        self.assertEqual(sum(call.args[0] == backup for call in hashed.call_args_list), 1)
+        self.assertEqual(row["asset"], identity["checksum"])
+        self.assertEqual(backup.read_bytes(), self.files[self.asset])
+
     def test_adopt_drops_a_staged_release_that_is_not_newer(self):
         staged = self.app().run("stage", self.tag)
         adopted = self.app("1.0.0").run("adopt", None, **self.developer_build("1.0.0"))

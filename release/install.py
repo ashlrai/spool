@@ -1101,7 +1101,7 @@ class Installer:
                 require(digest(asset) == checksum, "digest_mismatch")
             size = regular(asset).st_size
             require(0 < size <= 192 * MIB, "download_limit")
-            row.update(asset_size=size, asset=digest(asset))
+            row.update(asset_size=size, asset=digest(asset) if app else checksum)
             row["local"] = row["asset"]
             sync_file(asset)
             sync_dir(asset.parent)
