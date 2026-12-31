@@ -302,6 +302,14 @@ class GlmTests(unittest.TestCase):
         self.invoke(data, "--summary", reason="Try again later")
         self.invoke(data, "--fetch", *MAPS, reason="Try again later")
 
+    def test_invalid_success_flag_explains_the_expected_values(self):
+        reason = "success flag in the quota response. Check for true or false without quotes."
+        for flag in (None, 0, 1, "true", PRIVATE):
+            with self.subTest(flag=flag):
+                data = dict(envelope(SHORT), success=flag)
+                self.invoke(data, "--summary", reason=reason)
+                self.invoke(data, "--fetch", *MAPS, reason=reason)
+
     def test_error_without_code_or_success_says_to_retry(self):
         data = {"error": PRIVATE}
         reason = "service reported an error. Try again later."
