@@ -211,9 +211,13 @@ def works():
         # A small Linux has no ps.
         uid = os.geteuid()
         for number in filter(str.isdecimal, os.listdir("/proc")):
-            with suppress(FileNotFoundError, ProcessLookupError), open(f"/proc/{number}/cmdline", "rb") as called:
-                if os.fstat(called.fileno()).st_uid == uid and name in called.read():
-                    return True
+            with suppress(FileNotFoundError, ProcessLookupError):
+                cmdline = f"/proc/{number}/cmdline"
+                if os.stat(cmdline).st_uid != uid:
+                    continue
+                with open(cmdline, "rb") as called:
+                    if os.fstat(called.fileno()).st_uid == uid and name in called.read():
+                        return True
     except FileNotFoundError:
         raise ValueError()
     except subprocess.TimeoutExpired:

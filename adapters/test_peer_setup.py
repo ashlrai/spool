@@ -256,15 +256,23 @@ class PeerSetupTests(unittest.TestCase):
 
     def test_an_unreadable_process_entry_is_unsafe_not_ignored(self):
         original = open
+        original_stat = os.stat
+        own = os.stat_result((stat.S_IFREG | 0o444, 0, 0, 1, os.geteuid(), 0, 0, 0, 0, 0))
 
         def deny(path, *args, **kwargs):
             if path == "/proc/1/cmdline":
                 raise PermissionError("private diagnostic")
             return original(path, *args, **kwargs)
 
+        def process(path, *args, **kwargs):
+            if path == "/proc/1/cmdline":
+                return own
+            return original_stat(path, *args, **kwargs)
+
         with patch.object(peer, "works", self.works):
             with patch.object(peer.sys, "platform", "linux"), \
                     patch.object(peer.os, "listdir", return_value=["1"]), \
+                    patch.object(os, "stat", side_effect=process), \
                     patch("builtins.open", side_effect=deny):
                 self.call("unsafe", "absent", PAYLOAD)
         self.assertFalse(self.folder.exists())
@@ -1087,14 +1095,53 @@ class PeerSetupTests(unittest.TestCase):
             uid = os.geteuid() + (2 if fd == 1 else 0)
             return os.stat_result((stat.S_IFREG | 0o444, 0, 0, 1, uid, 0, 0, 0, 0, 0))
 
-        with patch.object(peer.sys, "platform", "linux"):
-            with patch.object(peer.os, "listdir", return_value=["1", "2"]):
-                with patch.object(os, "fstat", side_effect=owner):
-                    with patch("builtins.open", side_effect=cmdline):
-                        self.assertTrue(self.works())
-        foreign = opened["/proc/1/cmdline"]
+        def process(path, *args, **kwargs):
+            return owner(1 if path == "/proc/1/cmdline" else 2)
+
+        with patch.object(peer.sys, "platform", "linux"), \
+                patch.object(peer.os, "listdir", return_value=["1", "2"]), \
+                patch.object(os, "stat", side_effect=process), \
+                patch.object(os, "fstat", side_effect=owner), \
+                patch("builtins.open", side_effect=cmdline):
+            self.assertTrue(self.works())
+        foreign = opened.get("/proc/1/cmdline")
         own = opened["/proc/2/cmdline"]
-        self.assertEqual((foreign.reads, own.reads), (0, 1))
+        self.assertEqual((getattr(foreign, "reads", 0), own.reads), (0, 1))
+
+    def test_linux_process_entries_of_other_accounts_are_not_opened(self):
+        opened = []
+
+        class Cmdline:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def fileno(self):
+                return 0
+
+            def read(self):
+                return b""
+
+        uid = os.geteuid()
+        foreign = os.stat_result((stat.S_IFREG | 0o444, 0, 0, 1, uid + 1, 0, 0, 0, 0, 0))
+        own = os.stat_result((stat.S_IFREG | 0o444, 0, 0, 1, uid, 0, 0, 0, 0, 0))
+
+        def process(path, *args, **kwargs):
+            return foreign if path == "/proc/1/cmdline" else own
+
+        def cmdline(path, *args, **kwargs):
+            opened.append(path)
+            return Cmdline()
+
+        with patch.object(peer.sys, "platform", "linux"), \
+                patch.object(peer.os, "listdir", return_value=["1", "2"]), \
+                patch.object(os, "stat", side_effect=process), \
+                patch.object(os, "fstat", return_value=own), \
+                patch("builtins.open", side_effect=cmdline):
+            self.assertFalse(self.works())
+        self.assertEqual(opened, ["/proc/2/cmdline"])
 
     def test_ps_output_is_not_truncated_where_a_worker_can_be_hidden(self):
         line = b"python " + b"x" * 200 + b" spool-home/worker.py\n"
@@ -1322,6 +1369,7 @@ class PeerSetupTests(unittest.TestCase):
         info = os.stat_result((stat.S_IFREG | 0o444, 0, 0, 1, uid, 0, 0, 0, 0, 0))
         with patch.object(peer.sys, "platform", "linux"), \
                 patch.object(peer.os, "listdir", return_value=[str(step) for step in range(1, 21)]), \
+                patch.object(os, "stat", return_value=info), \
                 patch.object(os, "fstat", return_value=info), \
                 patch("builtins.open", return_value=Cmdline()), \
                 patch.object(os, "geteuid", return_value=uid) as geteuid:
