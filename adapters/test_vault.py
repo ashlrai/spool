@@ -1388,6 +1388,27 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(out[0][1], " ".join([SECRET] * 20))
         self.assertEqual(reads, 1)
 
+    def test_the_path_of_a_use_mark_is_read_once_for_each_use(self):
+        reads = 0
+
+        class Key(dict):
+            def __getitem__(self, field):
+                nonlocal reads
+                if field == "mark":
+                    reads += 1
+                return super().__getitem__(field)
+
+        key = Key(name="KEY", secret=SECRET, ticket=TICKET, hosts=[self.host], mark=str(self.mark))
+        self.door = vault.serve([key])
+        threading.Thread(target=self.door.serve_forever, args=(0.01,), daemon=True).start()
+        self.addCleanup(self.door.server_close)
+        self.addCleanup(self.door.shutdown)
+        for _ in range(10):
+            reply = self.ask(Authorization=TICKET)
+            self.assertEqual(reply.status, 200)
+            reply.read()
+        self.assertEqual(reads, 10)
+
     def test_an_unknown_host_names_the_hosts_that_are_allowed(self):
         reply = self.ask("/evil.example/", Authorization=TICKET)
         error = json.loads(reply.read())["error"]

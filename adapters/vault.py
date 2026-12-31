@@ -466,9 +466,9 @@ class Door(BaseHTTPRequestHandler):
                 upstream.close()
                 upstream = connect(host)
                 send_head(upstream)
-            for key in {k["mark"]: k for k in used}.values():
+            for mark in dict.fromkeys(k["mark"] for k in used):
                 try:
-                    mark = Path(key["mark"])
+                    mark = Path(mark)
                     if not mark.is_symlink():
                         mark.touch()
                 except OSError:
