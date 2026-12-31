@@ -134,6 +134,24 @@ def end_time(label, zone, now, *, pacific=False):
     return end
 
 
+_NEXT_RESETS = {}
+
+
+def next_reset(label, zone, now):
+    """Reuse a resolved meter reset while time moves toward it."""
+    key = (label, zone)
+    hit = _NEXT_RESETS.get(key)
+    if hit is not None:
+        since, reset = hit
+        if since <= now < reset:
+            return reset
+    reset = METER["next_reset"](label, zone, now)
+    if key not in _NEXT_RESETS and len(_NEXT_RESETS) >= 64:
+        del _NEXT_RESETS[next(iter(_NEXT_RESETS))]
+    _NEXT_RESETS[key] = (now, reset)
+    return reset
+
+
 def parse(panel, now):
     require(isinstance(panel, dict))
     require(set(panel) == {"timezone", "rows", "weekly_reset", "boost_until", "claim_by"})
@@ -160,7 +178,7 @@ def parse(panel, now):
     bps = _claude_meter(weekly[1])
     require(bps is not None)
     # Its time starts with the first use, as with Duet's day below.
-    reset = METER["next_reset"](weekly[2], zone, now) if weekly[2] or bps != 10000 else now + 900
+    reset = next_reset(weekly[2], zone, now) if weekly[2] or bps != 10000 else now + 900
     require(all(type(panel[k]) is str for k in ["weekly_reset", "boost_until", "claim_by"]))
     expires = end_time(panel["weekly_reset"], zone, now) if panel["weekly_reset"] else None
     boost = deadline = None

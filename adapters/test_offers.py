@@ -746,6 +746,27 @@ class OfferReaderTests(unittest.TestCase):
         self.assertIn(b"Could not confirm Claude offer labels.", bad.stderr)
         self.assertNotIn(b"PRIVATE", bad.stderr)
 
+    def test_repeated_parses_reuse_resolved_weekly_meter_resets(self):
+        calls = 0
+        original = D["METER"]["next_reset"]
+
+        def counted(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return original(*args, **kwargs)
+
+        D["METER"]["next_reset"] = counted
+        self.addCleanup(D["METER"].__setitem__, "next_reset", original)
+        reset_times = D.get("_NEXT_RESETS")
+        if reset_times is not None:
+            reset_times.clear()
+        panel = labels()
+        first = D["parse"](panel, START)
+        for step in range(1, 20):
+            self.assertEqual(D["parse"](panel, START + step * 60)["reset_at"],
+                             first["reset_at"])
+        self.assertEqual(calls, 1)
+
 
 if __name__ == "__main__":
     unittest.main()
