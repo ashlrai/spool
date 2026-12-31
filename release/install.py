@@ -168,6 +168,7 @@ class Redirects(HTTPRedirectHandler):
         return super().redirect_request(request, fp, code, msg, headers, url)
 
 
+@functools.lru_cache(maxsize=None)
 def trust():
     """Verify every certificate, without SSLKEYLOGFILE."""
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)

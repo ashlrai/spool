@@ -1554,6 +1554,23 @@ class UpdateTests(unittest.TestCase):
             self.assertEqual(load(updater.MIB), 17 * updater.MIB)
             self.assertGreater(clock, 1200)
 
+    def test_release_downloads_share_one_tls_context(self):
+        class Reply(io.BytesIO):
+            status = 200
+            headers = {}
+
+        with patch.object(updater, "build_opener") as opener, \
+             patch.object(updater, "HTTPSHandler", wraps=updater.HTTPSHandler) as https:
+            for i in range(20):
+                opener.return_value.open.return_value = Reply(str(i).encode())
+                self.assertEqual(self.download(f"https://api.github.com/releases/{i}", updater.MIB), i)
+        self.assertEqual(opener.return_value.open.call_count, 20)
+        contexts = {call.kwargs["context"] for call in https.call_args_list}
+        self.assertEqual(len(contexts), 1)
+        context = contexts.pop()
+        self.assertEqual(context.verify_mode, updater.ssl.CERT_REQUIRED)
+        self.assertTrue(context.check_hostname)
+
     def test_a_dropped_download_connection_is_a_network_error(self):
         class Dropped:
             status = 200
