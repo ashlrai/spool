@@ -1749,6 +1749,23 @@ class Dashboard(unittest.TestCase):
                 self.fail("page reader ran with unredirected output")
         self.assertIs(raised.exception, error)
 
+    def test_output_redirection_failure_is_not_blamed_on_the_reader(self):
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "This week=main",
+        ]
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        error = OSError(errno.EMFILE, "too many open files")
+        with mock.patch.object(D["fcntl"], "fcntl", side_effect=error):
+            with mock.patch.object(D["sys"], "argv", argv):
+                with self.assertRaises(SystemExit) as raised:
+                    run(path, run_name="__main__")
+        self.assertIn("output redirection failed", raised.exception.code)
+        self.assertIn("Close unused files or programs", raised.exception.code)
+        self.assertNotIn("visible.py could not be loaded", raised.exception.code)
+        self.assertNotIn("Check the focused page", raised.exception.code)
+
     def test_discard_output_handles_closed_standard_descriptors(self):
         saved = {fd: os.dup(fd) for fd in (1, 2)}
         try:

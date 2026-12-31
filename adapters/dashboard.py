@@ -312,6 +312,15 @@ class CaptureFailed(DashboardError):
     )
 
 
+class OutputRedirectionFailed(DashboardError):
+    """Reader output could not be redirected away from observation and log streams."""
+    message = (
+        "The observation was not written because output redirection failed. "
+        "Close unused files or programs, then run again. "
+        "If it repeats, report a bug in dashboard.py."
+    )
+
+
 class ReadingsMalformed(DashboardError):
     """The page reader returned rows outside the provider's format."""
     message = (
@@ -641,19 +650,25 @@ def main():
         )
     try:
         with discard_output():
-            capture = runpy.run_path(str(Path(__file__).with_name("visible.py")))[
-                "capture_dashboard"
-            ]
-        require(callable(capture))
-    except (Exception, SystemExit):
-        raise ReaderUnavailable() from None
+            try:
+                capture = runpy.run_path(str(Path(__file__).with_name("visible.py")))[
+                    "capture_dashboard"
+                ]
+                require(callable(capture))
+            except (Exception, SystemExit):
+                raise ReaderUnavailable() from None
+    except OSError:
+        raise OutputRedirectionFailed() from None
     # A slow capture must not carry old usage past a reset into the next window.
     now = int(time.time())
-    with discard_output():
-        try:
-            rows = capture(args.browser, args.source, args.account)
-        except (Exception, SystemExit):
-            raise CaptureFailed() from None
+    try:
+        with discard_output():
+            try:
+                rows = capture(args.browser, args.source, args.account)
+            except (Exception, SystemExit):
+                raise CaptureFailed() from None
+    except OSError:
+        raise OutputRedirectionFailed() from None
     try:
         observation = json.dumps(
             normalize(args.source, rows, zone, now, args.map, args.grant, args.account, mapped=mapped)
