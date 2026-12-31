@@ -14,21 +14,27 @@ function money(amount) {
   return `$${amount}`
 }
 
+/** What a plan has each month, in whole sentences. With seats, the usage counts for each of them. */
 function included(plan) {
   const row = plan.included
-  const parts = []
-  if (row.hosted_factory_hours) parts.push(`${row.hosted_factory_hours} hosted factory hours`)
-  if (row.agent_runs) parts.push(`${row.agent_runs} agent runs`)
-  if (row.compute_minutes) parts.push(`${row.compute_minutes} compute minutes`)
-  if (row.linked_repos) parts.push(`${row.linked_repos} linked repos`)
-  if (row.seats) parts.push(`${row.seats} seat${row.seats === 1 ? '' : 's'}`)
-  return parts.length ? parts.join(', ') : 'none'
+  if (Object.values(row).every(amount => amount == null)) return 'Included each month: what your contract says.'
+  const usage = []
+  if (row.hosted_factory_hours) usage.push(`${row.hosted_factory_hours} hosted factory hours`)
+  if (row.agent_runs) usage.push(`${row.agent_runs} agent runs`)
+  if (row.compute_minutes) usage.push(`${row.compute_minutes} compute minutes`)
+  const whole = []
+  if (row.linked_repos) whole.push(`${row.linked_repos} linked repos`)
+  if (!plan.per_seat && row.seats) whole.push(`${row.seats} seat${row.seats === 1 ? '' : 's'}`)
+  if (!plan.per_seat) return `Included each month: ${[...usage, ...whole].join(', ') || 'none'}.`
+  return `Included each month for each seat: ${usage.join(', ') || 'none'}.${whole.length ? ` For the whole team: ${whole.join(', ')}.` : ''}`
 }
 
 function priceLine(plan) {
   if (plan.monthly_usd == null) return 'Contact'
   const seat = plan.per_seat ? ' a seat' : ''
-  return `${money(plan.monthly_usd)}${seat} a month, or ${money(plan.annual_usd)}${seat} a year`
+  const least = plan.per_seat && plan.min_seats > 1
+    ? `. It begins with ${plan.min_seats} seats, so with ${money(plan.min_seats * plan.monthly_usd)} a month` : ''
+  return `${money(plan.monthly_usd)}${seat} a month, or ${money(plan.annual_usd)}${seat} a year${least}`
 }
 
 const yesNo = value => (value ? 'yes' : 'no')
@@ -69,7 +75,7 @@ export function html(config) {
     return `<article data-plan="${safe(plan.id)}">
 <h2>${safe(plan.name)}</h2>
 <p>${safe(priceLine(plan))}.</p>
-<p>Included each month: ${safe(included(plan))}.</p>
+<p>${safe(included(plan))}</p>
 <p>Hosted factory: ${yesNo(plan.hosted_factory)}. Failover: ${yesNo(plan.failover)}. Outcome charging: ${plan.billing.outcome ? 'on' : 'off'}.</p>
 ${stripe}
 </article>`
@@ -81,8 +87,9 @@ ${stripe}
   const credits = creditLine(config)
   return `<main id="content" class="pricing">
 <h1>Spool Cloud pricing</h1>
-<p>Local stays free. Paid plans keep a factory running when the laptop is closed. A year is ${safe(config.annual_months_charged)} months of the monthly price.</p>
-<p>Bring your own compute is not billed. Outcome charging is off.</p>
+<p>Local stays free and needs no account. Signing in alone does not start a hosted factory. <a href="/contact?topic=spool-cloud">Ask about the private beta</a>.</p>
+<p>A year is ${safe(config.annual_months_charged)} months of the monthly price.</p>
+<p>Bring your own compute is not billed. Each attempt a hosted factory starts counts as an agent run even on your own computer. Outcome charging is off.</p>
 ${plans}${usage}${credits ? `\n<p>${safe(credits)}</p>` : ''}
 </main>`
 }
@@ -93,16 +100,18 @@ export function markdown(config) {
     const stripe = names.length ? ` Stripe prices come from ${names.join(' and ')}.` : ' This plan has no Stripe price.'
     return `## ${plan.name}
 
-${priceLine(plan)}. Included each month: ${included(plan)}. Hosted factory: ${yesNo(plan.hosted_factory)}. Failover: ${yesNo(plan.failover)}. Outcome charging: ${plan.billing.outcome ? 'on' : 'off'}.${stripe}`
+${priceLine(plan)}. ${included(plan)} Hosted factory: ${yesNo(plan.hosted_factory)}. Failover: ${yesNo(plan.failover)}. Outcome charging: ${plan.billing.outcome ? 'on' : 'off'}.${stripe}`
   }).join('\n\n')
   const lines = usageLines(config)
   const usage = lines.length ? `\n\n## Usage prices\n\n${lines.map(line => `- ${line}`).join('\n')}` : ''
   const credits = creditLine(config)
   return `# Spool Cloud pricing
 
-Local stays free. Paid plans keep a factory running when the laptop is closed. A year is ${config.annual_months_charged} months of the monthly price.
+Local stays free and needs no account. Signing in alone does not start a hosted factory. [Ask about the private beta](https://spoolsf.com/contact?topic=spool-cloud).
 
-Bring your own compute is not billed. Outcome charging is off.
+A year is ${config.annual_months_charged} months of the monthly price.
+
+Bring your own compute is not billed. Each attempt a hosted factory starts counts as an agent run even on your own computer. Outcome charging is off.
 
 ${plans}${usage}${credits ? `\n\n${credits}` : ''}
 `

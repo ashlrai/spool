@@ -23,9 +23,9 @@ export const fail = (error, status, extra) => json({ error }, status, extra)
 export function secretOk(value) {
   return typeof value === 'string' && value.length >= 32 && !/[\s\x00-\x1f\x7f]/.test(value)
 }
-export function hostOk(request, path) {
+export function hostOk(request, path, expected = origin) {
   const url = new URL(request.url)
-  return url.origin === origin && url.pathname === path
+  return url.origin === expected && url.pathname === path
 }
 export function originOk(request) {
   return request.headers.get('origin') === origin
@@ -74,6 +74,12 @@ export function open(secret, token) {
     decipher.setAuthTag(raw.subarray(12, 28))
     return JSON.parse(Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString('utf8'))
   } catch { return null }
+}
+/** The sign-ins that this browser began and that have not come back, the newest first. */
+export function signIns(secret, sealed) {
+  const saved = sealed ? open(secret, sealed) : null
+  const all = [saved, ...(Array.isArray(saved?.earlier) ? saved.earlier : [])]
+  return all.filter(one => typeof one?.state === 'string').map(({ state, verifier }) => ({ state, verifier }))
 }
 export function clientIp(request) {
   const raw = request.headers.get('x-vercel-forwarded-for')

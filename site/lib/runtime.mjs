@@ -1,5 +1,5 @@
 /** Per-request wiring. Handlers keep no session or rate-limit memory of their own. */
-import { clientIp, fail, hostOk, secretOk } from './cloud.mjs'
+import { clientIp, fail, hostOk, origin, secretOk } from './cloud.mjs'
 import { limited } from './account.mjs'
 import { loadPricing } from './pricing.mjs'
 import { openStore } from './store.mjs'
@@ -10,6 +10,7 @@ export function runtime(options = {}) {
   const fetcher = options.fetcher ?? fetch
   return {
     env, now, fetcher,
+    origin: options.staging?.origin ?? origin, staging: options.staging,
     store: openStore({ env, fetcher, store: options.store }),
     pricing: loadPricing({ env, pricing: options.pricing, read: options.read }),
   }
@@ -24,7 +25,7 @@ export function configured(env, keys) {
 
 export async function guard(request, path, method, ctx, { browser = false, limit, bucket } = {}) {
   if (request.method !== method) return fail('Method not allowed', 405, { Allow: method })
-  if (!hostOk(request, path)) return fail('Not found', 404)
+  if (!hostOk(request, path, ctx.origin)) return fail('Not found', 404)
   if (!ctx.store) return fail('Sign-in is unavailable', 503)
   if (!secretOk(ctx.env.SESSION_SECRET)) return fail('Sign-in is unavailable', 503)
   try { await ctx.store.ready() } catch (error) {
@@ -42,6 +43,6 @@ export async function guard(request, path, method, ctx, { browser = false, limit
       return fail('Please wait before retrying.', 429, { 'Retry-After': String(retryAfter) })
     }
   }
-  if (browser && request.headers.get('origin') !== 'https://spoolsf.com') return fail('Forbidden', 403)
+  if (browser && request.headers.get('origin') !== ctx.origin) return fail('Forbidden', 403)
   return null
 }

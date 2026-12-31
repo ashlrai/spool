@@ -77,9 +77,10 @@ spool community prompt CHALLENGE
 Copy it to an assistant of your choice or solve the task yourself.
 The prompt contains the public problem and a JSON template. Spool
 sends no message. Save only the completed JSON object in `case.json`
-and run `spool community check case.json` with your own trusted CLI.
-A passing check prints a portable record including the case digest and
-the two results. Use the [patch steps](#send-a-one-line-change) below.
+and run `spool community check case.json --json` with your own trusted CLI.
+A passing check prints a portable record with `case_sha256` and both results.
+Without `--json`, a terminal hides the digest.
+Use the [patch steps](#send-a-one-line-change) below.
 
 ### Run one job with your own workers
 

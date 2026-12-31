@@ -548,11 +548,27 @@ fn withdraw(p: &mut Round, watch: &Watch) -> Result<()> {
     if let Some(ship) = &p.program.ship
         && p.progress.log.iter().any(landed)
     {
-        let there = Hub::new(ship, &p.tree, &p.dir).there();
-        let here = p.tree.text(&["rev-list", &format!("{there}..HEAD")])?;
-        let here: Vec<_> = here.lines().collect();
-        for change in p.progress.log.iter_mut().filter(|c| landed(c)) {
-            if change.commit.as_deref().is_some_and(|c| here.contains(&c)) {
+        let hub = Hub::new(ship, &p.tree, &p.dir);
+        let out = || {
+            p.tree
+                .text(&["rev-list", &format!("{}..HEAD", hub.there())])
+        };
+        let waits = |out: &str, c: &Change| {
+            let commit = c.commit.as_deref();
+            commit.is_some_and(|commit| out.lines().any(|line| line == commit))
+        };
+        let mut here = out()?;
+        let log = &mut p.progress.log;
+        if log.iter().any(|c| landed(c) && waits(&here, c)) {
+            // The merge of the change itself can have closed it, and that may be news here. If
+            // GitHub does not say now, the next look asks again.
+            here = match hub.fetch_target() {
+                Ok(()) => out()?,
+                Err(_) => String::new(),
+            };
+        }
+        for change in log.iter_mut().filter(|c| landed(c)) {
+            if waits(&here, change) {
                 change.issue = None;
             }
         }

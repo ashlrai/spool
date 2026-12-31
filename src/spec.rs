@@ -403,6 +403,9 @@ pub struct Mission {
     /// Milliseconds a call of each worker may take, see `outcomes`.
     #[serde(skip)]
     pub limits: Map<u64>,
+    /// The job that it is a smaller piece of. What counts is the result of that one.
+    #[serde(skip)]
+    pub(crate) piece_of: Option<String>,
     /// What the operator sent an earlier change back with. Kept out for the same
     /// reason, and because it is private.
     #[serde(skip)]
@@ -831,7 +834,8 @@ impl Mission {
         for name in &self.writable {
             ensure!(
                 self.files.contains(name),
-                "writable names {name}, which is not an input file. Add it to files or remove it"
+                "writable names {name}, which is not an input file. Add it to files or remove it. \
+                 For a new file, make an empty one first and add it to both"
             );
         }
         no_parent("root", &self.root)?;
@@ -847,8 +851,9 @@ impl Mission {
                 "invalid or duplicate input path {name}"
             );
             let path = root.join(name);
+            let real = find(&path).context("for a new file, make an empty one first")?;
             ensure!(
-                find(&path)? == path && path.is_file(),
+                real == path && path.is_file(),
                 "input file {name} must be a regular file without symlinks. Replace it or remove it from files"
             );
             let meta = fs::metadata(&path)?;

@@ -200,7 +200,7 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect(page).toHaveURL(/\/docs$/)
   }))
 
-  for (const [who, userAgent, architecture, system, target] of [
+  for (const [who, userAgent, architecture, system, target, direct = Boolean(architecture)] of [
     ['A Mac', 'Macintosh; Intel Mac OS X 10_15_7) Safari/605.1.15', undefined, 'macOS', 'aarch64-apple-darwin'],
     ['A Mac that says Intel', 'Macintosh; Intel Mac OS X 10_15_7) Chrome/140.0.0.0', 'x86', 'macOS', 'x86_64-apple-darwin'],
     ['A Mac that says Arm', 'Macintosh; Intel Mac OS X 10_15_7) Chrome/140.0.0.0', 'arm', 'macOS', 'aarch64-apple-darwin'],
@@ -208,10 +208,13 @@ describe('site pages', { concurrency: 6 }, () => {
     ['Windows that says Arm', 'Windows NT 10.0; Win64; x64) Edg/140.0.0.0', 'arm', 'Windows', 'aarch64-pc-windows-msvc'],
     ['Ubuntu', 'X11; Ubuntu; Linux x86_64; rv:140.0) Firefox/140.0', undefined, 'Linux', 'x86_64-unknown-linux-gnu'],
     ['Ubuntu that says Arm', 'X11; Ubuntu; Linux aarch64) Chrome/140.0.0.0', 'arm', 'Linux', 'aarch64-unknown-linux-gnu'],
-  ]) test(`${who} gets ${architecture ? 'its known file with one click' : 'both processor choices'}`, () => withPage({ userAgent: `Mozilla/5.0 (${userAgent}` }, async page => {
+    ['Debian', 'X11; Debian; Linux x86_64) Chrome/140.0.0.0', 'x86', 'Linux', 'x86_64-unknown-linux-gnu'],
+    ['Fedora', 'X11; Fedora; Linux x86_64) Chrome/140.0.0.0', 'x86', 'Linux', 'x86_64-unknown-linux-gnu', false],
+    ['Linux without a distribution name', 'X11; Linux aarch64) Chrome/140.0.0.0', 'arm', 'Linux', 'aarch64-unknown-linux-gnu', false],
+  ]) test(`${who} gets ${direct ? 'its known file with one click' : 'both processor choices'}`, () => withPage({ userAgent: `Mozilla/5.0 (${userAgent}` }, async page => {
     await expect(page.getByLabel(system)).toBeChecked()
     const hero = page.locator('#download')
-    if (architecture) {
+    if (direct) {
       await expect(hero).toHaveText(`Download for ${system}`)
       await expect(hero.locator('.mark')).toHaveCSS('mask-image', new RegExp(`/systems/${system.toLowerCase()}.svg`))
       await expect(hero).toHaveAttribute('href', apps[target].url)
@@ -295,6 +298,24 @@ describe('site pages', { concurrency: 6 }, () => {
       })
     }
   })
+
+  test('With reduced motion the installer highlight follows the keyboard choice immediately', () => withPage({
+    viewport: { width: 320, height: 568 }, userAgent: macUA, reducedMotion: 'reduce',
+  }, async page => {
+    const systems = page.getByRole('group', { name: 'Your computer' })
+    await systems.scrollIntoViewIfNeeded()
+    await systems.getByRole('radio', { name: 'macOS' }).focus()
+    // Measure at selection time, before a transition could finish.
+    await systems.evaluate(el => el.addEventListener('change', () => {
+      window.highlightGap = parseFloat(getComputedStyle(el, '::after').left) - el.querySelector(':checked + .bead').offsetLeft
+    }, { once: true }))
+    await page.keyboard.press('ArrowRight')
+    const windows = systems.getByRole('radio', { name: 'Windows' })
+    await expect(windows).toBeChecked()
+    await expect(windows).toBeFocused()
+    const gap = await page.evaluate(() => window.highlightGap)
+    assert.ok(Math.abs(gap) < 1, `Highlight is ${gap}px from the selected system`)
+  }))
 
   for (const width of [320, 1440]) test(`Both architecture choices are clear and keyboard reachable at ${width}px`, () => withPage({ viewport: { width, height: 900 }, javaScriptEnabled: false }, async page => {
     await page.locator('#get').scrollIntoViewIfNeeded()
@@ -513,6 +534,33 @@ describe('site pages', { concurrency: 6 }, () => {
     await page.keyboard.press('ArrowLeft')
     await active('Leader')
     assert.equal(await frame.evaluate(el => el.getAnimations({ subtree: true }).length), 0)
+  }))
+
+  test('The phone demo reveals keyboard focus but keeps the page still on a tap', () => withPage({
+    viewport: { width: 320, height: 568 }, hasTouch: true, isMobile: true, reducedMotion: 'reduce',
+  }, async page => {
+    const frame = page.locator('.phone-device'), shortcut = frame.locator('.phone-inbox')
+    const tab = name => frame.getByRole('button', { name, exact: true })
+    const showShortcut = () => shortcut.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }))
+    await frame.scrollIntoViewIfNeeded()
+    await shortcut.focus()
+    await showShortcut()
+    await expect(tab('Inbox')).not.toBeInViewport()
+    await page.keyboard.press('Enter')
+    await expect(tab('Inbox')).toHaveAttribute('aria-pressed', 'true')
+    await expect(tab('Inbox')).toBeFocused()
+    await expect(tab('Inbox')).toBeInViewport({ ratio: 1 })
+    await page.keyboard.press('Home')
+    await expect(shortcut).toBeVisible()
+    await showShortcut()
+    const top = await page.evaluate(() => scrollY)
+    await shortcut.tap()
+    await expect(tab('Inbox')).toHaveAttribute('aria-pressed', 'true')
+    assert.equal(await page.evaluate(() => scrollY), top)
+    await page.keyboard.press('ArrowRight')
+    await expect(tab('Jobs')).toHaveAttribute('aria-pressed', 'true')
+    await expect(tab('Jobs')).toBeFocused()
+    await expect(tab('Jobs')).toBeInViewport({ ratio: 1 })
   }))
 
   test('The phone demo keeps the last choice after swipes and quick taps', () => withPage({
@@ -1174,6 +1222,19 @@ describe('site pages', { concurrency: 6 }, () => {
     assert.ok(size(loaded) < 170, `${size(loaded)} KB: ${loaded.join(', ')}`)
   })
 
+  test('The open night table keeps its commit links above the next picture', () => withPage({
+    viewport: { width: 320, height: 568 }, javaScriptEnabled: false,
+  }, async page => {
+    const night = page.locator('details[aria-label="Spool graph"]')
+    const summary = night.locator('summary')
+    await summary.scrollIntoViewIfNeeded()
+    await summary.press('Enter')
+    assert.ok(await night.locator('tbody a').nth(1).evaluate(link => {
+      const { x, y, width, height } = link.getClientRects()[0]
+      return link.contains(document.elementFromPoint(x + width / 2, y + height / 2))
+    }), 'the next picture must not cover a commit link')
+  }))
+
   test('The night opens as a table over the page', () => withPage({ viewport: { width: 390, height: 780 } }, async page => {
     const night = page.locator('details', { hasText: 'The night as a table' })
     await expect(page.locator('.hole.live')).toHaveCount(4)
@@ -1300,6 +1361,32 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect(buttons).toHaveText(['Upgrade to Pro', 'Upgrade to Team'])
   }))
 
+  test('A customer sets what a month may cost from the keyboard', () => withPage({ canonicalContact: true, bypassCSP: true }, async page => {
+    const asked = []
+    await page.route('**/api/account', route => route.fulfill({ json: {
+      user: { login: 'someone' }, csrf: 'c', plan: { id: 'pro', name: 'Pro', status: 'active', subscribed: true }, factories: [],
+      plans: [{ id: 'pro', name: 'Pro', paid: true, hosted_factory: true }],
+    } }))
+    await page.route('**/api/cloud/resources', route => route.fulfill({ json: { resources: [] } }))
+    const meter = { used: 1, included: 2, overage_cents: 0 }
+    await page.route(/\/api\/billing\/usage/, route => route.fulfill({ json: {
+      meters: { hosted_factory_hour: meter, agent_run: meter, compute_minute: meter }, invoice_preview: { total_cents: 2900 }, projection: null,
+      spend_cap: { cap_cents: asked.length ? 2000 : 10_000, remaining_cents: 2000, state: 'ok' },
+    } }))
+    await page.route('**/api/billing/cap', route => {
+      asked.push(route.request().postDataJSON())
+      return route.fulfill({ json: { ok: true } })
+    })
+    await page.goto('/account')
+    const field = page.getByLabel('What a month may cost on top of the plan, in dollars')
+    await expect(field).toHaveValue('100')
+    await field.fill('20')
+    await field.press('Enter')
+    await expect(page.locator('#account-status')).toHaveText(/^From \$20 on top of your plan/)
+    await expect(field).toHaveValue('20')
+    assert.deepEqual(asked, [{ cap_usd: 20, csrf: 'c' }])
+  }))
+
   test('Whoever is signed in can allow a computer', () => withPage({ canonicalContact: true, bypassCSP: true }, async page => {
     const asked = []
     await page.route('**/api/account', route => route.fulfill({ json: {
@@ -1399,6 +1486,34 @@ describe('site pages', { concurrency: 6 }, () => {
     for (const thing of await page.locator('dt a, .pages a:visible').all()) {
       assert.ok((await thing.boundingBox()).height >= 44, `${await thing.textContent()} is too low`)
     }
+  }))
+
+  test('A phone can jump to a guide section by keyboard without scripts', () => withPage({
+    viewport: { width: 320, height: 640 }, javaScriptEnabled: false,
+  }, async page => {
+    const tab = browser.browserType().name() === 'webkit' ? 'Alt+Tab' : 'Tab'
+    await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Docs' }).press('Enter')
+    await page.locator('article a[href="/docs/start"]').press('Enter')
+    await page.getByRole('link', { name: 'Skip to content' }).press('Enter')
+    await page.keyboard.press(tab)
+    const summary = page.locator('article summary', { hasText: 'On this page' })
+    await expect(summary).toBeFocused()
+    await page.keyboard.press('Enter')
+    const headings = await page.locator('article h2').allTextContents()
+    const links = page.locator('article details a')
+    await expect(links).toHaveText(headings)
+    for (const link of await links.all()) {
+      await page.keyboard.press(tab)
+      await expect(link).toBeFocused()
+      const box = await link.boundingBox()
+      assert.ok(box.height >= 44 && box.x >= 0 && box.x + box.width <= 320)
+    }
+    await page.keyboard.press('Enter')
+    await expect(page.locator('article h2:target')).toHaveText(headings.at(-1))
+    await expect(page.locator('article h2:target')).toBeInViewport()
+    await page.setViewportSize({ width: 901, height: 640 })
+    await expect(summary).toBeHidden()
+    await expect(page.locator('.pages li li a:visible')).toHaveText(headings)
   }))
 
   test('On a phone a page ends with its own subject, and a table that a program printed stays one', () => withPage({ viewport: { width: 390, height: 780 } }, async page => {
@@ -1625,14 +1740,14 @@ describe('site pages', { concurrency: 6 }, () => {
     for (const [section, columns] of [[chat, chatColumns], [places, placeColumns]]) {
       const links = section.getByRole('list').getByRole('link')
       const cards = await links.evaluateAll(rows => rows.map(a => {
-        const tip = a.querySelector('.work-tip'), box = a.getBoundingClientRect(), text = tip.getBoundingClientRect()
+        const tip = a.getAttribute('aria-description'), box = a.getBoundingClientRect()
         const mark = a.querySelector('img'), icon = mark.getBoundingClientRect(), label = document.createRange()
         label.selectNodeContents([...a.childNodes].find(n => n.nodeType === Node.TEXT_NODE))
         return {
           name: label.toString(), left: icon.left, lines: label.getClientRects().length,
-          tip: tip.textContent, mark: mark.getAttribute('src'), target: a.getAttribute('href'),
+          tip, mark: mark.getAttribute('src'), target: a.getAttribute('href'),
           fits: a.scrollWidth <= a.clientWidth + 1 && box.height >= 44 && box.left >= 0 && box.right <= innerWidth + 1
-            && box.width >= 44 && text.height === 0 && tip.hidden && a.getAttribute('aria-describedby') === tip.id,
+            && box.width >= 44 && !!tip && !a.querySelector('.work-tip'),
         }
       }))
       assert.equal(cards[0].left, model.x, 'Marks line up with the model providers')

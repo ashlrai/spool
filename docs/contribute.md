@@ -82,7 +82,9 @@ you, there and in your [inbox](inbox.md):
 - a request that was answered three times, or that an agent tried without success,
 - a branch that somebody else changed.
 
-What you write there yourself counts as your answer to all that was said before.
+What you write there yourself counts as your answer to all that was said before. While your
+[queue](queue.md) works, Spool looks once an hour at what waits for you, and takes from the inbox
+what you answered or what landed. `--results` looks at once.
 
 Each answer is one job of `--limit`. With `--weekly` it does this too, if you said yes after Spool
 learned it. Otherwise `--results` tells you to say it again.
@@ -119,7 +121,7 @@ allows it in modest numbers, and you answer for what goes out in your name.
 Whoever can edit an issue decides what your agent reads. So it has no tools: it answers with
 text and cannot open a file, run a command or reach the network. A worker with
 [tools of its own](providers.md#let-an-agent-use-its-own-tools) is not asked. A change may touch
-only files that are there already or a new file in a folder that already holds a writable file, unless a check would run that name by itself or the project's `.gitignore` covers it. Hidden names and rules for agents such as `AGENTS.md` stay closed.
+only files that are there already or a new file in a folder that already holds a writable file, unless a check would run or load that name by itself, such as `conftest.py` or `pytest.py`, or the project's `.gitignore` covers it. Hidden names and rules for agents such as `AGENTS.md` stay closed.
 The project's code runs only in your sandbox, on a copy. The usual sandboxes stop the network
 and writing, but do not hide your files.
 
@@ -130,6 +132,10 @@ it is [`spool check`](checks.md). Elsewhere it is `cargo test --locked`, `go tes
 `npm test`, `python3 -m pytest` or `make test`, whichever the
 project has first, or what you write after `--`. It has
 no network and 30 minutes.
+
+A check says less if the change also changed what it runs. So the pull request names each file
+in which it did that, such as `package.json` or `pytest.ini`, and each test that was there and
+is another one now.
 
 `status` says how it ended and `why` says it in a sentence. A project that says in `AGENTS.md`
 or `CONTRIBUTING.md` that it wants no agents gets nothing. An issue that was tried waits until

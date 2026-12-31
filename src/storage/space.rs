@@ -41,6 +41,16 @@ pub(crate) fn full(state: &Path) -> bool {
         .any(|(total, free)| free < least(total).min(most))
 }
 
+/// What this user can still write on a disk that was made for a fixed number of files. With
+/// next to none of them left it is as full as one without a byte, whatever else is free.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn usable(free: u64, files: u64, left: u64) -> u64 {
+    match left < (files / 100).min(10_000) {
+        true => 0,
+        false => free,
+    }
+}
+
 /// How large the disk under a folder is, and what this user can still write there.
 #[cfg(target_os = "macos")]
 pub(super) fn space(folder: &Path) -> Option<(u64, u64)> {
@@ -62,7 +72,8 @@ pub(super) fn space(folder: &Path) -> Option<(u64, u64)> {
     let mut of: libc::statvfs = unsafe { std::mem::zeroed() };
     let done = unsafe { libc::statvfs(folder.as_ptr(), &mut of) } == 0;
     let bytes = |blocks: u64| blocks.checked_mul(of.f_frsize);
-    bytes(of.f_blocks).zip(bytes(of.f_bavail)).filter(|_| done)
+    let free = bytes(of.f_bavail).map(|free| usable(free, of.f_files, of.f_favail));
+    bytes(of.f_blocks).zip(free).filter(|_| done)
 }
 
 #[cfg(windows)]
@@ -76,4 +87,20 @@ pub(super) fn space(folder: &Path) -> Option<(u64, u64)> {
         GetDiskFreeSpaceExW(folder.as_ptr(), &mut free, &mut total, std::ptr::null_mut())
     };
     (done != 0).then_some((total, free))
+}
+
+#[cfg(all(test, unix, not(target_os = "macos")))]
+mod tests {
+    use super::usable;
+
+    #[test]
+    fn a_disk_that_can_hold_no_more_files_is_full() {
+        assert_eq!(usable(400, 6_000_000, 9_999), 0);
+        assert_eq!(usable(400, 6_000_000, 10_000), 400);
+        // A small one, such as a folder in memory.
+        assert_eq!(usable(400, 65_536, 654), 0);
+        assert_eq!(usable(400, 65_536, 655), 400);
+        // Some kinds make room for files as they need it, and name no number.
+        assert_eq!(usable(400, 0, 0), 400);
+    }
 }
