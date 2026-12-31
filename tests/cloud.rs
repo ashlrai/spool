@@ -742,6 +742,113 @@ fn each_folder_on_a_computer_is_a_factory_of_its_own() {
     );
 }
 
+/// The ID with which this folder asks the site. One that nobody linked has none.
+fn id_of(factory: &Factory) -> Option<String> {
+    let (asked, _) = asks(factory, &["status"], vec![Some((200, json!({"link":{}})))]);
+    let (_, id) = asked[0].split_once("factory_id=")?;
+    Some(id.to_owned())
+}
+
+/// Somebody renames the folder of the first one, or moves it, to where the second one is.
+fn moved(from: &Factory, to: &Factory) {
+    fs::remove_dir_all(to.dir.path()).unwrap();
+    fs::rename(from.dir.path(), to.dir.path()).unwrap();
+}
+
+#[test]
+fn a_folder_that_moves_is_the_same_factory_and_a_copy_is_another_one() {
+    let first = signed_in();
+    let linked = || Some((200, json!({"linked":true})));
+    assert!(asks(&first, &["link"], vec![linked()]).1);
+
+    let copy = first.beside();
+    let state = |factory: &Factory| factory.dir.path().join(".spool");
+    fs::create_dir(state(&copy)).unwrap();
+    for file in fs::read_dir(state(&first)).unwrap().flatten() {
+        fs::copy(file.path(), state(&copy).join(file.file_name())).unwrap();
+    }
+    assert_eq!(id_of(&copy), None, "nobody linked this one");
+    assert!(asks(&copy, &["link"], vec![linked()]).1);
+    let own = id_of(&copy).unwrap();
+    assert!(own.len() == 16 && own != "mine", "{own}");
+    let mine = Some("mine".to_owned());
+    assert_eq!(id_of(&first), mine);
+
+    let second = first.beside();
+    moved(&first, &second);
+    // Another project can be at the old place by now.
+    fs::create_dir(first.dir.path()).unwrap();
+    let pool = |factory: &Factory| factory.dir.path().join("pool.json");
+    fs::copy(pool(&second), pool(&first)).unwrap();
+    assert_eq!(id_of(&second), mine);
+    assert_eq!(id_of(&first), None);
+    // A new computer has a copy of the home folder, in which this one can be elsewhere.
+    let third = Factory::new();
+    fs::create_dir(third.home.path().join("spool")).unwrap();
+    for file in ["cloud.json", "cloud-factories.json"] {
+        let [from, to] = [&first, &third].map(|one| one.home.path().join("spool").join(file));
+        fs::copy(from, to).unwrap();
+    }
+    moved(&second, &third);
+    assert_eq!(id_of(&third), mine);
+    // The copy goes its own way, also after the first one is gone.
+    fs::remove_dir_all(third.dir.path()).unwrap();
+    assert_eq!(id_of(&copy), Some(own));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_left_a_link_behind_is_the_same_factory() {
+    let first = signed_in();
+    assert_eq!(id_of(&first).unwrap(), "mine");
+    let second = first.beside();
+    moved(&first, &second);
+    std::os::unix::fs::symlink(second.dir.path(), first.dir.path()).unwrap();
+    assert_eq!(id_of(&second).unwrap(), "mine");
+    fs::remove_file(first.dir.path()).unwrap();
+}
+
+#[test]
+fn a_folder_from_another_computer_takes_no_factory_that_was_at_its_place_here() {
+    let (mut first, mut other) = (signed_in(), signed_in());
+    let theirs = json!({"token":TOKEN,"factory_id":"theirs"});
+    let file = other.home.path().join("spool/cloud.json");
+    fs::write(file, theirs.to_string()).unwrap();
+    // Both computers have a project in the same place. This one is gone.
+    std::mem::swap(&mut first.home, &mut other.home);
+    assert_eq!(id_of(&first).unwrap(), "theirs");
+    let _ = fs::remove_dir_all(first.dir.path().join(".spool"));
+    std::mem::swap(&mut first.home, &mut other.home);
+    assert_eq!(id_of(&first).unwrap(), "mine");
+    moved(&first, &other);
+    assert_eq!(id_of(&other), None);
+}
+
+#[test]
+fn a_folder_that_moves_still_shares_its_queue() {
+    let first = Factory::new();
+    let (url, asked) = answers(vec![
+        holds("laptop", 99),
+        holds("laptop", 99),
+        holds("laptop", 99),
+    ]);
+    let mut share = first.command(&url, &["standby", &url]);
+    let shared = share.env("SPOOL_LEASE_TOKEN", "made-up").output().unwrap();
+    assert!(shared.status.success());
+    let asks = |factory: &Factory| {
+        let out = factory.any(&url, &["lease", "status"]).output().unwrap();
+        assert!(out.status.success());
+        asked.lock().unwrap().last().unwrap().clone()
+    };
+    let name = asks(&first);
+    assert!(name.starts_with("POST /lease/"), "{name}");
+    let second = first.beside();
+    moved(&first, &second);
+    // Without it both computers would do the same jobs.
+    assert_eq!(asks(&second), name);
+    assert_eq!(asked.lock().unwrap().len(), 3);
+}
+
 /// What this computer keeps about the cloud.
 fn kept(factory: &Factory) -> Value {
     let file = factory.home.path().join("spool/cloud.json");

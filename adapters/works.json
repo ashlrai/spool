@@ -24,6 +24,12 @@
     {"name": "Slack channels", "mark": "slack", "how": "Review a post. Fetch replies separately.", "page": "docs/bus.md#write-to-a-slack-channel"},
     {"name": "iMessage", "mark": "apple", "how": "A Mac shortcut sends reviewed text one way.", "page": "docs/bus.md#send-through-imessage"}
   ],
+  "requests": [
+    {"name": "GitHub", "mark": "github", "how": "Mentions and pull requests.", "page": "docs/requests.md#github"},
+    {"name": "Linear", "mark": "linear", "how": "Open issues with your label.", "page": "docs/requests.md#linear-and-jira"},
+    {"name": "Jira", "mark": "jira", "how": "Open issues with your label.", "page": "docs/requests.md#linear-and-jira"},
+    {"name": "Slack", "mark": "slack", "how": "Mentions in a chosen channel.", "page": "docs/requests.md#slack"}
+  ],
   "places": [
     {"name": "Claude Cloud", "mark": "claude-code", "how": "Trigger a Claude Code task. Check subscription limits.", "page": "docs/hosted.md#claude"},
     {"name": "Codex Cloud", "mark": "codex", "how": "Run in a published environment. Credits may apply.", "page": "docs/hosted.md#codex"},

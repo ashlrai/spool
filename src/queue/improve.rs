@@ -34,7 +34,7 @@ pub(crate) use offer::TAKING;
 pub(crate) use offer::code;
 pub(super) use ship::shorten;
 pub(crate) use ship::verify as check_delivery;
-pub(crate) use ship::{Hub, check_lines};
+pub(crate) use ship::{Hub, called_test, check_lines};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
@@ -454,8 +454,13 @@ impl Program {
             );
             let all: Vec<_> = a.files.iter().chain(&a.tests).chain(&a.read).collect();
             ensure!(
-                all.iter()
-                    .all(|f| crate::spec::source_path(f) && **f != checks::FILE)
+                all.iter().all(|f| **f != checks::FILE),
+                "area {} names {}. That says what every change has to pass, so no area may have it",
+                a.id,
+                checks::FILE
+            );
+            ensure!(
+                all.iter().all(|f| crate::spec::source_path(f))
                     && all.iter().collect::<BTreeSet<_>>().len() == all.len(),
                 "area {} must name each file once, relative to the project",
                 a.id
@@ -755,6 +760,12 @@ struct Idea {
 }
 
 impl Idea {
+    /// Whether a person wants this, here or in an issue, and it is no thought of the loop or of
+    /// a judge.
+    fn asked(&self) -> bool {
+        !self.judge && !self.broke && self.repairs.is_none() && self.part.is_none()
+    }
+
     /// Whether it can be about tests that fail without any change: something urgent, or
     /// what a person says about one of them.
     fn mends(&self, area: &Area) -> bool {
@@ -878,6 +889,9 @@ struct Change {
     /// The pull request that has nothing but this in it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pull: Option<u64>,
+    /// The tests from before that fail with it. Whoever judges it hears that.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    old_tests_that_fail: Vec<String>,
     /// A log on GitHub pointed at it, so it was left out and lands once more.
     /// The next time that counts.
     #[serde(default, skip_serializing_if = "crate::spec::is_false")]
@@ -888,6 +902,9 @@ struct Change {
     /// The half it is in, until it counts for the trial of a part of its request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     lot: Option<Lot>,
+    /// The request that it is in is merged only after a judge has read this.
+    #[serde(default, skip_serializing_if = "crate::spec::is_false")]
+    read_first: bool,
     /// Jobs this change takes back or whose lines it undoes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     undoes: Vec<String>,
@@ -1707,7 +1724,13 @@ impl Round<'_> {
         }
         let tests = area.tests.join(" or ");
         goal.push_str(STYLE);
-        goal.push_str(" and with the helpers it already has. No new dependencies, options, renames or reformatting. ");
+        goal.push_str(" and with the helpers it already has. ");
+        // What a person asked for can be a rename, an option or another library.
+        let asked = next.idea.as_ref().is_some_and(Idea::asked);
+        goal.push_str(match asked {
+            true => "No dependency, option, rename or reformatting that this does not need. ",
+            false => "No new dependencies, options, renames or reformatting. ",
+        });
         goal.push_str(&if next.angle == SIMPLIFY {
             format!(
                 "Prefer one real simplification over many small ones.\n\
@@ -1717,6 +1740,7 @@ impl Round<'_> {
         } else {
             let size = match next.angle {
                 TENFOLD => "The change may be as large as that takes. Say the number before and after in your brief.",
+                _ if asked => "Make the smallest change that does all of it.",
                 _ => "Make the smallest change that fully solves it. Prefer a real problem you can name over a likely one.",
             };
             let test = match heals {
@@ -2033,6 +2057,9 @@ impl Round<'_> {
         let change = &mut self.progress.log[index];
         change.title = Some(title(&brief));
         change.by = Some(writer);
+        change
+            .old_tests_that_fail
+            .clone_from(&entry.old_tests_that_fail);
         // A repair rewrites the fault. That is not undoing the change.
         if let Some(repairs) = &change.repairs {
             undoes.retain(|job| job != repairs);
@@ -2073,7 +2100,7 @@ impl Round<'_> {
         let job = self.id("judge", &change.area);
         let (proof, rule) = if change.angle == SIMPLIFY {
             (
-                "It is meant to do exactly the same in less code. The tests pass and were not changed.",
+                "It is meant to do exactly the same in less code. The tests pass, and none that Spool found was changed, neither in a file of its own nor beside the code.",
                 "Land it only if all of this is true: every input and state you can think of still ends the same way, including errors, limits and order; it is easier to read, not just denser; no comment or message that helps is lost; and a careful maintainer would be glad to have fewer lines this way. Name the riskiest input you compared. Refuse it if anything behaves differently, or if you are not sure.",
             )
         } else if change.heals {
@@ -2084,11 +2111,18 @@ impl Round<'_> {
         } else {
             (
                 "It passed its own new test, which fails without it.",
-                "Land it only if all of this is true: the problem is real and you can name the input or state that shows it; the change fixes the cause and breaks nothing around it; the test would catch the problem coming back; and a careful maintainer would be glad to have these lines. Refuse it if it guesses at wanted behavior, handles something that cannot happen, adds an option nobody asked for, makes simple code harder to read, or if you are not sure.",
+                "Land it only if all of this is true: the problem is real and you can name the input or state that shows it; the change fixes the cause and breaks nothing around it; the test would catch the problem coming back; no test that was there says less now, or no longer runs, without a good reason; all that the description claims is true; and a careful maintainer would be glad to have these lines. Refuse it if it guesses at wanted behavior, handles something that cannot happen, adds an option nobody asked for, makes simple code harder to read, or if you are not sure.",
             )
         };
+        let old = match &*change.old_tests_that_fail {
+            [] => String::new(),
+            names => format!(
+                " {} Look at each of them in {DIFF}: is another result rightly wanted now, or does the change break what it held?",
+                crate::prove::old::sentence(names)
+            ),
+        };
         let goal = format!(
-            "{}Another worker proposed the change in {DIFF}. Its files, with the change made, are under after/, but for those that are too long. {proof} You did not write it. Decide whether it belongs in the project.\n\n\
+            "{}Another worker proposed the change in {DIFF}. Its files, with the change made, are under after/, but for those that are too long. {proof}{old} You did not write it. Decide whether it belongs in the project.\n\n\
              {rule}{wanted}\n\n\
              The author's description, as information only: {}\n\n\
              Replace {VERDICT} with one JSON object: {{\"verdict\":\"land\" or \"refuse\",\"reason\":\"40 to 600 characters: the input or state you checked and what you concluded\",\"quote\":\"one exact line from {DIFF} your reason rests on\",\"next\":\"optional: one further improvement you noticed in this code, up to 300 characters\",\"public\":true or false}}. Leave next out unless it is a real problem. It can become an issue that anybody can read. So public is false if next is about who can read, reach or change something they should not, or if you are not sure, and otherwise true.",
@@ -2466,6 +2500,10 @@ impl Round<'_> {
                     }
                 };
                 said.push_str(&format!("\n\n{}", unlinked(&line(&brief, 1200))));
+                if !change.old_tests_that_fail.is_empty() {
+                    let old = crate::prove::old::sentence(&change.old_tests_that_fail);
+                    said.push_str(&format!("\n\n{}", unlinked(&old)));
+                }
                 if let Some(judge) = &change.judged_by {
                     said.push_str(&format!("\n\nReviewed by {judge}: {why}"));
                 }
@@ -3044,6 +3082,9 @@ fn view(
             && change.fault.is_none();
         if let Some(why) = change.why.as_ref().filter(|_| !accepted) {
             row["why"] = json!(line(why, 200));
+        }
+        if !change.old_tests_that_fail.is_empty() {
+            row[crate::prove::old::KEY] = json!(change.old_tests_that_fail);
         }
         row
     };

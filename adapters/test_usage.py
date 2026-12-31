@@ -236,6 +236,8 @@ if asked:
             dict(valid, model="--config=" + PRIVATE),
             dict(valid, defaultReasoningEffort="medium\n" + PRIVATE),
             dict(valid, supportedReasoningEfforts=[{"reasoningEffort": "--flag"}]),
+            dict(valid, model="gpt-6.2-sol", isDefault=False,
+                 defaultServiceTier=False),
         ):
             self.fake_cli("codex", answer % (report, {"id": 3, "result": {"data": [valid, bad]}}))
             self.env["SPOOL_MODELS"] = "1"

@@ -1,0 +1,95 @@
+# Private Spool Cloud preview
+
+This is a source-only request handler for one invited GitHub account. It has no listener,
+deployment entry point, public alias, database driver configuration or default transport.
+The public site does not import it. Keep deployment on hold until the ingress and restricted
+store described below have independent evidence.
+
+The only page is `GET /account`. It shows the GitHub login, the local end time and a
+button to sign out of this browser. It loads no external assets. Only these five API paths
+reach `site/lib/staging.mjs`.
+
+| Method | Path | Result |
+| --- | --- | --- |
+| GET | `/api/auth/github` | Begin GitHub sign-in for this origin |
+| GET | `/api/auth/callback` | Return to the account page |
+| GET | `/api/auth/session` | Login and invitation expiry |
+| GET | `/api/account` | The same fields plus a CSRF value |
+| POST | `/api/auth/signout` | End this session with the exact origin and a JSON body containing only `csrf` |
+
+There is no static directory, device login, general bearer access, catalog, checkout,
+repository link or hosted worker route. The public account page is never served here.
+
+## What a separate adapter must supply
+
+`stagingServer({ env, verifyIngress, store, fetcher, now })` returns an async function from
+a Web Request to a Web Response. Only the millisecond clock `now` is optional. The handler
+returns 503 when required configuration is unavailable. It never reads the process environment
+to fill gaps. Every response is private and uncached.
+
+Pass exactly these eight string settings as own data properties. Use only dedicated preview values.
+
+| Setting | Required value |
+| --- | --- |
+| `VERCEL_ENV` | `preview` |
+| `SPOOL_STAGING_PROJECT_ID` | The reviewed staging project identifier |
+| `SPOOL_STAGING_ORIGIN` | One canonical HTTPS deployment origin without a port, path or trailing slash |
+| `SPOOL_STAGING_GITHUB_ID` | One positive decimal GitHub ID, without leading zeroes, safe as a JavaScript integer |
+| `SPOOL_STAGING_UNTIL` | An exclusive future Unix second, at most ten decimal digits |
+| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | A separate GitHub application with only the exact preview callback |
+| `SESSION_SECRET` | An independent secret of at least 32 characters without whitespace or controls |
+
+The object must reflect withdrawal during requests. Removing the invitation or changing settings
+invalidates requests in flight. Keep all other credentials outside the process.
+
+### Trusted ingress
+
+`verifyIngress(request)` must independently establish that protected access was granted for this
+specific request. The result must contain the original `request` object, `protected: true`,
+`environment: 'preview'`, the pinned `projectId`, the canonical `deploymentOrigin`, and the
+original HTTPS `origin`, `method`, raw `target` including the query, and one verified `clientIp`.
+Both origins must equal the configured deployment origin. Reject aliases, unprotected access,
+direct paths around the ingress, rewrites and ambiguous authority or address information.
+Never infer protection or the client address from request headers. The handler discards
+incoming forwarding headers and passes only the verified IP and Spool browser cookies onward.
+
+The verifier must be backed by the platform's trusted request context. No such adapter is
+included. A matching hostname, an environment flag or the synthetic test verifier cannot
+establish protection. Keep the handler disconnected if any part of this evidence is missing.
+
+Only the callback can invoke the injected `fetcher`. It must honor the abort signal, refuse
+redirects, send no ambient credentials and limit access to the token exchange and profile read.
+Exclude query values, cookies, bodies, provider responses and identity details from logs.
+
+### Restricted browser store
+
+Supply a plain object of bound functions with exactly the operations below. The store must
+already be isolated to this project, origin, invitation and expiry. Use fresh state for a new
+invitation. The store owner must independently verify its role and storage isolation.
+
+- `ready({ projectId, origin, githubId, until })` must affirm that exact scope with boolean
+  `true` through a read-only check. It runs once per accepted request.
+- `hitLimit` atomically increments a bucket and returns a positive integer.
+- `saveOauth` and `takeOauth` store a short-lived state and consume it once, atomically.
+- `userByGithub`, `userById` and `upsertUser` operate on the invited identity only.
+- `createSession`, `sessionByHash` and `deleteSession` operate on browser session hashes only.
+  Return numeric Unix seconds for `expires_at` and a decimal string for `github_id`.
+
+The method shapes follow the browser operations in `site/lib/store.mjs`. Do not pass
+its general store. Its readiness path can create or alter tables. The runtime role must
+have no schema ownership, migration rights, raw administration, billing, device, grant,
+factory, meter or lease access. The staging facade supplies empty plan and factory inputs
+locally and filters the response. A method list alone cannot prove underlying permissions.
+
+## Local checks
+
+Run with Node 22.13 or newer and the repository's existing desktop Playwright installation.
+
+```sh
+node --test staging/server.test.mjs staging/browser.test.mjs
+```
+
+The server tests bind an ephemeral loopback socket for HTTP framing. The offline browser
+uses a reserved synthetic origin. The fixture simulates the authorization return and both
+provider responses in memory. Only the HTTP test sends actual 303 responses over a socket.
+Never serve the fixture, test files, repository root or public site as a preview directory.

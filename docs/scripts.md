@@ -116,6 +116,7 @@ request the program stops and says so.
 
 | You want to | Command |
 | --- | --- |
+| Do [a big task as jobs that depend on each other](advance.md#a-big-task-as-jobs-that-depend-on-each-other), several at once | `python3 $A/plan_graph.py plan.json --limits limits.json --id big --out runs --step --submit` |
 | Get a working copy with the project's own setup | `spool queue add mission.json --id try --workspace ../try` |
 | See what a pack of missions from somebody else would run and write | `spool init factory --pack ../pack` |
 | Know whether one change over several repositories can land, and in which order | `spool queue add --group change.json` |
