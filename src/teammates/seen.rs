@@ -36,7 +36,7 @@ pub(super) struct Seen {
     pub checked_at: Option<u64>,
     #[serde(default)]
     pub failed: Option<String>,
-    /// Whether macOS did not let Spool read its answers.
+    /// Whether Spool could not read its answers in Messages, for whatever reason.
     #[serde(default, skip_serializing_if = "crate::spec::is_false")]
     pub closed: bool,
 }

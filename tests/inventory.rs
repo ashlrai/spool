@@ -1889,6 +1889,34 @@ fn a_failed_account_reader_keeps_its_last_answer() {
 
 #[cfg(unix)]
 #[test]
+fn a_grok_that_is_slow_or_says_nothing_readable_is_told_as_that() {
+    let p = Pool::new();
+    let known = providers(p.now);
+    write(&p.cache("providers", "local"), known.to_string());
+    let read = |said: &Value| {
+        p.stub("python3", said);
+        let mut report = p.ok(&["providers", "--refresh", "--cloud"]);
+        report["machines"]["local"].take()
+    };
+    for (cli, usage) in [
+        ("timeout", "timeout"),
+        ("ok", "timeout"),
+        ("ok", "invalid_response"),
+        ("ok", "missing_home"),
+    ] {
+        let mut grok = known["grok"].clone();
+        (grok["cli"], grok["usage"]) = (json!(cli), json!(usage));
+        assert_eq!(read(&grok)["grok"], grok);
+    }
+    for state in ["timeout", "invalid_response", "offline"] {
+        let cloud = json!({"version":1,"observed_at":p.now,"cloud_key":true,"state":state,
+            "models":[],"billing":"unknown"});
+        assert_eq!(read(&cloud)["cloud"], cloud);
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn a_cloud_list_outside_the_reading_window_keeps_the_saved_models() {
     let p = Pool::new();
     let mut known = providers(p.now);
@@ -2091,6 +2119,50 @@ fn new_capability_readings_are_reported_when_they_cannot_be_saved() {
             .contains(&json!("Capability cache could not be saved"))
     );
     assert!(path.is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_tool_that_is_slow_once_stays_on_the_map_with_the_time_it_was_read() {
+    let p = Pool::new();
+    let refresh = ["topology", "--host", PEER, "--refresh"];
+    write(
+        &p.cache("cloud-inventory", PEER),
+        client_caps(p.now - 100).to_string(),
+    );
+    let mut busy = client_caps(p.now);
+    let mut unread = busy["providers"]["devin"].clone();
+    unread["state"] = json!("failed");
+    busy["providers"]["claude"] = unread.clone();
+    busy["providers"]["devin"] = unread.clone();
+    unread["state"] = json!("unrecognized");
+    busy["providers"]["codex"] = unread;
+    p.stub("ssh", &busy);
+    let has = |n: &Value, words: &str| {
+        let all = n["evidence"].as_array().unwrap();
+        all.iter().any(|e| e.as_str().unwrap().contains(words))
+    };
+    // Also when it fails once more, and from what is kept.
+    for args in [&refresh[..], &refresh[..], &refresh[..3]] {
+        let map = p.ok(args);
+        let tool = |name: &str| node(&map, &format!("tool:{PEER}:{name}"));
+        let claude = tool("claude");
+        assert_eq!(claude["state"], "detected", "{claude}");
+        assert_eq!(claude["observed_at"], p.now - 100);
+        assert!(has(claude, "CLI 2.2.0") && has(claude, "Last look at its features failed"));
+        // One that nobody knew before, and one that is another program now.
+        assert_eq!(tool("devin")["state"], "unverified");
+        assert!(has(tool("devin"), "Last look at its features failed"));
+        assert_eq!(tool("codex")["state"], "unverified");
+        assert!(has(tool("codex"), "are not known here"));
+        assert!(!has(tool("codex"), "CLI"));
+        assert!(tool("grok").is_null(), "it is not there");
+    }
+    p.stub("ssh", &client_caps(p.now));
+    let map = p.ok(&refresh);
+    let claude = node(&map, &format!("tool:{PEER}:claude"));
+    assert_eq!(claude["observed_at"], p.now);
+    assert!(!has(claude, "Last look"));
 }
 
 #[cfg(unix)]

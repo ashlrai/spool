@@ -19,6 +19,7 @@ mod folder;
 mod keeper;
 mod kept;
 mod models;
+mod space;
 pub(crate) use folder::{Folder, reopen, wipe};
 pub(crate) use keeper::{Keeper, trial};
 pub(crate) use models::Shelves;
@@ -69,10 +70,30 @@ impl Cleaning {
     }
 }
 
+/// What lies on a disk that jobs need. Often all of it is on one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum What {
+    Home,
+    Factory,
+    Temp,
+}
+
+impl What {
+    /// What a person knows it by, if it is not the one of the home folder.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Home => "disk",
+            Self::Factory => "disk with the folder of this factory",
+            Self::Temp => "disk for temporary files",
+        }
+    }
+}
+
 /// One reading of a disk. A program can really have `available`: a Mac gives
 /// back what deleted files still take in its snapshots, but not in an instant.
 #[derive(Clone, Copy)]
 pub(crate) struct Disk {
+    pub(crate) what: What,
     pub(crate) total: u64,
     pub(crate) free: u64,
     pub(crate) available: u64,
@@ -84,8 +105,41 @@ impl Disk {
         compute::reading(pool, state, host)?.disk()
     }
 
+    /// The disks of this factory and of the temp folder. They can be the one of the home folder.
+    fn others(state: &Path) -> impl Iterator<Item = Self> {
+        [
+            (What::Factory, state.to_owned()),
+            (What::Temp, folder::base()),
+        ]
+        .into_iter()
+        .filter_map(|(what, folder)| Self::under(what, &folder))
+    }
+
+    /// The disk under this folder of this computer.
+    fn under(what: What, folder: &Path) -> Option<Self> {
+        let (total, free) =
+            space::space(folder).filter(|(total, free)| *total > 0 && free <= total)?;
+        Some(Self {
+            what,
+            total,
+            free,
+            available: free,
+            pressure: Pressure::Unknown,
+        })
+    }
+
+    /// Most of what jobs write goes to the home folder. The other two hold little, and a
+    /// folder in memory can be small and work well when hardly anything is left in it. So
+    /// they count as full much later.
+    fn least(&self) -> u64 {
+        (self.total / 100).min(match self.what {
+            What::Home => 2 * GIB,
+            What::Factory | What::Temp => GIB / 2,
+        })
+    }
+
     fn full(&self) -> bool {
-        self.pressure == Pressure::Critical || self.free < (self.total / 100).min(2 * GIB)
+        self.pressure == Pressure::Critical || self.free < self.least()
     }
 
     /// Room for new jobs again after it was full.
@@ -97,10 +151,12 @@ impl Disk {
     /// What is short, and how much of it lets jobs start again.
     fn short(&self) -> (u64, u64) {
         let enough = (self.total / 10).min(10 * GIB);
-        if self.available < enough {
+        if self.what != What::Home {
+            (self.free, 2 * self.least())
+        } else if self.available < enough {
             (self.available, enough)
         } else {
-            (self.free, (self.total / 100).min(2 * GIB))
+            (self.free, self.least())
         }
     }
 
@@ -352,6 +408,12 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
             "leftovers":pool.storage.get(&host).is_some_and(|c| c.leftovers),
             "look":look,
         });
+        if host == LOCAL {
+            let home = &out["disk"]["total_bytes"];
+            let own = Disk::others(state).filter(|disk| *home != disk.total);
+            let row = |disk: Disk| json!({"what":disk.what.name(),"total_bytes":disk.total,"available_bytes":disk.free});
+            out["others"] = own.map(row).collect();
+        }
         let mut words = String::new();
         if let Some(look) = &look {
             out["grew"] = json!(look.grew());
@@ -446,6 +508,12 @@ fn page(host: &str, row: &Value, look: Option<&Look>, free: bool) -> Result<Stri
             }
         }
         _ => text += "\n  Its disk could not be read",
+    }
+    for other in row["others"].as_array().into_iter().flatten() {
+        let bytes = |key: &str| size(other[key].as_u64().unwrap_or(0));
+        let (left, total) = (bytes("available_bytes"), bytes("total_bytes"));
+        let what = other["what"].as_str().unwrap_or_default();
+        write!(text, "\n  {left} of {total} available on the {what}")?;
     }
     let ahead = &row["forecast"];
     if let (Some(hourly), Some(at)) = (ahead["bytes_per_hour"].as_i64(), ahead["full_at"].as_u64())
@@ -657,6 +725,7 @@ mod tests {
         let need = |available: u64, free: u64, pressure| {
             let (total, free, available) = (1000 * GIB, free * GIB, available * GIB);
             let disk = Disk {
+                what: What::Home,
                 total,
                 free,
                 available,

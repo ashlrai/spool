@@ -1074,6 +1074,43 @@ fn jobs_wait_while_room_is_made_and_start_when_it_is_there() {
 }
 
 #[test]
+fn a_disk_that_fills_up_during_a_sweep_holds_jobs_at_once() {
+    let place = Place::new();
+    place.stand_ins();
+    place.disk("local", 500, 0);
+    place.disk("studio", 500, 0);
+    place.write("wait", "");
+    let mut shift = place.shift(&["--for-seconds", "120"]);
+    let mut shift = shift.env("SPOOL_TEST_DISK_LOOK", "200").spawn().unwrap();
+    let sweeps = || {
+        let all = place.sweeps();
+        all.iter().filter(|line| line.starts_with("local ")).count()
+    };
+    until("sweep", || sweeps() == 1);
+    place.disk("local", 1, 0);
+    let file = place.path("pool/.spool/queue/storage.json");
+    until("hold", || {
+        fs::read_to_string(&file).is_ok_and(|text| text.contains("The disk of this computer"))
+    });
+    place.add("mine", "here");
+    until("block", || place.job("mine").1 == "disk_full");
+    assert!(!place.path("called").exists());
+    // One sweep at a time. The next one knows how much is missing.
+    assert_eq!(sweeps(), 1);
+    fs::remove_file(place.path("wait")).unwrap();
+    until("job", || place.job("mine").0 == "verified");
+
+    // No sweep keeps a shift from its end.
+    place.write("wait", "");
+    let count = sweeps();
+    place.disk("local", 1, 0);
+    until("another sweep", || sweeps() > count);
+    place.json("pool", &["queue", "stop"]);
+    assert!(shift.wait().unwrap().success());
+    fs::remove_file(place.path("wait")).unwrap();
+}
+
+#[test]
 fn only_a_disk_that_was_short_of_room_is_read_again_after_a_sweep() {
     let place = Place::new();
     place.stand_ins();
