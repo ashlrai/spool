@@ -844,6 +844,21 @@ class SourceTests(unittest.TestCase):
         self.files["tests/desktop_bundle.py"] = b"parser.add_argument('--release')"
         self.source.write_bytes(Builder.pack(self.files, TAG, SHA))
 
+    @unittest.skipUnless(os.name == "posix" and shutil.rmtree.avoids_symlink_attacks
+                         and sys.version_info >= (3, 11), "macOS source build")
+    def test_a_missing_build_script_is_reported_as_a_failed_build(self):
+        self.prepare_targets()
+        for script in ("tests/desktop_bundle.py", "desktop/scripts/engine.mjs"):
+            def remove(root, home, fresh, env, script=script):
+                (root / script).unlink()
+
+            with self.subTest(script=script), patch.object(source.sys, "platform", "darwin"), \
+                    patch.object(Builder, "preflight", side_effect=remove), patch.object(Builder, "run") as run:
+                with self.assertRaisesRegex(Stop, "source_build_failed"):
+                    Builder.build(self.root, self.source, {"sha": SHA, "tag": TAG}, self.output)
+                run.assert_not_called()
+        self.assertFalse(self.output.exists())
+
     @unittest.skipUnless(os.name == "posix" and sys.version_info >= (3, 11), "macOS source build")
     def test_the_checker_options_are_read_once_per_build(self):
         self.prepare_targets()
