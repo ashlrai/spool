@@ -1130,7 +1130,7 @@ class PersonTests(unittest.TestCase):
 
 class LookTests(unittest.TestCase):
     def test_a_checksum_is_made_from_pieces_not_a_copy_of_the_whole_file(self):
-        data = bytes(11 * 2**16 + 1)
+        data = bytes(11 * 2**20 + 1)
         with tempfile.TemporaryDirectory() as room:
             path = Path(room) / "spool"
             path.write_bytes(data)
@@ -1161,8 +1161,9 @@ class LookTests(unittest.TestCase):
                 exec(newcomer.LOOK, {})
             told = json.loads(out.getvalue())
         self.assertEqual(told[2], hashlib.sha256(data).hexdigest())
-        self.assertGreater(len(data), 10 * 2**16)
-        self.assertEqual([size for size in sizes if not 0 < size <= 2**16], [])
+        self.assertGreater(len(data), 10 * 2**20)
+        self.assertEqual([size for size in sizes if not 0 < size <= 2**20], [])
+        self.assertLessEqual(len(sizes), 13)
 
 
 class WorkflowTests(unittest.TestCase):

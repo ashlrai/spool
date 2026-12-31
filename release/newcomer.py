@@ -69,7 +69,7 @@ path = os.path.expandvars(os.path.expanduser(sys.argv[1]))
 if os.path.isfile(path):
     digest = hashlib.sha256()
     with open(path, "rb") as file:
-        for piece in iter(lambda: file.read(2**16), b""):
+        for piece in iter(lambda: file.read(2**20), b""):
             digest.update(piece)
     info = os.stat(path)
     print(json.dumps([path, info.st_mtime_ns, digest.hexdigest(), info.st_mode]))
