@@ -862,9 +862,10 @@ class ChatTests(unittest.TestCase):
         lines = b'{"service": "fake"}\n' \
                 b'{"chat": "1", "te\n{"chat": "1", "text": "hi"}\n{"chat": "1", "text": "by\xc3'
         with patch.dict(chat.SERVICES, fake=lambda _setup: link), \
-             patch.object(chat.sys, "stdin", io.TextIOWrapper(io.BytesIO(lines), "utf-8")), \
+             patch.object(chat.sys, "stdin", io.TextIOWrapper(io.BytesIO(lines), "utf-8", "replace")), \
              patch.object(chat.os, "_exit", lambda _code: left.set()), \
              patch.object(chat, "say"):
+            # `launch` in src/remote/chat.rs opens the input this way.
             chat.main()
             self.assertTrue(left.wait(5))
         self.assertEqual(link.sent, ["hi"])
@@ -991,9 +992,6 @@ class ChatTests(unittest.TestCase):
         left = chat.threading.Event()
 
         class Engine:
-            def reconfigure(self, **_):
-                pass
-
             def readline(self):
                 return '{"service": "fake"}\n'
 
@@ -1085,9 +1083,6 @@ class ChatTests(unittest.TestCase):
                 sent.set()
 
         class Engine:
-            def reconfigure(self, **_):
-                pass
-
             def readline(self):
                 return '{"service": "fake"}\n'
 

@@ -31,6 +31,8 @@ struct See<'a> {
     at: u64,
     jobs: Vec<&'a Value>,
     loops: Vec<Value>,
+    /// The plans that do not go on by themselves.
+    plans: BTreeMap<String, Value>,
     /// The missions of the jobs that wait for an agent.
     stuck: OnceCell<Vec<(&'a Value, Mission)>>,
 }
@@ -45,10 +47,12 @@ pub(super) fn all(pool: &Pool, state: &Path, book: &Book, data: &Value) -> Vec<E
         at: data["as_of"].as_u64().unwrap_or(0),
         jobs: jobs.into_iter().flatten().collect(),
         loops: improve::loops(state),
+        plans: queue::stopped_plans(state),
         stuck: OnceCell::new(),
     };
     [
         See::ended,
+        See::plans,
         See::questions,
         See::requests,
         See::passing,
@@ -236,6 +240,8 @@ impl<'a> See<'a> {
                 ("failed" | "verified", _) if self.over(row) => continue,
                 // The whole job says what came of it.
                 ("failed" | "verified", _) if whole.is_some() => continue,
+                // Its plan stands still for it, and says so.
+                ("failed", _) if self.stopped(row) => continue,
                 ("failed", _) => {
                     let text = self.again(row, "");
                     let again = Answer {
@@ -261,6 +267,89 @@ impl<'a> See<'a> {
                 },
                 _ => continue,
             });
+        }
+        out
+    }
+
+    /// Whether a plan waits for this job, which failed.
+    fn stopped(&self, row: &Value) -> bool {
+        let plan = self.plans.get(said(row, "plan"));
+        plan.is_some_and(|plan| plan["status"] == "stopped" && plan["job"] == row["id"])
+    }
+
+    /// Plans that do not go on by themselves. Failed jobs can be let go one by one, but behind
+    /// such a step waits all that was meant to come after it.
+    fn plans(&self) -> Vec<Entry> {
+        let mut out = vec![];
+        for (id, plan) in &self.plans {
+            let (job, passed) = (said(plan, "job"), plan["passed"].as_u64().unwrap_or(0));
+            let entry = |case, key: &str, ask: &str, why: &str, answers| Entry {
+                case,
+                answers,
+                ..Entry::new("plan", &format!("{id}-{key}"), ask, why)
+            };
+            let look = || Answer::open("See how far it is", "queue", &["queue", "status"]);
+            match said(plan, "status") {
+                "stopped" => {
+                    let Some(row) = self.jobs.iter().find(|row| row["id"] == job) else {
+                        continue;
+                    };
+                    if said(row, "status") != "failed" || self.over(row) {
+                        continue;
+                    }
+                    let text = self.again(row, "");
+                    let again = Answer {
+                        run: text.run.clone(),
+                        says: Some(AGAIN.into()),
+                        ..Answer::new("again", "", &[])
+                    };
+                    let run = format!("q-{job}");
+                    let see = Answer::open("", "job", &["trace", &run]);
+                    let ask = format!("A step of the plan {id} failed. Try it again?");
+                    let why = format!(
+                        "{passed} of its {} checks pass. Nothing that comes after {job} begins \
+                         before that has passed.",
+                        plan["checks"]
+                    );
+                    out.push(Entry {
+                        job: Some(job.into()),
+                        since: row["updated_at"].as_u64(),
+                        text: Some(text),
+                        ..entry("plan", job, &ask, &why, vec![again, Answer::go(""), see])
+                    });
+                }
+                "invalid" if plan["changed"].is_array() => {
+                    let names = plan["changed"].as_array().into_iter().flatten();
+                    let names: Vec<_> = names.filter_map(Value::as_str).collect();
+                    let what = match &names[..] {
+                        [] => "a file".to_owned(),
+                        names => names.join(", "),
+                    };
+                    let ask = format!("Put {what} back as it was for the plan {id}.");
+                    let why = "That changed since the plan began, and no agent works for a plan \
+                               with other files than you gave it. It goes on by itself after that.";
+                    let drop = Answer::new("cancel", "", &["queue", "cancel-plan", id]);
+                    let key = &digest(names.join("\n").as_bytes())[..12];
+                    out.push(entry("plan.files", key, &ask, why, vec![look(), drop]));
+                }
+                status => {
+                    let why = match status {
+                        "budget_exhausted" => {
+                            "What is left of its budget does not pay for the next step."
+                        }
+                        "no_matching_action" => {
+                            "No agent that is switched on may do its next step."
+                        }
+                        _ => {
+                            "A file or a check of it changed, or a result does not fit what was \
+                             there before."
+                        }
+                    };
+                    let ask = format!("Look at why the plan {id} ended early.");
+                    let answers = vec![look(), Answer::go("")];
+                    out.push(entry("plan.over", status, &ask, why, answers));
+                }
+            }
         }
         out
     }
@@ -1529,7 +1618,7 @@ impl<'a> See<'a> {
                     )
                 });
             }
-            // The branch that requests go to. An agent tries to repair that once.
+            // The branch that requests go to, once no agent tries to repair that any more.
             let theirs = &d["theirs"];
             let over = theirs["repair"]["done"] == true && theirs["repair"]["why"].is_string();
             if let Some(since) = theirs["since"].as_u64().filter(|_| over) {

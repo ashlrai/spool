@@ -300,6 +300,7 @@ fn called(kind: &str) -> (&'static str, &'static str) {
     match kind {
         "held" => ("a job that broke off", "jobs that broke off"),
         "failed" => ("a failed job", "failed jobs"),
+        "plan" => ("a plan that stopped", "plans that stopped"),
         "review" => ("a change to look at", "changes to look at"),
         "question" => ("a question", "questions"),
         "message" => ("a message", "messages"),

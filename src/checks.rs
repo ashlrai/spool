@@ -6,7 +6,7 @@
 //! worktree and branch shares that memory.
 use crate::{
     cores,
-    spec::{Map, command_ok, hash, read, source_path},
+    spec::{self, Map, command_ok, hash, read, source_path},
     storage::{Folder, reopen, wipe},
     store::{cache, held, lock, lock_file, now, save, wait},
     transport,
@@ -630,7 +630,9 @@ impl Source<'_> {
             let at = at.to_str().context("expected a UTF-8 path")?;
             set.push(format!("core.excludesFile={at}"));
         }
-        let set: Vec<_> = set.iter().flat_map(|one| ["-c", one]).collect();
+        let inner = transport::guard_inner(&self.repo, &index)?;
+        let set = set.iter().flat_map(|one| ["-c", one]);
+        let set: Vec<_> = set.chain(inner.iter().map(String::as_str)).collect();
         let git = |args: &[&str]| self.git_on(&index, &set, args, &[], 1 << 20);
         // What a build or an editor writes for a moment can be gone before Git reads it.
         let look = || git(&["add", "--all", "--", ":/"]);
@@ -807,6 +809,15 @@ impl Source<'_> {
         Ok(all)
     }
 
+    /// What `checks.json` says in a commit or as it was looked at.
+    fn plan(&self, id: &str) -> Result<Vec<u8>> {
+        let text = self.git(&["cat-file", "blob", id], &[], spec::MAX);
+        text.map_err(|error| match error.to_string().as_str() {
+            "command output exceeds limit" => anyhow::anyhow!(TOO_LONG),
+            _ => error,
+        })
+    }
+
     /// Contents on their way to another computer, as Git sends them.
     fn pack(&self, ids: &[String]) -> Result<Vec<u8>> {
         if ids.is_empty() {
@@ -850,7 +861,7 @@ impl Source<'_> {
 
     /// Make a folder hold exactly these files. Files already right are left
     /// alone, so a build tool sees only what really changed.
-    fn lay(&self, dir: &Path, was: &Files, files: &Files) -> Result<()> {
+    pub(crate) fn lay(&self, dir: &Path, was: &Files, files: &Files) -> Result<()> {
         for path in was.keys().filter(|p| !files.contains_key(*p)) {
             let _ = fs::remove_file(dir.join(path));
             // A file can have the name of its folder now.
@@ -2603,8 +2614,8 @@ pub(crate) fn run_all(
                 .get(FILE)
                 .with_context(|| format!("this repository has no checks.json. {how}"))?
                 .0;
-            own = source.contents(BTreeSet::from([id.as_str()]))?;
-            &own[id]
+            own = source.plan(id)?;
+            &own
         }
     };
     run_on(source, &files, plan, jobs, choice)
@@ -3199,10 +3210,22 @@ fn unlend(repo: &Path, plan: &Plan) -> Result<()> {
     Ok(())
 }
 
+/// The plan of a project can be somebody else's. One without an end would take all memory.
+const TOO_LONG: &str = "checks.json is longer than 2 MB";
+
+/// What `checks.json` says in the project's folder now.
+fn written(repo: &Path) -> Result<Vec<u8>> {
+    let file = File::open(repo.join(FILE)).context("this project has no checks.json")?;
+    let mut text = vec![];
+    file.take(spec::MAX as u64 + 1).read_to_end(&mut text)?;
+    ensure!(text.len() <= spec::MAX, TOO_LONG);
+    Ok(text)
+}
+
 /// Run the repairs of some groups in the project itself. One that fails has
 /// repaired nothing, and the check will tell.
 fn repair(repo: &Path, memory: &Path, wanted: impl Fn(&Group) -> bool) -> Result<()> {
-    let plan = Plan::parse(&fs::read(repo.join(FILE)).context("this project has no checks.json")?)?;
+    let plan = Plan::parse(&written(repo)?)?;
     fs::create_dir_all(memory.join("logs"))?;
     unlend(repo, &plan)?;
     let room = Room {
@@ -3252,7 +3275,7 @@ fn repair(repo: &Path, memory: &Path, wanted: impl Fn(&Group) -> bool) -> Result
 
 /// Which of these checks can repair what they find.
 pub(crate) fn mends(repo: &Path, ids: &[String]) -> Result<Vec<String>> {
-    let Ok(plan) = fs::read(repo.join(FILE)) else {
+    let Ok(plan) = written(repo) else {
         return Ok(vec![]);
     };
     let groups = Plan::parse(&plan)?.groups.into_iter();
@@ -3262,7 +3285,7 @@ pub(crate) fn mends(repo: &Path, ids: &[String]) -> Result<Vec<String>> {
 
 /// Which of these `spool check` can run there. GitHub has checks of its own.
 pub(crate) fn known(repo: &Path, ids: &[String]) -> Vec<String> {
-    let plan = fs::read(repo.join(FILE)).ok();
+    let plan = written(repo).ok();
     let plan = plan.and_then(|plan| Plan::parse(&plan).ok());
     let groups = plan.map_or_else(Vec::new, |plan| plan.groups);
     let has = |id: &&String| {
@@ -3272,6 +3295,39 @@ pub(crate) fn known(repo: &Path, ids: &[String]) -> Vec<String> {
         })
     };
     ids.iter().filter(has).cloned().collect()
+}
+
+/// Which checks another list no longer runs on this computer, and which it runs in another way.
+/// `files` are those of the project. A list that cannot be read has no checks.
+pub(crate) fn compared(old: &[u8], new: &[u8], files: &[&str]) -> (Vec<String>, Vec<String>) {
+    let [old, new] = [old, new].map(|plan| Plan::parse(plan).map_or_else(|_| vec![], |p| p.groups));
+    let (mut gone, mut other) = (vec![], vec![]);
+    let runs = |group: &Group| -> BTreeSet<String> {
+        let id = &group.id;
+        match &group.each {
+            Some(each) => {
+                let names = files.iter().filter_map(|file| varying(each, file));
+                names.map(|name| format!("{id}/{name}")).collect()
+            }
+            None => BTreeSet::from([id.clone()]),
+        }
+    };
+    for group in old.iter().filter(|group| group.here()) {
+        let now = new.iter().find(|new| new.id == group.id && new.here());
+        let Some(now) = now else {
+            gone.push(group.id.clone());
+            continue;
+        };
+        gone.extend(runs(group).difference(&runs(now)).cloned());
+        let how = |group: &Group| {
+            let own = (&group.run, &group.first, &group.naming, &group.from);
+            json!([own, &group.needs]).to_string()
+        };
+        if how(group) != how(now) {
+            other.push(group.id.clone());
+        }
+    }
+    (gone, other)
 }
 
 /// The commands of all checks, in which a project names the tests that it runs.
@@ -3380,8 +3436,7 @@ pub(crate) fn committed_plan(source: &Source, files: &Files) -> Result<Option<Pl
     let Some((id, _)) = files.get(FILE) else {
         return Ok(None);
     };
-    let raw = source.contents(BTreeSet::from([id.as_str()]))?;
-    Plan::parse(&raw[id]).map(Some)
+    Plan::parse(&source.plan(id)?).map(Some)
 }
 
 /// One memory per repository, shared by all of its worktrees.
@@ -3458,10 +3513,7 @@ fn run_now(opts: Options, pool: &Path) -> Result<Value> {
         cores::own(jobs.into());
     }
     let jobs = cores::jobs();
-    if let Some(plan) = fs::read(repo.join(FILE))
-        .ok()
-        .and_then(|p| Plan::parse(&p).ok())
-    {
+    if let Some(plan) = written(&repo).ok().and_then(|p| Plan::parse(&p).ok()) {
         unlend(&repo, &plan)?;
     }
     if opts.write {

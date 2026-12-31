@@ -106,7 +106,8 @@ function Topbar({app,state,leader}:{app:App;state:LayoutState;leader:()=>void}){
     </button>
     <button className="btn primary" title="New job" aria-keyshortcuts={shortcut('N')} disabled={!s} onClick={()=>{if(app.requireTrust())app.open({type:'add'})}}><Plus size={16}/>New job</button>
     <span className="divider"/>
-    <IconButton icon={PanelRight} text={app.panel?'Hide leader':'Show leader'} keys="L" active={app.panel} run={leader}/>
+    <IconButton icon={PanelRight} text={state.layout.orb?'Show leader in sidebar':app.panel?'Hide leader':'Show leader'}
+      keys={state.layout.orb?undefined:'L'} active={app.panel&&!state.layout.orb} run={leader}/>
   </header>
 }
 
@@ -171,7 +172,7 @@ function useLeft(now:number){
   return seen&&now-seen>BREAK?seen:left
 }
 /** How large both sides are and where the leader floats, as far as this person chose it. */
-const placed=({leader,wide,tall,low,spot,orbSpot}:Layout)=>({...wide&&{'--wide':wide+'px'},...leader&&{'--leader':leader+'px'},...tall&&{'--tall':tall+'px'},...low&&{'--low':low+'px'},...spot&&{'--x':spot[0]+'px','--y':spot[1]+'px'},
+const placed=({leader,wide,tall,low,spot,orbSpot,orbSize}:Layout)=>({'--orb-size':orbSize+'px',...wide&&{'--wide':wide+'px'},...leader&&{'--leader':leader+'px'},...tall&&{'--tall':tall+'px'},...low&&{'--low':low+'px'},...spot&&{'--x':spot[0]+'px','--y':spot[1]+'px'},
   ...orbSpot&&{'--orb-x':orbSpot[0]+'px','--orb-y':orbSpot[1]+'px'}}) as CSSProperties
 function Desktop(){
   const state=useLayout()
@@ -253,7 +254,7 @@ function Desktop(){
         <Navigation app={app} state={state} customize={customize}/>
         <Resize name="Resize sidebar" of=".rail" variable="--wide" range={railRange} most={.3} usual={210} width={state.layout.wide} grows={1}
           save={wide=>state.change({wide})} folded={state.mini} fold={away=>state.change({rail:away?'mini':'open'})}/>
-        <div className="workbench"><Topbar app={app} state={state} leader={app.panel?hideLeader:showLeader}/>
+        <div className="workbench"><Topbar app={app} state={state} leader={orb?dockLeader:app.panel?hideLeader:showLeader}/>
           <Notices app={app}/>
           <Tabs app={app} state={state}/>
           <main ref={main}><RenewalLine app={app}/>

@@ -282,6 +282,9 @@ pub(crate) struct Entry {
     pub(crate) binding: Option<String>,
     pub(crate) reason: Option<String>,
     candidate_sha256: Option<String>,
+    /// The tests from before that fail with its change. That refuses nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) old_tests_that_fail: Vec<String>,
     #[serde(default)]
     learned: bool,
     #[serde(default)]
@@ -340,6 +343,7 @@ impl Entry {
             binding: None,
             reason: None,
             candidate_sha256: None,
+            old_tests_that_fail: vec![],
             learned: false,
             evidence_recorded: false,
             why: None,
@@ -1151,6 +1155,16 @@ impl Queue<'_> {
         }
     }
 
+    /// What its agent asked, for a job that waits for the answer. Why it got this agent is of
+    /// no use then.
+    fn tell_question(&self, view: &mut Value) -> bool {
+        let id = view["id"].as_str().filter(|_| view["reason"] == "asked");
+        let asks = id.and_then(|id| crate::inbox::asks(self.state, id));
+        let Some(asks) = asks else { return false };
+        view["why"] = json!(format!("Its agent asks: {asks}"));
+        true
+    }
+
     /// A view that has not read the notes.
     fn bare_view(&self, e: &Entry, ledger: &Ledger, active: bool) -> Result<Value> {
         let mut view = serde_json::to_value(e)?;
@@ -1279,6 +1293,11 @@ impl Queue<'_> {
         // Only now is it clear which jobs are shown.
         for job in report["jobs"].as_array_mut().into_iter().flatten() {
             self.count_notes(job);
+            if self.tell_question(job)
+                && let Some(why) = job["why"].as_str()
+            {
+                job["why"] = json!(improve::line(why, show::CELL - 1));
+            }
         }
         self.computers(active, &mut report);
         // The lock, not a leftover report from a previous process, establishes liveness.
@@ -1644,6 +1663,7 @@ impl Queue<'_> {
             binding: None,
             reason: None,
             candidate_sha256: None,
+            old_tests_that_fail: vec![],
             learned: false,
             evidence_recorded: false,
             why: None,
@@ -2059,6 +2079,11 @@ pub(crate) fn busy_files(state: &Path) -> BTreeSet<String> {
     files
 }
 
+/// What the inbox says of plans. One that cannot be read says nothing there.
+pub(crate) fn stopped_plans(state: &Path) -> Map<Value> {
+    advance::inbox::stopped(&Queue::new(state)).unwrap_or_default()
+}
+
 pub(crate) fn activity(
     state: &Path,
     ledger: &Ledger,
@@ -2311,6 +2336,9 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
             let mut view = queue.view(&queue.get(&id)?, &Ledger::load(state)?, active)?;
             view["consumer_active"] = json!(active);
             view["stopping"] = json!(active && queue.stopping()?);
+            if queue.tell_question(&mut view) {
+                view["more"] = json!("spool inbox");
+            }
             if let Some(parts) = split::parts(&queue, &id)? {
                 let used = parts.values().filter_map(|part| part["units"].as_u64());
                 view["units"] = json!(used.sum::<u64>());
