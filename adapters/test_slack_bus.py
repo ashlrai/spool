@@ -349,6 +349,24 @@ class SlackTests(unittest.TestCase):
         kept = "see a%20linuxapp-configuration"
         self.assertEqual(bus.shown(kept, False), kept)
 
+    def test_long_replies_encode_only_the_part_local_mail_can_keep(self):
+        calls = []
+
+        class Counted(str):
+            def __getitem__(self, key):
+                return Counted(super().__getitem__(key))
+
+            def encode(self, encoding="utf8", errors="strict"):
+                calls.append(len(self))
+                return super().encode(encoding, errors)
+
+        text = "a" * 100000
+        with patch.object(bus, "legible", side_effect=lambda value: Counted(value)):
+            answer = bus.shown(text, False)
+        self.assertEqual(calls, [bus.LONGEST])
+        self.assertEqual(len(answer.encode("utf8")), bus.LONGEST)
+        self.assertTrue(answer.endswith(bus.REST))
+
     def test_repeated_reply_senders_are_keyed_once_per_page(self):
         root = "1700000000.000001"
         first, second, third = (f"1700000000.00000{n}" for n in "234")

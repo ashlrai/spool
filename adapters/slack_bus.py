@@ -293,9 +293,10 @@ def shown(text, file):
             return EMPTY
         text = ""
     suffix = (("\n" if text else "") + FILE) if file else ""
-    raw = text.encode("utf8", "replace")
+    whole = len(text) <= LONGEST
+    raw = (text if whole else text[:LONGEST]).encode("utf8", "replace")
     extra = len(suffix)
-    if len(raw) + extra <= LONGEST:
+    if whole and len(raw) + extra <= LONGEST:
         return raw.decode("utf8") + suffix
     end = LONGEST - len(REST) - extra
     return raw[:end].decode("utf8", "ignore") + suffix + REST
