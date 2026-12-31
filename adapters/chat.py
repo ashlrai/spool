@@ -507,6 +507,19 @@ def html_text(raw):
     return re.sub(r"\n{3,}", "\n\n", "\n".join(lines).strip())
 
 
+def top_uid(data):
+    depth = 0
+    for match in re.finditer(rb"[()]|(?<=[ (])UID ([0-9]+)(?=[ )])", data, re.IGNORECASE):
+        token = match.group(0)
+        if token == b"(":
+            depth += 1
+        elif token == b")":
+            depth -= 1
+        elif depth == 1:
+            return int(match.group(1))
+    return None
+
+
 class Email:
     """A secret address that only its owner knows, on a mailbox they own.
 
@@ -664,16 +677,17 @@ class Email:
                 head = head.encode()
             if not isinstance(head, bytes):
                 raise Trouble("offline")
-            match = re.search(rb"\bUID ([0-9]+)\b", head, re.IGNORECASE)
-            if match is None and i + 1 < len(items):
+            data = head
+            if i + 1 < len(items):
                 tail = items[i + 1]
                 if isinstance(tail, str):
                     tail = tail.encode()
                 if isinstance(tail, bytes):
-                    match = re.search(rb"\bUID ([0-9]+)\b", tail, re.IGNORECASE)
-            if match is None:
+                    data += tail
+            number = top_uid(data)
+            if number is None:
                 raise Trouble("offline")
-            found[int(match.group(1))] = part[1]
+            found[number] = part[1]
         return {uid: found.get(uid) for uid in uids}
 
     def read(self):

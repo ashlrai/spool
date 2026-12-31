@@ -615,6 +615,30 @@ class ChatTests(unittest.TestCase):
         self.assertEqual([(m["text"], m["cursor"]) for m in got],
                          [("first", "8:5"), ("second", "8:6")])
 
+    def test_batch_mail_fetch_ignores_uids_inside_flags(self):
+        box = chat.Email(dict(EMAIL, cursor="8:4"))
+        first = self.letter(box, body="first\n", Message_ID="<m5@mail>")
+        second = self.letter(box, body="second\n", Message_ID="<m6@mail>")
+        mail = self.mailbox(8, 7, {5: first, 6: second})
+        real = mail.uid
+
+        def uid(command, *args):
+            if command == "FETCH":
+                return ("OK", [
+                    (b"1 (UID 5 BODY[]<0> {%d}" % len(first), first),
+                    b")",
+                    (b"2 (FLAGS (uid 5) UID 6 BODY[]<0> {%d}" % len(second),
+                     second),
+                    b")",
+                ])
+            return real(command, *args)
+
+        mail.uid = uid
+        with patch.object(box, "inbox", return_value=mail):
+            got = list(box.read())
+        self.assertEqual([(m["text"], m["cursor"]) for m in got],
+                         [("first", "8:5"), ("second", "8:6")])
+
     def test_a_refused_fetch_is_offline_and_not_a_hole(self):
         box = chat.Email(dict(EMAIL, cursor="8:4"))
         mail = self.mailbox(8, 6, {5: self.letter(box)})
