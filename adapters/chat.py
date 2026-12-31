@@ -479,6 +479,8 @@ def html_text(raw):
 
         @staticmethod
         def _marked(attrs):
+            if any(key.lower() == "hidden" for key, _ in attrs):
+                return True
             blob = " ".join(
                 value or "" for key, value in attrs if key.lower() in ("class", "id")
             ).lower()

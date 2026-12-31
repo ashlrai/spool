@@ -467,6 +467,12 @@ class ChatTests(unittest.TestCase):
             self.assertEqual(box.parse(raw)["text"], "status")
         self.assertEqual(search.call_count, 1)
 
+    def test_html_mail_skips_hidden_commands(self):
+        box = chat.Email(EMAIL)
+        for mark in ("hidden", 'hidden="hidden"'):
+            page = f"<div {mark}><p>stop</p></div><p>status</p>"
+            self.assertEqual(box.parse(self.html(box, page))["text"], "status", mark)
+
     def test_html_mail_does_not_read_template_text(self):
         box = chat.Email(EMAIL)
         page = "<p>status</p><template><p>stop</p></template><p>done</p>"
