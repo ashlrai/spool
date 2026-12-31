@@ -328,8 +328,13 @@ class ComputeTests(unittest.TestCase):
             (m.GIB, 1.5, "ollama serve --key private"), (3 * m.GIB, 2, "ollama runner"),
             (m.GIB - 1, 9, "vllm serve"), (9 * m.GIB, 9, "cc")])
         self.assertEqual(row["model_servers"], [dict(name="Ollama", memory_bytes=4 * m.GIB, cpu_ms=3500)])
-        row = sample(Fixture(), programs=subprocess.TimeoutExpired("ps", 5))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            row = sample(Fixture(), programs=subprocess.TimeoutExpired("ps", 5))
         self.assertEqual(row["model_servers"], [])
+        self.assertEqual(err.getvalue(), "Compute sampling could not inspect running processes. "
+                                         "Model servers are missing from the report. "
+                                         "Check that the system process list is readable and try again.\n")
 
     def test_ollama_runner_processes_count_toward_ollama_memory(self):
         rows = [(2 * m.GIB, 1, "/tmp/ollama/ollama_llama_server --model a.gguf")]

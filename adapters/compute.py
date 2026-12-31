@@ -840,6 +840,12 @@ def sample(machine):
     host = pressure(memory["memory_pressure"], cpu, load, machine.threads)
     # Windows has no ps.
     programs = getattr(machine, "running", running)
+    servers = optional(lambda: model_servers(programs()))
+    if servers is None:
+        explain("Compute sampling could not inspect running processes. "
+                "Model servers are missing from the report. "
+                "Check that the system process list is readable and try again.")
+        servers = []
     return {
         "version": 1, "platform": machine.platform, "observed_at": int(time.time()),
         "sample_ms": round(elapsed * 1000), "cpu_threads": machine.threads, "cpu_busy_bps": cpu,
@@ -849,7 +855,7 @@ def sample(machine):
         "swap_out_bytes_per_sec": rate(before[2], after[2], elapsed) if timely else None,
         **disk,
         "pressure": strongest(host, storage) if storage in ("critical", "elevated") else host,
-        "model_servers": optional(lambda: model_servers(programs())) or [],
+        "model_servers": servers,
         "on_battery": optional(lambda: machine.on_battery()),
         "idle_seconds": optional(lambda: machine.idle()),
         "model": None, "processor": None,
