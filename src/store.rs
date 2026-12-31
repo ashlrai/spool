@@ -656,6 +656,21 @@ impl Ledger {
             .max(claim)
     }
 
+    /// When its limits let this worker take a call again. None if they do now, or if only
+    /// something else than a clock can tell.
+    pub(crate) fn back_at(&self, pool: &Pool, key: &str, at: u64) -> Option<u64> {
+        let r = pool.resources.get(key)?;
+        let rest = crate::rests::until(self, key, at).map(|rest| rest.until);
+        let mut back = self.paused_until(&r.group, at).max(rest);
+        for id in self.usage.windows(pool, key).ok()? {
+            let (left, end) = self.usage.left_and_end(pool, id, at);
+            if left < u64::from(r.units) {
+                back = back.max(Some(end?));
+            }
+        }
+        back
+    }
+
     /// The model of this worker has reached a limit of its own.
     pub fn pause_worker(&mut self, key: &str, named: Option<u64>, at: u64) {
         let named = named.filter(|end| (at + 1..at + LONGEST_LIMIT).contains(end));
@@ -1475,16 +1490,26 @@ impl Record {
         })
     }
 
+    /// Whom it waits for since it last stopped, and until when at the latest.
+    pub(crate) fn waits_for(&self) -> Option<&Value> {
+        let last = self.events.iter().rfind(|e| e["event"] != "pool_changed")?;
+        let detail = (last["event"] == "paused").then_some(&last["detail"])?;
+        detail["waiting_for"].is_array().then_some(detail)
+    }
+
+    /// Each time that it was held because calls broke off, the latest first.
+    pub(crate) fn holds(&self) -> impl Iterator<Item = &Value> {
+        let events = self.events.iter().rev();
+        events.filter(|e| e["event"] == "held" && e["detail"]["reason"] == "lost_calls")
+    }
+
     /// When such a run is tried again if no agent answers before. Without that, one that
     /// nobody else could answer for would wait for good. Each wait is longer.
     pub(crate) fn again_at(&self) -> Option<u64> {
-        let mut held = self
-            .events
-            .iter()
-            .rev()
-            .filter(|e| e["event"] == "held" && e["detail"]["reason"] == "lost_calls");
+        let mut held = self.holds();
         let last = held.next().filter(|_| self.status == "held")?;
-        Some(last["at"].as_u64()? + crate::rests::pause(held.count()))
+        let waited = last["detail"]["waited"].as_u64().unwrap_or(0);
+        Some((last["at"].as_u64()? + crate::rests::pause(held.count())).saturating_sub(waited))
     }
 
     /// What became of it, given whether a Spool works on it.

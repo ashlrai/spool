@@ -218,9 +218,10 @@ fails if that was the last one. Without `attempts` there is only one. After 68 t
 `held` as soon as nobody is left to ask, and its attempt does not count. It goes on when any
 agent answers again, or after ten minutes, and each further wait is twice as long, up to two
 hours. `until` in its status is that moment. A job in the queue does so by itself, sooner with
-`spool queue retry ID`. Continue a single run with `spool resume MISSION --id RUN` from
-then on. The units of each call stay spent. Only a call that ended with 75
-before its agent had used anything takes nothing of the `budget` of its job.
+`spool queue retry ID`. While somebody else could be back sooner, it is `paused` instead, and
+goes on with whoever comes first. Continue a single run with `spool resume MISSION --id RUN`
+from then on. The units of each call stay spent. Only a call that ended with 75 before its agent
+had used anything takes nothing of the `budget` of its job.
 
 - `stage` is optional and tells people where it got stuck: `deadline`, `setup`,
   `transport`, `session`, `usage`, `reply_size`, `signed_out`, when somebody has to sign in
