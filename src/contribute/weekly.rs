@@ -2,8 +2,8 @@
 //! until the person takes it back. What came of it is kept here and asked of GitHub.
 //! `spool service` starts a pass again and again, so one that finds nothing to do ends.
 use super::{
-    DAY, GitHub, Helpers, OPEN_PR_LIMIT, Options, SPOOL, STOPPED, answer, consent, helpers,
-    keep_tried, tried, turn, visit,
+    AWAY, DAY, GitHub, Helpers, OPEN_PR_LIMIT, Options, SPOOL, STOPPED, answer, consent, helpers,
+    keep_tried, person, tried, turn, visit,
 };
 use crate::{
     holdings::{self, called},
@@ -11,7 +11,7 @@ use crate::{
     queue::{self, Queue},
     service,
     spec::{self, Map, Pool},
-    store::{Ledger, now, save},
+    store::{self, Ledger, now, save},
     transport,
 };
 use anyhow::{Context, Result};
@@ -27,6 +27,8 @@ use std::{
 
 const YES: &str = "leftovers.json";
 const DONE: &str = "contributions.json";
+/// Projects that turned Spool away, and what the person said to that.
+const NO: &str = "contribute-no.json";
 /// What `spool service` calls it.
 const NAME: &str = "contribute";
 /// After so many seconds the next round begins, with the pool as it is then.
@@ -76,6 +78,9 @@ pub(super) struct Done {
     pub url: Option<String>,
     /// Why nothing was sent, or `open`, `landed` or `closed`.
     pub state: String,
+    /// When Spool heard that it landed or was closed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ended: Option<u64>,
     /// For the first one that landed there: how many people had one, its author included.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub place: Option<usize>,
@@ -122,6 +127,69 @@ pub(super) struct Waits {
     pub key: String,
 }
 
+/// Why a project gets nothing until the person says otherwise.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct No {
+    /// When somebody there said it, or when the person answered it.
+    pub at: u64,
+    pub url: String,
+    pub why: String,
+    /// What the person wants now: `on` or `never`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub then: String,
+}
+
+const ON: &str = "on";
+const NEVER: &str = "never";
+
+/// Why this project gets nothing, if it turned Spool away and the person did not say to go on.
+pub(super) fn away(state: &Path, repo: &str) -> Option<String> {
+    let all = match load::<Map<No>>(state, NO) {
+        Ok(all) => all?,
+        Err(error) => return Some(format!("{repo} gets nothing: {error:#}")),
+    };
+    let no = all.get(&repo.to_ascii_lowercase())?;
+    let again = format!("spool contribute {repo} --go-on");
+    match &*no.then {
+        ON => None,
+        NEVER => Some(format!(
+            "{repo} gets nothing, because you said so. To change that: {again}"
+        )),
+        _ => Some(format!(
+            "{repo} gets nothing until you answer. {} See {}. To go on there: {again}. To leave it alone for good: spool contribute {repo} --leave",
+            no.why, no.url
+        )),
+    }
+}
+
+/// What the person says to these projects from now on.
+pub(super) fn answer(state: &Path, repos: &[String], leave: bool) -> Result<Value> {
+    let then = if leave { NEVER } else { ON };
+    fs::create_dir_all(state)?;
+    let _turn = turn(state)?;
+    let mut all: Map<No> = load(state, NO)?.unwrap_or_default();
+    for repo in repos {
+        let no = all.entry(repo.to_ascii_lowercase()).or_default();
+        (no.at, no.then) = (now(), then.into());
+    }
+    save(&state.join(NO), &all)?;
+    let repos = repos.join(" and ");
+    let why = match leave {
+        true => format!("Nothing of yours goes to {repos} any more."),
+        false => format!("{repos} can get something again."),
+    };
+    Ok(json!({"version":1,"status":then,"why":why,"summary":why}))
+}
+
+/// The projects that turned Spool away and wait for the person, for the inbox.
+pub(crate) fn turned_away(state: &Path) -> Vec<Value> {
+    let all: Map<No> = load(state, NO).ok().flatten().unwrap_or_default();
+    let all = all.iter().filter(|(_, no)| no.then.is_empty());
+    all.map(|(repo, no)| json!({"at":no.at, "repo":repo, "url":no.url, "why":no.why}))
+        .collect()
+}
+
 fn load<T: serde::de::DeserializeOwned>(state: &Path, name: &str) -> Result<Option<T>> {
     let path = state.join(name);
     path.try_exists()?.then(|| spec::read(&path)).transpose()
@@ -163,11 +231,18 @@ pub(super) fn change(state: &Path, url: &str, change: impl FnOnce(&mut Done)) ->
 /// What waits for the person, for the inbox.
 pub(crate) fn waiting(state: &Path) -> Vec<Value> {
     let all: Vec<Done> = load(state, DONE).ok().flatten().unwrap_or_default();
+    let away: Map<No> = load(state, NO).ok().flatten().unwrap_or_default();
+    // The project itself is in the inbox then, or was answered.
+    let known = |repo: &str, waits: &Waits| {
+        let no = away.get(&repo.to_ascii_lowercase());
+        waits.why.ends_with(&format!("{}.", person::NO))
+            && no.is_some_and(|no| waits.at.is_none_or(|at| at <= no.at))
+    };
     let row = |done: &Done| {
         let waits = done
             .waits
             .as_ref()
-            .filter(|waits| waits.on == answer::YOU)?;
+            .filter(|waits| waits.on == answer::YOU && !known(&done.repo, waits))?;
         let open = done.state == "open";
         open.then(|| {
             json!({"at":waits.at.unwrap_or(done.at), "repo":done.repo, "url":done.url, "title":done.title,
@@ -334,7 +409,7 @@ pub(super) fn pass(pool: &Pool, state: &Path, seconds: u64) -> Result<Value> {
                 Ok(out) if out["attempted"] == 0 => {
                     // To copy it and to run its check costs time, and little changes in an hour.
                     let (rest, why) = match out["status"].as_str() {
-                        Some("limit_reached" | STOPPED) => (0, None),
+                        Some("limit_reached" | STOPPED | AWAY) => (0, None),
                         Some("no_jobs" | OPEN_PR_LIMIT) => (3600, None),
                         _ => (DAY, out["why"].as_str()),
                     };
@@ -344,7 +419,11 @@ pub(super) fn pass(pool: &Pool, state: &Path, seconds: u64) -> Result<Value> {
                     last = out;
                     break;
                 }
-                Ok(out) => last = out,
+                Ok(out) => {
+                    last = out;
+                    // Somebody can have turned it away meanwhile.
+                    refresh(state);
+                }
                 // The next project can do without this one.
                 Err(error) => {
                     failed = failed.or(Some(error.context(project.clone())));
@@ -400,11 +479,11 @@ fn rest(text: &str) -> (u64, Option<&str>) {
 
 /// Ask GitHub what became of the requests that were open. What it does not say now, it
 /// says the next time. That takes a moment, and a job can end meanwhile.
-fn refresh(state: &Path) {
+pub(super) fn refresh(state: &Path) {
     let Ok(Some(mut all)) = load::<Vec<Done>>(state, DONE) else {
         return;
     };
-    let mut news = Map::new();
+    let (mut news, mut said) = (Map::new(), vec![]);
     for at in 0..all.len() {
         if all[at].state != "open" {
             continue;
@@ -417,17 +496,26 @@ fn refresh(state: &Path) {
             let url = all[at].url.as_deref().filter(|_| first);
             all[at].place = url.and_then(|url| place(&all[at].repo, url));
         }
-        // If GitHub does not say it, what is known stays.
-        let waits = match now {
-            "open" => answer::look(&all[at]).unwrap_or_else(|_| all[at].waits.clone()),
-            _ => None,
+        let seen = (now != "landed").then(|| answer::look(&all[at]));
+        let waits = match seen {
+            None => None,
+            Some(Ok((waits, no))) => {
+                said.extend(no.map(|no| (all[at].repo.clone(), no)));
+                waits
+            }
+            // If GitHub does not say it, what is known stays.
+            Some(Err(_)) if now == "open" => all[at].waits.clone(),
+            // The last words count too, so it is not over before they are known.
+            Some(Err(_)) => continue,
         };
         if now != all[at].state || waits != all[at].waits {
+            all[at].ended = (now != "open").then(store::now);
             all[at].state = now.into();
             all[at].waits = waits;
             news.insert(url, all[at].clone());
         }
     }
+    _ = note_no(state, &all, said);
     if news.is_empty() {
         return;
     }
@@ -437,6 +525,7 @@ fn refresh(state: &Path) {
         for done in &mut all {
             if let Some(new) = done.url.as_ref().and_then(|url| news.get(url)) {
                 done.state = new.state.clone();
+                done.ended = new.ended;
                 done.place = new.place;
                 done.waits = new.waits.clone();
             }
@@ -444,6 +533,50 @@ fn refresh(state: &Path) {
         save(&state.join(DONE), &all)
     };
     _ = keep();
+}
+
+/// Let the projects rest that turned Spool away: with a no, or with two requests in a row
+/// that were closed. What was there before the last answer of the person is settled.
+fn note_no(state: &Path, all: &[Done], mut said: Vec<(String, No)>) -> Result<()> {
+    let _turn = turn(state)?;
+    let mut away: Map<No> = load(state, NO)?.unwrap_or_default();
+    let ended = |done: &Done| done.ended.unwrap_or(done.at);
+    let repos: BTreeSet<_> = all.iter().map(|done| &done.repo).collect();
+    for repo in repos {
+        let since = away.get(&repo.to_ascii_lowercase()).map(|no| no.at);
+        let over = |done: &&Done| {
+            done.repo == *repo
+                && ["landed", "closed"].contains(&&*done.state)
+                && since.is_none_or(|at| ended(done) > at)
+        };
+        let mut over: Vec<_> = all.iter().filter(over).collect();
+        over.sort_by_key(|done| ended(done));
+        if let [.., first, last] = over[..]
+            && [first, last].iter().all(|done| done.state == "closed")
+        {
+            let no = No {
+                at: ended(last),
+                url: last.url.clone().unwrap_or_default(),
+                why: "Two requests in a row were closed there, and none of them landed.".into(),
+                ..No::default()
+            };
+            said.push((repo.clone(), no));
+        }
+    }
+    let mut news = false;
+    for (repo, no) in said {
+        let repo = repo.to_ascii_lowercase();
+        // One question for each project, and none about what was answered.
+        let new = |old: &No| old.then == ON && no.at > old.at;
+        if away.get(&repo).is_none_or(new) {
+            away.insert(repo, no);
+            news = true;
+        }
+    }
+    if news {
+        save(&state.join(NO), &away)?;
+    }
+    Ok(())
 }
 
 fn whereabouts(done: &Done) -> Option<&'static str> {
@@ -583,6 +716,8 @@ pub(super) fn results(pool: &Pool, state: &Path, ask: bool) -> Result<Value> {
     } else {
         lines.push("It is off. To begin: spool contribute --weekly".into());
     }
+    let no: Map<No> = load(state, NO)?.unwrap_or_default();
+    lines.extend(no.keys().filter_map(|repo| away(state, repo)));
     lines.push(format!(
         "\n{} of {} jobs landed, {} still open.",
         told["landed"], told["tried"], told["open"]

@@ -4,12 +4,14 @@
 //! than a late one.
 use super::unwanted;
 
+pub(super) const NO: &str = "says no to it";
+
 /// What these words do that only the person can answer.
 pub(super) fn said(text: &str) -> Option<&'static str> {
     let all = sentences(text);
     let says = |test: &dyn Fn(&Sentence) -> bool| all.iter().any(test);
     if says(&no) || unwanted::said(text, false).is_some() {
-        Some("says no to it")
+        Some(NO)
     } else if says(&|s| signs(&s.words)) {
         Some("speaks of a licence or of something to sign")
     } else if says(&|s| s.asks && !polite(&s.words)) {

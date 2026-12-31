@@ -84,6 +84,17 @@ you, there and in your [inbox](inbox.md):
 
 What you write there yourself counts as your answer to all that was said before.
 
+If somebody there says no to a request, or two in a row are closed and none of them landed, that
+project gets nothing more until you decide. Your inbox has their words and asks once, and
+`--results` says it too:
+
+```sh
+spool contribute OWNER/REPO --go-on
+spool contribute OWNER/REPO --leave
+```
+
+The first one goes on there. The second one leaves the project alone for good.
+
 Each answer is one job of `--limit`. With `--weekly` it does this too, if you said yes after Spool
 learned it. Otherwise `--results` tells you to say it again.
 

@@ -4,10 +4,10 @@
 use super::{
     AUTOMATIC, GitHub, Helpers, Miss, Options, PAGE, STOPPED, Sent, Site, bounds, git, head,
     material, moment, person,
-    weekly::{self, Done, Round, Waits},
+    weekly::{self, Done, No, Round, Waits},
 };
 use crate::{
-    queue::improve::{RIGHTS, check_lines, code, seen},
+    queue::improve::{RIGHTS, check_lines, code, line, seen, unlinked},
     sandbox,
     spec::{Map, Pool, hash},
     store::{lock, now},
@@ -300,6 +300,36 @@ impl Pull {
         red.filter(move |c| !anyway.contains(c.name()))
     }
 
+    /// Where whoever wrote this stands now.
+    fn stand(&self, word: &Word) -> Option<&Word> {
+        self.stand.nodes.iter().find(|w| w.is_by(word.by()))
+    }
+
+    /// Whether a maintainer said it and still means it. An approval takes back what the same
+    /// person asked for before.
+    fn stands(&self, word: &Word) -> bool {
+        let yes = self.stand(word).filter(|w| w.state == "APPROVED");
+        self.maintains(word) && yes.is_none_or(|yes| word.after(yes.published_at.as_ref()))
+    }
+
+    /// The last no of a maintainer, also if somebody answered it.
+    fn no(&self, url: &str) -> Option<No> {
+        let general = self.reviews.nodes.iter().chain(&self.comments.nodes);
+        let lines = self.review_threads.nodes.iter();
+        let all = general.chain(lines.flat_map(|thread| &thread.comments.nodes));
+        let all = all.filter(|word| self.stands(word));
+        let no = all.filter(|word| person::said(&seen(&word.body)) == Some(person::NO));
+        let last = no.max_by_key(|word| &word.published_at)?;
+        let at = last.published_at.as_deref().and_then(moment);
+        let words = line(&unlinked(&seen(&last.body)), 300);
+        Some(No {
+            at: at.unwrap_or(0),
+            url: url.into(),
+            why: format!("{} wrote: “{words}”", last.by()),
+            ..No::default()
+        })
+    }
+
     /// All that maintainers wrote and nobody answered yet.
     fn open(&self, done: &Done) -> Vec<Ask> {
         let general = self.reviews.nodes.iter().chain(&self.comments.nodes);
@@ -310,15 +340,8 @@ impl Pull {
         let own = own.filter_map(|w| w.published_at.as_ref()).max();
         let sent = || done.rounds.iter().filter(|round| round.state == SENT);
         let answered: BTreeSet<_> = sent().flat_map(|round| &round.asked).collect();
-        let stand = |word: &Word| self.stand.nodes.iter().find(|w| w.is_by(word.by()));
-        let open = |word: &&Word| {
-            // An approval takes back what the same person asked for before.
-            let yes = stand(word).filter(|w| w.state == "APPROVED");
-            self.maintains(word)
-                && !answered.contains(&word.id)
-                && word.after(own)
-                && yes.is_none_or(|yes| word.after(yes.published_at.as_ref()))
-        };
+        let open =
+            |word: &&Word| self.stands(word) && !answered.contains(&word.id) && word.after(own);
         let ask = |word: &Word, wants: bool| {
             let text = seen(&word.body).trim().to_owned();
             Ask {
@@ -335,7 +358,7 @@ impl Pull {
         let mut asks = vec![];
         for word in self.reviews.nodes.iter().filter(open) {
             let wants = word.state == "CHANGES_REQUESTED"
-                && stand(word).is_some_and(|w| w.state == word.state);
+                && self.stand(word).is_some_and(|w| w.state == word.state);
             // One that somebody took back asks for nothing any more.
             if wants || word.state == "COMMENTED" && !word.body.trim().is_empty() {
                 asks.push(ask(word, wants));
@@ -523,10 +546,7 @@ fn stand(done: &Done, pull: &Pull) -> Stand {
 
 /// Why this is for the person alone, whoever could do the work.
 fn alone(done: &Done, pull: &Pull, said: &[Ask], sign: &[Red], red: &[Red]) -> Option<String> {
-    for what in [
-        "says no to it",
-        "speaks of a licence or of something to sign",
-    ] {
+    for what in [person::NO, "speaks of a licence or of something to sign"] {
         let ask = said.iter().find(|a| person::said(&a.text) == Some(what));
         if let Some(ask) = ask {
             return Some(format!("{} {what}.", ask.by));
@@ -631,24 +651,28 @@ fn waits(done: &Done, pull: &Pull) -> Option<Waits> {
     })
 }
 
-/// How one open request stands now. An error if GitHub does not say.
-pub(super) fn look(done: &Done) -> Result<Option<Waits>> {
+/// How one request stands now, and the last no that somebody said there. An error if GitHub
+/// does not say.
+pub(super) fn look(done: &Done) -> Result<(Option<Waits>, Option<No>)> {
     let folder = tempfile::tempdir()?;
     let gh = GitHub::new(folder.path(), &done.repo);
     let url = done.url.as_ref().context("a request without a link")?;
-    Ok(waits(done, &Pull::read(&gh, url)?))
+    let pull = Pull::read(&gh, url)?;
+    Ok((waits(done, &pull), pull.no(url)))
 }
 
-/// Which open requests in these projects wait for somebody, for the person before a yes.
+/// Which of these projects turned Spool away, and which open requests there wait for
+/// somebody, for the person before a yes.
 pub(super) fn told(state: &Path, repos: &[String]) -> Vec<String> {
+    let away = repos.iter().filter_map(|repo| weekly::away(state, repo));
     let line = |done: &Done| {
-        let waits = look(done).ok()??;
+        let waits = look(done).ok()?.0?;
         let on = if waits.on == YOU { "you" } else { "an agent" };
         let url = done.url.as_deref()?;
         Some(format!("{url} waits for {on}. {}", waits.why))
     };
     let open = weekly::open(state, repos).unwrap_or_default();
-    open.iter().filter_map(line).collect()
+    away.chain(open.iter().filter_map(line)).collect()
 }
 
 /// What came of it in one run.
@@ -702,7 +726,8 @@ pub(super) fn go_on(
     helpers: &mut Helpers,
 ) -> Result<Told> {
     let mut told = Told::default();
-    let open = weekly::open(state, &options.repos)?;
+    let mut open = weekly::open(state, &options.repos)?;
+    open.retain(|done| weekly::away(state, &done.repo).is_none());
     if open.is_empty() {
         return Ok(told);
     }

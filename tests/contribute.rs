@@ -105,7 +105,10 @@ elif args[:2] == ["pr", "view"]:
     if mode == "meanwhile":
         kept = root / ".spool/contributions.json"
         kept.write_text(json.dumps(json.loads(kept.read_text()) + [dict(issue=9, state="check_failed")]))
-    print(json.dumps(dict(state=state["became"])))
+    became = state["became"]
+    if isinstance(became, dict):
+        became = became.get(args[2].rsplit("/", 1)[1], "OPEN")
+    print(json.dumps(dict(state=became)))
 elif args[:2] == ["pr", "list"]:
     late = []
     if (root / "workers").exists():
@@ -1977,6 +1980,13 @@ fn what_only_a_person_can_say_is_left_to_them() {
         }
         let waiting = lab.inbox();
         assert_eq!(waiting.len(), usize::from(!why.is_empty()), "{case}");
+        if case == "no" {
+            // That is about the whole project, until the person says otherwise.
+            let words = "owner wrote: “Sorry, we will not merge this.”";
+            assert!(waiting[0]["why"].as_str().unwrap().contains(words));
+            lab.spool(&["contribute", "owner/project", "--go-on"]);
+            continue;
+        }
         for entry in waiting {
             assert_eq!(entry["why"], why);
             assert_eq!(
@@ -2251,4 +2261,87 @@ fn a_yes_that_lasts_answers_only_if_it_said_so_and_before_a_new_issue() {
     lab.round(scenario);
     assert_eq!(lab.history(), ["new", "answer 2"]);
     assert_eq!(lab.comments().len(), 1);
+}
+
+impl Lab {
+    /// Any other command, as a person gives it.
+    fn spool(&self, args: &[&str]) -> Value {
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(self.dir())
+            .env("HOME", self.dir())
+            .args(["--json", "--pool", "pool.json"])
+            .args(args)
+            .output()
+            .unwrap();
+        report(&out)
+    }
+}
+
+#[test]
+fn a_project_that_says_no_gets_nothing_until_the_person_answers() {
+    let words = "No, thanks. We do not accept pull requests from AI agents.";
+    for (became, state) in [("CLOSED", "CLOSED"), ("OPEN", "OPEN")] {
+        let lab = Lab::new();
+        lab.yes(&["owner/project"]);
+        lab.round(json!({"issues":[1]}));
+        let no = json!({"became":became,"issues":[2],"said":{"state":state,"comments":[{"body":words}]}});
+        for _ in 0..2 {
+            lab.later();
+            assert_eq!(lab.round(no.clone())["status"], "turned_away", "{became}");
+        }
+        assert_eq!(lab.published().len(), 1, "{became}");
+        // The same without a lasting yes.
+        let out = lab.run(no.clone(), &["--yes"], "");
+        let why = report(&out)["why"].as_str().unwrap().to_owned();
+        let shown = lab.results(no.clone())["summary"].clone();
+        for text in [&why, shown.as_str().unwrap()] {
+            assert!(text.contains(words), "{became}: {text}");
+            assert!(text.contains("spool contribute owner/project --go-on"));
+        }
+        assert_eq!(lab.calls("issue", "comment").len(), 1, "{became}");
+        let [entry] = &lab.inbox()[..] else {
+            panic!("{became}: {:?}", lab.inbox());
+        };
+        let why = entry["why"].as_str().unwrap();
+        assert!(why.contains(words) && why.contains("/pull/1"), "{why}");
+        // The words are heard once. The person knows them now.
+        lab.spool(&["inbox", "answer", entry["id"].as_str().unwrap(), "on"]);
+        assert!(lab.inbox().is_empty(), "{became}");
+        lab.later();
+        lab.round(no.clone());
+        assert_eq!(lab.published().len(), 2, "{became}");
+        assert!(lab.inbox().is_empty(), "{became}");
+
+        lab.spool(&["contribute", "owner/project", "--leave"]);
+        lab.later();
+        let more = json!({"became":became,"issues":[3]});
+        assert_eq!(lab.round(more)["status"], "turned_away", "{became}");
+        assert!(lab.inbox().is_empty(), "{became}");
+        assert_eq!(lab.published().len(), 2, "{became}");
+    }
+}
+
+#[test]
+fn two_requests_in_a_row_that_were_closed_let_the_project_rest() {
+    let lab = Lab::new();
+    lab.yes(&["owner/project"]);
+    let mut became = json!({});
+    let mut round = |issue: u64, before: &str, sent: usize| {
+        became[(issue - 1).to_string()] = json!(before);
+        lab.round(json!({"became":became,"issues":[issue],"said":{"state":"CLOSED"}}));
+        assert_eq!(lab.published().len(), sent, "{issue}");
+        lab.later();
+    };
+    round(1, "", 1);
+    round(2, "CLOSED", 2);
+    round(3, "MERGED", 3);
+    round(4, "CLOSED", 4);
+    round(5, "CLOSED", 4);
+    let why = lab.inbox()[0]["why"].as_str().unwrap().to_owned();
+    assert!(why.contains("Two requests in a row were closed"), "{why}");
+    lab.spool(&["contribute", "owner/project", "--go-on"]);
+    // What was closed before that is settled.
+    round(5, "CLOSED", 5);
+    round(6, "CLOSED", 6);
+    round(7, "CLOSED", 6);
 }

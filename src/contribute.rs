@@ -47,6 +47,7 @@ const TRIED: &str = "contribute.json";
 const CANNOT_COPY: &str = "cannot_copy";
 const NO_AGENTS: &str = "agents_not_allowed";
 const OPEN_PR_LIMIT: &str = "open_pr_limit";
+const AWAY: &str = "turned_away";
 const TOO_MANY_PRS: &str = "The project has enough open pull requests from you or from Spool. --max-open-prs says how many.";
 const GITHUB_MS: u64 = 300_000;
 /// The open requests of a big project with all they say.
@@ -64,7 +65,7 @@ pub(crate) mod receive;
 mod unwanted;
 mod weekly;
 use ask::{Answer, Helpers, ask, call};
-pub(crate) use weekly::{told, waiting};
+pub(crate) use weekly::{told, turned_away, waiting};
 
 /// The label of issues that anybody's agents may take.
 const LABEL: &str = "agent ready";
@@ -83,6 +84,12 @@ pub struct Options {
     /// See what is on and what came of it.
     #[arg(long, exclusive = true)]
     results: bool,
+    /// Go on with a project whose people turned your requests down.
+    #[arg(long, conflicts_with_all = ["weekly", "leave"])]
+    go_on: bool,
+    /// Leave such a project alone for good.
+    #[arg(long, conflicts_with = "weekly")]
+    leave: bool,
     /// Use only these accounts of your pool. A credit takes part only if you name it.
     #[arg(long, value_delimiter = ',')]
     accounts: Vec<String>,
@@ -90,7 +97,7 @@ pub struct Options {
     #[arg(long, default_value_t = 50, value_parser = percent)]
     most: u8,
     /// One round of what you said yes to. `spool service` starts it.
-    #[arg(long, hide = true, conflicts_with_all = ["weekly", "stop", "results"])]
+    #[arg(long, hide = true, conflicts_with_all = ["weekly", "stop", "results", "go_on", "leave"])]
     for_seconds: Option<u64>,
     #[arg(skip)]
     standing: bool,
@@ -1435,6 +1442,9 @@ pub fn run(
     if options.results {
         return weekly::results(pool, state, true);
     }
+    if options.go_on || options.leave {
+        return weekly::answer(state, &options.repos, options.leave);
+    }
     ensure!(!options.label.trim().is_empty(), "the label is empty");
     ensure!(
         pool.check_inside.is_some(),
@@ -1460,6 +1470,7 @@ pub fn run(
     let (mut left, mut all) = (options.limit, vec![]);
     let mut helpers = Helpers::new(helpers);
     let told = transport::takes_back(|| {
+        weekly::refresh(state);
         let told = answer::go_on(
             options,
             left,
@@ -1536,6 +1547,9 @@ fn visit<'a>(
         skipped: vec![],
         failed: vec![],
     };
+    if let Some(why) = weekly::away(state, repo) {
+        return report.end(AWAY, &why);
+    }
     sandbox::prove(pool)?;
     fs::create_dir_all(state)?;
     look(pool, state)?;
@@ -1568,6 +1582,13 @@ fn visit<'a>(
         }
         if report.attempted >= limit {
             break;
+        }
+        // The one before took minutes, and somebody can have said no meanwhile.
+        if report.attempted > 0 {
+            weekly::refresh(state);
+            if let Some(why) = weekly::away(state, repo) {
+                return report.end(AWAY, &why);
+            }
         }
         // Another try makes sense once the issue says something else.
         let key = format!("{}#{number}", repo.to_ascii_lowercase());
