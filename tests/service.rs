@@ -706,7 +706,9 @@ fn stop_lets_the_work_finish_and_answers_at_once() {
     assert_eq!(answer["finishing"], json!(["queue"]));
     assert_eq!(place.status()["commands"]["queue"]["status"], "stopping");
     place.until("word of it where everyone looks", || {
-        place.json(&["status", "--jobs"])["queue"]["stopping"] == true
+        let queue = place.json(&["status", "--jobs"])["queue"].take();
+        // It lets go of the queue at once. Then its jobs are those that a shift finishes.
+        queue["stopping"] == true || queue["finishing"] == 1
     });
     assert_eq!(place.entries().len(), 1, "the phone is still served");
 

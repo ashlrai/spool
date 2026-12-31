@@ -250,8 +250,15 @@ def readings(rows, now, *, summary=False, mapped=False):
     windows = {}
     for row in rows:
         require(isinstance(row, dict))
-        kind = row["type"]
-        require(isinstance(kind, str))
+        try:
+            kind = row["type"]
+        except KeyError:
+            kind = None
+        if not isinstance(kind, str):
+            raise QuotaError(
+                "A quota entry type is missing or is not a string. "
+                "Check the plan in Z.ai before retrying."
+            )
         if kind not in ("TOKENS_LIMIT", "CREDIT_LIMIT"):
             continue  # MCP calls and unrelated allowances never fund model work.
         unit = row.get("unit")

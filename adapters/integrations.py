@@ -320,8 +320,10 @@ def python_sdks():
             return
         with entries:
             for entry in entries:
+                if entry.name[-10:].lower() != ".dist-info":
+                    continue
                 lower = entry.name.lower()
-                if not lower.endswith(".dist-info") or not lower.startswith(PYTHON_PREFIXES):
+                if not lower.startswith(PYTHON_PREFIXES):
                     continue
                 version = re.search(r"-[0-9]", lower)
                 if not version:
@@ -571,7 +573,7 @@ def scan(cli, binary, keys, deadline, path=None):
                     # --json from a broken one. Each start of the CLI is the slow step.
                     help_text = run_cli([*cmd, "--help"], cwd, env, deadline)
                     if not re.search(
-                        rb"(?m)^[ \t]+(?:-[a-zA-Z],[ \t]*)?--json(?:[ \t,]|\r?$)", help_text
+                        rb"(?m)^[ \t]+(?:-[a-zA-Z][, \t]+)?--json(?:[ \t,]|\r?$)", help_text
                     ):
                         raise Unsupported()
                     raise

@@ -110,6 +110,8 @@ const PATIENCE: u64 = 900;
 const NEWS: u64 = 300;
 
 const SIGN_IN: &str = "signin";
+/// Before what the system or a program said of an error.
+const BROKE: &str = " What broke: ";
 const CODE: &str = "Asking for a code…";
 const HELD: &str = "held";
 const FAILED: &str = "failed";
@@ -243,6 +245,9 @@ pub(crate) struct Entry {
     /// How many tokens the last tries took.
     #[serde(skip)]
     cost: Option<u64>,
+    /// What broke, as whoever ran it said.
+    #[serde(skip)]
+    cause: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -382,6 +387,7 @@ impl Entry {
             case: kind,
             about: None,
             cost: None,
+            cause: None,
         }
     }
 
@@ -402,7 +408,23 @@ impl Entry {
         let cost = cost.map_or(String::new(), |n| {
             format!(" The last tries took {} tokens.", show::tokens(n))
         });
-        let with = [("work", &*work), ("it", it), ("is", is), ("cost", &*cost)];
+        // Each of several broke in its own way.
+        let cause = self.cause.as_ref().filter(|_| many.is_none());
+        let cause = cause.map_or(String::new(), |said| {
+            let end = if said.ends_with(['.', '…', '!', '?']) {
+                ""
+            } else {
+                "."
+            };
+            format!("{BROKE}{said}{end}")
+        });
+        let with = [
+            ("work", &*work),
+            ("it", it),
+            ("is", is),
+            ("cost", &*cost),
+            ("cause", &*cause),
+        ];
         let or = |text: &str, own: &str| match text {
             "" => own.to_owned(),
             text => words::fill(text, &with),
@@ -684,6 +706,10 @@ impl Book {
     }
 }
 
+fn tried_itself() -> String {
+    format!(" Spool tried {} times by itself.", PAUSES.len())
+}
+
 /// What waits for a person, as a part of the status.
 pub(crate) fn list(pool: &Pool, state: &Path, data: &Value) -> Value {
     // A damaged file must not hide the status.
@@ -692,7 +718,7 @@ pub(crate) fn list(pool: &Pool, state: &Path, data: &Value) -> Value {
     entries.retain(|e| !book.covers(e) && !book.gone.contains_key(&e.id));
     for entry in &mut entries {
         if book.owns(entry.kind) {
-            entry.why += &format!(" Spool tried {} times by itself.", PAUSES.len());
+            entry.why += &tried_itself();
         }
         let doing = book.doing(&entry.id);
         entry.doing = doing.map(|(says, since)| json!({"says":says,"since":since}));
@@ -1090,7 +1116,7 @@ fn act(state: &Path, path: &Path, entry: &Entry, run: &[String], text: Option<&s
 
 /// This program again, just as a person would start it.
 pub(crate) fn spool(path: &Path, run: &[String], text: Option<String>) -> Result<()> {
-    let mut command = Command::new(crate::upkeep::program()?);
+    let mut command = Command::new(crate::upkeep::spool()?);
     command
         .current_dir(path.parent().context("pool folder")?)
         .arg("--pool")
@@ -1648,6 +1674,15 @@ impl Question {
         &self.text
     }
 
+    /// Whether it said that it would take this one of its choices.
+    fn takes(&self, choice: &str) -> bool {
+        let said = self.text.to_lowercase();
+        let taken = format!("i would take {}", choice.to_lowercase());
+        let ends = |rest: &str| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '-');
+        said.match_indices(&taken)
+            .any(|(at, _)| ends(&said[at + taken.len()..]))
+    }
+
     /// What a persistent agent reads. It wrote its question hours ago, perhaps.
     fn told(&self, answer: &str) -> String {
         let read = match &self.passed {
@@ -1805,6 +1840,14 @@ pub(crate) fn away(state: &Path, inbox: &Value, reviewed: bool) -> Value {
         let clean = |row: &Value, key: &str| {
             json!(match said(row, key) {
                 text if theirs => unnamed(state, entry["job"].as_str(), text),
+                // What the system said can name any file or program.
+                text if entry["kind"] == HELD && text.contains(BROKE) => {
+                    let own = text.split(BROKE).next().unwrap_or_default();
+                    let tried = tried_itself();
+                    let tried = Some(&*tried).filter(|tried| text.ends_with(tried));
+                    let tried = tried.unwrap_or_default();
+                    format!("{own} Your computer says what broke.{tried}")
+                }
                 text => yours(text),
             })
         };
@@ -1820,7 +1863,25 @@ pub(crate) fn away(state: &Path, inbox: &Value, reviewed: bool) -> Value {
         };
         out["ask"] = clean(entry, "ask");
         out["why"] = clean(entry, "why");
-        out["answers"] = rows(entry, "answers").iter().map(answer).collect();
+        // A phone leaves out the names of files, so it cannot say which one changed.
+        let shows = |a: &&Value| entry["kind"] != "changed" || a["id"] != "open";
+        let all = rows(entry, "answers");
+        let all: Vec<_> = all.iter().filter(shows).collect();
+        let mut answers: Vec<_> = all.iter().map(|a| answer(a)).collect();
+        // Several files are "a file" here, and nobody can choose between those from away.
+        let alike = |label: &Value, at: usize| {
+            let other = |(n, one): (usize, &Value)| {
+                n != at && one["label"] == *label && all[n]["label"] != all[at]["label"]
+            };
+            answers.iter().enumerate().any(other)
+        };
+        let alike: Vec<_> = (0..answers.len())
+            .filter(|&at| alike(&answers[at]["label"], at))
+            .collect();
+        for at in alike {
+            answers[at]["away"] = json!(false);
+        }
+        out["answers"] = json!(answers);
         if reviewed && entry["text"].is_object() {
             out["text"] = show::pick(&entry["text"], &["label", "then"]);
         }
@@ -1869,6 +1930,48 @@ fn yours(text: &str) -> String {
     text.replace("this Mac", "your Mac")
 }
 
+/// The folders at the top of a computer, also of another one than this.
+const ROOTS: &[&str] = &[
+    "Applications",
+    "Library",
+    "System",
+    "Users",
+    "Volumes",
+    "app",
+    "bin",
+    "build",
+    "builds",
+    "code",
+    "cygdrive",
+    "data",
+    "dev",
+    "etc",
+    "github",
+    "home",
+    "lib",
+    "media",
+    "mnt",
+    "nix",
+    "opt",
+    "private",
+    "proc",
+    "projects",
+    "repo",
+    "root",
+    "run",
+    "sbin",
+    "scratch",
+    "src",
+    "srv",
+    "sys",
+    "tmp",
+    "usr",
+    "var",
+    "work",
+    "workspace",
+    "workspaces",
+];
+
 /// What an agent wrote, without the names of files. A phone and a chat show none.
 pub(crate) fn unnamed(state: &Path, job: Option<&str>, text: &str) -> String {
     let path = |job| state.join("queue/jobs").join(job).join("mission.json");
@@ -1891,15 +1994,27 @@ pub(crate) fn unnamed(state: &Path, job: Option<&str>, text: &str) -> String {
         let plain = word.bytes().all(|b| b.is_ascii_lowercase());
         let known = |file: &String| !plain && (below(file, word) || below(word, file));
         let folder = |file: &String| {
-            let rest = file.strip_prefix(word);
+            let rest = file.strip_prefix(word.trim_start_matches('/'));
             rest.is_some_and(|rest| rest.starts_with('/'))
         };
+        // `/login` is a page of a website. Only what begins like a folder of a computer, here
+        // or elsewhere, is a file.
+        let root = word
+            .strip_prefix('/')
+            .map(|rest| rest.split('/').next().unwrap_or_default());
+        // `//nas/x` and `/c/x` are how Windows and its shells write one.
+        let root = root.is_some_and(|top| {
+            top.len() < 2 && word.len() > 2 || ROOTS.contains(&top) || {
+                !top.is_empty() && Path::new("/").join(top).exists()
+            }
+        });
         let (_, last) = word.rsplit_once('/').unwrap_or_default();
         let (_, kind) = last.rsplit_once('.').unwrap_or_default();
         files.iter().any(known)
             || word.contains('/')
                 && !word.contains("://")
-                && (word.len() > 1 && word.starts_with(['/', '~', '.'])
+                && (root
+                    || word.len() > 1 && word.starts_with(['~', '.'])
                     || word.get(1..3) == Some(":/")
                     || kind.contains(char::is_alphabetic)
                     || files.iter().any(folder))
@@ -2467,6 +2582,21 @@ mod tests {
             shown("https://example.test/app/src/parse.rs or lib/a?"),
             "a file or a file?"
         );
+        // An address on a website is none, but a script or a page that lies there is.
+        assert_eq!(
+            shown("Is it /login, /api/v2/users or /signin? See /Users/me/app and /app/page.tsx."),
+            "Is it /login, /api/v2/users or /signin? See a file and a file."
+        );
+        for path in [
+            r"\\?\C:\Users\me\app",
+            r"\\nas\clients\acme",
+            "//home/me/app",
+            "/c/Users/me/app",
+            "/scratch/me/app",
+            "/src",
+        ] {
+            assert_eq!(shown(path), "a file", "{path}");
+        }
         // Words stay as they are.
         for text in [
             "Should the code use Node.js 20.1 and/or 1.5/2?\n\n- (yes)  - \"no\"",
@@ -2478,6 +2608,54 @@ mod tests {
         }
         assert_eq!(unnamed(dir.path(), None, "the Makefile"), "the Makefile");
         assert_eq!(unnamed(dir.path(), None, "in a/b.rs"), "in a file");
+    }
+
+    #[test]
+    fn what_broke_names_no_file_on_a_phone() {
+        let entry = json!({"id":"held-a","kind":"held","job":"fix-readme.md","answers":[],
+            "ask":"The check of “Fix readme.md” cannot run.",
+            "why":"Nobody has begun. What broke: could not start command check_acme.py. \
+                Spool tried 3 times by itself."});
+        let shown = away(Path::new("nowhere"), &json!({"entries":[entry]}), true);
+        let entry = &shown["entries"][0];
+        assert_eq!(entry["ask"], "The check of “Fix readme.md” cannot run.");
+        let why = "Nobody has begun. Your computer says what broke. Spool tried 3 times by itself.";
+        assert_eq!(entry["why"], why);
+    }
+
+    #[test]
+    fn choices_that_name_files_are_left_to_the_computer() {
+        let choose = |labels: [&str; 3]| {
+            let answer = |(n, label): (usize, &&str)| Answer::new(&n.to_string(), label, &["a"]);
+            let answers: Vec<_> = labels.iter().enumerate().map(answer).collect();
+            let entry =
+                json!({"id":"question-a","kind":"question","ask":"Which one?","answers":answers});
+            let shown = away(Path::new("nowhere"), &json!({"entries":[entry]}), true);
+            let answers = shown["entries"][0]["answers"].as_array().unwrap().clone();
+            let row = |answer: Value| {
+                (
+                    answer["label"].as_str().unwrap().to_owned(),
+                    answer["away"] == true,
+                )
+            };
+            answers.into_iter().map(row).collect::<Vec<_>>()
+        };
+        let row = |label: &str, away| (label.to_owned(), away);
+        let pages = ["/login", "/signin", "Neither"];
+        assert_eq!(choose(pages), pages.map(|page| row(page, true)));
+        // Who reads "a file" twice cannot tell which is which.
+        assert_eq!(
+            choose(["src/a.rs", "src/b.rs", "Neither"]),
+            [
+                row("a file", false),
+                row("a file", false),
+                row("Neither", true)
+            ]
+        );
+        assert_eq!(
+            choose(["src/a.rs", "Both", "Neither"]),
+            [row("a file", true), row("Both", true), row("Neither", true)]
+        );
     }
 
     #[test]

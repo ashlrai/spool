@@ -1,18 +1,18 @@
 import { useState } from 'react'
 import { AlertCircle, BrushCleaning, LoaderCircle, ScanSearch } from 'lucide-react'
-import { absolute, elapsed } from './model'
+import { absolute, elapsed, formatNum } from './model'
 import { hostName } from './names'
 import { Host } from './ui'
 import type { App } from './useSpool'
 
-type Kind='checks'|'caches'|'work'|'leftovers'
-type Found={bytes:number;removable:number;freed:number}
+type Kind='checks'|'caches'|'work'|'kept'|'leftovers'
+type Found={items:number;bytes:number;removable:number;freed:number}
 type Look={observed_at:number;complete:boolean;busy:boolean;kinds:Partial<Record<Kind,Found>>;refused:Record<string,string>}
 type Model={name:string;keeper:string;bytes:number;memory_bytes:number|null;used_at:number|null;used_by:string[];removal:string}
 type Machine={leftovers:boolean;look:Look|null;models?:Model[];grew?:Partial<Record<Kind,number>>;since?:number|null}
 // The words of `spool storage`.
 const kinds:[Kind,string][]=[['checks','Builds kept by spool check'],['caches','Folders tagged as a cache'],
-  ['work','Work folders of programs'],['leftovers','What others left in the temp folder']]
+  ['work','Work folders of programs'],['kept','Jobs and runs of this factory'],['leftovers','What others left in the temp folder']]
 
 const number=new Intl.NumberFormat(undefined,{maximumFractionDigits:1})
 export function bytes(value:number|null|undefined){
@@ -33,6 +33,8 @@ function Kept({host,row,now,busy,disabled,free}:{host:string;row:Machine;now:num
   const notes=Object.entries(look.refused).map(([root,why])=>'Not searched: '+root+' '+why+'.')
   if(look.busy)notes.push('Another cleaning is at work, so this one removed nothing.')
   else if(!look.complete)notes.push('There was not enough time to look at everything.')
+  const kept=rows.find(r=>r.id==='kept')
+  if(kept)notes.push('Spool keeps the '+formatNum(kept.items)+' jobs and runs of this factory in .spool on purpose, and nothing removes them.')
   if(!row.leftovers&&rows.some(r=>r.id==='leftovers'))
     notes.push('What others left stays until the pool file has "storage": {"'+host+'": {"leftovers": true}}.')
   return <div className="storageMachine">

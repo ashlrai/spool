@@ -133,7 +133,7 @@ pub enum Action {
     },
     /// Look up exact npm, RubyGems, crates.io, PyPI or Go versions in OSV. No account or pool is needed.
     Advisories {
-        /// An npm, Bundler, Cargo or Pipenv lockfile, go.mod or go.sum. Sends names and versions to OSV.
+        /// A lockfile of npm, pnpm, Bundler, Cargo, uv, Poetry or Pipenv, a requirements.txt, go.mod or go.sum. Sends names and versions to OSV.
         lockfile: PathBuf,
         /// Also report fixed versions listed in each advisory.
         #[arg(long)]
@@ -813,7 +813,7 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
             serde_json::to_string(&json!({"tools":about,"configured_models":models}))?,
         ),
     ]);
-    let exe = std::env::current_exe()?;
+    let exe = crate::upkeep::spool()?;
     let mission = Mission {
         version: 1,
         family: "news".into(),
@@ -1024,7 +1024,7 @@ pub fn advisories(lockfile: &Path, fixes: bool) -> Result<Value> {
     };
     security_report(
         |child| {
-            child.arg(flag).arg(lockfile);
+            child.envs(registries()).arg(flag).arg(lockfile);
         },
         60_000,
         4 * 1024 * 1024,
@@ -1052,6 +1052,20 @@ pub fn repair(options: &Repair) -> Result<Value> {
 
 pub(crate) fn repair_batch(project: &Path, ecosystem: RepairEcosystem) -> Result<Value> {
     run_repair(project, ecosystem, true, &[])
+}
+
+/// The settings of npm and pnpm that say where packages come from. No key is among them. The
+/// names of packages from another registry than the public one must not reach OSV.
+fn registries() -> impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)> {
+    std::env::vars_os().filter(|(key, _)| {
+        let key = key.to_string_lossy().to_lowercase();
+        let name = key.strip_prefix('p').unwrap_or(&key);
+        let own = |name: &str| {
+            name.ends_with("registry") || ["userconfig", "globalconfig", "home"].contains(&name)
+        };
+        name.strip_prefix("npm_config_").is_some_and(own)
+            || ["xdg_config_home", "localappdata"].contains(&key.as_str())
+    })
 }
 
 fn run_repair(
@@ -1093,6 +1107,9 @@ fn run_repair(
                         child.env(key, value);
                     }
                 }
+            }
+            if matches!(ecosystem, RepairEcosystem::Npm) {
+                child.envs(registries());
             }
             if matches!(ecosystem, RepairEcosystem::Cargo) {
                 let rustup = std::env::var_os("RUSTUP_HOME")

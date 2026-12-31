@@ -119,6 +119,7 @@
     "desktop/tests/analytics.spec.ts",
     "desktop/tests/browser.ts",
     "desktop/tests/bus.spec.ts",
+    "desktop/tests/changed.spec.ts",
     "desktop/tests/contribution.spec.ts",
     "desktop/tests/demo.ts",
     "desktop/tests/design.spec.ts",

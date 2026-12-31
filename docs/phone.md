@@ -51,20 +51,22 @@ spool remote pair
 | Answer what [waits for you](inbox.md), and choose what Spool does by itself | A paired phone |
 | Sign in to [Codex or Grok](providers.md) again, with a code that you enter on the page of the provider | A paired phone |
 | Write to a job, pause, go on, stop, cancel or retry | A paired phone |
-| See what the [improvement loop](improve.md) released and what waits, and pause it | A paired phone |
+| See what the [improvement loop](improve.md) released and what waits, or how much it kept on its own branch, and pause it | A paired phone |
 | Start work, for some hours or until the queue is empty | `--start` |
-| Ask the leader, and read the last 20 questions and answers | `--leader` with the workers that may answer |
+| Ask the leader, read the last 20 questions and answers, and do what it offers there or take that back | `--leader` with the workers that may answer |
 
 The computer decides which workers and accounts count, how many jobs agents work on at
 once (`--jobs`, as many as the pool has places) and after how many hours at the latest no
 new one begins (`--max-hours`, 8). A phone cannot add jobs or see code, patches, commands
-or the names of files. When you open a job, it gets the goal and your notes.
+or the names of files. When you open a job, it gets the goal, your notes and who tried it, with
+what the check said each time: passed or failed.
 A question of an agent is shown in full, with "a file" for each name of one. To sign in
 somewhere or to approve an update, somebody has to be at the computer.
 
 In the app, all this is for the pool as you reviewed it. Once the pool changes, a phone
 can watch, write notes and pause, but starts and answers nothing until you allow the new
-version in the app. If only limits went down, it goes on as before. When this factory rests while
+version in the app. To turn phone access off or remove a phone there, you need not allow it
+first. If only limits went down, it goes on as before. When this factory rests while
 another one on the computer works, the first page says so.
 
 ## On the phone
@@ -76,8 +78,9 @@ how old everything is. It goes on by itself once there is a connection again.
   waits in **Inbox**. Open the inbox to answer it. A stale reading shows what was last seen, not
   what is working now. Coming back to the page keeps the view you chose.
 - The host groups describe worker configuration, not where a call ran. Jobs lists up to 60
-  jobs of this pool, and what is open goes on after an edit of it. What runs comes first,
-  then what is stuck, what waits and the latest results. Home queue totals can include more.
+  jobs of this factory, also after an edit of the pool. What runs comes first,
+  then what is stuck, what waits and the latest results. A job that you approved for the pool as
+  it was before an edit waits on your computer alone. Home queue totals can include more.
 - **Persistent agents** have a list of their own, with the age of the last sign of each. A dashed
   mark in the loop is a [report from your computer](team.md#current-activity-reported-by-the-owner)
   that one works now. It ends after two minutes unless it is renewed, also between two looks, and
@@ -86,6 +89,8 @@ how old everything is. It goes on by itself once there is a connection again.
 - It can [tell you when something waits](inbox.md#be-told-while-you-look-elsewhere) while it
   is closed. That is off until you turn it on in **Inbox**.
 - What you type stays on the phone until it has arrived, even if you close the page.
+- If you serve another factory at the same address for a while, the phone keeps its key to this
+  one. It can be paired with both.
 - **Stop** and **Cancel job** take a second tap.
 - While it is open, it says when a job finished, when something needs you and when the
   leader answered, also to a screen reader.

@@ -190,20 +190,62 @@ fn place(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+/// A folder once more. A link leads to the same place as before, and to the copy of what
+/// it named within the folder.
 fn copy(from: &Path, to: &Path) -> Result<()> {
+    let top = from.canonicalize()?;
+    copy_from(&top, &top, to, to)
+}
+
+fn copy_from(top: &Path, from: &Path, to: &Path, copied: &Path) -> Result<()> {
     fs::create_dir_all(to)?;
     for item in fs::read_dir(from)? {
         let item = item?;
-        let kind = item.file_type()?;
-        let next = to.join(item.file_name());
+        let (kind, at, next) = (item.file_type()?, item.path(), to.join(item.file_name()));
         if kind.is_dir() {
-            copy(&item.path(), &next)?;
+            copy_from(top, &at, &next, copied)?;
+        } else if kind.is_symlink() {
+            let target = fs::read_link(&at)?;
+            let leads = from.join(&target).canonicalize();
+            let within = leads.as_ref().ok().and_then(|to| to.strip_prefix(top).ok());
+            let target = match within {
+                Some(_) if target.is_relative() => target,
+                Some(rest) => copied.join(rest),
+                None => from.join(target),
+            };
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(target, next)?;
+            #[cfg(windows)]
+            if leads.is_ok_and(|to| to.is_dir()) {
+                std::os::windows::fs::symlink_dir(target, next)?;
+            } else {
+                std::os::windows::fs::symlink_file(target, next)?;
+            }
         } else {
-            ensure!(kind.is_file(), "links are not supported in the original");
-            place(&item.path(), &next)?;
+            ensure!(
+                kind.is_file(),
+                "only files, folders and links can be copied"
+            );
+            place(&at, &next)?;
         }
     }
     Ok(())
+}
+
+/// Put one of the changed files into the copy at `top`, and nowhere else: a link in the
+/// copy can lead back to files of the person.
+fn lay(here: &Path, name: &str, top: &Path) -> Result<()> {
+    let to = top.join(name);
+    let folder = to.parent().context("missing test directory")?;
+    fs::create_dir_all(folder)?;
+    ensure!(
+        folder.canonicalize()?.starts_with(top.canonicalize()?),
+        "{name} lies behind a link that leads out of the folder"
+    );
+    if to.is_symlink() {
+        fs::remove_file(&to)?;
+    }
+    place(&here.join(name), &to)
 }
 
 /// Whether the tests pass, or nothing when their time was up. `last` is how
@@ -278,27 +320,107 @@ fn passes(
     }
 }
 
-/// Every file below a folder, by its path from there.
-fn gather(top: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
-    let mut files = BTreeMap::new();
-    descend(top, Path::new(""), &mut files)?;
-    Ok(files)
+/// What a tool put into a folder of a project.
+#[derive(PartialEq)]
+enum Filled {
+    /// It makes that again by itself.
+    Cache,
+    /// Somebody has to install it.
+    Packages,
 }
 
-fn descend(top: &Path, at: &Path, into: &mut BTreeMap<String, Vec<u8>>) -> Result<()> {
+/// Whether a tool filled this folder, or the link with its name, and nobody wrote it.
+fn filled(at: &Path) -> Option<Filled> {
+    const TAG: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
+    let tag = || fs::read(at.join("CACHEDIR.TAG")).is_ok_and(|text| text.starts_with(TAG));
+    match at.file_name()?.to_str()? {
+        // Git has a file with this name in a further working copy.
+        ".git" | "__pycache__" => Some(Filled::Cache),
+        "node_modules" => Some(Filled::Packages),
+        _ if at.join("pyvenv.cfg").is_file() => Some(Filled::Packages),
+        _ => tag().then_some(Filled::Cache),
+    }
+}
+
+/// The files of the project below a folder, by their path from there, and what is there
+/// besides them. Nothing of what a tool put there is one, and neither is a link.
+#[derive(Default)]
+struct Own {
+    files: BTreeMap<String, Vec<u8>>,
+    links: Vec<String>,
+    packages: Vec<String>,
+}
+
+fn gather(top: &Path) -> Result<Own> {
+    let mut own = Own::default();
+    descend(top, Path::new(""), &mut own)?;
+    Ok(own)
+}
+
+fn descend(top: &Path, at: &Path, into: &mut Own) -> Result<()> {
     for item in fs::read_dir(top.join(at))? {
         let item = item?;
         let path = at.join(item.file_name());
         let kind = item.file_type()?;
-        if kind.is_dir() {
+        let name = path.to_str().context("expected a UTF-8 path")?;
+        let name = name.replace('\\', "/");
+        if let Some(filled) = filled(&item.path()) {
+            if filled == Filled::Packages {
+                into.packages.push(name);
+            }
+        } else if kind.is_dir() {
             descend(top, &path, into)?;
+        } else if kind.is_symlink() {
+            into.links.push(name);
         } else {
-            ensure!(kind.is_file(), "links are not supported in the original");
-            let name = path.to_str().context("expected a UTF-8 path")?;
-            into.insert(name.replace('\\', "/"), fs::read(item.path())?);
+            ensure!(kind.is_file(), "{name} is neither a file nor a folder");
+            into.files.insert(name, fs::read(item.path())?);
         }
     }
     Ok(())
+}
+
+/// The same for a folder whose files go into a commit of a larger project.
+fn few(top: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
+    let own = gather(top)?;
+    let link = own.links.first();
+    ensure!(
+        link.is_none(),
+        "{} is a link, which cannot be put into --project",
+        link.map_or("", String::as_str)
+    );
+    Ok(own.files)
+}
+
+/// What the changed folder has and the one before the change lacks, though it is no part
+/// of the change: packages, and what Git leaves out. Without that the tests can fail there
+/// whatever they show.
+fn lacks(own: &Own, here: &Path, original: &Path) -> (Vec<String>, BTreeSet<String>) {
+    let args = [
+        "ls-files",
+        "-z",
+        "--others",
+        "--ignored",
+        "--exclude-standard",
+        "--directory",
+    ];
+    // It may be no repository.
+    let left_out = transport::project_git(here, &args, &[], None).ok();
+    let left_out = left_out.filter(|out| out.success);
+    let left_out = left_out.map_or(String::new(), |out| {
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    });
+    let left_out = left_out.split_terminator('\0');
+    let left_out: BTreeSet<_> = left_out
+        .map(|name| name.trim_end_matches('/').to_owned())
+        .collect();
+    let needed = |name: &&String| {
+        filled(&here.join(name)) != Some(Filled::Cache)
+            && original.join(name).symlink_metadata().is_err()
+    };
+    let all = own.packages.iter().chain(&left_out).filter(needed);
+    let all = all.cloned().collect::<BTreeSet<_>>();
+    (all.into_iter().collect(), left_out)
 }
 
 /// The same command for the new and changed tests alone, where Cargo runs them.
@@ -420,7 +542,7 @@ impl Proof {
         let commit = tagged("prerequisites", opts.at.as_ref().context("missing commit"))?;
         let files = tagged("source", source.files(&format!("{commit}^{{tree}}")))?;
         let plan = tagged("source", checks::committed_plan(source, &files))?;
-        let own = tagged("prerequisites", gather(here))?;
+        let own = tagged("prerequisites", few(here))?;
         let at = |top: &Path, name: &String| (name.clone(), top.join(name));
         let mut proof = Self {
             with: tagged(
@@ -440,7 +562,7 @@ impl Proof {
             ..Self::default()
         };
         if !opts.shorter {
-            let was = tagged("prerequisites", gather(&opts.original))?;
+            let was = tagged("prerequisites", few(&opts.original))?;
             let mut paths: BTreeMap<_, _> = was.keys().map(|n| at(&opts.original, n)).collect();
             paths.extend(opts.test_file.iter().map(|name| at(here, name)));
             proof.without = Some(tagged("source", source.with(&files, &paths))?);
@@ -588,7 +710,7 @@ fn refused(opts: &Options, here: &Path) -> Result<Option<&'static str>> {
     if opts.shorter {
         let was = tagged("prerequisites", gather(&opts.original))?;
         let is = tagged("prerequisites", gather(here))?;
-        let (was, is) = (size(&was), size(&is));
+        let (was, is) = (size(&was.files), size(&is.files));
         return Ok((is.0 >= was.0 || is.1 >= was.1).then_some("not-shorter"));
     }
     Ok((!changed).then_some("no-new-test"))
@@ -623,23 +745,54 @@ fn refusal(opts: &Options) -> Result<Option<&'static str>> {
     }
     // Everything as it was, except the tests.
     let without = tagged("setup", Folder::new())?;
-    tagged("prerequisites", copy(&opts.original, without.path()))?;
+    let original = &opts.original;
+    tagged("prerequisites", copy(original, without.path()))?;
     for name in &opts.test_file {
-        let to = without.path().join(name);
-        tagged(
-            "setup",
-            fs::create_dir_all(to.parent().context("missing test directory")?),
-        )?;
-        tagged("setup", place(&here.join(name), &to))?;
+        tagged("prerequisites", lay(&here, name, without.path()))?;
     }
-    let (also, _) = tried(
-        opts.seconds,
-        &opts.command,
-        without.path(),
-        Some(took),
-        None,
-    )?;
-    Ok((also == Some(true)).then_some("test-proves-nothing"))
+    let again = || {
+        tried(
+            opts.seconds,
+            &opts.command,
+            without.path(),
+            Some(took),
+            None,
+        )
+    };
+    if again()?.0 == Some(true) {
+        return Ok(Some("test-proves-nothing"));
+    }
+    // They can also fail because the folder before the change was never set up. Then they
+    // fail there with the change as well.
+    let own = tagged("prerequisites", gather(&here))?;
+    let (lacks, left_out) = lacks(&own, &here, original);
+    if lacks.is_empty() {
+        return Ok(None);
+    }
+    for name in tagged("prerequisites", gather(without.path()))?
+        .files
+        .keys()
+    {
+        if !own.files.contains_key(name) {
+            tagged("setup", fs::remove_file(without.path().join(name)))?;
+        }
+    }
+    let part = |name: &str| {
+        let mut above = Path::new(name).ancestors();
+        !above.any(|at| at.to_str().is_some_and(|at| left_out.contains(at)))
+    };
+    for name in own.files.keys().filter(|name| part(name)) {
+        tagged("prerequisites", lay(&here, name, without.path()))?;
+    }
+    if again()?.0 != Some(true) {
+        let some = lacks[..lacks.len().min(3)].join(", ");
+        let why = anyhow::anyhow!(
+            "the folder before the change cannot run these tests, not even with the change in it. \
+             It has no {some}. Install there what they need"
+        );
+        return tagged("prerequisites", Err(why));
+    }
+    Ok(None)
 }
 
 /// Whether the command passes on these files, if wanted at the second try. A red base

@@ -287,6 +287,10 @@ pub struct Delivery {
     url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     why: Option<String>,
+    /// The last step ended with an error, which `why` says. Otherwise that only tells what
+    /// it waits for.
+    #[serde(default, skip_serializing_if = "crate::spec::is_false")]
+    stuck: bool,
     /// What failed was started once more, because it may have been bad luck.
     #[serde(default, skip_serializing_if = "crate::spec::is_false")]
     again: bool,
@@ -482,7 +486,7 @@ fn reason(lines: &[impl AsRef<str>]) -> String {
     text
 }
 
-fn check_lines(log: &str) -> Vec<String> {
+pub(crate) fn check_lines(log: &str) -> Vec<String> {
     // Each line begins with its job, its step and the time.
     let mut lines: Vec<_> = log
         .lines()
@@ -782,6 +786,22 @@ pub struct Hub<'a> {
     dir: &'a Path,
 }
 
+/// What a pull request of a dependency repair is of.
+#[derive(Deserialize, Serialize)]
+pub(super) struct Repair {
+    pub folder: String,
+    pub package: String,
+    pub version: String,
+    /// Spool closed it, because the version was gone. It opens it again if that comes back.
+    #[serde(default)]
+    pub closed: bool,
+}
+
+fn about(repo: &str, ecosystem: &str, head: &str) -> Result<String> {
+    let id = crate::spec::hash(&(repo, head))?;
+    Ok(format!("refs/spool/{ecosystem}-repair-about/{id}"))
+}
+
 impl<'a> Hub<'a> {
     /// For what others hand in, which has nothing to do with our own log.
     pub(super) fn new(ship: &'a Ship, tree: &'a Tree, dir: &'a Path) -> Self {
@@ -1046,6 +1066,95 @@ impl<'a> Hub<'a> {
         Ok((repo.trim_end_matches('/').into(), tip))
     }
 
+    /// Whether this Spool pushed what is on a repair branch now, and nobody after it.
+    fn pushed_repair(&self, receipt: &str, seen: &str) -> Result<bool> {
+        let pushed = ["rev-parse", "--verify", "--quiet", receipt];
+        let pushed = self.tree.git(&pushed, &[])?;
+        Ok(pushed.success && pushed.stdout.trim_ascii() == seen.as_bytes())
+    }
+
+    /// What the repair on a branch is of. Somebody can change the title of its pull request.
+    fn repair(&self, repo: &str, ecosystem: &str, head: &str) -> Result<Option<Repair>> {
+        let name = about(repo, ecosystem, head)?;
+        let kept = self.tree.git(&["cat-file", "blob", &name], &[])?;
+        Ok(kept
+            .success
+            .then(|| serde_json::from_slice(&kept.stdout).ok())
+            .flatten())
+    }
+
+    pub(super) fn keep_repair(
+        &self,
+        repo: &str,
+        ecosystem: &str,
+        head: &str,
+        repair: &Repair,
+    ) -> Result<()> {
+        let text = serde_json::to_vec(repair)?;
+        let made = self.tree.git(&["hash-object", "-w", "--stdin"], &text)?;
+        ensure!(made.success, "cannot keep what a repair is of");
+        let made = String::from_utf8(made.stdout)?;
+        let name = about(repo, ecosystem, head)?;
+        self.tree.text(&["update-ref", &name, made.trim()])?;
+        Ok(())
+    }
+
+    /// Close the open repairs whose vulnerable version is `gone` from the branch. Another repair
+    /// often takes it along. Those that somebody else changed stay open.
+    pub(super) fn close_repairs(
+        &self,
+        repo: &str,
+        ecosystem: &str,
+        gone: impl Fn(&Repair) -> bool,
+    ) -> Result<Vec<Value>> {
+        let args = ["gh", "pr", "list", "--state", "open", "--limit", "1000"];
+        let fields = "number,title,url,headRefName,headRefOid,isCrossRepository";
+        let of = ["--base", self.target(), "--json", fields, "--repo", repo];
+        let open = self.hub(&[&args[..], &of].concat(), &[])?;
+        let mut closed = Vec::new();
+        for row in open.as_array().context("missing pull requests")? {
+            let text = |key: &str| row[key].as_str().unwrap_or_default();
+            let (title, head) = (text("title"), text("headRefName"));
+            if row["isCrossRepository"] != false
+                || !head.starts_with(&format!("spool/{ecosystem}-repair-prs/"))
+            {
+                continue;
+            }
+            let id = crate::spec::hash(&(repo, head))?;
+            let receipt = format!("refs/spool/{ecosystem}-repair-pushes/{id}");
+            let repair = self.repair(repo, ecosystem, head)?;
+            let Some(mut repair) = repair.filter(&gone) else {
+                continue;
+            };
+            if !self.pushed_repair(&receipt, text("headRefOid"))? {
+                continue;
+            }
+            let number = row["number"].as_u64().context("missing number")?;
+            let said = format!(
+                "Spool looked at `{}` again and no longer finds this vulnerable version there, so nothing is left to repair here.",
+                self.target()
+            );
+            let number = number.to_string();
+            self.text(
+                &[
+                    "gh",
+                    "pr",
+                    "close",
+                    &number,
+                    "--comment",
+                    &said,
+                    "--repo",
+                    repo,
+                ],
+                &[],
+            )?;
+            repair.closed = true;
+            self.keep_repair(repo, ecosystem, head, &repair)?;
+            closed.push(json!({"status":"closed","title":title,"url":text("url")}));
+        }
+        Ok(closed)
+    }
+
     /// Publish a tested change without updating any pull request or enabling merge.
     pub(super) fn offer_repair(
         &self,
@@ -1059,26 +1168,33 @@ impl<'a> Hub<'a> {
         let forge = ["--repo", repo];
         let id = crate::spec::hash(&(repo, branch))?;
         let receipt = format!("refs/spool/{ecosystem}-repair-pushes/{id}");
-        let ours = |seen: &str| -> Result<bool> {
-            let pushed = ["rev-parse", "--verify", "--quiet", &receipt];
-            let pushed = self.tree.git(&pushed, &[])?;
-            Ok(pushed.success && pushed.stdout.trim_ascii() == seen.as_bytes())
-        };
         let push = |seen: Option<&str>| {
             self.push(branch, commit, seen, &["--no-follow-tags"])?;
             self.tree.text(&["update-ref", &receipt, commit])
         };
-        if let Some(open) = self.pull(&forge, branch, "all", None)? {
+        if let Some(mut open) = self.pull(&forge, branch, "all", None)? {
             if open["baseRefName"] != self.target() {
                 return Ok(
                     json!({"status":"retargeted","url":open["url"],"base":open["baseRefName"]}),
                 );
             }
+            // Spool closed it when the version was gone, and now somebody brought that back.
+            if open["state"] == "CLOSED"
+                && self
+                    .repair(repo, ecosystem, branch)?
+                    .is_some_and(|repair| repair.closed)
+            {
+                let number = open["number"].as_u64().context("missing number")?;
+                let number = number.to_string();
+                let again = ["gh", "pr", "reopen", &number];
+                self.text(&[&again[..], &forge].concat(), &[])?;
+                open["state"] = json!("OPEN");
+            }
             // Repairs change the same lockfile, so what is merged can shut out the others for good.
             // Nobody else's commit is replaced, and nothing that still fits.
             if open["state"] == "OPEN"
                 && let Some(seen) = self.fetch(branch)?.filter(|seen| seen != commit)
-                && ours(&seen)?
+                && self.pushed_repair(&receipt, &seen)?
                 && self.clashes(&json!("UNKNOWN"), &seen)?
             {
                 let number = open["number"].as_u64().context("missing number")?;
@@ -1095,7 +1211,7 @@ impl<'a> Hub<'a> {
         if seen.as_deref() != Some(commit) {
             if let Some(seen) = &seen {
                 ensure!(
-                    ours(seen)?,
+                    self.pushed_repair(&receipt, seen)?,
                     "remote repair branch {branch} has a different commit"
                 );
             }
@@ -2172,7 +2288,7 @@ impl<'a> Hub<'a> {
         let mut command = transport::command(&self.ship.then, &room, &keep)?;
         command.env("SPOOL_COMMIT", commit);
         // It can hand a job to this factory, whatever `spool` its path has.
-        command.env("SPOOL_BIN", crate::upkeep::program()?);
+        command.env("SPOOL_BIN", crate::upkeep::spool()?);
         let log = fs::File::create(dir.join("shipped.log"))?;
         Ok(std::thread::spawn(move || {
             transport::run_logged(command, THEN_MS, log)
@@ -2216,6 +2332,7 @@ fn tried(d: &mut Delivery, watch: &mut Watch) {
         Ok(Ok(false)) => d.commit.clear(),
         Ok(Err(error)) => {
             d.why = Some(line(&error.to_string(), 400));
+            d.stuck = true;
             watch.next = Some(Instant::now() + RETRY);
         }
         Err(_) => watch.next = Some(Instant::now() + RETRY),
@@ -2364,6 +2481,7 @@ pub fn step(
             }
             Ok(None)
         })();
+        d.stuck = failed.is_err();
         match failed {
             Ok(None) => {}
             // Whoever gets an area again later is asked then.

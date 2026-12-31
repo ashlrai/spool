@@ -138,6 +138,7 @@ def decode(raw, *, allow_empty_error=False):
 def bounded(path):
     require(not path.is_symlink() and path.is_file())
     with path.open("rb") as file:
+        require(os.fstat(file.fileno()).st_size <= LIMIT)
         data = file.read(LIMIT + 1)
     require(len(data) <= LIMIT)
     return data
@@ -347,9 +348,11 @@ def cask_receipt(tool, markers, current):
 def mac_app(tool):
     title, _, _, token = APPS[tool]
     path = MAC_APPS / (title + ".app")
-    if not path.exists():
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
         return None
-    require(path.is_dir() and not path.is_symlink())
+    require(stat.S_ISDIR(mode))
     _, current = bundle_info(path, tool)
     if token:
         for prefix in BREW_ROOTS:
@@ -637,11 +640,19 @@ def quiet(install, cwd, now):
     rows = {}
     children = {}
     seen = {}
+
+    @cache
+    def is_young(age):
+        # ps reports [[days-]hours:]minutes:seconds.
+        elapsed = re.fullmatch(r"(?:(?:([0-9]{1,9})-)?([0-9]{1,2}):)?([0-9]{1,2}):([0-9]{2})", age)
+        require(elapsed, "process_state_unavailable")
+        days, hours, minutes, seconds = map(int, elapsed.groups("0"))
+        require(hours < 24 and minutes < 60 and seconds < 60, "process_state_unavailable")
+        return not days and not hours and minutes < PROCESS_AGE_MINUTES
+
     for line in command(["/bin/ps", "-ww", "-axo", "pid=,ppid=,etime=,comm="], cwd).splitlines():
         pid, parent, age, image = line.decode("utf-8", "replace").split(None, 3)
-        # Days are before a dash.
-        hours, minutes, _ = [0, 0, *map(int, age.rpartition("-")[2].split(":"))][-3:]
-        young = "-" not in age and not hours and minutes < PROCESS_AGE_MINUTES
+        young = is_young(age)
         own = seen.get(image)
         if own is None:
             norm = path_key(image)
@@ -693,6 +704,11 @@ def restart(install, target, now):
                 seen = desktop_ready(install, cwd, now)
                 require(seen not in retry_reasons, seen)
                 require(seen == "ready", "desktop_unseen")
+            # The app or its download can change while we check for activity.
+            observed = mac_app(install.tool)
+            ready = downloaded(observed) if observed == install else None
+            if not ready or ready[0] != target:
+                return report("blocked", "plan_changed", observed, ready[0] if ready else None)
             plist = install.path / "Contents/Info.plist"
             stamp = None
             with suppress(OSError):
@@ -754,14 +770,17 @@ def own_npm_install(tool, exe):
     return install
 
 
+def npm_modules(prefix):
+    return prefix / ("node_modules" if PLATFORM == "windows" else "lib/node_modules")
+
+
 def npm_install(tool, root, launcher):
     package, suffix = NPM[tool]
-    base = root / ("node_modules" if PLATFORM == "windows" else "lib/node_modules") / package
-    require(
-        base.resolve() == base and (base / suffix).is_file() and (base / suffix).resolve() == base / suffix
-    )
+    base = npm_modules(root) / package
+    script = base / suffix
+    require(base.resolve() == base and script.is_file() and script.resolve() == script)
     if PLATFORM != "windows":
-        require(launcher.resolve() == base / suffix)
+        require(launcher.resolve() == script)
     else:
         shim = bounded(launcher).decode("utf-8").replace("\\", "/")
         require(f"node_modules/{package}/{suffix}" in shim)
@@ -996,7 +1015,7 @@ def node_script(words, resolve=os.path.realpath):
     """The program that Node.js runs, from the words after `node`. Only that one is kept."""
     words = iter(words)
     for word in words:
-        if word in {"-r", "--require", "--import", "--loader"}:
+        if word in {"-r", "--require", "--import", "--loader", "--experimental-loader"}:
             next(words, None)
         elif word == "-" or word.partition("=")[0] in {"-e", "--eval", "-p", "--print", "-pe"}:
             # Inline code and scripts read from stdin have no script path.
@@ -1114,8 +1133,7 @@ def ensure_stopped(install, cwd, scan=None):
             }.get(install.tool, [])
         )
     elif install.manager == "npm":
-        modules = "node_modules" if PLATFORM == "windows" else "lib/node_modules"
-        roots.append(install.prefix / modules / NPM[install.tool][0])
+        roots.append(npm_modules(install.prefix) / NPM[install.tool][0])
     elif install.manager.startswith("homebrew-"):
         kind = "Caskroom" if install.manager == "homebrew-cask" else "Cellar"
         roots.append(install.prefix / kind / install.package)
@@ -1155,7 +1173,7 @@ def npm_command(install, target, cwd):
     package, _ = NPM[install.tool]
     prefix = install.prefix
     node, npm = npm_programs(prefix)
-    modules = prefix / ("node_modules" if PLATFORM == "windows" else "lib/node_modules")
+    modules = npm_modules(prefix)
     require(node.is_file() and node.resolve().is_relative_to(node.parent.parent))
     meta = decode(bounded(npm.parent.parent / "package.json"))
     require(meta.get("name") == "npm" and meta.get("bin", {}).get("npm") == "bin/npm-cli.js")
@@ -1844,8 +1862,7 @@ def verify(install, cwd):
     elif install.manager == "npm" and (PLATFORM == "windows" or not (install.prefix / "bin/node").exists()):
         node, _ = npm_programs(install.prefix)
         package, bin_path = NPM[install.tool]
-        modules = "node_modules" if PLATFORM == "windows" else "lib/node_modules"
-        script = install.prefix / modules / package / bin_path
+        script = npm_modules(install.prefix) / package / bin_path
         raw = command([node, script, "--version"], cwd)
         require(probe_version(install.tool, raw) == install.current)
     elif install.manager != "native":
@@ -2030,6 +2047,8 @@ def parse(argv):
             f"for {REST // 60} minutes before retrying. "
             "For busy_inside, the app or one of its subprocesses started recently. "
             f"Retry when all have run for at least {PROCESS_AGE_MINUTES} minutes. "
+            "If upkeep cannot read idle time (idle_unknown) or see the app (desktop_unseen) "
+            "over SSH, retry from a terminal on the Mac's desktop. "
             "Even with --now, upkeep will not quit the app that launched it. "
             "For asked_from_inside, retry from a terminal outside the app."
         ),

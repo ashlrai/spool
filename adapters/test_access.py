@@ -683,7 +683,10 @@ class Readiness(unittest.TestCase):
             return r"\\server\share" if path == r"C:\link" else path
 
         with patch.object(access, "WINDOWS", True), patch.object(os.path, "realpath", resolve):
-            for key in ("SystemRoot", "APPDATA", "LOCALAPPDATA"):
+            with patch.object(Path, "home", return_value=PureWindowsPath(r"C:\link")), \
+                    patch.dict(os.environ, clear=True), self.assertRaises(access.Unavailable):
+                access.environment(self.root, True)
+            for key in ("SystemRoot", "APPDATA", "LOCALAPPDATA"): 
                 for bad in ("relative", r"\\server\share", "C:relative", r"C:\link"): 
                     with patch.dict(os.environ, {key: bad}):
                         with self.assertRaises(access.Unavailable):
@@ -794,6 +797,24 @@ class Readiness(unittest.TestCase):
             entries = access.path_listings(["codex", "claude"])
             self.assertEqual(entries(self.root), {"codex", "claude"})
         self.assertEqual(len(seen), 2)
+
+    def test_large_path_listings_fall_back_to_direct_file_checks(self):
+        program = "codex.exe" if access.WINDOWS else "codex"
+        files = [f"other{i}" for i in range(1000)] + [program]
+        exe = self.stub("codex")
+        seen = []
+
+        def scanned():
+            for name in files:
+                seen.append(name)
+                yield Path(name)
+
+        with patch.object(os, "scandir") as scan:
+            scan.return_value.__enter__.return_value = scanned()
+            listings = access.path_listings(["codex"])
+            with patch.object(access.PATH_LISTINGS, "current", listings, create=True):
+                self.assertEqual(access.executable("codex"), exe)
+        self.assertEqual(len(seen), 65)
 
     def test_empty_path_listings_skip_program_and_shim_lookups(self):
         checked = []
