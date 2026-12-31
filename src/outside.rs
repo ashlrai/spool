@@ -6,9 +6,9 @@
 mod brief;
 
 use crate::{
-    io_counts, show,
+    hands, io_counts, show,
     spec::hash,
-    store::{home as settings, now, save, saved},
+    store::{home, now, save, saved},
     teammates::seconds,
     transport,
 };
@@ -187,10 +187,9 @@ fn read_cloud(root: &Path, provider: &str) -> Option<CloudReport> {
 }
 
 fn cloud_rows(root: &Path, at: u64) -> Vec<Value> {
-    let switch = root.join(OFF);
     // Ordinary empty reads neither create settings nor a lock. A report writer
     // creates the lock before it creates the receipt directory.
-    if !reports_on(&switch)
+    if last_on(root).is_none()
         || !fs::symlink_metadata(root.join(CLOUD_DIR)).is_ok_and(|m| m.is_dir())
         || !fs::symlink_metadata(root.join("outside-switch.lock")).is_ok_and(|m| m.is_file())
     {
@@ -200,7 +199,7 @@ fn cloud_rows(root: &Path, at: u64) -> Vec<Value> {
         return vec![];
     };
     // A change to --off or a new enable between the first check and the lock wins.
-    let Some(after) = report_after(&switch) else {
+    let Some(after) = last_on(root) else {
         return vec![];
     };
     CLOUD_PROVIDERS
@@ -244,8 +243,21 @@ fn report_after(switch: &Path) -> Option<u64> {
     }
 }
 
-fn reports_on(switch: &Path) -> bool {
-    report_after(switch).is_some()
+/// Where somebody can have turned it off. An older Spool did that where XDG_CONFIG_HOME says,
+/// and neither the app nor the service gets that from a terminal.
+fn switches(root: &Path) -> Vec<PathBuf> {
+    // The tests in here have no home of their own.
+    let older = (!cfg!(test)).then(|| home().ok()).flatten();
+    let older = older.filter(|older| older != root);
+    let all = std::iter::once(root.to_owned()).chain(older);
+    all.map(|folder| folder.join(OFF)).collect()
+}
+
+/// The same for both places. Nothing means that it is off or cannot be read in one of them.
+fn last_on(root: &Path) -> Option<u64> {
+    let all = switches(root).into_iter();
+    let all: Option<Vec<_>> = all.map(|switch| report_after(&switch)).collect();
+    all?.into_iter().max()
 }
 
 fn write_cloud(root: &Path, provider: &str, report: &CloudReport, at: u64) -> Result<()> {
@@ -258,7 +270,7 @@ fn write_cloud(root: &Path, provider: &str, report: &CloudReport, at: u64) -> Re
     fs::create_dir_all(root)?;
     let _guard = observation_lock(root)?;
     ensure!(
-        report_after(&root.join(OFF)).is_some_and(|after| report.observed_at > after),
+        last_on(root).is_some_and(|after| report.observed_at > after),
         "outside observations are off, their setting cannot be read, or a fresh observation is needed"
     );
     match fs::create_dir(&dir) {
@@ -297,8 +309,8 @@ fn write_cloud(root: &Path, provider: &str, report: &CloudReport, at: u64) -> Re
 }
 
 pub fn run(options: &Options) -> Result<Value> {
-    let root = settings()?;
-    let switch = root.join(OFF);
+    let root = hands::shared()?;
+    let switches = switches(&root);
     if options.off || options.on {
         fs::create_dir_all(&root)?;
         let _guard = observation_lock(&root)?;
@@ -307,7 +319,12 @@ pub fn run(options: &Options) -> Result<Value> {
         } else {
             json!({"off":false,"enabled_at":now()})
         };
-        save(&switch, &setting)?;
+        save(&switches[0], &setting)?;
+        for older in &switches[1..] {
+            if options.on && older.try_exists()? {
+                save(older, &setting)?;
+            }
+        }
     }
     if let Some(provider) = &options.report_cloud {
         ensure!(
@@ -315,7 +332,7 @@ pub fn run(options: &Options) -> Result<Value> {
             "only the owner-local command can report cloud activity"
         );
         ensure!(
-            reports_on(&switch),
+            last_on(&root).is_some(),
             "outside observations are off or their setting cannot be read"
         );
         let mut raw = Vec::new();
@@ -333,7 +350,7 @@ pub fn run(options: &Options) -> Result<Value> {
         return Ok(json!({"version":1,"as_of":at,"reported_cloud":report.rows(provider,at)}));
     }
     let at = now();
-    let on = note(&switch)["off"] != true;
+    let on = switches.iter().all(|switch| note(switch)["off"] != true);
     let sessions = if on { look(at) } else { vec![] };
     if let Some(id) = &options.brief {
         ensure!(
@@ -1086,11 +1103,11 @@ mod cloud_reports {
         assert_eq!(cloud_rows(p, 1001).len(), 1);
         assert!(cloud_rows(p, 1121).is_empty());
         assert!(write_cloud(p, "devin", &report(1122, true), 1121).is_err());
-        assert!(reports_on(&p.join(OFF)));
+        assert!(last_on(p).is_some());
         save(&p.join(OFF), &json!({"off":true})).unwrap();
-        assert!(!reports_on(&p.join(OFF)));
+        assert!(last_on(p).is_none());
         fs::write(p.join(OFF), "{").unwrap();
-        assert!(!reports_on(&p.join(OFF)));
+        assert!(last_on(p).is_none());
     }
 
     #[test]
@@ -1143,7 +1160,7 @@ mod cloud_reports {
         let p = root.path();
         write_cloud(p, "devin", &report(1000, true), 1000).unwrap();
         // A report has read the enabled setting, then waits to complete its input.
-        assert!(reports_on(&p.join(OFF)));
+        assert!(last_on(p).is_some());
         let bytes = fs::read(cloud_path(p, "devin")).unwrap();
         // The setting changer holds the same lock used for the actual receipt.
         let guard = observation_lock(p).unwrap();

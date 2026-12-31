@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
-import { ArrowLeft, Check, ChevronRight, CircleAlert, Copy, ExternalLink, Mail, MessageCircle, Send, Trash2, type LucideIcon } from 'lucide-react'
+import { ArrowLeft, Check, ChevronRight, CircleAlert, Clock3, Copy, ExternalLink, Mail, MessageCircle, Send, Trash2, type LucideIcon } from 'lucide-react'
 import { Brand } from './brands'
 import { time } from './model'
 import { QrCode } from './QrCode'
@@ -118,7 +118,10 @@ export function Chats({app,on,leader}:{app:App;on:boolean;leader:boolean}){
         <label className="field"><span>{info.secret[0]}</span><input className="input" type="password" required value={secret} placeholder={info.secret[1]} autoComplete="off" onChange={e=>setSecret(e.target.value)}/></label>
       </div>
       <button className="btn primary" disabled={busy||!secret.trim()||(!!info.person&&!person.trim())}>{busy?<Spin text={'Checking with '+info.name}/>:'Connect '+info.name}</button>
-    </form>:link&&!joined?<div className="phonePair">
+    </form>:link&&!joined&&app.now>=link.expires_at?<div className="phoneStep"><Clock3 size={19}/><div><h3>That code has expired</h3>
+      <p>Each code works once, for ten minutes.</p>
+      <button type="button" className="btn primary" disabled={busy} onClick={()=>act(()=>call<ChatLink>({op:'chatLink',service:pick}),setLink)}>Make a new code</button></div>
+    </div>:link&&!joined?<div className="phonePair">
       <div className="phoneFrame"><QrCode rows={link.qr} label={'QR code that opens your chat in '+info.name}/></div>
       <div><h3>{pick==='telegram'?'Scan, then press Start':pick==='email'?'Scan, then send the email':'Send this code to '+(link.name||'the bot')}</h3>
         {link.invite&&!link.name&&<><p>First add the bot to a server you are in. It asks for no permissions.</p>

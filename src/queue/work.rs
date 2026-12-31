@@ -3,6 +3,7 @@
 mod along;
 mod edited;
 mod placement;
+mod suits;
 
 use super::{finishing::Finishing, *};
 use crate::{
@@ -25,7 +26,7 @@ use edited::Source;
 pub(crate) use edited::app_allows;
 use std::{
     cell::Cell,
-    collections::BTreeSet,
+    collections::{BTreeSet, VecDeque},
     io::IsTerminal,
     sync::{
         Mutex,
@@ -237,6 +238,7 @@ impl Task {
             ensure!(hash(&revision)? == *expected, "changed revision");
             mission.revision = Some(revision);
         }
+        mission.piece_of = entry.piece_of().map(str::to_owned);
         mission.source.at.clone_from(&entry.identity.origin);
         if let Some((dir, _)) = &mut mission.source.at
             && !dir.is_dir()
@@ -413,6 +415,11 @@ fn reconcile(e: &mut Entry, engine: &Engine, options: &Options, ok: bool) -> Res
     e.units = rec.units;
     rec.check_candidate(&dir)?;
     e.candidate_sha256 = rec.candidate_sha256.clone();
+    let checked = rec.events.iter().rfind(|event| event["event"] == "check");
+    let old = checked.map(|check| check["detail"][crate::prove::old::KEY].clone());
+    e.old_tests_that_fail = old
+        .and_then(|old| serde_json::from_value(old).ok())
+        .unwrap_or_default();
     let last = rec.events.last().filter(|event| event["event"] == "paused");
     let stopped = last.and_then(|event| event["detail"]["reason"].as_str());
     let stopped = stopped.unwrap_or_default();
@@ -833,6 +840,23 @@ fn prepare(
             if waits.is_none() {
                 waits = engine.stands_back(&choice, costs.as_ref(), ledger, at)?;
             }
+            if let Some(other) = peers.before {
+                choice.why += &format!(" It goes before {other}, which this agent does less well.");
+            } else if waits.is_none()
+                && let Some(costs) = costs.filter(|costs| !costs.unproven())
+            {
+                // Those that wait for something else cannot start instead.
+                let ready = |next: &&Entry| {
+                    let wait = cache.blocked.get(&next.id);
+                    wait.is_none_or(|wait| wait.changed(pool, ledger, at))
+                };
+                let behind = peers.entries.iter().take(suits::LINE).filter(ready);
+                let chosen = (&engine, &choice, &costs);
+                let known = (history, pool, open, ledger);
+                if (cache.suits).aside(queue, chosen, known, (e, behind), at) {
+                    return Ok(None);
+                }
+            }
         }
         if let Some(waits) = waits {
             let mut next = e.clone();
@@ -940,8 +964,11 @@ struct Checks {
     // Positive observations are shared only within one placement snapshot.
     live: Map<health::Observation>,
     blocked: Map<Blocked>,
+    /// The accounts that gave their share for today, and those whose last tenth is kept.
+    kept: (BTreeSet<String>, BTreeSet<String>),
     history: outcomes::History,
     desk: Desk,
+    suits: suits::Suits,
 }
 
 impl Checks {
@@ -1512,6 +1539,7 @@ fn look(
         reserve_projection(queue, &mut ledger, pool, &slot.entry, now());
     }
     ledger.full = disks.full();
+    (ledger.given, ledger.last) = cache.kept.clone();
     let mut waiting = queue.active_entries()?;
     waiting.retain(|e| {
         matches!(e.status, Status::Queued | Status::Blocked | Status::Paused)
@@ -1528,7 +1556,7 @@ fn look(
                 Some(group) => Some(vec![group.clone()]),
                 None => blocked.map(|b| b.groups.keys().cloned().collect()),
             },
-            on_purpose: blocked.is_some_and(|b| b.waits.is_some()),
+            on_purpose: blocked.and_then(|b| b.waits.as_ref()).map(|w| w.idle),
         }
     });
     let used = pool.actions.values().flat_map(workers);
@@ -1909,6 +1937,7 @@ fn consume(
                 // Keep local verifier latency off the dispatch thread. At most
                 // one generation per plan can be in production at a time.
                 if can_launch_producers(&elsewhere, producers.len()) {
+                    inbox.restore(queue, pool);
                     for id in inbox.ready(queue, &digest, &mut skipped)? {
                         if producers.iter().any(|(name, _)| name == &id) {
                             continue;
@@ -1965,6 +1994,7 @@ fn consume(
                 meter_keys.retain(|id, _| ids.contains(id.as_str()));
                 cache.blocked.retain(|id, _| ids.contains(id.as_str()));
                 checked.retain(|id, _| ids.contains(id.as_str()));
+                cache.suits.round(&ids);
                 paused.retain(|id| ids.contains(id.as_str()));
                 for mut e in entries {
                     let lost_calls = e.lost_calls();
@@ -2084,12 +2114,13 @@ fn consume(
                         true => crate::leftover::standing(pool, queue.state, &observed, now()),
                         false => Default::default(),
                     };
-                    if extra::look(pool, queue.state, &mut observed, &standing.unused)? {
+                    if extra::look(pool, queue.state, &mut observed, &standing.needed)? {
                         actual = hash(&observed)?;
                     }
                     if opts.jobs.is_none() {
                         most_now.set(extra::all(&observed, pool, now()));
                     }
+                    cache.kept = (standing.given.clone(), standing.last.clone());
                     // Work that runs keeps its place, and nothing new comes on top.
                     let no_more = crate::cores::crowded();
                     let crowded = compute::History::all_crowded(queue.state, pool, now());
@@ -2124,7 +2155,9 @@ fn consume(
                     };
                     let mut jobs = jobs.into_iter();
                     let mut passed = Vec::new();
-                    while let Some(e) = jobs.next() {
+                    // One that suits an agent with room better, and the job that let it go first.
+                    let mut first = VecDeque::new();
+                    while let Some(e) = first.pop_front().or_else(|| jobs.next()) {
                         if room(&active) == 0 || interrupted()? {
                             break;
                         }
@@ -2212,16 +2245,23 @@ fn consume(
                         let peers = placement::Lookahead {
                             entries: jobs.as_slice(),
                             slots: room(&active),
+                            before: first.front().map(|e: &Entry| e.id.as_str()),
                         };
                         ledger.leaves_last = e.leaves_last() && e.binding.is_none();
                         let task = prepare(queue, pool, opts, &e, &ledger, &mut cache, peers)?;
                         // This job made the round ask a worker. Those before it that
                         // waited for the answer go first.
                         let woken = cache.wake(&checked, &mut passed);
+                        let better = cache.suits.first.take();
                         let task = if woken.is_empty() {
+                            let near = |id| jobs.as_slice().iter().position(|e| e.id == id);
+                            if let Some(n) = better.and_then(near) {
+                                jobs.as_mut_slice()[..=n].rotate_right(1);
+                                first.extend(jobs.next().into_iter().chain([e.clone()]));
+                            }
                             task
                         } else {
-                            let again = task.is_some().then(|| e.clone());
+                            let again = (task.is_some() || better.is_some()).then(|| e.clone());
                             jobs = woken
                                 .into_iter()
                                 .chain(again)
@@ -2357,6 +2397,7 @@ fn consume(
                 !(left && cleaning) && source.current() && !splitting && !full
             };
             if active.is_empty() && producers.is_empty() && over && !holding {
+                inbox.restore(queue, pool);
                 break;
             }
             if !started && let Ok(id) = notices.recv_timeout(Duration::from_millis(75)) {

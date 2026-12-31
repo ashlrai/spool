@@ -282,6 +282,9 @@ pub(crate) struct Entry {
     pub(crate) binding: Option<String>,
     pub(crate) reason: Option<String>,
     candidate_sha256: Option<String>,
+    /// The tests from before that fail with its change. That refuses nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) old_tests_that_fail: Vec<String>,
     #[serde(default)]
     learned: bool,
     #[serde(default)]
@@ -340,6 +343,7 @@ impl Entry {
             binding: None,
             reason: None,
             candidate_sha256: None,
+            old_tests_that_fail: vec![],
             learned: false,
             evidence_recorded: false,
             why: None,
@@ -352,6 +356,12 @@ impl Entry {
     /// The job that it is a smaller piece of. What counts is the result of that one.
     pub(crate) fn piece_of(&self) -> Option<&str> {
         Some(&self.identity.piece.as_ref()?.of)
+    }
+
+    /// Whether it is a smaller piece that has ended. One that is open is work like any other,
+    /// and after that only the whole job counts.
+    fn over_as_a_piece(&self) -> bool {
+        self.piece_of().is_some() && self.status.finished()
     }
 
     /// Whether its check says something about its change.
@@ -1145,6 +1155,16 @@ impl Queue<'_> {
         }
     }
 
+    /// What its agent asked, for a job that waits for the answer. Why it got this agent is of
+    /// no use then.
+    fn tell_question(&self, view: &mut Value) -> bool {
+        let id = view["id"].as_str().filter(|_| view["reason"] == "asked");
+        let asks = id.and_then(|id| crate::inbox::asks(self.state, id));
+        let Some(asks) = asks else { return false };
+        view["why"] = json!(format!("Its agent asks: {asks}"));
+        true
+    }
+
     /// A view that has not read the notes.
     fn bare_view(&self, e: &Entry, ledger: &Ledger, active: bool) -> Result<Value> {
         let mut view = serde_json::to_value(e)?;
@@ -1236,10 +1256,13 @@ impl Queue<'_> {
         let mut counts = Map::new();
         let mut jobs = Vec::new();
         let mut units = 0u64;
-        for view in spread(&entries, |e| self.bare_view(e, &ledger, active)) {
+        let views = spread(&entries, |e| self.bare_view(e, &ledger, active));
+        for (e, view) in entries.iter().zip(views) {
             let view = view?;
             let key = view["status"].as_str().context("invalid receipt status")?;
-            *counts.entry(key.into()).or_default() += 1;
+            if !e.over_as_a_piece() {
+                *counts.entry(key.into()).or_default() += 1;
+            }
             units = units
                 .checked_add(view["units"].as_u64().context("invalid units")?)
                 .context("unit overflow")?;
@@ -1270,6 +1293,11 @@ impl Queue<'_> {
         // Only now is it clear which jobs are shown.
         for job in report["jobs"].as_array_mut().into_iter().flatten() {
             self.count_notes(job);
+            if self.tell_question(job)
+                && let Some(why) = job["why"].as_str()
+            {
+                job["why"] = json!(improve::line(why, show::CELL - 1));
+            }
         }
         self.computers(active, &mut report);
         // The lock, not a leftover report from a previous process, establishes liveness.
@@ -1635,6 +1663,7 @@ impl Queue<'_> {
             binding: None,
             reason: None,
             candidate_sha256: None,
+            old_tests_that_fail: vec![],
             learned: false,
             evidence_recorded: false,
             why: None,
@@ -1849,11 +1878,12 @@ impl Queue<'_> {
             let dir = run_dir(self.state, &e.run)?;
             let _lock = lock(&dir.join("lock"))?;
             let mut rec = self.record(&e).context("run changed")?;
-            e.update_route(&rec);
-            e.units = rec.units;
             if rec.open() {
                 rec.abandon(self.state, &dir)?;
             }
+            // Only now it says what a call took that broke off.
+            e.update_route(&rec);
+            e.units = rec.units;
         }
         e.set(Status::Cancelled, why);
         self.save_receipt(old, &e)?;
@@ -2049,6 +2079,11 @@ pub(crate) fn busy_files(state: &Path) -> BTreeSet<String> {
     files
 }
 
+/// What the inbox says of plans. One that cannot be read says nothing there.
+pub(crate) fn stopped_plans(state: &Path) -> Map<Value> {
+    advance::inbox::stopped(&Queue::new(state)).unwrap_or_default()
+}
+
 pub(crate) fn activity(
     state: &Path,
     ledger: &Ledger,
@@ -2084,7 +2119,11 @@ pub(crate) fn activity(
         older = too_many;
     }
     for (pool, sums) in &known.rest {
-        for (status, n) in sums.statuses.iter().filter(|(_, n)| **n > 0) {
+        let whole = sums.statuses.iter().map(|(status, n)| {
+            let pieces = sums.pieces.get(status).copied().unwrap_or(0);
+            (status, n.saturating_sub(pieces))
+        });
+        for (status, n) in whole.filter(|(_, n)| *n > 0) {
             *all_counts.entry(status.clone()).or_default() += n;
             if pool == pool_hash {
                 *counts.entry(status.clone()).or_default() += n;
@@ -2117,14 +2156,19 @@ pub(crate) fn activity(
             last_finished = last_finished.max(Some(e.updated_at));
         }
         let status = row["status"].as_str().context("invalid receipt status")?;
-        *all_counts.entry(status.into()).or_default() += 1;
+        let counts_too = !e.over_as_a_piece();
+        if counts_too {
+            *all_counts.entry(status.into()).or_default() += 1;
+        }
         // The next shift takes the others along to its pool.
         if e.identity.pool_sha256 == pool_hash || e.open() && !e.pinned() {
-            *counts.entry(status.into()).or_default() += 1;
+            if counts_too {
+                *counts.entry(status.into()).or_default() += 1;
+            }
             units = units
                 .checked_add(row["units"].as_u64().context("invalid units")?)
                 .context("unit overflow")?;
-            if status == "verified" {
+            if status == "verified" && counts_too {
                 last_verified = last_verified.max(Some(e.updated_at));
             }
         } else if e.open() {
@@ -2292,6 +2336,9 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
             let mut view = queue.view(&queue.get(&id)?, &Ledger::load(state)?, active)?;
             view["consumer_active"] = json!(active);
             view["stopping"] = json!(active && queue.stopping()?);
+            if queue.tell_question(&mut view) {
+                view["more"] = json!("spool inbox");
+            }
             if let Some(parts) = split::parts(&queue, &id)? {
                 let used = parts.values().filter_map(|part| part["units"].as_u64());
                 view["units"] = json!(used.sum::<u64>());

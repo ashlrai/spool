@@ -16,6 +16,8 @@ const MAX_COLUMNS: usize = 512;
 pub(super) struct Lookahead<'a> {
     pub entries: &'a [Entry],
     pub slots: usize,
+    /// The job that let this one go first.
+    pub before: Option<&'a str>,
 }
 
 // Columns are assigned as limits are encountered. A state stores only what

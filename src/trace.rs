@@ -464,6 +464,18 @@ struct Run {
 }
 
 impl Run {
+    /// Which answers failed the check. One before it in the same attempt asked something.
+    fn checked(&self) -> BTreeSet<usize> {
+        let failed = self.marks.iter().filter(|m| m.kind == "failed");
+        let answer = |mark: &Mark| {
+            self.calls.iter().rposition(|told| {
+                let call = &told.call;
+                call.outcome == "replied" && call.role == "writer" && call.step == mark.step
+            })
+        };
+        failed.filter_map(answer).collect()
+    }
+
     fn load(dir: &Path, record: &Record, alive: bool) -> Self {
         let (calls, marks) = calls(record, dir, alive);
         let calls = calls.into_iter().map(|call| Told::load(dir, call));
@@ -559,7 +571,8 @@ impl Sum {
     fn add(&mut self, run: Run) -> Vec<Step> {
         let mut all = Vec::new();
         self.runs += 1;
-        for told in run.calls {
+        let last = run.checked();
+        for (n, told) in run.calls.into_iter().enumerate() {
             let (worker, ms) = (told.call.worker.clone(), told.ms());
             let mut waste = |kind, target: Option<&String>, count, ms| {
                 let cost = self
@@ -570,11 +583,10 @@ impl Sum {
                 cost.ms += ms;
                 cost.runs.insert(run.id.clone());
             };
-            let failed = |m: &Mark| m.kind == "failed" && m.step == told.call.step;
             match told.call.outcome {
                 "stopped" | "lost" => waste(Waste::NoAnswer, None, 1, ms),
                 "rejected" => waste(Waste::BadAnswer, None, 1, ms),
-                "replied" if told.call.role == "writer" && run.marks.iter().any(failed) => {
+                "replied" if last.contains(&n) => {
                     waste(Waste::FailedCheck, None, 1, ms);
                 }
                 _ => {}
@@ -676,8 +688,13 @@ pub fn summary(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     let (runs, unreadable, truncated) = scan(state, from, MAX_RUNS, |dir, record, alive| {
         Run::load(dir, &record, alive)
     })?;
-    for run in runs {
-        sum.add(run);
+    for mut run in runs {
+        // It can have waited for days before its last call.
+        run.calls
+            .retain(|told| told.call.start >= from || told.call.end.is_none());
+        if !run.calls.is_empty() {
+            sum.add(run);
+        }
     }
     let waste: Vec<_> = sum
         .waste()
@@ -1136,5 +1153,31 @@ mod tests {
             }
             crate::transport::object::<Step>(line).is_some()
         });
+    }
+
+    #[test]
+    fn only_the_answer_that_was_checked_failed_the_check() {
+        let on = |event: &str, at: u64, more: Value| {
+            let mut detail = json!({"step":1,"role":"writer","worker":"ann","workers":["ann"]});
+            let more = more.as_object().unwrap().clone();
+            detail.as_object_mut().unwrap().extend(more);
+            json!({"event":event,"at":at,"detail":detail})
+        };
+        let record: Record = serde_json::from_value(json!({
+            "id":"q-job","input_sha256":"","pool_sha256":"","policy_sha256":"","action":"",
+            "status":"failed","units":2,"candidate_sha256":null,"replies":{},
+            // It asked the person something first, and that took an hour.
+            "events":[on("dispatch", 1, json!({})), on("asked", 2, json!({"elapsed_ms":3_600_000})),
+                on("dispatch", 9000, json!({})), on("reply", 9001, json!({"elapsed_ms":1000})),
+                on("check", 9002, json!({"passed":false}))]
+        }))
+        .unwrap();
+        let mut sum = Sum::default();
+        sum.add(Run::load(Path::new("none"), &record, false));
+        let waste = sum.waste();
+        let [((Waste::FailedCheck, ..), cost)] = waste[..] else {
+            panic!("{:?}", waste.len());
+        };
+        assert_eq!((cost.count, cost.ms), (1, 1000));
     }
 }

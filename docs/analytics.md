@@ -30,7 +30,8 @@ charts, in **Insights → Analytics**.
 In a row:
 
 - **Runs** counts a job once, however many calls it took, also one that still works or
-  waits. A job that two workers had is in both rows, so do not add rows up.
+  waits. A job that two workers had is in both rows, so do not add rows up. One that was
+  [split](queue.md) is one job and one change, and what its smaller ones took is its cost.
 - **Verified** goes only to the worker whose own change passed. **Checks** counts every
   try that was checked, also those that failed.
 - **Handoffs out** were given up by this worker, and **Handoffs in** taken over from
@@ -165,6 +166,8 @@ has one reason:
 | `no_job`, `no_fitting_job` | Nothing waited, or nothing that may go there |
 | `open_issue` | Nothing waited, but an open issue with the label in [`improve.json`](improve.md) could have been work. One issue counts at one place |
 | `waits_for_quicker` | With `--learn` a job waited for a busy agent that would still be done sooner |
+| `stands_back` | A model of your own left the job to a plan that was only busy |
+| `gave_share`, `kept` | A job waited, and the account keeps what it has: a credit [gave its share](usage.md#credits-that-expire) for the day, or the last tenth of a plan [is for judges and urgent jobs](usage.md#more-at-once-before-it-is-lost) |
 | `too_many_jobs` | As many jobs ran as `--jobs` allows, or so many waited for their checks that more answers would not help |
 | `limit`, `unreadable`, `off`, `unreachable`, `full_disk` | A job waited, and this account could not take it: its allowance is used up or cannot be read, it is turned off, does not answer, or its disk is full |
 | `starts`, `lost` | A job held the place without a call: before its first one, or after one that nobody heard from again |

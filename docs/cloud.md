@@ -260,11 +260,14 @@ packs of $20, $50 and $100 sit on the customer and draw down before a card
 is charged for metered use. Checkout can sell a pack without changing the
 plan.
 
-The customer sets a hard spend cap in dollars for the billing period.
-Default for a new paid account: $50 on Pay as you go, $100 on Pro, $100
-times seats on Team. When the cap is reached, hosted dispatch stops. The
-laptop factory keeps working. Raising the cap is a Customer Portal or
-account-page action, never an automatic lift.
+The customer sets a hard spend cap in whole dollars for a month, on the
+account page. It counts what the month costs on top of the plan. Until then
+it is $50 on Pay as you go, $100 on Pro and $100 times seats on Team. When
+the cap is reached, hosted dispatch stops until the next month. The laptop
+factory keeps working. A cap of $0 leaves all that the plan includes and
+stops before the first unit that would cost more. A cap that somebody set
+stays when the plan changes, and only a person on the account page raises it.
+An Enterprise contract sets its own.
 
 Alerts fire at 50, 80 and 100 percent of included usage and of the spend
 cap. The account page shows live meters, credit left, the cap, and a
@@ -360,6 +363,7 @@ never printed again.
    factory stays with the account that linked it first, and the API answers
    `taken` to every other one. Each folder with a `pool.json` is a factory
    with an id of its own, so say `spool cloud link` in each that you want there.
+   It keeps the id when you rename or move the folder. A copy gets another one.
    While a [kept command](queue.md#keep-it-running) runs in a linked one, the
    lease gets what the [other computer](#heartbeat-lease-handoff) needs: the jobs
    with their source files, their runs and the answers of agents. Of a factory
@@ -390,7 +394,7 @@ Device routes (JSON, `Authorization: Bearer` after login):
 | `POST` | `/api/billing/checkout` | session cookie | Checkout URL for a plan or pack |
 | `POST` | `/api/billing/portal` | session cookie | Customer Portal URL |
 | `POST` | `/api/billing/webhook` | Stripe signature | entitlement, credit, meter ack |
-| `POST` | `/api/billing/cap` | session cookie | set the hard spend cap |
+| `POST` | `/api/billing/cap` | session cookie | set the hard spend cap: `cap_usd` in whole dollars, or `null` for that of the plan |
 
 A device token is bound to one user and one installation id. Copying a
 laptop's remote pairing book to the standby is refused: the standby gets its

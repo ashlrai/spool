@@ -175,3 +175,98 @@ test('the avatar chat keeps its title controls reachable when focused content ov
   await expect(orb).toHaveCount(0)
   await expect(panel).toBeVisible()
 })
+
+test('the top bar opens the right sidebar from the avatar or its chat and keeps the draft',async({page})=>{
+  await demo(page,calm)
+  const button=(name:string)=>page.getByRole('button',{name,exact:true})
+  const message=page.getByRole('textbox',{name:'Message the leader'}),pageWidth=()=>page.locator('.workbench').evaluate(el=>el.clientWidth)
+  await message.fill('Review this before sending')
+  const width=await pageWidth()
+  for(const opened of [false,true]){
+    await button('Collapse leader to avatar').click()
+    if(opened)await button('Open leader').click()
+    expect(await pageWidth()).toBeGreaterThan(width)
+    await page.locator('.topbar').getByRole('button',{name:/Show leader/}).click()
+    await expect(message).toBeFocused()
+    await expect(message).toHaveValue('Review this before sending')
+    expect(await pageWidth()).toBe(width)
+    const panel=(await page.getByRole('complementary',{name:'Leader'}).boundingBox())!
+    expect(panel.x+panel.width).toBe(page.viewportSize()!.width)
+    await expect(button('Open leader')).toHaveCount(0)
+  }
+})
+
+test('the floating avatar keeps its chosen size and stays inside a smaller window',async({page})=>{
+  await demo(page,calm)
+  const button=(name:string)=>page.getByRole('button',{name,exact:true}),orb=button('Open leader')
+  await button('Collapse leader to avatar').click()
+  expect((await orb.boundingBox())!.width).toBe(48)
+  await orb.press('ArrowLeft')
+  await button('Customize').click()
+  const large=page.getByRole('group',{name:'Avatar size'}).getByRole('button',{name:'64 px'})
+  await expect(large).toBeVisible()
+  await large.press('Enter')
+  await expect(large).toHaveAttribute('aria-pressed','true')
+  await button('Close customize').click()
+  await page.reload()
+  await page.setViewportSize({width:585,height:430})
+  const rect=(await orb.boundingBox())!
+  expect([rect.width,rect.height]).toEqual([64,64])
+  expect(rect.x+rect.width).toBeLessThanOrEqual(577)
+  expect(rect.y+rect.height).toBeLessThanOrEqual(422)
+  await orb.press('ArrowLeft')
+  expect((await orb.boundingBox())!.x).toBe(rect.x-16)
+  await orb.click()
+  await expect(page.getByRole('textbox',{name:'Message the leader'})).toBeFocused()
+})
+
+for(const [side,width,height,inbox] of [
+  ['right',585,430,false],['right',1440,740,false],['float',1440,930,false],['bottom',1440,930,false],
+  ['bottom',900,640,true],['bottom',585,430,true],
+] as const)
+test('the leader keeps message controls in reach at '+width+' × '+height+' ('+side+')',async({page})=>{
+  await page.setViewportSize({width,height})
+  await page.addInitScript(side=>localStorage.setItem('spool.layout',JSON.stringify({
+    side,tall:360,low:240,prompts:Array.from({length:6},(_,i)=>'Prompt '+i+' '+('with a long description '.repeat(6))),
+  })),side)
+  await demo(page,{...inbox?{}:calm,history:{turns:[],unreadable:0}})
+  if(width<1140)await page.getByRole('button',{name:'Show leader'}).click()
+  const panel=page.getByRole('complementary',{name:'Leader'}),message=panel.getByRole('textbox',{name:'Message the leader'})
+  await expect(message).toBeEditable()
+  if(inbox){
+    await expect(panel.getByRole('region',{name:'Needs you'})).toBeVisible()
+    await page.keyboard.press('ControlOrMeta+l')
+    await expect(message).toBeFocused()
+  }
+  await expect(message).toHaveAccessibleDescription('Use your keyboard’s dictation, then review and send.')
+  // Visibility alone passes even when an ancestor clips Send.
+  await expect.poll(()=>panel.evaluate(el=>{
+    const pane=el.getBoundingClientRect()
+    return ['.leaderTitle','#leader-message','#leader-model','.send','#leader-dictation'].filter(selector=>{
+      const child=el.querySelector(selector)!,r=child.getBoundingClientRect()
+      return r.top<Math.max(0,pane.top)||r.bottom>Math.min(innerHeight,pane.bottom)||
+        !child.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))
+    })
+  })).toEqual([])
+  if(side!=='right'){
+    const grip=panel.getByRole('separator',{name:'Resize leader'})
+    await panel.evaluate(el=>{el.scrollTop=el.scrollHeight})
+    await expect(grip).toBeInViewport({ratio:1})
+    const p=(await panel.boundingBox())!,r=(await grip.boundingBox())!
+    expect(Math.abs(side==='float'?r.y+r.height-p.y-p.height:r.y-p.y)).toBeLessThanOrEqual(1)
+  }
+  await message.fill('Draft')
+  await expect(panel.getByRole('button',{name:'Send message'})).toBeEnabled()
+})
+
+test('a changed pool explains why the leader cannot chat and leaves approval with the person',async({page})=>{
+  let allowed=0
+  await demo(page,{...calm,bootstrap:{name:'Workshop',file:'/work/workshop/pool.json',token:'a'.repeat(64),
+    access:{trusted:false,allIn:false,autoRefresh:false},changed:{higher:['opus']}},get allow(){allowed++;return null}})
+  const panel=page.getByRole('complementary',{name:'Leader'})
+  await expect(page.getByRole('button',{name:'Allow this version'})).toBeVisible()
+  await expect(panel).toContainText('Review the pool file on Home')
+  await expect(panel).not.toContainText('Ask about your fleet')
+  await expect(panel.getByRole('textbox',{name:'Message the leader'})).toHaveCount(0)
+  expect(allowed).toBe(0)
+})

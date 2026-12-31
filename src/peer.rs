@@ -52,7 +52,7 @@ const REPAIRS: [(&str, &str); 5] = [
 // to one of them leaves these lists alone.
 // Locally modified, unrecognized and custom-path adapters remain untouched.
 const PREVIOUS: &[&str] = &[
-    "b7eb44622de5f9660a8fd486eb2561f715a82b9e5b04f26f019609e9610b8b3f", // v0.1.60
+    "3597c19dcaed6af5b1d7dc16405b1b9ae32c19af2975ecc12a8735226193d21b", // v0.1.60
     "9456878c7ac254eb15fa4eebddf55181d89538abbacf0b4ea5417d453ef9e479", // v0.1.55
     "afc92b82b24c2f080a410eae330557912629bb62b8d2ba4eea564db01d5de430", // v0.1.27
     "4f1bff6c8eb6df0585de24f611dfdbad314dede43ebd655dcff3f10a89e45d93", // v0.1.25

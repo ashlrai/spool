@@ -1234,7 +1234,7 @@ pub(crate) fn by_itself(pool: &Pool, state: &Path, path: &Path) -> Result<()> {
         let mut run = answer.run.clone();
         if entry.kind == PAGE {
             // That is no failed try. It just waits.
-            if !crate::browser::access::behind() {
+            if crate::hands::may_use_apps().is_err() || !crate::browser::access::behind() {
                 continue;
             }
             run = words(&["offers", "--refresh", "--behind"]);
@@ -1914,6 +1914,13 @@ impl Question {
             Ok((id, answer))
         })
     }
+}
+
+/// What the agent of this job asked, while nobody has answered.
+pub(crate) fn asks(state: &Path, job: &str) -> Option<String> {
+    let questions = Book::load(state).ok()?.questions.into_values();
+    let mut open = questions.filter(|q| q.answer.is_none() && q.job.as_deref() == Some(job));
+    Some(fit(&open.next()?.text, 300))
 }
 
 /// What was asked with this ID.

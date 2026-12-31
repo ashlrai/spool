@@ -59,6 +59,24 @@ checks separate from one model makes it possible to change eligible tools withou
 rewriting the whole workflow. Each provider still has its own account permissions,
 limits and terms; switching providers is not automatically free or equivalent.
 
+## What is a finished factory?
+
+For Spool, it is one that runs, repairs and improves itself without a person.
+[Issue #994](https://github.com/ashlrai/spool/issues/994) says how each of its nine
+milestones is measured. None is reached yet. This is what Spool does toward each today:
+
+| Milestone | Today | Issue |
+| --- | --- | --- |
+| 1. Every plan is spent on verified work before it starts over | `spool usage` says [how much of each limit will be left](usage.md#what-will-be-left) when it starts over, and what was left before. | [#363](https://github.com/ashlrai/spool/issues/363) |
+| 2. The queue is never idle while an allowed worker has room | `spool status` says [how much of the last day places stood idle](analytics.md), and why. | [#1002](https://github.com/ashlrai/spool/issues/1002) |
+| 3. Cloud sessions of every maker | The improvement loop starts [sessions of Codex, Claude, Devin and Grok](hosted.md#sessions-in-the-cloud) that you set up and allow, and none of Antigravity or Gemini. | [#563](https://github.com/ashlrai/spool/issues/563) |
+| 4. Work is split until it fits an allowed worker | A queued job whose files are too large for every allowed worker is split by files, where that is possible. A last job runs the original checks on all parts together. | [#1016](https://github.com/ashlrai/spool/issues/1016) |
+| 5. A red `main` repairs itself | GitHub opens one issue for Spool's own `main`. `spool improve status` says since when it is red, and [the inbox](inbox.md) tells you after half an hour. | [#1020](https://github.com/ashlrai/spool/issues/1020) |
+| 6. The factory writes issues from its own failures | If you let it offer issues, the improvement loop writes [one when changes of an area came to nothing twice](improve.md#take-work-from-issues) for the same reason. `spool map faults` shows [agents that break off again and again](map.md#ask-for-some-of-them). | [#1024](https://github.com/ashlrai/spool/issues/1024) |
+| 7. Releases go out by themselves when `main` is green | A loop can run [the release program](releases.md#publish-what-is-on-main) after each merge. It begins no release while `main` is red. | [#1031](https://github.com/ashlrai/spool/issues/1031) |
+| 8. The command line, the app and the phone show the same factory | Tests compare the facts in `spool status` with those in the app and on [the phone](phone.md). | [#1038](https://github.com/ashlrai/spool/issues/1038) |
+| 9. The loop improves how it improves, in public | A trial finds out [which part of a request helps](improve.md#find-out-what-helps-a-request), and [public numbers](numbers.md) count the verified changes. | [#1041](https://github.com/ashlrai/spool/issues/1041) |
+
 ## Try it without an agent account
 
 Install Spool using the [first-run guide](start.md). The bundled offline demo

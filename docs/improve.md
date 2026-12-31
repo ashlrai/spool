@@ -21,10 +21,11 @@ One question asks for a leap: ten times fewer steps, calls or kept bytes, not te
 percent, with a test that counts them. That change may be as large as it has to be.
 
 Another one is different: say the same in less code. It needs no new test and
-may not touch the ones there are. The change has to leave fewer lines and fewer
-characters of code, not counting comments, and whoever judges it looks for any
-input that would now end differently. `lines` in `spool improve status` is what
-landed changes added or removed.
+may not touch the ones there are, also not those that stand beside the code, as in
+Rust. The change has to leave fewer lines and fewer characters of code, not
+counting comments, and whoever judges it looks for any input that would now end
+differently. `lines` in `spool improve status` is what landed changes added or
+removed.
 
 What failed, was refused or taken back goes into the next request with the reason, so that
 the same idea does not come back. A job that touches lines another landed job wrote in
@@ -320,6 +321,13 @@ that is [shared](providers.md#an-account-that-shares-its-traffic) judges only wh
 everybody can read, and one whose calls cost more than two units judges nothing. If there
 is no other, nobody does.
 
+It gets every line, also of a file that the project tells Git to take for no text. A change
+that is too long for one call goes to the judge with the most room, and if that is not
+enough, up to six read it one after the other, tests first. It counts as judged after the
+last of them. What nobody was shown, such as a picture or a part after that, is named in
+`unseen` of its row, and `in_part` counts such changes. If a change takes out lines that
+another job landed this week, the judge hears which job that was and why it was made.
+
 In `spool improve status`, `unread` counts the landed changes that nobody has judged yet,
 and `since` is when the first of them landed. `unheard` of them had a judge that did not
 count. `given_up` counts those that nobody will judge any more. `faults` says how many
@@ -339,6 +347,11 @@ Then each has a call of its own, and the judge says land or refuse, and why. Whe
 files are too long for that call, the judge gets the change without them. A change that is
 too long itself is refused. Beside `areas`, `"judge": "before"` counts for all of them. In
 `judges` you can name the workers who may judge.
+
+Every judge also looks at old tests that say less now, and at words that claim more than the
+change does. If [the tests as they were](news.md#turn-one-into-a-change) fail with a change,
+the judge, its commit, the pull request and `old_tests_that_fail` of its row say which ones.
+That refuses nothing.
 
 ## Give it full authority
 
@@ -372,7 +385,8 @@ on this computer is left to GitHub.
 1. Accepted changes are pushed and opened as one pull request on GitHub, with
    what each says about itself. Paths of this computer are taken out of all that goes
    there. More can land meanwhile. The next request begins after the merge, and at the
-   earliest `every_minutes` after this one.
+   earliest `every_minutes` after this one. Only a repair of your main branch does not wait
+   for that.
 2. Once all its checks there have passed, also those that wait for others, that exact
    commit is merged. A merge queue is fine: if it gives the request back, Spool takes in
    what landed before it, and the checks run once more on both together. The branch has
@@ -416,8 +430,11 @@ on this computer is left to GitHub.
    after ten minutes where they fail without the request too, one worker gets the whole
    request and may change any file in it. A repair that changes
    `checks.json` or `.github`, or takes a line out of a test, is refused. One that passes
-   what failed lands like any other change, and a judge reads it before `then` runs. While
-   GitHub does not answer, the repair waits, for a day at most.
+   what failed lands like any other change, and a judge reads it before `then` runs. If a
+   patch does not help, or no longer fits what came in meanwhile, another one is asked for,
+   with the reason, up to three in all. You hear of it once none of them helped, no agent
+   gave a patch that Spool may take, or nobody could begin for a day. While GitHub does not
+   answer, a repair that is ready waits, for a day at most.
 8. What others merged in the meantime is taken in, without a check here. A waiting
    change that no longer fits is left out and counts as overtaken.
 9. A request that has failed for so long gets a job of its own, which may
@@ -439,7 +456,11 @@ on this computer is left to GitHub.
    put the commits back instead, it goes on by itself. A squash or a rebase merge on GitHub rewrites nothing.
 
 Nobody is asked for approval. What stays is proof: the change's own test and the
-project's checks. A second opinion follows. To step in, push to the branch of the pull
+project's checks. A second opinion follows. A repair of a whole request (7) can wait for that
+before the merge. If it touches a test or a setting of tests, what failed runs once more with
+those as they were. If it fails then, as with a new skip, or if it does not fail here without
+the repair, a judge reads the repair first. So it is with a change to a test that stands beside
+the code. To step in, push to the branch of the pull
 request or run `spool queue stop`. If you close the pull request, the next accepted
 change opens a new one with all of them. `spool improve status --all` and a [paired
 phone](phone.md) name what was released last and what waits. The phone can also pause

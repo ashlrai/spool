@@ -5,7 +5,8 @@ use crate::{
     Permissions, cores, health, integrations, meter,
     models::name,
     prices,
-    queue::improve::{Hub, seen, unlinked},
+    prove::beside,
+    queue::improve::{Hub, code, seen, unlinked},
     sandbox, service,
     spec::{self, Map, Pool, Reply, Request, hash},
     storage,
@@ -16,6 +17,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -795,7 +797,7 @@ fn open(name: &str) -> bool {
 
 /// Names that a test runner or a build picks up by itself. A new one would run on the
 /// lending computer even when the listed files never mentioned it.
-fn hook(name: &str) -> bool {
+pub(crate) fn hook(name: &str) -> bool {
     let file = name.rsplit('/').next().unwrap_or(name);
     let lower = file.to_ascii_lowercase();
     matches!(
@@ -803,6 +805,9 @@ fn hook(name: &str) -> bool {
         "conftest.py"
             | "sitecustomize.py"
             | "usercustomize.py"
+            | "pytest.py"
+            | "unittest.py"
+            | "noxfile.py"
             | "build.rs"
             | "setup.py"
             | "setup.cfg"
@@ -827,7 +832,82 @@ fn hook(name: &str) -> bool {
             | "main.rs"
             | "lib.rs"
             | "__init__.py"
-    ) || tests(name)
+    ) || begins(&lower)
+        || tests(name)
+}
+
+/// The settings of test runners in JavaScript, whichever way they are written.
+fn begins(file: &str) -> bool {
+    let all = ["ava", "babel", "jest", "playwright", "vite", "vitest"];
+    let set = |name: &str| {
+        file.strip_prefix(name)
+            .is_some_and(|rest| rest.starts_with(".config."))
+    };
+    all.into_iter().any(set)
+}
+
+/// Whether Python loads this file in place of a module that it or a test runner brings,
+/// because the folders of a project come first. Deeper in, it is part of a package and has a
+/// longer name.
+fn shadows(name: &str) -> bool {
+    const THEIRS: &[&str] = &[
+        "_pytest",
+        "argparse",
+        "ast",
+        "asyncio",
+        "bisect",
+        "collections",
+        "configparser",
+        "contextlib",
+        "copy",
+        "coverage",
+        "dataclasses",
+        "datetime",
+        "difflib",
+        "doctest",
+        "enum",
+        "fnmatch",
+        "functools",
+        "glob",
+        "hypothesis",
+        "importlib",
+        "inspect",
+        "io",
+        "itertools",
+        "json",
+        "logging",
+        "math",
+        "operator",
+        "os",
+        "pathlib",
+        "platform",
+        "pluggy",
+        "pprint",
+        "queue",
+        "random",
+        "re",
+        "shutil",
+        "signal",
+        "site",
+        "socket",
+        "string",
+        "subprocess",
+        "sys",
+        "tempfile",
+        "textwrap",
+        "threading",
+        "time",
+        "token",
+        "tokenize",
+        "traceback",
+        "types",
+        "typing",
+        "warnings",
+        "weakref",
+    ];
+    let (folder, file) = name.rsplit_once('/').unwrap_or(("", name));
+    let module = file.strip_suffix(".py").unwrap_or_default();
+    ["", "lib", "src"].contains(&folder) && THEIRS.contains(&module)
 }
 
 /// Whether a test runner takes this file for one of its own, by its name or its folder. Data
@@ -892,6 +972,7 @@ fn allowed(name: &str, names: &[String], writable: &[String]) -> bool {
     writable.iter().any(|held| held == name)
         || open(name)
             && !hook(name)
+            && !shadows(name)
             && !names.iter().any(|held| is_or_holds(name, held))
             && writable.iter().any(|held| folder(held) == folder(name))
 }
@@ -1339,6 +1420,41 @@ impl<'a> Site<'a> {
     }
 }
 
+/// The files in which the newest commit takes something from a test that was there, or changes
+/// what a check runs. A whole new test is what a change should bring.
+fn first_look(clone: &Path) -> Result<Vec<String>> {
+    let failed = "could not read the change";
+    let args = ["diff-tree", "-r", "--no-renames", "--numstat", "-z"];
+    let rows = git(clone, &[&args[..], &["HEAD^", "HEAD"]].concat(), failed)?;
+    let rows = String::from_utf8_lossy(&rows);
+    let text = |commit: &str, name: &str| {
+        let text = git(clone, &["show", &format!("{commit}:{name}")], failed);
+        BTreeMap::from([(name.to_owned(), text.unwrap_or_default())])
+    };
+    let mut first = vec![];
+    for row in rows.split_terminator('\0') {
+        let mut row = row.splitn(3, '\t').skip(1);
+        let (Some(gone), Some(name)) = (row.next(), row.next()) else {
+            continue;
+        };
+        let less = || gone != "0" || beside::changed(&text("HEAD^", name), &text("HEAD", name));
+        let own = match hook(name) {
+            true => !tests(name) || less(),
+            // It can stand beside the code.
+            false => beside::changed(&text("HEAD^", name), &text("HEAD", name)),
+        };
+        if own {
+            first.push(code(name));
+        }
+    }
+    if first.len() > 5 {
+        let more = first.len() - 5;
+        first.truncate(5);
+        first.push(format!("and {more} more"));
+    }
+    Ok(first)
+}
+
 struct Job<'a> {
     site: Site<'a>,
     gh: &'a GitHub<'a>,
@@ -1394,6 +1510,13 @@ impl Job<'_> {
              The check, {label}, passed before the change and with it.",
             issue.number
         );
+        let first = first_look(clone)?;
+        if !first.is_empty() {
+            body += &format!(
+                " It also changes tests that were there or what the check runs, so look there first: {}.",
+                first.join(", ")
+            );
+        }
         if !site.options.no_numbers {
             let [agent, model, effort] = words(pool, &Ledger::load(site.state)?, worker);
             let tokens = reply.tokens.map_or("not known".into(), |n| n.to_string());
