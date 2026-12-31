@@ -1698,12 +1698,23 @@ class VisibleTests(unittest.TestCase):
         # mismatched labels and multiple visible matches.
         for result in (b"", b"\n", b"$1\n$2\n", b"$10.99 $20.00\n", b"$1.25",
                        b"$1,2.0\n", b"-$12\n", b"$1.999\n",
-                       b"9%\n", b"$1\xff\n", PRIVATE.encode() * 8 + b"\n"):
+                       b"$1\xff\n", PRIVATE.encode() * 8 + b"\n"):
             self.read.return_value = result
             self.observe()
-        for result in (b"$45\n", b"-0.5%\n"):
+        self.read.return_value = b"-0.5%\n"
+        self.observe(["--percent-used"])
+
+    def test_amount_of_the_other_kind_names_the_option_to_use(self):
+        self.read.return_value = b"$45\n"
+        for flag in ("--percent-used", "--percent-remaining"):
+            self.observe([flag], error=(
+                "The visible amount is in dollars. Check the label and retry with "
+                "--limit-cents instead of a percentage option.\n"))
+        for result in (b"9%\n", b"9% used\n", b"9% remaining\n"):
             self.read.return_value = result
-            self.observe(["--percent-used"])
+            self.observe(error=(
+                "The visible amount is a percentage. Check the label and retry with "
+                "--percent-used or --percent-remaining instead of --limit-cents.\n"))
 
     def test_timeout_failure_and_expired_sample(self):
         self.child.wait.side_effect = subprocess.TimeoutExpired(PRIVATE, 5)
