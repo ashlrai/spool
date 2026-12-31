@@ -2423,7 +2423,7 @@ impl Engine<'_> {
         choice: Option<Choice>,
         batch: Option<&str>,
     ) -> Result<Record> {
-        self.with_run(id, choice.is_some(), |dir| {
+        self.with_run(id, choice.is_some(), true, |dir| {
             self.execute_locked(dir, id, choice, batch, None, None)
         })
     }
@@ -2438,7 +2438,7 @@ impl Engine<'_> {
         authorize: Option<TurnAuthorization<'_>>,
         prepare: impl FnOnce() -> Result<()>,
     ) -> Result<Record> {
-        self.with_run(id, choice.is_some(), |dir| {
+        self.with_run(id, choice.is_some(), true, |dir| {
             prepare()?;
             if let Some(c) = choice {
                 self.write_plan(dir, id, c, Some(binding))?;
@@ -2458,13 +2458,14 @@ impl Engine<'_> {
         })
     }
 
+    /// The shift has the lease for its jobs, and can let go of it before they end.
     pub(crate) fn resume_queued(
         &self,
         queue: &Queue,
         id: &str,
         binding: Option<&str>,
     ) -> Result<Record> {
-        self.with_run(id, false, |dir| {
+        self.with_run(id, false, false, |dir| {
             self.execute_locked(dir, id, None, binding, Some(queue), None)
         })
     }
@@ -2473,10 +2474,12 @@ impl Engine<'_> {
         &self,
         id: &str,
         fresh: bool,
+        lease: bool,
         run: impl FnOnce(&Path) -> Result<Record>,
     ) -> Result<Record> {
         let dir = run_dir(self.state, id)?;
-        let _lease = crate::upkeep::using_tools(self.state)?;
+        let lease = lease.then(|| crate::upkeep::using_tools(self.state));
+        let _lease = lease.transpose()?;
         // The plan is recorded before any call. A folder without a record was
         // left by a crash and holds no work, so a fresh run can take it over.
         let unused = || -> Result<()> {
