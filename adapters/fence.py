@@ -328,6 +328,11 @@ class Call:
                 for part in reversed(body.split("\r")):
                     if not part or len(part) * 2 <= covered:
                         continue
+                    if part.isascii():  # Each character counts as one column.
+                        if len(part) > covered:
+                            chunks.append(part[covered:])
+                            covered = len(part)
+                        continue
                     if covered:
                         col, at = 0, 0
                         while at < len(part) and col < covered:
