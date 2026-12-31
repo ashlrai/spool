@@ -17,7 +17,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{BufRead, BufReader, Write},
     path::Path,
@@ -81,6 +81,9 @@ struct Event {
 struct Detail {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pool_sha256: Option<String>,
+    /// The job that this one is a smaller piece of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    piece_of: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     family: Option<String>,
     step: u8,
@@ -161,6 +164,8 @@ struct Call {
     route: Route,
     family: Option<String>,
     ended: Option<Event>,
+    /// Its run is over, and nobody wrote down how it ended.
+    gone: bool,
     check: Option<Detail>,
     at: u64,
     writer: bool,
@@ -175,6 +180,16 @@ struct Call {
     elapsed: Option<u32>,
     previous: bool,
     verified: bool,
+    /// The job that its job is a smaller piece of. Only that one is a finished change.
+    piece_of: Option<String>,
+}
+
+/// What a job that was split brought in the end. Its pieces have the calls.
+#[derive(Clone, Default)]
+struct Whole {
+    at: u64,
+    added: Option<u64>,
+    removed: Option<u64>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -249,6 +264,16 @@ impl Detail {
 }
 
 impl Receipt {
+    fn whole(&self) -> Option<Whole> {
+        let split = self.action == "split" && self.status == "verified";
+        let check = self.events.last().filter(|e| split && e.event == "check")?;
+        Some(Whole {
+            at: check.at,
+            added: check.detail.added,
+            removed: check.detail.removed,
+        })
+    }
+
     // Validate each run before mutating any aggregates. A dispatch accounts
     // for each worker once. Only the matching writer's joined reply can own
     // the subsequent check, including a same-step retry after a quota stop.
@@ -266,6 +291,7 @@ impl Receipt {
                 | "already_passing"
         ));
         ensure!(self.events.first().is_some_and(|e| e.event == "plan"));
+        let piece_of = self.events[0].detail.piece_of.clone();
         let mut calls: Vec<Call> = Vec::new();
         let mut batch: Option<(usize, &Detail)> = None;
         let mut writer: Option<(usize, u8)> = None;
@@ -336,6 +362,7 @@ impl Receipt {
                             route,
                             family: d.family.clone(),
                             ended: None,
+                            gone: false,
                             check: None,
                             at: event.at,
                             writer: is_writer,
@@ -352,6 +379,7 @@ impl Receipt {
                             elapsed: None,
                             previous: active.is_none(),
                             verified: false,
+                            piece_of: piece_of.clone(),
                         });
                     }
                 }
@@ -428,6 +456,12 @@ impl Receipt {
                 && pool_was == Some(self.pool_sha256.as_str())
         );
         ensure!(charged == self.units);
+        let open = ["running", "paused", "uncertain", "held"];
+        if !open.contains(&self.status.as_str()) {
+            for call in calls.iter_mut().filter(|c| c.ended.is_none()) {
+                call.gone = true;
+            }
+        }
         Ok(calls)
     }
 }
@@ -462,19 +496,30 @@ struct Stats {
     // bucket deduplicates retries and members of the same reader team.
     #[serde(skip)]
     last: [usize; 3],
+    /// Jobs that were split and had one of these calls. Each is one job, however many pieces
+    /// it has.
+    #[serde(skip)]
+    split: BTreeSet<String>,
 }
 
 impl Stats {
     fn add(&mut self, serial: usize, c: &Call, overall: bool) {
-        if self.last[0] != serial {
-            self.runs += 1;
-            self.last[0] = serial;
-        }
-        let role = if c.writer { 1 } else { 2 };
-        if self.last[role] != serial {
-            self.writer_runs += u64::from(c.writer);
-            self.reader_runs += u64::from(!c.writer);
-            self.last[role] = serial;
+        if let Some(whole) = &c.piece_of {
+            // Its pieces have only a writer.
+            let new = c.writer && self.split.insert(whole.clone());
+            self.runs += u64::from(new);
+            self.writer_runs += u64::from(new);
+        } else {
+            if self.last[0] != serial {
+                self.runs += 1;
+                self.last[0] = serial;
+            }
+            let role = if c.writer { 1 } else { 2 };
+            if self.last[role] != serial {
+                self.writer_runs += u64::from(c.writer);
+                self.reader_runs += u64::from(!c.writer);
+                self.last[role] = serial;
+            }
         }
         self.calls += 1;
         self.writer_calls += u64::from(c.writer);
@@ -485,8 +530,11 @@ impl Stats {
             self.units += c.unsplit;
             self.handoffs_out += u64::from(c.source.is_some());
         }
-        self.checks += u64::from(c.check.is_some());
-        self.verified += u64::from(c.verified);
+        // The check of a piece only says that it changed something.
+        if c.piece_of.is_none() {
+            self.checks += u64::from(c.check.is_some());
+            self.verified += u64::from(c.verified);
+        }
         self.handoffs += u64::from(c.handoff);
         self.handoffs_in += u64::from(c.handoff);
         self.quota_pauses += u64::from(c.outcome == Some(Outcome::Quota));
@@ -502,7 +550,12 @@ impl Stats {
         }
     }
 
-    fn finish(&mut self) {
+    /// `wholes` are the split jobs that passed in the end.
+    fn finish(&mut self, wholes: &Map<Whole>) {
+        let passed = self.split.iter().filter(|id| wholes.contains_key(*id));
+        let passed = passed.count() as u64;
+        self.checks += passed;
+        self.verified += passed;
         let mut samples = std::mem::take(&mut self.samples);
         if !samples.is_empty() {
             samples.sort_unstable();
@@ -550,6 +603,8 @@ struct Report {
     coverage: Coverage,
     #[serde(skip)]
     spend: spend::Spend,
+    #[serde(skip)]
+    wholes: Map<Whole>,
 }
 
 /// A row of a table, unless the table is full.
@@ -624,6 +679,13 @@ impl Report {
     }
 
     fn finalize(mut self) -> Result<Value> {
+        for day in &mut self.trend {
+            // It passed on one day, and its pieces can have taken more.
+            let own = |whole: &Whole| whole.at / DAY * DAY == day.day_start;
+            let mut wholes = self.wholes.clone();
+            wholes.retain(|_, whole| own(whole));
+            day.stats.finish(&wholes);
+        }
         for stats in [
             &mut self.workload,
             &mut self.current,
@@ -631,12 +693,11 @@ impl Report {
             &mut self.lead,
         ]
         .into_iter()
-        .chain(self.trend.iter_mut().map(|d| &mut d.stats))
         .chain(self.workers.values_mut())
         .chain(self.groups.values_mut())
         .chain(self.models.values_mut())
         {
-            stats.finish();
+            stats.finish(&self.wholes);
         }
         Ok(serde_json::to_value(self)?)
     }
@@ -848,6 +909,7 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
             let receipt = unsaved.as_ref().or(cached.map(|head| &head.receipt));
             let receipt = receipt.context("receipt")?;
             let calls = receipt.calls(id, pool, &revision)?.into_iter();
+            let whole = receipt.whole().filter(|w| (since..=as_of).contains(&w.at));
             let (calls, earlier): (Vec<_>, Vec<_>) =
                 calls.partition(|c| (since..=as_of).contains(&c.at));
             if report.workload.calls + report.lead.calls + calls.len() as u64 > MAX_CALLS {
@@ -858,10 +920,12 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
                 None => false,
                 Some(call) => leads(&dir, id, call.family.as_deref())?,
             };
-            Ok(Some((calls, earlier, lead, unsaved)))
+            Ok(Some((calls, earlier, lead, whole, unsaved)))
         })();
         match row {
-            Ok(Some((calls, earlier, lead, unsaved))) => {
+            Ok(Some((calls, earlier, lead, whole, unsaved))) => {
+                let job = id.strip_prefix("q-").unwrap_or(id);
+                report.wholes.extend(whole.map(|w| (job.to_owned(), w)));
                 let head = |receipt| Head {
                     saved: saved.0,
                     nanos: saved.1,
@@ -916,7 +980,8 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     scan(&mut report, pool, state)?;
     let truncated = report.coverage.truncated;
     let unreadable = report.coverage.unreadable;
-    let spend = std::mem::take(&mut report.spend).report(state, opts.all);
+    let spend = std::mem::take(&mut report.spend);
+    let spend = spend.report(state, &report.wholes, opts.all);
     let stills = crate::still::ended(state, report.since);
     let mut report = report.finalize()?;
     report["spend"] = spend;

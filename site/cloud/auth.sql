@@ -21,6 +21,12 @@ create table if not exists billing_customers (
   stripe_subscription_id text
 );
 
+-- The most that a month may cost on top of the plan, where the customer set it.
+create table if not exists spend_caps (
+  user_id text primary key references users (user_id),
+  cents bigint not null
+);
+
 create table if not exists webhook_events (
   id text primary key,
   received_at bigint not null
@@ -59,6 +65,7 @@ create table if not exists checkpoints (
 alter table oauth_states enable row level security;
 alter table login_codes enable row level security;
 alter table billing_customers enable row level security;
+alter table spend_caps enable row level security;
 alter table webhook_events enable row level security;
 alter table subscription_events enable row level security;
 alter table rate_limits enable row level security;

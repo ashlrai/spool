@@ -294,6 +294,48 @@ fn what_a_call_used_is_known_when_spool_was_stopped_in_it() {
 }
 
 #[test]
+fn what_a_call_took_that_broke_off_stays_known_after_its_job_is_given_up() {
+    let f = Factory::new();
+    let used = json!([{"model":"claude-haiku-4-5","input":7}]);
+    f.steps(&[json!({"used":used}), json!("sleep 5")]);
+    f.spool(&["queue", "add", "app/mission.json", "--id", "one"]);
+    let mut shift = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(f.root())
+        .args(["queue", "work"])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    while !f.root().join(".spool/runs/q-one/steps/2-ann.used").exists() {
+        assert!(start.elapsed() < Duration::from_secs(20));
+        thread::sleep(Duration::from_millis(50));
+    }
+    shift.kill().unwrap();
+    shift.wait().unwrap();
+    // As if the time was over in which its agent can still work.
+    let file = f.root().join(".spool/capacity.json");
+    let mut ledger: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    for call in ledger["pending"].as_object_mut().unwrap().values_mut() {
+        call["until"] = json!(1);
+    }
+    fs::write(&file, ledger.to_string()).unwrap();
+    f.spool(&["queue", "cancel", "one"]);
+    let told = |args: &[&str]| -> Value { serde_json::from_str(&f.spool(args)).unwrap() };
+    let seen = told(&["analytics"]);
+    assert_eq!(seen["workload"]["calls"], 1, "{seen}");
+    assert_eq!(seen["workload"]["tokens"], 7, "{seen}");
+    assert_eq!(seen["spend"]["total"]["tokens"], 7, "{seen}");
+    // The map counts what a job took that brought nothing, too.
+    let day = told(&["map"])["numbers"]["day"].take();
+    assert_eq!(
+        (&day["calls"], &day["tokens"]),
+        (&json!(1), &json!(7)),
+        "{day}"
+    );
+    assert!(day["jobs"].is_null() || day["jobs"] == 0, "{day}");
+}
+
+#[test]
 fn the_model_that_an_agent_names_stays_with_its_call_and_with_the_agent() {
     let f = Factory::new();
     let uses = || {
@@ -641,6 +683,30 @@ fn a_read_after_an_edit_without_a_name_is_not_a_reread() {
     f.work("app", "one");
     assert_eq!(f.call("one")["steps"].as_array().unwrap().len(), 5);
     assert_eq!(f.summary()["waste"], json!([]));
+}
+
+#[test]
+fn the_summary_of_a_day_has_only_the_calls_of_that_day() {
+    let f = Factory::new();
+    f.steps(&[]);
+    f.work("app", "one");
+    let file = f.root().join(".spool/runs/q-one/record.json");
+    let mut run: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let day = |f: &Factory| -> Value {
+        serde_json::from_str(&f.spool(&["trace", "--summary", "--days", "1"])).unwrap()
+    };
+    assert_eq!(day(&f)["workers"]["ann"]["calls"], 1);
+    // It is from three weeks ago, and only what came after it was saved today.
+    for event in run["events"].as_array_mut().unwrap() {
+        event["at"] = json!(event["at"].as_u64().unwrap() - 21 * 86_400);
+    }
+    fs::write(&file, run.to_string()).unwrap();
+    let sum = day(&f);
+    assert_eq!(
+        (&sum["runs"], &sum["workers"]),
+        (&json!(0), &json!({})),
+        "{sum}"
+    );
 }
 
 #[test]
