@@ -129,14 +129,51 @@ pub(super) fn texts(view: &View) -> Vec<String> {
         .collect()
 }
 
-/// What is new in the window. Words that stood there before can be an answer again.
+/// How many words at the end of a line say when something was, as in "Seen 2 minutes ago". All of
+/// "12:41" do, and "14" says nothing of that.
+pub(crate) fn when(words: &[&str]) -> usize {
+    const TIMES: &str = " s sec secs second seconds m min mins minute minutes h hr hrs hour hours \
+                         d day days w week weeks ago am pm at now just today yesterday \
+                         delivered sent read seen edited ";
+    let time = |word: &&&str| {
+        let word = word.trim_matches([',', '.', '·', '(', ')']).to_lowercase();
+        let name = word.trim_start_matches(|c: char| c.is_ascii_digit());
+        word.chars().all(|c| c.is_ascii_digit() || c == ':') || TIMES.contains(&format!(" {name} "))
+    };
+    let count = words.iter().rev().take_while(time).count();
+    let named = |word: &&str| word.contains(|c: char| c.is_alphabetic() || c == ':');
+    let whole = count == words.len() && words.iter().any(named);
+    match whole || words.last() == Some(&"ago") {
+        true => count,
+        false => 0,
+    }
+}
+
+/// Whether a line only says when a message was sent, or how it is.
+fn stamp(line: &str) -> bool {
+    const HOW: [&str; 6] = ["delivered", "sent", "read", "seen", "just now", "today"];
+    let words: Vec<_> = line.split_whitespace().collect();
+    let sure = line.contains(':') || words.last() == Some(&"ago");
+    HOW.contains(&&*words.join(" ").to_lowercase()) || sure && when(&words) == words.len()
+}
+
+/// What is new in the window. Words that stood there before can be an answer again. An app can
+/// show each line of the message as a text of its own.
 fn reply_of(before: &[String], after: &View, message: &str) -> String {
+    let own: Vec<_> = message.lines().chain([message]).map(words).collect();
+    let said = |line: &&str| {
+        let empty = line.trim().is_empty();
+        empty || !own.contains(&words(line)) && !stamp(line)
+    };
     let mut old = before.to_vec();
     let mut lines = Vec::new();
     for text in texts(after) {
         if let Some(at) = old.iter().position(|old| *old == text) {
             old.swap_remove(at);
-        } else if text != message && !lines.contains(&text) {
+            continue;
+        }
+        let text = text.lines().filter(said).collect::<Vec<_>>().join("\n");
+        if !text.trim().is_empty() && !lines.contains(&text) {
             lines.push(text);
         }
     }
@@ -559,6 +596,8 @@ mod tests {
         stop: bool,
         /// It does nothing with a message, because a limit is reached.
         deaf: bool,
+        /// It shows each line of a message by itself, and more below.
+        parts: bool,
         /// How many letters its field takes.
         room: usize,
         /// It answers nothing for so long after Send.
@@ -664,10 +703,14 @@ mod tests {
                         field.value = Some(String::new());
                     }
                     if let Some(window) = app.windows.first_mut() {
-                        window.kids.push(Part {
-                            value: Some(said),
+                        let shown = match app.parts {
+                            true => said.lines().chain(["12:41", "Delivered"]).collect(),
+                            false => vec![&*said],
+                        };
+                        window.kids.extend(shown.iter().map(|said| Part {
+                            value: Some((*said).into()),
                             ..part("StaticText", "", &[])
-                        });
+                        }));
                         if !app.reply.is_empty() {
                             window.kids.push(Part {
                                 value: Some(app.reply.clone()),
@@ -773,6 +816,7 @@ mod tests {
                 stop: false,
                 deaf: false,
                 room: usize::MAX,
+                parts: false,
                 busy: Duration::ZERO,
                 until: None,
             })));
@@ -1045,6 +1089,30 @@ mod tests {
             assert!(why.contains("no Send button that can be pressed"), "{why}");
             assert_eq!(room.went("One."), Some(Some(false)));
             assert_eq!(room.log(), ["Text Message: One.", "Text Message: "]);
+        }
+    }
+
+    /// A chat shows each paragraph by itself, and below them when it was sent.
+    #[test]
+    fn what_spool_wrote_and_when_is_no_answer() {
+        let mut room = Room::new(Room::chat());
+        room.change(|app| app.parts = true);
+        let message = "This is Spool.\n\nPlease take issue 12.\nhttps://example.com/12";
+        room.change(|app| app.reply = String::new());
+        let why = room.talk("Chat", message).unwrap_err().to_string();
+        assert_eq!(why, "The teammate did not answer.");
+        let answer = |text: &str| Part {
+            value: Some(text.into()),
+            ..part("StaticText", "", &[])
+        };
+        room.change(|app| app.windows[0].kids.push(answer("Taken.\n\n14")));
+        assert_eq!(room.talk("Chat", message).unwrap()["reply"], "Taken.\n\n14");
+
+        for line in ["12:41", "Read 12:41 PM", "Sent", "5m ago", "Just now"] {
+            assert!(stamp(line), "{line}");
+        }
+        for line in ["14", "2 days", "Sent.", "It is 12:41", "Not delivered"] {
+            assert!(!stamp(line), "{line}");
         }
     }
 
