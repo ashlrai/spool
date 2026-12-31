@@ -16,9 +16,15 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 ROOT = Path(__file__).resolve().parent
 # The import loader keeps the compiled code, so each run does not compile it again.
-_SPEC = importlib.util.spec_from_file_location("offers_dashboard", ROOT / "dashboard.py")
+_DASHBOARD_PATH = ROOT / "dashboard.py"
+_SPEC = importlib.util.spec_from_file_location("offers_dashboard", _DASHBOARD_PATH)
 _DASHBOARD = sys.modules[_SPEC.name] = importlib.util.module_from_spec(_SPEC)
-_SPEC.loader.exec_module(_DASHBOARD)
+try:
+    _SPEC.loader.exec_module(_DASHBOARD)
+except FileNotFoundError:
+    if _DASHBOARD_PATH.is_file():
+        raise
+    sys.exit("adapters/dashboard.py is missing. Restore it and run the command again.")
 METER = dict(vars(_DASHBOARD))
 require = METER["require"]
 
