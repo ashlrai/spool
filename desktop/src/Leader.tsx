@@ -186,6 +186,12 @@ function LeaderPanel({app,state,close,dock,carry,drop,input,setInput,wrote}:Lead
   useEffect(()=>setFileNotice(false),[input,app.panel])
   const revealComposer=()=>box.current?.closest('.composer')?.scrollIntoView({block:'nearest'})
   useLayoutEffect(()=>{if(fileNotice)revealComposer()},[fileNotice])
+  // The bottom panel can stack the message below the thread without another focus event.
+  useLayoutEffect(()=>{
+    const watch=new ResizeObserver(()=>{if(document.activeElement===box.current)revealComposer()})
+    watch.observe(aside.current!)
+    return()=>watch.disconnect()
+  },[])
   // A copied picture can also carry text. Don't let that text silently replace part of a draft.
   function textOnly(e:ClipboardEvent|DragEvent){
     const data='clipboardData' in e?e.clipboardData:e.dataTransfer
