@@ -1258,11 +1258,15 @@ class Integrations(unittest.TestCase):
         self.assertEqual(out.getvalue(), "")
 
     def test_inventory_output_errors_suggest_a_writable_destination(self):
-        for method in ("write", "flush"):
+        for method, effect in [
+            ("write", OSError(PRIVATE)),
+            ("flush", OSError(PRIVATE)),
+            ("write", lambda text: 1),
+        ]:
             out, err = io.StringIO(), io.StringIO()
             with (
                 patch("integrations.inventory", return_value={}) as inventory,
-                patch.object(out, method, side_effect=OSError(PRIVATE)),
+                patch.object(out, method, side_effect=effect),
                 redirect_stderr(err),
                 redirect_stdout(out),
             ):

@@ -662,7 +662,9 @@ def main(args):
         report("Integration inventory unavailable. " + hint)
         return 1
     try:
-        print(result, flush=True)
+        result += "\n"
+        require(sys.stdout.write(result) == len(result))
+        sys.stdout.flush()
         return 0
     except Exception:
         return write_error()
