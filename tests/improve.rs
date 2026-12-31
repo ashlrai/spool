@@ -3128,6 +3128,47 @@ fn an_idea_that_an_older_version_gave_out_goes_out_again() {
 }
 
 #[test]
+fn an_idea_waits_until_somebody_is_signed_in() {
+    let f = wanted_skip();
+    let worker = f.root().join("worker.py");
+    let reads = "request = json.load(sys.stdin)\n";
+    let refuses = "if (root / 'signed-out').exists():\n    \
+        print(json.dumps(dict(version=1, status='worker_stopped', stage='signed_out')))\n    \
+        sys.exit(68)\n";
+    let script = fs::read_to_string(&worker).unwrap();
+    fs::write(&worker, script.replace(reads, &format!("{reads}{refuses}"))).unwrap();
+    fs::write(f.root().join("signed-out"), "").unwrap();
+    f.turns(3);
+    let done = f.pass();
+    assert_eq!(done["recent"], json!([]), "{done}");
+    // Nobody heard it so far, so it is still the same request.
+    assert_eq!(
+        (asked_to_skip(&f), done["open"].as_array().unwrap().len()),
+        (1, 1)
+    );
+    assert_eq!(f.asked(false).len(), 0);
+
+    fs::remove_file(f.root().join("signed-out")).unwrap();
+    f.json(&["access", "--refresh"]);
+    // Its agent, whoever judges the change, and the look that lands it.
+    f.turns(2);
+    assert_eq!(f.pass()["landed"], 1);
+    assert_eq!(f.git(&["show", "spool/improve:code_.py"]), SKIPS.trim());
+    assert_eq!(asked_to_skip(&f), 1);
+}
+
+#[test]
+fn a_request_that_nobody_answered_gives_no_reason_of_a_check() {
+    let f = Factory::new();
+    let answer = json!({"brief":"I looked.","edits":{}});
+    fs::write(f.root().join("change"), answer.to_string()).unwrap();
+    f.turns(1);
+    let done = f.pass();
+    let why = &done["recent"][0]["why"];
+    assert_eq!(why, "No agent gave an answer that could be used.", "{done}");
+}
+
+#[test]
 fn an_idea_that_was_refused_or_whose_job_was_cancelled_is_not_asked_again() {
     let f = wanted_skip();
     f.verdict(

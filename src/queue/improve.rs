@@ -107,6 +107,7 @@ const BROKE_OFF: &str = "Its calls broke off before an answer came.";
 const STOPPED: &str = "An error stopped it, and nobody tried it again.";
 const OPTIONS: &str = "It had begun in a shift with other options.";
 const CANCELLED: &str = "It was cancelled.";
+const NO_ANSWER: &str = "No agent gave an answer that could be used.";
 /// A change that came to nothing always keeps a reason, even when the job is gone.
 const NO_REASON: &str = "Its job ended without a recorded reason.";
 const NO_FAULT: [&str; 4] = [BROKE_OFF, STOPPED, OPTIONS, CANCELLED];
@@ -2505,12 +2506,14 @@ fn ended(q: &Queue, job: &str, held: Option<String>) -> (Option<String>, Option<
     let Ok(entry) = q.get(job) else {
         return (None, Some(GONE.into()));
     };
-    let hints = q
-        .record(&entry)
+    let rec = q.record(&entry);
+    let hints = rec
+        .as_ref()
         .and_then(|rec| {
-            rec.hint_ids
-                .values()
-                .rev()
+            // Those of the check before anybody began say nothing about an attempt.
+            let tries = rec.hint_ids.range(1..).rev();
+            tries
+                .map(|(_, ids)| ids)
                 .find(|ids| !ids.is_empty())
                 .cloned()
         })
@@ -2541,7 +2544,8 @@ fn ended(q: &Queue, job: &str, held: Option<String>) -> (Option<String>, Option<
         match entry.status {
             Status::Abandoned => "Its agent stopped.".into(),
             Status::Cancelled => CANCELLED.into(),
-            Status::Unanswered => "No agent gave an answer that could be used.".into(),
+            Status::Unanswered => NO_ANSWER.into(),
+            Status::Failed if rec.is_none_or(|rec| rec.replies.is_empty()) => NO_ANSWER.into(),
             Status::AlreadyPassing => "It already passed and left no change.".into(),
             Status::Held => "It was held.".into(),
             _ => "No attempt passed its own test.".into(),
