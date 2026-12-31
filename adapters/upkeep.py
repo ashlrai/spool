@@ -1059,7 +1059,10 @@ def node_script(words, resolve=os.path.realpath):
 def proc_words(file):
     # Linux separates arguments with NUL. A word can span several reads.
     parts = []
-    while block := file.read(4096):
+    # A short script path can precede a long prompt. Split only the first block.
+    size, first = 4096, 256
+    sizes = iter((first, size - first))
+    while block := file.read(next(sizes, size)):
         start = 0
         while (end := block.find(b"\0", start)) >= 0:
             parts.append(block[start:end])
