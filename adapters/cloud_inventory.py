@@ -452,16 +452,15 @@ def write_report(data):
         print(json.dumps(data, separators=(",", ":")))
         sys.stdout.flush()
     except OSError as error:
-        if error.errno == errno.ENOSPC:
-            message = stdout_failed("the disk is full. Free space or redirect stdout to another disk")
-        elif hasattr(errno, "EDQUOT") and error.errno == errno.EDQUOT:
-            message = stdout_failed("the disk quota was exceeded. Free space or redirect stdout to another disk")
-        elif error.errno == errno.EROFS:
-            message = stdout_failed("the file system is read-only. Redirect stdout to a writable disk")
-        elif error.errno == errno.EFBIG:
-            message = stdout_failed("the file size limit was reached. Raise the limit or redirect stdout to a new file")
-        elif isinstance(error, BlockingIOError):
-            message = stdout_failed("stdout would block. Let the reader catch up or redirect stdout to a file")
+        reason = ({
+            errno.ENOSPC: "the disk is full. Free space or redirect stdout to another disk",
+            getattr(errno, "EDQUOT", -1): "the disk quota was exceeded. Free space or redirect stdout to another disk",
+            errno.EROFS: "the file system is read-only. Redirect stdout to a writable disk",
+            errno.EFBIG: "the file size limit was reached. Raise the limit or redirect stdout to a new file",
+        }.get(error.errno) or (isinstance(error, BlockingIOError)
+                               and "stdout would block. Let the reader catch up or redirect stdout to a file"))
+        if reason:
+            message = stdout_failed(reason)
         # Windows can report a closed pipe as an invalid argument on flush.
         elif (not isinstance(error, ConnectionError) and error.errno != errno.EBADF
                 and not (WINDOWS and error.errno == errno.EINVAL)):
