@@ -306,7 +306,10 @@ def inventory(usage):
                 normalized
                 for entry in os.environ.get("PATH", "").split(os.pathsep, MAX_PATH_ENTRIES)[:MAX_PATH_ENTRIES]
                 if os.path.isabs(entry)
-                and (normalized := os.path.normpath(entry)) in (entry, without_trailing_slash(entry))
+                and (
+                    (normalized := os.path.normpath(entry)) == entry
+                    or normalized == without_trailing_slash(entry)
+                )
             )
         )
         name = "grok.exe" if WINDOWS else "grok"

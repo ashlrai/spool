@@ -230,6 +230,20 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual(which.call_count, len(entries))
         self.assertEqual(normalize.call_count, len(entries))
 
+    def test_plain_path_entries_skip_trailing_slash_stripping(self):
+        entries = [str(self.root / str(index)) for index in range(100)]
+        os.environ["PATH"] = os.pathsep.join(entries)
+        with (
+            patch("grok.shutil.which", return_value=None) as which,
+            patch(
+                "grok.without_trailing_slash", wraps=grok.without_trailing_slash
+            ) as strip,
+        ):
+            result = grok.inventory(False)
+        self.assertEqual(result["cli"], "missing")
+        self.assertEqual(which.call_count, len(entries))
+        strip.assert_not_called()
+
     def test_excess_path_entries_are_not_searched(self):
         entries = [str(self.root / str(index)) for index in range(200)]
         os.environ["PATH"] = os.pathsep.join(entries)
