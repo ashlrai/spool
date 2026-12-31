@@ -391,6 +391,14 @@ tests build.
 If the test command fails with the change, Spool runs it once more in the same
 folder, reusing what it built. A timeout is reported without a retry.
 
+A change can make an old test say less and still pass. So if it touches a test that was
+there, or a setting of the tests such as `conftest.py`, the tests as they were run once more at the
+end, on the new code. If they fail, the change is still proven: a test can have been wrong,
+or something else is wanted now. But `old_tests_that_fail` names them in the answer, in the
+row of the job in `spool queue status` and in its record, and one sentence tells whoever
+reads the change. Of a Rust source file only the tests go back. Any other file that holds both
+code and tests goes back whole if you name it as a test file.
+
 ## Let it run by itself
 
 ```sh

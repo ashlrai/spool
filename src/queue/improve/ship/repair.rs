@@ -435,7 +435,7 @@ fn disarms(numstat: &[u8], test: impl Fn(&str) -> bool) -> Option<String> {
 }
 
 /// Whether a file is a test by its name or its folder, whatever language it is in.
-fn called_test(path: &str) -> bool {
+pub(crate) fn called_test(path: &str) -> bool {
     let test = |word: &str| ["test", "tests", "__tests__"].contains(&word);
     let (folder, file) = path.rsplit_once('/').unwrap_or(("", path));
     let mut words = file.split(['.', '_', '-']);

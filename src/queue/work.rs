@@ -414,6 +414,11 @@ fn reconcile(e: &mut Entry, engine: &Engine, options: &Options, ok: bool) -> Res
     e.units = rec.units;
     rec.check_candidate(&dir)?;
     e.candidate_sha256 = rec.candidate_sha256.clone();
+    let checked = rec.events.iter().rfind(|event| event["event"] == "check");
+    let old = checked.map(|check| check["detail"][crate::prove::old::KEY].clone());
+    e.old_tests_that_fail = old
+        .and_then(|old| serde_json::from_value(old).ok())
+        .unwrap_or_default();
     let last = rec.events.last().filter(|event| event["event"] == "paused");
     let stopped = last.and_then(|event| event["detail"]["reason"].as_str());
     let stopped = stopped.unwrap_or_default();
