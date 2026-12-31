@@ -176,7 +176,8 @@ class SourceBuild:
                 for chunk in iter(lambda: stream.read(128 * 1024), b""):
                     digest.update(chunk)
             if digest.hexdigest() != checksum:
-                dest.unlink(missing_ok=True)
+                with suppress(OSError):
+                    dest.unlink(missing_ok=True)
                 raise SourceError("dependency_digest_mismatch")
 
     @classmethod

@@ -257,6 +257,15 @@ class SourceTests(unittest.TestCase):
         self.assertFalse((self.output / "config.toml").exists())
         self.assertFalse((self.output / "cached.tar").exists())
 
+    def test_a_failed_cache_cleanup_does_not_hide_a_digest_mismatch(self):
+        cached = self.root / "cached.tar"
+        cached.write_bytes(b"changed")
+        checksum = hashlib.sha256(b"pinned").hexdigest()
+        with patch.object(Path, "unlink", side_effect=PermissionError("busy")) as remove, \
+                self.assertRaisesRegex(Stop, "dependency_digest_mismatch"):
+            Builder.copy_cache(cached, self.output, checksum)
+        remove.assert_called_once()
+
     def test_copy_cache_stats_each_source_file_once(self):
         home = self.root / "operator"
         home.mkdir()
