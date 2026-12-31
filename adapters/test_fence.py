@@ -183,6 +183,18 @@ class CommandTests(unittest.TestCase):
         waiting.kqueue.return_value.control.assert_called_once()
         kill.assert_called_once_with(7, signal.SIGKILL)
 
+    def test_a_failed_wait_does_not_end_what_is_left(self):
+        """Only a starter that is gone means there is nothing to wait for."""
+        listings = [Mock(stdout=b" 1\n 7\n"), Mock(stdout=b" 1\n")]
+        with patch("fence.select") as waiting, patch("ctypes.CDLL") as library, \
+                patch("subprocess.run", side_effect=listings), patch("os.kill") as kill:
+            waiting.kqueue.return_value.control.side_effect = OSError(24, "Too many open files")
+            library.return_value.sandbox_check.side_effect = (
+                lambda pid, operation, kind, service: pid == 7 and service.value == b"fence")
+            with self.assertRaises(OSError):
+                fence.end_the_rest("fence", 1)
+        kill.assert_not_called()
+
     def test_end_the_rest_encodes_the_fence_names_once(self):
         pids = b"\n".join(str(pid).encode() for pid in range(1, 21))
         listings = [Mock(stdout=pids), Mock(stdout=b"1\n")]

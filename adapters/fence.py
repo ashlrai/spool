@@ -122,7 +122,7 @@ def end_the_rest(name, *starters):
     """End what is left in the fence called NAME when one of these processes is
     gone. A program can leave its group and its parent, but not its fence."""
     events = [select.kevent(pid, select.KQ_FILTER_PROC, select.KQ_EV_ADD, select.KQ_NOTE_EXIT) for pid in starters]
-    with suppress(OSError):  # One may be gone already. Then there is nothing to wait for.
+    with suppress(ProcessLookupError):  # One may be gone already. Then there is nothing to wait for.
         select.kqueue().control(events, 1)
     ask = ctypes.CDLL(None).sandbox_check
     ask.argtypes = ctypes.c_int, ctypes.c_char_p, ctypes.c_int
