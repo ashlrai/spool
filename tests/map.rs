@@ -347,6 +347,53 @@ fn changed(f: &Factory) {
 }
 
 #[test]
+fn a_fault_whose_repair_was_taken_back_is_there_again() {
+    let f = Factory::new();
+    let row = |job: &str, more: Value| {
+        let mut row = json!({"job":job,"state":"landed","area":"usage","angle":"defect",
+            "title":"Change","by":"good","judged_by":"poor"});
+        let more = more.as_object().unwrap().clone();
+        row.as_object_mut().unwrap().extend(more);
+        row
+    };
+    let (first, second) = ("improve-main-usage-1", "improve-main-usage-2");
+    fs::create_dir_all(f.root().join(".spool/improve/main")).unwrap();
+    let faults = |log: &mut [Value]| {
+        // The loop notes each one whose repair has landed.
+        let repaired = log.len() - 1;
+        for change in &mut log[..repaired] {
+            change["told"] = json!(true);
+        }
+        let progress = json!({"serial":3,"granted":0,"areas":{},"faults":[2,repaired],"log":log});
+        f.write(".spool/improve/main/progress.json", &progress);
+        let things = f.map(&["changes", "--state", "faulty"])["things"].take();
+        let things = things.as_array().unwrap().iter();
+        let things: Vec<_> = things.map(|t| t["id"].clone()).collect();
+        (things, f.ask(&["improve", "status"])["faults"].take())
+    };
+    let mut log = [
+        row(
+            first,
+            json!({"at":100,"fault":"An empty list divides by zero."}),
+        ),
+        row(
+            second,
+            json!({"at":200,"fault":"It returns a text.","repairs":first}),
+        ),
+        row(
+            "undo-main-usage-3",
+            json!({"at":300,"angle":"undo","repairs":second,"undoes":[second]}),
+        ),
+    ];
+    let (things, counts) = faults(&mut log[..2]);
+    assert_eq!(things, [json!(format!("change:{second}"))]);
+    assert_eq!(counts, json!({"found":2,"repaired":1,"open":1}));
+    let (things, counts) = faults(&mut log);
+    assert_eq!(things, [json!(format!("change:{first}"))]);
+    assert_eq!(counts, json!({"found":2,"repaired":0,"open":1}));
+}
+
+#[test]
 fn the_change_and_decision_questions_have_recorded_answers() {
     let f = Factory::new();
     let a = "improve-main-usage-1";

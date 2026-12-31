@@ -8,10 +8,12 @@ import json
 import os
 import platform
 import re
+import secrets
 import shutil
 import stat
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -88,6 +90,12 @@ def share_of(part):
 def names_of(text, label):
     if "\n" in text or "\r" in text:
         fail(f"Write {label} as names separated by commas.")
+    return text
+
+
+def since_of(text):
+    if text.startswith("-") or len(text.split()) > 1:
+        fail("Write since as one commit, branch or tag, such as HEAD^1.")
     return text
 
 
@@ -226,28 +234,26 @@ def fork_pr(event, head, repo):
     return event in ("pull_request", "pull_request_target") and bool(head) and head != repo
 
 
-def cache_keys(fork, os_name, arch, part, only, except_, version, sha, attempt):
-    """Trusted runs never restore a key that a fork pull request can write."""
-    scope = "fork" if fork else "trusted"
+def cache_keys(os_name, arch, part, only, except_, version, sha, attempt, job=""):
+    """`job` is everything that makes this job another one than those beside it: its name,
+    its row of the matrix and the image it runs on. What passed in one of them says nothing
+    about the others, whose tools can have other versions that `tools` does not ask for.
+    A fork reads these keys too, but its runs save none."""
     part = part or "all"
     base = "-".join(
         [
             "spool-passed",
-            scope,
+            "trusted",
             os_name or "os",
             arch or "arch",
+            short(job),
             part.replace("/", "-"),
             short(only),
             short(except_),
             version or "latest",
         ]
     )
-    key = f"{base}-{sha}-{attempt}"
-    restore = [f"{base}-{sha}-", f"{base}-"]
-    if fork:
-        trusted = base.replace("spool-passed-fork-", "spool-passed-trusted-", 1)
-        restore.extend([f"{trusted}-{sha}-", f"{trusted}-"])
-    return key, restore
+    return f"{base}-{sha}-{attempt}", [f"{base}-{sha}-", f"{base}-"]
 
 
 def memory_dir():
@@ -259,7 +265,7 @@ def memory_dir():
     return memory
 
 
-def check_args(part, only, except_, memory):
+def check_args(part, only, except_, memory, since=""):
     args = ["check", "--json", "--memory", str(memory)]
     if part:
         args.extend(["--part", part])
@@ -267,6 +273,8 @@ def check_args(part, only, except_, memory):
         args.extend(["--only", only])
     if except_:
         args.extend(["--except", except_])
+    if since:
+        args.extend(["--since", since])
     return args
 
 
@@ -293,6 +301,24 @@ def measured(value):
     return value
 
 
+# GitHub takes 1 MiB from a step, and nothing of what is longer.
+SUMMARY = 900_000
+# So much of one check is enough to see why it failed.
+END = 20_000
+
+
+def ending(item):
+    """The last lines of a check that failed, for a person to read."""
+    end = (item.get("end") or "").rstrip()
+    if not end and item.get("log"):
+        log = Path(item["log"])
+        if log.is_file():
+            text = log.read_text(encoding="utf-8", errors="replace")
+            end = "\n".join(text.splitlines()[-30:])
+    lines = [line if len(line) <= 1000 else line[:1000] + " …" for line in end.splitlines()]
+    return "\n".join(lines)[-END:] or "The log is empty."
+
+
 def summary_of(report, elapsed, error=""):
     lines = ["## Checks", ""]
     seconds = measured(report.get("seconds") if report else None)
@@ -304,21 +330,15 @@ def summary_of(report, elapsed, error=""):
         lines.append(f"Ran {ran}. Already known: {known}.")
         if seconds is not None:
             lines.append(f"{seconds} s.")
-        failed = report.get("failed") or []
-        if failed:
-            lines.extend(["", "Failed:"])
-            for item in failed:
-                lines.extend(["", f"### {item.get('id', 'check')}", ""])
-                end = (item.get("end") or "").rstrip()
-                if not end and item.get("log"):
-                    log = Path(item["log"])
-                    if log.is_file():
-                        text = log.read_text(encoding="utf-8", errors="replace")
-                        end = "\n".join(text.splitlines()[-30:])
-                if end:
-                    lines.extend(["    " + line for line in end.splitlines()])
-                else:
-                    lines.append("    The log is empty.")
+        failed, unsteady = report.get("failed") or [], report.get("unsteady") or []
+        room = SUMMARY
+        for title, items in (("Failed:", failed), ("Failed first and passed on the second try:", unsteady)):
+            if items:
+                lines.extend(["", title])
+            for item in items:
+                end = "\n".join("    " + line for line in ending(item).splitlines())
+                room -= len(end.encode()) + 200
+                lines.extend(["", f"### {item.get('id', 'check')}", "", end if room > 0 else "    Its end is in the log of this step."])
     else:
         lines.append("The checks did not finish.")
         if seconds is not None:
@@ -338,30 +358,75 @@ def write_summary(text):
         sys.stdout.write(text)
 
 
-def run_check(program, part, only, except_):
+def trusting(folder, memory):
+    """In a job with `container:` the checkout belongs to another user, and then Git reads
+    it only for somebody who trusts it. This says so to the Git of this step alone."""
+    if not folder or not hasattr(os, "geteuid") or not os.path.isdir(folder) or os.stat(folder).st_uid == os.geteuid():
+        return None
+    own = [env("GIT_CONFIG_GLOBAL")] if env("GIT_CONFIG_GLOBAL") else [
+        os.path.join(env("XDG_CONFIG_HOME") or os.path.join(env("HOME"), ".config"), "git", "config"),
+        os.path.join(env("HOME"), ".gitconfig"),
+    ]
+    quoted = lambda text: json.dumps(text, ensure_ascii=False)
+    settings = Path(memory) / "gitconfig"
+    settings.write_text(
+        "".join(f"[include]\n\tpath = {quoted(path)}\n" for path in own) + f"[safe]\n\tdirectory = {quoted(folder)}\n",
+        encoding="utf-8",
+    )
+    return {**os.environ, "GIT_CONFIG_GLOBAL": str(settings)}
+
+
+def tell(report):
+    """The reason of each failure, where people look first. A log can hold anything, so
+    GitHub is told to take no line of it for a command."""
+    failed = (report or {}).get("failed") or []
+    if not failed:
+        return
+    word = secrets.token_hex(16)
+    print(f"::stop-commands::{word}")
+    for item in failed:
+        print(f"\n{item.get('id', 'check')} failed:\n")
+        print("\n".join("  " + line for line in ending(item).splitlines()))
+    print(f"\n::{word}::", flush=True)
+
+
+def run_check(program, part, only, except_, since=""):
     memory = memory_dir()
-    began = time.monotonic()
-    done = subprocess.run(
-        [str(program), *check_args(part, only, except_, memory)],
-        check=False,
+    began, error = time.monotonic(), []
+    done = subprocess.Popen(
+        [str(program), *check_args(part, only, except_, memory, since)],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         encoding="utf-8",
+        errors="replace",
+        env=trusting(env("GITHUB_WORKSPACE"), memory),
     )
+
+    def follow():
+        # A person who watches the run sees each check as it ends.
+        for line in done.stderr:
+            error.append(line)
+            sys.stderr.write(line)
+            sys.stderr.flush()
+
+    beside = threading.Thread(target=follow, daemon=True)
+    beside.start()
+    said = done.stdout.read()
+    code = done.wait()
+    beside.join()
     elapsed = round(time.monotonic() - began, 1)
-    report = parse_report(done.stdout)
-    error = (done.stderr or done.stdout or "").strip()
+    report = parse_report(said)
+    error = ("".join(error) or said).strip()
     Path(memory / "report.json").write_text(
         json.dumps(report) if report else "", encoding="utf-8"
     )
     Path(memory / "elapsed").write_text(str(elapsed), encoding="utf-8")
     Path(memory / "error").write_text(error, encoding="utf-8")
-    if done.stderr:
-        sys.stderr.write(done.stderr)
-    if done.stdout and not report:
-        sys.stdout.write(done.stdout)
-    return done.returncode, report, elapsed, error
+    if said and not report:
+        sys.stdout.write(said)
+    tell(report)
+    return code, report, elapsed, error
 
 
 def cmd_prepare():
@@ -372,6 +437,7 @@ def cmd_prepare():
     write_output("only", only)
     write_output("except", except_)
     write_output("version", version)
+    since_of(env("INPUT_SINCE"))
     memory_dir()
 
 
@@ -395,7 +461,6 @@ def cmd_plan():
     installed = env("INSTALLED_TAG") or version or "latest"
     fork = fork_pr(env("EVENT_NAME"), env("HEAD_REPO"), env("REPOSITORY"))
     key, restore = cache_keys(
-        fork,
         env("RUNNER_OS") or platform.system(),
         env("RUNNER_ARCH") or platform.machine(),
         part,
@@ -404,6 +469,8 @@ def cmd_plan():
         installed,
         env("SHA") or "sha",
         env("ATTEMPT") or "1",
+        # The matrix comes as JSON, and "null" without one. GitHub's images name themselves.
+        "\n".join([env("JOB"), env("MATRIX"), env("ImageOS")]).strip(),
     )
     write_output("cache-key", key)
     write_output("restore-keys", "\n".join(restore))
@@ -418,7 +485,7 @@ def cmd_check():
     part, only, except_, _ = validate(
         env("INPUT_PART"), env("INPUT_ONLY"), env("INPUT_EXCEPT"), env("INPUT_VERSION")
     )
-    code, _, _, _ = run_check(program, part, only, except_)
+    code, _, _, _ = run_check(program, part, only, except_, since_of(env("INPUT_SINCE")))
     raise SystemExit(code)
 
 

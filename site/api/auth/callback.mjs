@@ -1,5 +1,5 @@
 import {
-  clearCookie, cookie, oauthCookie, open, origin, randomToken, redirect, sessionCookie, setCookie, sha256,
+  clearCookie, cookie, oauthCookie, origin, randomToken, redirect, seal, sessionCookie, setCookie, sha256, signIns,
 } from '../../lib/cloud.mjs'
 import { guard, runtime } from '../../lib/runtime.mjs'
 
@@ -39,18 +39,22 @@ export function handler(options = {}) {
     if (blocked) return blocked
     const url = new URL(request.url)
     const code = url.searchParams.get('code'), state = url.searchParams.get('state')
-    const sealed = cookie(request, oauthCookie)
-    const saved = sealed ? open(ctx.env.SESSION_SECRET, sealed) : null
+    const all = signIns(ctx.env.SESSION_SECRET, cookie(request, oauthCookie))
+    const saved = all.find(one => one.state === state)
     const stored = state ? await ctx.store.takeOauth(state, ctx.now()) : null
-    const matched = state && saved && saved.state === state && stored && stored.verifier === saved.verifier
+    const matched = saved && stored && stored.verifier === saved.verifier
+    // The other sign-ins of this browser go on.
+    const [newest, ...earlier] = all.filter(one => one !== saved)
+    const over = { 'Set-Cookie': newest
+      ? setCookie(oauthCookie, seal(ctx.env.SESSION_SECRET, { ...newest, earlier }), 600) : clearCookie(oauthCookie) }
     if (url.searchParams.get('error') === 'access_denied' && matched) {
-      return redirect(origin + '/account?error=canceled', { 'Set-Cookie': clearCookie(oauthCookie) })
+      return redirect(origin + '/account?error=canceled', over)
     }
     if (!code || !matched) {
-      return redirect(origin + '/account?error=csrf', { 'Set-Cookie': clearCookie(oauthCookie) })
+      return redirect(origin + '/account?error=csrf', over)
     }
     if (!ctx.env.GITHUB_CLIENT_ID || !ctx.env.GITHUB_CLIENT_SECRET) {
-      return redirect(origin + '/account?error=signin', { 'Set-Cookie': clearCookie(oauthCookie) })
+      return redirect(origin + '/account?error=signin', over)
     }
     try {
       const profile = await deadline(6000, async signal => {
@@ -66,7 +70,7 @@ export function handler(options = {}) {
         const tokenBody = await tokenResponse.json()
         return tokenBody?.access_token ? await githubUser(ctx.fetcher, tokenBody.access_token, signal) : null
       })
-      if (!profile) return redirect(origin + '/account?error=signin', { 'Set-Cookie': clearCookie(oauthCookie) })
+      if (!profile) return redirect(origin + '/account?error=signin', over)
       const existing = await ctx.store.userByGithub(profile.github_id)
       const user = existing && existing.login === profile.login && existing.name === profile.name
         ? existing
@@ -84,15 +88,15 @@ export function handler(options = {}) {
           await ctx.store.deleteSession(sha256(previous))
         } catch {
           try { await ctx.store.deleteSession(sessionHash) } catch {}
-          return redirect(origin + '/account?error=signin', { 'Set-Cookie': clearCookie(oauthCookie) })
+          return redirect(origin + '/account?error=signin', over)
         }
       }
       const headers = new Headers({ Location: origin + stored.next, 'Cache-Control': 'no-store' })
       headers.append('Set-Cookie', setCookie(sessionCookie, token, maxAge))
-      headers.append('Set-Cookie', clearCookie(oauthCookie))
+      headers.append('Set-Cookie', over['Set-Cookie'])
       return new Response(null, { status: 303, headers })
     } catch {
-      return redirect(origin + '/account?error=signin', { 'Set-Cookie': clearCookie(oauthCookie) })
+      return redirect(origin + '/account?error=signin', over)
     }
   }
 }

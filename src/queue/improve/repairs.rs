@@ -256,13 +256,166 @@ fn reachability(repair: &Value) -> String {
     )
 }
 
-pub(crate) fn run(path: &Path) -> Result<Value> {
-    prepare(path, crate::news::repair_batch)
+/// What the loop does about dependency repairs now, and what its last pass had no time for.
+#[derive(Default, Serialize, Deserialize)]
+pub(super) struct Repairs {
+    /// The project whose repairs are tested, and since when.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    now: Option<String>,
+    #[serde(default)]
+    since: u64,
+    /// When this pass began, and how many seconds the last one took.
+    #[serde(default)]
+    began: u64,
+    #[serde(default)]
+    took: u64,
+    /// How many repairs had no turn yet.
+    #[serde(default)]
+    waiting: u64,
 }
 
+impl Repairs {
+    /// How many seconds the repairs of a project usually take at most. No other one starts
+    /// after that, and an hour ends the last one too.
+    pub const USUAL: u64 = 25 * 60;
+
+    /// A loop begins. One before it can have ended in the middle of a pass.
+    pub fn begin(&mut self, program: &Program) {
+        self.now = None;
+        if !enabled(program) {
+            *self = Self::default();
+        }
+    }
+
+    pub fn go_on(&mut self, project: &str) {
+        if self.now.is_none() {
+            self.began = now();
+        }
+        if self.now.as_deref() != Some(project) {
+            (self.now, self.since) = (Some(project.into()), now());
+        }
+    }
+
+    pub fn end(&mut self, report: &Value) {
+        self.took = if self.busy() { self.takes() } else { 0 };
+        self.now = None;
+        // A pass that did not get to its end says nothing about them.
+        let whole = report["status"] != "error" && report["status"] != "stopped";
+        if let Some(waiting) = report["waiting"].as_u64().or(whole.then_some(0)) {
+            self.waiting = waiting;
+        }
+    }
+
+    pub fn busy(&self) -> bool {
+        self.now.is_some()
+    }
+
+    fn takes(&self) -> u64 {
+        now().saturating_sub(self.began)
+    }
+
+    /// How many seconds something usually waits for the loop because of these. Nothing begins
+    /// or lands during a pass, and only a long one is worth a word.
+    pub fn usual(&self) -> u64 {
+        let long = self.took > 600 || self.busy() && self.takes() > 600;
+        if long { Self::USUAL } else { 0 }
+    }
+
+    pub fn view(&self, live: bool) -> Option<Value> {
+        let mut row = json!({});
+        if let Some(project) = self.now.as_ref().filter(|_| live) {
+            row = json!({"now":project, "since":self.since});
+        }
+        if self.waiting > 0 {
+            row["waiting"] = json!(self.waiting);
+        }
+        row.as_object()
+            .is_some_and(|row| !row.is_empty())
+            .then_some(row)
+    }
+}
+
+/// What had its turn in the passes so far, the last one at the end. The project keeps it beside
+/// what the requests are of, so it holds without a loop and after a restart too.
+struct Turns<'a> {
+    repo: &'a Path,
+    name: String,
+    before: String,
+}
+
+impl<'a> Turns<'a> {
+    fn of(repo: &'a Path, ecosystem: Ecosystem, into: Option<&str>, at: &str) -> Result<Self> {
+        let id = hash(&(into, at))?;
+        let name = format!("refs/spool/{}-repair-turns/{id}", ecosystem.name());
+        let kept = transport::project_git(repo, &["cat-file", "blob", &name], &[], None)?;
+        // Without it every repair has its first turn.
+        let before = kept.success.then(|| String::from_utf8(kept.stdout).ok());
+        Ok(Self {
+            repo,
+            name,
+            before: before.flatten().unwrap_or_default(),
+        })
+    }
+
+    /// Keep who had a turn in this pass. Says how many still had none, or nothing if nobody
+    /// looked at the project.
+    fn keep(&self, report: &Value) -> Result<Option<usize>> {
+        let rows = report["repairs"].as_array().map_or(&[][..], Vec::as_slice);
+        if !report["base"].is_string() {
+            return Ok(None);
+        }
+        let failed = |row: &Value| {
+            let all = report["proposals"].as_array().into_iter().flatten();
+            let mut failed = all.filter(|made| made["status"] == "failed");
+            failed.any(|made| {
+                ["package", "version"]
+                    .iter()
+                    .all(|key| made[key] == row[key])
+            })
+        };
+        let (mut waits, mut again, mut had) = (vec![], vec![], vec![]);
+        for row in rows {
+            let Some(cause) = row["cause"].as_str() else {
+                continue;
+            };
+            match row["status"] == "not_tried" {
+                true => waits.push(cause),
+                // It passed, and only the way to its request failed. So it is next.
+                false if failed(row) => again.push(cause),
+                false => had.push(cause),
+            }
+        }
+        let before = || self.before.split_whitespace();
+        let first = waits.iter().filter(|cause| before().all(|b| b != **cause));
+        let first = first.count();
+        let longest = before().filter(|cause| waits.contains(cause));
+        let after: Vec<_> = again.into_iter().chain(longest).chain(had).collect();
+        let after = after.join(" ");
+        if after != self.before {
+            let git = |args: &[&str], text: &str| {
+                let out = transport::project_git(self.repo, args, text.as_bytes(), None)?;
+                ensure!(out.success, "cannot keep which repairs had their turn");
+                Ok(String::from_utf8(out.stdout)?)
+            };
+            let made = git(&["hash-object", "-w", "--stdin"], &after)?;
+            git(&["update-ref", &self.name, made.trim()], "")?;
+        }
+        Ok(Some(first))
+    }
+}
+
+pub(crate) fn run(path: &Path) -> Result<Value> {
+    let (program, repo) = Program::project(path)?;
+    let scan =
+        |dir: &Path, ecosystem, tried: &str| crate::news::repair_batch(dir, ecosystem, Some(tried));
+    pass(&program, &repo, None, &|| Ok(false), &|_| Ok(()), scan)
+}
+
+#[cfg(test)]
 fn prepare(path: &Path, scan: impl Fn(&Path, Ecosystem) -> Result<Value>) -> Result<Value> {
     let (program, repo) = Program::project(path)?;
-    pass(&program, &repo, None, &|| Ok(false), scan)
+    let scan = |dir: &Path, ecosystem, _: &str| scan(dir, ecosystem);
+    pass(&program, &repo, None, &|| Ok(false), &|_| Ok(()), scan)
 }
 
 pub(super) fn enabled(program: &Program) -> bool {
@@ -270,12 +423,14 @@ pub(super) fn enabled(program: &Program) -> bool {
     program.repair_prs.is_some() || ECOSYSTEMS.iter().any(own)
 }
 
+/// `goes_on` hears the project before its repairs are tested and before each one is proposed.
 pub(super) fn pass(
     program: &Program,
     repo: &Path,
     checkout: Option<&Tree>,
     stopped: &dyn Fn() -> Result<bool>,
-    scan: impl Fn(&Path, Ecosystem) -> Result<Value>,
+    goes_on: &dyn Fn(&str) -> Result<()>,
+    scan: impl Fn(&Path, Ecosystem, &str) -> Result<Value>,
 ) -> Result<Value> {
     let mut reports = Vec::new();
     let mut projects = Vec::new();
@@ -307,12 +462,23 @@ pub(super) fn pass(
         if stopped()? {
             break;
         }
+        let name = match folder.as_str() {
+            "" => ecosystem.name().to_owned(),
+            folder => format!("{} in {folder}", ecosystem.name()),
+        };
+        // Whoever asks whether to stop goes on otherwise.
+        let stopped = || {
+            goes_on(&name)?;
+            stopped()
+        };
+        let turns = Turns::of(repo, ecosystem, into, &folder)?;
         let scan = |dir: &Path| {
             if stopped()? {
                 Ok(json!({"status":"stopped","repairs":[]}))
             } else {
                 // Not every project in a repository has tests, or a lockfile that can be read.
-                scan(&dir.join(&folder), ecosystem).or_else(|error| match named {
+                let report = scan(&dir.join(&folder), ecosystem, &turns.before);
+                report.or_else(|error| match named {
                     true => Err(error),
                     false => {
                         Ok(json!({"status":"skipped","reason":format!("{error:#}"),"repairs":[]}))
@@ -326,11 +492,21 @@ pub(super) fn pass(
                 .map_or(Ok(()), |target| deliverable(repo, target))
                 .and_then(|()| scan(repo)),
         }
-        .and_then(|report| finish(repo, ecosystem, area, &folder, into, report, stopped));
-        let name = match folder.as_str() {
-            "" => ecosystem.name().to_owned(),
-            folder => format!("{} in {folder}", ecosystem.name()),
-        };
+        .and_then(|report| finish(repo, ecosystem, area, &folder, into, report, &stopped))
+        .and_then(|mut report| {
+            // What a stop kept from its request has its turn again.
+            let waiting = match stopped()? {
+                true => None,
+                false => turns.keep(&report)?,
+            };
+            for row in report["repairs"].as_array_mut().into_iter().flatten() {
+                row.as_object_mut().map(|row| row.remove("cause"));
+            }
+            if let Some(waiting @ 1..) = waiting {
+                report["waiting"] = json!(waiting);
+            }
+            Ok(report)
+        });
         reports.push((name, report));
     }
     if stopped()? {
@@ -409,6 +585,9 @@ fn combine(reports: Vec<(String, Result<Value>)>) -> Value {
     }
     if reports.values().any(|r| r.get("opened").is_some()) {
         report["opened"] = json!(sum("opened"));
+    }
+    if reports.values().any(|r| r.get("waiting").is_some()) {
+        report["waiting"] = json!(sum("waiting"));
     }
     report["ecosystems"] = json!(reports);
     report
@@ -770,10 +949,12 @@ fn others(rows: &Value) -> String {
 }
 
 /// How long the loop does its own work before the next pass. A pass tests each repair again, so
-/// it gets a sixth of the time, and more only where a finding would wait for over an hour.
+/// it gets a sixth of the time, and more only where a finding would wait for over an hour. Where
+/// no pause is short enough for that, the loop gets as much time as the pass.
 pub(super) fn rest(interval: Duration, took: Duration) -> Duration {
-    let hour = Duration::from_secs(3600);
-    (took * 5).min(hour.saturating_sub(took * 2)).max(interval)
+    let left = Duration::from_secs(3600).saturating_sub(took * 2);
+    let rest = if left.is_zero() { took } else { left };
+    rest.min(took * 5).max(interval)
 }
 
 #[cfg(test)]
@@ -815,7 +996,8 @@ mod tests {
         }
         // Who learns of a hole just after a pass began still has its repair within the hour.
         assert_eq!(rest(interval, minutes(20)), minutes(20));
-        assert_eq!(rest(interval, minutes(40)), interval);
+        // From half an hour on nobody can promise that, and the loop still has its own work.
+        assert_eq!(rest(interval, minutes(40)), minutes(40));
         assert_eq!(rest(minutes(30), minutes(1)), minutes(30));
     }
 
@@ -1892,6 +2074,93 @@ esac
             reason, "npm repair changed files outside its area",
             "{astray}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn each_project_keeps_whose_turn_it_is_and_a_pass_says_that_it_goes_on() -> Result<()> {
+        use std::cell::RefCell;
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?;
+        let git = |args: &[&str]| -> Result<String> {
+            let out = transport::project_git(&root, args, &[], None)?;
+            ensure!(out.success, "git {} failed in the fixture", args[0]);
+            Ok(String::from_utf8(out.stdout)?.trim_end().to_owned())
+        };
+        git(&["init", "-q"])?;
+        for folder in ["", "app"] {
+            fs::create_dir_all(root.join(folder))?;
+            for file in FILES {
+                fs::write(root.join(folder).join(file), "{}\n")?;
+            }
+        }
+        git(&["add", "."])?;
+        git(&["commit", "-qm", "Two projects"])?;
+        let base = git(&["rev-parse", "HEAD"])?;
+        let program = root.join("improve.json");
+        let files = ["app/package-lock.json", "app/package.json"];
+        let files = [FILES, &files].concat();
+        save(
+            &program,
+            &json!({"version":1,"repo":".","budget":1,"npm_repairs":"deps","areas":[
+                {"id":"deps","files":files,"tests":["test.js"],"test":["npm","test"]}]}),
+        )?;
+        let (program, repo) = Program::project(&program)?;
+        let (told, seen) = (RefCell::new(vec![]), RefCell::new(vec![]));
+        // What the project in the folder `app` finds. The other one never has time for its own.
+        let look = |found: Value, stop: bool| {
+            told.take();
+            seen.take();
+            pass(
+                &program,
+                &repo,
+                None,
+                // The stop comes once both were tested.
+                &|| Ok(stop && seen.borrow().len() == 2),
+                &|project| {
+                    told.borrow_mut().push(project.to_owned());
+                    Ok(())
+                },
+                |project, _, tried| {
+                    seen.borrow_mut().push(tried.to_owned());
+                    Ok(match project.ends_with("app") {
+                        true => found.clone(),
+                        false => json!({"base":base,"repairs":[
+                            {"package":"z","version":"1","cause":"z","status":"not_tried"}]}),
+                    })
+                },
+            )
+        };
+        let rows = |all: &[(&str, &str)]| {
+            let row = |(cause, status): &(&str, &str)| json!({"package":cause,"version":"1","cause":cause,"status":status});
+            json!({"base":base,"repairs":all.iter().map(row).collect::<Vec<_>>()})
+        };
+        let (none, tried) = ("not_tried", "no_tested_repair");
+        let report = look(rows(&[("a", tried), ("b", tried), ("c", none)]), false)?;
+        assert_eq!(report["waiting"], 2, "{report}");
+        let app = &report["ecosystems"]["npm in app"];
+        assert!(app["repairs"][0].get("cause").is_none(), "{report}");
+        // Before each project and again before what follows its tests.
+        let names = told.take();
+        assert!(names.iter().filter(|name| *name == "npm").count() > 1);
+        assert_eq!(names.last().unwrap(), "npm in app");
+        // Nobody has the repair in hand that passed, so it is next. What had no time waited longest.
+        let report = look(rows(&[("c", "tested"), ("a", tried), ("b", none)]), false)?;
+        assert_eq!(seen.take(), ["", "a b"]);
+        assert_eq!(
+            report["ecosystems"]["npm in app"]["proposals"][0]["status"],
+            "failed"
+        );
+        assert_eq!(report["waiting"], 1, "{report}");
+        // Without a look at the project, or with a stop before the end, nothing had its turn.
+        look(json!({"status":"skipped","repairs":[]}), false)?;
+        assert_eq!(seen.take(), ["", "c b a"]);
+        look(rows(&[("b", tried)]), true)?;
+        look(rows(&[("b", tried)]), false)?;
+        assert_eq!(seen.take(), ["", "c b a"]);
+        // What is no hole any more is forgotten.
+        look(rows(&[]), false)?;
+        assert_eq!(seen.take(), ["", "b"]);
         Ok(())
     }
 
