@@ -404,6 +404,14 @@ class SourceTests(unittest.TestCase):
             with self.subTest(version=version), self.assertRaisesRegex(Stop, "unsupported_lockfile"):
                 Builder.npm_cache(lock, self.root, self.output)
 
+    def test_an_npm_lockfile_that_exceeds_the_json_recursion_limit_is_refused(self):
+        lock = self.root / "package-lock.json"
+        lock.write_text('{"packages":{}}')
+        with patch.object(json, "loads", side_effect=RecursionError) as parse, \
+                self.assertRaisesRegex(Stop, "unsupported_lockfile"):
+            Builder.npm_cache(lock, self.root, self.output)
+        parse.assert_called_once_with(lock.read_bytes())
+
     def test_a_damaged_or_outdated_lockfile_is_reported_as_unsupported(self):
         lock, cargo = self.root / "desktop/package-lock.json", self.root / "Cargo.lock"
         lock.parent.mkdir()

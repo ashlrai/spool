@@ -181,7 +181,10 @@ class SourceBuild:
 
     @classmethod
     def npm_cache(cls, lock, home, fresh):
-        data = json.loads(lock.read_bytes())
+        try:
+            data = json.loads(lock.read_bytes())
+        except RecursionError as error:
+            raise SourceError("unsupported_lockfile") from error
         packages = data["packages"]
         cls.check(data.get("lockfileVersion", 3) in (2, 3) and len(packages) < 4096, "unsupported_lockfile")
         copied = set()
