@@ -137,6 +137,8 @@ struct Reader {
         // Chromium can report an offscreen item as visible with a 1×1 frame.
         guard box.width >= 40, box.height >= (pinned ? 70 : 42) else { result.clipped = true; return }
         let parts = try children(item)
+        // A row has only a few children. Do not spend the budget on a flood.
+        guard parts.count <= 32 else { result.incomplete = true; return }
         let expected = pinned ? 1 : 2
         var labels = [Node]()
         // Each role read calls the app. One extra label rules out the row.
