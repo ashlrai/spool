@@ -42,6 +42,7 @@ function problem(code?:string|null){
     case 'sender_unbound':return 'The original bridge must verify this receipt. This attempt has no saved Slack sender.'
     case 'rate_limited':case 'ratelimited':return 'Slack is limiting requests. Check the local receipt before reviewing again.'
     case 'message_too_long':return 'Slack drafts can contain up to 4,000 characters and 4,096 UTF-8 bytes. Save a shorter reply from the original thread.'
+    case 'hidden_sign':return 'A sign in this message does not go to Slack, such as a no-break space or what joins two emoji. Write the message again without it.'
     case 'preview_changed':case 'pool_changed':case 'local_hold':return 'The local record changed. Close this review and refresh Network.'
     case 'different_sender_or_time':case 'invalid_receipt':case 'changed_body':return 'Slack did not confirm the original sender, destination, timestamp and message.'
     case 'busy':return 'Another Slack request is running.'

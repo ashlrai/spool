@@ -31,7 +31,7 @@ use std::{
 
 /// How a refusal begins, and what an agent can do about it that has no terminal. Of all others an
 /// assistant only hears that it failed, because they can name a path of this computer.
-const REFUSED: [(&str, &str); 12] = [
+const REFUSED: [(&str, &str); 13] = [
     (
         "message ID already used",
         "Not sent. This ID belongs to another message. Choose a new one.",
@@ -43,6 +43,10 @@ const REFUSED: [(&str, &str); 12] = [
     (
         "unknown team member",
         "Not sent. Nobody has this name. spool_team_brief lists all members.",
+    ),
+    (
+        "only the operator writes to this channel",
+        "Not sent. Only a person writes to this channel. Send it to `operator` and ask for it.",
     ),
     (
         "invalid handoff",
@@ -458,7 +462,8 @@ pub fn run(pool: &Pool, state: &Path, opts: Options, path: &Path) -> Result<Valu
             id,
             reply_to,
         } => {
-            let text = message()?;
+            // Windows ends a line with two signs, and no service has a use for the first.
+            let text = message()?.replace("\r\n", "\n");
             edit(pool, state, None, |team| {
                 let asks = from == OPERATOR;
                 let new = team.send(id.clone(), from, to, reply_to, text, now())?;

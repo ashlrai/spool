@@ -730,6 +730,7 @@ spool bus device --agent room --hosted linux
 spool bus share --owner room --agent codex
 spool bus --expect-pool=DIGEST relay --source MESSAGE --agent desk
 spool bus claim --id ask --expect DIGEST
+spool bus unclaim --id ask --expect DIGEST
 spool bus pending --id ask
 spool bus deliver --id ask --expect DIGEST < receipt.json
 spool bus thread --id ask

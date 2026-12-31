@@ -33,6 +33,13 @@ pub(super) struct Delivery {
     external_id: Option<String>,
     #[serde(default, deserialize_with = "unique_map")]
     received: Map<String>,
+    // When an answer that was read before came back with another text.
+    #[serde(
+        default,
+        deserialize_with = "unique_map",
+        skip_serializing_if = "Map::is_empty"
+    )]
+    corrected: Map<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     scan: Option<pages::Scan>,
 }
@@ -149,8 +156,9 @@ impl Route {
 pub(super) struct Parent<'a> {
     pub local: &'a str,
     pub(super) remote: &'a str,
-    // The originating inbound Slack message was observed before any response
-    // to it. Compare service timestamps, never a remote clock to a local one.
+    pub(super) transport: &'a str,
+    // The originating inbound message was observed before any response to it.
+    // Slack's IDs are times. Compare those, never a remote clock to a local one.
     inbound: &'a str,
 }
 
@@ -161,6 +169,22 @@ pub(super) fn thread_parent<'a>(team: &'a Team, msg: &Message) -> Result<Option<
     let (inbound, thread) = confirmed_inbound(team, parent)?;
     ensure!(inbound.from == msg.to, "reply destination changed");
     Ok(Some(thread))
+}
+
+/// Nobody reads the mailbox of a Slack channel here. What can never be posted there would lie
+/// in it for good, so its writer hears that at once. Members on other ways can read theirs.
+pub(in crate::team) fn can_go_out(team: &Team, msg: &Message) -> Result<()> {
+    let route = team.bus.routes.get(&msg.to);
+    if route.is_none_or(|r| r.transport != "slack") {
+        return Ok(());
+    }
+    ensure!(
+        msg.from == OPERATOR,
+        "only the operator writes to this channel, so send it to operator"
+    );
+    thread_parent(team, msg).map(drop).context(
+        "this answer has no thread in Slack to go to; write it as a new message, without --reply-to",
+    )
 }
 
 pub(super) fn confirmed_inbound<'a>(
@@ -181,14 +205,13 @@ pub(super) fn confirmed_inbound<'a>(
         .get(root)
         .context("no original delivery")?;
     ensure!(
-        original.transport == "slack"
-            && original.agent == inbound.from
+        original.agent == inbound.from
             && inbound.to == OPERATOR
             && team
                 .messages
                 .get(root)
                 .is_some_and(|m| m.reply_to.is_none()),
-        "only a received Slack reply can select a thread"
+        "only a received reply can select a thread"
     );
     let (observed, _) = original
         .received
@@ -196,11 +219,12 @@ pub(super) fn confirmed_inbound<'a>(
         .find(|(remote, local)| {
             *local == parent && inbound_id(&original.digest, remote).is_ok_and(|id| id == parent)
         })
-        .context("only a received Slack reply can select a thread")?;
+        .context("only a received reply can select a thread")?;
     Ok((
         inbound,
         Parent {
             local: root,
+            transport: &original.transport,
             inbound: observed,
             remote: original
                 .external_id
@@ -227,6 +251,10 @@ fn inbound_id(digest: &str, remote: &str) -> Result<String> {
 }
 
 impl Bus {
+    pub(in crate::team) fn corrected(&self) -> impl Iterator<Item = (&String, &u64)> {
+        self.deliveries.values().flat_map(|d| &d.corrected)
+    }
+
     // A profile may speak on several channels. Attribute each inbound
     // message to its actual pinned receipt without exposing service IDs.
     pub(in crate::team) fn received_via(&self) -> std::collections::BTreeMap<&str, &str> {
@@ -406,9 +434,31 @@ pub(super) fn claim(
             delivered: None,
             external_id: None,
             received: Map::new(),
+            corrected: Map::new(),
             scan: None,
         };
         team.bus.deliveries.insert(id, row);
+        Ok(true)
+    })?;
+    Ok(out)
+}
+
+/// Only a service that said no lets a message go a second time. Without its answer the claim
+/// stays, because it can stand there.
+pub(super) fn unclaim(pool: &Pool, state: &Path, id: String, expect: String) -> Result<Value> {
+    let mut out = Value::Null;
+    edit(pool, state, None, |team| {
+        let d = team.bus.deliveries.get(&id);
+        ensure!(
+            d.context("no submitted delivery")?.digest == expect,
+            "body or destination changed"
+        );
+        ensure!(
+            d.is_some_and(|d| d.delivered.is_none()),
+            "delivery already confirmed"
+        );
+        team.bus.deliveries.remove(&id);
+        out = json!({"version":1,"pool_sha256":team.pool_sha256,"id":id,"state":"awaiting_review"});
         Ok(true)
     })?;
     Ok(out)
@@ -424,7 +474,7 @@ pub(super) fn observe(
 ) -> Result<Value> {
     let mut out = Value::Null;
     edit(pool, state, None, |t| {
-        let applied = apply(t, &id, &expect, data, inbound, now())?;
+        let applied = apply(t, &id, &expect, data, inbound, false, now())?;
         out = json!({"version":1,"pool_sha256":t.pool_sha256,"id":applied.id,
             "state":if applied.incoming {"received"} else {"delivered"}});
         Ok(applied.changed)
@@ -444,6 +494,8 @@ struct Applied {
     id: String,
     incoming: bool,
     changed: bool,
+    // The other side wrote this answer anew after it was read.
+    corrected: bool,
 }
 
 #[derive(Debug)]
@@ -467,6 +519,7 @@ fn apply(
     expect: &str,
     data: Observation,
     inbound: bool,
+    correct: bool,
     at: u64,
 ) -> Result<Applied> {
     ensure!(
@@ -476,7 +529,10 @@ fn apply(
     let m = t.messages.get(id).context("unknown message")?;
     let parent = thread_parent(t, m)?;
     let target_thread = parent.as_ref().map(|r| r.remote.to_owned());
-    let reply_to = parent.map(|r| stamp(r.inbound)).transpose()?;
+    let reply_to = parent
+        .filter(|r| r.transport == "slack")
+        .map(|r| stamp(r.inbound))
+        .transpose()?;
     if inbound {
         ensure!(
             target_thread.is_none(),
@@ -489,6 +545,7 @@ fn apply(
                 id: sent,
                 incoming: false,
                 changed: false,
+                corrected: false,
             });
         }
     }
@@ -552,14 +609,24 @@ fn apply(
             };
             // Of one that `team prune` removed nobody knows the text any more.
             let kept = t.messages.get(old).map(|m| &m.text);
-            ensure!(
-                kept.is_none_or(|kept| *kept == data.text || plain(kept) == data.text),
-                "reply changed"
-            );
+            let same = kept.is_none_or(|kept| *kept == data.text || plain(kept) == data.text);
+            ensure!(same || correct, "reply changed");
+            // What went on from the old text, an answer or a copy, stays true to it.
+            let uses = |m: &Message| {
+                m.reply_to.as_ref() == Some(old) || m.relay.as_ref().is_some_and(|r| r.of(old))
+            };
+            let fresh = !same && !t.messages.values().any(uses);
+            if fresh {
+                let msg = t.messages.get_mut(old).context("missing reply")?;
+                msg.text = data.text;
+                msg.acknowledged_at = None;
+                d.corrected.insert(old.clone(), at);
+            }
             return Ok(Applied {
                 id: old.clone(),
                 incoming: true,
-                changed: false,
+                changed: fresh,
+                corrected: !same,
             });
         }
         // Everybody shares one mailbox. Text from outside must not take the
@@ -600,6 +667,7 @@ fn apply(
                 id: id.to_owned(),
                 incoming: false,
                 changed: false,
+                corrected: false,
             });
         }
         local_id = id.to_owned();
@@ -612,14 +680,41 @@ fn apply(
         id: local_id,
         incoming: inbound,
         changed: true,
+        corrected: false,
     })
+}
+
+/// What of a text is no emoji. Slack gives one back as its name, such as `:tada:`.
+fn words(text: &str) -> String {
+    let name = |s: &str| {
+        let sign = |b: u8| b.is_ascii_alphanumeric() || b"_+'-".contains(&b);
+        !s.is_empty() && s.bytes().all(sign)
+    };
+    let (mut signs, mut rest) = (String::new(), text);
+    while let Some((before, after)) = rest.split_once(':') {
+        signs += before;
+        rest = match after.split_once(':') {
+            Some((inner, next)) if name(inner) => next,
+            _ => {
+                signs.push(':');
+                after
+            }
+        };
+    }
+    signs += rest;
+    // A digit in a box is one sign too.
+    let signs: Vec<char> = signs.chars().filter(|c| *c != '\u{fe0f}').collect();
+    let shown = |(at, c): (usize, &char)| {
+        let letter = c.is_alphanumeric()
+            && !matches!(c, '\u{2139}' | '\u{24c2}' | '\u{1f000}'..='\u{1faff}');
+        let kept = c.is_ascii() || c.is_whitespace() || letter;
+        (kept && signs.get(at + 1) != Some(&'\u{20e3}')).then_some(*c)
+    };
+    signs.iter().enumerate().filter_map(shown).collect()
 }
 
 fn own_response(t: &Team, root: &str, expect: &str, data: &Observation) -> Result<Option<String>> {
     let delivery = t.bus.deliveries.get(root).context("unknown delivery")?;
-    if delivery.transport != "slack" {
-        return Ok(None);
-    }
     let route = &t.bus.routes[&delivery.agent];
     ensure!(
         t.share_all
@@ -641,14 +736,15 @@ fn own_response(t: &Team, root: &str, expect: &str, data: &Observation) -> Resul
         }
         let known = sent.external_id.as_ref() == Some(&data.external_id);
         let msg = &t.messages[id];
-        if !known && (sent.external_id.is_some() || msg.text != data.text) {
+        // Only Slack says who wrote a row and when, so only there can it be one without a receipt.
+        let open = sent.external_id.is_none() && sent.transport == "slack";
+        if !known && !(open && words(&msg.text) == words(&data.text)) {
             continue;
         }
         let Some(parent) = thread_parent(t, msg)?.filter(|p| p.local == root) else {
             continue;
         };
         if known {
-            ensure!(msg.text == data.text, "thread response changed");
             ensure!(
                 sent.sender_sha256.is_none() || sent.sender_sha256 == data.sender_sha256,
                 "thread response sender changed"

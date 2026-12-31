@@ -18,6 +18,8 @@ import messages_bus as bus
 BIN = Path(os.getenv("SPOOL_BIN", "target/debug/spool")).absolute()
 ROUTE = dict(transport="imessage", workspace="local", target="instinct")
 BODY = "PRIVATE_HANDOFF\n\t$HOME 👋 «résumé»\r\n"
+# The line ends of Windows become plain ones when a message is written.
+SENT = BODY.replace("\r\n", "\n")
 REAL_RUN = subprocess.run
 
 
@@ -997,7 +999,7 @@ class BridgeTests(unittest.TestCase):
     def test_preview_is_private_and_submit_pipes_only_exact_body_once(self):
         preview = self.invoke([*self.prefix, "preview"])
         self.assertEqual(preview["expect"], self.digest)
-        self.assertEqual(preview["text"], BODY)
+        self.assertEqual(preview["text"], SENT)
         self.assertEqual(preview["shortcut"], "Spool iMessage - instinct")
         self.assertEqual(self.spool("bus status")["deliveries"], [])
         self.assertEqual(self.calls, [])
@@ -1008,8 +1010,8 @@ class BridgeTests(unittest.TestCase):
         argv, opts, pending = self.calls[0]
         self.assertEqual(argv, ["/usr/bin/shortcuts", "run", "Spool iMessage - instinct"])
         self.assertEqual(pending["expect"], self.digest)
-        self.assertEqual(pending["text"], BODY)
-        self.assertEqual(opts["input"], BODY.encode("utf-8"))
+        self.assertEqual(pending["text"], SENT)
+        self.assertEqual(opts["input"], SENT.encode("utf-8"))
         self.assertEqual(opts["env"], {"PATH": "/usr/bin:/bin"})
         self.assertEqual(opts["cwd"], "/")
         self.assertFalse(opts.get("shell"))
@@ -1017,6 +1019,24 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(opts["stderr"], subprocess.DEVNULL)
         self.assertEqual(opts["timeout"], 60)
         self.verify_hold()
+
+    def test_an_answer_goes_to_the_person_who_asked(self):
+        # Another program of yours can read what this person writes.
+        self.spool(f"bus claim --id issue --expect {self.digest}")
+        text = self.spool("bus pending --id issue")["text"]
+        self.spool(f"bus deliver --id issue --expect {self.digest}", dict(ROUTE, external_id="one", text=text))
+        asked = self.spool(f"bus receive --id issue --expect {self.digest}",
+                           dict(ROUTE, external_id="two", thread="one", text="May I delete the old ones?"))
+        self.spool("team send --from operator --to reviewer --id answer --reply-to " + asked["id"],
+                   {"text": "Keep them."})
+        prefix = [word if word != "issue" else "answer" for word in self.prefix]
+        with patch.object(bus.subprocess, "run", side_effect=lambda argv, **opts: (
+                REAL_RUN(argv, **opts) if argv[0] == str(BIN) else
+                self.calls.append(opts["input"]) or SimpleNamespace(returncode=0))):
+            expect = self.invoke([*prefix, "preview"])["expect"]
+            done = self.invoke([*prefix, "submit", "--expect", expect, "--confirm", "instinct"])
+        self.assertEqual(done, {"state": "submitted", "id": "answer", "shortcut": "completed"})
+        self.assertEqual(self.calls, [b"Keep them."])
 
     def test_mismatches_and_unsupported_os_leave_original_unclaimed(self):
         for index, change in [(5, "0" * 64), (9, "different"), (12, "f" * 64), (14, "other")]:

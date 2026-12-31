@@ -8,6 +8,7 @@ mod slack;
 
 use super::*;
 use crate::spec::unique_map;
+pub(super) use delivery::can_go_out;
 pub(super) use events::Before;
 pub(crate) use slack::next as slack_next;
 use std::collections::{BTreeMap, VecDeque};
@@ -160,6 +161,14 @@ enum Action {
         #[arg(long, requires = "sender_sha256")]
         service_time: Option<u64>,
     },
+    /// Take an attempt back after the service refused it for certain. Never after a missing
+    /// answer, because the message would then go out twice.
+    Unclaim {
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        expect: String,
+    },
     /// Read the original private request for a held attempt. Cannot submit it again.
     Pending {
         #[arg(long)]
@@ -236,6 +245,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options, path: &Path) -> Result<Valu
             );
             delivery::claim(pool, state, id, expect, sender_sha256, service_time)
         }
+        Action::Unclaim { id, expect } => delivery::unclaim(pool, state, id, expect),
         Action::Pending { id } => delivery::pending(pool, state, &id),
         Action::Thread { id } => delivery::thread(pool, state, &id),
         Action::Deliver { id, expect } => {

@@ -520,6 +520,8 @@ token = os.environ['SPOOL_SLACK_TOKEN']
 assert token == 'PRIVATE_SYNTHETIC_SLACK_TOKEN' and not any(token in a for a in sys.argv)
 assert not any('HANDOFF_BODY' in a for a in sys.argv)
 script = sys.argv[7]
+# With its quotes. Windows takes 32,767 letters, so this leaves 3,000 for the paths and options.
+assert len(subprocess.list2cmdline([script])) < 29500
 sys.argv = ['-c'] + sys.argv[8:]
 assert sys.argv[1::2][:4] == ['--spool','--pool','--expect-pool','--id']
 assert all(Path(sys.argv[i]).is_absolute() for i in (2,4))
@@ -558,7 +560,7 @@ if mode == 'fake_checked':
 old_run = subprocess.run
 def local(argv, **kw):
     assert argv[:6] == [sys.argv[2], '--pool', sys.argv[4], 'bus', '--expect-pool', sys.argv[6]]
-    assert argv[6] in ('preview','claim','pending','thread','deliver','receive-page')
+    assert argv[6] in ('preview','claim','unclaim','pending','thread','deliver','receive-page')
     assert 'SPOOL_SLACK_TOKEN' not in kw['env']
     assert token not in str(argv) and token.encode() not in kw['input']
     assert 'U0000000000' not in str(argv) and b'U0000000000' not in kw['input']
@@ -578,6 +580,8 @@ def api(auth, method, params):
         return dict(channel=dict(id=channel,is_member=True,is_archived=False,is_ext_shared=False,name='agent-room'),
                     _service_time=int(time.time()))
     if method == 'chat.postMessage':
+        if mode in ('Refused','Hold'):
+            raise fixture[mode]('rate_limited' if mode=='Refused' else 'service_unavailable')
         if sys.argv[8] == 'next':
             assert params['text']=='FOLLOWUP_BODY' and params['thread_ts']==(base/'submitted').read_text()
             assert params['reply_broadcast'] is False
@@ -628,7 +632,8 @@ def api(auth, method, params):
     if 'oldest' in params:
         assert params['oldest']==reply and params['inclusive']=='false'
         return dict(messages=[])
-    return dict(messages=[dict(ts=stamp),dict(ts=reply,thread_ts=stamp,text='HANDOFF_REPLY')],has_more=True)
+    words = mode if mode.startswith('CORRECTED') else 'HANDOFF_REPLY'
+    return dict(messages=[dict(ts=stamp),dict(ts=reply,thread_ts=stamp,text=words)],has_more=True)
 fixture['api'] = api
 if mode == 'withheld':
     sys.stdout = open(os.devnull, 'w')
@@ -815,6 +820,80 @@ sys.exit(code)
         assert_eq!(f.call(&reconcile, "ok", 0)["state"], "delivered");
         assert_eq!(f.get("bus status")["deliveries"][0]["state"], "delivered");
         assert_eq!(f.attempts(), 1);
+    }
+
+    /// The whole page was refused, with "Spool has no such message left to send".
+    #[test]
+    fn a_replay_says_which_answer_somebody_corrected() {
+        let f = Fixture::simulated();
+        f.call(&f.post(), "ok", 0);
+        assert!(f.call("replies", "ok", 0).get("says").is_none());
+        let taken = f.call("replies --replay", "CORRECTED", 0);
+        assert_eq!(
+            (&taken["imported"], &taken["corrected"]),
+            (&json!(0), &json!(1))
+        );
+        let says = taken["says"].as_str().unwrap();
+        assert!(says.contains("in your inbox again"), "{says}");
+        let mail = f.get("team inbox --agent operator")["messages"][0].clone();
+        assert_eq!(mail["text"], "CORRECTED");
+        let source = mail["id"].as_str().unwrap();
+        f.write(
+            &format!("team send --from operator --to room --id next --reply-to {source}"),
+            json!({"text":"FOLLOWUP_BODY"}),
+        );
+        let late = f.call("replies --replay", "CORRECTED twice", 0);
+        assert_eq!(late["too_late"], json!([source]));
+        assert!(
+            late["says"].as_str().unwrap().contains("in Slack"),
+            "{late}"
+        );
+        assert_eq!(f.get("team inbox --agent operator")["messages"][0], mail);
+    }
+
+    /// It said "Nobody could confirm it." after a check that had found nothing.
+    #[test]
+    fn the_check_and_the_post_name_the_sign_that_does_not_go_to_slack() {
+        let f = Fixture::simulated();
+        let send = |id: &str, text: &str| {
+            let args = format!("team send --from operator --to room --id {id}");
+            f.write(&args, json!({"text":text}));
+            f.get(&format!("bus preview --id {id}"))
+        };
+        assert_eq!(send("lines", "One\r\nTwo")["text"], "One\nTwo");
+        let digest = send("space", "Is it done\u{a0}?")["expect"].clone();
+        let mut held = hold("hidden_sign");
+        held["sign"] = json!("U+00A0 NO-BREAK SPACE");
+        assert_eq!(f.call_for("space", "check", "ok", 1), held);
+        let post = f.post().replace(&f.digest, digest.as_str().unwrap());
+        assert_eq!(f.call_for("space", &post, "ok", 1), held);
+        assert!(!f.root.path().join("runtime/methods").exists());
+        f.unclaimed();
+        for sign in [json!("U+00a0 PRIVATE"), json!("PRIVATE"), Value::Null] {
+            let said = json!({"state":"hidden_sign","sign":sign});
+            let mode = format!("held:{said}");
+            assert_eq!(f.call("check", &mode, 1), hold("unavailable"));
+        }
+    }
+
+    /// It said "Wait a minute", and after that it was never sent.
+    #[test]
+    fn a_post_that_slack_refused_can_go_out_later_and_one_without_an_answer_cannot() {
+        let f = Fixture::simulated();
+        assert_eq!(f.call(&f.post(), "Refused", 1), hold("rate_limited"));
+        let status = f.get("bus status");
+        assert_eq!(status["outbox"][0]["id"], "handoff", "{status}");
+        f.unclaimed();
+        assert_eq!(f.call(&f.post(), "Hold", 1), hold("service_unavailable"));
+        assert_eq!(f.get("bus status")["deliveries"][0]["state"], "submitted");
+        assert_eq!(f.call(&f.post(), "ok", 1), hold("local_hold"));
+        assert_eq!(f.attempts(), 2);
+
+        let f = Fixture::simulated();
+        f.call(&f.post(), "Refused", 1);
+        assert_eq!(f.call(&f.post(), "ok", 0)["state"], "delivered");
+        let unclaim = format!("bus unclaim --id handoff --expect {}", f.digest);
+        receipt(f.command(&unclaim), 2);
     }
 
     #[test]

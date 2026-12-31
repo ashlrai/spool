@@ -822,6 +822,19 @@ fn an_agent_hears_why_its_message_or_note_was_refused_and_nothing_else() {
     let digest = "0".repeat(64);
     let new = json!({"id":"ports","text":"1","expect":digest});
     refused(8, "remember", new, "Leave out `expect`");
+    let room = json!({"version":1,"agents":[
+        {"id":"room","role":"agent","provider":"slack","channel":"slack"}]});
+    let members = f.pool.with_file_name("members.json");
+    fs::write(&members, room.to_string()).unwrap();
+    let import = ["team", "import", "members.json"];
+    let sha = f.get(&import)["preview_sha256"].clone();
+    f.get(&[&import[..], &["--expect", sha.as_str().unwrap()]].concat());
+    f.input(
+        &["bus", "bind", "--agent", "room"],
+        json!({"transport":"slack","workspace":"T0000000000","target":"C0000000000"}),
+    );
+    let new = send("four", "room", "The release is ready");
+    refused(9, "send", new, "Send it to `operator`");
     s.finish();
 
     f.input(
