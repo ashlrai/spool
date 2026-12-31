@@ -581,9 +581,11 @@ impl Pool {
     }
 
     pub fn validate(&self) -> Result<()> {
+        ensure!(self.version == 1, "expected a pool with version 1");
         ensure!(
-            self.version == 1 && self.actions.contains_key(&self.default),
-            "expected pool v1 with a default action"
+            self.actions.contains_key(&self.default),
+            "default names action {}, which is not in the pool",
+            self.default
         );
         ensure!(
             self.planner.is_empty() || command_ok(&self.planner),
@@ -713,7 +715,10 @@ impl Pool {
                 "invalid readers for {id}"
             );
             for key in a.readers.iter().chain([&a.writer]) {
-                ensure!(self.resources.contains_key(key), "unknown resource {key}");
+                ensure!(
+                    self.resources.contains_key(key),
+                    "action {id} names worker {key}, which is not in the pool"
+                );
             }
         }
         Ok(())

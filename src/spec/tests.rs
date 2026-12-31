@@ -235,6 +235,36 @@ fn why<T>(result: Result<T>) -> String {
 }
 
 #[test]
+fn a_name_that_the_pool_does_not_have_is_told_with_its_place() {
+    let check = |default: &str, writer: &str, reader: &str| {
+        let pool: Pool = serde_json::from_value(json!({
+            "version":1, "default":default, "groups":{"g":{"slots":1, "billing":"local"}},
+            "resources":{"codex":{"group":"g", "units":1, "context_bytes":4096, "command":["a"]}},
+            "actions":{"solo":{"writer":writer, "readers":[reader]}}
+        }))
+        .unwrap();
+        pool.validate()
+    };
+    check("solo", "codex", "codex").unwrap();
+    for (names, says) in [
+        (
+            ("both", "codex", "codex"),
+            "default names action both, which is not in the pool",
+        ),
+        (
+            ("solo", "gemini", "codex"),
+            "action solo names worker gemini, which is not in the pool",
+        ),
+        (
+            ("solo", "codex", "grok"),
+            "action solo names worker grok, which is not in the pool",
+        ),
+    ] {
+        assert_eq!(why(check(names.0, names.1, names.2)), says);
+    }
+}
+
+#[test]
 fn what_a_mission_has_wrong_is_named() {
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path().canonicalize().unwrap();
