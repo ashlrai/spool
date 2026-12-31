@@ -541,9 +541,12 @@ class SourceTests(unittest.TestCase):
                 folder.mkdir()
                 (folder / "Spool.app.zip").write_bytes(package)
                 (folder / "SHA256SUMS").write_text(f"{digest}  Spool.app.zip\n", newline="\n")
+        hashing = Mock(wraps=hashlib.file_digest)
         with patch.object(source.sys, "platform", "darwin"), patch.object(Builder, "preflight"), \
-                patch.object(Builder, "run", side_effect=fake_run):
+                patch.object(Builder, "run", side_effect=fake_run), \
+                patch.object(hashlib, "file_digest", hashing):
             result = Builder.build(self.root, self.source, {"sha": SHA, "tag": TAG}, self.output)
+        self.assertEqual(hashing.call_count, 1)
         self.assertEqual(result, digest)
         self.assertEqual(len(calls), 3)
         self.assertEqual(calls[0][0], ["npm", "run", "package", "--", "--ci", "--bundles", "app", "--", "--frozen"])
@@ -754,16 +757,16 @@ class SourceTests(unittest.TestCase):
                 (folder / "Spool.app.zip").write_bytes(package)
                 (folder / "SHA256SUMS").write_text(f"{digest}  Spool.app.zip\n", newline="\n")
 
-        opening = Path.open
+        opening = open
 
         def unreadable(file, *args, **kwargs):
-            if file.name == "Spool.app.zip" and "rb" in args:
+            if Path(file).name == "Spool.app.zip" and "rb" in args:
                 raise OSError(5, "Input/output error")
             return opening(file, *args, **kwargs)
 
         with patch.object(source.sys, "platform", "darwin"), patch.object(Builder, "preflight"), \
                 patch.object(Builder, "run", side_effect=simulate), \
-                patch.object(Path, "open", unreadable), \
+                patch("builtins.open", unreadable), \
                 self.assertRaisesRegex(Stop, "source_build_failed"):
             Builder.build(self.root, self.source, {"sha": SHA, "tag": TAG}, self.output)
         self.assertFalse(self.output.exists())

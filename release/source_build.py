@@ -474,12 +474,12 @@ class SourceBuild:
                           and 0 < package.stat().st_size <= 192 * 1024 * 1024, "invalid_app")
                 sums = checked / "SHA256SUMS"
                 cls.check(sums.is_file() and not sums.is_symlink(), "digest_mismatch")
-                with package.open("rb") as stream:
-                    checksum = hashlib.file_digest(stream, "sha256").hexdigest()
-                expected = f"{checksum}  Spool.app.zip\n".encode("ascii")
                 with sums.open("rb") as stream:
                     # One extra byte catches trailing data without reading the rest.
-                    cls.check(stream.read(len(expected) + 1) == expected, "digest_mismatch")
+                    line = stream.read(81)
+                match = re.fullmatch(rb"([0-9a-f]{64})  Spool\.app\.zip\n", line)
+                cls.check(match, "digest_mismatch")
+                checksum = match[1].decode("ascii")
             except OSError as error:
                 raise SourceError("source_build_failed") from error
             staged = destination.with_name(destination.name + "." + secrets.token_hex(16) + ".tmp")
