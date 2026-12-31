@@ -571,9 +571,9 @@ def scan(cli, binary, keys, deadline, path=None):
                 return run_cli(command, cwd, child_env, deadline, **extra)
 
         # Older CLIs can mistake an unknown subcommand for a prompt.
-        help_text = run([binary, "--help"])
+        # Nothing reads the help again, so free it before the next reply.
         command = rb"app-server" if rpc else rb"plugin(?:\|plugins)?"
-        if not re.search(rb"(?m)^[ \t]+" + command + rb"(?=\s|$)", help_text):
+        if not re.search(rb"(?m)^[ \t]+" + command + rb"(?=\s|$)", run([binary, "--help"])):
             raise Unsupported()
         if rpc:
             run([binary, "app-server"], found=found)

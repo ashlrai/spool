@@ -1384,6 +1384,34 @@ class Integrations(unittest.TestCase):
         self.assertEqual(cli.call_count, 2)
 
     @patch.dict(os.environ, {"HOME": os.path.abspath(os.sep)})
+    def test_scan_releases_the_help_text_before_the_cli_answers(self):
+        import tracemalloc
+
+        large = b"#" * 1_000_000
+        held = []
+
+        def fake_run(command, cwd, env, deadline, found=None):
+            args = command[1:]
+            if args == ["--help"]:
+                # A fresh reply each time, so only the scan can keep it alive.
+                return b"  app-server   Run app server\n  plugin   Manage\n" + large
+            held.append(tracemalloc.get_traced_memory()[0])
+            return b"[]"
+
+        for cli, keys in (("codex", ["codex_apps"]), ("claude", ["claude_plugins"])):
+            with patch("integrations.run_cli", side_effect=fake_run) as calls:
+                tracemalloc.start()
+                try:
+                    baseline, _ = tracemalloc.get_traced_memory()
+                    scan.scan(cli, "/binary", keys, 1)
+                finally:
+                    tracemalloc.stop()
+            self.assertEqual(calls.call_count, 2)
+            self.assertEqual(len(held), 1)
+            # The help reply must not sit beside the next command's reply.
+            self.assertLess(held.pop() - baseline, len(large) // 10)
+
+    @patch.dict(os.environ, {"HOME": os.path.abspath(os.sep)})
     def test_claude_plugin_help_with_short_json_flag_is_supported(self):
         def fake_run(command, cwd, env, deadline, found=None):
             args = command[1:]
