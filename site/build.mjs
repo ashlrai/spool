@@ -150,7 +150,7 @@ function toHtml(file) {
       : node.type === 'code' ? `<code>${safe(node.text).replace(/[\\/]\b/g, '$&<wbr>')}</code>` // A path may go on in the next line.
       : node.type === 'link' ? `<a href="${safe(place(node.to, file))}">${line(node.children)}</a>`
       : `<${node.type}>${line(node.children)}</${node.type}>`).join('')
-  const row = (cells, tag, first = '') => `<tr>${cells.map((cell, i) => `<${tag}>${i === 0 ? first : ''}${line(cell)}</${tag.slice(0, 2)}>`).join('')}</tr>`
+  const row = (cells, tag, first = '', anchor = '') => `<tr${anchor}>${cells.map((cell, i) => `<${tag}>${i === 0 ? first : ''}${line(cell)}</${tag.slice(0, 2)}>`).join('')}</tr>`
   const html = blocks => blocks.map(block => {
     if (block.type === 'heading') {
       const name = id(plain(block.text))
@@ -168,14 +168,19 @@ function toHtml(file) {
       // In the provider guide, existing adapter IDs choose the same marks as the front page.
       const labels = block.rows[0].map(plain).join('|')
       const column = file !== 'docs/providers.md' ? -1 : labels === 'Agent|Name|Tried here' ? 1 : labels === 'You have|--track|--connect|It also needs' ? 2 : -1
-      const mark = cells => {
+      const bodyRow = cells => {
         const id = cells[column]?.find(node => node.type === 'code')?.text
-        const found = file === 'docs/providers.md' && labels === 'Gateway|--model'
-          ? others.models.find(one => one.name === plain(cells[0]))?.mark
-          : id && table.find(one => one.id === id)?.mark
-        return found ? logo(found) + ' ' : ''
+        const agent = id && table.find(one => one.id === id)
+        const mark = file === 'docs/providers.md' && labels === 'Gateway|--model'
+          ? others.models.find(one => one.name === plain(cells[0]))?.mark : agent?.mark
+        const icon = mark ? logo(mark) + ' ' : ''
+        if (column !== 1 || !agent) return row(cells, 'td', icon)
+        // A visitor can arrive below the table heading. Link the ID to setup and spell out the evidence.
+        const setup = { type: 'link', to: id === 'cursor' ? '#grok-build' : '#use-any-other-agent', children: cells[1] }
+        const status = agent.tried ? `Job completed with ${agent.tried}.` : 'No job recorded.'
+        return row([cells[0], [setup], [status]], 'td', icon, ` id="agent-${safe(id)}"`)
       }
-      return `<div class="scroll"><table><thead>${row(block.rows[0], 'th scope="col"')}</thead><tbody>${block.rows.slice(1).map(cells => row(cells, 'td', mark(cells))).join('')}</tbody></table></div>`
+      return `<div class="scroll"><table><thead>${row(block.rows[0], 'th scope="col"')}</thead><tbody>${block.rows.slice(1).map(bodyRow).join('')}</tbody></table></div>`
     }
     if (block.type === 'list') {
       const tag = block.start === null ? 'ul' : 'ol'
@@ -200,8 +205,10 @@ function toHtml(file) {
 
 /** The same page for agents. Every link and picture has its full address. */
 function toMarkdown(file) {
-  const text = source(file).replace(PICTURE, html =>
+  let text = source(file).replace(PICTURE, html =>
     `![${html.match(/alt="([^"]*)"/)[1]}](${html.match(/<img[^>]* src="([^"]*)"/)[1]})`)
+  // Keep the names and their links in the text-only README.
+  if (file === 'README.md') text = text.replace(/<img src="site\/images\/tool-marks\.svg#[\w-]+" alt="([^"]+)"[^>]*>/g, '$1')
   return `> Every page of Spool: ${SITE}/llms.txt\n\n` + text.split(/(^ *```[^]*?^ *```$|`[^`]+`)/m).map((part, i) =>
     i % 2 ? part : part.replace(/\]\(([^)\s]+)\)/g, (_, to) => `](${away(to, file)})`)).join('')
 }
@@ -255,7 +262,8 @@ const table = JSON.parse(read('adapters/agents.json')), others = JSON.parse(read
 const agents = table.filter(({ program }, i, all) => program && i === all.findIndex(one => one.program === program))
 // One that Spool can start itself, such as OpenClaw, stands with those and not twice.
 const alone = table.filter(({ kind, name }) => kind === 'persistent' && !agents.some(one => one.name === name))
-const done = rows => rows.filter(({ kind, tried }) => !kind || tried).length
+const finished = agents.filter(({ kind, tried }) => !kind || tried)
+const setups = agents.filter(({ kind, tried }) => kind && !tried)
 const receipts = persistentReceipts(read('docs/persistent-agents.md'), table.filter(({ kind }) => kind === 'persistent').map(({ name }) => name), REPO)
 // These are distinct connections in the same renamed product family, not new adapter IDs.
 const grokLabels = { grok: 'Grok Build TUI', cursor: 'Grok Build ACP' }
@@ -264,19 +272,20 @@ const grokLabels = { grok: 'Grok Build TUI', cursor: 'Grok Build ACP' }
 const workspaces = JSON.parse(read('adapters/workbenches.json'))
 const examples = JSON.parse(read('site/workspace-examples.json'))
 const works = [
-  ['Coding agents', `Spool starts them on your computer, gives each one a job and checks what comes back. ${done(agents)} of these have finished jobs here. The others start the way their makers document.`,
-    agents.map(({ id, name, mark, kind, tried }) => ({ name: Object.hasOwn(grokLabels, id) ? grokLabels[id] : name, mark, grokFamily: Object.hasOwn(grokLabels, id), former: id === 'cursor' ? 'Formerly Cursor.' : '', ...kind ? {
-      how: `${id === 'cursor' ? 'Formerly Cursor. ' : ''}${tried ? 'Has finished jobs here.' : 'Starts the way its maker documents. Not tried here yet.'} \`--connect ${id} --project FOLDER\``, page: 'docs/providers.md#use-any-other-agent',
-    } : { how: `Has finished jobs here. Spool reads what is left of its plan. \`--connect ${id}\``, page: 'docs/providers.md#choose-the-accounts' } }))],
+  ['Coding agents', `The first ${finished.length} of these have finished jobs here. The rest have setup instructions only.`,
+    [...finished, ...setups].map(({ id, name, mark, kind, tried }) => ({ name: Object.hasOwn(grokLabels, id) ? grokLabels[id] : name, mark, grokFamily: Object.hasOwn(grokLabels, id), former: id === 'cursor' ? 'Formerly Cursor.' : '', ...kind ? {
+      how: `${id === 'cursor' ? 'Formerly Cursor. ' : ''}${tried ? 'Has finished jobs here.' : 'No completed job recorded here.'} \`--connect ${id} --project FOLDER\``, page: 'docs/providers.md#use-any-other-agent', anchor: `agent-${id}`,
+    } : { how: `Has finished jobs here. Spool reads what is left of its plan. \`--connect ${id}\``, page: `docs/providers.md#${name.toLowerCase().replaceAll(' ', '-')}` } }))],
   ['Persistent agents', `${alone.length} persistent agents listed. ${alone.filter(({ name }) => receipts.has(name)).length} have a contribution recorded here.`,
     alone.map(({ name, mark, needs }) => ({ name, mark, status: receipts.has(name) ? 'Contribution recorded' : 'Contribution not yet recorded', how: `${needs}.`, page: 'docs/persistent-agents.md#what-each-one-needs' }))],
-  ['Apps for many agents', 'Carry committed work forward from Git workspaces. Explore setup and handoff guides.',
+  ['Apps for many agents', 'Continue from a reviewed Git commit.',
     [...workspaces.map(({ name, mark, folder }) => ({ name, mark, status: 'Recognized workspace', how: `Recognized workspace folder: \`${folder}\`. Choose a project and connect a coding agent.`, page: 'docs/apps-many-agents.md#recognized-workspaces' })),
       ...examples.map(row => ({ ...row, status: 'Independent tool' }))], 'workspaces'],
-  ['Models', 'With a key, with a plan, or at home without either. DeepSeek, Qwen, Mistral, Gemma and NVIDIA Nemotron are examples of models served by local Ollama, not separately tested in Spool.', others.models],
-  ['Chat', 'Pair a private chat to check usage or pause work. You choose whether it can start jobs or ask the leader.', others.chat, 'chat'],
-  ['Where it runs', 'Run on your computers or authorize cloud workers. Spool Cloud is available with GitHub sign-in.',
+  ['Models', 'DeepSeek, Qwen, Mistral, Gemma and NVIDIA Nemotron are examples of models served by local Ollama, not separately tested in Spool.', others.models],
+  ['Chat', 'Check usage or pause work. You choose whether it can start jobs or ask the leader.', others.chat, 'chat'],
+  ['Where it runs', 'Spool Cloud is available with GitHub sign-in.',
     [{ name: 'Spool Cloud', mark: 'spool', status: 'Sign in', how: 'Sign in with GitHub to use a hosted Spool factory.', page: 'docs/hosted.md#spool-cloud' }, ...others.places], 'hosts'],
+  ['Work requests', 'Choose which requests become jobs.', others.requests, 'requests'],
 ]
 // The app says which marks have one color. Those turn white in the dark.
 const mono = new Set([...read('desktop/src/brands/catalog.ts').matchAll(/^  '?([\w-]+)'?: 'mono',/gm)].map(([, mark]) => mark))
@@ -288,14 +297,17 @@ const logo = mark => {
 }
 // The example vault diagram needs one mark outside the provider cards.
 write('marks/supabase.svg', read('desktop/public/brands/supabase.svg'))
-function worksRow({ name, mark, file, how, page, grokFamily, former }, kind, index) {
+function worksRow({ name, mark, file, how, page, anchor, grokFamily, former }, kind) {
+  // HTML can jump to a single catalog row. Markdown links to the setup instructions.
+  const href = place(anchor ? page.split('#')[0] + '#' + anchor : page, '')
   const css = grokFamily ? ' class="grok-family"' : kind === 'persistent' ? ' class="persistent-agent"' : ''
+  // Compact grids never show a tooltip. Give those links their description directly.
   const compact = kind && kind !== 'persistent'
-  const id = compact ? `${kind}-guide-${index}` : ''
-  const description = id ? ` aria-describedby="${id}"` : former ? ` aria-description="${safe(former)}"` : ''
-  const tip = id ? ` id="${id}" hidden` : ''
+  const description = compact ? how.replaceAll('`', '') : former
+  const more = description ? ` aria-description="${safe(description)}"` : ''
   const icon = file ? `<img src="/images/workspaces/${file}" alt="" width="24" height="24" loading="lazy">` : logo(mark)
-  return `<li><a href="${place(page, '')}"${css}${description}>${icon}${safe(name)}<span class="work-tip"${tip}>${safe(how).replace(/`([^`]+)`/g, '<code>$1</code>')}</span></a></li>`
+  const tip = compact ? '' : `<span class="work-tip">${safe(how).replace(/`([^`]+)`/g, '<code>$1</code>')}</span>`
+  return `<li><a href="${href}"${css}${more}>${icon}${safe(name)}${tip}</a></li>`
 }
 // The homepage groups persistent agents by what they are. The guide and llms.txt keep
 // the separate evidence of which agents contributed; a place here is not that claim.
@@ -304,7 +316,7 @@ const sections = []
 for (const [name, about, rows, kind] of works) {
   const persistent = name === 'Persistent agents'
   const list = kind ? ` class="compact ${kind}" aria-label="${name}"` : ''
-  const links = rows.map((row, i) => worksRow(row, persistent ? 'persistent' : kind, i)).join('')
+  const links = rows.map(row => worksRow(row, persistent ? 'persistent' : kind)).join('')
   const contact = kind === 'hosts' ? ' <a href="/account">Sign in</a>.' : ''
   sections.push(`<section><div><h3>${name}</h3><p>${persistent ? persistentHome : about}${contact}</p></div><ul${list}>${links}</ul></section>`)
 }
