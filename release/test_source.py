@@ -340,8 +340,10 @@ class SourceTests(unittest.TestCase):
             packages[f"node_modules/{name}"] = packages[f"node_modules/z/node_modules/{name}"] = spec
         lock = self.root / "package-lock.json"
         lock.write_text(json.dumps({"packages": packages}))
-        with patch.object(Builder, "copy_cache", wraps=Builder.copy_cache) as copy:
+        with patch.object(Builder, "copy_cache", wraps=Builder.copy_cache) as copy, \
+                patch.object(base64, "b64decode", wraps=base64.b64decode) as decode:
             Builder.npm_cache(lock, home, self.output)
+        self.assertEqual(decode.call_count, 2)
         self.assertEqual(copy.call_count, 2)
         for path, data in paths.items():
             self.assertEqual((self.output / path).read_bytes(), data)
@@ -381,7 +383,7 @@ class SourceTests(unittest.TestCase):
         lock.write_text(json.dumps({"packages": {"": {}, "node_modules/x/node_modules/@scope/y": spec}}))
         Builder.npm_cache(lock, self.root, self.output)
         for key in ("../../profile/x", "/tmp/x", "node_modules/../../x", "node_modules/x/..", "src/x"):
-            lock.write_text(json.dumps({"packages": {key: spec}}))
+            lock.write_text(json.dumps({"packages": {"node_modules/x": spec, key: spec}}))
             with self.subTest(key=key), self.assertRaisesRegex(Stop, "unsupported_lockfile"):
                 Builder.npm_cache(lock, self.root, self.output)
 
