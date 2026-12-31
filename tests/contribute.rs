@@ -2798,3 +2798,20 @@ fn whoever_leaves_one_reason_alone_hears_of_the_next_one() {
     let why = "The check `license/cla` waits for something that you sign.";
     assert_eq!(next[0]["why"], why);
 }
+
+#[test]
+fn while_all_projects_rest_a_round_says_that_and_a_wrong_clock_ends_no_rest_late() {
+    let lab = Lab::new();
+    lab.yes(&["owner/project"]);
+    lab.round(json!({"issues":[]}));
+    let out = lab.round(json!({"issues":[1]}));
+    assert_eq!(out["status"], "rests", "{out}");
+    // The clock was a month ahead, and is right again.
+    let path = lab.dir().join(".spool/contribute.json");
+    let kept: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let until: u64 = kept["owner/project"].as_str().unwrap().parse().unwrap();
+    let late = json!({"owner/project":(until + 30 * 86_400).to_string()});
+    fs::write(path, late.to_string()).unwrap();
+    lab.round(json!({"issues":[1]}));
+    assert_eq!(lab.published().len(), 1);
+}

@@ -449,7 +449,8 @@ pub(super) fn settle(pool: &Pool, state: &Path) -> Result<()> {
             continue;
         };
         let end = after.insert(account.clone(), before).unwrap_or(left);
-        if read >= since {
+        // One from a clock that was ahead ended before now.
+        if read >= since || since > now() {
             *percent = Some((before - end).max(0.0));
             *share = None;
         }
@@ -571,6 +572,10 @@ pub(super) fn pass(pool: &Pool, state: &Path, seconds: u64) -> Result<Value> {
     };
     let folder = tempfile::tempdir()?;
     let login = GitHub::new(folder.path(), &projects[0]).login()?;
+    let rested: Vec<_> = projects.iter().map(|name| rests(state, name)).collect();
+    if rested.iter().all(|rests| matches!(rests, Ok(true))) {
+        last = json!({"version":1,"status":"rests","why":"Each project of your yes rests now, some for an hour and some for a day. `spool contribute --results` says why."});
+    }
     let (mut failed, mut who) = (None, Helpers::new(vec![]));
     let mut before = BTreeSet::new();
     // Somebody who waits for an answer comes before every new issue.
@@ -684,19 +689,21 @@ pub(super) fn rest_after(state: &Path, key: &str, error: &anyhow::Error) -> Resu
     keep_tried(state, key, Some(text))
 }
 
-/// Until when a project rests, and why, if a person has to know that.
 pub(super) fn rests(state: &Path, key: &str) -> Result<bool> {
-    Ok(tried(state)?
-        .get(key)
-        .is_some_and(|text| rest(text).0 > now()))
+    let known = tried(state)?;
+    Ok(rest(&known, key).is_some())
 }
 
-fn rest(text: &str) -> (u64, Option<&str>) {
+/// Until when something rests, and why, if a person has to know that.
+fn rest<'a>(known: &'a Map<String>, key: &str) -> Option<(u64, Option<&'a str>)> {
+    let text = known.get(&key.to_ascii_lowercase())?;
     let (until, why) = match text.split_once(' ') {
         Some((until, why)) => (until, Some(why)),
-        None => (text, None),
+        None => (&**text, None),
     };
-    (until.parse().unwrap_or(0), why)
+    let until = until.parse().ok()?;
+    // Nothing rests longer than a day. A clock that was set back must not make it so.
+    (now() < until && until <= now() + DAY).then_some((until, why))
 }
 
 /// Ask GitHub what became of the requests that were open. What it does not say now, it
@@ -926,10 +933,7 @@ pub(super) fn results(pool: &Pool, state: &Path, ask: bool) -> Result<Value> {
                 .push("Nothing keeps it going now. Say it again: spool contribute --weekly".into());
         }
         for project in &yes.projects {
-            let text = known.get(&project.to_ascii_lowercase());
-            if let Some((until, Some(why))) = text.map(|text| rest(text))
-                && until > now()
-            {
+            if let Some((until, Some(why))) = rest(&known, project) {
                 let until = leftover::told(until, now());
                 lines.push(format!("{project} gets nothing until {until}. {why}"));
             }
@@ -988,8 +992,7 @@ pub(super) fn results(pool: &Pool, state: &Path, ask: bool) -> Result<Value> {
                 "an agent"
             };
             lines.push(format!("  It waits for {on}. {}", waits.why));
-            let rested = known.get(&done.answer_key()).map(|text| rest(text));
-            if let Some((until, Some(why))) = rested.filter(|(until, _)| *until > now()) {
+            if let Some((until, Some(why))) = rest(&known, &done.answer_key()) {
                 let until = leftover::told(until, now());
                 lines.push(format!(
                     "  It is tried again {until}, because this broke: {why}"
