@@ -3,7 +3,7 @@
 //! `spool service` starts a pass again and again, so one that finds nothing to do ends.
 use super::{
     AWAY, DAY, GitHub, Helpers, NO_ROOM, OPEN_PR_LIMIT, Options, SPOOL, STOPPED, answer, consent,
-    helpers, keep_tried, person, tried, turn, visit,
+    helpers, keep_tried, person, tried, tried_enough, turn, visit,
 };
 use crate::{
     holdings::{self, called},
@@ -32,6 +32,8 @@ const NO: &str = "contribute-no.json";
 /// Whoever works on an issue holds this together with all others that do.
 pub(super) const WORK: &str = "contribute-work.lock";
 pub(super) const WORKING: &str = "working";
+/// From before its branch goes out until its request is known to be there.
+pub(super) const SENDING: &str = "sending";
 /// What `spool service` calls it.
 const NAME: &str = "contribute";
 /// After so many seconds the next round begins, with the pool as it is then.
@@ -79,7 +81,7 @@ pub(super) struct Done {
     pub percent: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
-    /// Why nothing was sent, or `working`, `open`, `landed` or `closed`.
+    /// Why nothing was sent, or `working`, `sending`, `open`, `landed` or `closed`.
     pub state: String,
     /// The number of its "Taking this.", as long as that stands there without a request.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -93,12 +95,28 @@ pub(super) struct Done {
     /// The newest commit that Spool sent there.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
+    /// While it is sent: its branch, as a request names it, and what the request says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
     /// What it did there after it had opened it, the oldest first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub rounds: Vec<Round>,
     /// Who waits there for whom, as GitHub said it last.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub waits: Option<Waits>,
+}
+
+impl Done {
+    pub(super) fn headline(&self) -> String {
+        format!("{} (#{})", self.title, self.issue)
+    }
+
+    /// For the report of a run.
+    pub(super) fn opened(&self) -> Value {
+        json!({"issue":self.issue, "url":self.url, "commit":self.commit})
+    }
 }
 
 /// One answer to an open request, or a try.
@@ -205,43 +223,103 @@ pub(super) fn on(state: &Path) -> bool {
     matches!(load::<Yes>(state, YES), Ok(Some(_)))
 }
 
-/// Keep a job, or what is new about it.
-pub(super) fn note(state: &Path, done: &Done) -> Result<()> {
+/// Keep a job that begins. Its time is its name, so no two have the same one.
+pub(super) fn begin(state: &Path, done: &mut Done) -> Result<()> {
     let _turn = turn(state)?;
     let mut all: Vec<Done> = load(state, DONE)?.unwrap_or_default();
-    let name = |done: &Done| (done.at, done.repo.clone(), done.issue);
-    match all.iter_mut().find(|old| name(old) == name(done)) {
-        Some(old) => *old = done.clone(),
-        None => all.push(done.clone()),
+    while all.iter().any(|old| old.at == done.at) {
+        done.at += 1;
     }
+    all.push(done.clone());
     all.drain(..all.len().saturating_sub(KEPT));
     save(&state.join(DONE), &all)
 }
 
-/// End what broke off, because the computer went away or GitHub did: take back what still
-/// says under an issue that somebody works on it.
-pub(super) fn sweep(state: &Path) -> Result<()> {
+/// Keep what is new about it.
+pub(super) fn note(state: &Path, done: &Done) -> Result<()> {
+    let _turn = turn(state)?;
+    let mut all: Vec<Done> = load(state, DONE)?.unwrap_or_default();
+    let old = all.iter_mut().find(|old| old.at == done.at);
+    *old.context("nothing is known of this job any more")? = done.clone();
+    save(&state.join(DONE), &all)
+}
+
+/// The issue whose change is ready in this project and is not known to have arrived.
+pub(super) fn sending(state: &Path, repo: &str) -> Result<Option<u64>> {
+    let all: Vec<Done> = load(state, DONE)?.unwrap_or_default();
+    let mut all = all.iter().filter(|done| done.state == SENDING);
+    let here = all.find(|done| done.repo.eq_ignore_ascii_case(repo));
+    Ok(here.map(|done| done.issue))
+}
+
+/// End what broke off, because the computer went away or GitHub did. A change that was on its
+/// way is sent if the person says yes to its project, now or with the yes that lasts. For all
+/// else, take back what says under an issue that somebody works on it. Returns what was opened.
+pub(super) fn sweep(state: &Path, asked: Option<&Options>) -> Result<Vec<Value>> {
+    let mut opened = vec![];
+    let yes: Option<Yes> = load(state, YES)?;
+    // Whether with its numbers.
+    let may = |done: &Done| {
+        let has = |all: &[String]| all.iter().any(|repo| repo.eq_ignore_ascii_case(&done.repo));
+        let asked = asked.filter(|asked| has(&asked.repos));
+        let lasting = || {
+            let yes = yes.as_ref()?;
+            let still = has(&yes.projects) && yes.accounts.contains(&done.account);
+            still.then_some(!yes.no_numbers)
+        };
+        asked.map(|asked| !asked.no_numbers).or_else(lasting)
+    };
     let left = || -> Result<Vec<Done>> {
         let mut all: Vec<Done> = load(state, DONE)?.unwrap_or_default();
         all.retain(|done| done.claim.is_some());
         Ok(all)
     };
     if left()?.is_empty() {
-        return Ok(());
+        return Ok(opened);
     }
     // Somebody else is at work, and one of these can be theirs.
     let Ok(_alone) = store::lock(&state.join(WORK)) else {
-        return Ok(());
+        return Ok(opened);
     };
     for mut done in left()? {
         let (folder, repo) = (tempfile::tempdir()?, done.repo.clone());
-        GitHub::new(folder.path(), &repo).release(&mut done);
-        if done.state == WORKING {
-            done.state = "broke_off".into();
+        let gh = GitHub::new(folder.path(), &repo);
+        let key = format!("{}#{}", repo.to_ascii_lowercase(), done.issue);
+        let may = may(&done).filter(|_| away(state, &repo).is_none());
+        // If GitHub does not take it for a day, it does not want it.
+        if let Some(numbers) = may
+            && done.state == SENDING
+            && done.at + DAY > now()
+        {
+            if !numbers && let Some(text) = &mut done.text {
+                let end = text.find(super::NUMBERS).unwrap_or(text.len());
+                text.truncate(end);
+            }
+            match gh.finish(&mut done) {
+                Ok(true) => {
+                    (done.state, done.claim) = ("open".into(), None);
+                    (done.branch, done.text) = (None, None);
+                    opened.push(done.opened());
+                    tried_enough(state, &key)?;
+                    note(state, &done)?;
+                    continue;
+                }
+                Ok(false) => {}
+                // It is there, and the next round tries it again.
+                Err(_) => continue,
+            }
+        } else if done.state == SENDING {
+            tried_enough(state, &key)?;
+        }
+        gh.release(&mut done);
+        match &*done.state {
+            WORKING => done.state = "broke_off".into(),
+            SENDING => done.state = "failed".into(),
+            _ => {}
         }
         note(state, &done)?;
     }
-    Ok(())
+    Ok(opened)
 }
 
 /// The open requests in these projects that Spool sent, the oldest first.
@@ -399,7 +477,7 @@ pub(super) fn pass(pool: &Pool, state: &Path, seconds: u64) -> Result<Value> {
             || transport::interrupted()
     };
     let mut last = json!({"version":1,"status":"stopped","why":"Nobody has said yes to this, or it was taken back."});
-    sweep(state)?;
+    sweep(state, None)?;
     refresh(state);
     let Some(Yes { projects, .. }) = load(state, YES)? else {
         return Ok(last);
@@ -447,7 +525,7 @@ pub(super) fn pass(pool: &Pool, state: &Path, seconds: u64) -> Result<Value> {
                 Ok(out) if out["attempted"] == 0 => {
                     // To copy it and to run its check costs time, and little changes in an hour.
                     let (rest, why) = match out["status"].as_str() {
-                        Some("limit_reached" | STOPPED | AWAY) => (0, None),
+                        Some("limit_reached" | STOPPED | AWAY | SENDING) => (0, None),
                         Some("no_jobs" | OPEN_PR_LIMIT) => (3600, None),
                         Some(NO_ROOM) => (3600, out["why"].as_str()),
                         _ => (DAY, out["why"].as_str()),

@@ -28,6 +28,8 @@ const CLAIM: &str = "Taking this.";
 /// How each answer on GitHub ends. Whoever looks for requests there leaves out what ends so.
 pub(crate) const AUTOMATIC: &str = "This is an automatic answer from Spool.";
 const MARK: &str = "<!-- spool-contribution -->";
+/// Where the numbers begin in the text of a request.
+const NUMBERS: &str = "<!-- spool-numbers -->";
 const PAGE: &str = "https://github.com/ashlrai/spool/blob/main/docs/contribute.md";
 /// What a project says to those who change it. No change may touch these.
 const RULES: [&str; 4] = [
@@ -320,60 +322,142 @@ impl<'a> GitHub<'a> {
         }
     }
 
-    /// Send the branch to the project if this person may write there, and otherwise to
-    /// a fork of theirs. Returns the name that a pull request has for it.
-    fn push(&self, clone: &Path, branch: &str) -> Result<String> {
+    /// Where a branch of this person goes: the project if they may write there, and otherwise
+    /// a fork of theirs.
+    fn target(&self) -> Result<(Project, bool)> {
         let project = self.project()?;
-        let ours = project.permissions.push;
-        let to = if ours {
-            project
-        } else {
-            // GitHub answers with the fork that is there, if there is one.
-            let path = format!("repos/{}/forks", self.repo);
-            self.json(
-                &["api", "--method", "POST", &path],
-                "could not make a fork to send the change from",
-            )?
-        };
-        // A request that was closed leaves its branch behind, and that one is not touched.
-        let send = || {
-            let all = format!("refs/heads/{branch}*");
-            let list = ["ls-remote", &to.clone_url, &all];
-            let there = self.git(clone, &list, "could not look for the branch")?;
-            let there = String::from_utf8(there)?;
-            let used = |name: &String| {
-                let name = format!("refs/heads/{name}");
-                there
-                    .lines()
-                    .any(|line| line.split_whitespace().nth(1) == Some(&name))
-            };
-            let mut names = (2..)
-                .map(|n| format!("{branch}-{n}"))
-                .take(20)
-                .collect::<Vec<_>>();
-            names.insert(0, branch.into());
-            let name = names.into_iter().find(|name| !used(name));
-            let name = name.context("too many branches for this issue")?;
-            let refs = format!("{branch}:refs/heads/{name}");
-            let push = ["push", &to.clone_url, &refs];
-            self.git(clone, &push, "could not send the branch")?;
-            anyhow::Ok(name)
-        };
-        let mut sent = send();
-        // A new fork takes a moment before it can be written to.
-        for _ in 0..if ours { 0 } else { 3 } {
-            if sent.is_ok() {
-                break;
-            }
-            std::thread::sleep(Duration::from_secs(5));
-            sent = send();
+        if project.permissions.push {
+            return Ok((project, true));
         }
-        let name = sent?;
-        Ok(match ours {
-            true => name,
-            false => format!("{}:{name}", to.owner.login),
-        })
+        // GitHub answers with the fork that is there, if there is one.
+        let path = format!("repos/{}/forks", self.repo);
+        let fork = self.json(
+            &["api", "--method", "POST", &path],
+            "could not make a fork to send the change from",
+        )?;
+        Ok((fork, false))
     }
+
+    /// The branches there whose name begins like this, with their newest commits.
+    fn branches(&self, dir: &Path, url: &str, name: &str) -> Result<Map<String>> {
+        let list = ["ls-remote", url, &format!("refs/heads/{name}*")];
+        let there = self.git(dir, &list, "could not look for the branch")?;
+        let row = |line: &str| {
+            let (commit, name) = line.split_once('\t')?;
+            Some((name.strip_prefix("refs/heads/")?.into(), commit.into()))
+        };
+        Ok(String::from_utf8(there)?.lines().filter_map(row).collect())
+    }
+
+    /// Send the branch. `keep` hears before that which name a pull request has for it.
+    fn push(
+        &self,
+        clone: &Path,
+        branch: &str,
+        commit: &str,
+        mut keep: impl FnMut(&str) -> Result<()>,
+    ) -> Result<String> {
+        let (to, ours) = again(&SOON, || self.target())?;
+        let send = || {
+            let there = self.branches(clone, &to.clone_url, branch)?;
+            let more = (2..=20).map(|n| format!("{branch}-{n}"));
+            // A request that was closed leaves its branch behind, and that one is not touched.
+            // With this commit it is the own one, of which only the answer was lost.
+            let free = |name: &String| there.get(name).is_none_or(|is| is == commit);
+            let name = std::iter::once(branch.into()).chain(more).find(free);
+            let name = name.context("too many branches for this issue")?;
+            let head = match ours {
+                true => name.clone(),
+                false => format!("{}:{name}", to.owner.login),
+            };
+            if !there.contains_key(&name) {
+                keep(&head)?;
+                let refs = format!("{branch}:refs/heads/{name}");
+                let push = ["push", &to.clone_url, &refs];
+                self.git(clone, &push, "could not send the branch")?;
+            }
+            Ok(head)
+        };
+        // A new fork takes a moment before it can be written to.
+        again(if ours { &SOON } else { &[5, 5, 5] }, send)
+    }
+
+    /// Open the request for a branch that is there, or find it if it is open already.
+    fn open(&self, done: &weekly::Done) -> Result<String> {
+        let title = done.headline();
+        let head = done.branch.as_deref().context("no branch")?;
+        let text = done.text.as_deref().context("no text")?;
+        let args = [
+            "pr", "create", "--repo", self.repo, "--head", head, "--title", &title, "--body", text,
+        ];
+        let made = self.gh(&args, "could not open the pull request");
+        match made {
+            Ok(link) => Ok(std::str::from_utf8(&link)?.trim().into()),
+            // Only the answer of GitHub can be lost.
+            Err(error) => self.sent(done).ok().flatten().ok_or(error),
+        }
+    }
+
+    /// The request with this commit from this branch, whatever became of it.
+    fn sent(&self, done: &weekly::Done) -> Result<Option<String>> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct There {
+            url: String,
+            head_ref_oid: String,
+        }
+        let head = done.branch.as_deref().context("no branch")?;
+        let (_, name) = head.rsplit_once(':').unwrap_or(("", head));
+        let args = [
+            "pr",
+            "list",
+            "--repo",
+            self.repo,
+            "--head",
+            name,
+            "--state",
+            "all",
+            "--limit",
+            "100",
+            "--json",
+            "url,headRefOid",
+        ];
+        let all: Vec<There> = self.json(&args, "could not look for the pull request")?;
+        let mut all = all.into_iter();
+        let own = all.find(|pull| Some(&pull.head_ref_oid) == done.commit.as_ref());
+        Ok(own.map(|pull| pull.url))
+    }
+
+    /// Go on with a change that was on its way when something broke. False if it did not
+    /// arrive, because then it is gone.
+    fn finish(&self, done: &mut weekly::Done) -> Result<bool> {
+        done.url = self.sent(done)?;
+        if done.url.is_none() {
+            let head = done.branch.clone().context("no branch")?;
+            let (_, name) = head.rsplit_once(':').unwrap_or(("", &head));
+            let there = self.branches(self.cwd, &self.target()?.0.clone_url, name)?;
+            if there.get(name) != done.commit.as_ref() {
+                return Ok(false);
+            }
+            done.url = Some(self.open(done)?);
+        }
+        Ok(true)
+    }
+}
+
+/// GitHub or the network can be gone for a moment.
+const SOON: [u64; 2] = [2, 4];
+
+/// Try something once more after each of these seconds, until it works.
+fn again<T>(pauses: &[u64], mut work: impl FnMut() -> Result<T>) -> Result<T> {
+    for pause in pauses {
+        let done = work();
+        if done.is_ok() {
+            return done;
+        }
+        std::thread::sleep(Duration::from_secs(*pause));
+    }
+    work()
 }
 
 fn claim_id(url: &str) -> Option<u64> {
@@ -1375,8 +1459,15 @@ impl Job<'_> {
         full(pulls, self.login, most, self.gh.repo, self.ours)
     }
 
-    /// From the issue to the pull request, or why there is none.
-    fn work(&self, issue: &Issue, worker: &String, end: u64) -> Result<Result<Value, Miss>> {
+    /// From the issue to the pull request, or why there is none. `kept` is what is known of
+    /// this job, so that the next round can go on from there.
+    fn work(
+        &self,
+        issue: &Issue,
+        worker: &String,
+        end: u64,
+        kept: &mut weekly::Done,
+    ) -> Result<Result<(), Miss>> {
         let site = &self.site;
         let (clone, pool) = (&site.clone, site.pool);
         let start = Instant::now();
@@ -1389,13 +1480,12 @@ impl Job<'_> {
             Err(miss) => return Ok(Err(miss)),
         };
         let stopped = || Ok(Err(Miss::but(STOPPED)));
-        let title = format!("{} (#{})", title(&issue.title), issue.number);
         git(
             clone,
-            &["commit", "-m", &title],
+            &["commit", "-m", &kept.headline()],
             "could not commit the change",
         )?;
-        let pulls = self.gh.pulls()?;
+        let pulls = again(&SOON, || self.gh.pulls())?;
         // From here on it goes to the end, so that nothing is left half done.
         if transport::interrupted() {
             return stopped();
@@ -1409,9 +1499,6 @@ impl Job<'_> {
         if pulls.iter().any(|pull| pull.answers(self.gh.repo, issue)) {
             return Ok(Err("somebody_else_was_faster".into()));
         }
-        let commit = head(clone)?;
-        let head = self.gh.push(clone, &issue.branch())?;
-
         let label = site.check.label;
         let mut body = format!(
             "{MARK}\nCloses #{}.\n\nAn agent wrote this through [`spool contribute`]({PAGE}), and nobody has read it yet. \
@@ -1423,28 +1510,22 @@ impl Job<'_> {
             let tokens = reply.tokens.map_or("not known".into(), |n| n.to_string());
             let minutes = start.elapsed().as_secs_f64() / 60.0;
             body += &format!(
-                "\n\n<!-- spool-numbers -->\nAgent: {agent}  \nModel: {model}  \nEffort: {effort}  \n\
+                "\n\n{NUMBERS}\nAgent: {agent}  \nModel: {model}  \nEffort: {effort}  \n\
                  Minutes: {minutes:.1}  \nTokens: {tokens}  \nTries: 1  \nChecks: {label}"
             );
         }
-        let link = self.gh.gh(
-            &[
-                "pr",
-                "create",
-                "--repo",
-                self.gh.repo,
-                "--head",
-                &head,
-                "--title",
-                &title,
-                "--body",
-                &body,
-            ],
-            "could not open the pull request",
-        )?;
-        Ok(Ok(
-            json!({"issue":issue.number,"url":std::str::from_utf8(&link)?.trim(),"commit":commit}),
-        ))
+        let commit = head(clone)?;
+        self.gh.push(clone, &issue.branch(), &commit, |head| {
+            // Known before it is there. Whoever comes after a stop goes on from here.
+            kept.state = weekly::SENDING.into();
+            kept.branch = Some(head.into());
+            kept.commit = Some(commit.clone());
+            kept.text = Some(body.clone());
+            weekly::note(site.state, kept)
+        })?;
+        kept.url = Some(self.gh.open(kept)?);
+        (kept.branch, kept.text) = (None, None);
+        Ok(Ok(()))
     }
 }
 
@@ -1488,8 +1569,9 @@ pub fn run(
     }
     let (mut left, mut all) = (options.limit, vec![]);
     let mut helpers = Helpers::new(helpers);
+    let mut late = vec![];
     let told = transport::takes_back(|| {
-        weekly::sweep(state)?;
+        late = weekly::sweep(state, Some(options))?;
         weekly::refresh(state);
         let told = answer::go_on(
             options,
@@ -1512,13 +1594,21 @@ pub fn run(
     })?;
     let mut out = match all.last() {
         // The answers took all that was allowed.
-        None => return Ok(told.alone()),
-        Some(last) if options.repos.len() == 1 => last.clone(),
+        None => told.alone(),
         Some(last) => {
-            json!({"version":1,"status":last["status"],"why":last["why"],"projects":all})
+            let mut out = match options.repos.len() {
+                1 => last.clone(),
+                _ => {
+                    json!({"version":1,"status":last["status"],"why":last["why"],"projects":all})
+                }
+            };
+            told.add(&mut out);
+            out
         }
     };
-    told.add(&mut out);
+    if !late.is_empty() {
+        out["finished"] = json!(late);
+    }
     Ok(out)
 }
 
@@ -1540,6 +1630,13 @@ fn keep_tried(state: &Path, key: &str, now: Option<String>) -> Result<()> {
         None => all.remove(key),
     };
     store::save(&state.join(TRIED), &all)
+}
+
+/// An issue is over that broke off once and could have had another try.
+fn tried_enough(state: &Path, key: &str) -> Result<()> {
+    let text = tried(state)?.remove(key);
+    let text = text.map(|text| text.trim_start_matches("again ").to_owned());
+    keep_tried(state, key, text)
 }
 
 /// Held while a file of the contributions is read and written.
@@ -1569,6 +1666,13 @@ fn visit<'a>(
     };
     if let Some(why) = weekly::away(state, repo) {
         return report.end(AWAY, &why);
+    }
+    // GitHub would not take the next one either, and an agent would work in vain.
+    if let Some(issue) = weekly::sending(state, repo)? {
+        let why = format!(
+            "The change for #{issue} is ready, and GitHub did not take its request yet. The next run tries it again."
+        );
+        return report.end(weekly::SENDING, &why);
     }
     sandbox::prove(pool)?;
     fs::create_dir_all(state)?;
@@ -1675,7 +1779,7 @@ fn visit<'a>(
             claim: Some(gh.claim(number)?),
             ..weekly::Done::default()
         };
-        let ours = weekly::note(state, &kept);
+        let ours = weekly::begin(state, &mut kept);
         let ours = ours.and_then(|()| gh.first(number, kept.claim.unwrap_or(0), login));
         if !matches!(ours, Ok(true)) {
             kept.state = "somebody_else_was_faster".into();
@@ -1693,11 +1797,13 @@ fn visit<'a>(
         let (done, worker, before) = job.site.tries(helpers, first, fits, |worker, end| {
             let now = if last { &text } else { &again };
             keep_tried(state, &key, Some(now.clone()))?;
-            job.work(&issue, worker, end)
+            job.work(&issue, worker, end, &mut kept)
         });
         let account = &pool.resources[worker].group;
         match &done {
-            Ok(Ok(_)) => kept.claim = None,
+            Ok(Ok(())) => kept.claim = None,
+            // The next round sends it, so nobody else has to do it.
+            Err(_) if kept.state == weekly::SENDING => {}
             _ => gh.release(&mut kept),
         }
         let _ = match &done {
@@ -1710,20 +1816,15 @@ fn visit<'a>(
         let read = look(pool, state);
         let after = weekly::left(pool, state, account);
         let [agent, model, _] = words(pool, &Ledger::load(state)?, worker);
-        let sent = |what: &str| match &done {
-            Ok(Ok(opened)) => opened[what].as_str().map(Into::into),
-            _ => None,
-        };
         let kept = weekly::Done {
             account: account.clone(),
             agent,
             model,
             percent: before.zip(after).map(|(was, is)| (was - is).max(0.0)),
-            url: sent("url"),
-            commit: sent("commit"),
             state: match &done {
-                Ok(Ok(_)) => "open",
+                Ok(Ok(())) => "open",
                 Ok(Err(miss)) => miss.reason,
+                Err(_) if kept.state == weekly::SENDING => weekly::SENDING,
                 Err(_) => "failed",
             }
             .into(),
@@ -1731,7 +1832,7 @@ fn visit<'a>(
         };
         weekly::note(state, &kept)?;
         match done {
-            Ok(Ok(opened)) => report.opened.push(opened),
+            Ok(Ok(())) => report.opened.push(kept.opened()),
             Ok(Err(miss)) => match miss.reason {
                 OPEN_PR_LIMIT => {
                     report.skipped.push(skip(OPEN_PR_LIMIT));

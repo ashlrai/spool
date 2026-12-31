@@ -102,6 +102,9 @@ elif args[0] == "api":
                           permissions=dict(push=mode == "may-write"))))
 elif args[:2] == ["repo", "clone"]:
     subprocess.run(["git", "clone", str(root / "remote.git"), args[3]], check=True)
+elif args[:2] == ["pr", "list"] and "--head" in args:
+    made = [json.loads(line) for line in (root / "made").read_text().splitlines()] if (root / "made").exists() else []
+    print(json.dumps([pull for pull in made if pull["headRefName"] == args[args.index("--head") + 1]]))
 elif args[:2] == ["pr", "list"] and "merged" in args:
     print(json.dumps(state["merged"]))
 elif args[:2] == ["pr", "view"]:
@@ -146,7 +149,16 @@ elif args[:2] == ["pr", "create"]:
         print(*changed, file=log)
     if mode == "refused":
         sys.exit("GraphQL: was submitted too quickly")
-    print(f"{repo}/pull/{branch.split('-', 1)[1]}")
+    url = f"{repo}/pull/{branch.split('-', 1)[1]}"
+    commit = subprocess.check_output(["git", "--git-dir", str(root / where), "rev-parse", branch], text=True).strip()
+    with (root / "made").open("a") as log:
+        print(json.dumps(dict(headRefName=branch, headRefOid=commit, url=url)), file=log)
+    if mode == "lost-answer":
+        sys.exit("HTTP 502: Bad Gateway")
+    if mode == "hangs-after-it":
+        (root / "hangs").touch()
+        time.sleep(60)
+    print(url)
 else:
     sys.exit(f"unexpected command {args}")
 "#;
@@ -1193,13 +1205,74 @@ fn an_issue_whose_request_was_closed_gets_another_one_beside_its_old_branch() {
 }
 
 #[test]
-fn what_goes_wrong_after_the_agent_answered_is_tried_once_more() {
+fn a_change_that_passed_its_check_is_sent_later_if_github_does_not_take_it_now() {
     let lab = Lab::new();
-    let refused = json!({"mode":"refused","issues":[1]});
-    for tries in [1, 2, 2] {
+    let refused = json!({"mode":"refused","issues":[1, 2]});
+    for _ in 0..2 {
         lab.run(refused.clone(), &["--yes"], "");
-        assert_eq!(lab.records("workers").len(), tries);
+        // Nobody else has to do it, and no agent works on another one that is not taken either.
+        assert_eq!((lab.records("workers").len(), lab.released()), (1, 0));
+        assert_eq!(lab.kept()[0]["state"], "sending");
     }
+    let branch = lab.branches("fork.git");
+    let result = report(&lab.run(json!({"issues":[1]}), &["--yes", "--no-numbers"], ""));
+    assert_eq!(result["finished"][0]["issue"], 1, "{result}");
+    assert_eq!(reasons(&result["skipped"]), ["tried_before"]);
+    assert_eq!(lab.records("workers").len(), 1);
+    assert_eq!(lab.branches("fork.git"), branch);
+    let sent = lab.published();
+    let last = sent.last().unwrap();
+    assert!(last.contains(&"operator:spool/issue-1".into()), "{last:?}");
+    assert!(body(&sent[0]).contains("spool-numbers"));
+    assert!(body(last).contains("Closes #1.") && !body(last).contains("spool-numbers"));
+    // From now on it is a request as every other.
+    let result = lab.hears(asks("Say more."));
+    assert_eq!(result["answered"][0]["issue"], 1, "{result}");
+
+    // After a day GitHub does not want it, and the issue is free again.
+    let lab = Lab::new();
+    lab.run(refused.clone(), &["--yes"], "");
+    let mut kept = lab.kept();
+    kept[0]["at"] = json!(kept[0]["at"].as_u64().unwrap() - 86_401);
+    let path = lab.dir().join(".spool/contributions.json");
+    fs::write(path, kept.to_string()).unwrap();
+    lab.run(json!({"issues":[1]}), &["--yes"], "");
+    assert_eq!((lab.records("workers").len(), lab.released()), (1, 1));
+    assert_eq!(lab.kept()[0]["state"], "failed");
+}
+
+#[test]
+fn a_request_whose_answer_was_lost_is_known_and_is_not_sent_twice() {
+    let lab = Lab::new();
+    let out = lab.run(json!({"mode":"lost-answer","issues":[1]}), &["--yes"], "");
+    assert_eq!(report(&out)["opened"][0]["issue"], 1, "{out:?}");
+
+    let lab = Lab::new();
+    lab.ends(
+        json!({"mode":"hangs-after-it","issues":[1]}),
+        "hangs",
+        "-KILL",
+    );
+    let result = lab.hears(asks("Say more."));
+    assert_eq!(result["finished"][0]["issue"], 1, "{result}");
+    assert_eq!(result["answered"][0]["issue"], 1, "{result}");
+    assert_eq!((lab.published().len(), lab.released()), (1, 0));
+}
+
+#[test]
+fn a_change_that_did_not_arrive_is_made_once_more() {
+    let lab = Lab::new();
+    let hook = lab.dir().join("remote.git/hooks/pre-receive");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o700)).unwrap();
+    let scenario = json!({"mode":"may-write","issues":[1]});
+    lab.run(scenario.clone(), &["--yes"], "");
+    assert_eq!((lab.records("workers").len(), lab.released()), (1, 0));
+    fs::remove_file(hook).unwrap();
+    let result = report(&lab.run(scenario, &["--yes"], ""));
+    assert_eq!(result["opened"][0]["issue"], 1, "{result}");
+    assert_eq!((lab.records("workers").len(), lab.released()), (2, 1));
 }
 
 #[test]
