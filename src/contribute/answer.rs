@@ -657,11 +657,13 @@ fn waits(done: &Done, pull: &Pull) -> Option<Waits> {
     };
     let said = pull.open(done);
     let ids: Vec<_> = said.iter().map(|ask| &ask.id).collect();
+    // Whoever left one reason alone hears of the next one.
+    let key = hash(&(&pull.head_ref_oid, ids, &why)).unwrap_or_default();
     Some(Waits {
         at: said.iter().filter_map(|ask| ask.at).max(),
         on: if you { YOU } else { "spool" }.into(),
         why,
-        key: hash(&(&pull.head_ref_oid, ids)).unwrap_or_default(),
+        key,
     })
 }
 

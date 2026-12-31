@@ -2783,3 +2783,18 @@ fn rules_and_issues_that_are_too_long_are_seen_before_anybody_hears_of_it() {
     let result = report(&lab.run(long, &["--yes"], ""));
     assert_eq!(result["opened"][0]["issue"], 1, "{result}");
 }
+
+#[test]
+fn whoever_leaves_one_reason_alone_hears_of_the_next_one() {
+    let lab = Lab::open();
+    let asks = |red: &str| {
+        lab.results(json!({"became":"OPEN","said":{"red":[red]}}));
+        lab.inbox()
+    };
+    let first = asks("ci/other");
+    lab.spool(&["inbox", "answer", first[0]["id"].as_str().unwrap(), "go"]);
+    assert!(asks("ci/other").is_empty());
+    let next = asks("license/cla");
+    let why = "The check `license/cla` waits for something that you sign.";
+    assert_eq!(next[0]["why"], why);
+}
