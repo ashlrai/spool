@@ -826,6 +826,23 @@ impl Queue<'_> {
             Ok(0)
         }
     }
+    /// Take away the copies that a killed program had begun to make here. Nobody reads them, and
+    /// to make one takes seconds.
+    fn clear_halves(&self) {
+        let old = |item: &fs::DirEntry| {
+            item.file_name().to_string_lossy().starts_with(".tmp")
+                && item.metadata().is_ok_and(|about| {
+                    let age = about.modified().map(|at| at.elapsed().unwrap_or_default());
+                    about.is_dir() && age.is_ok_and(|age| age > Duration::from_secs(3600))
+                })
+        };
+        for folder in [&self.dir, &self.state.join("runs")] {
+            let items = fs::read_dir(folder).into_iter().flatten().flatten();
+            for item in items.filter(old) {
+                let _ = fs::remove_dir_all(item.path());
+            }
+        }
+    }
     // Probe the held lock itself. A PID or an old file is not a liveness signal.
     pub(crate) fn consumer_active(&self) -> Result<bool> {
         let file = match File::open(self.dir.join("worker.lock")) {

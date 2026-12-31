@@ -150,6 +150,9 @@ struct Look {
 
 impl Snapshot for Look {
     const NAME: &'static str = "storage";
+    fn place(state: &Path, _: &str, host: &str) -> std::path::PathBuf {
+        fleet::of_computer(state, Self::NAME, host)
+    }
     fn observed_at(&self) -> u64 {
         self.observed_at
     }
