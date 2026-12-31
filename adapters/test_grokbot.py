@@ -148,6 +148,10 @@ tile.rect.origin.y = 85
 let overflowTile = read()!
 precondition(overflowTile.state == "partial" && overflowTile.ids.count == 3 && overflowTile.clipped)
 tile.rect.origin.y = 72
+tile.rect.origin.x = 2
+let sidewaysTile = read()!
+precondition(sidewaysTile.state == "partial" && sidewaysTile.ids.count == 3 && sidewaysTile.clipped)
+tile.rect.origin.x = 0
 tile.canRead = true
 second.rect.size.height = 1
 second.items[0].canRead = false
