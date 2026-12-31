@@ -123,7 +123,11 @@ def read(folder, name):
         unchanged(len(data) == before.st_size)
         check(os.fstat(fd))
         check(lookup(folder, name))
-        return seen, data
+        return seen, data, before.st_ctime_ns
+
+
+def same(current, expected):
+    return current is not None and current[:2] == expected[:2]
 
 
 def move(folder, source, target, exchange):
@@ -169,7 +173,7 @@ def publish(folder, name, payload, previous, guard):
                 cleanup = stamp(info)
             require(stat.S_IMODE(info.st_mode) == 0o600)
             staged = cleanup, payload
-            unchanged(read(folder, stage) == staged)
+            unchanged(same(read(folder, stage), staged))
 
         guard()
         swap = previous is not None
@@ -178,8 +182,9 @@ def publish(folder, name, payload, previous, guard):
             move(folder, stage, name, swap)
             # An edit in the last instant before a swap must be given back.
             if swap:
-                unchanged(read(folder, stage) == previous)
-            unchanged(read(folder, name) == staged)
+                unchanged(same(read(folder, stage), previous))
+            verified = read(folder, name)
+            unchanged(same(verified, staged))
             guard()
             os.fsync(folder)
         except BaseException:
@@ -192,7 +197,7 @@ def publish(folder, name, payload, previous, guard):
                     os.fsync(folder)
             raise
         cleanup = previous[0] if swap else None
-        return staged
+        return staged + (verified[2],)
     finally:
         # A later writer can replace either name. Never clean up its entry.
         with suppress(OSError):
@@ -315,7 +320,7 @@ def setup(worker_sha256, expected, payload_hex):
                 # Any write or change of mode moves ctime, so the bytes need no second read.
                 current = lookup(folder, backup_name)
                 unchanged(current is not None and stamp(current) == backup[0]
-                          and current.st_ctime_ns == kept.st_ctime_ns)
+                          and current.st_ctime_ns == backup[2])
 
         guard()
         previous = read(folder, WORKER)
@@ -377,7 +382,9 @@ def setup(worker_sha256, expected, payload_hex):
                 guard()
                 # A fence-only upgrade has no worker swap to catch a later edit.
                 if old == worker_sha256:
-                    unchanged(read(folder, WORKER) == previous)
+                    current = lookup(folder, WORKER)
+                    unchanged(current is not None and stamp(current) == previous[0]
+                              and current.st_ctime_ns == previous[2])
 
             # First, so that a new worker never meets an old one.
             fence = publish(folder, BESIDE, fence_data, fence, guard_fence)
@@ -397,12 +404,15 @@ def setup(worker_sha256, expected, payload_hex):
                     os.fsync(fd)
                 os.fsync(folder)
             kept = lookup(folder, backup_name)
-            unchanged(kept is not None and stamp(kept) == backup[0])
+            unchanged(kept is not None and stamp(kept) == backup[0]
+                      and kept.st_ctime_ns == backup[2])
 
         def guard_worker():
             guard()
             if sha256:
-                unchanged(read(folder, BESIDE) == fence)
+                current = lookup(folder, BESIDE)
+                unchanged(current is not None and stamp(current) == fence[0]
+                          and current.st_ctime_ns == fence[2])
 
         publish(folder, WORKER, payload, previous, guard_worker)
         prune()

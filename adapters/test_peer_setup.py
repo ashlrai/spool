@@ -1307,6 +1307,25 @@ class PeerSetupTests(unittest.TestCase):
         # Once to copy the old worker and once to verify the new one.
         self.assertEqual(reads.count("worker.py"), 2)
 
+    def test_guards_do_not_reread_verified_files(self):
+        self.prior()
+        fence = self.fence(b"old fence", b"old fence")
+        original = peer.read
+        reads = []
+
+        def count(fd, name):
+            if name in (peer.WORKER, peer.BESIDE):
+                reads.append(name)
+            return original(fd, name)
+
+        with patch.object(peer, "read", count):
+            self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+            self.assertEqual(reads, ["worker.py", "fence.py", "fence.py", "worker.py"])
+            reads.clear()
+            fence.write_bytes(b"old fence")
+            self.call("upgraded", AFTER, PAYLOAD, current=AFTER, backup=AFTER)
+        self.assertEqual(reads, ["worker.py", "fence.py", "fence.py"])
+
     def test_a_missing_rename_operation_is_a_value_error(self):
         import ctypes
         with patch.dict(peer.RENAME, clear=True), \
