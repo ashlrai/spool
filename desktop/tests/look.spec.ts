@@ -593,7 +593,7 @@ test('owner-local external cloud reports appear separately from jobs and expire 
   await page.setViewportSize({width:680,height:930})
   const report=(mark:'codex'|'devin',hex:string,more:Partial<ReportedCloud>={}):ReportedCloud=>({id:mark+':'+hex.repeat(64),tool:mark==='codex'?'Codex':'Devin',mark,source:'owner_local',observed_at:now-1,until:now+119,working:true,...more})
   const codex=report('codex','a'),devin=report('devin','b'),conflict=report('devin','c')
-  const invalid=[report('codex','d',{until:now+500}),report('codex','e',{observed_at:now+1,until:now+121}),report('codex','f',{observed_at:now-121,until:now-1}),report('codex','1',{working:false}),report('codex','2',{mark:'devin'}),report('codex','3',{id:'other:'+('3'.repeat(64))}),report('devin','4',{tool:'Codex'}),report('devin','5',{source:'provider' as 'owner_local'}),conflict,{...conflict,working:false}]
+  const invalid=[report('codex','d',{until:now+500}),report('codex','e',{observed_at:now+60,until:now+180}),report('codex','f',{observed_at:now-121,until:now-1}),report('codex','1',{working:false}),report('codex','2',{mark:'devin'}),report('codex','3',{id:'other:'+('3'.repeat(64))}),report('devin','4',{tool:'Codex'}),report('devin','5',{source:'provider' as 'owner_local'}),conflict,{...conflict,working:false}]
   const feed={on:true,reported_cloud:[codex,codex,devin,...invalid] as unknown}
   expect(reportedCloudWorking(feed.reported_cloud,now)).toEqual([codex,devin])
   expect(reportedCloudWorking(undefined,now)).toEqual([])

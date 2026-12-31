@@ -448,7 +448,9 @@ fn a_shift_that_comes_back_without_a_key_of_its_terminal_says_so() {
     all["resources"]["a"]["env"] = json!(["MAKER_API_KEY", "NEVER_SET_API_KEY"]);
     fs::write(&pool, all.to_string()).unwrap();
     let mut shift = f.command(&SHIFT);
-    assert!(shift.env("MAKER_API_KEY", "k1").status().unwrap().success());
+    // The note has the name of the folder as well, and that has six letters by chance.
+    let key = "value-of-the-key";
+    assert!(shift.env("MAKER_API_KEY", key).status().unwrap().success());
     soon("the shift works", || f.working());
     assert_eq!(f.says(), "");
     let again = |key: Option<&str>| {
@@ -459,20 +461,20 @@ fn a_shift_that_comes_back_without_a_key_of_its_terminal_says_so() {
         assert!(again.output().unwrap().status.success());
         assert!(f.working());
     };
+    // It is at work a moment before it has written down which keys it lacks.
+    let says = |what: &str| soon(what, || f.says() == what);
     // Whoever starts it does not know the key, now and the next time.
     for _ in 0..2 {
         again(None);
-        assert_eq!(
-            f.says(),
-            "The shift goes on without the key MAKER_API_KEY for 1 minute: it was set only \
+        let lacks = "The shift goes on without the key MAKER_API_KEY for 1 minute: it was set only \
              where it first began, and agents that need it fail. Keep it with spool vault set \
-             MAKER_API_KEY, or start it again where it is set."
-        );
+             MAKER_API_KEY, or start it again where it is set.";
+        says(lacks);
     }
     let notes = fs::read_dir(f.root().join(".spool/again")).unwrap();
     for note in notes {
         let text = fs::read_to_string(note.unwrap().path()).unwrap();
-        assert!(!text.contains("k1"), "a value was kept: {text}");
+        assert!(!text.contains(key), "a value was kept: {text}");
     }
 
     // The vault has it by now, and each call looks there.
@@ -487,5 +489,5 @@ fn a_shift_that_comes_back_without_a_key_of_its_terminal_says_so() {
 
     // Or it starts again from where the key is set.
     again(Some("k2"));
-    assert_eq!(f.says(), "");
+    says("");
 }
