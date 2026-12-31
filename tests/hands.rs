@@ -406,6 +406,11 @@ cat "$HOME/receipt"
         json!({"version":1,"host":"desk.invalid","stopped":true,"macos":"ready",
             "workers":{"peer":["/Applications/Preview.app"]}})
     );
+    // Its shell can greet before that.
+    let receipt = fs::read_to_string(root.join("receipt")).unwrap();
+    fs::write(root.join("receipt"), format!("Welcome\n{receipt}")).unwrap();
+    let greeted = run(&["hands", "status", "--host", "desk.invalid"]);
+    assert_eq!(greeted.stdout, out.stdout, "{greeted:?}");
     let args = fs::read_to_string(root.join("args")).unwrap();
     let args: Vec<_> = args.lines().collect();
     for flag in [
@@ -649,10 +654,15 @@ fn a_stop_holds_for_every_program_of_the_person_and_needs_no_factory() {
 
     // An older Spool left its stop where this terminal keeps its settings.
     let old = project.path().join("mine/spool/hands.stop");
+    let mine = places[1];
+    // One that still runs, or that somebody went back to, looks only there.
+    spool(mine, false, &["hands", "stop"]);
+    assert!(old.is_file());
+    spool(mine, false, &["hands", "resume"]);
+    assert!(!old.exists());
     fs::create_dir_all(old.parent().unwrap()).unwrap();
     fs::write(&old, "").unwrap();
     assert_eq!(stopped(), [false, true]);
-    let mine = places[1];
     assert_eq!(spool(mine, false, &["hands", "resume"])["stopped"], false);
     assert!(!old.exists());
 }

@@ -49,6 +49,8 @@ const HOW: [(&str, &str, &str); 6] = [
     ("grok", "grok login", CODE),
     ("agy", "agy login", " --no-browser"),
 ];
+/// So begins the name under which the sign-in of a program is kept that Spool does not know.
+pub(crate) const WORKER: &str = "worker:";
 const MINUTE: u64 = 60;
 const HOUR: u64 = 60 * MINUTE;
 /// So long a person may take to sign in.
@@ -90,13 +92,23 @@ fn own_key<'a>(worker: &'a Resource, tool: &str) -> Option<&'a str> {
 /// Under which names the ledger keeps how the sign-in of this worker is. One refused key
 /// says nothing about another one of the same provider.
 pub(crate) fn kept<'a>(pool: &'a Pool, id: &str) -> Option<(&'a str, String)> {
-    let (host, tool) = place(pool, id)?;
+    let Some((host, tool)) = place(pool, id) else {
+        // A program that Spool does not know. Its worker stands for it.
+        let host = pool.resources.get(id)?.host.as_deref().unwrap_or(LOCAL);
+        return Some((host, format!("{WORKER}{id}")));
+    };
     let usual = crate::holdings::key_from(tool).map(|(key, _)| key);
     let own = own_key(&pool.resources[id], tool).filter(|key| Some(*key) != usual);
     Some((
         host,
         own.map_or_else(|| tool.into(), |key| format!("{tool}:{key}")),
     ))
+}
+
+/// Whether this call ended because nobody was signed in. Then nobody worked on it, just as
+/// when a limit was used up.
+pub(crate) fn refused(event: &Value) -> bool {
+    event["event"] == "worker_stopped" && event["detail"]["stage"] == "signed_out"
 }
 
 pub(crate) fn ended<'a>(ledger: &'a Ledger, pool: &Pool, id: &str) -> Option<&'a Ended> {
@@ -642,7 +654,9 @@ fn poll(pool: &Pool, state: &Path, hosts: &[String], idle: bool) -> Result<Vec<S
 /// that its work goes on soon after somebody signed in or updated it.
 fn due(pool: &Pool, state: &Path, ledger: &Ledger, host: &str) -> bool {
     let tools = ledger.signed_out.get(host);
-    let out = tools.is_some_and(|tools| tools.values().any(|ended| ended.told));
+    let tells = |tool: &String| TELL.contains(&tool.as_str());
+    let out = |(tool, ended): (&String, &Ended)| ended.told || tells(tool);
+    let out = tools.is_some_and(|tools| tools.iter().any(out));
     let out = out || rehearsal::waits(ledger, host);
     let pause = if out { 10 * MINUTE } else { HOUR };
     access::asked(pool, state, host).is_none_or(|at| at + pause <= now())

@@ -510,7 +510,10 @@ impl Script {
 
 impl<'a> Project<'a> {
     fn new(files: &'a Files, text: BTreeMap<&'a str, String>) -> Self {
-        let json = |text: &String| serde_json::from_str::<Value>(text).unwrap_or_default();
+        // npm passes over the mark that programs of Windows put in front.
+        let json = |text: &String| {
+            serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')).unwrap_or_default()
+        };
         let mut scripts = vec![];
         for (path, body) in &text {
             let all = if path.ends_with("package.json") {

@@ -31,6 +31,8 @@ create table if not exists subscription_events (
   subscription_id text primary key,
   created_at bigint not null
 );
+-- Added later. Whether that was its end.
+alter table subscription_events add column if not exists ended boolean not null default false;
 
 create table if not exists rate_limits (
   bucket text not null,

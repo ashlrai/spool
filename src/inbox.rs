@@ -62,7 +62,7 @@ use crate::{
     report, show,
     spec::{Map, Mission, Pool, digest, read},
     still,
-    store::{Record, now, run_dir, save},
+    store::{Record, now, run_dir, save, wait},
     teammates, transport,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -634,11 +634,18 @@ enum Back {
 impl Book {
     fn load(state: &Path) -> Result<Self> {
         let path = state.join("inbox.json");
-        Ok(if path.try_exists()? {
+        let mut book: Self = if path.try_exists()? {
             read(&path)?
         } else {
             Self::default()
-        })
+        };
+        // A crash can come after its job has the answer and before it is in here.
+        for question in book.questions.values_mut() {
+            if question.answer.is_none() {
+                question.answer = question.noted(state);
+            }
+        }
+        Ok(book)
     }
 
     fn edit<T>(state: &Path, change: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
@@ -674,6 +681,28 @@ impl Book {
             Some((State::Doing, says, at)) if now() < at + PATIENCE => Some((says, *at)),
             _ => None,
         }
+    }
+
+    /// Whether this question has just this answer already. One that has another is settled.
+    fn settled(&self, id: &str, text: Option<&str>) -> Result<bool> {
+        let answer = self.questions.get(id).and_then(|q| q.answer.as_ref());
+        let same = match answer {
+            Some((_, given)) => text == Some(given),
+            None if self.gone.contains_key(id) => text.is_none(),
+            None => return Ok(false),
+        };
+        ensure!(same, "this is settled already");
+        Ok(true)
+    }
+
+    /// The name of this answer, if it is the one that this got already.
+    fn given(&self, id: &str, said: &Said) -> Option<String> {
+        let Some(question) = self.questions.get(id) else {
+            let go = matches!(said, Said::Answer(name) if name == "go");
+            return (go && self.gone.contains_key(id)).then(|| "go".into());
+        };
+        let (sent, text) = question.means(said)?;
+        self.settled(id, Some(&text)).ok()?.then_some(sent)
     }
 
     /// Whether Spool answers this kind by itself.
@@ -839,6 +868,15 @@ pub(crate) fn answer(
     wanted.retain(|e| ids.contains(&e.id.as_str()) && !book.gone.contains_key(&e.id));
     // One of several can be settled another way meanwhile.
     if wanted.is_empty() {
+        // The same button a second time is no other answer.
+        let given = ids.iter().map(|id| book.given(id, said));
+        if let Some(sent) = given.collect::<Option<Vec<_>>>() {
+            let says = match book.runs.get(ids[0]) {
+                Some((State::Done, says, _)) if ids.len() == 1 => Some(says),
+                _ => None,
+            };
+            return Ok(json!({"version":1,"answered":ids,"sent":sent.first(),"says":says}));
+        }
         let known = |id: &&str| {
             book.gone.contains_key(*id)
                 || book.runs.contains_key(*id)
@@ -1082,6 +1120,17 @@ pub(crate) fn says(state: &Path, id: &str, what: &str) -> Result<()> {
     })
 }
 
+/// Somebody else can answer the same question at this moment. Whoever comes second waits
+/// here, and then sees that it has an answer.
+fn one_answer(state: &Path) -> Result<File> {
+    wait(&state.join("answers.lock"))
+}
+
+/// How a note begins that brings the answer to this.
+fn opening(ask: &str) -> String {
+    format!("{ASKED}{ask}\nThe operator answers: ")
+}
+
 /// Do what an answer says. Its command gets the words on stdin.
 fn act(state: &Path, path: &Path, entry: &Entry, run: &[String], text: Option<&str>) -> Result<()> {
     let question = entry.kind == QUESTION || entry.kind == DECISION;
@@ -1093,13 +1142,17 @@ fn act(state: &Path, path: &Path, entry: &Entry, run: &[String], text: Option<&s
             text.len()
         );
     }
+    let _one = question.then(|| one_answer(state)).transpose()?;
+    if question && Book::load(state)?.settled(&entry.id, text)? {
+        return Ok(());
+    }
     if !run.is_empty() {
         let asked = Book::load(state)?.questions.remove(&entry.id);
         let mate = asked.filter(|q| q.mate.is_some());
         let text = text.map(|text| match (&mate, question && entry.job.is_some()) {
             (Some(asked), _) => asked.told(text),
             // Every call starts without memory, so the answer brings the question.
-            (_, true) => format!("{ASKED}{}\nThe operator answers: {text}", entry.ask),
+            (_, true) => opening(&entry.ask) + text,
             _ => text.into(),
         });
         spool(path, run, text)?;
@@ -1142,6 +1195,18 @@ pub(crate) fn spool(path: &Path, run: &[String], text: Option<String>) -> Result
 /// again, so a factory goes on without anybody.
 pub(crate) fn by_itself(pool: &Pool, state: &Path, path: &Path) -> Result<()> {
     let book = Book::load(state)?;
+    let of = |job, answered| {
+        let mut all = book.questions.values();
+        all.any(|q| q.job.as_ref() == Some(job) && q.answer.is_some() == answered)
+    };
+    let waited = book.questions.values().filter(|q| q.waits);
+    let waited: BTreeSet<_> = waited.filter_map(|q| q.job.as_ref()).collect();
+    for job in waited
+        .into_iter()
+        .filter(|job| of(job, true) && !of(job, false))
+    {
+        let _ = queue::answered(state, job);
+    }
     if !book.all_in && book.always.is_empty() {
         return Ok(());
     }
@@ -1449,12 +1514,15 @@ pub(crate) fn answered(state: &Path, path: &Path, id: &str, text: &str) -> Resul
         "an answer can have {MAX_ANSWER} bytes, this one has {}",
         text.len()
     );
+    let _one = one_answer(state)?;
     let book = Book::load(state)?;
     let question = book
         .questions
         .get(id)
         .with_context(|| format!("there is no question {id}"))?;
-    ensure!(question.answer.is_none(), "this is settled already");
+    if book.settled(id, Some(text))? {
+        return Ok(());
+    }
     let yourself = Answer::yourself(&Field {
         label: "",
         then: "",
@@ -1466,7 +1534,7 @@ pub(crate) fn answered(state: &Path, path: &Path, id: &str, text: &str) -> Resul
     if person_only(question.text()).is_some() && !question.person && !yourself {
         bail!("only a person decides this");
     }
-    let note = format!("{ASKED}{}\nThe operator answers: {text}", question.text);
+    let note = opening(&question.text) + text;
     if let Some(job) = &question.job {
         let next = improve::origin(&improve::loops(state), job);
         let run = match next.filter(|_| !notes::heard(state, job)) {
@@ -1516,6 +1584,7 @@ pub(crate) fn pass_on(state: &Path, id: &str, passed: Passed) -> Result<()> {
 
 /// Undo of an answer: the person is asked, and the job hears that it no longer holds.
 pub(crate) fn reopen(state: &Path, path: &Path, id: &str) -> Result<()> {
+    let _one = one_answer(state)?;
     let book = Book::load(state)?;
     let question = book
         .questions
@@ -1709,6 +1778,46 @@ impl Question {
         &self.choices
     }
 
+    /// The label of an answer to this and what it says, also once it has one.
+    fn means(&self, said: &Said) -> Option<(String, String)> {
+        let name = match said {
+            Said::Words(text) => return Some((text.trim().into(), text.trim().into())),
+            Said::Answer(name) => name,
+        };
+        let mut read = self.clone();
+        if let Some(passed) = &self.passed {
+            (read.text, read.choices) = (passed.ask.clone(), passed.choices.clone());
+        }
+        let field = Field {
+            label: "",
+            then: "",
+            run: vec![],
+        };
+        let entry = Entry {
+            answers: read.answers(&field, Answer::yourself(&field)),
+            text: Some(field),
+            ..Entry::new(QUESTION, "", read.text, "")
+        };
+        let answer = entry.answer(name)?;
+        Some((answer.label.clone(), answer.says.clone()?))
+    }
+
+    /// The answer that its job has as a note, since it asked this and since the last Undo.
+    fn noted(&self, state: &Path) -> Option<(u64, String)> {
+        let notes = notes::said(state, self.job.as_deref()?, self.at);
+        let passed = self.passed.as_ref().map(|passed| &passed.ask);
+        let asks = [Some(&self.text), passed].into_iter().flatten();
+        // A note has the names as this project writes them.
+        let asks: Vec<_> = asks
+            .filter(|_| !notes.is_empty())
+            .map(|ask| crate::words::heard(&opening(ask), state))
+            .collect();
+        notes.into_iter().find_map(|note| {
+            let answer = asks.iter().find_map(|ask| note.text.strip_prefix(ask))?;
+            Some((note.at, answer.into()))
+        })
+    }
+
     /// The question in what an agent wrote, and the text before it. It starts in a
     /// line with the mark. A choice in each line with a dash can follow it.
     pub(crate) fn find<'t>(from: &str, text: &'t str) -> Option<(Self, &'t str)> {
@@ -1865,8 +1974,23 @@ pub(crate) fn away(state: &Path, inbox: &Value, reviewed: bool) -> Value {
         out["why"] = clean(entry, "why");
         // A phone leaves out the names of files, so it cannot say which one changed.
         let shows = |a: &&Value| entry["kind"] != "changed" || a["id"] != "open";
-        let answers = rows(entry, "answers");
-        out["answers"] = answers.iter().filter(shows).map(answer).collect();
+        let all = rows(entry, "answers");
+        let all: Vec<_> = all.iter().filter(shows).collect();
+        let mut answers: Vec<_> = all.iter().map(|a| answer(a)).collect();
+        // Several files are "a file" here, and nobody can choose between those from away.
+        let alike = |label: &Value, at: usize| {
+            let other = |(n, one): (usize, &Value)| {
+                n != at && one["label"] == *label && all[n]["label"] != all[at]["label"]
+            };
+            answers.iter().enumerate().any(other)
+        };
+        let alike: Vec<_> = (0..answers.len())
+            .filter(|&at| alike(&answers[at]["label"], at))
+            .collect();
+        for at in alike {
+            answers[at]["away"] = json!(false);
+        }
+        out["answers"] = json!(answers);
         if reviewed && entry["text"].is_object() {
             out["text"] = show::pick(&entry["text"], &["label", "then"]);
         }
@@ -1915,6 +2039,48 @@ fn yours(text: &str) -> String {
     text.replace("this Mac", "your Mac")
 }
 
+/// The folders at the top of a computer, also of another one than this.
+const ROOTS: &[&str] = &[
+    "Applications",
+    "Library",
+    "System",
+    "Users",
+    "Volumes",
+    "app",
+    "bin",
+    "build",
+    "builds",
+    "code",
+    "cygdrive",
+    "data",
+    "dev",
+    "etc",
+    "github",
+    "home",
+    "lib",
+    "media",
+    "mnt",
+    "nix",
+    "opt",
+    "private",
+    "proc",
+    "projects",
+    "repo",
+    "root",
+    "run",
+    "sbin",
+    "scratch",
+    "src",
+    "srv",
+    "sys",
+    "tmp",
+    "usr",
+    "var",
+    "work",
+    "workspace",
+    "workspaces",
+];
+
 /// What an agent wrote, without the names of files. A phone and a chat show none.
 pub(crate) fn unnamed(state: &Path, job: Option<&str>, text: &str) -> String {
     let path = |job| state.join("queue/jobs").join(job).join("mission.json");
@@ -1937,15 +2103,27 @@ pub(crate) fn unnamed(state: &Path, job: Option<&str>, text: &str) -> String {
         let plain = word.bytes().all(|b| b.is_ascii_lowercase());
         let known = |file: &String| !plain && (below(file, word) || below(word, file));
         let folder = |file: &String| {
-            let rest = file.strip_prefix(word);
+            let rest = file.strip_prefix(word.trim_start_matches('/'));
             rest.is_some_and(|rest| rest.starts_with('/'))
         };
+        // `/login` is a page of a website. Only what begins like a folder of a computer, here
+        // or elsewhere, is a file.
+        let root = word
+            .strip_prefix('/')
+            .map(|rest| rest.split('/').next().unwrap_or_default());
+        // `//nas/x` and `/c/x` are how Windows and its shells write one.
+        let root = root.is_some_and(|top| {
+            top.len() < 2 && word.len() > 2 || ROOTS.contains(&top) || {
+                !top.is_empty() && Path::new("/").join(top).exists()
+            }
+        });
         let (_, last) = word.rsplit_once('/').unwrap_or_default();
         let (_, kind) = last.rsplit_once('.').unwrap_or_default();
         files.iter().any(known)
             || word.contains('/')
                 && !word.contains("://")
-                && (word.len() > 1 && word.starts_with(['/', '~', '.'])
+                && (root
+                    || word.len() > 1 && word.starts_with(['~', '.'])
                     || word.get(1..3) == Some(":/")
                     || kind.contains(char::is_alphabetic)
                     || files.iter().any(folder))
@@ -2513,6 +2691,21 @@ mod tests {
             shown("https://example.test/app/src/parse.rs or lib/a?"),
             "a file or a file?"
         );
+        // An address on a website is none, but a script or a page that lies there is.
+        assert_eq!(
+            shown("Is it /login, /api/v2/users or /signin? See /Users/me/app and /app/page.tsx."),
+            "Is it /login, /api/v2/users or /signin? See a file and a file."
+        );
+        for path in [
+            r"\\?\C:\Users\me\app",
+            r"\\nas\clients\acme",
+            "//home/me/app",
+            "/c/Users/me/app",
+            "/scratch/me/app",
+            "/src",
+        ] {
+            assert_eq!(shown(path), "a file", "{path}");
+        }
         // Words stay as they are.
         for text in [
             "Should the code use Node.js 20.1 and/or 1.5/2?\n\n- (yes)  - \"no\"",
@@ -2537,6 +2730,41 @@ mod tests {
         assert_eq!(entry["ask"], "The check of “Fix readme.md” cannot run.");
         let why = "Nobody has begun. Your computer says what broke. Spool tried 3 times by itself.";
         assert_eq!(entry["why"], why);
+    }
+
+    #[test]
+    fn choices_that_name_files_are_left_to_the_computer() {
+        let choose = |labels: [&str; 3]| {
+            let answer = |(n, label): (usize, &&str)| Answer::new(&n.to_string(), label, &["a"]);
+            let answers: Vec<_> = labels.iter().enumerate().map(answer).collect();
+            let entry =
+                json!({"id":"question-a","kind":"question","ask":"Which one?","answers":answers});
+            let shown = away(Path::new("nowhere"), &json!({"entries":[entry]}), true);
+            let answers = shown["entries"][0]["answers"].as_array().unwrap().clone();
+            let row = |answer: Value| {
+                (
+                    answer["label"].as_str().unwrap().to_owned(),
+                    answer["away"] == true,
+                )
+            };
+            answers.into_iter().map(row).collect::<Vec<_>>()
+        };
+        let row = |label: &str, away| (label.to_owned(), away);
+        let pages = ["/login", "/signin", "Neither"];
+        assert_eq!(choose(pages), pages.map(|page| row(page, true)));
+        // Who reads "a file" twice cannot tell which is which.
+        assert_eq!(
+            choose(["src/a.rs", "src/b.rs", "Neither"]),
+            [
+                row("a file", false),
+                row("a file", false),
+                row("Neither", true)
+            ]
+        );
+        assert_eq!(
+            choose(["src/a.rs", "Both", "Neither"]),
+            [row("a file", true), row("Both", true), row("Neither", true)]
+        );
     }
 
     #[test]

@@ -289,17 +289,14 @@ impl Factory {
     }
 
     /// The jobs that a phone lists of all there are, worked out from their receipts: what
-    /// is open first, and of what is over those of this pool that ended last.
+    /// is open first, and of what is over those that ended last, also before an edit of the pool.
     fn listed(&self) -> Vec<Value> {
-        let pool = self.run(&["snapshot"])["pool_sha256"].take();
         let jobs = fs::read_dir(self.queue().join("jobs")).unwrap();
         let read = |path: PathBuf| fs::read(path.join("receipt.json")).unwrap();
         let jobs = jobs.map(|job| read(job.unwrap().path()));
         let jobs = jobs.map(|raw| serde_json::from_slice::<Value>(&raw).unwrap());
         let open = |job: &Value| job["status"] == "queued";
-        let mut jobs: Vec<_> = jobs
-            .filter(|job| open(job) || job["pool_sha256"] == pool)
-            .collect();
+        let mut jobs: Vec<_> = jobs.collect();
         jobs.sort_by_key(|job| {
             let number = |key: &str| job[key].as_u64().unwrap();
             let last = std::cmp::Reverse((number("updated_at"), number("priority")));
@@ -644,9 +641,7 @@ fn a_phone_lists_from_the_index_what_it_lists_from_every_job() {
     // An older Spool leaves no word of the others, also after a job ended.
     let older = || {
         let mut old = index();
-        for sums in old["pools"].as_object_mut().unwrap().values_mut() {
-            sums.as_object_mut().unwrap().remove("last");
-        }
+        old.as_object_mut().unwrap().remove("last").unwrap();
         fs::write(factory.counts(), old.to_string()).unwrap();
     };
     older();
@@ -666,11 +661,11 @@ fn a_phone_lists_from_the_index_what_it_lists_from_every_job() {
     assert_eq!(factory.measured_work().0["finished"], 2);
     same("after a shift", false);
 
-    // Each edit of the pool file makes another pool, and what is kept of each is no more
-    // than a few pages. Back at an earlier one, all is there again after one look.
+    // Each edit of the pool file makes another pool. What ended before stays, and what is kept
+    // of it is no more than a page.
     let pool = factory.root().join("fleet.json");
     let first = fs::read_to_string(&pool).unwrap();
-    for limit in 101..108 {
+    for limit in 101..104 {
         let edited = first.replace("\"limit\":100", &format!("\"limit\":{limit}"));
         assert_ne!(edited, first);
         fs::write(&pool, edited).unwrap();
@@ -678,18 +673,11 @@ fn a_phone_lists_from_the_index_what_it_lists_from_every_job() {
         factory.add(&id);
         factory.run(&["cancel", &id]);
         same(&id, false);
-        assert_eq!(factory.listed().len(), 1);
+        assert_eq!(factory.listed().len(), 60);
     }
-    let kept = || {
-        let index = index();
-        let pools = index["pools"].as_object().unwrap().values();
-        pools.filter(|sums| sums["last"].is_array()).count()
-    };
-    assert_eq!(kept(), 4);
+    assert_eq!(index()["last"].as_array().unwrap().len(), 60);
     fs::write(&pool, &first).unwrap();
-    same("back at the first pool", true);
-    same("back for longer", false);
-    assert_eq!(kept(), 4);
+    same("back at the first pool", false);
 }
 
 #[test]

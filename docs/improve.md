@@ -30,8 +30,8 @@ What failed, was refused or taken back goes into the next request with the reaso
 the same idea does not come back. A job that touches lines another landed job wrote in
 the last three days sees that job's title and reason. If it decides otherwise, it says
 why. Without that reason the change is not written. A repair needs none for the change that it repairs. When several fail for one reason, the [leader](lead.md#when-the-loop-fails-for-one-reason) hears of it. A part rests once no question finds anything new, and wakes up when
-its files change. If one of them is gone, not there yet or no UTF-8 text, that part waits
-and the others go on. `missing` in `spool improve status` names the file. A path the project
+its files change. If one of them is gone, not there yet, a symbolic link or no UTF-8 text, that
+part waits and the others go on. `missing` in `spool improve status` names the file. A path the project
 deleted is dropped from the area. If the listed tests are gone, or the area's command
 names another test, the loop uses the one that the command names, or the usual test
 beside the remaining source.
@@ -102,10 +102,10 @@ much, unless it is for an idea of yours. `spool improve status` says why it wait
 `too_large` in a plan says so before.
 
 To keep a large pool busy, set `"at_once": 8`, or `"at_once": "auto"` to follow free
-slots. Each of those jobs gets a worktree of its own, and areas that share a file
-never run together. Accepted changes then land one after another: each is put on
-what landed before it and checked again. A patch that no longer fits goes back
-for another try. Without `at_once` the loop keeps the pace above.
+slots. Areas that share a file never run together. What is accepted while the checks of a
+landing run lands together after it, with one more run of them. One that breaks a check is
+found and left out, and a patch that no longer fits goes back for another try. Without
+`at_once` the loop keeps the pace above.
 
 `--plan` shows the first requests and starts no agent. Changes land on the branch
 `spool/improve`. Your own checkout is never touched. Read them in the project
@@ -152,6 +152,12 @@ spool improve continue
 
 `continue` does not start the loop.
 
+You can move the project. Correct `repo` in `improve.json`, if it names another folder now,
+and start the loop again. If Git was cut off in the loop's own folder, such as with the
+power, the next start removes the locks that are left there and on its branch. A folder that
+Git cannot use any more is made again. What was in it stays beside it as `tree.broken-1`,
+until that happens once more.
+
 On macOS and Linux, a proof can copy [packages already installed by a check](checks.md#install-packages-once).
 Set the area's `test` to the check's install and test commands joined by `&&`,
 for example `["sh", "-c", "npm ci && npm test"]`. Both runs get their own copy
@@ -170,11 +176,27 @@ This does not skip or replace the landing checks.
 
 ## Propose tested npm repairs
 
+One line lets Spool repair vulnerable packages in every project of the repository, in
+npm, Go, Cargo, Python and Bundler projects alike:
+
+```json
+"repair_prs": "main"
+```
+
+Spool finds the projects by their committed lockfiles and opens one pull request against
+`main` for each repair that passes the tests of its project. It leaves out folders named
+`node_modules`, `vendor`, `fixtures` and `testdata`. A project that cannot be tested is
+listed as `skipped` with the reason. Nothing is merged by itself.
+
+To choose the projects, or to have the repairs only as local branches, use the keys below.
+An ecosystem with a key of its own keeps to it.
+
 For an npm project, name the area allowed to change both its
 `package.json` and its `package-lock.json`. The project may be in a folder, such as
 `desktop/package.json` and `desktop/package-lock.json`. With more than one in the
 area, each gets its own repairs. If the project has workspaces, add the
-`package.json` of each one that a repair may change:
+`package.json` of each one that a repair may change. For a project of pnpm, name
+`pnpm-lock.yaml` instead, and `pnpm-workspace.yaml` too if it has a `catalog`:
 
 ```json
 "npm_repairs": "dependencies"
@@ -182,23 +204,25 @@ area, each gets its own repairs. If the project has workspaces, add the
 
 Run `spool improve repairs improve.json` to use
 [`spool news repair --all`](news.md#test-npm-repairs). The command does nothing
-without `npm_repairs`. Run it only if you trust the project's `npm test` script.
+without `npm_repairs` or one of the other keys here. Run it only if you trust the project's `npm test` script.
 It creates one local `spool/npm-repairs/…` branch per tested vulnerable version.
-Most of them change only `package-lock.json`.
+Most of them change only the lockfile.
 Every branch starts from the same tested commit and contains only its own
 repair. A repeat does not overwrite an existing proposal. Versions without a
 tested repair still appear in the report, including mitigation when available.
 
-When any ecosystem's `*_repairs` key is set, `spool improve run improve.json`
-also runs a repair pass. It checks immediately and then at
-`--interval-seconds` (15 seconds by default) while the loop is running. Use
+When `repair_prs` or any ecosystem's `*_repairs` key is set, `spool improve run improve.json`
+also runs a repair pass. It checks immediately and then again and again while the
+loop is running. Between two passes the loop does its own work: for five times as
+long as the pass took, and never less than `--interval-seconds` (15 seconds by default). Use
 `--for-seconds` to keep checking for new advisories; without it, the command
 makes one pass. A paused loop or a plan does not start repairs.
 
-Budget at least the poll interval plus the time a full repair pass takes.
-The loop warns if their sum reaches an hour. The interval is not a deadline:
-repairs run in sequence, and a slow pass or other loop work can delay the
-next check. A stopped loop picks up nothing until it runs again.
+A pass that takes over eight minutes gets a shorter pause, so that a new advisory
+still has its repair within the hour. From 30 minutes on that is no longer possible,
+and the loop says so. The pause is not a deadline: repairs run in sequence, and
+other loop work can delay the next check. A stopped loop picks up nothing until
+it runs again.
 
 The standalone repair command does not need workers or run the improvement
 loop. Both commands only create local branches by default, even when the
@@ -217,8 +241,9 @@ result, and the static import evidence.
 Package import evidence does not prove that the vulnerable code runs.
 Each affected pin has a stable branch on GitHub, so testing against a
 newer commit does not reopen or replace its pull request. If a merge leaves an open
-one in conflict, the next look puts the newly tested repair on its branch, unless
-somebody else has worked on it.
+one in conflict, the next look puts the newly tested repair on its branch. If the
+vulnerable version is gone from the target branch, the next look closes the open one with
+a comment. Spool leaves both alone once somebody else has worked on the branch.
 This command never queues or merges repair pull requests, even with `ship`.
 The patches were tested separately, not together.
 
@@ -236,8 +261,8 @@ requests. Cargo PRs record the passing `cargo test --locked` result and its
 static import evidence.
 
 For a Python project, use `"pypi_repairs": "dependencies"` with an
-area that allows both `pyproject.toml` and `uv.lock`, both `Pipfile` and
-`Pipfile.lock`, or `requirements.txt`. Add
+area that allows both `pyproject.toml` and `uv.lock` or `poetry.lock`, both `Pipfile`
+and `Pipfile.lock`, or `requirements.txt`. Add
 `"pypi_repair_prs": "main"` to open PRs. They record the passing test run
 and the static import evidence, including whether the module name is a guess.
 
@@ -380,6 +405,15 @@ on this computer is left to GitHub.
    out and the job is cancelled. What was on `main` before the job goes out like this only
    if nobody has begun it for an hour.
 
+10. What somebody takes out of `main` by force does not come back. Spool keeps where that
+   branch was. If it was rewritten, and Spool's branch still has a commit of somebody else
+   that is no longer there, nothing goes out, also no request that is open. Your
+   [inbox](inbox.md) names what it is. `spool improve anew` or its button begins Spool's
+   branch anew from what is there now, with its own changes that are not there yet. What
+   it had before stays here under `refs/spool/before/`. If your own folder still has the
+   commit, bring that up to date first, because the loop begins with what is there. If you
+   put the commits back instead, it goes on by itself. A squash or a rebase merge on GitHub rewrites nothing.
+
 Nobody is asked for approval. What stays is proof: the change's own test and the
 project's checks. A second opinion follows. To step in, push to the branch of the pull
 request or run `spool queue stop`. If you close the pull request, the next accepted
@@ -392,6 +426,12 @@ It uses `git` and [`gh`](https://cli.github.com) as you, or as the
 owner. If it is not clear which one that is, it does nothing on GitHub and
 `spool improve status` says why. Spool gives the workers no sign-in for GitHub, but one
 that uses its own tools [can read what you can](providers.md#let-an-agent-use-its-own-tools).
+
+If nothing can go out, changes go on landing here, and Spool tries again every five
+minutes. The [inbox](inbox.md) says since when that is so. `spool improve status` has the
+first line that `git` or `gh` said about it, without keys. After a call that gets no
+answer at all, for example because a VPN is down, nothing here asks GitHub for five
+minutes.
 
 ## Run the Spool that this loop improves
 

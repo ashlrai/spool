@@ -47,6 +47,8 @@ mode = (root/key).read_text(encoding='utf-8') if (root/key).exists() else 'norma
 if mode == 'stop':
     print('{"version":1,"status":"quota_paused"}')
     sys.exit(75)
+if mode == 'broke':
+    sys.exit(1)
 if mode == 'lost':
     print('{"version":1,"status":"uncertain","stage":"transport"}')
     sys.exit(70)
@@ -486,6 +488,65 @@ fn a_leader_that_looked_up_all_it_may_does_not_ask_for_a_larger_budget() {
         fewer < looked && said.contains("larger --budget"),
         "{fewer}: {said}"
     );
+}
+
+#[test]
+fn what_nobody_can_read_beside_an_answer_does_not_take_it_away() {
+    let pause = json!({"do":"pause","why":"The tests on main are red."});
+    let with = |key: &str, value: Value| {
+        let mut step = pause.clone();
+        step[key] = value;
+        step
+    };
+    for odd in [
+        with("expect", Value::Null),
+        with("why", Value::Null),
+        with("why", json!("a".repeat(601))),
+        with("id", json!(1)),
+        json!({"do":"pause"}),
+        json!("pause"),
+        Value::Null,
+    ] {
+        let f = roomy();
+        f.write("steps", &json!([odd, pause]).to_string());
+        f.write("came", &json!([odd]).to_string());
+        let result = f.cli(&acting("turn"), TURN, 0);
+        assert_eq!(result["units"], 1, "{odd}");
+        assert!(result["answer"].is_string(), "{odd}");
+        let steps = result["steps"].as_array().unwrap();
+        assert_eq!(steps.len(), 2, "{odd}");
+        assert_eq!(steps[0]["state"], "failed");
+        assert_eq!(steps[0]["failed"], "Spool could not read this step");
+        // The other one can depend on it, so that waits for a person.
+        assert_eq!(steps[1]["state"], "offered");
+        assert!(!paused(&f));
+        f.cli(&["lead", "--id", "turn", "--do", "1"], "", 2);
+        f.cli(&["lead", "--id", "turn", "--do", "2"], "", 0);
+        assert!(paused(&f));
+    }
+    // Null in place of a list is a list of nothing.
+    let f = roomy();
+    f.write("steps", "null");
+    f.write("came", "null");
+    let result = f.cli(&acting("turn"), TURN, 0);
+    assert!(result["answer"].is_string() && result.get("steps").is_none());
+    for (raw, code) in [
+        (
+            r#"{"answer":"A","action":"none","ask":null,"pass":null}"#,
+            0,
+        ),
+        (r#"{"answer":"A","action":"none","pass":[{"to":"q"}]}"#, 0),
+        (
+            r#"{"answer":"A","action":"none","do":[{"do":"on","do":"off","why":"x"}]}"#,
+            0,
+        ),
+        (r#"{"answer":"A","action":"none","do":[],"do":[]}"#, 1),
+        (r#"{"answer":"A","action":"none","do":"pause"}"#, 1),
+        (r#"{"answer":null,"action":"none"}"#, 1),
+    ] {
+        f.write("answer.json", raw);
+        f.cli(&["check-lead"], "", code);
+    }
 }
 
 #[test]
@@ -1439,6 +1500,26 @@ fn a_turn_whose_first_call_was_refused_stays_in_the_history() {
     assert_eq!(history["unreadable"], 0, "{history}");
     assert_eq!(history["turns"][0]["status"], "verified");
     assert_eq!(history["turns"][0]["units"], 2);
+}
+
+#[test]
+fn a_turn_whose_call_broke_off_does_not_wait_for_a_plan_that_is_used_up() {
+    let f = Fixture::new();
+    f.write("primary", "broke");
+    f.write("remaining", "0");
+    let held = f.cli(LEAD, TURN, 1);
+    assert_eq!(held["status"], "held");
+    assert_eq!(f.cli(RESUME, "", 1)["units"], 1);
+    let path = ".spool/runs/turn/record.json";
+    let mut record = f.read(path);
+    for event in record["events"].as_array_mut().unwrap() {
+        event["at"] = json!(event["at"].as_u64().unwrap() - 600);
+    }
+    f.write(path, &record.to_string());
+    f.write("primary", "normal");
+    let result = f.cli(RESUME, "", 0);
+    assert_eq!(result["writer"], "primary");
+    assert_eq!(result["units"], 2);
 }
 
 #[test]

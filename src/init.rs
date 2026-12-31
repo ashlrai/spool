@@ -688,6 +688,7 @@ pub(crate) fn add_console(path: &Path, state: &Path, mut pool: Pool, model: &str
         all_in,
     )?;
     pool.validate()?;
+    let _one = crate::agents::one_edit(state)?;
     let mut original: Value = crate::spec::read(path)?;
     let configured = pool.file()?;
     for (part, id) in [

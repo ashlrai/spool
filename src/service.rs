@@ -1054,7 +1054,7 @@ impl<'a> Keeper<'a> {
         if let Some(turns) = self.turns.take() {
             turns.end();
         }
-        self.turns = lease.map(|lease| Turns::begin(self.state, lease, wanted));
+        self.turns = lease.map(|lease| Turns::begin(self.state, self.pool, lease, wanted));
     }
     fn log(&self, row: Value) {
         log(self.state, row);

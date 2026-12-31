@@ -97,8 +97,8 @@ test('the native public count handler limits methods, upstream, output and cache
   assert.deepEqual(await r.json(),project(publicReceipt,{now:now()}))
   assert.equal(calls,1)
   for(const resp of [
-    ()=>new Response('x'.repeat(256*1024+1),{headers:{'content-type':'application/json'}}),
-    ()=>new Response('{}',{headers:{'content-type':'application/json','content-length':'262145'}}),
+    ()=>new Response(JSON.stringify({...publicReceipt,extra:'x'.repeat(2*1024*1024)}),{headers:{'content-type':'application/json'}}),
+    ()=>new Response(JSON.stringify(publicReceipt),{headers:{'content-type':'application/json','content-length':'2097153'}}),
     ()=>new Response('invalid',{headers:{'content-type':'application/json'}}),
     ()=>new Response(JSON.stringify({...publicReceipt,repository:'other/repo'}),{headers:{'content-type':'application/json'}}),
     ()=>Response.redirect('https://example.invalid/'),
@@ -112,6 +112,54 @@ test('the native public count handler limits methods, upstream, output and cache
   assert.equal(project({...publicReceipt,read_at:'2026-01-01T00:00:59Z'},{now:now(),floor:publicReceipt}),null)
   assert.equal(project(publicReceipt,{now:now(),floor:publicReceipt}),null)
   await assert.rejects(readCount(()=>new Promise(()=>{}),base,{signal:AbortSignal.abort()}))
+})
+
+/** The public count as adapters/public_numbers.py writes it: something lands in every quarter-hour, and a day of
+ * more than a month ago is one row. `repairs` stands for all else that grows there and is not passed on. */
+function years(days) {
+  const quarter=900,day=86400,first=start,end=first+days*day+6*3600,month=(Math.floor(end/day)-30)*day
+  const rows=[]
+  for(let at=first;at<=end;at+=quarter){
+    if(at<month&&rows.length&&Math.floor(rows.at(-1)[0]/day)===Math.floor(at/day)){rows.at(-1)[1]+=3;rows.at(-1)[2]+=2}
+    else rows.push([at,3,2])
+  }
+  const landed=at=>Math.floor((at-first)/quarter)+1, iso=at=>stamp(at).replace('.000Z','Z')
+  const [step,width]=[['hour',3600],['day',day],['week',7*day]].find(([,width])=>days*day<=200*width)??['week',7*day]
+  const ends=[]
+  for(let at=first;at<end;at+=width)ends.push(at)
+  return {version:1,repository:'ashlrai/spool',branch:'main',commit:'a'.repeat(40),started_at:iso(first),read_at:iso(end),
+    changes:landed(end)*3,verified:landed(end)*2,history:{step,rows:[...ends,end].map(at=>[iso(at),landed(at)*3,landed(at)*2,null])},
+    pace:{bucket_seconds:quarter,rows},
+    repairs:Array.from({length:days*2},(_,number)=>({number,created_at:iso(first),closed_at:iso(end)}))}
+}
+
+test('the live count goes on for ten years, and past the day when quarter-hours become one row', async () => {
+  const {handler} = await import('./api/latest-numbers.mjs')
+  const {project,readCount} = await import('./latest-numbers.mjs')
+  let floor=null
+  // The page was built in the first of these, and each later count follows the one before it.
+  for(const days of [20,20.5,50,51,365,3650]){
+    const report=years(days),now=Date.parse(report.read_at)
+    const answer=await handler(async()=>new Response(JSON.stringify(report,null,1),{headers:{'content-type':'text/plain'}}),()=>now)(new Request('https://spoolsf.com/api/latest-numbers'))
+    assert.equal(answer.status,200,`after ${days} days`)
+    const seen=project(await readCount(async()=>answer,'/'),{floor,now})
+    assert.equal(seen?.changes,report.changes,`after ${days} days`)
+    assert.ok(paceModel(seen))
+    floor=seen
+  }
+})
+
+test('a day that has become one row must have what was counted there before', async () => {
+  const {project} = await import('./latest-numbers.mjs')
+  const now=Infinity,floor=project(years(20.5),{now}),later=years(51)
+  assert.ok(project(later,{floor,now}))
+  // The 20th day was not over then, so more can have landed on it since.
+  for(const [day,change,fits] of [[5,1,false],[5,-1,false],[20,1,true],[20,-80,false]]){
+    const other=structuredClone(later)
+    other.pace.rows[day][1]+=change;other.pace.rows.at(-1)[1]-=change
+    assert.equal(project(other,{now})?.changes,later.changes)
+    assert.equal(Boolean(project(other,{floor,now})),fits,`${change} on day ${day}`)
+  }
 })
 
 test('diagnostic pages never start public count refresh, with or without a receipt', async () => {
