@@ -447,8 +447,15 @@ impl Look<'_> {
                 .and_then(|dir| dir.strip_prefix("~/"));
             let inside = below.and_then(|dir| path.strip_prefix(self.home.join(dir)).ok());
             if let Some(project) = inside.and_then(|rest| rest.components().next()) {
+                let project = project.as_os_str().to_string_lossy();
+                // One of them adds a code, so that two projects can have the same name.
+                let bare = project.rsplit_once('-').filter(|(name, code)| {
+                    row["code"].as_u64() == Some(code.len() as u64)
+                        && code.bytes().all(|b| b.is_ascii_hexdigit())
+                        && !name.is_empty()
+                });
                 return Place {
-                    folder: words(&project.as_os_str().to_string_lossy()),
+                    folder: words(bare.map_or(&project, |(name, _)| name)),
                     workbench: row["name"].as_str().map(str::to_owned),
                 };
             }
