@@ -54,7 +54,7 @@ def seen(body):
     last = base = ""
     for place, char in enumerate(body):
         if char in LOOKS:
-            joined = (sign(last) or last in "0123456789#*"
+            joined = (sign(last) or last and last in "0123456789#*"
                       and body[place + 1:place + 2] == "\u20e3")
         elif char == JOINER:
             joined = sign(base) and sign(body[place + 1:place + 2])

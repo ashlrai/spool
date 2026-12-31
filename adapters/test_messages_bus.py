@@ -107,7 +107,8 @@ class PacketTests(unittest.TestCase):
             with self.subTest(text), patch.object(bus.subprocess, "run", return_value=output):
                 self.assertEqual(bus.packet(self.args, "preview")["text"], text)
         # Behind a letter, or one after the other, they could hide a text.
-        for text, sign in [("a\ufe0fb", "U+FE0F"), ("1\ufe0f now", "U+FE0F"), ("a\u200db", "U+200D"),
+        for text, sign in [("\ufe0f\u20e3", "U+FE0F"), ("\ufe0e\u20e3", "U+FE0E"),
+                           ("a\ufe0fb", "U+FE0F"), ("1\ufe0f now", "U+FE0F"), ("a\u200db", "U+200D"),
                            ("\u2764\ufe0f\ufe0f", "U+FE0F"), ("\u2764\ufe0f\u200d now", "U+200D"),
                            ("\u2764\u200d\u200d\u2764", "U+200D"), ("now\u200b", "U+200B ZERO WIDTH SPACE")]:
             output = SimpleNamespace(returncode=0, stdout=json.dumps(dict(self.row, text=text)).encode())
