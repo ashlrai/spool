@@ -127,5 +127,5 @@ export function LeaderOrb({state,open}:{state:LayoutState;open:()=>void}){
       const {left,top}=e.currentTarget.getBoundingClientRect()
       state.change({orbSpot:bound(left+x,top+y,e.currentTarget)})
     }}
-    onClick={e=>{if(!dragged.current||e.detail===0)open();dragged.current=false}}><LeaderAvatar profile={profile} size={28}/></button>
+    onClick={e=>{if(!dragged.current||e.detail===0)open();dragged.current=false}}><LeaderAvatar profile={profile} size={state.layout.orbSize-20}/></button>
 }
