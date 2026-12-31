@@ -194,6 +194,22 @@ class PacketTests(unittest.TestCase):
                 with self.assertRaisesRegex(bus.Hold, "invalid_packet"):
                     bus.packet(self.args, "preview")
 
+    def test_ascii_body_skips_the_hidden_marker_search(self):
+        class Counted(str):
+            searches = []
+
+            def __contains__(self, mark):
+                self.searches.append(mark)
+                return super().__contains__(mark)
+
+        text = Counted("a" * 4096)
+        row = dict(self.row, text=text)
+        output = SimpleNamespace(returncode=0, stdout=json.dumps(row).encode())
+        with patch.object(bus.subprocess, "run", return_value=output):
+            with patch.object(bus.json, "loads", return_value=row):
+                self.assertEqual(bus.packet(self.args, "preview")["text"], text)
+        self.assertEqual(Counted.searches, [])
+
     def test_ascii_body_skips_unicode_category_lookup(self):
         text = "a" * 4096
         data = json.dumps(dict(self.row, text=text)).encode()

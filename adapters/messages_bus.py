@@ -146,7 +146,7 @@ def packet(args, action, reviewed=None):
         except UnicodeEncodeError:
             raise Hold("invalid_packet") from None
     check(not body.isspace())
-    text = seen(body)
+    text = body if ascii_body else seen(body)
     hidden = re.search(HIDDEN, text)
     if hidden:
         refuse(hidden[0])
