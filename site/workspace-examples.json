@@ -1,10 +1,10 @@
 [
-  {"name": "Orca", "file": "orca.svg", "how": "Parallel agent worktrees with chat and terminal views.", "page": "docs/apps-many-agents.md#orca"},
-  {"name": "Jean", "file": "jean.png", "how": "Run agents in separate worktrees and review their changes.", "page": "docs/apps-many-agents.md#jean"},
-  {"name": "Vibe Kanban", "file": "vibe-kanban.png", "how": "Organize tasks on a board and open a workspace for each task.", "page": "docs/apps-many-agents.md#vibe-kanban"},
-  {"name": "Parallel Code", "file": "parallel-code.svg", "how": "Run command-line agents side by side in separate worktrees.", "page": "docs/apps-many-agents.md#parallel-code"},
-  {"name": "Komla", "file": "komla.svg", "how": "Manage separate worktrees locally or over SSH.", "page": "docs/apps-many-agents.md#komla"},
-  {"name": "Splay", "file": "splay.svg", "how": "Organize parallel worktrees on Linux.", "page": "docs/apps-many-agents.md#splay"},
-  {"name": "Ordewell", "file": "ordewell.png", "how": "Plan work for agents and review the resulting changes.", "page": "docs/apps-many-agents.md#ordewell"},
-  {"name": "Agent Deck", "file": "agent-deck.svg", "how": "Monitor multiple agent sessions from a terminal.", "page": "docs/apps-many-agents.md#agent-deck"}
+  {"name": "Orca", "file": "orca.svg", "how": "Hand off a reviewed commit. Orca keeps its sessions and approvals.", "page": "docs/apps-many-agents.md#orca"},
+  {"name": "Jean", "file": "jean.png", "how": "Review changes in separate worktrees.", "page": "docs/apps-many-agents.md#jean"},
+  {"name": "Vibe Kanban", "file": "vibe-kanban.png", "how": "One workspace per task on a board.", "page": "docs/apps-many-agents.md#vibe-kanban"},
+  {"name": "Parallel Code", "file": "parallel-code.svg", "how": "Run agents in parallel worktrees.", "page": "docs/apps-many-agents.md#parallel-code"},
+  {"name": "Komla", "file": "komla.svg", "how": "Use worktrees locally or over SSH.", "page": "docs/apps-many-agents.md#komla"},
+  {"name": "Splay", "file": "splay.svg", "how": "Manage worktrees on Linux.", "page": "docs/apps-many-agents.md#splay"},
+  {"name": "Ordewell", "file": "ordewell.png", "how": "Plan tasks and review changes.", "page": "docs/apps-many-agents.md#ordewell"},
+  {"name": "Agent Deck", "file": "agent-deck.svg", "how": "Track sessions in a terminal.", "page": "docs/apps-many-agents.md#agent-deck"}
 ]

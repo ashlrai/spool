@@ -42,9 +42,8 @@ impl QueueMeters {
         ledger: &mut Ledger,
         keys: &BTreeSet<&String>,
     ) -> Result<()> {
-        let mut sources = self.due(pool, ledger, keys)?;
-        let resting = self.resting(pool, ledger, keys);
-        sources.retain(|(name, _)| readers.iter().all(|(other, _)| other != name));
+        // Nobody looks while no job waits, so one can have ended hours ago. What it read
+        // then is too old by now, and its source has to be free to be read again.
         let mut ended = Map::new();
         for i in (0..readers.len()).rev() {
             if readers[i].1.is_finished() {
@@ -52,6 +51,10 @@ impl QueueMeters {
                 ended.insert(name.clone(), join(reader)?);
             }
         }
+        self.read(pool, state, ledger, vec![], ended)?;
+        let mut sources = self.due(pool, ledger, keys)?;
+        let resting = self.resting(pool, ledger, keys);
+        sources.retain(|(name, _)| readers.iter().all(|(other, _)| other != name));
         let at = now();
         let (missing, others): (Sources, Sources) = sources.into_iter().partition(|(name, c)| {
             let first = !self.polled.contains_key(*name);
@@ -78,7 +81,7 @@ impl QueueMeters {
             self.begin(name, c);
             readers.push((name, scope.spawn(move || poll(pool, state, name, c, false))));
         }
-        self.read(pool, state, ledger, missing, ended)
+        self.read(pool, state, ledger, missing, Map::new())
     }
 
     /// Sources of accounts that rest until a limit starts over. It can do so early, and
@@ -264,6 +267,61 @@ mod tests {
         ledger.usage.observe(&pool, "week", 9000, later, at, at)?;
         assert!(ledger.usage.doubted("week"));
         assert!(!read(&ledger, Some(50)) && read(&ledger, Some(70)));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_reading_that_ended_long_ago_is_renewed_before_the_next_job_is_given_out() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let state = dir.path();
+        let script = format!(
+            r#"echo poll >> "$0"
+            echo '{{"version":1,"observed_at":'$(date +%s)',"windows":{{"week":
+            {{"remaining_bps":9000,"reset_at":{}}}}}}}'"#,
+            now() + 86_400
+        );
+        let pool: Pool = serde_json::from_value(json!({
+            "version": 1, "default": "run",
+            "windows": {"week": {"kind": "observed", "limit": 100, "max_age_seconds": 300}},
+            "groups": {"plan": {"slots": 1, "billing": "subscription", "windows": ["week"]}},
+            "resources": {
+                "a": {"group": "plan", "units": 1, "command": ["a"], "context_bytes": 1},
+            },
+            "collectors": {"page": {
+                "command": ["sh", "-c", script, state.join("polls")], "windows": ["week"],
+            }},
+            "actions": {"run": {"writer": "a"}},
+        }))?;
+        pool.validate()?;
+        let key = "a".to_owned();
+        let keys = BTreeSet::from([&key]);
+        // It began beside the last job, an hour ago, and no job has waited since.
+        let (at, then) = (now(), now() - 3600);
+        change(state, |ledger| {
+            ledger
+                .usage
+                .observe(&pool, "week", 9000, at + 86_400, then, then)
+        })?;
+        let mut ledger = Ledger::load(state)?;
+        assert!(ledger.usage.remaining(&pool, "week", at).is_err());
+        let mut meters = QueueMeters::default();
+        let last = Instant::now().checked_sub(Duration::from_secs(3600));
+        (meters.polled).extend(last.map(|last| ("page".to_owned(), last)));
+        thread::scope(|scope| -> Result<()> {
+            let (page, _) = pool.collectors.first_key_value().context("no source")?;
+            let mut readers = vec![(page, scope.spawn(move || Ok(Ok(then))))];
+            while !readers[0].1.is_finished() {
+                thread::yield_now();
+            }
+            meters.refresh_beside(scope, &mut readers, (&pool, state), &mut ledger, &keys)?;
+            assert_eq!(ledger.usage.remaining(&pool, "week", now())?, 90);
+            // It was read just now, so the next job waits for nothing.
+            meters.refresh_beside(scope, &mut readers, (&pool, state), &mut ledger, &keys)?;
+            assert!(readers.is_empty());
+            Ok(())
+        })?;
+        assert_eq!(fs::read_to_string(state.join("polls"))?, "poll\n");
         Ok(())
     }
 }
