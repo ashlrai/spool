@@ -73,6 +73,8 @@ pub struct Look {
     pub pool: Value,
     // Keep the workspace identity here. It never goes into the scene.
     source: String,
+    /// Whether what is shown comes from a report on it.
+    read: bool,
     status: Option<companion::Status>,
 }
 impl Default for Look {
@@ -88,6 +90,7 @@ impl Default for Look {
             threads: vec![],
             pool: Value::Null,
             source: String::new(),
+            read: false,
             status: None,
         }
     }
@@ -383,7 +386,7 @@ impl Bridge {
             look.alone = true;
             if selected.is_err() {
                 look.view = only(LOST);
-                look.status = None;
+                (look.status, look.read) = (None, false);
             }
         }
         look
@@ -393,6 +396,7 @@ impl Bridge {
     pub(super) fn tell(&self, report: &Result<Value>, live: bool, ws: &crate::session::Workspace) {
         let mut look = self.look.lock().unwrap();
         look.status = None;
+        look.read = report.is_ok() || live && look.read;
         match report {
             Ok(report) => {
                 look.view = view(report, ws.access.trusted, self.waits(ws));
@@ -423,7 +427,7 @@ impl Bridge {
     /// No factory can be opened before a person has done something.
     pub(super) fn stuck(&self, why: &str) {
         let mut look = self.look.lock().unwrap();
-        look.status = None;
+        (look.status, look.read) = (None, false);
         look.view = View {
             waits: true,
             ..only(why)
