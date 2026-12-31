@@ -274,9 +274,17 @@ fn asked(names: &str) -> Result<bool> {
     Ok(["y", "yes"].contains(&answer.trim().to_ascii_lowercase().as_str()))
 }
 
+/// Held while something is written into the pool, so that two who do that at once do not
+/// write over each other.
+pub(crate) fn one_edit(state: &Path) -> Result<std::fs::File> {
+    std::fs::create_dir_all(state)?;
+    crate::store::wait(&state.join("pool.lock"))
+}
+
 /// Connect agents to a pool that is already there.
 pub fn add(
     path: &Path,
+    state: &Path,
     ids: &[String],
     project: &Path,
     track: &[String],
@@ -297,12 +305,21 @@ pub fn add(
     };
     let free = may_work(&ready()?.0, &agents, may_cost_money)?;
     // The person can take a while to answer, and the pool can be another one by then.
-    let text = fs::read_to_string(path)?;
-    let (mut pool, [python, script]) = ready()?;
-    let told = connect(&mut pool, [&python, &script], project, &agents, free)?;
-    // All that was there stays as a person wrote it. The fingerprint leaves some of it
-    // out, so the pool in memory cannot give it back.
-    let text = crate::spec::written::add(&text, &pool.file()?)?;
+    let _one = one_edit(state)?;
+    let read =
+        || fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()));
+    let (told, text) = loop {
+        let before = read()?;
+        let (mut pool, [python, script]) = ready()?;
+        let told = connect(&mut pool, [&python, &script], project, &agents, free)?;
+        // All that was there stays as a person wrote it. The fingerprint leaves some of it
+        // out, so the pool in memory cannot give it back.
+        let text = crate::spec::written::add(&before, &pool.file()?)?;
+        // An editor holds no lock. Whatever it saved meanwhile stays.
+        if read()? == before {
+            break (told, text);
+        }
+    };
     crate::store::write(path, text.as_bytes())?;
     Ok(json!({
         "connected": ids,

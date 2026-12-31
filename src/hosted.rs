@@ -2,6 +2,7 @@
 //! `adapters/hosted.py` into the pool, with a group of its own, and asks nobody. It starts
 //! nothing before a person names it in `cloud` of an improvement. See docs/hosted.md.
 use crate::{
+    agents::one_edit,
     integrations::adapter,
     kit,
     quota::estimates,
@@ -243,6 +244,7 @@ pub fn add(
         "Codex is not installed: there is no codex on your PATH. It starts these sessions, so \
          install it and sign in with `codex login` first"
     );
+    let _one = one_edit(state)?;
     let text = fs::read_to_string(path)?;
     let pool: Pool = parse(path, text.as_bytes())?;
     let folder = path.parent().context("missing folder")?;
@@ -358,6 +360,7 @@ fn told(
 
 /// Take one out of the pool again, with the group that only it has.
 pub fn remove(path: &Path, state: &Path, id: &str) -> Result<Value> {
+    let _one = one_edit(state)?;
     let text = fs::read_to_string(path)?;
     let pool: Pool = parse(path, text.as_bytes())?;
     let worker = pool.resources.get(id);

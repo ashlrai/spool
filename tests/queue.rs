@@ -62,6 +62,8 @@ if lost_backup:
     sys.exit(70)
 if name in ("s", "t") and job.startswith("quota") and not (root / (job + ".paused")).exists():
     (root / (job + ".paused")).touch()
+    if job == "quota-worked":
+        print('{"used":[{"input":10,"output":5}]}', file=sys.stderr, flush=True)
     print('{"version":1,"status":"quota_paused"}')
     sys.exit(75)
 if job == "lost" and not (root / "found").exists():
@@ -1305,6 +1307,101 @@ fn what_leaves_no_room_for_a_landing_is_named() {
     assert_eq!(done["landed"][0]["id"], "empty", "{done}");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_person_can_have_the_branch_while_jobs_land_and_after_that_was_cut_off() {
+    let p = Project::new();
+    let root = p.0.root();
+    let (hold, begun) = (root.join("hold"), root.join("begun"));
+    let slow = format!(
+        "import os, time\nfrom sums import top\nopen({begun:?}, 'w').close()\n\
+         while os.path.exists({hold:?}): time.sleep(0.02)\nassert top([1, 2]) == 2\n"
+    );
+    p.write("test_top.py", &slow);
+    p.commit("Wait for somebody");
+    p.four();
+    p.0.json(&["work"]);
+    fs::write(&hold, "").unwrap();
+    let land = || {
+        _ = fs::remove_file(&begun);
+        let mut land = Command::new(env!("CARGO_BIN_EXE_spool"));
+        let land = land.current_dir(root).env("TMPDIR", root);
+        let land = land.env("XDG_CACHE_HOME", root.join("cache"));
+        let land = land.args(["--pool", "fleet.json", "queue", "land", "empty"]);
+        let land = land.stdout(Stdio::piped()).stderr(Stdio::null());
+        let land = land.spawn().unwrap();
+        p.0.wait("begun");
+        land
+    };
+    let mut cut = land();
+    cut.kill().unwrap();
+    cut.wait().unwrap();
+    p.git(&["switch", "-q", "spool/ready"]);
+    p.git(&["switch", "-q", "main"]);
+    p.git(&["branch", "-D", "spool/ready"]);
+
+    // It does not pull the branch out from under who opens it meanwhile.
+    let second = land();
+    p.git(&["switch", "-q", "spool/ready"]);
+    fs::remove_file(&hold).unwrap();
+    let said = second.wait_with_output().unwrap().stdout;
+    let said: Value = serde_json::from_slice(&said).unwrap();
+    let why = said["left_out"][0]["reason"].as_str().unwrap();
+    assert!(why.contains("`spool/ready` is checked out in"), "{why}");
+    let open = p.git(&["status", "--porcelain", "--untracked-files=no"]);
+    assert_eq!((open.as_str(), p.on("spool/ready").len()), ("", 0));
+
+    p.git(&["switch", "-q", "main"]);
+    assert_eq!(p.land(&["empty"])["landed"][0]["id"], "empty");
+    assert_eq!(p.git(&["worktree", "list"]).lines().count(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn two_factories_do_not_land_on_one_branch_at_the_same_time() {
+    let p = Project::new();
+    p.four();
+    p.0.json(&["work"]);
+    let folder = |name: &str| {
+        let all = fs::read_dir(p.0.root().join(name)).unwrap();
+        all.map(|one| one.unwrap().path()).collect::<Vec<_>>()
+    };
+    p.land(&["empty"]);
+    let locks = folder("cache/spool/checks").into_iter();
+    let locks = locks.flat_map(|project| fs::read_dir(project).unwrap());
+    let is = |path: &std::path::PathBuf| {
+        let name = path.file_name().unwrap().to_str().unwrap();
+        name.starts_with("land-") && name.ends_with(".lock")
+    };
+    let lock = locks.map(|one| one.unwrap().path()).find(is).unwrap();
+    // The other factory has it.
+    let lock = fs::File::open(lock).unwrap();
+    lock.lock().unwrap();
+    let said = p.land_from(".", &["top"], 2);
+    assert!(
+        said.contains("jobs are landing on this branch already"),
+        "{said}"
+    );
+    drop(lock);
+    assert_eq!(p.land(&["top"])["landed"][0]["id"], "top");
+}
+
+#[test]
+fn a_job_lands_from_the_new_folder_after_its_project_was_moved() {
+    let p = Project::new();
+    p.four();
+    p.0.json(&["work"]);
+    let root = p.0.root().canonicalize().unwrap();
+    fs::rename(root.join("app"), root.join("moved")).unwrap();
+    let left = p.land(&["empty"])["left_out"][0]["reason"].to_string();
+    assert!(
+        left.contains("app is gone. If the project was moved"),
+        "{left}"
+    );
+    let said = p.land_from("moved", &["empty"], 0);
+    assert!(said.contains(r#""landed":[{"#), "{said}");
+}
+
 #[test]
 fn a_change_in_a_submodule_is_left_out_and_says_so() {
     let p = Project::new();
@@ -2228,6 +2325,11 @@ fn a_call_that_the_provider_refused_takes_nothing_of_the_budget() {
         q.calls(),
         "quota-other s\nquota-other b\nquota-same s\nquota-same s\n"
     );
+    // This agent worked until the limit. The next one starts over and could do the same.
+    add("quota-worked", &["t", "b"]);
+    q.json(&["work", "--all-in"]);
+    q.status("quota-worked", "failed", 1);
+    assert!(!q.calls().contains("quota-worked b"));
     // A call that broke off may have cost something.
     fs::write(q.root().join("a.breaks"), "").unwrap();
     add("breaks-off", &["a", "b"]);
@@ -2970,7 +3072,10 @@ fn the_standby_waits_for_the_lease_and_hands_back_at_a_checkpoint() {
         let out = q.command(&["work"]).output().unwrap();
         assert!(!out.status.success());
         assert!(
-            String::from_utf8_lossy(&out.stderr).contains("another coordinator holds the lock")
+            // It says what works here, and how to end that.
+            ["a shift works on this queue already", "spool queue stop"]
+                .iter()
+                .all(|says| String::from_utf8_lossy(&out.stderr).contains(says))
         );
         assert_eq!(q.json(&["status"])["consumer_active"], true);
     };

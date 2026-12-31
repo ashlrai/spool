@@ -254,6 +254,11 @@ class StandbyTests(unittest.TestCase):
         laptop.tell(signal.SIGSTOP)
         self.until("the standby", lambda: standby.calls() == ["second"])
 
+    def tell_lease(self, **words):
+        ask = Request(f"{self.url}/lease/{self.name}", json.dumps(words).encode(), {"Authorization": "Bearer " + TOKEN})
+        with urlopen(ask, timeout=5) as answer:
+            return json.load(answer)
+
     def test_what_a_stopped_standby_did_last_is_not_done_again(self):
         self.asleep()
         laptop, standby = self.laptop, self.standby
@@ -262,9 +267,7 @@ class StandbyTests(unittest.TestCase):
         self.assertIn("this computer has the queue", standby.spool("cloud", "standby", "--off", refused=True))
 
         def spoke():
-            ask = Request(f"{self.url}/lease/{self.name}", b'{"op": "status"}', {"Authorization": "Bearer " + TOKEN})
-            with urlopen(ask, timeout=5) as answer:
-                return json.load(answer)["last_beat"]
+            return self.tell_lease(op="status")["last_beat"]
 
         standby.spool("service", "stop")
         # The job ends right after its computer spoke to the lease, and the shift before it does again.
@@ -301,7 +304,12 @@ class StandbyTests(unittest.TestCase):
         time.sleep(40 / PACE)
         self.assertEqual(standby.jobs(), {"first": "verified", "second": "verified", "third": "queued"})
 
-        # Whoever starts the laptop again gets all of it.
+        # Whoever starts the laptop again gets all of it. It is there before it can take over, and the
+        # standby must not begin again in between.
+        for _ in range(12):
+            self.tell_lease(op="beat", host="laptop", works=True)
+            time.sleep(.25)
+        self.assertEqual(standby.calls(), ["second"])
         laptop.keep()
         laptop.on()
         self.until("both jobs", lambda: laptop.jobs().get("third") == "verified")

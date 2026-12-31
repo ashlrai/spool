@@ -12,17 +12,23 @@ pub(crate) use repair::verify;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
-    io::{Read, Write},
+    io::Write,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
+    sync::{Mutex, PoisonError},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
 const LOOK: Duration = Duration::from_secs(20);
 const RETRY: Duration = Duration::from_secs(300);
+
+/// Where the last answer from GitHub never came, and until when nobody asks there again. The
+/// loop has one thread, so each of those who ask would hold up all other work once more.
+static SILENT: Mutex<BTreeMap<PathBuf, Instant>> = Mutex::new(BTreeMap::new());
+const NO_ANSWER: &str = "GitHub gives no answer.";
 const STUCK_AFTER: u64 = 3600;
 /// A project without checks on GitHub is merged on the strength of its own.
 const NO_CHECKS_AFTER: u64 = 120;
@@ -291,6 +297,9 @@ pub struct Delivery {
     /// it waits for.
     #[serde(default, skip_serializing_if = "crate::spec::is_false")]
     stuck: bool,
+    /// Since when no step of it works, and what the last one said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    failed: Option<(u64, String)>,
     /// What failed was started once more, because it may have been bad luck.
     #[serde(default, skip_serializing_if = "crate::spec::is_false")]
     again: bool,
@@ -332,9 +341,42 @@ pub struct Delivery {
     /// Where it delivers to, as Git calls it here. Empty while it does not.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     there: String,
+    /// The name of that branch, and the commit it ended with when it was last looked at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    seen: Option<(String, String)>,
+    /// Commits it ended with before, which are not in its history any more. Somebody
+    /// rewrote it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    rewritten: Vec<String>,
+    /// While this is here, nothing goes out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    held: Option<Held>,
 }
 
+/// What somebody took out of the branch there by force, and ours still has.
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct Held {
+    since: u64,
+    titles: Vec<String>,
+    /// The project's own folder has it too, and the loop begins with what is there.
+    here: bool,
+}
+
+/// In the folder of the loop, once a person said that its branch may begin anew.
+pub(super) const ANEW: &str = "anew";
+
 impl Delivery {
+    /// A step of it ended with this.
+    fn failed(&mut self, error: &anyhow::Error) {
+        let said = line(&error.to_string(), 400);
+        let since = self
+            .failed
+            .take()
+            .map_or_else(store::now, |(since, _)| since);
+        self.failed = Some((since, said.clone()));
+        self.why = Some(said);
+    }
+
     fn exclude(&mut self, one: Out) {
         if !self.out.iter().any(|out| out.change == one.change) {
             self.out.push(one);
@@ -361,6 +403,11 @@ impl Delivery {
         matches!(self.stage, Stage::Checking | Stage::Failing) || self.then.is_some()
     }
 
+    /// Whether nothing goes out until a person says what happens to our branch.
+    pub(super) fn held(&self) -> bool {
+        self.held.is_some()
+    }
+
     /// The record, and in the words of its commits what waits and what went
     /// out last, or only how many those are.
     pub(super) fn view(&self, tree: &Tree, words: bool) -> Value {
@@ -369,6 +416,8 @@ impl Delivery {
             out: vec![],
             sent: vec![],
             red: None,
+            seen: None,
+            rewritten: vec![],
             ..self.clone()
         };
         let mut all = json!(own);
@@ -623,6 +672,41 @@ impl<'a> Seen<'a> {
 
 const NO_GH: &str =
     "`gh` is missing. Get it from https://cli.github.com, then run `gh auth login`.";
+const NO_LOGIN: &str = "Nobody is signed in to GitHub here. Run `gh auth login`.";
+
+fn missing(error: &anyhow::Error) -> bool {
+    let cause = error.root_cause().downcast_ref::<std::io::Error>();
+    cause.is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// What git or gh said first about a failure. An address can have a key in it.
+fn said(text: &str) -> Option<String> {
+    let plain = |line: &str| line.trim().trim_start_matches("remote:").trim().to_owned();
+    let idle = |line: &str| {
+        let line = line.to_ascii_lowercase();
+        line.is_empty()
+            || ["hint:", "warning:", "to "]
+                .iter()
+                .any(|w| line.starts_with(w))
+    };
+    let first = text.lines().map(plain).find(|line| !idle(line))?;
+    let words = first.split(' ').map(|word| {
+        if let Some((way, rest)) = word.split_once("://")
+            && let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()))
+            && let Some((_, host)) = host.rsplit_once('@')
+        {
+            return format!("{way}://{host}{path}");
+        }
+        let keys = ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"];
+        let key = keys.iter().any(|key| word.contains(key));
+        if key { "[a key]" } else { word }.to_owned()
+    });
+    let first = line(&words.collect::<Vec<_>>().join(" "), 150);
+    let keys = ["GH_TOKEN", "GITHUB_TOKEN"].into_iter();
+    let keys = keys.filter_map(|name| Some((name.to_owned(), std::env::var(name).ok()?)));
+    let keys: Vec<_> = keys.filter(|(_, key)| !key.is_empty()).collect();
+    crate::trace::shown(&first, &keys)
+}
 
 /// How many times a refused read is tried again.
 const TRIES: u32 = 3;
@@ -720,57 +804,16 @@ fn wait_for(whose: Whose, said: &str, attempt: u32) -> u64 {
 }
 
 fn spoke(whose: Whose, argv: &[&str], input: &[u8]) -> Result<(transport::Output, String)> {
-    let mut command = Hub::command(whose, argv)?;
-    command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = command.spawn()?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(input)?;
-    }
-    let mut stdout = child.stdout.take().context("stdout")?;
-    let mut stderr = child.stderr.take().context("stderr")?;
-    let out = thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stdout.read_to_end(&mut buf);
-        buf
-    });
-    let err = thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stderr.read_to_end(&mut buf);
-        buf
-    });
-    let started = Instant::now();
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
-        }
-        if started.elapsed() > Duration::from_secs(120) {
-            let _ = child.kill();
-            bail!("`gh` took too long");
-        }
-        thread::sleep(Duration::from_millis(20));
-    };
-    let stdout = out.join().unwrap_or_default();
-    let stderr = String::from_utf8_lossy(&err.join().unwrap_or_default()).into_owned();
-    Ok((
-        transport::Output {
-            success: status.success(),
-            code: status.code(),
-            signal: None,
-            stdout,
-        },
-        stderr,
-    ))
+    // The log of a check that failed can be long.
+    transport::heard(Hub::command(whose, argv)?, input, 120_000, 64 << 20)
 }
 
-fn gh_call(whose: Whose, argv: &[&str], input: &[u8], retry: bool) -> Result<transport::Output> {
+fn gh_call(whose: Whose, argv: &[&str], input: &[u8]) -> Result<(transport::Output, String)> {
     let mut attempt = 0;
     loop {
         let (out, stderr) = spoke(whose, argv, input)?;
-        if out.success || !retry || !reading(argv) || !limited(&out, &stderr) || attempt >= TRIES {
-            return Ok(out);
+        if out.success || !reading(argv) || !limited(&out, &stderr) || attempt >= TRIES {
+            return Ok((out, stderr));
         }
         let said = format!("{}\n{stderr}", String::from_utf8_lossy(&out.stdout));
         pause(wait_for(whose, &said, attempt));
@@ -837,11 +880,36 @@ impl<'a> Hub<'a> {
         argv: &[&str],
         input: &[u8],
     ) -> Result<transport::Output> {
-        let whose = whose.into();
-        if argv.first() != Some(&"gh") {
-            return transport::run(Self::command(whose, argv)?, input, 120_000, 8 << 20);
+        Ok(Self::heard(whose.into(), argv, input)?.0)
+    }
+    /// With what it said about a failure.
+    fn heard(whose: Whose, argv: &[&str], input: &[u8]) -> Result<(transport::Output, String)> {
+        // This one asks for some names only.
+        let short = matches!(argv, ["git", "ls-remote", ..]);
+        let asks = short || matches!(argv, ["gh", ..] | ["git", "fetch" | "push", ..]);
+        let silent = || SILENT.lock().unwrap_or_else(PoisonError::into_inner);
+        let until = silent().get(whose.dir()).copied().filter(|_| asks);
+        if let Some(until) = until {
+            ensure!(Instant::now() >= until, NO_ANSWER);
+            if !short {
+                // It may still be so, and this is the fastest way to hear it.
+                Self::heard(whose, &["git", "ls-remote", "origin", "HEAD"], &[])?;
+            }
         }
-        gh_call(whose, argv, input, true)
+        let out = if argv[0] == "gh" {
+            gh_call(whose, argv, input)
+        } else {
+            let time = if short { 20_000 } else { 120_000 };
+            transport::heard(Self::command(whose, argv)?, input, time, 8 << 20)
+        };
+        if asks && out.as_ref().is_err_and(transport::late) {
+            silent().insert(whose.dir().into(), Instant::now() + RETRY);
+            bail!(NO_ANSWER);
+        }
+        if until.is_some() {
+            silent().remove(whose.dir());
+        }
+        out
     }
     /// What `gh` answered, also if GitHub refused. `failed` is what to say for any other reason
     /// than the two that a person can end at once.
@@ -853,16 +921,10 @@ impl<'a> Hub<'a> {
         let whose = whose.into();
         // GitHub has no part in this one.
         whose.account()?;
-        let out = Self::call(whose, argv, &[]).map_err(|error| {
-            let cause = error.root_cause().downcast_ref::<std::io::Error>();
-            let missing = cause.is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound);
-            anyhow::anyhow!(if missing { NO_GH } else { failed })
-        })?;
+        let out = Self::call(whose, argv, &[])
+            .map_err(|error| anyhow::anyhow!(if missing(&error) { NO_GH } else { failed }))?;
         // The number that `gh` has for this.
-        ensure!(
-            out.code != Some(4),
-            "Nobody is signed in to GitHub here. Run `gh auth login`."
-        );
+        ensure!(out.code != Some(4), NO_LOGIN);
         Ok(out)
     }
     pub fn command<'w>(whose: impl Into<Whose<'w>>, argv: &[&str]) -> Result<Command> {
@@ -909,12 +971,29 @@ impl<'a> Hub<'a> {
         Self::call(&self.tree.dir, argv, input)
     }
     pub fn text(&self, argv: &[&str], input: &[u8]) -> Result<String> {
-        let out = self.run(argv, input)?;
-        ensure!(out.success, "`{} {}` failed", argv[0], argv[1]);
+        let (gh, what) = (argv[0] == "gh", format!("`{} {}`", argv[0], argv[1]));
+        let (out, why) = Self::heard((&self.tree.dir).into(), argv, input).map_err(|error| {
+            if gh && missing(&error) {
+                return anyhow::anyhow!(NO_GH);
+            }
+            error
+        })?;
+        ensure!(!gh || out.code != Some(4), NO_LOGIN);
+        if !out.success {
+            match said(&why) {
+                Some(why) => bail!("{what} failed: {why}"),
+                None => bail!("{what} failed"),
+            }
+        }
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
     }
     pub fn hub(&self, argv: &[&str], input: &[u8]) -> Result<Value> {
-        Ok(serde_json::from_str(&self.text(argv, input)?)?)
+        serde_json::from_str(&self.text(argv, input)?).with_context(|| {
+            format!(
+                "`{} {}` got an answer that is not GitHub's. A network can want a sign-in of its own",
+                argv[0], argv[1]
+            )
+        })
     }
 
     pub fn there(&self) -> String {
@@ -1266,6 +1345,11 @@ impl<'a> Hub<'a> {
         let tried = |c: &&String| d.search.as_ref().is_some_and(|s| s.steps.contains(c));
         let own = |c: &&String| **c == d.commit || tried(c);
         if let Some(theirs) = seen.as_ref().filter(|c| !own(c)) {
+            ensure!(
+                self.brings_back(d, theirs)?.is_empty(),
+                "{branch} on GitHub has commits of somebody else, and also what was taken out of {} by force. Save what you need of it and delete it there",
+                self.ship.into
+            );
             self.tree.take(theirs)?;
         }
         let left = self.tree.take(&self.there())?;
@@ -1276,7 +1360,89 @@ impl<'a> Hub<'a> {
         Ok((seen, left))
     }
 
+    /// What this commit would bring back that somebody took out of the branch there by
+    /// force, by its titles. Our own changes may go out again.
+    fn brings_back(&self, d: &Delivery, commit: &str) -> Result<BTreeSet<String>> {
+        let there = self.there();
+        let mut back = BTreeSet::new();
+        if d.rewritten.is_empty() || commit.is_empty() {
+            return Ok(back);
+        }
+        let with = self.tree.made(&format!("{there}..{commit}"))?;
+        let with: BTreeSet<_> = with.into_iter().map(|(change, _)| change).collect();
+        for was in &d.rewritten {
+            let gone = self.tree.made(&format!("{there}..{was}"))?.into_iter();
+            let gone = gone
+                .filter(|(change, text)| with.contains(change) && !text.contains("\nSpool-Job: "));
+            let mut gone: Vec<_> = gone.collect();
+            // Most of it can be there with other commits. A person looks for the rest.
+            let args = ["rev-list", "--cherry-pick", "--right-only", "--no-merges"];
+            let only = self
+                .tree
+                .text(&[&args[..], &[&format!("{there}...{was}")]].concat())?;
+            let only: BTreeSet<_> = only.lines().collect();
+            if gone
+                .iter()
+                .any(|(change, _)| only.contains(change.as_str()))
+            {
+                gone.retain(|(change, _)| only.contains(change.as_str()));
+            }
+            let title = |text: &str| line(text.lines().next().unwrap_or_default(), 100);
+            back.extend(gone.iter().map(|(_, text)| title(text)));
+        }
+        Ok(back)
+    }
+
+    /// Look at where the branch there is, and whether nothing may go out because ours still
+    /// has what somebody took out of that one by force.
+    fn held(&self, d: &mut Delivery) -> Result<bool> {
+        let there = self.there();
+        let now = self.tree.text(&["rev-parse", &there])?;
+        let before = d.seen.replace((there, now.clone()));
+        let before = before.filter(|(name, _)| Some(name) == d.seen.as_ref().map(|(name, _)| name));
+        d.rewritten.extend(before.map(|(_, was)| was));
+        // It is in there: nobody rewrote it, or somebody put it back. What Git does not have
+        // any more is on no branch here.
+        let mut rewritten = std::mem::take(&mut d.rewritten);
+        rewritten.retain(|was| {
+            self.tree
+                .git(&["cat-file", "-e", was], &[])
+                .is_ok_and(|o| o.success)
+        });
+        for was in rewritten {
+            if !self.within(&was, &now)? {
+                d.rewritten.push(was);
+            }
+        }
+        let titles = Vec::from_iter(self.brings_back(d, "HEAD")?);
+        if titles.is_empty() {
+            if d.held.take().is_some() {
+                d.why = None;
+            }
+            return Ok(false);
+        }
+        let here = self.brings_back(d, "main-worktree/HEAD");
+        let here = here.is_ok_and(|back| !back.is_empty());
+        d.why = Some(format!(
+            "Somebody rewrote {} on GitHub, and {}{} still has what was taken out: {}",
+            self.ship.into,
+            self.tree.branch,
+            if here { ", like your own folder," } else { "" },
+            titles.join(", ")
+        ));
+        let since = d.held.take().map_or_else(store::now, |held| held.since);
+        d.held = Some(Held {
+            since,
+            titles,
+            here,
+        });
+        Ok(true)
+    }
+
     fn send(&self, d: &mut Delivery) -> Result<()> {
+        if self.held(d)? {
+            return Ok(());
+        }
         let (seen, left) = self.prepare(d)?;
         let mut head = self.rest(d)?;
         if let Some(red) = &d.red {
@@ -1421,7 +1587,24 @@ impl<'a> Hub<'a> {
             self.text(&["gh", "pr", "close", &number, "--comment", &said], &[])?;
             return self.closed(d, "Every change in it failed a check.");
         }
+        let old = !self.brings_back(d, &d.commit)?.is_empty();
         self.push(branch, head, seen, &[])?;
+        if made.is_empty() && old {
+            // Its request would only bring back what was taken out.
+            if let Some(open) = self.pull(&[], branch, "open", Some(self.target()))? {
+                let number = open["number"]
+                    .as_u64()
+                    .context("missing number")?
+                    .to_string();
+                let said = format!(
+                    "Nothing of this is left that {} does not have.",
+                    self.target()
+                );
+                self.text(&["gh", "pr", "close", &number, "--comment", &said], &[])?;
+            }
+            (d.stage, d.commit, d.why) = (Stage::Idle, head.into(), None);
+            return Ok(());
+        }
         let (title, body) = self.words(&made);
         if let Some(open) = self.pull(&[], branch, "open", Some(self.target()))? {
             d.number = open["number"].as_u64();
@@ -2209,6 +2392,15 @@ impl<'a> Hub<'a> {
             }
             return Ok(None);
         }
+        // Somebody can have rewritten the branch there since this went out.
+        self.fetch_target()?;
+        if self.held(d)? {
+            return Ok(None);
+        }
+        if !self.brings_back(d, head)?.is_empty() {
+            self.send(d)?;
+            return Ok(None);
+        }
         // The issue may have been edited since the request went out. GitHub
         // closes whatever the merged text still names.
         self.refresh(d, head)?;
@@ -2331,7 +2523,7 @@ fn tried(d: &mut Delivery, watch: &mut Watch) {
         // It goes out once more, without what fails.
         Ok(Ok(false)) => d.commit.clear(),
         Ok(Err(error)) => {
-            d.why = Some(line(&error.to_string(), 400));
+            d.failed(&error);
             d.stuck = true;
             watch.next = Some(Instant::now() + RETRY);
         }
@@ -2407,6 +2599,51 @@ pub fn finish(dir: &Path, progress: &mut super::Progress, watch: &mut Watch) {
     }
 }
 
+/// Begin our branch anew, if a person said so because of what somebody took out of the
+/// one that it goes to. Nothing else may be on its way to it now.
+pub fn anew(
+    tree: &Tree,
+    dir: &Path,
+    progress: &mut super::Progress,
+    watch: &mut Watch,
+) -> Result<bool> {
+    let said = dir.join(ANEW);
+    if !said.try_exists()? {
+        return Ok(false);
+    }
+    let d = &mut progress.delivery;
+    if d.held.is_some() {
+        match tree.anew(&d.there) {
+            Ok(moved) => {
+                for (old, new) in moved {
+                    let mut log = progress.log.iter_mut();
+                    if let Some(change) = log.find(|c| c.commit.as_ref() == Some(&old)) {
+                        if new.is_none() {
+                            change.state = State::Overtaken;
+                        }
+                        change.commit = new;
+                    }
+                }
+                (d.held, d.why, d.search, d.red) = (None, None, None, None);
+                d.out.clear();
+                if d.stage == Stage::Checking {
+                    // The open request still has the old ones, so this goes out at once.
+                    d.stage = Stage::Failing;
+                }
+            }
+            Err(error) => {
+                d.why = Some(line(
+                    &format!("The branch did not begin anew: {error}"),
+                    400,
+                ))
+            }
+        }
+        watch.next = None;
+    }
+    fs::remove_file(said)?;
+    Ok(true)
+}
+
 /// Move the delivery one step on. A failure here never stops the improving.
 /// Returns true when something changed.
 pub fn step(
@@ -2452,12 +2689,19 @@ pub fn step(
                 }
             }
             hub.fetch_target()?;
+            if hub.held(&mut d)? {
+                // Git compares both whole histories for it.
+                watch.next = Some(Instant::now() + RETRY);
+                return Ok(None);
+            }
             let head = tree.head()?;
             let made = tree.made(&format!("{}..{head}", hub.there()))?;
             let new = !made.is_empty() && !hub.within(&head, &d.commit)?;
             let behind = !hub.within(&hub.there(), &head)?;
             let failing = d.stage == Stage::Failing;
             let cured = failing && hub.cured(q, &mut d, &mut progress.granted)?;
+            // Our branch began anew, and the open request still has the one before.
+            let old = failing && !hub.brings_back(&d, &d.commit)?.is_empty();
             if failing
                 && !cured
                 && d.red
@@ -2468,6 +2712,7 @@ pub fn step(
             }
             // What came in there since can be the cause, or the cure.
             if cured
+                || old
                 || failing && (new || behind)
                 || new && store::now() >= d.at + ship.every_minutes * 60
             {
@@ -2482,6 +2727,12 @@ pub fn step(
             Ok(None)
         })();
         d.stuck = failed.is_err();
+        if !d.stuck
+            && let Some((_, said)) = d.failed.take()
+            && d.why.as_ref() == Some(&said)
+        {
+            d.why = None;
+        }
         match failed {
             Ok(None) => {}
             // Whoever gets an area again later is asked then.
@@ -2525,7 +2776,7 @@ pub fn step(
                     .insert(0, idea);
             }
             Err(error) => {
-                d.why = Some(line(&error.to_string(), 400));
+                d.failed(&error);
                 watch.next = Some(Instant::now() + RETRY);
             }
         }

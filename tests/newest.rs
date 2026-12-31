@@ -213,6 +213,12 @@ impl Factory {
         ])
     }
 
+    /// With nothing to improve the loop ends by itself once its build is over. So this only
+    /// says when to give up, and a busy computer may take its time.
+    fn run_to_its_end(&self) -> Output {
+        self.run("90")
+    }
+
     fn newest(&self) -> Value {
         self.json(&["improve", "status"])["newest"].clone()
     }
@@ -230,7 +236,7 @@ impl Factory {
                 "run",
                 "improve.json",
                 "--for-seconds",
-                "30",
+                "90",
                 "--interval-seconds",
                 "1",
             ])
@@ -240,7 +246,7 @@ impl Factory {
             .unwrap();
         let began = Instant::now();
         let record = self.root().join(".spool/newest/record.json");
-        while began.elapsed() < Duration::from_secs(25) && loop_.try_wait().unwrap().is_none() {
+        while began.elapsed() < Duration::from_secs(85) && loop_.try_wait().unwrap().is_none() {
             let result: Value = fs::read(&record)
                 .ok()
                 .and_then(|bytes| serde_json::from_slice(&bytes).ok())
@@ -677,7 +683,7 @@ fn embedded_installer_change_builds_a_new_program() {
             f.git(&["push", "origin", "main"]);
         };
         push("README.md");
-        success(f.run("20"));
+        success(f.run_to_its_end());
         assert!(!f.root().join("built").exists());
 
         f.change(|row| row["looked"] = json!(1));
@@ -705,7 +711,7 @@ fn failed_update_build_looks_for_another_green_commit_sooner() {
     let mut looked = 0;
     for bad in [json!([]), json!([failed])] {
         let began = now();
-        success(f.run("20"));
+        success(f.run_to_its_end());
         let record = f.read(".spool/newest/record.json");
         assert_eq!(record["bad"], bad);
         assert_eq!(
@@ -725,7 +731,7 @@ fn failed_update_build_looks_for_another_green_commit_sooner() {
     f.git(&["push", "origin", "main:updates"]);
     f.change(|row| row["looked"] = json!(looked - 600));
     let began = now();
-    success(f.run("20"));
+    success(f.run_to_its_end());
     let record = f.read(".spool/newest/record.json");
     assert_eq!(record["stage"], "ready");
     assert_eq!(record["commit"], f.git(&["rev-parse", "main"]));
@@ -805,7 +811,7 @@ fn a_loop_with_nothing_left_to_improve_finishes_its_build() {
     config["budget"] = json!(0);
     f.save("improve.json", config);
     f.json(&["improve", "continue"]);
-    success(f.run("20"));
+    success(f.run_to_its_end());
     assert_eq!(f.newest()["stage"], "ready");
 }
 

@@ -402,13 +402,25 @@ def check_icon(package):
                 "The Mac app lacks its icon for macOS 26. The build needs Xcode 26 or later.")
 
 
+def disk_tool(*argv):
+    """macOS looks into every new disk by itself. As long as it does, the disk is busy: `detach` ends
+    with 16, and `create`, which takes its own disk away at the end, with 1. So ask again a little later."""
+    for rest in (1, 2, 4, 8, 16, None):
+        try:
+            return run("/usr/bin/hdiutil", *argv, timeout=300)
+        except Lost as lost:
+            if rest is None or getattr(lost.__cause__, "returncode", None) not in (1, 16):
+                raise
+            time.sleep(rest)
+
+
 @contextlib.contextmanager
 def mounted(image, where, *more):
     run("/usr/bin/hdiutil", "attach", "-quiet", "-nobrowse", "-noautoopen", "-mountpoint", where, *more, image, timeout=300)
     try:
         yield where
     finally:
-        run("/usr/bin/hdiutil", "detach", "-quiet", "-force", where)
+        disk_tool("detach", "-quiet", "-force", where)
 
 
 def disk_image(package, image):
@@ -424,8 +436,8 @@ def disk_image(package, image):
                              ("icons/icon.icns", ".VolumeIcon.icns")):
             shutil.copyfile(look / source, disk / name)
         # `makehybrid` would do without mounting, but it writes on every file, and the signature forbids that.
-        run("/usr/bin/hdiutil", "create", "-quiet", "-volname", "Spool", "-srcfolder", disk, "-fs", "HFS+",
-            "-format", "UDRW", draft, timeout=300)
+        disk_tool("create", "-quiet", "-ov", "-volname", "Spool", "-srcfolder", disk, "-fs", "HFS+",
+                  "-format", "UDRW", draft)
         with mounted(draft, seen):
             # This bit of the Finder flags says that the disk has an icon of its own.
             run("/usr/bin/xattr", "-wx", "com.apple.FinderInfo", "00" * 8 + "04" + "00" * 23, seen)

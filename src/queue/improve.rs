@@ -107,6 +107,7 @@ const BROKE_OFF: &str = "Its calls broke off before an answer came.";
 const STOPPED: &str = "An error stopped it, and nobody tried it again.";
 const OPTIONS: &str = "It had begun in a shift with other options.";
 const CANCELLED: &str = "It was cancelled.";
+const NO_ANSWER: &str = "No agent gave an answer that could be used.";
 /// A change that came to nothing always keeps a reason, even when the job is gone.
 const NO_REASON: &str = "Its job ended without a recorded reason.";
 const NO_FAULT: [&str; 4] = [BROKE_OFF, STOPPED, OPTIONS, CANCELLED];
@@ -157,6 +158,11 @@ pub enum Action {
         #[arg(long, default_value = "main")]
         id: String,
     },
+    /// Begin its branch anew after somebody rewrote the one that it goes to.
+    Anew {
+        #[arg(long, default_value = "main")]
+        id: String,
+    },
 }
 
 #[derive(clap::Args)]
@@ -169,7 +175,7 @@ pub struct Run {
     #[arg(long)]
     plan: bool,
     /// Keep going this long. Zero makes a single pass.
-    #[arg(long, default_value_t = 0, overrides_with = "for_seconds")]
+    #[arg(long, default_value_t = 0, overrides_with = "for_seconds", value_parser = clap::value_parser!(u64).range(0..=604800))]
     for_seconds: u64,
     #[arg(long, default_value_t = 15, value_parser = clap::value_parser!(u64).range(1..=3600))]
     interval_seconds: u64,
@@ -586,7 +592,7 @@ impl Progress {
         let change = &mut self.log[index];
         change.repairs = None;
         self.tracker.again(change.issue, &change.job);
-        if let Some(idea) = change.idea.take() {
+        if let Some(idea) = change.idea.take().filter(Idea::once) {
             let track = self.areas.entry(change.area.clone()).or_default();
             let ideas = &mut track.ideas;
             let at = ideas.iter().position(|idea| !idea.urgent);
@@ -1006,18 +1012,26 @@ impl Round<'_> {
         format!("{kind}-{name}-{area}-{}", self.progress.serial)
     }
 
-    /// What an area is made of, or the first of its files that is not there, or not as text.
+    /// What an area is made of, or the first of its files that is not there, or not as an
+    /// agent could get it.
     fn source(&self, area: &Area) -> Result<std::result::Result<String, String>> {
         let mut files = Map::new();
-        for name in area.files.iter().chain(&area.tests) {
-            let text = match fs::read_to_string(self.tree.dir.join(name)) {
-                Ok(text) => text,
+        let own = area.files.iter().chain(&area.tests);
+        // A request goes without what it could read there, if that is gone.
+        let read = area.read.iter().map(|name| (name, false));
+        for (name, needed) in own.map(|name| (name, true)).chain(read) {
+            let path = self.tree.dir.join(name);
+            match fs::read_to_string(&path) {
+                Ok(_) if find(&path)? != path => {
+                    return Ok(Err(format!("{name} as a regular file")));
+                }
+                Ok(text) if needed => _ = files.insert(name.clone(), text),
                 Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
                     return Ok(Err(format!("{name} as UTF-8 text")));
                 }
-                Err(_) => return Ok(Err(name.clone())),
-            };
-            files.insert(name.clone(), text);
+                Err(_) if needed => return Ok(Err(name.clone())),
+                _ => {}
+            }
         }
         hash(&files).map(Ok)
     }
@@ -1182,16 +1196,8 @@ impl Round<'_> {
         }
     }
 
-    /// A worktree of its own for one writer, so two jobs never share files.
-    fn room(&self, job: &str) -> Result<Tree> {
-        if self.program.at_once.is_none() {
-            return Ok(self.tree.clone());
-        }
-        let at = self.tree.head()?;
-        self.tree.beside(&format!("work-{job}"), &at)
-    }
-
-    /// Also if `at_once` was taken out while it worked there.
+    /// An older version made a worktree for each job of a program with `at_once`. What one
+    /// left behind goes when its job ends.
     fn drop_room(&self, job: &str) {
         let dir = self.tree.dir.with_file_name(format!("work-{job}"));
         if let Some(path) = dir.to_str().filter(|_| dir.exists()) {
@@ -1274,19 +1280,15 @@ impl Round<'_> {
     /// What people noted since the last round goes first, in the order of their notes. A plan
     /// shows it and leaves it for the loop.
     fn take_ideas(&mut self, plan: bool) -> Result<()> {
-        let inbox = self.dir.join("ideas");
-        if !inbox.try_exists()? {
-            return Ok(());
-        }
-        let mut notes: Vec<_> = fs::read_dir(inbox)?.filter_map(|e| e.ok()).collect();
-        notes.sort_by_key(|e| std::cmp::Reverse(e.file_name()));
+        let mut notes = noted(&self.dir)?;
+        notes.sort_by(|a, b| b.cmp(a));
         for note in notes {
-            let (area, text): (String, String) = match read(&note.path()) {
+            let (area, text): (String, String) = match read(&note) {
                 Ok(idea) => idea,
                 Err(err) => {
                     eprintln!(
                         "skipping an unreadable idea in {}; fix or delete it: {err}",
-                        note.path().display()
+                        note.display()
                     );
                     continue;
                 }
@@ -1296,18 +1298,25 @@ impl Round<'_> {
                 || self.listed.iter().any(|listed| listed.id == area);
             if known {
                 let ideas = &mut self.progress.areas.entry(area).or_default().ideas;
-                let idea = Idea {
-                    text,
-                    at: Some(now()),
-                    ..Idea::default()
-                };
-                ideas.insert(0, idea);
+                // Its name says when it came. One that was taken before a kill is still there.
+                let stamp = note
+                    .file_stem()
+                    .and_then(|name| name.to_str()?.parse().ok());
+                let at = Some(stamp.map_or_else(now, |stamp: u64| stamp / 1_000_000_000));
+                if !ideas.iter().any(|idea| idea.at == at && idea.text == text) {
+                    let idea = Idea {
+                        text,
+                        at,
+                        ..Idea::default()
+                    };
+                    ideas.insert(0, idea);
+                }
             } else if !plan {
                 eprintln!("dropping an idea for an area that the program does not have: {area:?}");
             }
             if !plan {
                 self.save()?;
-                fs::remove_file(note.path())?;
+                fs::remove_file(note)?;
             }
         }
         Ok(())
@@ -1658,9 +1667,7 @@ impl Round<'_> {
         let area = self.program.areas[next.index].id.clone();
         let job = self.id("improve", &area);
         let (goal, lot, history) = self.goal(&next, Some(&job));
-        let (mut mission, tests) = self.mission(&next, goal);
-        let room = self.room(&job)?;
-        mission.root = room.dir.clone();
+        let (mission, tests) = self.mission(&next, goal);
         let path = self.dir.join("mission.json");
         save(&path, &mission)?;
         // Recorded before it is queued, so no crash can lose track of a job.
@@ -1670,7 +1677,7 @@ impl Round<'_> {
             .entry(area.clone())
             .or_default()
             .asked_at = now();
-        let own = next.idea.clone().filter(Idea::once);
+        let own = next.idea.clone();
         let idea = next.idea.unwrap_or_default();
         let issue = idea.issue;
         self.progress.tracker.asked(issue, &job);
@@ -1693,7 +1700,7 @@ impl Round<'_> {
         self.save()?;
         let at = self.tree.head()?;
         let memory = checks::home(&self.tree.dir)?;
-        let project = [room.dir.as_path(), Path::new(&at), &memory];
+        let project = [self.tree.dir.as_path(), Path::new(&at), &memory];
         let parallel = self.program.areas[next.index].parallel_proof_seconds;
         self.q.improve(
             &job,
@@ -1703,6 +1710,8 @@ impl Round<'_> {
             &history,
             Some((project, lot, parallel)),
         )?;
+        let own = self.progress.log.last_mut().context("missing change")?;
+        own.idea = own.idea.take().filter(Idea::once);
         Ok(Some(job))
     }
 
@@ -1991,9 +2000,45 @@ impl Round<'_> {
         self.save()
     }
 
+    /// A change is written down before its job is in the queue. If something cut that off,
+    /// nobody was asked, so it goes out again and costs nothing.
+    fn unasked(&mut self) -> Result<bool> {
+        let mut moved = false;
+        for index in (0..self.progress.log.len()).rev() {
+            let change = &self.progress.log[index];
+            if change.state != State::Writing
+                || self.q.has_job(&change.job)?
+                || run_dir(self.q.state, &format!("q-{}", change.job))?.exists()
+            {
+                continue;
+            }
+            let change = self.progress.log.remove(index);
+            eprintln!(
+                "{} never got into the queue, so it is asked for again",
+                change.job
+            );
+            let units = u64::from(self.program.attempts);
+            self.progress.granted = self.progress.granted.saturating_sub(units);
+            self.progress.tracker.again(change.issue, &change.job);
+            self.progress.longest.again(&change.job);
+            let track = self.progress.areas.entry(change.area).or_default();
+            if let Some(idea) = change.idea {
+                track.ideas.insert(0, idea);
+            } else if let Some(at) = ANGLES.iter().position(|(id, _)| *id == change.angle) {
+                track.next = at;
+                track.tried = track.tried.saturating_sub(1);
+            }
+            moved = true;
+        }
+        if moved {
+            self.save()?;
+        }
+        Ok(moved)
+    }
+
     /// Move every change whose job ended to its next stage.
     fn collect(&mut self) -> Result<bool> {
-        let mut moved = false;
+        let mut moved = self.unasked()?;
         for index in 0..self.progress.log.len() {
             let change = self.progress.log[index].clone();
             let job = match change.state {
@@ -2152,20 +2197,49 @@ impl Round<'_> {
         Ok(woke)
     }
 
+    /// It is on the branch now.
+    fn landed(&mut self, index: usize) {
+        let change = &mut self.progress.log[index];
+        change.turn(State::Landed);
+        if self.program.ship.is_none() {
+            // Nothing here waits for a number.
+            _ = change.arrived(self.q.state, &self.tree.branch, None);
+        }
+    }
+
+    /// What was to land when something cut it off is on the branch, or it is not. Without
+    /// a look it would land a second time, as an empty commit.
+    fn recall(&mut self) -> Result<()> {
+        for index in 0..self.progress.log.len() {
+            let change = &mut self.progress.log[index];
+            let Some(commit) = change
+                .commit
+                .clone()
+                .filter(|_| change.state == State::Landing)
+            else {
+                continue;
+            };
+            let since = format!("{commit}..HEAD");
+            if self.tree.within(&commit, "HEAD")? && !self.tree.left_out(&since)?.contains(&commit)
+            {
+                eprintln!("{} is on the branch already", change.job);
+                self.landed(index);
+            } else {
+                (change.commit, change.lines) = (None, None);
+            }
+        }
+        Ok(())
+    }
+
     /// Everything accepted so far takes off together, for one run of the checks.
     fn depart(&mut self) -> Result<()> {
         if self.grounded.is_some_and(|until| Instant::now() < until) {
             return Ok(());
         }
+        self.recall()?;
         let (mut changes, mut patches, mut spoiled) = (vec![], vec![], vec![]);
         let waiting = self.progress.log.iter();
-        let mut landing: Vec<_> = waiting.filter(|c| c.state == State::Landing).collect();
-        // With `at_once`, each change lands on its own, after a rebase onto what
-        // landed before it. A patch that no longer fits is left for another try.
-        if self.program.at_once.is_some() {
-            landing.truncate(1);
-        }
-        for change in landing {
+        for change in waiting.filter(|c| c.state == State::Landing) {
             let title = change.title.as_deref().filter(|t| !t.is_empty());
             let mut said = unlinked(title.unwrap_or("Improve this area"));
             let why = unlinked(change.why.as_deref().unwrap_or_default());
@@ -2253,14 +2327,23 @@ impl Round<'_> {
             last = self.tree.meet(&mut made)?;
         }
         if let (Trial::Passed, Some(last)) = (&trial, last) {
+            // Whoever goes on after a kill has to know which commits these are.
+            for ((job, lines), commit) in flight.changes.iter().zip(&made) {
+                let change = self.progress.log.iter_mut().find(|c| c.job == *job);
+                let change = change.context("missing change")?;
+                change.commit.clone_from(commit);
+                change.lines = commit.as_ref().map(|_| *lines);
+            }
+            self.save()?;
             self.tree.advance(&head, &last)?;
             self.progress.sound = last;
         }
         self.progress.trouble = None;
         let rows = flight.changes.into_iter().zip(made).enumerate();
-        for (index, ((job, lines), commit)) in rows {
-            let change = self.progress.log.iter_mut().find(|c| c.job == job);
-            let change = change.context("missing change")?;
+        for (index, ((job, _), commit)) in rows {
+            let at = self.progress.log.iter().position(|c| c.job == job);
+            let at = at.context("missing change")?;
+            let change = &mut self.progress.log[at];
             let taken = named.remove(&index);
             match &trial {
                 // It can be another one's fault. So it gets a second try.
@@ -2269,15 +2352,7 @@ impl Round<'_> {
                     change.turn(State::Broke);
                     change.why = taken;
                 }
-                Trial::Passed if commit.is_some() => {
-                    change.turn(State::Landed);
-                    change.commit = commit;
-                    change.lines = Some(lines);
-                    if self.program.ship.is_none() {
-                        // Nothing here waits for a number.
-                        _ = change.arrived(self.q.state, &self.tree.branch, None);
-                    }
-                }
+                Trial::Passed if commit.is_some() => self.landed(at),
                 Trial::Passed => change.turn(State::Overtaken),
                 Trial::Broke(first, failing) if *first == index => {
                     change.turn(State::Broke);
@@ -2420,12 +2495,14 @@ fn ended(q: &Queue, job: &str, held: Option<String>) -> (Option<String>, Option<
     let Ok(entry) = q.get(job) else {
         return (None, Some(GONE.into()));
     };
-    let hints = q
-        .record(&entry)
+    let rec = q.record(&entry);
+    let hints = rec
+        .as_ref()
         .and_then(|rec| {
-            rec.hint_ids
-                .values()
-                .rev()
+            // Those of the check before anybody began say nothing about an attempt.
+            let tries = rec.hint_ids.range(1..).rev();
+            tries
+                .map(|(_, ids)| ids)
                 .find(|ids| !ids.is_empty())
                 .cloned()
         })
@@ -2456,7 +2533,8 @@ fn ended(q: &Queue, job: &str, held: Option<String>) -> (Option<String>, Option<
         match entry.status {
             Status::Abandoned => "Its agent stopped.".into(),
             Status::Cancelled => CANCELLED.into(),
-            Status::Unanswered => "No agent gave an answer that could be used.".into(),
+            Status::Unanswered => NO_ANSWER.into(),
+            Status::Failed if rec.is_none_or(|rec| rec.replies.is_empty()) => NO_ANSWER.into(),
             Status::AlreadyPassing => "It already passed and left no change.".into(),
             Status::Held => "It was held.".into(),
             _ => "No attempt passed its own test.".into(),
@@ -2689,15 +2767,24 @@ pub(crate) fn running(dir: &Path) -> bool {
     })
 }
 
+/// The ideas that people noted since the last round. One without its whole name is still being
+/// written, or never will be.
+fn noted(dir: &Path) -> Result<Vec<PathBuf>> {
+    let inbox = dir.join("ideas");
+    if !inbox.try_exists()? {
+        return Ok(vec![]);
+    }
+    let notes = fs::read_dir(inbox)?.flatten().map(|note| note.path());
+    Ok(notes
+        .filter(|note| note.extension().is_some_and(|end| end == "json"))
+        .collect())
+}
+
 /// The operator's own ideas, not those a reviewer had.
 fn waiting(dir: &Path, progress: &Progress) -> Result<usize> {
     let taken = progress.areas.values().flat_map(|t| &t.ideas);
     let taken = taken.filter(|i| !i.judge).count();
-    let inbox = dir.join("ideas");
-    if !inbox.try_exists()? {
-        return Ok(taken);
-    }
-    Ok(taken + fs::read_dir(inbox)?.filter(|e| e.is_ok()).count())
+    Ok(taken + noted(dir)?.len())
 }
 
 fn view(
@@ -3109,7 +3196,8 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         | Action::Status { id, .. }
         | Action::Idea { id, .. }
         | Action::Pause { id }
-        | Action::Continue { id } => id,
+        | Action::Continue { id }
+        | Action::Anew { id } => id,
     };
     validate_id(id)?;
     ensure!(id.len() <= 24, "choose a shorter ID");
@@ -3143,6 +3231,15 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
                 crate::store::sync_directory(&dir)?;
             }
             return Ok(json!({"version":1, "paused":false}));
+        }
+        Action::Anew { .. } => {
+            ensure!(
+                load(&dir)?.delivery.held(),
+                "nothing was taken out of the branch that this loop goes to, so its own can stay"
+            );
+            // The runner owns the branch, so it does this between two landings.
+            save(&dir.join(ship::ANEW), &true)?;
+            return Ok(json!({"version":1, "anew":true, "running":running(&dir)}));
         }
         Action::Idea { area, text, .. } => {
             fs::create_dir_all(&dir)?;
@@ -3213,6 +3310,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         others: Default::default(),
     };
     p.fit()?;
+    p.recall()?;
     p.save()?;
     p.progress.trials.follow(p.program.trial);
     if opts.plan {
@@ -3258,7 +3356,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let mut next_repair = repairs::enabled(&p.program).then(Instant::now);
     let mut repair_report = None;
     let end = Instant::now() + Duration::from_secs(opts.for_seconds);
-    crate::store::patient(opts.for_seconds);
+    crate::store::patient(state, opts.for_seconds);
     let stops = queue.stop_generation()?;
     let generation = opts.stops_before.unwrap_or(stops);
     crate::again::begin((state, pool), &name, opts.for_seconds, None, generation);
@@ -3269,6 +3367,11 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     // Until which commit this run has read what merges left out.
     let mut merges: Option<String> = None;
     let need = u64::from(p.program.attempts) + 2;
+    if let Some(ship) = &p.program.ship {
+        // This is answered at once. If it is not, nothing else here waits for GitHub.
+        let short = ["git", "ls-remote", &ship.remote, "HEAD"];
+        _ = Hub::call(&p.tree.dir, &short, &[]);
+    }
     let status = loop {
         crate::again::alive();
         // Whoever compares the hours of two versions has to know that before it does.
@@ -3421,7 +3524,12 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         }
         let time_is_up = Instant::now() >= end;
         let switching = !time_is_up && newest::aim(state, false).is_some();
-        moved |= p.land(time_is_up, !switching)?;
+        // What is on its way to the branch would bring the old one back.
+        let anew = p.dir.join(ship::ANEW).exists();
+        moved |= p.land(time_is_up, !switching && !anew)?;
+        if p.flight.is_none() {
+            moved |= ship::anew(&p.tree, &p.dir, &mut p.progress, &mut watch)?;
+        }
         moved |= look::ask(&mut p)?;
         // It can move the branch. Where GitHub does not check what comes of
         // that, it goes between two landings.

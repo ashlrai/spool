@@ -12,7 +12,8 @@ Spool itself, your pool and your project stay on the first computer.
 ## Add them
 
 Use names from `~/.ssh/config`. Each must connect without a question, and its
-host key must be known: try `ssh spool-mini true`. This example has a model on
+host key must be known: try `ssh spool-mini true`. What a shell there prints at
+login does no harm if it ends with a new line. This example has a model on
 this computer, one in Ollama on a second and one in another server on a third:
 
 ```sh

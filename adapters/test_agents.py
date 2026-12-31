@@ -1,5 +1,7 @@
 """The table of agents, what those that were tried printed, and Muse Code from its
 documentation. No network and no account."""
+import copy
+import io
 import json
 import os
 from pathlib import Path
@@ -110,6 +112,45 @@ class WorkbenchTests(Desk):
         self.assertEqual([(place / "sum.py").read_text() for place in (first, there)], ["old\n", "theirs\n"])
 
 
+class CountTests(unittest.TestCase):
+    """What an agent leaves out of its count of tokens never costs the answer."""
+
+    def answer(self, events):
+        return worker.stream_reply("command", io.BytesIO("".join(json.dumps(event) + "\n" for event in events).encode()))
+
+    def test_every_count_can_be_missing(self):
+        said = dict(type="text", text="Fixed the sum.")
+        muse = lambda method, **params: dict(method=method, params=params)
+        streams = {
+            "opencode": (lambda part: [dict(type="text", part=said), dict(type="step_finish", part=dict(part, reason="stop"))],
+                         dict(id="f", tokens=dict(input=100, output=20, reasoning=5, cache=dict(read=7, write=3))), 135),
+            "pi": (lambda message: [dict(type="message_end", message=dict(message, role="assistant", content=[said], stopReason="stop"))],
+                   dict(timestamp=1, model="m", usage=dict(input=100, output=20, reasoning=5, cacheRead=7, cacheWrite=3)), 130),
+            "muse": (lambda params: [muse("item/completed", item=dict(kind="agentMessage", text=said["text"])),
+                                     muse("session/tokenUsage", **params), muse("turn/completed", terminal="completed")],
+                     dict(viewCursor="c", modelId="m", promptTokens=110, usage=dict(cachedTokens=7, outputTokens=20, reasoningTokens=5)), 130),
+        }
+        for name, (stream, told, tokens) in streams.items():
+            self.assertEqual(self.answer(stream(told)), (said["text"], tokens), name)
+            places = [()]  # Each count and each group of them, wherever it is.
+            for place in places:
+                group = told
+                for key in place:
+                    group = group[key]
+                places += [(*place, key) for key in group] if isinstance(group, dict) else []
+            for *place, last in places[1:]:
+                for odd in "missing", None, "much":
+                    with self.subTest(name, count=[*place, last], odd=odd):
+                        less = copy.deepcopy(told)
+                        group = less
+                        for key in place:
+                            group = group[key]
+                        group[last] = odd
+                        if odd == "missing":
+                            del group[last]
+                        self.assertEqual(self.answer(stream(less))[0], said["text"])
+
+
 class LinesTests(Desk):
     """A program or a part of it can print a plain line beside the events of the agent."""
 
@@ -152,6 +193,14 @@ class LinesTests(Desk):
                 cut.insert(at, self.NOTICE)
                 self.assertEqual(self.told(*cut)[0], 68)
 
+    def test_a_line_of_a_log_in_json_changes_nothing(self):
+        for at in range(4):
+            with self.subTest(at=at):
+                good = self.events("stop")
+                good.insert(at, dict(level="warn", msg="retrying"))
+                code, reply = self.told(*good)
+                self.assertEqual((code, reply.get("brief"), reply.get("tokens")), (0, "Fixed the sum.", 132))
+
     def test_an_answer_in_words_can_show_an_event(self):
         said = ["I fixed the sum.", "The log has lines such as this:", json.dumps(dict(type="turn.failed")), "They are fine."]
         code, reply = self.told(*said)
@@ -185,6 +234,7 @@ item("completed", "reasoning", id="r", status="completed", text="PRIVATE")
 tool("read_file", json.dumps(dict(path="sum.py")))
 tool("shell", json.dumps(dict(command="cargo test --token PRIVATE")), "failed")
 tool("edit_file", "{broken", id="other")
+tool("edit_file", None, id="none")
 used("c1", 3000, 2000, 300, 50)
 item("completed", "agentMessage", status="completed", text="I look once more.", messagePhase="commentary")
 say("something/new", more=1)

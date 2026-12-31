@@ -97,7 +97,7 @@ class OneList(Base):
     def test_two_factories_one_timeout_one_unreadable_in_one_list(self):
         fake = FakeSSH({
             "mini": Out(json.dumps(GOOD)),
-            "studio": Out(json.dumps(OTHER)),
+            "studio": Out("Welcome\n\n* Ask us first.\n" + json.dumps(OTHER, indent=2)),  # As its shell greets.
             "slow": subprocess.TimeoutExpired("ssh", 15),
             "weird": Out("this is not a report"),
         })

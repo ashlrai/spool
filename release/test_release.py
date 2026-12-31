@@ -11,6 +11,7 @@ import plistlib
 import re
 import shutil
 import ssl
+import subprocess
 import sys
 import tempfile
 import tracemalloc
@@ -477,6 +478,23 @@ exit "$RESULT"
             with patch.object(release, "run", side_effect=change), patch.object(release, "disk_image"):
                 with self.assertRaisesRegex(release.ReleaseError, reason):
                     release.stage(TAG, target, self.root, engine, self.root / reason)
+
+    def test_a_disk_that_a_mac_still_looks_into_is_taken_away_a_little_later(self):
+        for code, busy, asked in ((16, 2, 3), (1, 1, 2), (16, 99, 6), (2, 99, 1)):
+            with self.subTest(code=code, busy=busy):
+                calls, rests = [], []
+
+                def run(*argv, **_):
+                    calls.append(argv[1])
+                    if argv[1] == "detach" and calls.count("detach") <= busy:
+                        raise release.Lost("still busy") from subprocess.CalledProcessError(code, argv)
+
+                with patch.object(release, "run", run), patch.object(release.time, "sleep", rests.append), \
+                        self.assertRaises(release.Lost) if busy == 99 else contextlib.nullcontext():
+                    with release.mounted("Spool.dmg", "disk"):
+                        calls.append("read")
+                self.assertEqual(calls, ["attach", "read"] + ["detach"] * asked)
+                self.assertEqual(len(rests), asked - 1)
 
     @unittest.skipUnless(sys.platform == "darwin", "Only a Mac makes disk images.")
     def test_a_mac_app_comes_on_a_disk_that_opens_as_a_window(self):

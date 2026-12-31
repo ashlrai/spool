@@ -2,7 +2,13 @@
 //! on a PATH of their own, and nothing here starts them.
 #![cfg(unix)]
 use serde_json::{Value, json};
-use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
 
 struct Desk(tempfile::TempDir);
 
@@ -394,6 +400,63 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) and said.decode())
     assert_eq!(pool["groups"][group]["limit"], 1);
     assert_eq!(pool["groups"]["goose"]["billing"], "subscription");
     assert!(pool["resources"]["goose"].is_object());
+}
+
+#[test]
+fn who_changes_the_pool_while_an_agent_is_connected_loses_nothing() {
+    let desk = Desk::new(
+        &["pi", "goose"],
+        &[".pi", ".config/goose", ".local/share/goose"],
+    );
+    assert!(desk.spool("init new").0);
+    let root = desk.0.path();
+    // Between reading the pool and writing it, Git is asked about the project.
+    let at = root.display();
+    let git = format!(
+        "#!/bin/sh\ntouch '{at}/asked'\nfor i in $(seq 100); do\n[ -e '{at}/go' ] && break\n\
+         sleep 0.1\ndone\nPATH=/usr/bin:/bin exec git \"$@\"\n"
+    );
+    fs::write(root.join("bin/git"), git).unwrap();
+    fs::set_permissions(root.join("bin/git"), PermissionsExt::from_mode(0o755)).unwrap();
+    let connect = |name: &str| {
+        let add = format!("--pool new/pool.json pool --connect {name} --project repo");
+        let mut spool = Command::new(env!("CARGO_BIN_EXE_spool"));
+        spool.args(add.split(' ')).arg("--may-cost-money");
+        spool.current_dir(root).env("HOME", root.join("home"));
+        spool.env("PATH", format!("{}/bin:/usr/bin:/bin", root.display()));
+        spool
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let both = ["pi", "goose"].map(connect);
+    let end = Instant::now() + Duration::from_secs(15);
+    while !root.join("asked").exists() {
+        assert!(Instant::now() < end, "Git is not asked");
+        thread::sleep(Duration::from_millis(20));
+    }
+    // The other one has read the pool by now, if nothing keeps it from that.
+    thread::sleep(Duration::from_millis(500));
+    // And a person saves it in an editor.
+    let mut pool = desk.pool();
+    let own = pool["resources"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    pool["resources"][&own]["disabled"] = json!(true);
+    fs::write(root.join("new/pool.json"), pool.to_string()).unwrap();
+    fs::write(root.join("go"), "").unwrap();
+    for one in both {
+        let out = one.wait_with_output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
+    let pool = desk.pool();
+    assert!(pool["resources"]["pi"].is_object() && pool["resources"]["goose"].is_object());
+    assert_eq!(pool["resources"][&own]["disabled"], true);
 }
 
 #[test]
