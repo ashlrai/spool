@@ -618,6 +618,42 @@ impl Tree {
         self.text(&["log", "--merges", trailer, range])
     }
 
+    /// Whether somebody else than the loop changed one of these files after this commit.
+    pub(super) fn touched(&self, from: &str, files: &[&String]) -> bool {
+        let range = format!("{from}..HEAD");
+        let form = "--format=%x00%(trailers:key=Spool-Job,valueonly)";
+        let log = ["log", "--no-merges", form, &range, "--"];
+        let files = files.iter().map(|file| file.as_str());
+        let log = Vec::from_iter(log.into_iter().chain(files));
+        // Without an answer, its turn comes as before.
+        let made = self.text(&log).unwrap_or_default();
+        made.split('\0').skip(1).any(|job| job.trim().is_empty())
+    }
+
+    /// What came between these two commits, for whoever has to find out what broke: the
+    /// commits that touched these files and what they did to them, or without one the
+    /// names of the last commits.
+    pub(super) fn since(&self, from: &str, to: &str, files: &[&String]) -> String {
+        let range = format!("{from}..{to}");
+        let files = files.iter().map(|file| file.as_str());
+        let files = Vec::from_iter(["--"].into_iter().chain(files));
+        let log = [
+            "log",
+            "--no-merges",
+            "--max-count=10",
+            "--format=%h %s",
+            &range,
+        ];
+        let own = self.text(&[&log[..], &files].concat()).unwrap_or_default();
+        if own.is_empty() {
+            return self.text(&log).unwrap_or_default();
+        }
+        let diff = ["diff", "--no-ext-diff", "--no-color", from, to];
+        let mut diff = self.text(&[&diff[..], &files].concat()).unwrap_or_default();
+        super::improve::shorten(&mut diff, 4000);
+        format!("{own}\n\n{diff}")
+    }
+
     /// The changes in this range and what they say about themselves, without
     /// those that were left out.
     pub(super) fn made(&self, range: &str) -> Result<Vec<(String, String)>> {

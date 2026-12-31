@@ -718,7 +718,7 @@ def expand_replacements(request, operations):
     return edits
 
 
-def proposal(request, content, tokens, *, replace=False):
+def proposal(request, content, tokens, *, replace=False, hands=False):
     require(isinstance(content, str) and len(content.encode(errors="replace")) <= LIMIT, "invalid model reply")
     require(tokens is None or type(tokens) is int and 0 <= tokens < 2**64, "invalid token usage")
     try:
@@ -740,7 +740,8 @@ def proposal(request, content, tokens, *, replace=False):
         result["edits"] = expand_replacements(request, changes) if changes or not question else {}
     edits = result["edits"]
     require(string_map(edits))
-    require(not edits if request["role"] == "reader" else edits or question)
+    # Whoever worked in the files and left them all as they are says why, and Spool keeps that.
+    require(not edits if request["role"] == "reader" else edits or question or hands)
     require(edits.keys() <= set(request["writable"]), "edit outside writable set")
     if tokens is not None:
         result["tokens"] = tokens
@@ -2391,8 +2392,6 @@ def hands_request(args, request, tmp):
     # The check judges its work. Only without any its words are all there is.
     require(text or edits, "the agent said nothing")
     brief, question = asked(text or "The agent said nothing about its changes.")
-    if request["role"] == "writer" and not edits and not question:
-        raise EditRejected("nothing changed")
     # A reviewer should know when a change leans on a file that is not kept.
     others = [name for name in changed() if name not in edits]
     if others and edits:
@@ -3179,7 +3178,7 @@ def dispatch(args):
     args.reading.stage = "transport"
     said = answer(args, request, task)
     try:
-        reply = proposal(request, *said, replace=args.replace)
+        reply = proposal(request, *said, replace=args.replace, hands=args.provider in CLI and bool(args.project))
         wire = json.dumps(reply, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
         require(len(wire) <= LIMIT, "reply too large")
     except Ended:

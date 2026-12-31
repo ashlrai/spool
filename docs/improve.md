@@ -35,11 +35,20 @@ and the others go on. `missing` in `spool improve status` names the file. A path
 deleted is dropped from the area. If the listed tests are gone, or the area's command
 names another test, the loop uses the one that the command names, or the usual test
 beside the remaining source.
-An area left with no files is left out, and `missing` names the first that it lacks. Before a writer is asked, the area's test
-command runs on the base. If it fails, no change can prove itself there, so the area waits
-and `failing` in `spool improve status` says so. It is tried again on every new commit,
-because the repair can be in another file, and after you change the command. An issue called
-"Repair main" does not wait, and neither does an idea of yours that names the failing test.
+An area left with no files is left out, and `missing` names the first that it lacks.
+
+Before a writer is asked, the area's test command runs on the base. If it fails, no change
+can prove itself there, so the area waits and `failing` in `spool improve status` says so.
+It is tried again on every new commit, because the repair can be in another file, and after
+you change the command. Three things do not wait:
+
+- If the tests passed here before, the loop asks for their repair at once, and shows what
+  came in since. It does so once each time they break.
+- An issue called "Repair main".
+- An idea of yours that names the failing test.
+
+A repair needs no new test, because one fails without it already. A weaker test repairs
+nothing.
 
 With [`ship`](#give-it-full-authority), parts whose files somebody else changes on a pushed
 branch come last, until that branch is merged or had no commit for a day. Whoever lands
@@ -484,7 +493,8 @@ for the next until its time is up.
 When the change ships, the pull request says `Closes #12`. A judge reads the change
 together with the issue. What it leaves out is repaired then, but the issue stays
 closed. If no change lands, the issue stays open and is left alone until its text
-changes. Nothing is written to it.
+changes. Nothing is written to it. When an agent finds that all of it is there already,
+`spool improve status` shows what it said, and closing the issue is up to you.
 In a worker's own words `#12` becomes `# 12`, so that it closes no issue.
 
 `spool improve status` shows each issue and what it waits for.

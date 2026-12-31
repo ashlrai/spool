@@ -3356,6 +3356,142 @@ fn a_change_that_came_to_nothing_always_keeps_a_reason() {
     assert_ne!(why, "No reason was kept.", "{told}");
 }
 
+/// An agent that reads the files and leaves them as they are.
+const NOTHING: &str = "An empty list gives zero already, in the first line of mean.";
+
+#[test]
+fn an_agent_that_changes_nothing_is_no_failure() {
+    let f = Factory::new();
+    f.program(json!({"attempts":1}));
+    let answer = json!({"brief": NOTHING, "edits": {}});
+    fs::write(f.root().join("change"), answer.to_string()).unwrap();
+    f.turns(3);
+    let told = f.json(&["improve", "status", "--all"]);
+    let because = told["nothing_because"].as_array().unwrap();
+    assert_eq!(because.len(), 1, "{told}");
+    // The check of the project as it was had something to say too. Nobody asked it.
+    assert_eq!(because[0]["why"], "Its agent changed nothing.", "{told}");
+    assert_eq!(told["recent"][0]["said"], NOTHING, "{told}");
+    // The next one hears that nothing was found, and none of those words as a reason.
+    let asked = f.asked(false);
+    let goal = asked.last().unwrap()["goal"].as_str().unwrap();
+    assert!(goal.contains("changed nothing"), "{goal}");
+    assert!(!goal.contains("first line of mean"), "{goal}");
+}
+
+#[test]
+fn what_broke_the_tests_of_a_part_becomes_its_next_job() {
+    let f = Factory::new();
+    // They pass, so somebody is asked about something else.
+    f.fails("Nothing here helps.");
+    f.turns(1);
+    let was = f.asked(false).len();
+    assert!(was > 0);
+
+    let broken = CODE.replace("len(rows)", "(len(rows) + 1)");
+    fs::write(f.root().join("app/code_.py"), broken).unwrap();
+    f.commit("Count the rows in a simpler way");
+    // The test that was there is enough. It fails without the repair.
+    let edits = json!({"code_.py": CODE, "check.py": TEST});
+    let brief = "Divide by the number of rows again. One more was counted.";
+    let answer = json!({"brief": brief, "edits": edits});
+    fs::write(f.root().join("change"), answer.to_string()).unwrap();
+    let said =
+        json!({"verdict":"land","reason":REASON,"quote":"return sum(rows) / len(rows)","next":""});
+    let answer = json!({"brief":"Judged.","edits":{"verdict.json":said.to_string()}});
+    fs::write(f.root().join("verdict"), answer.to_string()).unwrap();
+    let done = f.round();
+    assert_eq!(done["recent"][0]["state"], "landed", "{done}");
+
+    let asked = f.asked(false);
+    assert_eq!(asked.len(), was + 1, "{asked:?}");
+    let goal = asked.last().unwrap()["goal"].as_str().unwrap();
+    for part in [
+        "passed before and fail now",
+        "Count the rows in a simpler way",
+        r"+    return sum(rows) / (len(rows) + 1)",
+        "fail as the project is now",
+        "Never weaken a test.",
+    ] {
+        assert!(goal.contains(part), "{part:?} is not in {goal}");
+    }
+    let done = f.pass();
+    assert_eq!(done["areas"][0].get("failing"), None, "{done}");
+}
+
+#[test]
+fn what_somebody_else_broke_comes_before_every_other_part() {
+    let f = four_parts("");
+    let app = f.root().join("app");
+    edit(&f.root().join("improve.json"), |p| p["at_once"] = json!(1));
+    f.fails("Nothing here helps.");
+    // One after the other, and then the first one again.
+    f.turns(5);
+    let asked = f.json(&["improve", "status", "--all"])["recent"].clone();
+    let areas = asked.as_array().unwrap().iter().map(|r| r["area"].clone());
+    assert_eq!(
+        json!(areas.collect::<Vec<_>>()),
+        json!(["d", "c", "b", "a"])
+    );
+
+    // Its next turn would come last.
+    fs::write(app.join("a.py"), "def value():\n    return 2\n").unwrap();
+    f.commit("Return two");
+    let done = f.pass();
+    let row = &done["areas"].as_array().unwrap()[0];
+    assert_eq!(
+        (&row["id"], row["failing"].is_string()),
+        (&json!("a"), true),
+        "{done}"
+    );
+    f.json(&["queue", "work", "--live"]);
+    let done = f.pass();
+    let next = done["recent"].as_array().unwrap();
+    assert_eq!(next[0]["area"], "a", "{done}");
+}
+
+#[test]
+fn a_weaker_test_repairs_nothing() {
+    let f = Factory::new();
+    f.fails("Nothing here helps.");
+    f.turns(1);
+    let broken = CODE.replace("len(rows)", "(len(rows) + 1)");
+    fs::write(f.root().join("app/code_.py"), &broken).unwrap();
+    f.commit("Count the rows in a simpler way");
+    let edits =
+        json!({"code_.py": broken, "check.py": "from code_ import mean\nassert mean([1, 3])\n"});
+    let answer = json!({"brief": "Ask only for a number.", "edits": edits});
+    fs::write(f.root().join("change"), answer.to_string()).unwrap();
+    let done = f.round();
+    assert_eq!(done["landed"], 0, "{done}");
+    assert_eq!(done["recent"][0]["state"], "nothing", "{done}");
+    let why = done["recent"][0]["why"].as_str().unwrap();
+    assert!(why.contains("also passes without your change"), "{why}");
+}
+
+#[test]
+fn a_part_that_stays_broken_after_one_try_waits_for_a_person() {
+    let f = Factory::new();
+    f.fails("Nothing here helps.");
+    f.turns(1);
+    let broken = CODE.replace("len(rows)", "(len(rows) + 1)");
+    fs::write(f.root().join("app/code_.py"), &broken).unwrap();
+    f.commit("Count the rows in a simpler way");
+    let edits = json!({"code_.py": broken.replace("+ 1", "+ 2")});
+    let answer = json!({"brief": "Count two more.", "edits": edits});
+    fs::write(f.root().join("change"), answer.to_string()).unwrap();
+    let was = f.asked(false).len();
+    f.turns(4);
+    let tries = f.asked(false).len() - was;
+    fs::write(f.root().join("app/other.py"), "").unwrap();
+    f.commit("Begin another part");
+    f.turns(2);
+    assert_eq!(f.asked(false).len() - was, tries);
+    // The change before that, and the repair that did not help.
+    let told = f.json(&["improve", "status", "--all"]);
+    assert_eq!(told["nothing"], 2, "{told}");
+}
+
 #[test]
 fn a_red_base_asks_no_writer() {
     let f = Factory::new();
@@ -5346,6 +5482,26 @@ fn a_request_closes_no_issue_that_lost_its_label_before_the_merge() {
     f.ci("SUCCESS");
     f.until("merged", json!(1));
     assert!(!f.request()["body"].to_string().contains("Closes"));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_issue_that_is_done_already_says_so() {
+    let f = with_issues(&[issue(12, "An empty list fails", &["mean"])]);
+    let answer = json!({"brief": NOTHING, "edits": {}});
+    fs::write(f.root().join("change"), answer.to_string()).unwrap();
+    f.round();
+    let goal = f.asked(false)[0]["goal"].clone();
+    assert!(
+        goal.as_str()
+            .unwrap()
+            .contains("If all of it is there already, change nothing"),
+        "{goal}"
+    );
+    // Nobody closes it on the word of an agent.
+    let said = f.waits(12);
+    assert!(said.contains(NOTHING), "{said}");
+    assert!(said.contains("Close it if it is done"), "{said}");
 }
 
 #[cfg(unix)]

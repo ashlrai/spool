@@ -640,7 +640,9 @@ pub fn line_up(p: &mut Round, watch: &mut Watch) -> Result<Option<u64>> {
             let taking = found.taking.as_ref();
             issue.taken = taking.map(|t| (now(), t.by.clone()));
         }
+        let mut said = None;
         if let Some(change) = log.iter().find(|c| Some(&c.job) == issue.change.as_ref()) {
+            said = change.said.as_deref();
             issue.state = Some(match log.iter().any(|c| c.takes_back(&change.job)) {
                 true => State::Nothing,
                 false => change.state,
@@ -656,6 +658,11 @@ pub fn line_up(p: &mut Round, watch: &mut Watch) -> Result<Option<u64>> {
             (Some(doubt), ..) => doubt.into(),
             (_, Some(State::Landed), _) => "Landed on the branch.".into(),
             (_, Some(state), _) if state.open() => "It is being worked on.".into(),
+            // Only a person closes it. What an agent says is no proof.
+            (_, Some(State::Nothing), _) if said.is_some() => format!(
+                "An agent changed nothing for it and says {}. Close it if it is done, or edit it and set the label again.",
+                json!(said)
+            ),
             // Others were faster. That says nothing against the issue.
             (_, Some(state), _) if state != State::Overtaken => {
                 "No change for it landed. Edit it, then set the label again.".into()

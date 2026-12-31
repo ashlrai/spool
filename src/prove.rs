@@ -71,6 +71,9 @@ pub struct Options {
     /// Ask for less code than before instead of a new test.
     #[arg(long, conflicts_with = "test_file")]
     shorter: bool,
+    /// The tests fail before the change already, so it needs no new one.
+    #[arg(long, conflicts_with = "shorter")]
+    failing: bool,
     /// The Git repository these files belong to. They are placed over a clean
     /// copy of one commit, so a small task is tested inside the whole project.
     #[arg(long, requires_all = ["at", "memory"])]
@@ -713,7 +716,8 @@ fn refused(opts: &Options, here: &Path) -> Result<Option<&'static str>> {
         let (was, is) = (size(&was.files), size(&is.files));
         return Ok((is.0 >= was.0 || is.1 >= was.1).then_some("not-shorter"));
     }
-    Ok((!changed).then_some("no-new-test"))
+    // That they fail without the change is checked either way.
+    Ok((!changed && !opts.failing).then_some("no-new-test"))
 }
 
 fn refusal(opts: &Options) -> Result<Option<&'static str>> {
@@ -908,6 +912,7 @@ mod tests {
             original,
             test_file: vec!["check".into()],
             shorter: false,
+            failing: false,
             project: Some(app.clone()),
             at: Some("main".into()),
             memory: Some(memory.clone()),

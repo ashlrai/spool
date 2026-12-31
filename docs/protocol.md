@@ -194,6 +194,9 @@ optional. The request has to fit in the worker's `context_bytes`, and both sides
 in 2 MiB. After `timeout_ms` Spool ends the worker. Stop before that, end your agent
 and say so.
 
+A writer that finds nothing to change returns `"edits": {}` too, and says why in its brief.
+That is no proposal, so another one is asked. Spool keeps what it said.
+
 A brief can end with [a question for the operator](inbox.md#let-an-agent-ask). A writer
 that asks may return no edits. The job then waits, and the answer comes with the goal of the
 next request. Spool sets `SPOOL_WORKER=1` for each worker. Pass it on to your agent, because

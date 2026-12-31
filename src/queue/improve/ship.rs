@@ -463,7 +463,7 @@ pub struct Watch {
 }
 type Mending = JoinHandle<Result<Vec<u8>>>;
 
-pub(super) fn shorten(text: &mut String, max: usize) {
+pub(in crate::queue) fn shorten(text: &mut String, max: usize) {
     let mut end = text.len().min(max);
     while !text.is_char_boundary(end) {
         end -= 1;
