@@ -132,6 +132,14 @@ test("resolve symlinked kits, including mixed argument failures, with a local SD
   assert.equal(foreign.status, 1, foreign.stderr);
   assert.match(JSON.parse(foreign.stdout).reason, /^Claude Code did not answer as/);
   assert.ok(!(foreign.stdout + foreign.stderr).includes("PRIVATE"));
+  writeFileSync(join(sdk, "read.mjs"), "throw new Error(\"PRIVATE LOAD\");\n");
+  const unloadable = run("--fable");
+  assert.equal(unloadable.status, 1, unloadable.stderr);
+  assert.match(
+    JSON.parse(unloadable.stdout).reason,
+    /^What reads Claude's usage is installed but could not be loaded\./,
+  );
+  assert.ok(!(unloadable.stdout + unloadable.stderr).includes("PRIVATE"));
 });
 
 test("without Claude Code or the package it says what to install", (t) => {

@@ -519,7 +519,12 @@ async function main() {
     }
     Object.assign(env, { SYSTEMROOT, USERPROFILE: HOME });
   }
-  const { query } = await import("@anthropic-ai/claude-agent-sdk").catch(() => {
+  const { query } = await import("@anthropic-ai/claude-agent-sdk").catch((error) => {
+    if (error?.code !== "ERR_MODULE_NOT_FOUND") {
+      throw told(
+        "What reads Claude's usage is installed but could not be loaded. " + UNKNOWN,
+      );
+    }
     throw told(
       "What reads Claude's usage is not installed. Run this in the folder of your pool: " +
         "npm ci --prefix ./claude-usage --omit=optional --ignore-scripts --no-audit --no-fund",
