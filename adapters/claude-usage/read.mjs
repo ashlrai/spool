@@ -259,16 +259,12 @@ export async function collect(query, options, config) {
     check(Array.isArray(commands));
     // A name or alias that names two commands leaves unclear which one runs.
     const seen = new Set();
-    let usage;
     for (const item of commands) {
       const name = item.name;
       check(typeof name === "string" && !seen.has(name));
       seen.add(name);
       const isUsage = USAGE_NAME.test(name);
-      if (isUsage) {
-        check(!usage && name === "usage" && item.builtin === true);
-        usage = true;
-      }
+      if (isUsage) check(name === "usage" && item.builtin === true);
       const list = item.aliases;
       if (list == null) continue;
       check(Array.isArray(list));
@@ -279,7 +275,7 @@ export async function collect(query, options, config) {
         seen.add(alias);
       }
     }
-    if (!usage) throw told(NO_PLAN);
+    if (!seen.has("usage")) throw told(NO_PLAN);
     const names = options.names ? aliases(stream) : undefined;
     approve(true);
     const allowed = new Set([
