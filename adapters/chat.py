@@ -258,7 +258,11 @@ class Telegram:
 
     @staticmethod
     def recipient(chat):
-        if isinstance(chat, bool) or (chat := int(chat)) <= 0:
+        if isinstance(chat, str) and re.fullmatch(r"[0-9]+", chat):
+            chat = int(chat)
+        elif isinstance(chat, float) and chat.is_integer():
+            chat = int(chat)
+        if isinstance(chat, bool) or not isinstance(chat, int) or chat <= 0:
             raise ValueError("bad recipient")
         return chat
 

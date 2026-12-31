@@ -1602,6 +1602,17 @@ class ChatTests(unittest.TestCase):
             self.assertEqual(list(bot.read()),
                              [dict(event="cursor", cursor=f"{now}.000200")])
 
+    def test_telegram_rejects_malformed_chat_ids_before_sending(self):
+        wire, on = through((200, dict(ok=True, result={})))
+        bot = chat.Telegram(TELEGRAM)
+        with on:
+            for bad in (1.9, " 70", None):
+                with self.assertRaises(ValueError):
+                    bot.send(bad, "hi", "")
+                with self.assertRaises(ValueError):
+                    bot.typing(bad)
+        self.assertEqual(wire.sent, [])
+
     def test_replies_cannot_be_sent_to_a_group_or_another_room(self):
         wire, on = through((200, dict(ok=True, result={})))
         bot = chat.Telegram(TELEGRAM)
