@@ -93,6 +93,14 @@ class PublishTests(unittest.TestCase):
         page = (self.root / "docs/releases.md").read_text(encoding="utf-8")
         self.assertEqual(set(re.findall(r"\bv\d+\.\d+\.\d+", page)), {"v9.8.7"})
 
+    def test_a_malformed_version_in_cargo_toml_is_named(self):
+        path = self.root / "Cargo.toml"
+        original = path.read_text(encoding="utf-8")
+        for bad in ("", original.replace(f'version = "{self.now}"', 'version = "1.2"', 1)):
+            path.write_text(bad, encoding="utf-8")
+            with self.assertRaisesRegex(publish.ReleaseError, "no version of the form X.Y.Z"):
+                publish.version(self.root)
+
     def draft(self, tag, draft=True):
         packages = [name for target in publish.PLATFORMS for name in publish.asset_names(tag, target)]
         return dict(tag_name=tag, draft=draft, prerelease=False, body="Built.", published_at="2026-12-22T10:55:21Z",
