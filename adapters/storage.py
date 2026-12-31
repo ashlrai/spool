@@ -340,6 +340,9 @@ def ask(port, what):
         conn.close()
 
 
+def full(home, path): return home + path[1:] if path == "~" or path.startswith("~/") else path
+
+
 class Models:
     """The local models on this disk, whatever program keeps them. `ids` are the names
     under which a server has one."""
@@ -353,9 +356,6 @@ class Models:
                 keeper(os.path.join(home, *folder.split("/")))
             except Exception:  # Each can change how it keeps them. That must not hide the rest.
                 self.refused["~/" + folder] = "keeps its models in a way that Spool does not know"
-
-    def full(self, path):
-        return self.home + path[1:] if path == "~" or path.startswith("~/") else path
 
     def add(self, path, name, keeper, size, server=None, **more):
         """One row, unless it is as small as the note of a model that runs elsewhere."""
@@ -374,7 +374,7 @@ class Models:
             with contextlib.suppress(OSError, subprocess.SubprocessError):
                 stores.append(subprocess.run(asked, capture_output=True, text=True, timeout=10).stdout.strip())
         named = {}
-        for store in sorted({os.path.realpath(self.full(at)) for at in stores if at}):
+        for store in sorted({os.path.realpath(full(self.home, at)) for at in stores if at}):
             under = store == self.home or store.startswith(self.home + os.sep)
             folder, owner = None if store == usual else ("~" + store[len(self.home):] if under else store), {}
             for tree, host in (("manifests", "registry.ollama.ai/"), ("manifests-v2", "ollama.com/")):
@@ -457,7 +457,7 @@ class Models:
                     row["used_at"] = max(row["used_at"] or 0, last.get(name) or 0) or None
         cache = settings.get("cache")
         kept = cache.get("ssd_cache_dir") if isinstance(cache, dict) else None
-        kept = os.path.realpath(self.full(kept)) if isinstance(kept, str) and kept else os.path.join(base, "kvcache")
+        kept = os.path.realpath(full(self.home, kept)) if isinstance(kept, str) and kept else os.path.join(base, "kvcache")
         self.add(kept, "Earlier prompts", "oMLX", weigh(kept), prompts=True, ids=[])
 
 
@@ -633,7 +633,7 @@ class Storage:
         # The last is what an interrupted build of Spool itself leaves.
         for given, listed in [*((path, True) for path in GIVEN["CACHES"] or []),
                               *[("~/Library/Application Support/Spool/build-cache", False)] * MAC]:
-            root = os.path.normpath(self.home + given[1:] if given == "~" or given.startswith("~/") else given)
+            root = os.path.normpath(full(self.home, given))
             marker = os.path.normcase(root)
             if marker in seen:
                 continue
