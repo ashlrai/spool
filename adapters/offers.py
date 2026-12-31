@@ -111,7 +111,7 @@ def parse(panel, now):
     require("." not in tz and "\\" not in tz and ":" not in tz)
     zone = _zone(tz)
     rows = panel["rows"]
-    require(isinstance(rows, list) and 1 <= len(rows) <= 5)
+    require(isinstance(rows, list) and len(rows) <= 5)
     keys = {}
     for row in rows:
         require(isinstance(row, list) and len(row) == 3)
@@ -121,12 +121,11 @@ def parse(panel, now):
         row = [v.strip() for v in row]
         require(row[0] in {"This week", "Claude Duet credit", "24-hour limit", "Fable", "Claude Fable"})
         require(row[0] not in keys)
-        # A blank Duet or Fable cell must not hide the separate weekly meter.
-        if row[0] == "This week":
-            require(all(row))
         keys[row[0]] = row
-    require("This week" in keys)
-    weekly = keys["This week"]
+    # A blank Duet or Fable cell must not hide the separate weekly meter.
+    weekly = keys.get("This week")
+    if weekly is None or not all(weekly):
+        raise ValueError("incomplete weekly row")
     require(weekly[1].endswith("% used"))
     bps = _claude_meter(weekly[1])
     reset = METER["next_reset"](weekly[2], zone, now)
@@ -218,6 +217,10 @@ if __name__ == "__main__":
         sys.exit("Claude offer time zone was not found. Send a name such as America/New_York, "
                  "or install this computer's time zone data.")
     except Exception as exc:
+        if exc.args == ("incomplete weekly row",):
+            sys.exit('The "This week" row is missing or incomplete. '
+                     "Send the full row from the Claude Usage dialog, "
+                     "including the percentage used and reset time.")
         if exc.args == ("date not within 100 days",):
             sys.exit("A Claude offer date is not within the next 100 days in this time zone. "
                      "Read the Usage dialog again and send the labels shown now.")

@@ -383,6 +383,19 @@ class OfferReaderTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             D["parse"](sample, START)
 
+    def test_missing_or_incomplete_weekly_row_says_what_to_send(self):
+        for rows in ([], labels()["rows"][1:],
+                     [["This week", "", "Resets Friday 6:00 PM"]],
+                     [["This week", "70% used", " "]]):
+            with self.subTest(rows=rows):
+                bad = subprocess.run([sys.executable, "-I", "-S", "-O", SCRIPT],
+                                     input=json.dumps(dict(labels(), rows=rows)).encode(),
+                                     capture_output=True, timeout=10)
+                self.assertEqual(bad.returncode, 1)
+                self.assertEqual(bad.stdout, b"")
+                self.assertIn(b'"This week" row is missing or incomplete', bad.stderr)
+                self.assertIn(b"percentage used and reset time", bad.stderr)
+
     def test_no_content_on_error_in_isolated_interpreter(self):
         for payload in (json.dumps(dict(labels(), extra="PRIVATE")).encode(), b"PRIVATE"*1300):
             bad = subprocess.run([sys.executable, "-I", "-S", "-O", SCRIPT],
