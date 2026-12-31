@@ -120,16 +120,32 @@ struct Reader {
     }
 
     mutating func sections(_ node: Node, depth: Int = 0) throws -> [(Node, Bool)] {
+        var found = [(Node, Bool)]()
+        try sections(node, depth: depth, found: &found)
+        return found
+    }
+
+    private mutating func sections(_ node: Node, depth: Int = 0, found: inout [(Node, Bool)]) throws {
         try check()
         guard depth <= 10 else { throw Unavailable.layout }
         let name = role(node)
         if name == "AXList", marker(node, "sand-agents-list__list"),
-           subrole(node) != "AXLandmarkMain" { return [(node, false)] }
+           subrole(node) != "AXLandmarkMain" {
+            guard !found.contains(where: { !$0.1 }) else { throw Unavailable.layout }
+            found.append((node, false))
+            return
+        }
         guard ["AXGroup", "AXScrollArea", "AXSplitGroup"].contains(name),
               ["", "AXLandmarkComplementary", "AXLandmarkRegion", "AXApplicationGroup"].contains(subrole(node))
-        else { return [] }
-        if name == "AXGroup" && marker(node, "sand-pinned-grid__tiles") { return [(node, true)] }
-        return try children(node).flatMap { try sections($0, depth: depth+1) }
+        else { return }
+        if name == "AXGroup" && marker(node, "sand-pinned-grid__tiles") {
+            guard !found.contains(where: { $0.1 }) else { throw Unavailable.layout }
+            found.append((node, true))
+            return
+        }
+        for child in try children(node) {
+            try sections(child, depth: depth+1, found: &found)
+        }
     }
 
     mutating func row(_ cell: Node, pinned: Bool, result: inout Roster) throws {
@@ -196,7 +212,7 @@ struct Reader {
         }
         guard bars.count == 1 else { throw Unavailable.layout }
         let groups = try sections(bars[0])
-        guard !groups.isEmpty, Set(groups.map { $0.1 }).count == groups.count else { throw Unavailable.layout }
+        guard !groups.isEmpty else { throw Unavailable.layout }
         var result = Roster()
         var count = 0
         for (group, pinned) in groups {

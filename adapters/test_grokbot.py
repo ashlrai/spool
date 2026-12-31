@@ -185,6 +185,11 @@ var multiWindow = Reader()
 precondition((try? multiWindow.read([window, window, extraWindow])) == nil && extraWindow.roleReads == 0)
 region.items = [list, Node("AXGroup", sub: "AXLandmarkMain", css: "sand-pinned-grid__tiles")]
 precondition(read()!.ids.count == 2)
+for duplicate in [[list, list], [grid, grid]] {
+    let trailingSection = Node("AXGroup", [Node("AXGroup")])
+    region.items = duplicate + [trailingSection]
+    precondition(read() == nil && trailingSection.roleReads == 0)
+}
 region.items = [list]
 list.items = (1...257).map { button("Generated \($0)") }
 let bounded = read()!
