@@ -297,14 +297,22 @@ class PeerSetupTests(unittest.TestCase):
         home = str(self.home)
         for value in ("", "/", "//", "relative/", "/" + home, home + "/../", home + "/missing"):
             with patch.dict(os.environ, {"HOME": value}):
-                self.call("unsafe")
-                self.call("unsafe", "absent", PAYLOAD)
+                self.assertEqual(self.call("unsafe"), ("other", "~"))
+                self.assertEqual(self.call("unsafe", "absent", PAYLOAD), ("other", "~"))
         self.assertEqual(list(self.home.iterdir()), [])
         with patch.dict(os.environ, {"HOME": home + "/"}):
             self.call("missing")
             self.call("installed", "absent", PAYLOAD, current=AFTER)
             self.call("current", current=AFTER)
         self.assertEqual(self.worker.read_bytes(), NEW)
+
+    def test_a_file_in_the_home_path_names_the_home_directory(self):
+        file = self.home / "file"
+        file.touch()
+        for path in (file, file / "me"):
+            with patch.dict(os.environ, {"HOME": str(path)}):
+                self.assertEqual(self.call("unsafe"), ("other", "~"))
+                self.assertEqual(self.call("unsafe", "absent", PAYLOAD), ("other", "~"))
 
     def test_a_symlink_in_home_cannot_name_another_folder(self):
         outside = self.home / "outside"

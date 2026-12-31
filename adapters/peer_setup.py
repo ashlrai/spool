@@ -239,7 +239,7 @@ def setup(worker_sha256, expected, payload_hex):
     # A login record may end HOME with a slash. It names the same folder.
     home = os.environ.get("HOME", "").rstrip("/")
     require(home.startswith("/") and not home.startswith("//")
-            and os.path.normpath(home) == home)
+            and os.path.normpath(home) == home, at="~")
     with ExitStack() as handles:
         def directory(name, parent, at):
             fd = enter(name, os.O_RDONLY, parent, at)
@@ -261,8 +261,10 @@ def setup(worker_sha256, expected, payload_hex):
                     os.close(ancestor)
             root, root_id = directory(parts[-1], parent, "~")
         except FileNotFoundError:
-            require(lookup(None, home) is not None)
+            require(lookup(None, home) is not None, at="~")
             raise
+        except NotADirectoryError:
+            raise Unsafe("other", "~")
         finally:
             if parent is not None:
                 os.close(parent)
