@@ -64,6 +64,20 @@ test('Improve tells areas that rest from those that wait for a file',async({page
   await expect(holds).not.toContainText('no question found anything new')
 })
 
+test('Improve says that dependency repairs are at work and how many wait for their turn',async({page})=>{
+  const answers={improve:{...report,dependency_repairs:{now:'npm in desktop',since:now-12*60,waiting:5} as object}}
+  await demo(page,answers,now)
+  await visit(page,'Improve')
+  const holds=page.locator('.imHolds')
+  await expect(holds).toContainText('Dependency repairs are being tested: npm in desktop, for 12m.')
+  await expect(holds).toContainText('5 dependency repairs have not been tested yet')
+  answers.improve={...report,dependency_repairs:{waiting:1}}
+  await page.reload()
+  await visit(page,'Improve')
+  await expect(holds).toContainText('1 dependency repair has not been tested yet')
+  await expect(holds).not.toContainText('being tested')
+})
+
 test('what is typed while an idea is sent stays',async({page})=>{
   let release=(_:typeof report)=>{}
   await demo(page,{improve:report,improveIdea:new Promise(resolve=>{release=resolve})},now)

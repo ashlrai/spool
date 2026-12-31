@@ -494,6 +494,57 @@ fn a_program_in_the_files_can_run_without_the_change_too() {
     }
 }
 
+#[test]
+fn a_rust_test_in_the_source_file_is_tried_on_the_code_from_before() {
+    let dir = tempfile::tempdir().unwrap();
+    let [original, changed, whole, memory] =
+        ["original", "changed", "whole", "memory"].map(|name| dir.path().join(name));
+    let source = |body: &str, more: &str| {
+        format!(
+            "pub fn first(a: &[i32]) -> i32 {{\n    {body}\n}}\n#[cfg(test)]\nmod tests {{\n    \
+             #[test]\n    fn one() {{\n        assert_eq!(super::first(&[1]), 1)\n    }}\n{more}}}\n"
+        )
+    };
+    let old = source("a[0]", "");
+    put(&original, &[("src/lib.rs", &old)]);
+    git_repo(&whole);
+    let commit = Command::new("git")
+        .args(["-C", whole.to_str().unwrap(), "rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    let commit = String::from_utf8(commit.stdout).unwrap();
+    let build = "rustc --edition 2021 --test src/lib.rs -o program && ./program -q";
+    for (test, result) in [
+        (
+            "    #[test]\n    fn none() {\n        assert_eq!(super::first(&[]), 0)\n    }\n",
+            json!({"version":1,"status":"proven"}),
+        ),
+        // It holds for the code from before, too.
+        (
+            "    #[test]\n    fn two() {\n        assert_eq!(super::first(&[2, 3]), 2)\n    }\n",
+            json!({"version":1,"failed":["test-proves-nothing"]}),
+        ),
+    ] {
+        let new = source("*a.first().unwrap_or(&0)", test);
+        put(&changed, &[("src/lib.rs", &new)]);
+        let of = ["--original", original.to_str().unwrap()];
+        let within = [
+            "--project",
+            whole.to_str().unwrap(),
+            "--at",
+            commit.trim(),
+            "--memory",
+            memory.to_str().unwrap(),
+        ];
+        for project in [&[][..], &within] {
+            let check = ["--test-file", "src/lib.rs", "--", "sh", "-c", build];
+            let args = [&of[..], project, &check].concat();
+            assert_eq!(said(&prove(&changed, &args)), result, "{project:?}");
+        }
+        fs::remove_dir_all(&changed).unwrap();
+    }
+}
+
 fn put(root: &std::path::Path, files: &[(&str, &str)]) {
     for (name, text) in files {
         let at = root.join(name);
@@ -696,4 +747,100 @@ fn what_tools_and_git_put_beside_the_code_makes_it_no_longer() {
     put(&root.join("changed"), &[("build/own", long)]);
     let out = prove(&root.join("changed"), &args);
     assert_eq!(said(&out)["failed"], json!(["not-shorter"]), "{out:?}");
+}
+
+/// A job in a project with all of these files, whose agent gets some of them and answers with
+/// `edits`. Its tests are what `check` says, and `other` if that is there.
+fn job_in(project: &[(&str, &str)], files: &[&str], edits: Value) -> Value {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    put(&root.join("project"), project);
+    let worker = WORKER.replace(r#"edits={"code": edit}"#, "edits=json.loads(edit)");
+    put(
+        &root,
+        &[("worker.py", &worker), ("edit", &edits.to_string())],
+    );
+    let pool = json!({
+        "version":1,"default":"write",
+        "groups":{"machine":{"billing":"local","slots":1,"limit":4}},
+        "resources":{"writer":{"group":"machine","units":1,"context_bytes":8192,
+            "probe":true,"command":["python3","-I","-S",root.join("worker.py")]}},
+        "actions":{"write":{"writer":"writer"}}
+    });
+    // As a person writes it down, with the name of the program alone.
+    let mission = json!({
+        "version":1,"family":"proof","goal":"Prove the change.","root":"project",
+        "files":files,"writable":files,"budget":2,"timeout_ms":20000,
+        "verify":["spool","prove","--original",root.join("project"),"--test-file","check","--",
+            "sh","-c","sh check && if test -e other; then sh other; fi"]
+    });
+    put(
+        &root,
+        &[
+            ("pool.json", &pool.to_string()),
+            ("m.json", &mission.to_string()),
+        ],
+    );
+    let own = std::path::Path::new(env!("CARGO_BIN_EXE_spool"))
+        .parent()
+        .unwrap();
+    let path = std::env::var_os("PATH").unwrap();
+    let path = std::iter::once(own.to_owned()).chain(std::env::split_paths(&path));
+    let path = std::env::join_paths(path).unwrap();
+    let run = |args: &[&str]| {
+        let out = spool()
+            .current_dir(&root)
+            .env("PATH", &path)
+            .env("TMPDIR", &root)
+            .env("XDG_CACHE_HOME", root.join("cache"))
+            .args(["--pool", "pool.json", "queue"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {out:?}");
+        said(&out)
+    };
+    run(&["add", "m.json", "--id", "proof"]);
+    run(&["work"]);
+    run(&["status", "proof"])
+}
+
+#[test]
+fn a_job_is_proven_with_its_own_files_when_another_test_of_the_project_fails() {
+    let project = [
+        ("code", "old\n"),
+        ("check", "true\n"),
+        ("other", "exit 1\n"),
+    ];
+    let files = ["code", "check"];
+    // Without the change everything failed, and only because of the other test.
+    let nothing = json!({"code":"old\nand a line\n","check":"test -e code\n"});
+    let job = job_in(&project, &files, nothing);
+    assert_eq!(job["status"], "failed", "{job}");
+    let real = json!({"code":"new\n","check":"grep -q new code\n"});
+    let job = job_in(&project, &files, real);
+    assert_eq!(job["status"], "verified", "{job}");
+}
+
+#[test]
+fn a_job_whose_tests_need_more_than_its_files_waits_before_an_agent_is_asked() {
+    let project = [
+        ("code", "old\n"),
+        ("check", "grep -q on settings\n"),
+        ("settings", "on\n"),
+    ];
+    let edits = json!({"code":"new\n","check":"grep -q on settings && grep -q new code\n"});
+    let job = job_in(&project, &["code", "check"], edits.clone());
+    assert_eq!(job["status"], "held", "{job}");
+    assert_eq!(job["units"], 0, "{job}");
+    let why = job["why"].as_str().unwrap();
+    assert!(why.contains("Add to `files` what they need"), "{job}");
+    // Nobody can say so of tests that fail in the project as well.
+    let red = [("code", "old\n"), ("check", "grep -q new code\n")];
+    let job = job_in(
+        &red,
+        &["code", "check"],
+        json!({"code":"new\n","check":"grep new code\n"}),
+    );
+    assert_eq!(job["status"], "verified", "{job}");
 }

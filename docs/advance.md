@@ -50,7 +50,7 @@ plans that run side by side different files.
 
 | `status` | What it means |
 | --- | --- |
-| `queued`, `waiting` | It waits for its turn, or for the job in `job`, also when a call of that job broke off. If a check broke or a file could not be read, `failed` says how often in a row, and `again_at` when it is tried again: after a minute, after ten, then each hour |
+| `queued`, `waiting` | It waits for its turn, or for the job in `job`, also when a call of that job broke off. If a check broke or a file could not be read, `failed` says how often in a row, and `again_at` when it is tried again: after a minute, after ten, then each hour. A job that is in line already says which file it is, and goes on as soon as that is back |
 | `ready` | Only without `--enqueue`: the next job is not handed in yet, because the time was up or the queue is paused |
 | `verified` | Every check passes. Take the patch |
 | `already_passing` | There was nothing to do |

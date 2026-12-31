@@ -189,8 +189,8 @@ impl Queue<'_> {
         // Claims and completions hold this lock too, so a job cannot finish
         // between the status check and the write.
         let lock = self.edit()?;
-        let duplicate = self.put_note(id, text)?;
-        split::pass_on(self, id)?;
+        let duplicate = self.put_note(id, text.clone())?;
+        split::pass_on(self, id, Some(&text))?;
         drop(lock);
         let mut report = self.note_report(id)?;
         report["duplicate"] = json!(duplicate);

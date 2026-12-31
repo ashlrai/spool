@@ -86,8 +86,10 @@ systems do not let an ordinary account start it.
 {
   "check_inside": [
     "bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
-    "--tmpfs", "/run", "--tmpfs", "/tmp", "--bind", "{dir}", "{dir}",
-    "--chdir", "{dir}", "--unshare-all", "--die-with-parent", "--new-session",
+    "--tmpfs", "/run", "--tmpfs", "/tmp",
+    "--tmpfs", "/home/me/.ssh", "--tmpfs", "/home/me/.gnupg",
+    "--bind", "{dir}", "{dir}", "--chdir", "{dir}",
+    "--unshare-all", "--die-with-parent", "--new-session",
     "--cap-drop", "ALL", "--", "env", "TMPDIR=/tmp"
   ]
 }
@@ -96,13 +98,20 @@ systems do not let an ordinary account start it.
 - Keep `"--cap-drop", "ALL"`, and add it if your pool has an older copy of this example.
   Where Spool runs as root, as on many cloud computers, a check could otherwise undo the
   rest and write anywhere.
-- Hide what a check need not read, such as with `"--tmpfs", "/home/me/.ssh"`.
-- Through a socket, a check could ask a program outside to do something for it. The example
-  hides the sockets in `/run` and `/tmp`, and with them any checker or program that is
-  there. Docker Desktop has one in your home folder. If you use it, add
+- Write your own home folder in place of `/home/me`, and leave out a folder that you do not
+  have, because `bwrap` does not start then. Hide what else a check need not read in the same
+  way.
+- Through a socket, a check could ask a program outside to do something for it. `ssh` runs
+  commands on each server that it keeps a connection to, and `gpg` signs for you. The example
+  hides their sockets and those in `/run` and `/tmp`, and with them any checker or program
+  that is there. Other programs have one in your home folder, as Docker Desktop does. Then add
   `"--tmpfs", "/home/me/.docker/desktop"` before `"--chdir"`. LXD has one in
   `/var/snap/lxd/common` or `/var/lib/lxd`, and Incus in `/var/lib/incus`. Whoever may ask
   one of these can write anywhere on your computer, so add the ones that you have.
+  `spool doctor` names each one that your pool leaves open, also in your home folder up to two
+  folders deep.
+- To let a check use one of these folders all the same, name it behind the others with
+  `"--ro-bind"` and its full path, twice. Then `spool doctor` says no more about it.
 - [`spool improve`](improve.md) tests each change in a copy of the whole project under
   `~/.cache/spool`. Create that folder, and add `"--bind"` with its full path, twice, before
   `"--chdir"`.

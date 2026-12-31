@@ -162,7 +162,17 @@ pub(crate) fn doctor(seen: &Value) -> String {
         let wide = sessions.keys().map(|id| self::seen(id)).max().unwrap_or(0);
         out += "\nSessions in the cloud\n";
         for (id, session) in sessions {
-            let why = session["why"].as_str().unwrap_or(CAN_START);
+            let why = session["why"].as_str().unwrap_or_else(|| {
+                match session["provider"].as_str() {
+                    Some("codex") => {
+                        "No local blocker recorded. Model access and Persistent mode remain unverified."
+                    }
+                    Some("antigravity" | "agy") => {
+                        "No local blocker recorded. Spool has no built-in Antigravity hosted adapter; custom hosted execution remains unverified."
+                    }
+                    _ => CAN_START,
+                }
+            });
             out += &format!("  {id:wide$}  {why}\n");
         }
     }
@@ -223,6 +233,57 @@ Pool sha256  abc";
                 "  b      off         plan, a subscription      the cloud of its maker\n"
             )
         );
+    }
+
+    #[test]
+    fn codex_cloud_doctor_does_not_confirm_model_or_persistent_access() {
+        let mut seen = json!({"live":false,"resources":{"local":{"blocked":null}},"sessions":{
+            "codex-custom":{"provider":"codex","can_start":true,"why":null},
+            "codex-held":{"provider":"codex","can_start":false,"why":"Not enough left."},
+            "claude-cloud":{"provider":"claude","can_start":true,"why":null}
+        }});
+        for live in [false, true] {
+            seen["live"] = json!(live);
+            let said = doctor(&seen);
+            let row = said
+                .lines()
+                .find(|line| line.contains("codex-custom"))
+                .unwrap();
+            assert_eq!(
+                row.trim_start(),
+                "codex-custom  No local blocker recorded. Model access and Persistent mode remain unverified."
+            );
+            assert!(said.contains("codex-held    Not enough left."));
+            assert!(said.contains("claude-cloud  It can start one, as far as Spool knows."));
+        }
+    }
+
+    #[test]
+    fn antigravity_cloud_doctor_does_not_confirm_custom_hosted_execution() {
+        let mut seen = json!({"live":false,"resources":{"local":{"blocked":null}},"sessions":{
+            "agy-custom":{"provider":"agy","can_start":true,"why":null},
+            "google-custom":{"provider":"antigravity","can_start":true,"why":null},
+            "google-held":{"provider":"antigravity","can_start":false,"why":"Not enough left."},
+            "devin-cloud":{"provider":"devin","can_start":true,"why":null},
+            "grok-cloud":{"provider":"grok","can_start":true,"why":null}
+        }});
+        for live in [false, true] {
+            seen["live"] = json!(live);
+            let said = doctor(&seen);
+            let unverified = "No local blocker recorded. Spool has no built-in Antigravity hosted adapter; custom hosted execution remains unverified.";
+            for id in ["agy-custom", "google-custom"] {
+                let row = said.lines().find(|line| line.contains(id)).unwrap();
+                assert_eq!(row.trim().strip_prefix(id).unwrap().trim(), unverified);
+            }
+            for (id, expected) in [
+                ("google-held", "Not enough left."),
+                ("devin-cloud", CAN_START),
+                ("grok-cloud", CAN_START),
+            ] {
+                let row = said.lines().find(|line| line.contains(id)).unwrap();
+                assert_eq!(row.trim().strip_prefix(id).unwrap().trim(), expected);
+            }
+        }
     }
 
     #[test]
