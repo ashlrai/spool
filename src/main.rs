@@ -1281,6 +1281,7 @@ fn serve() -> std::process::ExitCode {
         upkeep::begin(&cli.pool);
     }
     let bus = matches!(cli.command, Some(Command::Bus(_)));
+    let team = matches!(cli.command, Some(Command::Team(_)));
     let queue = matches!(cli.command, Some(Command::Queue { .. }));
     let run = matches!(
         cli.command,
@@ -1401,7 +1402,11 @@ fn serve() -> std::process::ExitCode {
             let why = if hands {
                 why.trim_end().into()
             } else {
-                json!({"error":why,"docs":help::after_error()}).to_string()
+                let mut out = json!({"error":why,"docs":help::after_error()});
+                if let Some(told) = team::told(&why).filter(|_| team) {
+                    out["tell"] = told.into();
+                }
+                out.to_string()
             };
             // Only stdout may be a pipe. JSON leaves some hidden characters as they are.
             let why = if std::io::IsTerminal::is_terminal(&std::io::stderr()) {

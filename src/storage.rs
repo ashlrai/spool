@@ -330,12 +330,15 @@ pub struct Options {
 
 pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let hosts = opts.scope.select(pool)?;
+    // Whoever stops this wants no more of it taken away.
     let looks = fleet::parallel(&hosts, |host| {
-        if opts.free {
-            pass(pool, state, host, Some("all"), 900)
-        } else {
-            pass(pool, state, host, None, 300)
-        }
+        crate::transport::ends_with_spool(|| {
+            if opts.free {
+                pass(pool, state, host, Some("all"), 900)
+            } else {
+                pass(pool, state, host, None, 300)
+            }
+        })
     });
     // The looks took long. A sample that fails now must not lose them.
     let (computers, refresh_failed) = match compute::report(pool, state, hosts.clone(), true) {
