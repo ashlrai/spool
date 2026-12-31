@@ -154,6 +154,18 @@ class Readiness(unittest.TestCase):
             with self.assertRaises(access.Unavailable):
                 access.classify(tool, 0, text)
 
+    def test_sign_in_details_reject_terminal_escapes(self):
+        for clear in ("\x1b[2K", "\x9b2K"):
+            for tool, text in [
+                ("codex", f"Logged in using {clear}"),
+                ("agy", f"Signed in as {clear}"),
+                ("claude", json.dumps({"loggedIn": True, "authMethod": clear})),
+                ("devin", f"Logged in as {clear}"),
+                ("grok", f"You are logged in with {clear}."),
+            ]:
+                with self.assertRaises(access.Unavailable):
+                    access.classify(tool, 0, text)
+
     def test_sign_in_details_cannot_be_blank(self):
         for tool, text in [
             ("codex", "Logged in using  "),
