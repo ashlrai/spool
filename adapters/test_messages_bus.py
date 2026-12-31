@@ -930,6 +930,24 @@ class PacketTests(unittest.TestCase):
             self.assertIn("lowercase local alias", result["next"])
             runner.assert_not_called()
 
+    def test_missing_or_closed_stdout_after_submit_reports_the_outcome(self):
+        cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
+               "a" * 64, "--id", "task", "--target", "instinct", "submit", "--expect",
+               "b" * 64, "--confirm", "instinct"]
+        closed = io.StringIO()
+        closed.close()
+        for stream in (None, closed):
+            def submit(args, stream=stream):
+                bus.sys.stdout = stream
+                return 0, {"state": "submitted", "text": "PRIVATE"}
+
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as errors, \
+                    patch.object(bus, "bridge", side_effect=submit):
+                self.assertEqual(bus.main(cmd), 2)
+            self.assertIn("state: submitted", errors.getvalue())
+            self.assertIn("Check the local receipt", errors.getvalue())
+            self.assertNotIn("PRIVATE", errors.getvalue())
+
     def test_closed_output_pipe_still_reports_the_outcome(self):
         cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
                "a" * 64, "--id", "task", "--target", "instinct", "preview"]

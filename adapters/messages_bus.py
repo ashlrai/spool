@@ -229,13 +229,15 @@ def main(argv=None):
             "next": ("The bridge was interrupted or hit an unexpected local error." + RECOVERY),
         }
     try:
-        print(json.dumps(result), flush=True)
+        if sys.stdout is not None and not sys.stdout.closed:
+            print(json.dumps(result), flush=True)
+            return code
     except OSError:
-        code = 2
         try:
             sys.stdout.close()  # Otherwise exit flushes the broken pipe again.
         except OSError:
             pass
+    if sys.stderr is not None and not sys.stderr.closed:
         try:
             print("Output closed before the result was written (state: %s). Check the local receipt."
                   % result["state"], file=sys.stderr, flush=True)
@@ -244,7 +246,7 @@ def main(argv=None):
                 sys.stderr.close()
             except OSError:
                 pass
-    return code
+    return 2
 
 
 if __name__ == "__main__":
