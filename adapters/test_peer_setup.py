@@ -1006,6 +1006,25 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(self.worker.read_bytes(), OLD)
         self.assertEqual(list(self.folder.iterdir()), [self.worker])
 
+    def test_a_written_stage_is_not_reread_before_it_is_moved(self):
+        self.prior()
+        original_read, original_move = peer.read, peer.move
+        moved = set()
+        reads = []
+
+        def move(fd, source, target, exchange):
+            moved.add(source)
+            original_move(fd, source, target, exchange)
+
+        def count(fd, name):
+            if peer.TOKEN.fullmatch(name) and name not in moved:
+                reads.append(name)
+            return original_read(fd, name)
+
+        with patch.object(peer, "move", move), patch.object(peer, "read", count):
+            self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        self.assertEqual(reads, [])
+
     def test_a_successful_first_install_does_not_look_for_its_moved_stage(self):
         original_lookup, original_move = peer.lookup, peer.move
         moved = False

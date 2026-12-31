@@ -180,7 +180,9 @@ def publish(folder, name, payload, previous, guard):
                 cleanup = stamp(info)
             require(stat.S_IMODE(info.st_mode) == 0o600)
             staged = cleanup, payload
-            unchanged(same(read(folder, stage), staged))
+            current = lookup(folder, stage)
+            unchanged(current is not None and stamp(current) == cleanup
+                      and current.st_ctime_ns == info.st_ctime_ns)
 
         guard()
         swap = previous is not None
