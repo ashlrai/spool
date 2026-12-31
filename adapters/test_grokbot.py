@@ -145,6 +145,12 @@ region.items = [list]
 list.items = (1...257).map { button("Generated \($0)") }
 let bounded = read()!
 precondition(bounded.ids.count == 256 && bounded.clipped && bounded.state == "partial")
+let images = (1...512).map { _ in Node("AXImage") }
+let busy = Node("AXButton", images, css: "sand-agent-item")
+list.items = [busy]
+precondition(read()!.incomplete)
+list.items = Array(repeating: busy, count: 4)
+precondition(read() == nil)
 print("ok")
 """
 

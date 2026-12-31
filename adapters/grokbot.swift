@@ -136,7 +136,9 @@ struct Reader {
         let expected = pinned ? 1 : 2
         var labels = [Node]()
         // Each role read calls the app. One extra label rules out the row.
-        for part in parts where role(part) == "AXStaticText" {
+        for part in parts {
+            try check()
+            guard role(part) == "AXStaticText" else { continue }
             labels.append(part)
             if labels.count > expected { break }
         }
