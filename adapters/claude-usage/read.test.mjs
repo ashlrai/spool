@@ -649,6 +649,42 @@ test("a model that offers xhigh effort keeps the model list", async () => {
   assert.deepEqual(sample.models?.claude.opus.efforts, levels);
 });
 
+test("copy and check effort levels in one pass", async () => {
+  const passes = async (levels) => {
+    const rows = [
+      {
+        value: "opus",
+        resolvedModel: "claude-opus-5-6",
+        ...(levels ? { supportedEffortLevels: levels } : {}),
+      },
+    ];
+    const original = Array.prototype[Symbol.iterator];
+    let scanned = 0;
+    Array.prototype[Symbol.iterator] = function () {
+      const iterator = original.call(this);
+      return {
+        next() {
+          const step = iterator.next();
+          if (!step.done) scanned++;
+          return step;
+        },
+      };
+    };
+    let sample;
+    try {
+      sample = await collect(mock([builtin], events(), {}, rows), { names: true }, {});
+    } finally {
+      Array.prototype[Symbol.iterator] = original;
+    }
+    assert.equal(sample.windows["claude-week"].remaining_bps, 3998);
+    if (levels) assert.deepEqual(sample.models.claude.opus.efforts, levels);
+    return scanned;
+  };
+  const levels = ["low", "medium", "high", "xhigh", "max"];
+  const bare = await passes();
+  assert.equal(await passes(levels), bare + levels.length);
+});
+
 test("a slow model inventory never holds back the reading", async () => {
   let finish;
   const pending = new Promise((done) => {

@@ -137,8 +137,13 @@ function efforts(row) {
   const levels = row?.supportedEffortLevels;
   if (levels === undefined) return levels;
   check(Array.isArray(levels) && levels.length <= EFFORTS.length);
-  const copy = [...levels];
-  check(copy.every((level) => EFFORTS.includes(level)) && new Set(copy).size === copy.length);
+  const copy = [];
+  const seen = new Set();
+  for (const level of levels) {
+    check(EFFORTS.includes(level) && !seen.has(level));
+    seen.add(level);
+    copy.push(level);
+  }
   return copy;
 }
 
