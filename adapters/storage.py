@@ -85,13 +85,14 @@ def owned(item):
         return False
 
 
-def folders(path):
+def folders(path, wanted=None):
     """The real folders in a folder that belong to this user. None behind a link."""
     if os.path.realpath(path) != path:
         return []
     try:
         with os.scandir(path) as items:
-            return [i for i in items if i.is_dir(follow_symlinks=False) and owned(i)]
+            return [i for i in items if (wanted is None or wanted(i.name))
+                    and i.is_dir(follow_symlinks=False) and owned(i)]
     except OSError:
         return []
 
@@ -125,6 +126,10 @@ def start(path, size):
             return file.read(size)
     except OSError:
         return b""
+
+
+def work_name(name):
+    return name.startswith("spool-") or bool(ASIDE.fullmatch(name))
 
 
 def noted(path):
@@ -562,10 +567,9 @@ class Storage:
     def work(self):
         """Folders made for one program. The lock of one is free when its maker is gone."""
         for base in {os.path.realpath(path) for path in (GIVEN["WORK"] or "/tmp", GIVEN["TEMP"] or TEMPS[0])}:
-            for item in folders(base):
+            for item in folders(base, work_name):
                 own = item.name.startswith("spool-")
-                aside = bool(ASIDE.fullmatch(item.name))
-                if (own and noted(item.path)) or (aside and (noted(item.path) or empty(item.path))):
+                if noted(item.path) or not own and empty(item.path):
                     yield Row("work", item.path, noted if own else None, quiet=600 if own else 0, dead=True)
 
     def checks(self):
@@ -711,7 +715,7 @@ class Storage:
             with os.scandir(base) as items:
                 rows = [Row("leftovers", item.path, quiet=12 * HOUR) for item in items
                         if not item.is_symlink() and owned(item)
-                        and not ((item.name.startswith("spool-") or ASIDE.fullmatch(item.name)) and noted(item.path))
+                        and not (work_name(item.name) and noted(item.path))
                         and not (ASIDE.fullmatch(item.name) and item.is_dir(follow_symlinks=False)
                                  and empty(item.path))]
         except OSError as error:

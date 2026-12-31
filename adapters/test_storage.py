@@ -369,6 +369,18 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.freed("--free", 0), {"work"})
         self.assertEqual([*self.temp.iterdir(), *(self.root / "short").iterdir()], [])
 
+    def test_work_checks_ownership_only_for_names_spool_uses(self):
+        folder = self.made()
+        aside = self.temp / (".spool-removing-" + "a" * 32)
+        aside.mkdir()
+        (self.temp / "spool-empty").mkdir()
+        for n in range(30):
+            (self.temp / f"other-{n}").mkdir()
+        with patch.object(storage, "owned", wraps=storage.owned) as checked:
+            rows = list(storage.Storage(60).work())
+        self.assertEqual({row.path for row in rows}, {str(folder), str(aside)})
+        self.assertEqual(checked.call_count, 3)
+
     def test_a_name_alone_makes_no_folder_spools_own(self):
         kept = [self.made("spool-agent", note=None), self.made("spool-notes", note=b"mine\n"), self.made("other")]
         if POSIX:
