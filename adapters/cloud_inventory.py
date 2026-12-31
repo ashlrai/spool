@@ -469,28 +469,25 @@ def write_report(data):
         print(json.dumps(data, separators=(",", ":")))
         sys.stdout.flush()
     except OSError as error:
+        reason = None
         if error.errno == errno.ENOSPC:
-            message = ("cloud inventory could not write its report because the disk is full. "
-                       "Free space or redirect stdout to another disk and run it again.")
+            reason = "the disk is full. Free space or redirect stdout to another disk"
         elif hasattr(errno, "EDQUOT") and error.errno == errno.EDQUOT:
-            message = ("cloud inventory could not write its report because the disk quota was exceeded. "
-                       "Free space or redirect stdout to another disk and run it again.")
+            reason = "the disk quota was exceeded. Free space or redirect stdout to another disk"
         elif error.errno == errno.EFBIG:
-            message = ("cloud inventory could not write its report because the file size limit "
-                       "was reached. Raise the limit or redirect stdout to a new file and run it again.")
+            reason = "the file size limit was reached. Raise the limit or redirect stdout to a new file"
         elif error.errno == errno.EROFS:
-            message = ("cloud inventory could not write its report because the file system is read-only. "
-                       "Redirect stdout to a writable disk and run it again.")
+            reason = "the file system is read-only. Redirect stdout to a writable disk"
         elif isinstance(error, BlockingIOError):
-            message = ("cloud inventory could not write its report because stdout would block. "
-                       "Let the reader catch up or redirect stdout to a file and run it again.")
+            reason = "stdout would block. Let the reader catch up or redirect stdout to a file"
         elif not WINDOWS and error.errno == errno.EIO and terminal:
-            message = ("cloud inventory could not write its report because writing to the terminal "
-                       "failed. Redirect stdout to a file and run it again.")
+            reason = "writing to the terminal failed. Redirect stdout to a file"
         # Windows can report a closed pipe as an invalid argument on flush.
         elif (not isinstance(error, ConnectionError) and error.errno != errno.EBADF
                 and not (WINDOWS and error.errno == errno.EINVAL)):
             raise
+        if reason:
+            message = f"cloud inventory could not write its report because {reason} and run it again."
         with suppress(AttributeError, OSError, ValueError):
             fd = sys.stdout.fileno()
             devnull = os.open(os.devnull, os.O_WRONLY)
