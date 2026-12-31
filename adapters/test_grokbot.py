@@ -194,6 +194,9 @@ let shortCopies = childCopies
 list.items = longRows
 childCopies = 0
 precondition(read()!.clipped && childCopies == shortCopies)
+list.items = (1...513).map { button("Overflow \($0)") }
+let overflow = read()!
+precondition(overflow.ids.count == 256 && overflow.clipped && overflow.state == "partial")
 let images = (1...32).map { _ in Node("AXImage") }
 let busy = Node("AXButton", images, css: "sand-agent-item")
 list.items = [busy]

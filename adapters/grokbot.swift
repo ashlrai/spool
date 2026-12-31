@@ -184,7 +184,7 @@ struct Reader {
         var result = Roster()
         var count = 0
         for (group, pinned) in groups {
-            for cell in try children(group, limit: 257 - count) {
+            for cell in try children(group, limit: 257 - count, max: Int.max) {
                 count += 1
                 if count > 256 { result.clipped = true; return result }
                 try row(cell, pinned: pinned, result: &result)
