@@ -24,8 +24,9 @@
 .shelf li small {font-size:12px;line-height:1.45;color:var(--soft);white-space:nowrap}
 .shelf li small.rackConstraint{grid-column:2;white-space:normal}
 .shelf li small.rackDollars{display:block;font-weight:430;white-space:normal}
-.shelf h3 {margin:8px 8px 0;font-weight:550;color:var(--text)}
-.shelf .rackOwnerNote {margin:4px 8px 0;font-size:12px;font-weight:430;color:var(--soft)}
+/* In the middle, so that the name of an account with several spools stands below all of them and not below the first. */
+.shelf h3 {margin:8px 8px 0;font-weight:550;color:var(--text);text-align:center}
+.shelf .rackOwnerNote {margin:4px 8px 0;text-align:center;font-size:12px;font-weight:430;color:var(--soft)}
 
 .view .mixList>div {grid-template-columns:minmax(150px,30%) 1fr 132px}
 .mixList .rowButton {display:flex;justify-content:flex-start}

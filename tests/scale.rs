@@ -299,7 +299,9 @@ impl Factory {
         let mut jobs: Vec<_> = jobs.collect();
         jobs.sort_by_key(|job| {
             let number = |key: &str| job[key].as_u64().unwrap();
-            let last = std::cmp::Reverse((number("updated_at"), number("priority")));
+            // Those that wait stay in the order in which they begin, whenever they last changed.
+            let at = (!open(job)).then(|| number("updated_at"));
+            let last = std::cmp::Reverse((at, number("priority")));
             let id = job["id"].as_str().unwrap().to_owned();
             (!open(job), last, number("submitted_ns"), id)
         });
@@ -653,6 +655,8 @@ fn a_phone_lists_from_the_index_what_it_lists_from_every_job() {
     same("some that wait", false);
     factory.run(&["cancel", "two"]);
     same("one more over", false);
+    // In a later second than the others were added, so it is the one that changed last.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
     factory.run(&["retry", "two"]);
     same("one that waits again", true);
     older();
