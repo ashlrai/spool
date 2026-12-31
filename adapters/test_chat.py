@@ -672,10 +672,13 @@ class ChatTests(unittest.TestCase):
                 Counted.copies += len(self)
                 return super().split(sep, maxsplit)
 
-        text = Counted("status\r\n> copied\r\n" + "word " * 4000)
-        Counted.copies = 0
-        self.assertEqual(chat.Email.fresh(text), "status")
-        self.assertLess(Counted.copies, len(text) // 10)
+        for prefix in ("status\r\n> copied\r\n", "status\n\r> copied\n",
+                       "status\n> ", "status\nSent from my "):
+            with self.subTest(prefix=prefix):
+                text = Counted(prefix + "word " * 4000)
+                Counted.copies = 0
+                self.assertEqual(chat.Email.fresh(text), "status")
+                self.assertLess(Counted.copies, len(text) // 10)
 
     def test_only_the_words_the_engine_can_send_are_copied(self):
         class Counted(str):

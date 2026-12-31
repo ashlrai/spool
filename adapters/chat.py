@@ -706,14 +706,18 @@ class Email:
         """Only what was just written, without the quoted thread or signature."""
         kept, start, end = [], 0, len(text)
         left = TEXT + 1
+        stop = (">", "Sent from my ")
         while start < end and left > 0:
+            # A whole quoted thread can be one line. Stop before looking for its end.
+            if text.startswith(stop, start):
+                break
             cut = text.find("\n", start)
             if cut < 0:
                 cut = end
             if cut - start > left:
                 head = text[start:min(cut, start + 16)]
                 if ("\r" not in head
-                        and not head.startswith((">", "Sent from my ", "On ", "-"))
+                        and not head.startswith(("On ", "-"))
                         and not head[:1].isspace()):
                     piece = text[start:start + left]
                     if "\r" not in piece:
@@ -722,6 +726,8 @@ class Email:
             line = text[start:cut]
             if "\r" in line:
                 line = line.replace("\r", "")
+                if line.startswith(stop):
+                    break
             # Mail apps wrap a long "On ... wrote:" onto a second line.
             intro = line.startswith("On ")
             if intro:
@@ -733,7 +739,7 @@ class Email:
                     intro = text[cut + 1:more].replace("\r", "").rstrip().endswith("wrote:")
             # Outlook and some phones copy the thread unmarked below this line.
             copied = re.fullmatch(r"-{2,} ?original message ?-{2,}", line.strip().lower())
-            if line.startswith((">", "Sent from my ")) or line.rstrip() == "--" or intro or copied:
+            if line.rstrip() == "--" or intro or copied:
                 break
             if not kept:
                 line = line.lstrip()
