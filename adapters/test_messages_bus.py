@@ -1063,6 +1063,17 @@ class PacketTests(unittest.TestCase):
             runner.assert_not_called()
             self.assertNotIn("PRIVATE", errors.getvalue())
 
+    def test_closed_standard_error_still_exits_for_invalid_arguments(self):
+        cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
+               "a" * 64, "--id", "task", "--target", "instinct", "preview", "--he"]
+        closed = io.StringIO()
+        closed.close()
+        with redirect_stderr(closed), patch.object(bus.subprocess, "run") as runner:
+            with self.assertRaises(SystemExit) as exited:
+                bus.main(cmd)
+        self.assertEqual(exited.exception.code, 2)
+        runner.assert_not_called()
+
     def test_preview_rejects_abbreviated_flags(self):
         cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
                "a" * 64, "--id", "task", "--target", "instinct", "preview", "--he"]

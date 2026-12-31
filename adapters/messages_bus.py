@@ -71,7 +71,10 @@ def seen(body):
 class Parser(argparse.ArgumentParser):
     def error(self, message):
         # argparse includes unrecognized arguments verbatim by default.
-        self.exit(2, "Invalid arguments. Use --help and a local alias only.\n")
+        try:
+            self.exit(2, "Invalid arguments. Use --help and a local alias only.\n")
+        except (OSError, ValueError):
+            sys.exit(2)
 
 
 def check(condition, reason="invalid_packet"):
