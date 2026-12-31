@@ -843,6 +843,25 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(self.worker.read_bytes(), OLD)
         self.assertEqual(list(self.folder.iterdir()), [self.worker])
 
+    def test_a_successful_first_install_does_not_look_for_its_moved_stage(self):
+        original_lookup, original_move = peer.lookup, peer.move
+        moved = False
+        lookups = []
+
+        def move(fd, source, target, exchange):
+            nonlocal moved
+            original_move(fd, source, target, exchange)
+            moved = True
+
+        def count(fd, name):
+            if moved and peer.TOKEN.fullmatch(name):
+                lookups.append(name)
+            return original_lookup(fd, name)
+
+        with patch.object(peer, "move", move), patch.object(peer, "lookup", count):
+            self.call("installed", "absent", PAYLOAD, current=AFTER)
+        self.assertEqual(lookups, [])
+
     def test_failed_stage_lookup_does_not_fail_a_completed_install(self):
         original = peer.lookup
 

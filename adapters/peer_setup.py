@@ -188,13 +188,12 @@ def publish(folder, name, payload, previous, guard):
             if current and stamp(current) == staged[0]:
                 move(folder, name, stage, swap)
             raise
-        if swap:
-            cleanup = previous[0]
+        cleanup = previous[0] if swap else None
         return staged
     finally:
         # A later writer can replace either name. Never clean up its entry.
         with suppress(OSError):
-            item = lookup(folder, stage)
+            item = lookup(folder, stage) if cleanup is not None else None
             if item and stamp(item) == cleanup:
                 os.unlink(stage, dir_fd=folder)
 
