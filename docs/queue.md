@@ -149,10 +149,16 @@ A job that was too large for every worker can have been split into smaller ones,
 `ID-s1`. They are cancelled and put back together with it, and a note for it and
 `spool queue first` reach them too. `spool queue status ID` lists them as `parts`, with what
 each has used. In the list of all jobs that stands with them alone, so that nothing counts
-twice. Together they stay within the budget of the job: each may spend an equal share, and the
-last one, which runs your checks, what they leave. A job whose budget does not pay for one call
-each is not split, and says so. The check of a smaller one only says that it changed something,
-so `spool queue land` takes the whole job, never one of these.
+twice. Your check runs before the split, and if it passes, the job ends as `already_passing` and
+nobody is asked. Each agent hears that it does one part, and which files others change. A part
+that needs no change is no failure. If your check fails with all parts done, they go on one after
+the other. Each starts from what is there by then and hears
+[your hint](protocol.md#tell-the-next-attempt-what-failed) and what the others said they did.
+That ends when the check passes, the budget is used or nobody finds more to change.
+Together they stay within the budget of the job: each may spend an equal share at first, and then
+what they leave. A job whose budget does not pay for one call each is not split, and says so. The
+check of a smaller one only says that it changed something, so `spool queue land` takes the whole
+job, never one of these.
 
 ### Take over a local queue
 
