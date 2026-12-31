@@ -256,23 +256,20 @@ class Telegram:
         # Trailing updates that were not messages still have to be stored.
         yield from messages_or_cursor(found, str(high), True)
 
+    @staticmethod
+    def recipient(chat):
+        if isinstance(chat, bool) or (chat := int(chat)) <= 0:
+            raise ValueError("bad recipient")
+        return chat
+
     def send(self, chat, text, _reply):
-        if isinstance(chat, bool):
-            raise ValueError("bad recipient")
-        chat = int(chat)
-        if chat <= 0:
-            raise ValueError("bad recipient")
+        chat = self.recipient(chat)
         post_pieces(text, 4000, lambda part: self.api(
             "sendMessage", chat_id=chat, text=part,
             link_preview_options={"is_disabled": True}))
 
     def typing(self, chat):
-        if isinstance(chat, bool):
-            raise ValueError("bad recipient")
-        chat = int(chat)
-        if chat <= 0:
-            raise ValueError("bad recipient")
-        self.api("sendChatAction", chat_id=chat, action="typing")
+        self.api("sendChatAction", chat_id=self.recipient(chat), action="typing")
 
 
 class Discord:
