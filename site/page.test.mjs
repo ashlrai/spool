@@ -515,6 +515,33 @@ describe('site pages', { concurrency: 6 }, () => {
     assert.equal(await frame.evaluate(el => el.getAnimations({ subtree: true }).length), 0)
   }))
 
+  test('The phone demo reveals keyboard focus but keeps the page still on a tap', () => withPage({
+    viewport: { width: 320, height: 568 }, hasTouch: true, isMobile: true, reducedMotion: 'reduce',
+  }, async page => {
+    const frame = page.locator('.phone-device'), shortcut = frame.locator('.phone-inbox')
+    const tab = name => frame.getByRole('button', { name, exact: true })
+    const showShortcut = () => shortcut.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }))
+    await frame.scrollIntoViewIfNeeded()
+    await shortcut.focus()
+    await showShortcut()
+    await expect(tab('Inbox')).not.toBeInViewport()
+    await page.keyboard.press('Enter')
+    await expect(tab('Inbox')).toHaveAttribute('aria-pressed', 'true')
+    await expect(tab('Inbox')).toBeFocused()
+    await expect(tab('Inbox')).toBeInViewport({ ratio: 1 })
+    await page.keyboard.press('Home')
+    await expect(shortcut).toBeVisible()
+    await showShortcut()
+    const top = await page.evaluate(() => scrollY)
+    await shortcut.tap()
+    await expect(tab('Inbox')).toHaveAttribute('aria-pressed', 'true')
+    assert.equal(await page.evaluate(() => scrollY), top)
+    await page.keyboard.press('ArrowRight')
+    await expect(tab('Jobs')).toHaveAttribute('aria-pressed', 'true')
+    await expect(tab('Jobs')).toBeFocused()
+    await expect(tab('Jobs')).toBeInViewport({ ratio: 1 })
+  }))
+
   test('The phone demo keeps the last choice after swipes and quick taps', () => withPage({
     viewport: { width: 320, height: 720 }, hasTouch: true, isMobile: true,
   }, async page => {
