@@ -822,6 +822,19 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(self.worker.read_bytes(), OLD)
         self.assertEqual(list(self.folder.iterdir()), [self.worker])
 
+    def test_failed_stage_lookup_does_not_fail_a_completed_install(self):
+        original = peer.lookup
+
+        def lookup(fd, name):
+            if peer.TOKEN.fullmatch(name) and self.worker.exists():
+                raise OSError("private diagnostic")
+            return original(fd, name)
+
+        with patch.object(peer, "lookup", lookup):
+            self.call("installed", "absent", PAYLOAD, current=AFTER)
+        self.assertEqual(self.worker.read_bytes(), NEW)
+        self.assertEqual(list(self.folder.iterdir()), [self.worker])
+
     def test_unremovable_stage_file_does_not_fail_a_completed_upgrade(self):
         self.prior()
         original = os.unlink
