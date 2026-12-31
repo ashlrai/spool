@@ -157,10 +157,11 @@ _DASHBOARD = _PREAMBLE.replace("EXTRA_HIDDEN", "style.display === 'none'") + r""
     }
     const clean = s => (s || '').trim().replace(/\s+/g, ' ');
     const text = el => {
-        if (el.querySelectorAll)
+        const value = clean(el.innerText);
+        if (value && el.querySelectorAll)
             for (const child of el.querySelectorAll('*'))
                 if (clean(child.innerText || '') && !visible(child)) return null;
-        return clean(el.innerText);
+        return value;
     };
     const rows = [];
     let accounts = [];

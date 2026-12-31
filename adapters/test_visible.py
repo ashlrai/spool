@@ -730,6 +730,37 @@ if (capture("0") !== "") process.exit(2);
 """
         self.node(harness, body)
 
+    def test_empty_dashboard_elements_skip_descendant_scans(self):
+        body = visible._DASHBOARD.replace("EXPECTED_URL", '"page"').replace(
+            "COLLECT_ROWS", "for (const cell of cells) if (visible(cell)) rows.push([text(cell)]);")
+        harness = r"""
+function capture() {
+    let scans = 0;
+    const location = {href:"page"}, window = {}, top = window;
+    const innerWidth = 100, innerHeight = 100;
+    const rect = {left:0, top:0, right:90, bottom:16};
+    const makeCell = innerText => {
+        const cell = {parentElement:null, opacity:"1", innerText,
+            closest:()=>null, getBoundingClientRect:()=>rect,
+            contains:hit=>hit===cell,
+            querySelectorAll:()=>{ scans++; return []; }};
+        return cell;
+    };
+    const cells = Array.from({length:20}, (_, i) => makeCell(i % 2 ? "   " : ""));
+    cells.push(makeCell("Grant"));
+    const getComputedStyle = () => ({visibility:"visible", display:"block", opacity:"1", color:"black"});
+    let current = 0;
+    const document = {visibilityState:"visible", hasFocus:()=>true,
+        elementFromPoint:()=>cells[current++]};
+    const result = BODY;
+    return {scans, rows:JSON.parse(result).rows};
+}
+const {scans, rows} = capture();
+if (rows.length !== 21 || rows[20][0] !== "Grant") process.exit(1);
+if (scans !== 1) process.exit(2);
+"""
+        self.node(harness, body)
+
     def test_dashboard_cell_length_counts_astral_characters(self):
         body = visible._DASHBOARD.replace("EXPECTED_URL", '"page"').replace(
             "COLLECT_ROWS", "for (const cell of cells) if (visible(cell)) rows.push([text(cell)]);")
