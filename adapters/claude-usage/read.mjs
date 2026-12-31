@@ -92,14 +92,14 @@ export function observation(report, options, now) {
   if (!rates.limits.length) throw told(NO_PLAN);
   const windows = {};
   for (const row of rates.limits) {
-    const scope = row.scope;
+    const { scope, kind } = row;
     let id;
-    if (row.kind === "weekly_all" && scope == null) {
+    if (kind === "weekly_all" && scope == null) {
       id = "claude-week";
-    } else if (row.kind === "session" && scope == null) {
+    } else if (kind === "session" && scope == null) {
       id = "claude-short";
     } else if (
-      row.kind === "weekly_scoped" &&
+      kind === "weekly_scoped" &&
       scope?.model?.display_name === "Fable" &&
       scope.surface == null
     ) {

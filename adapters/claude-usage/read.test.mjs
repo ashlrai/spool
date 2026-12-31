@@ -1386,6 +1386,20 @@ function weeklyReading(fields, now = 1) {
   return observation(report([{ ...week, ...fields }]), {}, now).windows["claude-week"];
 }
 
+test("read the kind of each usage limit only once", () => {
+  const reads = [0, 0, 0];
+  const limits = [week, short, scoped].map((row, i) => ({
+    ...row,
+    get kind() {
+      reads[i]++;
+      return row.kind;
+    },
+  }));
+  const sample = observation(report(limits), { dual: true, fable: true }, 1);
+  assert.deepEqual(Object.keys(sample.windows), ["claude-week", "claude-short", "fable"]);
+  assert.deepEqual(reads, [1, 1, 1]);
+});
+
 test("read the percent and reset of a usage limit only once", () => {
   const reads = { percent: 0, resets_at: 0 };
   const row = {
