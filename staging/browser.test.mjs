@@ -1,5 +1,6 @@
 import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { fixture, first, origin, start, callback, signout } from './fixture.mjs'
 
@@ -139,4 +140,57 @@ test('restoring the page after withdrawal never restores an old account', async 
   assert.equal(await leave.isVisible(), false)
   assert.equal(await enter.isVisible(), false)
   assert.equal(await page.locator('#login').textContent(), '')
+})
+
+test('sign-in help explains the invitation and recovery without offering another way in', async t => {
+  const { page, enter, leave, paths, f } = await preview(t, {
+    viewport: { width: 320, height: 568 }, colorScheme: 'dark',
+  })
+  const help = page.locator('summary')
+  assert.equal(await page.getByRole('heading').textContent(), 'Sign in')
+  assert.equal(await help.textContent(), 'Need help signing in?')
+  assert.ok((await help.boundingBox()).height >= 44)
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('Tab')
+  assert.ok(await help.evaluate(el => el === document.activeElement))
+  await page.keyboard.press('Enter')
+  const details = page.locator('details[open]')
+  await details.waitFor()
+  const copy = await details.innerText()
+  assert.match(copy, /email, Google or phone/i)
+  assert.match(copy, /two-factor.*GitHub/i)
+  assert.match(copy, /recover.*GitHub/i)
+  assert.deepEqual(await page.getByRole('link').allTextContents(), ['Sign in with GitHub'])
+  assert.equal(await page.locator('form, input, button:visible').count(), 0)
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320)
+  assert.deepEqual(paths, ['/account', '/api/account'])
+  assert.deepEqual(f.calls, [])
+  await enter.click()
+  await leave.waitFor()
+  assert.equal(await help.isVisible(), false)
+  assert.equal(await page.getByRole('heading').textContent(), 'Account')
+  await leave.click()
+  await enter.waitFor()
+  assert.equal(await details.count(), 0)
+})
+
+test('a sign-in email keeps one selectable code and no remote content on a narrow screen', async t => {
+  const raw = readFileSync(new URL('./email-code.html', import.meta.url), 'utf8')
+  assert.deepEqual(raw.match(/{{.*?}}/g), ['{{ .Token }}'])
+  const context = await browser.newContext({ offline: true, serviceWorkers: 'block', viewport: { width: 320, height: 568 } })
+  t.after(() => context.close())
+  const requests = []
+  await context.route('**/*', route => { requests.push(route.request().url()); return route.abort() })
+  const page = await context.newPage()
+  await page.setContent(raw.replace('{{ .Token }}', '012345'))
+  assert.equal(await page.getByRole('heading').textContent(), 'Your sign-in code')
+  assert.equal(await page.locator('code').evaluate(el => {
+    const selection = window.getSelection()
+    selection.selectAllChildren(el)
+    return selection.toString()
+  }), '012345')
+  assert.match(await page.innerText('body'), /never share/i)
+  assert.equal(await page.locator('a, img, form, script, iframe').count(), 0)
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320)
+  assert.deepEqual(requests, [])
 })

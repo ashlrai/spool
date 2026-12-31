@@ -81,6 +81,39 @@ have no schema ownership, migration rights, raw administration, billing, device,
 factory, meter or lease access. The staging facade supplies empty plan and factory inputs
 locally and filters the response. A method list alone cannot prove underlying permissions.
 
+## Before adding another sign-in method
+
+Only GitHub works in this handler. The help on `/account` explains which account to
+use and where to recover it. The files below are source for a separate trial. Neither
+file is served or imported by the handler. They have no transport or credentials.
+
+- `staging/delivery.mjs` asks an injected
+  [Supabase Auth client](https://supabase.com/docs/reference/javascript/auth-signinwithotp)
+  for one email or SMS code with account creation off. A `code` step only tells the
+  page what to show. It proves neither delivery nor ownership. Check the invitation,
+  origin, CAPTCHA, resend limits and spending allowance on the server before a send.
+  Never log an address, number, token, provider reply or code.
+- `staging/email-code.html` is the
+  [email template](https://supabase.com/docs/guides/auth/auth-email-passwordless)
+  for a sign-in code. Use a separate authenticated sender and
+  [SMTP credentials](https://supabase.com/docs/guides/auth/auth-smtp).
+  A [phone code](https://supabase.com/docs/guides/auth/phone-login) needs its own
+  approved SMS service. Neither is a second factor.
+
+Keep the trial disconnected until all of the following are proven.
+
+1. [Supabase Auth can link identities by email](https://supabase.com/docs/guides/auth/identities).
+   A shared Auth user ID, login or email cannot establish which identity just signed in.
+   Require proof of the exact issuer, method and immutable subject. Keep Google out of
+   the email project if it cannot supply that proof without automatic linking.
+2. Linking needs a fresh sign-in to the existing Spool account, proof of the new
+   identity and explicit confirmation. Reject an identity owned by another account.
+   Keep the same Spool user ID, sessions, plan, grants and factories.
+3. For an account with [authenticator verification](https://supabase.com/docs/guides/auth/auth-mfa/totp),
+   every method must complete the second step before a Spool session can start.
+   Prove backup access, recovery and local and global sign-out before enrollment.
+   A delivery code must never remove a factor.
+
 ## Local checks
 
 Run with Node 22.13 or newer and the repository's existing desktop Playwright installation.
