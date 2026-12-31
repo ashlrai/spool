@@ -440,6 +440,36 @@ fn slow_producer_with_no_worker_observes_a_stop_before_publication() {
     assert_eq!(d.run(SCAN)["counts"], json!({"queued":1}));
 }
 
+#[test]
+fn what_a_campaign_found_lands_by_its_name() {
+    let d = Example::new();
+    d.edit("profile.json", |p| p["budget"] = json!(8));
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["add", "-A"],
+        &["commit", "-qm", "Start"],
+    ] {
+        let git = Command::new("git")
+            .current_dir(d.root())
+            .args(["-c", "user.name=Op", "-c", "user.email=op@localhost"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .status();
+        assert!(git.unwrap().success());
+    }
+    let found = d.run(SCAN)["counts"]["queued"].as_u64().unwrap();
+    assert_eq!(found, 2);
+    d.run(&["work"]);
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(d.root())
+        .env("XDG_CACHE_HOME", d.0.path().join("cache"))
+        .args(["queue", "land", "scan"])
+        .output()
+        .unwrap();
+    let said: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(said["landed"].as_array().unwrap().len(), 2, "{said}");
+}
+
 const SUITE: &[&str] = &["discover", "suite.json", "--id", "suite"];
 
 // All proposed edits are plain text. The verifier counts its invocations

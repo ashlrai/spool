@@ -167,7 +167,7 @@ class WorkRows(HTMLParser):
         attrs = dict(attrs)
         if tag == "a":
             assert self.row is None, "nested tool link"
-            self.row = {"href": attrs["href"], "name": "", "status": "", "how": "", "src": None,
+            self.row = {"href": attrs["href"], "name": "", "status": "", "how": attrs.get("aria-description", ""), "src": None,
                         "persistent": attrs.get("class") == "persistent-agent"}
             self.field = "name"
         elif self.row is not None:
@@ -175,6 +175,7 @@ class WorkRows(HTMLParser):
                 assert self.row["src"] is None and attrs.get("alt") == "", "unexpected tool mark"
                 self.row["src"] = attrs["src"]
             elif tag == "span" and attrs.get("class") == "work-tip":
+                self.row["how"] = ""
                 self.field = "how"
             elif tag == "small":
                 self.field = "status"
@@ -369,11 +370,13 @@ class Site(unittest.TestCase):
                     if path.split("?", 1)[0].startswith("/api/"):
                         continue
                     self.assertTrue((OUT / path[1:]).is_file() or path in PAGES, f"{twin}: {link}")
+                    if not part:
+                        continue
                     # The first page has a face of its own. As Markdown it is the README.
                     ids = {re.sub(r"[^\w -]", "", line).strip().lower().replace(" ", "-") for line in
                            re.findall("^#+(.*)", (ROOT / "README.md").read_text(), re.M)} if path == "/index.md" else (
                         PAGES[path.removesuffix(".md")].ids if path.endswith(".md") else HOME.ids)
-                    self.assertTrue(not part or part in ids, f"{twin}: {link}")
+                    self.assertIn(part, ids, f"{twin}: {link}")
         self.assertLess(len(lists), 50_000)
         self.assertRegex(lists, r"^# Spool\n\n> ")
         self.assertIn(f"{round(len(full.encode()) / 1000)} KB", lists)
@@ -413,6 +416,9 @@ class Site(unittest.TestCase):
         self.assertEqual(text, (ROOT / "skills/spool/SKILL.md").read_bytes())
         self.assertEqual(skill["digest"], "sha256:" + hashlib.sha256(text).hexdigest())
         self.assertIn(f"\nname: {skill['name']}\ndescription: {skill['description']}\n", text.decode())
+        for name in ("index.md", "agents.md", "docs/assistants.md", "llms-full.txt"):
+            links = re.findall(r"\]\(([^)\s]+/spool/SKILL\.md)\)", (OUT / name).read_text())
+            self.assertEqual(set(links), {OURS + skill["url"]}, name)
 
     def test_search_engines_find_every_page(self):
         self.assertIn(f"\nSitemap: {OURS}/sitemap.xml\n", (OUT / "robots.txt").read_text())
@@ -764,6 +770,69 @@ class Site(unittest.TestCase):
         thread = {a["data-mark"]: a.get("data-thread") for _, a in HOME.tags if "data-mark" in a}
         self.assertEqual(thread["claude"], thread["claude-code"], "Claude is orange, as an agent and as a model")
 
+    def test_readme_links_each_worker_under_its_recorded_status(self):
+        source = (REPO / "README.md").read_text()
+        texts = [(OUT / file).read_text() for file in ("index.md", "llms-full.txt")]
+        self.assertEqual(source.count("tool-marks.svg"), 0, "GitHub can show the entire sheet for a fragment")
+        groups = [[], [], []]
+        aliases = {"grok": "Grok Build TUI", "cursor": "Grok Build ACP (Cursor)",
+                   "amp": "Amp (amp-acp)", "crush": "Charm Crush", "hermes": "Hermes Agent"}
+        for row in json.loads((REPO / "adapters/agents.json").read_text()):
+            if not row.get("program"):
+                continue
+            group = 0 if not row.get("kind") else 1 if row.get("tried") else 2
+            link = row.get("docs") or "docs/providers.md#" + row["name"].lower().replace(" ", "-")
+            if row["id"] == "cursor":
+                link = "docs/providers.md#grok-build"
+            groups[group].append((row["mark"], aliases.get(row["id"], row["name"]), link))
+        groups.append([("github", "GitHub", "docs/requests.md#github"),
+                       ("linear", "Linear", "docs/requests.md#linear-and-jira"),
+                       ("jira", "Jira", "docs/requests.md#linear-and-jira"),
+                       ("slack", "Slack", "docs/requests.md#slack")])
+        groups.append([("orca", "Orca", "docs/apps-many-agents.md#orca")])
+        titles = ["**Built-in workers**", "**Project workers with a completed job here**",
+                  "**Setups awaiting a first completed job**", "### Work requests", "### Workspace handoff", "### Other connections"]
+        files = []
+        for title, end, expected in zip(titles, titles[1:], groups):
+            section = source.split(title)[1].split(end)[0]
+            links = re.findall(r'\[<img src="site/images/tool-([\w-]+)\.svg" alt="([^"]+)" title="\2" '
+                               r'width="48" height="48">\]\(([^)]+)\)', section)
+            self.assertEqual(section.count("<img "), len(links), title)
+            self.assertCountEqual(links, expected, title)
+            for mark, name, link in links:
+                files.append(SITE / f"images/tool-{mark}.svg")
+                target = f"{OURS}/{link}" if link.startswith("docs/") else link
+                for text in texts:
+                    self.assertIn(f"[{name}]({target})", text)
+        self.assertEqual(source.count('src="site/images/tool-'), len(files))
+        self.assertCountEqual(files, (SITE / "images").glob("tool-*.svg"))
+        for text in texts:
+            self.assertNotIn("site/images/tool-", text)
+
+    def test_readme_marks_are_standalone_icons(self):
+        for file in (SITE / "images").glob("tool-*.svg"):
+            with self.subTest(file=file.name):
+                source = file.read_text()
+                tile = ElementTree.fromstring(source)
+                self.assertEqual(tile.get("viewBox"), "0 0 48 48")
+                icon, = tile.findall(".//{*}svg")
+                self.assertEqual((icon.get("width"), icon.get("height")), ("36", "36"))
+                self.assertNotRegex(source, r"<(?:view|text|image|use)\b")
+                self.assertEqual(source, logos.readme(file.stem.removeprefix("tool-")), "run python3 brand/logos.py")
+
+    def test_tools_outside_the_catalog_have_sources_and_no_worker_cards(self):
+        guide = (REPO / "docs/providers.md").read_text().split("### Tools outside the catalog")[1].split("\n### ")[0]
+        names = re.findall(r"\[([^]]+)\]\(https://", guide)
+        self.assertTrue(names)
+        home = (OUT / "index.html").read_text()
+        after = home.split('<p class="yours">')[1].split("</section>")[0]
+        self.assertIn('href="/docs/providers#tools-outside-the-catalog"', after)
+        workers = {row["name"] for row in json.loads((REPO / "adapters/agents.json").read_text())}
+        for name in names:
+            self.assertIn(name, after)
+            self.assertIn(name, (OUT / "index.md").read_text())
+            self.assertNotIn(name, workers)
+
     def test_the_front_page_and_the_text_for_agents_name_all_it_works_with(self):
         page, text = (OUT / "index.html").read_text(), (OUT / "llms.txt").read_text()
         read = lambda name: json.loads((REPO / f"adapters/{name}.json").read_text())
@@ -782,11 +851,11 @@ class Site(unittest.TestCase):
         workbenches = read("workbenches")
         cloud = {"name": "Spool Cloud", "mark": "spool", "how": "Sign in with GitHub to use a hosted Spool factory.",
                  "page": "docs/hosted.md#spool-cloud"}
-        wanted = [coding, alone, workbenches + examples, others["models"], others["chat"], [cloud] + others["places"]]
+        wanted = [coding, alone, workbenches + examples, others["models"], others["chat"], [cloud] + others["places"], others["requests"]]
         collections = page.partition('<div class="works">')[2].partition('<p class="yours">')[0]
         parts = re.findall(r'<div><h3>([^<]+)</h3><p>(.*?)</p></div><ul[^>]*>(.*?)</ul>', collections)
         self.assertEqual([title for title, _, _ in parts], [
-            "Coding agents", "Persistent agents", "Apps for many agents", "Models", "Chat", "Where it runs"])
+            "Coding agents", "Persistent agents", "Apps for many agents", "Models", "Chat", "Where it runs", "Work requests"])
         beta_link = ' <a href="/account">Sign in</a>.'
         self.assertTrue(parts[5][1].endswith(beta_link))
         self.assertIn("Spool Cloud is available with GitHub sign-in.", parts[5][1])
@@ -815,9 +884,12 @@ class Site(unittest.TestCase):
                 return ""
             def guide(row):
                 path, _, part = row["href"].partition("#")
+                if group == 0 and part.startswith("agent-"):
+                    part = "use-any-other-agent"  # Only the HTML table has row anchors.
                 return OURS + path + ".md" + ("#" + part if part else "")
             plain = [f'- {row["name"]}: {documented_status(row)}{row["how"]} [Guide]({guide(row)})' for row in found]
-            self.assertEqual(said, "\n".join(plain))
+            compact = group in (2, 4, 5, 6)
+            self.assertEqual(said.replace("`", "") if compact else said, "\n".join(plain))
             for row in found:
                 one = expected[row["name"]]
                 if group == 2 and "file" in one:
@@ -828,13 +900,15 @@ class Site(unittest.TestCase):
                 self.assertTrue((OUT / path[1:]).is_file(), row["name"])
                 if group == 0:
                     if one.get("kind"):
-                        how = ("Has finished jobs here." if one.get("tried") else "Starts the way its maker documents. Not tried here yet.") + f' `--connect {one["id"]} --project FOLDER`'
-                        target = "docs/providers.md#use-any-other-agent"
+                        how = ("Has finished jobs here." if one.get("tried") else "No completed job recorded here.") + f' `--connect {one["id"]} --project FOLDER`'
+                        target = f'docs/providers.md#agent-{one["id"]}'
                         if one["id"] == "cursor":
                             how = "Formerly Cursor. " + how
                     else:
                         how = f'Has finished jobs here. Spool reads what is left of its plan. `--connect {one["id"]}`'
-                        target = "docs/providers.md#choose-the-accounts"
+                        guide_id = {"claude": "claude-code", "codex": "codex", "grok": "grok-build",
+                                    "agy": "antigravity", "devin": "devin"}
+                        target = "docs/providers.md#" + guide_id[one["id"]]
                 elif group == 1:
                     how, target = one["needs"] + ".", "docs/persistent-agents.md#what-each-one-needs"
                 elif group == 2 and "folder" in one:
@@ -844,14 +918,16 @@ class Site(unittest.TestCase):
                     how, target = one["how"], one["page"]
                 self.assertEqual(row["status"], "", row["name"])
                 self.assertEqual(row["persistent"], group == 1, row["name"])
-                self.assertEqual(row["how"], how, row["name"])
+                self.assertEqual(row["how"], how.replace("`", "") if compact else how, row["name"])
                 self.assertEqual(row["href"], "/" + target.replace(".md", ""), row["name"])
         self.assertEqual(len({row["src"] for row in WorkRows(parts[0][2]).rows}), len(programs), "two agents have the same mark")
         self.assertIn('class="grok-family"', parts[0][2])
         self.assertEqual(parts[0][2].count('class="grok-family"'), 2)
         self.assertIn("Meta Muse", parts[1][2])
         known = {row["program"] for row in table if row.get("program") and ("kind" not in row or "tried" in row)}
-        self.assertIn(f" {len(known)} of these have ", parts[0][1])
+        self.assertIn(f"The first {len(known)} of these have ", parts[0][1])
+        first = WorkRows(parts[0][2]).rows[:len(known)]
+        self.assertEqual({row["name"] for row in first}, {row["name"] for row in coding if row["program"] in known})
         self.assertEqual(parts[0][2].count("Has finished jobs here."), len(known))
         self.assertEqual(parts[1][1], "One shared list of work, even when an agent lives in its own app. Each joins in the way its maker supports.")
         self.assertNotIn("Contribution recorded", parts[1][2])
@@ -893,7 +969,7 @@ class Site(unittest.TestCase):
             tagged = [one for one in tables if f'<th scope="col">{heading}</th>' in one]
             self.assertEqual(len(tagged), 1, heading)
             ids, marked = set(), 0
-            for row in re.findall(r"<tr>(.*?)</tr>", tagged[0], re.S)[1:]:
+            for anchor, row in re.findall(r'<tr(?: id="([^"]+)")?>(.*?)</tr>', tagged[0], re.S)[1:]:
                 cells = re.findall(r"<td>(.*?)</td>", row, re.S)
                 code = re.search(r"<code>([\w-]+)</code>", cells[column])
                 name = code[1] if code else None
@@ -902,8 +978,11 @@ class Site(unittest.TestCase):
                 mark = marks.get(name)
                 if heading == "Tried here":
                     entry = entries[name]
+                    self.assertEqual(anchor, "agent-" + name)
                     self.assertEqual(re.findall(r'<a href="([^"]+)">', cells[0]), [entry["docs"]])
-                    self.assertEqual(cells[2], f'Yes, {entry["tried"]}' if entry.get("tried") else "")
+                    setup = "grok-build" if name == "cursor" else "use-any-other-agent"
+                    self.assertIn(f'href="/docs/providers#{setup}"', cells[1])
+                    self.assertEqual(cells[2], f'Job completed with {entry["tried"]}.' if entry.get("tried") else "No job recorded.")
                 found = re.findall(r'<img(?: class="ink")? src="([^"]+)" alt="" width="28" height="28" loading="lazy">', cells[0])
                 self.assertEqual(found, [f"/marks/{mark}.svg"] if mark else [], row)
                 if mark:

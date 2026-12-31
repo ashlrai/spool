@@ -23,9 +23,9 @@ export const fail = (error, status, extra) => json({ error }, status, extra)
 export function secretOk(value) {
   return typeof value === 'string' && value.length >= 32 && !/[\s\x00-\x1f\x7f]/.test(value)
 }
-export function hostOk(request, path) {
+export function hostOk(request, path, expected = origin) {
   const url = new URL(request.url)
-  return url.origin === origin && url.pathname === path
+  return url.origin === expected && url.pathname === path
 }
 export function originOk(request) {
   return request.headers.get('origin') === origin

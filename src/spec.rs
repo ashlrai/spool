@@ -403,6 +403,9 @@ pub struct Mission {
     /// Milliseconds a call of each worker may take, see `outcomes`.
     #[serde(skip)]
     pub limits: Map<u64>,
+    /// The job that it is a smaller piece of. What counts is the result of that one.
+    #[serde(skip)]
+    pub(crate) piece_of: Option<String>,
     /// What the operator sent an earlier change back with. Kept out for the same
     /// reason, and because it is private.
     #[serde(skip)]

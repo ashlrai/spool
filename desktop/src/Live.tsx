@@ -292,6 +292,9 @@ const idleSays={
   full_disk:'The disk where it works is full',
   too_many_jobs:'As many jobs ran as the queue may run at once',
   waits_for_quicker:'The job waited for a quicker agent',
+  stands_back:'A model of your own left the job to a plan that was only busy',
+  gave_share:'The credit gave its share for the day',
+  kept:'The last tenth of the plan is kept for judges and urgent jobs',
   new_version:'The shift let its calls end for a new version of Spool',
   shift_ends:'The shift was over and only finished its jobs',
   paused:'The queue was paused',
@@ -355,13 +358,14 @@ export function Live({app}:{app:App}){
   const lines=useMemo(()=>data?story(data):[],[data])
   const calls=data?data.runs.flatMap(run=>run.calls.map(c=>kind(run,c))):[], of=(k:Kind)=>calls.filter(c=>c===k).length
   const cost=data?spent(data.runs.flatMap(run=>run.calls)):''
-  const working=of('working'), results=[of('passed')&&of('passed')+' passed the checks',of('failed')&&of('failed')+' failed'].filter(Boolean).join(', ')
+  // One agent can have several calls at once.
+  const working=of('working'), agents=new Set(data?.runs.flatMap(run=>run.calls.filter(c=>kind(run,c)==='working').map(c=>c.worker))).size, results=[of('passed')&&of('passed')+' passed the checks',of('failed')&&of('failed')+' failed'].filter(Boolean).join(', ')
   const awake=app.snapshot?.queue.awake
   const outside=outsideWorking(app.outside,app.now),cloudReports=reportedCloudWorking(app.cloudReports,app.now),reports=outside.length>0||cloudReports.length>0
   return <div className="view liveView">
     <h1>Live</h1>
     <div className="intro"><div>
-      <p className="lead" role="status">{!data?failure?'No reading yet':'Reading recent work…':working?count(working,'agent')+' at work':reports?'No Spool calls at work':'All at rest'}</p>
+      <p className="lead" role="status">{!data?failure?'No reading yet':'Reading recent work…':working?count(agents,'agent')+' at work'+(working>agents?' on '+count(working,'call'):''):reports?'No Spool calls at work':'All at rest'}</p>
       {data&&<p>{!working&&app.snapshot?.queue.consumer_active&&'The queue is open. '}{calls.length?count(calls.length,'call')+' in '+inLast(minutes)+'.'+(results&&' '+results+'.'):'No call in '+inLast(minutes)+'.'}{cost&&' They took '+cost+'.'}</p>}</div>
       <AwakeChip awake={awake}/></div>
     {failure&&<div className="errorBox" role="alert">{failure} Spool keeps trying.{data&&' Below is the last reading.'}</div>}
