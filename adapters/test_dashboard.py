@@ -170,6 +170,11 @@ class Dashboard(unittest.TestCase):
             with self.subTest(used=used), self.assertRaises(ValueError):
                 read(used)
 
+    def test_claude_weekly_meter_without_a_reset_is_malformed(self):
+        rows = [["This week", "0% used", ""]]
+        with self.assertRaises(ValueError):
+            D["normalize"]("claude", rows, ZONE, NOW, ["This week=main"])
+
     def test_claude_daily_reset_crossing_fall_back_is_not_rejected(self):
         start = int(datetime.datetime(2030, 11, 2, 9, 9, tzinfo=ZONE).timestamp())
         end = int(datetime.datetime(2030, 11, 3, 9, 8, tzinfo=ZONE).timestamp())

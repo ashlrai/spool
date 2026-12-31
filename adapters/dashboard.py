@@ -545,7 +545,7 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None, *, ma
             if source == "claude":
                 bps = meter_bps(value)
                 end = resets.get(reset)
-                if not reset and bps == 10000:
+                if key == "24-hour limit" and not reset and bps == 10000:
                     # Its time starts with the first use, and until then the page names no
                     # end. This one only stands in until the next reading.
                     end = now + 900
