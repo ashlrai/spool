@@ -252,8 +252,11 @@ def discard_output():
                 redirect_fd(null, fd, inheritable=inheritable)
             with open(null, "w", closefd=False) as sink, \
                     contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
+                # The original streams may write somewhere other than descriptors 1 and 2.
+                sys.__stdout__ = sys.__stderr__ = sink
                 yield
         finally:
+            sys.__stdout__, sys.__stderr__ = streams[2:]
             os.close(null)
     finally:
         # Text still buffered here would otherwise follow the restored descriptors.
