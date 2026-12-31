@@ -125,7 +125,7 @@ struct Reader {
         var itemRole = role(item)
         if !pinned && itemRole == "AXGroup" {
             guard subrole(cell) != "AXLandmarkMain" else { result.incomplete = true; return }
-            let controls = try children(cell)
+            guard let controls = try? children(cell) else { result.incomplete = true; return }
             guard controls.count == 1 else { result.incomplete = true; return }
             item = controls[0]
             itemRole = role(item)
@@ -136,7 +136,7 @@ struct Reader {
         let box = frame(item)
         // Chromium can report an offscreen item as visible with a 1×1 frame.
         guard box.width >= 40, box.height >= (pinned ? 70 : 42) else { result.clipped = true; return }
-        let parts = try children(item)
+        guard let parts = try? children(item) else { result.incomplete = true; return }
         // A row has only a few children. Do not spend the budget on a flood.
         guard parts.count <= 32 else { result.incomplete = true; return }
         let expected = pinned ? 1 : 2

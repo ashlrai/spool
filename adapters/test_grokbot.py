@@ -18,7 +18,7 @@ final class Node {
     var items: [Node]
     var rect: CGRect
     var roleReads = 0
-    var canRead = false, canDescribe = false
+    var canRead = false, canDescribe = false, canList = true
     init(_ kind: String, _ items: [Node] = [], sub: String = "", css: String = "",
          y: Int = 0, h: Int = 54, text: String = "") {
         self.kind = kind
@@ -41,6 +41,7 @@ var frameReads = 0
 func frame(_ n: Node) -> CGRect { frameReads += 1; return n.rect }
 func children(_ n: Node) throws -> [Node] {
     precondition(n.semantic != "AXLandmarkMain" && n.kind != "AXTextArea")
+    guard n.canList else { throw Unavailable.budget }
     return n.items
 }
 func marker(_ n: Node, _ name: String) -> Bool { n.selector == name }
@@ -175,6 +176,15 @@ precondition(read() == nil)
 let flood = (1...512).map { _ in Node("AXImage") }
 list.items = Array(repeating: Node("AXButton", flood, css: "sand-agent-item"), count: 4)
 precondition(read()?.incomplete == true && flood.allSatisfy { $0.roleReads == 0 })
+let closed = Node("AXButton", css: "sand-agent-item")
+closed.canList = false
+let brokenWrapper = Node("AXGroup", [button("Wrapped Synthetic")])
+brokenWrapper.canList = false
+let intact = button("Intact Synthetic")
+list.items = [closed, brokenWrapper, intact]
+let recovered = read()!
+precondition(recovered.incomplete && recovered.state == "partial")
+precondition(recovered.ids == [opaqueID("Intact Synthetic")!])
 print("ok")
 """
 
