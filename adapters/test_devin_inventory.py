@@ -78,6 +78,9 @@ class DevinCatalogTests(unittest.TestCase):
             ("max", "other", HIGH, "Free"),
             ("max", "other", "swe-2-1-max-priority", "Free"),
             ("max", "other", "glm-latest", "Free"),
+            ("max", "other", "glm-latest.high", "Free"),
+            ("max", "other", "glm-default_max", "Free"),
+            ("max", "other", "auto.low", "Free"),
             ("max", "other", "auto", "Free"),
         ]:
             report = devin.project(payload(family(family_id, model(variant, price))), plan)
