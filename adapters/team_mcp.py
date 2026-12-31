@@ -72,8 +72,7 @@ TOOLS = {
                             ("id", "text"), ("expect",)),
     "spool_team_ack": ("ack", "Acknowledge a handoff addressed to this agent. It leaves the pending inbox.",
                        ("id",), ()),
-    "spool_docs": ("docs", "Read how to use Spool. Pass `find`, `page`, or neither, not both: "
-                   "`find` searches, `page` reads one like queue#your-first-job, neither lists pages.",
+    "spool_docs": ("docs", "List Spool docs by default. Search with `find` or read a `page` (queue#your-first-job), not both.",
                    (), ("find", "page")),
     "spool_changelog": ("changelog", "Read what is new in Spool, or in one version of it.", (), ("version",)),
 }
@@ -138,6 +137,8 @@ def tools(contribute, proposal=None):
                       additionalProperties=False, required=list(required))
         if op == "inbox":
             schema["properties"]["offset"] = dict(FIELDS["offset"], maximum=2048)
+        elif op == "docs":
+            schema["maxProperties"] = 1
         hints = dict(readOnlyHint=op in READS, openWorldHint=False)
         if op not in READS:
             hints.update(idempotentHint=True, destructiveHint=op in ("remember", "ack"))

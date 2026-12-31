@@ -638,6 +638,7 @@ print(json.dumps(packet))
         self.assertIn("descriptions", refused["result"]["content"][0]["text"])
         [docs] = [t for t in listing["result"]["tools"] if t["name"] == "spool_docs"]
         self.assertIn("not both", docs["description"])
+        self.assertEqual(docs["inputSchema"].get("maxProperties"), 1)
         self.native.call.assert_not_called()
 
     def test_tool_schemas_reject_blank_text_and_searches(self):
