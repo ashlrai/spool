@@ -363,6 +363,29 @@ class Integrations(unittest.TestCase):
             # Windows needs the junction tag for the root and three SDK candidates.
             self.assertEqual(stat.call_count, 4 if scan.WINDOWS else 0)
 
+    def test_python_sdk_scans_stop_at_the_inventory_deadline(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "openai-1.dist-info").mkdir()
+            (root / "anthropic-1.dist-info").mkdir()
+            with (
+                patch("integrations.sysconfig.get_path", return_value=temp),
+                patch("integrations.site.getusersitepackages", return_value=temp),
+                patch("integrations.site.getsitepackages", return_value=[]),
+                patch("integrations.time.monotonic", side_effect=[0.0, 0.0, 1.0, 1.0]),
+            ):
+                with self.assertRaises(ValueError):
+                    scan.python_sdks(0.5)
+
+    def test_inventory_passes_its_deadline_to_python_sdk_scans(self):
+        with (
+            patch("integrations.python_sdks", return_value=scan.sdks(())) as python_scan,
+            patch("integrations.executable", return_value=None),
+        ):
+            scan.inventory(False)
+        python_scan.assert_called_once()
+        self.assertIsInstance(python_scan.call_args[0][0], float)
+
     def test_windows_sdk_scans_skip_paths_relative_to_the_current_drive(self):
         from pathlib import PureWindowsPath
 

@@ -332,7 +332,7 @@ def isolated_user_site():
             os.environ["PYTHONUSERBASE"] = override
 
 
-def python_sdks():
+def python_sdks(deadline=None):
     # -S skips site initialization. Resolve the interpreter's own standard
     # locations without adding them to sys.path, processing .pth or importing SDKs.
     roots = set()
@@ -348,12 +348,16 @@ def python_sdks():
             roots.add(str(root))
 
     def scan(root):
+        if deadline is not None:
+            require(time.monotonic() < deadline)
         try:
             entries = os.scandir(root)
         except FileNotFoundError:
             return
         with entries:
             for entry in entries:
+                if deadline is not None:
+                    require(time.monotonic() < deadline)
                 if entry.name[-10:].lower() != ".dist-info":
                     continue
                 lower = entry.name.lower()
@@ -656,7 +660,7 @@ def inventory(refresh):
 
     sources = {}
     jobs = {
-        ("python_sdks",): background(lambda: {"python_sdks": python_sdks()}),
+        ("python_sdks",): background(lambda: {"python_sdks": python_sdks(deadline)}),
         ("node_sdks",): background(lambda: {"node_sdks": node_sdks(path)}),
     }
     for cli, keys in (
