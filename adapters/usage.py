@@ -151,10 +151,11 @@ def checked_record(record):
 def require_codex_access(record):
     # A non-empty time window does not override a provider-side block.
     checked_record(record)
-    for flag in ("spendControlReached", "disabled", "permissionDenied"):
-        require(record.get(flag) is None or record[flag] is False)
-    for flag in ("hasPermission", "enabled"):
-        require(record.get(flag) is None or record[flag] is True)
+    for flag, value in record.items():
+        if flag in ("spendControlReached", "disabled", "permissionDenied"):
+            require(value is None or value is False)
+        elif flag in ("hasPermission", "enabled"):
+            require(value is None or value is True)
 
 
 def codex_out(record):

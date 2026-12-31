@@ -755,6 +755,29 @@ print(json.dumps(%r))
                 ask.assert_called_once()
                 send.assert_not_called()
 
+    def test_codex_access_flags_are_checked_without_key_lookups(self):
+        reads = []
+
+        class Record(dict):
+            def get(self, key, default=None):
+                reads.append(key)
+                return super().get(key, default)
+
+            def __getitem__(self, key):
+                reads.append(key)
+                return super().__getitem__(key)
+
+        record = Record(
+            spendControlReached=False,
+            disabled=False,
+            permissionDenied=False,
+            hasPermission=True,
+            enabled=True,
+        )
+        for _ in range(64):
+            usage.require_codex_access(record)
+        self.assertEqual(reads, [])
+
     def test_codex_usage_error_stops_before_the_model_request(self):
         limits = {"rateLimits": {"primary": {"usedPercent": 0, "resetsAt": RESET}}}
         for result in (
