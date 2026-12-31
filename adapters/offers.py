@@ -289,7 +289,10 @@ if __name__ == "__main__":
             if exc.msg == "Extra data":
                 sys.exit("Claude offer JSON was followed by extra data. "
                          "Pipe one Usage dialog object per run.")
-            if exc.pos < len(exc.doc) and not exc.msg.startswith("Unterminated string"):
+            if (exc.pos < len(exc.doc)
+                    and not exc.msg.startswith("Unterminated string")
+                    and not (exc.msg == "Invalid \\uXXXX escape"
+                             and re.fullmatch(r"\\?u[0-9a-fA-F]{0,3}", exc.doc[exc.pos:]))):
                 sys.exit("Claude offer labels were not valid JSON. "
                          "Pipe a valid Usage dialog JSON object to standard input.")
         if isinstance(exc, UnicodeDecodeError) and exc.reason != "unexpected end of data":
