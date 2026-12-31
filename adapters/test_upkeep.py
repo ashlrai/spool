@@ -2753,6 +2753,20 @@ time.sleep(60)"""
             with self.subTest(size=len(target)), self.assertRaisesRegex(u.Refusal, "unsupported_package"):
                 u.validate_zip(archive, "Claude.app")
 
+    def test_archive_normalizes_simple_link_targets_once(self):
+        import posixpath
+        import zipfile
+
+        archive = self.root / "payload"
+        with zipfile.ZipFile(archive, "w") as z:
+            for i in range(50):
+                link = zipfile.ZipInfo(f"Claude.app/Contents/link-{i}")
+                link.external_attr = 0o120777 << 16
+                z.writestr(link, f"Versions/Current/file-{i}")
+        with patch.object(posixpath, "normpath", wraps=posixpath.normpath) as normalize:
+            u.validate_zip(archive, "Claude.app")
+        self.assertEqual(normalize.call_count, 50)
+
     def test_archive_links_cannot_climb_out_through_another_link(self):
         import zipfile
 
