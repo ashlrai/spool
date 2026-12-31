@@ -153,11 +153,9 @@ class PublishTests(unittest.TestCase):
                 self.head = argv[-1]
             if argv[1] == "commit":
                 self.head = NEXT
-            if argv[1] == "log" and "--format=%cI" in argv:
-                return "2026-12-01T00:00:00+00:00"
-            if argv[1:3] == ("log", "--format=%H"):
-                self.assertNotIn("None", argv[3])
-                return "\n".join(self.landed)
+            if argv[1:4] == ("log", "--first-parent", "--format=%H %cI"):
+                self.assertNotIn("None", argv[4])
+                return "\n".join(f"{sha} 2026-12-01T00:00:00+00:00" for sha in self.landed)
             if argv[1:4] == ("log", "-1", "--format=%s"):
                 return f"Spool v{self.now}" if argv[4] in (NEW, NEXT) else "Merge pull request #7"
             if argv[1] == "log":
@@ -1355,13 +1353,12 @@ class PublishTests(unittest.TestCase):
                  [row(number, "2026-12-10T10:00:30+00:00") for number in range(100, 200)],
                  [row(200, merged, sha=NEW, home="stranger/spool")]]
 
+        calls = []
+
         def run(*argv, **_):
-            if argv[1:3] == ("log", "--format=%H"):
-                return NEW
-            if argv[1:4] == ("log", "--first-parent", "--format=%cI"):
-                return merged
-            if argv[1:4] == ("log", "-1", "--format=%cI"):
-                return "2026-12-10T10:01:00+00:00"
+            calls.append(argv)
+            if argv[1:4] == ("log", "--first-parent", "--format=%H %cI"):
+                return f"{NEW} {merged}"
             raise AssertionError(argv)
 
         def api(route):
@@ -1370,6 +1367,7 @@ class PublishTests(unittest.TestCase):
 
         with patch.object(publish, "run", run), patch.object(publish, "api", api):
             found = publish.outside("v0.1.0", NEW)
+        self.assertEqual(len(calls), 1)
         self.assertEqual([one["number"] for one in found], [200])
 
     def test_a_malformed_revision_cannot_reach_git_from_outside(self):
