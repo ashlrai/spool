@@ -1405,6 +1405,17 @@ class InventoryTests(unittest.TestCase):
                               time.monotonic() + 5)
         self.assertEqual(killpg.call_count, 4)
 
+    def test_executable_rejects_symlinks_that_resolve_to_network_paths(self):
+        path = self.root / "codex"
+        path.write_bytes(b"never execute")
+        path.chmod(0o700)
+        for target in (Path("//evil/share/codex"), Path(r"\\evil\share\codex")):
+            with patch.object(cloud, "SEARCH", (self.root,)), \
+                    patch.object(cloud, "WINDOWS", False), \
+                    patch.object(Path, "resolve", return_value=target):
+                cloud.executable_in.cache_clear()
+                self.assertIsNone(cloud.executable("codex"))
+
 
 if __name__ == "__main__":
     unittest.main()

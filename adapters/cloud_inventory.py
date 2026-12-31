@@ -123,7 +123,7 @@ def executable_in(name, entries, windows):
                 continue
             try:
                 candidate = parent / filename
-                if candidate.is_file() and os.access(candidate, os.X_OK):
+                if candidate.is_file() and os.access(candidate, os.X_OK) and local_path(candidate.resolve()):
                     return candidate
             except OSError:
                 continue  # An unreadable PATH entry must not hide later ones.
