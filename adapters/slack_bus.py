@@ -374,7 +374,7 @@ def reconcile(local, token, msg, digest, stamp, sender):
     check(isinstance(sender, str) and re.fullmatch(r"[UW][A-Z0-9]{7,23}", sender), "different_sender")
     floor = packet.get("service_time")
     if floor is None:
-        floor = packet["submitted"]
+        floor = packet.get("submitted")
     check(type(floor) is int and int(stamp.split(".")[0]) >= floor, "different_sender_or_time")
     user = pending_sender(packet, token, expected=sender)
     fields = {"channel": packet["target"], "latest": stamp,
