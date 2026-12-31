@@ -1684,15 +1684,14 @@ class Keeper:
         if self.off():
             return self.report("off")
         tree(self.home, self.base, create=True)
-        if self.target not in DESKTOP:
-            self.load()
-            self.save(reason="unsupported_platform", next_at=int(time.time()) + self.EVERY)
-            return self.report("unsupported")
         self.ends = self.ENDS.get(when, 0)
         self.asked = when == "now"
         with exclusive(self.base / "auto.lock", 120 if when == "finish" else 0):
             self.load()
             now = int(time.time())
+            if self.target not in DESKTOP:
+                self.save(reason="unsupported_platform", next_at=now + self.EVERY)
+                return self.report("unsupported")
             places = self.data["places"]
             waits = any(row.get("state") == "ready" for row in places.values())
             # A clock that was set back must not keep this waiting for long.

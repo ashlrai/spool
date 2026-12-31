@@ -1195,6 +1195,20 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(path.read_bytes(), b"unexpected")
         self.assertTrue(self.app().run("status", None)["pending"])
 
+    def test_unsupported_keeper_uses_the_shared_update_lock(self):
+        keeper = updater.Keeper(self.home, None)
+        updater.tree(self.home, keeper.base, create=True)
+        updater.Keeper(self.home, self.target).hold(self.app().destination, "1.0.0", "1.1.0", None)
+        before = keeper.record.read_bytes()
+        with patch.dict(os.environ, {"DISABLE_UPDATES": "0"}):
+            with updater.exclusive(keeper.base / "auto.lock"), self.assertRaisesRegex(updater.Stop, "update_busy"):
+                keeper.run("due")
+            self.assertEqual(keeper.record.read_bytes(), before)
+            report = keeper.run("due")
+        self.assertEqual(report["status"], "unsupported")
+        saved = json.loads(keeper.record.read_bytes())
+        self.assertEqual((saved["reason"], saved["held"]), ("unsupported_platform", "1.1.0"))
+
     def test_keeper_preserves_a_rollback_hold_when_it_cannot_read_auto_json(self):
         path = Path(self.install("v1.0.0")["path"])
         before = path.read_bytes()
