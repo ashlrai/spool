@@ -1952,9 +1952,10 @@ class WatchTests(unittest.TestCase):
             self.assertEqual(watch.open_flags(), 0x8000)
 
     def test_fingerprint_counts_bytes_without_seeking(self):
-        self.source.write_bytes(b"a" * (131072 * 3))
+        self.source.write_bytes(b"a" * watch.MAX)
         real_fdopen = os.fdopen
         tells = 0
+        reads = 0
 
         class CountingStream:
             def __init__(self, stream):
@@ -1968,6 +1969,8 @@ class WatchTests(unittest.TestCase):
                 return self._stream.__exit__(*args)
 
             def read(self, size=-1):
+                nonlocal reads
+                reads += 1
                 return self._stream.read(size)
 
             def tell(self):
@@ -1980,7 +1983,8 @@ class WatchTests(unittest.TestCase):
         ):
             mark, digest = watch.fingerprint(self.source)
         self.assertEqual(tells, 0)
-        self.assertEqual(mark[2], 131072 * 3)
+        self.assertEqual(mark[2], watch.MAX)
+        self.assertEqual(reads, 1)
         self.assertEqual(len(digest), 32)
 
     def test_mission_is_read_once_at_startup(self):
