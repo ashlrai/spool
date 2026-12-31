@@ -384,8 +384,12 @@ class Readiness(unittest.TestCase):
             scans.append(pattern)
             return real(pattern, string, flags=flags)
 
+        text = "\n".join(lines)
         with patch.object(access.re, "finditer", side_effect=finditer):
-            self.assertEqual(access.classify("grok", 0, "\n".join(lines)), OUT)
+            with self.assertRaises(access.Unavailable):
+                access.classify("grok", 1, text)
+            self.assertEqual(len(scans), 0)
+            self.assertEqual(access.classify("grok", 0, text), OUT)
         self.assertEqual(len(scans), 1)
 
     def test_grok_status_accepts_crlf_line_endings(self):
