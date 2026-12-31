@@ -417,14 +417,12 @@ def written(before, changes):
         pool = max(working, key=lambda path: Path(path).parent in (ROOT, *ROOT.parents))
         # All of it has to fit in one request, with room for what else is in it. The more there is, the less each one says.
         changes, most = changes[:800], 1500
-        payload = json.dumps(changes, indent=0, ensure_ascii=False)
-        while len(payload.encode("utf-8")) > 110_000 and (most or changes):
+        while len((payload := json.dumps(changes, indent=0, ensure_ascii=False)).encode("utf-8")) > 110_000:
             if most and any(change["text"] for change in changes):
                 most //= 2
                 changes = [{**change, "text": change["text"][:most]} for change in changes]
             else:
                 changes = changes[:len(changes) // 2]
-            payload = json.dumps(changes, indent=0, ensure_ascii=False)
         older = entries(ROOT / CHANGELOG, 2)
         docs = ROOT / "docs"
         pages = {} if docs.is_symlink() else {
