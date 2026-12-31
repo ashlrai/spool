@@ -895,6 +895,71 @@ fn a_repair_of_main_goes_out_also_where_its_check_cannot_run_here() {
     assert_eq!(f.git(&["show", "origin/main:outside.py"]), "READY = True");
 }
 
+/// An agent answers the repair of a whole delivery that waits, with all of these patches.
+#[cfg(unix)]
+fn repairs_all(f: &Factory, patches: &[(&str, &str)]) {
+    let each = patches.iter().map(|(file, lines)| {
+        format!("diff --git a/{file} b/{file}\n--- a/{file}\n+++ b/{file}\n{lines}")
+    });
+    let answer = json!({"brief":"Repair it.","edits":{"repair.diff":each.collect::<String>()}});
+    fs::write(f.root().join("delivery-repair"), answer.to_string()).unwrap();
+    f.json(&["queue", "work", "--live"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_repair_of_main_lands_beside_what_came_in_while_an_agent_wrote_it() {
+    let f = broken_outside();
+    f.merges("far.py", "FAR = 0\n");
+    f.theirs_waits();
+    let far = "@@ -1 +1 @@\n-FAR = 0\n+FAR = 1\n";
+    repairs_all(&f, &[("far.py", far), ("outside.py", READY)]);
+    // Somebody did a part of it in the same way.
+    f.merges("far.py", "FAR = 1\n");
+    let told = f.theirs();
+    assert!(told.ends_with("goes out with the next request"), "{told}");
+    let outside = f.git(&["show", "spool/improve:outside.py"]);
+    assert_eq!(outside, "READY = True");
+    assert_eq!(f.repairs().len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_repair_of_main_that_comes_too_late_is_asked_for_again() {
+    let f = broken_outside();
+    let slow = fs::read_to_string(f.root().join("app/slow.py")).unwrap();
+    f.theirs_waits();
+    f.json(&["improve", "continue"]);
+    // Somebody writes the same line in another way, and it still fails.
+    repairs_all(&f, &[("outside.py", READY)]);
+    f.merges("outside.py", "READY = 0\n");
+    assert!(f.theirs().ends_with("waiting to be queued"));
+    let told = f.theirs();
+    assert!(told.ends_with("An agent gets a job to repair it"), "{told}");
+    let mut before = f.repairs();
+    before.sort_by_key(Value::to_string);
+    assert_eq!(before, [json!("queued"), json!("verified")]);
+    let asked = |n: usize| f.requests("delivery-repair")[n]["goal"].to_string();
+
+    // It repairs that, and something else breaks the same check.
+    let ready = "@@ -1 +1 @@\n-READY = 0\n+READY = True\n";
+    repairs_all(&f, &[("outside.py", ready)]);
+    assert_ne!(asked(0), asked(1));
+    fs::write(f.root().join("app/more.py"), "MORE = False\n").unwrap();
+    f.merges("slow.py", &format!("import more\nassert more.MORE\n{slow}"));
+    assert!(f.theirs().ends_with("waiting to be queued"));
+    let told = f.theirs();
+    assert!(told.ends_with("An agent gets a job to repair it"), "{told}");
+
+    // The third time is the last one.
+    let more = "@@ -1 +1 @@\n-MORE = False\n+MORE = True\n";
+    repairs_all(&f, &[("more.py", more), ("outside.py", ready)]);
+    f.merges("more.py", "MORE = 0\n");
+    let told = f.theirs();
+    assert!(told.ends_with("the repair patch no longer fits"), "{told}");
+    assert_eq!(f.repairs().len(), 3);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_repair_that_did_not_help_main_is_put_to_a_person() {

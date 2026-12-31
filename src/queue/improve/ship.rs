@@ -2328,8 +2328,11 @@ impl<'a> Hub<'a> {
         // long, nobody waits for the next one.
         let hopes = waits && red.first.as_ref() == Some(&head) && waited <= STUCK_AFTER;
         let quiet = matches!(d.stage, Stage::Idle | Stage::Closed);
+        let mut made = Ok(());
         if quiet && red.repair.is_none() && waited > STUCK_THERE_TOO && !hopes {
-            red.repair = Some(repair::Request::there(&head, &base, &bad));
+            // What waits here to go out may have repaired a part of it.
+            let head = self.rest(d);
+            made = head.map(|head| red.repair = Some(repair::Request::there(&head, &base, &bad)));
         }
         if let Some(repair) = red.repair.as_mut() {
             let there = |commit: &String| self.within(commit, &head).unwrap_or(false);
@@ -2338,7 +2341,7 @@ impl<'a> Hub<'a> {
             }
         }
         d.theirs = Some(red);
-        Ok(())
+        made
     }
 
     fn repair_stuck(&self, d: &mut Delivery, head: &str, bad: &[&Value]) -> Result<bool> {

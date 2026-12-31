@@ -16,16 +16,25 @@ use std::{collections::BTreeMap, fs, time::Instant};
 /// This ends a repair for good. Any other error is one of `gh`, `git` or this computer, and
 /// passes, so the same patch is tried again.
 #[derive(Debug)]
-struct Over(String);
+struct Over {
+    why: String,
+    /// It was good for the project as it was then, and something else came in since.
+    late: bool,
+}
 impl std::fmt::Display for Over {
     fn fmt(&self, to: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        to.write_str(&self.0)
+        to.write_str(&self.why)
     }
 }
 impl std::error::Error for Over {}
 fn over(why: impl Into<String>) -> Over {
-    Over(why.into())
+    Over {
+        why: why.into(),
+        late: false,
+    }
 }
+/// How often a repair that came too late is asked for again.
+const LATE: u8 = 2;
 
 /// Nothing new goes out while a repair waits, so it does not wait longer than this.
 const WAITS_FOR: u64 = 86_400;
@@ -62,6 +71,9 @@ pub(super) struct Request {
     /// Since when its patch waits for an answer of `gh` or `git`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     waits_since: Option<u64>,
+    /// How often it came too late, because something else came in while an agent wrote it.
+    #[serde(default)]
+    late: u8,
     /// The commit that it became.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) landed: Option<String>,
@@ -94,11 +106,13 @@ impl Request {
             why: None,
             waits_since: None,
             landed: None,
+            late: 0,
             there: false,
         })
     }
 
-    /// The same for what they have there. `base` is a commit before it broke.
+    /// The same for what they have there. `head` has that, with what waits here to go out, and
+    /// `base` is a commit from before it broke.
     pub(super) fn there(head: &str, base: &str, bad: &[&Value]) -> Self {
         Self {
             sent: head.into(),
@@ -112,8 +126,21 @@ impl Request {
             why: None,
             waits_since: None,
             landed: None,
+            late: 0,
             there: true,
         }
+    }
+
+    /// Ask for it again, for what there is now.
+    fn renew(&mut self, hub: &Hub<'_>, d: &Delivery) -> Result<()> {
+        self.head = hub.rest(d)?;
+        if !self.there {
+            self.base = hub.tree.text(&["rev-parse", "--verify", &hub.there()])?;
+        }
+        (self.job, self.reserved, self.submission) = (None, None, None);
+        (self.waits_since, self.why) = (None, None);
+        self.late += 1;
+        Ok(())
     }
 
     fn evidence(
@@ -367,16 +394,29 @@ fn called_test(path: &str) -> bool {
 
 fn patched(
     tree: &Tree,
+    at: &str,
     head: &str,
     patch: &str,
     ids: &[String],
     tests: &[&String],
 ) -> Result<String> {
-    let work = tree.beside("delivery-repair", head)?;
-    let made = work.stack(head, &[(patch.as_bytes().to_vec(), TITLE.into())], false)?;
-    let fixed = made[0]
-        .as_deref()
-        .ok_or_else(|| over("the repair patch no longer fits"))?;
+    let work = tree.beside("delivery-repair", at)?;
+    let put = |on: &str, patch: Vec<u8>| {
+        let made = work.stack(on, &[(patch, TITLE.into())], false)?;
+        Ok::<_, anyhow::Error>(made.into_iter().next().flatten())
+    };
+    let first = put(at, patch.as_bytes().to_vec())?;
+    let first = first.ok_or_else(|| over("the repair patch does not fit"))?;
+    // What came in since then can have the same lines already, and Git sees that.
+    let fixed = match at == head {
+        true => Some(first.clone()),
+        false => put(head, work.patch(&first, false)?)?,
+    };
+    let fixed = fixed.ok_or_else(|| Over {
+        why: "the repair patch no longer fits".into(),
+        late: true,
+    })?;
+    let fixed = fixed.as_str();
     let diff = work.git(
         &[
             "diff-tree",
@@ -419,17 +459,14 @@ fn patched(
         bail!(over(format!("the repair patch {what}")));
     }
     let failed = work.delivery_checks(fixed, ids)?;
-    ensure!(
-        failed.is_empty(),
-        over(format!(
-            "the repair still fails these checks: {}",
-            failed
-                .iter()
-                .map(|(id, _)| id.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        ))
-    );
+    if !failed.is_empty() {
+        let failed: Vec<_> = failed.iter().map(|(id, _)| id.as_str()).collect();
+        bail!(Over {
+            why: format!("the repair still fails these checks: {}", failed.join(", ")),
+            // Then something that came in since then broke them once more.
+            late: at != head && work.delivery_checks(&first, ids)?.is_empty(),
+        });
+    }
     Ok(fixed.into())
 }
 
@@ -551,6 +588,13 @@ fn advance(p: &mut Round<'_>, held: bool, theirs: bool) -> Result<bool> {
                     ..Change::default()
                 });
             }
+            Err(error)
+                if request.late < LATE
+                    && error.downcast_ref::<Over>().is_some_and(|over| over.late)
+                    && request.renew(&hub, &p.progress.delivery).is_ok() =>
+            {
+                *told = None;
+            }
             Err(error) => {
                 let since = *request.waits_since.get_or_insert_with(store::now);
                 request.done = error.is::<Over>() || store::now() >= since + WAITS_FOR;
@@ -563,7 +607,8 @@ fn advance(p: &mut Round<'_>, held: bool, theirs: bool) -> Result<bool> {
                 p.mends = Some(Instant::now() + RETRY);
             }
         }
-        let moved = request.done;
+        // Also when it is asked for again.
+        let moved = request.done || request.job.is_none();
         if passes {
             d.theirs = None;
         }
@@ -704,7 +749,7 @@ fn adopt(
         {
             return Ok(Adopted::Not { passes: false });
         }
-        let fixed = patched(hub.tree, &head, patch, ids, tests)?;
+        let fixed = patched(hub.tree, &asked.head, &head, patch, ids, tests)?;
         hub.tree.advance(&hub.tree.head()?, &fixed)?;
         return Ok(Adopted::Commit(fixed));
     }
@@ -720,7 +765,7 @@ fn adopt(
         over("the request changed on GitHub")
     );
     let head = hub.rest(d)?;
-    let fixed = patched(hub.tree, &head, patch, ids, tests)?;
+    let fixed = patched(hub.tree, &asked.head, &head, patch, ids, tests)?;
     let number = d.number.context("missing request number")?.to_string();
     let now = hub.hub(
         &[
