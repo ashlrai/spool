@@ -97,14 +97,26 @@ struct Reader {
     // Stop at the first web landmark. In particular, never enumerate children
     // of AXLandmarkMain, AXDialog, any text field, or any other semantic area.
     mutating func sidebars(_ node: Node, depth: Int = 0, web: Bool = false) throws -> [Node] {
+        var found = [Node]()
+        try sidebars(node, depth: depth, web: web, found: &found)
+        return found
+    }
+
+    private mutating func sidebars(_ node: Node, depth: Int = 0, web: Bool = false, found: inout [Node]) throws {
         try check()
         guard depth <= 14 else { throw Unavailable.layout }
         let name = role(node)
-        guard ["AXWindow", "AXSplitGroup", "AXGroup", "AXScrollArea", "AXWebArea"].contains(name) else { return [] }
+        guard ["AXWindow", "AXSplitGroup", "AXGroup", "AXScrollArea", "AXWebArea"].contains(name) else { return }
         let sub = subrole(node)
-        if name == "AXGroup" && web && sub == "AXLandmarkComplementary" { return [node] }
-        guard sub.isEmpty || name == "AXWindow" && sub != "AXDialog" && sub != "AXSystemDialog" else { return [] }
-        return try children(node).flatMap { try sidebars($0, depth: depth+1, web: web || name == "AXWebArea") }
+        if name == "AXGroup" && web && sub == "AXLandmarkComplementary" {
+            found.append(node)
+            return
+        }
+        guard sub.isEmpty || name == "AXWindow" && sub != "AXDialog" && sub != "AXSystemDialog" else { return }
+        for child in try children(node) {
+            try sidebars(child, depth: depth+1, web: web || name == "AXWebArea", found: &found)
+            if found.count > 1 { return }
+        }
     }
 
     mutating func sections(_ node: Node, depth: Int = 0) throws -> [(Node, Bool)] {
@@ -177,7 +189,11 @@ struct Reader {
     }
 
     mutating func read(_ windows: [Node]) throws -> Roster {
-        let bars = try windows.flatMap { try sidebars($0) }
+        var bars = [Node]()
+        for window in windows {
+            try sidebars(window, found: &bars)
+            if bars.count > 1 { throw Unavailable.layout }
+        }
         guard bars.count == 1 else { throw Unavailable.layout }
         let groups = try sections(bars[0])
         guard !groups.isEmpty, Set(groups.map { $0.1 }).count == groups.count else { throw Unavailable.layout }

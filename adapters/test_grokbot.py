@@ -176,7 +176,13 @@ body.items.append(sidebar)
 precondition(read() == nil)
 body.items = [main]
 precondition(read() == nil)
+let trailing = Node("AXGroup", [Node("AXGroup")])
+body.items = [sidebar, sidebar, trailing]
+precondition(read() == nil && trailing.roleReads == 0)
 body.items = [sidebar, main]
+let extraWindow = Node("AXWindow", [Node("AXGroup")], sub: "AXStandardWindow")
+var multiWindow = Reader()
+precondition((try? multiWindow.read([window, window, extraWindow])) == nil && extraWindow.roleReads == 0)
 region.items = [list, Node("AXGroup", sub: "AXLandmarkMain", css: "sand-pinned-grid__tiles")]
 precondition(read()!.ids.count == 2)
 region.items = [list]
