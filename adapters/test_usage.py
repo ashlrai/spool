@@ -237,6 +237,8 @@ if asked:
             dict(valid, defaultReasoningEffort="medium\n" + PRIVATE),
             dict(valid, supportedReasoningEfforts=[{"reasoningEffort": "--flag"}]),
             dict(valid, model="gpt-6.2-sol", isDefault=False,
+                 defaultServiceTier=False),
+            dict(valid, model="gpt-6.2-sol", isDefault=False,
                  defaultReasoningEffort="persistent",
                  supportedReasoningEfforts=[{"reasoningEffort": "persistent"}],
                  defaultServiceTier=False),
@@ -2156,9 +2158,19 @@ print(json.dumps(%r))
         failed = dict(valid, model="gpt-6.2-sol", isDefault=False, error=PRIVATE)
         bad = dict(valid, supportedReasoningEfforts=[{"reasoningEffort": "max", "error": PRIVATE}])
         tiers = [{"id": "priority"}, {"id": "fast", "error": PRIVATE}]
+        skipped = dict(
+            valid,
+            model="gpt-6.2-sol",
+            isDefault=False,
+            defaultReasoningEffort="persistent",
+            supportedReasoningEfforts=[{"reasoningEffort": "persistent"}],
+            defaultServiceTier="priority",
+            serviceTiers=[{"id": "priority", "error": PRIVATE}],
+        )
         for listing in (
             {"data": [valid], "error": PRIVATE},
             {"data": [valid, failed]},
+            {"data": [valid, skipped]},
             {"data": [bad]},
             {"data": [dict(bad, defaultReasoningEffort="ultra")]},
             {"data": [dict(valid, serviceTiers=[{"id": "priority", "error": PRIVATE}])]},
