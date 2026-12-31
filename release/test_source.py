@@ -412,6 +412,15 @@ class SourceTests(unittest.TestCase):
             Builder.npm_cache(lock, self.root, self.output)
         parse.assert_called_once_with(lock.read_bytes())
 
+    @unittest.skipIf(sys.version_info < (3, 11), "development builds require Python 3.11")
+    def test_a_cargo_lockfile_that_exceeds_the_parser_recursion_limit_is_refused(self):
+        import tomllib
+        cargo = self.root / "Cargo.lock"
+        cargo.write_text("version = 4\npackage = []\n")
+        with patch.object(tomllib, "load", side_effect=RecursionError), \
+                self.assertRaisesRegex(Stop, "unsupported_lockfile"):
+            Builder.rust_cache(self.root, self.root, self.output)
+
     def test_a_damaged_or_outdated_lockfile_is_reported_as_unsupported(self):
         lock, cargo = self.root / "desktop/package-lock.json", self.root / "Cargo.lock"
         lock.parent.mkdir()

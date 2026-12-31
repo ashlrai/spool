@@ -211,8 +211,11 @@ class SourceBuild:
         import tomllib
         crates = {}
         for tree in (root, root / "desktop/src-tauri"):
-            with (tree / "Cargo.lock").open("rb") as stream:
-                lock = tomllib.load(stream)
+            try:
+                with (tree / "Cargo.lock").open("rb") as stream:
+                    lock = tomllib.load(stream)
+            except RecursionError as error:
+                raise SourceError("unsupported_lockfile") from error
             cls.check(lock["version"] == 4 and isinstance(lock["package"], list)
                       and len(lock["package"]) < 4096, "unsupported_lockfile")
             for package in lock["package"]:
