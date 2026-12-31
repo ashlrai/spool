@@ -55,7 +55,8 @@ spool bus --expect-pool POOL_SHA256 slack --id qa-1 post --sender SENDER --expec
 ```
 
 A post has at most 4,000 characters, and the clock of this computer must be right to
-within five seconds.
+within five seconds. If Slack says no, for example to too many requests, the message is
+back in `awaiting_review`, and the same command sends it later.
 
 ### If it stays submitted
 
@@ -172,7 +173,8 @@ does what the Slack adapter does:
    the first message got from the service. Before the one attempt, it calls
    `spool bus claim`. If that is refused, it must not send.
 2. When the service has confirmed it, it gives the confirmation to `spool bus deliver`.
-   `spool bus pending` shows an attempt that is still open.
+   `spool bus pending` shows an attempt that is still open. Only when the service refused
+   it for certain, `spool bus unclaim` lets it be sent again.
 3. `spool bus thread` names the thread, and `spool bus receive` adds an answer from it.
 
 Spool checks that everything fits together. That it is true is up to the bridge.

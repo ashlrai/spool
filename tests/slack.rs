@@ -536,7 +536,7 @@ if mode == 'fake_checked':
 old_run = subprocess.run
 def local(argv, **kw):
     assert argv[:6] == [sys.argv[2], '--pool', sys.argv[4], 'bus', '--expect-pool', sys.argv[6]]
-    assert argv[6] in ('preview','claim','pending','thread','deliver','receive-page')
+    assert argv[6] in ('preview','claim','unclaim','pending','thread','deliver','receive-page')
     assert 'SPOOL_SLACK_TOKEN' not in kw['env']
     assert token not in str(argv) and token.encode() not in kw['input']
     assert 'U0000000000' not in str(argv) and b'U0000000000' not in kw['input']
@@ -556,6 +556,8 @@ def api(auth, method, params):
         return dict(channel=dict(id=channel,is_member=True,is_archived=False,is_ext_shared=False,name='agent-room'),
                     _service_time=int(time.time()))
     if method == 'chat.postMessage':
+        if mode in ('Refused','Hold'):
+            raise fixture[mode]('rate_limited' if mode=='Refused' else 'service_unavailable')
         if sys.argv[8] == 'next':
             assert params['text']=='FOLLOWUP_BODY' and params['thread_ts']==(base/'submitted').read_text()
             assert params['reply_broadcast'] is False
@@ -793,6 +795,26 @@ sys.exit(code)
         assert_eq!(f.call(&reconcile, "ok", 0)["state"], "delivered");
         assert_eq!(f.get("bus status")["deliveries"][0]["state"], "delivered");
         assert_eq!(f.attempts(), 1);
+    }
+
+    /// It said "Wait a minute", and after that it was never sent.
+    #[test]
+    fn a_post_that_slack_refused_can_go_out_later_and_one_without_an_answer_cannot() {
+        let f = Fixture::simulated();
+        assert_eq!(f.call(&f.post(), "Refused", 1), hold("rate_limited"));
+        let status = f.get("bus status");
+        assert_eq!(status["outbox"][0]["id"], "handoff", "{status}");
+        f.unclaimed();
+        assert_eq!(f.call(&f.post(), "Hold", 1), hold("service_unavailable"));
+        assert_eq!(f.get("bus status")["deliveries"][0]["state"], "submitted");
+        assert_eq!(f.call(&f.post(), "ok", 1), hold("local_hold"));
+        assert_eq!(f.attempts(), 2);
+
+        let f = Fixture::simulated();
+        f.call(&f.post(), "Refused", 1);
+        assert_eq!(f.call(&f.post(), "ok", 0)["state"], "delivered");
+        let unclaim = format!("bus unclaim --id handoff --expect {}", f.digest);
+        receipt(f.command(&unclaim), 2);
     }
 
     #[test]

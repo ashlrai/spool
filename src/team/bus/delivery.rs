@@ -426,6 +426,27 @@ pub(super) fn claim(
     Ok(out)
 }
 
+/// Only a service that said no lets a message go a second time. Without its answer the claim
+/// stays, because it can stand there.
+pub(super) fn unclaim(pool: &Pool, state: &Path, id: String, expect: String) -> Result<Value> {
+    let mut out = Value::Null;
+    edit(pool, state, None, |team| {
+        let d = team.bus.deliveries.get(&id);
+        ensure!(
+            d.context("no submitted delivery")?.digest == expect,
+            "body or destination changed"
+        );
+        ensure!(
+            d.is_some_and(|d| d.delivered.is_none()),
+            "delivery already confirmed"
+        );
+        team.bus.deliveries.remove(&id);
+        out = json!({"version":1,"pool_sha256":team.pool_sha256,"id":id,"state":"awaiting_review"});
+        Ok(true)
+    })?;
+    Ok(out)
+}
+
 pub(super) fn observe(
     pool: &Pool,
     state: &Path,

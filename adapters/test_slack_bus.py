@@ -590,6 +590,56 @@ class SlackTests(unittest.TestCase):
                     bus.publish(SimpleNamespace(call=call), TOKEN, "issue", packet["expect"], USER)
                 self.assertEqual(held.exception.details, details)
 
+    def test_a_clear_no_takes_the_claim_back_and_everything_else_keeps_it(self):
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64)
+        reply = lambda code: (200, json.dumps(dict(ok=False, error=code)).encode())
+        for answer, state, back in [
+                ((429, b""), "rate_limited", True), (reply("ratelimited"), "rate_limited", True),
+                (reply("missing_scope"), "missing_scope", True),
+                (reply("restricted_action_read_only_channel"), "service_declined", True),
+                (reply("something_new"), "service_declined", False),
+                (reply("fatal_error"), "service_unavailable", False),
+                (reply(["is_archived"]), "service_declined", False),
+                ((503, b""), "service_unavailable", False), ((200, b"<html>"), "invalid_receipt", False)]:
+            calls = []
+
+            def call(action, msg, digest=None, data=None, **kw):
+                calls.append(action)
+                return dict(state="awaiting_review") if action == "unclaim" else packet
+
+            with self.subTest(answer=answer), \
+                    patch.object(bus, "connected", return_value=(USER, 1700000000)), \
+                    patch.object(bus.http.client, "HTTPSConnection") as http:
+                bus._CONNECTION = None
+                response = http.return_value.getresponse.return_value
+                response.status, response.read.return_value = answer
+                with self.assertRaises(bus.Hold) as held:
+                    bus.publish(SimpleNamespace(call=call), TOKEN, "issue", packet["expect"], USER)
+                self.assertEqual(str(held.exception), state)
+                self.assertEqual(calls, ["preview", "claim"] + ["unclaim"] * back)
+                self.assertEqual(held.exception.details.get("next"), None if back else "reconcile")
+
+    def test_an_app_that_may_not_write_hears_it_before_the_post(self):
+        channel = dict(id=ROUTE["target"], is_member=True, is_archived=False, is_ext_shared=False)
+        for scopes, writes in [("channels:read, channels:history", False), ("channels:read,chat:write", True),
+                               ("identify,bot", True), ("chat:write:user", True), ("", True), (None, True)]:
+            with self.subTest(scopes=scopes), patch.object(bus.http.client, "HTTPSConnection") as http:
+                bus._CONNECTION = None
+                response = http.return_value.getresponse.return_value
+                response.status = 200
+                response.getheader.side_effect = lambda name: scopes if name == "X-OAuth-Scopes" else None
+                response.read.return_value = json.dumps(dict(
+                    ok=True, team_id=ROUTE["workspace"], user_id=USER, channel=channel, _scopes="none")).encode()
+                look = lambda **more: bus.connected(TOKEN, ROUTE["workspace"], ROUTE["target"], **more)
+                # Reading the answers needs no such right.
+                self.assertEqual(look(), USER)
+                if writes:
+                    self.assertEqual(look(writing=True), USER)
+                    continue
+                for more in (dict(writing=True), dict(posting=True)):
+                    with self.assertRaisesRegex(bus.Hold, "missing_scope"):
+                        look(**more)
+
     def test_claim_mismatch_after_claiming_says_to_reconcile(self):
         preview = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64)
         claimed = dict(preview, text=BODY + "!")

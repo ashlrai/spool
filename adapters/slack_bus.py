@@ -33,6 +33,11 @@ EMPTY = "(This has no text that can be shown here. It is only in Slack.)"
 REST = "\n(The rest is only in Slack.)"
 LONGEST = 4096
 NAME = r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}"
+# What Slack says when it did not take a message. The first have a state of their own.
+STATES = ("not_in_channel", "channel_not_found", "missing_scope", "invalid_auth", "token_revoked")
+REFUSALS = ("access_denied", "cannot_reply_to_message", "ekm_access_denied", "is_archived",
+            "message_limit_exceeded", "msg_too_long", "no_permission", "no_text",
+            "not_allowed_token_type", "org_login_required", "restricted_action", "team_access_not_granted")
 
 
 class Hold(Exception):
@@ -41,6 +46,10 @@ class Hold(Exception):
     def __init__(self, state, **details):
         super().__init__(state)
         self.details = details
+
+
+class Refused(Hold):
+    """Slack said no, so nothing of it stands there."""
 
 
 def check(ok, why="invalid_receipt"):
@@ -109,7 +118,7 @@ def api(token, method, params):
             conn.request("GET", path + "?" + urlencode(params), headers=headers)
         response = conn.getresponse()
         if response.status == 429:
-            raise Hold("rate_limited", **_retry_details(response))
+            raise Refused("rate_limited", **_retry_details(response))
         check(response.status == 200, "service_unavailable")
         data = decode(response.read(LIMIT + 1))
         if data.get("ok") is not True:
@@ -117,17 +126,20 @@ def api(token, method, params):
             # Each of these needs a new token, so name the credential as the cause.
             if code in ("token_expired", "account_inactive", "not_authed"):
                 code = "invalid_auth"
-            elif code == "ratelimited":
+            elif code in ("ratelimited", "rate_limited"):
                 # The same state as an HTTP 429.
-                raise Hold("rate_limited", **_retry_details(response))
-            elif code in ("internal_error", "fatal_error", "request_timeout"):
-                # The same state as an HTTP 5xx: Slack failed, it did not refuse.
-                code = "service_unavailable"
-            raise Hold(code if code in ("not_in_channel", "channel_not_found", "missing_scope",
-                                        "invalid_auth", "token_revoked", "rate_limited",
-                                        "service_unavailable") else "service_declined")
+                raise Refused("rate_limited", **_retry_details(response))
+            if code in STATES:
+                raise Refused(code)
+            if isinstance(code, str) and code.startswith(REFUSALS):
+                raise Refused("service_declined")
+            # The same state as an HTTP 5xx: Slack failed, it did not refuse.
+            failed = code in ("internal_error", "fatal_error", "request_timeout", "service_unavailable")
+            raise Hold("service_unavailable" if failed else "service_declined")
         if method == "conversations.info":
             data["_service_time"] = service_time(response.getheader("Date"))
+        if method == "auth.test":
+            data["_scopes"] = response.getheader("X-OAuth-Scopes")
         if getattr(response, "will_close", False) is True:
             _drop(conn)
         return data
@@ -148,9 +160,14 @@ def _label(labels, key, value):
         labels[key] = value
 
 
-def identity(token, workspace, labels=None):
+def identity(token, workspace, labels=None, writing=False):
     auth = api(token, "auth.test", {})
     check(auth.get("team_id") == workspace, "different_workspace")
+    scopes = auth.get("_scopes")
+    if writing and isinstance(scopes, str) and scopes.strip():
+        # The last three are of older tokens, and one of them holds all.
+        check(any(scope.strip().startswith("chat:write") or scope.strip() in ("bot", "client", "post")
+                  for scope in scopes.split(",")), "missing_scope")
     user = auth.get("user_id")
     check(isinstance(user, str) and re.fullmatch(r"[UW][A-Z0-9]{7,23}", user), "unknown_sender")
     _label(labels, "workspace_name", auth.get("team"))
@@ -158,8 +175,8 @@ def identity(token, workspace, labels=None):
     return user
 
 
-def connected(token, workspace, target, labels=None, *, posting=False):
-    user = identity(token, workspace, labels)
+def connected(token, workspace, target, labels=None, *, writing=False, posting=False):
+    user = identity(token, workspace, labels, writing or posting)
     response = api(token, "conversations.info", {"channel": target})
     info = response.get("channel")
     check(isinstance(info, dict) and info.get("id") == target and info.get("is_member") is True
@@ -339,7 +356,7 @@ def publish(local, token, msg, digest, sender):
     check(isinstance(sender, str) and re.fullmatch(r"[UW][A-Z0-9]{7,23}", sender), "different_sender")
     user, floor = connected(token, preview["workspace"], preview["target"], posting=True)
     check(user == sender, "different_sender")
-    # From here on no error permits a second post. Recovery uses a readback.
+    # From here on only a clear no permits a second post. Recovery uses a readback.
     packet = local.call("claim", msg, digest, sender_sha256=sender_key(preview, user), service_time=floor)
     try:
         check(packet == preview, "preview_changed")
@@ -356,8 +373,16 @@ def publish(local, token, msg, digest, sender):
         # Slack took it. How the text looks there now proves nothing more.
         return local.call("deliver", msg, digest, proof(packet, dict(sent, text=packet["text"])))
     except Hold as err:
-        err.details["next"] = "reconcile"
+        if not isinstance(err, Refused) or not unclaimed(local, msg, digest):
+            err.details["next"] = "reconcile"
         raise
+
+
+def unclaimed(local, msg, digest):
+    try:
+        return local.call("unclaim", msg, digest).get("state") == "awaiting_review"
+    except Hold:
+        return False
 
 
 def reconcile(local, token, msg, digest, stamp, sender):
@@ -487,7 +512,7 @@ def main():
             packet = local.call("pending" if args.pending else "preview", args.id)
             labels = {} if args.labels else None
             user = (pending_sender(packet, token, labels) if args.pending else
-                    connected(token, packet["workspace"], packet["target"], labels))
+                    connected(token, packet["workspace"], packet["target"], labels, writing=True))
             result = {"state": "connected", "sender": user, **(labels or {})}
         elif args.action == "post":
             result = publish(local, token, args.id, args.expect, args.sender)
