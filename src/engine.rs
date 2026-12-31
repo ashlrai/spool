@@ -2,7 +2,9 @@ mod handoff;
 mod refresh;
 
 use crate::{
-    cores, credit, feedback, hands, health,
+    cores, credit, feedback,
+    flow::places::{STANDS_BACK, WAITS_FOR_QUICKER},
+    hands, health,
     inbox::Question,
     models::{
         name,
@@ -316,6 +318,8 @@ pub(crate) struct Verdict {
     pub crash: Option<&'static str>,
     /// The other computer that proved it.
     pub computer: Option<String>,
+    /// The tests from before that fail with the change, though its proof passed.
+    pub old: Vec<String>,
     /// What the check printed when it failed, for the person whose check it is. When a guard
     /// failed there is nothing here.
     pub said: Option<Vec<u8>>,
@@ -335,6 +339,7 @@ impl Verdict {
             hints: vec![],
             crash,
             computer: None,
+            old: vec![],
             said: None,
         }
     }
@@ -402,12 +407,13 @@ pub(crate) struct Desk {
 type Order = ((u8, bool, u64, bool), bool, u64, u64);
 
 /// A job that waits for this account: the milliseconds of work it adds to it,
-/// when to decide again at the latest, and why.
+/// when to decide again at the latest, and why. And what that is for a place that stays empty.
 pub(crate) struct Waits {
     pub(crate) group: String,
     pub(crate) work: u64,
     pub(crate) until: u64,
     pub(crate) why: String,
+    pub(crate) idle: &'static str,
 }
 
 pub struct Choice {
@@ -633,7 +639,7 @@ pub(crate) fn billing<'a>(pool: &'a Pool, key: &str) -> &'a str {
 
 /// How many lines a change adds and how many it takes away. One that only moves
 /// within its file counts as neither.
-fn lines(before: &Map<String>, after: &Map<String>) -> (u64, u64) {
+pub(crate) fn lines(before: &Map<String>, after: &Map<String>) -> (u64, u64) {
     let mut more = HashMap::<_, i64>::new();
     for (files, n) in [(before, -1), (after, 1)] {
         for (name, text) in files {
@@ -1136,6 +1142,7 @@ impl Engine<'_> {
             group: group.clone(),
             work: costs.ms[id],
             until: at + still.div_ceil(1000),
+            idle: WAITS_FOR_QUICKER,
             why: format!(
                 "Waits for {}, which is busy but should deliver in about {}, sooner than {}, which has room: {good} such jobs succeeded at about {slow} each.",
                 called(self.pool, id, ledger),
@@ -1167,6 +1174,7 @@ impl Engine<'_> {
                 work,
                 until: at + 30,
                 why,
+                idle: STANDS_BACK,
             }))
         };
         let sizes = InputSizes::minimum(self.mission, &self.files)?;
@@ -2169,14 +2177,17 @@ impl Engine<'_> {
         }
         // Run guards in independent directories. Never relay a regression
         // check's diagnostics or interpret them as the current goal's hints.
+        let old = crate::prove::old::told(&self.mission.verify, &out.stdout);
         let mut verdict = Verdict {
             computer,
+            old,
             ..Verdict::new(true, crash)
         };
         for guard in &self.mission.guards {
             let guard = self.test_command(files, &guard.verify, guard.timeout_ms, admitted)?;
             verdict = Verdict {
                 computer: guard.computer.or(verdict.computer),
+                old: verdict.old,
                 ..Verdict::new(guard.out.success, guard.crash.or(verdict.crash))
             };
             if !verdict.passed {
@@ -2265,17 +2276,18 @@ impl Engine<'_> {
         self.verify_inputs()?;
         let _turn = match room {
             Ok(turn) => turn,
-            Err((computer, why)) => {
+            Err((computer, said)) => {
                 admitted()?;
                 // As `spool prove` answers here.
-                let stdout = why.as_ref().map_or(vec![], |why| {
-                    json!({"version":1,"failed":[why]}).to_string().into_bytes()
-                });
+                let stdout = match &said {
+                    Ok(old) => crate::prove::proven(old),
+                    Err(why) => json!({"version":1,"failed":[why]}),
+                };
                 let proven = crate::transport::Output {
-                    success: why.is_none(),
-                    code: Some(why.is_some().into()),
+                    success: said.is_ok(),
+                    code: Some(said.is_err().into()),
                     signal: None,
-                    stdout,
+                    stdout: stdout.to_string().into_bytes(),
                 };
                 return Ok(Tested {
                     out: proven,
@@ -2286,7 +2298,12 @@ impl Engine<'_> {
         };
         // The folder has the files of the job and not all of the project.
         let mut own = command.to_vec();
-        if self.proves(files, command).1
+        let proves = self.proves(files, command).1;
+        // The Spool in a sandbox can be an older one.
+        if proves && self.pool.check_inside.is_none() {
+            own.insert(2, format!("--within={}", timeout_ms / 1000));
+        }
+        if proves
             && !own
                 .iter()
                 .any(|arg| matches!(&**arg, "--project" | "--shorter" | "--part"))
@@ -2408,6 +2425,9 @@ impl Engine<'_> {
         }
         if c.unproven {
             plan["unproven"] = json!(true);
+        }
+        if let Some(whole) = &self.mission.piece_of {
+            plan["piece_of"] = json!(whole);
         }
         let workers = self.pool.resources.iter();
         let picks: Map<_> = workers
@@ -2666,6 +2686,7 @@ impl Engine<'_> {
                 hints,
                 crash,
                 computer,
+                old,
                 ..
             } = if changed {
                 let said = queue.map_or_else(check, |queue| queue.between_calls(&rec.id, check));
@@ -2708,11 +2729,17 @@ impl Engine<'_> {
                 detail["added"] = json!(added);
                 detail["removed"] = json!(removed);
             }
+            if same {
+                detail["sent_back"] = json!(true);
+            }
             if let Some(how) = crash {
                 detail["crashed"] = json!(how);
             }
             if let Some(computer) = computer {
                 detail["computer"] = json!(computer);
+            }
+            if !old.is_empty() {
+                detail[crate::prove::old::KEY] = json!(old);
             }
             rec.event(dir, "check", detail)?;
             if passed || self.leads() {

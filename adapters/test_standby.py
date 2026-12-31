@@ -17,6 +17,8 @@ import unittest
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+import together
+
 ROOT = Path(__file__).resolve().parent.parent
 SPOOL = os.environ.get("SPOOL_BIN")
 TOKEN = "lease-token-secret"
@@ -487,6 +489,11 @@ class StandbyTests(Pair):
         alone.on()
         self.until("the job", lambda: alone.jobs()["first"] == "verified")
         self.assertTrue(alone.spool("service", "status")["turn"]["works"])
+
+
+def load_tests(loader, tests, pattern):
+    # Each has its own computers and its own lease, and nearly all of its time is spent waiting.
+    return together.suite(tests)
 
 
 if __name__ == "__main__":

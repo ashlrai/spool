@@ -25,6 +25,8 @@ def prose(text):
 @lru_cache(None)
 def headings(page):
     """By the names that GitHub gives them."""
+    if page.suffix == ".svg":
+        return set(re.findall(r'<view id="([^"]+)"', page.read_text(encoding="utf-8")))
     titles = re.findall(r"^#+ (.*)", prose(page.read_text(encoding="utf-8")), re.M)
     plain = [re.sub(r"\]\(\S*\)", "", title).lower() for title in titles]
     return {re.sub(r"[^\w -]", "", title).strip().replace(" ", "-") for title in plain}
