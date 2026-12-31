@@ -140,11 +140,12 @@ def safe_text(text):
                     extra = 1 if code < 2048 else 2 if code < 65536 else 3
                     seen[c] = extra
                 size += extra
-    require((text if ascii_only else JOINERS.sub("", text)).strip(), "select_nonempty_note")
+    unjoined = text if ascii_only else JOINERS.sub("", text)
+    require(unjoined.strip(), "select_nonempty_note")
     require(size <= NOTE_LIMIT, "select_shorter_note")
     normalized = text if ascii_only else unicodedata.normalize("NFKC", text)
     require(not SENSITIVE.search(normalized), "sensitive_content")
-    if not ascii_only and JOINERS.search(normalized):
+    if len(unjoined) != len(text):
         # Nobody sees them, so they must not hide a key either.
         normalized = JOINERS.sub("", normalized)
         require(not SENSITIVE.search(normalized), "sensitive_content")

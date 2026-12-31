@@ -716,6 +716,11 @@ class Import(unittest.TestCase):
         with self.assertRaisesRegex(converter.Refused, "select_nonempty_note"):
             converter.safe_text(" \t\n")
 
+    def test_mixed_note_joiner_scan_is_reused(self):
+        with mock.patch.object(converter, "JOINERS", wraps=converter.JOINERS) as joiners:
+            converter.safe_text("Café\n" + ANS)
+        self.assertEqual(joiners.sub.call_count + joiners.search.call_count, 1)
+
     def test_mixed_note_skips_printable_ascii_in_character_loop(self):
         # Count characters passed to the loop directly or in matched runs.
         class Text(str):
