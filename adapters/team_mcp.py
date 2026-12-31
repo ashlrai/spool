@@ -154,13 +154,12 @@ def source_map(files):
     require(isinstance(files, dict) and 1 <= len(files) <= 128)
     seen = []
     for path, text in files.items():
-        lowered = unicodedata.normalize("NFC", path.lower())
-        require(visible(text) and visible(path)
-                and not re.search(r'[\\:*?"<>|\r\n\t]', path))
+        require(visible(text) and visible(path) and not re.search(r'[\\:*?"<>|\r\n\t]', path))
+        # HFS+ ignores these characters in names, even in .git.
+        lowered = unicodedata.normalize("NFC", re.sub(r'[\u200c\u200d\u206a-\u206f\ufeff]', '', path.lower()))
         for part in lowered.split("/"):
-            stem = part.split(".", 1)[0].rstrip(" ")
-            require(part and not part.endswith((" ", ".")) and part != ".git"
-                    and stem not in RESERVED)
+            require(part and part[-1] not in " ." and part != ".git"
+                    and part.split(".", 1)[0].rstrip(" ") not in RESERVED)
         # The slash keeps src beside src/a even when src-old is present.
         seen.append(lowered + "/")
     seen.sort()

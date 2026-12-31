@@ -170,6 +170,14 @@ class Wire(unittest.TestCase):
         self.native.call.assert_not_called()
         m.source_map({"src/git.txt": "", "git~10": ""})
 
+    def test_proposal_paths_cannot_hide_git_on_hfs(self):
+        for mark in "\u200c\u200d\u206a\u206b\u206c\u206d\u206e\u206f\ufeff":
+            with self.subTest(mark=mark), self.assertRaises(ValueError):
+                m.source_map({f"src/.g{mark}it/config": "new"})
+        edits = {"src/a\u200db.txt": "\ufeffnew"}
+        _, body = m.arguments("spool_proposal_submit", dict(request_sha256=SCOPE, edits=edits), "alice", "repair")
+        self.assertEqual(m.decode(body)["edits"], edits)
+
     def test_proposal_paths_reject_equivalent_unicode_spellings(self):
         self.native.proposal, self.native.contribute = "repair", True
         edits = {"src/caf\u00e9": "one", "src/cafe\u0301": "two"}
