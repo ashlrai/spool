@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { createServer, request as httpRequest } from 'node:http'
 import { once } from 'node:events'
 import { sha256 } from '../site/lib/cloud.mjs'
+import { requestCode } from './delivery.mjs'
 import { stagingServer } from './server.mjs'
 import { fixture, first, origin, start, callback, session, account, signout, pair } from './fixture.mjs'
 
@@ -100,11 +101,15 @@ test('a request needs its own protected, canonical deployment and unambiguous cl
 test('only the account page and exact browser routes pass through', async () => {
   const f = fixture()
   for (const path of ['/', '/account/', '/account.html', '/account.js', '/account/device', '/account?next=/',
+    '/email-code.html', '/delivery.mjs', '/api/auth/google', '/api/auth/google/callback', '/api/auth/mfa',
     '/pricing', '/site/lib/staging.mjs', '/api/auth/device/start', '/api/billing/checkout', '/api/billing/webhook',
     '/api/cloud/device', '/api/cloud/writer', '/api/cloud/link', '/api/cloud/lease', '/api/cloud/connect',
     '/api/account/entitlements', session + '?plan=cloud', start + '?next=/pricing', '/other/../account',
     '/api/%61ccount', callback + '?state=a&state=b', callback + '?code=a&error=b',
   ]) await closed(await f.ask(path), 404)
+  for (const path of ['/api/auth/email', '/api/auth/sms', '/api/auth/otp', '/api/auth/verify', '/api/auth/mfa']) {
+    await closed(await f.ask(path, { method: 'POST' }), 404)
+  }
   await closed(await f.ask(start, { method: 'POST' }), 405)
   await closed(await f.ask(signout), 405)
   for (const path of ['/account', session, account, start]) {
@@ -338,4 +343,103 @@ test('loopback HTTP preserves separate cookies, the callback, account and sign-o
   assert.equal((await get(signout, leave.headers, leave.body)).status, 200)
   assert.equal((await get(session, { cookie })).status, 401)
   assert.equal(f.calls.length, 2)
+})
+
+test('a matching email cannot transfer an invitation, and a renamed profile keeps its Spool account', async () => {
+  const f = fixture()
+  f.person.email = 'invited@example.invalid'
+  const firstBrowser = await f.signIn()
+  const before = await f.records.userByGithub('42')
+  const id = before.user_id
+  assert.ok(id)
+  assert.equal(Object.hasOwn(before, 'email'), false)
+
+  // Seed only the backing fixture. These rows are outside the preview store's permissions.
+  await f.records.saveEntitlement({ user_id: id, plan: 'pro', status: 'active', stripe_customer_id: 'synthetic-customer' })
+  const installation = { user_id: id, installation_id: 'computer', token_hash: sha256('synthetic-device') }
+  const factory = { user_id: id, factory_id: 'host' }
+  const grant = { user_id: id, grant_id: 'connection' }
+  await f.records.saveInstallation(installation)
+  await f.records.addFactory(factory)
+  await f.records.saveGrant(grant)
+
+  // Keep the same login and email but change the provider subject.
+  f.person.id = 43
+  const refused = await (await f.begin())()
+  assert.equal(refused.headers.get('location'), origin + '/account?error=signin')
+  assert.equal(pair(refused, 'spool_session'), undefined)
+  assert.equal(await f.records.userByGithub('43'), null)
+  assert.deepEqual(await f.records.userById(id), before)
+
+  Object.assign(f.person, { id: 42, login: 'renamed', email: 'changed@example.invalid' })
+  const secondBrowser = await f.signIn()
+  assert.equal((await f.records.userByGithub('42')).user_id, id)
+  for (const headers of [firstBrowser, secondBrowser]) {
+    const reply = await f.ask(session, { headers })
+    assert.deepEqual(await reply.json(), { user: { login: 'renamed' }, until: first + 90 })
+  }
+  const { csrf } = await (await f.ask(account, { headers: secondBrowser })).json()
+  assert.equal((await f.ask(signout, post(secondBrowser.cookie, { csrf }))).status, 200)
+  await closed(await f.ask(session, { headers: secondBrowser }), 401)
+  assert.equal((await f.ask(session, { headers: firstBrowser })).status, 200)
+  const plan = await f.records.entitlementByCustomer('synthetic-customer')
+  assert.equal(plan.user_id, id)
+  assert.equal(plan.plan, 'pro')
+  assert.deepEqual(await f.records.installationByToken(installation.token_hash), installation)
+  assert.deepEqual(await f.records.factories(id), [factory])
+  assert.deepEqual(await f.records.grants(id), [grant])
+})
+
+// No transport is installed in the preview. This stand-in records the exact
+// signInWithOtp arguments, without generating a code or issuing a session.
+test('email and SMS request one managed code without creating a user or revealing a delivery result', async () => {
+  const captchaToken = 'synthetic-check'
+  const email = 'reader@example.invalid', phone = '+12025550124'
+  const options = { shouldCreateUser: false, captchaToken }
+  for (const [method, destination, expected] of [
+    ['email', email, { email, options }], ['sms', phone, { phone, options: { ...options, channel: 'sms' } }],
+  ]) {
+    const input = { method, destination, captchaToken, shouldCreateUser: true, channel: 'whatsapp' }
+    const deliveries = []
+    const view = await requestCode(input, async request => {
+      deliveries.push(request)
+      return { data: { messageId: 'private detail', user: null, session: null }, error: null }
+    })
+    assert.deepEqual(deliveries, [expected])
+    assert.equal(view.step, 'code')
+    assert.match(view.message, method === 'email' ? /inbox/ : /text message/)
+    assert.doesNotMatch(JSON.stringify(view), /private detail|synthetic|reader@|1202555/)
+    for (const code of ['user_not_found', 'signup_disabled', 'otp_disabled', 'over_email_send_rate_limit',
+      'over_sms_send_rate_limit', 'sms_send_failed']) {
+      const reply = async () => ({ error: { code, message: 'private detail' } })
+      assert.deepEqual(await requestCode(input, reply), view)
+    }
+  }
+})
+
+test('a provider outage or failed check cannot start another delivery or disclose provider details', async () => {
+  let calls = 0
+  const send = async () => { calls++; throw new Error('private detail') }
+  const input = { method: 'email', destination: 'reader@example.invalid', captchaToken: 'synthetic-check' }
+  for (const change of [
+    { method: 'google' }, { method: 'totp' }, { method: 'github' }, { method: 'sms' },
+    { captchaToken: '' }, { destination: '' }, { destination: 'two words' }, { destination: null },
+  ]) {
+    assert.equal((await requestCode({ ...input, ...change }, send)).step, 'retry')
+  }
+  assert.equal(calls, 0)
+  assert.equal((await requestCode(input)).step, 'retry')
+  const failed = await requestCode(input, send)
+  assert.equal(calls, 1)
+  assert.equal(failed.step, 'retry')
+  assert.doesNotMatch(failed.message, /private detail/)
+  const outage = { name: 'AuthRetryableFetchError', status: 503, message: 'private detail' }
+  for (const result of [null, {}, { error: {} }, { error: outage }]) {
+    assert.deepEqual(await requestCode(input, async () => result), failed)
+  }
+  for (const [code, step] of [['captcha_failed', 'retry'], ['over_request_rate_limit', 'wait']]) {
+    const result = await requestCode(input, async () => ({ error: { code, message: 'private detail' } }))
+    assert.equal(result.step, step)
+    assert.doesNotMatch(result.message, /private detail/)
+  }
 })
