@@ -176,10 +176,6 @@ class Person:
     def run(self, line):
         return start(*self.inside, *self.shell, line, **self.at)
 
-    def install(self, line, program):
-        code, _, log = self.run(line)
-        return code, None if code else self.look(program), log
-
     def spool(self, words):
         return self.run(f"{self.path}; spool {words}")
 
@@ -227,7 +223,8 @@ def repeat(person, line, program, first):
 def attempt(person, newest):
     """Each step that fails, with its log."""
     failed = {}
-    code, first, log = person.install(person.line, person.program)
+    code, _, log = person.run(person.line)
+    first = None if code else person.look(person.program)
     if code or not first:
         # A shell calls it a success when curl gave it nothing to run.
         if not code:
