@@ -97,11 +97,14 @@ pub(crate) fn default_fence() -> Option<Vec<String>> {
     Some(words)
 }
 
-/// Where a program listens that starts containers or virtual computers. It does outside
-/// what it is asked, so whoever may ask it can write anywhere. All of /run is empty in the
-/// fence, and Docker Desktop has its sockets in the home folder.
+/// Where a program listens that does outside what it is asked, so whoever may ask it gets out
+/// of the fence: one that starts containers can write anywhere, and `ssh` runs commands on each
+/// server that it keeps a connection to. All of /run is empty in the fence. Those of an account
+/// are in its home folder, some also in one that a program made for itself.
 fn hosts(root: &Path, home: Option<&Path>) -> Vec<PathBuf> {
-    let own = [".docker/desktop", ".docker/run"];
+    let own = [".docker/desktop", ".docker/run", ".ssh", ".gnupg"];
+    // What is below / has its own rules.
+    let home = home.filter(|home| home.parent().is_some());
     let own = home
         .into_iter()
         .flat_map(|home| own.map(|at| home.join(at)));
@@ -111,10 +114,78 @@ fn hosts(root: &Path, home: Option<&Path>) -> Vec<PathBuf> {
         "var/lib/incus",
         "var/lib/incus-user",
     ];
-    own.chain(all.map(|at| root.join(at)))
-        .filter_map(|folder| folder.canonicalize().ok())
-        .filter(|folder| folder.is_dir())
-        .collect()
+    let mut found: Vec<PathBuf> = vec![];
+    for folder in own
+        .chain(all.map(|at| root.join(at)))
+        .chain(home.into_iter().flat_map(listening))
+    {
+        if let Ok(folder) = folder.canonicalize()
+            && folder.is_dir()
+            && !found.iter().any(|known| folder.starts_with(known))
+        {
+            found.push(folder);
+        }
+    }
+    found
+}
+
+/// The folders one or two levels below this one that hold a socket now.
+fn listening(home: &Path) -> Vec<PathBuf> {
+    #[cfg(unix)]
+    fn look(folder: &Path, levels: u8, found: &mut Vec<PathBuf>) {
+        use std::os::unix::fs::FileTypeExt;
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_socket() {
+                found.push(folder.into());
+            } else if kind.is_dir() && levels > 0 {
+                look(&entry.path(), levels - 1, found);
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    fn look(_: &Path, _: u8, _: &mut Vec<PathBuf>) {}
+    let mut found = vec![];
+    look(home, 2, &mut found);
+    // Nothing would run without the home folder itself.
+    found.retain(|folder| folder != home);
+    found.sort();
+    found.dedup();
+    found
+}
+
+/// What the fence of this pool leaves in reach although a program can listen there. A folder
+/// that somebody lets a check use on purpose has its name in the fence.
+pub(crate) fn in_reach(pool: &Pool) -> Vec<PathBuf> {
+    let Some(inside) = pool
+        .check_inside
+        .as_ref()
+        .filter(|_| cfg!(target_os = "linux"))
+    else {
+        return vec![];
+    };
+    left_open(
+        inside,
+        hosts(Path::new("/"), std::env::home_dir().as_deref()),
+    )
+}
+
+fn left_open(inside: &[String], hosts: Vec<PathBuf>) -> Vec<PathBuf> {
+    let bwrap = |word: &String| Path::new(word).file_name().is_some_and(|n| n == "bwrap");
+    let all = |words: &[String]| words == ["/", "/"];
+    if !inside.iter().any(bwrap) || !inside.windows(2).any(all) {
+        return vec![];
+    }
+    let named = inside
+        .iter()
+        .filter(|word| word.len() > 1 && word.starts_with('/'));
+    let named: Vec<_> = named
+        .filter_map(|word| Path::new(word).canonicalize().ok())
+        .collect();
+    let open = |host: &PathBuf| !named.iter().any(|at| host.starts_with(at));
+    hosts.into_iter().filter(open).collect()
 }
 
 /// Each ends with code 7, which no check may end with, if it can see the file
@@ -242,6 +313,46 @@ mod tests {
         let found = hosts(&root, Some(&home));
         assert_eq!(found, there.map(|folder| root.join(folder)));
         assert_eq!(hosts(&root, None).len(), 3);
+    }
+
+    #[test]
+    fn whatever_listens_in_the_home_folder_is_out_of_reach() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let home = root.join("me");
+        for folder in [
+            ".ssh",
+            ".cargo/bin",
+            ".tool/run/deep",
+            ".agent/a",
+            "src/app",
+        ] {
+            std::fs::create_dir_all(home.join(folder)).unwrap();
+        }
+        let listens = [
+            "s",
+            ".tool/run/s",
+            ".tool/run/deep/s",
+            ".agent/s",
+            ".agent/a/s",
+        ];
+        let _open =
+            listens.map(|at| std::os::unix::net::UnixListener::bind(home.join(at)).unwrap());
+        std::fs::write(home.join("src/app/file"), "").unwrap();
+        let hidden = [".ssh", ".agent", ".tool/run"].map(|at| home.join(at));
+        assert_eq!(hosts(&root, Some(&home)), hidden);
+
+        // The older example says nothing of them. One that names a folder means it.
+        let words = |more: &[&str]| -> Vec<String> {
+            let fence = ["bwrap", "--ro-bind", "/", "/", "--tmpfs", "/run"];
+            fence.iter().chain(more).map(|&s| s.into()).collect()
+        };
+        assert_eq!(left_open(&words(&[]), hidden.to_vec()), hidden);
+        let [ssh, agent, run] = hidden.each_ref().map(|at| at.to_str().unwrap());
+        let some = words(&["--tmpfs", ssh, "--ro-bind", agent, agent]);
+        assert_eq!(left_open(&some, hidden.to_vec()), [Path::new(run)]);
+        let other = ["box", "/"].map(String::from);
+        assert_eq!(left_open(&other, hidden.to_vec()), Vec::<PathBuf>::new());
     }
 
     #[test]

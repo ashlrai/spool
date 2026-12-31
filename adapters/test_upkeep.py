@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -215,7 +216,7 @@ class UpkeepTests(unittest.TestCase):
         text = " ".join(out.getvalue().split())
         self.assertIn("Require this installed version from --check before --apply", text)
         self.assertIn("Require this target version from --check before --apply", text)
-        self.assertIn("Native Claude Code release channel (default: latest)", text)
+        self.assertIn("(default: the one in its settings, or else latest)", text)
         self.assertNotIn("app launches, or restarts", text)
         self.assertIn("Use --check without --apply to preview updates.", text)
         self.assertIn("If --check reports restart_to_update, the Mac app has downloaded an update.", text)
@@ -287,6 +288,44 @@ class UpkeepTests(unittest.TestCase):
             with self.assertRaises(u.Refusal):
                 u.prepare(self.claude, target, self.root)
 
+    def test_claude_stays_in_the_channel_that_its_settings_name(self):
+        settings, other = self.home / ".claude/settings.json", self.root / "elsewhere"
+        settings.parent.mkdir()
+        other.mkdir()
+
+        def asked(*words):
+            with (
+                patch.object(u, "discover", return_value=self.claude),
+                patch.object(u, "public", return_value=b"2.1.345") as release,
+            ):
+                self.cli("--check", "--tool", "claude", *words)
+            return release.call_args.args[1].rsplit("/", 1)[1]
+
+        self.assertEqual(asked(), "latest")
+        settings.write_text('{"autoUpdatesChannel": "stable"}')
+        self.assertEqual(asked(), "stable")
+        self.assertEqual(asked("--claude-channel", "latest"), "latest", "whoever says it here means it")
+        settings.rename(other / "settings.json")
+        if os.name != "nt":
+            settings.symlink_to(other / "settings.json")
+            self.assertEqual(asked(), "stable", "a link to where somebody keeps it")
+            settings.unlink()
+        with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(other)}):
+            self.assertEqual(asked(), "stable")
+        settings.write_text("PRIVATE, and no JSON")
+        self.assertEqual(asked(), "latest")
+
+    def test_an_update_that_loads_itself_gets_as_long_as_one_that_spool_loads(self):
+        newer = u.Install("claude", "2.1.354", "native", self.claude.path)
+        with (
+            patch.object(u, "process_images", return_value=["/usr/bin/python3"]),
+            patch.object(u, "discover", side_effect=[self.claude, newer]),
+            patch.object(u, "command") as launch,
+        ):
+            self.assertEqual(u.apply(self.claude, "2.1.354")["state"], "updated")
+        # 230 MB with 6 Mbit/s.
+        self.assertGreater(launch.call_args.kwargs["timeout"], 230 * 8 / 6)
+
     def test_disabling_updates_still_allows_read_only_checks(self):
         with (
             patch.dict(os.environ, {"DISABLE_UPDATES": "1"}),
@@ -337,6 +376,12 @@ class UpkeepTests(unittest.TestCase):
         ):
             row = self.cli("--check", "--tool", "claude")["claude"]
         self.assertEqual((row["state"], row["detail"]), ("blocked", "invalid_version"))
+
+    def test_grok_can_name_its_channel_behind_the_version(self):
+        for line in (b"grok 1.0.116", b"grok 1.0.116 (d45bc0d81417)", b"grok 1.0.116 (d45bc0d81417) [stable]"):
+            self.assertEqual(u.probe_version("grok", line), "1.0.116")
+        with self.assertRaises(u.Refusal):
+            u.probe_version("grok", b"grok 1.0.116 [stable] beside something else")
 
     def test_non_ascii_version_probe_is_refused_as_invalid_version(self):
         with (
@@ -1989,6 +2034,7 @@ class UpkeepTests(unittest.TestCase):
         (self.brew / "bin/npm").symlink_to(npm / "bin/npm-cli.js")
         (self.brew / "bin/node").touch()
         root = self.brew / "lib/node_modules/@openai/codex"
+        root.mkdir(parents=True)
         install = u.Install("codex", "0.172.0", "npm", self.brew / "bin/codex", self.brew)
         old = {"name": "@openai/codex", "path": str(root), "version": "0.172.0"}
         new = dict(old, version="0.179.0")
@@ -2099,6 +2145,9 @@ class UpkeepTests(unittest.TestCase):
         # npm itself, as far as an update needs it. What is loaded is kept in the folder of --cache.
         npm = f"""#!{sys.executable}
 import json, os, pathlib, sys, time
+if sys.argv[1].endswith("codex.js"):
+    exec(pathlib.Path(sys.argv[1]).read_text())
+    sys.exit()
 words = sys.argv[2:]
 after = lambda flag: pathlib.Path(words[words.index(flag) + 1])
 prefix, target = after("--prefix"), next(word for word in words if word.startswith("@openai/codex@")).split("@")[-1]
@@ -2106,7 +2155,10 @@ root = prefix / "lib/node_modules/@openai/codex"
 def put(version):
     (root / "bin").mkdir(parents=True)
     name = root / "bin/codex.js"
-    name.write_text("#!{sys.executable}\\nprint('codex-cli " + version + "')\\n")
+    # npm leaves the part for this system out if it does not come, and calls it done.
+    part = (pathlib.Path(sys.argv[0]).parent / "no-part").exists()
+    text = "raise SystemExit('Missing optional dependency')" if part else f"print('codex-cli {{version}}')"
+    name.write_text("#!{sys.executable}\\n" + text + "\\n")
     name.chmod(0o755)
     (root / "package.json").write_text(json.dumps(
         dict(name="@openai/codex", version=version, bin=dict(codex="bin/codex.js"))))
@@ -2155,8 +2207,23 @@ put(target)
                 receipt = u.apply(install, "0.179.0")
             self.assertEqual((receipt["state"], receipt["detail"]), ("blocked", "preflight_timeout"))
             self.assertEqual(u.probed("codex", launcher, self.root), "0.172.0", "it still works")
-            # What the loading takes does not count for the rest.
             slow.write_text("0")
+            (self.brew / "bin/no-part").touch()
+            receipt = u.apply(install, "0.178.0")
+            self.assertEqual(
+                (receipt["state"], receipt["current"], receipt["detail"]),
+                ("failed", "0.172.0", "new_version_does_not_start"),
+            )
+            self.assertEqual(u.probed("codex", launcher, self.root), "0.172.0", "it still works")
+            # Another program put one there that does not start. A look says so, and the next
+            # version takes its place.
+            shutil.rmtree(self.brew / "lib/node_modules/@openai")
+            u.command(argv, self.root, mutate=True)
+            with patch.object(u, "release", return_value="0.172.0"):
+                row = self.cli("--check", "--tool", "codex")["codex"]
+            self.assertEqual((row["state"], row["detail"]), ("failed", "does_not_start"))
+            (self.brew / "bin/no-part").unlink()
+            # What the loading takes does not count for the rest.
             gone, now, load = [], time.monotonic, u.npm_load
             with (
                 patch.object(u, "npm_load", lambda *args: gone.append(150) or load(*args)),
@@ -2166,7 +2233,45 @@ put(target)
             self.assertEqual((receipt["state"], receipt["current"]), ("updated", "0.179.0"))
             self.assertEqual(u.probed("codex", launcher, self.root), "0.179.0")
             loaded = (self.brew / "bin/loaded").read_text().split()
-            self.assertEqual(loaded, ["0.172.0", "0.179.0"], "nothing is loaded twice")
+            self.assertEqual(loaded, ["0.172.0", "0.178.0", "0.179.0"], "nothing is loaded twice")
+            with patch.object(u, "release", return_value="0.179.0"):
+                row = self.cli("--check", "--tool", "codex")["codex"]
+            self.assertEqual((row["state"], row["detail"]), ("current", "matches_release"))
+            # A slow start proves nothing.
+            with (
+                patch.object(u, "release", return_value="0.179.0"),
+                patch.object(u, "npm_answers", side_effect=subprocess.TimeoutExpired("codex", 8)),
+            ):
+                self.assertEqual(self.cli("--check", "--tool", "codex")["codex"]["state"], "current")
+
+    @unittest.skipIf(os.name == "nt", "POSIX npm layout")
+    def test_a_look_says_what_keeps_npm_from_an_update(self):
+        prefix = self.home / ".npm-global"
+        base = self.npm_folder(prefix, "@openai/codex", "codex", "bin/codex.js", "0.172.0")
+        npm = self.npm_folder(prefix, "npm", "npm", "bin/npm-cli.js", "11.21.3")
+        (prefix / "bin/node").touch()
+
+        def look():
+            with (
+                patch.dict(os.environ, {"PATH": str(prefix / "bin")}),
+                patch.object(u, "release", return_value="0.179.0"),
+                patch.object(u, "process_images", return_value=["/usr/bin/python3"]),
+            ):
+                row = self.cli("--check", "--tool", "codex")["codex"]
+            self.assertEqual((row["current"], row["available"]), ("0.172.0", "0.179.0"))
+            return row["state"], row["detail"]
+
+        self.assertEqual(look(), ("available", "newer_release"))
+        # As `sudo npm install --global` leaves it.
+        for theirs in (base, base.parent, prefix / "bin"):
+            allowed = os.access
+            with patch.object(u.os, "access", lambda path, mode: path != theirs and allowed(path, mode)):
+                self.assertEqual(look(), ("manual", "not_writable"), theirs)
+        meta = json.loads((npm / "package.json").read_text())
+        (npm / "package.json").write_text(json.dumps(dict(meta, version="10.9.9")))
+        self.assertEqual(look(), ("manual", "npm_too_old"))
+        (prefix / "bin/npm").unlink()
+        self.assertEqual(look(), ("manual", "npm_not_found"))
 
     @unittest.skipIf(os.name == "nt", "Windows has no such signal")
     def test_an_installer_that_takes_too_long_may_put_the_old_version_back(self):
@@ -2188,7 +2293,7 @@ time.sleep(60)"""
         root = self.brew / "lib/node_modules/@google/gemini-cli/bundle"
         root.mkdir(parents=True)
         (self.brew / "bin").mkdir()
-        (root / "gemini.js").write_text("read line")
+        (root / "gemini.js").write_text("echo open; read line")
         launcher, node = self.brew / "bin/gemini", self.brew / "bin/node"
         launcher.symlink_to(root / "gemini.js")
         node.write_bytes(Path("/bin/sh").read_bytes())
@@ -2197,7 +2302,7 @@ time.sleep(60)"""
         link = self.bin / "gemini"
         link.symlink_to(launcher)
         other = self.root / "server.js"
-        other.write_text("read line")
+        other.write_text("echo open; read line")
         for script, words, waits in (
             (launcher, [], True),
             (link, [], True),
@@ -2205,8 +2310,9 @@ time.sleep(60)"""
             (other, [str(launcher), "PRIVATE"], False),
         ):
             with self.subTest(script=script):
-                child = subprocess.Popen([node, script, *words], stdin=subprocess.PIPE)
+                child = subprocess.Popen([node, script, *words], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
                 try:
+                    child.stdout.readline()  # Its words are not in the list of programs before it runs.
                     self.assertNotIn("PRIVATE", str(u.process_images(self.root)))
                     if waits:
                         with self.assertRaisesRegex(u.Refusal, "process_running"):

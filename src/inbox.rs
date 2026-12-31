@@ -1054,6 +1054,11 @@ fn can_undo(state: &Path, book: &Book, id: &str) -> bool {
     whole(state, book, id).is_ok()
 }
 
+/// Whether a person said that GitHub is enough where Messages cannot be read.
+pub(crate) fn enough(state: &Path) -> bool {
+    Book::load(state).is_ok_and(|book| book.gone.contains_key("mate-answers"))
+}
+
 /// All that one press answered, if each of it can still come back.
 fn whole<'a>(state: &Path, book: &'a Book, id: &str) -> Result<Vec<(&'a String, &'a Taken)>> {
     let none = || format!("{id} cannot be undone");
