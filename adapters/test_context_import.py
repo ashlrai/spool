@@ -458,8 +458,8 @@ class Import(unittest.TestCase):
         raw = archive([("summary.md", ANS)])
         entry = raw.rfind(b"PK\x01\x02")
         args = self.args("claude-memory", bundle, "--member", "summary.md")
-        for flag in (0x20, 0x40):
-            bundle.write_bytes(raw[:entry + 8] + bytes((flag, 0)) + raw[entry + 10:])
+        for flag in (0x20, 0x40, 0x2000):
+            bundle.write_bytes(raw[:entry + 8] + flag.to_bytes(2, "little") + raw[entry + 10:])
             with self.subTest(flag=flag):
                 with self.assertRaisesRegex(converter.Refused, "unsupported_member"):
                     self.convert(*args)
