@@ -1876,7 +1876,8 @@ class VisibleTests(unittest.TestCase):
                     b'[["Fable","$3.4 / $15 USD used","Resets later"]]\n',
                     b'[["Fable","$05 / $15 USD used","Resets later"]]\n',
                     b'[["Fable","$3.48 / $015 USD used","Resets later"]]\n',
-                    b'[["Fable","$3.48 / $15 EUR used","Resets later"]]\n'):
+                    b'[["Fable","$3.48 / $15 EUR used","Resets later"]]\n',
+                    b'[["Fable","$15 / $3.48 USD used","Resets later"]]\n'):
             self.read.return_value = raw
             with self.assertRaisesRegex(
                     ValueError,
