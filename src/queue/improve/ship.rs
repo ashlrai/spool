@@ -30,6 +30,9 @@ const RETRY: Duration = Duration::from_secs(300);
 static SILENT: Mutex<BTreeMap<PathBuf, Instant>> = Mutex::new(BTreeMap::new());
 const NO_ANSWER: &str = "GitHub gives no answer.";
 const STUCK_AFTER: u64 = 3600;
+/// The same where these checks fail on the branch it goes to as well. Then it is no change of
+/// the loop, and nothing gets through until somebody repairs it.
+const STUCK_THERE_TOO: u64 = 600;
 /// A project without checks on GitHub is merged on the strength of its own.
 const NO_CHECKS_AFTER: u64 = 120;
 /// A project with GitHub workflows waits longer before no checks count as none.
@@ -231,10 +234,6 @@ struct Red {
 }
 
 impl Red {
-    fn stuck(&self, at: u64) -> bool {
-        self.repair.is_none() && at.saturating_sub(self.since) > STUCK_AFTER
-    }
-
     fn repairing(&self) -> bool {
         self.repair.as_ref().is_some_and(|repair| !repair.done)
     }
@@ -512,7 +511,7 @@ pub struct Watch {
 }
 type Mending = JoinHandle<Result<Vec<u8>>>;
 
-pub(super) fn shorten(text: &mut String, max: usize) {
+pub(in crate::queue) fn shorten(text: &mut String, max: usize) {
     let mut end = text.len().min(max);
     while !text.is_char_boundary(end) {
         end -= 1;
@@ -1830,12 +1829,31 @@ impl<'a> Hub<'a> {
         bad: &[&'v Value],
     ) -> Result<(String, Vec<&'v Value>)> {
         let base = self.tree.text(&["merge-base", &self.there(), &d.commit])?;
-        let path = format!("repos/{{owner}}/{{repo}}/commits/{base}/check-runs?per_page=100");
-        let red = ".check_runs[] | select(.conclusion == \"failure\") | .name";
-        let red = self.text(&["gh", "api", &path, "--paginate", "--jq", red], &[])?;
+        let red = self.fails_on(&base)?;
         let mut bad = bad.to_vec();
         bad.retain(|c| !red.lines().any(|name| name == named(c)));
         Ok((base, bad))
+    }
+
+    /// The names of the checks that failed on this commit, one in each line.
+    fn fails_on(&self, commit: &str) -> Result<String> {
+        let path = format!("repos/{{owner}}/{{repo}}/commits/{commit}/check-runs?per_page=100");
+        let red = ".check_runs[] | select(.conclusion == \"failure\") | .name";
+        self.text(&["gh", "api", &path, "--paginate", "--jq", red], &[])
+    }
+
+    /// Whether the open request failed for so long that one repair of all of it is due.
+    fn stuck(&self, d: &Delivery) -> bool {
+        let Some(red) = d.red.as_ref().filter(|red| red.repair.is_none()) else {
+            return false;
+        };
+        let theirs = || {
+            let there = self.tree.text(&["rev-parse", "--verify", &self.there()]);
+            let there = there.and_then(|there| self.fails_on(&there));
+            there.is_ok_and(|there| red.names.iter().all(|n| there.lines().any(|t| t == n)))
+        };
+        let waited = store::now().saturating_sub(red.since);
+        waited > STUCK_AFTER || waited > STUCK_THERE_TOO && theirs()
     }
 
     /// The changes that the logs of these checks point at.
@@ -2079,10 +2097,10 @@ impl<'a> Hub<'a> {
     }
 
     fn repair_stuck(&self, d: &mut Delivery, head: &str, bad: &[&Value]) -> Result<bool> {
-        let Some(red) = &d.red else {
+        if d.red.is_none() {
             return Ok(false);
-        };
-        if red.stuck(store::now()) {
+        }
+        if self.stuck(d) {
             self.fetch_target()?;
             let candidate = if self.within(&self.there(), head)? {
                 head.to_owned()
@@ -2251,7 +2269,7 @@ impl<'a> Hub<'a> {
         let all = now["statusCheckRollup"].as_array();
         d.wait(all.is_some_and(|all| queued(all)));
         if d.search.is_some() {
-            if d.red.as_ref().is_some_and(|r| r.stuck(store::now())) {
+            if self.stuck(d) {
                 // A search checks subsets. Put it back together so the repair
                 // sees the checks and the exact changes that went out together.
                 let there = self.fetch(&self.tree.branch)?;
@@ -2702,12 +2720,7 @@ pub fn step(
             let cured = failing && hub.cured(q, &mut d, &mut progress.granted)?;
             // Our branch began anew, and the open request still has the one before.
             let old = failing && !hub.brings_back(&d, &d.commit)?.is_empty();
-            if failing
-                && !cured
-                && d.red
-                    .as_ref()
-                    .is_some_and(|r| r.repairing() || r.stuck(store::now()))
-            {
+            if failing && !cured && (d.red.as_ref().is_some_and(Red::repairing) || hub.stuck(&d)) {
                 return hub.look(&mut d, watch);
             }
             // What came in there since can be the cause, or the cure.

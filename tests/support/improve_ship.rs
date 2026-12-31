@@ -418,9 +418,13 @@ fn what_a_tool_can_repair_is_nobodys_fault() {
 
 #[cfg(unix)]
 fn conflict_in_the_delivered_pair(f: &Factory) {
-    fs::write(f.root().join("app/a.py"), "def value():\n    return 2\n").unwrap();
+    // Its test still passes, or the loop would repair that first.
+    fs::write(f.root().join("app/a.py"), "def value():\n    return int(False)\n").unwrap();
     f.commit("Change the same line on main");
     f.git(&["push", "-q", "origin", "main"]);
+    // From now on nobody finds anything to do in a part.
+    let nothing = json!({"brief":"All of it is right.","edits":{}});
+    fs::write(f.root().join("change"), nothing.to_string()).unwrap();
 }
 
 #[cfg(unix)]
@@ -603,7 +607,7 @@ fn the_same_red_request_gets_one_repair_that_can_change_other_files() {
     assert_eq!(f.git(&["show", "origin/main:outside.py"]), "READY = True");
     assert_eq!(
         f.git(&["show", "origin/main:a.py"]),
-        "def value():\n    return 2"
+        "def value():\n    return int(False)"
     );
     assert!(
         !f.git(&["show", "origin/main:check_a.py"])
@@ -676,7 +680,7 @@ fn delivery_repair_status_distinguishes_waiting_from_queued() {
 }
 
 #[cfg(unix)]
-fn pending_delivery_repair() -> Factory {
+fn failing_delivery() -> Factory {
     let f = four_wait("import a, b, c, d");
     fs::write(f.root().join("app/outside.py"), "READY = False\n").unwrap();
     f.commit("A file outside any area");
@@ -692,14 +696,36 @@ fn pending_delivery_repair() -> Factory {
     )
     .unwrap();
     f.until("stage", json!("failing"));
-    f.remember(|old| old["delivery"]["red"]["since"] = json!(1));
-    assert!(
-        f.pass()["delivery"]["why"]
-            .as_str()
-            .unwrap()
-            .contains("waiting")
-    );
     f
+}
+
+/// It fails for so many seconds now. Returns whether a repair of all of it begins.
+#[cfg(unix)]
+fn fails_for(f: &Factory, seconds: u64) -> bool {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let since = now.unwrap().as_secs() - seconds;
+    f.remember(|old| old["delivery"]["red"]["since"] = json!(since));
+    let why = f.pass()["delivery"]["why"].clone();
+    why.as_str().unwrap().contains("waiting")
+}
+
+#[cfg(unix)]
+fn pending_delivery_repair() -> Factory {
+    let f = failing_delivery();
+    assert!(fails_for(&f, 3700));
+    f
+}
+
+#[cfg(unix)]
+#[test]
+fn a_request_that_fails_like_main_is_repaired_after_ten_minutes() {
+    let f = failing_delivery();
+    // It can still be the fault of one of its changes.
+    assert!(!fails_for(&f, 700));
+    // Here nobody's change is to blame, and nothing gets through before that is repaired.
+    fs::write(f.root().join("red"), "Linux\n").unwrap();
+    assert!(!fails_for(&f, 500));
+    assert!(fails_for(&f, 700));
 }
 
 /// A worker proposes this patch for the whole request, and nothing else is asked for.
