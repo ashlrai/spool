@@ -2223,6 +2223,40 @@ class UpdateTests(unittest.TestCase):
                     self.app().run("stage", None)
         self.assertIsNone(self.app().run("status", None)["staged"])
 
+    def test_pack_skips_reading_cached_files_of_the_wrong_size(self):
+        def api(path):
+            return self.api("/releases/latest" if path == "/releases/tags/" + self.tag else path)
+
+        self.enterContext(patch.object(updater, "api", side_effect=api))
+        request = self.home, self.target, ["cli"], self.tag[1:]
+        first = updater.pack(*request)
+        asset, bundle = map(Path, first["paths"])
+        data = self.files[self.asset]
+        asset.write_bytes(data * 32)
+        bundle.write_bytes(b"x" * len(self.files[self.bundle]))
+        sizes = []
+        original = Path.open
+
+        class Reader(io.BufferedReader):
+            def read(self, size=-1):
+                chunk = super().read(size)
+                sizes.append(len(chunk))
+                return chunk
+
+        def observe(path, mode="r", *args, **kwargs):
+            if path == asset and mode == "rb":
+                return Reader(io.FileIO(path, mode))
+            return original(path, mode, *args, **kwargs)
+
+        with patch.object(Path, "open", observe):
+            self.assertEqual(updater.pack(*request), first)
+        self.assertEqual(sum(sizes), 2 * len(data))
+        self.assertEqual(asset.read_bytes(), data)
+        self.assertEqual(bundle.read_bytes(), self.files[self.bundle])
+        updater.fetch.reset_mock()
+        self.assertEqual(updater.pack(*request), first)
+        updater.fetch.assert_not_called()
+
     def test_pack_verifies_each_needed_release_once(self):
         def api(path):
             if path == "/releases/tags/" + self.tag:

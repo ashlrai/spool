@@ -2056,11 +2056,13 @@ def pack(home, target, needs, number):
             return None  # Nobody published that one, so over there it is a build of one's own.
         files = [folder / name for name in names(kind, target, tag)]
         for file, key in zip(files, ("asset", "bundle")):
-            if not exists(file) or digest(file) != row[key]:
-                room(folder, row)
-                write_file(file, lambda out: require(
-                    fetch(f"https://github.com/{REPO}/releases/download/{tag}/{file.name}", row[key + "_size"], out)
-                    == row[key + "_size"], "download_incomplete"))
+            size = row[key + "_size"]
+            with contextlib.suppress(FileNotFoundError):
+                if regular(file).st_size == size and digest(file) == row[key]:
+                    continue
+            room(folder, row)
+            url = f"https://github.com/{REPO}/releases/download/{tag}/{file.name}"
+            write_file(file, lambda out: require(fetch(url, size, out) == size, "download_incomplete"))
         verify(*files, row)
         paths.extend(str(file) for file in files if str(file) not in paths)
         return row
