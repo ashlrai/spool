@@ -333,7 +333,8 @@ class SourceBuild:
         # verification and the final archive inside the isolated workspace.
         if (os.name != "posix" or not shutil.rmtree.avoids_symlink_attacks
                 or b"SPOOL_ENGINE_TARGET_DIR" not in (root / "desktop/scripts/engine.mjs").read_bytes()
-                or b"--release" not in (flags if flags is not None else cls.bundle_flags(root))):
+                or b"--release" not in (flags if flags is not None else cls.bundle_flags(root))
+                or not home.is_absolute() or ".." in home.parts):
             yield None
             return
         import fcntl
@@ -346,8 +347,6 @@ class SourceBuild:
             # Preserve the original temporary build on hosts without a
             # suitable private cache, or for releases predating the flags.
             try:
-                if not home.is_absolute() or ".." in home.parts:
-                    raise OSError()
                 parent = None
                 for part in home.parts:
                     parent = directory(parent, part)
