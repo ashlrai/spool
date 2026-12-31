@@ -2,34 +2,34 @@
  "version": 1,
  "repository": "ashlrai/spool",
  "branch": "main",
- "commit": "51e09fb23b4fb160098b38f3d7175576861cd189",
- "read_at": "2026-12-31T06:45:39Z",
+ "commit": "099e0fe85969979b17168c2f794e551b1574788d",
+ "read_at": "2026-12-31T14:57:09Z",
  "started_at": "2026-12-21T06:02:03Z",
  "days": 10,
- "changes": 7596,
- "verified": 7428,
+ "changes": 7708,
+ "verified": 7540,
  "verified_since": "2026-12-22T08:44:16Z",
- "written_by_loop": 4356,
+ "written_by_loop": 4411,
  "last_7_days": {
-  "changes": 4191,
-  "verified": 4150
+  "changes": 4244,
+  "verified": 4203
  },
- "merges": 1620,
- "verified_merges": 1604,
+ "merges": 1653,
+ "verified_merges": 1637,
  "required_checks": [
   "Verified"
  ],
- "minutes_to_land": 44,
- "minutes_to_release": 257,
- "changes_not_released": 1338,
- "releases": 48,
- "stars": 106,
+ "minutes_to_land": 43,
+ "minutes_to_release": 339,
+ "changes_not_released": 112,
+ "releases": 49,
+ "stars": 113,
  "agents": [
   {
    "id": "claude",
    "name": "Claude Code",
    "mark": "claude-code",
-   "changes": 2416
+   "changes": 2454
   },
   {
    "id": "agy",
@@ -41,13 +41,13 @@
    "id": "devin",
    "name": "Devin",
    "mark": "devin",
-   "changes": 1414
+   "changes": 1441
   },
   {
    "id": "codex",
    "name": "Codex",
    "mark": "codex",
-   "changes": 602
+   "changes": 630
   },
   {
    "id": "cursor",
@@ -167,17 +167,17 @@
     null
    ],
    [
-    "2026-12-31T06:45:39Z",
-    7596,
-    7428,
+    "2026-12-31T14:57:09Z",
+    7708,
+    7540,
     null
    ]
   ]
  },
  "star_history": {
   "kind": "observed_github_counts",
-  "observed_at": "2026-12-31T06:45:40Z",
-  "count": 106,
+  "observed_at": "2026-12-31T14:57:11Z",
+  "count": 113,
   "rows": [
    [
     "2026-12-23T21:22:51Z",
@@ -212,8 +212,8 @@
     99
    ],
    [
-    "2026-12-31T06:45:40Z",
-    106
+    "2026-12-31T14:57:11Z",
+    113
    ]
   ]
  },
@@ -2769,6 +2769,61 @@
     1798696800,
     2,
     2
+   ],
+   [
+    1798699500,
+    3,
+    3
+   ],
+   [
+    1798700400,
+    4,
+    4
+   ],
+   [
+    1798701300,
+    1,
+    1
+   ],
+   [
+    1798702200,
+    2,
+    2
+   ],
+   [
+    1798704900,
+    35,
+    35
+   ],
+   [
+    1798705800,
+    27,
+    27
+   ],
+   [
+    1798706700,
+    25,
+    25
+   ],
+   [
+    1798707600,
+    12,
+    12
+   ],
+   [
+    1798708500,
+    1,
+    1
+   ],
+   [
+    1798709400,
+    1,
+    1
+   ],
+   [
+    1798717500,
+    1,
+    1
    ]
   ]
  },
@@ -3019,6 +3074,21 @@
     "number": 2222,
     "created_at": "2026-12-31T05:31:04Z",
     "closed_at": "2026-12-31T05:43:20Z"
+   },
+   {
+    "number": 2256,
+    "created_at": "2026-12-31T09:01:18Z",
+    "closed_at": "2026-12-31T09:23:19Z"
+   },
+   {
+    "number": 2260,
+    "created_at": "2026-12-31T09:27:26Z",
+    "closed_at": "2026-12-31T09:37:12Z"
+   },
+   {
+    "number": 2262,
+    "created_at": "2026-12-31T11:30:04Z",
+    "closed_at": "2026-12-31T11:53:16Z"
    }
   ],
   "days": [
@@ -3064,26 +3134,26 @@
    ],
    [
     "2026-12-31",
-    3978
+    7277
    ]
   ]
  },
  "downloads": {
   "kind": "github_release_assets",
-  "observed_at": "2026-12-31T06:46:06Z",
-  "total": 14647,
+  "observed_at": "2026-12-31T14:57:37Z",
+  "total": 14745,
   "platforms": {
    "macOS": {
-    "app": 538,
-    "cli": 4552
+    "app": 560,
+    "cli": 4568
    },
    "Linux": {
-    "app": 516,
-    "cli": 5760
+    "app": 527,
+    "cli": 5790
    },
    "Windows": {
-    "app": 437,
-    "cli": 2844
+    "app": 447,
+    "cli": 2853
    }
   }
  },
