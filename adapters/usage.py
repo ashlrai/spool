@@ -359,7 +359,11 @@ def mappings_for(provider, mappings):
         source, _, target = mapping.rpartition("=")
         require_args(source and source.isprintable() and source not in result)
         require_args(_TARGET.fullmatch(target) and target not in targets)
-        require_args(allowed is None or source in allowed)
+        if allowed is not None and source not in allowed:
+            raise Arguments(
+                f"No observation. Unknown {provider} --map source. "
+                f"Use one of: {', '.join(allowed)}."
+            )
         result[source] = target
         targets.add(target)
     require_args(result)

@@ -677,6 +677,22 @@ print(json.dumps(%r))
                 self.assertNotIn(PRIVATE.encode(), result.stderr)
                 self.assertEqual(result.stderr.strip(), ARGUMENTS.encode())
 
+    def test_unknown_map_source_lists_the_providers_allowed_sources(self):
+        for provider, allowed in (
+            ("claude", "five_hour, seven_day, spend_limit"),
+            ("codex", "primary, secondary"),
+            ("muse", "window, weekly"),
+        ):
+            with self.subTest(provider=provider):
+                result = self.invoke({}, provider, "--map", PRIVATE + "=short")
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, b"")
+                self.assertNotIn(PRIVATE.encode(), result.stderr)
+                self.assertEqual(
+                    result.stderr.strip(),
+                    f"No observation. Unknown {provider} --map source. Use one of: {allowed}.".encode(),
+                )
+
     def test_blank_check_does_not_copy_a_snapshot_with_a_final_newline(self):
         copied = []
 
