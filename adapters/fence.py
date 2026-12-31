@@ -190,19 +190,17 @@ def wait_for_the_rest(status, ours):
     # True would name process 1. Linux takes a signed 32-bit PID.
     if type(first) is not int or not 0 < first < (1 << 31):
         return
-    pidfd = None
-    if hasattr(os, "pidfd_open"):
+    try:
+        pidfd = os.pidfd_open(first)
+    except (AttributeError, OSError):
         with suppress(OSError):
-            pidfd = os.pidfd_open(first)
-    if pidfd is not None:
-        try:
-            select.select([pidfd], [], [])
-        finally:
-            os.close(pidfd)
+            while Path(f"/proc/{first}/stat").read_text().rpartition(")")[2].split()[0] != "Z":
+                time.sleep(0.001)
         return
-    with suppress(OSError):
-        while Path(f"/proc/{first}/stat").read_text().rpartition(")")[2].split()[0] != "Z":
-            time.sleep(0.001)
+    try:
+        select.select([pidfd], [], [])
+    finally:
+        os.close(pidfd)
 
 
 def on_linux(folders, program, local=False):
