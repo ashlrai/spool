@@ -551,12 +551,13 @@ class PacketTests(unittest.TestCase):
         self.assertIn("do not retry the same message", result["next"])
 
     def test_oversized_body_is_rejected_without_scanning_it(self):
-        data = json.dumps(dict(self.row, text="a" * 30000)).encode()
-        with patch.object(bus.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout=data)), \
-                patch.object(bus.re, "search", wraps=bus.re.search) as scan:
-            with self.assertRaisesRegex(bus.Hold, "invalid_packet"):
-                bus.packet(self.args, "preview")
-        self.assertEqual(scan.call_count, 0)
+        for text in ("a" * 30000, "💡" * 1025):
+            data = json.dumps(dict(self.row, text=text)).encode()
+            with patch.object(bus.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout=data)), \
+                    patch.object(bus.re, "search", wraps=bus.re.search) as scan:
+                with self.assertRaisesRegex(bus.Hold, "invalid_packet"):
+                    bus.packet(self.args, "preview")
+            self.assertEqual(scan.call_count, 0)
 
     def test_missing_shortcut_is_held_before_any_claim(self):
         name = b"Spool iMessage - instinct"

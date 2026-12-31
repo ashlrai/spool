@@ -125,14 +125,17 @@ def packet(args, action, reviewed=None):
     check(isinstance(row["agent"], str) and re.fullmatch(KEY, row["agent"])
           and isinstance(row["expect"], str) and re.fullmatch(DIGEST, row["expect"]))
     body = row["text"]
-    check(isinstance(body, str) and len(body) <= 4096 and body and not body.isspace())
+    check(isinstance(body, str) and len(body) <= 4096 and body)
+    ascii_body = body.isascii()
+    if not ascii_body:
+        check(len(body) <= 1024 or len(body.encode("utf-8")) <= 4096)
+    check(not body.isspace())
     text = seen(body)
     hidden = re.search(HIDDEN, text)
     if hidden:
         refuse(hidden[0])
-    if not body.isascii():
+    if not ascii_body:
         # Printable characters need no category lookup; the rest are looked up once each.
-        check(len(body) <= 1024 or len(body.encode("utf-8")) <= 4096)
         if not text.isprintable() and not text.translate({9: None, 10: None, 13: None}).isprintable():
             for char in set(char for char in text if not char.isascii()):
                 if not char.isprintable() and unicodedata.category(char) in ("Cf", "Co", "Cn", "Zl", "Zp"):
