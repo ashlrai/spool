@@ -536,6 +536,15 @@ class Readiness(unittest.TestCase):
                 usual, own = (IN, OUT) if first == ".grok" else (OUT, IN)
                 self.assertEqual(said, {"grok": told("grok", usual), "grok+GROK_HOME": told("grok", own)})
 
+    def test_second_accounts_without_settings_skip_the_probe(self):
+        with patch.dict(os.environ), patch.object(access, "inspect", return_value=IN) as inspect:
+            for name, (_, folder) in access.SECOND.items():
+                os.environ.pop(folder, None)
+                self.assertEqual(access.observe([name])["providers"], {name: UNKNOWN})
+                os.environ[folder] = ""
+                self.assertEqual(access.observe([name])["providers"], {name: UNKNOWN})
+            inspect.assert_not_called()
+
     def test_missing_and_unverified_providers_never_start_a_prompt(self):
         with patch.object(access, "run") as run:
             tools = [*access.COMMANDS, "gemini", "goose", "cursor-agent"]

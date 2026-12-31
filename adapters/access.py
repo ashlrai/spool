@@ -444,6 +444,8 @@ def observe(names=COMMANDS):
         PATH_LISTINGS.user = user
         tool, PATH_LISTINGS.own = SECOND.get(name, (name, None))
         try:
+            # Without its settings folder the CLI would check the default account again.
+            require(not PATH_LISTINGS.own or os.environ.get(PATH_LISTINGS.own))
             return inspect(tool, end)
         finally:
             del PATH_LISTINGS.current
