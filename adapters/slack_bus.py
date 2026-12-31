@@ -393,6 +393,7 @@ def reconcile(local, token, msg, digest, stamp, sender):
     if floor is None:
         floor = packet.get("submitted")
     check(type(floor) is int and int(stamp.split(".")[0]) >= floor, "different_sender_or_time")
+    check(mailable(packet.get("text")))
     user = pending_sender(packet, token, expected=sender)
     fields = {"channel": packet["target"], "latest": stamp,
               "oldest": stamp, "inclusive": "true", "limit": 1}

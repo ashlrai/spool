@@ -827,6 +827,19 @@ class SlackTests(unittest.TestCase):
             sender.assert_not_called()
             api.assert_not_called()
 
+    def test_reconcile_holds_missing_post_text_before_calling_slack(self):
+        stamp = "1700000001.000000"
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", expect="2" * 64,
+                      submitted=1700000000, service_time=None, thread=None)
+        sent = dict(ts=stamp, user=USER, text=BODY)
+        local = SimpleNamespace(call=lambda action, msg, digest=None, data=None: packet)
+        with patch.object(bus, "pending_sender", return_value=USER) as sender, \
+                patch.object(bus, "api", return_value={"messages": [sent]}) as api:
+            with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+                bus.reconcile(local, TOKEN, "issue", packet["expect"], stamp, USER)
+            sender.assert_not_called()
+            api.assert_not_called()
+
     def test_invalid_thread_timestamp_holds_before_claiming_or_calling_slack(self):
         for bad in ("not-a-timestamp", 1700000000, "1700000000.12345"):
             packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY,
