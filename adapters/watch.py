@@ -292,6 +292,7 @@ class Mission:
         self.gone = False
         self.unreadable = False
         try:
+            require(directory(self.root, False) == self.root_inode)
             for folder in self.dirs:
                 key = ("dir", folder)
                 if key not in seen:

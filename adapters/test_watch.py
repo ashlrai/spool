@@ -2189,6 +2189,18 @@ class WatchTests(unittest.TestCase):
         self.assertFalse(pins.roots)
         self.assertFalse(pins.cache)
 
+    def test_replaced_source_root_is_not_read_during_sampling(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "a b").write_text("PRIVATE")
+        pins = watch.Pins()
+        mission = watch.Mission(self.mission, pins, {})
+        self.source.parent.rename(self.root / "moved")
+        self.source.parent.symlink_to(outside)
+        with patch.object(watch, "fingerprint", wraps=watch.fingerprint) as read:
+            self.assertIsNone(mission.sample({}))
+        self.assertEqual(read.call_count, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
