@@ -98,6 +98,12 @@ dottedPin.canDescribe = true
 var dotted = Roster()
 try! walker.row(dottedPin, pinned: true, result: &dotted)
 precondition(dotted.ids == [opaqueID("Synthetic · Five")!])
+let decoratedPin = Node("AXButton", [Node("AXImage")], css: "sand-agent-item", h: 92,
+                        text: "Synthetic Six · active")
+decoratedPin.canDescribe = true
+var decorated = Roster()
+try! walker.row(decoratedPin, pinned: true, result: &decorated)
+precondition(decorated.ids == [opaqueID("Synthetic Six")!])
 frameReads = 0
 let good = read()!
 precondition(good.state == "ok" && good.ids.count == 4 && frameReads == 9)

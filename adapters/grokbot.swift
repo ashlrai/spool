@@ -151,7 +151,7 @@ struct Reader {
         }
         // A pinned tile has no conversation preview. Some tiles expose
         // their name as the prefix of the accessible button label.
-        if pinned, parts.isEmpty, let text = pinnedLabel(item), let end = text.range(of: " · ", options: .backwards) {
+        if pinned, labels.isEmpty, let text = pinnedLabel(item), let end = text.range(of: " · ", options: .backwards) {
             let name = String(text[..<end.lowerBound])
             result.record(name.contains(", ") ? nil : name)
             return
