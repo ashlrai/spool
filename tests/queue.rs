@@ -3816,7 +3816,7 @@ req = json.load(sys.stdin)
 job = Path(".").resolve().name
 with (root / "calls").open("a") as log:
     again = "sent back" if "Write ok, not wrong." in json.dumps(req) else ""
-    print(req.get("goal","")[:40], again, len(json.dumps(req)), file=log)
+    print(req.get("goal","").split("\n")[0][:40], again, len(json.dumps(req)), file=log)
 if (root / "hold").exists():
     (root / "started").touch()
     while not (root / "release").exists():
@@ -4046,8 +4046,8 @@ fn shift_ends(q: &Queue) {
 #[test]
 fn an_oversized_job_is_split_once_when_its_checks_still_fail() {
     let q = oversized_queue(393_216);
-    // Each part changes its file, as it was asked, and the whole stays wrong and too large.
-    fs::write(q.root().join("text"), "z".repeat(220_000)).unwrap();
+    // Each part changes its file, as it was asked, and is now too large by itself.
+    fs::write(q.root().join("text"), "z".repeat(400_000)).unwrap();
     add_job_within(&q, "wide", [220_000; 2], BOTH_OK, (3, 1));
     shift_ends(&q);
     let ids = ["wide", "wide-join", "wide-s1", "wide-s2"];
@@ -4064,9 +4064,149 @@ fn an_oversized_job_is_split_once_when_its_checks_still_fail() {
 
     // Somebody with room for all of it can still finish the job.
     fs::remove_file(q.root().join("text")).unwrap();
-    q.edit_pool(|pool| pool["resources"]["a"]["context_bytes"] = json!(700_000));
+    q.edit_pool(|pool| pool["resources"]["a"]["context_bytes"] = json!(900_000));
     shift_ends(&q);
     q.status("wide", "verified", 3);
+}
+
+/// Each takes a name of its own, until it hears what the others took.
+const NAMING_WORKER: &str = r#"
+import json, re, sys
+from pathlib import Path
+root = Path(__file__).parent
+if "--probe" in sys.argv:
+    print(json.dumps(dict(version=1,state="available",evidence="worker_ready")))
+    sys.exit(0)
+req = json.load(sys.stdin)
+goal, mine = req["goal"], req["writable"][0]
+with (root / "calls").open("a") as log:
+    print(json.dumps(dict(file=mine, goal=goal)), file=log)
+took = re.search(rf"- [^{mine}]: Took (\w+)", goal)
+name = took[1] if took else "name_" + mine
+stubborn = (root / "stubborn").exists()
+edits = {} if took and stubborn else {mine: name + "\n" + "z" * 220_000}
+print(json.dumps(dict(brief="Took " + name, edits=edits)))
+"#;
+
+const SAME_NAME: &str = r#"
+from pathlib import Path
+a, b = (Path(name).read_text().split("\n")[0] for name in "ab")
+if a != b or not a.startswith("name_"):
+    print('{"version":1,"failed":["same"]}')
+    raise SystemExit(1)
+"#;
+
+fn naming_queue(budget: u32) -> Queue {
+    let q = oversized_queue(393_216);
+    fs::write(q.root().join("split-worker.py"), NAMING_WORKER).unwrap();
+    let dir = q.root().join("wide");
+    fs::create_dir(&dir).unwrap();
+    for name in ["a", "b"] {
+        fs::write(dir.join(name), "x".repeat(220_000)).unwrap();
+    }
+    let mission = json!({
+        "version":1,"family":"repair","goal":"Find a better name.",
+        "root":".","files":["a","b"],"writable":["a","b"],"budget":budget,"attempts":2,
+        "timeout_ms":20000,"verify":["python3","-c",SAME_NAME],
+        "verify_hints":{"same":"Both files need one name."}
+    });
+    fs::write(dir.join("m.json"), mission.to_string()).unwrap();
+    q.invoke(&["add", "wide/m.json", "--id", "wide"], 0);
+    q
+}
+
+fn asked(q: &Queue) -> Vec<Value> {
+    let calls = q.calls();
+    calls
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[test]
+fn parts_that_do_not_agree_go_on_one_after_the_other() {
+    let q = naming_queue(20);
+    let limit = |limit: u64| {
+        q.edit_pool(|pool| {
+            let group = pool["resources"]["a"]["group"].as_str().unwrap().to_owned();
+            pool["groups"][&group]["limit"] = json!(limit);
+        });
+    };
+    // The limit ends a shift between the first two and the next one.
+    limit(2);
+    shift_ends(&q);
+    let whole = q.json(&["status", "wide"]);
+    assert_eq!(whole["status"], "blocked", "{whole}");
+    assert_eq!(whole["parts"]["wide-s3"]["status"], "blocked", "{whole}");
+    limit(20);
+    shift_ends(&q);
+    q.status("wide", "verified", 3);
+    let calls = asked(&q);
+    assert_eq!(calls.len(), 3, "{calls:?}");
+    for (call, other) in calls.iter().zip(["b", "a"]) {
+        let goal = call["goal"].as_str().unwrap();
+        let part = "This is one part of a larger job. Others change these files";
+        assert!(goal.contains(part), "{goal}");
+        assert!(goal.contains(&format!("do not see: {other}.")), "{goal}");
+    }
+    let goal = calls[2]["goal"].as_str().unwrap();
+    assert_eq!(calls[2]["file"], "a");
+    assert!(goal.contains("the check of the whole still fails.\n- Both files need one name.\n"));
+    assert!(
+        goal.contains("\n- b: Took name_b\n- a: Took name_a\n"),
+        "{goal}"
+    );
+    // The job says of each part what became of it.
+    let whole = q.json(&["status", "wide"]);
+    assert_eq!(whole["parts"]["wide-join"]["status"], "failed", "{whole}");
+    assert_eq!(whole["parts"]["wide-join2"]["status"], "already_passing");
+    let patch = q.invoke(&["patch", "wide"], 0);
+    assert_eq!(patch.matches("+name_b").count(), 2);
+}
+
+#[test]
+fn a_split_job_whose_parts_never_agree_ends() {
+    // Nobody changes anything more: each was asked once again.
+    let q = naming_queue(20);
+    fs::write(q.root().join("stubborn"), "").unwrap();
+    shift_ends(&q);
+    let whole = q.json(&["status", "wide"]);
+    assert_eq!(whole["status"], "failed", "{whole}");
+    let why = "the original checks did not pass, and none of the smaller jobs finds more to change";
+    assert_eq!(whole["why"], why);
+    assert_eq!(asked(&q).len(), 4);
+    q.json(&["revise", "wide", "--id", "wide-r2", "Take name_c."]);
+
+    // And no longer than its budget lasts.
+    let q = naming_queue(3);
+    let mut never = SAME_NAME.replace("a != b", "True");
+    never.push('\n');
+    let mission = q.root().join("wide/m.json");
+    let mut changed: Value = serde_json::from_slice(&fs::read(&mission).unwrap()).unwrap();
+    changed["verify"][2] = json!(never);
+    fs::write(&mission, changed.to_string()).unwrap();
+    q.json(&["cancel", "wide"]);
+    q.invoke(&["add", "wide/m.json", "--id", "never"], 0);
+    shift_ends(&q);
+    let whole = q.json(&["status", "never"]);
+    assert_eq!(whole["status"], "failed", "{whole}");
+    assert!(
+        whole["why"]
+            .as_str()
+            .unwrap()
+            .ends_with("have used the budget")
+    );
+    assert_eq!(asked(&q).len(), 3);
+}
+
+#[test]
+fn a_job_that_would_be_split_asks_nobody_if_its_check_passes_already() {
+    let q = oversized_queue(393_216);
+    add_checked_job(&q, "wide", [220_000; 2], "raise SystemExit(0)");
+    shift_ends(&q);
+    q.status("wide", "already_passing", 0);
+    assert_eq!(job_ids(&q), ["wide"]);
+    assert_eq!(q.calls(), "");
 }
 
 const NEVER: &str =
@@ -4280,10 +4420,16 @@ fn a_shift_ends_after_a_smaller_job_failed() {
 #[test]
 fn a_file_that_needs_no_change_does_not_fail_a_split_job() {
     let only_a = "from pathlib import Path; raise SystemExit(Path('a').read_text() != 'ok\\n')";
-    for (only, status, calls) in [("a", "verified", 2), ("b", "failed", 2)] {
+    // With a second attempt, the share of each does not pay for it.
+    for (only, status, calls, attempts) in [
+        ("a", "verified", 2, 1),
+        ("a", "verified", 2, 2),
+        ("b", "failed", 2, 1),
+        ("b", "failed", 2, 2),
+    ] {
         let q = oversized_queue(393_216);
         fs::write(q.root().join("only"), only).unwrap();
-        add_checked_job(&q, "wide", [220_000, 220_000], only_a);
+        add_job_within(&q, "wide", [220_000; 2], only_a, (2, attempts));
         shift_ends(&q);
         // The checks of the whole have the last word.
         assert_eq!(q.json(&["status", "wide"])["status"], status, "{}", q.all());
@@ -4408,6 +4554,8 @@ fn a_job_of_yours_with_the_name_of_a_smaller_one_stays_yours() {
     q.json(&["resume"]);
     let mut shift = q.command(&["work"]).stdout(Stdio::null()).spawn().unwrap();
     q.wait("started");
+    // Its check runs before it is split.
+    q.wait(".spool/queue/jobs/wide/split.json");
     let told = q.json(&["cancel", "wide"]);
     let pieces: Vec<_> = told["parts"].as_object().unwrap().keys().collect();
     assert_eq!(pieces, ["wide-s1-2", "wide-s2"], "{told}");
