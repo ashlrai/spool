@@ -128,6 +128,14 @@ class SourceTests(unittest.TestCase):
             self.assertEqual(Builder.unpack(self.source, TAG, SHA), self.files)
         self.assertEqual(reads, [1, 1])
 
+    def test_a_source_filename_must_fit_the_ustar_name_field(self):
+        stem = "src/" + "x" * 97
+        files = {**self.files, stem + ".rs": b"module"}
+        self.source.write_bytes(Builder.pack(files, TAG, SHA))
+        self.assertEqual(Builder.unpack(self.source, TAG, SHA), files)
+        with self.assertRaisesRegex(Stop, "invalid_source"):
+            Builder.pack({**self.files, stem + "x.rs": b"module"}, TAG, SHA)
+
     def test_deterministic_archive_and_canonical_manifest(self):
         blob = Builder.pack(self.files, TAG, SHA)
         self.assertEqual(blob, Builder.pack(dict(reversed(list(self.files.items()))), TAG, SHA))

@@ -108,7 +108,11 @@ class SourceBuild:
                 entry = tarfile.TarInfo(f"Spool-{tag}/{path}")
                 entry.size = len(body)
                 entry.mode = 0o644
-                archive.addfile(entry, io.BytesIO(body))
+                try:
+                    archive.addfile(entry, io.BytesIO(body))
+                except ValueError as error:
+                    # A short path may still exceed the USTAR name field.
+                    raise SourceError("invalid_source") from error
         return payload.getvalue()
 
     @classmethod
