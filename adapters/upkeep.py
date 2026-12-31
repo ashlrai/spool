@@ -1280,14 +1280,9 @@ def validate_cask(install, cask, target):
     require(isinstance(checksum, str) and re.fullmatch("[a-f0-9]{64}", checksum), "unpinned_package")
     require(set(cask.get("depends_on", {})) <= {"arch", "macos"}, "unexpected_package")
     found = 0
+    allowed = {"app", "binary", "target", "zap", "uninstall"}
     for item in cask["artifacts"]:
-        require(
-            set(item) <= {
-                "app", "binary", "target", "zap",
-                "uninstall",
-            },
-            "unsupported_plan",
-        )
+        require(set(item) <= allowed, "unsupported_plan")
         if "uninstall" in item:
             require(install.app, "unsupported_plan")
             bundle = APPS[install.tool][1]
@@ -1299,7 +1294,7 @@ def validate_cask(install, cask, target):
         if "app" in item:
             require(install.app and item.get("target") == str(install.path), "unexpected_package")
             found += 1
-        if "binary" in item or "command_wrapper" in item:
+        if "binary" in item:
             require(
                 not install.app
                 and item.get("target")
