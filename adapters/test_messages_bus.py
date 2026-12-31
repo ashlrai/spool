@@ -1018,6 +1018,24 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(opts["timeout"], 60)
         self.verify_hold()
 
+    def test_an_answer_goes_to_the_person_who_asked(self):
+        # Another program of yours can read what this person writes.
+        self.spool(f"bus claim --id issue --expect {self.digest}")
+        text = self.spool("bus pending --id issue")["text"]
+        self.spool(f"bus deliver --id issue --expect {self.digest}", dict(ROUTE, external_id="one", text=text))
+        asked = self.spool(f"bus receive --id issue --expect {self.digest}",
+                           dict(ROUTE, external_id="two", thread="one", text="May I delete the old ones?"))
+        self.spool("team send --from operator --to reviewer --id answer --reply-to " + asked["id"],
+                   {"text": "Keep them."})
+        prefix = [word if word != "issue" else "answer" for word in self.prefix]
+        with patch.object(bus.subprocess, "run", side_effect=lambda argv, **opts: (
+                REAL_RUN(argv, **opts) if argv[0] == str(BIN) else
+                self.calls.append(opts["input"]) or SimpleNamespace(returncode=0))):
+            expect = self.invoke([*prefix, "preview"])["expect"]
+            done = self.invoke([*prefix, "submit", "--expect", expect, "--confirm", "instinct"])
+        self.assertEqual(done, {"state": "submitted", "id": "answer", "shortcut": "completed"})
+        self.assertEqual(self.calls, [b"Keep them."])
+
     def test_mismatches_and_unsupported_os_leave_original_unclaimed(self):
         for index, change in [(5, "0" * 64), (9, "different"), (12, "f" * 64), (14, "other")]:
             argv = self.submit.copy()

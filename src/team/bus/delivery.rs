@@ -149,8 +149,9 @@ impl Route {
 pub(super) struct Parent<'a> {
     pub local: &'a str,
     pub(super) remote: &'a str,
-    // The originating inbound Slack message was observed before any response
-    // to it. Compare service timestamps, never a remote clock to a local one.
+    pub(super) transport: &'a str,
+    // The originating inbound message was observed before any response to it.
+    // Slack's IDs are times. Compare those, never a remote clock to a local one.
     inbound: &'a str,
 }
 
@@ -174,7 +175,9 @@ pub(in crate::team) fn can_go_out(team: &Team, msg: &Message) -> Result<()> {
         msg.from == OPERATOR,
         "only the operator writes to this channel, so send it to operator"
     );
-    Ok(())
+    thread_parent(team, msg).map(drop).context(
+        "this answer has no thread in Slack to go to; write it as a new message, without --reply-to",
+    )
 }
 
 pub(super) fn confirmed_inbound<'a>(
@@ -195,14 +198,13 @@ pub(super) fn confirmed_inbound<'a>(
         .get(root)
         .context("no original delivery")?;
     ensure!(
-        original.transport == "slack"
-            && original.agent == inbound.from
+        original.agent == inbound.from
             && inbound.to == OPERATOR
             && team
                 .messages
                 .get(root)
                 .is_some_and(|m| m.reply_to.is_none()),
-        "only a received Slack reply can select a thread"
+        "only a received reply can select a thread"
     );
     let (observed, _) = original
         .received
@@ -210,11 +212,12 @@ pub(super) fn confirmed_inbound<'a>(
         .find(|(remote, local)| {
             *local == parent && inbound_id(&original.digest, remote).is_ok_and(|id| id == parent)
         })
-        .context("only a received Slack reply can select a thread")?;
+        .context("only a received reply can select a thread")?;
     Ok((
         inbound,
         Parent {
             local: root,
+            transport: &original.transport,
             inbound: observed,
             remote: original
                 .external_id
@@ -485,7 +488,10 @@ fn apply(
     let m = t.messages.get(id).context("unknown message")?;
     let parent = thread_parent(t, m)?;
     let target_thread = parent.as_ref().map(|r| r.remote.to_owned());
-    let reply_to = parent.map(|r| stamp(r.inbound)).transpose()?;
+    let reply_to = parent
+        .filter(|r| r.transport == "slack")
+        .map(|r| stamp(r.inbound))
+        .transpose()?;
     if inbound {
         ensure!(
             target_thread.is_none(),
@@ -625,9 +631,6 @@ fn apply(
 
 fn own_response(t: &Team, root: &str, expect: &str, data: &Observation) -> Result<Option<String>> {
     let delivery = t.bus.deliveries.get(root).context("unknown delivery")?;
-    if delivery.transport != "slack" {
-        return Ok(None);
-    }
     let route = &t.bus.routes[&delivery.agent];
     ensure!(
         t.share_all
@@ -649,7 +652,9 @@ fn own_response(t: &Team, root: &str, expect: &str, data: &Observation) -> Resul
         }
         let known = sent.external_id.as_ref() == Some(&data.external_id);
         let msg = &t.messages[id];
-        if !known && (sent.external_id.is_some() || msg.text != data.text) {
+        // Only Slack says who wrote a row and when, so only there can it be one without a receipt.
+        let open = sent.external_id.is_none() && sent.transport == "slack";
+        if !known && !(open && msg.text == data.text) {
             continue;
         }
         let Some(parent) = thread_parent(t, msg)?.filter(|p| p.local == root) else {

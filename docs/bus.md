@@ -168,7 +168,8 @@ events. If yours is gone, look at `spool bus status` and go on from `head`.
 Other services (`dot`, `duet`, `grok-bot`, `mcp`) need a program that you trust. It
 does what the Slack adapter does:
 
-1. `spool bus preview` gives text and address. Before the one attempt, it calls
+1. `spool bus preview` gives text and address. An answer also has a `thread`, the ID that
+   the first message got from the service. Before the one attempt, it calls
    `spool bus claim`. If that is refused, it must not send.
 2. When the service has confirmed it, it gives the confirmation to `spool bus deliver`.
    `spool bus pending` shows an attempt that is still open.

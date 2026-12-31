@@ -1163,9 +1163,8 @@ fn a_thread_answer_requires_an_inbound_receipt_separate_approval_and_exact_readb
     s.input(
         "team send --from operator --to room --id answer-local --reply-to local",
         json!({"text":"PRIVATE_RESPONSE"}),
-        true,
+        false,
     );
-    s.deny("bus preview --id answer-local");
     assert_eq!(s.ok("bus status")["outbox"], json!([]));
 
     msg["thread"] = json!(root_ts);
@@ -1232,6 +1231,54 @@ fn a_thread_answer_requires_an_inbound_receipt_separate_approval_and_exact_readb
     s.deny("bus thread --id answer");
     s.input(&format!("bus receive {args}"), msg, false);
     assert_eq!(s.ok("team inbox --agent operator")["total"], 2);
+}
+
+/// An agent behind a bridge of its own waited for good for the answer to what it asked.
+#[test]
+fn an_answer_goes_out_through_every_bridge_in_the_thread_of_its_question() {
+    let s = Workspace::new();
+    let own = json!({"transport":"dot","workspace":"acme","target":"helper-room"});
+    let with = |more: Value| {
+        let mut row = own.clone();
+        row.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        row
+    };
+    s.input("bus bind --agent assistant", own.clone(), true);
+    let write = |id: &str, more: &str, text: &str| {
+        let send = format!("team send --from operator --to assistant --id {id}{more}");
+        s.input(&send, json!({"text":text}), true);
+        let preview = s.ok(&format!("bus preview --id {id}"));
+        let args = format!("--id {id} --expect {}", preview["expect"].as_str().unwrap());
+        assert_eq!(s.ok(&format!("bus claim {args}")), preview);
+        (preview, args)
+    };
+    let (root, root_args) = write("job", "", "Look at the export.");
+    assert!(root.get("thread").is_none());
+    let sent = with(json!({"external_id":"m1","text":"Look at the export."}));
+    s.input(&format!("bus deliver {root_args}"), sent, true);
+    let asks = with(json!({"external_id":"m2","thread":"m1","text":"May I delete the old ones?"}));
+    let asked = s.input(&format!("bus receive {root_args}"), asks, true);
+    let source = asked["id"].as_str().unwrap();
+    // Only what stands in Slack can be passed on as such.
+    s.deny(&format!("bus relay --source {source} --agent assistant"));
+
+    let (preview, args) = write("answer", &format!(" --reply-to {source}"), "Keep them.");
+    assert_eq!(preview["thread"], "m1");
+    assert_eq!(preview["thread_root"], "job");
+    assert_eq!(s.ok("bus pending --id answer")["thread"], "m1");
+    let mut said = with(json!({"external_id":"m3","text":"Keep them."}));
+    s.input(&format!("bus deliver {args}"), said.clone(), false);
+    said["thread"] = json!("m1");
+    let done = s.input(&format!("bus deliver {args}"), said.clone(), true);
+    assert_eq!(done["state"], "delivered");
+    // Who reads the thread again finds the own answer in it, and it is no new message.
+    assert_eq!(
+        s.input(&format!("bus receive {root_args}"), said, true),
+        done
+    );
+    assert_eq!(s.ok("team inbox --agent operator")["total"], 1);
 }
 
 #[test]
