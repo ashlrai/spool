@@ -2248,10 +2248,10 @@ def prepare(args, request, room, env):
     steps.begin("setup", "command", "setup")
     steps.flush()
     try:
-        for name in args.carry:
+        for number, name in enumerate(args.carry, 1):
             source, target = project / name, room / name
             # What is in Git and in the request is here already and stays as it is.
-            require(not os.path.lexists(target), "the copy already has a carried name")
+            require(not os.path.lexists(target), f"--carry entry {number} already exists in the copy. Omit that --carry option")
             inside = source.resolve().is_relative_to(project) and target.resolve().is_relative_to(room)
             require(inside and source.exists(), "a carried name is missing or leads outside the project")
             target.parent.mkdir(parents=True, exist_ok=True)

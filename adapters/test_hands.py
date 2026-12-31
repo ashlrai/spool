@@ -979,12 +979,14 @@ pathlib.Path('new.py').write_text('x')
         cases = {"file": missing, "up": missing, "folder": missing, "folder/file": missing, "lost": missing, "none": missing,
                  "way/new": missing, "back": leaves, "deep": leaves}
         # Git has the first, the request holds the second and the last is named twice.
-        cases.update({name: "the copy already has a carried name" for name in ("tool.py", "new.py")})
+        already = "--carry entry {} already exists in the copy. Omit that --carry option"
+        cases.update({name: already.format(1) for name in ("tool.py", "new.py")})
         for name, reason in cases.items():
             with self.subTest(name):
                 self.refused(reason, "--carry", name)
         (self.repo / ".env").write_text("PORT=1")
-        self.refused("the copy already has a carried name", "--carry", ".env", "--carry", ".env")
+        self.refused(already.format(2), "--carry", ".env", "--carry", "tool.py")
+        self.refused(already.format(2), "--carry", ".env", "--carry", ".env")
         self.assertEqual([(p.name, p.read_text()) for p in outside.iterdir()], [("file", "private")])
 
     def test_a_project_names_the_option_it_cannot_use(self):
