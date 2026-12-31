@@ -550,7 +550,8 @@ each agent it asked. With `--learn`, this decides who gets the next one:
   lately finished jobs of this kind went well.
 - **What failed its check goes to the best.** In all-in mode, whoever does best at such
   jobs alone gets the next attempt, if a call costs no more than one of the first agent. If
-  that was who failed, the next best gets it.
+  that was who failed, the next best gets it. An account whose last reading is too old by
+  then is read again first.
   While nobody is known to be good at them, somebody who had no attempt at this job gets it.
 - **An agent goes on with the model that did best.** This holds for one whose command names
   no exact model: none at all, or a family such as `opus` or `gemini-neon`. It keeps to the
