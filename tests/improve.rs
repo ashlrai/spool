@@ -3982,6 +3982,46 @@ fn only_a_repair_goes_without_a_new_test() {
 }
 
 #[test]
+fn your_own_idea_goes_out_without_a_rule_against_it() {
+    let f = Factory::new();
+    f.lands_first();
+    f.json(&[
+        "improve",
+        "idea",
+        "mean",
+        "Rename mean to average everywhere.",
+    ]);
+    f.round();
+    let asked = f.asked(false);
+    let goal = |n: usize| asked[n]["goal"].as_str().unwrap();
+    assert!(
+        goal(0).contains("Rename mean to average everywhere."),
+        "{}",
+        goal(0)
+    );
+    assert!(!goal(0).contains("No new dependencies"), "{}", goal(0));
+    assert!(
+        goal(0).contains("rename or reformatting that this does not need"),
+        "{}",
+        goal(0)
+    );
+    assert!(
+        goal(0).contains("Make the smallest change that does all of it."),
+        "{}",
+        goal(0)
+    );
+    // What the loop thought of itself keeps the rule.
+    f.round();
+    let own = f.asked(false).last().unwrap()["goal"].clone();
+    let own = own.as_str().unwrap();
+    assert!(!own.contains("Rename mean to average everywhere."), "{own}");
+    assert!(
+        own.contains("No new dependencies, options, renames or reformatting."),
+        "{own}"
+    );
+}
+
+#[test]
 fn nobody_repairs_what_nobody_broke() {
     let f = Factory::new();
     f.fails("Nothing here helps.");

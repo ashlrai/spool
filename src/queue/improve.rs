@@ -755,6 +755,12 @@ struct Idea {
 }
 
 impl Idea {
+    /// Whether a person wants this, here or in an issue, and it is no thought of the loop or of
+    /// a judge.
+    fn asked(&self) -> bool {
+        !self.judge && !self.broke && self.repairs.is_none() && self.part.is_none()
+    }
+
     /// Whether it can be about tests that fail without any change: something urgent, or
     /// what a person says about one of them.
     fn mends(&self, area: &Area) -> bool {
@@ -1707,7 +1713,13 @@ impl Round<'_> {
         }
         let tests = area.tests.join(" or ");
         goal.push_str(STYLE);
-        goal.push_str(" and with the helpers it already has. No new dependencies, options, renames or reformatting. ");
+        goal.push_str(" and with the helpers it already has. ");
+        // What a person asked for can be a rename, an option or another library.
+        let asked = next.idea.as_ref().is_some_and(Idea::asked);
+        goal.push_str(match asked {
+            true => "No dependency, option, rename or reformatting that this does not need. ",
+            false => "No new dependencies, options, renames or reformatting. ",
+        });
         goal.push_str(&if next.angle == SIMPLIFY {
             format!(
                 "Prefer one real simplification over many small ones.\n\
@@ -1717,6 +1729,7 @@ impl Round<'_> {
         } else {
             let size = match next.angle {
                 TENFOLD => "The change may be as large as that takes. Say the number before and after in your brief.",
+                _ if asked => "Make the smallest change that does all of it.",
                 _ => "Make the smallest change that fully solves it. Prefer a real problem you can name over a likely one.",
             };
             let test = match heals {

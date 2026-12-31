@@ -1143,6 +1143,31 @@ fn a_job_that_cannot_be_tried_says_why_and_the_rest_go_on() {
 }
 
 #[test]
+fn a_job_with_a_folder_of_its_own_lands_in_the_project_that_you_are_in() {
+    let p = Project::new();
+    let loose = p.0.root().join("runs/jobs/top/files");
+    fs::create_dir_all(&loose).unwrap();
+    fs::write(loose.join("sums.py"), SUMS).unwrap();
+    let top = [("sums.py", "max(rows)", "max(rows, default=None)")];
+    let claim = "from sums import top; assert top([]) is None";
+    p.job("top", "runs/jobs/top/files", &top, claim);
+    p.0.json(&["work"]);
+    let done = p.land(&["top"]);
+    let why = done["left_out"][0]["reason"].as_str().unwrap();
+    assert!(
+        why.starts_with("run this in the project that the job is for"),
+        "{why}"
+    );
+    // Only a folder that has these files is the one.
+    p.land_from("app/docs", &["top"], 0);
+    assert_eq!(p.git(&["branch", "--list", "spool/ready"]), "");
+    p.land_from("app", &["top"], 0);
+    assert_eq!(p.on("spool/ready"), ["top"]);
+    let sums = p.git(&["show", "spool/ready:sums.py"]);
+    assert!(sums.contains("default=None"), "{sums}");
+}
+
+#[test]
 fn a_job_lands_whichever_way_it_was_added() {
     let p = Project::new();
     p.four();
