@@ -1727,19 +1727,34 @@ class Import(unittest.TestCase):
             def __init__(self, pattern):
                 self.pattern = pattern
                 self.matches = 0
+                self.seen = None
 
             def finditer(self, raw):
+                self.seen = raw
                 for match in self.pattern.finditer(raw):
                     self.matches += 1
                     yield match
+
+            def match(self, raw, pos=0):
+                self.seen = raw
+                match = self.pattern.match(raw, pos)
+                if match is not None:
+                    self.matches += 1
+                return match
 
         data = {f"k{i}": "[" * 200 if i == 0 else f"v{i}" for i in range(200)}
         counted = Counted(converter.JSON_TOKEN)
         with mock.patch.object(converter, "JSON_TOKEN", counted):
             self.assertEqual(converter.decode(converter.encode(data)), data)
         self.assertEqual(counted.matches, 2)
-        with self.assertRaisesRegex(converter.Refused, "unsupported_format"):
-            converter.decode(b"[" * (converter.JSON_DEPTH + 1) + b"]" * (converter.JSON_DEPTH + 1))
+        counted = Counted(converter.JSON_TOKEN)
+        payload = b"[" * (converter.JSON_DEPTH + 1)
+        payload += b",".join([b'""'] * 200) + b"]" * (converter.JSON_DEPTH + 1)
+        with mock.patch.object(converter, "JSON_TOKEN", counted):
+            with self.assertRaisesRegex(converter.Refused, "unsupported_format"):
+                converter.decode(payload)
+        self.assertIs(counted.seen, payload)
+        self.assertEqual(counted.matches, converter.JSON_DEPTH + 1)
 
     def test_invalid_utf8_and_json_report_unsupported_format(self):
         chat_args = self.args("chatgpt", self.chat, *SCOPE)
