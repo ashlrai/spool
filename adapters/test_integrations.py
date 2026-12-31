@@ -679,6 +679,20 @@ class Integrations(unittest.TestCase):
             result["items"], [scan.item("google-drive", enabled=True, callable=False)]
         )
 
+    def test_apps_read_each_flag_once_per_known_row(self):
+        reads = []
+
+        class Row(dict):
+            def __getitem__(self, key):
+                reads.append(key)
+                return super().__getitem__(key)
+
+        rows = [Row(APP), Row(APP, enabled=False)] * 8
+        result = scan.collect(rows, scan.app)
+        for flag in ("enabled", "callable"):
+            self.assertEqual(reads.count(flag), len(rows))
+        self.assertEqual(result["items"], [scan.item("google-drive", callable=False)])
+
     def test_unknown_apps_with_invalid_fields_do_not_discard_the_catalog(self):
         rows = [
             APP,

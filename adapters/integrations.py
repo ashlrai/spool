@@ -210,11 +210,13 @@ def app(row):
     name = label(runtime) if runtime and runtime != app_id else None
     if key is None and name is None:
         return None
-    require(type(row["enabled"]) is bool and type(row["callable"]) is bool)
-    require(row["enabled"] or not row["callable"])
+    enabled = row["enabled"]
+    require(type(enabled) is bool)
+    can_call = row["callable"]
+    require(type(can_call) is bool and (enabled or not can_call))
     if name and key and key != name:
         return None
-    return item(key or name, enabled=row["enabled"], callable=row["callable"])
+    return item(key or name, enabled=enabled, callable=can_call)
 
 
 def mcp(row):
