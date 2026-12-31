@@ -1257,7 +1257,12 @@ pub fn init(options: Options) -> Result<Value> {
     }
     let peers = parse_peers(&peers)?;
     // Resolve only the existing parent so parameter errors leave no partial kit.
-    let name = dir.file_name().context("choose a new directory")?;
+    let name = dir.file_name().with_context(|| {
+        format!(
+            "{} is there already, and a factory gets a new folder. Name one, as in `spool init spool-home`",
+            dir.display()
+        )
+    })?;
     let parent = dir
         .parent()
         .filter(|p| !p.as_os_str().is_empty())

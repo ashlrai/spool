@@ -78,6 +78,7 @@ fn a_project_is_a_repository_that_a_job_can_copy() {
     let connect =
         |project: &str| format!("init new --connect opencode --project {project} --may-cost-money");
     desk.refuses(&connect("plain"), "is in no Git repository");
+    desk.refuses(&connect("bin/opencode"), "is no folder. Name the one of");
     // Git copies a repository only from its top folder.
     let (done, said) = desk.spool(&connect("repo/web/app"));
     assert!(done, "{said}");
@@ -420,6 +421,10 @@ fn it_says_what_is_missing_and_makes_nothing() {
         desk.refuses(&format!("init new {words}"), why);
         assert!(!desk.0.path().join("new").exists(), "{words}");
     }
+    desk.refuses(
+        "init .",
+        ". is there already, and a factory gets a new folder.",
+    );
     assert!(desk.spool("init new").0);
     let pool = "--pool new/pool.json pool";
     for (words, why) in [
