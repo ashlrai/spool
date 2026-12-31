@@ -1414,6 +1414,25 @@ class DevinCommandTests(unittest.TestCase):
         self.assertNotIn(PRIVATE, str(stopped.exception))
         self.assertEqual(self.args, [])
 
+    def test_unreadable_temporary_output_names_the_command(self):
+        for operation in ("seek", "read"):
+            output = BytesIO()
+            with (
+                patch.object(sys, "argv", [devin.__file__]),
+                patch.object(output, operation, side_effect=OSError(PRIVATE)),
+                patch.object(
+                    devin.tempfile, "TemporaryFile", side_effect=[BytesIO(), BytesIO(), output]
+                ),
+                self.assertRaises(SystemExit) as stopped,
+            ):
+                runpy.run_path(devin.__file__, run_name="__main__")
+            self.assertEqual(
+                stopped.exception.code,
+                "Could not read output from `devin models list`. "
+                "Check the temporary directory and try again",
+                operation,
+            )
+
     def test_temporary_storage_that_cannot_be_removed_keeps_the_report_and_the_message(self):
         real = devin.tempfile.TemporaryDirectory
 

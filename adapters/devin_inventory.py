@@ -307,9 +307,17 @@ def inventory(included_only=False):
                     require(False)
 
                 # A child can append after the size check, so keep the read bounded.
-                check_size(f.seek(0, os.SEEK_END))
-                f.seek(0)
-                raw = f.read(LIMIT + 1)
+                try:
+                    check_size(f.seek(0, os.SEEK_END))
+                    f.seek(0)
+                    raw = f.read(LIMIT + 1)
+                except TimeoutError:
+                    raise
+                except OSError as err:
+                    raise FailedCommand(
+                        f"Could not read output from `devin {' '.join(args[:2])}`. "
+                        "Check the temporary directory and try again"
+                    ) from err
                 check_size(len(raw))
                 return raw
 
