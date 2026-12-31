@@ -1,8 +1,8 @@
 import { useState } from 'react'
 import { ChevronRight, CircleSlash, FileText, Hourglass, RotateCcw, Undo2, X, type LucideIcon } from 'lucide-react'
-import { count, formatNum, ms, pretty, runJob, workerName } from './model'
+import { count, formatNum, ms, ownName, pretty, runJob } from './model'
 import { Split, SplitList, Target, openTrace } from './Trace'
-import { JobName, useMore, WorkerLabel } from './ui'
+import { JobName, OwnLabel, useMore } from './ui'
 import { useKept } from './useReport'
 import type { App } from './useSpool'
 import type { StepKind, TimeSplit, TraceSummary } from './types'
@@ -18,7 +18,7 @@ function Waste({app,row}:{app:App;row:TraceSummary['waste'][number]}){
   const [all,setAll]=useState(false)
   const {label,icon:Icon}=wastes[row.kind]
   return <tr><td title={row.target??undefined}><span className="wasteName"><Icon size={16}/><span>{label}{row.target&&<Target text={row.target}/>}</span></span></td>
-    <td><WorkerLabel id={row.worker}/></td><td>{formatNum(row.count)}</td><td>{ms(row.ms)}</td>
+    <td><OwnLabel id={row.worker}/></td><td>{formatNum(row.count)}</td><td>{ms(row.ms)}</td>
     <td><div className="wasteRuns">{row.runs.slice(0,all?undefined:2).map(run=><button key={run} className="link" title={run} onClick={()=>openTrace(app,run)}><JobName id={runJob(run)}/></button>)}
       {!all&&row.runs.length>2&&<button className="link" onClick={()=>setAll(true)}>{row.runs.length-2} more</button>}</div></td></tr>
 }
@@ -32,7 +32,7 @@ function losses(data:TraceSummary,total:number){
   const [first]=[...by].sort(([,a],[,b])=>b-a)
   if(!first)return 'No call ended without an answer or failed the checks.'
   return ms([...by.values()].reduce((a,b)=>a+b))+' of '+ms(total)+' went into calls without a useful answer and changes that failed the checks. '+
-    workerName(first[0])+' lost the most, '+ms(first[1])+' of its '+ms(data.workers[first[0]]?.ms??first[1])+'.'
+    ownName(first[0])+' lost the most, '+ms(first[1])+' of its '+ms(data.workers[first[0]]?.ms??first[1])+'.'
 }
 
 /** Where each worker's time went, and what was done again or for nothing. */
@@ -50,7 +50,7 @@ export function TimeSpent({app,data:fresh}:{app:App;data:TraceSummary|null}){
       <p className="caption">{ms(total)} in {data.truncated?'the newest ':''}{count(data.runs,'job')}, or {ms(total/data.runs)} for each.{most&&' '+(most[0]==='command'?'Running commands':pretty(most[0]))+' took the most, '+ms(most[1])+'.'}
         {traced<calls&&' '+formatNum(traced)+' of '+count(calls,'call')+' told their steps. The rest ran before Spool recorded them, or on a worker that cannot tell.'}</p>
       <div className="spentPanel"><SplitList time={time} total={total}/>
-        {workers.map(([id,w])=><details key={id}><summary><WorkerLabel id={id}/>
+        {workers.map(([id,w])=><details key={id}><summary><OwnLabel id={id}/>
           <Split time={w.time} total={w.ms}/><time>{ms(w.ms)}</time><ChevronRight size={16}/></summary>
           <SplitList time={w.time} total={w.ms}/></details>)}</div>
     </section>

@@ -645,9 +645,11 @@ def advisories(path, fixes=False):
     elif filename == "poetry.lock":
         kind, ecosystem, parse = "Poetry", "PyPI", poetry_versions
     elif re.fullmatch(r".*requirements.*\.txt", filename):
-        kind, ecosystem, parse = "pip", "PyPI", requirements_versions
+        kind, ecosystem, parse = "pip", "PyPI", lambda raw: requirements_looked_up(Path(path).resolve(), raw)
     elif filename == "pnpm-lock.yaml":
         kind, ecosystem, parse = "pnpm", "npm", lambda raw: pnpm_versions(raw, pnpm_registries(Path(path).resolve().parent))
+    elif filename == "yarn.lock":
+        kind, ecosystem, parse = "Yarn", "npm", lambda raw: yarn_versions(raw, Path(path).resolve().parent)
     elif filename in ("go.sum", "go.mod"):
         kind, ecosystem, parse = "Go", "Go", go_sum_versions if filename == "go.sum" else go_mod_versions
     else:
@@ -1223,6 +1225,16 @@ def npm_test_fix(clone, relative, before, name, version, fixed):
 
 NPM_REGISTRIES = ("https://registry.npmjs.org", "http://registry.npmjs.org", "https://registry.yarnpkg.com")
 PNPM_MORE = "pnpm changed more than the selected dependency"
+PNPM_6 = re.compile(r"(?m)^lockfileVersion: '6\.[0-9]+'\r?$")
+NO_REPAIR = "Spool tests no repair for {} yet. `spool news advisories {} --fixes` names the fixed versions"
+YARN_PUBLIC = r"registry\.(?:npmjs\.org|yarnpkg\.com)"
+YARN_1_VERSION = re.compile(rf"""(?m)^  version "({SEMVER_VERSION.pattern})"$""")
+YARN_1_NAME = re.compile(rf"""(?m)^  resolved "https://{YARN_PUBLIC}/({NPM_NAME.pattern})/-/[^"\n]+"$""")
+# An address stands here only if it is not the one that the registry would have for it.
+YARN_PIN = re.compile(rf"""(?m)^  resolution: "({NPM_NAME.pattern})@npm:({SEMVER_VERSION.pattern})"""
+                      rf"""(?:::__archiveUrl=https%3A%2F%2F{YARN_PUBLIC}%2F[^"&\n]+)?"$""")
+YARN_REGISTRY = re.compile(r"""(?m)^(?:([ \t]+)["']?([\w.~-]+)["']?:[ \t]*(?:#.*)?\n(?:\1[ \t]+.*\n)*?\1[ \t]+)?["']?npmRegistryServer["']?:"""
+                           r"""[ \t]*["']?([^\s"'#]+)""")
 
 
 def yaml_word(word):
@@ -1271,6 +1283,31 @@ def pnpm_registry_rows(text):
     return found
 
 
+def settings_text(path):
+    """What a file of settings says. Nothing if it is not there."""
+    try:
+        if not path.is_file():
+            return ""
+        with path.open("rb") as file:
+            raw = file.read(LIMIT + 1)
+        if len(raw) > LIMIT:
+            raise OSError
+    except OSError:
+        raise ValueError(f"cannot read {path.name}, which can name another registry than the public one") from None
+    return raw.decode("utf-8-sig", "replace")
+
+
+def other_registries(levels):
+    """The scopes that come from another registry than the public one, by what each place names, the strongest first."""
+    other, known = set(), set()
+    for rows in levels:
+        other |= {scope for scope, place in rows if scope not in known and place and place.rstrip("/") not in NPM_REGISTRIES}
+        known |= {scope for scope, _ in rows}
+    if "" in other:
+        raise ValueError("this project takes its packages from another registry than that of npm, which is not supported yet")
+    return other
+
+
 def pnpm_registries(project):
     """The scopes whose packages come from another registry than the public one. Nobody else may learn their names."""
     env, home = {key.lower(): value for key, value in os.environ.items() if value}, Path(os.path.expanduser("~"))
@@ -1287,22 +1324,21 @@ def pnpm_registries(project):
               [place / name for place in places for name in ("rc", "auth.ini", "config.yaml")] + ([Path(everywhere)] if everywhere else [])]
     found = [[(name[1] or "", value) for key, value in env.items()
               if (name := re.fullmatch(r"p?npm_config_(?:(@[^:]+):)?registry", key))]]
-    for level in levels:
-        found.append([])
-        for path in level:
-            try:
-                with path.open("rb") as file:
-                    text = file.read(LIMIT).decode("utf-8", "replace")
-            except OSError:
-                continue
-            found[-1] += pnpm_registry_rows(text)
-    other, known = set(), set()
-    for rows in found:
-        other |= {scope for scope, place in rows if scope not in known and place and place.rstrip("/") not in NPM_REGISTRIES}
-        known |= {scope for scope, _ in rows}
-    if "" in other:
-        raise ValueError("this project takes its packages from another registry than that of npm, which is not supported yet")
-    return other
+    return other_registries(found + [[row for path in level for row in pnpm_registry_rows(settings_text(path))] for level in levels])
+
+
+def yarn_registries(project):
+    """The same for Yarn 2 and newer. It reads one kind of file: in the project, in each folder above and at home."""
+    env = {key.lower(): value for key, value in os.environ.items() if value}
+    levels = [[("", env["yarn_npm_registry_server"])]] if "yarn_npm_registry_server" in env else []
+    for folder in (project, *project.parents, Path(os.path.expanduser("~"))):
+        text = settings_text(folder / env.get("yarn_rc_filename", ".yarnrc.yml")).replace("\r\n", "\n")
+        text = re.sub(r"(?m)^[ \t]*(?:#.*)?\n", "", text)
+        rows = YARN_REGISTRY.findall(text)
+        if len(rows) != text.count("npmRegistryServer"):
+            raise ValueError("cannot read which registries Yarn uses here")
+        levels.append([(scope and f"@{scope}", place) for _, scope, place in rows])
+    return other_registries(levels)
 
 
 def pnpm_split(key):
@@ -1310,6 +1346,14 @@ def pnpm_split(key):
     key = pnpm_base(key)
     at = key.find("@", 1)
     return (key[:at], key[at + 1:]) if at > 0 else (key, "")
+
+
+def pnpm_pin(key, lines, other):
+    """The name and the version of an entry, if it comes from the public registry."""
+    name, version = pnpm_split(key)
+    public = (NPM_NAME.fullmatch(name) and SEMVER_VERSION.fullmatch(version) and name.partition("/")[0] not in other
+              and any(re.fullmatch(r" {4}resolution: \{integrity: sha[0-9]+-[\w+/=]+(?:, tarball: https://registry\.npmjs\.org/\S+)?\}", line) for line in lines))
+    return (name, version) if public else None
 
 
 def pnpm_lock(raw, other=()):
@@ -1321,17 +1365,14 @@ def pnpm_lock(raw, other=()):
         raise ValueError("invalid pnpm lockfile text") from None
     # A first document can hold pnpm itself.
     *first, text = re.split(r"(?m)^---[ \t]*\r?\n", text)
+    if PNPM_6.search(text):
+        raise ValueError(NO_REPAIR.format("a pnpm lockfile of version 6", "pnpm-lock.yaml"))
     if not re.search(r"(?m)^lockfileVersion: '?9\.[0-9]+'?\r?$", text):
-        raise ValueError("expected a pnpm lockfile, version 9, as pnpm 9 and newer write it")
+        raise ValueError("expected a pnpm lockfile, version 6 or 9, as pnpm 8 and newer write it")
     rest = yaml_rows(text.splitlines())
     section = lambda name: yaml_rows(rest.pop(name, ("", []))[1], 2)
     rows, snapshots, importers = section("packages"), section("snapshots"), section("importers")
-    packages = {}
-    for key, (_, lines) in rows.items():
-        name, version = pnpm_split(key)
-        public = (NPM_NAME.fullmatch(name) and SEMVER_VERSION.fullmatch(version) and name.partition("/")[0] not in other
-                  and any(re.fullmatch(r" {4}resolution: \{integrity: sha[0-9]+-[\w+/=]+(?:, tarball: https://registry\.npmjs\.org/\S+)?\}", line) for line in lines))
-        packages[key] = {"pin": (name, version) if public else None, "text": lines}
+    packages = {key: {"pin": pnpm_pin(key, lines, other), "text": lines} for key, (_, lines) in rows.items()}
 
     def found(name, version):
         """The entry that a reference means. None for a folder of the project."""
@@ -1360,7 +1401,35 @@ def pnpm_pins(lock):
 
 
 def pnpm_versions(raw, other=()):
-    return pnpm_pins(pnpm_lock(raw, other))
+    text = raw.decode("utf-8", "replace").replace("\r\n", "\n")
+    if not PNPM_6.search(text):
+        return pnpm_pins(pnpm_lock(raw, other))
+    # Here an entry of a registry begins with a slash. A long one has a line of its own, after a question mark.
+    text = re.sub(r"(?m)^  \? (.*)\n  : ", r"  \1:\n    ", text)
+    rows = yaml_rows(yaml_rows(text.splitlines()).get("packages", ("", []))[1], 2)
+    pins = [pnpm_pin(key[1:], lines, other) if key.startswith("/") else None for key, (_, lines) in rows.items()]
+    return set(pins) - {None}, pins.count(None)
+
+
+def yarn_versions(raw, project):
+    """What Yarn 1 to 4 write. Yarn 1 says where each package comes from. The later ones leave that to the settings."""
+    text = raw.decode("utf-8", "replace").replace("\r\n", "\n")
+    head, *blocks = re.split(r"(?m)^(?=[^\s#:])", text)
+    old = "# yarn lockfile v1" in head.splitlines()
+    if not old and not (blocks and re.match(r"__metadata:\n  version: [0-9]+\n", blocks.pop(0))):
+        raise ValueError("expected a yarn.lock as Yarn 1 to 4 write it")
+    other = () if old else yarn_registries(project)
+    versions, skipped = set(), 0
+    for block in blocks:
+        if not re.fullmatch(r"(?:\? .+\n:|[^?].*:)(?:\n(?: .*)?)*", block) or ('\n  version "' if old else '\n  resolution: "') not in block:
+            raise ValueError("invalid entry in yarn.lock")
+        found = [YARN_1_NAME.search(block), YARN_1_VERSION.search(block)] if old else [YARN_PIN.search(block)]
+        name, version = [part for match in found for part in match.groups()] if all(found) else (None, None)
+        if name and name.partition("/")[0] not in other:
+            versions.add((name, version))
+        else:
+            skipped += 1
+    return versions, skipped
 
 
 NPM_ASKED = re.compile(r"\s*(>=|<=|>|<|=|\^|~>|~|)\s*v?([0-9]+|[xX*])(?:\.([0-9]+|[xX*]))?(?:\.([0-9]+|[xX*]))?(-[\w.-]+)?(?:\+[\w.-]+)?(?=\s|$)")
@@ -1719,6 +1788,8 @@ def npm_kind(root, project):
         other = pnpm_registries(project)
         return (lambda root: pnpm_repair_files(root, other), lambda files: pnpm_pins(files[1]), pnpm_brought_by,
                 lambda *args: pnpm_test_fix(project, other, *args))
+    if committed("yarn.lock") and not committed("package-lock.json"):
+        raise ValueError(NO_REPAIR.format("Yarn", "yarn.lock"))
     return npm_repair_files, lambda files: npm_package_versions(npm_project(files)[1]), npm_brought_by, npm_test_fix
 
 
@@ -3456,14 +3527,55 @@ REQUIREMENT = re.compile(r"""[ \t]*(?P<name>[a-zA-Z0-9](?:[\w.-]*[a-zA-Z0-9])?)[
 # The hashes of a requirement, each behind a space or in a line of its own.
 REQUIREMENT_HASHES = re.compile(r"(?:([ \t]*\\\r?\n[ \t]*|[ \t]+)--hash=\S+)(?:(?:[ \t]*\\\r?\n[ \t]*|[ \t]+)--hash=\S+)*")
 REQUIREMENTS_NEED_HASHES = re.compile(r"(?m)^[ \t]*--require-hashes[ \t]*(?=\r?$)")
+PIP_OPTION = re.compile(r"(?:^|\s)(?:--no-index(?!\S)|(?:-[if]|--(?:extra-|default-)?index(?:-url)?|--pypi-url|--find-links)(?:\s*=\s*|\s*)(\S+))")
+PIP_SETTING = re.compile(r"(?im)^[ \t]*(find[-_]links|(?:extra[-_])?index[-_]url)[ \t]*[=:][ \t]*(.*)$")
+# What the environment tells pip about where packages come from. An address there can hold a key.
+PIP_TOLD = ("PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL", "PIP_FIND_LINKS", "PIP_CONFIG_FILE", "XDG_CONFIG_HOME")
+PIP_FOR_ALL = ("/etc/pip.conf", "/etc/xdg/pip/pip.conf", "/Library/Application Support/pip/pip.conf")
 REQUIREMENTS_FOR_TESTS = re.compile(r"(?:(?:dev|tests?)[-_]requirements|requirements[-_](?:dev|tests?))\.txt")
 
 
 def from_public_index(text):
     """Refuses requirements that can come from another index than PyPI. Nobody else may learn those names."""
-    for place in re.findall(r"(?m)^[ \t]*(?:-[if]|--(?:extra-)?index-url|--find-links)(?:[ \t]*=[ \t]*|[ \t]+|(?=h))(\S+)", text):
-        if place.strip("\"'") not in UV_PUBLIC:
+    for line in text.splitlines():
+        # pip-compile and uv write the command that made the file into a comment, and that can name an index too.
+        if not re.match(r"[ \t]*#.*\bpip[- ]compile\b", line):
+            line = re.sub(r"(?:^|\s)#.*", "", line)
+        if any((option[1] or "").strip("\"'") not in UV_PUBLIC for option in PIP_OPTION.finditer(line)):
             raise ValueError("these requirements name another package index than PyPI, which is not supported yet")
+
+
+def requirements_from_pypi(path, raw):
+    """The same for a whole file. One that it names can set the index for all of them."""
+    seen, more = {path}, [(path, raw.decode("utf-8-sig", "replace"))]
+    while more:
+        file, text = more.pop()
+        from_public_index(text)
+        for name in re.findall(r"(?m)^[ \t]*(?:-[rc]|--requirement|--constraint)[ \t=]*(\S+)", text):
+            other = (file.parent / name).resolve()
+            if other in seen:
+                continue
+            if not os.path.isfile(other):
+                raise ValueError(f"these requirements take in {other.name}, which is not here and can name another package index than PyPI")
+            seen.add(other)
+            more.append((other, settings_text(other)))
+
+
+def pip_from_pypi(raw, env):
+    """The same for the settings of pip."""
+    env = {key.upper(): value for key, value in env.items() if value}
+    home, named = Path(os.path.expanduser("~")), env.get("PIP_CONFIG_FILE")
+    # With the null device in its place, pip reads no file of settings.
+    files = [] if named == os.devnull else [
+        *PIP_FOR_ALL, *([named] if named else []), home / ".pip/pip.conf", home / "pip/pip.ini",
+        Path(env.get("XDG_CONFIG_HOME") or home / ".config") / "pip/pip.conf", home / "Library/Application Support/pip/pip.conf",
+        *(Path(env[key]) / "pip/pip.ini" for key in ("APPDATA", "PROGRAMDATA") if key in env)]
+    said = [(key[4:], env[key]) for key in PIP_TOLD[:3] if key in env]
+    said += [row for file in files for row in PIP_SETTING.findall(settings_text(Path(file)))]
+    # An index in the requirements takes the place of those in the settings, but not of folders and pages with packages.
+    own = re.search(rb"(?m)^[ \t]*(?:-i|--index-url)", raw)
+    if any(place.strip() not in UV_PUBLIC and not (own and name.lower().endswith("url")) for name, place in said):
+        raise ValueError("the settings of pip name another package index than PyPI, which is not supported yet")
 
 
 def requirement_pins(raw):
@@ -3494,7 +3606,15 @@ def requirement_pins(raw):
 
 def requirements_versions(raw):
     _, pins, skipped, _ = requirement_pins(raw)
-    return {pin[:2] for pin in pins}, skipped
+    # PyPI takes no version with a plus, so such a package comes from elsewhere.
+    public = [pin[:2] for pin in pins if "+" not in pin[1]]
+    return set(public), skipped + len(pins) - len(public)
+
+
+def requirements_looked_up(path, raw):
+    requirements_from_pypi(path, raw)
+    pip_from_pypi(raw, os.environ)
+    return requirements_versions(raw)
 
 
 def requirements_file(root):
@@ -3505,23 +3625,13 @@ def requirements_file(root):
         raw = file.read(LIMIT + 1)
     if len(raw) > LIMIT:
         raise ValueError("the requirements file is too large")
-    # A file that it names can set the index for all of them.
-    seen, more = {path}, [(path, raw)]
-    while more:
-        file, content = more.pop()
-        for other in re.findall(r"(?m)^[ \t]*(?:-[rc]|--requirement|--constraint)[ \t=]*(\S+)", content.decode("utf-8", "replace")):
-            other = (file.parent / other).resolve()
-            if other in seen or not other.is_file():
-                continue
-            seen.add(other)
-            with other.open("rb") as text:
-                more.append((other, text.read(LIMIT)))
-            from_public_index(more[-1][1].decode("utf-8", "replace"))
+    requirements_from_pypi(path, raw)
     return raw
 
 
-def requirements_project(root):
+def requirements_project(root, env):
     raw = requirements_file(root)
+    pip_from_pypi(raw, env)
     _, pins, _, askers = requirement_pins(raw)
     locked = {name: version for name, version, _ in pins}
 
@@ -3696,13 +3806,15 @@ def requirements_test_fix(clone, relative, name, version, fixed):
 
 def python_project(root):
     """How to read and to repair a Python project, by the file that holds its versions. None for Pipenv."""
+    # Only `pip_from_pypi` reads these. A key can stand in them, and a repair takes everything from PyPI.
+    env = {**os.environ, **{key: os.environ.pop(key, "") for key in PIP_TOLD}}
     committed = lambda file: not repair_command(root, ["git", "cat-file", "-e", f"HEAD:./{file}"], check=False).returncode
     if committed("uv.lock"):
         return uv_project, lambda clone, relative, name, version, fixed: uv_test_fix(clone, relative, name, fixed)
     if committed("poetry.lock"):
         return poetry_project, lambda clone, relative, name, version, fixed: poetry_test_fix(clone, relative, name, fixed)
     if not committed("Pipfile.lock") and committed("requirements.txt"):
-        return requirements_project, requirements_test_fix
+        return lambda root: requirements_project(root, env), requirements_test_fix
     return None
 
 

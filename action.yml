@@ -16,6 +16,10 @@ inputs:
     description: Everything but these groups, separated by commas.
     required: false
     default: ""
+  since:
+    description: The commit a pull request begins at, such as HEAD^1 with a fetch-depth of 2. Checks whose files are the same as there do not run.
+    required: false
+    default: ""
   version:
     description: Release to install, such as v0.1.10. The newest if empty.
     required: false
@@ -29,6 +33,7 @@ runs:
         INPUT_PART: ${{ inputs.part }}
         INPUT_ONLY: ${{ inputs.only }}
         INPUT_EXCEPT: ${{ inputs.except }}
+        INPUT_SINCE: ${{ inputs.since }}
         INPUT_VERSION: ${{ inputs.version }}
       run: |
         py=python3
@@ -54,6 +59,8 @@ runs:
         HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
         REPOSITORY: ${{ github.repository }}
         SHA: ${{ github.sha }}
+        JOB: ${{ github.job }}
+        MATRIX: ${{ toJSON(matrix) }}
         ATTEMPT: ${{ github.run_attempt }}
         RUNNER_OS: ${{ runner.os }}
         RUNNER_ARCH: ${{ runner.arch }}
@@ -76,6 +83,7 @@ runs:
         INPUT_PART: ${{ inputs.part }}
         INPUT_ONLY: ${{ inputs.only }}
         INPUT_EXCEPT: ${{ inputs.except }}
+        INPUT_SINCE: ${{ inputs.since }}
         INPUT_VERSION: ${{ inputs.version }}
       run: |
         py=python3
@@ -87,7 +95,8 @@ runs:
         py=python3
         command -v python3 >/dev/null 2>&1 || py=python
         "$py" "$GITHUB_ACTION_PATH/action/run.py" summary
-    - if: always() && steps.plan.outcome == 'success' && steps.cache.outputs.cache-hit != 'true'
+    # The next run of a fork starts from what `main` saved, never from what the fork itself left.
+    - if: always() && steps.plan.outcome == 'success' && steps.plan.outputs.fork != 'true' && steps.cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |

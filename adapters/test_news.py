@@ -1099,9 +1099,10 @@ class RequirementsRepairTests(unittest.TestCase):
     """Projects with a requirements.txt, with a pip that knows these packages and nothing else."""
 
     def setUp(self):
-        folder = tempfile.TemporaryDirectory()
+        folder, home = tempfile.TemporaryDirectory(), tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.root = Path(folder.name).resolve()
+        self.addCleanup(home.cleanup)
+        self.root, self.home = Path(folder.name).resolve(), Path(home.name).resolve()
         self.command = news.repair_command
         self.registry = {
             "direct": {"1.0.0": {}, "1.0.1": {}, "1.4.0": {}, "2.0.1": {"helper": ">=1"}},
@@ -1120,6 +1121,10 @@ class RequirementsRepairTests(unittest.TestCase):
                 {"PYSEC-fixture"} if pin in self.affected else set() for pin in pins]),
             patch.object(news, "osv_fixes", side_effect=lambda _, names, __: {n: self.fixes[n] for n in names}),
             patch.object(news, "fetch", side_effect=self.files),
+            # What pip is told on this computer stays out of these tests.
+            patch.dict(os.environ, {**dict.fromkeys(news.PIP_TOLD, ""), "HOME": str(self.home), "USERPROFILE": str(self.home),
+                                    "APPDATA": "", "PROGRAMDATA": ""}),
+            patch.object(news, "PIP_FOR_ALL", ()),
         ):
             mock.start()
             self.addCleanup(mock.stop)
@@ -1144,6 +1149,7 @@ class RequirementsRepairTests(unittest.TestCase):
         if args[0] == "git":
             return self.command(root, args, **options)
         self.assertNotEqual(root, self.root)
+        self.assertFalse({"PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL"} & {*os.environ, *(options.get("env") or ())})
         # Without this, a pip.py or a venv.py of the project would run in their place.
         self.assertEqual("-I" in args, args[2] not in ("pytest", "unittest"))
         args = [arg for arg in args if arg != "-I"]
@@ -1304,14 +1310,67 @@ class RequirementsRepairTests(unittest.TestCase):
         for own, base in (
             ("--extra-index-url https://pip.example.invalid/simple\n", ""), ("-i https://pip.example.invalid/simple\n", ""),
             ("-r base.txt\n", "--index-url=https://pip.example.invalid/simple\n"),
+            ("-i https://pypi.org/simple --extra-index-url https://pip.example.invalid/simple\n", ""), ("--no-index\n", ""),
+            ("--pre --find-links wheels\n", ""), ("-r https://pip.example.invalid/all.txt\n", ""), ("-c missing.txt\n", ""),
+            ("-r base.txt\n", "\ufeff-i https://pip.example.invalid/simple\n"),
+            ("#    pip-compile --index-url=https://pip.example.invalid/simple requirements.in\n", ""),
+            ("#    uv pip compile requirements.in --index ours=https://pip.example.invalid/simple\n", ""),
         ):
             with self.subTest(own=own):
                 self.project(f"{own}direct==1.0.0\n", base=base)
                 with self.assertRaisesRegex(ValueError, "another package index than PyPI"), \
                         patch.object(news, "osv_matches", side_effect=AssertionError("asked OSV")):
                     news.pypi_repair_all(self.root)
+                with self.assertRaisesRegex(ValueError, "another package index than PyPI"), \
+                        patch.object(news, "osv_matches", side_effect=AssertionError("asked OSV")):
+                    news.advisories(self.root / "requirements.txt")
         self.project("--index-url https://pypi.org/simple\ndirect==1.0.0\n", base="")
         self.assertEqual(self.repairs()[0]["status"], "tested")
+        # What only a comment says is not in force.
+        self.project("# --extra-index-url https://pip.example.invalid/simple\ndirect==1.0.0  # or --index-url https://a.example.invalid\n", base="")
+        self.assertEqual(self.repairs()[0]["status"], "tested")
+
+    def test_the_settings_of_pip_can_name_a_private_index(self):
+        there, public = "https://key@pip.example.invalid/simple", "https://pypi.org/simple"
+        home, conf = self.home, self.home / ".config/pip/pip.conf"
+        for start, cases in (("", (
+            ({}, {}, True),
+            ({conf: f"[global]\nindex-url = {there}\n"}, {}, False),
+            ({conf: f"[global]\nindex_url: {public}/\ntimeout = 60\n"}, {}, True),
+            ({home / ".pip/pip.conf": f"[global]\nextra-index-url =\n    {public}\n    {there}\n"}, {}, False),
+            ({home / "roaming/pip/pip.ini": f"[global]\r\nindex-url = {there}\r\n"}, {"APPDATA": str(home / "roaming")}, False),
+            ({home / "other/pip/pip.conf": f"[install]\nindex-url = {there}\n"}, {"XDG_CONFIG_HOME": str(home / "other")}, False),
+            ({home / "mine": f"[install]\nindex-url = {there}\n"}, {"PIP_CONFIG_FILE": str(home / "mine")}, False),
+            ({conf: f"[global]\nindex-url = {there}\n"}, {"PIP_CONFIG_FILE": os.devnull}, True),
+            ({}, {"PIP_INDEX_URL": there}, False),
+            ({}, {"PIP_EXTRA_INDEX_URL": there}, False),
+        )), (f"-i {public}\n", (
+            # An index in the requirements takes the place of the one in the settings. A folder with packages stays.
+            ({conf: f"[global]\nindex-url = {there}\n"}, {"PIP_INDEX_URL": there}, True),
+            ({conf: "[install]\nfind-links = /srv/wheels\n"}, {}, False),
+        ))):
+            self.project(f"{start}direct==1.0.0\n")
+            for files, env, fine in cases:
+                for path, text in files.items():
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(text.encode("utf-8"))
+                for look in lambda: news.advisories(self.root / "requirements.txt"), lambda: news.pypi_repair_all(self.root):
+                    with self.subTest(start=start, files=files, env=env), patch.dict(os.environ, env):
+                        if fine:
+                            self.assertEqual(look()["checked"], 1)
+                            continue
+                        with self.assertRaisesRegex(ValueError, "^the settings of pip name another package index") as said, \
+                                patch.object(news, "osv_matches", side_effect=AssertionError("asked OSV")):
+                            look()
+                        self.assertNotIn("key", str(said.exception))
+                for path in files:
+                    path.unlink()
+
+    def test_a_version_that_pypi_cannot_have_is_not_looked_up(self):
+        (self.root / "requirements.txt").write_text("ours==1.0+build.3\ndirect==1.0.0\n", encoding="utf-8")
+        with patch.object(news, "osv_matches", side_effect=lambda pins, _: [self.assertEqual(pins, [("direct", "1.0.0")]) or set()]):
+            report = news.advisories(self.root / "requirements.txt")
+        self.assertEqual((report["checked"], report["skipped"]), (1, 1))
 
     def test_a_lockfile_of_another_language_beside_it_changes_nothing(self):
         self.project("direct==1.0.0\n", **{"package-lock.json": '{"lockfileVersion": 1}', "uv.lock": "version = 1\n"})
@@ -3142,6 +3201,9 @@ class PnpmRepairTests(unittest.TestCase):
                 ({}, {}, set()),
                 ({project / ".npmrc": f"@scope:registry = {there}/\n"}, {}, {"@scope"}),
                 ({project / ".npmrc": f'registry="{there}"\n'}, {}, None),
+                ({project / ".npmrc": f"\ufeffregistry={there}\n"}, {}, None),
+                # Too large to read, so nobody knows what it says.
+                ({project / ".npmrc": "#" * (news.LIMIT + 1)}, {}, None),
                 ({project / ".npmrc": f"registry={public}/\n", self.home / ".npmrc": f"registry={there}\n"}, {}, set()),
                 ({self.home / ".npmrc": f"@scope:registry={there}\n"}, {}, {"@scope"}),
                 ({self.home / ".config/pnpm/rc": f"@scope:registry={there}\n"}, {}, {"@scope"}),
@@ -3180,10 +3242,248 @@ class PnpmRepairTests(unittest.TestCase):
             report = news.advisories(path)
         self.assertEqual((report["checked"], report["skipped"]), (1, 1))
         self.assertEqual(report["findings"][0]["package"], "direct")
-        for broken in text.replace("'9.0'", "'6.0'"), text.replace("packages:\n", "packages:\n\n  ? long\n"):
+        for broken in text.replace("'9.0'", "5.4"), text.replace("packages:\n", "packages:\n\n  ? long\n"):
             path.write_text(broken, encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "pnpm lockfile"):
                 news.advisories(path)
+
+    def test_version_6_of_the_lockfile_is_looked_up_and_not_repaired(self):
+        self.project({"direct": "^1.0.0"}, direct="1.0.0")
+        path, sum_ = self.root / "pnpm-lock.yaml", "resolution: {integrity: sha512-aa+/==}"
+        long = "@example/" + "long" * 260
+        text = f"""lockfileVersion: '6.0'
+
+settings:
+  autoInstallPeers: true
+
+dependencies:
+  direct:
+    specifier: ^1.0.0
+    version: 1.0.0
+
+packages:
+
+  /@scope/beside@1.0.0:
+    {sum_}
+    dev: true
+
+  ? /{long}@1.0.0(direct@1.0.0)
+  : {sum_}
+    dev: true
+
+  /direct@1.0.0(patch_hash=abc)(ws@8.17.0(bufferutil@4.0.7)):
+    {sum_}
+    deprecated: |-
+      Take another one.
+
+      /old@1.0.0:
+    dev: false
+
+  file:part:
+    resolution: {{directory: part, type: directory}}
+    name: part
+    dev: false
+
+  github.com/example/ours/98e8ff1:
+    resolution: {{tarball: https://codeload.github.com/example/ours/tar.gz/98e8ff1}}
+    name: ours
+    version: 1.0.0
+    dev: false
+"""
+        sent = [("@scope/beside", "1.0.0"), ("direct", "1.0.0"), (long, "1.0.0")]
+        for ends in "\n", "\r\n":
+            path.write_bytes(text.replace("\n", ends).encode("utf-8"))
+            (self.root / ".npmrc").write_text("", encoding="utf-8")
+            with patch.dict(os.environ, self.settings), patch.object(news, "osv_matches", return_value=[set()] * 3) as asked:
+                report = news.advisories(path)
+                asked.assert_called_once_with(sorted(sent), "npm")
+                self.assertEqual((report["checked"], report["skipped"]), (3, 2))
+                (self.root / ".npmrc").write_text("@scope:registry=https://packages.example.invalid/\n", encoding="utf-8")
+                report = news.advisories(path)
+                self.assertEqual((report["checked"], report["skipped"]), (2, 3))
+        self.commit()
+        for repair in self.repairs, lambda: news.npm_repair(self.root, "direct", "OSV-fixture", "1.0.1"):
+            with patch.dict(os.environ, self.settings), self.assertRaises(ValueError) as said:
+                repair()
+            self.assertEqual(str(said.exception), "Spool tests no repair for a pnpm lockfile of version 6 yet. "
+                             "`spool news advisories pnpm-lock.yaml --fixes` names the fixed versions")
+
+
+YARN_1 = """# THIS IS AN AUTOGENERATED FILE. DO NOT EDIT THIS FILE DIRECTLY.
+# yarn lockfile v1
+
+
+"@babel/traverse@^7.0.0", "@babel/traverse@^7.22.5":
+  version "7.22.5"
+  resolved "https://registry.yarnpkg.com/@babel/traverse/-/traverse-7.22.5.tgz#44bd276690db6f4940fdb84e1cb4abd2f729ccd1"
+  integrity sha512-aa==
+  dependencies:
+    lodash "^4.17.0"
+
+"@example/ui@~1.0.0":
+  version "1.0.0"
+  resolved "https://npm.example.test/@example/ui/-/ui-1.0.0.tgz#0cd90a561093f35d0a99256c22b7069433fad117"
+
+lodash@4, lodash@^4.17.0:
+  version "4.17.20"
+  resolved "https://registry.npmjs.org/lodash/-/lodash-4.17.20.tgz#b44a9b6297bcb698f1c51a3545a2b3b368d59c52"
+
+"minimum@npm:minimist@1.2.0":
+  name minimum
+  version "1.2.0"
+  resolved "https://registry.yarnpkg.com/minimist/-/minimist-1.2.0.tgz#a35008b20f41383eec1fb914f4cd5df79a264284"
+
+"ours@github:example/ours":
+  version "1.0.0"
+  resolved "https://codeload.github.com/example/ours/tar.gz/98e8ff1"
+
+"part@file:./part":
+  version "1.2.3"
+"""
+YARN_4 = f"""# This file is generated by running "yarn install" inside your project.
+# Manual changes might be lost - proceed with caution!
+
+__metadata:
+  version: 8
+  cacheKey: 10c0
+
+"@babel/traverse@npm:^7.0.0, @babel/traverse@npm:^7.22.5":
+  version: 7.22.5
+  resolution: "@babel/traverse@npm:7.22.5"
+  dependencies:
+    lodash: "npm:^4.17.0"
+  checksum: 10c0/84da552e51a55795a50b3589116edb2f
+  languageName: node
+  linkType: hard
+
+"@example/ui@npm:^1.0.0":
+  version: 1.0.0
+  resolution: "@example/ui@npm:1.0.0::__archiveUrl=https%3A%2F%2Fnpm.example.test%2Fdownload%2Fui-1.0.0.tgz"
+  languageName: node
+  linkType: hard
+
+"demo@workspace:.":
+  version: 0.0.0-use.local
+  resolution: "demo@workspace:."
+  dependencies:
+    lodash: "npm:4.17.20"
+  languageName: unknown
+  linkType: soft
+
+"fsevents@patch:fsevents@npm%3A2.3.2#optional!builtin<compat/fsevents>":
+  version: 2.3.2
+  resolution: "fsevents@patch:fsevents@npm%3A2.3.2#optional!builtin<compat/fsevents>::version=2.3.2&hash=df0bf1"
+  conditions: os=darwin
+  languageName: node
+  linkType: hard
+
+? "lodash@npm:4, {", ".join(f"lodash@npm:^4.17.{n}" for n in range(60))}"
+:
+  version: 4.17.20
+  resolution: "lodash@npm:4.17.20"
+  languageName: node
+  linkType: hard
+
+"minimum@npm:minimist@1.2.0":
+  version: 1.2.0
+  resolution: "minimist@npm:1.2.0::__archiveUrl=https%3A%2F%2Fregistry.npmjs.org%2Fminimist%2F-%2Fminimist-1.2.0-a.tgz"
+  languageName: node
+  linkType: hard
+
+"ours@git@github.com:example/ours.git":
+  version: 1.0.0
+  resolution: "ours@git@github.com:example/ours.git#commit=98e8ff1"
+  languageName: node
+  linkType: hard
+"""
+
+
+class YarnTests(unittest.TestCase):
+    """What `spool news advisories` makes of a yarn.lock. OSV is a stand-in that keeps what it got."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.home, self.project = Path(folder.name).resolve() / "home", Path(folder.name).resolve() / "work/project"
+        self.home.mkdir()
+        self.project.mkdir(parents=True)
+        self.settings = {"HOME": str(self.home), "USERPROFILE": str(self.home), "YARN_NPM_REGISTRY_SERVER": "", "YARN_RC_FILENAME": ""}
+
+    def look(self, text, **env):
+        path, self.sent = self.project / "yarn.lock", []
+        path.write_bytes(text.encode("utf-8"))
+
+        def matches(pins, ecosystem):
+            self.assertEqual(ecosystem, "npm")
+            self.sent += [f"{name}@{version}" for name, version in pins]
+            return [{"OSV-fixture"} if name == "lodash" else set() for name, _ in pins]
+
+        with patch.dict(os.environ, {**self.settings, **env}), patch.object(news, "osv_matches", side_effect=matches):
+            return news.advisories(path)
+
+    def test_every_form_is_read_and_only_names_of_the_public_registry_are_sent(self):
+        for text, skipped in (YARN_1, 3), (YARN_4, 4):
+            for ends in "\n", "\r\n":
+                with self.subTest(start=text[:30], ends=ends):
+                    report = self.look(text.replace("\n", ends))
+                    self.assertEqual(self.sent, ["@babel/traverse@7.22.5", "lodash@4.17.20", "minimist@1.2.0"])
+                    self.assertEqual((report["checked"], report["skipped"]), (3, skipped))
+                    self.assertEqual([row["package"] for row in report["findings"]], ["lodash"])
+
+    def test_the_settings_say_from_which_registry_a_package_of_yarn_2_comes(self):
+        there, public = "https://packages.example.invalid", "https://registry.yarnpkg.com"
+        lock = "__metadata:\n  version: 10\n" + "".join(
+            f'\n"{name}@npm:^1.0.0":\n  version: 1.0.0\n  resolution: "{name}@npm:1.0.0"\n' for name in ("@corp/ui", "@open/ui", "inner"))
+        both, file = ["@open/ui@1.0.0", "inner@1.0.0"], ".yarnrc.yml"
+        for files, env, sent in (
+                ({}, {}, ["@corp/ui@1.0.0", *both]),
+                ({self.project / file: f'npmScopes:\n  corp:\n    # ours\n    npmAlwaysAuth: true\n\n    npmRegistryServer: "{there}"\n'}, {}, both),
+                ({self.project / file: f"npmScopes:\r\n  'open':\r\n    npmRegistryServer: {public}\r\n  corp:\r\n    npmRegistryServer: {there}"}, {}, both),
+                ({self.home / file: f"npmScopes:\n  corp:\n    npmRegistryServer: {there}\n"}, {}, both),
+                ({self.project.parent / file: f'npmRegistryServer: "{there}"\n'}, {}, "another registry"),
+                # What stands closer to the project is stronger.
+                ({self.home / file: f'npmRegistryServer: "{there}"\n', self.project / file: f'npmRegistryServer: "{public}/"\n'},
+                 {}, ["@corp/ui@1.0.0", *both]),
+                ({self.project / file: "npmRegistryServer: ${OURS}\n"}, {}, "another registry"),
+                ({}, {"YARN_NPM_REGISTRY_SERVER": there}, "another registry"),
+                ({self.project / "ours.yml": f'npmRegistryServer: "{there}"\n'}, {"YARN_RC_FILENAME": "ours.yml"}, "another registry"),
+                # In a form that nobody reads here, it can be anything.
+                ({self.project / file: f"npmRegistryServer:\n  {there}\n"}, {}, "cannot read which registries Yarn uses here"),
+                ({self.project / file: f'npmScopes: {{corp: {{npmRegistryServer: "{there}"}}}}\n'}, {}, "cannot read which registries Yarn uses here"),
+                ({self.project / file: "#" * (news.LIMIT + 1)}, {}, "cannot read .yarnrc.yml")):
+            with self.subTest(files={path: text[:200] for path, text in files.items()}, env=env):
+                for path, text in files.items():
+                    path.write_bytes(text.encode("utf-8"))
+                if isinstance(sent, str):
+                    with self.assertRaisesRegex(ValueError, sent):
+                        self.look(lock, **env)
+                    sent = []
+                else:
+                    self.assertEqual(self.look(lock, **env)["skipped"], 3 - len(sent))
+                self.assertEqual(self.sent, sent)
+                for path in files:
+                    path.unlink()
+
+    def test_what_yarn_would_not_write_is_refused_and_nothing_is_sent(self):
+        for text in (
+                "", '{"__metadata": {"version": 9}, "entries": {}}', YARN_1 + "=======\n", YARN_1 + "\nleft-pad@1:\n  resolved nowhere\n",
+                YARN_1.replace("lodash@4, lodash@^4.17.0:\n", "lodash@4, lodash@^4.17.0:\n<<<<<<< HEAD\n"),
+                YARN_4 + '\n"left-pad@npm:1":\n  version: 1.0.0\n', YARN_4 + "<<<<<<< HEAD\n"):
+            with self.subTest(text[-60:]), self.assertRaisesRegex(ValueError, "yarn.lock"):
+                self.look(text)
+            self.assertEqual(self.sent, [])
+
+    def test_a_repair_says_that_there_is_none_and_what_to_do(self):
+        (self.project / "yarn.lock").write_text(YARN_1, encoding="utf-8")
+        (self.project / "package.json").write_text("{}", encoding="utf-8")
+        for args in (["init", "-q"], ["add", "."], ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                                                    "commit", "-qm", "Fixture"]):
+            subprocess.run(["git", *args], cwd=self.project, check=True)
+        for repair in lambda: news.npm_repair_all(self.project), lambda: news.npm_repair(self.project, "lodash", "OSV-fixture", "4.17.21"):
+            with self.assertRaises(ValueError) as said:
+                repair()
+            self.assertEqual(str(said.exception), "Spool tests no repair for Yarn yet. "
+                             "`spool news advisories yarn.lock --fixes` names the fixed versions")
 
 
 class RepairOrderTests(unittest.TestCase):
