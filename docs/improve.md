@@ -49,7 +49,8 @@ you change the command. Three things do not wait:
 - An idea of yours that names the failing test.
 
 Such a repair needs no new test, because one fails without it already. Whoever judges it
-looks for a test that says less than before.
+looks for a test that says less than before. One at a time begins even when as many jobs are
+out as may be, or when another job has that part.
 
 With [`ship`](#give-it-full-authority), parts whose files somebody else changes on a pushed
 branch come last, until that branch is merged or had no commit for a day. Whoever lands

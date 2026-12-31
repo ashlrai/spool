@@ -3763,6 +3763,27 @@ fn the_repair_of_what_broke_waits_for_no_place() {
 }
 
 #[test]
+fn the_repair_of_what_broke_waits_for_no_other_job_in_its_part() {
+    let f = four_parts("");
+    f.fails("Nothing here helps.");
+    f.turns(4);
+    let open = |f: &Factory| {
+        let open = f.pass()["open"].clone();
+        let open = open.as_array().unwrap().iter();
+        open.filter(|r| r["area"] == "b").count()
+    };
+    while open(&f) == 0 {
+        f.json(&["queue", "work", "--live"]);
+    }
+    assert_eq!(open(&f), 1);
+    // Its agent takes long, and began before this came in.
+    fs::write(f.root().join("app/b.py"), "def value():\n    return 2\n").unwrap();
+    f.commit("Return two");
+    assert_eq!(open(&f), 2);
+    assert_eq!(open(&f), 2);
+}
+
+#[test]
 fn only_a_repair_goes_without_a_new_test() {
     let f = Factory::new();
     f.program(json!({"attempts":1}));
