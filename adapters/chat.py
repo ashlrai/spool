@@ -510,6 +510,7 @@ class Email:
         "me.com": ("imap.mail.me.com", "smtp.mail.me.com"),
         "mac.com": ("imap.mail.me.com", "smtp.mail.me.com"),
         "fastmail.com": ("imap.fastmail.com", "smtp.fastmail.com"),
+        "fastmail.fm": ("imap.fastmail.com", "smtp.fastmail.com"),
     }
 
     def __init__(self, setup):

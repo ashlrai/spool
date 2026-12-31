@@ -422,6 +422,10 @@ class ChatTests(unittest.TestCase):
         box = chat.Email(dict(EMAIL, person="me@mac.com"))
         self.assertEqual((box.imap, box.smtp), ("imap.mail.me.com", "smtp.mail.me.com"))
 
+    def test_a_fastmail_fm_address_needs_no_mail_server_setup(self):
+        box = chat.Email(dict(EMAIL, person="me@fastmail.fm"))
+        self.assertEqual((box.imap, box.smtp), ("imap.fastmail.com", "smtp.fastmail.com"))
+
     def test_mail_checks_the_secret_before_the_address_format(self):
         self.trouble("bad_person", lambda: chat.Email(dict(EMAIL, person=None, secret=None)))
         self.trouble("bad_secret", lambda: chat.Email(dict(person="bob")))
