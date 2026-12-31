@@ -40,9 +40,9 @@ func subrole(_ n: Node) -> String { subroleReads += 1; return n.semantic }
 var frameReads = 0
 func frame(_ n: Node) -> CGRect { frameReads += 1; return n.rect }
 var childCopies = 0
-func children(_ n: Node, limit: Int = 512) throws -> [Node] {
+func children(_ n: Node, limit: Int = 512, max: Int = 512) throws -> [Node] {
     precondition(n.semantic != "AXLandmarkMain" && n.kind != "AXTextArea")
-    guard n.canList else { throw Unavailable.budget }
+    guard n.canList, (0...max).contains(n.items.count) else { throw Unavailable.budget }
     let copied = min(n.items.count, limit)
     childCopies += copied
     return Array(n.items.prefix(copied))
@@ -207,7 +207,11 @@ childCopies = 0
 var floodReader = Reader()
 var flooded = Roster()
 try! floodReader.row(list.items[0], pinned: false, result: &flooded)
-precondition(childCopies == 33 && flooded.incomplete && !flooded.clipped)
+precondition(childCopies == 0 && flooded.incomplete && !flooded.clipped)
+let multiWrapper = Node("AXGroup", [button("Wrap One"), button("Wrap Two")])
+var wrapped = Roster()
+try! floodReader.row(multiWrapper, pinned: false, result: &wrapped)
+precondition(childCopies == 0 && wrapped.incomplete && !wrapped.clipped)
 let closed = Node("AXButton", css: "sand-agent-item")
 closed.canList = false
 let brokenWrapper = Node("AXGroup", [button("Wrapped Synthetic")])

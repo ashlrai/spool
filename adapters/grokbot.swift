@@ -18,11 +18,11 @@ func attr(_ node: Node, _ key: String) -> CFTypeRef? {
     return value
 }
 
-func children(_ node: Node, limit: Int = 512) throws -> [Node] {
+func children(_ node: Node, limit: Int = 512, max: Int = 512) throws -> [Node] {
     var count: CFIndex = 0
     let status = AXUIElementGetAttributeValueCount(node, kAXChildrenAttribute as CFString, &count)
     if status == .noValue || status == .attributeUnsupported { return [] }
-    guard status == .success, (0...512).contains(count) else { throw Unavailable.budget }
+    guard status == .success, (0...max).contains(count) else { throw Unavailable.budget }
     let copied = min(count, limit)
     if copied == 0 { return [] }
     var values: CFArray?
@@ -125,7 +125,7 @@ struct Reader {
         var item = cell
         var itemRole = role(item)
         if !pinned && itemRole == "AXGroup" {
-            guard subrole(cell) != "AXLandmarkMain", let controls = try? children(cell, limit: 2),
+            guard subrole(cell) != "AXLandmarkMain", let controls = try? children(cell, max: 1),
                   controls.count == 1 else { result.incomplete = true; return }
             item = controls[0]
             itemRole = role(item)
@@ -138,7 +138,7 @@ struct Reader {
         // Chromium can report an offscreen item as visible with a 1×1 frame.
         guard box.width >= 40, box.height >= (pinned ? 70 : 42) else { result.clipped = true; return }
         // A row has only a few children. Do not spend the budget on a flood.
-        guard let parts = try? children(item, limit: 33), parts.count <= 32 else { result.incomplete = true; return }
+        guard let parts = try? children(item, max: 32) else { result.incomplete = true; return }
         let expected = pinned ? 1 : 2
         var labels = [Node]()
         // Each role read calls the app. One extra label rules out the row.
