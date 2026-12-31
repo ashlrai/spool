@@ -446,11 +446,16 @@ class Door(BaseHTTPRequestHandler):
         try:
             try:
                 send_head(upstream)
-            except (ConnectionError, ssl.SSLEOFError):
-                if not reused:
+            except socket.timeout:
+                raise
+            except OSError as error:
+                # Even a fresh connection can fail after sending a whole POST.
+                if not reused and upstream.sock is None:
                     raise
                 if self.command not in ("GET", "HEAD", "OPTIONS", "PUT", "DELETE"):
                     raise Refused(502, "the service gave no answer, and may still have acted on the request; check whether it acted before trying again") from None
+                if not reused or not isinstance(error, (ConnectionError, ssl.SSLEOFError)):
+                    raise
                 upstream.close()
                 upstream = connect(host)
                 send_head(upstream)

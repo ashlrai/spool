@@ -1100,6 +1100,17 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(json.loads(reply.read())["path"], "/v1/x?q=1")
         self.assertTrue(stale.closed)
 
+    def test_a_post_can_arrive_before_a_new_connection_reports_a_write_error(self):
+        class Unplugged(http.client.HTTPConnection):
+            def endheaders(self):
+                super().endheaders()
+                raise OSError("Network is down")
+
+        with patch.object(vault, "connect", side_effect=Unplugged) as connect:
+            reply = self.ask(f"/{self.host}/hangup", "POST", b"", Authorization=TICKET)
+        connect.assert_called_once_with(self.host)
+        self.assertEqual((reply.status, b"check whether it acted before trying again" in reply.read()), (502, True))
+
     def test_a_stale_pooled_connection_is_not_retried_for_a_post(self):
         left, right = socket.socketpair()
         self.addCleanup(left.close)
