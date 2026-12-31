@@ -314,7 +314,7 @@ def chatgpt(raw, args):
     if isinstance(gizmo, str) and gizmo.startswith("g-p-"):
         require(project in (None, gizmo), "project_mismatch")
         project = gizmo
-    require(project == args.project and (project is None or REFERENCE.fullmatch(project)), "project_mismatch")
+    require(project == args.project, "project_mismatch")
     nodes = row.get("mapping")
     require(isinstance(nodes, dict) and 0 < len(nodes) <= 16384 and "current_node" in row)
     seen, selected = set(), None
@@ -350,7 +350,6 @@ def chatgpt(raw, args):
 
 
 def section(lines, title):
-    require(0 < len(title) <= 128 and title.isprintable(), "invalid_heading")
     matches = []
     end, depth = None, 0
     fence = None
@@ -410,10 +409,9 @@ def line_bounds(spec):
 
 def check_selection(args):
     if args.source == "chatgpt":
-        require(all(isinstance(v, str) and REFERENCE.fullmatch(v) for v in (args.conversation, args.message)),
+        require(all(v and REFERENCE.fullmatch(v) for v in (args.conversation, args.message)),
                 "select_conversation_and_message")
-        require(args.project is None or (isinstance(args.project, str) and REFERENCE.fullmatch(args.project)),
-                "project_mismatch")
+        require(args.project is None or REFERENCE.fullmatch(args.project), "project_mismatch")
     else:
         for flag in ("conversation", "project", "message"):
             require(getattr(args, flag) is None, f"remove_{flag}_flag_for_non_chatgpt_source")
