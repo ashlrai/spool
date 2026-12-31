@@ -234,7 +234,7 @@ def unlock(keys, host, headers, prepared=None, used_keys=None):
             try:
                 value = base64.b64decode(rest.strip(), validate=True).decode()
             except (binascii.Error, UnicodeDecodeError):
-                raise Refused(400, "the Authorization header is not valid") from None
+                raise Refused(400, "the Basic Authorization header is not valid UTF-8 base64; base64-encode the UTF-8 credentials after Basic") from None
         units.append((name, value, scheme, basic))
 
     last = [None] * len(units)

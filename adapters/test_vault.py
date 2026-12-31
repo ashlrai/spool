@@ -497,6 +497,14 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(reply.status, 200)
         self.assertEqual(json.loads(reply.read())["path"], "/v1/x?q=1")
 
+    def test_an_invalid_basic_authorization_header_says_how_to_encode_it(self):
+        reply = self.ask(Authorization=f"Basic git:{TICKET}")
+        self.assertEqual(reply.status, 400)
+        error = json.loads(reply.read())["error"]
+        self.assertIn("UTF-8 base64", error)
+        self.assertIn("base64-encode", error)
+        self.assertFalse(self.mark.exists())
+
     def test_uploads_of_unknown_length_and_empty_answers(self):
         reply = self.ask(method="POST", body=iter([b"ab", b"cd" * 40000]), Authorization=TICKET)
         self.assertEqual(json.loads(reply.read())["body"], "ab" + "cd" * 40000)
