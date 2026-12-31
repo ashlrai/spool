@@ -505,9 +505,10 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None, *, ma
         for row in rows:
             label = meter_row(row)[0]
             if label in mapped:
-                if label in by_label:
-                    raise DuplicateMeter(label)
+                size = len(by_label)
                 by_label[label] = row
+                if len(by_label) == size:
+                    raise DuplicateMeter(label)
     for key, dest in mapped.items():
         evidence = None
         if source in ("claude", "grok"):
