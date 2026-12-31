@@ -22,13 +22,14 @@ pub struct Options {
 }
 
 pub fn run(options: &Options) -> Result<Value> {
-    let mut argv = vec![transport::PYTHON, "-I", "-S", "-B", "-X", "utf8"];
-    argv.extend(["-c", SCRIPT, "--agents", agents::TABLE]);
+    // Python reads the script from its input: Windows takes no command line this long.
+    let mut argv = vec![transport::PYTHON, "-I", "-S", "-B", "-X", "utf8", "-"];
+    argv.extend(["--agents", agents::TABLE]);
     argv.extend(options.publish.then_some("--publish"));
     argv.extend(options.check.iter().flat_map(|name| ["--check", name]));
     argv.extend(options.topic.iter().flat_map(|name| ["--topic", name]));
     let child = Hub::command(&std::env::current_dir()?, &argv)?;
-    let out = transport::run(child, b"", 900_000, 16 << 20)
+    let out = transport::run(child, SCRIPT.as_bytes(), 900_000, 16 << 20)
         .context("the numbers were not ready after 15 minutes")?;
     let report: Value =
         transport::object(&out.stdout).context("Python 3.9 or later is required")?;

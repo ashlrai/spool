@@ -411,6 +411,8 @@ pub struct Choice {
     /// Who does best at this kind of job alone. Each try after a failed check goes
     /// there first. Kept with the plan, so that a resume decides the same.
     pub best: Option<String>,
+    /// And who comes next in that, for a job at which the best one failed.
+    pub second: Option<String>,
     /// Nobody did this kind of job well yet, so such a try goes to who had none.
     pub unproven: bool,
     pub next_reset: Option<u64>,
@@ -574,13 +576,14 @@ pub(crate) fn compact_input_size(why: &str) -> Option<String> {
 
 fn nobody(
     pool: &Pool,
+    ledger: &Ledger,
     m: &Mission,
     files: &Map<String>,
     excluded: Map<String>,
     sizes: &Map<InputTooLarge>,
 ) -> String {
-    let switch = "To switch one on, name it with spool init --connect in a new folder, or take \
-                  \"disabled\" from it in pool.json.";
+    let switch = "To switch one on, name it with spool pool --connect, or take \"disabled\" from \
+                  it in pool.json.";
     if pool.resources.values().all(|r| r.disabled) {
         return format!("Every worker in the pool is switched off. {switch}");
     }
@@ -599,19 +602,18 @@ fn nobody(
     }
     for (id, why) in &on {
         // The app knows them by these names.
-        let why = if let Some(window) = why.strip_prefix("collector unavailable for ") {
-            format!("how much is left of {window} could not be read")
-        } else if let Some(window) = why.strip_prefix("missing observation for ") {
-            format!("nobody has read yet how much is left of {window}")
-        } else {
-            why.clone()
-        };
+        let why = crate::meter::plain(pool, ledger, why);
         text += &format!("\n  {id}: {why}");
     }
     if text.contains("resource disabled") {
         text += &format!("\n{switch}");
     }
-    if text.contains("observation for") || text.contains("how much is left of") {
+    // A reason that is known follows right behind.
+    if text.contains("observation for")
+        || text
+            .lines()
+            .any(|why| why.contains("nobody has read yet") || why.ends_with("could not be read"))
+    {
         text += "\nspool usage --refresh says why a reading is missing.";
     }
     text
@@ -1000,18 +1002,19 @@ impl Engine<'_> {
         }
     }
 
-    /// Who needs the least time for each good result of this kind of job, alone. It
-    /// is no paid API and no model that is spare.
-    pub(crate) fn best(&self, costs: &Costs) -> Option<String> {
+    /// Who needs the least time for each good result of this kind of job, alone, and who
+    /// comes after that. Neither is a paid API or a model that is spare.
+    pub(crate) fn best(&self, costs: &Costs) -> [Option<String>; 2] {
         let solo = self.pool.actions.iter().filter(|(id, a)| {
             a.readers.is_empty()
                 && self.plan(a)
                 && costs.delivers(id)
                 && self.allowed(&a.writer).is_ok()
         });
-        solo.map(|(id, _)| (costs.ms[id], id))
-            .min()
-            .map(|(_, id)| id.clone())
+        let mut solo: Vec<_> = solo.map(|(id, _)| (costs.ms[id], id)).collect();
+        solo.sort_unstable();
+        let mut solo = solo.into_iter().map(|(_, id)| id.clone());
+        [solo.next(), solo.next()]
     }
 
     /// An action that lately needed more than twice as long as the best for
@@ -1323,7 +1326,15 @@ impl Engine<'_> {
                 if let Some(size) = err.downcast_ref::<InputTooLarge>() {
                     input_rejections.insert(name.clone(), size.clone());
                 }
-                excluded.insert(name.clone(), err.to_string());
+                let mut why = err.to_string();
+                // Where nobody is signed in, nobody reads the limits either. Only a sign-in helps.
+                if why.contains("observation for ") {
+                    let out = crate::sign_ins::needed(pool, ledger);
+                    if let Some(id) = workers(&pool.actions[name]).find(|id| out.contains(*id)) {
+                        why = format!("nobody is signed in for {id}");
+                    }
+                }
+                excluded.insert(name.clone(), why);
             } else if !recover
                 && let Some(key) = workers(&pool.actions[name])
                     .find(|id| rests::needs_probe(self.pool, ledger, id))
@@ -1428,6 +1439,7 @@ impl Engine<'_> {
             ensure!(pin.is_none(), "{name} cannot take this job now: {reason}");
             bail!(NoEligibleAction(nobody(
                 pool,
+                ledger,
                 self.mission,
                 &self.files,
                 excluded,
@@ -1443,6 +1455,7 @@ impl Engine<'_> {
             placement: None,
             learning: None,
             best: None,
+            second: None,
             unproven: false,
             next_reset: self.deadline(&pool.actions[&name], ledger, at),
             pace: self
@@ -2143,7 +2156,7 @@ impl Engine<'_> {
 
     /// Whether this is Spool's own command, and whether it proves a change.
     fn proves(&self, files: &Map<String>, command: &[String]) -> (bool, bool) {
-        let own = std::env::current_exe().is_ok_and(|spool| Path::new(&command[0]) == spool);
+        let own = crate::upkeep::ours(&command[0]);
         let proof = command.get(1).is_some_and(|name| name == "prove") && *files != self.files;
         (own, own && proof)
     }
@@ -2313,6 +2326,9 @@ impl Engine<'_> {
         if let Some(best) = c.best {
             plan["best"] = json!(best);
         }
+        if let Some(second) = c.second {
+            plan["second"] = json!(second);
+        }
         if c.unproven {
             plan["unproven"] = json!(true);
         }
@@ -2397,6 +2413,8 @@ impl Engine<'_> {
         if fresh {
             unused()?;
             fs::create_dir_all(&dir)?;
+        } else {
+            ensure!(dir.is_dir(), "there is no run called {id}");
         }
         let _guard = lock_run(&dir)?;
         if fresh {
@@ -2544,7 +2562,7 @@ impl Engine<'_> {
             // The change that was sent back passes the checks. It is still not
             // what the operator asked for, whichever agent makes it again.
             let revision = self.mission.revision.as_ref();
-            let same = revision.is_some_and(|r| r.candidate_sha256 == sha);
+            let same = revision.is_some_and(|r| r.candidate_sha256 == sha && !r.answers());
             let changed = files != self.files && !same;
             let broke = rec
                 .events

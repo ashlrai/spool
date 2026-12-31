@@ -68,7 +68,7 @@ One job, with everything needed to do it and to judge it:
 | Field | What it says |
 | --- | --- |
 | `family` | A name for this kind of job. Spool learns per family who is good at it |
-| `root` | Where the files are, from the mission file |
+| `root` | Where the files are, from the mission file. `run` and `plan` refuse one with `..`, because a mission that comes with somebody else's project could lead out of it that way. An absolute path works |
 | `files` | What the agent gets: up to 512 text files of 2 MiB together, also after the change. No links, no `.git`. They have to exist, so make an empty one for a new file |
 | `writable` | Which of them it may change |
 | `verify` | The command that decides. It runs in a fresh copy of the files and can start those that are programs. 0 is a pass, 1 a wrong answer, anything else an error that [stops the job](queue.md#when-a-job-does-not-get-done) |
@@ -148,8 +148,9 @@ else to do the same work.
 
 That ends by itself: on this computer when the agent has ended, and elsewhere a minute
 after the time that the call had. This is `timeout_ms`, or the `--timeout` of the worker
-if that is longer. If the shift is gone and every worker of the call said `ends`, the
-next shift ends a leftover `ssh` and the place comes back a minute later. `until` in
+if that is longer. If the shift is gone, every worker elsewhere said `ends` and none here
+still runs, the next shift ends a leftover `ssh` and the place comes back a minute later.
+Where it cannot tell which `ssh` that was, the call keeps its time. `until` in
 `spool status RUN` is that moment, in seconds since 1970.
 The units of the call stay spent.
 

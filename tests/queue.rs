@@ -495,6 +495,17 @@ fn the_list_has_all_that_goes_on_and_the_latest_that_ended() {
 }
 
 #[test]
+fn the_first_change_that_passed_comes_with_the_command_that_shows_it() {
+    let q = Queue::new();
+    q.define("first", &["a"]);
+    q.json(&["add", "first/m.json", "--id", "first"]);
+    let show = "spool queue patch first";
+    assert_ne!(q.json(&["status"])["more"], show);
+    assert_eq!(q.json(&["work", "--live"])["more"], show);
+    assert_eq!(q.json(&["status"])["more"], show);
+}
+
+#[test]
 fn idempotent_add_and_patch_use_the_frozen_inputs() {
     let q = Queue::new();
     q.define("repair", &["a"]);
@@ -975,6 +986,24 @@ fn landing_plan_compares_jobs_with_the_base_without_writing() {
     assert_eq!(p.git(&["branch"]), "* main");
     assert_eq!(p.git(&["worktree", "list"]).lines().count(), 1);
     assert!(!p.0.root().join(".spool/land").exists());
+}
+
+#[test]
+fn a_job_does_not_land_on_checks_that_could_not_be_made() {
+    let p = Project::new();
+    p.four();
+    // No check that gets this link can begin, so nobody knows whether it would pass.
+    std::os::unix::fs::symlink("/etc/hostname", p.0.root().join("app/link.py")).unwrap();
+    p.write("test_link.py", "import link\n");
+    p.commit("Name this computer");
+    p.0.json(&["work"]);
+    let done = p.land(&["empty"]);
+    assert_eq!(done["landed"], json!([]), "{done}");
+    let why = done["left_out"][0]["reason"].as_str().unwrap();
+    assert!(
+        why.contains(" could not be checked: the link link.py leads out"),
+        "{why}"
+    );
 }
 
 #[test]
@@ -1694,6 +1723,12 @@ fn what_a_newer_spool_wrote_into_the_ledger_stays_there() {
 fn a_shift_waits_for_a_ledger_that_it_cannot_read() {
     let q = Queue::new();
     let path = q.root().join(".spool/capacity.json");
+    // As any Spool does it. Without the lock, the shift can be about to write.
+    let write = |text: &[u8]| {
+        let lock = fs::File::create(q.root().join(".spool/capacity.lock")).unwrap();
+        lock.lock().unwrap();
+        fs::write(&path, text).unwrap();
+    };
     let shift = ["work", "--jobs", "2", "--for-seconds", "60"];
     q.add("hold", &["a"], 0);
     thread::scope(|scope| {
@@ -1702,14 +1737,14 @@ fn a_shift_waits_for_a_ledger_that_it_cannot_read() {
         let ledger = fs::read(&path).unwrap();
         q.json(&["pause"]);
         q.add("late", &["b"], 1);
-        fs::write(&path, r#"{"spent":"in another way"}"#).unwrap();
+        write(br#"{"spent":"in another way"}"#);
         q.json(&["resume"]);
         fs::write(q.root().join("release"), "").unwrap();
         q.wait("hold.finished");
         thread::sleep(Duration::from_secs(3));
         assert!(!q.root().join("late.started").exists());
         assert!(!running.is_finished());
-        fs::write(&path, ledger).unwrap();
+        write(&ledger);
         q.wait("late.finished");
         q.json(&["stop"]);
         let out = running.join().unwrap();
@@ -1738,7 +1773,7 @@ fn a_shift_waits_for_a_ledger_that_it_cannot_read() {
         let hears = scope.spawn(|| said.read_line(&mut line).unwrap());
         while !hears.is_finished() {
             if fs::read(&path).unwrap() != b"{" {
-                fs::write(&path, "{").unwrap();
+                write(b"{");
             }
             thread::sleep(Duration::from_millis(50));
         }
@@ -2133,6 +2168,36 @@ fn known_quota_stops_can_handoff_or_pause_without_duplicate_spend() {
         "requires_original_mode"
     );
     assert_eq!(q.calls(), "quota s\nindependent a\n");
+}
+
+#[test]
+fn a_job_for_which_every_plan_is_used_up_waits_for_room() {
+    let q = Queue::new();
+    q.edit_pool(|pool| {
+        pool["windows"] = json!({"short":{"kind":"rolling","seconds":600,"limit":1}});
+        pool["groups"]["a"]["windows"] = json!(["short"]);
+        pool["groups"]["b"]["windows"] = json!(["short"]);
+        pool["resources"]["off"] = pool["resources"]["b"].clone();
+        pool["resources"]["off"]["disabled"] = json!(true);
+        pool["actions"]["off"] = json!({"writer":"off"});
+    });
+    q.add("first", &["a"], 1);
+    q.add("second", &["a", "b"], 0);
+    q.json(&["work"]);
+    let job = q.json(&["status", "second"]);
+    // Before, it had said that no worker qualifies, as if nobody ever would.
+    let said = (&job["status"], &job["reason"]);
+    assert_eq!(said, (&json!("blocked"), &json!("waiting_for_capacity")));
+    let why = job["why"].as_str().unwrap();
+    assert!(
+        why.contains("quota exhausted") && why.contains("starts over"),
+        "{why}"
+    );
+
+    // One that is off or missing gets no room with time.
+    q.add("nobody", &["off"], 0);
+    q.json(&["work"]);
+    assert_eq!(q.json(&["status", "nobody"])["reason"], "no_agent_allowed");
 }
 
 /// Nobody worked on it, and it cost nothing.
@@ -2726,6 +2791,24 @@ fn a_shift_puts_down_what_another_one_began_with_other_options() {
     assert_eq!(job["units"], 1);
     q.json(&["work", "--live"]);
     q.status("interrupted", "verified", 2);
+    // The inbox names the command, with each permission that the first shift had.
+    let q = Queue::new();
+    q.add("interrupted", &["a"], 1);
+    q.dies("interrupted", &["--live", "--allow", "subscription,credit"]);
+    q.ends("interrupted");
+    q.json(&["work"]);
+    let mut inbox = Command::new(env!("CARGO_BIN_EXE_spool"));
+    inbox
+        .current_dir(q.root())
+        .args(["--pool", "fleet.json", "inbox"]);
+    let inbox: Value = serde_json::from_slice(&inbox.output().unwrap().stdout).unwrap();
+    let entries = inbox["entries"].as_array().unwrap();
+    let entry = entries.iter().find(|e| e["kind"] == "mode").unwrap();
+    assert_eq!(
+        entry["answers"][0]["run"],
+        json!(["queue", "work", "--live", "--allow", "credit,subscription"]),
+        "{entry:#}"
+    );
 }
 
 #[test]
@@ -3342,9 +3425,16 @@ fn checkpoint_stop_defers_a_quota_handoff_until_the_same_mode_resumes() {
     assert_eq!(paused["pending"], false);
     assert_eq!(paused["handoffs"], 0);
     assert_eq!(q.calls(), "quota-switch s\n");
-    let wrong = q.json(&["work", "--all-in", "--live"]);
+    let wrong = q.json(&["work", "--all-in", "--learn"]);
     assert_eq!(wrong["skipped"]["quota-switch"], "requires_original_mode");
-    q.json(&work);
+    // Whoever may do the same goes on, whether or not it learns from results.
+    let why = q.json(&["status", "quota-switch"])["why"].clone();
+    let first = "spool queue work --all-in --live";
+    assert_eq!(
+        why,
+        format!("It goes on in a shift that may do the same as the first one: {first}")
+    );
+    q.json(&["work", "--all-in", "--live"]);
     let job = &q.all()[0];
     assert_eq!(job["status"], "verified");
     assert_eq!(job["action"], "s");

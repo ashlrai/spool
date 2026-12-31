@@ -62,6 +62,7 @@ async function member(env) {
   const calls = []
   const app = world(env)
   const jar = await signIn(app)
+  await app.store.keepCustomer((await app.store.userByGithub('42')).user_id, 'cus_1')
   app.store.hitLimit = async () => 1 // That limit has a test of its own.
   app.options.fetcher = async (url, init) => {
     calls.push([init?.headers ?? {}, Object.fromEntries(new URLSearchParams(String(init?.body)))])

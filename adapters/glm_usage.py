@@ -15,6 +15,7 @@ Provider contracts in https://github.com/zai-org/ZCode/blob/main/
 """
 
 import argparse
+from collections import namedtuple
 from concurrent.futures import TimeoutError as FutureTimeout
 from contextlib import ExitStack
 from decimal import Decimal
@@ -38,6 +39,7 @@ if not globals().get("READY"):
     globals().update((key, _runtime[key]) for key in _runtime if not key.startswith("_"))
 
 MAX_BYTES = 256 * 1024
+MAX_NUMBER_CHARS = 64
 WINDOWS = os.name == "nt"
 DURATIONS = {"5h": 5 * 3600, "weekly": 7 * 86400}
 WINDOW_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,95}")
@@ -66,13 +68,17 @@ def deadline(*_):
 def windows_fetch(timeout):
     # Windows has no SIGALRM. Keep the one-shot process bounded even if the
     # server keeps sending just enough bytes to reset the socket timeout.
+    # The first entry is the connection, or None if the timeout came first.
     connections = []
     key = plan_key()  # A delayed worker must not read another job's key.
-    pending = background(lambda: fetch(connections, key))
+    pending = background(lambda: None if connections else fetch(connections, key))
     try:
         return pending.result(timeout=timeout)
     except FutureTimeout:
-        for connection in connections:
+        connections.append(None)
+        connection = connections[0]
+        if connection is not None:
+            connection.auto_open = False  # close() alone lets request() reconnect.
             connection.close()
         raise
 
@@ -110,10 +116,12 @@ def fetch(connections=None, key=None):
     # A dedicated TLS context verifies the hostname and certificate without
     # enabling SSLKEYLOGFILE. http.client has no proxy or redirect handler.
     connection = http.client.HTTPSConnection("api.z.ai", timeout=6, context=trust())
-    if connections is not None:
-        connections.append(connection)
     with ExitStack() as cleanup:
         cleanup.callback(connection.close)
+        if connections is not None:
+            connections.append(connection)
+            if connections[0] is None:  # Timed out while preparing TLS.
+                raise TimeoutError()
         connection.set_debuglevel(0)  # Inherited HTTP tracing would print the key.
         # The monitor endpoint takes the raw plan key, without a Bearer prefix.
         connection.request("GET", "/api/monitor/usage/quota/limit", headers={"Authorization": key})
@@ -127,7 +135,7 @@ def fetch(connections=None, key=None):
             raise QuotaError("The quota response is too large.")
         require(size is None or size >= 0)
         try:
-            raw = response.read(MAX_BYTES + 1)
+            raw = b"" if size == 0 else response.read(MAX_BYTES + 1)
         except (http.client.IncompleteRead, ConnectionResetError):
             raise QuotaError(CUT_SHORT)
         if size is not None and len(raw) != size:
@@ -148,16 +156,21 @@ def unique(pairs):
 
 @lru_cache(maxsize=32)
 def integer(text):
-    if len(text) > 64:
-        raise ValueError()
     return int(text)
 
 
-class Real:
-    __slots__ = ("text",)
+Real = namedtuple("Real", "text")
+cached_real = lru_cache(maxsize=32)(Real)
 
-    def __init__(self, text):
-        self.text = text
+
+def integer_token(text):
+    # An oversized reset still counts as a supplied time. Keep it out of the cache.
+    return integer(text) if len(text) <= MAX_NUMBER_CHARS else Real(text)
+
+
+def decimal_token(text):
+    # An unused decimal can span most of the response. Keep it out of the cache.
+    return cached_real(text) if len(text) <= MAX_NUMBER_CHARS else Real(text)
 
 
 def constant(_):
@@ -166,7 +179,7 @@ def constant(_):
 
 @lru_cache(maxsize=32)
 def number(text):
-    require(len(text) <= 64)
+    require(len(text) <= MAX_NUMBER_CHARS)
     value = Decimal(text)
     require(value.is_finite() and abs(value.as_tuple().exponent) <= 128)
     return value
@@ -174,8 +187,8 @@ def number(text):
 
 DECODER = json.JSONDecoder(
     object_pairs_hook=unique,
-    parse_int=integer,
-    parse_float=Real,
+    parse_int=integer_token,
+    parse_float=decimal_token,
     parse_constant=constant,
 )
 ENCODER = json.JSONEncoder(separators=(",", ":"))
@@ -186,10 +199,14 @@ def limits(raw):
         raise QuotaError("The quota response is too large.")
     require(len(raw) > 0)
     data = DECODER.decode(raw.decode("utf-8"))
-    require(isinstance(data, dict) and ("code" in data or "success" in data or "error" in data))
-    if "code" in data:
+    require(isinstance(data, dict))
+    try:
         code = data["code"]
-        require(type(code) is int)
+    except KeyError:
+        require("success" in data or "error" in data)
+    else:
+        if type(code) is not int:
+            raise QuotaError("The code field in the quota response must be an integer.")
         if code not in (0, 200):
             refuse(code)
     success = data.get("success", True)
@@ -233,8 +250,15 @@ def readings(rows, now, *, summary=False, mapped=False):
     windows = {}
     for row in rows:
         require(isinstance(row, dict))
-        kind = row["type"]
-        require(isinstance(kind, str))
+        try:
+            kind = row["type"]
+        except KeyError:
+            kind = None
+        if not isinstance(kind, str):
+            raise QuotaError(
+                "A quota entry type is missing or is not a string. "
+                "Check the plan in Z.ai before retrying."
+            )
         if kind not in ("TOKENS_LIMIT", "CREDIT_LIMIT"):
             continue  # MCP calls and unrelated allowances never fund model work.
         unit = row.get("unit")
@@ -253,11 +277,21 @@ def readings(rows, now, *, summary=False, mapped=False):
         if disabled is True:
             windows[period] = {"state": "disabled"}
             continue
-        require(disabled is False)
-        used = row["percentage"]
+        if disabled is not False:
+            raise QuotaError(
+                "Invalid disabled flag on a model quota. Check for true or false without quotes."
+            )
+        used = row.get("percentage")
         if type(used) is Real:
-            used = number(used.text)
-        require(type(used) in (int, Decimal) and 0 <= used <= 100)
+            try:
+                used = number(used.text)
+            except (ArithmeticError, ValueError):
+                used = None
+        if type(used) not in (int, Decimal) or not (0 <= used <= 100):
+            raise QuotaError(
+                "A model quota percentage is missing or invalid. "
+                "Check the plan in Z.ai before retrying."
+            )
         numerator, denominator = used.as_integer_ratio()
         remaining = (100 * denominator - numerator) * 100 // denominator
         milliseconds = row.get("nextResetTime")
@@ -289,20 +323,15 @@ class Parser(argparse.ArgumentParser):
         )
 
 
-def _parser():
-    parser = Parser(
-        description=__doc__,
-        allow_abbrev=False,
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    parser.add_argument("--fetch", action="store_true", help="read the Z.ai quota endpoint")
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--map", action="append", default=[], metavar="PERIOD=WINDOW")
-    mode.add_argument("--summary", action="store_true", help="show both periods and reset issues")
-    return parser
-
-
-PARSER = _parser()
+PARSER = Parser(
+    description=__doc__,
+    allow_abbrev=False,
+    formatter_class=argparse.RawDescriptionHelpFormatter,
+)
+PARSER.add_argument("--fetch", action="store_true", help="read the Z.ai quota endpoint")
+mode = PARSER.add_mutually_exclusive_group()
+mode.add_argument("--map", action="append", default=[], metavar="PERIOD=WINDOW")
+mode.add_argument("--summary", action="store_true", help="show both periods and reset issues")
 
 
 @lru_cache(maxsize=8)
@@ -357,7 +386,8 @@ def observe(argv):
                 else:
                     require(stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode) or stat.S_ISCHR(mode))
                     try:
-                        raw = background(lambda: stdin.buffer.read(MAX_BYTES + 1)).result(timeout=10)
+                        read = stdin.buffer.read
+                        raw = background(lambda: read(MAX_BYTES + 1)).result(timeout=10)
                     except FutureTimeout:
                         # An idle pipe must not hold the one-shot process open, as with --fetch.
                         problem = "No complete response arrived on stdin within 10 seconds."
@@ -394,11 +424,11 @@ def show(line, out, err):
         line += "\n"
         require(out.write(line) == len(line))
         out.flush()
-    except (OSError, ValueError):
+    except (OSError, TypeError, ValueError):
         try:
             if err is not None:  # print(file=None) would write to stdout.
                 print("Could not write the quota result to standard output.", file=err)
-        except (OSError, ValueError):
+        except (OSError, TypeError, ValueError):
             pass
         return False
     return True
@@ -415,6 +445,8 @@ def main(argv):
         reason = "Quota check timed out. Check connectivity to api.z.ai and try again."
     except socket.gaierror:
         reason = "Could not resolve api.z.ai. Check DNS settings and try again."
+    except http.client.RemoteDisconnected:
+        reason = "api.z.ai closed the connection before replying. Try again later."
     except (OSError, http.client.HTTPException):
         reason = "Could not read the quota response. Check your connection and TLS settings."
     except (UnicodeDecodeError, json.JSONDecodeError):

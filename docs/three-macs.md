@@ -183,14 +183,18 @@ spool queue work --all-in --live
   for again.
 - A [plan](advance.md) and what a [check of yours](discovery.md) found go on only with the
   same `pool.json`. A plan also needs its files in the same place.
+- A job whose check needs a file or a program that is only on the laptop waits for the laptop.
+  `spool queue status ID` on the other computer says what is missing there.
 - What the laptop did after the file was written is not in it.
 
-Back at the laptop, do the same the other way round: end the shift on the other computer,
-write a checkpoint there, and restore it on the laptop. Of each job it takes what changed on
-the other side, and what came to the laptop meanwhile stays. If both did the same job, the
-one that passed stays, and `changed_on_both` names it. Every call counts, wherever it was
-made, also in the [limits](usage.md#limits-of-your-own) of an account. You can go on like this, back and
-forth, and also bring a standby up to date again while the laptop still works.
+Back at the laptop, do the same the other way round: end the shift on the other computer, write
+a checkpoint there, and restore it on the laptop. Of each job it takes what changed on the
+other side, and what came to the laptop meanwhile stays. If both did the same job, the one that
+passed stays, and `changed_on_both` names it. The steps of a plan stay together, so all of them
+come from the side that the plan is taken from. Every call counts, wherever it was made, also
+in the [limits](usage.md#limits-of-your-own) of an account. If you pause the queue on one of
+them, or turn an agent off, that travels too, and so does the end of it. You can go on like
+this, back and forth, and also bring a standby up to date again while the laptop still works.
 
 Start only one of the two, or both do the same jobs.
 
@@ -222,12 +226,16 @@ spool service start queue work --all-in --live
   gets what was done last.
 - A computer that cannot reach the lease starts nothing new after 20 seconds, because the other
   one may work by then. That holds from the day on which both were there once.
-- Jobs, results and the code they work on go to the lease, in parts as they change. Keys and
-  sign-ins do not. Whoever has the token can read them.
+- One computer is the laptop and one is the standby. A third one that joins, or a new Mac with a
+  copy of your home folder, hears that its place is taken, and does nothing until the one that has
+  it is quiet for 25 seconds. Then it takes over what that one did.
+- Jobs, results and the code they work on go to the lease, in parts as they change, and a hash
+  that tells your computers apart. Keys and sign-ins do not. Whoever has the token can read them.
 - This is about commands that `spool service` keeps going. A shift that you start by hand asks
   nobody.
 
-`spool cloud standby --off` on both computers ends it.
+`spool cloud standby --off` on both computers ends it. While the standby has the queue it changes
+nothing and says so, because the laptop does not have the results yet.
 
 ## When a connection breaks
 

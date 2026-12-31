@@ -100,12 +100,8 @@ class Told(ValueError):
     pass
 
 
-def json_text(value):
-    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-
-
 def encode(value):
-    return json_text(value).encode("utf8")
+    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf8")
 
 
 def decode(raw):
@@ -449,7 +445,7 @@ class Server:
             try:
                 if not cancelled.is_set() and not self.disconnected:
                     view = self.native.call(name, fields, cancelled, checked)
-                    text = view if isinstance(view, str) else json_text(view)
+                    text = view if isinstance(view, str) else encode(view).decode("utf8")
                     value = dict(isError=False, content=[dict(type="text", text=text)])
                     if self.structured and text is not view:
                         value["structuredContent"] = view

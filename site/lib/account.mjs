@@ -46,7 +46,8 @@ export async function readEntitlement(store, userId, pricing) {
   return {
     planId,
     planName: plan?.name ?? null,
-    status: row?.status || (planId ? 'active' : 'inactive'),
+    // Somebody can be a customer and have bought nothing yet.
+    status: row?.plan && row.status || (planId ? 'active' : 'inactive'),
     seats: Number(row?.seats) || 0,
     stripeCustomerId: row?.stripe_customer_id ?? null,
     stripeSubscriptionId: row?.stripe_subscription_id ?? null,

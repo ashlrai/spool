@@ -1,5 +1,6 @@
 /** Account store: any Postgres, and Neon over HTTPS. Tests use memory. */
 import { readFileSync } from 'node:fs'
+import { sha256 } from './cloud.mjs'
 import { postgres } from './postgres.mjs'
 
 // Vercel gives a function only the files whose names it can read here. With a name that
@@ -90,7 +91,7 @@ function memory() {
     async consumeDevice(hash) {
       const row = codes.get(hash)
       if (!row || row.status !== 'approved') return null
-      row.status = 'consumed'
+      row.status = 'consumed'; row.expires_at = Math.floor(Date.now() / 1000) + 60
       return row
     },
     async hitLimit(bucket, windowStart) {
@@ -102,14 +103,20 @@ function memory() {
     async entitlement(userId) {
       const row = entitlements.get(userId)
       const pay = billing.get(userId) ?? {}
-      return row ? { ...row, ...pay } : (pay.stripe_customer_id ? { user_id: userId, plan: '', status: 'inactive', ...pay } : null)
+      return row ? { ...row, ...pay } : (pay.stripe_customer_id ? { user_id: userId, plan: '', status: 'none', ...pay } : null)
     },
     async saveEntitlement(row) {
-      const last = turns.get(row.stripe_subscription_id)
-      if (row.at !== undefined && row.at < last) return
-      if (row.at !== undefined) turns.set(row.stripe_subscription_id, row.at)
+      const last = turns.get(row.stripe_subscription_id) ?? { at: 0, ended: false }
+      if (!row.ended && (last.ended || row.at < last.at)) return
+      turns.set(row.stripe_subscription_id, { at: Math.max(row.at ?? 0, last.at), ended: Boolean(row.ended) })
       entitlements.set(row.user_id, { user_id: row.user_id, plan: row.plan, status: row.status, until_at: row.until_at ?? 0, interval: row.interval ?? '', seats: row.seats ?? 0 })
       billing.set(row.user_id, { stripe_customer_id: row.stripe_customer_id ?? null, stripe_subscription_id: row.stripe_subscription_id ?? null })
+    },
+    async keepCustomer(userId, customerId, gone = null) {
+      const row = billing.get(userId) ?? {}
+      const kept = row.stripe_customer_id && row.stripe_customer_id !== gone ? row.stripe_customer_id : customerId
+      billing.set(userId, { ...row, stripe_customer_id: kept })
+      return kept
     },
     async entitlementByCustomer(customerId) {
       const userId = [...billing.entries()].find(([, row]) => row.stripe_customer_id === customerId)?.[0]
@@ -166,7 +173,12 @@ function memory() {
       return true
     },
     async beat(userId, factoryId) { beats.set(userId + ':' + factoryId, Date.now()) },
-    async saveCheckpoint(row) { checkpoints.set(row.user_id + ':' + row.factory_id, row) },
+    async saveCheckpoint(row, base = null) {
+      const key = row.user_id + ':' + row.factory_id
+      if (base !== null && (!checkpoints.has(key) || sha256(checkpoints.get(key).body) !== base)) return false
+      checkpoints.set(key, row)
+      return true
+    },
     async checkpointOf(userId, factoryId) { return checkpoints.get(userId + ':' + factoryId) ?? null },
     async saveGrant(row) { grants.set(row.grant_id, row) },
     async dropGrant(userId, grantId) { return grants.get(grantId)?.user_id === userId && grants.delete(grantId) },
@@ -286,9 +298,10 @@ function tables(query) {
       )
       return rows.length === 1
     },
+    /** Whoever takes the code first gets it. It is over a minute later. */
     consumeDevice: hash => one(
-      `UPDATE login_codes SET status = 'consumed' WHERE device_hash = $1 AND status = 'approved' RETURNING *`,
-      [hash],
+      `UPDATE login_codes SET status = 'consumed', expires_at = $2 WHERE device_hash = $1 AND status = 'approved' RETURNING *`,
+      [hash, seconds(Date.now()) + 60],
     ),
     async hitLimit(bucket, windowStart) {
       const row = await one(
@@ -304,15 +317,15 @@ function tables(query) {
     async entitlement(userId) {
       const row = await one('SELECT * FROM entitlements WHERE user_id = $1', [userId])
       const pay = await one('SELECT * FROM billing_customers WHERE user_id = $1', [userId])
-      return row || pay ? { user_id: userId, plan: '', status: 'inactive', ...row, ...pay } : null
+      return row || pay ? { user_id: userId, plan: '', status: 'none', ...row, ...pay } : null
     },
-    /** Nothing changes if something later about the same subscription is saved already. `at` says
-     * when it happened. One statement, so of two that come at once the later one counts. */
+    /** Nothing changes if something later about the same subscription is saved already, or its end. `at` says
+     * when it happened, `ended` that this is the end. One statement, so of two that come at once the later one counts. */
     saveEntitlement: row => query(
       `WITH turn AS (
-         INSERT INTO subscription_events (subscription_id, created_at) VALUES ($1, $2)
-         ON CONFLICT (subscription_id) DO UPDATE SET created_at = GREATEST(subscription_events.created_at, EXCLUDED.created_at)
-           WHERE $3 OR subscription_events.created_at <= EXCLUDED.created_at
+         INSERT INTO subscription_events (subscription_id, created_at, ended) VALUES ($1, $2, $12)
+         ON CONFLICT (subscription_id) DO UPDATE SET created_at = GREATEST(subscription_events.created_at, EXCLUDED.created_at), ended = EXCLUDED.ended
+           WHERE EXCLUDED.ended OR NOT subscription_events.ended AND ($3 OR subscription_events.created_at <= EXCLUDED.created_at)
          RETURNING subscription_id
        ), bought AS (
          INSERT INTO entitlements (user_id, plan, status, until_at, interval, seats)
@@ -327,9 +340,19 @@ function tables(query) {
       [
         row.stripe_subscription_id ?? '', row.at ?? 0, row.at === undefined,
         row.user_id, row.plan, row.status, row.until_at ?? 0, row.interval ?? '',
-        row.stripe_customer_id ?? null, row.stripe_subscription_id ?? null, row.seats ?? 0,
+        row.stripe_customer_id ?? null, row.stripe_subscription_id ?? null, row.seats ?? 0, row.ended ?? false,
       ],
     ),
+    /** The customer of an account from now on. If it has one already, that one stays, unless it is the one that is gone. */
+    async keepCustomer(userId, customerId, gone = null) {
+      const row = await one(
+        `INSERT INTO billing_customers (user_id, stripe_customer_id) VALUES ($1, $2)
+         ON CONFLICT (user_id) DO UPDATE SET stripe_customer_id = COALESCE(NULLIF(billing_customers.stripe_customer_id, $3), EXCLUDED.stripe_customer_id)
+         RETURNING stripe_customer_id`,
+        [userId, customerId, gone],
+      )
+      return row.stripe_customer_id
+    },
     async entitlementByCustomer(customerId) {
       const pay = await one('SELECT * FROM billing_customers WHERE stripe_customer_id = $1', [customerId])
       return pay ? this.entitlement(pay.user_id) : null
@@ -434,11 +457,21 @@ function tables(query) {
        ON CONFLICT (user_id, factory_id) DO UPDATE SET beat_at = EXCLUDED.beat_at`,
       [userId, factoryId, Math.floor(Date.now() / 1000)],
     ),
-    saveCheckpoint: row => query(
-      `INSERT INTO checkpoints (user_id, factory_id, body) VALUES ($1, $2, $3)
-       ON CONFLICT (user_id, factory_id) DO UPDATE SET body = EXCLUDED.body`,
-      [row.user_id, row.factory_id, row.body],
-    ),
+    /** Whether it is kept. With a `base` it only follows the one that has this hash, in one statement, so of two
+     * that come at once the second is too late. */
+    async saveCheckpoint(row, base = null) {
+      const what = [row.user_id, row.factory_id, row.body]
+      const rows = await (base === null ? query(
+        `INSERT INTO checkpoints (user_id, factory_id, body) VALUES ($1, $2, $3)
+         ON CONFLICT (user_id, factory_id) DO UPDATE SET body = EXCLUDED.body RETURNING factory_id`,
+        what,
+      ) : query(
+        `UPDATE checkpoints SET body = $3 WHERE user_id = $1 AND factory_id = $2
+         AND encode(sha256(convert_to(body, 'UTF8')), 'hex') = $4 RETURNING factory_id`,
+        [...what, base],
+      ))
+      return rows.length === 1
+    },
     checkpointOf: (userId, factoryId) => one(
       'SELECT user_id, factory_id, body FROM checkpoints WHERE user_id = $1 AND factory_id = $2',
       [userId, factoryId],

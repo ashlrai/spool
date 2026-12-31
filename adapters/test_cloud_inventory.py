@@ -107,6 +107,22 @@ class InventoryTests(unittest.TestCase):
             self.assertFalse(row["local"])
         self.assertFalse(self.inspect("codex", "Options:\n      --remote <ADDR>")["cloud"])
 
+    def test_claude_remote_control_skips_merging_flags_and_commands(self):
+        copied = 0
+
+        class Names(set):
+            def __or__(self, other):
+                nonlocal copied
+                names = super().__or__(other)
+                copied += len(names)
+                return names
+
+        top = "Options:\n" + "".join(f"  --flag-{i}\n" for i in range(31))
+        with patch.object(cloud, "set", Names, create=True):
+            row = self.inspect("claude", top + "Commands:\n  remote-control  Connect")
+        self.assertEqual(row["evidence"], ["claude_remote_control"])
+        self.assertEqual(copied, 0)
+
     def test_claude_remote_control_does_not_assert_remote_compute(self):
         row = self.inspect("claude", "  -p, --print <input>\n  --remote-control [name]\n  --environment <id>")
         self.assertEqual(row["evidence"], ["claude_environment", "claude_print", "claude_remote_control"])
@@ -131,9 +147,58 @@ class InventoryTests(unittest.TestCase):
             self.assertIn("claude_agents_json", row["evidence"])
             self.assertEqual(self.calls.count(ACTIVE), 1)
 
+    def test_claude_looks_up_each_session_key_once(self):
+        lookups = []
+
+        class Seen(set):
+            def __contains__(self, key):
+                lookups.append(key)
+                return super().__contains__(key)
+
+            def add(self, key):
+                lookups.append(key)
+                super().add(key)
+
+        pids = list(range(1, 17))
+        rows = [{**AGENT, "pid": pid} for pid in pids]
+        with patch.object(cloud, "set", Seen, create=True):
+            self.assertEqual(cloud.active_count(json.dumps(rows)), len(rows))
+        self.assertEqual(lookups, pids)
+        with self.assertRaises(cloud.Invalid):
+            cloud.active_count(json.dumps(rows + [rows[0]]))
+
+    def test_claude_ignores_flags_before_agents_usage(self):
+        help_text = ("Unsupported options:\n  --setting-sources\n"
+                     "Usage: claude agents [options]\n  --json")
+        row = self.inspect("claude", "Commands:\n  agents [options]",
+                           {("agents", "--help"): help_text, ACTIVE: "[]"})
+        self.assertIn("claude_agents_json", row["evidence"])
+        self.assertNotIn(ACTIVE, self.calls)
+        self.assertIsNone(row["active_local"])
+
+    def test_claude_ignores_unsupported_agent_flags(self):
+        for heading in ("Unsupported options:", "  Removed Flags:"):
+            help_text = (f"Usage: claude agents [options]\n{heading}\n    --setting-sources <list>\n"
+                         "Options:\n  --json")
+            row = self.inspect("claude", "Commands:\n  agents [options]",
+                               {("agents", "--help"): help_text, ACTIVE: "[]"})
+            self.assertIn("claude_agents_json", row["evidence"])
+            self.assertNotIn(ACTIVE, self.calls)
+            self.assertIsNone(row["active_local"])
+
+    def test_claude_ignores_flags_from_the_next_usage_block(self):
+        help_text = ("Usage: claude agents [options]\n  --json\n\n"
+                     "Usage: claude [options]\n  --setting-sources <list>")
+        row = self.inspect("claude", "Commands:\n  agents [options]",
+                           {("agents", "--help"): help_text, ACTIVE: "[]"})
+        self.assertIn("claude_agents_json", row["evidence"])
+        self.assertNotIn(ACTIVE, self.calls)
+        self.assertIsNone(row["active_local"])
+
     def test_missing_count_protocol_or_profile_never_falls_back_to_history(self):
         top = "Commands:\n  agents [options]"
-        for flags in ("  --all", "  --json", "  --json-schema <spec>\n  --setting-sources <sources>"):
+        for flags in ("  --all", "  --json", "  --json-schema <spec>\n  --setting-sources <sources>",
+                      "  --json\n  -s,\n          --setting-sources is unavailable"):
             row=self.inspect("claude", top, {("agents","--help"):f"Usage: claude agents\n{flags}"})
             self.assertIsNone(row["active_local"])
             self.assertNotIn(ACTIVE,self.calls)
@@ -252,6 +317,8 @@ class InventoryTests(unittest.TestCase):
         for version, text in [(VERSION["grok"], top + "Commands:\n  cloud  Cloud"),
                               ("grok 2.0.0", top + "          cloud send is available elsewhere"),
                               ("grok 2.0.0", top + "Unsupported Commands:\n  cloud  Not available"),
+                              ("grok 2.0.0", "Commands:\n  sessions  List sessions\n  Unsupported Commands:\n"
+                                             "    cloud  Not available\nOptions:\n  -p, --single"),
                               ("grok 2.0.0", top + "Removed Subcommands:\n  cloud  No longer supported"),
                               ("grok 2.0.0", "Commands:\n  cloud-beta  Other\nOptions:\n  -p, --single")]:
             row = self.inspect("grok", text, version=version)
@@ -347,11 +414,30 @@ class InventoryTests(unittest.TestCase):
         with self.assertRaises(cloud.Invalid):
             cloud.run("never",["--help"],self.root,time.monotonic()+5,profile=self.root)
 
+    def test_run_skips_a_probe_if_a_symlink_replaces_its_home(self):
+        folder = self.root / "probe"
+        folder.mkdir()
+        cloud.environment(folder)
+        folder.rmdir()
+        folder.symlink_to(self.root / ".claude", target_is_directory=True)
+        with patch.object(subprocess, "Popen", side_effect=AssertionError("launched")):
+            with self.assertRaises(cloud.Invalid):
+                cloud.run("never", ["--help"], folder, time.monotonic() + 5)
+
     def test_run_skips_claude_if_the_profile_disappears(self):
         profile = self.root / ".claude"
         profile.rmdir()
         with patch.object(subprocess, "Popen", side_effect=AssertionError("launched")):
             with self.assertRaises(FileNotFoundError):
+                cloud.run("never", list(ACTIVE), self.root, time.monotonic() + 5, profile=profile)
+
+    def test_run_skips_claude_if_a_file_replaces_the_profile(self):
+        profile = self.root / ".claude"
+        profile.rmdir()
+        profile.touch()
+        with patch.object(cloud, "MAC", False), \
+                patch.object(subprocess, "Popen", side_effect=AssertionError("launched")):
+            with self.assertRaises(cloud.Invalid):
                 cloud.run("never", list(ACTIVE), self.root, time.monotonic() + 5, profile=profile)
 
     def test_run_rejects_profiles_that_resolve_to_network_paths(self):
@@ -614,9 +700,12 @@ class InventoryTests(unittest.TestCase):
     def test_unavailable_stdout_skips_cli_probes(self):
         background = Mock()
         runtime = {"READY": True, "WINDOWS": cloud.WINDOWS, "background": background}
-        for stdout in (None, Mock(closed=True)):
+        read_only = open(os.devnull, "r")
+        self.addCleanup(read_only.close)
+        for stdout, message in ((None, "open stdout"), (Mock(closed=True), "open stdout"),
+                                (read_only, "stdout is read-only.*Redirect stdout.*run it again")):
             with patch.object(sys, "argv", [cloud.__file__]), patch.object(sys, "stdout", stdout):
-                with self.assertRaisesRegex(SystemExit, "open stdout"):
+                with self.assertRaisesRegex(SystemExit, message):
                     runpy.run_path(cloud.__file__, init_globals=runtime, run_name="__main__")
         background.assert_not_called()
 
@@ -658,14 +747,16 @@ class InventoryTests(unittest.TestCase):
 
     def test_closed_stdout_descriptor_reports_the_interrupted_write(self):
         stdout = Mock()
-        stdout.flush.side_effect = OSError(errno.EBADF, "Bad file descriptor")
         stdout.fileno.return_value = 1
-        with patch.object(sys, "stdout", stdout), \
-                patch.object(os, "open", return_value=3), patch.object(os, "dup2") as redirect, \
-                patch.object(os, "close"):
-            with self.assertRaisesRegex(SystemExit, "open stdout"):
-                cloud.write_report({})
-        redirect.assert_called_once_with(3, 1)
+        for error in (OSError(errno.EBADF, "Bad file descriptor"),
+                      ConnectionResetError(), ConnectionAbortedError()):
+            stdout.flush.side_effect = error
+            with self.subTest(error=error), patch.object(sys, "stdout", stdout), \
+                    patch.object(os, "open", return_value=3), patch.object(os, "dup2") as redirect, \
+                    patch.object(os, "close"):
+                with self.assertRaisesRegex(SystemExit, "open stdout"):
+                    cloud.write_report({})
+                redirect.assert_called_once_with(3, 1)
 
     def test_devnull_opened_as_stdout_is_not_closed_again(self):
         stdout = Mock()
@@ -678,6 +769,17 @@ class InventoryTests(unittest.TestCase):
                 cloud.write_report({})
         close.assert_not_called()
 
+    def test_blocked_stdout_says_how_to_retry_the_report(self):
+        stdout = Mock()
+        stdout.flush.side_effect = BlockingIOError(errno.EAGAIN, "Resource temporarily unavailable")
+        stdout.fileno.return_value = 1
+        with patch.object(sys, "stdout", stdout), \
+                patch.object(os, "open", return_value=3), patch.object(os, "dup2") as redirect, \
+                patch.object(os, "close"):
+            with self.assertRaisesRegex(SystemExit, "stdout would block.*redirect stdout.*run it again"):
+                cloud.write_report({})
+        redirect.assert_called_once_with(3, 1)
+
     def test_full_disk_says_how_to_retry_the_report(self):
         stdout = Mock()
         stdout.flush.side_effect = OSError(errno.ENOSPC, "No space left on device")
@@ -686,6 +788,18 @@ class InventoryTests(unittest.TestCase):
                 patch.object(os, "open", return_value=3), patch.object(os, "dup2") as redirect, \
                 patch.object(os, "close"):
             with self.assertRaisesRegex(SystemExit, "disk is full.*Free space.*run it again"):
+                cloud.write_report({})
+        redirect.assert_called_once_with(3, 1)
+
+    @unittest.skipUnless(hasattr(errno, "EDQUOT"), "EDQUOT is unavailable")
+    def test_disk_quota_says_how_to_retry_the_report(self):
+        stdout = Mock()
+        stdout.flush.side_effect = OSError(errno.EDQUOT, "Disk quota exceeded")
+        stdout.fileno.return_value = 1
+        with patch.object(sys, "stdout", stdout), \
+                patch.object(os, "open", return_value=3), patch.object(os, "dup2") as redirect, \
+                patch.object(os, "close"):
+            with self.assertRaisesRegex(SystemExit, "disk quota.*Free space.*redirect stdout.*run it again"):
                 cloud.write_report({})
         redirect.assert_called_once_with(3, 1)
 
@@ -1045,6 +1159,20 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(reads, [folder])
         self.assertEqual(stats, [])
 
+    def test_large_path_reads_each_folder_once_for_repeated_misses(self):
+        entries = tuple(self.root / str(index) for index in range(128))
+        reads = []
+
+        def listdir(path):
+            reads.append(Path(path))
+            return []
+
+        with patch.object(cloud, "SEARCH", entries), patch.object(cloud, "WINDOWS", False):
+            with patch.object(os, "listdir", listdir):
+                for index in range(16):
+                    self.assertIsNone(cloud.executable(f"missing{index}"))
+        self.assertEqual(reads, list(entries))
+
     def test_nonexistent_path_folder_skips_per_name_file_checks(self):
         missing = self.root / "missing"
         reads = []
@@ -1160,6 +1288,13 @@ class InventoryTests(unittest.TestCase):
         top = "Commands:\n  exec   Run non-interactively"
         row = self.inspect("codex", top, {("exec", "--help"): RuntimeError("PRIVATE_threads")})
         self.assertEqual(row, {**cloud.empty("ok"), "cli_version": "0.179.0"})
+
+    def test_search_path_keeps_each_repeated_entry_once(self):
+        entries = (self.root / "bin", self.root)
+        with patch.dict(os.environ, PATH=os.pathsep.join(map(str, entries * 16))):
+            loaded = runpy.run_path(cloud.__file__)
+        self.assertEqual(len(loaded["SEARCH"]), 2)
+        self.assertEqual(loaded["SEARCH"], entries)
 
     def test_search_path_ignores_double_slash_entries(self):
         with patch.dict(os.environ, PATH=os.pathsep.join(["//evil/share", str(self.root)])):

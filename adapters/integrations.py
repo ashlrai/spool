@@ -98,8 +98,28 @@ PYTHON = {
     "openai_agents": "openai-agents",
     "xai_sdk": "xai",
 }
+
+
+def python_spellings(name):
+    parts = name.split("_")
+    variants = [parts[0]]
+    for part in parts[1:]:
+        variants = [
+            variant + separator + part
+            for variant in variants
+            for separator in ("-", "_")
+        ]
+    return tuple(variants)
+
+
 # SDK names may use hyphens or underscores after the first component.
-PYTHON_PREFIXES = tuple({name.partition("_")[0] for name in PYTHON})
+PYTHON_PREFIXES = tuple(
+    spelling + "-" + digit
+    for name in PYTHON
+    for spelling in python_spellings(name)
+    for digit in "0123456789"
+)
+
 NODE = {
     "@anthropic-ai/sdk": "anthropic",
     "@anthropic-ai/claude-agent-sdk": "claude-agent",
@@ -262,9 +282,9 @@ def sdks(labels):
 def real_directory(path):
     try:
         info = os.stat(path, follow_symlinks=False)
-        # Windows junctions still have directory mode.
+        # Windows reparse points can still have directory mode.
         tag = getattr(info, "st_reparse_tag", 0)
-        if tag and tag == stat.IO_REPARSE_TAG_MOUNT_POINT:
+        if tag:
             return False
         return stat.S_ISDIR(info.st_mode)
     except (FileNotFoundError, NotADirectoryError):
@@ -300,8 +320,10 @@ def python_sdks():
             return
         with entries:
             for entry in entries:
+                if entry.name[-10:].lower() != ".dist-info":
+                    continue
                 lower = entry.name.lower()
-                if not lower.endswith(".dist-info") or not lower.startswith(PYTHON_PREFIXES):
+                if not lower.startswith(PYTHON_PREFIXES):
                     continue
                 version = re.search(r"-[0-9]", lower)
                 if not version:
@@ -354,15 +376,14 @@ def node_sdks(path=None):
     if not binary:
         return source("missing")
     # Never run npm, evaluate package.json or crawl a project tree.
-    roots = {Path(binary).parent}
-    if not WINDOWS:
-        roots.add(Path(os.path.realpath(binary)).parent)
-    else:
+    if WINDOWS:
+        roots = {Path(binary).parent}
         appdata = Path(os.environ.get("APPDATA", ""))
         if appdata.is_absolute() and real_directory(appdata):
             roots.add(appdata / "npm")
-    prefix = "node_modules" if WINDOWS else "lib/node_modules"
-    dirs = {(root if WINDOWS else root.parent) / prefix for root in roots}
+    else:
+        roots = {Path(node).parent.parent / "lib" for node in (binary, os.path.realpath(binary))}
+    dirs = (root / "node_modules" for root in roots)
     scope_directory = cache(real_directory)
 
     return sdks(
@@ -552,7 +573,7 @@ def scan(cli, binary, keys, deadline, path=None):
                     # --json from a broken one. Each start of the CLI is the slow step.
                     help_text = run_cli([*cmd, "--help"], cwd, env, deadline)
                     if not re.search(
-                        rb"(?m)^[ \t]+(?:-[a-zA-Z],[ \t]*)?--json(?:[ \t,]|\r?$)", help_text
+                        rb"(?m)^[ \t]+(?:-[a-zA-Z][, \t]+)?--json(?:[ \t,]|\r?$)", help_text
                     ):
                         raise Unsupported()
                     raise
@@ -605,6 +626,17 @@ def main(args):
             file=sys.stderr,
         )
         return 2
+
+    def write_error():
+        print(
+            "Could not write the integration inventory. "
+            "Redirect stdout to a writable file and retry.",
+            file=sys.stderr,
+        )
+        return 1
+
+    if sys.stdout is None:
+        return write_error()
     try:
         result = json.dumps(inventory(bool(args)), separators=(",", ":"), sort_keys=True)
     except Exception:
@@ -620,12 +652,7 @@ def main(args):
         print(result, flush=True)
         return 0
     except Exception:
-        print(
-            "Could not write the integration inventory. "
-            "Redirect stdout to a writable file and retry.",
-            file=sys.stderr,
-        )
-        return 1
+        return write_error()
 
 
 if __name__ == "__main__":

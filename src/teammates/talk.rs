@@ -2,6 +2,7 @@
 //! address into the pool, says that it is Spool, and never sends the same twice.
 use super::{DAY, Seen, Teammate};
 use crate::{
+    accounts::Whose,
     agents, hands,
     queue::{
         self,
@@ -195,6 +196,21 @@ fn told(line: &&Line) -> bool {
     line.issue.is_some() && line.sent != Some(false)
 }
 
+/// What stands in a talk once a person let one go on.
+const GOES_ON: &str = "It gets work again.";
+
+fn closing(issue: u64) -> String {
+    format!("Issue #{issue} is closed.")
+}
+
+/// Written down for whoever reads the talk, and never meant to go out. Without this it
+/// looks like a message of which nobody knows whether it went out.
+fn note(line: &Line) -> bool {
+    let own = |n| line.text == closing(n);
+    line.step == Step::Back
+        || line.sent.is_none() && (line.text == GOES_ON || line.issue.is_some_and(own))
+}
+
 /// The issues it has from Spool, the newest last. Each stays until it is closed or somebody
 /// else may have it. The next one that Spool hands over by itself comes after those.
 fn held(lines: &[Line]) -> Vec<u64> {
@@ -234,9 +250,13 @@ fn theirs(pool: &Pool, all: &Talks, of: &Teammate) -> BTreeSet<u64> {
     here.flat_map(|(_, lines)| held(lines)).collect()
 }
 
-fn is_open(state: &Path, project: &str, issue: u64) -> bool {
+fn is_open(project: &str, issue: u64) -> bool {
     let path = format!("repos/{project}/issues/{issue}");
-    let out = Hub::call(state, &["gh", "api", &path, "--jq", ".state"], &[]);
+    let out = Hub::call(
+        Whose::Project(project),
+        &["gh", "api", &path, "--jq", ".state"],
+        &[],
+    );
     // Without an answer nobody is thanked. One that is gone ends in no sign at all.
     !out.is_ok_and(|out| out.success && out.stdout.trim_ascii() == b"closed")
 }
@@ -275,13 +295,13 @@ fn current(
     let newest = held.last().copied();
     let mut closed = Vec::new();
     while let Some(issue) = held.pop() {
-        if is_open(state, project, issue) {
+        if is_open(project, issue) {
             if !closed.is_empty() {
                 // It goes on with one that it had before, so this is no message.
                 lines.extend(
-                    closed.into_iter().map(|n| {
-                        Line::new(format!("Issue #{n} is closed."), project, n, Step::Done)
-                    }),
+                    closed
+                        .into_iter()
+                        .map(|n| Line::new(closing(n), project, n, Step::Done)),
                 );
                 save(&state.join("talks.json"), all)?;
             }
@@ -471,7 +491,15 @@ fn send_on(
 }
 
 fn send_web(state: &Path, text: &str) -> Result<Result<(), String>> {
-    Ok(web(state, "talk", text).map(|_| ()))
+    let said = match web(state, "talk", text) {
+        Ok(said) => said,
+        Err(why) => return Ok(Err(why)),
+    };
+    ensure!(
+        said.sent,
+        "Spool pressed Send on the page of Claude Duet and could not see what came of it"
+    );
+    Ok(Ok(()))
 }
 
 fn web(state: &Path, action: &str, text: &str) -> Result<Web, String> {
@@ -499,11 +527,14 @@ fn web(state: &Path, action: &str, text: &str) -> Result<Web, String> {
     }
     Ok(Web {
         text: said["text"].as_str().unwrap_or("").into(),
+        sent: said["sent"] == true,
     })
 }
 
 struct Web {
     text: String,
+    /// Whether the page let the message go. If not, nobody knows.
+    sent: bool,
 }
 
 /// Talk through the desktop app of a worker that may use it.
@@ -608,7 +639,7 @@ fn post_with(
     let path = state.join("talks.json");
     save(&path, all)?;
     let went = send(&text)
-        .context("Nobody knows whether it went out. Look in Messages before you write again")?;
+        .context("Nobody knows whether it went out. Look there before you write again")?;
     let last = all.get_mut(name).and_then(|lines| lines.last_mut());
     let last = last.context("line")?;
     (last.sent, last.why) = (Some(went.is_ok()), went.clone().err());
@@ -683,7 +714,7 @@ fn overlaps(files: &BTreeSet<String>, busy: &BTreeSet<String>) -> bool {
 
 /// Files of every open pull request of this project, whoever opened it. None if GitHub
 /// gives no answer.
-fn pull_files(state: &Path, project: &str) -> Option<BTreeSet<String>> {
+fn pull_files(project: &str) -> Option<BTreeSet<String>> {
     let list = ["gh", "pr", "list", "--repo", project, "--state", "open"];
     let what = [
         "--limit",
@@ -693,7 +724,7 @@ fn pull_files(state: &Path, project: &str) -> Option<BTreeSet<String>> {
         "--jq",
         ".[].files[].path",
     ];
-    let out = Hub::call(state, &[&list[..], &what].concat(), &[]).ok()?;
+    let out = Hub::call(Whose::Project(project), &[&list[..], &what].concat(), &[]).ok()?;
     let files = String::from_utf8_lossy(&out.stdout).into_owned();
     let files = files.lines().filter(|name| source_path(name));
     out.success.then(|| files.map(str::to_owned).collect())
@@ -1029,7 +1060,7 @@ pub fn hand(pool: &Pool, state: &Path, name: &String, issue: u64, out: bool) -> 
     );
     let has = held(lines);
     let line = Line {
-        beside: has.iter().any(|n| is_open(state, project, *n)),
+        beside: has.iter().any(|n| is_open(project, *n)),
         ..Line::new(text, project, issue, Step::Hand)
     };
     let told = json!({"to":name,"text":line.text,"sent":true});
@@ -1314,7 +1345,7 @@ pub fn resume(pool: &Pool, state: &Path, names: &[String]) -> Result<Value> {
                 by: "you".into(),
                 issue: None,
                 project: None,
-                ..Line::new("It gets work again.".into(), "", 0, Step::Done)
+                ..Line::new(GOES_ON.into(), "", 0, Step::Done)
             });
             save(&state.join("talks.json"), &all)?;
         }
@@ -1378,7 +1409,7 @@ fn keep(
         .rev()
         .find(|l| l.by == name)
         .map_or(0, |l| l.at);
-    let ready = ready_issues(state, project, label)?;
+    let ready = ready_issues(project, label)?;
     let mut line = None;
     match own.and_then(|n| Some((n, about(lines, n)?))) {
         Some((issue, (last, asked))) => {
@@ -1455,7 +1486,7 @@ fn keep(
         let mut busy = queue::busy_files(state);
         if !ready.is_empty() {
             // Without an answer nobody gets what somebody else may be changing.
-            busy.extend(pull_files(state, project)?);
+            busy.extend(pull_files(project)?);
         }
         busy.extend(leased(pool, state, project, name));
         let had = |n: &u64| {
@@ -1530,7 +1561,7 @@ fn supply(
     let lines = all.get(name).map(Vec::as_slice).unwrap_or_default();
     let last = lines.last();
     let sign = seen.last.as_ref().map_or(0, |sign| sign.at);
-    let ready = ready(state, project, label)?;
+    let ready = ready(project, label)?;
     let mut line = None;
     match own.and_then(|n| Some((n, about(lines, n)?))) {
         Some((issue, (last, asked))) => {
@@ -1607,7 +1638,15 @@ pub fn said(pool: &Pool, state: &Path, name: &String) -> Result<Value> {
         pool.teammates.contains_key(name),
         "the pool has no teammate {name}"
     );
+    let said = |line: &Line| {
+        let mut row = serde_json::to_value(line)?;
+        if note(line) {
+            row["note"] = json!(true);
+        }
+        Ok(row)
+    };
     let lines = talks(state)?.remove(name).unwrap_or_default();
+    let lines: Vec<_> = lines.iter().map(said).collect::<Result<_>>()?;
     Ok(json!({"with":name,"lines":lines}))
 }
 

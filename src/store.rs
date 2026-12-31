@@ -400,7 +400,7 @@ pub struct Ledger {
     /// Tools and keys that nobody can work with until somebody signs in again.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub signed_out: crate::sign_ins::AllEnded,
-    /// When a slow source was read last, and why that failed.
+    /// When a slow source was read last, and why that failed. Of the others only that.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub asked: Map<(u64, Option<String>)>,
     /// Which version of a tool did a made-up job last, and who did not understand it.
@@ -619,40 +619,31 @@ fn left(state: &Path, ledger: &mut Ledger) {
         let Some(call) = rec.open_end() else {
             continue;
         };
-        let ids: Vec<&str> = workers(&rec.events[call]).collect();
-        if ids.is_empty() {
-            continue;
-        }
         let steps = |id: &str| crate::trace::path(&dir, call, id);
         // A `.group` file is the agent on this computer. Elsewhere the agent is
-        // not that group, and a missing `.group` is how a remote call is known.
-        if ids
-            .iter()
-            .any(|id| steps(id).with_extension("group").exists())
+        // not that group, and a missing `.group` is how a remote worker is known.
+        let (here, there): (Vec<_>, Vec<_>) = workers(&rec.events[call])
+            .map(steps)
+            .partition(|steps| steps.with_extension("group").exists());
+        // With all of them here, their groups say it all. One that somebody waited for in
+        // vain keeps its time.
+        let vain = || rec.events[call..].iter().any(|e| e["event"] == "unknown");
+        let stopped = |steps: &PathBuf| crate::transport::ended(&steps.with_extension("group"));
+        if there.is_empty()
+            || !here.is_empty() && (vain() || !here.iter().all(stopped))
+            || !there.iter().all(|steps| crate::trace::ends(steps))
         {
             continue;
         }
-        if !ids.iter().all(|id| crate::trace::ends(&steps(id))) {
+        // While one may still be open, the worker behind it goes on.
+        let open = |steps: &&PathBuf| !crate::transport::end(&steps.with_extension("link"));
+        if there.iter().filter(open).count() > 0 {
             continue;
-        }
-        for id in &ids {
-            crate::transport::end(&steps(id).with_extension("link"));
         }
         if let Some(pending) = ledger.pending.get_mut(&run) {
             pending.until = pending.until.map(|until| until.min(now() + LAST_WORDS));
         }
     }
-}
-
-/// A time for a person. No countdown, because a job that waits keeps this text.
-fn clock(until: u64, at: u64) -> String {
-    let (days, minutes) = ((until - at) / 86_400, until / 60 % 1_440);
-    let day = if days > 0 {
-        format!(" in {days}d")
-    } else {
-        String::new()
-    };
-    format!("{:02}:{:02} UTC{day}", minutes / 60, minutes % 60)
 }
 
 impl Ledger {
@@ -986,7 +977,7 @@ impl Ledger {
             "nobody is signed in for {key}"
         );
         if let Some(rest) = crate::rests::until(self, key, at) {
-            let until = clock(rest.until, at);
+            let until = crate::leftover::named(rest.until, at);
             anyhow::bail!("{key} rests until {until}, {}", rest.why());
         }
         ensure!(
@@ -999,7 +990,8 @@ impl Ledger {
             r.group
         );
         if let Some(until) = self.paused_until(&r.group, at) {
-            anyhow::bail!("group {} paused until {}", r.group, clock(until, at));
+            let until = crate::leftover::named(until, at);
+            anyhow::bail!("group {} paused until {until}", r.group);
         }
         ensure!(
             !self.given.contains(&r.group),
@@ -1100,7 +1092,7 @@ impl Staging {
     }
 }
 
-const LEDGER: &str = "capacity.json";
+pub(crate) const LEDGER: &str = "capacity.json";
 
 /// Put into `new` what stands in `all` and not in `known`, which is as much of it as
 /// this version understands. True if that is more than an empty field.
@@ -1351,7 +1343,10 @@ impl Record {
             let detail = &e["detail"];
             match e["event"].as_str() {
                 Some("dispatch") => call = Some(&detail["worker_units"]),
-                Some("quota_paused") => {
+                Some(event)
+                    if event == "quota_paused"
+                        || event == "worker_stopped" && detail["stage"] == "signed_out" =>
+                {
                     let each = call.zip(detail["worker"].as_str());
                     units += each.and_then(|(each, id)| each[id].as_u64()).unwrap_or(0);
                 }
@@ -2119,7 +2114,8 @@ mod tests {
         let mut l: Ledger = serde_json::from_slice(&serde_json::to_vec(&l)?)?;
         assert_eq!(l.paused_until("account", 899), Some(900));
         // People read this, also with a job that waits.
-        for (until, said) in [(900, "00:15 UTC"), (900 + 2 * 86_400, "00:15 UTC in 2d")] {
+        for until in [900, 900 + 2 * 86_400] {
+            let said = crate::leftover::named(until, 899);
             let mut l = l.clone();
             l.cooldowns.insert("account".into(), until);
             let refused = l.stage_at(&p, &["alias".into()], 899).unwrap_err();
@@ -2241,7 +2237,10 @@ mod tests {
         let refused = l.stage_at(&p, &["primary".into()], 102).unwrap_err();
         assert_eq!(
             refused.to_string(),
-            "primary rests until 00:11 UTC, its model has reached a limit of its own"
+            format!(
+                "primary rests until {}, its model has reached a limit of its own",
+                crate::leftover::named(700, 102)
+            )
         );
         l.stage_at(&p, &["alias".into()], 103)?;
         l.usage.observe(&p, "meter", 10_000, 900, 690, 690)?;

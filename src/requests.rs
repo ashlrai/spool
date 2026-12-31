@@ -143,8 +143,14 @@ pub fn run(options: &Options, state: &Path) -> Result<Value> {
             return out;
         }
         // The other side or the network can be gone for a while.
-        if let Err(error) = out {
-            eprintln!("{error:#}");
+        match out {
+            Err(error) => eprintln!("{error:#}"),
+            // Whoever wrote that hears nothing, so this says it at least here.
+            Ok(report) => {
+                for missed in missed(&report) {
+                    eprintln!("{missed}");
+                }
+            }
         }
         while !over() && began.elapsed() < PAUSE {
             thread::sleep(Duration::from_millis(200));
@@ -311,6 +317,23 @@ impl Ask {
     }
 }
 
+/// Messages that asked for something and cannot become a job.
+fn missed(report: &Value) -> Vec<String> {
+    let rows = |key: &str| report[key].as_array().into_iter().flatten();
+    let mut lines: Vec<_> = rows("unknown_templates")
+        .filter_map(|row| row["template"].as_str())
+        .map(|name| format!("A message asks for “{name}”, and no mission of yours has that name."))
+        .collect();
+    lines.extend(rows("refused").map(|row| {
+        let why = match row["why"].as_str() {
+            Some("no_request") => "names a mission and says nothing more",
+            _ => "is too long for the goal of a mission",
+        };
+        format!("A message {why}.")
+    }));
+    lines
+}
+
 /// What a look came to, in words.
 fn summary(report: &Value) -> String {
     if report["primed"] == true {
@@ -352,6 +375,7 @@ fn summary(report: &Value) -> String {
              the next look asks you anew if the issue is still open."
         ));
     }
+    says.extend(missed(report));
     if says.is_empty() {
         // Where nothing was found, what was there instead shows a wrong name.
         let note = report["note"].as_str();
@@ -381,6 +405,13 @@ pub(crate) struct Draft {
 }
 
 pub(crate) fn waiting(state: &Path) -> Vec<Draft> {
+    let mut all = drafts(state);
+    all.retain(|draft| !state.join("queue/jobs").join(&draft.id).exists());
+    all
+}
+
+/// All that somebody asked for, also what is a job already.
+pub(crate) fn drafts(state: &Path) -> Vec<Draft> {
     let folder = state.join(FOLDER);
     let files = fs::read_dir(folder.join("from")).into_iter().flatten();
     let draft = |file: fs::DirEntry| {
@@ -388,8 +419,8 @@ pub(crate) fn waiting(state: &Path) -> Vec<Draft> {
         let id = name.strip_suffix(".json")?.to_lowercase();
         let at = file.metadata().and_then(|meta| meta.modified()).ok();
         let mission = folder.join(&name);
-        let open = mission.is_file() && !state.join("queue/jobs").join(&id).exists();
-        open.then_some(Draft {
+        let there = mission.is_file();
+        there.then_some(Draft {
             id,
             mission,
             at: at.and_then(|at| Some(at.duration_since(UNIX_EPOCH).ok()?.as_secs())),
@@ -399,4 +430,35 @@ pub(crate) fn waiting(state: &Path) -> Vec<Draft> {
     let mut all: Vec<_> = files.flatten().filter_map(draft).collect();
     all.sort_by(|a, b| (a.at, &a.id).cmp(&(b.at, &b.id)));
     all
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_spool_answers_itself_is_no_request() {
+        for (name, words) in [
+            ("OWN", contribute::AUTOMATIC),
+            ("TAKING", queue::improve::TAKING),
+        ] {
+            assert!(
+                GITHUB.contains(&format!("{name} = \"{words}\"\n")),
+                "{words}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_message_that_can_become_no_job_is_named() {
+        let report = json!({"drafts":[], "unknown_templates":[{"template":"fxi"}],
+            "refused":[{"why":"no_request"},{"why":"too_long"}]});
+        assert_eq!(
+            missed(&report).join(" "),
+            "A message asks for “fxi”, and no mission of yours has that name. \
+             A message names a mission and says nothing more. \
+             A message is too long for the goal of a mission."
+        );
+        assert!(missed(&json!({"drafts":[], "refused":[]})).is_empty());
+    }
 }

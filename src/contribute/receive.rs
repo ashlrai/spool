@@ -347,7 +347,7 @@ impl<'a> Desk<'a> {
             sent.owed.clear();
             return;
         }
-        let body = format!("{text}\n\nThis is an automatic answer from Spool.");
+        let body = format!("{text}\n\n{}", super::AUTOMATIC);
         let args = [
             "pr",
             "comment",
@@ -420,16 +420,19 @@ impl<'a> Desk<'a> {
         }
         // Many small ones can be one large one.
         let before: Vec<Sent> = earlier(sent, book).cloned().collect();
-        let lines = sent.lines
-            + before
-                .iter()
-                .filter(|b| b.by == sent.by)
-                .map(|b| b.lines)
-                .sum::<usize>();
+        let own = || before.iter().filter(|b| b.by == sent.by);
+        let lines = sent.lines + own().map(|b| b.lines).sum::<usize>();
+        let files: BTreeSet<_> = own().chain([&*sent]).flat_map(|b| &b.files).collect();
         if lines > rule::LINES && sent.lines <= rule::LINES {
             why.push(format!(
                 "With what this person landed in the last {} days it is {lines} lines.",
                 TOGETHER / DAY
+            ));
+        } else if files.len() > rule::FILES && sent.files.len() <= rule::FILES {
+            why.push(format!(
+                "With what this person landed in the last {} days it is {} files.",
+                TOGETHER / DAY,
+                files.len()
             ));
         }
         let diff = [

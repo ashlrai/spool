@@ -49,10 +49,7 @@ fn repository(root: &Path, name: &str) -> String {
     git(&folder, &["rev-parse", "HEAD"])
 }
 
-#[test]
-fn queue_add_plans_a_change_over_several_repositories_and_merges_nothing() {
-    let room = tempfile::tempdir().unwrap();
-    let root = room.path();
+fn pool(root: &Path) {
     fs::write(
         root.join("pool.json"),
         json!({"version":1,"default":"solo",
@@ -63,6 +60,13 @@ fn queue_add_plans_a_change_over_several_repositories_and_merges_nothing() {
         .to_string(),
     )
     .unwrap();
+}
+
+#[test]
+fn queue_add_plans_a_change_over_several_repositories_and_merges_nothing() {
+    let room = tempfile::tempdir().unwrap();
+    let root = room.path();
+    pool(root);
     let lib = repository(root, "lib");
     let app = repository(root, "app");
     let mission = json!({
@@ -123,4 +127,65 @@ fn queue_add_plans_a_change_over_several_repositories_and_merges_nothing() {
     let text = refused["error"].as_str().unwrap_or("");
     assert!(text.contains("has no commit"), "{refused}");
     assert_eq!(git(&root.join("lib"), &["rev-parse", "HEAD"]), lib);
+}
+
+#[test]
+fn results_count_only_for_missions_that_are_there_and_for_the_recorded_commit() {
+    let room = tempfile::tempdir().unwrap();
+    let root = &room.path().canonicalize().unwrap();
+    pool(root);
+    let base = repository(root, "lib");
+    let short = &base[..8];
+    let mission = json!({
+        "goal": "add one",
+        "files": ["code.py"],
+        "writable": ["code.py"],
+        "verify": ["python3", "code.py"],
+        "verify_files": [root.join("lib/code.py")]
+    });
+    let change = |field: &str, mission: &Value| {
+        let mut repo = json!({"name":"lib","path":"lib","base":short,"after":[]});
+        repo[field] = json!([mission]);
+        let change = json!({"version":1,"repositories":[repo]});
+        fs::write(root.join("change.json"), change.to_string()).unwrap();
+    };
+    let results = |text: &str| fs::write(root.join("results.json"), text).unwrap();
+    let judged = ["add", "--group", "change.json", "--results", "results.json"];
+    let refused = |says: &str| {
+        let said = invoke(root, &judged, 2);
+        let said = said["error"].as_str().unwrap();
+        assert!(said.contains(says), "{said}");
+    };
+
+    change("missions", &mission);
+    refused("the results cannot be read");
+    results("{\"lib/1\": ");
+    refused("the results cannot be read");
+    results("{}");
+    refused("lib/1 has no result");
+    results(&json!({"lib/1": {"state": "verified", "base": short}}).to_string());
+    assert_eq!(invoke(root, &judged, 0)["state"], "verified");
+    results(&json!({"lib/1": {"state": "verified", "base": "0".repeat(8)}}).to_string());
+    refused("lib/1 was verified on another base");
+
+    // A misspelled word leaves nothing to verify, which is not the same as verified.
+    change("mission", &mission);
+    results("{}");
+    refused("lib has the unknown field mission");
+
+    // Every field that a mission can have is known here too.
+    let mut full = mission.clone();
+    let schema = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .args(["schema", "mission"])
+        .output()
+        .unwrap();
+    let schema: Value = serde_json::from_slice(&schema.stdout).unwrap();
+    for field in schema["properties"].as_object().unwrap().keys() {
+        let full = full.as_object_mut().unwrap();
+        full.entry(field).or_insert(Value::Null);
+    }
+    assert!(full.as_object().unwrap().contains_key("verify_hints"));
+    change("missions", &full);
+    let planned = invoke(root, &["add", "--group", "change.json"], 0);
+    assert_eq!(planned["state"], "planned");
 }

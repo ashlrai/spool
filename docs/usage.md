@@ -97,10 +97,10 @@ about all plans together, and each limit has its own sentence below the table.
 
 In JSON, `leftover` has the first line, and each window its `summary`, its `forecast` and
 its `past` periods. Shares are in hundredths of a percent, so 2000 is 20 percent.
-`past` begins with the latest. For the longest limit of a plan it goes four weeks back, and
-a period that nobody read has `null` for what was left, which is not nothing. A reading
-counts if it came in the last twentieth, which is eight hours of a week, or if less than 5
-percent was left.
+`past` begins with the latest. For the longest limit of a plan it goes four weeks back,
+and a period that nobody read has `null` for what was left, which is not nothing. For a
+shorter one such a period is left out. A reading counts if it came in the last
+twentieth, which is eight hours of a week, or if less than 5 percent was left.
 `at_resets` is the line that each plan has about them: `last_bps`, `average_bps` over four
 weeks and `under_goal`, which is less than 5 percent. The average leaves out the `unread`
 ones and those that came early.
@@ -108,7 +108,7 @@ ones and those that came early.
 between `low_bps` and `high_bps`, and `sure` says that both are known and close.
 `used_up_at` is when nothing is left, and `held_by` the window that holds the work back.
 
-Before you start a long run, `spool plan mission.json --forecast` says it for each
+Before you start a long run, `spool plan mission.json --all-in --forecast` says it for each
 plan in **Plans**: what is likely left when it starts over (`left_bps`) and how many
 jobs of the usual size that is (`jobs_left`). The size is what at least five recent jobs
 took of the plan. What is not known is `null`. This changes nothing about who gets a job.
@@ -360,10 +360,25 @@ python3 -I screen_usage.py devin --map weekly=devin-max-week --host studio
 `--host` reads it on another computer, by the name that `ssh` has for it. Devin starts in
 the empty folder that it trusts there, `~/spool-home/devin` or the one after `--folder`.
 A new pool has these commands with `--track grok-cli` and `devin-max-cli`. In another one,
-put them under `collectors`, as in [your own source](#your-own-source), with
-`"every_seconds": 600`. Add `HOME` to `env`, and `SSH_AUTH_SOCK` for another computer. If a
-new version of a tool shows it in another way, the last reading counts until it is too old,
-and `spool usage --refresh` says why.
+add the source yourself, such as this one for Grok:
+
+```json
+{
+  "windows": {"grok-cli-week": {"kind": "observed", "limit": 100, "max_age_seconds": 1800}},
+  "collectors": {
+    "grok": {"command": ["python3", "-I", "/opt/factory/screen_usage.py", "grok", "--map", "weekly=grok-cli-week"],
+             "env": ["HOME"], "windows": ["grok-cli-week"], "every_seconds": 600}
+  },
+  "groups": {"grok": {"windows": ["grok-cli-week"]}}
+}
+```
+
+The group and `windows` keep their other lines. Here Spool starts the tool every ten minutes,
+and a reading counts for thirty. The window `grok-week` of a pool made with `--track grok`
+counts for only five, and its times [stay fixed](#limits-of-your-own), so take it out. For
+another computer, add `SSH_AUTH_SOCK` to `env`. If a new version of a tool shows it in
+another way, the last reading counts until it is too old, and `spool usage --refresh` says
+why.
 
 ## Devin from another source
 
@@ -412,7 +427,8 @@ same form to `spool observe`.
 With `every_seconds`, Spool asks a slow source only once in that time and repeats its last
 answer until then. If that was a failure and you repaired what it says, as by signing in,
 `spool usage --refresh --collector NAME` asks it again at once. `max_age_seconds` of its
-windows has to be longer.
+windows has to be longer, or their account gets no work until the next answer. `spool usage`
+and `spool doctor` name such a source.
 
 A source that has no reading ends with an error and can say why. `spool usage --refresh`
 shows that sentence, and nothing else that a source writes:

@@ -436,7 +436,7 @@ impl Desk<'_, '_> {
         if (at_once || late) && pull.said.as_ref() != Some(&text) {
             let argv = ["gh", "pr", "review", &id.to_string(), "--comment"];
             let argv = [&argv[..], &["--body-file", "-"]].concat();
-            let body = format!("{text}\n\nThis is an automatic answer from Spool.");
+            let body = format!("{text}\n\n{}", crate::contribute::AUTOMATIC);
             // What GitHub did not take is said again the next time.
             if self.hub.text(&argv, body.as_bytes()).is_ok() {
                 pull.said = Some(text);
@@ -650,7 +650,7 @@ impl Desk<'_, '_> {
         let seconds = area
             .parallel_proof_seconds
             .unwrap_or_else(|| p.program.timeout_ms.div_ceil(1000));
-        let mut command = vec![path(&std::env::current_exe()?)?, "prove".into()];
+        let mut command = vec![path(&crate::upkeep::spool()?)?, "prove".into()];
         for (flag, value) in [
             ("--original", path(&was)?),
             ("--project", path(&p.tree.dir)?),
