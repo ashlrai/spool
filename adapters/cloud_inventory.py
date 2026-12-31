@@ -199,6 +199,8 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
     until = min(deadline, time.monotonic() + wait)
     if until <= time.monotonic():
         raise TimeoutError()
+    cwd = Path(cwd)
+    require(local_path(cwd))
     env = environment(cwd)
     if profile is not None:
         # Only the supported active-session metadata command needs the

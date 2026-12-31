@@ -466,6 +466,13 @@ class InventoryTests(unittest.TestCase):
             with self.assertRaises(cloud.Invalid):
                 cloud.run("never", ["--help"], folder, time.monotonic() + 5)
 
+    def test_run_rejects_relative_and_network_homes(self):
+        for bad in (Path("."), Path("//evil/share"), Path(r"\\evil\share")):
+            with patch.object(os, "lstat", side_effect=AssertionError("touched")), \
+                    patch.object(subprocess, "Popen", side_effect=AssertionError("launched")):
+                with self.assertRaises(cloud.Invalid):
+                    cloud.run("never", ["--help"], bad, time.monotonic() + 5)
+
     def test_run_skips_claude_if_the_profile_disappears(self):
         profile = self.root / ".claude"
         profile.rmdir()
