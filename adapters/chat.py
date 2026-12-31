@@ -281,7 +281,7 @@ class Discord:
         self.person = field(setup, "person", r"[0-9]{16,20}", "bad_person")
         self.headers = {"Authorization": "Bot " + token, "User-Agent": AGENT}
         # Opening is tried again until it works. These answers stay the same.
-        self.once = lru_cache(maxsize=2)(lambda path: self.api("GET", path))
+        self.once = lru_cache(maxsize=2)(lambda path, key: self.api("GET", path)[key])
         recent = (int(time.time() * 1000) - 600_000 - self.epoch) << 22
         self.after = int(setup.get("cursor") or recent)
 
@@ -304,14 +304,14 @@ class Discord:
         return text
 
     def open(self):
-        app = self.once("/applications/@me")
+        app = self.once("/applications/@me", "id")
         say(event="invite", link="https://discord.com/oauth2/authorize?" + urlencode(
-            dict(client_id=app["id"], scope="bot", permissions=0)))
-        me = self.once("/users/@me")
+            dict(client_id=app, scope="bot", permissions=0)))
+        me = self.once("/users/@me", "username")
         self.room = self.channel(
             self.api("POST", "/users/@me/channels", {"recipient_id": self.person})["id"]
         )
-        return dict(name=me["username"], link="https://discord.com/channels/@me/" + self.room,
+        return dict(name=me, link="https://discord.com/channels/@me/" + self.room,
                     chat=self.room)
 
     def read(self):

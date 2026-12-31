@@ -336,6 +336,19 @@ class ChatTests(unittest.TestCase):
                          ["/api/v10/applications/@me", "/api/v10/users/@me"]
                          + ["/api/v10/users/@me/channels"] * 3)
 
+    def test_discord_retries_missing_identity_fields_before_opening_the_chat(self):
+        wire, on = through((200, {}), (200, dict(id="1")), (200, {}),
+                           (200, dict(username="spool")), (200, dict(id="55")))
+        bot = chat.Discord(DISCORD)
+        with on, patch.object(chat, "say"):
+            for _ in range(2):
+                with self.assertRaises(KeyError):
+                    bot.open()
+            self.assertEqual(bot.open()["name"], "spool")
+        self.assertEqual([row[2] for row in wire.sent],
+                         ["/api/v10/applications/@me"] * 2 + ["/api/v10/users/@me"] * 2
+                         + ["/api/v10/users/@me/channels"])
+
     def test_discord_converts_each_snowflake_once(self):
         now = int(time.time())
         snow = ((now * 1000 - chat.Discord.epoch) << 22)
