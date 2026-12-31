@@ -157,6 +157,7 @@ struct Reader {
         guard first.height >= 10, first.width > 1 else { result.clipped = true; return }
         if pinned {
             guard first.minY >= box.midY else { result.incomplete = true; return }
+            guard first.maxY <= box.maxY + 1 else { result.clipped = true; return }
         } else {
             // A normal row has a name header above a separate preview. Do not
             // fetch the button description or the lower text node's value.

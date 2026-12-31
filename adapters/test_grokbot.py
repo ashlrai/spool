@@ -124,6 +124,10 @@ for size in [CGSize(width: 1, height: tileSize.height), CGSize(width: tileSize.w
     precondition(clippedTile.state == "partial" && clippedTile.ids.count == 3 && clippedTile.clipped)
 }
 tile.rect.size = tileSize
+tile.rect.origin.y = 85
+let overflowTile = read()!
+precondition(overflowTile.state == "partial" && overflowTile.ids.count == 3 && overflowTile.clipped)
+tile.rect.origin.y = 72
 tile.canRead = true
 second.rect.size.height = 1
 second.items[0].canRead = false
