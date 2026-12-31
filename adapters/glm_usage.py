@@ -404,8 +404,12 @@ def observe(argv):
                     require(stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode) or stat.S_ISCHR(mode))
                     try:
                         read = stdin.read
-                        raw = background(lambda: read(MAX_BYTES + 1)).result(timeout=10)
+                        # A late worker must not take the next response from the same pipe.
+                        timed_out = False
+                        pending = background(lambda: None if timed_out else read(MAX_BYTES + 1))
+                        raw = pending.result(timeout=10)
                     except FutureTimeout:
+                        timed_out = True
                         # An idle pipe must not hold the one-shot process open, as with --fetch.
                         problem = "No complete response arrived on stdin within 10 seconds."
                         suffix = " Close the pipe after sending one fresh response or add --fetch."
