@@ -534,11 +534,12 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
                     require(used <= total)
                 else:
                     require(match and Fraction(match[1] + (match[2] or "")) <= 100)
-            elif not row[2 if source == "openai" else 1].strip():
-                raise _Problem("A grant balance is blank. Wait for the usage dashboard "
-                               "to finish loading and retry.")
-            elif source == "openai":
-                money = re.fullmatch(rf"({_DOLLARS})(?:\s*/\s*({_DOLLARS}))?", row[2])
+            else:
+                balance = row[2 if source == "openai" else 1]
+                if not balance.strip():
+                    raise _Problem("A grant balance is blank. Wait for the usage dashboard "
+                                   "to finish loading and retry.")
+                money = re.fullmatch(rf"({_DOLLARS})(?:\s*/\s*({_DOLLARS}))?", balance)
                 require(money)
                 if money[2]:
                     amount, total = (Fraction(value[1:].replace(",", ""))

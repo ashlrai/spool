@@ -1938,6 +1938,23 @@ class VisibleTests(unittest.TestCase):
                              "in the front tab, check the account, wait for it to finish loading, "
                              "and retry.")
 
+    def test_anthropic_grant_balances_are_dollars_within_their_total(self):
+        rows = [["Sample", "$0.08", "Test", "Jan 1, 2032", "Jan 1, 2031"]]
+        self.read.return_value = (json.dumps(rows) + "\n").encode()
+        self.assertEqual(visible.capture_dashboard("safari", "anthropic"), rows)
+        rows[0][1] = "$4 / $10"
+        self.read.return_value = (json.dumps(rows) + "\n").encode()
+        self.assertEqual(visible.capture_dashboard("safari", "anthropic"), rows)
+        for balance in ("$15 / $3.48", "$05", "not dollars"):
+            rows[0][1] = balance
+            self.read.return_value = (json.dumps(rows) + "\n").encode()
+            with self.assertRaises(ValueError) as caught:
+                visible.capture_dashboard("safari", "anthropic")
+            self.assertEqual(str(caught.exception),
+                             "No matching visible usage dashboard. Open the usage dashboard "
+                             "in the front tab, check the account, wait for it to finish loading, "
+                             "and retry.")
+
     def test_organization_is_data_and_never_part_of_the_program(self):
         rows = [["Jan 1, 2031", "Active", "$0.19", "Jan 1, 2032"]]
         self.read.return_value = (json.dumps(rows) + "\n").encode()
