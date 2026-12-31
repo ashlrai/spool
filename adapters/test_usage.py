@@ -1914,6 +1914,29 @@ print(json.dumps(%r))
         self.assertTrue(models["gpt-6.0-sol"]["faster"])
         self.assertEqual(len(scans), 2 * len(rows))
 
+    def test_read_codex_drops_models_with_malformed_service_tiers(self):
+        limits = {"rateLimits": {"primary": {"usedPercent": 55, "resetsAt": RESET}}}
+        base = {
+            "model": "gpt-6.3-astra",
+            "isDefault": True,
+            "defaultReasoningEffort": "medium",
+            "supportedReasoningEfforts": [{"reasoningEffort": "medium"}],
+        }
+        for place, (tiers, tier) in enumerate((
+            (PRIVATE, "priority"),
+            ([PRIVATE], "priority"),
+            ([{"id": 1}], None),
+            (False, None),
+        )):
+            row = dict(base, serviceTiers=tiers)
+            if tier is not None:
+                row["defaultServiceTier"] = tier
+            ask = Mock(side_effect=[{}, limits, {"data": [row]}])
+            with self.subTest(place=place), _DIRECT, patch.dict(
+                usage.os.environ, {"SPOOL_MODELS": "1"}
+            ), patch.object(usage, "rpc_client", return_value=(Mock(), ask)):
+                self.assertEqual(usage.read_codex(Mock()), (limits, {}))
+
     def test_read_codex_validates_a_repeated_effort_once_per_model(self):
         rows = [
             {

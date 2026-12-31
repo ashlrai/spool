@@ -513,10 +513,14 @@ def read_codex(child, *, want_models=True):
                             require(_EFFORT.fullmatch(level))
                 uses["efforts"] = efforts
                 faster = False
-                for tier in row.get("serviceTiers") or ():
-                    require("error" not in tier)
+                tiers = row.get("serviceTiers")
+                require(tiers is None or isinstance(tiers, list))
+                for tier in tiers or ():
+                    require(isinstance(tier, dict) and "error" not in tier)
+                    tier_id = tier.get("id")
+                    require(tier_id is None or isinstance(tier_id, str))
                     if not fast and not faster:
-                        faster = tier["id"] == "priority"
+                        faster = tier_id == "priority"
                 uses["faster"] = faster
                 found[model] = uses
                 if default:
