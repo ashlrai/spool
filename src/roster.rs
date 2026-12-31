@@ -36,7 +36,10 @@ pub(crate) fn text(pool: &Value) -> String {
                 false => "on",
             };
             let pays = paid(account["billing"].as_str().unwrap_or_default());
-            let place = r["host"].as_str().unwrap_or("this computer");
+            let place = match r["cloud"] == true {
+                true => "the cloud of its maker",
+                false => r["host"].as_str().unwrap_or("this computer"),
+            };
             [
                 id.clone(),
                 state.into(),
@@ -190,7 +193,7 @@ mod tests {
         let agent = |group: &str, disabled: bool| json!({"group":group,"disabled":disabled});
         let mut far = agent("own", false);
         far["host"] = json!("mini");
-        let pool = json!({"default":"solo","pool_sha256":"abc","may_use":{"how":"all"},
+        let mut pool = json!({"default":"solo","pool_sha256":"abc","may_use":{"how":"all"},
             "groups":{"plan":{"billing":"subscription"},"own":{"billing":"local"},"key":{"billing":"api"}},
             "resources":{"a":agent("key", true),"b":agent("plan", false),"c":far},
             "ledger":{"off":["b"]},
@@ -214,6 +217,12 @@ How much Spool may use
 Default      solo
 Pool sha256  abc";
         assert_eq!(said, want);
+        pool["resources"]["b"]["cloud"] = json!(true);
+        assert!(
+            text(&pool).contains(
+                "  b      off         plan, a subscription      the cloud of its maker\n"
+            )
+        );
     }
 
     #[test]

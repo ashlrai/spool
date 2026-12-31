@@ -57,7 +57,7 @@ pub struct Options {
     #[arg(value_name = "PROJECT", value_parser = super::repository)]
     repo: String,
     /// Look again each minute for so long. `spool service start receive` keeps it going.
-    #[arg(long, default_value_t = 0, value_name = "SECONDS")]
+    #[arg(long, default_value_t = 0, value_name = "SECONDS", value_parser = clap::value_parser!(u64).range(0..=604800))]
     for_seconds: u64,
     /// Show what is known and contact nobody.
     #[arg(long, conflicts_with = "for_seconds")]

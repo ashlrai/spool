@@ -4,7 +4,7 @@
 use crate::{
     Permissions, access,
     fleet::LOCAL,
-    health, inbox, integrations,
+    health, hosted, inbox, integrations,
     queue::Queue,
     rehearsal,
     report::countdown,
@@ -49,6 +49,8 @@ const HOW: [(&str, &str, &str); 6] = [
     ("grok", "grok login", CODE),
     ("agy", "agy login", " --no-browser"),
 ];
+/// So begins the name under which the sign-in of a program is kept that Spool does not know.
+pub(crate) const WORKER: &str = "worker:";
 const MINUTE: u64 = 60;
 const HOUR: u64 = 60 * MINUTE;
 /// So long a person may take to sign in.
@@ -90,13 +92,23 @@ fn own_key<'a>(worker: &'a Resource, tool: &str) -> Option<&'a str> {
 /// Under which names the ledger keeps how the sign-in of this worker is. One refused key
 /// says nothing about another one of the same provider.
 pub(crate) fn kept<'a>(pool: &'a Pool, id: &str) -> Option<(&'a str, String)> {
-    let (host, tool) = place(pool, id)?;
+    let Some((host, tool)) = place(pool, id) else {
+        // A program that Spool does not know. Its worker stands for it.
+        let host = pool.resources.get(id)?.host.as_deref().unwrap_or(LOCAL);
+        return Some((host, format!("{WORKER}{id}")));
+    };
     let usual = crate::holdings::key_from(tool).map(|(key, _)| key);
     let own = own_key(&pool.resources[id], tool).filter(|key| Some(*key) != usual);
     Some((
         host,
         own.map_or_else(|| tool.into(), |key| format!("{tool}:{key}")),
     ))
+}
+
+/// Whether this call ended because nobody was signed in. Then nobody worked on it, just as
+/// when a limit was used up.
+pub(crate) fn refused(event: &Value) -> bool {
+    event["event"] == "worker_stopped" && event["detail"]["stage"] == "signed_out"
 }
 
 pub(crate) fn ended<'a>(ledger: &'a Ledger, pool: &Pool, id: &str) -> Option<&'a Ended> {
@@ -202,12 +214,8 @@ pub(crate) fn heard(ledger: &mut Ledger, pool: &Pool, id: &str, works: bool) {
 /// Why a worker in the cloud cannot start a session now, or nothing if it can as far as
 /// Spool knows. It says variables by their names only, and asks nobody.
 pub(crate) fn sessions(pool: &Pool, ledger: &Ledger, at: u64) -> Map<Option<String>> {
-    let hosted = |worker: &Resource| {
-        let target = worker.target.as_ref();
-        let hosted = |t: &topology::Target| t.kind == topology::Environment::HostedSession;
-        !worker.disabled && target.is_some_and(hosted)
-    };
-    let all = pool.resources.iter().filter(|(_, worker)| hosted(worker));
+    let on = |worker: &Resource| !worker.disabled && hosted::is(worker);
+    let all = pool.resources.iter().filter(|(_, worker)| on(worker));
     all.map(|(id, worker)| (id.clone(), held_back(pool, ledger, at, id, worker)))
         .collect()
 }
@@ -220,18 +228,21 @@ fn held_back(
     worker: &Resource,
 ) -> Option<String> {
     let missing = worker.env.iter().filter(|name| !crate::vault::has(name));
-    let missing: Vec<_> = missing.map(|name| format!("`{name}`")).collect();
+    let missing: Vec<_> = missing.collect();
     if !missing.is_empty() {
         let is = if missing.len() == 1 { "is" } else { "are" };
-        let names = missing.join(" and ");
+        let names: Vec<_> = missing.iter().map(|name| format!("`{name}`")).collect();
+        let keep = missing.iter().filter_map(|name| hosted::keep(name));
+        let keep: String = keep.map(|how| format!(" {how}")).collect();
         return Some(format!(
-            "{names} {is} not set here, and not in Spool's vault either."
+            "{} {is} not set here, and not in Spool's vault either.{keep}",
+            names.join(" and ")
         ));
     }
     let group = &pool.groups[&worker.group];
     // The loop starts none then, because nobody said how much that may cost.
     if matches!(&*group.billing, "api" | "credit") && group.limit >= unlimited() {
-        return Some("It is paid for each use, so its group needs a `limit` in the pool.".into());
+        return Some(hosted::PAID.into());
     }
     let units = u64::from(worker.units);
     let spent = ledger.spent.get(&worker.group).copied().unwrap_or(0);
@@ -642,7 +653,9 @@ fn poll(pool: &Pool, state: &Path, hosts: &[String], idle: bool) -> Result<Vec<S
 /// that its work goes on soon after somebody signed in or updated it.
 fn due(pool: &Pool, state: &Path, ledger: &Ledger, host: &str) -> bool {
     let tools = ledger.signed_out.get(host);
-    let out = tools.is_some_and(|tools| tools.values().any(|ended| ended.told));
+    let tells = |tool: &String| TELL.contains(&tool.as_str());
+    let out = |(tool, ended): (&String, &Ended)| ended.told || tells(tool);
+    let out = tools.is_some_and(|tools| tools.iter().any(out));
     let out = out || rehearsal::waits(ledger, host);
     let pause = if out { 10 * MINUTE } else { HOUR };
     access::asked(pool, state, host).is_none_or(|at| at + pause <= now())

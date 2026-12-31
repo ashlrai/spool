@@ -1,5 +1,45 @@
-//! How much room a disk has, asked from the system.
-use std::path::Path;
+//! How much room a disk has, asked from the system, and when it is full.
+use super::{GIB, trial};
+use std::{fs, path::Path};
+
+/// Why a job waits that needs room on a disk.
+pub(crate) const NO_ROOM: &str = "disk_full";
+
+/// With less than this free, a disk of this size is full.
+pub(super) fn least(total: u64) -> u64 {
+    (total / 100).min(2 * GIB)
+}
+
+/// The bytes that a test says are left. No test can fill a disk.
+fn pretended() -> Option<u64> {
+    let test = std::env::var_os("SPOOL_TEST_DISK_LEFT");
+    let test = test.filter(|_| cfg!(debug_assertions))?;
+    fs::read_to_string(test).ok()?.trim().parse().ok()
+}
+
+/// What a write meets on a disk that a test says is full.
+#[cfg(debug_assertions)]
+pub(crate) fn pretend() -> std::io::Result<()> {
+    match pretended() {
+        Some(0) => Err(std::io::ErrorKind::StorageFull.into()),
+        _ => Ok(()),
+    }
+}
+
+/// Whether the disk of this factory, or the one on which checks work, is as full as one that
+/// gets no new job. What fails then says nothing about whoever made it.
+pub(crate) fn full(state: &Path) -> bool {
+    if let Some(left) = pretended() {
+        return left < GIB;
+    }
+    // A trial leaves the jobs of others alone, also where a disk is only nearly full.
+    let most = if trial(state) { 16 << 20 } else { 2 * GIB };
+    let temp = std::env::temp_dir();
+    [state, &temp]
+        .into_iter()
+        .filter_map(space)
+        .any(|(total, free)| free < least(total).min(most))
+}
 
 /// How large the disk under a folder is, and what this user can still write there.
 #[cfg(target_os = "macos")]

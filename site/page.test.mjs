@@ -1738,8 +1738,9 @@ describe('site speed', { skip: browser.browserType().name() !== 'chromium' && 'o
 
   test('A task that does hold it up is found', async () => {
     await withPage(phone, async page => {
+      // Of this time a busy computer gives the page only a part, and that part is what counts.
       await page.evaluate(() => addEventListener('scroll', () => {
-        for (const from = performance.now(); performance.now() - from < 200;);
+        for (const from = performance.now(); performance.now() - from < 1000;);
       }, { once: true }))
       const most = await longest(page, 600)
       assert.ok(most > 50, `the longest task takes ${most} ms`)

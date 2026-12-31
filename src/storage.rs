@@ -10,7 +10,7 @@ use crate::{
     spec::{Map, Pool, hash},
     store::now,
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{fmt::Write, fs, path::Path};
@@ -23,6 +23,10 @@ mod space;
 pub(crate) use folder::{Folder, reopen, wipe};
 pub(crate) use keeper::{Keeper, trial};
 pub(crate) use models::Shelves;
+#[cfg(debug_assertions)]
+pub(crate) use space::pretend;
+pub(crate) use space::{NO_ROOM, full};
+use space::{least, space};
 
 const SCRIPT: &str = include_str!("../adapters/storage.py");
 const GIB: u64 = 1 << 30;
@@ -117,8 +121,7 @@ impl Disk {
 
     /// The disk under this folder of this computer.
     fn under(what: What, folder: &Path) -> Option<Self> {
-        let (total, free) =
-            space::space(folder).filter(|(total, free)| *total > 0 && free <= total)?;
+        let (total, free) = space(folder).filter(|(total, free)| *total > 0 && free <= total)?;
         Some(Self {
             what,
             total,
@@ -132,10 +135,11 @@ impl Disk {
     /// folder in memory can be small and work well when hardly anything is left in it. So
     /// they count as full much later.
     fn least(&self) -> u64 {
-        (self.total / 100).min(match self.what {
-            What::Home => 2 * GIB,
-            What::Factory | What::Temp => GIB / 2,
-        })
+        let least = least(self.total);
+        match self.what {
+            What::Home => least,
+            What::Factory | What::Temp => least.min(GIB / 2),
+        }
     }
 
     fn full(&self) -> bool {
@@ -369,8 +373,8 @@ pub(crate) fn belongs(cache: &Path, repository: &Path) -> Result<()> {
     if let Some(text) = repository.to_str()
         && fs::read(&file).ok().as_deref() != Some(text.as_bytes())
     {
-        fs::create_dir_all(cache)?;
-        fs::write(file, text)?;
+        let write = || fs::create_dir_all(cache).and_then(|()| fs::write(file, text));
+        write().with_context(|| format!("cannot write to {}", cache.display()))?;
     }
     Ok(())
 }

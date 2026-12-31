@@ -3,11 +3,11 @@ import { ArrowDown, ArrowUp, ChartNoAxesCombined, ChevronRight, Info, RefreshCw,
 import { useLasting } from './lasting'
 import { Bars, type Bar } from './Bars'
 import { Brand } from './brands'
-import { absolute, count, formatNum, ms, workerName } from './model'
+import { absolute, count, formatNum, ms, ownName } from './model'
 import type { Spending } from './Spend'
 import type { Snapshot } from './types'
 import { openTrace } from './Trace'
-import { Empty, IconButton, JobName, MetricBar, Spin, useMore, WorkerLabel } from './ui'
+import { Empty, IconButton, JobName, MetricBar, OwnLabel, Spin, useMore } from './ui'
 import { useKept } from './useReport'
 import type { App } from './useSpool'
 
@@ -61,8 +61,9 @@ export function GroupLabel({id,snapshot}:{id:string;snapshot:Snapshot}){
   return <span className="inlineName" title={account?.name??id}><Brand id={account?.mark??id} size={20}/><span>{account?.name??id}</span></span>
 }
 function label(id:string,dim:Dimension,s:Snapshot){
-  // A receipt can contain IDs that happen to name JavaScript built-ins.
-  return dim==='workers'&&!Object.hasOwn(Object.prototype,id)?workerName(id):dim==='groups'?accountOf(id,s)?.name??id:id
+  // A receipt can contain IDs that happen to name JavaScript built-ins. A worker goes by its own name, as it
+  // did this with every model it had since then.
+  return dim==='workers'&&!Object.hasOwn(Object.prototype,id)?ownName(id):dim==='groups'?accountOf(id,s)?.name??id:id
 }
 
 /** One bar for each day, or for each week of a long period. */
@@ -120,10 +121,10 @@ function Results({report:r}:{report:AnalyticsReport}){
 function leaders(rows:Record<string,Stats>,all:number){
   const [most,...rest]=Object.entries(rows).filter(([,s])=>s.verified).sort(([,a],[,b])=>b.verified-a.verified)
   if(!most)return 'No job passed in this period.'
-  const says=workerName(most[0])+' brought '+formatNum(most[1].verified)+' of '+count(all,'job')+' through the check.'
+  const says=ownName(most[0])+' brought '+formatNum(most[1].verified)+' of '+count(all,'job')+' through the check.'
   const [sure]=[most,...rest].filter(([,s])=>s.writer_runs>=10).sort(([,a],[,b])=>rate(b)!-rate(a)!)
   if(!rest.length||!sure)return says
-  return says+(sure===most?' It also passed most often, with ':' '+workerName(sure[0])+' passed most often, with ')+share(rate(sure[1]))+' of its jobs.'
+  return says+(sure===most?' It also passed most often, with ':' '+ownName(sure[0])+' passed most often, with ')+share(rate(sure[1]))+' of its jobs.'
 }
 
 function Details({s,id}:{s:Stats;id:string}){
@@ -199,7 +200,7 @@ function Compare({report,snapshot,onWorker}:Loaded){
         <thead><tr>{columns.map(header)}</tr></thead>
         <tbody>{rows.slice(0,shown).map(([id,s],i)=>{
           const current=dim==='workers'&&Object.hasOwn(snapshot.workers,id)&&!Object.hasOwn(Object.prototype,id)
-          const mark=dim==='workers'&&!Object.hasOwn(Object.prototype,id)?<WorkerLabel id={id}/>:
+          const mark=dim==='workers'&&!Object.hasOwn(Object.prototype,id)?<OwnLabel id={id}/>:
             dim==='groups'?<GroupLabel id={id} snapshot={snapshot}/>:<span className="inlineName"><Brand id={id} size={20}/><span>{id}</span></span>
           const expanded=open===id
           const detailId=base+'-'+i

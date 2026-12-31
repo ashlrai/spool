@@ -1,19 +1,19 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { AppWindow, ArrowRight, Check, CircleSlash, Coffee, MessageSquarePlus, MessageSquareText, Pause, Radio, Unplug, X } from 'lucide-react'
-import { absolute, blockedBy, count, duration, elsewhere, failing, jobName, jobsOf, runJob, runName, running, time, usd, waits, workerName } from './model'
+import { absolute, blockedBy, count, duration, elsewhere, failing, jobName, jobsOf, ownName, runJob, runName, running, shared, time, usd, waits, workerName, workName, workOf } from './model'
 import { useLasting } from './lasting'
 import { Slide } from './motion'
 import type { AtWork } from './inventory'
 import { short, spent } from './Spend'
 import { openTrace, traceSays } from './Trace'
-import { AgentLabel, Empty, JobName, useWidth, WorkerLabel } from './ui'
+import { AgentLabel, Empty, JobName, useWidth, WorkerLabel, WorkerMark } from './ui'
 import './live.css'
 import { outsideKey, outsideWorkLabel, outsideWorking } from './Outside'
 import { Brand } from './brands'
 import { mateWork } from './accounts'
 import { cloudReportLabel, reportedCloudWorking } from './reportedCloud'
 import { useSeconds, type App } from './useSpool'
-import type { Account, Activity, ActivityCall, ActivityRun, Awake, Outside, ReportedCloud, Snapshot, Worker } from './types'
+import type { Account, Activity, ActivityCall, ActivityRun, Awake, Outside, ReportedCloud, Snapshot, Work, Worker } from './types'
 
 const spans=[15,60,360,1440] as const
 const spanName=(m:number)=>m<60?m+' min':m<1440?m/60+(m===60?' hour':' hours'):'1 day'
@@ -107,10 +107,10 @@ const took=(c:ActivityCall)=>c.elapsed_ms!=null&&c.elapsed_ms<60_000?(c.elapsed_
 export const doing=(call?:Pick<ActivityCall,'role'>|null)=>!call?'checks':call.role==='reader'?'reviews':'writes'
 /** An agent at work: on what and for how long. It opens the steps, and beside it is the way to steer.
  * Between two calls the checks of its job run. */
-function NowCall({app,run,worker,call,since,took,children,hosted=false}:{app:App;run:Pick<ActivityRun,'run'|'job'>;worker:string;call?:Pick<ActivityCall,'role'|'step'>&Partial<Pick<ActivityCall,'micro_usd'|'tokens'>>;since:number;took:string;children?:React.ReactNode;hosted?:boolean}){
+function NowCall({app,run,worker,work,call,since,took,children,hosted=false}:{app:App;run:Pick<ActivityRun,'run'|'job'>;worker:string;work:Work;call?:Pick<ActivityCall,'role'|'step'>&Partial<Pick<ActivityCall,'micro_usd'|'tokens'>>;since:number;took:string;children?:React.ReactNode;hosted?:boolean}){
   const id=runJob(run.run), name=jobName(id), attempt=call&&call.step>1?', attempt '+call.step:''
   const does=[hosted?'hosted session':'',children||call?.role!=='writer'?doing(call):'',sum(call)].filter(Boolean).join(', ')
-  return <><button className="nowCall" title={id+attempt} aria-label={[workerName(worker),name+attempt,does,took].filter(Boolean).join(', ')+'. '+traceSays(app,run.run)}
+  return <><button className="nowCall" title={id+attempt} aria-label={[workName(worker,work),name+attempt,does,took].filter(Boolean).join(', ')+'. '+traceSays(app,run.run)}
       onClick={()=>openTrace(app,run.run,call&&{worker,step:call.step,start:since})}>
       {children}<span className="nowJob"><JobName id={id}/>{does&&<small>{does}</small>}</span><time>{took}</time></button>
     {run.job&&<button className="iconButton" title="Steer with a note" aria-label={'Steer '+name} onClick={()=>{
@@ -153,7 +153,8 @@ export function WorkingNow({app,all,local=[],outside=[],cloudReports=[]}:{app:Ap
   const places=used.filter(at=>at>app.now-120).length
   return <section aria-label="Working now"><div className="sectionHead"><h2>Working now</h2>{!expanded&&all.length>FEW&&<span className="secondary">{FEW} of {all.length}</span>}<span className="push"/>
       <button ref={viewAll} className="link" aria-label="View all in Live" onClick={()=>app.navigate('live')}>View all</button></div>
-      <Slide as="ul" className="nowList">{open.map(({key,row,job,since})=><li key={key}><NowCall app={app} run={{run:job.run,job:job.away?null:job.id}} worker={row.worker!} hosted={!!job.away} call={job.calling} since={since} took={duration(app.now-since)}><AgentLabel id={row.worker!}/></NowCall></li>)}
+      <Slide as="ul" className="nowList">{open.map(({key,row,job,since})=>{const id=row.worker!,work=workOf(job,id)
+        return <li key={key}><NowCall app={app} run={{run:job.run,job:job.away?null:job.id}} worker={id} work={work} hosted={!!job.away} call={job.calling} since={since} took={duration(app.now-since)}><AgentLabel id={id} work={work}/></NowCall></li>})}
         {Array.from({length:Math.max(0,places-open.length)},(_,i)=><li key={i} aria-hidden/>)}</Slide>
       {!places&&<p className="caption">No work entries observed in this snapshot.</p>}
       {(all.length>FEW||expanded)&&<button className="btn" aria-expanded={expanded} onClick={()=>{if(expanded&&all.length<=FEW)viewAll.current?.focus();setExpanded(!expanded)}}>{expanded?'Show fewer work entries':'Show all '+all.length+' work entries'}</button>}
@@ -164,6 +165,14 @@ export function WorkingNow({app,all,local=[],outside=[],cloudReports=[]}:{app:Ap
 /** Activity outside Spool is never a queue call or a provider-confirmed session. */
 function ActivityReports({app,local=[],outside=[],cloudReports=[]}:{app:App;local?:Account[];outside?:Outside[];cloudReports?:ReportedCloud[]}){
   return (local.length||outside.length||cloudReports.length)?<><p className="caption">Separate activity reports, not observed jobs</p><ul className="nowList nowReports">{local.map(a=><li key={'mate:'+a.id}><button className="link" onClick={()=>app.navigate('usage')}><Brand id={a.mark??'local'} size={16}/> {a.name}</button> — {mateWork(a,app.now)}</li>)}{outside.map(a=><li key={'outside:'+outsideKey(a)}><button className="link" onClick={()=>app.navigate('usage')}><Brand id={a.mark} size={16}/> {outsideWorkLabel(a)}</button></li>)}{cloudReports.map(a=><li key={'cloud-report:'+a.id}><Brand id={a.mark} size={16}/> {cloudReportLabel(a)}</li>)}</ul></>:null
+}
+
+/** An agent can go from one model to another. Then its lane has what their names have in common, or else its
+ * own name, and each call says its model. */
+function LaneName({lane:{worker,items,height}}:{lane:Lane}){
+  const models=[...new Set(items.map(i=>workName(worker,i)))],name=shared(models)||ownName(worker)
+  return <div style={{height}} title={[...new Set([name,...models])].join('\n')}>
+    <span className="inlineName"><WorkerMark id={worker} of="model" size={20} work={models.length>1?{uses:name}:items[0]}/><span>{name}</span></span></div>
 }
 
 function Lanes({app,data,minutes}:{app:App;data:Activity;minutes:number}){
@@ -202,7 +211,7 @@ function Lanes({app,data,minutes}:{app:App;data:Activity;minutes:number}){
   return <div className={'lanes'+(open.length||app.snapshot?.queue.consumer_active?' withNow':'')}>
     <div className="laneHead"><div className="laneTimes">{ticks.map(t=><time key={t} style={{left:x(t)+'%'}}>{time(t)}</time>)}<time className="nowTime">Now</time></div></div>
     <div className="laneBody">{lanes.slice(1).map(l=><i className="rule" key={l.worker} style={{top:l.top}}/>)}
-    <div className="laneNames">{lanes.map(l=><div key={l.worker} style={{height:l.height}} title={workerName(l.worker)}><WorkerLabel id={l.worker}/></div>)}</div>
+    <div className="laneNames">{lanes.map(l=><LaneName key={l.worker} lane={l}/>)}</div>
     <div className="lanePlot" ref={plot} style={{height}} role="group" aria-label={'Calls of '+inLast(minutes)+'. The arrow keys move between them.'} onKeyDown={keys}>
       {ticks.map(t=><i className="tick" key={t} style={{left:x(t)+'%'}}/>)}
       <svg viewBox={'0 0 100 '+height} preserveAspectRatio="none" aria-hidden>{moves.map(m=>
@@ -211,15 +220,15 @@ function Lanes({app,data,minutes}:{app:App;data:Activity;minutes:number}){
         const from=x(item.start), to=item.end==null?100:x(item.end), key=keyOf(item)
         return <button key={key} className={'call '+item.kind} tabIndex={i===at?0:-1}
           style={{...(item.end==null?{right:0}:{left:'min('+from+'%, 100% - 6px)'}),width:'max(6px, calc('+(to-from)+'% - 2px))',top}}
-          aria-label={workerName(item.worker)+', '+nameOf(item.run)+', '+kinds[item.kind].label}
+          aria-label={workName(item.worker,item)+', '+nameOf(item.run)+', '+kinds[item.kind].label}
           title={[(item.end==null?clock(now-item.start):took(item))+' '+kinds[item.kind].label,
-            workerName(item.worker)+(item.role==='reader'?' reviewing ':' writing ')+nameOf(item.run)+', attempt '+item.step,
+            workName(item.worker,item)+(item.role==='reader'?' reviewing ':' writing ')+nameOf(item.run)+', attempt '+item.step,
             time(item.start)+(item.notes>0?', with '+(item.notes===1?'your note':item.notes+' notes'):''),spent([item])].filter(Boolean).join('\n')}
           onFocus={()=>setStop(key)}
           onClick={()=>openTrace(app,item.run.run,item)}><span>{item.notes>0&&<MessageSquareText size={12}/>}</span></button>
       })}
     </div>
-    <ul className="laneNow" aria-label="Working now">{open.map(({item,top})=><li key={keyOf(item)} style={{top}}><NowCall app={app} run={item.run} worker={item.worker} call={item} since={item.start} took={clock(now-item.start)}/></li>)}</ul></div>
+    <ul className="laneNow" aria-label="Working now">{open.map(({item,top})=><li key={keyOf(item)} style={{top}}><NowCall app={app} run={item.run} worker={item.worker} work={item} call={item} since={item.start} took={clock(now-item.start)}/></li>)}</ul></div>
   </div>
 }
 
@@ -229,7 +238,7 @@ function Legend({data}:{data:Activity}){
     <span key={k}><i className={'call '+k}/>{kinds[k].label}</span>)}</div>
 }
 
-type Line={key:string;at:number;step:number;icon:typeof Check;tone:string;run:ActivityRun;call?:ActivityCall;what:React.ReactNode;who?:string;took?:string}
+type Line={key:string;at:number;step:number;icon:typeof Check;tone:string;run:ActivityRun;call?:ActivityCall;what:React.ReactNode;who?:string;work?:Work;took?:string}
 const noteOf=(c:ActivityCall)=>c.notes>0&&<em>with {c.notes===1?'your note':c.notes+' notes'}</em>
 function story(data:Activity):Line[]{
   const lines:Line[]=[]
@@ -239,17 +248,19 @@ function story(data:Activity):Line[]{
       // The timeline names who works, and a check says who wrote what it judged.
       if(k==='working'||k==='passed'||k==='failed')continue
       lines.push({key:run.run+c.step+c.role+c.worker,at:c.end??c.start,step:c.step,run,call:c,icon:kinds[k].icon,
-        tone:k==='lost'?'bad':'dim',who:c.worker,took:took(c),
+        tone:k==='lost'?'bad':'dim',who:c.worker,work:c,took:took(c),
         what:c.outcome==='replied'?<>{c.role==='reader'?'Reviewed':'Proposed a change'} {noteOf(c)}</>:
           c.outcome==='quota'?'Ran out of quota':c.outcome==='declined'?'Declined':
           c.outcome==='rejected'?<>Sent an answer that could not be used{why}</>:c.outcome==='stopped'?<>Ended without an answer{why}</>:'Lost contact'})
     }
     for(const m of run.marks){
+      // Whom a job came from had its last call before that, and whoever got it has the next one.
+      const own=(id?:string)=>run.calls.filter(c=>c.worker===id),before=own(m.from).filter(c=>c.start<=m.at).at(-1),after=own(m.worker).find(c=>c.start>=m.at)
       const by=m.kind==='passed'||m.kind==='failed'?run.calls.find(c=>c.step===m.step&&kind(run,c)===m.kind):undefined
-      lines.push({key:run.run+m.kind+m.at+m.step,at:m.at,step:m.step,run,call:by,who:by?.worker??m.worker??undefined,took:by&&took(by),
+      lines.push({key:run.run+m.kind+m.at+m.step,at:m.at,step:m.step,run,call:by,who:by?.worker??m.worker??undefined,work:by??after,took:by&&took(by),
       icon:m.kind==='passed'?Check:m.kind==='failed'?X:m.kind==='paused'?Pause:ArrowRight,tone:m.kind==='passed'?'good':m.kind==='failed'?'warn':'dim',
       what:m.kind==='passed'?<>Passed its checks {by&&noteOf(by)}</>:m.kind==='failed'?<>Failed its checks on attempt {m.step} {by&&noteOf(by)}</>:
-        m.kind==='paused'?'Paused':<>Moved from {workerName(m.from??'')}</>})
+        m.kind==='paused'?'Paused':<>Moved from {workName(m.from??'',before??{})}</>})
     }
   }
   // Quick attempts end in the same second. The later one goes on top, and a
@@ -366,7 +377,7 @@ export function Live({app}:{app:App}){
       {lines.length>0&&<section><div className="sectionHead"><h2>What happened</h2></div>
         <ol className="story">{lines.slice(0,more?200:14).map(l=>{const Icon=l.icon
           const row=<><Icon size={16} className={l.tone}/><b title={runJob(l.run.run)}><JobName id={runJob(l.run.run)}/></b><span>{l.what}</span>
-            <span className="storyWho">{l.who&&<WorkerLabel id={l.who}/>}</span><small>{l.took}</small><time title={absolute(l.at)}>{time(l.at)}</time></>
+            <span className="storyWho">{l.who&&<WorkerLabel id={l.who} work={l.work??{}}/>}</span><small>{l.took}</small><time title={absolute(l.at)}>{time(l.at)}</time></>
           return <li key={l.key}>{l.call||l.run.job?<button onClick={()=>l.call?openTrace(app,l.run.run,l.call):openJob(app,l.run)}>{row}</button>:<div>{row}</div>}</li>})}</ol>
         {lines.length>14&&!more&&<button className="btn" onClick={()=>setMore(true)}>Show {Math.min(200,lines.length)-14} more</button>}</section>}
     </>}
