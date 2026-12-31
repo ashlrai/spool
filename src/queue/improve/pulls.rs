@@ -355,12 +355,22 @@ impl Desk<'_, '_> {
             pull.looked = now();
             // In a copy of the project anybody can name a branch like that.
             let named = branch(&there.head_ref_name).filter(|_| !there.is_cross_repository);
+            let done = offer.done.is_some();
             let session = offer.session.as_mut().filter(|s| {
                 let worker = self.p.pool.resources.get(&s.worker);
                 let target = worker.and_then(|w| w.target.as_ref());
                 let own = target.map(|t| (number, Some(t.provider.clone())));
+                // Not every maker says what its session opened, and some name the branch
+                // themselves. It begins with who they are.
+                let its = |url: &String| s.pull.as_ref() == Some(url);
+                let first = !done && !open.values().any(|other| its(&other.url));
+                let who = there.head_ref_name.split_once('/').map(|(who, _)| who);
+                let closes = there.closes().any(|job| job == number);
+                let likely = target.is_some_and(|t| who == Some(t.provider.as_str()));
                 !there.is_cross_repository
-                    && (s.pull.as_ref() == Some(&there.url) || own.is_some() && own == named)
+                    && (its(&there.url)
+                        || own.is_some() && own == named
+                        || first && closes && likely)
             });
             pull.by = match (session, &there.author) {
                 (Some(session), _) => {
