@@ -202,7 +202,7 @@ def next_reset(line, zone, now, *, today=None):
 def claude_meter(value, *, parse=None):
     if value.endswith("% used"):
         used = value[:-6]
-        require(re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,6})?", used))
+        require(re.fullmatch(r"(?:0|[1-9][0-9]{0,2})(?:\.[0-9]{1,6})?", used))
         left = 10000 - Fraction(used) * 100
         require(0 <= left <= 10000)
         return int(left)

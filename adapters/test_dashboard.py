@@ -127,6 +127,13 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(result["windows"]["win_0"]["remaining_bps"], 7680)
         self.assertEqual(calls, [])
 
+    def test_claude_meter_rejects_leading_zero_percentages(self):
+        self.assertEqual(D["claude_meter"]("0% used"), 10000)
+        self.assertEqual(D["claude_meter"]("0.5% used"), 9950)
+        for value in ("00% used", "01% used", "007.5% used"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                D["claude_meter"](value)
+
     def test_claude_meter_keeps_fraction_subtraction_expression(self):
         tree = ast.parse(Path(__file__).with_name("dashboard.py").read_text())
         fn = next(
