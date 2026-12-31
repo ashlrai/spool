@@ -61,6 +61,8 @@ class InventoryTests(unittest.TestCase):
             result = commands[tuple(argv)]
             if isinstance(result, Exception):
                 raise result
+            if isinstance(result, str) and kw.get("decode") is False:
+                return str.encode(result, "utf-8")
             return result
 
         with patch.object(cloud, "executable", return_value=self.root / tool), \
@@ -146,6 +148,21 @@ class InventoryTests(unittest.TestCase):
             self.assertTrue(row["cloud"])
             self.assertIn("claude_agents_json", row["evidence"])
             self.assertEqual(self.calls.count(ACTIVE), 1)
+
+    def test_claude_session_count_skips_the_utf8_round_trip(self):
+        encodes = []
+
+        class Body(str):
+            def encode(self, encoding="utf-8", errors="strict"):
+                encodes.append(1)
+                return super().encode(encoding, errors=errors)
+
+        row = self.inspect("claude", "Commands:\n  agents [options]", {
+            ("agents", "--help"): "Usage: claude agents\n  --json\n  --setting-sources <list>",
+            ACTIVE: Body("[]"),
+        })
+        self.assertEqual(row["active_local"], 0)
+        self.assertEqual(encodes, [])
 
     def test_claude_looks_up_each_session_key_once(self):
         lookups = []
