@@ -345,6 +345,14 @@ class SlackTests(unittest.TestCase):
         self.assertEqual([row["text"] for row in pages[0]["rows"]],
                          ["key: [redacted] 鍵は[redacted]", kept, prefix + " [redacted]" + bus.REST])
 
+    def test_slack_webhook_urls_are_redacted_before_local_mail(self):
+        hook = ("https://hooks.slack.com/services/T0000000000/B0000000000/"
+                "abcdefghijklmnopqrstuvwx")
+        self.assertEqual(bus.shown("post hook: " + hook, False), "post hook: [redacted]")
+        ordinary = ("https://example.com/services/T0000000000/B0000000000/"
+                    "abcdefghijklmnopqrstuvwx")
+        self.assertEqual(bus.shown(ordinary, False), ordinary)
+
     def test_slack_tokens_after_url_or_log_escapes_are_redacted(self):
         key = "xoxb-123456789012-abcdefghijklmnop"
         for before in ("token%3D", "Bearer%20", "first\\n", "first\\r", "value\\t"):
