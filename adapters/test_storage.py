@@ -1716,6 +1716,20 @@ sys.stdin.read()"""
         self.assertIsNone(next(row["used_at"] for row in report["models"] if row["name"] == "first"))
         self.assertEqual(report["refused"], {})
 
+    def test_a_non_numeric_usage_time_hides_no_omlx_models(self):
+        import sqlite3
+        base = self.home / ".omlx"
+        self.file(base / "models/first/model.safetensors")
+        self.file(base / "models/second/model.safetensors")
+        with contextlib.closing(sqlite3.connect(base / "usage.sqlite3")) as db:
+            db.execute("create table model_usage_hourly (timestamp_hour integer, model_id text)")
+            db.execute("insert into model_usage_hourly values ('not-a-time', 'first')")
+            db.commit()
+        report = self.sweep("--free", 0)
+        self.assertEqual([row["name"] for row in report["models"]], ["first", "second"])
+        self.assertIsNone(next(row["used_at"] for row in report["models"] if row["name"] == "first"))
+        self.assertEqual(report["refused"], {})
+
     @unittest.skipUnless(POSIX, "links")
     def test_a_usage_list_behind_a_link_is_not_read(self):
         import sqlite3
