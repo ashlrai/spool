@@ -17,6 +17,7 @@ final class Node {
     var kind: String, semantic = "", selector = "", text = ""
     var items: [Node]
     var rect: CGRect
+    var roleReads = 0
     var canRead = false, canDescribe = false
     init(_ kind: String, _ items: [Node] = [], sub: String = "", css: String = "",
          y: Int = 0, h: Int = 54, text: String = "") {
@@ -30,6 +31,7 @@ final class Node {
 }
 var textRoleReads = 0
 func role(_ n: Node) -> String {
+    n.roleReads += 1
     if n.kind == "AXStaticText" { textRoleReads += 1 }
     return n.kind
 }
@@ -148,6 +150,8 @@ precondition(read()!.ids.count == 2)
 region.items = [list]
 list.items = (1...257).map { button("Generated \($0)") }
 let bounded = read()!
+precondition(list.items.dropLast().allSatisfy { $0.roleReads == 1 })
+precondition(list.items.last!.roleReads == 0)
 precondition(bounded.ids.count == 256 && bounded.clipped && bounded.state == "partial")
 let images = (1...512).map { _ in Node("AXImage") }
 let busy = Node("AXButton", images, css: "sand-agent-item")

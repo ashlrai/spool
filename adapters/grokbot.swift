@@ -121,13 +121,15 @@ struct Reader {
     mutating func row(_ cell: Node, pinned: Bool, result: inout Roster) throws {
         try check()
         var item = cell
-        if !pinned && role(cell) == "AXGroup" {
+        var itemRole = role(item)
+        if !pinned && itemRole == "AXGroup" {
             guard subrole(cell) != "AXLandmarkMain" else { result.incomplete = true; return }
             let controls = try children(cell)
             guard controls.count == 1 else { result.incomplete = true; return }
             item = controls[0]
+            itemRole = role(item)
         }
-        guard role(item) == "AXButton", marker(item, "sand-agent-item") else {
+        guard itemRole == "AXButton", marker(item, "sand-agent-item") else {
             result.incomplete = true; return
         }
         let box = frame(item)
