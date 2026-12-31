@@ -309,7 +309,7 @@ def help_fields(text, usage):
     for line in plain.splitlines():
         if not line or line.isspace():
             section = False
-        elif not line[0].isspace():
+        elif not line[0].isspace() or (not section and line.rstrip().endswith(":")):
             # A list of "Unsupported Commands:" must never trigger a probe.
             heading = line.strip().lower()
             section = (heading in ("commands:", "subcommands:",

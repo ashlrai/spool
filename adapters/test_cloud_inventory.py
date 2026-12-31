@@ -1148,6 +1148,18 @@ class InventoryTests(unittest.TestCase):
                 self.assertEqual(cloud.report()["computer_use"],
                                  {"freefall": False, "noca": False, "chatgpt_desktop": True})
 
+    def test_indented_commands_heading_starts_a_command_table(self):
+        _, commands = cloud.help_fields(
+            "  Usage: codex [OPTIONS]\n  Commands:\n    exec   Run\n",
+            "codex",
+        )
+        self.assertEqual(commands, {"exec"})
+        row = self.inspect("codex", "  Commands:\n    exec   Run non-interactively", {
+            ("exec", "--help"): "Usage: codex exec [OPTIONS]\n      --json",
+        })
+        self.assertEqual(row["evidence"], ["codex_exec", "codex_json"])
+        self.assertIn(("exec", "--help"), self.calls)
+
     def test_indented_usage_line_is_parsed(self):
         flags, commands = cloud.help_fields(
             "  Usage: codex exec [OPTIONS]\n  Options:\n    --cloud\n",
