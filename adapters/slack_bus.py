@@ -459,8 +459,7 @@ def receive(local, token, msg, after=None, replay=False):
     receipts = []
     senders = {}
     for index, row in enumerate(rows):
-        check(isinstance(row, dict))
-        if row.get("ts") == thread:
+        if isinstance(row, dict) and row.get("ts") == thread:
             # Only our own post must stay unedited. Another author may edit theirs.
             check(index == 0 and not (thread == root and row.get("edited"))
                   and row.get("thread_ts") in (None, thread)
