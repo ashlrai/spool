@@ -260,7 +260,7 @@ class Call:
 
     def __init__(self, request, folders, room, command, seconds):
         self.request, self.seconds, self.ends = request, seconds, time.monotonic() + seconds
-        self.size, self.kept, self.length = 0, deque(), 0
+        self.size, self.kept, self.length, self.over = 0, deque(), 0, 0
         self.output, theirs = os.pipe()  # One for all it says, in the order it was said.
         try:
             self.pid = os.fork()
@@ -290,6 +290,8 @@ class Call:
             self.size += len(said)
             self.kept.append((said, 0))
             self.length += len(said)
+            if b"\r" in said:
+                self.fold()
             while self.length > KEPT:
                 first, at = self.kept[0]
                 left = len(first) - at
@@ -300,6 +302,17 @@ class Call:
                     self.kept[0] = first, at + self.length - KEPT
                     self.length = KEPT
         return said
+
+    def fold(self):
+        """Drop what is overwritten, so that it takes no room from what can still be read."""
+        old = b"".join(part[at:] for part, at in self.kept)
+        done, last, rest = old.rpartition(b"\r")  # What follows the last one may still grow.
+        text = done.decode(errors="surrogateescape")  # So that bytes which are not UTF-8 stay as they were.
+        shown = Call.folded(text)
+        new = shown.encode(errors="surrogateescape") + last + rest
+        self.over += len(text) - len(shown)
+        self.size -= len(old) - len(new)
+        self.length, self.kept = len(new), deque([(new, 0)])
 
     def stop(self):
         if self.ends != float("inf"):
@@ -312,11 +325,18 @@ class Call:
         code = os.waitstatus_to_exitcode(os.waitpid(self.pid, 0)[1])
         late = self.ends == float("inf") and code == -signal.SIGKILL  # It can end by itself before the kill.
         text = f"Stopped after {self.seconds:g} seconds, with all that it started." if late else f"Exit code {code if code >= 0 else 128 - code}."
-        if self.size > KEPT:
-            text += f" The first {self.size - KEPT} bytes of its output are left out; what follows is the end."
+        if self.size > self.length:
+            text += f" The first {self.size - self.length} bytes of its output are left out; what follows is the end."
             text += " Write long output to a file and read that file in parts."
         kept = b"".join(part if at == 0 else part[at:] for part, at in self.kept).decode(errors="replace")
-        # A carriage return moves to the start of the line and overwrites only as far as the new text reaches.
+        shown = Call.folded(kept)
+        if over := self.over + len(kept) - len(shown):
+            text += f" Without {over} overwritten characters. To read those, pipe the output through tr '\\r' '\\n'."
+        return {"content": [{"type": "text", "text": text + "\n" + shown}], "isError": late or code != 0}
+
+    @staticmethod
+    def folded(kept):
+        """A carriage return moves to the start of the line and overwrites only as far as the new text reaches."""
         def width(ch):
             if unicodedata.combining(ch) or unicodedata.category(ch) in ("Mn", "Me", "Cf"):
                 return 0
@@ -351,10 +371,7 @@ class Call:
                         covered += sum(map(width, part))
                 line = "".join(chunks) + line[len(body):]
             shown.append(line)
-        shown = "\n".join(shown)
-        if len(shown) < len(kept):
-            text += f" Without {len(kept) - len(shown)} overwritten characters. To read those, pipe the output through tr '\\r' '\\n'."
-        return {"content": [{"type": "text", "text": text + "\n" + shown}], "isError": late or code != 0}
+        return "\n".join(shown)
 
 
 def serve(folders, room):

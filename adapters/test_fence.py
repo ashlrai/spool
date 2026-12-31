@@ -744,6 +744,9 @@ class CommandTests(unittest.TestCase):
             def __len__(self):
                 return self.size
 
+            def __contains__(self, item):
+                return False
+
             def __getitem__(self, part):
                 start, stop, step = part.indices(self.size)
                 length = len(range(start, stop, step))
@@ -794,12 +797,12 @@ class CommandTests(unittest.TestCase):
             (0, "Exit code 0.\n", False),
             (signal.SIGKILL, "Stopped after 1 seconds, with all that it started.\n", True),
         ):
-            call = Mock(output=10, pid=20, size=0, seconds=1, ends=float("inf"), kept=[])
+            call = Mock(output=10, pid=20, size=0, seconds=1, ends=float("inf"), kept=[], length=0, over=0)
             with self.subTest(status=status), patch("os.close"), patch("os.waitpid", return_value=(20, status)):
                 self.assertEqual(fence.Call.result(call), {"content": [{"type": "text", "text": text}], "isError": failed})
 
     def test_output_left_out_names_the_end_and_how_to_keep_long_output(self):
-        call = Mock(output=10, pid=20, size=fence.KEPT + 1, ends=time.monotonic(), kept=[(b"end\n", 0)])
+        call = Mock(output=10, pid=20, size=fence.KEPT + 1, ends=time.monotonic(), kept=[(b"end\n", 0)], length=fence.KEPT, over=0)
         with patch("os.close"), patch("os.waitpid", return_value=(20, 0)):
             text = fence.Call.result(call)["content"][0]["text"]
         self.assertIn("what follows is the end", text)
@@ -813,7 +816,7 @@ class CommandTests(unittest.TestCase):
             ("界abc\rxy\n".encode(), "xyabc\n", 2),
             ("界abc\rx\n".encode(), "x abc\n", 1),
         ):
-            call = Mock(output=10, pid=20, size=len(said), ends=time.monotonic(), kept=[(said, 0)])
+            call = Mock(output=10, pid=20, size=len(said), ends=time.monotonic(), kept=[(said, 0)], length=len(said), over=0)
             with self.subTest(said=said), patch("os.close"), patch("os.waitpid", return_value=(20, 0)):
                 text = fence.Call.result(call)["content"][0]["text"]
                 self.assertEqual(text.partition("\n")[2], shown)
@@ -821,7 +824,7 @@ class CommandTests(unittest.TestCase):
 
     def test_ascii_progress_needs_no_unicode_width_checks(self):
         said = b"1234567890\r" + b"abcdef\r" * 100 + "界\n".encode()
-        call = Mock(output=10, pid=20, size=len(said), ends=1, kept=[(said, 0)])
+        call = Mock(output=10, pid=20, size=len(said), ends=1, kept=[(said, 0)], length=len(said), over=0)
         with patch("os.close"), patch("os.waitpid", return_value=(20, 0)), \
                 patch("fence.unicodedata.combining", wraps=fence.unicodedata.combining) as combining:
             text = fence.Call.result(call)["content"][0]["text"]
@@ -830,12 +833,26 @@ class CommandTests(unittest.TestCase):
 
     def test_carriage_return_folding_skips_overwritten_segments(self):
         said = (b"a" * 20 + b"\r") * 100 + b"b" * 40 + b"\n"
-        call = Mock(output=10, pid=20, size=len(said), ends=time.monotonic(), kept=[(said, 0)])
+        call = Mock(output=10, pid=20, size=len(said), ends=time.monotonic(), kept=[(said, 0)], length=len(said), over=0)
         with patch("os.close"), patch("os.waitpid", return_value=(20, 0)), \
                 patch("fence.unicodedata.combining", wraps=fence.unicodedata.combining) as combining:
             text = fence.Call.result(call)["content"][0]["text"]
         self.assertEqual(text.partition("\n")[2], "b" * 40 + "\n")
         self.assertLessEqual(combining.call_count, 40)
+
+    def test_a_progress_bar_takes_no_room_from_the_output_before_it(self):
+        output, theirs = os.pipe()
+        with patch("os.pipe", return_value=(output, theirs)), patch("os.fork", return_value=7):
+            call = fence.Call(1, {}, ".", "true", 1)
+        said = [b"failed\n" * 100, *(b"\r%4d" % number for number in range(10000))]
+        with patch("os.read", side_effect=said):
+            for _ in said:
+                call.read()
+        with patch("os.waitpid", return_value=(7, 0)):
+            text = call.result()["content"][0]["text"]
+        self.assertEqual(text.partition("\n")[2], "failed\n" * 100 + "9999")
+        self.assertIn("Without 49996 overwritten characters.", text)
+        self.assertNotIn("left out", text)
 
     def test_waiting_for_timeouts_does_not_scan_all_running_calls(self):
         reads = 0
