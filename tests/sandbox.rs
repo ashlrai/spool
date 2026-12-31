@@ -633,6 +633,54 @@ sys.exit(3 if wrote or linked else Path("code").read_text() != "new")
 
 #[cfg(target_os = "linux")]
 #[test]
+fn the_doctor_names_what_an_older_fence_leaves_open() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut lab = Lab::new();
+    // It only starts what comes after its own options.
+    let fence = lab.root().join("bwrap");
+    fs::write(
+        &fence,
+        "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&fence, fs::Permissions::from_mode(0o700)).unwrap();
+    // Not in /tmp, which is empty in there.
+    let home = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let home = home.path();
+    fs::create_dir(home.join(".ssh")).unwrap();
+    fs::create_dir(home.join(".agent")).unwrap();
+    let _open = std::os::unix::net::UnixListener::bind(home.join(".agent/s")).unwrap();
+    let here = home.to_str().unwrap();
+    let mut inside = example("bwrap", 0);
+    inside[0] = fence.to_str().unwrap().into();
+    let mut note = |inside: &[String]| {
+        lab.pool["check_inside"] = json!(inside);
+        let out = lab.command(&["doctor"]).env("HOME", here).output().unwrap();
+        let said: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(said["checks"]["blocked"], json!(null));
+        let note = said["checks"]["note"].as_str();
+        note.unwrap_or_default().to_owned()
+    };
+    let own = |word: &String| word.replace("/home/me", here);
+    let mut newer: Vec<_> = inside.iter().map(own).collect();
+    let end = newer.iter().position(|word| word == "--bind").unwrap();
+    let older = [&newer[..end - 4], &newer[end..]].concat();
+    let said = note(&older);
+    for folder in [".ssh", ".agent"] {
+        assert!(
+            said.contains(&format!("\"--tmpfs\", \"{here}/{folder}\"")),
+            "{said}"
+        );
+    }
+    let said = note(&newer);
+    assert!(said.contains(".agent") && !said.contains(".ssh"), "{said}");
+    let agent = format!("{here}/.agent");
+    newer.splice(end..end, ["--ro-bind".into(), agent.clone(), agent]);
+    assert_eq!(note(&newer), "");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn the_bubblewrap_example_holds() {
     let try_it = Command::new("bwrap")
         .args([
@@ -648,7 +696,14 @@ fn the_bubblewrap_example_holds() {
     match try_it {
         Err(_) => skipped("bubblewrap is not installed"),
         Ok(out) if !out.status.success() => skipped("bubblewrap may not start on this computer"),
-        Ok(_) => holds(example("bwrap", 0), 2),
+        Ok(_) => {
+            let home = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+            for folder in [".ssh", ".gnupg"] {
+                fs::create_dir(home.path().join(folder)).unwrap();
+            }
+            let own = |word: String| word.replace("/home/me", home.path().to_str().unwrap());
+            holds(example("bwrap", 0).into_iter().map(own).collect(), 2);
+        }
     }
 }
 

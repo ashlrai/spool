@@ -104,13 +104,13 @@ pub(super) fn made(copy: &Value) -> String {
     )
 }
 
-/// Show the working copy, or make it when the preview hash is named.
-pub(super) fn prepare(submission: &Submission) -> Result<Option<Value>> {
+/// Show the working copy of the project in `root`, or make it when the preview hash is named.
+/// The mission file can lie elsewhere, such as beside the pool.
+pub(super) fn prepare(submission: &Submission, root: &Path) -> Result<Option<Value>> {
     let Some(dir) = &submission.workspace else {
         return Ok(None);
     };
     let id = submission.id.as_deref().context("missing ID")?;
-    let mission = submission.mission.as_ref().context("missing mission")?;
     validate_id(id)?;
     ensure!(
         id.len() <= 63
@@ -120,9 +120,7 @@ pub(super) fn prepare(submission: &Submission) -> Result<Option<Value>> {
                 .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit()),
         "the job ID is the workspace name, so it has to start with a letter or digit and take at most 63 characters"
     );
-    let mission = find(mission)?;
-    let parent = mission.parent().context("missing parent")?;
-    let repo = git(parent, &["rev-parse", "--show-toplevel"])?;
+    let repo = git(root, &["rev-parse", "--show-toplevel"])?;
     let commit = git(Path::new(&repo), &["rev-parse", "HEAD"])?;
     let repo = repo.as_str();
     let dir = dir
