@@ -2287,7 +2287,7 @@ time.sleep(60)"""
         root = self.brew / "lib/node_modules/@google/gemini-cli/bundle"
         root.mkdir(parents=True)
         (self.brew / "bin").mkdir()
-        (root / "gemini.js").write_text("read line")
+        (root / "gemini.js").write_text("echo open; read line")
         launcher, node = self.brew / "bin/gemini", self.brew / "bin/node"
         launcher.symlink_to(root / "gemini.js")
         node.write_bytes(Path("/bin/sh").read_bytes())
@@ -2296,7 +2296,7 @@ time.sleep(60)"""
         link = self.bin / "gemini"
         link.symlink_to(launcher)
         other = self.root / "server.js"
-        other.write_text("read line")
+        other.write_text("echo open; read line")
         for script, words, waits in (
             (launcher, [], True),
             (link, [], True),
@@ -2304,8 +2304,9 @@ time.sleep(60)"""
             (other, [str(launcher), "PRIVATE"], False),
         ):
             with self.subTest(script=script):
-                child = subprocess.Popen([node, script, *words], stdin=subprocess.PIPE)
+                child = subprocess.Popen([node, script, *words], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
                 try:
+                    child.stdout.readline()  # Its words are not in the list of programs before it runs.
                     self.assertNotIn("PRIVATE", str(u.process_images(self.root)))
                     if waits:
                         with self.assertRaisesRegex(u.Refusal, "process_running"):
