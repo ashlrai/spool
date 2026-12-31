@@ -1026,6 +1026,85 @@ test("stop scanning supported commands as soon as usage is custom or shadowed", 
   );
 });
 
+test("check command aliases in one pass without copying lists", async () => {
+  const count = async (commands) => {
+    const original = Array.prototype[Symbol.iterator];
+    let iterators = 0;
+    Array.prototype[Symbol.iterator] = function () {
+      iterators++;
+      return original.call(this);
+    };
+    let sample;
+    try {
+      sample = await collect(mock(commands, events(), {}), {}, {});
+    } finally {
+      Array.prototype[Symbol.iterator] = original;
+    }
+    assert.equal(sample.windows["claude-week"].remaining_bps, 3998);
+    return iterators;
+  };
+  const base = await count([builtin]);
+  const many = await count([
+    builtin,
+    { name: "cmd-null", aliases: null },
+    ...Array.from({ length: 199 }, (_, i) => ({
+      name: `cmd-${i}`,
+      ...(i % 2 ? { aliases: [`alias-${i}`] } : {}),
+    })),
+  ]);
+  assert.equal(many, base);
+
+  const tracked = (values) => {
+    const state = { reads: 0 };
+    const list = Array.from({ length: values.length });
+    for (let i = 0; i < values.length; i++) {
+      Object.defineProperty(list, i, {
+        enumerable: true,
+        get() {
+          state.reads++;
+          return values[i];
+        },
+      });
+    }
+    return { list, state };
+  };
+  const valid = tracked(Array.from({ length: 200 }, (_, i) => `alias-${i}`));
+  const sample = await collect(
+    mock([builtin, { name: "other", aliases: valid.list }], events(), {}),
+    {},
+    {},
+  );
+  assert.equal(sample.windows["claude-week"].remaining_bps, 3998);
+  assert.equal(valid.state.reads, 200);
+
+  const tail = Array.from({ length: 199 }, (_, i) => `extra-${i}`);
+  for (const [item, limit] of [
+    [(list) => ({ name: "other", aliases: list }), 1],
+    [(list) => ({ name: "usage", builtin: false, aliases: list }), 0],
+    [(list) => ({ name: null, aliases: list }), 0],
+  ]) {
+    const values = limit ? ["usage", ...tail] : ["alias-0", ...tail];
+    const probe = tracked(values);
+    const state = {};
+    await assert.rejects(
+      collect(mock([item(probe.list)], events(), state), {}, {}),
+      (err) => err.constructor === Error,
+    );
+    assert.equal(probe.state.reads, limit);
+    assert.deepEqual(state, { closed: true });
+  }
+  for (const first of [null, "other"]) {
+    const probe = tracked([first, ...tail]);
+    const state = {};
+    await assert.rejects(
+      collect(mock([builtin, { name: "other", aliases: probe.list }], events(), state), {}, {}),
+      (err) => err.constructor === Error,
+    );
+    assert.equal(probe.state.reads, 1);
+    assert.deepEqual(state, { closed: true });
+  }
+});
+
 test("reject mixed sessions, tools, credit fallback and any model execution", async () => {
   for (const edit of [
     (e) => delete e[0].plugins,

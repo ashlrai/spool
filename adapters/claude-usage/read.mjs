@@ -224,10 +224,6 @@ function showsOnly({ type, subtype }) {
 }
 
 const USAGE_NAME = /^\s*\/*[Uu][Ss][Aa][Gg][Ee]\s*$/;
-const namesUsage = (value) => {
-  check(typeof value === "string");
-  return USAGE_NAME.test(value);
-};
 
 export async function collect(query, options, config) {
   let approve;
@@ -266,18 +262,22 @@ export async function collect(query, options, config) {
     let usage;
     for (const item of commands) {
       const name = item.name;
-      const list = item.aliases ?? [];
+      check(typeof name === "string" && !seen.has(name));
+      seen.add(name);
+      const isUsage = USAGE_NAME.test(name);
+      if (isUsage) {
+        check(!usage && name === "usage" && item.builtin === true);
+        usage = true;
+      }
+      const list = item.aliases;
+      if (list == null) continue;
       check(Array.isArray(list));
-      for (const alias of [name, ...list]) {
+      for (let i = 0; i < list.length; i++) {
+        const alias = list[i];
         check(typeof alias === "string" && !seen.has(alias));
+        if (!isUsage) check(!USAGE_NAME.test(alias));
         seen.add(alias);
       }
-      if (!namesUsage(name)) {
-        for (const alias of list) check(!namesUsage(alias));
-        continue;
-      }
-      check(!usage && name === "usage" && item.builtin === true);
-      usage = true;
     }
     if (!usage) throw told(NO_PLAN);
     const names = options.names ? aliases(stream) : undefined;
