@@ -39,10 +39,13 @@ var subroleReads = 0
 func subrole(_ n: Node) -> String { subroleReads += 1; return n.semantic }
 var frameReads = 0
 func frame(_ n: Node) -> CGRect { frameReads += 1; return n.rect }
-func children(_ n: Node) throws -> [Node] {
+var childCopies = 0
+func children(_ n: Node, limit: Int = 512) throws -> [Node] {
     precondition(n.semantic != "AXLandmarkMain" && n.kind != "AXTextArea")
     guard n.canList else { throw Unavailable.budget }
-    return n.items
+    let copied = min(n.items.count, limit)
+    childCopies += copied
+    return Array(n.items.prefix(copied))
 }
 func marker(_ n: Node, _ name: String) -> Bool { n.selector == name }
 func caption(_ n: Node) -> String? { precondition(n.canRead); return n.text }
@@ -171,6 +174,15 @@ let bounded = read()!
 precondition(list.items.dropLast().allSatisfy { $0.roleReads == 1 })
 precondition(list.items.last!.roleReads == 0)
 precondition(bounded.ids.count == 256 && bounded.clipped && bounded.state == "partial")
+let shortRows = (1...257).map { _ in Node("AXButton", css: "sand-agent-item") }
+let longRows = (1...512).map { _ in Node("AXButton", css: "sand-agent-item") }
+list.items = shortRows
+childCopies = 0
+precondition(read()!.clipped)
+let shortCopies = childCopies
+list.items = longRows
+childCopies = 0
+precondition(read()!.clipped && childCopies == shortCopies)
 let images = (1...32).map { _ in Node("AXImage") }
 let busy = Node("AXButton", images, css: "sand-agent-item")
 list.items = [busy]
@@ -180,6 +192,11 @@ precondition(read() == nil)
 let flood = (1...512).map { _ in Node("AXImage") }
 list.items = Array(repeating: Node("AXButton", flood, css: "sand-agent-item"), count: 4)
 precondition(read()?.incomplete == true && flood.allSatisfy { $0.roleReads == 0 })
+childCopies = 0
+var floodReader = Reader()
+var flooded = Roster()
+try! floodReader.row(list.items[0], pinned: false, result: &flooded)
+precondition(childCopies == 33 && flooded.incomplete && !flooded.clipped)
 let closed = Node("AXButton", css: "sand-agent-item")
 closed.canList = false
 let brokenWrapper = Node("AXGroup", [button("Wrapped Synthetic")])

@@ -18,16 +18,17 @@ func attr(_ node: Node, _ key: String) -> CFTypeRef? {
     return value
 }
 
-func children(_ node: Node) throws -> [Node] {
+func children(_ node: Node, limit: Int = 512) throws -> [Node] {
     var count: CFIndex = 0
     let status = AXUIElementGetAttributeValueCount(node, kAXChildrenAttribute as CFString, &count)
     if status == .noValue || status == .attributeUnsupported { return [] }
     guard status == .success, (0...512).contains(count) else { throw Unavailable.budget }
-    if count == 0 { return [] }
+    let copied = min(count, limit)
+    if copied == 0 { return [] }
     var values: CFArray?
-    guard AXUIElementCopyAttributeValues(node, kAXChildrenAttribute as CFString, 0, count,
+    guard AXUIElementCopyAttributeValues(node, kAXChildrenAttribute as CFString, 0, copied,
                                        &values) == .success,
-          let items = values as? [Node], items.count == count else { throw Unavailable.layout }
+          let items = values as? [Node], items.count == copied else { throw Unavailable.layout }
     return items
 }
 
@@ -125,7 +126,7 @@ struct Reader {
         var itemRole = role(item)
         if !pinned && itemRole == "AXGroup" {
             guard subrole(cell) != "AXLandmarkMain" else { result.incomplete = true; return }
-            guard let controls = try? children(cell) else { result.incomplete = true; return }
+            guard let controls = try? children(cell, limit: 2) else { result.incomplete = true; return }
             guard controls.count == 1 else { result.incomplete = true; return }
             item = controls[0]
             itemRole = role(item)
@@ -136,7 +137,7 @@ struct Reader {
         let box = frame(item)
         // Chromium can report an offscreen item as visible with a 1×1 frame.
         guard box.width >= 40, box.height >= (pinned ? 70 : 42) else { result.clipped = true; return }
-        guard let parts = try? children(item) else { result.incomplete = true; return }
+        guard let parts = try? children(item, limit: 33) else { result.incomplete = true; return }
         // A row has only a few children. Do not spend the budget on a flood.
         guard parts.count <= 32 else { result.incomplete = true; return }
         let expected = pinned ? 1 : 2
@@ -184,7 +185,7 @@ struct Reader {
         var result = Roster()
         var count = 0
         for (group, pinned) in groups {
-            for cell in try children(group) {
+            for cell in try children(group, limit: 257 - count) {
                 count += 1
                 if count > 256 { result.clipped = true; return result }
                 try row(cell, pinned: pinned, result: &result)
