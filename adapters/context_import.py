@@ -221,7 +221,7 @@ def archive_entries(stream):
     seen, carry = 0, b""
     stream.seek(start)
     while span:
-        chunk = stream.read(min(65536, span))
+        chunk = stream.read(min(1024 * 1024, span))
         if not chunk:
             break
         span -= len(chunk)

@@ -245,6 +245,21 @@ class Import(unittest.TestCase):
         with self.assertRaisesRegex(converter.Refused, "archive_size"):
             converter.archive_entries(io.BytesIO(archive([(member, ANS)])))
 
+    def test_archive_directory_prefix_is_read_once(self):
+        entries = []
+        for i in range(11):
+            member = zipfile.ZipInfo(f"member-{i:02d}.md")
+            member.comment = b"x" * 65535
+            entries.append((member, b""))
+        raw = archive(entries)
+        stream = io.BytesIO(raw)
+        with mock.patch.object(stream, "read", wraps=stream.read) as read:
+            self.assertEqual(converter.archive_entries(stream), 11)
+        width = min(len(raw), 65535 + 22)
+        start = raw.index(b"PK\x01\x02")
+        self.assertEqual([call.args[0] for call in read.call_args_list],
+                         [width, len(raw) - width - start])
+
     def test_archive_member_read_skips_unselected_file_data(self):
         class Counted:
             def __init__(self, stream):
