@@ -1427,6 +1427,34 @@ describe('site pages', { concurrency: 6 }, () => {
     }
   }))
 
+  test('A phone can jump to a guide section by keyboard without scripts', () => withPage({
+    viewport: { width: 320, height: 640 }, javaScriptEnabled: false,
+  }, async page => {
+    const tab = browser.browserType().name() === 'webkit' ? 'Alt+Tab' : 'Tab'
+    await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Docs' }).press('Enter')
+    await page.locator('article a[href="/docs/start"]').press('Enter')
+    await page.getByRole('link', { name: 'Skip to content' }).press('Enter')
+    await page.keyboard.press(tab)
+    const summary = page.locator('article summary', { hasText: 'On this page' })
+    await expect(summary).toBeFocused()
+    await page.keyboard.press('Enter')
+    const headings = await page.locator('article h2').allTextContents()
+    const links = page.locator('article details a')
+    await expect(links).toHaveText(headings)
+    for (const link of await links.all()) {
+      await page.keyboard.press(tab)
+      await expect(link).toBeFocused()
+      const box = await link.boundingBox()
+      assert.ok(box.height >= 44 && box.x >= 0 && box.x + box.width <= 320)
+    }
+    await page.keyboard.press('Enter')
+    await expect(page.locator('article h2:target')).toHaveText(headings.at(-1))
+    await expect(page.locator('article h2:target')).toBeInViewport()
+    await page.setViewportSize({ width: 901, height: 640 })
+    await expect(summary).toBeHidden()
+    await expect(page.locator('.pages li li a:visible')).toHaveText(headings)
+  }))
+
   test('On a phone a page ends with its own subject, and a table that a program printed stays one', () => withPage({ viewport: { width: 390, height: 780 } }, async page => {
     await page.goto('/docs')
     await expect(page.locator('.pages a:visible')).toHaveText(['All pages', 'For agents', 'Changelog'])
