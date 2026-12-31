@@ -295,6 +295,7 @@ export async function collect(query, options, config) {
     for await (const event of stream) {
       if (showsOnly(event)) {
         check(++skipped <= 256);
+        check(event.usage_report === undefined);
         const id = event.session_id;
         if (id !== undefined) {
           check(typeof id === "string" && id.length);

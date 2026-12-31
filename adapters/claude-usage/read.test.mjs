@@ -857,7 +857,12 @@ test("lines for a display never hide a report, not even before the first event",
   const sample = await collect(mock([builtin], data, {}), {}, {});
   assert.ok(sample.windows["claude-week"]);
   const retry = { type: "system", subtype: "api_retry", session_id: "s" };
+  const paid = report();
+  paid.rate_limits.extra_usage.is_enabled = true;
   for (const bad of [
+    [{ ...redraw, usage_report: paid }, init, usage, result],
+    [init, { ...other, usage_report: report() }, usage, result],
+    [init, usage, { ...redraw, usage_report: paid }, result],
     [redraw, usage, result],
     [redraw, init, usage],
     [redraw, init, retry, usage, result],
