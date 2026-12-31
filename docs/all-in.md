@@ -99,6 +99,8 @@ A queue looks ahead as well. If the next jobs can only go to A or B, a job that 
 anywhere goes to C.
 
 **Why** in `spool plan` and `spool queue status ID` says in one sentence what decided.
+`spool plan` names who would get the job in a queue. If only [the last tenth of a
+plan](usage.md#more-at-once-before-it-is-lost) is left for it, that says so.
 
 You cannot combine `--all-in` with a fixed `--action`, a `--policy` or an
 experiment. Those are for when you decide.

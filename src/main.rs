@@ -1174,23 +1174,18 @@ fn app(cli: Cli) -> Result<Value> {
     }
     // A probe can span a debit or reset. The preview must describe the same
     // capacity and instant that selected its primary route.
-    let snapshot = if forecast {
-        Some((Ledger::load(state)?, now()))
-    } else {
-        None
+    let at = now();
+    let snapshot = match id {
+        None => Some(e.ledger(at)?),
+        Some(_) => None,
     };
     let choice = route
         .map(|r| {
             let policy: Option<Policy> = r.policy.as_deref().map(read).transpose()?;
-            if id.is_none() {
-                e.preview(
-                    r.action.as_deref(),
-                    policy.as_ref(),
-                    r.planner,
-                    snapshot.as_ref().map(|(ledger, at)| (ledger, *at)),
-                )
-            } else {
-                e.choose(r.action.as_deref(), policy.as_ref(), r.planner)
+            let action = r.action.as_deref();
+            match &snapshot {
+                Some(ledger) => e.preview(action, policy.as_ref(), r.planner, ledger, at),
+                None => e.choose(action, policy.as_ref(), r.planner),
             }
         })
         .transpose()?;
@@ -1216,7 +1211,7 @@ fn app(cli: Cli) -> Result<Value> {
         if let Some(pace) = &c.pace {
             report["pace"] = json!(pace);
         }
-        if let Some((ledger, at)) = snapshot {
+        if let Some(ledger) = snapshot.filter(|_| forecast) {
             report["forecast"] = queue::forecast(&e, &c, &ledger, at)?;
         }
         report["cloud"] = flow::requests::cloud(&pool, state, &m, &e.files)?;

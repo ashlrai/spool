@@ -777,6 +777,63 @@ fn a_job_that_only_waits_for_time_says_so_and_until_when() {
     }
 }
 
+#[test]
+fn a_plan_names_who_gets_the_job_in_a_queue() {
+    let edited = |edit: fn(&mut Value)| {
+        let plan = Plan::new();
+        let path = plan.0.path().join("pool.json");
+        let mut pool: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        edit(&mut pool);
+        plan.write("pool.json", &pool.to_string());
+        plan
+    };
+    let who = |plan: &Plan| {
+        let ask = ["plan", "mission.json", "--all-in"];
+        let mut said = plan.cli(&ask);
+        let forecast = plan.cli(&[&ask[..], &["--forecast"]].concat());
+        assert_eq!(said["action"], forecast["action"]);
+        assert_eq!(said["why"], forecast["why"]);
+        plan.cli(&["queue", "add", "mission.json", "--id", "one"]);
+        plan.cli(&["queue", "work", "--all-in"]);
+        let job = plan.cli(&["queue", "status", "one"]);
+        (
+            said["action"].take(),
+            job["action"].clone(),
+            said["why"].take(),
+        )
+    };
+    let end = now() + 2 * DAY;
+    // It is used up before its reset anyway, so another plan goes first that ends later.
+    let plan = edited(|pool| {
+        pool["windows"]["own"] =
+            json!({"kind":"periodic","limit":100,"seconds":5 * DAY,"anchor":now()});
+        pool["groups"]["machine"]["billing"] = json!("subscription");
+    });
+    plan.day(200, 3000, end);
+    plan.read(3000, end, true);
+    let (said, got, _) = who(&plan);
+    assert_eq!((said, got), (json!("local"), json!("local")));
+
+    // The last tenth of it is kept, so a model of one's own gets the job.
+    let plan = edited(|_| {});
+    plan.day(200, 900, end);
+    plan.read(900, end, true);
+    let (said, got, _) = who(&plan);
+    assert_eq!((said, got), (json!("local"), json!("local")));
+
+    // Nobody else is there. Outside a queue it may still be used.
+    let plan = edited(|pool| pool["resources"]["local"]["disabled"] = json!(true));
+    plan.day(200, 900, end);
+    plan.read(900, end, true);
+    let (said, got, why) = who(&plan);
+    assert_eq!((said, got), (json!("opus"), Value::Null));
+    let why = why.as_str().unwrap();
+    assert!(
+        why.contains("In a queue only a job with a `--priority` gets it now"),
+        "{why}"
+    );
+}
+
 /// Its agent can be gone again before it asks for the first time.
 #[test]
 fn a_job_that_changes_its_agent_at_the_start_leaves_that_tenth_too() {
