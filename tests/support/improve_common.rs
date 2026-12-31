@@ -585,6 +585,15 @@ impl Factory {
         let answer = json!({"brief": "Count two more.", "edits": edits});
         fs::write(self.root().join("change"), answer.to_string()).unwrap();
     }
+    /// One more change of Spool's own is on its branch.
+    fn lands(&self, name: &str) {
+        let work = "../.spool/improve/main/tree";
+        let tree = self.root().join(".spool/improve/main/tree");
+        fs::write(tree.join(name), "# More.\n").unwrap();
+        let said = format!("Add {name}\n\nSpool-Job: {name}");
+        self.git(&["-C", work, "add", "-A"]);
+        self.git(&["-C", work, "commit", "-qm", &said]);
+    }
     /// The next agent takes that back, and the test is as it was.
     fn mends(&self) {
         let edits = json!({"code_.py": CODE, "check.py": TEST});
@@ -648,4 +657,24 @@ fn history(f: &Factory, commits: &str) {
 fn commit(branch: &str, first: &str, files: &str) -> String {
     let by = "committer Op <op@localhost> 1700000000 +0000";
     format!("commit refs/heads/{branch}\n{by}\ndata 4\nMore\n{first}{files}\n")
+}
+
+#[cfg(unix)]
+fn conflict_in_the_delivered_pair(f: &Factory) {
+    // Its test still passes, or the loop would repair that first.
+    fs::write(f.root().join("app/a.py"), "def value():\n    return int(False)\n").unwrap();
+    f.commit("Change the same line on main");
+    f.git(&["push", "-q", "origin", "main"]);
+    // From now on nobody finds anything to do in a part.
+    let nothing = json!({"brief":"All of it is right.","edits":{}});
+    fs::write(f.root().join("change"), nothing.to_string()).unwrap();
+}
+
+/// How many landed, wait to land and broke something.
+#[cfg(unix)]
+fn count(done: &Value) -> [usize; 3] {
+    let states = done["open"].as_array().unwrap().iter().map(|c| &c["state"]);
+    let number = |key: &str| done[key].as_u64().unwrap() as usize;
+    let waits = states.filter(|s| *s == "landing").count();
+    [number("landed"), waits, number("broke")]
 }

@@ -1,7 +1,7 @@
 //! A project that improves itself asks for changes to its areas: an idea of its own or of a person,
 //! what broke, several at once. The other tests of it are in `improve_land.rs`, `improve_issues.rs`,
-//! `improve_repairs.rs`, `improve_ship.rs` and `improve_pulls.rs`. In one file they took longer than
-//! a check may take, and one computer had to run them all.
+//! `improve_repairs.rs`, `improve_ship.rs`, `improve_red.rs` and `improve_pulls.rs`. In one file
+//! they took longer than a check may take, and one computer had to run them all.
 #![allow(dead_code, unused_imports)]
 
 #[cfg(unix)]
