@@ -4,7 +4,7 @@ import { NeedAccess } from './Benefit'
 import { useDraft, useLasting } from './lasting'
 import { Bars, type Bar } from './Bars'
 import { Brand } from './brands'
-import { count, elapsed, formatNum, ownName, pretty, workerName } from './model'
+import { count, duration, elapsed, formatNum, ownName, pretty, workerName } from './model'
 import { Phrase } from './Reading'
 import type { Issue, Operation } from './types'
 import { useReport, type Report } from './useReport'
@@ -23,6 +23,7 @@ type Loop=Report&{
   landed:number;refused:number;nothing:number;broke:number;overtaken:number;taken_back?:number;granted_units:number;lines:number
   unread?:{changes:number};faults?:{found:number;repaired:number;open:number}
   open:Change[];landings:Change[];refusals:Change[];workers:Worker[];areas:Area[];delivery:Delivery;issues?:Issues|null;trouble?:string|null;blocked_context?:ContextBlock[]|null
+  dependency_repairs?:{now?:string;since?:number;waiting?:number}
 }
 
 /** Each part of the way, and what happens there. */
@@ -117,6 +118,7 @@ function Holds({row,link,app}:{row:Loop;link:ReactNode;app:App}){
   const {stage,why}=row.delivery, stuck=stage==='failing'||stage==='closed'||(why&&stage!=='checking')
   const blocked=row.blocked_context?.[0]
   const able=row.areas.filter(area=>!area.missing&&!area.failing), red=row.areas.filter(area=>area.failing).length
+  const {now:repairs,since=0,waiting:untried=0}=row.dependency_repairs??{}
   const generic=row.open.filter(item=>item.queue_status==='blocked'&&!row.blocked_context?.some(context=>context.job===item.job))
   return <div className="imHolds" role="status">
     {generic.length>0&&<p className="hint warn"><strong>{count(generic.length,'request')} waiting for an eligible route.</strong> No worker has begun {generic.length===1?'it':'them'}. See the queue for the latest reason.</p>}
@@ -124,6 +126,8 @@ function Holds({row,link,app}:{row:Loop;link:ReactNode;app:App}){
     {row.trouble&&<p className="hint warn">{row.trouble}. Run <code>spool check</code> in the project to see why. Spool tries again every five minutes.</p>}
     {stuck&&<p className="hint warn">Nothing goes out to GitHub for now. {why?why.replace(/^./,c=>c.toUpperCase()).replace(/\.?$/,'. '):''}{stage==='failing'?<>The next request asks for a repair, which goes on top of {link||'the same pull request'}.</>
       :stage==='closed'?'The next change that lands opens a new pull request with all of them.':'Spool tries again every five minutes.'}</p>}
+    {repairs&&<p className="hint">Dependency repairs are being tested: {repairs}, for {duration(app.now-since)}. Everything else in the loop waits until they are done.</p>}
+    {untried>0&&<p className="hint">{untried===1?'1 dependency repair has':formatNum(untried)+' dependency repairs have'} not been tested yet, because the last pass had no time for more. They come first now.</p>}
     {row.paused&&row.running&&<p className="hint">Work already out still finishes, and what was accepted still lands. Nothing new is asked for until you continue.</p>}
     {!row.running&&<p className="hint">{row.waiting>0&&(row.waiting===1?'1 idea waits. ':row.waiting+' ideas wait. ')}The loop is not running, so nothing moves on. {row.paused?'Continue first, then run':'Run'} this beside improve.json: <code>{RUN}</code> <button type="button" className="link" onClick={()=>void app.copy(RUN)}>Copy</button></p>}
     {red>0&&<p className="hint warn"><strong>The tests of {count(red,'area')} fail without a change.</strong> Until they pass, no agent is asked for anything there, and an idea waits too.</p>}

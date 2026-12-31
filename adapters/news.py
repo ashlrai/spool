@@ -2086,8 +2086,18 @@ def no_step_back(before, after, ecosystem):
 
 
 def repairs_in_time(findings, repair):
-    """What the project itself names comes first. What there is no time for says so."""
-    findings.sort(key=lambda finding: "brought_by" in finding)
+    """What the project itself names comes first. What there is no time for says so. Whoever looks again
+    and again says what had its turn before, the last one at the end. What had none yet then comes before
+    all of that, so nothing waits behind the same first ones for ever."""
+    tried = os.environ.pop("SPOOL_REPAIRS_TRIED", None)
+    turns = {}
+    if tried is not None:
+        turns = {cause: turn for turn, cause in enumerate(tried.split(), 1)}
+        for finding in findings:
+            # Another advisory or another fixed version makes it a new one.
+            known = json.dumps([finding[key] for key in ("package", "version", "advisories", "fixes")])
+            finding["cause"] = hashlib.sha256(known.encode()).hexdigest()[:16]
+    findings.sort(key=lambda finding: (turns.get(finding.get("cause"), 0), "brought_by" in finding))
     end = time.monotonic() + REPAIR_TIME
     return [repair(finding) if time.monotonic() < end else {**finding, "status": "not_tried"} for finding in findings]
 

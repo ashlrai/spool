@@ -35,6 +35,7 @@ pub(crate) use offer::code;
 pub(crate) use ship::verify as check_delivery;
 pub(crate) use ship::{Hub, check_lines};
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     slice::from_ref,
     sync::mpsc::{Receiver, channel},
@@ -43,6 +44,12 @@ use std::{
 };
 pub(crate) use trial::Lot;
 use trial::Part;
+
+/// The most seconds for each parallel run of a proof. Four of them and the setup fit into the
+/// hour of a job.
+const PROOF_MOST: u64 = 890;
+/// The same when three runs were enough. A program can still have it.
+const PROOF_WAS: u64 = 1190;
 
 /// How long the end of a job can go unnoticed.
 const LOOK: Duration = Duration::from_millis(250);
@@ -357,7 +364,7 @@ struct Area {
     test: Vec<String>,
     /// Run independent proof tests side by side, giving each run this many seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(range(min = 1, max = 1190))]
+    #[schemars(range(min = 1, max = 890))]
     parallel_proof_seconds: Option<u64>,
     /// What a worker has to be able to do to change it. Each is one of the
     /// `capabilities` in your pool.
@@ -438,8 +445,8 @@ impl Program {
             );
             ensure!(
                 a.parallel_proof_seconds
-                    .is_none_or(|n| (1..=1190).contains(&n)),
-                "area {} needs 1 to 1190 seconds for each parallel proof run",
+                    .is_none_or(|n| (1..=PROOF_WAS).contains(&n)),
+                "area {} needs 1 to {PROOF_MOST} seconds for each parallel proof run",
                 a.id
             );
             let all: Vec<_> = a.files.iter().chain(&a.tests).chain(&a.read).collect();
@@ -477,6 +484,27 @@ impl Program {
             );
         }
         Ok((p, repo))
+    }
+
+    /// A proof can take four runs since it tries the tests twice without the change too, so a
+    /// run may have less time than before. A loop that already gave one more goes on with that:
+    /// less would end tests that are only slow, and nothing there would land any more.
+    fn proof_fits(&self, known: &Map<Track>) -> Result<()> {
+        let long = |a: &&Area| a.parallel_proof_seconds.is_some_and(|n| n > PROOF_MOST);
+        for a in self.areas.iter().filter(long) {
+            let said = format!(
+                "area {} gives each parallel proof run more than {PROOF_MOST} seconds. A proof can take four of them, and its job ends after an hour",
+                a.id
+            );
+            ensure!(
+                known.contains_key(&a.id),
+                "{said}. Set `parallel_proof_seconds` to {PROOF_MOST} or less"
+            );
+            eprintln!(
+                "{said}. The loop goes on with it. {PROOF_MOST} or less is safe if its tests take no longer"
+            );
+        }
+        Ok(())
     }
 
     fn area(&self, id: &str) -> Option<&Area> {
@@ -583,6 +611,8 @@ struct Progress {
     /// How many failures of each reason the leader has already heard of.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     heard: Map<usize>,
+    #[serde(default)]
+    repairs: repairs::Repairs,
 }
 
 impl Progress {
@@ -2939,6 +2969,9 @@ fn view(
         report["more"] = json!(format!("spool improve status --id {name} --all"));
         show::trim(&mut report);
     }
+    if let Some(repairs) = progress.repairs.view(live) {
+        report["dependency_repairs"] = repairs;
+    }
     let longest = progress.longest.told();
     if !longest.is_empty() {
         report["longest"] = longest.into();
@@ -3282,8 +3315,10 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let _guard = lock(&dir.join("lock")).context("this program is already running")?;
     let queue = Queue::new(state);
     let mut progress = load(&dir)?;
+    program.proof_fits(&progress.areas)?;
     keep_reasons(&mut progress, &queue);
     remember_ideas(&mut progress, &queue);
+    progress.repairs.begin(&program);
     let mut tree = Tree::open(dir.join("tree"), &repo, &program.branch, "HEAD", true)?;
     tree.elsewhere = ship::checked(&program, &progress);
     tree.hosts = crate::fleet::checkers(pool);
@@ -3480,14 +3515,23 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             && next_repair.is_some_and(|due| start >= due)
             && (repair_report.is_none() || start < end)
         {
+            let progress = RefCell::new(&mut p.progress);
             let report = repairs::pass(
                 &p.program,
                 &repo,
                 Some(&p.tree),
                 &|| Ok(queue.stop_generation()? != generation),
-                crate::news::repair_batch,
+                // A pass can take longer than a round may, so whoever looks has to see it go on.
+                &|project| {
+                    let mut progress = progress.borrow_mut();
+                    progress.repairs.go_on(project);
+                    save(&p.dir.join("progress.json"), &**progress)
+                },
+                |dir, ecosystem, tried| crate::news::repair_batch(dir, ecosystem, Some(tried)),
             )
             .unwrap_or_else(|error| json!({"status":"error","reason":format!("{error:#}")}));
+            p.progress.repairs.end(&report);
+            p.save()?;
             if report["status"] == "error" {
                 eprintln!("dependency repair pass: {report}");
             }
