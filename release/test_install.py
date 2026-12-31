@@ -1261,6 +1261,18 @@ class UpdateTests(unittest.TestCase):
             with patch.object(Path, "read_bytes", unreadable), self.assertRaises(PermissionError):
                 keeper.run("due")
             self.assertEqual(keeper.record.read_bytes(), saved)
+            self.calls.clear()
+            for broken, reason in ((saved[:-1], "invalid_metadata"),
+                                   (saved[:-1] + b',"held":null}', "invalid_metadata"),
+                                   (b"[]", "invalid_state")):
+                with self.subTest(broken=broken):
+                    keeper.record.write_bytes(broken)
+                    with self.assertRaisesRegex(updater.Stop, reason):
+                        keeper.run("due")
+                    self.assertEqual(keeper.record.read_bytes(), broken)
+                    self.assertEqual(path.read_bytes(), before)
+            self.assertFalse(self.calls)
+            keeper.record.write_bytes(saved)
             report = keeper.run("due")
         self.assertEqual(report["places"][str(path)]["state"], "held")
         self.assertEqual(path.read_bytes(), before)
