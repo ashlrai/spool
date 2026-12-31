@@ -14,6 +14,7 @@ use std::{
     thread,
     time::{Duration, Instant, SystemTime},
 };
+use support::executable;
 
 /// Reads an entry as the real one does, and starts what it says with hardly
 /// any environment. Once that has ended, it ends all that is in the same group.
@@ -379,6 +380,25 @@ impl Place {
         row
     }
 
+    fn until_failed(&self, name: &str) {
+        let failed = || self.record()["commands"][name]["error"].is_string();
+        self.until("a failure", failed);
+    }
+    /// One with a second for each run fails, and waits a minute for the next supervisor.
+    fn pause_a_short_command(&self) {
+        let command = ["improve", "run", "--for-seconds", "1", "missing.json"];
+        self.run(&[&["service", "start"][..], &command].concat());
+        self.until_failed("improve");
+        let old = self.supervisor();
+        self.system("power-off");
+        self.until("end of the old one", || !kill(old, 0));
+        let mut book = self.record();
+        // On a busy computer it needs all of its second to fail. Then it has no wait of its own.
+        let minute = SystemTime::now() + Duration::from_secs(60);
+        let minute = minute.duration_since(SystemTime::UNIX_EPOCH).unwrap();
+        book["commands"]["improve"]["next_at"] = json!(minute.as_secs());
+        fs::write(self.at(".spool/service.json"), book.to_string()).unwrap();
+    }
     /// Lets the time pass that a command has to wait.
     fn hurry(&self) {
         let lock = File::open(self.at(".spool/service-edit.lock")).unwrap();
@@ -404,9 +424,8 @@ impl Place {
         let new = self.tools().join("newer");
         fs::write(self.tools().join("kept"), "").unwrap();
         executable(&new, NEWER);
-        let file = File::options().write(true).open(&new).unwrap();
-        file.set_modified(date).unwrap();
-        drop(file);
+        // Open only to read, for the same reason for which another program writes it.
+        File::open(&new).unwrap().set_modified(date).unwrap();
         fs::rename(new, self.program()).unwrap();
     }
     /// How the newer program was called: process, umask, folder, `PATH` and
@@ -526,11 +545,6 @@ impl Drop for Place {
         let mut off = self.command(&tool, &["power-off"]);
         let _ = off.current_dir("/").output();
     }
-}
-
-fn executable(path: &Path, text: &str) {
-    fs::write(path, text).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
 }
 
 /// Zero asks whether a process that this test started is still there.
@@ -1632,7 +1646,9 @@ fn upkeep_does_not_take_flags_from_positional_arguments() {
         "--",
         "--all-in",
     ]);
-    assert_eq!(out.status.code(), Some(1));
+    // `start` says so only of one that fails within a second or two.
+    assert!([Some(0), Some(1)].contains(&out.status.code()), "{out:?}");
+    place.until_failed("improve");
     place.update();
     place.until("an upkeep", || !place.calls(" upkeep ").is_empty());
     let args = &place.calls(" upkeep ")[0][4];
@@ -2383,24 +2399,7 @@ exec "$here/real" "$@"
 #[test]
 fn a_paused_command_does_not_run_empty_rounds_and_upkeep() {
     let place = Place::new();
-    let out = place.run(&[
-        "service",
-        "start",
-        "improve",
-        "run",
-        "--for-seconds",
-        "1",
-        "missing.json",
-    ]);
-    assert_eq!(out.status.code(), Some(1));
-    let old = place.supervisor();
-    place.system("power-off");
-    place.until("end of the old one", || !kill(old, 0));
-
-    let mut book = place.record();
-    let next_at = book["commands"]["improve"]["next_at"].as_u64().unwrap();
-    book["commands"]["improve"]["next_at"] = json!(next_at + 60);
-    fs::write(place.at(".spool/service.json"), book.to_string()).unwrap();
+    place.pause_a_short_command();
     let before = place.events("upkeep").len();
     place.system("sign-in");
     place.until("next supervisor", || place.events("began").len() == 2);
@@ -2417,25 +2416,7 @@ fn a_paused_command_does_not_run_empty_rounds_and_upkeep() {
 fn a_paused_short_command_does_not_restart_endless_commands_every_second() {
     let place = Place::new();
     place.start("usage --watch 60");
-    let out = place.run(&[
-        "service",
-        "start",
-        "improve",
-        "run",
-        "--for-seconds",
-        "1",
-        "missing.json",
-    ]);
-    assert_eq!(out.status.code(), Some(1));
-    let old = place.supervisor();
-    place.system("power-off");
-    place.until("end of the old one", || !kill(old, 0));
-
-    let mut book = place.record();
-    let next_at = book["commands"]["improve"]["next_at"].as_u64().unwrap();
-    book["commands"]["improve"]["next_at"] = json!(next_at + 60);
-    fs::write(place.at(".spool/service.json"), book.to_string()).unwrap();
-
+    place.pause_a_short_command();
     let before = place.events("upkeep").len();
     place.system("sign-in");
     place.until("next supervisor", || place.events("began").len() == 2);

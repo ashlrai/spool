@@ -33,11 +33,11 @@ use std::{
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Component, Path, PathBuf, absolute},
     process::{Child, Command, ExitStatus, Stdio},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicU8, Ordering},
     thread,
     time::{Duration, Instant, SystemTime},
 };
-use turns::Turns;
+use turns::{Calls, Lost, Turns};
 
 const RECORD: &str = "service.json";
 /// The supervisor has this lock for as long as it lives.
@@ -843,9 +843,22 @@ pub(crate) fn goes_on() -> bool {
     kept() && queue::ENDED.load(Ordering::Acquire) == 0
 }
 
+/// What the other computer that shares this queue leaves to the jobs of this command.
+static CALLS: AtomicU8 = AtomicU8::new(Calls::Free as u8);
+
+/// Whether a job may make no further call, because another computer can go on with it by now.
+pub(crate) fn last_calls() -> bool {
+    CALLS.load(Ordering::Acquire) >= Calls::Last as u8
+}
+
+/// Whether that one can make the calls again that still run here.
+pub(crate) fn calls_over() -> bool {
+    CALLS.load(Ordering::Acquire) >= Calls::Over as u8
+}
+
 /// Ends this command, and no other, once the supervisor closes its input or is
 /// gone.
-pub fn follow(command: &Typed) {
+pub fn follow(command: &Typed, state: &Path) {
     KEPT.store(true, Ordering::Release);
     // These have nothing to finish. Every write of theirs is atomic.
     let endless = matches!(
@@ -855,12 +868,25 @@ pub fn follow(command: &Typed) {
                 action: remote::Action::Serve(_)
             }
     );
+    let (state, before) = (state.to_owned(), Lost::load(state));
     thread::spawn(move || {
         let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
         if endless {
             std::process::exit(0);
         }
+        // Nothing else tells what it finishes that the turn of this computer is over. That can come
+        // later, and from the next supervisor.
+        let look = || {
+            if let (Some(before), Some(lost)) = (before, Lost::load(&state)) {
+                CALLS.fetch_max(lost.since(before) as u8, Ordering::AcqRel);
+            }
+        };
+        look();
         queue::ENDED.fetch_add(1, Ordering::AcqRel);
+        loop {
+            thread::sleep(Duration::from_millis(500));
+            look();
+        }
     });
 }
 
@@ -1032,6 +1058,8 @@ struct Keeper<'a> {
     program: Stamp,
     turns: Option<Turns>,
     looked: Option<Instant>,
+    /// What the jobs here were told last.
+    calls: Calls,
 }
 
 impl<'a> Keeper<'a> {
@@ -1049,6 +1077,7 @@ impl<'a> Keeper<'a> {
             program: None,
             turns: None,
             looked: None,
+            calls: Calls::Free,
         }
     }
     /// Begins to share the queue with another computer, or ends that, once somebody said so.
@@ -1368,6 +1397,15 @@ impl<'a> Keeper<'a> {
                 .turns
                 .as_ref()
                 .is_none_or(|turns| turns.mine(wanted, busy));
+            let calls = self.turns.as_ref().map_or(Calls::Free, Turns::calls);
+            if calls > self.calls {
+                // Whoever finishes its jobs without a supervisor or beside a newer shift reads it too.
+                let error = Lost::say(self.state, calls).err();
+                let error = error.map(|err| format!("{err:#}"));
+                let over = calls == Calls::Over;
+                self.log(json!({"event":"turn_lost", "calls_ended":over, "error":error}));
+            }
+            self.calls = calls;
             if !mine {
                 for run in runs.values_mut().filter(|run| run.order.works()) {
                     run.child.stdin = None;

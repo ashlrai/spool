@@ -1316,8 +1316,10 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         }
         Ok((report?, scanned))
     })?;
+    let goes_on = report.pause && Instant::now() < end;
     // After a hand-over the file is the next shift's.
     if let Some(consumer) = signals.consumer.lock().expect("lock of the queue").take() {
+        crate::again::lets_go(goes_on);
         let _ = fs::remove_file(speaks);
         drop(consumer);
     }
@@ -1331,7 +1333,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
     let finished = opts.finished_before + report.finished;
     summary["finished"] = json!(finished);
     let left = |all: u64| all.saturating_sub(began.elapsed().as_secs()).to_string();
-    if report.pause && Instant::now() < end {
+    if goes_on {
         // The last one of each counts, so these go behind what was typed.
         let mut rest = vec!["--for-seconds".to_owned(), left(opts.for_seconds)];
         rest.extend(["--finished-before".into(), finished.to_string()]);

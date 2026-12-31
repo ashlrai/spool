@@ -596,11 +596,16 @@ test('drafts outlive queue events and one explicit private Slack review cannot r
   await page.clock.install()
   const {report,button,view,reads,service,errors}=await mailbox(page)
   const packet=slackAttempt(report)
+  // The engine reads the network at each look, on the clock of the page. Without that the page
+  // counts it as delayed after 15 seconds, and this test puts the clock forward by 10 of them.
+  let ahead=0
+  const later=async(ms:number)=>{ahead+=ms;await page.clock.fastForward(ms)}
+  Object.defineProperty(report,'as_of',{enumerable:true,get:()=>Math.floor((Date.now()+ahead)/1000)})
   await button('Refresh network').click()
   await button('1 awaiting review').click()
   await expect(button('Deliveries 2')).toBeVisible()
   await expect(view).toContainText('A draft on this computer. Nothing was sent yet.')
-  await page.clock.fastForward(5300)
+  await later(5300)
   expect(reads).toEqual([])
   for(const value of [packet.id,packet.text,packet.target,packet.expect])await expect(view).not.toContainText(value)
   service.review=()=>({...packet,private_token:'unrelated-secret'})
@@ -613,7 +618,7 @@ test('drafts outlive queue events and one explicit private Slack review cannot r
   await expect(dialog).toContainText(packet.thread)
   await expect(dialog).not.toContainText('unrelated-secret')
   await expect(dialog).not.toContainText(packet.expect)
-  await page.clock.fastForward(5300)
+  await later(5300)
   expect(reads).toEqual([{op:'slackReview',poolSha256:report.pool_sha256,id:packet.id}])
   if(process.env.SPOOL_TEST_SHOTS)await page.screenshot({path:join(process.env.SPOOL_TEST_SHOTS,'slack-reply-review.png')})
   service.confirm=()=>{
@@ -629,7 +634,7 @@ test('drafts outlive queue events and one explicit private Slack review cannot r
   await button('Done').click()
   await expect(view).not.toContainText(packet.text)
   await expect(button('Review Slack receipt')).toBeVisible()
-  await page.clock.fastForward(6000)
+  await later(6000)
   expect(reads.slice(1)).toEqual([{op:'slackConfirm',poolSha256:report.pool_sha256,id:packet.id,
     expect:packet.expect,sender:packet.sender}])
   expect(errors).toEqual([])

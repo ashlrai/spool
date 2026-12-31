@@ -226,6 +226,8 @@ const NO_PROPOSAL: &str = "The worker did not return a usable proposal.";
 const NO_EDITS: &str = "The proposal did not include any edits.";
 const CUT: &str = "The answer was cut off, because it was longer than --max-tokens allows.";
 const REFUSED: &str = "The model refused to answer.";
+const GIVEN_UP: &str = "The other computer that shares this queue can be at this job by now, so \
+                        the call was ended.";
 
 enum Outcome {
     /// What it did, and maybe a question with what it wrote before that.
@@ -1853,6 +1855,9 @@ impl Engine<'_> {
         let run = &rec.id.clone();
         let request = (input, self.most(keys));
         let wish = queue.and_then(|queue| queue.wish(run));
+        // Another computer makes this call again only if the budget is enough for that. If not,
+        // this is the only one.
+        let again = queue.is_some() && rec.counted() + units <= u64::from(self.mission.budget);
         let history = Ledger::load(self.state).ok();
         let results = thread::scope(|scope| {
             let (news, heard) = mpsc::channel();
@@ -1872,6 +1877,7 @@ impl Engine<'_> {
                             hear: self.hear(key, &said, Arc::downgrade(&news)),
                             words: self.leads(),
                             wish: wish.clone(),
+                            again,
                             silence_ms: revision.as_deref().and_then(|revision| {
                                 history.as_ref()?.calls.silence_ms(key, revision)
                             }),
@@ -1905,6 +1911,7 @@ impl Engine<'_> {
         // Somebody dropped the job meanwhile, so how it ended says nothing about
         // its worker.
         let dropped = wish.is_some_and(|wish| wish.exists());
+        let given_up = again && crate::service::calls_over();
         let (mut lost, mut asked) = (None, false);
         let job = queue.and(run.strip_prefix("q-")).map(str::to_owned);
         let (mut told, mut unexplained, mut costs) = (vec![], vec![], vec![]);
@@ -1912,7 +1919,8 @@ impl Engine<'_> {
         let ledger = Ledger::load(self.state)?;
         for ((id, key), (result, elapsed_ms, said, first)) in ids.iter().zip(keys).zip(results) {
             told.extend(result.signed_in().map(|works| (key, works)));
-            if !dropped {
+            let cut = given_up && result.answered() == Some(false);
+            if !dropped && !cut {
                 unexplained.extend(result.unexplained().then_some(key));
                 heard.push((key, result.answered(), elapsed_ms as u64, first));
             }
@@ -1925,6 +1933,11 @@ impl Engine<'_> {
             // What one took that still works stays taken.
             let over = !matches!(result, Outcome::Unknown(..));
             match result {
+                // As after a crash: it says nothing about the worker, and the job goes on.
+                Outcome::Rejected(..) if cut => {
+                    let detail = json!({"worker":key,"step":step,"role":role,"why":GIVEN_UP});
+                    rec.event(dir, "unknown", used(detail))?;
+                }
                 Outcome::Asked(question) => {
                     // Waiting makes no sense if nothing is left for the next call, or no
                     // place for the answer.
@@ -2001,9 +2014,13 @@ impl Engine<'_> {
                 Outcome::Unknown(why, stage) => {
                     // Hold the whole reservation until its agent has surely stopped.
                     lost = Some(why);
-                    let mut detail =
-                        json!({"worker":key,"step":step,"role":role,"elapsed_ms":elapsed_ms});
-                    if let Some(stage) = stage {
+                    let mut detail = json!({"worker":key,"step":step,"role":role});
+                    if cut {
+                        detail["why"] = json!(GIVEN_UP);
+                    } else {
+                        detail["elapsed_ms"] = json!(elapsed_ms);
+                    }
+                    if let Some(stage) = stage.filter(|_| !cut) {
                         detail["stage"] = json!(stage);
                     }
                     rec.event(dir, "unknown", used(detail))?;
@@ -2040,7 +2057,7 @@ impl Engine<'_> {
                 let here = self.pool.resources[key].computer() == Some(crate::fleet::LOCAL);
                 here || crate::trace::ends(&crate::trace::path(dir, event, key))
             };
-            let soon = dropped && keys.iter().all(ends);
+            let soon = (dropped || given_up) && keys.iter().all(ends);
             change(self.state, |l| {
                 hear(l);
                 if soon && let Some(call) = l.pending.get_mut(&rec.id) {
@@ -2070,6 +2087,12 @@ impl Engine<'_> {
             rec.status = "paused".into();
             let why = json!({"step":step,"role":role,"reason":"asked"});
             rec.event(dir, "paused", why)?;
+            return Ok(None);
+        }
+        if given_up
+            && ids.iter().any(|id| !rec.replies.contains_key(id))
+            && attempt.pause_if_requested(rec, role)?
+        {
             return Ok(None);
         }
         if self.too_many_lost(attempt, rec)? {
