@@ -5266,6 +5266,8 @@ fn a_hands_on_agent_gets_the_comment_and_the_change_and_must_change_something() 
     q.status("same", "failed", 1);
     assert_eq!(q.events("same").pop().unwrap()["detail"]["changed"], false);
     q.status("nothing", "failed", 1);
-    let kinds = q.events("nothing");
-    assert!(kinds.iter().any(|e| e["event"] == "edit_rejected"));
+    // What it said is kept, for whoever wants to know why nothing changed.
+    let events = q.events("nothing");
+    let refused = events.iter().find(|e| e["event"] == "proposal_rejected");
+    assert!(refused.unwrap()["detail"]["said"].is_string(), "{events:?}");
 }
