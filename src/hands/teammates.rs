@@ -143,8 +143,9 @@ fn reply_of(before: &[String], after: &View, message: &str) -> String {
     lines.join("\n")
 }
 
-/// The field for a message. One can be `off` while the message is on its way.
-fn field(view: &View, off: bool) -> Result<&Line> {
+/// The field for a message. Once the words are `on` their way, it can be off for a while, and
+/// the button beside it gone.
+fn field(view: &View, on: bool) -> Result<&Line> {
     let fields: Vec<_> = view
         .lines
         .iter()
@@ -152,24 +153,24 @@ fn field(view: &View, off: bool) -> Result<&Line> {
             l.part.takes_text()
                 && !l.part.secret()
                 && l.part.kind != "SearchField"
-                && (off || !l.part.disabled)
+                && (on || !l.part.disabled)
                 && !l.part.foreign
         })
         .collect();
-    let named: Vec<_> = fields
-        .iter()
-        .copied()
-        .filter(|l| {
-            matches!(
-                l.part.name.to_ascii_lowercase().as_str(),
-                "message" | "ask" | "chat" | "prompt"
-            )
-        })
-        .collect();
-    match (fields.as_slice(), named.as_slice()) {
-        ([one], _) => Ok(*one),
-        (_, [one]) => Ok(*one),
-        ([], _) => bail!("This app has no field to write in."),
+    let called = |fits: &dyn Fn(&str) -> bool| -> Vec<&Line> {
+        let fits = |l: &&Line| fits(&l.part.name.to_lowercase());
+        fields.iter().copied().filter(fits).collect()
+    };
+    let (only, named) = (called(&|name| WRITES.contains(&name)), called(&writes));
+    match (&fields[..], &only[..], &named[..]) {
+        (_, [one], _) | (_, _, [one]) => Ok(*one),
+        ([one], ..) if on || !send_buttons(view).is_empty() => Ok(*one),
+        // It can be the one for a mail address.
+        ([one], ..) => bail!(
+            "This app shows no field for a message, only {}. Nobody seems to be signed in there.",
+            one.part.label(80)
+        ),
+        ([], ..) => bail!("This app has no field to write in."),
         _ => bail!("This app has more than one field to write in. The talk stopped."),
     }
 }
@@ -269,14 +270,14 @@ fn sender(hands: &mut Hands) -> Result<(String, View)> {
 /// Empty the field if nothing but this message is in it, which Spool has just written.
 fn take_back(hands: &mut Hands, app: &App, message: &str) -> Result<bool> {
     let view = look(hands)?;
-    let line = field(&view, false)?;
+    let line = field(&view, true)?;
     if draft(line) != words(message) {
         return Ok(false);
     }
     hands.free(view.front, app)?;
     hands.note("type", &app.name, &[("control", line.part.label(80))])?;
     hands.fill(&view, line, "")?;
-    Ok(draft(field(&look(hands)?, false)?).is_empty())
+    Ok(draft(field(&look(hands)?, true)?).is_empty())
 }
 
 /// Whether the message is out. If Send was pressed, that is once its field is empty again.
@@ -941,6 +942,34 @@ mod tests {
         assert_eq!(room.talk("Chat", "One.").unwrap()["reply"], "On it.");
         assert_eq!(room.went("One."), Some(Some(true)));
         assert_eq!(room.log(), ["Text Message: One.", "Press Send"]);
+    }
+
+    #[test]
+    fn a_message_goes_into_no_field_of_a_sign_in() {
+        let mut page = Room::chat();
+        page[0].kids = vec![field("Email", ""), part("Button", "Continue", &["Press"])];
+        let mut room = Room::new(page);
+        let why = room.talk("Chat", "One.").unwrap_err().to_string();
+        assert!(why.contains("Nobody seems to be signed in"), "{why}");
+        assert!(why.contains("Email"), "{why}");
+        assert_eq!(room.log(), [""; 0]);
+        assert_eq!(room.went("One."), None);
+        // The field of a chat says what it is for, or a button beside it does.
+        for (name, send) in [("Write a message…", false), ("How can I help?", true)] {
+            let mut chat = Room::chat();
+            chat[0].kids[0].name = name.into();
+            if !send {
+                chat[0].kids.remove(1);
+            }
+            let view = View::new(
+                Look {
+                    windows: chat,
+                    ..Look::default()
+                },
+                200,
+            );
+            assert_eq!(super::field(&view, false).unwrap().part.name, name);
+        }
     }
 
     #[test]
