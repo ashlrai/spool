@@ -70,7 +70,7 @@ def parse_plan(text):
     lines = re.split(r"\r\n?|\n", plain)
     # A cached plan name can remain in an expired or signed-out status.
     # Count malformed and duplicate Plan lines as conflicting evidence too.
-    plan, positive = None, False
+    plan, positive, identity = None, False, None
     for line in lines:
         head = line.lstrip(" \t✓✔").casefold()
         if head.startswith(("authenticated", "authentication")):
@@ -97,12 +97,20 @@ def parse_plan(text):
             if plan is not None or found not in PLANS:
                 return "unknown"
             plan = found
-        elif match[2] or not re.fullmatch(
-            r"(?:as[ \t]+.+|:[ \t]*(?:yes|true))?", match[3].strip(), re.I | re.ASCII
-        ):
+        elif match[2]:
             return "unknown"
         else:
+            rest = match[3].strip()
+            if not re.fullmatch(
+                r"(?:as[ \t]+.+|:[ \t]*(?:yes|true))?", rest, re.I | re.ASCII
+            ):
+                return "unknown"
             positive = True
+            if rest[:2].casefold() == "as":
+                name = rest[2:].lstrip(" \t")
+                if identity is not None and name != identity:
+                    return "unknown"
+                identity = name
     if plan is None or not positive:
         return "unknown"
     if re.search(

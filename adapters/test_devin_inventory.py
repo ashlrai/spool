@@ -185,6 +185,14 @@ class DevinCatalogTests(unittest.TestCase):
         ):
             self.assertEqual(devin.parse_plan(text), "unknown", text)
 
+    def test_plan_rejects_conflicting_sign_in_identities(self):
+        for text, plan in (
+            ("Signed in as one\nLogged in as one\nPlan: Max\n", "max"),
+            ("Signed in as one\nLogged in as two\nPlan: Max\n", "unknown"),
+            ("Signed in as one\nLogged in\nPlan: Max\n", "max"),
+        ):
+            self.assertEqual(devin.parse_plan(text), plan, text)
+
     def test_plan_rejects_non_affirmative_colon_sign_in_lines(self):
         self.assertEqual(devin.parse_plan("Signed in: yes\nPlan: Max\n"), "max")
         self.assertEqual(devin.parse_plan("Logged in: true\nPlan: Pro\n"), "pro")
