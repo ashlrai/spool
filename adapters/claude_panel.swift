@@ -46,7 +46,8 @@ func only<T>(_ items: [T]) throws -> T {
 }
 func matches(_ value: String, _ pattern: String) -> Bool { value.range(of:pattern,options:.regularExpression) != nil }
 func children(_ n: AXUIElement) throws -> [AXUIElement] {
-    let nodes = attr(n, "AXChildren") as? [AXUIElement] ?? []
+    guard let raw = attr(n, "AXChildren") else { return [] }
+    let nodes = try (raw as? [AXUIElement]).unwrap()
     try check(nodes.count <= 512)
     return nodes
 }

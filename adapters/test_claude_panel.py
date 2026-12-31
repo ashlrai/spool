@@ -1381,6 +1381,10 @@ for landmark in ["AXLandmarkForm","AXLandmarkNavigation","AXTextField","AXTextAr
     precondition(!confirms([region]))
     precondition(childReads[region] == nil && reads[secret] == nil && valueReads[secret] == nil)
 }
+let corruptChildren = node("AXGroup")
+fields[corruptChildren]!["AXChildren"] = "corrupt"
+precondition(!confirms([corruptChildren]))
+precondition((try? children(corruptChildren)) == nil)
 // A charge named outside the prose still stops the confirmation.
 precondition(!confirms([],"Buy extra usage"))
 precondition(!confirms([node("AXStaticText",["AXValue":"This reset costs €5"])]))
