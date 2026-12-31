@@ -85,6 +85,8 @@ verification enabled. If the lockfile lists multiple indexes, entries without
 an explicit index are skipped.
 Go checks each file on its own. A `go.mod` scan checks exact requirements and
 versioned replacements, skipping local replacements and excluded versions.
+Modules that you told Go to keep private, with `GOPRIVATE`, `GONOPROXY` or `GONOSUMDB`
+in the environment or `go env -w`, are skipped.
 `go.sum` checks module archive entries, not metadata-only `/go.mod` checksums, and
 can include versions no longer in use. Neither scan resolves the selected build
 list, reads `go.work`, or checks the Go toolchain or standard library. Go versions
