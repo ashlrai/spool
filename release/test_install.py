@@ -1710,6 +1710,30 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(sum(call.args[0] in caches for call in checked.call_args_list), 0)
         self.assertEqual(set(self.home.iterdir()), caches)
 
+    @unittest.skipIf(os.name == "nt", "Windows symlinks require extra user privileges")
+    def test_tidy_skips_linked_parcel_folders_and_files(self):
+        keeper = updater.Keeper(self.home, self.target)
+        keeper.base.mkdir(parents=True)
+        parcels = keeper.base / "parcels"
+        other = self.home / "elsewhere"
+        other.mkdir()
+        saved = other / "asset"
+        saved.write_bytes(b"saved")
+        os.utime(saved, (1, 1))
+        parcels.symlink_to(other, target_is_directory=True)
+        keeper.tidy()
+        self.assertTrue(saved.is_file())
+        parcels.unlink()
+        parcels.mkdir()
+        link = parcels / "link"
+        link.symlink_to(saved)
+        old = parcels / "old"
+        old.touch()
+        os.utime(old, (1, 1))
+        keeper.tidy()
+        self.assertEqual(list(parcels.iterdir()), [link])
+        self.assertEqual(saved.read_bytes(), b"saved")
+
     def test_sweep_only_removes_old_caches_and_transactions_in_their_own_folders(self):
         app = self.app()
         beside = app.destination.parent

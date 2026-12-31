@@ -1946,10 +1946,13 @@ class Keeper:
 
     def tidy(self):
         """Remove files for other computers that nobody needs any more."""
-        for path in self.base.glob("parcels/*"):
-            with contextlib.suppress(OSError):
-                if path.stat().st_mtime < time.time() - 86400:
-                    path.unlink()
+        parcels = self.base / "parcels"
+        with contextlib.suppress(Stop, OSError):
+            directory(parcels)
+            for path in parcels.iterdir():
+                with contextlib.suppress(Stop, OSError):
+                    if regular(path).st_mtime < time.time() - 86400:
+                        path.unlink()
         broken_off(self.base)
         known = {Installer(self.home, kind, self.target, None, path).base.name: path for path, kind in self.places()}
         for folder in list(self.base.iterdir()):
