@@ -1071,6 +1071,20 @@ fn main_can_break_after_somebody_began_and_before_the_checks_ran() {
 }
 
 #[test]
+fn main_can_be_repaired_before_anybody_looks_at_what_began_on_it() {
+    let f = Outside::new(json!({}));
+    f.pass();
+    let main = f.git("hub.git", &["rev-parse", "main"]);
+    f.write("there", &json!({main:["Linux"]}));
+    f.write("ci", &json!([{"name":"Linux","conclusion":"FAILURE"}]));
+    f.hand_in(50, json!({}), good);
+    f.others("far.py");
+    f.pass();
+    let said = f.said(50);
+    assert!(said[0].contains("Merge `main` into it."), "{said:?}");
+}
+
+#[test]
 fn nobody_is_told_whose_a_failed_check_is_while_github_does_not_say_it() {
     let f = Outside::new(json!({}));
     f.pass();
