@@ -332,6 +332,20 @@ class CodexTests(unittest.TestCase):
         self.assertEqual(self.say("starts", "codex", "--environment", ENVIRONMENT, "start")["state"], "refused")
         self.assertEqual(len(self.called()), 2)
 
+    def test_only_its_owner_can_read_codex_thread_and_failure_notes(self):
+        self.addCleanup(os.umask, os.umask(0o022))
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        path.write_text('{"type":"turn.failed","error":{"message":"private"}}\n')
+        thread, mark = hosted.codex_thread(path), hosted.codex_mark(path)
+        mark.write_text("{}")
+        hosted.codex_note_thread(path, dict(thread_id="0199-synthetic"))
+        self.assertTrue(hosted.codex_look(None, self.job)["failed"])
+        self.assertEqual(json.loads(thread.read_text()), "0199-synthetic")
+        self.assertIn("private", json.loads(mark.read_text())["more"]["why"])
+        for note in (thread, mark):
+            self.assertEqual(note.stat().st_mode & 0o777, 0o600)
+
     def test_only_its_owner_can_read_a_codex_log(self):
         self.addCleanup(os.umask, os.umask(0o022))
         said = self.say("starts", "codex", "--environment", ENVIRONMENT, "start")

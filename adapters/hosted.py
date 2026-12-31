@@ -16,6 +16,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 
@@ -65,12 +66,23 @@ def codex_thread(path):
     return path.with_name(path.name + ".thread")
 
 
-def codex_note_thread(path, event):
-    thread = identity(event["thread_id"])
+def codex_save(path, value):
+    # What is copied from the log must stay private even if the old file was readable.
     try:
-        codex_thread(path).write_text(json.dumps(thread))
+        note = tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False)
+        try:
+            with note:
+                json.dump(value, note)
+            os.replace(note.name, path)
+        except OSError:
+            os.unlink(note.name)
     except OSError:
         pass
+
+
+def codex_note_thread(path, event):
+    thread = identity(event["thread_id"])
+    codex_save(codex_thread(path), thread)
     return thread
 
 
@@ -217,10 +229,7 @@ def codex_look(args, job):
                     error = last.get("error")
                     more = failure(error.get("message") if isinstance(error, dict) else None)
                 at += len(data)
-    try:
-        mark.write_text(json.dumps(dict(at=at, end=ended, seen=seen + len(fresh), more=more)))
-    except OSError:
-        pass
+    codex_save(mark, dict(at=at, end=ended, seen=seen + len(fresh), more=more))
     return dict(state="ended" if ended else "working", **more)
 
 
