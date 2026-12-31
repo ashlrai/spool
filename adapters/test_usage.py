@@ -2199,6 +2199,34 @@ print(json.dumps(%r))
             ), patch.object(usage, "rpc_client", return_value=(Mock(), ask)):
                 self.assertEqual(usage.read_codex(Mock()), (limits, {}))
 
+    def test_read_codex_drops_models_with_malformed_efforts(self):
+        limits = {"rateLimits": {"primary": {"usedPercent": 55, "resetsAt": RESET}}}
+        valid = {
+            "model": "gpt-6.3-astra",
+            "isDefault": True,
+            "defaultReasoningEffort": "medium",
+            "supportedReasoningEfforts": [{"reasoningEffort": "medium"}],
+        }
+        skipped = dict(
+            valid,
+            model="gpt-6.2-sol",
+            isDefault=False,
+            defaultReasoningEffort="persistent",
+        )
+        for place, rows in enumerate((
+            [dict(valid, supportedReasoningEfforts=False)],
+            [dict(valid, supportedReasoningEfforts=0)],
+            [dict(valid, supportedReasoningEfforts="")],
+            [dict(valid, supportedReasoningEfforts={})],
+            [valid, dict(skipped, supportedReasoningEfforts=False)],
+            [valid, dict(skipped, supportedReasoningEfforts=[{"reasoningEffort": 1}])],
+        )):
+            ask = Mock(side_effect=[{}, limits, {"data": rows}])
+            with self.subTest(place=place), _DIRECT, patch.dict(
+                usage.os.environ, {"SPOOL_MODELS": "1"}
+            ), patch.object(usage, "rpc_client", return_value=(Mock(), ask)):
+                self.assertEqual(usage.read_codex(Mock()), (limits, {}))
+
     def test_read_codex_validates_a_repeated_effort_once_per_model(self):
         rows = [
             {

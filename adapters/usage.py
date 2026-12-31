@@ -524,11 +524,15 @@ def read_codex(child, *, want_models=True):
                     require(isinstance(tier_id, str) or (fast and tier_id is None))
                     if not fast and not faster:
                         faster = tier_id == "priority"
+                supported = row.get("supportedReasoningEfforts")
+                require(supported is None or isinstance(supported, list))
                 if effort in skip:
                     levels = []
-                    for item in row.get("supportedReasoningEfforts") or ():
-                        require("error" not in item)
-                        levels.append(item["reasoningEffort"])
+                    for item in supported or ():
+                        require(isinstance(item, dict) and "error" not in item)
+                        level = item["reasoningEffort"]
+                        require(isinstance(level, str))
+                        levels.append(level)
                     if "max" not in levels:
                         for tier in row.get("serviceTiers") or ():
                             require("error" not in tier)
@@ -539,9 +543,10 @@ def read_codex(child, *, want_models=True):
                 require(isinstance(effort, str) and _EFFORT.fullmatch(effort))
                 efforts = []
                 seen = set(skip)
-                for item in row.get("supportedReasoningEfforts") or ():
+                for item in supported or ():
+                    require(isinstance(item, dict) and "error" not in item)
                     level = item["reasoningEffort"]
-                    require(isinstance(level, str) and "error" not in item)
+                    require(isinstance(level, str))
                     if level not in seen:
                         seen.add(level)
                         efforts.append(level)
