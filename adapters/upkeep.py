@@ -471,10 +471,9 @@ def yml_fields(raw):
     except UnicodeDecodeError:
         return fields
     for line in text.splitlines():
-        if ":" not in line or line.lstrip().startswith("#"):
-            continue
-        key, _, value = line.partition(":")
-        fields[key.strip()] = value.strip().strip("'\"")
+        key, sep, value = line.partition(":")
+        if sep and not line.lstrip().startswith("#"):
+            fields[key.strip()] = value.strip().strip("'\"")
     return fields
 
 
