@@ -119,9 +119,9 @@ adapter does not set either. It uses organization defaults; the generic
 menu, Free mode or personal ChatGPT link cannot be assumed for this service-user
 route. Keep it out of `cloud` if paid credit use is not authorized.
 
-Register the hosted route as in [hosted jobs](hosted.md#sessions-in-the-cloud),
-with an explicit finite group limit, one slot for the first test, the actual
-applicable windows from your pool and a positive `--most-acus` value approved
+Connect the hosted route [with one command](hosted.md#sessions-in-the-cloud). It
+takes a finite `--limit`, one slot for the first test, the applicable windows
+that your pool has already and a positive `--most-acus` value that you approve
 for the session. Do not invent a usage reading or raise a limit to force
 admission. `spool topology --focus worker:devin-cloud` can distinguish a
 configured target from a detected capability. The supplied adapter's probe
