@@ -794,6 +794,24 @@ class Integrations(unittest.TestCase):
             self.assertEqual(scan.label(name), expected)
             self.assertEqual(len(passes), 1, name)
 
+    def test_mcp_reads_each_field_once_per_known_row(self):
+        reads = []
+
+        class Row(dict):
+            def get(self, key, default=None):
+                reads.append(key)
+                return super().get(key, default)
+
+            def __getitem__(self, key):
+                reads.append(key)
+                return super().__getitem__(key)
+
+        rows = [Row(SERVER) for _ in range(16)]
+        for row in rows:
+            scan.mcp(row)
+        for field in ("name", "tools", "toolsError", "runtimeStatus", "authStatus"):
+            self.assertEqual(reads.count(field), len(rows))
+
     def test_tool_counts_never_imply_authentication_reachability_or_callability(self):
         for auth in ("bearerToken", "unknown", "unsupported", "oAuth", PRIVATE):
             self.assertEqual(
