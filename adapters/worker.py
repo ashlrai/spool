@@ -690,7 +690,7 @@ def expand_replacements(request, operations):
 
     writable = set(request["writable"])
     spans = {}
-    for op in operations:
+    for number, op in enumerate(operations, 1):
         name, before, after = op["file"], op["before"], op["after"]
         if name not in writable:
             raise EditRejected("edit outside writable set")
@@ -698,9 +698,11 @@ def expand_replacements(request, operations):
             raise EditRejected("unchanged replacement")
         original = request["files"][name]
         start = original.find(before)
+        if start < 0:
+            raise EditRejected(f"replacement {number} has no match. Copy 'before' exactly from the original file")
         # str.count misses overlapping matches, e.g. "aa" in "aaa".
-        if start < 0 or original.find(before, start + 1) != -1:
-            raise EditRejected("replacement needs exactly one original match")
+        if original.find(before, start + 1) != -1:
+            raise EditRejected(f"replacement {number} matches more than once. Add the same context to 'before' and 'after'")
         spans.setdefault(name, []).append((start, start + len(before), after))
 
     # Original offsets make the result independent of model order. A bad

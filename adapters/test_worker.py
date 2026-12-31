@@ -781,6 +781,20 @@ print(json.dumps(dict(event="redraw")))
             check(result)
         self.assertIn(b"reply too large", result.stderr)
 
+    def test_a_bad_match_says_which_replacement_to_fix_and_how(self):
+        request = dict(REQUEST, files={"x.py": "ababa x = -1"})
+        first = REPLACEMENT["replacements"][0]
+        for ops, hint in (
+            ([first, dict(first, before=first["after"], after="x = 2")],
+             "replacement 2 has no match. Copy 'before' exactly from the original file"),
+            ([dict(first, before="aba")],
+             "replacement 1 matches more than once. Add the same context to 'before' and 'after'"),
+        ):
+            with self.subTest(ops=ops):
+                with self.assertRaises(worker.EditRejected) as caught:
+                    worker.expand_replacements(request, ops)
+                self.assertEqual(str(caught.exception), hint)
+
     def test_complete_writer_replacements_can_report_literal_rejection(self):
         first = REPLACEMENT["replacements"][0]
         for ops in (
