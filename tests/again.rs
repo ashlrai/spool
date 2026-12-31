@@ -256,6 +256,53 @@ fn a_loop_that_ends_with_an_error_says_why_and_is_tried_again() {
     assert_eq!(f.says(), "");
 }
 
+/// Nothing can be written for some seconds, in the middle of what both do.
+#[test]
+fn a_shift_and_a_loop_wait_for_a_disk_that_is_full_for_some_seconds() {
+    let f = Factory::new();
+    let left = f.root().join("left");
+    let start = |args: &[&str]| {
+        let mut spool = f.command(args);
+        spool.env("SPOOL_TEST_DISK_LEFT", &left);
+        spool.stdout(Stdio::null()).stderr(Stdio::null());
+        spool.spawn().unwrap()
+    };
+    assert!(start(&SHIFT).wait().unwrap().success());
+    let mut improve = start(&LOOP);
+    let begun = f.root().join(".spool/again/improve-main.json");
+    soon("both work", || f.working() && begun.exists());
+    let both = || (f.processes("queue work"), f.processes("improve run"));
+    let before = both();
+    assert_eq!((before.0.len(), before.1.len()), (1, 1));
+
+    let writes = || {
+        let look = fs::read(f.root().join(".spool/still.json")).unwrap_or_default();
+        let look: Value = serde_json::from_slice(&look).unwrap_or_default();
+        look["as_of"].as_u64()
+    };
+    soon("the shift looks", || writes().is_some());
+    fs::write(&left, "0").unwrap();
+    // Longer than from one look to the next, so both have met it.
+    thread::sleep(Duration::from_secs(12));
+    let full = writes();
+    thread::sleep(Duration::from_secs(1));
+    assert_eq!(writes(), full);
+    let mut status = f.command(&["queue", "status"]);
+    let status = status.env("SPOOL_TEST_DISK_LEFT", &left).output().unwrap();
+    let status: Value = serde_json::from_slice(&status.stdout).unwrap();
+    let says = status["still"][0]["says"].as_str().unwrap();
+    assert!(says.starts_with("The disk has been full for "), "{status}");
+
+    fs::remove_file(&left).unwrap();
+    soon("the shift looks again", || writes() > full);
+    // They are the same as before, and nobody had to start them again.
+    assert_eq!(both(), before);
+    assert_eq!(f.says(), "");
+    assert_eq!(f.json(&["status"])["again"], 0);
+    assert!(f.cli(&["queue", "stop"]).status.success());
+    assert!(improve.wait().unwrap().success());
+}
+
 #[test]
 fn a_made_up_record_with_two_restarts_shows_two_and_a_stop_is_not_counted() {
     let f = Factory::new();

@@ -233,6 +233,15 @@ const KINDS: &[Kind] = &[
             Help::Say("If it goes on, go back to the version before: spool upkeep self rollback"),
         ],
     },
+    Kind {
+        name: DISK,
+        says: "The disk has been full",
+        after: 0,
+        // Spool cleans up where it may. The rest is somebody's own.
+        fails: u64::MAX,
+        source: None,
+        helps: &[Help::Run(&["storage"])],
+    },
 ];
 pub(crate) const ENDED: &str = "ended";
 pub(crate) const KEYS: &str = "keys";
@@ -248,6 +257,7 @@ pub(crate) const REQUEST: &str = "request";
 pub(crate) const RELEASE: &str = "release";
 const WORKER: &str = "worker";
 const ISSUES: &str = "issues";
+const DISK: &str = "disk";
 
 fn kind(name: &str) -> &'static Kind {
     let found = KINDS.iter().find(|kind| kind.name == name);
@@ -504,6 +514,7 @@ impl Looker {
     ) -> Result<()> {
         let ledger = Ledger::load(state)?;
         let mut found = again::events(state);
+        found.extend(full(state));
         found.extend(self.loops.look(state));
         found.extend(resting(pool, &ledger));
         found.extend(self.crashes.look());
@@ -959,11 +970,29 @@ pub(crate) fn events(state: &Path) -> Vec<Event> {
             "It goes on once that ends.",
         )
     };
-    if hangs.counts(since, now()) {
+    // Whoever looks cannot write down any more what it sees on a disk without any room.
+    let known = last.events.iter().any(|event| event.kind == DISK);
+    if let Some(mut full) = full(state).filter(|_| !known) {
+        full.since = last.as_of;
+        full.counts(0, now());
+        all.push(full);
+    } else if !known && hangs.counts(since, now()) {
         all.push(hangs);
     }
     all.extend(last.events);
     all
+}
+
+/// Nothing more can be written, or soon.
+fn full(state: &Path) -> Option<Event> {
+    crate::storage::full(state).then(|| Event {
+        kind: DISK.into(),
+        key: "local".into(),
+        ..Event::new(
+            "nothing new starts, and what fails for want of room is tried again",
+            "It all goes on once there is room.",
+        )
+    })
 }
 
 /// The same for a report, each with its sentence.
