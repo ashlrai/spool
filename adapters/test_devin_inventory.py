@@ -652,6 +652,17 @@ class DevinCatalogTests(unittest.TestCase):
             report = {"plan": "max", "families": [{"id": "swe", "tiers": tiers}]}
             self.assertFalse(devin.eligible(report, HIGH, None), tiers)
 
+    def test_eligible_requires_a_tier_mapping_in_plain_dict_reports(self):
+        for entry in (
+            {"id": "swe", "tiers": None},
+            {"id": "swe", "tiers": []},
+            {"id": "swe", "tiers": "free"},
+            {"id": "swe"},
+            None,
+        ):
+            report = {"plan": "max", "families": [entry]}
+            self.assertFalse(devin.eligible(report, HIGH, None), entry)
+
     def test_eligible_requires_a_valid_family_id_in_plain_dict_reports(self):
         tiers = {"free": [HIGH]}
         valid = {"id": "swe", "tiers": tiers}

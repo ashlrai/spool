@@ -197,7 +197,10 @@ def eligible(report, uid, preview):
     else:
         family = None
         for entry in report["families"]:
-            for tier, names in entry["tiers"].items():
+            tiers = entry.get("tiers") if isinstance(entry, dict) else None
+            if not isinstance(tiers, dict):
+                return False
+            for tier, names in tiers.items():
                 if not isinstance(names, list):
                     return False
                 for name in names:
