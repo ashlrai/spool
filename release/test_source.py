@@ -404,6 +404,23 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(copy.call_count, 6)
         self.assertEqual((self.output / meta).read_bytes(), b"index")
 
+    @unittest.skipIf(sys.version_info < (3, 11), "development builds require Python 3.11")
+    def test_conflicting_case_variant_cargo_checksums_are_refused(self):
+        first = hashlib.sha256(b"crate-a").hexdigest()
+        second = hashlib.sha256(b"crate-b").hexdigest()
+        (self.root / "Cargo.lock").write_text(
+            'version = 4\n\n[[package]]\nname = "serde"\nversion = "1.0.0"\n'
+            f'source = "registry+https://github.com/rust-lang/crates.io-index"\nchecksum = "{first}"\n'
+        )
+        tauri = self.root / "desktop/src-tauri"
+        tauri.mkdir(parents=True)
+        (tauri / "Cargo.lock").write_text(
+            'version = 4\n\n[[package]]\nname = "SERDE"\nversion = "1.0.0"\n'
+            f'source = "registry+https://github.com/rust-lang/crates.io-index"\nchecksum = "{second}"\n'
+        )
+        with self.assertRaisesRegex(Stop, "unsupported_lockfile"):
+            Builder.rust_cache(self.root, self.root / "operator", self.output)
+
     def test_npm_packages_cannot_be_placed_outside_node_modules(self):
         spec = {"resolved": "https://registry.npmjs.org/x/-/x.tgz",
                 "integrity": "sha512-" + base64.b64encode(hashlib.sha512(b"pinned").digest()).decode()}

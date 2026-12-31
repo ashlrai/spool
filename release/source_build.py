@@ -221,7 +221,7 @@ class SourceBuild:
     def rust_cache(cls, root, home, fresh):
         cls.check(sys.version_info >= (3, 11), "source_python_required")
         import tomllib
-        crates = {}
+        crates, seen = {}, {}
         for tree in (root, root / "desktop/src-tauri"):
             try:
                 with (tree / "Cargo.lock").open("rb") as stream:
@@ -240,8 +240,9 @@ class SourceBuild:
                           and re.fullmatch("[a-zA-Z0-9_-]+", name)
                           and re.fullmatch(r"[0-9][a-zA-Z0-9.+-]*", version)
                           and re.fullmatch("[0-9a-f]{64}", checksum)
-                          and crates.setdefault((name, version), checksum) == checksum,
+                          and seen.setdefault((name.casefold(), version.casefold()), checksum) == checksum,
                           "unsupported_lockfile")
+                crates[(name, version)] = checksum
         registry = Path(".cargo/registry")
         index = "index.crates.io-1949cf8c6b5b557f"
         settings = fresh / registry / "index" / index / "config.json"
