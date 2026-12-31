@@ -46,6 +46,7 @@ function back(e:Element){
   e.removeAttribute('data-title')
 }
 const cut=(e:Element)=>e.scrollWidth>e.clientWidth+1&&getComputedStyle(e).textOverflow==='ellipsis'
+  ||e.scrollHeight>e.clientHeight+1&&Number(getComputedStyle(e).webkitLineClamp)>0
 const plain=(s:string|null|undefined)=>s?.replace(/\s+/g,' ').trim()??''
 /** Whether each line of a text can be read there. What is hidden cannot. */
 const reads=(e:HTMLElement,text:string)=>{const there=plain(e.innerText??e.textContent);return text.split('\n').every(line=>there.includes(plain(line)))}

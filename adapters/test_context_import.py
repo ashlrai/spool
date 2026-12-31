@@ -970,6 +970,32 @@ class Import(unittest.TestCase):
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], "select_one_note")
         self.assertEqual(self.write([*args, "--lines", "2-2"])["text"], answer)
 
+    def test_a_list_of_who_does_what_is_a_note(self):
+        for note in ("- Claude: reviews every pull request\n- Codex: writes the code\n- Grok: reads the news\n",
+                     "1. Codex: writes the change\n2. Claude: reads it before it lands\n",
+                     "- **Claude Code**: reviews\n- **Codex**: writes\n",
+                     "- Claude\n- Codex\n",
+                     "## Claude\nReviews every pull request.\n\n## Codex\nWrites the code.\n",
+                     "> Codex: one job at a time\n> Claude: two jobs at a time\n",
+                     "- User: can read reports\n- Human: approves the payment\n",
+                     # One answer that names them is still one.
+                     "Assistant: This is who does what.\n- Claude: reviews\n- Codex: writes\n"):
+            self.note.write_text(note, encoding="utf-8")
+            with self.subTest(note=note):
+                self.assertEqual(self.convert(*self.args("markdown", self.note))["status"], "preview")
+
+    def test_agents_that_speak_in_turns_require_a_single_selected_answer(self):
+        # Without a person there, only a second turn of the same one tells them from a list of agents.
+        for first, second in (("- Claude: ", "- Codex: "), ("> Claude Code: ", "> Codex: "),
+                              ("### Claude\n", "### Codex\n")):
+            self.note.write_text(first + "PRIVATE_PLAN\n" + second + ANS + "\n" + first.lower() + "Agreed.\n",
+                                 encoding="utf-8")
+            args = self.args("markdown", self.note)
+            with self.subTest(first=first):
+                with self.assertRaisesRegex(converter.Refused, "select_one_note"):
+                    self.convert(*args)
+                self.assertEqual(self.run_adapter(args, ok=False)["reason"], "select_one_note")
+
     def test_bold_speaker_headings_require_a_single_selected_answer(self):
         self.note.write_text("### **User**\nPRIVATE_QUESTION\n### **Assistant**\n" + ANS, encoding="utf-8")
         args = self.args("markdown", self.note)

@@ -837,6 +837,8 @@ pub(crate) fn too_long(error: &anyhow::Error) -> bool {
 }
 
 pub(crate) fn command(argv: &[String], cwd: &Path, pass_env: &[String]) -> Result<Command> {
+    let argv = &*crate::upkeep::older::own(argv);
+    let argv = &*crate::kit::own(argv);
     let program = argv
         .first()
         .filter(|s| !s.is_empty())

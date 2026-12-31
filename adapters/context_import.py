@@ -53,12 +53,15 @@ SENSITIVE = re.compile(
     re.IGNORECASE,
 )
 SPEAKER = re.compile(
-    r"^(?:[ \t>]|(?:[-+*]|[0-9]{1,9}[.)])[ \t])*(?P<heading>#{1,6}[ \t]+)?[*_]{0,3}"
-    r"(?:user|assistant|system|developer|human|tool|"
+    r"^(?P<marks>(?:[ \t>]|(?:[-+*]|[0-9]{1,9}[.)])[ \t])*)(?P<heading>#{1,6}[ \t]+)?[*_]{0,3}"
+    r"(?P<name>user|assistant|system|developer|human|tool|"
     r"chatgpt|claude(?:[ \t]+code)?|codex|devin|gemini|grok|instinct|you(?=[ \t]+said))"
     r"(?:[ \t]+said)?"
     r"(?:[*_]{1,3})?(?:[ \t]*:|(?(heading)(?:[ \t]+#+)?)[ \t]*$)", re.IGNORECASE | re.MULTILINE,
 )
+PEOPLE = {"human", "user", "you"}
+# Roles that neither ask nor answer.
+OTHERS = {"developer", "system", "tool"}
 
 
 class Refused(Exception):
@@ -116,6 +119,21 @@ def path_like(value):
     return max(map(len, odd), default=0) <= 5 and len("".join(odd)) * 4 <= len(value)
 
 
+def several_turns(text):
+    """Whether it has more than one turn of a chat. Lists, quotes and headings also say who does what,
+    so two names are no chat there before one comes back or a person and an agent both speak."""
+    names, plain = set(), 0
+    for line in SPEAKER.finditer(text):
+        name = " ".join(line["name"].lower().split())
+        plain += not (line["heading"] or line["marks"].strip())
+        if name in names or plain == 2:
+            return True
+        names.add(name)
+        if names & PEOPLE and names - PEOPLE - OTHERS:
+            return True
+    return False
+
+
 def safe_text(text):
     # Every character needs at least one byte, so refuse a long note before scanning it.
     require(len(text) <= NOTE_LIMIT, "select_shorter_note")
@@ -146,8 +164,7 @@ def safe_text(text):
         require(not SENSITIVE.search(normalized), "sensitive_content")
     # A second speaker can only match after a newline.
     if "\n" in normalized:
-        speakers = SPEAKER.finditer(normalized)
-        require(next(speakers, None) is None or next(speakers, None) is None, "select_one_note")
+        require(not several_turns(normalized), "select_one_note")
     for match in re.finditer(r"[A-Za-z0-9+/_=-]{36,}", normalized):
         for value in match[0].split("/") if path_like(match[0]) else [match[0]]:
             require(not (len(value) >= 36 and re.search(r"[0-9]", value) and len(set(value)) >= 16),

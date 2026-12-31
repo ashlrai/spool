@@ -1230,6 +1230,8 @@ fn a_repair_that_comes_back_keeps_its_place_before_other_ideas() {
     edit(&f.root().join("improve.json"), |p| p["at_once"] = json!(1));
     f.fails("Nothing here helps.");
     f.turns(5);
+    // A fast computer asks for several within one second, and then the first of them goes first.
+    f.remember(|p| p["areas"]["b"]["asked_at"] = json!(1));
     assert_eq!(at_work(&f), json!(["b"]));
     fs::write(f.root().join("app/d.py"), "def value():\n    return 2\n").unwrap();
     f.commit("Return two");
