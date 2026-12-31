@@ -1534,8 +1534,8 @@ class Keeper:
         self.missing = None
 
     def load(self):
-        # Another version may have written it, and it only times and reports.
-        with contextlib.suppress(OSError, ValueError):
+        # Another version may have written it. An I/O error could hide a rollback hold.
+        with contextlib.suppress(FileNotFoundError, ValueError):
             data = json.loads(self.record.read_bytes())
             self.data = data if isinstance(data, dict) else {}
         if not isinstance(self.data.get("places"), dict):

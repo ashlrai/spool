@@ -1195,6 +1195,29 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(path.read_bytes(), b"unexpected")
         self.assertTrue(self.app().run("status", None)["pending"])
 
+    def test_keeper_preserves_a_rollback_hold_when_it_cannot_read_auto_json(self):
+        path = Path(self.install("v1.0.0")["path"])
+        before = path.read_bytes()
+        self.install("v1.1.0")
+        self.app().run("rollback", None)
+        keeper = updater.Keeper(self.home, self.target)
+        saved = keeper.record.read_bytes()
+        read = Path.read_bytes
+
+        def unreadable(file):
+            if file == keeper.record:
+                raise PermissionError
+            return read(file)
+
+        env = {"XDG_CONFIG_HOME": str(self.home / "config"), "DISABLE_UPDATES": "0"}
+        with patch.dict(os.environ, env):
+            with patch.object(Path, "read_bytes", unreadable), self.assertRaises(PermissionError):
+                keeper.run("due")
+            self.assertEqual(keeper.record.read_bytes(), saved)
+            report = keeper.run("due")
+        self.assertEqual(report["places"][str(path)]["state"], "held")
+        self.assertEqual(path.read_bytes(), before)
+
     def test_rollback_keeps_the_prior_hold_if_the_mac_app_reopens(self):
         self.kind, self.target = "desktop", updater.MAC
         self.install("v1.0.0")
