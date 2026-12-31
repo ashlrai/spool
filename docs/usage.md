@@ -185,6 +185,7 @@ account says that. In `spool usage` and `spool status` as JSON it is `cost` of e
 account: `says` is the sentence, and beside it stand `jobs`, `percent_per_job` with its
 `limit`, `micro_usd_per_job`, `seconds_per_job`, `memory_bytes` and `disk_bytes`, as far
 as they are known. For a plan the money is what the job would have cost at API prices.
+For a model on your own computer, `sizes` has `disk_bytes` and `memory_bytes` for each worker.
 
 ## Limits of your own
 

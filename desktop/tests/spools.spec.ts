@@ -58,7 +58,9 @@ test('the rack draws what is left without inferring account ownership',async({pa
   await expect(claude.getByRole('heading')).not.toContainText('account unconfirmed')
   await expect(claude.locator('.rackOwnerNote')).toHaveText('account unconfirmed')
   await expect(claude).toContainText('Weekly')
-  await expect(rack.locator('.shelf[data-thread=gemini]>ul>li')).toHaveCount(2)
+  await expect(rack.locator('.shelf[data-thread=antigravity]>ul>li')).toHaveCount(2)
+  // The sidebar and the engine call it that too.
+  await expect(rack.locator('.shelf[data-thread=antigravity]').getByRole('heading')).toHaveText(['Antigravity','Antigravity'])
   const width=async(text:string)=>Number(await thread(text).getAttribute('width'))
   expect(await width('100% left')).toBeGreaterThan(await width('78% left'))
   expect(await width('78% left')).toBeGreaterThan(await width('13% left'))
@@ -99,6 +101,43 @@ test('the rack groups uniquely bound windows by account rather than by mark, and
   await expect(personal).not.toContainText('17% left')
   await expect(team).not.toContainText('17% left')
   expect(errors).toEqual([])
+})
+
+test('the plans that agents draw from stand first, and no reading moves them',async({page})=>{
+  const plan=(id:string,name:string,window:string,kind='Subscription'):Account=>({id,name,kind,state:'ready',groups:[],workers:[],limits:[{id:window,name:'Weekly',state:'current'}]})
+  const worker=(windows:string[],off=false)=>({group:'plan',billing:'subscription',windows,off,remote:false,state:'ready',blocked:null,capabilities:[],units:1,slot_limit:1}) as unknown as Snapshot['workers'][string]
+  let windows:Snapshot['windows']={}
+  const {rack,errors}=await usage(page,'light',row=>{
+    // The engine sorts the limits by their ids, so a credit comes first. Here somebody read it an hour ago.
+    const credit={...row(7400,300),observed_at:Math.floor(Date.now()/1000)-3700,reset_at:null,expires_at:row(1,300).reset_at}
+    windows={'anthropic-grant':credit,'claude-week':row(5400,60),'codex-primary':row(9000,60),'duet-week':row(7400,60),'grok-week':row(3100,60)}
+    return {windows,accounts:[plan('claude','Claude subscription','claude-week'),plan('codex','Codex subscription','codex-primary'),plan('grok','Grok subscription','grok-week'),
+      plan('claude-duet','Claude Duet','duet-week','Persistent agent'),plan('anthropic','Anthropic organization','anthropic-grant','Organization')],
+      // One is turned off, and one uses only the credit.
+      workers:{opus:worker(['claude-week']),codex:worker(['codex-primary'],true),grok:worker(['grok-week']),api:worker(['anthropic-grant'])}}
+  })
+  const order=['Claude subscription','Grok subscription','Codex subscription','Claude Duet','Anthropic organization']
+  await expect(rack.getByRole('heading')).toHaveText(order)
+  // It starts over, and the next reading is not there yet.
+  windows['claude-week']={...windows['claude-week'],reset_at:Math.floor(Date.now()/1000)-60,error:'stale observation for claude-week'}
+  await page.getByRole('button',{name:'Refresh usage and probes'}).click()
+  await expect(rack).toContainText('It has reset since')
+  await expect(rack.getByRole('heading')).toHaveText(order)
+  expect(errors).toEqual([])
+})
+
+test('the name of an account stands below all its spools, and a limit of its own has its name',async({page})=>{
+  const {rack}=await usage(page,'light',row=>{
+    const limit=(id:string,name:string):Limit=>({id,name,state:'current'})
+    return {windows:{'work-short':row(8000,3),'work-week':row(6000,60),'work-extra':row(null,0,'missing observation for work-extra')},
+      accounts:[{id:'work',name:'Claude at work',kind:'Subscription',mark:'claude-code',state:'ready',groups:[],workers:[],limits:[limit('work-short','5 hours'),limit('work-week','Weekly'),limit('work-extra','Opus weekly')]}]}
+  })
+  await expect(rack.locator('.shelf')).toHaveCount(1)
+  await expect(rack.locator('.shelf>ul>li b')).toHaveText(['5 hours','Weekly'])
+  await expect(page.locator('.unreadNote')).toHaveText('Claude at work Opus weekly: usage was never read')
+  const middle=(e:Element)=>{const {left,width}=e.getBoundingClientRect();return left+width/2}
+  const [name,spools]=await Promise.all([rack.locator('h3 .inlineName'),rack.locator('.shelf>ul')].map(l=>l.evaluate(middle)))
+  expect(Math.abs(name-spools)).toBeLessThan(2)
 })
 
 test('an exhausted allowance is bare and a missing reading is never shown as zero',async({page})=>{
@@ -279,7 +318,7 @@ test('the rack shows co-required windows without replacing an independent percen
   await expect(glm).not.toContainText('Forecast uncertain')
   const fable=rack.locator('.shelf[data-thread=claude]>ul>li').filter({hasText:'100% left'})
   await expect(fable).toContainText(/Also required: .*weekly 95% left/)
-  const google=rack.locator('.shelf[data-thread=gemini]>ul>li').filter({hasText:'97% left'})
+  const google=rack.locator('.shelf[data-thread=antigravity]>ul>li').filter({hasText:'97% left'})
   await expect(google).toContainText(/Also required: .*weekly 4.85% left/)
   await expect(google).not.toContainText(/used up/)
 })
@@ -321,7 +360,7 @@ test('stale or future co-required readings do not prove a route blocked or avail
     return {windows:{'glm-short':row(10000,2),'glm-week':row(0,72,'stale observation for glm-week'),'google-short':row(10000,2),'google-week':{...future,observed_at:future.observed_at!+3600}},
       workers:{glm:worker(['glm-short','glm-week']),google:worker(['google-short','google-week'])}}
   })
-  for(const thread of ['zai','gemini']){
+  for(const thread of ['zai','antigravity']){
     const line=rack.locator('.shelf[data-thread='+thread+']>ul>li').filter({hasText:'100% left'})
     await expect(line).toContainText(/All routes: .* not current/)
     await expect(line).not.toContainText(/used up|last until|runs out/)

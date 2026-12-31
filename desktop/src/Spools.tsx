@@ -81,18 +81,17 @@ function rackDollars(s:Snapshot,id:string,r:Reading,left:number,now:number){
   return (!readingValid(r,now)||l.state==='old'?(l.estimated?'Last estimate ':'Last known '):l.estimated?'About ':'')+amount+' left'
 }
 
-type Shelf={maker:string;thread:string;confirmed:boolean;rows:Row[]}
+type Shelf={maker:string;thread:string;confirmed:boolean;rows:Row[];place:number}
 
 export function SpoolRack({s,now}:{s:Snapshot;now:number}){
-  // The order of the pool, so that nothing moves while limits start over.
   // A provider may have several accounts. Only a uniquely bound limit
   // belongs on an account's shelf; never infer ownership from its name.
-  const owners=new Map<string,Account|null>(),ids=new Set<string>(),duplicate=new Set<string>()
-  for(const a of s.accounts??[]){
+  const owners=new Map<string,Account|null>(),ids=new Set<string>(),duplicate=new Set<string>(),accounts=s.accounts??[]
+  for(const a of accounts){
     if(ids.has(a.id))duplicate.add(a.id)
     ids.add(a.id)
   }
-  for(const a of s.accounts??[])for(const l of a.limits){
+  for(const a of accounts)for(const l of a.limits){
     owners.set(l.id,owners.has(l.id)||!a.id||duplicate.has(a.id)?null:a)
   }
   const shelves=new Map<string,Shelf>(),blank=new Map<string,Row[]>()
@@ -104,13 +103,21 @@ export function SpoolRack({s,now}:{s:Snapshot;now:number}){
       continue
     }
     const account=owners.get(id),key=account?'account:'+account.id:'window:'+id
-    const shelf=shelves.get(key)??{maker:account?.name??label(id).owner,confirmed:!!account,
-      thread:(account?(brandKey(account.mark??account.id)??brandKey(id)):brandKey(id))??label(id).owner,rows:[]}
+    const shelf=shelves.get(key)??{maker:account?.name??label(id).owner,confirmed:!!account,place:account?accounts.indexOf(account):accounts.length,
+      thread:brandKey(account?account.mark??account.id:label(id).owner)??brandKey(id)??label(id).owner,rows:[]}
     shelf.rows.push(row)
     shelves.set(key,shelf)
   }
+  // First the plans that an agent draws from, then all else, both in the order of the accounts, as in the
+  // sidebar. Never by what is left or by the age of a reading, so that nothing moves while limits start over.
+  const drawn=new Set(Object.values(s.workers).flatMap(w=>w.off?[]:w.windows))
+  const later=({rows}:Shelf)=>Number(!rows.some(([id,r])=>drawn.has(id)&&!isCredit(id,r)))
+  const sorted=[...shelves].sort(([,a],[,b])=>later(a)-later(b)||a.place-b.place)
+  // The app has no name for a limit that only this pool has, and its account does.
+  const named=(id:string)=>meterName(id)===id?owners.get(id)?.limits.find(l=>l.id===id)?.name:undefined
+  const called=(id:string)=>{const name=named(id);return name?owners.get(id)!.name+' '+name:meterName(id)}
   return <div className="rack">
-    {shelves.size>0&&<ul className="shelves" aria-label="Allowance left by provider">{[...shelves].map(([key,{maker,thread,confirmed,rows}])=>{
+    {shelves.size>0&&<ul className="shelves" aria-label="Allowance left by provider">{sorted.map(([key,{maker,thread,confirmed,rows}])=>{
       return <li key={key} className="shelf" data-thread={thread}>
         <ul>{rows.map(([id,r])=>{
           const used=lastUsed(r,now)!,left=100-used,clockAhead=r.kind==='observed'&&r.observed_at!=null&&r.observed_at>now,timeUnknown=r.kind==='observed'&&(!Number.isFinite(r.observed_at)||r.observed_at!<=0),old=!readingValid(r,now)||clockAhead||timeUnknown||!!r.doubt,end=endOf(r)
@@ -118,7 +125,7 @@ export function SpoolRack({s,now}:{s:Snapshot;now:number}){
           const {owner,window}=label(id),credit=isCredit(id,r),length=credit?0:lengthOf(id,r,s,now),run=r.kind!=='observed'&&length&&!old&&!context?.skipForecast?pace(r,length,used,now):null
           const limits=(s.accounts??[]).flatMap(a=>a.limits.filter(l=>l.id===id))
           const observed=!credit&&!old&&!context?.skipForecast&&used<100&&limits.length<=1?observedForecast(r,now,limits[0]):null
-          const name=id==='duet-day'?'24-hour credit':id==='duet-week'?'Weekly credit':id==='codex-primary'&&length?length===5*hour?'5 hours':'Weekly':window||owner
+          const name=id==='duet-day'?'24-hour credit':id==='duet-week'?'Weekly credit':id==='codex-primary'&&length?length===5*hour?'5 hours':'Weekly':window||named(id)||owner
           const amount=rackDollars(s,id,r,left,now)
           return <li key={id} className={old?'old':undefined} title={percent(left)+' left. '+readAt(r,now)+'. '+(context?.detail??'')}>
             <SpoolGauge left={left} old={old}/>
@@ -135,7 +142,7 @@ export function SpoolRack({s,now}:{s:Snapshot;now:number}){
         <h3><ResourceName id={thread}>{maker}</ResourceName></h3>
         {!confirmed&&<p className="rackOwnerNote">account unconfirmed</p>}
       </li>})}</ul>}
-    {[...blank].map(([why,rows])=><p key={why} className="unreadNote"><SpoolGauge left={null}/><span><b>{rows.map(([id])=>meterName(id)).join(', ')}</b>: {why[0].toLowerCase()+why.slice(1)}</span></p>)}
+    {[...blank].map(([why,rows])=><p key={why} className="unreadNote"><SpoolGauge left={null}/><span><b>{rows.map(([id])=>called(id)).join(', ')}</b>: {why[0].toLowerCase()+why.slice(1)}</span></p>)}
     {!shelves.size&&!blank.size&&<p className="caption">No agent here draws from a plan or a credit.</p>}
   </div>
 }

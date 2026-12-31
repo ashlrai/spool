@@ -590,6 +590,9 @@ spool pool --use 80%
 spool pool --use claude=leftover
 spool pool --connect codex --track codex
 spool pool --connect opencode --project /absolute/path/to/repository
+spool pool --connect claude-cloud --routine trig_ID
+spool pool --connect devin-cloud --organization org-ID --most-acus 5 --limit 20
+spool pool --disconnect claude-cloud
 spool providers
 spool providers --refresh --fleet
 spool models
@@ -601,6 +604,8 @@ spool cloud login
 spool cloud link
 spool cloud unlink
 spool cloud logout
+spool cloud standby ssh:desk
+spool cloud standby --for NAME
 spool cloud standby https://spool-cloud-lease.YOU.workers.dev
 spool cloud standby --off
 spool cloud status
