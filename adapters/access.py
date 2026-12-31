@@ -486,6 +486,8 @@ if __name__ == "__main__":
         with suppress(BrokenPipeError):
             if sys.argv[invalid] in help_flags:
                 reason = "is a help flag. Use -h or --help alone, or remove the flag to check programs."
+            elif sys.argv[invalid].startswith("-"):
+                reason = "is an unsupported flag. access.py only accepts -h or --help; remove the flag to check programs."
             elif re.search(r"[\\/]", sys.argv[invalid]):
                 reason = ("looks like a path. Add the program's folder to PATH using an absolute path. "
                           "Pass only the program name, such as codex.")

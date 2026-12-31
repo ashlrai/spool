@@ -1488,6 +1488,17 @@ class Readiness(unittest.TestCase):
             self.assertIn(b"remove the flag to check programs", proc.stderr)
             self.assertNotIn(b"not a valid program name", proc.stderr)
 
+    def test_unsupported_flags_explain_that_only_help_flags_are_accepted(self):
+        for args in (("--json",), ("codex", "-v")):
+            proc = subprocess.run([sys.executable, "-I", "-S", access.__file__, *args],
+                                  stdin=subprocess.DEVNULL, capture_output=True, timeout=16)
+            self.assertEqual(proc.returncode, 2)
+            self.assertEqual(proc.stdout, b"")
+            self.assertIn(b"No programs were checked", proc.stderr)
+            self.assertIn(b"is an unsupported flag", proc.stderr)
+            self.assertIn(b"access.py only accepts -h or --help; remove the flag to check programs.", proc.stderr)
+            self.assertNotIn(b"not a valid program name", proc.stderr)
+
     def test_help_flag_prints_usage_and_exits_cleanly(self):
         for flag in ("-h", "--help"):
             proc = subprocess.run([sys.executable, "-I", "-S", access.__file__, flag],
