@@ -129,9 +129,16 @@ def api(token, method, params):
             elif code in ("internal_error", "fatal_error", "request_timeout"):
                 # The same state as an HTTP 5xx: Slack failed, it did not refuse.
                 code = "service_unavailable"
+            details = {}
+            if code == "missing_scope":
+                details["next"] = "grant_scope"
+                needed = data.get("needed")
+                if (isinstance(needed, str)
+                        and re.fullmatch(r"[a-z][a-z0-9_.:-]{0,63}", needed)):
+                    details["needed_scope"] = needed
             raise Hold(code if code in ("not_in_channel", "channel_not_found", "missing_scope",
                                         "invalid_auth", "token_revoked",
-                                        "service_unavailable") else "service_declined")
+                                        "service_unavailable") else "service_declined", **details)
         if method == "conversations.info":
             data["_service_time"] = service_time(response.getheader("Date"))
         if getattr(response, "will_close", False) is True:
