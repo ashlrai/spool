@@ -238,9 +238,7 @@ fn a_day_of_work_counts_although_only_the_last_samples_are_kept() {
         (&today["idle_seconds"], &today["seconds"]),
         (&json!(6000), &json!(24_800))
     );
-    // It is still known after a new start of Spool, and the next day begins anew.
-    let kept = serde_json::to_vec(&host).unwrap();
-    let mut host: Machine = serde_json::from_slice(&kept).unwrap();
+    // The next day begins anew.
     let midnight = noon() + 43_200;
     host.receive(Some(reading(midnight - 60, 500)), midnight - 60);
     assert_eq!(host.idle_today(midnight)["says"], "unknown");
@@ -274,7 +272,17 @@ fn compute_json_says_idle_today_for_each_computer() {
         idle_seconds: 90,
         seconds: 120,
     });
-    fs::write(&file, serde_json::to_vec(&history).unwrap()).unwrap();
+    let took = Map::from([("local".to_owned(), (Some(reading(at, 1000)), at))]);
+    save(&file, &history).unwrap();
+    save(
+        &days(&file),
+        &Map::from([("local".to_owned(), host_today(&history))]),
+    )
+    .unwrap();
+    assert_eq!(keep(&file, took).1, None);
+    // An older Spool refuses a history with a word that it does not know.
+    let kept = fs::read_to_string(&file).unwrap();
+    assert!(!kept.contains("today"), "{kept}");
     let report = report(&pool, state.path(), vec!["local".into()], false).unwrap();
     assert_eq!(
         report["machines"]["local"]["idle_today"]["says"],
@@ -282,6 +290,10 @@ fn compute_json_says_idle_today_for_each_computer() {
     );
     let empty = report_without_samples(&pool, state.path());
     assert_eq!(empty["machines"]["local"]["idle_today"]["says"], "unknown");
+}
+
+fn host_today(history: &History) -> Today {
+    history.machines["local"].today.unwrap()
 }
 
 fn report_without_samples(pool: &Pool, state: &Path) -> Value {
