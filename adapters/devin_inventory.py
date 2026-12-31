@@ -260,6 +260,7 @@ def inventory(included_only=False):
     def read(tmp):
 
         def call(*args, stderr=False):
+            command = f"`devin {' '.join(args[:2])}`"
             with temporary(tempfile.TemporaryFile, dir=tmp) as f:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
@@ -285,13 +286,11 @@ def inventory(included_only=False):
                         "check that it is installed and executable and try again"
                     ) from err
                 if os.name == "posix" and result.returncode < 0:
-                    raise FailedCommand(
-                        f"`devin {' '.join(args[:2])}` was terminated by signal {-result.returncode}"
-                    )
+                    raise FailedCommand(f"{command} was terminated by signal {-result.returncode}")
                 # An old version can end its help with an error. That is no reason to stop.
                 if result.returncode != 0 and args != ("--help",):
                     raise FailedCommand(
-                        f"`devin {' '.join(args[:2])}` failed with exit status {result.returncode}; "
+                        f"{command} failed with exit status {result.returncode}; "
                         "check the sign-in and connection and try again"
                     )
 
@@ -301,7 +300,7 @@ def inventory(included_only=False):
                     if stderr:
                         reason = "produced no output" if not size else "produced too much output"
                         raise FailedCommand(
-                            f"`devin {' '.join(args[:2])}` {reason}; "
+                            f"{command} {reason}; "
                             "check the Devin CLI installation and try again"
                         )
                     require(False)
@@ -315,7 +314,7 @@ def inventory(included_only=False):
                     raise
                 except OSError as err:
                     raise FailedCommand(
-                        f"Could not read output from `devin {' '.join(args[:2])}`. "
+                        f"Could not read output from {command}. "
                         "Check the temporary directory and try again"
                     ) from err
                 check_size(len(raw))
