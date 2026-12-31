@@ -102,6 +102,7 @@ const newest = Math.max(0, versions.findIndex(text => text.startsWith(`## v${rel
 const source = file => file === CHANGELOG ? lead + versions.slice(newest, newest + 30).join('') : file === NUMBERS ? proof + runMarkdown(publicRuns) : read(file)
 
 /* Every page: the Markdown it is made from, its address and its place in the list. */
+const SKILL = 'skills/spool/SKILL.md', skillAt = '/.well-known/agent-skills/spool/SKILL.md'
 const list = parse(read('docs/README.md')).find(block => block.type === 'table').rows.slice(1).map(([subject, links]) => ({
   subject: plain(subject),
   pages: links.filter(node => node.type === 'link').map(node => ({ file: `docs/${node.to}`, name: plain(node.children) })),
@@ -116,13 +117,15 @@ const kept = name => !/^\.|\.(mjs|json|md|js|css|sql)$|^(out|api|lib|cloud|index
 
 /** Where a link in a file of the repository leads on the website. What is not here is on GitHub,
     also the parts of the README, because the first page has others. */
-function place(link, from, readme = false) {
+function place(link, from, markdown = false) {
   // The changelog links to the pages of each version. Here they are as they are today.
   if (from === CHANGELOG) link = link.replace(/^https:.*\/blob\/v[\d.]+\/(docs\/[^#]+)/, (all, file) => pages.has(file) ? file : all)
   if (/^[a-z]+:/.test(link)) return link
   const [path, part] = link.split('#')
   const file = path ? posix.join(posix.dirname(from), path) : from
-  const here = file === 'README.md' && part && !readme ? null : pages.get(file) ?? (/^site\//.test(file) && kept(file.slice(5)) ? file.slice(4) : /^docs\/images\//.test(file) ? `/${file}` : null)
+  const here = markdown && file === SKILL ? skillAt
+    : file === 'README.md' && part && !markdown ? null
+    : pages.get(file) ?? (/^site\//.test(file) && kept(file.slice(5)) ? file.slice(4) : /^docs\/images\//.test(file) ? `/${file}` : null)
   return (here ?? `${REPO}/blob/main/${file}`) + (part ? `#${part}` : '')
 }
 /** The same for Markdown, which may be read far from here. */
@@ -518,7 +521,7 @@ write('llms.txt', fill(read('site/llms.txt'), {
   pages: [...list.flatMap(({ pages }) => pages.map(({ file, name }) => `- [${name}](${away(file, '')}): ${texts.get(file).about}`)), `- [Spool Cloud pricing](${SITE}/pricing.md): plans, included usage, and that bring-your-own compute is not billed.`, `- [Account](${SITE}/account.md): sign in with GitHub for Spool Cloud.`, `- [Allow the command line](${SITE}/account/device.md): approve a command-line sign-in.`, `- [Allow this computer](${SITE}/cloud/device.md): approve a Spool Cloud command-line sign-in.`, `- [Contact the Spool team](${SITE}/contact.md): implementation, deployment, licensing and enterprise support.`, `- [Connect a computer or a plan](${SITE}/connect.md): add a computer, a local model or a subscription.`, `- [Connected computers and plans](${SITE}/resources.md): remaining usage and the job each resource holds.`].join('\n'),
 }))
 write('404.md', `# There is no page at this address\n\nEvery page of Spool: ${SITE}/llms.txt\nThe documentation: ${SITE}/docs.md\n`)
-const skill = read('skills/spool/SKILL.md'), skillAt = '/.well-known/agent-skills/spool/SKILL.md'
+const skill = read(SKILL)
 write(skillAt, skill)
 write('.well-known/agent-skills/index.json', JSON.stringify({
   $schema: 'https://schemas.agentskills.io/discovery/0.2.0/schema.json',

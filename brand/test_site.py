@@ -370,11 +370,13 @@ class Site(unittest.TestCase):
                     if path.split("?", 1)[0].startswith("/api/"):
                         continue
                     self.assertTrue((OUT / path[1:]).is_file() or path in PAGES, f"{twin}: {link}")
+                    if not part:
+                        continue
                     # The first page has a face of its own. As Markdown it is the README.
                     ids = {re.sub(r"[^\w -]", "", line).strip().lower().replace(" ", "-") for line in
                            re.findall("^#+(.*)", (ROOT / "README.md").read_text(), re.M)} if path == "/index.md" else (
                         PAGES[path.removesuffix(".md")].ids if path.endswith(".md") else HOME.ids)
-                    self.assertTrue(not part or part in ids, f"{twin}: {link}")
+                    self.assertIn(part, ids, f"{twin}: {link}")
         self.assertLess(len(lists), 50_000)
         self.assertRegex(lists, r"^# Spool\n\n> ")
         self.assertIn(f"{round(len(full.encode()) / 1000)} KB", lists)
@@ -414,6 +416,9 @@ class Site(unittest.TestCase):
         self.assertEqual(text, (ROOT / "skills/spool/SKILL.md").read_bytes())
         self.assertEqual(skill["digest"], "sha256:" + hashlib.sha256(text).hexdigest())
         self.assertIn(f"\nname: {skill['name']}\ndescription: {skill['description']}\n", text.decode())
+        for name in ("index.md", "agents.md", "docs/assistants.md", "llms-full.txt"):
+            links = re.findall(r"\]\(([^)\s]+/spool/SKILL\.md)\)", (OUT / name).read_text())
+            self.assertEqual(set(links), {OURS + skill["url"]}, name)
 
     def test_search_engines_find_every_page(self):
         self.assertIn(f"\nSitemap: {OURS}/sitemap.xml\n", (OUT / "robots.txt").read_text())
