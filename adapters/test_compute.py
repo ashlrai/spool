@@ -2062,6 +2062,10 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(m.linux_stalls(raw), "critical")
         self.assertEqual(m.linux_stalls("some avg10=nan\nfull avg10=bad\n"), "unknown")
 
+    def test_linux_cpu_rejects_malformed_counters(self):
+        for counter in ("1_0", "+1", "-0", "bad", "1\ufffd"):
+            self.assertIsNone(m.linux_cpu(f"cpu 1 2 3 {counter}"), counter)
+
     def test_linux_cpu_counters_must_fit_in_64_bits(self):
         limit = 2**64 - 1
         self.assertEqual(m.linux_cpu(f"cpu {limit} 0 0 0"), (limit, 0))

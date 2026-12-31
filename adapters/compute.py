@@ -400,10 +400,10 @@ def linux_cpu(raw, selected=None):
             continue
         parts = line.split()
         counters = parts[1:9]
-        if len(counters) < 4 or any(len(value) > 20 for value in counters):
+        if len(counters) < 4 or any(len(value) > 20 or not value.isdecimal() for value in counters):
             return None
         numbers = list(map(int, counters))
-        if min(numbers) < 0 or max(numbers) >= 2**64:
+        if max(numbers) >= 2**64:
             return None
         idle += sum(numbers[3:5])
         work += sum(numbers[:3]) + sum(numbers[5:])
