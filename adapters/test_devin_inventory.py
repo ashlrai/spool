@@ -732,6 +732,25 @@ class DevinCatalogTests(unittest.TestCase):
                     devin.permit(uid, preview=preview)
             self.assertEqual(load.call_count, 0)
 
+    def test_permit_explains_invalid_model_and_preview_names(self):
+        with patch("devin_inventory.inventory") as load:
+            with self.assertRaises(ValueError) as stopped:
+                devin.permit("gpt-6.2")
+            self.assertEqual(
+                str(stopped.exception),
+                "Devin included mode requires an SWE model or family such as swe-high; "
+                "run python3 -I -S devin_inventory.py to see available models",
+            )
+            for uid, preview in (("glm-5.3", "glm-5.4"), ("glm-latest", "glm-latest")):
+                with self.assertRaises(ValueError) as stopped:
+                    devin.permit(uid, preview=preview)
+                self.assertEqual(
+                    str(stopped.exception),
+                    "Devin preview mode requires an exact non-SWE model matching the preview option; "
+                    "run python3 -I -S devin_inventory.py to see available models",
+                )
+        self.assertEqual(load.call_count, 0)
+
     def test_project_stops_once_hidden_variant_limit_is_exceeded(self):
         raw = payload(
             *(

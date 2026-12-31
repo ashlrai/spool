@@ -390,9 +390,17 @@ def permit(uid, preview=None):
     alias = False
     if preview is None:
         alias = not SWE.fullmatch(uid)
-        require(not alias or SWE_FAMILY.fullmatch(uid))
+        require(
+            not alias or SWE_FAMILY.fullmatch(uid),
+            "Devin included mode requires an SWE model or family such as swe-high; "
+            "run python3 -I -S devin_inventory.py to see available models",
+        )
     else:
-        require(uid == preview and preview_uid(uid))
+        require(
+            uid == preview and preview_uid(uid),
+            "Devin preview mode requires an exact non-SWE model matching the preview option; "
+            "run python3 -I -S devin_inventory.py to see available models",
+        )
     report, modern = inventory(included_only=True)
     if alias:
         uid = newest(report, uid)
