@@ -1268,6 +1268,19 @@ class VaultTests(unittest.TestCase):
         self.assertIn(f"127.0.0.1:{port}", error)
         self.assertIn(f"localhost:{port}", error)
 
+    def test_a_host_written_with_capitals_can_be_called(self):
+        key = {"name": "KEY", "secret": SECRET, "ticket": TICKET, "hosts": ["API.Example.com"], "mark": str(self.mark)}
+        with subprocess.Popen(
+            [sys.executable, "-I", "-S", "-B", vault.__file__], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+        ) as child:
+            child.stdin.write(json.dumps({"keys": [key]}) + "\n")
+            child.stdin.flush()
+            conn = http.client.HTTPConnection("127.0.0.1", int(child.stdout.readline()), timeout=10)
+            self.addCleanup(conn.close)
+            conn.request("GET", "/API.Example.com/v1/x")
+            reply = conn.getresponse()
+            self.assertEqual((reply.status, b"KEY" in reply.read()), (401, True))
+
     def test_it_ends_with_the_program_that_started_it(self):
         path = Path(vault.__file__)
         with subprocess.Popen(

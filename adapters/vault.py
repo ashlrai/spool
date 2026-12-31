@@ -653,6 +653,9 @@ def main():
             file=sys.stderr,
         )
         raise SystemExit(1) from None
+    for key in keys:
+        # through() lowercases the host in the path, and host names ignore case.
+        key["hosts"] = [host.lower() for host in key["hosts"]]
     server = serve(keys)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print(server.server_address[1], flush=True)
