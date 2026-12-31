@@ -186,12 +186,15 @@ service start --name nights` and then the command. The same name again replaces 
 stood for. A queue takes its new options at once, and jobs that run already finish beside it.
 
 They run in rounds of four hours, or as long as the longest `--for-seconds` says. At the end
-of a round each agent finishes the call it is at, and the next round goes on with its job.
-Between two rounds nothing runs. Then Spool [updates itself](releases.md#keep-spool-up-to-date), and
-the agents' programs too if you [allowed that](integrations.md#let-it-happen-by-itself). It
-goes on with the new versions. If the program is replaced during a round, each kept command
-finishes the step it began and starts again on the new version. A job that already runs stays
-with its worker, and a shift that you started yourself goes on. `status` names an older
+of a round each agent finishes the call it is at, and a job that needs another one gets it in
+the next round. Nobody waits for these calls: the old shift only ends them, and Spool
+[updates itself](releases.md#keep-spool-up-to-date), begins the next round and gives out other
+jobs meanwhile. If you [allowed](integrations.md#let-it-happen-by-itself) a pass over the
+agents' programs or your folders and it is due, or if there is no room to put the old version
+aside, the next round waits until nothing runs. On Windows it always does. If the program is
+replaced during a round, each kept command finishes the step it began and starts again on the
+new version. A job that already runs stays with its worker, and a shift that you started
+yourself goes on. `status` names an older
 process that a command still waits on. A command that fails at once is tried again after 10
 seconds, and then waits twice as long each time, up to ten minutes. `status` says why it
 failed, when, how often in a row, and when it is tried again. In JSON those are `error`,

@@ -2,8 +2,10 @@
 //! may be replaced, and does it. This starts it when it is due, beside whatever
 //! a person asked for, and says in plain words what came of it.
 //!
-//! An exchange needs a moment in which nobody works. The service makes one
-//! between two rounds, and a long shift that somebody typed makes the same.
+//! An exchange needs a moment in which nobody uses the old program. The service
+//! makes one between two rounds. A shift that still ends its calls goes on with a
+//! second name of that file, see `older`. A long shift that somebody typed makes
+//! such a moment, too.
 use super::{
     Policy, hosts,
     self_update::{VERSION, script},

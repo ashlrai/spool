@@ -189,11 +189,13 @@ starts with `DISABLE_UPDATES=1` in its environment, that counts as `off` too.
   an Intel Mac to one with an Apple chip, stays until you run the install line again, and
   `status` says so. For one that Homebrew brought, `status` tells you to run
   `brew upgrade spool`. On Windows it knows an app by the `spool.exe` in it.
-- **While agents work** nothing is replaced, because a shift starts its program again for
-  every job. What you [keep running](queue.md#keep-it-running) makes a pause between two
-  rounds. A shift of more than four hours makes one when an update waits. The calls that run
-  end first, and a job that needs another one gets it afterwards. Then the shift goes on as
-  the new version, with the time it had left. `queue stop` still counts during the pause,
+- **While agents work** nothing is replaced that they use. A shift that you
+  [keep running](queue.md#keep-it-running) becomes the new version with its next round. The
+  calls that run then end with the program and the scripts that they began with, and meanwhile
+  the new version gives out other jobs. Any other shift starts its program again for every job,
+  so nothing is replaced as long as it works. One of more than four hours makes a pause when an
+  update waits. The calls that run end first, and a job that needs another one gets it
+  afterwards. Then the shift goes on as the new version, with the time it had left. `queue stop` still counts during the pause,
   and if you start another shift then, the first one ends. If a new program is put in place
   during a round, each kept command finishes the step it began and starts again on that
   version. A job that already runs stays with its worker. On Windows the update waits until

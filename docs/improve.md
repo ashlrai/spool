@@ -468,7 +468,9 @@ commit that fails twice is left out.
 First the new program reads a copy of the factory's state and runs a job with a
 made-up agent in its own folder. The former program must still be able to read
 the state the new one writes. No job that could still be worked on is copied.
-Then the shift lets its calls end and changes programs. The loop keeps running
+Then the shift lets its calls end and changes programs. One that you
+[keep running](queue.md#keep-it-running) gives out other jobs as the new program at once,
+while the former one ends its calls. The loop keeps running
 the former program until the shift has had a good hour; then the loop follows.
 Both of them compare the hours, so a new version is never the only one that judges
 itself. The first half hour after each change does not count, so calls can begin again.

@@ -700,6 +700,8 @@ pub(crate) fn project_git(
 }
 
 pub(crate) fn command(argv: &[String], cwd: &Path, pass_env: &[String]) -> Result<Command> {
+    let argv = &*crate::upkeep::older::own(argv);
+    let argv = &*crate::kit::own(argv);
     let program = argv
         .first()
         .filter(|s| !s.is_empty())
