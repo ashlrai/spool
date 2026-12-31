@@ -216,7 +216,12 @@ def environment(folder, status):
         env.update(USER=user, LOGNAME=user)
     own = getattr(PATH_LISTINGS, "own", None)
     if status and os.environ.get(own or ""):
-        env[own] = os.environ[own]
+        value = os.environ[own]
+        path = Path(value)
+        require(path.is_absolute() and (not path.drive or re.fullmatch(r"[A-Za-z]:", path.drive)))
+        if path.drive:
+            require(re.match(r"[A-Za-z]:[\\/]", os.path.realpath(value)))
+        env[own] = value
     return env
 
 

@@ -658,6 +658,26 @@ class Readiness(unittest.TestCase):
                 self.assertEqual(access.observe([name])["providers"], {name: UNKNOWN})
             inspect.assert_not_called()
 
+    def test_second_account_folders_must_be_local_absolute_paths(self):
+        with patch.object(access.PATH_LISTINGS, "own", "GROK_HOME", create=True):
+            with patch.dict(os.environ, GROK_HOME="relative"):
+                with self.assertRaises(access.Unavailable):
+                    access.environment(self.root, True)
+            local = PureWindowsPath(r"C:\Users\operator")
+
+            def resolve(path):
+                return r"\\server\share\work" if path == r"C:\link" else path
+
+            with patch.object(access, "WINDOWS", True), patch.object(access, "Path", PureWindowsPath), \
+                    patch.object(PureWindowsPath, "home", return_value=local, create=True), \
+                    patch.object(os.path, "realpath", resolve):
+                for bad in ("relative", r"\\server\share\work", "C:relative", r"C:\link"):
+                    with patch.dict(os.environ, GROK_HOME=bad, clear=True):
+                        with self.assertRaises(access.Unavailable):
+                            access.environment(local, True)
+                with patch.dict(os.environ, GROK_HOME=r"C:\work", clear=True):
+                    self.assertEqual(access.environment(local, True)["GROK_HOME"], r"C:\work")
+
     def test_missing_and_unverified_providers_never_start_a_prompt(self):
         with patch.object(access, "run") as run:
             tools = [*access.COMMANDS, "gemini", "goose", "cursor-agent"]
