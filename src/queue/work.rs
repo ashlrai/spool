@@ -745,6 +745,7 @@ fn prepare(
                 roomy.full.clear();
                 let may = |id: &String| !ledger.off.contains(id) && engine.allowed(id).is_ok();
                 let mut teams = pool.actions.values();
+                let mut again = None;
                 let reason = if !ledger.full.is_empty() && choose(&roomy).is_ok() {
                     NO_ROOM
                 } else if signed_out(&engine, ledger) {
@@ -752,8 +753,9 @@ fn prepare(
                 } else if teams
                     .clone()
                     .any(|a| may(&a.writer) && a.readers.iter().all(may))
-                    && used_up(&nobody.to_string(), pool, may)
+                    && let Some(end) = used_up(&nobody.to_string(), &engine, ledger, may, at)
                 {
+                    again = end.filter(|end| *end < crate::leftover::FAR);
                     ROOM
                 } else if teams.any(|a| may(&a.writer) && a.readers.iter().all(may)) {
                     "no_eligible_route"
@@ -763,7 +765,15 @@ fn prepare(
                 };
                 let mut why = nobody.to_string();
                 if reason == ROOM {
-                    why += "\nIt goes on once one of these limits starts over. `spool usage` says when.";
+                    why += &match again {
+                        Some(end) => format!(
+                            "\nIt goes on once one of these limits starts over, on {} at the latest.",
+                            crate::leftover::named(end, at)
+                        ),
+                        None => "\nIt goes on by itself once one of these gives something again. \
+                                 `spool usage` says how they stand."
+                            .into(),
+                    };
                 }
                 if reason == "no_eligible_route"
                     && crate::engine::compact_input_size(&why).is_some()
@@ -935,20 +945,45 @@ fn lacks_a_file(queue: &Queue, e: &Entry) -> bool {
     })
 }
 
-/// Whether one that may do it only waits until its plan starts over. The others can have
-/// any reason, since that one is enough.
-fn used_up(nobody: &str, pool: &Pool, may: impl Fn(&String) -> bool) -> bool {
+/// Whether one that may do it only waits until its plan gives something again, and by when
+/// that is if a clock can tell. The others can have any reason, since that one is enough.
+fn used_up(
+    nobody: &str,
+    engine: &Engine,
+    ledger: &Ledger,
+    may: impl Fn(&String) -> bool,
+    at: u64,
+) -> Option<Option<u64>> {
+    let pool = engine.pool;
+    let back = |key: &String| ledger.back_at(pool, key, at);
+    // A tenth is kept until the longest of its limits starts over.
+    let over = |key: &String| {
+        let limits = pool.limits(&pool.resources[key]);
+        limits
+            .filter_map(|id| ledger.usage.left_and_end(pool, id, at).1)
+            .max()
+    };
     let rows = nobody
         .lines()
         .filter_map(|line| line.trim_start().split_once(": "));
-    rows.into_iter().any(|(id, why)| {
-        let waits = why.starts_with("quota exhausted in window ")
-            || why.starts_with("quota exhausted in ")
+    let ends = rows.filter_map(|(id, why)| {
+        let team = pool.actions.get(id).filter(|a| may(&a.writer))?;
+        if why.starts_with("quota exhausted in ")
             || why.starts_with("group ") && why.contains(" paused until ")
             || why.contains(" rests until ")
-            || why.contains("the last tenth of the plan of ");
-        waits && pool.actions.get(id).is_some_and(|a| may(&a.writer))
-    })
+            || why.ends_with(" stays for you")
+        {
+            Some(workers(team).filter_map(back).max())
+        } else if why.starts_with("the last tenth of the plan of ") {
+            Some(workers(team).filter_map(over).max())
+        } else {
+            // Only what else is done tells when these give something again.
+            let waits = why.ends_with(" and now nothing would")
+                || why.ends_with(" gave its share for today");
+            waits.then_some(None)
+        }
+    });
+    ends.reduce(|a, b| a.into_iter().chain(b).min())
 }
 
 /// Whether somebody who signs in again could get this job going.

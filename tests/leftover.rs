@@ -726,6 +726,57 @@ fn the_last_tenth_of_a_plan_that_runs_out_is_for_judges_and_what_a_person_puts_f
     assert_eq!(job("other")["writer"], "local");
 }
 
+#[test]
+fn a_job_that_only_waits_for_time_says_so_and_until_when() {
+    let day = |at: u64| {
+        let days = [
+            "Thursday",
+            "Friday",
+            "Saturday",
+            "Sunday",
+            "Monday",
+            "Tuesday",
+            "Wednesday",
+        ];
+        format!("on {} at", days[(at / DAY % 7) as usize])
+    };
+    let end = (now() / HOUR + 2) * HOUR + 2 * DAY;
+    // What is left of the week, how much Spool may use, and what the job says.
+    for (left, uses, why) in [
+        (0, None, "quota exhausted in window claude-week"),
+        (
+            900,
+            None,
+            "the last tenth of the plan of claude is for judges",
+        ),
+        (2000, Some("80%"), "20% of Claude's week stays for you"),
+        (
+            5000,
+            Some("leftover"),
+            "claude gives only what would be lost, and now nothing would",
+        ),
+    ] {
+        let plan = Plan::new();
+        let path = plan.0.path().join("pool.json");
+        let mut pool: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        pool["resources"]["local"]["disabled"] = json!(true);
+        plan.write("pool.json", &pool.to_string());
+        plan.day(200, left, end);
+        plan.read(left, end, true);
+        if let Some(uses) = uses {
+            plan.cli(&["pool", "--use", uses]);
+        }
+        plan.cli(&["queue", "add", "mission.json", "--id", "one"]);
+        plan.cli(&["queue", "work", "--all-in"]);
+        let job = plan.cli(&["queue", "status", "one"]);
+        let said = job["why"].as_str().unwrap();
+        assert_eq!(job["reason"], "waiting_for_capacity", "{job}");
+        assert!(said.contains(why), "{said}");
+        // Only a forecast tells when something would be lost.
+        assert_eq!(said.contains(&day(end)), uses != Some("leftover"), "{said}");
+    }
+}
+
 /// Its agent can be gone again before it asks for the first time.
 #[test]
 fn a_job_that_changes_its_agent_at_the_start_leaves_that_tenth_too() {

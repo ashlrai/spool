@@ -34,7 +34,7 @@ const WOBBLE: u64 = 10;
 const GIVEN: u64 = 500;
 /// Some pools give a limit that never ends an enormous end. No sum with one before this
 /// is too large to count.
-const FAR: u64 = 1 << 40;
+pub(crate) const FAR: u64 = 1 << 40;
 /// How many ended periods are kept of each limit. That is four weeks of five hours each,
 /// the shortest that a plan has.
 const PERIODS: usize = 135;

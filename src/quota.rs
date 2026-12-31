@@ -792,7 +792,9 @@ impl Usage {
             Window::Expires { expires_at, .. } => Some(expires_at),
             Window::Rolling { seconds, .. } => balance.reset_at.or_else(|| at.checked_add(seconds)),
             // Whatever ends at a known time goes first.
-            Window::Observed { .. } => balance.reset_at.or_else(|| at.checked_add(WEEK)),
+            Window::Observed { .. } if !self.absent(id) => {
+                balance.reset_at.or_else(|| at.checked_add(WEEK))
+            }
             _ => balance.reset_at,
         }
     }
