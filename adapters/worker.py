@@ -3380,7 +3380,9 @@ def dispatch(args):
     # Project hands receive the validated request itself, not the rendered task.
     task = task_text(request, render=not (args.provider in CLI and args.project))
     # Stop before the job's own limit, or Spool has to and nobody hears how the call went.
-    args.timeout = min(args.timeout, max(1, request.get("timeout_ms", 4_000_000) * 9 // 10_000))
+    timeout_ms = request.get("timeout_ms", 4_000_000)
+    require(type(timeout_ms) is int and timeout_ms > 0, "timeout_ms must be a positive integer")
+    args.timeout = min(args.timeout, max(1, timeout_ms * 9 // 10_000))
     alarm(args.timeout)
     if WINDOWS:
         args.timeout -= time.monotonic() - started

@@ -638,9 +638,14 @@ print(json.dumps(dict(event="redraw")))
             {"writable": "x.py"},
             {"briefs": [{}]},
             {"feedback": ["x"]},
-            {"timeout_ms": "soon"},
         ):
             self.expect_stopped(self.invoke("claude", "--allow-remote", request=dict(REQUEST, **change)))
+        for timeout in (0, -1, True, False, 1.5, "soon", None):
+            with self.subTest(timeout=timeout):
+                request = dict(REQUEST, timeout_ms=timeout)
+                result = self.invoke("claude", "--allow-remote", request=request)
+                self.expect_stopped(result)
+                self.assertIn(b"timeout_ms must be a positive integer", result.stderr)
         # Never with 1. From another computer that says nothing, and the job would wait.
         for request in (b"", b"{", b"\xff", b"[]", b"{}", b'{"version":1,"version":1}', b" " * worker.LIMIT + b"{}"):
             result = self.invoke("claude", "--allow-remote", request=request)
