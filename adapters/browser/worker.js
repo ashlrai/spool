@@ -157,7 +157,10 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
         wake(tab.id);
       }
       if (ticket !== generation || !await current(state) || ticket !== generation) return null;
-      if (!state.loaded || state.url !== page) continue;
+      if (!state.loaded || state.url !== page) {
+        previous = undefined;
+        continue;
+      }
       if (!result) {
         if (!await chrome.permissions.contains({ origins })) {
           lease.denied = true;

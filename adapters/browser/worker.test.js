@@ -246,6 +246,29 @@ test("a failed page look breaks the run of consecutive matching readings", async
   assert.deepEqual(w.closed, [1]);
 });
 
+test("a failed read during a canceled Claude redirect breaks the run of matching readings", async () => {
+  const updated = [[rows[0][0], "13% used", rows[0][2]]];
+  const w = worker({
+    read: ({ tab, result, chrome, wait, n }) => {
+      if (n > 3) result.result = updated;
+      if (n !== 2) return;
+      tab.status = "loading";
+      tab.pendingUrl = redirect;
+      chrome.tabs.onUpdated.fire(tab.id, { status: "loading" }, { ...tab });
+      wait(100).then(() => {
+        tab.status = "complete";
+        delete tab.pendingUrl;
+        chrome.tabs.onUpdated.fire(tab.id, { status: "complete" }, { ...tab });
+      });
+      throw Error("frame navigated");
+    },
+  });
+  await w.click();
+  assert.deepEqual(w.sent[0].payload.rows, updated);
+  assert.equal(w.reads.length, 5);
+  assert.deepEqual(w.closed, [1]);
+});
+
 test("a busy computer may take seconds to look at the page", async () => {
   const w = worker({ read: ({ wait }) => wait(4000) });
   await w.click();
