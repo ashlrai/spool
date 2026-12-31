@@ -187,6 +187,9 @@ def bridge(args):
     except FileNotFoundError:
         outcome = ("a missing file prevented the Shortcut from starting, so this run sent nothing. "
                    "Confirm that %s list works again." % SHORTCUTS)
+    except PermissionError:
+        outcome = ("permission was denied before the Shortcut could start, so this run sent nothing. "
+                   "Confirm that %s list works again." % SHORTCUTS)
     except (Exception, KeyboardInterrupt):
         pass
     result["next"] = ("The claim was written, but " + outcome + " Do not submit again. "
