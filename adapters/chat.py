@@ -748,7 +748,7 @@ class Email:
                         more = end
                     intro = text[cut + 1:more].replace("\r", "").rstrip().endswith("wrote:")
             # Outlook and some phones copy the thread unmarked below this line.
-            copied = re.fullmatch(r"-{2,} ?original message ?-{2,}", line.strip().lower())
+            copied = re.fullmatch(r"\s*-{2,} ?original message ?-{2,}\s*", line, re.IGNORECASE)
             if line.rstrip() == "--" or intro or copied:
                 break
             if not kept:

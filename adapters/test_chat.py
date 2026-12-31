@@ -713,6 +713,29 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(chat.Email.fresh(text), str(text).strip()[:chat.TEXT])
         self.assertLess(Counted.copies, len(text) // 10)
 
+    def test_plain_mail_lines_are_not_copied_to_match_a_quote_marker(self):
+        class Counted(str):
+            copies = 0
+
+            def __getitem__(self, key):
+                part = super().__getitem__(key)
+                if not isinstance(key, slice):
+                    return part
+                return Counted(part)
+
+            def strip(self):
+                Counted.copies += len(self)
+                return Counted(super().strip())
+
+            def lower(self):
+                Counted.copies += len(self)
+                return Counted(super().lower())
+
+        text = Counted(("word " * 10 + "\n") * 50)
+        Counted.copies = 0
+        self.assertEqual(chat.Email.fresh(text), str(text).strip())
+        self.assertEqual(Counted.copies, 0)
+
     def test_long_replies_split_where_a_reader_would(self):
         text = "\n".join(f"line {n} " + "word " * 12 for n in range(80))
         for size in (300, 1900):
