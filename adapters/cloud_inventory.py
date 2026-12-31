@@ -466,10 +466,14 @@ def write_report(data):
         elif (not isinstance(error, ConnectionError) and error.errno != errno.EBADF
                 and not (WINDOWS and error.errno == errno.EINVAL)):
             raise
-        devnull = os.open(os.devnull, os.O_WRONLY)
-        os.dup2(devnull, sys.stdout.fileno())
-        if devnull != sys.stdout.fileno():
-            os.close(devnull)
+        with suppress(AttributeError, OSError, ValueError):
+            fd = sys.stdout.fileno()
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            try:
+                os.dup2(devnull, fd)
+            finally:
+                if devnull != fd:
+                    os.close(devnull)
         sys.exit(message)
 
 

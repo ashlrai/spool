@@ -801,6 +801,23 @@ class InventoryTests(unittest.TestCase):
                 cloud.write_report({})
         close.assert_not_called()
 
+    def test_failed_stdout_redirect_still_reports_write_error(self):
+        stdout = Mock()
+        stdout.flush.side_effect = OSError(errno.ENOSPC, "No space left on device")
+        stdout.fileno.side_effect = OSError(errno.EBADF, "Bad file descriptor")
+        with patch.object(sys, "stdout", stdout):
+            with self.assertRaisesRegex(SystemExit, "disk is full.*Free space.*run it again"):
+                cloud.write_report({})
+        stdout.fileno.side_effect = None
+        stdout.fileno.return_value = 1
+        with patch.object(sys, "stdout", stdout), \
+                patch.object(os, "open", return_value=3), \
+                patch.object(os, "dup2", side_effect=OSError(errno.EBADF, "Bad file descriptor")), \
+                patch.object(os, "close") as close:
+            with self.assertRaisesRegex(SystemExit, "disk is full.*Free space.*run it again"):
+                cloud.write_report({})
+        close.assert_called_once_with(3)
+
     def test_blocked_stdout_says_how_to_retry_the_report(self):
         stdout = Mock()
         stdout.flush.side_effect = BlockingIOError(errno.EAGAIN, "Resource temporarily unavailable")
