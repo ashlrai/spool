@@ -90,6 +90,7 @@ func areas(_ site: UsageSite = .claude) throws -> [AXUIElement] {
     }
     throw PanelError.unavailable
 }
+private let excludedKinds = ["AXLandmarkForm","AXLandmarkNavigation","AXTextField","AXTextArea"]
 func descendants(_ root: AXUIElement, findDialogs: Bool = false, singleDialog: Bool = false) throws -> [AXUIElement] {
     var todo = try children(root)
     for item in todo {knownParents[item]=root}
@@ -99,7 +100,7 @@ func descendants(_ root: AXUIElement, findDialogs: Bool = false, singleDialog: B
         let r = role(n)
         let kind = r == "AXGroup" ? subrole(n) : r
         let frame = r == "AXWebArea"
-        if ["AXLandmarkForm","AXLandmarkNavigation","AXTextField","AXTextArea"].contains(kind) || (frame && !UsageSite.claude.urls.contains(address(n) ?? "")) {
+        if excludedKinds.contains(kind) || (frame && !UsageSite.claude.urls.contains(address(n) ?? "")) {
             continue
         }
         let dialog = ["AXApplicationDialog","AXApplicationAlertDialog","AXDialog","AXSheet"].contains(kind)
@@ -1019,7 +1020,7 @@ func redeem(_ view: View, deadline: Int, remaining: Int) throws {
             if isBusy(n) { continue confirming }
             let r = role(n)
             let kind = r == "AXGroup" ? subrole(n) : r
-            try check(!["AXApplicationDialog","AXApplicationAlertDialog","AXDialog","AXSheet","AXLandmarkForm","AXLandmarkNavigation"].contains(kind))
+            try check(!["AXApplicationDialog","AXApplicationAlertDialog","AXDialog","AXSheet"].contains(kind) && !excludedKinds.contains(kind))
             try check(allowed.contains(r))
             items.append(n)
             if !inButton && ["AXStaticText","AXHeading"].contains(r) { proseNodes.append(n) }

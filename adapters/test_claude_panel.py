@@ -1358,7 +1358,7 @@ for kind in ["AXRadioGroup","AXPopUpButton","AXTable"] {
     precondition(!confirms([node(kind,[:],[node("AXRadioButton",["AXTitle":"Pay $5"])])]))
 }
 precondition(!confirms([node("AXGroup",["AXSubrole":"AXSheet"])]))
-for landmark in ["AXLandmarkForm","AXLandmarkNavigation"] {
+for landmark in ["AXLandmarkForm","AXLandmarkNavigation","AXTextField","AXTextArea"] {
     let secret = node("AXStaticText",["AXValue":"Secret"])
     let region = node("AXGroup",["AXSubrole":landmark],[secret])
     reads = [:]
