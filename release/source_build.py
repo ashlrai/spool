@@ -326,10 +326,17 @@ class SourceBuild:
                                 "--filter-platform", "aarch64-apple-darwin"], "offline_cargo_cache_required")
 
     @staticmethod
-    def bundle_flags(root):
+    def read_script(path):
+        try:
+            return path.read_bytes()
+        except OSError as error:
+            raise SourceError("source_build_failed") from error
+
+    @classmethod
+    def bundle_flags(cls, root):
         # The checker belongs to the attested source release. Read its
         # option declarations without importing the downloaded script here.
-        script = (root / "tests/desktop_bundle.py").read_bytes()
+        script = cls.read_script(root / "tests/desktop_bundle.py")
         return set(re.findall(rb"""\.add_argument\(\s*["'](--[a-z-]+)["']""", script))
 
     @classmethod
@@ -339,7 +346,7 @@ class SourceBuild:
         # Keep Cargo discovery, the unpacked checkout, profiles, package
         # verification and the final archive inside the isolated workspace.
         if (os.name != "posix" or not shutil.rmtree.avoids_symlink_attacks
-                or b"SPOOL_ENGINE_TARGET_DIR" not in (root / "desktop/scripts/engine.mjs").read_bytes()
+                or b"SPOOL_ENGINE_TARGET_DIR" not in cls.read_script(root / "desktop/scripts/engine.mjs")
                 or b"--release" not in (flags if flags is not None else cls.bundle_flags(root))
                 or not home.is_absolute() or ".." in home.parts):
             yield None
