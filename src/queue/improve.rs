@@ -454,8 +454,13 @@ impl Program {
             );
             let all: Vec<_> = a.files.iter().chain(&a.tests).chain(&a.read).collect();
             ensure!(
-                all.iter()
-                    .all(|f| crate::spec::source_path(f) && **f != checks::FILE)
+                all.iter().all(|f| **f != checks::FILE),
+                "area {} names {}. That says what every change has to pass, so no area may have it",
+                a.id,
+                checks::FILE
+            );
+            ensure!(
+                all.iter().all(|f| crate::spec::source_path(f))
                     && all.iter().collect::<BTreeSet<_>>().len() == all.len(),
                 "area {} must name each file once, relative to the project",
                 a.id
@@ -888,6 +893,9 @@ struct Change {
     /// The half it is in, until it counts for the trial of a part of its request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     lot: Option<Lot>,
+    /// The request that it is in is merged only after a judge has read this.
+    #[serde(default, skip_serializing_if = "crate::spec::is_false")]
+    read_first: bool,
     /// Jobs this change takes back or whose lines it undoes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     undoes: Vec<String>,
