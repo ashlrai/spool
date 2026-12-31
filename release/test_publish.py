@@ -1338,6 +1338,35 @@ class PublishTests(unittest.TestCase):
             self.run_all()
         self.assertFalse([d for d in self.did if d.startswith("git diff")])
 
+    def test_an_outside_merge_before_a_pinned_release_commit_is_still_found(self):
+        merged = "2026-12-10T10:00:00+00:00"
+
+        def row(number, when, sha=OLD, home=publish.REPO):
+            return dict(number=number, title="Mine", merged_at=when, updated_at=when,
+                        merge_commit_sha=sha, user=dict(login="stranger"),
+                        head=dict(repo=dict(full_name=home)))
+
+        pages = [[row(number, "2026-12-10T10:02:00+00:00") for number in range(100)],
+                 [row(number, "2026-12-10T10:00:30+00:00") for number in range(100, 200)],
+                 [row(200, merged, sha=NEW, home="stranger/spool")]]
+
+        def run(*argv, **_):
+            if argv[1:3] == ("log", "--format=%H"):
+                return NEW
+            if argv[1:4] == ("log", "--first-parent", "--format=%cI"):
+                return merged
+            if argv[1:4] == ("log", "-1", "--format=%cI"):
+                return "2026-12-10T10:01:00+00:00"
+            raise AssertionError(argv)
+
+        def api(route):
+            page = int(route.rsplit("=", 1)[1])
+            return pages[page - 1] if page <= len(pages) else []
+
+        with patch.object(publish, "run", run), patch.object(publish, "api", api):
+            found = publish.outside("v0.1.0", NEW)
+        self.assertEqual([one["number"] for one in found], [200])
+
     def test_a_malformed_revision_cannot_reach_git_from_outside(self):
         with patch.object(publish, "run", side_effect=AssertionError("ran git")):
             for before, head in (("--output=/tmp/outside", NEW), ("v0.1.0", "--output=/tmp/outside")):

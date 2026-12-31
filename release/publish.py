@@ -304,7 +304,10 @@ def outside(before, head):
     for rev in (before, head):
         require(re.fullmatch(r"[a-f0-9]{7,40}|v\d+\.\d+\.\d+", rev), f"Unexpected revision: {rev}.")
     inside = set(run("git", "log", "--format=%H", f"{before}..{head}").split())
-    began = datetime.fromisoformat(run("git", "log", "-1", "--format=%cI", before))
+    if not inside:
+        return []
+    began = min(datetime.fromisoformat(line) for line in
+                run("git", "log", "--first-parent", "--format=%cI", f"{before}..{head}").splitlines())
     found = {}
     for page in range(1, 51):
         rows = api(f"/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100&page={page}")
