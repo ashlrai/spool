@@ -502,13 +502,17 @@ const SKIPS: &str = "def mean(rows):\n    return sum(r for r in rows if r is not
 
 /// How many jobs asked for that.
 fn asked_to_skip(f: &Factory) -> usize {
+    asked_for(f, SKIP)
+}
+
+fn asked_for(f: &Factory, words: &str) -> usize {
     let jobs = fs::read_dir(f.root().join(".spool/queue/jobs")).unwrap();
     let goals = jobs.filter_map(|job| {
         let mission = fs::read(job.unwrap().path().join("mission.json")).unwrap();
         let mission: Value = serde_json::from_slice(&mission).unwrap();
         Some(mission["goal"].as_str()?.to_owned())
     });
-    goals.filter(|goal| goal.contains(SKIP)).count()
+    goals.filter(|goal| goal.contains(words)).count()
 }
 
 /// An operator had that idea, and an agent who gets it can do it.
@@ -587,6 +591,12 @@ fn an_idea_whose_agents_gave_no_usable_answer_goes_out_again() {
     f.mumbles();
     f.turns(5);
     assert_eq!(asked_to_skip(&f), 3);
+    // The next idea still has all of its tries.
+    let other = "Give zero for no rows.";
+    f.json(&["improve", "idea", "mean", other]);
+    f.turns(1);
+    f.pass();
+    assert_eq!(asked_for(&f, other), 2);
 }
 
 /// 0.1.59 and those before it kept the words of a person only in the job that they made of them.
