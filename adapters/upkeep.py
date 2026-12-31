@@ -9,6 +9,9 @@ No model calls or login. Use --check without --apply to preview updates.
 If --apply reports update_unconfirmed, the update may have succeeded.
 Run --check for the same tool without --apply. Do not retry if current
 matches the requested version.
+If --apply reports plan_changed, the installation or proposed update
+no longer matches the plan. Run --check for the same tool without --apply.
+Review current and available before retrying with both version options.
 If --check reports restart_to_update, the Mac app has downloaded an update.
 When the app is idle, --apply can quit and reopen it without --now. See
 docs/integrations.md for the supported managers and update boundaries.

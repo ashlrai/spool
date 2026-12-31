@@ -225,6 +225,12 @@ class UpkeepTests(unittest.TestCase):
             "matches the requested version.",
             text,
         )
+        self.assertIn(
+            "If --apply reports plan_changed, the installation or proposed update "
+            "no longer matches the plan. Run --check for the same tool without --apply. "
+            "Review current and available before retrying with both version options.",
+            text,
+        )
         self.assertIn("If --check reports restart_to_update, the Mac app has downloaded an update.", text)
         self.assertIn("When the app is idle, --apply can quit and reopen it without --now.", text)
         self.assertIn(
