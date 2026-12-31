@@ -259,6 +259,16 @@ class SourceTests(unittest.TestCase):
             Builder.copy_cache(cached, self.output / "cached.tar")
         self.assertFalse((self.output / "cached.tar").exists())
 
+    @unittest.skipUnless(os.name == "posix", "hard links")
+    def test_a_hard_link_in_the_dependency_cache_is_refused(self):
+        private = self.root / "private"
+        private.write_bytes(b"private")
+        cached = self.root / "serde"
+        os.link(private, cached)
+        with self.assertRaisesRegex(Stop, "unsafe_dependency_cache"):
+            Builder.copy_cache(cached, self.output)
+        self.assertFalse(self.output.exists())
+
     def test_a_cache_path_below_a_regular_file_is_skipped(self):
         home = self.root / "operator"
         home.mkdir()
