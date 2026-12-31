@@ -381,10 +381,18 @@ class Door(BaseHTTPRequestHandler):
         port = self.server.server_address[1]
         if self.command == "CONNECT":
             raise Refused(501, f"CONNECT is not supported; call http://127.0.0.1:{port}/api.example.com/v1/x with the stand-in instead")
-        hosts = self.headers.get_all("Host", ())
+        fields = []
+        watched = ("host", "upgrade", "connection", "transfer-encoding", "content-length")
+        found = {name: [] for name in watched}
+        for name, value in self.headers.raw_items():
+            fields.append((name, value))
+            lower = name.lower()
+            if lower in found:
+                found[lower].append(value)
+        hosts = found["host"]
         if len(hosts) != 1 or hosts[0] not in (f"127.0.0.1:{port}", f"localhost:{port}"):
             raise Refused(400, f"send one Host header set to 127.0.0.1:{port} or localhost:{port}")
-        if any("websocket" in v.lower() for v in self.headers.get_all("Upgrade", ())):
+        if any("websocket" in v.lower() for v in found["upgrade"]):
             raise Refused(501, "WebSockets are not supported")
         # A query may follow the host at once, as in a rewritten Location.
         host, rest = re.match(r"([^/?]*)/?(.*)", self.path[1:]).groups()
@@ -395,13 +403,13 @@ class Door(BaseHTTPRequestHandler):
             raise Refused(404, why)
         self.host = host
         # In a part of an answer, half a key would pass unseen.
-        drop = HOP | {"range"} | {n.strip().lower() for v in self.headers.get_all("Connection", ()) for n in v.split(",")}
-        kept = [(n, v) for n, v in self.headers.items() if n.lower() not in drop]
+        drop = HOP | {"range"} | {n.strip().lower() for v in found["connection"] for n in v.split(",")}
+        kept = [(n, v) for n, v in fields if n.lower() not in drop]
         if any("\r" in v or "\n" in v for _, v in kept):
             raise Refused(400, "a request header is folded over more than one line")
         # Some clients send letters outside ASCII as they are.
         path = "/" + re.sub(r"[^\x00-\x7f]", lambda c: f"%{ord(c[0]):02X}", rest)
-        transfer = self.headers.get_all("Transfer-Encoding", ())
+        transfer = found["transfer-encoding"]
         codings = [
             n.strip().lower()
             for v in transfer
@@ -416,7 +424,7 @@ class Door(BaseHTTPRequestHandler):
         ):
             raise Refused(400, "the Transfer-Encoding header is not valid")
         chunked = "chunked" in codings
-        lengths = [v.strip(" \t") for v in self.headers.get_all("Content-Length", ())]
+        lengths = [v.strip(" \t") for v in found["content-length"]]
         if len(set(lengths)) > 1 or any(not re.fullmatch(r"[0-9]+", v) for v in lengths):
             raise Refused(400, "the Content-Length header is not valid")
         if lengths and codings:

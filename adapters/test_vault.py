@@ -1,5 +1,6 @@
 """The key reaches the one service it is for, and nothing else sees it."""
 import base64
+import email.message
 import gzip
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -748,6 +749,26 @@ class VaultTests(unittest.TestCase):
         self.assertEqual((reply.status, reply.read()), (200, b""))
         self.assertIsNone(reply.headers["X-Hop"])
         self.assertEqual(reply.headers["X-Kept"], "2")
+
+    def test_request_headers_are_not_scanned_once_per_checked_name(self):
+        scans = 0
+        real = email.message.Message.raw_items
+
+        def wrap(headers):
+            nonlocal scans
+            authorized = any(
+                key.lower() == "authorization" and value == TICKET
+                for key, value in headers._headers
+            )
+            if authorized:
+                scans += 1
+            return real(headers)
+
+        with patch.object(email.message.Message, "raw_items", wrap):
+            reply = self.ask(Authorization=TICKET)
+            self.assertEqual(reply.status, 200)
+            reply.read()
+        self.assertEqual(scans, 1)
 
     def test_request_headers_named_in_any_connection_header_go_no_further(self):
         with socket.create_connection(("127.0.0.1", self.door.server_address[1]), 10) as conn:
