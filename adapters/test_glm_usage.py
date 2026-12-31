@@ -1137,6 +1137,14 @@ class GlmTests(unittest.TestCase):
             reason="unrecognized",
         )
 
+    def test_non_object_quota_entry_names_the_list(self):
+        reason = "Each entry in data.limits must be a JSON object."
+        for row in (None, PRIVATE, [], True, 1):
+            with self.subTest(row=row):
+                data = envelope(SHORT, row, WEEK)
+                self.invoke(data, reason=reason)
+                self.invoke(data, "--fetch", *MAPS, reason=reason)
+
     def test_missing_or_mistyped_row_type_names_the_field(self):
         reason = "quota entry type is missing or is not a string"
         for row in (

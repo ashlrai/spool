@@ -260,7 +260,8 @@ def summary_state(milliseconds, used, reset, now, period):
 def readings(rows, now, *, summary=False, mapped=False):
     windows = {}
     for row in rows:
-        require(isinstance(row, dict))
+        if not isinstance(row, dict):
+            raise QuotaError("Each entry in data.limits must be a JSON object.")
         try:
             kind = row["type"]
         except KeyError:
