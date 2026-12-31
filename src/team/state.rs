@@ -437,14 +437,14 @@ pub(super) fn load(pool: &Pool, state: &Path) -> Result<Option<Team>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     };
-    ensure!(
-        meta.is_file() && meta.len() <= MAX_STATE,
-        "invalid team state file"
-    );
-    let team: Team = serde_json::from_slice(&fs::read(file)?)
+    let wrong = || format!("invalid team state in {}", file.display());
+    ensure!(meta.is_file() && meta.len() <= MAX_STATE, wrong());
+    // What stands there is private, so nothing of it is told.
+    let team: Team = serde_json::from_slice(&fs::read(&file)?)
         .ok()
-        .context("invalid team state")?;
-    team.validate(pool)?;
+        .context("it is damaged, or from a newer Spool")
+        .with_context(wrong)?;
+    team.validate(pool).with_context(wrong)?;
     Ok(Some(team))
 }
 

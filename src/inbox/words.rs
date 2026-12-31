@@ -327,6 +327,11 @@ pub(super) const WORDS: &[Words] = &[
         nothing: "If you do nothing, all other work goes on." },
 
     // Accounts, keys and this computer.
+    Words { of: "unread", several: "",
+        ask: "", why: "",
+        answers: &[way("open", "See the accounts", "What each of them says, and when it was last read.", "")],
+        best: "",
+        nothing: "If you do nothing, no new work starts until one can be read." },
     Words { of: "disk", several: "",
         ask: "", why: "",
         answers: &[way("open", "", "The largest folders. Nothing is deleted without you.", "")],
@@ -455,6 +460,14 @@ pub(super) const WORDS: &[Words] = &[
         ],
         best: "",
         nothing: "If you do nothing, Spool keeps trying." },
+    Words { of: "release.rewritten", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("anew", "Begin it anew", "Spool makes its branch from what is there now, with its own changes that are not there yet.", "Spool begins its branch anew."),
+            way("go", "Not now", "Nothing goes out to GitHub until then.", "You left it as it is."),
+        ],
+        best: "It comes first because what was taken out stays out with it.",
+        nothing: "If you do nothing, no change goes out to GitHub." },
     Words { of: "loop", several: "",
         ask: "", why: "",
         answers: &[

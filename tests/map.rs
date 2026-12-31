@@ -679,6 +679,29 @@ fn a_cause_ends_with_one_full_stop() {
 }
 
 #[test]
+fn what_an_unanswered_job_took_is_in_every_number() {
+    let f = Factory::new();
+    // One that Spool adds for itself, whose agent gives no answer that can be used.
+    f.add("read", "poor");
+    f.ask(&["queue", "cancel", "read"]);
+    let mut mission: Value =
+        serde_json::from_slice(&fs::read(f.root().join("mission.json")).unwrap()).unwrap();
+    mission["family"] = json!("review");
+    f.write("mission.json", &mission);
+    f.ask(&["queue", "add", "mission.json", "--id", "judge"]);
+    f.ask(&["queue", "work", "--allow", "subscription"]);
+    let job = &f.map(&["job:judge"])["things"][0];
+    assert_eq!(job["state"], "unanswered", "{job}");
+    // It is neither good nor failed, but it ended and its call took something.
+    for whose in [&["agent:poor"][..], &["computer:local"]] {
+        let day = &f.map(whose)["things"][0]["numbers"]["day"];
+        assert_eq!((&day["jobs"], &day["calls"]), (&json!(1), &json!(1)));
+        assert_eq!((&day["good"], &day["failed"]), (&Value::Null, &Value::Null));
+    }
+    assert_eq!(f.map(&[])["numbers"]["day"]["jobs"], 1);
+}
+
+#[test]
 fn a_receipt_says_what_its_calls_took_and_older_ones_are_read() {
     let f = Factory::new().worked();
     let file = f.root().join(".spool/queue/jobs/done/receipt.json");

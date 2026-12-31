@@ -9,7 +9,7 @@ use super::{
 use crate::{
     Permissions,
     engine::billing,
-    health,
+    health, hosted,
     quota::Debit,
     spec::{Map, Pool, unlimited},
     store::{Ledger, change, now},
@@ -416,8 +416,7 @@ fn start(p: &mut Round, watch: &mut issues::Watch, hub: &Hub) -> Result<Option<E
     prefer_included(pool, &mut ids);
     for id in ids {
         if !capped(pool, &id) {
-            let why = "It is paid for each use, so its group needs a `limit` in the pool.";
-            let rest = (now() + REST, why.to_owned());
+            let rest = (now() + REST, hosted::PAID.to_owned());
             p.progress.tracker.offers.resting.insert(id, rest);
             continue;
         }
