@@ -775,6 +775,15 @@ class StorageTests(unittest.TestCase):
         self.assertFalse(folder.exists())
         self.assertEqual(self.precious.stat().st_mode & 0o777, 0o400)
 
+    def test_the_last_reading_of_a_leftover_counts_as_use(self):
+        image = self.file(self.temp / "image.iso", BLOCK * 6)
+        data = self.file(self.temp / "tmp.abc/data", BLOCK * 6)
+        recent = time.time() + 23 * 3600
+        for path in (image, data):
+            os.utime(path, (recent, 1))
+        self.assertEqual(self.freed("--free", "all", "--leftovers"), set())
+        self.assertTrue(image.exists() and data.exists())
+
     def test_leftovers_are_told_and_go_only_when_the_operator_allows_it(self):
         old, small = self.temp / "tmp.abc", self.temp / "small"
         for n in range(6):
