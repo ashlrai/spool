@@ -1,5 +1,7 @@
 /** Test-only. No network transport or credentials are loaded here. */
 import assert from 'node:assert/strict'
+import { cookie, sessionCookie, sha256 } from '../site/lib/cloud.mjs'
+import { emailGrant } from './email-grant.mjs'
 import { memoryStore } from '../site/lib/store.mjs'
 import { emailPath, emailTrial } from './email-trial.mjs'
 import { stagingServer } from './server.mjs'
@@ -11,7 +13,7 @@ export const first = 1_900_000_000
 export const pair = (reply, name) => reply.headers.getSetCookie()
   .find(value => value.startsWith(name + '='))?.split(';')[0]
 
-export function fixture({ emailAuth, clock = { ms: first * 1000 } } = {}) {
+export function fixture({ emailAuth, emailInvite, clock = { ms: first * 1000 } } = {}) {
   const now = () => Math.floor(clock.ms / 1000)
   const startTime = now(), until = startTime + 90
   const person = { id: 42, login: 'invited' }
@@ -59,25 +61,44 @@ export function fixture({ emailAuth, clock = { ms: first * 1000 } } = {}) {
   // rejecting the path, even when given the very same fixture settings.
   const snapshot = { ...env }
   const active = () => now() >= startTime && now() < until && Object.keys(snapshot).every(k => env[k] === snapshot[k])
+  const access = emailGrant(emailInvite, now), attempts = new Map()
   const trial = typeof emailAuth === 'function' && emailTrial({
-    emailAuth, now, until, active,
+    emailAuth, now, until, active, access,
     async identify(request) {
       const response = await ask(account, { headers: request.headers })
       if (!active() || ![200, 401].includes(response.status)) throw new Error('Invitation ended')
       const owner = (await records.userByGithub('42'))?.user_id
       const csrf = response.ok ? (await response.json()).csrf : null
       if (response.ok && (!csrf || !owner)) throw new Error('Missing test account')
-      return { owner, csrf }
+      const hash = csrf ? sha256(cookie(request, sessionCookie)) : null
+      return { owner, csrf, hash }
     },
   })
-  function ask(target, init, changes) {
+  async function ask(target, init, changes) {
     const request = new Request(origin + target, init)
     if (trial && target === emailPath && changes === undefined) return trial(request)
     proofs.set(request, {
       request, protected: true, environment: 'preview', projectId: 'synthetic-project',
       deploymentOrigin: origin, origin, target, method: request.method, clientIp: '192.0.2.1', ...changes,
     })
-    return handle(request)
+    const initiated = trial && target === start && access.begin()
+    const result = await handle(request)
+    if (initiated && result.status === 303) {
+      const state = new URL(result.headers.get('location')).searchParams.get('state')
+      if (state) attempts.set(state, initiated)
+    }
+    if (trial && target.startsWith(callback + '?')) {
+      const state = new URL(request.url).searchParams.get('state')
+      const complete = attempts.get(state)
+      attempts.delete(state)
+      const token = pair(result, sessionCookie)?.split('=')[1]
+      if (complete && token && result.status === 303 && result.headers.get('location') === origin + '/account') {
+        const hash = sha256(token)
+        const row = await records.sessionByHash(hash, clock.ms)
+        complete(row?.user_id, hash)
+      }
+    }
+    return result
   }
   async function begin() {
     const reply = await ask(start)
@@ -99,7 +120,10 @@ export function fixture({ emailAuth, clock = { ms: first * 1000 } } = {}) {
     assert.ok(cookie)
     return { cookie }
   }
-  return { options, env, person, store, records, events, calls, clock, ask, handle, begin, signIn }
+  return {
+    options, env, person, store, records, events, calls, clock, ask, handle, begin, signIn,
+    withdrawEmail: access.withdraw, approveReplacement: data => active() && access.approveReplacement(data),
+  }
 }
 
 /** Canned results in the shape of the Auth client. Never generate codes or use a transport. */
@@ -110,21 +134,27 @@ export function simulatedEmail() {
     identities: [{ provider: 'email', user_id: 'test-subject', identity_id: 'test-identity' }],
     factors: [{ id: 'test-factor', status: 'verified', factor_type: 'totp' }],
   }
-  const otp = { method: 'otp', timestamp: first }
+  const emailInvite = {
+    githubId: '42', issuer: 'https://identity.example.invalid/auth/v1', provider: 'email',
+    subject: 'test-subject', email: 'reader@example.invalid', identityId: 'test-identity', factorId: 'test-factor',
+  }
   const claims = {
     sub: person.id, iss: 'https://identity.example.invalid/auth/v1', aud: 'authenticated',
     role: 'authenticated', is_anonymous: false, exp: first + 120, iat: first,
   }
   const response = data => ({ data, error: null })
   const refused = { data: null, error: { message: 'private detail' } }
-  const provider = { calls, person, claims, attempt: 0 }
+  const provider = { calls, person, claims, emailInvite, clock: { ms: first * 1000 }, attempt: 0, authenticatorCode: '065432' }
   provider.emailAuth = () => {
+    const issued = Math.floor(provider.clock.ms / 1000)
+    const otp = { method: 'otp', timestamp: issued }
     const serial = ++provider.attempt
     const session_id = 'test-session-' + serial
     const email = { access_token: 'email-' + serial }, totp = { access_token: 'totp-' + serial }
-    const challenge = { id: 'challenge-' + serial, type: 'totp', expires_at: first + 45 }
-    const before = { ...claims, session_id, aal: 'aal1', amr: [otp] }
-    const after = { ...claims, session_id, aal: 'aal2', amr: [otp, { method: 'totp', timestamp: first }] }
+    const enrolled = person.factors[0]?.id, totpCode = provider.authenticatorCode
+    const challenge = { id: 'challenge-' + serial, type: 'totp', expires_at: issued + 45 }
+    const before = { ...claims, iat: issued, session_id, aal: 'aal1', amr: [otp] }
+    const after = { ...claims, iat: issued, session_id, aal: 'aal2', amr: [otp, { method: 'totp', timestamp: issued }] }
     const client = {
       signInWithOtp(input) {
         calls.push('send')
@@ -147,11 +177,11 @@ export function simulatedEmail() {
       mfa: {
         challenge({ factorId }) {
           calls.push('challenge')
-          return factorId === 'test-factor' ? response(challenge) : refused
+          return factorId === enrolled ? response(challenge) : refused
         },
         verify({ factorId, challengeId, code }) {
           calls.push('totp')
-          return factorId === 'test-factor' && challengeId === challenge.id && code === '065432' ? response(totp) : refused
+          return factorId === enrolled && challengeId === challenge.id && code === totpCode ? response(totp) : refused
         },
       },
       signOut({ scope }) { calls.push('out-' + scope); return response(null) },
