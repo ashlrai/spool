@@ -1005,6 +1005,25 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(flags, {"json"})
         self.assertEqual(commands, {"list"})
 
+    def test_crlf_normalization_skips_help_after_the_matching_usage(self):
+        copied = []
+
+        class Help(str):
+            def replace(self, old, new):
+                copied.append(len(self))
+                return super().replace(old, new)
+
+            def __getitem__(self, key):
+                part = super().__getitem__(key)
+                return Help(part) if isinstance(key, slice) else part
+
+        head = "Usage: codex [OPTIONS]\r\nCommands:\r\n  exec   Run\r\n"
+        tail = "\r\nUsage: codex exec [OPTIONS]\r\n" + "  --cloud\r\n" * 2000
+        flags, commands = cloud.help_fields(Help(head + tail), "codex")
+        self.assertEqual(flags, set())
+        self.assertEqual(commands, {"exec"})
+        self.assertEqual(copied, [len(head)])
+
     def test_help_parsing_does_not_copy_text_after_the_matching_usage(self):
         copies = []
         real_split = cloud.re.split
