@@ -438,6 +438,7 @@ function blockedBinary(directories) {
       if (!statSync(candidate).isFile()) continue;
     } catch {
       // Continue to the next directory.
+      continue;
     }
     try {
       accessSync(candidate, constants.X_OK);

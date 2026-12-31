@@ -448,6 +448,23 @@ test("a non-executable claude file on PATH says to fix permissions instead of bl
   assert.match(run(root).reason, /^Could not start claude\. Check that it is installed/);
   rmSync(blocked);
 
+  const unsearchable = join(root, "unsearchable");
+  mkdirSync(unsearchable);
+  const denied =
+    "data:text/javascript,import fs from 'node:fs';" +
+    "import {syncBuiltinESMExports} from 'node:module';" +
+    "for(const name of ['statSync','accessSync']){" +
+    "const original=fs[name];" +
+    "fs[name]=(...args)=>{" +
+    "if(String(args[0]).endsWith('/claude')){" +
+    "throw Object.assign(new Error('permission denied'),{code:'EACCES'})" +
+    "}return original(...args)" +
+    "}};syncBuiltinESMExports()";
+  assert.match(
+    run(unsearchable, ["--import", denied]).reason,
+    /^Could not start claude\. Check that it is installed/,
+  );
+
   mkdirSync(blocked);
   assert.match(run(root).reason, /^Could not start claude\. Check that it is installed/);
   rmSync(blocked, { recursive: true });
