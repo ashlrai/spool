@@ -899,11 +899,26 @@ class InventoryTests(unittest.TestCase):
         stdout.flush.side_effect = OSError(errno.EIO, "Input/output error")
         stdout.fileno.return_value = 1
         with patch.object(cloud, "WINDOWS", False), patch.object(sys, "stdout", stdout), \
+                patch.object(os, "isatty", return_value=True), \
                 patch.object(os, "open", return_value=3), patch.object(os, "dup2") as redirect, \
                 patch.object(os, "close"):
             with self.assertRaisesRegex(SystemExit, "open stdout"):
                 cloud.write_report({})
         redirect.assert_called_once_with(3, 1)
+
+    def test_posix_regular_file_eio_is_not_reported_as_closed_stdout(self):
+        stdout = Mock()
+        stdout.flush.side_effect = OSError(errno.EIO, "Input/output error")
+        stdout.fileno.return_value = 1
+        with patch.object(cloud, "WINDOWS", False), patch.object(sys, "stdout", stdout), \
+                patch.object(os, "isatty", return_value=False), \
+                patch.object(os, "open", return_value=3) as devnull, \
+                patch.object(os, "dup2") as redirect, patch.object(os, "close"):
+            with self.assertRaises(OSError) as error:
+                cloud.write_report({})
+        self.assertEqual(error.exception.errno, errno.EIO)
+        devnull.assert_not_called()
+        redirect.assert_not_called()
 
     def test_other_stdout_errors_are_not_reported_as_a_broken_pipe(self):
         for windows, code in [(False, errno.EINVAL), (True, errno.EIO)]:

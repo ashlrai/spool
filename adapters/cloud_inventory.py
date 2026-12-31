@@ -447,6 +447,13 @@ def check_stdout():
         sys.exit(stdout_failed("stdout is read-only. Redirect stdout to a writable file"))
 
 
+def stdout_terminal():
+    try:
+        return os.isatty(sys.stdout.fileno())
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
 def write_report(data):
     check_stdout()
     message = STDOUT_ERROR
@@ -466,7 +473,7 @@ def write_report(data):
         # Windows can report a closed pipe as an invalid argument on flush.
         elif (not isinstance(error, ConnectionError) and error.errno != errno.EBADF
                 and not (WINDOWS and error.errno == errno.EINVAL)
-                and not (not WINDOWS and error.errno == errno.EIO)):
+                and not (not WINDOWS and error.errno == errno.EIO and stdout_terminal())):
             raise
         with suppress(AttributeError, OSError, ValueError):
             fd = sys.stdout.fileno()
