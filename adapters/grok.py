@@ -293,7 +293,9 @@ def inventory(usage):
             dict.fromkeys(
                 norm
                 for entry in dict.fromkeys(os.environ.get("PATH", "").split(os.pathsep))
+                # Before Python 3.13, Windows isabs() accepts a single leading slash.
                 if os.path.isabs(entry)
+                and (os.path.sep != "\\" or os.path.splitdrive(entry)[0])
                 and slashed(norm := os.path.normpath(entry))
                 in ((raw := slashed(entry)), raw.rstrip("/"))
             )

@@ -235,8 +235,10 @@ print(commands[tuple(sys.argv[2:])])
         windows = Mock(sep="\\", altsep="/", pathsep=";", path=ntpath, environ=os.environ)
         binary = "C:\\Tools\\grok"
         for entry in ("C:/Tools", "C:/Tools/"):
-            os.environ["PATH"] = entry
+            os.environ["PATH"] = r"\Other;/More;" + entry
             with (
+                # Python 3.9 through 3.12 consider all three entries absolute.
+                patch.object(ntpath, "isabs", return_value=True),
                 patch.object(grok, "os", windows),
                 patch.object(grok, "WINDOWS", False),
                 patch("grok.shutil.which", return_value=binary) as which,
