@@ -127,6 +127,7 @@ elif args[:2] == ["issue", "list"]:
     issues = state.get("issues", [])
     if isinstance(issues, dict):
         issues = issues.get(args[args.index("--repo") + 1], [])
+    issues = issues[:int(args[args.index("--limit") + 1])]
     print(json.dumps([
         dict(number=n, title="A\u200b title @not-a-person", body=state.get("body", "PRIVATE_TASK #999"),
              comments=state.get("comments", {}).get(str(n), []))
@@ -2797,6 +2798,18 @@ fn whoever_leaves_one_reason_alone_hears_of_the_next_one() {
     let next = asks("license/cla");
     let why = "The check `license/cla` waits for something that you sign.";
     assert_eq!(next[0]["why"], why);
+}
+
+#[test]
+fn a_free_issue_is_found_behind_a_hundred_that_others_have() {
+    let lab = Lab::new();
+    let claim = json!([{"body":"Taking this.","createdAt":"2099-01-01T00:00:00Z","author":{"login":"another"}}]);
+    let taken: serde_json::Map<_, _> = (1..=120).map(|n| (n.to_string(), claim.clone())).collect();
+    let all: Vec<_> = (1..=121).collect();
+    let out = lab.run(json!({"issues":all,"comments":taken}), &["--yes"], "");
+    assert_eq!(report(&out)["opened"][0]["issue"], 121, "{out:?}");
+    // Once for all of them, and once more before the change goes out.
+    assert_eq!(lab.calls("pr", "list").len(), 2);
 }
 
 #[test]

@@ -255,7 +255,7 @@ impl<'a> GitHub<'a> {
         )
     }
 
-    /// The oldest first.
+    /// The oldest first. Others can have many of them already.
     fn issues(&self, label: &str) -> Result<Vec<Issue>> {
         self.json(
             &[
@@ -270,7 +270,7 @@ impl<'a> GitHub<'a> {
                 "--search",
                 "sort:created-asc",
                 "--limit",
-                "100",
+                "500",
                 "--json",
                 "number,title,body,comments",
             ],
@@ -1754,7 +1754,7 @@ fn visit<'a>(
         );
     }
 
-    let mut sound = false;
+    let (mut sound, mut listed) = (false, None);
     for issue in gh.issues(&options.label)? {
         let number = issue.number;
         let skip = |reason| Entry {
@@ -1783,7 +1783,10 @@ fn visit<'a>(
             report.skipped.push(skip("tried_before"));
             continue;
         }
-        let pulls = gh.pulls()?;
+        let pulls = match listed.take() {
+            Some(pulls) => pulls,
+            None => gh.pulls()?,
+        };
         if job.full(&pulls, options.max_open_prs) {
             return report.end(OPEN_PR_LIMIT, TOO_MANY_PRS);
         }
@@ -1791,6 +1794,8 @@ fn visit<'a>(
             || pulls.iter().any(|pull| pull.answers(gh.repo, &issue))
         {
             report.skipped.push(skip("taken"));
+            // Nothing took time since, so the same list serves for the next one.
+            listed = Some(pulls);
             continue;
         }
         git(
