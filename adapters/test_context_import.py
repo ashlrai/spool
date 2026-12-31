@@ -399,8 +399,10 @@ class Import(unittest.TestCase):
         bundle = self.root / "export.zip"
         bundle.write_bytes(b"#!/bin/sh\n" + archive([("summary.md", ANS)]))
         args = self.args("claude-memory", bundle, "--member", "summary.md")
-        with self.assertRaisesRegex(converter.Refused, "unsupported_format"):
-            self.convert(*args)
+        with mock.patch.object(converter.zipfile, "ZipFile", wraps=converter.zipfile.ZipFile) as open_zip:
+            with self.assertRaisesRegex(converter.Refused, "unsupported_format"):
+                self.convert(*args)
+        open_zip.assert_not_called()
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
 
     def test_stored_member_with_conflicting_sizes_reports_unsupported_format(self):

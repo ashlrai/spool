@@ -196,7 +196,6 @@ def archive_entries(stream):
     width = min(size, 65535 + 22)
     base = stream.seek(size - width)
     tail = stream.read(width)
-    start, span = 0, size
     entries = None
     end = len(tail)
     while end:
@@ -218,6 +217,7 @@ def archive_entries(stream):
                 start, span = offset, base - offset
                 break
         end = pos
+    require(entries is not None)
     seen, carry = 0, b""
     stream.seek(start)
     while span:
@@ -226,7 +226,7 @@ def archive_entries(stream):
             break
         span -= len(chunk)
         data = carry + chunk
-        if entries is not None and not span:
+        if not span:
             # A directory signature can straddle the last chunk and the saved tail.
             data += tail[:pos]
         seen += data.count(b"PK\x01\x02")
@@ -242,7 +242,7 @@ def archive_member(stream, name, limit):
     expected = archive_entries(stream)
     with zipfile.ZipFile(stream) as archive:
         members = archive.infolist()
-        require(expected is not None and len(members) == expected, "unsupported_format")
+        require(len(members) == expected, "unsupported_format")
         matches = [entry for entry in members if entry.filename == name]
         item = only(matches, "member_not_found_check_full_path_in_zip", "duplicate_member_path_use_zip_with_one_match")
         require(item.volume == 0)
