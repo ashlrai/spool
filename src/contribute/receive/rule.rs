@@ -52,8 +52,15 @@ pub(super) fn reasons(parts: &[Part], open: &[String], there: &BTreeSet<String>)
             code(&first.path)
         ));
     }
+    // A page can lead to one that comes with it.
+    let come = parts.iter().filter(|part| part.modes[1] != "000000");
+    let after: BTreeSet<&str> = there
+        .iter()
+        .chain(come.map(|part| &part.path))
+        .map(|path| &**path)
+        .collect();
     for part in parts {
-        if let Some(why) = shape(part, there).or_else(|| words(part)) {
+        if let Some(why) = shape(part, there).or_else(|| words(part, &after)) {
             all.push(format!("{}: {why}", code(&part.path)));
         }
     }
@@ -119,7 +126,7 @@ fn shape(part: &Part, there: &BTreeSet<String>) -> Option<String> {
 }
 
 /// What a line may not say here. The first one that does is enough.
-fn words(part: &Part) -> Option<String> {
+fn words(part: &Part, there: &BTreeSet<&str>) -> Option<String> {
     for (_, line) in &part.added {
         if let Some(odd) = line.chars().find(|c| odd(*c) && !part.was.contains(*c)) {
             return Some(format!(
@@ -141,7 +148,7 @@ fn words(part: &Part) -> Option<String> {
         }
     }
     match part.path.rsplit_once('.').map(|(_, kind)| kind) {
-        Some("md") => page::page(part),
+        Some("md") => page::page(part, there),
         Some("css") => style::style(part),
         Some("rs") => rust(part),
         _ => Some("Spool cannot tell for certain what this kind of file reaches.".into()),
@@ -186,6 +193,40 @@ pub(super) fn orders(text: &str) -> Option<&'static str> {
     .into_iter()
     .find(|order| flat.contains(order))
     .or_else(|| answer(&plain(&text)).then_some("land"))
+}
+
+/// Words that keep checks or releases from running once they are in the history, such as
+/// `[skip ci]`.
+pub(super) fn skips(text: &str) -> Option<String> {
+    let text = text.to_lowercase();
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let marks = flat.split('[').skip(1);
+    let mut marks = marks.filter_map(|rest| Some(rest.split_once(']')?.0));
+    let mark = marks.find(|mark| *mark == "no ci" || mark.contains("skip"));
+    mark.map(|mark| format!("[{mark}]")).or_else(|| {
+        let own = ["skip-checks", "***no_ci***"];
+        own.into_iter()
+            .find(|own| flat.contains(own))
+            .map(String::from)
+    })
+}
+
+/// Words with which a commit closes an issue, such as "Fixes: #12".
+pub(super) fn closes(text: &str) -> Option<String> {
+    const CLOSE: [&str; 9] = [
+        "close", "closed", "closes", "fix", "fixed", "fixes", "resolve", "resolved", "resolves",
+    ];
+    let flat = text.to_lowercase().replace("://", "//").replace(':', " ");
+    let digit = |rest: &str| rest.starts_with(|c: char| c.is_ascii_digit());
+    let issue = |word: &str| {
+        let after = |mark: &str| word.split_once(mark).is_some_and(|(_, rest)| digit(rest));
+        ["#", "gh-", "/issues/", "/pull/"].into_iter().any(after)
+    };
+    let words: Vec<_> = flat.split_whitespace().collect();
+    let mut two = words.windows(2);
+    let marks = |c: char| !c.is_alphanumeric();
+    let two = two.find(|two| CLOSE.contains(&two[0].trim_matches(marks)) && issue(two[1]))?;
+    Some(two.join(" "))
 }
 
 /// Small words without the marks around them.
