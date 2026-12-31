@@ -73,6 +73,12 @@ def parse_plan(text):
     plan, positive = None, False
     for line in lines:
         head = line.lstrip(" \t✓✔").casefold()
+        if head.startswith("authenticated"):
+            if re.match(r"authenticated[ \t]*:", head) and not re.fullmatch(
+                r"authenticated[ \t]*:[ \t]*(?:yes|true)[ \t]*", head, re.ASCII
+            ):
+                return "unknown"
+            continue
         if not (
             head.startswith(("plan", "signed in", "logged in"))
             or (head.startswith("status:") and ("signed in" in head or "logged in" in head))
