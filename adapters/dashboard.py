@@ -210,7 +210,10 @@ def discard_output():
     try:
         for fd in (1, 2):
             try:
-                copies[fd] = fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 3)
+                copies[fd] = (
+                    os.get_inheritable(fd),
+                    fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 3),
+                )
             except OSError as error:
                 if error.errno != errno.EBADF:
                     raise
@@ -220,8 +223,8 @@ def discard_output():
                 duplicate = fcntl.fcntl(null, fcntl.F_DUPFD_CLOEXEC, 3)
                 os.close(null)
                 null = duplicate
-            for fd in copies:
-                os.dup2(null, fd)
+            for fd, (inheritable, _) in copies.items():
+                os.dup2(null, fd, inheritable=inheritable)
             with open(null, "w", closefd=False) as sink, \
                     contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
                 yield
@@ -232,8 +235,8 @@ def discard_output():
         for stream in streams:
             with contextlib.suppress(AttributeError, OSError, ValueError):
                 stream.flush()
-        for fd, copy in copies.items():
-            os.dup2(copy, fd)
+        for fd, (inheritable, copy) in copies.items():
+            os.dup2(copy, fd, inheritable=inheritable)
             os.close(copy)
 
 

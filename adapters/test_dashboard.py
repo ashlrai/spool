@@ -1573,14 +1573,16 @@ class Dashboard(unittest.TestCase):
             for open_fd, closed_fd in ((1, 2), (2, 1)):
                 with self.subTest(open_fd=open_fd, closed_fd=closed_fd), \
                         tempfile.TemporaryFile() as target:
-                    os.dup2(target.fileno(), open_fd)
+                    os.dup2(target.fileno(), open_fd, inheritable=False)
                     os.close(closed_fd)
                     with D["discard_output"]():
+                        self.assertFalse(os.get_inheritable(open_fd))
                         os.write(open_fd, b"noise")
                         with self.assertRaises(OSError):
                             os.write(closed_fd, b"leak")
                     with self.assertRaises(OSError):
                         os.fstat(closed_fd)
+                    self.assertFalse(os.get_inheritable(open_fd))
                     os.write(open_fd, b"ok")
                     target.seek(0)
                     self.assertEqual(target.read(), b"ok")
