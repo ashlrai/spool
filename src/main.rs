@@ -540,6 +540,9 @@ fn app(cli: Cli) -> Result<Value> {
             return hands::run(options, &cli.pool, std::path::Path::new(""));
         }
         Command::Away => return checks::serve(),
+        Command::Lease(options) if options.serves().is_some() => {
+            return lease::over_ssh::serve(options.serves().unwrap_or_default());
+        }
         Command::Outcome => return outcome::run(&cli.pool),
         Command::Vault { action } => return vault::run(action, &cli.pool),
         Command::Account { action } => return accounts::run(action),
