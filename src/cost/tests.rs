@@ -201,11 +201,7 @@ fn a_model_that_was_seen_on_the_disk_says_what_it_takes_there() {
         .map(String::from)
         .into();
     let seen = |memory: Option<u64>| {
-        let name = format!(
-            "inventory/models-{}-{}.json",
-            hash(&desk.pool).unwrap(),
-            digest(b"local")
-        );
+        let name = format!("inventory/models-{}.json", digest(b"local"));
         let model = json!({"name":"m:latest","keeper":"Ollama","bytes":37_000_000_000u64,"memory_bytes":memory,
             "ids":[["Ollama","m:latest"]],"used_at":null,"folder":null,"prompts":false});
         let shelf = json!({"version":1,"observed_at":NOW,"models":[model]});
@@ -258,11 +254,7 @@ fn each_model_of_a_computer_says_its_own_size() {
         model("small", 5_000_000_000, None),
         model("unused", 9_000_000_000, None),
     ];
-    let name = format!(
-        "inventory/models-{}-{}.json",
-        hash(&desk.pool).unwrap(),
-        digest(b"local")
-    );
+    let name = format!("inventory/models-{}.json", digest(b"local"));
     let shelf = json!({"version":1,"observed_at":NOW,"models":models});
     desk.write(&name, [shelf].into_iter());
     // What the server held in all says nothing about one of several.
