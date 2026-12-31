@@ -235,7 +235,10 @@ if __name__ == "__main__":
         if len(raw) > 8192:
             sys.exit("Claude offer labels were longer than 8192 bytes. "
                      "Send only labels from the Usage dialog.")
-        offer = json.loads(raw, object_pairs_hook=_unique_object)
+        if b"\x00" in raw:
+            sys.exit("Claude offer labels were not valid UTF-8 JSON. "
+                     "Encode the Usage dialog object as UTF-8 and run the command again.")
+        offer = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique_object)
         if not isinstance(offer, dict):
             sys.exit("Claude offer labels were not a JSON object. "
                      "Pipe the Usage dialog object itself to standard input.")

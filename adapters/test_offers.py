@@ -608,6 +608,16 @@ class OfferReaderTests(unittest.TestCase):
                 self.assertIn(message, bad.stderr)
                 self.assertNotIn(b"PRIVATE", bad.stderr)
 
+    def test_utf16_and_utf32_input_say_to_use_utf8(self):
+        for encoding in ("utf-16", "utf-16-le", "utf-32"):
+            payload = json.dumps(current()).encode(encoding)
+            bad = subprocess.run([sys.executable, "-I", "-S", "-O", SCRIPT],
+                                 input=payload, capture_output=True, timeout=10)
+            self.assertEqual(bad.returncode, 1)
+            self.assertEqual(bad.stdout, b"")
+            self.assertIn(b"not valid UTF-8", bad.stderr)
+            self.assertNotIn(b"Could not confirm", bad.stderr)
+
     def test_unconfirmed_labels_say_what_to_do_next(self):
         payload = json.dumps(dict(labels(), extra="PRIVATE")).encode()
         bad = subprocess.run([sys.executable, "-I", "-S", "-O", SCRIPT],
