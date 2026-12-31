@@ -88,6 +88,14 @@ class SlackTests(unittest.TestCase):
                 with self.assertRaisesRegex(bus.Hold, "channel_not_approved") as held:
                     bus.connected(TOKEN, ROUTE["workspace"], ROUTE["target"])
             self.assertEqual(held.exception.details, details)
+        # Slack's IM object has is_im and no is_member, so there is nobody to invite.
+        im = {"id": ROUTE["target"], "is_im": True}
+        details = {"cause": "direct_message", "next": "rebind_channel"}
+        with patch.object(bus, "identity", return_value=USER), \
+                patch.object(bus, "api", return_value={"channel": im}):
+            with self.assertRaisesRegex(bus.Hold, "channel_not_approved") as held:
+                bus.connected(TOKEN, ROUTE["workspace"], ROUTE["target"])
+        self.assertEqual(held.exception.details, details)
 
 
     def test_receive_parses_the_root_and_saved_cursor_once_each(self):

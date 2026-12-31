@@ -173,12 +173,13 @@ def connected(token, workspace, target, labels=None, *, posting=False, expected=
     info = response.get("channel")
     if not isinstance(info, dict) or info.get("id") != target:
         raise Hold("channel_not_approved", cause="channel_mismatch", next="rebind_channel")
+    # A direct message has no is_member and nobody to invite, so name it first.
+    if any(info.get(key) is not None and info.get(key) is not False for key in ("is_im", "is_mpim")):
+        raise Hold("channel_not_approved", cause="direct_message", next="rebind_channel")
     if info.get("is_member") is not True:
         raise Hold("channel_not_approved", cause="not_in_channel", next="invite_sender")
     if info.get("is_archived") is not False:
         raise Hold("channel_not_approved", cause="channel_archived", next="rebind_channel")
-    if any(info.get(key) is not None and info.get(key) is not False for key in ("is_im", "is_mpim")):
-        raise Hold("channel_not_approved", cause="direct_message", next="rebind_channel")
     if (info.get("is_ext_shared") is not False
             or any(info.get(key) is not None and info.get(key) is not False
                    for key in ("is_shared", "is_org_shared", "is_pending_ext_shared"))
