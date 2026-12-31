@@ -222,10 +222,8 @@ const CHECKED_EVENTS = new Set([
 ]);
 
 function showsOnly({ type, subtype }) {
-  if (type === "system") {
-    return typeof subtype === "string" && subtype.length > 0 && !SYSTEM_EVENTS.has(subtype);
-  }
-  return typeof type === "string" && type.length > 0 && !CHECKED_EVENTS.has(type);
+  const [kind, known] = type === "system" ? [subtype, SYSTEM_EVENTS] : [type, CHECKED_EVENTS];
+  return typeof kind === "string" && kind.length > 0 && !known.has(kind);
 }
 
 const USAGE_NAME = /^\s*\/*[Uu][Ss][Aa][Gg][Ee]\s*$/;
