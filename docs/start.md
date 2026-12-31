@@ -97,7 +97,8 @@ Does a row say `unavailable`? Then that reading failed, and the lines below the
 table say why and what to do. After correcting the cause, try
 `spool usage --refresh` again. To make a separate factory, choose a new folder
 name and use it throughout the rest of this guide. Keep your existing factory
-and its work records.
+and its work records. Did you begin with one account? In the factory,
+`spool pool --connect codex --track codex` adds the next one.
 [Accounts and models](providers.md) has every other choice.
 
 ## 4. Take a project

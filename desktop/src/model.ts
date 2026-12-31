@@ -269,6 +269,7 @@ export function jobSays(s:Snapshot,j:Job){
     case 'blocked':return j.reason==='disk_full'?'The computers that could take it have no space left. It goes on once there is room.'
       :j.reason==='no_agent_allowed'?'Nobody who is on may do it. Home says what would help.'
       :j.reason==='signed_out'?'An agent that could take it is signed out. Sign in to it again under Connections.'
+      :j.reason==='other_computer'?'What its check needs is only on the other computer, so it goes on there.'
       :j.reason==='waiting_for_capacity'?'No account has room for it now. '+again
       :j.reason==='no_eligible_route'?routeSays(j):'This job was blocked. The reason is unknown.'
     case 'held':return j.reason==='asked'?'Its agent asked you something. Answer on Home, and it goes on.'
@@ -299,7 +300,7 @@ function waitsFor(s:Snapshot,j:Job):Omit<Wait,'jobs'>{
         const sizes=inputSizes(j)
         return {says:sizes?'because the input is too large':'because no route qualified',route:true,sizes}
       }
-      return {says:j.reason==='disk_full'?'for space on a computer':j.reason==='signed_out'?'for you to sign in':j.reason==='waiting_for_capacity'?'for room on an account':
+      return {says:j.reason==='disk_full'?'for space on a computer':j.reason==='signed_out'?'for you to sign in':j.reason==='waiting_for_capacity'?'for room on an account':j.reason==='other_computer'?'for the other computer':
         j.reason==='no_agent_allowed'?'for an agent that may do this work':'for an unknown reason'}
     }
     // Nothing broke off there. Its provider has only not said yet that it began.

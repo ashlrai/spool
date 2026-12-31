@@ -385,7 +385,7 @@ impl Factory {
         let jobs = || -> Result<(Value, u64)> {
             let ledger = Ledger::load(&state)?;
             let pool: Pool = read(&self.pool)?;
-            let (jobs, _) = queue::activity(&state, &ledger, &hash(&pool)?, None)?;
+            let (jobs, _) = queue::activity(&state, &ledger, &hash(&pool)?, None, false)?;
             // What `spool run` does needs no shift.
             let alone = ledger.pending.keys().filter(|run| {
                 let dir = run_dir(&state, run).ok().filter(|_| !run.starts_with("q-"));

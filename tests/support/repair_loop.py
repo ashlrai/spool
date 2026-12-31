@@ -102,6 +102,10 @@ def forge(root, args):
         print(json.dumps({"url": FORGE}))
         return
     assert args[:2] in (["pr", "create"], ["pr", "list"]), args
+    if "--head" not in args:
+        # The loop looks for open requests whose cause is gone. Here each of them stays.
+        print("[]")
+        return
     branch = args[args.index("--head") + 1]
     assert args[args.index("--repo") + 1] == FORGE.removeprefix("https://"), args
     name = branch.split("/")[1].removesuffix("-repair-prs")
