@@ -1095,9 +1095,11 @@ impl Round<'_> {
         loop {
             self.progress.serial += 1;
             let id = format!("{kind}-{name}-{area}-{}", self.progress.serial);
-            // An older backup of the progress can lie beside newer jobs.
+            // An older backup of the progress can lie beside newer jobs. The repair of a
+            // request looks at such a job itself, before it takes the next number.
             let run = self.q.state.join("runs").join(format!("q-{id}"));
-            if !self.q.has_job(&id).unwrap_or(false) && !run.exists() {
+            let taken = self.q.has_job(&id).unwrap_or(false) || run.exists();
+            if !taken || kind == "repair" {
                 return id;
             }
         }
