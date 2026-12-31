@@ -399,9 +399,11 @@ def setup(worker_sha256, expected, payload_hex):
                 backup = saved
                 # The earlier attempt may have stopped before syncing its backup.
                 fd = os.open(backup_name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
-                with os.fdopen(fd, "rb"):
+                try:
                     unchanged(stamp(os.fstat(fd)) == backup[0])
                     os.fsync(fd)
+                finally:
+                    os.close(fd)
                 os.fsync(folder)
             kept = lookup(folder, backup_name)
             unchanged(kept is not None and stamp(kept) == backup[0]
