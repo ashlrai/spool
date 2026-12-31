@@ -1850,9 +1850,15 @@ def devin_answer(args, argv, path, cwd, env, tmp):
             cli_argv(["devin", "list", "--format", "json", *near]), cwd=cwd, env=env, stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=remaining(), check=True,
         ).stdout
-        (session,) = (
-            row["id"] for row in decode(rows)
+        sessions = [
+            row.get("id") for row in decode(rows)
             if isinstance(row, dict) and isinstance(row.get("title"), str) and row["title"].startswith(name)
+        ]
+        session = sessions[0] if len(sessions) == 1 else None
+        require(
+            isinstance(session, str) and session.strip(),
+            "Devin gave no answer and Spool could not identify a single session to resume. "
+            "Check the titles and IDs with 'devin list --format json' in the same workspace",
         )
         path.write_text("You ended your turn without an answer. Write it now, exactly in the form asked for above.")
         if args.devin_included:

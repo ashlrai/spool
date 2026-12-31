@@ -383,10 +383,13 @@ pathlib.Path(os.environ["HOME"], "folders").write_text(json.dumps(seen))
         silent = 'sys.exit("PRIVATE Error: Agent error: The model ended its turn without a response. Send a message to continue.")'
         answer = f"print({json.dumps(ANSWER)!r})"
         for first, second, listed, turns, stage in (
-            (silent, answer, True, 2, None),
-            (silent, silent, True, 2, "no_answer"),
-            (silent, answer, False, 1, "no_answer"),
-            (silent.replace("without a response", ""), answer, True, 1, "transport"),
+            (silent, answer, ["calm-river"], 2, None),
+            (silent, silent, ["calm-river"], 2, "no_answer"),
+            (silent, answer, [], 1, "no_answer"),
+            (silent, answer, ["calm-river", "PRIVATE"], 1, "no_answer"),
+            (silent, answer, [None], 1, "no_answer"),
+            (silent, answer, [" "], 1, "no_answer"),
+            (silent.replace("without a response", ""), answer, ["calm-river"], 1, "transport"),
         ):
             with self.subTest(second=second, listed=listed, stage=stage):
                 self.fake_cli("devin", f"""
@@ -398,7 +401,7 @@ if args == ["--help"]:
 elif args[0] == "list":
     assert args == ["list", "--format", "json", *near] and pathlib.Path.cwd().name == "trusted"
     title = (home / "turns").read_text().split("\\n")[0][:80]
-    mine = [dict(id="calm-river", title=title)] if {listed} else []
+    mine = [dict(id=key, title=title) for key in {listed!r}]
     print(json.dumps([dict(id="no-title"), dict(id="loud-otter", title=None),
                       dict(id="old-tree", title="Request 1"), *mine, None]))
 else:
@@ -419,6 +422,9 @@ else:
                 end = self.invoke("devin", "--allow-remote", "--model", "test", "--devin-workspace", str(self.home / "trusted"))
                 self.expect_stopped(end, stage) if stage else self.expect_ok(end)
                 self.assertEqual((self.home / "turns").read_text().count("\0"), turns)
+                if stage == "no_answer" and turns == 1:
+                    self.assertIn(b"could not identify a single session to resume", end.stderr)
+                    self.assertIn(b"'devin list --format json' in the same workspace", end.stderr)
 
     def test_a_second_message_to_devin_gets_only_the_time_that_is_left(self):
         seen = []
