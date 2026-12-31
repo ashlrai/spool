@@ -754,9 +754,9 @@ fn pending_delivery_repair_and_release() -> Factory {
     f
 }
 
+/// Its main branch fails a check for a file that no part has, and nothing waits to go out.
 #[cfg(unix)]
-#[test]
-fn a_broken_main_that_no_part_can_repair_is_repaired_without_a_request() {
+fn broken_outside() -> Factory {
     let f = four_parts("import a, b, c, d");
     fs::write(f.root().join("app/outside.py"), "READY = False\n").unwrap();
     f.commit("A file outside any area");
@@ -772,6 +772,13 @@ fn a_broken_main_that_no_part_can_repair_is_repaired_without_a_request() {
     )
     .unwrap();
     fs::write(f.root().join("red"), "Linux\n").unwrap();
+    f
+}
+
+#[cfg(unix)]
+#[test]
+fn a_broken_main_that_no_part_can_repair_is_repaired_without_a_request() {
+    let f = broken_outside();
     let told = f.pass()["delivery"]["red"].to_string();
     assert!(told.contains("The branch it goes to has failed"), "{told}");
     // Until then a part may have the file, or somebody is at it.
@@ -788,6 +795,37 @@ fn a_broken_main_that_no_part_can_repair_is_repaired_without_a_request() {
     let done = f.until("merged", json!(1));
     assert_eq!(f.git(&["show", "origin/main:outside.py"]), "READY = True");
     assert!(done["delivery"]["red"].is_null(), "{done}");
+}
+
+#[cfg(unix)]
+#[test]
+fn nobody_repairs_a_main_that_somebody_else_repaired_meanwhile() {
+    for begun in [false, true] {
+        let f = broken_outside();
+        f.pass();
+        assert!(fails_for(&f, 700));
+        let green = || {
+            fs::write(f.root().join("app/outside.py"), "READY = True\n").unwrap();
+            f.commit("Get ready");
+            f.git(&["push", "-q", "origin", "main"]);
+            fs::remove_file(f.root().join("red")).unwrap();
+        };
+        if begun {
+            repairs_with(&f, "outside.py", READY);
+            green();
+        } else {
+            f.json(&["improve", "continue"]);
+            f.pass();
+            green();
+            f.pass();
+            f.json(&["queue", "work", "--live"]);
+        }
+        let done = f.pass();
+        assert_eq!(f.requests("delivery-repair").len(), usize::from(begun));
+        let (red, why) = (&done["delivery"]["red"], &done["delivery"]["why"]);
+        assert!(red.is_null() && why.is_null(), "{done}");
+        assert_eq!((&done["landed"], f.called("\"create\"")), (&json!(0), 0));
+    }
 }
 
 #[cfg(unix)]
