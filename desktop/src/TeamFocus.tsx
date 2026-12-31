@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import { ArrowUp, MessageSquareText } from 'lucide-react'
-import { workerName } from './model'
+import { workerName, workName } from './model'
 import { WorkerMark } from './ui'
 import type { TeamReport } from './Team'
 import type { App } from './useSpool'
@@ -88,7 +88,7 @@ export function TeamFocus({app,team,mail,proof,disabled,close,route,setRoute,acc
       <MessageSquareText size={15}/>Ask leader about this</button>
   </div>
   return <section className="tmRelay tmFocus" aria-label="Ask leader about this message">
-    {fallback&&<b><WorkerMark id={fallback} of="model" size={20}/>Written by {workerName(fallback)} after handoff</b>}
+    {fallback&&<b><WorkerMark id={fallback} of="model" size={20} work={{}}/>Written by {workName(fallback,{})} after handoff</b>}
     <label className="field">Question for the leader
       <textarea autoFocus maxLength={8192} rows={3} value={question} dir="auto" disabled={waiting||known}
         placeholder="What should we do with this finding?" onChange={e=>setQuestion(e.target.value)}/>

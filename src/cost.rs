@@ -48,6 +48,20 @@ pub(crate) fn add(pool: &Pool, state: &Path, at: u64, accounts: &mut Value) {
         let plan = limit.map_or("this plan".into(), |id| holdings::called(pool, id));
         let kind = account["kind"].as_str().unwrap_or_default();
         let own = matches!(kind, "Local model" | "Computer");
+        let local = if kind == "Local model" { &ids[..] } else { &[] };
+        // What a server held in all says something about a model only if there is no other one.
+        let alone = (local.len() == 1).then(|| machines.held(pool.resources[local[0]].computer()?));
+        let size = |id: &&str| {
+            let model = shelves.behind(id);
+            let memory = model.and_then(|model| model.memory_bytes);
+            let mut size = json!({"disk_bytes":model.map(|model| model.bytes),
+                "memory_bytes":memory.or(alone.flatten())});
+            show::trim(&mut size);
+            size.as_object()
+                .is_some_and(|size| !size.is_empty())
+                .then(|| ((*id).to_owned(), size))
+        };
+        let sizes: serde_json::Map<_, _> = local.iter().filter_map(size).collect();
         let first = ids.first().filter(|_| own);
         let model = first.and_then(|id| shelves.behind(id));
         let disk = model.map(|model| model.bytes);
@@ -131,6 +145,9 @@ pub(crate) fn add(pool: &Pool, state: &Path, at: u64, accounts: &mut Value) {
         });
         show::trim(&mut cost);
         account["cost"] = cost;
+        if !sizes.is_empty() {
+            account["sizes"] = Value::Object(sizes);
+        }
     }
 }
 

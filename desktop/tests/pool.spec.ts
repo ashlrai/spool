@@ -2,6 +2,7 @@ import { type Locator, type Page } from '@playwright/test'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test } from './app'
+import { modelHere, modelsOf } from '../src/accounts'
 import type { Account, Activity, Limit, Operation, Snapshot, Uses, Worker, Teammate } from '../src/types'
 
 // Synthetic accounts only. No engine, account or provider is contacted.
@@ -152,7 +153,7 @@ for(const width of [1280,1920])test('every account has one row under the places,
   expect(mine.y-last.y-last.height).toBeLessThan(24)
   // The groups say what an account is. The columns are named once, and again where they mean something else.
   await expect(headings(pool)).toHaveText(['Subscriptionsleftresets','Persistent agentsleft','Organizationsleftends','Local models'])
-  await expect(pool.locator('.account')).toHaveText(['Claude54%3d','Codex31%4d','Grok1 busyConnect','Devin78%5d','Antigravity1.8%4d','GLM LiteConnect','Duet74%, 21h old','DotConnect∞','OpenAIConnect','Anthropic62%12d','This computerready'])
+  await expect(pool.locator('.account')).toHaveText(['Claude54%3d','Codex31%4d','Grok1 busyConnect','Devin78%5d','Antigravity1.8%4d','GLM LiteConnect','Duet74%, 21h old','DotConnect∞','OpenAIConnect','Anthropic62%12d','Model "fast"ready'])
   // The row has little room, but who cannot see it hears all of it.
   await expect(account('Codex subscription')).toHaveAccessibleName('Codex subscription, Weekly 31% left, resets in 4d 0h, out in 28h')
   await expect(account('Grok subscription')).toHaveAccessibleName('Grok subscription, Weekly not read. Connect its usage page')
@@ -472,6 +473,64 @@ test('the keyboard and a finger open the same tooltip',async({page})=>{
   await touch('pointerup');await account('Devin').dispatchEvent('click')
   await expect(page.getByRole('heading',{name:'Fleet map'})).toBeVisible()
   await expect(tip).toBeVisible()
+})
+
+/** A local worker and its model, as the engine names it. */
+const local=(id:string,name:string,more='',off=false):Record<string,Partial<Worker>>=>({[id]:{kind:'local_api',provider:'ollama',billing:'local',off,uses:{...uses(name,more,'command'),mark:'qwen'}}})
+const gib=2**30
+
+test('this computer is one with the models of its workers that are on',()=>{
+  const at=(workers:Record<string,Partial<Worker>>,more:Partial<Account>={})=>{
+    const a={...here,workers:Object.keys(workers),...more},models=modelsOf({workers} as unknown as Snapshot,a)
+    return [modelHere(a,models),models.map(m=>[m.words,m.disk,m.memory])]
+  }
+  const one=local('qwen','Qwen 4 35B'),two={...one,...local('gemma','Gemma 12B')}
+  const sizes={qwen:{disk_bytes:37e9,memory_bytes:41e9},gemma:{disk_bytes:5e9}}
+  expect(at(one,{sizes})).toEqual([{name:'Qwen 4 35B',word:'here'},[['Qwen 4 35B',37e9,41e9]]])
+  // Only the job decides between two, so the row names none. The tooltip has both.
+  expect(at(two,{sizes})).toEqual([{name:'This computer',word:'2 models'},[['Qwen 4 35B',37e9,41e9],['Gemma 12B',5e9,undefined]]])
+  // One that is off gets no job, and two places for one model are one model.
+  expect(at({...one,...local('gemma','Gemma 12B','',true)})[0]).toEqual({name:'Qwen 4 35B',word:'here'})
+  expect(at({...one,again:one.qwen})[0]).toEqual({name:'Qwen 4 35B',word:'here'})
+  // Nobody knows a model, or it is another computer: the row keeps its name.
+  expect(at(local('qwen','Qwen 4 35B','',true))).toEqual([undefined,[]])
+  expect(at({qwen:{uses:runs.grok.uses}})).toEqual([undefined,[]])
+  expect(at(one,{name:'studio'})).toEqual([undefined,[['Qwen 4 35B',undefined,undefined]]])
+  expect(at(one,{kind:'Subscription'})).toEqual([undefined,[]])
+})
+
+test('this computer names the model that it would use, and its tooltip says what that takes',async({page})=>{
+  await page.setViewportSize({width:1372,height:877})
+  const mine:Account={...here,state:'unchecked',workers:['local-qwen'],groups:['local'],sizes:{'local-qwen':{disk_bytes:37*gib,memory_bytes:41.5*gib}},
+    cost:{says:'A job keeps the computer busy for about 15 min, from 13 jobs. Its model server held 44.6 GB of memory. The model takes 39.7 GB on disk.',jobs:13,seconds_per_job:900}}
+  const {pool,account,tip,snapshot,look,errors}=await open(page,{accounts:[claude,mine],workers:local('local-qwen','Qwen 4 35B')})
+  const row=account('This computer')
+  await expect(row).toHaveText('Qwen 4 35Bhere')
+  await expect(row).toHaveAccessibleName('This computer, not checked yet, uses Qwen 4 35B')
+  expect(await cutOff(pool.locator('.account>:not(.threads,:first-child)'))).toEqual([])
+  await row.hover()
+  await expect(tip).toContainText('This computerLocal model')
+  await expect(tip.getByRole('heading')).toHaveText('Qwen 4 35B37 GiB on the disk')
+  await expect(tip).toContainText('41.5 GiB of memory while it runs.')
+  await expect(tip).toContainText('A job keeps it busy for about 15m, from 13 jobs.')
+  // Its sizes stand there once.
+  await expect(tip).not.toContainText('44.6 GB')
+  await shot(page,'this-computer')
+  // Before a shift looked, and before it ran a job.
+  Object.assign(mine,{sizes:undefined,cost:{says:'How long a job keeps the computer busy is not known yet. How much memory and disk its model takes is not known.'}})
+  snapshot.accounts=[claude,{...mine}]
+  await look()
+  await expect(tip).toContainText('What it takes on the disk and in memory is not known. A shift looks for that.')
+  await expect(tip.getByRole('heading')).toHaveText('Qwen 4 35B')
+  await expect(tip).not.toContainText('busy')
+  // With several, the job decides.
+  Object.assign(snapshot.workers,{'local-gemma':{...snapshot.workers['local-qwen'],...local('local-gemma','Gemma 12B')['local-gemma']}})
+  snapshot.accounts=[claude,{...mine,workers:['local-gemma','local-qwen'],sizes:{'local-gemma':{disk_bytes:5*gib}}}]
+  await look()
+  await expect(row).toHaveText('This computer2 models')
+  await expect(tip.getByRole('heading')).toHaveText(['Gemma 12B5 GiB on the disk','Qwen 4 35B'])
+  await expect(tip).toContainText('How much memory it takes is not known.')
+  expect(errors).toEqual([])
 })
 
 test('a dot has no limit to show, and says what counts against a limit and what does not',async({page})=>{
@@ -882,7 +941,7 @@ test('each group closes on its own and says what matters in it',async({page})=>{
   const {pool,account}=await open(page,{accounts:full}),group=(name:string)=>pool.getByRole('button',{name,exact:true})
   await group('Subscriptions').click();await group('Persistent agents').click();await group('Organizations').click()
   await expect(headings(pool)).toHaveText(['Subscriptionsout in 2h','Persistent agentsasks you','Organizations2','Local models'])
-  await expect(pool.locator('.account')).toHaveText(['This computerready'])
+  await expect(pool.locator('.account')).toHaveText(['Model "fast"ready'])
   await shot(page,'groups-closed')
   await page.reload()
   await expect(group('Subscriptions')).toHaveAttribute('aria-expanded','false')
