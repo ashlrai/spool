@@ -43,7 +43,8 @@ print((root / f"{name}.{action}").read_text())
 /// in `said`. It merges for real. With `lost` an issue is opened and nobody
 /// hears of it, with `rule` nothing may be merged, and with `shut` the issues
 /// are closed before that shows in the list. With `queue` it holds there what it
-/// shall merge, until a test does it.
+/// shall merge, until a test does it. With `down` it opens no issue, and `beside`
+/// has what another factory opens just before or after the next one.
 const GH: &str = r#"#!/usr/bin/env python3
 import json, re, subprocess, sys
 from pathlib import Path
@@ -67,12 +68,17 @@ with (root / "calls").open("a") as log:
     print(json.dumps(argv), file=log)
 issues, pulls = load("issues", []), load("pulls", {})
 if what == "issue" and verb == "create":
+    if (root / "down").exists():
+        sys.exit(1)
+    beside = load("beside", {})
+    save("beside", {})
+    issues.extend(beside.get("before", []))
     label, number = dict(name=after("--label")), 41 + len(issues) + len(load("closed", []))
     issues.append(dict(number=number, title=after("--title"), bodyText=sys.stdin.read(), lastEditedAt=None,
                        authorAssociation="OWNER", author=dict(login="keeper"), labels=dict(nodes=[label]),
                        comments=dict(nodes=[]), timelineItems=dict(nodes=[
                            dict(createdAt="2026-01-01T12:00:00Z", label=label, actor=dict(login="keeper"))])))
-    save("issues", issues)
+    save("issues", issues + beside.get("after", []))
     if (root / "lost").exists():
         sys.exit(1)
     print(f"https://github.com/acme/app/issues/{number}")
@@ -433,7 +439,7 @@ fn a_job_for_others_says_all_it_takes_and_the_loop_leaves_its_files_alone() {
         "Comment `Taking this.`",
         "Branch from `main`. If you cannot comment, push that branch first",
         "If nothing here needs a change, make none. Say so in a comment, and close this issue if you can",
-        "\nJob: improve-main-mean-1\n",
+        "\nJob: improve-main-mean-1 ",
     ] {
         assert!(text.contains(part), "{part} is missing in {text}");
     }
@@ -446,6 +452,102 @@ fn a_job_for_others_says_all_it_takes_and_the_loop_leaves_its_files_alone() {
     assert_eq!(f.read("issues").as_array().unwrap().len(), 1);
     assert_eq!(done["open"].as_array().unwrap().len(), 1);
     assert_eq!(f.status(41), "Open for others.");
+}
+
+/// What a factory on another computer opens for the first part of the same project.
+fn of_another_factory() -> Value {
+    let f = Outside::new(json!({}));
+    f.pass();
+    f.read("issues")
+}
+
+#[test]
+fn what_another_factory_offers_is_not_offered_again() {
+    let theirs = of_another_factory();
+    // GitHub can give the text with the marks of a list and without them.
+    let mut plain = theirs.clone();
+    let text = plain[0]["bodyText"].as_str().unwrap();
+    let text = text.replace("- `", "").replace(['`', '*'], "");
+    plain[0]["bodyText"] = json!(text);
+    for theirs in [theirs, plain] {
+        let f = three(json!({"offer":2,"budget":4}));
+        f.write("issues", &theirs);
+        for _ in 0..3 {
+            f.pass();
+            f.later(61);
+        }
+        let issues = f.read("issues");
+        let titles = issues.as_array().unwrap().iter();
+        let titles: Vec<_> = titles
+            .map(|i| i["title"].as_str().unwrap().split(':').next().unwrap())
+            .collect();
+        assert_eq!(titles, ["mean", "low", "top"]);
+        // Its name can be the same there. It is theirs all the same, and so is its session.
+        let own = f.read(".spool/improve/main/progress.json");
+        let own = own["tracker"]["offers"]["jobs"].as_object().unwrap();
+        assert_eq!(own.keys().collect::<Vec<_>>(), ["42", "43"]);
+        let started = f.started();
+        assert_eq!(started.len(), 1);
+        assert!(started[0]["task"].as_str().unwrap().contains("issue #42"));
+    }
+}
+
+#[test]
+fn of_two_jobs_that_two_factories_open_at_once_the_second_one_steps_back() {
+    let theirs = of_another_factory();
+    for (when, own, theirs_is) in [("before", 42, 41), ("after", 41, 42)] {
+        let f = Outside::new(json!({"cloud":["sky"]}));
+        fs::write(f.root().join("sky.start"), STARTED).unwrap();
+        f.write("sky.look", &json!({"version":1,"state":"working"}));
+        let mut theirs = theirs.clone();
+        theirs[0]["number"] = json!(theirs_is);
+        f.write("beside", &json!({when:theirs}));
+        f.pass();
+        f.pass();
+        let second = when == "before";
+        assert_eq!(f.started().len(), usize::from(!second), "{when}");
+        let why = "#41 is about the same files, and it was there first.";
+        let closed = json!([{"number":own,"reason":"not planned","comment":why}]);
+        let closed = if second { closed } else { json!([]) };
+        assert_eq!(f.read("closed"), closed, "{when}");
+    }
+}
+
+#[test]
+fn a_job_that_could_not_be_opened_is_not_taken_for_one_of_another_factory() {
+    let f = Outside::new(json!({}));
+    f.write("down", &json!(true));
+    f.pass();
+    assert_eq!(f.read("issues"), json!([]));
+    fs::remove_file(f.root().join("down")).unwrap();
+    // The other one has counted as far.
+    f.write("issues", &of_another_factory());
+    f.later(120);
+    f.pass();
+    let own = f.read(".spool/improve/main/progress.json");
+    let own = own["tracker"]["offers"]["jobs"].as_object().unwrap();
+    assert_eq!(own.keys().collect::<Vec<_>>(), ["42"]);
+    f.pass();
+    assert_eq!(f.read("closed")[0]["number"], 42);
+}
+
+#[test]
+fn the_loop_leaves_alone_what_somebody_does_for_another_factory() {
+    let f = Outside::new(json!({"offer":0,"areas":[
+        area("mean", "code_.py", "check.py"), area("top", "top.py", "check_top.py")]}));
+    f.write("issues", &of_another_factory());
+    f.take();
+    let open = || {
+        let done = f.pass();
+        let open = done["open"].as_array().unwrap().iter();
+        open.map(|c| c["area"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    open();
+    assert_eq!(open(), ["top"]);
+    // A person wants it now.
+    f.json(&["improve", "idea", "mean", "Say what an empty list gives."]);
+    assert_eq!(open(), ["top", "mean"]);
 }
 
 #[test]

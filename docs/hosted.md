@@ -65,6 +65,10 @@ as public as your project.
   who has it and keeps the job for a day after each commit.
 - The loop leaves the files of an open job alone. It offers nothing twice, and nothing that
   you, another issue or a failed check asked for.
+- Two factories can work on one project with the same label. What one offers, the other one
+  does not offer too. While somebody has that job, the other loop leaves its files alone, unless
+  you ask for something there. If both open a job for the same files in the same minute, the one
+  with the higher number is closed before a session starts on it.
 - What nobody takes within a week goes back to the loop. A job also ends when its code has
   changed, or when something urgent comes up for the same files.
 - To take a job back, close the issue or remove its label. Then nothing that answers it is
