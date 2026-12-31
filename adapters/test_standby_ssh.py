@@ -3,9 +3,11 @@
 Both run the real supervisor and the real lease, with a made-up worker and a quicker clock, and a
 stand-in for `ssh`. No network."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -157,12 +159,95 @@ class OverSshTests(Pair):
         self.share()
         self.standby.spool("lease", "claim", "--host", "standby")
         self.assertEqual(self.laptop.spool("lease", "status")["holder"], "standby")
-        self.assertIn("desk has this queue now", self.fails(self.laptop, "--off"))
+        self.assertIn("the other computer works on this queue now", self.fails(self.laptop, "--off"))
+        self.assertIn("the laptop does not have what it did", self.fails(self.standby, "--off"))
         self.assertTrue(self.lease.exists())
+        # Once nothing works there any more, a person can end it. What it did last stays there.
+        time.sleep(26 / PACE)
         said = self.standby.spool("cloud", "standby", "--off")["summary"]
         self.assertIn("spool peer --checkpoint writes that for the laptop", said)
         self.assertFalse(self.lease.exists())
         self.assertIn("desk leaves its queue alone", self.laptop.spool("cloud", "standby", "--off")["summary"])
+
+    def copy(self, old):
+        """A new computer with a copy of the home folder and of the queue of that one."""
+        new = Computer(self, slots=2)
+        new.more = old.more
+        shutil.copytree(old.root / "config", new.root / "config")
+        for part in ("queue", "runs", "capacity.json"):
+            kept = old.root / ".spool" / part
+            if kept.exists():
+                (shutil.copytree if kept.is_dir() else shutil.copy)(kept, new.root / ".spool" / part)
+        # Its name comes from the folder of the project, which is another one only here.
+        [kept] = (new.root / "config/spool").glob("lease-*.json")
+        folder = hashlib.sha256(str(new.root / ".spool").encode()).hexdigest()[:12]
+        kept.rename(kept.with_name(f"lease-{folder}.json"))
+        return new
+
+    def test_a_copy_of_the_laptop_waits_until_the_first_one_is_gone(self):
+        self.share()
+        old = self.laptop
+        old.add("one")
+        old.on()
+        self.until("the first job", lambda: old.jobs()["one"] == "verified")
+        new = self.copy(old)
+        self.assertIn("another computer is the laptop of this queue", self.fails(new, "ssh:desk"))
+        old.add("two")
+        self.until("the second job", lambda: old.jobs()["two"] == "verified")
+        new.on()
+        self.until("the word of it", lambda: "another computer is the laptop" in new.says())
+        self.assertFalse(new.turn()["works"])
+        new.add("three")
+        time.sleep(30 / PACE)
+        self.assertEqual(new.calls(), [])
+        # It can go on alone, and the lease stays with the other one.
+        other = self.copy(old)
+        self.assertIn("Say the same on the other one", other.spool("cloud", "standby", "--off")["summary"])
+        self.assertTrue(self.lease.exists())
+
+        old.spool("service", "stop")
+        self.until("the new one", lambda: new.jobs().get("three") == "verified")
+        self.assertEqual(new.jobs(), {"one": "verified", "two": "verified", "three": "verified"})
+        self.assertEqual((old.calls(), new.calls()), (["one", "two"], ["three"]))
+
+    def test_a_copy_of_the_standby_does_nothing_before_the_laptop_speaks_to_it(self):
+        self.both()
+        laptop, old = self.laptop, self.standby
+        new = self.copy(old)
+        self.put(new, SPOOL)
+        self.assertIn("a copy of one on another computer", self.fails(new, "--for", self.lease.name))
+        new.on()
+        self.until("the word of it", lambda: "a copy of one on another computer" in new.says())
+        time.sleep(30 / PACE)
+        self.assertFalse(new.turn()["works"])
+        self.assertIn("This computer works", laptop.says())
+
+        # It takes the place of the old one, under the same name.
+        old.off()
+        self.cut()
+        time.sleep(2 * 5 / PACE)
+        self.reach(desk=new)
+        self.mend()
+        self.until("both to be there", lambda: "goes on once it is quiet" in new.says())
+        laptop.add("second")
+        self.until("the second job", lambda: laptop.jobs()["second"] == "verified")
+        (laptop.root / "hold").touch()
+        laptop.add("third")
+        self.until("the third job", lambda: "third" in laptop.calls())
+        time.sleep(3 * 5 / PACE)
+        laptop.off()
+        self.until("the new standby", lambda: new.jobs().get("third") == "verified")
+        self.assertEqual((old.calls(), new.calls()), ([], ["third"]))
+
+    def test_a_laptop_whose_standby_never_began_waits_for_nobody(self):
+        self.share()
+        laptop = self.laptop
+        laptop.on()
+        self.until("its turn", lambda: "No second one was there yet" in laptop.says())
+        self.cut()
+        time.sleep(40 / PACE)
+        laptop.add("one")
+        self.until("the job", lambda: laptop.jobs()["one"] == "verified")
 
     def test_a_standby_goes_on_when_the_laptop_dies_and_gives_the_work_back(self):
         laptop, standby = self.laptop, self.standby
@@ -308,7 +393,6 @@ class OverSshTests(Pair):
         self.assertIn("shares its queue no more", standby.spool("cloud", "standby", "--off")["summary"])
         self.assertFalse(self.lease.exists())
         self.until("the third job", lambda: standby.jobs()["third"] == "verified")
-
 
 
 if __name__ == "__main__":

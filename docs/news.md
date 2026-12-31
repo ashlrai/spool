@@ -43,15 +43,20 @@ show only what is new. Betas, nightly builds and release candidates are left out
 spool news advisories path/to/package-lock.json
 spool news advisories path/to/Gemfile.lock
 spool news advisories path/to/Cargo.lock
+spool news advisories path/to/uv.lock
 spool news advisories path/to/Pipfile.lock
+spool news advisories path/to/requirements.txt
 spool news advisories path/to/go.mod
 spool news advisories path/to/go.sum --fixes
 ```
 
 This sends registry dependency names and exact locked versions to [OSV](https://osv.dev/).
-It supports npm lockfiles (versions 2 and 3), Bundler lockfiles (`Gemfile.lock`
-or `gems.locked`), Cargo-generated `Cargo.lock` files (versions 3 and 4), Pipenv
-lockfiles (`Pipfile.lock`, spec 6), and Go module files (`go.mod` and `go.sum`).
+It supports npm lockfiles (versions 2 and 3), pnpm lockfiles (`pnpm-lock.yaml`,
+version 9, which pnpm 9 and newer write), Bundler lockfiles (`Gemfile.lock`
+or `gems.locked`), Cargo-generated `Cargo.lock` files (versions 3 and 4), uv
+lockfiles (`uv.lock`, version 1), Poetry lockfiles (`poetry.lock`, version 2), Pipenv
+lockfiles (`Pipfile.lock`, spec 6), the exact
+versions in a requirements file, and Go module files (`go.mod` and `go.sum`).
 It needs no account, pool or worker and does not install
 dependencies or run project code. Only scan projects whose dependency names and
 versions you are allowed to share.
@@ -60,6 +65,9 @@ The report lists matching advisory IDs, the number of distinct versions checked
 and the number of lockfile entries skipped, such as local links or dependencies
 from other registries. Bundler sources that mix RubyGems.org and another registry
 are skipped because the lockfile does not say which registry supplied each gem.
+A pnpm lockfile does not say it either, so Spool reads where pnpm's settings for the
+project, your account and this computer name a registry. A scope with a registry of its
+own is skipped, and a project with another one for everything is not checked.
 Platform builds of the same gem version are checked once.
 Cargo entries are checked only if the lockfile records a crates.io source;
 local, Git and alternate registry entries are skipped.
@@ -102,6 +110,13 @@ a larger Git repository. It needs a version 2 or 3 lockfile, and it may have
 workspaces, which share that lockfile. Both versions are checked with OSV. Installation scripts are disabled;
 run this only on a project whose own `npm test` command you trust.
 
+A project with a `pnpm-lock.yaml` and no `package-lock.json` is repaired with your own
+pnpm in the same way, and tested with `pnpm test`. A version that its packages share in a
+`catalog` moves in `pnpm-workspace.yaml`. Settings of the project hold for the repair too:
+where `minimumReleaseAge` keeps out what was released a moment ago, the fix has to wait.
+Use the pnpm that wrote the lockfile. Another version can write more of it anew than the
+repair needs, and then Spool refuses the repair.
+
 A repair changes as little as it can:
 
 - If the ranges in place allow the fixed version, only `package-lock.json`
@@ -110,8 +125,10 @@ A repair changes as little as it can:
   form: `~1.0.0` becomes `~2.0.0`, and an exact version stays exact. With
   workspaces, only those change whose range is too narrow.
 - If only another package asks for the vulnerable version, the report names it
-  in `brought_by`. If the range of that package leaves the fix out, there is no
-  repair, and the reason says who asks for which version. Update that package.
+  in `brought_by`. If the range of that package leaves the fix out, or no version
+  is fixed, Spool updates that package as far as your own ranges allow. `fixed` is
+  then the version that comes with it, or `null` if nothing needs the package any more.
+  If that does not help, the reason says who asks for which version.
 
 What the fixed version itself needs may change with it. A repair that would
 change anything else, take a package from another registry or bring in another
@@ -126,6 +143,9 @@ as `tested_repairs`. If OSV lists no fixed version, it reports that and suggests
 removing or replacing the dependency; unavailable fix evidence and failed
 attempts are reported separately. A patch that passes alone is not proof that
 it works in combination with the other patches.
+
+A fixed version can bring, move or drop other packages in the lockfile. The report
+lists these in `also_changed` with their versions before and after.
 
 Each repair report says `reached: imported` with a file and line, `not imported`
 if the scan found no match, or `unknown` if it could not rule out an import.
@@ -198,8 +218,8 @@ form: `"~1.0.0"` becomes `"~2.0.0"`, and every other byte of `Cargo.toml` stays.
 In a workspace that can be a member, or `[workspace.dependencies]` at the root,
 and the tests run with `--workspace`.
 If only another crate asks for the vulnerable version, the report names it in
-`brought_by`. If the requirement of that crate leaves the fix out, there is no
-repair, and the reason says who asks for which version.
+`brought_by`. If the requirement of that crate leaves the fix out, Spool updates that
+crate the same way as for npm.
 
 Each candidate gets its own checkout of the scanned commit, Cargo home,
 and build directory. Spool reports a lockfile format upgrade from 3 to 4 if
@@ -218,17 +238,52 @@ spool news repair path/to/project --ecosystem pypi example-package GHSA-xxxx-yyy
 spool news repair path/to/project --ecosystem pypi --all
 ```
 
-Use Git and Pipenv on Linux or macOS, with committed `Pipfile` and
-`Pipfile.lock` files and pytest in the project's locked dependencies.
-Spool repairs exact direct PyPI requirements written as strings, such as
-`example-package = "==1.2.2"`, where the lock identifies the default public
-index. It skips VCS, path, and private-index pins.
+Use Git on Linux or macOS, uv, Poetry, Pipenv or pip, and pytest in the project's
+dependencies. Run this only if you trust the project's tests.
 
-Each candidate gets a separate checkout, virtual environment, and caches.
-Spool rejects changes to other locked packages and runs the project's
-suite with `pipenv run python -m pytest`. A failed run or a run with no
-passing tests yields no patch. Use this only if you trust the project's
-tests. The report suggests removing or replacing the dependency if OSV
+**uv:** With a committed `uv.lock`, Spool checks every package in it that comes from
+PyPI, also those that only another package brings. Where the requirements in place
+allow the fixed version, only `uv.lock` changes. Where your own requirement leaves it
+out, that one moves in `pyproject.toml` and keeps its form: `~=1.0.0` becomes `~=2.0.1`.
+A limit such as `<2` stays, and then there is no repair.
+If only another package asks for the vulnerable version, the report names it in
+`brought_by`. Where that package leaves the fix out and your project allows a newer
+one of it, both move. Otherwise the reason says who asks for which version.
+Spool rejects a patch if it changes anything else, takes a package back to an older
+version or brings in another vulnerable one. It runs `uv run --locked python -m pytest`,
+with the extras and groups that hold pytest or the repaired package, and for a
+workspace with `--all-packages`. After 25 minutes no other repair starts, and what is
+left says `not_tried`.
+
+**Poetry:** With a committed `poetry.lock` of Poetry 1.3 or newer, Spool does the same with
+your own Poetry. A range in `pyproject.toml` that leaves the fix out moves if it has one of
+the forms `^1.0`, `~1.0`, `~=1.0` or an exact version. It runs `poetry run python -m pytest`
+in an environment of its own, with all groups and extras, and with a Python that the project
+allows, if this computer has one. A newer Poetry than the one that wrote the lockfile will do:
+what the repair does not change stays word for word. Only Poetry 1 cannot repair a lockfile
+of Poetry 2.
+
+**Pipenv:** With committed `Pipfile` and `Pipfile.lock` files, Spool repairs
+exact direct PyPI requirements written as strings, such as
+`example-package = "==1.2.2"`, where the lock identifies the default public
+index. It skips VCS, path, and private-index pins. It rejects changes to other
+locked packages and runs the project's suite with `pipenv run python -m pytest`.
+
+**pip:** Without one of these lockfiles, Spool repairs the exact versions in
+`requirements.txt`, such as `example-package==1.2.2`. Only the versions change, and every
+other byte stays. If pip says that another package there does not fit together with
+the fixed version, that one moves too, to the newest version that fits. The checks run in a
+new virtual environment with the Python that runs Spool's own scripts. It gets
+`requirements.txt` and, if there is one, `requirements-dev.txt`, `requirements-test.txt` or
+`dev-requirements.txt`. If that one holds the same version, it moves there too. If pytest is among them, Spool runs `python -m pytest`, otherwise
+`python -m unittest discover`. In a file with hashes, each version that moves gets the
+hashes of all its files from PyPI, and pip checks them before the tests. If the fixed
+version needs a package that such a file does not name, the report says which. If a
+`requirements.in` leaves the fixed version out, the report says so, because
+`pip-compile` would take the repair back.
+
+Each candidate gets a separate checkout, virtual environment, and caches. A failed
+run or a run with no passing tests yields no patch. The report suggests removing or replacing the dependency if OSV
 lists no fix. To propose or publish passing
 patches, see [Improve](improve.md#propose-tested-npm-repairs).
 

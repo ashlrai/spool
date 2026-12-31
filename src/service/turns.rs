@@ -32,6 +32,10 @@ const THERE: u64 = 15;
 const BACK: u64 = 30;
 /// About how much is sent at once. The site takes 4.5 MB, and a text can get longer on its way.
 const MUCH: usize = 2_000_000;
+/// What the lease says when a factory has more than it keeps for one, and how long until it is
+/// asked again. Each time all that is new goes there, and there is no more room in a moment.
+const FULL: &str = " keeps up to 200 MB of one factory";
+const AGAIN: Duration = Duration::from_secs(300);
 /// How long the end of the work here waits until the lease has the last of it.
 const LAST: Duration = Duration::from_secs(60);
 const FILE: &str = "turns.json";
@@ -95,7 +99,7 @@ pub(super) struct Turns {
 impl Turns {
     /// Nothing starts before the lease has answered. Somebody who only signed in, and never had
     /// a second computer, waits just a moment for it.
-    pub fn begin(state: &Path, lease: Lease, wanted: bool) -> Self {
+    pub fn begin(state: &Path, pool: &Path, lease: Lease, wanted: bool) -> Self {
         let mut kept = Kept::load(state);
         if kept.factory != lease.factory {
             kept = Kept {
@@ -105,6 +109,8 @@ impl Turns {
         }
         // Somebody ended this here, and only the other computer does not know yet.
         kept.shared &= !lease.ended;
+        // A standby that keeps the lease does so for a laptop, also when it cannot read it any more.
+        kept.shared |= lease.at_home() && lease.host == HOSTS[1];
         let alone = lease.ended || lease.site && !kept.shared;
         let shared = Shared {
             wanted,
@@ -118,12 +124,14 @@ impl Turns {
         };
         let mut side = Side {
             state: state.to_owned(),
+            pool: pool.to_owned(),
             turns: turns.clone(),
             kept,
             line: Line::default(),
             parts: Parts::default(),
             back: None,
             sent: None,
+            full: None,
             asked: (0, Instant::now()),
             word: None,
         };
@@ -165,7 +173,9 @@ impl Turns {
     }
 
     fn beat(&self, works: bool) -> Value {
-        json!({"op": "beat", "host": self.lease.host, "works": works})
+        let mut asked = self.lease.word("beat");
+        asked["works"] = works.into();
+        asked
     }
 }
 
@@ -178,6 +188,7 @@ fn ago(book: &Value, key: &str) -> u64 {
 /// This computer, as the lease knows it.
 struct Side {
     state: PathBuf,
+    pool: PathBuf,
     turns: Turns,
     kept: Kept,
     line: Line,
@@ -186,7 +197,10 @@ struct Side {
     back: Option<Instant>,
     /// The parts that the lease has, and their head without its time.
     sent: Option<(BTreeMap<String, String>, String)>,
-    /// When it last asked the lease for more time, by both clocks.
+    /// When the lease had no room, and what it said.
+    full: Option<(Instant, String)>,
+    /// When the last question was asked that has an answer, by both clocks. This computer can sleep
+    /// in between, so the answer says nothing about the moment at which it is read.
     asked: (u64, Instant),
     /// The last word of whoever has the lease, and when this computer first saw it.
     word: Option<(Value, Instant)>,
@@ -206,9 +220,12 @@ impl Side {
                 return self.turns.end();
             }
             if let Err(err) = self.step() {
-                let mut works = self.kept.works;
                 let mut says = format!("{err:#}");
-                if !self.kept.shared {
+                let mut works = self.kept.works;
+                if says == self.turns.lease.taken() {
+                    self.rest();
+                    works = false;
+                } else if !self.kept.shared {
                     // Nobody else is there as far as this computer knows.
                     self.allow();
                     works = self.turns.lock().wanted;
@@ -258,15 +275,17 @@ impl Side {
     fn ask(&mut self, op: &str, epoch: &Value, mut more: Value) -> Result<Value> {
         let lease = &self.turns.lease;
         (more["op"], more["host"], more["epoch"]) = (op.into(), json!(lease.host), epoch.clone());
+        more["computer"] = json!(lease.computer);
         self.line.ask(lease, &more)
     }
 
     fn beat(&mut self) -> Result<(Value, bool)> {
         let wanted = self.turns.lock().wanted;
         let beat = self.turns.beat(wanted);
-        // The other computer counts from when the lease hears this, and the answer can take long.
-        self.asked = (now(), Instant::now());
-        Ok((self.line.ask(&self.turns.lease, &beat)?, wanted))
+        let at = (now(), Instant::now());
+        let book = self.line.ask(&self.turns.lease, &beat)?;
+        self.asked = at;
+        Ok((book, wanted))
     }
 
     /// Work may start here for a while.
@@ -295,8 +314,9 @@ impl Side {
         ensure!(book["epoch"] == *epoch, "the other computer took over");
         let mut shared = self.turns.lock();
         if shared.until > 0 && shared.since.is_some() {
-            shared.until = self.asked.0 + TRUST / u64::from(pace());
-            shared.since = Some(self.asked.1);
+            let (at, since) = self.asked;
+            shared.until = at + TRUST / u64::from(pace());
+            shared.since = Some(since);
         }
         Ok(())
     }
@@ -324,7 +344,9 @@ impl Side {
         let host = self.turns.lease.ssh().unwrap_or("the other computer");
         let says = format!("This computer goes on alone. It tells {host} as soon as that answers.");
         self.say(wanted, says);
-        if self.ask("leave", &Value::Null, json!({})).is_ok() {
+        let told = self.ask("forget", &Value::Null, json!({}));
+        // Where another computer has this place by now, the lease goes on for that one.
+        if told.map_or_else(|err| err.to_string() == self.turns.lease.taken(), |_| true) {
             heard(&self.state, &self.turns.lease)?;
         }
         Ok(())
@@ -339,7 +361,13 @@ impl Side {
             book["at"].is_u64(),
             "the cloud lease runs an older program. Deploy it again"
         );
-        if !self.kept.shared && (!self.laptop() || book["other"].as_u64() > Some(0)) {
+        // One in the cloud begins with the first turn, and a later one means that somebody else had
+        // this queue. One at home begins with any, and it knows who was there.
+        let met = match self.turns.lease.at_home() {
+            true => book["computers"][HOSTS[1]].is_object(),
+            false => book["epoch"].as_u64() > Some(1),
+        };
+        if !self.kept.shared && (!self.laptop() || met || book["other"].as_u64() > Some(0)) {
             self.kept.shared = true;
             save(&Kept::path(&self.state), &self.kept)?;
         }
@@ -383,6 +411,9 @@ impl Side {
         }
         self.allow();
         if self.state.join("queue").exists() {
+            if let Some((_, full)) = self.full.as_ref().filter(|(at, _)| at.elapsed() < AGAIN) {
+                bail!("{full}");
+            }
             self.parts.read(&self.state)?;
             self.send(&epoch)?;
         }
@@ -392,7 +423,12 @@ impl Side {
             (true, true) => "This computer works. The standby goes on once it is quiet.",
             (false, _) => "The laptop is away, so this computer works.",
         };
-        self.say(wanted, says.into());
+        let paused = self.state.join("queue/paused").exists();
+        let more = match wanted && paused {
+            true => " The queue is paused, so nothing new begins until you say spool queue resume.",
+            false => "",
+        };
+        self.say(wanted, format!("{says}{more}"));
         Ok(())
     }
 
@@ -412,15 +448,16 @@ impl Side {
         if book["checkpoint"] != true {
             // One that could not take over did nothing, and what the laptop left is still there.
             if *epoch == self.kept.epoch {
-                match self.parts.read(&self.state) {
-                    Ok(()) => self.send(epoch)?,
-                    // It would never get better, and the laptop must not wait for that.
-                    Err(err) => {
-                        log(
-                            &self.state,
-                            json!({"event": "turn", "error": format!("{err:#}")}),
-                        );
+                let read = self.parts.read(&self.state);
+                let readable = read.is_ok();
+                let done = read.and_then(|()| self.send(epoch));
+                // Some errors never get better, and the laptop must not wait for that.
+                match done {
+                    Err(err) if !readable || self.full.is_some() => {
+                        let error = format!("{err:#}");
+                        log(&self.state, json!({"event": "turn", "error": error}));
                     }
+                    done => done?,
                 }
             }
             self.ask("checkpoint", epoch, json!({}))?;
@@ -439,7 +476,10 @@ impl Side {
         let checkpoint = self.ask("load_checkpoint", epoch, json!({}))?["checkpoint"].take();
         let names: BTreeMap<String, String> =
             serde_json::from_value(checkpoint["records"].clone()).unwrap_or_default();
-        let own = checkpoint["host"] == self.turns.lease.host.as_str();
+        let Lease { host, computer, .. } = &self.turns.lease;
+        // An older program does not say which computer it was.
+        let same = checkpoint["computer"].is_null() || checkpoint["computer"] == json!(computer);
+        let own = checkpoint["host"] == host.as_str() && same;
         let some = names.keys().any(|name| name.starts_with("jobs/"));
         let jobs = fs::read_dir(self.state.join("queue/jobs"));
         let here = jobs.is_ok_and(|mut jobs| jobs.next().is_some());
@@ -468,8 +508,9 @@ impl Side {
                 .map(|(name, hash)| (name, texts[&hash].clone()))
                 .collect();
             let over = left.then(|| LAST_WORDS / u64::from(pace()));
-            let took = checkpoint::take(&self.state, &checkpoint::joined(&parts)?, over)
-                .context("cannot take over the queue of the other computer")?;
+            let took =
+                checkpoint::take(&self.state, &self.pool, &checkpoint::joined(&parts)?, over)
+                    .context("cannot take over the queue of the other computer")?;
             log(
                 &self.state,
                 json!({"event": "took_over", "jobs": took["jobs"]}),
@@ -511,13 +552,12 @@ impl Side {
                 much += text.len();
                 some.insert(hash, text.clone());
                 if much > MUCH {
-                    let parts = json!({"parts": std::mem::take(&mut some)});
-                    self.ask("put_parts", epoch, parts)?;
+                    self.put(epoch, std::mem::take(&mut some))?;
                     self.still(epoch)?;
                     much = 0;
                 }
             }
-            self.ask("put_parts", epoch, json!({"parts": some}))?;
+            self.put(epoch, some)?;
             answer = self.ask("save_checkpoint", epoch, records)?;
         }
         ensure!(
@@ -527,6 +567,14 @@ impl Side {
         self.parts.texts.clear();
         self.sent = Some((self.parts.hashes.clone(), self.parts.head.clone()));
         Ok(())
+    }
+
+    fn put(&mut self, epoch: &Value, some: BTreeMap<String, String>) -> Result<()> {
+        let done = self.ask("put_parts", epoch, json!({"parts": some}));
+        let said = done.as_ref().err().map(ToString::to_string);
+        let full = said.filter(|said| said.contains(FULL));
+        self.full = full.map(|said| (Instant::now(), said));
+        done.map(drop)
     }
 
     /// For whoever asks how it goes. Written only when it is new.
@@ -545,20 +593,69 @@ impl Side {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{
+        io::{BufRead, BufReader, Read, Write},
+        net::TcpListener,
+    };
 
-    /// The standby waits 25 seconds from when it heard a beat. An answer that was long on its way
-    /// must not keep the laptop at work until after that.
-    #[test]
-    fn a_late_answer_counts_from_when_it_was_asked_for() {
-        let lease = json!({"url": "ssh:desk", "token": "", "factory": "one", "host": "laptop"});
-        let turns = Turns {
-            shared: Arc::default(),
-            lease: serde_json::from_value(lease).unwrap(),
+    type Heard = Arc<Mutex<Vec<String>>>;
+
+    /// A lease that `host` has. It answers after so many seconds, and can be without room. With it
+    /// comes what it was asked.
+    fn lease(host: &'static str, seconds: u64, full: bool) -> (String, Heard) {
+        let door = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", door.local_addr().unwrap());
+        let heard = Heard::default();
+        let asked_for = heard.clone();
+        thread::spawn(move || {
+            for stream in door.incoming() {
+                let mut stream = stream.unwrap();
+                let mut asked = BufReader::new(stream.try_clone().unwrap());
+                let (mut line, mut long) = (String::new(), 0);
+                while asked.read_line(&mut line).unwrap() > 2 {
+                    if let Some(size) = line.strip_prefix("Content-Length: ") {
+                        long = size.trim().parse().unwrap();
+                    }
+                    line.clear();
+                }
+                let mut body = vec![0; long];
+                asked.read_exact(&mut body).unwrap();
+                let body: Value = serde_json::from_slice(&body).unwrap();
+                let op = body["op"].as_str().unwrap().to_owned();
+                let answer = match op.as_str() {
+                    "save_checkpoint" => {
+                        let hashes = body["records"].as_object().unwrap().values();
+                        json!({"stored": !full, "missing": hashes.collect::<Vec<_>>()})
+                    }
+                    "put_parts" => json!({"error": format!("{FULL} so much")}),
+                    _ => json!({"holder": host, "epoch": 1, "at": 9, "last_beat": 9, "other": 9}),
+                };
+                asked_for.lock().unwrap().push(op);
+                thread::sleep(Duration::from_secs(seconds));
+                let (answer, head) = (answer.to_string(), "HTTP/1.1 200 OK\r\nContent-Length:");
+                write!(stream, "{head} {}\r\n\r\n{answer}", answer.len()).unwrap();
+            }
+        });
+        (url, heard)
+    }
+
+    /// One of two that were both there once.
+    fn side(state: &Path, host: &str, url: &str) -> Side {
+        let lease = json!({"url": url, "token": "made-up", "factory": "one", "host": host});
+        let shared = Shared {
+            wanted: true,
+            idle: true,
+            ..Shared::default()
         };
-        let mut side = Side {
-            state: PathBuf::new(),
-            turns: turns.clone(),
+        Side {
+            state: state.to_owned(),
+            pool: PathBuf::new(),
+            turns: Turns {
+                shared: Arc::new(Mutex::new(shared)),
+                lease: serde_json::from_value(lease).unwrap(),
+            },
             kept: Kept {
+                epoch: 1,
                 shared: true,
                 ..Kept::default()
             },
@@ -566,14 +663,38 @@ mod tests {
             parts: Parts::default(),
             back: None,
             sent: None,
+            full: None,
             asked: (0, Instant::now()),
             word: None,
-        };
+        }
+    }
+
+    /// A computer can sleep while an answer is on its way, and by then the other one works.
+    #[test]
+    fn an_answer_that_comes_late_allows_no_work_beyond_what_was_asked() {
+        let state = tempfile::tempdir().unwrap();
+        let (url, _) = lease("laptop", 3, false);
+        let mut side = side(state.path(), "laptop", &url);
+        let asked = now();
+        side.step().unwrap();
+        let until = side.turns.lock().until;
+        assert!((asked + TRUST..asked + TRUST + 2).contains(&until));
+        let asked = now();
+        side.still(&json!(1)).unwrap();
+        let until = side.turns.lock().until;
+        assert!((asked + TRUST..asked + TRUST + 2).contains(&until));
+    }
+
+    /// The other computer waits 25 seconds from when it heard a beat, whatever either clock does.
+    #[test]
+    fn a_late_answer_counts_from_when_it_was_asked_for() {
+        let state = tempfile::tempdir().unwrap();
+        let mut side = side(state.path(), "laptop", "ssh:desk");
         let mine = |side: &mut Side, wall: u64, steady: u64| {
             let steady = Instant::now().checked_sub(Duration::from_secs(steady));
             side.asked = (now() - wall, steady.unwrap());
             side.allow();
-            turns.mine(true, || false)
+            side.turns.mine(true, || false)
         };
         assert!(mine(&mut side, 0, 0));
         assert!(mine(&mut side, TRUST - 5, TRUST - 5));
@@ -583,5 +704,25 @@ mod tests {
         assert!(!mine(&mut side, TRUST + 1, 1));
         // Somebody set that clock back.
         assert!(!mine(&mut side, 1, TRUST));
+    }
+
+    #[test]
+    fn a_lease_without_room_is_not_asked_every_few_seconds_and_keeps_nobody_out() {
+        let state = tempfile::tempdir().unwrap();
+        fs::create_dir(state.path().join("queue")).unwrap();
+        let (url, heard) = lease("standby", 0, true);
+        let mut side = side(state.path(), "standby", &url);
+        for _ in 0..3 {
+            let said = side.step().unwrap_err().to_string();
+            assert_eq!(said, format!("{FULL} so much"));
+            assert!(side.turns.lock().until > 0, "its work goes on");
+        }
+        let asked = |op: &str| heard.lock().unwrap().iter().filter(|o| *o == op).count();
+        assert_eq!((asked("beat"), asked("put_parts")), (3, 1));
+
+        // The laptop goes on with what the lease has, and does not wait for good.
+        side.turns.lock().idle = true;
+        side.give_back(&json!({}), &json!(1), false).unwrap();
+        assert_eq!(asked("checkpoint"), 1);
     }
 }

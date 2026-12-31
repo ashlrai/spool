@@ -408,12 +408,13 @@ fn if_nobody_can_take_a_job_those_who_are_on_say_why() {
     assert!(!read.success());
     assert_eq!(
         refused(&allowed),
-        "Nobody can take this job now.\n  a: how much is left of week could not be read\n\
-         spool usage --refresh says why a reading is missing."
+        "Nobody can take this job now.\n  a: how much is left of week could not be read. It did \
+         not say why. See who is signed in with spool access --refresh, or run its command from \
+         pool.json yourself."
     );
     // A job that asks for somebody by name learns that this one is off.
     f.change("m.json", |m| m["allow_resources"] = json!(["b"]));
-    let on = "To switch one on, name it with spool init --connect in a new folder, or take \
+    let on = "To switch one on, name it with spool pool --connect, or take \
               \"disabled\" from it in pool.json.";
     assert_eq!(
         refused(&allowed),
@@ -611,7 +612,8 @@ fn a_cap_does_not_send_work_to_a_paid_key_before_a_plan() {
     let f = Fleet::new(&["plan", "key"]);
     f.mission("job");
     let day = json!({"kind":"periodic","limit":20,"seconds":86_400});
-    let week = json!({"kind":"periodic","limit":500,"seconds":604_800});
+    // It begins now. One by the calendar can have less left than the grant.
+    let week = json!({"kind":"periodic","limit":500,"seconds":604_800,"anchor":now()});
     let grant = json!({"kind":"expires","limit":20,"expires_at":now() + 3600});
     f.change("pool.json", |pool| {
         pool["groups"]["key"]["billing"] = json!("api");

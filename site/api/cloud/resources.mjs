@@ -5,6 +5,7 @@ import {planById} from '../../lib/pricing.mjs'
 import bundled from '../../pricing.json' with {type: 'json'}
 import {signedIn} from './connect.mjs'
 import {answered} from './device.mjs'
+import {leaseOf} from './state.mjs'
 
 const json = (body, status) => new Response(JSON.stringify(body), {
   status,
@@ -92,28 +93,31 @@ function restorable(checkpoint, factoryId) {
 }
 
 /** What keeps a hosted factory from being restored; the reasons adapters/failover_readiness_report.py names. */
-function failover(plan, status, lease, checkpoint, factoryId) {
+function failover(plan, status, held, lease, checkpoint, factoryId) {
   if (plan?.hosted_factory !== true || plan.failover !== true) {
     return {ready: false, reasons: ['plan_without_failover']}
   }
   const reasons = []
   if (status !== 'active' && status !== 'trialing') reasons.push('entitlement_inactive')
   if (!lease) reasons.push('lease_missing')
-  if (checkpoint == null) reasons.push('checkpoint_missing')
+  // The lease keeps the checkpoint of a computer that works, and does not say here whether it has one.
+  if (checkpoint == null) reasons.push(held ? 'checkpoint_unknown' : 'checkpoint_missing')
   else if (!restorable(checkpoint, factoryId)) reasons.push('checkpoint_invalid')
   return {ready: !reasons.length, reasons}
 }
 
 async function factory(store, userId, row, plan, status) {
-  const [lease, checkpoint] = await Promise.all([
+  const [held, stored, checkpoint] = await Promise.all([
+    leaseOf(row.factory_id),
     store.lease(userId, row.factory_id),
     store.checkpointOf(userId, row.factory_id),
   ])
+  const lease = held ?? stored
   return {
     factory_id: row.factory_id,
     lease_epoch: lease ? Number(lease.epoch) : null,
-    has_checkpoint: checkpoint != null,
-    failover: failover(plan, status, lease, checkpoint, row.factory_id),
+    has_checkpoint: checkpoint != null || (held ? null : false),
+    failover: failover(plan, status, held, lease, checkpoint, row.factory_id),
   }
 }
 

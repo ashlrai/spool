@@ -342,8 +342,9 @@ fn only_the_setup_makes_a_lease_on_the_standby_and_leaving_removes_all_of_it() {
     let unshared = json!({"error": "unshared"});
     // A laptop whose lease is gone must not find a new one, in which it seems to come first.
     let beat = json!({"op": "beat", "host": "laptop", "works": true});
-    let (said, _) = over_ssh(home.path(), "one", &[beat.clone(), json!({"op": "leave"})]);
-    assert_eq!(said, [unshared.clone(), json!({})]);
+    let (forget, forgotten) = (json!({"op": "forget"}), json!({"forgotten": true}));
+    let (said, _) = over_ssh(home.path(), "one", &[beat.clone(), forget.clone()]);
+    assert_eq!(said, [unshared.clone(), forgotten.clone()]);
     assert!(!folder.exists());
 
     let open = json!({"op": "open", "at": 1000});
@@ -359,8 +360,8 @@ fn only_the_setup_makes_a_lease_on_the_standby_and_leaving_removes_all_of_it() {
         let mode = |name: &str| folder.join(name).metadata().unwrap().permissions().mode() & 0o777;
         assert_eq!((mode("one"), mode("one/lease.json")), (0o700, 0o600));
     }
-    let (said, _) = over_ssh(home.path(), "one", &[json!({"op": "leave"}), beat]);
-    assert_eq!(said, [json!({}), unshared]);
+    let (said, _) = over_ssh(home.path(), "one", &[forget, beat]);
+    assert_eq!(said, [forgotten, unshared]);
     assert!(!folder.join("one").exists());
 }
 
@@ -467,4 +468,73 @@ fn a_clock_that_was_set_back_keeps_nobody_out_for_long() {
     assert_eq!(said[2]["last_beat"], 3_600);
     assert_eq!(said[3]["error"], "the holder is not offline");
     assert_eq!(said[4]["holder"], "standby");
+
+    // Nor another computer in the same place.
+    let mine = |name: &str, at: u64| json!({"op": "beat", "host": "standby", "computer": name, "works": true, "at": at});
+    let asked = [
+        mine("mini", 90_000),
+        mine("studio", 7_200),
+        mine("studio", 7_224),
+        mine("studio", 7_225),
+    ];
+    let (said, _) = over_ssh(home.path(), "one", &asked);
+    for late in &said[1..3] {
+        assert_eq!(late["error"], "another computer has this role");
+    }
+    assert_eq!(said[3]["computers"]["standby"]["id"], "studio");
+}
+
+#[test]
+fn a_computer_whose_place_is_taken_does_not_end_the_lease_of_the_other() {
+    let home = tempfile::tempdir().unwrap();
+    let mine = |op: &str, name: &str, at: u64| json!({"op": op, "host": "laptop", "computer": name, "at": at});
+    let asked = [
+        mine("open", "old", 100),
+        mine("beat", "old", 100),
+        mine("open", "new", 110),
+        mine("forget", "new", 110),
+        mine("beat", "old", 111),
+        mine("forget", "old", 112),
+        mine("beat", "old", 113),
+    ];
+    let (said, _) = over_ssh(home.path(), "one", &asked);
+    let errors: Vec<_> = said.iter().map(|said| said["error"].as_str()).collect();
+    let taken = Some("another computer has this role");
+    assert_eq!(errors[2..], [taken, taken, None, None, Some("unshared")]);
+}
+
+#[test]
+fn a_standby_keeps_up_to_200_mb_of_one_factory() {
+    let home = tempfile::tempdir().unwrap();
+    let mine = |op: &str, mut more: Value| {
+        (more["op"], more["host"], more["epoch"]) = (json!(op), json!("laptop"), json!(5));
+        more
+    };
+    let put = mine("put_parts", json!({"parts": {ONE: "one"}}));
+    let save = mine("save_checkpoint", json!({"records": {"head": ONE}}));
+    let (said, _) = over_ssh(
+        home.path(),
+        "one",
+        &[json!({"op": "open", "at": 5}), put.clone(), save.clone()],
+    );
+    assert_eq!(said[2], json!({"stored": true}));
+    // As if one job more had so much that only two bytes are left.
+    let parts = home.path().join("spool/leases/one/parts");
+    let large = fs::File::create(parts.join("0".repeat(64))).unwrap();
+    large.set_len(200_000_000 - 3 - 2).unwrap();
+    const TWO: &str = "3fc4ccfe745870e2c0d99f71f30ff0656c8dedd41cc1d7d3d376b0dbe685e2f3";
+    let more = mine("put_parts", json!({"parts": {TWO: "two"}}));
+    let again = [more.clone(), put, save, more];
+    let (said, _) = over_ssh(home.path(), "one", &again);
+    let full = said[0]["error"].as_str().unwrap();
+    assert!(full.starts_with("the lease on the standby keeps up to 200 MB of one factory"));
+    // What is there needs no more room, and what nobody needs any more makes some.
+    assert_eq!(
+        said[1..],
+        [
+            json!({"kept": 1}),
+            json!({"stored": true}),
+            json!({"kept": 1})
+        ]
+    );
 }

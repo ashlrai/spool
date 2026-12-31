@@ -167,9 +167,27 @@ pub fn after_error() -> Option<String> {
     page(&typed(&env::args_os().collect::<Vec<_>>()))
 }
 
+/// First words of many people, where the closest name or description is about something else.
+const SAID: [(&str, &str); 9] = [
+    ("connect", "spool pool --connect"),
+    ("login", "spool access --sign-in"),
+    ("signin", "spool access --sign-in"),
+    ("auth", "spool access --sign-in"),
+    ("version", "spool --version"),
+    ("update", "spool upkeep self update"),
+    ("upgrade", "spool upkeep self update"),
+    ("work", "spool queue work"),
+    ("add", "spool queue add"),
+];
+
 /// The command a word stands for although none is called that: one that is
 /// about it, or one of that name further down.
 fn meant(cmd: &Command, path: &str, typed: &str) -> Option<String> {
+    let said = typed.to_lowercase().replace('-', "");
+    let known = SAID.iter().find(|(word, _)| *word == said);
+    if let Some((_, near)) = known.filter(|_| path == "spool") {
+        return Some((*near).to_owned());
+    }
     let one = |word: &str| word.to_lowercase().trim_end_matches('s').to_owned();
     // A shorter word is in too many descriptions to say anything.
     let is = |word: &str| typed.len() > 2 && one(word) == one(typed);
@@ -318,20 +336,50 @@ fn answer(wrong: &Value) -> String {
     text + &said("docs").map_or(String::new(), |page| format!(" and {page}"))
 }
 
-/// How to make a factory with what is installed on this computer.
-pub fn make() -> String {
-    let mut agents = vec!["claude", "codex", "agy", "grok"];
-    agents.retain(|name| crate::transport::program(name).is_some());
-    if agents.is_empty() {
-        return "Spool found no claude, codex, agy or grok on your PATH.\n\
-                Install one and run spool again, or use a local model:\n  \
-                spool init factory --model qwen3:4b"
-            .into();
-    }
-    start_with(&agents)
+/// Which of these are installed on this computer.
+fn here(programs: &mut dyn Iterator<Item = (&'static str, &'static str)>) -> String {
+    let found = programs.filter(|(_, program)| crate::transport::program(program).is_some());
+    found.map(|(id, _)| id).collect::<Vec<_>>().join(",")
 }
 
-fn start_with(agents: &[&str]) -> String {
+/// The agents of this computer whose plans Spool can read, with what reads them.
+pub(crate) fn planned() -> Option<String> {
+    let mut agents = ["claude", "codex", "agy", "grok"].map(|name| (name, name));
+    let found = here(&mut agents.iter_mut().map(|agent| *agent));
+    (!found.is_empty()).then(|| tracked(&found.split(',').collect::<Vec<_>>()))
+}
+
+/// The command that makes a factory with what is installed on this computer.
+pub(crate) fn command() -> Option<String> {
+    if let Some(agents) = planned() {
+        return Some(format!("spool init factory --all-in {agents}"));
+    }
+    let agents = here(&mut crate::agents::programs().filter(|(id, _)| {
+        let agent = crate::agents::get(id);
+        agent.is_some_and(|agent| agent.kind.is_some() && !agent.persistent())
+    }));
+    (!agents.is_empty()).then(|| format!("spool init factory --connect {agents} --project PATH"))
+}
+
+/// How to make a factory with what is installed on this computer.
+pub fn make() -> String {
+    match command() {
+        Some(run) if run.ends_with("PATH") => format!(
+            "Make a factory with the agents you have, and name the folder of your project:\n  {run}"
+        ),
+        Some(run) => format!("Make a factory with the agents you have:\n  {run}"),
+        None if crate::transport::program("devin").is_some() => {
+            "Spool found Devin. How to make a factory with it:\n  spool docs providers#devin".into()
+        }
+        None => "Spool found no claude, codex, agy or grok on your PATH, and none of the others \
+                 that it knows.\n\
+                 Install one and run spool again, or use a local model:\n  \
+                 spool init factory --model qwen3:4b"
+            .into(),
+    }
+}
+
+fn tracked(agents: &[&str]) -> String {
     let connect = agents.join(",");
     // These two say themselves what is left. Without it, an agent gets no work until
     // Chrome shows a page. Grok shows it in a terminal, which Windows has no way to read.
@@ -341,10 +389,7 @@ fn start_with(agents: &[&str]) -> String {
         name => name.to_owned(),
     };
     let track = agents.iter().map(own).collect::<Vec<_>>().join(",");
-    format!(
-        "Make a factory with the agents you have:\n  \
-         spool init factory --all-in --track {track} --connect {connect}"
-    )
+    format!("--track {track} --connect {connect}")
 }
 
 /// What `spool` alone says: what it is, and what to do next in this folder.
@@ -411,6 +456,7 @@ spool docs queue
 spool docs --find "use two accounts"
 spool access
 spool access --refresh --fleet
+spool access --sign-in codex
 spool doctor --all-in
 spool doctor --all-in --live
 spool queue add mission.json --id first
@@ -542,6 +588,7 @@ spool pool --off codex
 spool pool --on codex
 spool pool --use 80%
 spool pool --use claude=leftover
+spool pool --connect codex --track codex
 spool pool --connect opencode --project /absolute/path/to/repository
 spool providers
 spool providers --refresh --fleet
@@ -696,7 +743,7 @@ mod tests {
 
     #[test]
     fn the_first_command_connects_what_can_work_at_once() {
-        let says = start_with(&["claude", "agy", "grok"]);
+        let says = tracked(&["claude", "agy", "grok"]);
         // On Windows nobody can read what Grok shows in a terminal.
         let grok = if cfg!(unix) { "grok-cli" } else { "grok" };
         let track = format!("--track claude-cli,agy,{grok} --connect claude,agy,grok");

@@ -11,13 +11,16 @@ use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
 };
 
 /// Who is quiet for this long is gone, and the other computer may take over.
 pub(crate) const OFFLINE: u64 = 25;
+
+/// The error for a computer whose place another one has.
+pub(crate) const TAKEN: &str = "another computer has this role";
 
 /// Tests cannot wait that long, so there every clock of the lease is quicker by this.
 pub(crate) fn pace() -> u32 {
@@ -94,6 +97,19 @@ struct Book {
     works: bool,
     #[serde(default = "yes")]
     other_works: bool,
+    /// The one in each role.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    computers: BTreeMap<String, Seen>,
+    /// The computer on which two of them share this one, to tell it from a copy.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    place: String,
+}
+
+/// Which computer it is, and when it last spoke.
+#[derive(Deserialize, Serialize)]
+struct Seen {
+    id: String,
+    at: u64,
 }
 
 fn yes() -> bool {
@@ -121,6 +137,8 @@ impl Book {
             other: 0,
             works: true,
             other_works: true,
+            computers: BTreeMap::new(),
+            place: String::new(),
         }
     }
     fn save(&self, state: &Path) -> Result<()> {
@@ -139,6 +157,7 @@ impl Book {
             "other": self.other,
             "works": self.works,
             "other_works": self.other_works,
+            "computers": self.computers,
         })
     }
 }
@@ -180,19 +199,56 @@ pub fn run(state: &Path, options: Options) -> Result<Value> {
     fs::create_dir_all(state)?;
     let _alone = wait(&state.join("lease.lock"))?;
     let mut book = Book::load(state)?;
+    book.set_back(at);
     if book.apply(options.action, at)? {
         book.save(state)?;
     }
     Ok(book.view())
 }
 
+/// The same rules as in `cloudflare/lease.mjs`. Each says whether something is new.
 impl Book {
-    /// The same rules as in `cloudflare/lease.mjs`. Says whether something is new.
+    /// Somebody can set the clock back. A word from later would keep another computer out until the
+    /// clock is there again, so it counts as one from now.
+    fn set_back(&mut self, at: u64) -> bool {
+        let seen = self.computers.values_mut().map(|seen| &mut seen.at);
+        let words = [&mut self.last_beat, &mut self.other];
+        let mut back = false;
+        for word in words.into_iter().chain(seen) {
+            back |= *word > at;
+            *word = at.min(*word);
+        }
+        back
+    }
+
+    /// Two computers in one role would do the same jobs. A question by hand does not say which one
+    /// it is from.
+    fn role(&mut self, asked: &Value, at: u64) -> Result<bool> {
+        let host = asked["host"].as_str().filter(|host| HOSTS.contains(host));
+        let (Some(host), Some(id)) = (host, asked["computer"].as_str()) else {
+            return Ok(false);
+        };
+        let id: String = id.chars().take(64).collect();
+        let last = self.computers.get(host).filter(|last| last.id != id);
+        let another = last.is_some();
+        ensure!(
+            last.is_none_or(|last| at.saturating_sub(last.at) >= OFFLINE),
+            TAKEN
+        );
+        if asked["op"] != "beat" && asked["op"] != "claim" {
+            return Ok(false);
+        }
+        self.computers.insert(host.to_owned(), Seen { id, at });
+        // It goes on from what the one before it left, and that one has to ask again.
+        if another && self.holder == host {
+            self.epoch += 1;
+            self.started.clear();
+            self.checkpoint = false;
+        }
+        Ok(true)
+    }
+
     fn apply(&mut self, action: Action, at: u64) -> Result<bool> {
-        // Somebody can set the clock back. A word from later would keep the other one out until
-        // the clock is there again, so it counts as one from now.
-        self.last_beat = self.last_beat.min(at);
-        self.other = self.other.min(at);
         match action {
             Action::Status | Action::Serve { .. } => return Ok(false),
             Action::Beat { host, works } => {

@@ -19,6 +19,7 @@ pub(crate) mod revise;
 mod work;
 mod workspace;
 pub use advance::Plan;
+pub(crate) use counts::LAST;
 pub use discover::Discovery;
 pub(crate) use receipt::{held_why, open_receipt, proof_stage};
 pub(crate) use work::app_allows;
@@ -48,6 +49,8 @@ use std::{
 pub(crate) static ENDED: AtomicU64 = AtomicU64::new(0);
 
 const PROOF_SETUP_MS: u64 = 30_000;
+/// Which jobs here were added on the other computer that shares this queue.
+pub(crate) const ELSEWHERE: &str = "elsewhere.json";
 
 #[derive(clap::Subcommand)]
 pub enum Command {
@@ -257,7 +260,7 @@ pub(crate) struct Entry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     grant_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    plan: Option<String>,
+    pub(crate) plan: Option<String>,
     pub(crate) run: String,
     priority: u8,
     /// When somebody put it first in line, after it had come. The last one wins.
@@ -529,6 +532,27 @@ impl Stamp {
     fn of(_: &fs::Metadata) -> Option<Self> {
         None
     }
+}
+
+/// The files that say how many jobs there are of each kind, as they look from outside.
+#[derive(PartialEq)]
+pub(crate) struct Marks(Vec<(PathBuf, Option<Stamp>)>);
+
+/// A new job, a new state of one and a new shift all change these, and a look at them reads
+/// no file. None right after a change, or if only a look at every job can tell.
+pub(crate) fn marks(state: &Path) -> Option<Marks> {
+    let q = Queue::new(state);
+    let mut open = q.active_ids(false).ok()?;
+    open.sort();
+    let mark = |path: PathBuf| match path.symlink_metadata() {
+        Ok(meta) => Some((path, Some(Stamp::of(&meta)?))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some((path, None)),
+        Err(_) => None,
+    };
+    let files = ["counts.json", "worker.json"].map(|name| q.dir.join(name));
+    let files = files.into_iter().chain([state.join(crate::store::LEDGER)]);
+    let all = files.chain(open.iter().map(|id| q.receipt(id))).map(mark);
+    all.collect::<Option<_>>().map(Marks)
 }
 
 impl<'a> Queue<'a> {
@@ -1665,6 +1689,11 @@ impl Queue<'_> {
         Ok(serde_json::to_value(e)?)
     }
 
+    /// Whether this job was added on the other computer that shares this queue.
+    fn came_from_elsewhere(&self, id: &str) -> bool {
+        read::<BTreeSet<String>>(&self.dir.join(ELSEWHERE)).is_ok_and(|all| all.contains(id))
+    }
+
     /// Put a job before all others that wait, or back where it was.
     fn put_first(&self, id: &str, back: bool) -> Result<Value> {
         let _lock = self.edit()?;
@@ -1786,6 +1815,17 @@ pub(crate) fn of_pool(job: &Value, pool: &Value) -> bool {
     job["pool_sha256"] == *pool || !finished(job) && pins.iter().all(|pin| job[*pin].is_null())
 }
 
+/// The command that shows what passed last, while somebody has only a few such jobs and may not
+/// know it yet. What the loop makes has its own way into the project.
+pub(crate) fn passed(jobs: &Value, counts: &Value) -> Option<String> {
+    let jobs = jobs.as_array().into_iter().flatten();
+    let own = jobs.filter(|job| job["status"] == "verified" && job["priority"] == 0);
+    let last = own.max_by_key(|job| job["updated_at"].as_u64())?;
+    let few = counts["verified"].as_u64().is_some_and(|n| n <= 3);
+    let id = last["id"].as_str().filter(|_| few)?;
+    Some(format!("spool queue patch {id}"))
+}
+
 /// Leaves every job that is not finished and the latest that are, each with what
 /// tells what to do about it.
 fn brief(report: &mut Value, omitted: usize) {
@@ -1805,6 +1845,11 @@ fn brief(report: &mut Value, omitted: usize) {
     }
     // A terminal cuts a long table, so what still needs somebody comes first.
     jobs.sort_by_key(finished);
+    if report["more"].is_null()
+        && let Some(patch) = passed(&json!(jobs), &report["counts"])
+    {
+        report["more"] = json!(patch);
+    }
     for job in &mut jobs {
         let mut row = show::pick(
             job,
@@ -1950,9 +1995,10 @@ pub(crate) fn activity(
     ledger: &Ledger,
     pool_hash: &str,
     since: Option<u64>,
+    last: bool,
 ) -> Result<(Value, Vec<Value>)> {
     let q = Queue::new(state);
-    let known = match q.known(ledger, since) {
+    let known = match q.known(ledger, since, last) {
         Some(known) => known,
         None => {
             let (entries, unreadable) = q.entries_at(Some(ledger))?;
@@ -1990,7 +2036,12 @@ pub(crate) fn activity(
             last_verified = sums.last_verified;
         }
     }
-    let listed = |e: &Entry| since.is_some_and(|at| !over(e) || e.updated_at >= at.max(from));
+    let ended = entries.iter().filter(|e| last && e.status.finished());
+    let ended: BTreeSet<_> = ended.map(counts::ended).collect();
+    let last: BTreeSet<_> = ended.iter().take(LAST).map(|(.., id)| id).collect();
+    let listed = |e: &Entry| {
+        last.contains(&e.id) || since.is_some_and(|at| !over(e) || e.updated_at >= at.max(from))
+    };
     let lately = now().saturating_sub(crate::inbox::WEEK);
     let asks = |e: &Entry| e.open() || e.asks_after_its_end() && e.updated_at > lately;
     let mut asking = vec![];

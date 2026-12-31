@@ -29,6 +29,7 @@ function memory() {
       : structuredClone(kept.get(keys)),
     put: async (key, value) => typeof key === 'string' ? set(key, value) : few(Object.keys(key)).forEach(name => set(name, key[name])),
     delete: async keys => [keys].flat().length && few([keys].flat()).forEach(key => kept.delete(key)),
+    deleteAll: async () => kept.clear(),
     kept,
   }
 }
