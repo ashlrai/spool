@@ -658,6 +658,17 @@ class IssueTests(unittest.TestCase):
         self.assertIn(str(error), message)
         self.assertIn("gh: connection stalled \ufffd", message)
 
+    def test_report_errors_cannot_run_github_actions_workflow_commands(self):
+        error = newcomer.subprocess.CalledProcessError(
+            1, ["gh", "api"], stderr="::error::bad\n##[add-mask]secret\n",
+        )
+        with tempfile.TemporaryDirectory() as room, patch.dict(os.environ, GITHUB_RUN_ID="7"), \
+                patch.object(newcomer.subprocess, "check_output", side_effect=error):
+            message = newcomer.main(["report", room])
+        self.assertIn("Cannot reach GitHub:", message)
+        self.assertNotIn("::", message)
+        self.assertNotIn("##[", message)
+
 
 @unittest.skipIf(os.name == "nt", "stands in for the tools of a Unix shell")
 class PersonTests(unittest.TestCase):
