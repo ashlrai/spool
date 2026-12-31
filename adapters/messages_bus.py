@@ -53,10 +53,15 @@ def seen(body):
     def joins(place, char):
         if char != JOINER and char not in LOOKS:
             return False
-        last, after = body[:place], body[place + 1:place + 2]
+        after = body[place + 1:place + 2]
+        while char == JOINER and place and body[place - 1] == "\ufe0f":
+            place -= 1
+        if not place:
+            return False
+        last = body[place - 1]
         if char in LOOKS:
-            return sign(last[-1:]) or last[-1:] in tuple("0123456789#*") and after == "\u20e3"
-        return sign(last.rstrip("\ufe0f")[-1:]) and sign(after)
+            return sign(last) or last in "0123456789#*" and after == "\u20e3"
+        return sign(last) and sign(after)
 
     return "".join(char for place, char in enumerate(body) if not joins(place, char))
 

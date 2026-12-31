@@ -73,6 +73,20 @@ class PacketTests(unittest.TestCase):
                 with self.assertRaisesRegex(bus.Hold, "invalid_packet"):
                     bus.packet(self.args, "preview")
 
+    def test_emoji_checks_do_not_copy_growing_prefixes(self):
+        class Counted(str):
+            copied = 0
+
+            def __getitem__(self, key):
+                value = super().__getitem__(key)
+                if isinstance(key, slice):
+                    self.copied += len(value)
+                return value
+
+        body = Counted("\U0001f3f3\ufe0f\u200d\U0001f308" * 256)
+        self.assertEqual(bus.seen(body), "\U0001f3f3\U0001f308" * 256)
+        self.assertLessEqual(body.copied, len(body))
+
     def test_a_heart_a_keycap_and_a_family_go_out(self):
         for text in ["Thanks \u2764\ufe0f", "1\ufe0f\u20e3 first the test", "\U0001f469\u200d\U0001f4bb is on it",
                      "\U0001f468\U0001f3fd\u200d\U0001f4bb \U0001f3f3\ufe0f\u200d\U0001f308 \u2139\ufe0f \u203c\ufe0f"]:
