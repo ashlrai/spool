@@ -429,7 +429,7 @@ def observe(argv):
                 if stat.S_ISREG(mode):
                     problem = "Standard input is a saved file, not a fresh quota response."
                 else:
-                    require(stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode) or stat.S_ISCHR(mode))
+                    require(stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode))
                     with ExitStack() as cleanup:
                         guard = os.dup(descriptor)
                         cleanup.callback(os.close, guard)

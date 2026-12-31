@@ -45,8 +45,9 @@ class GlmTests(unittest.TestCase):
         self.mock("glm_usage.time.time", return_value=NOW)
         self.stdin = self.mock("glm_usage.sys.stdin")
         self.stdin.isatty.return_value = False
-        stdin_fd = os.open(os.devnull, os.O_RDONLY)  # Not a file.
+        stdin_fd, write_fd = os.pipe()  # Not a file.
         self.addCleanup(os.close, stdin_fd)
+        os.close(write_fd)
         self.stdin.fileno.return_value = stdin_fd
         self.stdin.buffer.isatty = self.stdin.isatty
         self.stdin.buffer.fileno = self.stdin.fileno
@@ -1345,7 +1346,7 @@ class GlmTests(unittest.TestCase):
             def __init__(self, st_mode):
                 self.st_mode = st_mode
 
-        for mode in (glm_usage.stat.S_IFBLK, glm_usage.stat.S_IFDIR):
+        for mode in (glm_usage.stat.S_IFBLK, glm_usage.stat.S_IFDIR, glm_usage.stat.S_IFCHR):
             with patch.object(glm_usage.os, "fstat", return_value=Mode(mode)):
                 for args in ((), ("--summary",), MAPS):
                     with self.subTest(mode=mode, args=args):
