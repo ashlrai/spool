@@ -1867,3 +1867,20 @@ class Dashboard(unittest.TestCase):
             with self.subTest(hour=hour, minute=minute):
                 self.assertEqual(D["next_reset"]("Resets at 2:30 AM", zone, now), expected)
                 self.assertLessEqual(zone.offsets, limit)
+
+    def test_invalid_command_says_when_a_map_label_is_unusable(self):
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        for label in ("This  week", "This week\n", "a" * 129):
+            argv = [
+                "dashboard.py", "claude", "--browser", "safari",
+                "--timezone", "America/New_York", "--map", f"{label}=main",
+            ]
+            with self.subTest(label=label), \
+                    mock.patch.object(D["sys"], "argv", argv), \
+                    self.assertRaises(SystemExit) as raised:
+                run(path, run_name="__main__")
+            self.assertIn(
+                "--map LABEL must be 1-128 printable characters with single spaces",
+                raised.exception.code,
+            )

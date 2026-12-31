@@ -485,7 +485,12 @@ def destinations(source, mappings):
         parts = mapping.split("=")
         require(len(parts) > 1)
         key, dest = "=".join(parts[:-1]), parts[-1]
-        require_text(key, compact=True)
+        try:
+            require_text(key, compact=True)
+        except ValueError:
+            raise InvalidCommand(
+                "--map LABEL must be 1-128 printable characters with single spaces"
+            ) from None
         require(re.fullmatch("[a-zA-Z0-9_-]{1,96}", dest))
         if key in found:
             raise InvalidCommand(f"--map repeats LABEL {key!r}. Map each label only once")
