@@ -1348,6 +1348,13 @@ class ServerTests(unittest.TestCase):
         self.server.stdin.close()
         self.assertEqual((self.server.stdout.read(), self.server.wait(30)), (b"", 0))
 
+    def test_a_request_without_a_final_newline_says_how_to_end_it(self):
+        self.server.stdin.write(b'{"jsonrpc": "2.0", "id": 1, "method": "ping"}')
+        self.server.stdin.close()
+        said = self.hear()
+        self.assertEqual((said["id"], said["error"]["code"]), (None, -32700))
+        self.assertIn("End each JSON request with a newline", said["error"]["message"])
+
     def test_what_it_does_not_understand_is_an_error_and_not_its_end(self):
         for line in b"{", b"7", b"[]", b"\xff", b"[" * 100000:
             self.tell(line)

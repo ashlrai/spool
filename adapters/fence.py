@@ -457,7 +457,7 @@ def serve(folders, room):
                     break
                 if not said:
                     if rest:
-                        say(None, error={"code": -32700, "message": "Parse error"})
+                        say(None, error={"code": -32700, "message": "Input ended mid-line. End each JSON request with a newline."})
                     break
                 lines = said.split(b"\n")
                 tail = lines.pop()  # Only the last part can be unfinished.
