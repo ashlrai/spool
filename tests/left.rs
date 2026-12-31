@@ -159,9 +159,21 @@ impl Place {
             .unwrap()
     }
 
+    /// Whether the shift has written down the first word of its worker.
+    fn heard(&self) -> bool {
+        let steps = fs::read_dir(self.path("pool/.spool/runs/q-job/steps"));
+        let mut steps = steps.into_iter().flatten().flatten();
+        steps.any(|file| {
+            fs::read_to_string(file.path())
+                .is_ok_and(|text| text.contains("\"waiting\"") && text.ends_with('\n'))
+        })
+    }
+
+    /// Also until the shift has heard of it, because most tests kill it right after this, and
+    /// what the worker said decides what the next one does.
     fn wait_started(&self) {
         let start = Instant::now();
-        while !self.path("started").exists() {
+        while !self.path("started").exists() || !self.heard() {
             assert!(
                 start.elapsed() < Duration::from_secs(15),
                 "the call did not start"

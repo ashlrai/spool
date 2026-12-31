@@ -331,7 +331,10 @@ impl Side {
         self.back = there.then(|| self.back.unwrap_or_else(Instant::now));
         let long = Duration::from_secs(BACK) / pace();
         let stopped = !self.laptop() && book["other_works"] == false;
-        if stopped || self.back.is_some_and(|since| since.elapsed() >= long) {
+        // A laptop that starts again is there before it takes over. Whoever begins again here
+        // in between does its jobs a second time.
+        let gave = there && book["checkpoint"] == true;
+        if stopped || gave || self.back.is_some_and(|since| since.elapsed() >= long) {
             return self.give_back(&book, &epoch, stopped);
         }
         if epoch != self.kept.epoch {
@@ -537,7 +540,7 @@ mod tests {
     use super::*;
     use std::{
         io::{BufRead, BufReader, Read, Write},
-        net::TcpListener,
+        net::{Shutdown, TcpListener},
     };
 
     type Heard = Arc<Mutex<Vec<String>>>;
@@ -576,6 +579,9 @@ mod tests {
                 thread::sleep(Duration::from_secs(seconds));
                 let (answer, head) = (answer.to_string(), "HTTP/1.1 200 OK\r\nContent-Length:");
                 write!(stream, "{head} {}\r\n\r\n{answer}", answer.len()).unwrap();
+                // The asker closes first: Windows can reset a connection that is closed here.
+                let _ = stream.shutdown(Shutdown::Write);
+                let _ = stream.read_to_end(&mut Vec::new());
             }
         });
         (url, heard)

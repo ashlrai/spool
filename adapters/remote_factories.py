@@ -144,7 +144,8 @@ def ask(one):
         raise Missed({255: "unreachable", 127: "no_spool"}.get(out.returncode, "refused"))
     if len(out.stdout) > MAX_ANSWER:
         raise Missed("unreadable")
-    return read_counts(out.stdout)
+    # The shell there can greet at every login, before the answer.
+    return read_counts(re.sub(r"\A[^{].*?\n(?={)", "", out.stdout, flags=re.S))
 
 
 def load_readings(path):

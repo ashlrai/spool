@@ -641,6 +641,7 @@ spool improve idea parser "Read each file once"
 spool improve run improve.json --for-seconds 21600
 spool improve pause
 spool improve continue
+spool improve anew
 spool check
 spool check --write
 spool check --write --list

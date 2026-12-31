@@ -10,7 +10,7 @@ use crate::{
     spec::{Map, Pool, hash},
     store::now,
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{fmt::Write, fs, path::Path};
@@ -69,6 +69,64 @@ impl Cleaning {
     }
 }
 
+/// Why a job waits that needs room on a disk.
+pub(crate) const NO_ROOM: &str = "disk_full";
+
+/// With less than this free, a disk of this size is full.
+fn least(total: u64) -> u64 {
+    (total / 100).min(2 * GIB)
+}
+
+/// The bytes that a test says are left. No test can fill a disk.
+fn pretended() -> Option<u64> {
+    let test = std::env::var_os("SPOOL_TEST_DISK_LEFT");
+    let test = test.filter(|_| cfg!(debug_assertions))?;
+    fs::read_to_string(test).ok()?.trim().parse().ok()
+}
+
+/// What a write meets on a disk that a test says is full.
+#[cfg(debug_assertions)]
+pub(crate) fn pretend() -> std::io::Result<()> {
+    match pretended() {
+        Some(0) => Err(std::io::ErrorKind::StorageFull.into()),
+        _ => Ok(()),
+    }
+}
+
+/// How large the disk of this folder is, and how much of it is free.
+#[cfg(unix)]
+fn space(folder: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::ffi::OsStrExt;
+    let folder = std::ffi::CString::new(folder.as_os_str().as_bytes()).ok()?;
+    // SAFETY: the system reads a string that ends and fills a struct that lives here.
+    let mut disk: libc::statvfs = unsafe { std::mem::zeroed() };
+    let known = unsafe { libc::statvfs(folder.as_ptr(), &mut disk) } == 0;
+    // A Mac counts in smaller numbers.
+    #[allow(clippy::unnecessary_cast)]
+    let of = |blocks| blocks as u64 * disk.f_frsize as u64;
+    known.then(|| (of(disk.f_blocks), of(disk.f_bavail)))
+}
+
+#[cfg(not(unix))]
+fn space(_: &Path) -> Option<(u64, u64)> {
+    None
+}
+
+/// Whether the disk of this factory, or the one on which checks work, is as full as one that
+/// gets no new job. What fails then says nothing about whoever made it.
+pub(crate) fn full(state: &Path) -> bool {
+    if let Some(left) = pretended() {
+        return left < GIB;
+    }
+    // A trial leaves the jobs of others alone, also where a disk is only nearly full.
+    let most = if trial(state) { 16 << 20 } else { 2 * GIB };
+    let temp = std::env::temp_dir();
+    let spaces = [state, &temp].into_iter().filter_map(space);
+    spaces
+        .into_iter()
+        .any(|(total, free)| free < least(total).min(most))
+}
+
 /// One reading of a disk. A program can really have `available`: a Mac gives
 /// back what deleted files still take in its snapshots, but not in an instant.
 #[derive(Clone, Copy)]
@@ -85,7 +143,7 @@ impl Disk {
     }
 
     fn full(&self) -> bool {
-        self.pressure == Pressure::Critical || self.free < (self.total / 100).min(2 * GIB)
+        self.pressure == Pressure::Critical || self.free < least(self.total)
     }
 
     /// Room for new jobs again after it was full.
@@ -100,7 +158,7 @@ impl Disk {
         if self.available < enough {
             (self.available, enough)
         } else {
-            (self.free, (self.total / 100).min(2 * GIB))
+            (self.free, least(self.total))
         }
     }
 
@@ -316,8 +374,8 @@ pub(crate) fn belongs(cache: &Path, repository: &Path) -> Result<()> {
     if let Some(text) = repository.to_str()
         && fs::read(&file).ok().as_deref() != Some(text.as_bytes())
     {
-        fs::create_dir_all(cache)?;
-        fs::write(file, text)?;
+        let write = || fs::create_dir_all(cache).and_then(|()| fs::write(file, text));
+        write().with_context(|| format!("cannot write to {}", cache.display()))?;
     }
     Ok(())
 }

@@ -40,7 +40,7 @@ def replay(row, kept):
         output.write(kept["stdout"].encode())
         output.seek(0)
         if row["kind"] == "acp":
-            said, tokens = worker.acp_reply(io.BytesIO(), iter(output.readlines()), "", Path("/"), Path("/")), None
+            (said, _), tokens = worker.acp_reply(io.BytesIO(), iter(output.readlines()), "", Path("/"), Path("/")), None
         else:
             said, tokens = worker.stream_reply(row["kind"], output) or (None, None)
         steps = worker.Steps()

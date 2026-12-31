@@ -117,6 +117,7 @@ the app, or `--act` beside `--all-in`, Spool takes them right after the answer. 
 stands what it did and why, with **Undo** where that is possible, so not once an agent has
 begun the job. Otherwise each is a button, and `spool lead --id lead-1 --do 2` takes the
 second one. You read all words of a note, an idea or an answer before you press it.
+A step that Spool cannot read says so, and the others then wait for you too.
 
 Two things always wait for you, in [your inbox](inbox.md) too: an agent whose calls cost
 money, and what nobody can take back, such as cancelling a job that has begun. If that
