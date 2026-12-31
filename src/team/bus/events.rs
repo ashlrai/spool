@@ -167,6 +167,15 @@ impl Before {
                 )?;
             }
         }
+        // Whoever looked before must not go on as if it were still there.
+        for id in self
+            .devices
+            .keys()
+            .filter(|id| !bus.devices.contains_key(*id))
+        {
+            let agent = id.split(':').next();
+            emit("profile_changed", agent, None, None)?;
+        }
         // A live telemetry refresh on an already-observed computer updates
         // metrics without flooding the timeline with repeated observations.
         for (id, d) in &bus.devices {

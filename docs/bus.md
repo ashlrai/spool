@@ -143,8 +143,9 @@ spool bus share --owner qa --agent review
 ```
 
 `--host` takes `local` or a computer in your pool, `--hosted` a computer that a
-provider runs. `share` replaces the list of members that use it, and `--clear` empties
-it. A hosted computer can report how busy it is and which version of Spool it has. Run
+provider runs. With `--remove` in place of `--hosted` Spool forgets that one, and with
+`--host local --remove` that they work there. `share` replaces the list of members that use
+a hosted computer, and `--clear` empties it. A hosted computer can report how busy it is and which version of Spool it has. Run
 `adapters/compute.py` there and pass on what it prints within 45 seconds:
 
 ```sh

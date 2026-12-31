@@ -1050,6 +1050,25 @@ fn a_later_operating_system_report_keeps_the_hardware_sample() {
 }
 
 #[test]
+fn a_computer_that_was_recorded_by_mistake_can_be_removed() {
+    let s = Workspace::new();
+    s.ok("bus device --agent assistant,room --host local");
+    let head = s.ok("bus device --agent assistant --hosted linux")["head"].take();
+    let left = s.ok("bus device --agent assistant,room --host local --remove");
+    let rows = left["devices"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{left}");
+    assert_eq!(rows[0]["kind"], "hosted");
+    // Somebody who looked before that has to look again.
+    s.deny(&format!(
+        "bus device --expect-head {head} --agent assistant --remove"
+    ));
+    s.deny("bus device --agent room --remove");
+    s.deny("bus device --agent assistant --hosted linux --remove");
+    let left = s.ok("bus device --agent assistant --remove");
+    assert_eq!(left["devices"], json!([]));
+}
+
+#[test]
 fn reviewed_links_cannot_overwrite_new_device_or_team_activity() {
     let s = Workspace::new();
     let initial = s.ok("bus status");
