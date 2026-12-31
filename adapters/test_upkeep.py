@@ -416,6 +416,27 @@ class UpkeepTests(unittest.TestCase):
             u.mac_policy(install, self.root)
         check.assert_not_called()
 
+    @unittest.skipIf(os.name == "nt", "POSIX symlinks")
+    def test_dangling_cask_folder_blocks_native_updates_without_checking_its_target(self):
+        app = self.bundle(u.MAC_APPS / "Claude.app", "claude-desktop", "19.1.0")
+        app.parent.chmod(0o755)
+        app.chmod(0o755)
+        install = u.mac_app("claude-desktop")
+        folder = self.brew / "Caskroom" / install.package
+        folder.parent.mkdir(parents=True)
+        folder.symlink_to(self.root / "PRIVATE")
+        with (
+            patch.object(u, "command", return_value=b"Enrolled via DEP: No\nMDM enrollment: No"),
+            patch.object(Path, "is_dir", autospec=True, side_effect=Path.is_dir) as directory,
+            patch.object(Path, "exists", autospec=True, side_effect=Path.exists) as exists,
+        ):
+            with self.assertRaisesRegex(u.Refusal, "manager_version_mismatch"):
+                u.mac_app(install.tool)
+            with self.assertRaisesRegex(u.Refusal, "manager_version_mismatch"):
+                u.mac_policy(install, self.root)
+        directory.assert_not_called()
+        exists.assert_not_called()
+
     def test_claude_release_version_is_read_to_end(self):
         with patch.object(u.http.client, "HTTPSConnection") as http:
             response = http.return_value.getresponse.return_value

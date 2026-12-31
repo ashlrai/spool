@@ -364,7 +364,12 @@ def mac_app(tool):
     if token:
         for prefix in BREW_ROOTS:
             folder = prefix / "Caskroom" / token
-            if folder.is_dir():
+            try:
+                mode = folder.lstat().st_mode
+            except FileNotFoundError:
+                continue
+            require(not stat.S_ISLNK(mode), "manager_version_mismatch")
+            if stat.S_ISDIR(mode):
                 require(folder.resolve(strict=True) == folder, "manager_version_mismatch")
                 # Let cask_receipt reject links even when their targets are gone.
                 markers = (
@@ -1604,7 +1609,7 @@ def mac_policy(install, cwd, *, allow_disabled=False):
             "managed_installation",
         )
         require(
-            not any((p / "Caskroom" / install.package).exists() for p in BREW_ROOTS),
+            not any(os.path.lexists(p / "Caskroom" / install.package) for p in BREW_ROOTS),
             "manager_version_mismatch",
         )
     else:
