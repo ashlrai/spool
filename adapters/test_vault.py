@@ -412,6 +412,17 @@ class VaultTests(unittest.TestCase):
                 self.assertEqual(scrub.feed(chunk), prefix + b"[KEY]\n")
         self.assertEqual(used.call_count, 0)
 
+    def test_only_overlapping_matches_go_on_the_heap(self):
+        scrub = vault.Scrub([
+            {"name": "A", "secret": "ab"},
+            {"name": "B", "secret": "bcd"},
+        ])
+        apart = b"abbcd " * 10
+        clean = b"[A][B] " * 10
+        with patch.object(vault, "heapq", wraps=vault.heapq) as heap:
+            self.assertEqual(scrub.feed(apart + b"abcd " + apart, True), clean + b"a[B] " + clean)
+        self.assertEqual(heap.heappop.call_count, 2)
+
     def test_only_the_chosen_matches_are_sorted(self):
         scrub = vault.Scrub([
             {"name": "A", "secret": "ab"},
