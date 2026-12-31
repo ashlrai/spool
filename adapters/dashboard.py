@@ -83,11 +83,9 @@ def offset_key(value):
     if not parts:
         return value
     sign, hour, minute = parts.groups()
-    minutes = int(hour) * 60 + int(minute or "0")
-    if sign == "-":
-        minutes = -minutes
-    hour, minute = divmod(abs(minutes), 60)
-    key = f"GMT{'-' if minutes < 0 else '+'}{hour}"
+    hour, minute = int(hour), int(minute or "0")
+    negative = sign == "-" and (hour or minute) != 0
+    key = f"GMT{'-' if negative else '+'}{hour}"
     return key if minute == 0 else f"{key}:{minute:02d}"
 
 
