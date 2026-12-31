@@ -69,17 +69,19 @@ async function signIn(app, githubUser, jar = {}) {
 }
 
 /** Somebody who is signed in. Stripe calls land in calls as [headers, form fields]. */
-async function member({ app = world(), calls = [], githubUser = { id: 42, login: 'octocat', name: 'Octocat' } } = {}) {
+async function member({ app = world(), calls = [], customer = 'cus_1', githubUser = { id: 42, login: 'octocat', name: 'Octocat' } } = {}) {
   const jar = await signIn(app, githubUser)
   app.store.hitLimit = async () => 1 // That limit has a test of its own.
   app.options.fetcher = async (url, init) => {
     calls.push([init?.headers ?? {}, Object.fromEntries(new URLSearchParams(String(init?.body)))])
     return Response.json({ url: 'https://checkout.stripe.com/c/pay/cs_test' })
   }
+  const user = await app.store.userByGithub(String(githubUser.id))
+  if (customer) await app.store.keepCustomer(user.user_id, customer)
   const headers = { cookie: cookieHeader(jar), 'content-type': 'application/json' }
   const { csrf } = await (await app.account(req('/api/account', { headers }))).json()
   return {
-    app, calls, user: await app.store.userByGithub(String(githubUser.id)),
+    app, calls, user,
     buy: body => app.checkout(req('/api/billing/checkout', { method: 'POST', headers: { ...headers, 'x-csrf-token': csrf }, body })),
   }
 }

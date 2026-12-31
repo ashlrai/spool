@@ -65,7 +65,7 @@ impl Queue<'_> {
 
 impl Job {
     fn load(queue: &Queue, entry: Entry) -> Result<Self> {
-        if let Some(whole) = entry.piece_of() {
+        if let Some(whole) = split::whole_of(queue, &entry) {
             bail!(
                 "it is one piece of {whole}, and only the checks of {whole} say whether it is right. Land {whole}"
             );

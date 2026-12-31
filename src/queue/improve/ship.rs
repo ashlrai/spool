@@ -287,6 +287,10 @@ pub struct Delivery {
     url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     why: Option<String>,
+    /// The last step ended with an error, which `why` says. Otherwise that only tells what
+    /// it waits for.
+    #[serde(default, skip_serializing_if = "crate::spec::is_false")]
+    stuck: bool,
     /// What failed was started once more, because it may have been bad luck.
     #[serde(default, skip_serializing_if = "crate::spec::is_false")]
     again: bool,
@@ -2328,6 +2332,7 @@ fn tried(d: &mut Delivery, watch: &mut Watch) {
         Ok(Ok(false)) => d.commit.clear(),
         Ok(Err(error)) => {
             d.why = Some(line(&error.to_string(), 400));
+            d.stuck = true;
             watch.next = Some(Instant::now() + RETRY);
         }
         Err(_) => watch.next = Some(Instant::now() + RETRY),
@@ -2476,6 +2481,7 @@ pub fn step(
             }
             Ok(None)
         })();
+        d.stuck = failed.is_err();
         match failed {
             Ok(None) => {}
             // Whoever gets an area again later is asked then.
