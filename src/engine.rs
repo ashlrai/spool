@@ -1566,7 +1566,11 @@ impl Engine<'_> {
             Ok(Outcome::Rejected("proposal_rejected", why))
         };
         let Some(mut reply) = crate::transport::object::<Reply>(&out.stdout) else {
-            return unusable("The answer is not in the format of a reply.");
+            let mut why = "The answer is not in the format of a reply.".to_owned();
+            if let Some(host) = &r.host {
+                why += &format!(" {}", crate::transport::hidden(host));
+            }
+            return unusable(&why);
         };
         let found = Question::find(id, &reply.brief);
         let question = found.map(|(question, before)| (question, compact(before.into())));

@@ -463,6 +463,62 @@ fn ssh(p: &Project, script: &str) -> String {
     format!("{}:{}", p.root().display(), std::env::var("PATH").unwrap())
 }
 
+/// As the images of some companies do, and old settings of a tool.
+#[test]
+fn what_a_computer_prints_at_login_is_no_part_of_an_answer() {
+    let hidden = "Text that spool-mini prints at login";
+    for (host, before, after, fine) in [
+        (true, "", "", true),
+        (
+            true,
+            r"Welcome\n\n\033[1m*** Ask us first ***\033[0m\n",
+            "",
+            true,
+        ),
+        // Nobody can tell where the answer begins, and after it all is as strict as here.
+        (true, "Welcome ", "", false),
+        (true, r"Welcome\n", r"Bye\n", false),
+        (false, r"Welcome\n", "", false),
+    ] {
+        let mut p = Project::new();
+        let ready = json!({"version":1,"state":"available","evidence":"worker_ready"});
+        let reply = json!({"brief":"fixed","edits":{"code":"new"}});
+        let script = format!(
+            "#!/bin/sh\nprintf '{before}'\ncase \"$*\" in\n*--probe) echo '{ready}';;\n\
+             *) cat > /dev/null; echo '{reply}';;\nesac\nprintf '{after}'\n"
+        );
+        let path = ssh(&p, &script);
+        let here = p.root().join("ssh");
+        let r = &mut p.pool["resources"]["a"];
+        r["probe"] = json!(true);
+        r["command"] = json!([here]);
+        if host {
+            r["host"] = json!("spool-mini");
+            r["command"] = json!(["python3", "-I", "spool-home/worker.py", "local"]);
+        }
+        let ask = |args: &[&str], code| {
+            let out = p.command(args).env("PATH", &path).output().unwrap();
+            assert_eq!(out.status.code(), Some(code), "{before:?} {out:?}");
+            String::from_utf8([out.stdout, out.stderr].concat()).unwrap()
+        };
+        let live = ["plan", "m.json", "--allow", "ssh", "--live"];
+        let probed = ask(&live, if fine { 0 } else { 2 });
+        assert_eq!(probed.contains(hidden), host && !fine, "{probed}");
+        let ran = ask(
+            &["run", "m.json", "--allow", "ssh", "--id", "far"],
+            if fine { 0 } else { 1 },
+        );
+        assert_eq!(parse(ran.as_bytes())["status"] == "verified", fine, "{ran}");
+        let trace = ask(&["trace", "far"], 0);
+        assert_eq!(trace.contains(hidden), host && !fine, "{trace}");
+        assert_eq!(
+            trace.contains("not in the format of a reply"),
+            !fine,
+            "{trace}"
+        );
+    }
+}
+
 #[test]
 fn a_call_elsewhere_is_over_only_when_its_worker_said_so() {
     // 255 comes from ssh itself, 137 from a shell whose program was killed, and

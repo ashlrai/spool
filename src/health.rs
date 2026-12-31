@@ -257,6 +257,7 @@ impl Observation {
                 ". See whether `ssh {host} true` works without a question, and with \
                  `spool peer --host {host} --check` whether its worker is there."
             ),
+            (Some(host), "invalid_probe") => format!(". {}", transport::hidden(host)),
             _ => match self.missing.as_deref() {
                 Some(python) if python == transport::PYTHON => {
                     ". It starts with Python 3.9 or newer, which is not on PATH. Install that"
