@@ -1776,6 +1776,17 @@ class ChatTests(unittest.TestCase):
                 self.trouble("offline", lambda: list(box.read()))
             self.assertEqual(mail.left, 1, bad)
 
+    def test_invalid_mailbox_numbers_do_not_skip_waiting_mail(self):
+        for validity, nxt in ((0, 6), (8, 0), (-1, 6), (8, -1), (2 ** 32, 6), (8, 2 ** 32)):
+            box = chat.Email(dict(EMAIL, cursor="8:4"))
+            rows = {5: self.letter(box)}
+            bad = self.mailbox(validity, nxt, rows)
+            good = self.mailbox(8, 6, rows)
+            with patch.object(box, "inbox", side_effect=[bad, good]):
+                self.trouble("offline", lambda: list(box.read()))
+                self.assertEqual(box.position(), "8:4")
+                self.assertEqual([(m["text"], m["cursor"]) for m in box.read()], [("status", "8:5")])
+
     def test_a_rebuilt_mailbox_clears_old_fetch_misses(self):
         box = chat.Email(dict(EMAIL, cursor="8:4"))
         old = self.mailbox(8, 6, {5: None})
