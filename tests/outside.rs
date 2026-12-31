@@ -432,6 +432,7 @@ fn a_job_for_others_says_all_it_takes_and_the_loop_leaves_its_files_alone() {
         "No new dependencies",
         "Comment `Taking this.`",
         "Branch from `main`. If you cannot comment, push that branch first",
+        "If nothing here needs a change, make none. Say so in a comment, and close this issue if you can",
         "\nJob: improve-main-mean-1\n",
     ] {
         assert!(text.contains(part), "{part} is missing in {text}");
