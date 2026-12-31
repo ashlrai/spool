@@ -357,10 +357,10 @@ pub(crate) fn now_do(look: Look) -> Vec<(String, &'static str, u64)> {
         for taken in 0..places {
             let fits = |w: &Waiting| w.groups.as_ref().is_none_or(|g| g.contains(id));
             let job = waiting.iter().position(fits).map(|n| waiting.remove(n));
-            let why = match (job, held) {
+            let why = match (job, held, look.over) {
                 _ if look.paused => "paused",
                 // The rest of its places would have had nothing to do anyway.
-                (None, _) if empty || taken > 0 => {
+                (None, _, _) if empty || taken > 0 => {
                     // Like a job, an issue is missing at one place only.
                     if could && issues > 0 {
                         issues -= 1;
@@ -369,15 +369,15 @@ pub(crate) fn now_do(look: Look) -> Vec<(String, &'static str, u64)> {
                         NO_JOB
                     }
                 }
-                (None, _) => "no_fitting_job",
-                (_, Some(held)) => held,
+                (None, _, _) => "no_fitting_job",
+                (_, Some(held), _) => held,
                 _ if look.silent.contains(id) => "unreachable",
                 _ if look.full => "too_many_jobs",
-                _ if let Some(why) = look.over => why,
+                (_, _, Some(why)) => why,
                 // The job may go on waiting for another reason, but this place keeps itself.
                 _ if ledger.given.contains(id) => "gave_share",
                 _ if ledger.last.contains(id) => "kept",
-                (Some(job), _) => match job.on_purpose {
+                (Some(job), _, _) => match job.on_purpose {
                     // It is the model that stands back, and no other place.
                     Some(STANDS_BACK) if !pool.stands_in(id) => "other",
                     why => why.unwrap_or("other"),
