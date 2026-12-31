@@ -192,17 +192,16 @@ if __name__ == "__main__":
             print(output)
             sys.stdout.flush()
         except (AttributeError, OSError, ValueError) as exc:  # Standard output is closed or cannot be written.
-            if sys.stdout is not None and not getattr(sys.stdout, "closed", False):
+            try:
+                fd = sys.stdout.fileno()
+            except (AttributeError, OSError, ValueError):
+                pass
+            else:
+                devnull = os.open(os.devnull, os.O_WRONLY)
                 try:
-                    fd = sys.stdout.fileno()
-                except (AttributeError, OSError, ValueError):
-                    fd = None
-                if fd is not None:
-                    devnull = os.open(os.devnull, os.O_WRONLY)
-                    try:
-                        os.dup2(devnull, fd)
-                    finally:
-                        os.close(devnull)
+                    os.dup2(devnull, fd)
+                finally:
+                    os.close(devnull)
             if isinstance(exc, BrokenPipeError):
                 sys.exit("Claude offer output could not be written because the output reader closed. "
                          "Run the command again.")
