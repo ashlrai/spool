@@ -80,7 +80,7 @@ the fallback. Chrome on that machine needs a signed-in Duet tab and remote
 debugging.
 
 Spool leaves words alone that you began to write there. It says that a message went
-out only once the page let it go. If the page does not take it, Spool takes it back
+out only once the page or the app let it go. If they do not take it, Spool takes it back
 and says that it was not sent.
 
 With `"answers": true` Spool reads that page or window as well. An app or a window that you

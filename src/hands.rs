@@ -394,6 +394,8 @@ struct Hands {
     request: String,
     /// The request that came through a folder. Whoever waits for it has it locked.
     asker: Option<File>,
+    /// Whether the last call did something in the app, also if nobody could see what came of it.
+    done: bool,
     /// The app and the one chat of it that may be read and used. A person can open another one
     /// at any time.
     chat: Option<(String, String)>,
@@ -452,6 +454,7 @@ impl Hands {
             client: None,
             request: String::new(),
             asker: None,
+            done: false,
             chat: None,
         })
     }
@@ -593,6 +596,7 @@ impl Hands {
 
     /// All an agent can do passes through here.
     fn call(&mut self, verb: &Verb) -> Result<Answer> {
+        self.done = false;
         let answer = self.perform(verb).and_then(|(text, picture)| {
             if let Err(error) = self.running() {
                 self.picture = None;
@@ -862,6 +866,12 @@ impl Hands {
         }
     }
 
+    fn act(&mut self, at: usize, act: &Act) -> Result<()> {
+        self.desk()?.act(at, act)?;
+        self.done = true;
+        Ok(())
+    }
+
     fn press(
         &mut self,
         before: &View,
@@ -887,7 +897,7 @@ impl Hands {
                 None if part.selectable => Act::Select,
                 None => bail!("This control can't be pressed."),
             };
-            self.desk()?.act(part.at, &act)?;
+            self.act(part.at, &act)?;
         }
         let after = self.settle(Some(before), SLOW)?;
         Ok((
@@ -899,7 +909,7 @@ impl Hands {
     /// Select a row and look again. The menu of a list is about every row that
     /// is selected, so no other one may be.
     fn select(&mut self, before: &View, line: &Line) -> Result<View> {
-        self.desk()?.act(line.part.at, &Act::Select)?;
+        self.act(line.part.at, &Act::Select)?;
         let end = Instant::now() + QUIET;
         loop {
             let view = self.look(before.again, 200)?;
@@ -939,7 +949,7 @@ impl Hands {
             Some(at) if !part.popup() => (at, "ShowMenu"),
             _ => (part.at, "Press"),
         };
-        self.desk()?.act(at, &Act::Do(opens))?;
+        self.act(at, &Act::Do(opens))?;
         let end = Instant::now() + QUIET;
         // A page can have menus that are always there. Those are not it.
         let new = |menu: &&Part| !view.open.contains(&menu.key);
@@ -960,12 +970,12 @@ impl Hands {
         let named: Vec<_> = named.filter(|c| Some(c.name.as_str()) == item).collect();
         let free = self.free(look.front, app);
         if let ([choice], Ok(())) = (&named[..], &free) {
-            self.desk()?.act(choice.at, &Act::Do("Press"))?;
+            self.act(choice.at, &Act::Do("Press"))?;
             return Ok(Menu::Chosen);
         }
         let closes = menus.iter().filter(|m| m.can("Cancel"));
         for menu in closes.clone() {
-            self.desk()?.act(menu.at, &Act::Do("Cancel"))?;
+            self.act(menu.at, &Act::Do("Cancel"))?;
         }
         free?;
         ensure!(
@@ -998,7 +1008,7 @@ impl Hands {
             ensure!(part.takes_text(), "This control takes no text.");
             Act::Text(text)
         };
-        self.desk()?.act(part.at, &act)?;
+        self.act(part.at, &act)?;
         let after = self.settle(Some(before), SLOW)?;
         let mut answer = before.changes(&after);
         // Some apps say yes and then ignore or rewrite what they were given.

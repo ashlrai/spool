@@ -1,7 +1,7 @@
 //! Talk to a teammate that has no command line, through its own app window.
 //! The worker's app list still decides what may be used. A window that is not
 //! the only one stops the talk. The answer is kept as a job, once.
-use super::{Hands, LONGEST_WAIT, Line, Read, Verb, app_name};
+use super::{App, Hands, LONGEST_WAIT, Line, PRESS, Read, Verb, View, app_name};
 use crate::{
     spec::{Pool, identifier, read},
     store::{lock, now, save},
@@ -23,8 +23,14 @@ const LONG: usize = 4000;
 const TICK: Duration = Duration::from_millis(100);
 /// An answer that has not changed for so long is whole. Many write it bit by bit.
 const WHOLE: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 3000 });
+/// So long can an app take to show Send, and to let the words go once that was pressed.
+const READY: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 5000 });
+const GONE: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 15_000 });
+/// Words that a chat has in the name of its field, or of the button that sends.
+const WRITES: [&str; 6] = ["message", "ask", "chat", "prompt", "reply", "write"];
 const FILE: &str = "hands-talks.json";
 const LOCK: &str = "hands-talks.lock";
+const UNKNOWN: &str = "Nobody knows whether the message went out. It is not sent again.";
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -108,7 +114,7 @@ fn job_id(teammate: &str, app: &str, message: &str) -> String {
 }
 
 /// What is said there. What somebody writes in a field is not said yet.
-pub(super) fn texts(view: &super::View) -> Vec<String> {
+pub(super) fn texts(view: &View) -> Vec<String> {
     view.lines
         .iter()
         .filter(|l| matches!(l.part.role.as_str(), "StaticText" | "Heading"))
@@ -124,7 +130,7 @@ pub(super) fn texts(view: &super::View) -> Vec<String> {
 }
 
 /// What is new in the window. Words that stood there before can be an answer again.
-fn reply_of(before: &[String], after: &super::View, message: &str) -> String {
+fn reply_of(before: &[String], after: &View, message: &str) -> String {
     let mut old = before.to_vec();
     let mut lines = Vec::new();
     for text in texts(after) {
@@ -137,7 +143,8 @@ fn reply_of(before: &[String], after: &super::View, message: &str) -> String {
     lines.join("\n")
 }
 
-fn field(view: &super::View) -> Result<&Line> {
+/// The field for a message. One can be `off` while the message is on its way.
+fn field(view: &View, off: bool) -> Result<&Line> {
     let fields: Vec<_> = view
         .lines
         .iter()
@@ -145,7 +152,7 @@ fn field(view: &super::View) -> Result<&Line> {
             l.part.takes_text()
                 && !l.part.secret()
                 && l.part.kind != "SearchField"
-                && !l.part.disabled
+                && (off || !l.part.disabled)
                 && !l.part.foreign
         })
         .collect();
@@ -192,7 +199,7 @@ fn words(text: &str) -> String {
 }
 
 /// How many buttons stop something. A chat has one more while the answer is written.
-fn stops(view: &super::View) -> usize {
+fn stops(view: &View) -> usize {
     let stop = |l: &&Line| {
         let name = l.part.name.to_lowercase();
         l.part.role == "Button"
@@ -202,25 +209,99 @@ fn stops(view: &super::View) -> usize {
     view.lines.iter().filter(stop).count()
 }
 
-fn send_button(view: &super::View) -> Result<Option<String>> {
-    let sends: Vec<_> = view
-        .lines
-        .iter()
-        .filter(|l| {
-            l.part.role == "Button"
-                && l.part.name.eq_ignore_ascii_case("Send")
-                && !l.part.disabled
-                && !l.part.foreign
-        })
-        .collect();
-    match sends.as_slice() {
-        [] => Ok(None),
-        [one] => Ok(Some(target(one))),
-        _ => bail!("This app has more than one Send button. The talk stopped."),
+/// Whether one of the words of a chat stands in this name.
+fn writes(name: &str) -> bool {
+    let name = name.to_lowercase();
+    let mut words = name.split(|c: char| !c.is_alphanumeric());
+    words.any(|word| WRITES.contains(&word))
+}
+
+/// The buttons that send a message, such as "Send" or "Send message". What else can be sent
+/// there, as a gift, is not meant.
+fn send_buttons(view: &View) -> Vec<&Line> {
+    let sends = |only: bool| -> Vec<&Line> {
+        let send = |l: &&Line| {
+            let (first, rest) = l.part.name.split_at_checked(4).unwrap_or_default();
+            // The keys that do the same can stand behind it.
+            let rest = rest.split('(').next().unwrap_or_default();
+            let whole = !rest.starts_with(char::is_alphanumeric);
+            let bare = !rest.contains(char::is_alphanumeric);
+            let named = first.eq_ignore_ascii_case("Send") && whole;
+            let fits = named && (bare || !only && writes(rest));
+            l.part.role == "Button" && !l.part.foreign && fits
+        };
+        view.lines.iter().filter(send).collect()
+    };
+    match sends(true) {
+        none if none.is_empty() => sends(false),
+        sends => sends,
     }
 }
 
-pub(super) fn one_window(view: &super::View) -> Result<()> {
+/// What sends the words that stand in the field, and the window at that moment. An app can show
+/// its button only once it has seen them.
+fn sender(hands: &mut Hands) -> Result<(String, View)> {
+    let end = Instant::now() + READY;
+    loop {
+        let view = look(hands)?;
+        one_window(&view)?;
+        let sends = send_buttons(&view);
+        let on: Vec<_> = sends.iter().filter(|l| !l.part.disabled).collect();
+        match on.as_slice() {
+            [one] => return Ok((target(one), view)),
+            [] if Instant::now() < end => sleep(TICK),
+            [] => {
+                // To press a field is like Return, but not on a web page.
+                let line = field(&view, false)?;
+                let enters = PRESS.iter().any(|a| line.part.can(a)) && !view.in_page(line);
+                ensure!(
+                    sends.is_empty() && enters,
+                    "This app shows no Send button that can be pressed, so nothing was sent. \
+                     See there whether a limit is reached."
+                );
+                return Ok((target(line), view));
+            }
+            _ => bail!("This app has more than one Send button. The talk stopped."),
+        }
+    }
+}
+
+/// Empty the field if nothing but this message is in it, which Spool has just written.
+fn take_back(hands: &mut Hands, app: &App, message: &str) -> Result<bool> {
+    let view = look(hands)?;
+    let line = field(&view, false)?;
+    if draft(line) != words(message) {
+        return Ok(false);
+    }
+    hands.free(view.front, app)?;
+    hands.note("type", &app.name, &[("control", line.part.label(80))])?;
+    hands.fill(&view, line, "")?;
+    Ok(draft(field(&look(hands)?, false)?).is_empty())
+}
+
+/// Whether the message is out. If Send was pressed, that is once its field is empty again.
+/// Nothing means that nobody knows.
+fn went(hands: &mut Hands, app: &App, message: &str) -> Option<bool> {
+    let pressed = hands.done;
+    let end = Instant::now() + if pressed { GONE } else { Duration::ZERO };
+    let held = loop {
+        let held = look(hands).and_then(|view| Ok(draft(field(&view, true)?)));
+        if held.as_deref().is_ok_and(str::is_empty) || Instant::now() >= end {
+            break held.ok()?;
+        }
+        sleep(TICK);
+    };
+    match held {
+        held if held.is_empty() => pressed.then_some(true),
+        held if held == words(message) => {
+            let back = take_back(hands, app, message).unwrap_or(false);
+            (back || !pressed).then_some(false)
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn one_window(view: &View) -> Result<()> {
     match view.windows() {
         1 => Ok(()),
         0 => bail!("This app has no window to talk in."),
@@ -228,12 +309,12 @@ pub(super) fn one_window(view: &super::View) -> Result<()> {
     }
 }
 
-fn look(hands: &mut Hands) -> Result<super::View> {
+fn look(hands: &mut Hands) -> Result<View> {
     hands.look(Read::Full, 200)
 }
 
 /// Attach, or start the app out of sight, until it has a window to talk in.
-fn ready(hands: &mut Hands, app: &str) -> Result<super::View> {
+fn ready(hands: &mut Hands, app: &str) -> Result<View> {
     let listed = hands.app(app)?;
     if !hands.desk()?.attach(&listed.path, listed.built)? {
         hands.call(&Verb::Open {
@@ -320,11 +401,8 @@ pub(super) fn talk(
     });
 
     if job.sent != Some(true) {
-        ensure!(
-            job.sent.is_some(),
-            "Nobody knows whether the message went out. It is not sent again."
-        );
-        let field_now = field(&view)?;
+        ensure!(job.sent.is_some(), UNKNOWN);
+        let field_now = field(&view, false)?;
         let left = draft(field_now);
         // What Spool wrote there and could not send is nobody's.
         let own = |job: &Job| job.sent != Some(true) && words(&job.goal) == left;
@@ -337,34 +415,56 @@ pub(super) fn talk(
         let field_now = target(field_now);
         all.insert(id.clone(), job.clone());
         save(&state.join(FILE), &all)?;
-        hands.call(&Verb::Type {
+        let typed = hands.call(&Verb::Type {
             app: app.into(),
             target: field_now,
             text: message.into(),
-        })?;
-        let typed = look(hands)?;
-        one_window(&typed)?;
+        });
+        let written = hands.done;
         // Whatever can still refuse comes before that, or it could never be sent again.
-        let target = match send_button(&typed)? {
-            Some(send) => send,
-            None => target(field(&typed)?),
+        let ready = typed.and_then(|_| {
+            let (send, view) = sender(hands)?;
+            hands.free(view.front, &listed)?;
+            Ok((send, view))
+        });
+        let (target, typed) = match ready {
+            Ok(ready) => ready,
+            Err(why) => {
+                if written {
+                    let _ = take_back(hands, &listed, message);
+                }
+                return Err(why);
+            }
         };
-        hands.free(typed.front, &listed)?;
         job.before = Some(texts(&typed));
         job.stops = Some(stops(&typed));
         job.sent = None;
         job.updated_at = now();
         all.insert(id.clone(), job.clone());
         save(&state.join(FILE), &all)?;
-        hands.call(&Verb::Press {
+        let pressed = hands.call(&Verb::Press {
             app: app.into(),
             target,
             item: None,
-        })?;
-        job.sent = Some(true);
+        });
+        let refused = pressed.err().filter(|_| !hands.done);
+        job.sent = went(hands, &listed, message);
+        if job.sent == Some(false) {
+            (job.before, job.stops) = (None, None);
+        }
         job.updated_at = now();
         all.insert(id.clone(), job.clone());
         save(&state.join(FILE), &all)?;
+        match (job.sent, refused) {
+            (Some(true), _) => (),
+            (Some(false), Some(why)) => return Err(why),
+            (Some(false), None) => bail!(
+                "{} did not take the message, so it was not sent. See there whether a limit is \
+                 reached.",
+                listed.name
+            ),
+            (None, _) => bail!(UNKNOWN),
+        }
     }
 
     let before = job.before.clone().unwrap_or_else(|| texts(&view));
@@ -437,6 +537,11 @@ mod tests {
         later: Vec<&'static str>,
         /// Whether it has a button that stops the answer.
         stop: bool,
+        /// It does nothing with a message, because a limit is reached.
+        deaf: bool,
+        /// It answers nothing for so long after Send.
+        busy: Duration,
+        until: Option<Instant>,
     }
 
     #[derive(Clone)]
@@ -481,6 +586,9 @@ mod tests {
         }
         fn look(&mut self, _: Read) -> Result<Look> {
             let app = &mut *self.0.lock().unwrap();
+            if app.until.is_some_and(|until| Instant::now() < until) {
+                bail!("The app does not answer right now.");
+            }
             if app.log.iter().any(|did| did == "Press Send") && !app.later.is_empty() {
                 let text = app.later.remove(0);
                 let mut last = app.windows[0].kids.iter_mut();
@@ -524,7 +632,9 @@ mod tests {
                         field.value = Some((*text).into());
                     }
                 }
-                Act::Do("Press") if used.name == "Send" || used.takes_text() => {
+                Act::Do(_) if app.deaf => (),
+                Act::Do(_) if used.name.starts_with("Send") || used.takes_text() => {
+                    app.until = Some(Instant::now() + app.busy);
                     let said = find(&mut app.windows, "Message")
                         .and_then(|f| f.value.clone())
                         .unwrap_or_default();
@@ -639,6 +749,9 @@ mod tests {
                 twice: false,
                 later: vec![],
                 stop: false,
+                deaf: false,
+                busy: Duration::ZERO,
+                until: None,
             })));
             let options = Options {
                 worker: Some("w".into()),
@@ -688,6 +801,20 @@ mod tests {
 
         fn log(&self) -> Vec<String> {
             self.app.0.lock().unwrap().log.clone()
+        }
+
+        fn change(&self, change: impl FnOnce(&mut Fake)) {
+            change(&mut self.app.0.lock().unwrap());
+        }
+
+        fn holds(&self) -> String {
+            let app = &mut *self.app.0.lock().unwrap();
+            let field = find(&mut app.windows, "Message").unwrap();
+            field.value.clone().unwrap()
+        }
+
+        fn went(&self, message: &str) -> Option<Option<bool>> {
+            went_out(&self.state, "duet", "Chat", message)
         }
     }
 
@@ -785,6 +912,76 @@ mod tests {
         assert!(!kept.contains("Call me"), "{kept}");
         let went = went_out(&room.state, "duet", "Chat", "Three.");
         assert_eq!(went, Some(Some(true)));
+    }
+
+    /// Send was pressed, and the words still stand in their field.
+    #[test]
+    fn what_the_app_did_not_take_was_not_sent() {
+        let mut room = Room::new(Room::chat());
+        room.change(|app| app.deaf = true);
+        let why = room.talk("Chat", "One.").unwrap_err().to_string();
+        assert!(why.contains("Chat did not take the message"), "{why}");
+        assert_eq!(room.went("One."), Some(Some(false)));
+        // Nothing of it is in the way of the person or of the next message.
+        assert_eq!(room.holds(), "");
+        assert_eq!(
+            room.log(),
+            ["Text Message: One.", "Press Send", "Text Message: "]
+        );
+        room.change(|app| app.deaf = false);
+        assert_eq!(room.talk("Chat", "Two.").unwrap()["reply"], "On it.");
+        assert_eq!(room.talk("Chat", "One.").unwrap()["reply"], "On it.");
+    }
+
+    /// It takes the message and answers nothing for longer than a press waits.
+    #[test]
+    fn an_app_that_is_busy_after_send_still_took_the_message() {
+        let mut room = Room::new(Room::chat());
+        room.change(|app| app.busy = super::super::SLOW + Duration::from_millis(1500));
+        assert_eq!(room.talk("Chat", "One.").unwrap()["reply"], "On it.");
+        assert_eq!(room.went("One."), Some(Some(true)));
+        assert_eq!(room.log(), ["Text Message: One.", "Press Send"]);
+    }
+
+    #[test]
+    fn only_a_button_that_sends_a_message_is_pressed() {
+        let send = |room: &Room, name: &str, disabled| {
+            let send = Part {
+                disabled,
+                ..part("Button", name, &["Press"])
+            };
+            room.change(|app| app.windows[0].kids[1] = send);
+        };
+        let mut room = Room::new(Room::chat());
+        for (name, does) in [
+            ("Send message", "Press Send message"),
+            ("Send (Enter)", "Press Send (Enter)"),
+            ("Send a gift", "Confirm Message"),
+        ] {
+            send(&room, name, false);
+            assert_eq!(room.talk("Chat", name).unwrap()["reply"], "On it.");
+            assert_eq!(room.log().last().unwrap(), does);
+        }
+
+        // Return is of no use on a page, in a field that only takes text, or while Send is off.
+        let mut page = Room::chat();
+        page[0].kids = vec![Part {
+            kids: std::mem::take(&mut page[0].kids),
+            ..part("WebArea", "Chat", &[])
+        }];
+        page[0].kids[0].kids.remove(1);
+        let mut mute = Room::chat();
+        mute[0].kids.remove(1);
+        mute[0].kids[0].does.clear();
+        let mut off = Room::chat();
+        off[0].kids[1].disabled = true;
+        for windows in [page, mute, off] {
+            let mut room = Room::new(windows);
+            let why = room.talk("Chat", "One.").unwrap_err().to_string();
+            assert!(why.contains("no Send button that can be pressed"), "{why}");
+            assert_eq!(room.went("One."), Some(Some(false)));
+            assert_eq!(room.log(), ["Text Message: One.", "Text Message: "]);
+        }
     }
 
     #[test]

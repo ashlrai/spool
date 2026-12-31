@@ -700,6 +700,15 @@ impl View {
         })
     }
 
+    /// Whether a web page shows this line.
+    pub fn in_page(&self, line: &Line) -> bool {
+        let at = self.lines.iter().position(|l| std::ptr::eq(l, line));
+        at.is_some_and(|at| {
+            let mut around = self.around(at);
+            around.any(|i| self.lines[i].part.role == "WebArea")
+        })
+    }
+
     /// The row with this reference, if no other in its list is selected. It has
     /// to be itself, unless the list selects nothing and the menu is its own.
     pub fn alone(&self, reference: &str) -> Option<&Part> {
