@@ -99,7 +99,7 @@ export function exampleFactory(){
       ...end===null?{calling:{workers:[worker],role:'writer',at:start,step:1}}:{uses:workers[worker].uses}}
     const seconds=(end??now)-start, billing=workers[worker].billing
     const call:ActivityCall={worker,role:'writer',step:1,start,end,elapsed_ms:end===null?null:seconds*1000,notes:0,
-      outcome:end===null?'working':stopped?'stopped':'replied',billing,tokens:seconds*112,...billing!=='local'&&{micro_usd:seconds*850}}
+      outcome:end===null?'working':stopped?'stopped':'replied',billing,tokens:seconds*112,...end!==null&&{uses:workers[worker].uses?.words},...billing!=='local'&&{micro_usd:seconds*850}}
     const run:ActivityRun={run:job.run,job:id,status,units:job.units,calls:[call],marks:end&&!stopped?[{at:end+3,kind:failed?'failed':'passed',step:1}]:[]}
     activity.runs.push(run)
     jobs.push(job)

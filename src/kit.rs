@@ -87,6 +87,16 @@ pub(crate) fn put(dir: &Path, scripts: &[(&str, &str)], mut notes: Notes) -> Res
     save(&path, &notes)
 }
 
+/// Bring these to a pool that a person wrote without them. What is there stays.
+pub(crate) fn bring(dir: &Path, names: &[&str]) -> Result<()> {
+    let mut new = SCRIPTS.to_vec();
+    new.retain(|(name, _)| names.contains(name) && dir.join(name).symlink_metadata().is_err());
+    if new.is_empty() {
+        return Ok(());
+    }
+    put(dir, &new, read(&dir.join(NOTES)).unwrap_or_default())
+}
+
 /// Write one that this folder went without until now.
 pub(crate) fn add(dir: &Path, name: &str) -> Result<()> {
     let script = SCRIPTS.into_iter().filter(|(id, _)| *id == name);
