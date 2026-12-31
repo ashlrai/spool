@@ -510,6 +510,8 @@ if __name__ == "__main__":
         names = ", ".join(COMMANDS)
         usage = (f"access.py takes names of programs ({names}), or none to check all. "
                  "It prints the sign-in status of each as JSON. "
+                 "For a second account, set CODEX_HOME, CLAUDE_CONFIG_DIR or GROK_HOME "
+                 "and pass codex+CODEX_HOME, claude+CLAUDE_CONFIG_DIR or grok+GROK_HOME. "
                  "A program can be signed out even when access.py exits 0. "
                  "Check that providers.<name>.state is signed_in.")
         if helping:

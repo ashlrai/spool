@@ -1734,6 +1734,8 @@ class Readiness(unittest.TestCase):
             self.assertIn(b"takes names of programs", proc.stdout)
             self.assertIn(b"signed out even when access.py exits 0", proc.stdout)
             self.assertIn(b"Check that providers.<name>.state is signed_in", proc.stdout)
+            self.assertIn(b"set CODEX_HOME, CLAUDE_CONFIG_DIR or GROK_HOME", proc.stdout)
+            self.assertIn(b"pass codex+CODEX_HOME, claude+CLAUDE_CONFIG_DIR or grok+GROK_HOME", proc.stdout)
             for name in access.COMMANDS:
                 self.assertIn(name.encode("ascii"), proc.stdout)
 
