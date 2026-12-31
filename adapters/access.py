@@ -301,8 +301,7 @@ def classify(tool, code, text):
     require(code in (0, 1) and text)
     signed_in = code == 0
     # A trailing period alone cannot identify an account or login method.
-    # run strips colors. Other terminal escapes can erase the line.
-    detail = r"(?![\s.]*$)[^\r\n\x00\x1b]{1,512}"
+    detail = r"(?![\s.]*$)[^\r\n\x00]{1,512}"
     if tool == "agy":
         # A keychain is locked for all that comes over SSH. A sign-in in there helps no agent.
         locked = r"W\d+ [^\r\n]+ Failed to load stored token from keyring, falling back to file: exit status 36"

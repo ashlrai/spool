@@ -780,6 +780,35 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.freed("--free", "all", "--leftovers"), {"leftovers"})
         self.assertEqual(list(self.temp.iterdir()), [small])
 
+    def test_a_checkout_in_the_temp_folder_stays(self):
+        # Its commits may be nowhere else, and neither is what was changed since.
+        fix, deeper = self.temp / "fix-login", self.temp / "agent/work"
+        for n in range(6):
+            self.file(fix / f"assets/{n}")
+            self.file(deeper / f"assets/{n}")
+        self.file(fix / ".git/objects/ab/cdef")
+        self.file(deeper / ".git", b"gitdir: /somewhere/else")
+        # What a killed cleaning of an older Spool had begun with is no work of anybody.
+        half = self.temp / (".spool-removing-" + "0" * 32)
+        self.file(half / ".git/objects/ab/cdef")
+        self.assertEqual(self.freed("--free", "all", "--leftovers"), {"leftovers"})
+        self.assertTrue(fix.exists() and deeper.exists())
+        self.assertFalse(half.exists())
+
+    @unittest.skipUnless(sys.platform == "linux", "other systems take no such names")
+    def test_a_name_that_is_no_text_hides_nothing_else(self):
+        for name in (b"Entw\xfcrfe", b"two\nlines"):
+            folder = os.fsencode(self.temp) + b"/" + name
+            os.mkdir(folder)
+            with open(folder + b"/file", "wb") as file:
+                file.write(BLOCK)
+        with patch.object(storage.Storage, "measure", side_effect=PermissionError):
+            report = self.sweep()
+        names = sorted(os.path.basename(path) for path in report["refused"])
+        self.assertEqual(names, ["Entw\ufffdrfe", "two\ufffdlines"])
+        # A reader in another language takes no half of a letter.
+        json.dumps(report, ensure_ascii=False).encode()
+
     def test_only_the_temp_folder_of_the_system_has_leftovers(self):
         kept = [self.file(folder / "film", BLOCK * 6) for folder in (self.home / "Movies", self.work)]
         for place in (self.home, self.root):

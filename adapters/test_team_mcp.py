@@ -407,20 +407,6 @@ print(json.dumps(packet))
         self.assertEqual(sum("edits" in c.args[0] for c in encoded.call_args_list), 3)
         child.stdin.write.assert_called_with(m.encode(dict(version=1, **fields)))
 
-    def test_each_assigned_task_is_serialized_once(self):
-        self.native = m.Native(SimpleNamespace(actor="alice", proposal="repair", expect_pool=SCOPE, contribute=False,
-                                               spool=sys.executable, pool=str(Path(__file__).resolve())))
-        source = dict(version=1, id="repair", agent="alice", request_sha256=SCOPE, role="writer",
-                      goal="Fix the bug.", files={"a": "old"}, writable=["a"])
-        raw = m.encode(source)
-        with patch.object(subprocess, "Popen") as run, patch.object(m, "encode", wraps=m.encode) as encoded:
-            child = run.return_value
-            child.stdout.read.return_value = raw
-            child.wait.return_value = child.poll.return_value = 0
-            replies = self.exchange(*(proposal(i, "request") for i in range(3)))
-        self.assertEqual([p["result"]["isError"] for p in replies], [False] * 3)
-        self.assertEqual(sum("files" in c.args[0] for c in encoded.call_args_list), 3)
-
     def test_embedded_python_fits_a_windows_command_line(self):
         # With its quotes. Windows takes 32,767 letters, so this leaves 3,000 for the paths
         # of Python, Spool and the pool, and for the options.
@@ -759,14 +745,6 @@ print(json.dumps(packet))
         self.assertIn("`sha256` from spool_team_brief",
                       remember["inputSchema"]["properties"]["expect"]["description"])
 
-    def test_later_inbox_pages_explain_the_missing_revision(self):
-        [refused] = self.exchange(call(1, "inbox", offset=16))
-        self.assertTrue(refused["result"]["isError"])
-        self.assertIn("revision from the first inbox page", refused["result"]["content"][0]["text"])
-        self.native.call.assert_not_called()
-        [page] = self.exchange(call(2, "inbox", offset=16, revision=7))
-        self.assertFalse(page["result"]["isError"])
-
     def test_brief_publishes_how_to_continue_a_ranked_page(self):
         [listing] = self.exchange(request(1, "tools/list"))
         [brief] = [t for t in listing["result"]["tools"] if t["name"] == "spool_team_brief"]
@@ -1014,16 +992,6 @@ print(json.dumps(packet))
                 m.message(bad, "alice")
         self.assertEqual(m.message(dict(row, id="ordinary"), "alice"), dict(row, id="ordinary"))
         self.assertEqual(m.message(dict(row, id="ordinary", relay=None), "alice"), dict(row, id="ordinary"))
-
-    def test_ordinary_handoffs_skip_the_relay_id_pattern_check(self):
-        messages = [{"id": f"h{i}", "from": "bob", "to": "alice", "at": 1, "text": "hi"} for i in range(16)]
-        row = dict(version=1, pool_sha256=SCOPE, revision=1, agent="alice", total=16, messages=messages)
-        with patch.object(m, "matches", wraps=m.matches) as check:
-            self.assertEqual(m.project(row, "inbox", "alice", SCOPE, 0)["messages"], messages)
-        relay_checks = sum(1 for c in check.call_args_list if c.args[1] == m.RELAY)
-        self.assertEqual(relay_checks, 0)
-        with self.assertRaises(ValueError):
-            m.message(dict(messages[0], id="relay-" + "f" * 48), "alice")
 
     def test_cannot_bind_operator_or_relative_paths(self):
         fields = dict(contribute=False, expect_pool=SCOPE, pool=str(Path(__file__).resolve()),

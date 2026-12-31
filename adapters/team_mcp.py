@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""Pool- and actor-bound stdio bridge to Spool's local team commands.
-
-No shell, client-controlled CLI options, external transport or dispatch.
-See docs/team.md before sharing project context with an agent.
-"""
+# Pool- and actor-bound stdio bridge to Spool's local team commands.
+#
+# No shell, client-controlled CLI options, external transport or dispatch.
+# See docs/team.md before sharing project context with an agent.
 
 import argparse
 import hashlib
@@ -15,6 +14,7 @@ import re
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unicodedata
@@ -44,7 +44,7 @@ FIELDS = {
                   "No control or bidi characters except tab, LF and CRLF."),
     "offset": dict(type="integer", minimum=0, maximum=512),
     "revision": dict(type="integer", minimum=1, maximum=2**63 - 1,
-                     description="When offset is above 0, pass the revision from the first inbox page."),
+                     description="Revision from the first inbox page. Required when offset is above 0."),
     "query": dict(type="string", maxLength=128, pattern=QUERY, description="Up to 12 public search terms."),
     "id": dict(type="string", pattern=KEY),
     "to": dict(type="string", pattern=KEY, description="Team ID of another member."),
@@ -146,7 +146,7 @@ def tools(contribute, proposal=None):
 
 
 def visible(text):
-    # Mirror the native text review. Tabs, LF and CRLF are ordinary.
+    # Mirror the native text review. Tabs, LF and CRLF are ordinary source whitespace.
     return isinstance(text, str) and not re.search(
         f"[{CONTROL}{TURNS}\u061c\u200e\u200f]|\r(?!\n)", text)
 
@@ -197,9 +197,8 @@ def arguments(name, fields, actor, proposal=None):
     if op in PUBLIC:
         require(len(fields) < 2)
         return [op, *("--find=" + value if key == "find" else value for key, value in fields.items())], b""
-    # Without its revision, a later inbox page could skip a handoff.
-    if op == "inbox" and fields.get("offset") and "revision" not in fields:
-        raise Told(FIELDS["revision"]["description"])
+    # Without its revision, a later inbox page could silently skip a handoff.
+    require(op != "inbox" or not fields.get("offset") or "revision" in fields)
     # A forged relay ID would make the recipient reject its whole inbox page.
     if op == "send" and re.match("reply-|inbound-|" + RELAY, fields["id"]):
         raise Told("That ID is reserved. Choose another one.")
@@ -240,8 +239,8 @@ def message(row, actor):
             and row.get("acknowledged_at") is None and number(row["at"], 1) and plain(row["text"], False))
     require(row.get("reply_to") is None or matches(row["reply_to"], KEY) and row["reply_to"] != row["id"])
     value = pick(row, ("id", "from", "to", "at", "text", "reply_to"))
-    # Relay bodies are external; keep the warning on partial responses.
-    reserved = row["id"].startswith("relay-") and matches(row["id"], RELAY)
+    # Relay bodies are external content; keep the warning on partial responses.
+    reserved = matches(row["id"], RELAY)
     if reserved or row.get("relay") is not None:
         relay = row.get("relay")
         require(reserved and row["from"] == "operator" and row.get("reply_to") is None
@@ -254,7 +253,7 @@ def message(row, actor):
 
 
 def project(result, op, actor, scope, offset):
-    # Project known fields; a binding mismatch fails the whole page.
+    # Project known fields only and fail the whole page on a binding mismatch.
     require(isinstance(result, dict) and number(result.get("version"), 1, 1) and result.get("pool_sha256") == scope)
     revision = result["revision"]
     require(number(revision, 1))
@@ -275,7 +274,7 @@ def project(result, op, actor, scope, offset):
         members = result["agents"]
         require(isinstance(members, list) and 1 <= len(members) <= 512)
         if not offset:
-            # Later pages do not repeat the roster.
+            # Later pages continue this one. Do not repeat the whole roster.
             page["agents"] = members = [profile(a) for a in members]
             ids = {a["id"] for a in members}
         else:
@@ -292,13 +291,12 @@ def project(result, op, actor, scope, offset):
     return page
 
 
-def proposal_view(row, actor, proposal, fields, size=0):
+def proposal_view(row, actor, proposal, fields):
     # Never forward a larger envelope, another task or a private path.
     common = {"version", "agent", "id", "request_sha256"}
     require(isinstance(row, dict) and number(row.get("version"), 1, 1)
             and row.get("agent") == actor and row.get("id") == proposal
-            and matches(row.get("request_sha256"), DIGEST)
-            and (0 < size <= PROPOSAL_LIMIT or len(encode(row)) <= PROPOSAL_LIMIT))
+            and matches(row.get("request_sha256"), DIGEST) and len(encode(row)) <= PROPOSAL_LIMIT)
     if fields:
         require(row.keys() == common | {"status", "submission_sha256", "replayed"}
                 and row["request_sha256"] == fields["request_sha256"]
@@ -323,13 +321,20 @@ def program(path):
             and (os.name != "nt" or path.suffix.lower() == ".exe"))
 
 
+def links(path):
+    return [part for part in (path, *path.parents) if part.is_symlink()]
+
+
 class Native:
     def __init__(self, args):
         require(matches(args.actor, KEY) and args.actor != "operator" and matches(args.expect_pool, DIGEST))
         require(Path(args.spool).is_absolute() and Path(args.pool).is_absolute())
-        self.spool = Path(args.spool).resolve(strict=True)
+        # Homebrew has a folder for each version, and a link to the newest stays where it is. So a
+        # link may lead to another file later, and what was none at the start may not become one.
+        self.spool = Path(args.spool)
+        self.links = links(self.spool)
         self.pool = Path(args.pool).resolve(strict=True)
-        require(self.pool.is_file() and program(self.spool))
+        require(self.pool.is_file() and program(self.spool.resolve(strict=True)))
         self.actor, self.scope, self.contribute = args.actor, args.expect_pool, args.contribute
         self.proposal = getattr(args, "proposal", None)
         require(self.proposal is None or (matches(self.proposal, KEY) and self.actor != "leader"))
@@ -339,14 +344,15 @@ class Native:
         require(name in self.allowed)
         command, body = checked or arguments(name, fields, self.actor, self.proposal)
         public = command[0] in PUBLIC
-        argv = [self.spool, "--pool", self.pool, *([] if public else ["team", "--expect-pool", self.scope]), *command]
-        require(program(self.spool) and self.spool.resolve(strict=True) == self.spool
-                and self.pool.resolve(strict=True) == self.pool
+        spool = self.spool.resolve(strict=True)
+        argv = [spool, "--pool", self.pool, *([] if public else ["team", "--expect-pool", self.scope]), *command]
+        require(program(spool) and links(self.spool) == self.links and self.pool.resolve(strict=True) == self.pool
                 and self.pool.is_file() and not cancelled.is_set())
         env = {"SYSTEMROOT": os.environ["SYSTEMROOT"]} if os.name == "nt" else {}
-        child = subprocess.Popen(argv, cwd=self.spool.parent, env=env, shell=False, stdin=subprocess.PIPE,
-                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        # A byte cap keeps a stalled CLI from blocking cancellation.
+        said = tempfile.TemporaryFile()
+        child = subprocess.Popen(argv, cwd=spool.parent, env=env, shell=False, stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=said)
+        # Drain with a byte cap so a stalled CLI cannot block cancellation.
         output = []
 
         def exchange():
@@ -377,16 +383,22 @@ class Native:
                     raise Told("There is no such page. Leave out `page` to list them all.")
                 if "version" in fields:
                     raise Told("There is no such version. Leave out `version` to read the changelog.")
+                said.seek(0)
+                # All else that it says can name a path of this computer.
+                told = decode(said.read(9999)).get("tell")
+                if told:
+                    raise Told(told)
             require(output[0])
             if public:
                 return output[0].decode("utf8")
             row = decode(output[0])
             if self.proposal is not None:
-                return proposal_view(row, self.actor, self.proposal, fields, len(output[0]))
+                return proposal_view(row, self.actor, self.proposal, fields)
             page = project(row, command[0], self.actor, self.scope, fields.get("offset", 0))
             require("revision" not in fields or page["revision"] == fields["revision"])
             return page
         finally:
+            said.close()
             if child.poll() is None:
                 child.kill()
                 child.wait(timeout=1)
@@ -586,9 +598,9 @@ def main():
     parser = Options(prog="team_mcp.py", allow_abbrev=False)
     for flag in ("spool", "pool", "actor", "expect-pool"):
         parser.add_argument("--" + flag, required=True)
-    parser.add_argument("--proposal", help="Only serve this assigned proposal, without ordinary team tools")
-    parser.add_argument("--contribute", action="store_true", help="Enable proposal submission or local team writes")
-    parser.add_argument("--structured", action="store_true", help="Also include structuredContent in tool replies")
+    parser.add_argument("--proposal", help="Serve only this proposal")
+    parser.add_argument("--contribute", action="store_true", help="Allow writes")
+    parser.add_argument("--structured", action="store_true", help="Add structuredContent")
     try:
         args = parser.parse_args()
         native = Native(args)

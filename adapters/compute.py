@@ -770,11 +770,20 @@ class Windows:
         return windows_identity(read)
 
 
+def crowded(folder):
+    # A disk that was made for a fixed number of files takes no other once they are used up,
+    # whatever room it has. Some kinds have no such number and say 0.
+    disk = os.statvfs(folder)
+    return disk.f_favail < min(disk.f_files // 100, 10_000)
+
+
 def disk_fields(machine):
     usage = machine.disk if machine.platform == "windows" else shutil.disk_usage
     folder = optional(home)
     disk = optional(usage, folder) if folder else None
     size, free = (disk.total, disk.free) if disk else (None, None)
+    if disk and machine.platform == "linux" and optional(crowded, folder):
+        free = 0
     room = optional(mac_available, folder) if disk and machine.platform == "macos" else None
     room = min(size, max(free, room or 0)) if disk else None
     storage = disk_signal(size, free, room)

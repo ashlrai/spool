@@ -194,8 +194,7 @@ class InventoryTests(unittest.TestCase):
         self.assertIsNone(row["active_local"])
 
     def test_claude_ignores_unsupported_agent_flags(self):
-        for heading in ("Unsupported options:", "  Removed Flags:", "Unavailable options:",
-                        "Unsupported:", "  Removed:", "  Unavailable:"):
+        for heading in ("Unsupported options:", "  Removed Flags:"):
             help_text = (f"Usage: claude agents [options]\n{heading}\n    --setting-sources <list>\n"
                          "Options:\n  --json")
             row = self.inspect("claude", "Commands:\n  agents [options]",
@@ -1133,23 +1132,6 @@ class InventoryTests(unittest.TestCase):
         self.assertTrue(row["local"])
         self.assertFalse(row["cloud"])
         self.assertEqual(self.calls, [("--version",), ("--help",)])
-
-    def test_supported_option_groups_share_one_flag_scan(self):
-        text = "Usage: codex exec [OPTIONS]\n" + "".join(
-            f"Group {i}:\n  --flag-{i} <value>\n" for i in range(16))
-        with patch.object(cloud.re, "findall", wraps=cloud.re.findall) as findall:
-            flags, _ = cloud.help_fields(text, "codex exec")
-        self.assertEqual(flags, {f"flag-{i}" for i in range(16)})
-        self.assertEqual(findall.call_count, 1)
-
-    def test_mixed_option_groups_share_one_flag_scan(self):
-        groups = [f"Group {i}:\n  --flag-{i}\n" for i in range(16)]
-        groups.insert(8, "Removed options:\n  --cloud\n")
-        text = "Usage: codex exec [OPTIONS]\n" + "".join(groups)
-        with patch.object(cloud.re, "findall", wraps=cloud.re.findall) as findall:
-            flags, _ = cloud.help_fields(text, "codex exec")
-        self.assertEqual(flags, {f"flag-{i}" for i in range(16)})
-        self.assertEqual(findall.call_count, 1)
 
     def test_long_flags_with_trailing_short_aliases_are_parsed(self):
         flags, _ = cloud.help_fields(

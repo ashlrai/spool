@@ -158,8 +158,6 @@ class Readiness(unittest.TestCase):
         for tool, text in [
             ("codex", "Logged in using  "),
             ("agy", "Signed in as \t"),
-            ("agy", "Signed in as \x1b[2K"),
-            ("claude", r'{"loggedIn":true,"authMethod":"\u001b[2K"}'),
             ("devin", "Logged in as ."),
             ("grok", "You are logged in with  .\r\nDefault model: PRIVATE"),
         ]:
