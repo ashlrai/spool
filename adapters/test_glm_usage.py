@@ -445,6 +445,14 @@ class GlmTests(unittest.TestCase):
                 self.invoke(bad, "--summary", reason="not valid JSON")
                 self.invoke(bad, "--fetch", reason="not valid JSON")
 
+    def test_non_object_json_response_explains_the_expected_shape(self):
+        reason = "quota response must be a JSON object. Use the full response from Z.ai."
+        for bad in ([SHORT], None, True, 200, PRIVATE):
+            with self.subTest(bad=bad):
+                self.invoke(bad, reason=reason)
+                self.invoke(bad, "--summary", reason=reason)
+                self.invoke(bad, "--fetch", *MAPS, reason=reason)
+
     def test_inconsistent_envelopes_and_ambiguous_windows(self):
         data = envelope(SHORT)
         for bad in (
