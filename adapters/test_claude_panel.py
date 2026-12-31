@@ -1396,6 +1396,7 @@ func confirms(_ extra: [AXUIElement], _ title: String = "") -> Bool {
     parentReads = [:]
     valueReads = [:]
     subroleReads = [:]
+    nameReads = 0
     let done = (try? redeem(view,deadline:deadline,remaining:0)) != nil
     precondition(pressed == (done ? [reset,confirm] : [reset]))
     precondition(parentReads.values.reduce(0,+) == 0)
@@ -1404,6 +1405,8 @@ func confirms(_ extra: [AXUIElement], _ title: String = "") -> Bool {
     return done
 }
 precondition(confirms([]) && confirms([node("AXImage")]))
+precondition(confirms([node("AXButton",["AXTitle":"Cancel"]),node("AXButton",["AXDescription":"Close"])]) && nameReads == 37)
+precondition(!confirms([node("AXButton",["AXTitle":"Other"])]))
 precondition(!confirms([node("AXStaticText",["AXValue":"Loading",kAXElementBusyAttribute:true])]))
 for kind in ["AXRadioGroup","AXPopUpButton","AXTable"] {
     precondition(!confirms([node(kind,[:],[node("AXRadioButton",["AXTitle":"Pay $5"])])]))

@@ -1032,6 +1032,10 @@ func redeem(_ view: View, deadline: Int, remaining: Int) throws {
             names[node] = value
             return value
         }
+        func hasName(_ node: AXUIElement, _ label: String) -> Bool {
+            let parts = nameParts(node)
+            return parts[2] == label || parts[1] == label
+        }
         let prose = proseNodes.flatMap { nameParts($0) }
             .joined(separator:" ").lowercased()
         try check(prose.contains("weekly") && prose.contains("reset") && prose.count < 1500)
@@ -1040,8 +1044,8 @@ func redeem(_ view: View, deadline: Int, remaining: Int) throws {
             .joined(separator:" ").lowercased()
         try check(!matches(labels,#"\p{Sc}"#) && !["buy","upgrade","charge","pay","purchase","billing","subscribe","add credits","enable","cost","fee","price","dollar","usd"].contains(where:{labels.contains($0)}))
         let controls=items.filter{role($0)=="AXButton"}
-        try check(controls.allSatisfy{named($0,"Reset for free") || named($0,"Cancel") || named($0,"Close")})
-        let confirm=try only(controls.filter{named($0,"Reset for free")})
+        try check(controls.allSatisfy{hasName($0,"Reset for free") || hasName($0,"Cancel") || hasName($0,"Close")})
+        let confirm=try only(controls.filter{hasName($0,"Reset for free")})
         try check(Int(Date().timeIntervalSince1970)<deadline && CFEqual(try parentArea(confirm),view.area))
         try press(confirm,view.area)
         return
