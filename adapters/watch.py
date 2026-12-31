@@ -489,25 +489,20 @@ def main():
         for index, mission in enumerate(missions, 1):
             name, code, reason = mission.poll(app, pins, index, seen)
             if code and mission.last_error != (name, code, reason):
-                event(
-                    name,
-                    mission=index,
-                    code=code,
-                    reason=reason,
-                    action=(
-                        "shrink the listed files to at most 2 MiB in total, then restart watch"
-                        if app.once
-                        else "shrink the listed files to at most 2 MiB in total; watch retries on the next tick"
-                    )
-                    if reason == "input_too_large"
-                    else (
-                        "make the listed files readable, then run watch again"
-                        if app.once
-                        else "make the listed files readable; watch retries on the next tick"
-                    )
-                    if reason == "input_unreadable"
-                    else "run watch again" if app.once else "watch retries on the next tick",
+                fix, retry = {
+                    "input_too_large": (
+                        "shrink the listed files to at most 2 MiB in total",
+                        ", then restart watch",
+                    ),
+                    "input_unreadable": (
+                        "make the listed files readable",
+                        ", then run watch again",
+                    ),
+                }.get(reason, ("", "run watch again"))
+                action = fix + (
+                    retry if app.once else ("; " if fix else "") + "watch retries on the next tick"
                 )
+                event(name, mission=index, code=code, reason=reason, action=action)
             mission.last_error = (name, code, reason)
             failure = failure or code
         if app.once:
