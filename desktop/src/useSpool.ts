@@ -48,13 +48,12 @@ function routeOf(of:Workspace):string[]|null{
     return Array.isArray(list)&&list.every(x=>typeof x==='string')?list:null
   }catch{return null}
 }
-/** What this person let the leader know of a session outside Spool. After a day it is old. */
+/** What this person let the leader know of a session outside Spool. */
 function carriedOf(of:Workspace):Carried|null{
-  try{
-    const said=JSON.parse(chosenIn('carried',of)??'null') as Carried|null
-    return said&&seconds()-said.at<86400?said:null
-  }catch{return null}
+  try{return JSON.parse(chosenIn('carried',of)??'null') as Carried|null}catch{return null}
 }
+/** After a day it is old, also where the window stays open. */
+const ofToday=(said:Carried|null)=>said&&seconds()-said.at<86400?said:null
 const emptyHistory: History = {turns:[],unreadable:0}
 
 // An offline snapshot can update the queue while a live probe is in progress.
@@ -101,7 +100,7 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
   const [outside,setOutside]=useState<Outside[]>([])
   const [cloudReports,setCloudReports]=useState<ReportedCloud[]>([])
   const cloudRead=useRef({turn:0,poll:0,pending:false,after:0})
-  const [carried,setCarried]=useState(()=>last&&carriedOf(last.session))
+  const [told,setCarried]=useState(()=>last&&carriedOf(last.session)),carried=ofToday(told)
   const [error,setError]=useState('')
   const [readError,setReadError]=useState('')
   const [readSlow,setReadSlow]=useState(false)
@@ -132,7 +131,9 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
   const report=useCallback((e:unknown)=>{setNotice('');setError(errorText(e))},[])
   const tell=useCallback((txt:string)=>{setError('');setNotice(txt)},[])
   const renewal=useRenewal(loading,!loading&&(!session||!!snapshot||!!readError),tell,report)
-  const navigate=useCallback((p:Page,text='')=>{setPage(p);setSheet(null);setQuery(text)},[])
+  const [earlier,setEarlier]=useState(false)
+  /** `all` also shows the jobs from before the pool changed, where that page can. */
+  const navigate=useCallback((p:Page,text='',all=false)=>{setPage(p);setSheet(null);setQuery(text);setEarlier(all)},[])
   const close=useCallback(()=>{setSheet(null)},[])
   const open=useCallback((value:Sheet)=>{setError('');setSheet(value)},[])
 
@@ -468,7 +469,8 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
       .flatMap(t=>[{role:'user',text:t.message},{role:'assistant',text:t.answer!,...(t.quoted?{quoted:true as const}:{})}]):[]
     while(new TextEncoder().encode(JSON.stringify(prior)).byteLength>42000)prior.splice(0,2)
     // The person has read this before, so it counts as their own words.
-    if(carried&&!focus)prior.unshift({role:'user',text:`I worked on this in ${carried.tool} until now. This is how things stand there:\n\n${carried.text}`})
+    const still=ofToday(carried)
+    if(still&&!focus)prior.unshift({role:'user',text:`I worked on this in ${still.tool} until now. This is how things stand there:\n\n${still.text}`})
     setError('');setPending({id,message,at:Date.now(),of,file:session?.file});setSending(true);asking.current=true
     try{
       const turn=await call<Turn>(resume?{op:'resumeLead',id}:{op:'lead',id,message,resources,pick:of?.pick,history:prior,...(focus?{focus}:{}),...(map?{map}:{})})
@@ -492,7 +494,7 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
   return {outside,cloudReports,lookOutside,carried,carry,session,loading,barred:barred?.of,forgetBarred:()=>setBarred(null),catalog,snapshot,history,page,panel,setPanel,theme,setTheme,textSize,setTextSize,notice,error,readError,readSlow,reportedFactsBound,now,
     sheet,open,close,refreshing,working,pendingOp,leaders,
     /** Only its own factory shows it, also after the pool file of that one changed. */
-    pending:pending?.file===session?.file?pending:null,sending,query,setQuery,navigate,
+    pending:pending?.file===session?.file?pending:null,sending,query,setQuery,earlier,navigate,
     /** When the last live check began. */
     checked:()=>lastLive.current,call,report,tell,pull,pullHistory,perform,signIn,signingIn,requireTrust,choose,openFactory,nameFactory,dismissFactory,allow,practice,create,settings,configureMaintenance,monitorUsage,preview,submit,control,turn,mayUse,leftovers,work,saveRouting,leadFirst,ask,leadStep,copy,...renewal}
 }

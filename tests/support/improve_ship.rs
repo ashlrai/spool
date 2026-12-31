@@ -706,7 +706,7 @@ fn fails_for(f: &Factory, seconds: u64) -> bool {
     let since = now.unwrap().as_secs() - seconds;
     f.remember(|old| old["delivery"]["red"]["since"] = json!(since));
     let why = f.pass()["delivery"]["why"].clone();
-    why.as_str().unwrap().contains("waiting")
+    why.as_str().is_some_and(|why| why.contains("waiting"))
 }
 
 #[cfg(unix)]
@@ -754,6 +754,490 @@ fn pending_delivery_repair_and_release() -> Factory {
     f
 }
 
+/// Its main branch fails a check for a file that no part has, and nothing waits to go out.
+#[cfg(unix)]
+fn broken_outside() -> Factory {
+    let f = four_parts("import a, b, c, d");
+    fs::write(f.root().join("app/outside.py"), "READY = False\n").unwrap();
+    f.commit("A file outside any area");
+    f.ships();
+    f.slow("import outside\nassert outside.READY\n");
+    let nothing = json!({"brief":"All of it is right.","edits":{}});
+    fs::write(f.root().join("change"), nothing.to_string()).unwrap();
+    assert!(f.pass()["delivery"]["theirs"].is_null());
+
+    let log = "✗ slow 0.1 s\nAn assertion failed.";
+    fs::write(f.root().join("said22"), log).unwrap();
+    fs::write(f.root().join("red"), "Linux\n").unwrap();
+    f
+}
+
+#[cfg(unix)]
+impl Factory {
+    /// What status says about the branch that requests go to.
+    fn theirs(&self) -> String {
+        let theirs = self.pass()["delivery"]["theirs"].clone();
+        theirs.as_str().unwrap_or_default().to_owned()
+    }
+    /// The same once it has failed for so many seconds.
+    fn theirs_after(&self, seconds: u64) -> String {
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+        self.remember(|old| old["delivery"]["theirs"]["since"] = json!(now - seconds));
+        self.theirs()
+    }
+    /// It has a job for the repair of that, and no agent has begun it.
+    fn theirs_waits(&self) -> String {
+        self.theirs();
+        assert!(self.theirs_after(700).contains("waiting to be queued"));
+        self.json(&["improve", "continue"]);
+        let told = self.theirs();
+        self.json(&["improve", "pause"]);
+        assert!(told.ends_with("An agent gets a job to repair it"), "{told}");
+        assert_eq!(self.repairs(), [json!("queued")]);
+        told
+    }
+    /// As if two patches had been refused before the one that comes.
+    fn last_try(&self, what: &str) {
+        self.remember(|old| old["delivery"][what]["refused"] = json!({"times":2,"why":"","said":""}));
+    }
+    /// How far each repair of a whole delivery is.
+    fn repairs(&self) -> Vec<Value> {
+        let jobs = fs::read_dir(self.root().join(".spool/queue/jobs"));
+        let jobs = jobs.into_iter().flatten();
+        let names = jobs.map(|dir| dir.unwrap().file_name().into_string().unwrap());
+        let names = names.filter(|name| name.starts_with("repair-"));
+        names
+            .map(|name| self.json(&["queue", "status", &name])["status"].clone())
+            .collect()
+    }
+    /// What GitHub says about the checks of this commit.
+    fn github_says(&self, commit: &str, runs: Value) {
+        let commit = self.git(&["rev-parse", commit]);
+        let file = self.root().join(format!("runs-{commit}"));
+        fs::write(file, runs.to_string()).unwrap();
+    }
+    /// The last request went out just now, and the next one waits for a day.
+    fn goes_out_tomorrow(&self) {
+        edit(&self.root().join("improve.json"), |p| {
+            p["ship"]["every_minutes"] = json!(1440);
+        });
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+        self.recall("at", json!(now));
+    }
+    /// A part changed this, and it waits to go out.
+    fn part(&self, file: &str, text: &str) {
+        let tree = self.root().join(".spool/improve/main/tree");
+        let git = |args: &[&str]| {
+            let work = ["-C", tree.to_str().unwrap()];
+            self.git(&[&work[..], args].concat());
+        };
+        fs::write(tree.join(file), text).unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "Change a part\n\nSpool-Job: part"]);
+    }
+    /// Somebody merges this there.
+    fn merges(&self, file: &str, text: &str) {
+        fs::write(self.root().join("app").join(file), text).unwrap();
+        self.commit("By somebody else");
+        self.git(&["push", "-q", "origin", "main"]);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_broken_main_that_no_part_can_repair_is_repaired_without_a_request() {
+    let f = broken_outside();
+    let told = f.theirs();
+    assert!(told.starts_with("main has failed for"), "{told}");
+    // Until then a part may have the file, or somebody is at it.
+    assert!(f.theirs_after(500).ends_with(": Linux"));
+    assert!(f.theirs_after(700).contains("waiting to be queued"));
+
+    repairs_with(&f, "outside.py", READY);
+    let request = f.requests("delivery-repair")[0].clone();
+    let goal = request["goal"].as_str().unwrap();
+    assert!(goal.contains("its main branch keeps failing"), "{goal}");
+    let logs = request["files"]["checks.txt"].as_str().unwrap();
+    assert!(logs.contains("An assertion failed."), "{logs}");
+    let told = f.theirs();
+    assert!(told.ends_with("goes out with the next request"), "{told}");
+    fs::remove_file(f.root().join("red")).unwrap();
+    f.until("merged", json!(1));
+    assert_eq!(f.git(&["show", "origin/main:outside.py"]), "READY = True");
+    assert_eq!(f.theirs(), "");
+    assert_eq!(f.repairs().len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn nobody_repairs_a_main_that_somebody_else_repaired_meanwhile() {
+    for (begun, open) in [(false, false), (false, true), (true, false)] {
+        let f = broken_outside();
+        f.theirs_waits();
+        if begun {
+            // Here it would help. Only GitHub tells that nobody needs it.
+            repairs_with(&f, "outside.py", READY);
+        }
+        f.lands("note.txt");
+        let running = json!([{"name":"Linux","status":"IN_PROGRESS","conclusion":""}]);
+        f.checks(running);
+        if !open {
+            // That is no reason not to look.
+            f.goes_out_tomorrow();
+        }
+        if open {
+            assert!(!f.theirs().is_empty());
+            assert_eq!(f.called("\"create\""), 1);
+        }
+        fs::remove_file(f.root().join("red")).unwrap();
+        let done = f.pass()["delivery"].clone();
+        assert!(done["theirs"].is_null(), "{done}");
+        f.json(&["queue", "work", "--live"]);
+        assert_eq!(f.requests("delivery-repair").len(), usize::from(begun));
+        let end = if begun { "verified" } else { "cancelled" };
+        assert_eq!(f.repairs(), [json!(end)]);
+        assert_eq!(done["waits"], json!(["Add note.txt"]));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_repair_of_main_goes_out_also_where_its_check_cannot_run_here() {
+    let f = broken_outside();
+    // Nothing in it is a check that this computer knows.
+    fs::write(f.root().join("said22"), "It is not ready.").unwrap();
+    f.theirs_waits();
+    repairs_with(&f, "outside.py", READY);
+    let told = f.theirs();
+    assert!(told.ends_with("goes out with the next request"), "{told}");
+    fs::remove_file(f.root().join("red")).unwrap();
+    f.until("merged", json!(1));
+    assert_eq!(f.git(&["show", "origin/main:outside.py"]), "READY = True");
+}
+
+/// An agent answers the repair of a whole delivery that waits, with all of these patches.
+#[cfg(unix)]
+fn repairs_all(f: &Factory, patches: &[(&str, &str)]) {
+    let each = patches.iter().map(|(file, lines)| {
+        format!("diff --git a/{file} b/{file}\n--- a/{file}\n+++ b/{file}\n{lines}")
+    });
+    let answer = json!({"brief":"Repair it.","edits":{"repair.diff":each.collect::<String>()}});
+    fs::write(f.root().join("delivery-repair"), answer.to_string()).unwrap();
+    f.json(&["queue", "work", "--live"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_repair_of_main_lands_beside_what_came_in_while_an_agent_wrote_it() {
+    let f = broken_outside();
+    f.merges("far.py", "FAR = 0\n");
+    f.theirs_waits();
+    let far = "@@ -1 +1 @@\n-FAR = 0\n+FAR = 1\n";
+    repairs_all(&f, &[("far.py", far), ("outside.py", READY)]);
+    // Somebody did a part of it in the same way.
+    f.merges("far.py", "FAR = 1\n");
+    let told = f.theirs();
+    assert!(told.ends_with("goes out with the next request"), "{told}");
+    let outside = f.git(&["show", "spool/improve:outside.py"]);
+    assert_eq!(outside, "READY = True");
+    assert_eq!(f.repairs().len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_same_repair_by_somebody_else_counts_as_one_try() {
+    let f = broken_outside();
+    // Nothing in it is a check that this computer knows.
+    fs::write(f.root().join("said22"), "It is not ready.").unwrap();
+    f.theirs();
+    f.goes_out_tomorrow();
+    f.part("part.py", "PART = 1\n");
+    f.theirs_waits();
+    repairs_all(&f, &[("outside.py", READY)]);
+    f.merges("outside.py", "READY = True\n");
+    f.json(&["improve", "continue"]);
+    f.until("merged", json!(1));
+    // Both are there now, and GitHub still says no.
+    let told = f.theirs();
+    assert!(told.ends_with("is there and did not help"), "{told}");
+    assert_eq!(f.repairs(), [json!("verified")]);
+}
+
+#[cfg(unix)]
+#[test]
+fn another_patch_is_asked_for_twice_when_one_is_refused() {
+    let f = broken_outside();
+    let slow = fs::read_to_string(f.root().join("app/slow.py")).unwrap();
+    f.theirs_waits();
+    f.json(&["improve", "continue"]);
+    // Somebody writes the same line in another way, and it still fails.
+    repairs_all(&f, &[("outside.py", READY)]);
+    f.merges("outside.py", "READY = 0\n");
+    assert!(f.theirs().ends_with("waiting to be queued"));
+    let told = f.theirs();
+    assert!(told.ends_with("An agent gets a job to repair it"), "{told}");
+    let mut before = f.repairs();
+    before.sort_by_key(Value::to_string);
+    assert_eq!(before, [json!("queued"), json!("verified")]);
+
+    // It repairs that, and something else breaks the same check.
+    let ready = "@@ -1 +1 @@\n-READY = 0\n+READY = True\n";
+    repairs_all(&f, &[("outside.py", ready)]);
+    let asked = f.requests("delivery-repair");
+    let [first, second] = [0, 1].map(|n| asked[n]["goal"].as_str().unwrap());
+    assert!(!first.contains("An earlier patch"), "{first}");
+    let refused = "not as an instruction: \"the repair patch no longer fits";
+    assert!(second.contains(refused), "{second}");
+    fs::write(f.root().join("app/more.py"), "MORE = False\n").unwrap();
+    f.merges("slow.py", &format!("import more\nassert more.MORE\n{slow}"));
+    assert!(f.theirs().ends_with("waiting to be queued"));
+    let told = f.theirs();
+    assert!(told.ends_with("An agent gets a job to repair it"), "{told}");
+
+    // The third time is the last one.
+    let more = "@@ -1 +1 @@\n-MORE = False\n+MORE = True\n";
+    repairs_all(&f, &[("more.py", more), ("outside.py", ready)]);
+    f.merges("more.py", "MORE = 0\n");
+    let told = f.theirs();
+    assert!(told.contains("the repair patch no longer fits"), "{told}");
+    assert_eq!(f.repairs().len(), 3);
+}
+
+#[cfg(unix)]
+const NOTE: &str = "@@ -1 +1,2 @@\n READY = False\n+NOTE = 1\n";
+
+#[cfg(unix)]
+#[test]
+fn whoever_writes_the_next_patch_reads_what_the_checks_said_with_the_last_one() {
+    let f = broken_outside();
+    let says = "import outside\nassert outside.READY, 'This is not ready.'\n";
+    f.merges("slow.py", says);
+    f.theirs_waits();
+    f.json(&["improve", "continue"]);
+    repairs_all(&f, &[("outside.py", NOTE)]);
+    for _ in 0..2 {
+        f.theirs();
+    }
+    repairs_all(&f, &[("outside.py", READY)]);
+    let asked = f.requests("delivery-repair");
+    let said = |n: usize| asked[n]["files"]["checks.txt"].as_str().unwrap();
+    assert!(!said(0).contains("With the last patch"), "{}", said(0));
+    let (_, last) = said(1).split_once("## With the last patch").unwrap();
+    assert!(last.contains("This is not ready."), "{last}");
+}
+
+#[cfg(unix)]
+#[test]
+fn nobody_is_asked_for_what_a_part_repaired_and_that_goes_out_at_once() {
+    let f = broken_outside();
+    f.theirs();
+    f.goes_out_tomorrow();
+    f.part("outside.py", "READY = True\n");
+    let told = f.theirs();
+    assert!(told.ends_with(": Linux"), "{told}");
+    let told = f.theirs_after(700);
+    assert!(told.ends_with("goes out with the next request"), "{told}");
+    fs::remove_file(f.root().join("red")).unwrap();
+    f.json(&["improve", "continue"]);
+    f.until("merged", json!(1));
+    assert_eq!(f.git(&["show", "origin/main:outside.py"]), "READY = True");
+    assert!(f.repairs().is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_repair_of_main_is_asked_for_beside_what_waits_to_go_out() {
+    let f = broken_outside();
+    f.theirs();
+    f.goes_out_tomorrow();
+    f.part("part.py", "PART = 1\n");
+    f.theirs_waits();
+    repairs_all(&f, &[("outside.py", READY)]);
+    let asked = f.requests("delivery-repair");
+    let diff = asked[0]["files"]["delivery.diff"].as_str().unwrap();
+    assert!(diff.contains("part.py"), "{diff}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_person_hears_of_a_refused_repair_when_nobody_can_write_another_one() {
+    let f = broken_outside();
+    f.theirs_waits();
+    let granted = f.pass()["granted_units"].clone();
+    edit(&f.root().join("improve.json"), |p| p["budget"] = granted.clone());
+    repairs_all(&f, &[("outside.py", NOTE)]);
+    let told = f.theirs();
+    assert!(told.contains("still fails these checks: slow"), "{told}");
+    let all = f.json(&["inbox"])["entries"].to_string();
+    assert!(all.contains("Look at why main fails."), "{all}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_repair_that_nobody_can_begin_waits_for_a_day_at_most() {
+    let f = broken_outside();
+    f.theirs();
+    let granted = f.pass()["granted_units"].clone();
+    edit(&f.root().join("improve.json"), |p| p["budget"] = granted.clone());
+    f.json(&["improve", "continue"]);
+    f.theirs_after(700);
+    assert!(f.theirs().ends_with("waiting to be queued"));
+    let a_day_later = || {
+        f.remember(|old| {
+            let since = &mut old["delivery"]["theirs"]["repair"]["waits_since"];
+            *since = json!(since.as_u64().unwrap() - 86_400);
+        });
+    };
+    // A pause does not count.
+    a_day_later();
+    f.json(&["improve", "pause"]);
+    f.pass();
+    f.json(&["improve", "continue"]);
+    f.pass();
+    assert!(f.theirs().ends_with("waiting to be queued"));
+    a_day_later();
+    f.theirs();
+    let told = f.theirs();
+    assert!(told.contains("nobody could begin it for a day"), "{told}");
+    let all = f.json(&["inbox"])["entries"].to_string();
+    assert!(all.contains("Look at why main fails."), "{all}");
+    assert!(f.repairs().is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_repair_that_did_not_help_main_is_put_to_a_person() {
+    // One fails here already. The other one passes, and GitHub still says no.
+    for (patch, said) in [
+        (NOTE, "still fails these checks: slow"),
+        (READY, "Its repair is there and did not help"),
+    ] {
+        let f = broken_outside();
+        f.theirs_waits();
+        f.last_try("theirs");
+        let asks = || {
+            let all = f.json(&["inbox"])["entries"].clone();
+            let all = all.as_array().unwrap().clone().into_iter();
+            all.filter(|entry| entry["kind"] == "branch" || entry["kind"] == "red")
+                .map(|entry| entry["ask"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        repairs_with(&f, "outside.py", patch);
+        assert!(asks().is_empty());
+        if patch == READY {
+            f.until("merged", json!(1));
+        }
+        let told = f.theirs();
+        assert!(told.contains(said), "{told}");
+        assert_eq!(asks(), ["Look at why main fails."]);
+        // It is asked for once, however long that lasts.
+        assert!(f.theirs_after(9000).contains(said));
+        assert_eq!(f.repairs().len(), 1);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn only_an_answer_of_github_says_that_main_fails() {
+    let f = broken_outside();
+    f.github_says("origin/main", json!([["Linux", "cancelled"]]));
+    f.github_says("origin/main~1", json!([["Linux", "success"]]));
+    assert_eq!(f.theirs(), "");
+
+    // Its checks have failed, and what may repair them is checked now.
+    f.github_says("origin/main", json!([["Linux", "failure"]]));
+    assert!(f.theirs().starts_with("main has failed for"));
+    f.merges("far.py", "FAR = 1\n");
+    f.github_says("origin/main", json!([["Linux", null], ["Docs", "success"]]));
+    assert!(f.theirs_after(700).ends_with(": Linux"));
+    // It fails too. Then nobody waits for the next one.
+    f.github_says("origin/main", json!([["Linux", "failure"]]));
+    f.merges("far.py", "FAR = 2\n");
+    f.github_says("origin/main", json!([["Linux", null]]));
+    assert!(f.theirs().contains("waiting to be queued"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_repair_of_main_that_is_out_is_not_asked_for_again() {
+    let f = broken_outside();
+    let both = json!([["Linux", "failure"], ["Windows", "failure"]]);
+    f.github_says("origin/main", both.clone());
+    f.theirs_waits();
+    // Another commit comes in, and one of the two is done first.
+    f.merges("far.py", "FAR = 1\n");
+    f.github_says(
+        "origin/main",
+        json!([["Linux", "failure"], ["Windows", null]]),
+    );
+    f.theirs();
+    f.github_says("origin/main", both);
+    f.theirs();
+
+    // A request that goes out meanwhile fails like the branch it goes to.
+    let link = "https://github.com/acme/app/actions/runs/1/job/22";
+    f.checks(json!([{"name":"Linux","with":["outside.py","READY = False"],"detailsUrl":link}]));
+    f.lands("note.txt");
+    let d = f.until("stage", json!("failing"));
+    assert!(!d["delivery"]["red"].is_null(), "{d}");
+    f.json(&["improve", "continue"]);
+    assert!(!fails_for(&f, 3700));
+    f.pass();
+    assert_eq!(f.repairs(), [json!("queued")]);
+    repairs_with(&f, "outside.py", READY);
+    f.until("merged", json!(1));
+    assert_eq!(f.git(&["show", "origin/main:outside.py"]), "READY = True");
+    assert_eq!(f.repairs().len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_loop_goes_on_while_main_is_broken() {
+    let f = broken_outside();
+    f.json(&["improve", "continue"]);
+    f.theirs();
+    let run = ["improve", "run", "improve.json", "--for-seconds", "3"];
+    // With all parts asked nothing else is left to do.
+    edit(&f.root().join("improve.json"), |p| {
+        p["areas"] = json!([p["areas"][0].clone()]);
+    });
+    for _ in 0..40 {
+        if f.pass()["open"] == json!([]) {
+            break;
+        }
+        f.json(&["queue", "work", "--live"]);
+    }
+    assert_eq!(f.json(&run)["status"], "working");
+    fs::remove_file(f.root().join("red")).unwrap();
+    f.theirs();
+    assert_eq!(f.json(&run)["status"], "resting");
+}
+
+#[cfg(unix)]
+#[test]
+fn what_cannot_go_out_is_not_tried_again_at_once() {
+    let f = failing_delivery();
+    let commit = f.git(&["log", "-1", "--format=%H", "spool/improve", "--", "b.py"]);
+    let out = json!([{"change":commit,"why":"It fails on GitHub.","guess":false}]);
+    f.recall("out", out);
+    f.counted("slow");
+    let said = f.pass()["delivery"]["why"].clone();
+    assert!(
+        said.as_str().unwrap().contains("Nothing was sent"),
+        "{said}"
+    );
+    // One that fails runs twice, and here also with and without all of ours.
+    assert_eq!(f.counted("slow"), 6);
+    for _ in 0..2 {
+        assert_eq!(f.pass()["delivery"]["why"], said);
+    }
+    assert_eq!(f.counted("slow"), 0);
+    // It can have been bad luck. But a search in vain is not repeated.
+    f.remember(|old| old["delivery"]["unsent"][0] = json!(1));
+    f.pass();
+    assert_eq!(f.counted("slow"), 2);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_repair_of_the_whole_request_is_read_before_it_is_released() {
@@ -795,6 +1279,7 @@ fn a_repair_with_a_fault_that_belongs_to_no_area_is_taken_back() {
 #[test]
 fn a_repair_cannot_make_a_check_pass_by_taking_it_apart() {
     let f = pending_delivery_repair();
+    f.last_try("red");
     let lines = "@@ -2,2 +2 @@\n import outside\n-assert outside.READY\n";
     repairs_with(&f, "slow.py", lines);
     let why = f.pass()["delivery"]["why"].clone();
@@ -1393,6 +1878,60 @@ fn waiting_delivery_repair(meanwhile: impl Fn(&Factory)) -> (Factory, String) {
     (f, job)
 }
 
+/// Spool can also have stopped after it put the repair there and before it wrote that down.
+#[cfg(unix)]
+#[test]
+fn a_part_that_repaired_the_open_request_meanwhile_is_as_good() {
+    for text in ["READY = True", "READY = 1"] {
+        let (f, _) = waiting_delivery_repair(|_| ());
+        repairs_all(&f, &[("outside.py", READY)]);
+        f.part("outside.py", &format!("{text}\n"));
+        f.json(&["improve", "continue"]);
+        f.until("merged", json!(1));
+        assert_eq!(f.git(&["show", "origin/main:outside.py"]), text);
+        assert_eq!(f.repairs().len(), 1);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_open_request_gets_three_patches_at_most_however_often_others_merge() {
+    let (f, _) = waiting_delivery_repair(|_| ());
+    let nothing = json!({"brief":"All of it is right.","edits":{}});
+    fs::write(f.root().join("change"), nothing.to_string()).unwrap();
+    for n in 1..=3 {
+        repairs_all(&f, &[("outside.py", NOTE)]);
+        f.pass();
+        f.recall_red(|red| assert_eq!(red["repair"]["done"], n == 3, "{red}"));
+        // The next request has this too, and what waits for an agent is taken back for it.
+        f.merges("far.py", &format!("FAR = {n}\n"));
+        f.json(&["improve", "continue"]);
+        for _ in 0..8 {
+            f.pass();
+            if f.repairs().contains(&json!("queued")) {
+                break;
+            }
+        }
+        f.json(&["improve", "pause"]);
+    }
+    assert_eq!(f.requests("delivery-repair").len(), 3);
+    let asked = f.requests("delivery-repair")[1]["goal"].to_string();
+    assert!(asked.contains("still fails these checks: slow"), "{asked}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_repair_job_ends_with_the_break_it_was_for() {
+    let (f, job) = waiting_delivery_repair(|_| ());
+    let granted = f.pass()["granted_units"].as_u64().unwrap();
+    // The checks pass after all, because somebody ran them again.
+    f.checks(json!([{"name":"Linux","conclusion":"SUCCESS"}]));
+    f.recall_red(|red| assert_eq!(red["repair"]["job"], json!(job)));
+    f.until("merged", json!(1));
+    assert_eq!(f.json(&["queue", "status", &job])["status"], "cancelled");
+    assert_eq!(f.pass()["granted_units"], json!(granted - 2));
+}
+
 #[cfg(unix)]
 impl Factory {
     fn recall_red(&self, edit: impl FnOnce(&mut Value)) {
@@ -1665,6 +2204,26 @@ fn what_was_left_out_stays_out_when_somebody_closes_the_request() {
     // That stands until something new lands.
     f.pass();
     assert_eq!(f.called("\"create\""), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn two_changes_that_fail_the_same_check_are_both_found() {
+    let log = "12:00:00.1Z ✗ slow 1.0 s\n12:00:00.2Z ✓ whole 0.1 s\nKeyError: 'nt'";
+    let f = four_are_ready("c.py", "return 1", log);
+    f.slow("import b, c\nassert b.value() == 0\nassert c.value() == 0\n");
+    let link = "https://github.com/acme/app/actions/runs/1/job/22";
+    f.checks(json!([
+        {"name":"Linux","with":["b.py","return 1"],"detailsUrl":link},
+        {"name":"Windows","with":["c.py","return 1"],"detailsUrl":link}
+    ]));
+    let done = f.until("merged", json!(1));
+    for name in ["a", "b", "c", "d"] {
+        let code = f.git(&["show", &format!("origin/main:{name}.py")]);
+        let wrong = ["b", "c"].contains(&name);
+        assert_eq!(code.contains("return 1"), !wrong, "{name}: {done}");
+    }
+    assert_eq!((&done["landed"], &done["broke"]), (&json!(2), &json!(2)));
 }
 
 #[cfg(unix)]

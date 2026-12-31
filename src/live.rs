@@ -3,8 +3,8 @@
 //! shows, the colors, and how little of it is written again.
 use crate::{
     Permissions, activity,
-    characters::{Account, Cell, End, Hue, Scene, Thread, draw, moves},
-    overview,
+    characters::{Account, Cell, End, HALF, Hue, Scene, Thread, draw, moves},
+    overview, show,
     spec::{Map, Pool, read},
     terminal::{Filled, size},
     trace::many,
@@ -12,6 +12,7 @@ use crate::{
 use anyhow::Result;
 use serde_json::Value;
 use std::{
+    collections::BTreeSet,
     env,
     fmt::Write as _,
     fs::{self, File},
@@ -183,8 +184,11 @@ fn nearest(color: Rgb) -> u8 {
 /// that are different.
 fn changes(before: &[Cell], after: &[Cell], w: usize, palette: &Palette) -> String {
     let (mut out, mut at, mut color) = (String::new(), usize::MAX, "");
+    let same = |i: usize| before.get(i) == after.get(i);
+    let half = |i: usize| after.get(i).is_some_and(|cell| cell.sign == HALF);
     for (i, cell) in after.iter().enumerate() {
-        if before.get(i) == Some(cell) {
+        // The terminal has written it with the letter before.
+        if half(i) || same(i) && (same(i + 1) || !half(i + 1)) {
             continue;
         }
         if at != i || i % w == 0 {
@@ -196,14 +200,15 @@ fn changes(before: &[Cell], after: &[Cell], w: usize, palette: &Palette) -> Stri
             color = own;
         }
         out.push(cell.sign);
-        at = i + 1;
+        at = i + 1 + usize::from(half(i + 1));
     }
     out
 }
 
-/// A name takes one place for each letter and steers nothing.
+/// The letters of a name, and none that steers a terminal.
 fn safe(text: &str) -> String {
-    let fits = |c: char| c == ' ' || c.is_ascii_graphic() || c < '\u{1100}' && c.is_alphanumeric();
+    let known = |c: char| c < '\u{1100}' || show::places(c) == 2;
+    let fits = |c: char| c == ' ' || c.is_ascii_graphic() || known(c) && c.is_alphanumeric();
     text.replace(|c| !fits(c), "?")
 }
 
@@ -231,7 +236,9 @@ fn rows(accounts: &Value) -> (Vec<Account>, Map<usize>) {
         }
         let limits = row["limits"].as_array().map_or(&[][..], Vec::as_slice);
         let tightest = limits.iter().find(|limit| limit["tightest"] == true);
-        let left = tightest.and_then(|limit| limit["percent_left"].as_f64());
+        // One that was read too long ago does not say what is left now.
+        let now = tightest.filter(|limit| limit["state"] != "old");
+        let left = now.and_then(|limit| limit["percent_left"].as_f64());
         let (left, says) = match left {
             Some(left) if left > 0.0 => (Some(left / 100.0), format!("{}% left", left.ceil())),
             Some(_) => (Some(0.0), "used up".into()),
@@ -284,9 +291,14 @@ fn scene(report: &Value, accounts: &Accounts, state: &Path, minutes: u32) -> Sce
         ..Scene::default()
     };
     let mut homes = homes.clone();
+    let mut tally = Tally {
+        more: report["truncated"] == true,
+        ..Tally::default()
+    };
     let runs = report["runs"].as_array().into_iter().flatten();
     for run in runs {
         let calls: Vec<&Value> = run["calls"].as_array().into_iter().flatten().collect();
+        tally.add(run, &calls);
         let Some(last) = calls.last() else { continue };
         let time = |value: &Value| value.as_f64().unwrap_or(0.0);
         let id = run["run"].as_str().unwrap_or_default();
@@ -341,24 +353,64 @@ fn scene(report: &Value, accounts: &Accounts, state: &Path, minutes: u32) -> Sce
             });
         }
     }
-    scene.says = says(&scene.threads, minutes);
+    scene.says = says(&tally, minutes);
     scene
 }
 
-fn says(threads: &[Thread], minutes: u32) -> String {
-    let count = |fits: &dyn Fn(&Thread) -> bool| threads.iter().filter(|t| fits(t)).count() as u64;
-    let work = count(&|t| t.end.is_none() && !t.rests);
-    let mut out = match work {
+/// What the last line of the picture counts. Not every job has a thread: one can have passed
+/// just now whose agent ended long before.
+#[derive(Default)]
+struct Tally {
+    agents: BTreeSet<String>,
+    calls: u64,
+    checks: u64,
+    passed: u64,
+    failed: u64,
+    /// There were more than anybody looked at.
+    more: bool,
+}
+
+impl Tally {
+    fn add(&mut self, run: &Value, calls: &[&Value]) {
+        // Whoever asked the leader something gave nobody a job.
+        let job = run["lead"] != true;
+        let open = calls.iter().filter(|call| call["end"].is_null());
+        let some = !calls.is_empty() || run["marks"].as_array().is_some_and(|m| !m.is_empty());
+        // Of a job that was split only the whole counts.
+        let counts = job && some && run["piece_of"].is_null();
+        match run["status"].as_str() {
+            Some("running") => {
+                let agents = open.filter_map(|call| call["worker"].as_str());
+                let before = self.calls;
+                for agent in agents {
+                    self.calls += 1;
+                    self.agents.insert(agent.into());
+                }
+                self.checks += u64::from(job && before == self.calls && !calls.is_empty());
+            }
+            Some("verified") => self.passed += u64::from(counts),
+            Some("failed") => self.failed += u64::from(counts),
+            _ => {}
+        }
+    }
+}
+
+fn says(all: &Tally, minutes: u32) -> String {
+    let agents = all.agents.len() as u64;
+    let mut out = match agents {
         0 => "No agent at work".into(),
         n => many(n, "agent") + " at work",
     };
-    match count(&|t| t.rests) {
+    if all.calls > agents {
+        _ = write!(out, " on {}", many(all.calls, "call"));
+    }
+    match all.checks {
         0 => {}
         1 => out += ", 1 job at its checks",
         n => _ = write!(out, ", {n} jobs at their checks"),
     }
-    let ended = |end: End| count(&|t| t.end.is_some_and(|(_, e)| e == end));
-    let (passed, failed) = (ended(End::Passed), ended(End::Failed));
+    let (passed, failed) = (all.passed, all.failed);
+    let least = if all.more { "at least " } else { "" };
     let span = match minutes {
         60 => "hour".into(),
         1440 => "day".into(),
@@ -367,12 +419,12 @@ fn says(threads: &[Thread], minutes: u32) -> String {
     };
     match (passed, failed) {
         (0, 0) => _ = write!(out, ", nothing came out in the last {span}"),
-        (n, 0) => _ = write!(out, ", {} passed in the last {span}", many(n, "job")),
-        (0, n) => _ = write!(out, ", {} failed in the last {span}", many(n, "job")),
+        (n, 0) => _ = write!(out, ", {least}{} passed in the last {span}", many(n, "job")),
+        (0, n) => _ = write!(out, ", {least}{} failed in the last {span}", many(n, "job")),
         (n, m) => {
             _ = write!(
                 out,
-                ", {} passed and {m} failed in the last {span}",
+                ", {least}{} passed and {m} failed in the last {span}",
                 many(n, "job")
             )
         }
@@ -459,7 +511,7 @@ pub(crate) fn still(state: &Path, path: &Path, minutes: u32) -> Result<()> {
             .rposition(|cell| cell.sign != ' ')
             .map_or(0, |at| at + 1);
         let mut color = "";
-        for cell in &row[..long] {
+        for cell in row[..long].iter().filter(|cell| cell.sign != HALF) {
             let own = palette.of(*cell);
             if cell.sign != ' ' && own != color {
                 out += own;
@@ -637,6 +689,13 @@ mod tests {
             changes(&[], &after, 6, &palette),
             "\x1b[1;1H\x1b[22;39mabXYeZ"
         );
+        // A letter that takes two places is written once, and again if only what stood
+        // behind it is new.
+        let (wide, over) = (cells("开\0ab"), cells("开xab"));
+        let shown = "\x1b[1;1H\x1b[22;39m开";
+        assert_eq!(changes(&[], &wide, 4, &palette), format!("{shown}ab"));
+        assert_eq!(changes(&over, &wide, 4, &palette), shown);
+        assert_eq!(changes(&wide, &wide, 4, &palette), "");
     }
 
     #[test]
@@ -655,7 +714,8 @@ mod tests {
                 {"percent_left":90.0},{"percent_left":8.5,"tightest":true}]},
             {"name":"Codex subscription","mark":"codex","workers":["codex"],"limits":[{"percent_left":0.0,"tightest":true}]},
             {"name":"Workshop\u{1b}[2J","mark":"ollama","workers":["mac"],"limits":[]},
-            {"name":"Devin","mark":"devin","workers":["devin"],"limits":[{"tightest":true}]},
+            {"name":"Devin 开发","mark":"devin","workers":["devin"],
+                "limits":[{"tightest":true,"percent_left":58.0,"state":"old"}]},
             {"name":"Nobody works here","mark":"openai","workers":[],"limits":[]}
         ]));
         let said: Vec<_> = accounts
@@ -669,7 +729,7 @@ mod tests {
                 ("Claude subscription", "9% left", Some(0.085)),
                 ("Codex subscription", "used up", Some(0.0)),
                 ("Workshop?[2J", "no limit", Some(1.0)),
-                ("Devin", "not read", None),
+                ("Devin 开发", "not read", None),
             ]
             .map(|(name, says, left)| (name, says, left))
         );
@@ -692,7 +752,12 @@ mod tests {
             {"run":"q-c","job":"c","status":"verified","marks":[{"at":260,"kind":"passed"}],"calls":[call("gone",100,Some(200))]},
             {"run":"d","status":"failed","marks":[],"calls":[call("codex",100,Some(200))]},
             {"run":"q-e","job":"e","status":"paused","marks":[],"calls":[call("codex",100,Some(200))]},
-            {"run":"q-f","job":"f","status":"running","marks":[],"calls":[]}
+            {"run":"q-f","job":"f","status":"running","marks":[],"calls":[]},
+            // Its agent ended before that hour, and only now its check passed.
+            {"run":"q-g","job":"g","status":"verified","marks":[{"at":260,"kind":"passed"}],"calls":[]},
+            // A smaller piece of another job, and a question to the leader.
+            {"run":"q-h","job":"h","piece_of":"g","status":"verified","marks":[],"calls":[call("gone",100,Some(200))]},
+            {"run":"lead-1","lead":true,"status":"verified","marks":[],"calls":[call("gone",100,Some(200))]}
         ]});
         let scene = scene(&report, &accounts, dir.path(), 60);
         let threads: Vec<_> = scene
@@ -708,16 +773,27 @@ mod tests {
                 ("c", 4, 100.0, Some((260.0, End::Passed)), false),
                 ("d", 1, 100.0, Some((200.0, End::Failed)), false),
                 ("e", 1, 100.0, Some((200.0, End::Left)), false),
+                ("h", 4, 100.0, Some((200.0, End::Passed)), false),
+                ("lead-1", 4, 100.0, Some((200.0, End::Passed)), false),
             ]
         );
         assert_eq!(scene.threads[0].steps, [302.5]);
         assert_eq!(scene.accounts[4].name, "gone");
         assert_eq!(
             scene.says,
-            "1 agent at work, 1 job at its checks, 1 job passed and 1 failed in the last hour"
+            "1 agent at work, 1 job at its checks, 2 jobs passed and 1 failed in the last hour"
+        );
+        let three = json!({"truncated":true,"runs":[
+            {"run":"a","status":"running","calls":[call("fable",100,None),call("fable",100,None)]},
+            {"run":"b","status":"running","calls":[call("fable",100,None)]},
+            {"run":"c","status":"verified","calls":[call("fable",100,Some(200))]}
+        ]});
+        assert_eq!(
+            super::scene(&three, &accounts, dir.path(), 60).says,
+            "1 agent at work on 3 calls, at least 1 job passed in the last hour"
         );
         assert_eq!(
-            says(&[], 90),
+            says(&Tally::default(), 90),
             "No agent at work, nothing came out in the last 90 minutes"
         );
     }

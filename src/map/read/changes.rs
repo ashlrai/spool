@@ -1,5 +1,8 @@
 use super::*;
-use crate::{lead::acts, spec::identifier};
+use crate::{
+    lead::acts,
+    spec::{Mission, identifier, read},
+};
 use std::collections::BTreeMap;
 
 pub(in crate::map) fn decision_id(id: &str) -> Option<usize> {
@@ -8,7 +11,34 @@ pub(in crate::map) fn decision_id(id: &str) -> Option<usize> {
     n.parse::<usize>().ok().filter(|n| (1..=8).contains(n))
 }
 
+/// The milestone that a text says it belongs to, such as "Part of #12, milestone 3".
+/// Only the numbers are taken, because anybody can have written the rest.
+fn milestone(text: &str) -> Option<String> {
+    let number = |text: &str| {
+        let end = text.find(|c: char| !c.is_ascii_digit());
+        let (digits, rest) = text.split_at(end.unwrap_or(text.len()));
+        Some((digits.parse::<u32>().ok()?, rest.to_owned()))
+    };
+    text.split("Part of #").skip(1).find_map(|rest| {
+        let (whole, rest) = number(rest)?;
+        let (part, _) = number(rest.strip_prefix(", milestone ")?)?;
+        Some(format!("{part} of #{whole}"))
+    })
+}
+
 impl World<'_> {
+    /// What only the issue of a change says. The request of its job still quotes it.
+    pub fn issue(&self, change: &mut Thing) {
+        if !change.facts.contains_key("issue") || identifier(change.name()).is_err() {
+            return;
+        }
+        let job = self.state.join("queue/jobs").join(change.name());
+        let asked = read::<Mission>(&job.join("mission.json"));
+        if let Some(milestone) = asked.ok().and_then(|asked| milestone(&asked.goal)) {
+            change.facts.insert("milestone".into(), json!(milestone));
+        }
+    }
+
     /// What the log of each loop has. With `past` also what only the history has.
     pub fn changes(&mut self, past: bool) -> Result<()> {
         if self.changes_read && (self.past_read || !past) {

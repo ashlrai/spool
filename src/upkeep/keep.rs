@@ -295,10 +295,22 @@ pub fn spool() -> Result<PathBuf> {
     program().map(lasting)
 }
 
-/// Whether a command is this program, also if it was written down before an update.
+/// Whether a command is this program, also if it was written down before an update, or only by
+/// its name.
 pub fn ours(command: &str) -> bool {
     let command = Path::new(command.strip_suffix(GONE).unwrap_or(command));
-    program().is_ok_and(|program| command == program || command == lasting(program))
+    let Ok(program) = program() else {
+        return false;
+    };
+    if command.components().count() == 1 && command.file_stem() == program.file_stem() {
+        let paths = env::var_os("PATH").unwrap_or_default();
+        let name = program.file_name().unwrap_or_default();
+        let first = env::split_paths(&paths).map(|folder| folder.join(name));
+        let first = first.into_iter().find(|path| path.is_file());
+        let real = |path: &Path| path.canonicalize().ok();
+        return first.is_some_and(|first| real(&first).is_some() && real(&first) == real(&program));
+    }
+    command == program || command == lasting(program)
 }
 
 /// The same command with this program as it is now, for a check of Spool's own that was

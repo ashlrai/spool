@@ -285,6 +285,12 @@ pub(crate) fn check_file(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// A file for what is so on a computer whatever the pool is, and stays known when that changes.
+pub(crate) fn of_computer(state: &Path, name: &str, host: &str) -> PathBuf {
+    let host = digest(host.as_bytes());
+    state.join("inventory").join(format!("{name}-{host}.json"))
+}
+
 pub trait Snapshot: Serialize + DeserializeOwned {
     const NAME: &'static str;
     fn observed_at(&self) -> u64;
