@@ -200,6 +200,14 @@ def fingerprint(data):
     return hashlib.sha256(raw).hexdigest()
 
 
+def redirect_fd(source, fd, *, inheritable):
+    # Linux dup3 rejects equal descriptors.
+    if source == fd:
+        os.set_inheritable(fd, inheritable)
+    else:
+        os.dup2(source, fd, inheritable=inheritable)
+
+
 @contextlib.contextmanager
 def discard_output():
     streams = (sys.stdout, sys.stderr, sys.__stdout__, sys.__stderr__)
@@ -224,7 +232,7 @@ def discard_output():
                 os.close(null)
                 null = duplicate
             for fd, (inheritable, _) in copies.items():
-                os.dup2(null, fd, inheritable=inheritable)
+                redirect_fd(null, fd, inheritable=inheritable)
             with open(null, "w", closefd=False) as sink, \
                     contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
                 yield
@@ -236,7 +244,7 @@ def discard_output():
             with contextlib.suppress(AttributeError, OSError, ValueError):
                 stream.flush()
         for fd, (inheritable, copy) in copies.items():
-            os.dup2(copy, fd, inheritable=inheritable)
+            redirect_fd(copy, fd, inheritable=inheritable)
             os.close(copy)
 
 

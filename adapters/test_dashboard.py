@@ -1567,13 +1567,20 @@ class Dashboard(unittest.TestCase):
                 os.dup2(copy, fd)
                 os.close(copy)
 
+    def test_redirect_fd_sets_close_on_exec_in_place(self):
+        with tempfile.TemporaryFile() as target:
+            fd = target.fileno()
+            os.set_inheritable(fd, True)
+            D["redirect_fd"](fd, fd, inheritable=False)
+            self.assertFalse(os.get_inheritable(fd))
+
     def test_discard_output_preserves_open_and_closed_standard_descriptors(self):
         saved = {fd: os.dup(fd) for fd in (1, 2)}
         try:
             for open_fd, closed_fd in ((1, 2), (2, 1)):
                 with self.subTest(open_fd=open_fd, closed_fd=closed_fd), \
                         tempfile.TemporaryFile() as target:
-                    os.dup2(target.fileno(), open_fd, inheritable=False)
+                    D["redirect_fd"](target.fileno(), open_fd, inheritable=False)
                     os.close(closed_fd)
                     with D["discard_output"]():
                         self.assertFalse(os.get_inheritable(open_fd))
