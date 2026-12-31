@@ -259,7 +259,9 @@ class Mission:
         if (inode := directory(self.root, False)) is None:
             raise Refused("missing", "source_root")
         self.root_inode = inode
-        pins.roots[root] = self.root, inode
+        identity = self.root, inode
+        if pins.roots.setdefault(root, identity) != identity:
+            raise Refused("trusted_input_changed", "source_root")
         for check in checks:
             # Pin the named path; contained() already checked its resolved target.
             check_path, found = contained(self.path.parent, check, "verify_file", pins.contained)
