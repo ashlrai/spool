@@ -190,12 +190,11 @@ def bridge(args):
         if run([SHORTCUTS, "run", name], input=claimed["text"].encode("utf-8"),
                stdout=subprocess.DEVNULL, timeout=60).returncode == 0:
             return 0, dict(result, shortcut="completed")
-    except FileNotFoundError:
-        outcome = ("a missing file prevented the Shortcut from starting, so this run sent nothing. "
-                   "Confirm that %s list works again." % SHORTCUTS)
-    except PermissionError:
-        outcome = ("permission was denied before the Shortcut could start, so this run sent nothing. "
-                   "Confirm that %s list works again." % SHORTCUTS)
+    except (FileNotFoundError, PermissionError) as error:
+        missing = isinstance(error, FileNotFoundError)
+        outcome = ("a missing file prevented the Shortcut from starting" if missing
+                   else "permission was denied before the Shortcut could start")
+        outcome += ", so this run sent nothing. Confirm that %s list works again." % SHORTCUTS
     except (Exception, KeyboardInterrupt):
         pass
     result["next"] = ("The claim was written, but " + outcome + " Do not submit again. "
