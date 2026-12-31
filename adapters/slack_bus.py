@@ -276,6 +276,9 @@ def shown(text, file):
     be taken would hold up everything after it."""
     # Slack writes only these three as entities, and the ampersand last.
     text = legible(text.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&"))
+    # Redact before the byte limit can split a token.
+    if "xox" in text or "xapp-" in text:
+        text = re.sub(SLACK_TOKEN, "[redacted]", text)
     if file:
         text = "\n".join(part for part in (text, FILE) if part.strip())
     if not text.strip():
@@ -445,10 +448,6 @@ def receive(local, token, msg, after=None, replay=False):
                   and row.get("channel", packet["target"]) == packet["target"])
             continue
         item = proof(packet, row, True, senders)
-        # Skip the boundary check at every character when neither token prefix occurs.
-        text = item["text"]
-        if "xox" in text or "xapp-" in text:
-            item["text"] = re.sub(SLACK_TOKEN, "[redacted]", text)
         current = stamp(item["external_id"])
         check(current > boundary)
         boundary = current

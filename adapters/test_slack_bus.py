@@ -261,7 +261,7 @@ class SlackTests(unittest.TestCase):
                 self.assertEqual(regex.sub.call_count, 1)
 
     def test_slack_tokens_are_redacted_without_matching_inside_words(self):
-        root, first, second = (f"1700000000.00000{n}" for n in "123")
+        root, first, second, third = (f"1700000000.00000{n}" for n in "1234")
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
                       text=BODY, page_sha256="1" * 64, after=None, expect="2" * 64)
         pages = []
@@ -273,16 +273,18 @@ class SlackTests(unittest.TestCase):
             return {"state": "recorded", "id": msg, "imported": len(data["rows"])}
 
         key = "xoxb-123456789012-abcdefghijklmnop"
+        prefix = "a" * (bus.LONGEST - len(bus.REST) - len(" [redacted]"))
         kept = "use branch linuxapp-configuration caféxapp-configuration cafe\u0301xapp-configuration"
         rows = [dict(ts=root, text=BODY),
                 dict(ts=first, thread_ts=root, text=f"key: {key} 鍵は{key}"),
-                dict(ts=second, thread_ts=root, text=kept)]
+                dict(ts=second, thread_ts=root, text=kept),
+                dict(ts=third, thread_ts=root, text=f"{prefix} {key} " + "b" * 100)]
         with patch.object(bus, "connected", return_value=USER), \
                 patch.object(bus, "api", return_value={"messages": rows}):
             result = bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
-        self.assertEqual((result["imported"], result["after"]), (2, second))
+        self.assertEqual((result["imported"], result["after"]), (3, third))
         self.assertEqual([row["text"] for row in pages[0]["rows"]],
-                         ["key: [redacted] 鍵は[redacted]", kept])
+                         ["key: [redacted] 鍵は[redacted]", kept, prefix + " [redacted]" + bus.REST])
 
     def test_repeated_reply_senders_are_keyed_once_per_page(self):
         root = "1700000000.000001"
