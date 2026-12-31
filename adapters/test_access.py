@@ -368,6 +368,13 @@ class Readiness(unittest.TestCase):
             text = f"Usage: grok\nCommands:\n  {line}\n    models  List models"
             self.assertEqual(access.advertised(text, "grok", "models"), expected)
 
+    def test_advertised_flags_belong_to_their_own_usage(self):
+        login = "Usage: agy login [flags]\nFlags:\n  --no-browser   Sign in"
+        other = "Usage: agy update [flags]\nFlags:\n  --status   Check"
+        for text in (login + "\n" + other, other + "\n" + login):
+            self.assertFalse(access.advertised(text, "agy login", "--status"))
+            self.assertTrue(access.advertised(text, "agy login", "--no-browser"))
+
     def test_advertised_matches_command_names_literally(self):
         text = "Usage: codex [OPTIONS]\nCommands:\n  login  Sign in"
         self.assertFalse(access.advertised(text, "codex", "log.n"))
