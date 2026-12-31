@@ -250,8 +250,11 @@ def local_scan(binary, args, cwd, env, deadline, scan):
             if scan.done():
                 # The matched line is the evidence. Stop the CLI there.
                 return True
+        # EOF can supply the final word boundary for "plan".
+        if scan.end():
+            return True
         require(child.wait(timeout=max(0, deadline - time.monotonic())) == 0)
-        return scan.end()
+        return False
 
     return local_process(binary, args, cwd, env, deadline, consume)
 
