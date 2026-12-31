@@ -7,7 +7,7 @@ import Carbon
 import Foundation
 
 enum PanelError: Error, Equatable {
-    case unavailable, arguments, accessibility, automation, chromeNotRunning, chromeActive, pageMissing, accountInput, accountMismatch, partialGrants
+    case unavailable, arguments, accessibility, automation, chromeNotRunning, chromeActive, pageMissing, accountInput, accountMismatch, partialGrants, duplicateGrantExpiry
 }
 func check(_ value: Bool, _ error: PanelError = .unavailable) throws {
     if !value { throw error }
@@ -527,7 +527,8 @@ func grantRows<Element: Equatable>(
         try check(matches(data[openAI ? 0 : 4],date))
         if openAI { try check(["Active","Inactive","Expired"].contains(data[1])) }
         if !(openAI && data[1] != "Active" && data[3] == "-") {
-            try check(matches(data[3],date) && deadlines.insert([data[3]]).inserted)
+            try check(matches(data[3],date))
+            try check(deadlines.insert([data[3]]).inserted, .duplicateGrantExpiry)
         }
         result.append(data)
     }
@@ -1107,6 +1108,8 @@ func panelFailure(_ arguments: [String], _ error: Error = PanelError.unavailable
         return "The page did not show exactly one account button matching `account` in `browser.json` on \(page). Check that you are signed into that account, that `account` matches the page's account button letter by letter, and that only one matching account button is shown; then try again.\n"
     case .partialGrants:
         return "The organization grant table on \(page) appears filtered, paginated, or only partly visible. Clear any filters and keep all credit rows visible on one page (at most 32 rows), then try again.\n"
+    case .duplicateGrantExpiry:
+        return "Two organization grants on \(page) expire at the same time, so Spool cannot tell them apart. Wait until one expires, or remove this grant source from `browser.json`.\n"
     case .unavailable:
         if arguments.first == "--redeem-free" {
             return "Spool did not confirm a free weekly reset on \(page). Read that page again before trying again; if the This week meter already reset, do not try again. If it did not, close other dialogs and extra copies and leave one signed-in copy of that page, in English, alone in a normal Chrome window that is not minimized.\n"
@@ -1127,7 +1130,7 @@ func claudeReadExitCode(_ arguments: [String], _ error: Error) -> Int32 {
     case .chromeActive: return 44
     case .pageMissing: return 45
     case .unavailable: return 46
-    case .arguments, .accountInput, .accountMismatch, .partialGrants: return 1
+    case .arguments, .accountInput, .accountMismatch, .partialGrants, .duplicateGrantExpiry: return 1
     }
 }
 

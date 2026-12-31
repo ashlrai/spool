@@ -148,7 +148,8 @@ precondition(recovered == fresh.data)
 let readErrors: [(PanelError, Int32)] = [
     (.accessibility,41), (.automation,42), (.chromeNotRunning,43),
     (.chromeActive,44), (.pageMissing,45), (.unavailable,46),
-    (.arguments,1), (.accountInput,1), (.accountMismatch,1), (.partialGrants,1)
+    (.arguments,1), (.accountInput,1), (.accountMismatch,1), (.partialGrants,1),
+    (.duplicateGrantExpiry,1)
 ]
 for flags in [["--reload"],["--open","--reload"],["--behind","--reload"]] {
     for (error, code) in readErrors {
@@ -1063,13 +1064,26 @@ precondition(capture() == expected)
 let sameEnd = row(openAI ? ["Jan 2, 2030","Active","$1.00 / $2.00","Feb 1, 2030"] :
                            ["Extra","$1.00 of $2.00","API","Feb 1, 2030","Jan 2, 2030"])
 table.items.append(sameEnd)
-precondition(capture() == nil)
+precondition(grantError() == .duplicateGrantExpiry)
+do {
+    _ = try opened(target:tab, lookup:{ tab }, read:{ (_: String) throws -> RenderedUsage<Int>? in
+        _ = try grantRows(area,site:site,account:label,field:{ $0.field($1) },list:{ $0.nodes($1) })
+        return RenderedUsage(area:1,panel:2)
+    }, pause:{})
+    preconditionFailure("Expected duplicate grant expiry error")
+} catch let error as PanelError {
+    precondition(error == .duplicateGrantExpiry)
+    let message = panelFailure(flags+["--open","--reload"], error)
+    precondition(message.contains(url) && message.contains("expire at the same time") && message.contains("browser.json") && !message.contains(label))
+} catch {
+    preconditionFailure("Unexpected error")
+}
 table.items.removeLast()
 precondition(capture() == expected)
 if openAI {
     let inactiveSameEnd = row(["Dec 2, 2029","Inactive","$0.00 / $2.00","Feb 1, 2030"])
     table.items.append(inactiveSameEnd)
-    precondition(capture() == nil)
+    precondition(grantError() == .duplicateGrantExpiry)
     table.items.removeLast()
     precondition(capture() == expected)
 }
