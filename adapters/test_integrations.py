@@ -1575,6 +1575,17 @@ class Integrations(unittest.TestCase):
         if os.name != "nt":
             self.assertEqual(cli.call_args[0][2]["HOME"], home)
 
+    @patch.dict(os.environ, {"HOME": os.path.abspath(os.sep)})
+    def test_refresh_with_home_skips_expanduser(self):
+        with (
+            patch("integrations.os.path.expanduser", side_effect=AssertionError) as expand,
+            patch("integrations.run_cli", return_value=b"not a supported command") as cli,
+        ):
+            result = scan.scan("codex", "/binary", ["codex_plugins"], 1)
+        self.assertEqual(result["codex_plugins"], scan.source("unsupported"))
+        expand.assert_not_called()
+        self.assertEqual(cli.call_count, 1)
+
     @unittest.skipIf(os.name == "nt", "pwd is Unix only")
     def test_refresh_with_empty_home_uses_the_account_home(self):
         with (
