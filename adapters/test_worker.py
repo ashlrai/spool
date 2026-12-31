@@ -1223,11 +1223,13 @@ sys.exit({code})
 
     def test_a_block_of_code_around_an_answer_does_not_count(self):
         whole = json.dumps(ANSWER)
-        for text in (f"```json\n{whole}\n```", f"Here is the change.\n\n```\n{whole}\n```\n\nIt is short.",
+        block = f"```json\n{whole}\n```"
+        crlf = f"```json\r\n{whole}\r\n```\r\n"
+        for text in (block, crlf, f"Here is the change.\n\n```\n{whole}\n```\n\nIt is short.",
                      "```json\n" + json.dumps(ANSWER, indent=2) + "\n```\n"):
             self.expect_ok(self.invoke_claude_stream(claude_completed(text), code=0), tokens=21)
         # Nobody can tell which of two is meant.
-        for text in (f"```json\n{whole}\n```\n```json\n{whole}\n```", f"```json\n{whole}"):
+        for text in (f"{block}\n{block}", f"{block}\n{crlf}", f"```json\n{whole}"):
             self.expect_no_proposal(self.invoke_claude_stream(claude_completed(text), code=0))
 
     def test_a_tool_that_says_in_its_own_error_that_its_plan_is_used_up_is_heard(self):

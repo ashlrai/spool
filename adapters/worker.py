@@ -741,7 +741,7 @@ def expand_replacements(request, operations):
 def bare(text):
     """An answer without the lines of three backticks around it and without what is said
     beside them. With more than one block nobody can tell which of them it is."""
-    parts = re.split(r"(?m)^[ \t]*```[\w-]*[ \t]*$", text)
+    parts = re.split(r"(?m)^[ \t]*```[\w-]*[ \t]*\r?$", text)
     return parts[1] if len(parts) == 3 else text
 
 
