@@ -570,6 +570,13 @@ each agent it asked. With `--learn`, this decides who gets the next one:
   [loop of improvements](improve.md) writes does not wait for a quicker one, because
   nobody waits for it. A plan or credit with room takes it at once, if at least half of its
   lately finished jobs of this kind went well.
+- **A place that gets free takes the job that suits it.** Of the first job in line and the
+  twelve behind it, that is the one its agent does best compared with the others, if it is
+  at least a fifth better at it than at the first. The one that starts says whom it passed.
+  No more than twelve go before a job that waited longer, and none before one that is a day
+  old. A job with a `--priority`, one put first, one that an agent has worked on or that you
+  sent back keeps its place. So do the jobs of one plan among each other, and those of the
+  loops.
 - **What failed its check goes to the best.** In all-in mode, whoever does best at such
   jobs alone gets the next attempt, if a call costs no more than one of the first agent. If
   that was who failed, the next best gets it. An account whose last reading is too old by
