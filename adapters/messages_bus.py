@@ -46,9 +46,13 @@ def seen(body):
     if not any(mark in body for mark in (JOINER, *LOOKS)):
         return body
 
+    signs = {}
+
     def sign(char):
-        return char == "\u2139" or bool(char) and not char.isascii() and (
-            unicodedata.category(char) in ("So", "Sm", "Sk", "Po", "Pd"))
+        if char not in signs:
+            signs[char] = char == "\u2139" or bool(char) and not char.isascii() and (
+                unicodedata.category(char) in ("So", "Sm", "Sk", "Po", "Pd"))
+        return signs[char]
 
     kept = []
     last = base = ""
