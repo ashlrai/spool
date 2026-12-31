@@ -487,6 +487,11 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(done[3], f"v{publish.successor(self.now)}")
         self.assertTrue(any(d.startswith("git push --quiet origin HEAD:main") for d in self.did))
 
+    def test_a_version_behind_the_last_public_release_moves_past_it(self):
+        last = publish.successor(self.now)
+        self.rows, self.tags = [self.draft(f"v{last}", False)], {f"v{last}": OLD}
+        self.assertEqual(self.run_all()[3], f"v{publish.successor(last)}")
+
     def test_many_tags_without_listed_releases_are_looked_up_together(self):
         last = f"v{self.now}"
         self.tags = {last: OLD}

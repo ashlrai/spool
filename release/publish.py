@@ -595,7 +595,10 @@ def publish(given, every=0, at_once=False):
             return say(f"{before} is already released, and nothing changed since.")
         if every and datetime.now(timezone.utc) < datetime.fromisoformat(known[before]["published_at"]) + timedelta(hours=every):
             return say(f"{before} is less than {every} hours old. What came since waits for the next one.")
-    tag = "v" + version(ROOT)
+    base = version(ROOT)
+    if before and tuple(map(int, base.split("."))) <= tuple(map(int, before[1:].split("."))):
+        base = successor(before[1:])
+    tag = "v" + base
     release = known.get(tag)
     at = tagged(tag)
     begun = None
@@ -613,7 +616,7 @@ def publish(given, every=0, at_once=False):
         head = pinned
     elif (release and not (ready or active)) or (at and at != head):
         # That version is taken. A tag never moves to other source.
-        new = successor(version(ROOT))
+        new = successor(base)
         taken = set(known)
         while "v" + new in taken or tagged("v" + new):
             if "v" + new not in taken:
