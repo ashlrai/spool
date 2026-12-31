@@ -933,6 +933,13 @@ print(json.dumps(packet))
             m.project(dict(brief, agent="other", enabled=True, share_all=True),
                       "send", "alice", SCOPE, 0)
 
+    def test_write_receipts_reject_a_missing_agent_binding(self):
+        row = dict(version=1, pool_sha256=SCOPE, revision=7, enabled=True, share_all=True)
+        with self.assertRaises(ValueError):
+            m.project(row, "send", "alice", SCOPE, 0)
+        self.assertEqual(m.project(dict(row, agent="alice"), "send", "alice", SCOPE, 0),
+                         {"ok": True, "revision": 7})
+
     def test_ascii_handoffs_skip_encoding_for_the_byte_limit(self):
         class Counted(str):
             encodes = 0
