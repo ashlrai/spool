@@ -1007,6 +1007,24 @@ print(json.dumps(packet))
             with self.assertRaises(ValueError):
                 m.message(dict(messages[0], text=blank), "alice")
 
+    def test_inbox_validation_does_not_reread_id_or_reply_to(self):
+        reads = []
+
+        class Counted(dict):
+            def get(self, key, default=None):
+                reads.append(key)
+                return super().get(key, default)
+
+            def __getitem__(self, key):
+                reads.append(key)
+                return super().__getitem__(key)
+
+        messages = [Counted({"id": f"h{i}", "from": "bob", "to": "alice", "at": 1,
+                             "text": "work", "reply_to": f"q{i}"}) for i in range(16)]
+        row = dict(version=1, pool_sha256=SCOPE, revision=1, agent="alice", total=16, messages=messages)
+        self.assertEqual(m.project(row, "inbox", "alice", SCOPE, 0)["messages"], messages)
+        self.assertEqual([reads.count(key) for key in ("id", "from", "reply_to")], [32, 32, 32])
+
     def test_inbox_projection_rejects_repeated_handoff_ids(self):
         handoff = {"id": "h", "from": "bob", "to": "alice", "at": 1, "text": "work"}
         row = dict(version=1, pool_sha256=SCOPE, revision=1, agent="alice", total=2,

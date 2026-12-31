@@ -242,20 +242,21 @@ def note(row, revision):
 
 
 def message(row, actor):
-    require(isinstance(row, dict) and matches(row["id"], KEY) and matches(row["from"], KEY)
-            and row["to"] == actor and row["from"] != actor
+    require(isinstance(row, dict) and matches(row_id := row["id"], KEY)
+            and matches(sender := row["from"], KEY)
+            and row["to"] == actor and sender != actor
             and row.get("acknowledged_at") is None and number(row["at"], 1) and plain(row["text"], False))
-    require(row.get("reply_to") is None or matches(row["reply_to"], KEY) and row["reply_to"] != row["id"])
+    require((reply_to := row.get("reply_to")) is None or matches(reply_to, KEY) and reply_to != row_id)
     value = pick(row, ("id", "from", "to", "at", "text", "reply_to"))
     # Relay bodies are external content; keep the warning on partial responses.
-    reserved = row["id"].startswith("relay-") and matches(row["id"], RELAY)
+    reserved = row_id.startswith("relay-") and matches(row_id, RELAY)
     if reserved or row.get("relay") is not None:
         relay = row.get("relay")
-        require(reserved and row["from"] == "operator" and row.get("reply_to") is None
+        require(reserved and sender == "operator" and reply_to is None
                 and row.get("receipt") is None and isinstance(relay, dict)
                 and relay.get("transport") == "slack" and relay.get("untrusted") is True
                 and matches(relay.get("source"), r"inbound-[0-9a-f]{48}")
-                and matches(relay.get("root"), KEY) and relay["root"] not in (row["id"], relay["source"]))
+                and matches(relay.get("root"), KEY) and relay["root"] not in (row_id, relay["source"]))
         value["relay"] = pick(relay, ("transport", "source", "root", "untrusted"))
     return value
 
