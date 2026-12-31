@@ -3160,7 +3160,7 @@ fn an_idea_waits_until_somebody_is_signed_in() {
 #[test]
 fn a_request_that_nobody_answered_gives_no_reason_of_a_check() {
     let f = Factory::new();
-    let answer = json!({"brief":"I looked.","edits":{}});
+    let answer = json!({"brief":"","edits":{}});
     fs::write(f.root().join("change"), answer.to_string()).unwrap();
     f.turns(1);
     let done = f.pass();

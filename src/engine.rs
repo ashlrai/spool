@@ -1587,6 +1587,7 @@ impl Engine<'_> {
         } else if reply.edits.is_empty() {
             return match question {
                 Some((question, _)) => Ok(Outcome::Asked(question)),
+                None if reply.brief.is_empty() => unusable(NO_EDITS),
                 // Often there is nothing to do, and it says why.
                 None => {
                     let said = ("said", crate::queue::improve::line(&reply.brief, 400));
