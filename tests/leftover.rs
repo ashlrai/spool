@@ -101,6 +101,7 @@ impl Plan {
         let out = Command::new(env!("CARGO_BIN_EXE_spool"))
             .current_dir(self.0.path())
             .env("TZ", zone)
+            .env_remove("SPOOL_WORKER")
             .args(args)
             .stdin(Stdio::null())
             .output()

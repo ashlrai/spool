@@ -13,9 +13,11 @@ use std::{
 
 const WORKER: &str = r#"
 from pathlib import Path
-import json, sys
+import json, os, sys
 root = Path(__file__).parent
 tool = sys.argv[1]
+if tool == "grok" and "GROK_HOME" in os.environ:
+    tool = "second"
 if "--probe" in sys.argv:
     print('{"version":1,"state":"available","evidence":"cli_present"}')
     sys.exit()
@@ -27,16 +29,17 @@ print(said)
 sys.exit(int(code))
 "#;
 
-/// `models` says whether somebody is signed in.
+/// `models` says whether somebody is signed in. A second account has a folder of its own.
 const GROK: &str = r#"#!/bin/sh
+D=${GROK_HOME:-$HOME}
 case "$*" in
   --version) echo 'grok 1.2.3 (0123456789ab)';;
   --help) printf 'Usage: grok\nCommands:\n  models  List\n';;
   "models --help") printf 'List\n\nUsage: grok models [OPTIONS]\n';;
-  login) [ -e "$HOME/person" ] && touch "$HOME/signed-in";;
+  login) [ -e "$HOME/person" ] && touch "$D/signed-in";;
   "login --device-auth") printf 'Open \033[4mhttps://grok.example/device\033[0m\nThen enter this code: \033[1mAB12-CD34\033[0m\n'
-    n=0; while [ ! -e "$HOME/person" ]; do sleep 0.1; n=$((n+1)); [ $n -lt 300 ] || exit 1; done; touch "$HOME/signed-in";;
-  models) if [ -e "$HOME/signed-in" ]; then echo 'You are logged in with grok.com.'; else echo 'You are not authenticated.'; fi;;
+    n=0; while [ ! -e "$HOME/person" ]; do sleep 0.1; n=$((n+1)); [ $n -lt 300 ] || exit 1; done; touch "$D/signed-in";;
+  models) if [ -e "$D/signed-in" ]; then echo 'You are logged in with grok.com.'; else echo 'You are not authenticated.'; fi;;
   *) exit 5;;
 esac
 "#;
@@ -57,7 +60,8 @@ esac
 /// What opens a terminal. The window goes on while whoever opened it does something else.
 const OPEN: &str = r#"#!/bin/sh
 [ -e "$HOME/no-terminal" ] && exit 1
-"$1" > "$HOME/window" 2>&1 < /dev/null &
+# It has none of the variables of Spool.
+env -u GROK_HOME "$1" > "$HOME/window" 2>&1 < /dev/null &
 "#;
 
 /// Another computer. It only keeps what it was asked in a terminal.
@@ -139,12 +143,15 @@ impl Place {
         let path = format!("{}/bin:/usr/bin:/bin", root.display());
         // Python comes from where the tests found theirs.
         let path = path + ":" + &std::env::var("PATH").unwrap();
+        let second = root.join("its home");
+        let second = second.exists().then_some(("GROK_HOME", second));
         let out = Command::new(env!("CARGO_BIN_EXE_spool"))
             .current_dir(root)
             .args(args)
             .env_clear()
             .env("HOME", root)
             .env("PATH", path)
+            .envs(second)
             .output()
             .unwrap();
         let said = [&out.stdout, &out.stderr]
@@ -571,6 +578,53 @@ fn one_press_opens_the_sign_in_and_the_entry_goes_when_it_works() {
         window.contains("Sign in to Grok Build on this computer."),
         "{window}"
     );
+}
+
+/// The pool names a folder of its own for the second worker, and only that is signed out.
+#[test]
+fn a_second_account_of_a_tool_has_a_sign_in_of_its_own() {
+    let mut place = Place::new();
+    let root = place.root().to_owned();
+    fs::create_dir(root.join("its home")).unwrap();
+    let mut worker = place.pool["resources"]["grok"].clone();
+    (worker["group"], worker["env"]) = (json!("spare"), json!(["HOME", "PATH", "GROK_HOME"]));
+    place.pool["resources"]["spare"] = worker;
+    fs::write(root.join("signed-in"), "").unwrap();
+    place.says("second", REFUSED);
+    place.run("spare");
+    place.later();
+    place.run("spare");
+    let out = |place: &Place| place.ledger()["signed_out"]["local"].clone();
+    assert!(out(&place)["grok:GROK_HOME"].is_object(), "{}", out(&place));
+    assert_eq!(place.run("grok")["status"], "verified");
+    assert_eq!(place.state("spare"), "signed_out");
+    assert_ne!(place.state("grok"), "signed_out");
+
+    // Each account is asked by itself, and the first one says nothing about the second.
+    let tools = place.cli(&["access", "--refresh"])["machines"]["local"]["providers"].clone();
+    for (name, state, worker) in [
+        ("grok", "signed_in", "grok"),
+        ("grok:GROK_HOME", "signed_out", "spare"),
+    ] {
+        assert_eq!(tools[name]["state"], state, "{tools}");
+        assert_eq!(tools[name]["workers"], json!([worker]), "{tools}");
+    }
+    let entries = place.cli(&["inbox"])["entries"].clone();
+    let asks = entries.as_array().unwrap().iter();
+    let asks = asks.filter(|entry| entry["kind"] == "signin");
+    let asks: Vec<_> = asks.map(|entry| (&entry["id"], &entry["ask"])).collect();
+    let id = "signin-grok-GROK_HOME-local";
+    let ask = "Sign in to Grok Build (GROK_HOME) on this computer.";
+    assert_eq!(asks, [(&json!(id), &json!(ask))]);
+
+    // The press signs in the account that is out.
+    fs::write(root.join("person"), "").unwrap();
+    let said = place.cli(&["inbox", "answer", id, "signin"]);
+    assert_eq!(said["version"], 1, "{said}");
+    assert!(root.join("its home/signed-in").exists());
+    assert_eq!(out(&place), Value::Null);
+    place.says("second", ANSWER);
+    assert_eq!(place.run("spare")["status"], "verified");
 }
 
 /// What a shift found just before, and what nobody could ask, says nothing about the

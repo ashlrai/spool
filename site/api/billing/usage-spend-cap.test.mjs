@@ -29,9 +29,10 @@ test('a Pro customer sees the cap move from ok to warning to reached', async () 
   })
 
   const minute = { user_id: 'u1', meter: 'compute_minute', period: '2027-01' }
+  // 6,000 minutes in 9 of 31 days are more than 20,000 in all of them.
   await store.recordUsage([{ ...minute, sequence: 0, units: 6000 }])
   assert.deepEqual(await spendCap(), {
-    cap_cents: 10000, remaining_cents: 8000, state: 'ok', projected_to_reach: false,
+    cap_cents: 10000, remaining_cents: 8000, state: 'ok', projected_to_reach: true,
   })
 
   // 8,000 cents is exactly the 80 percent warning line, and the pace projects past the cap.

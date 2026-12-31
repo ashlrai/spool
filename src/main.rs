@@ -339,6 +339,9 @@ enum Command {
         /// Pin a model for --connect claude-console.
         #[arg(long, requires = "connect", conflicts_with_all = ["project", "track", "may_cost_money"])]
         anthropic_model: Option<String>,
+        /// Write the new place of this factory into its file, after you moved its folder.
+        #[arg(long, conflicts_with_all = ["off", "on", "uses", "connect", "trust", "trust_policy"])]
+        moved: bool,
         #[command(flatten)]
         cloud: hosted::Settings,
     },
@@ -814,6 +817,18 @@ fn app(cli: Cli) -> Result<Value> {
     if let Command::Ask(asked) = cmd {
         return inbox::ask(state, asked);
     }
+    let cmd = match cmd {
+        // Otherwise nobody hears of a mistake in the file while they look at something else.
+        Command::Inbox(options)
+            if options.shows_next()
+                && read::<Pool>(&path)
+                    .and_then(|pool| pool.validate())
+                    .is_err() =>
+        {
+            return options.without_pool(state);
+        }
+        cmd => cmd,
+    };
     let mut pool: Pool = read(&path)?;
     if matches!(cmd, Command::Contribute(_))
         && pool.check_inside.as_ref().is_some_and(Vec::is_empty)
@@ -963,6 +978,7 @@ fn app(cli: Cli) -> Result<Value> {
             may_cost_money,
             track,
             anthropic_model,
+            moved,
             cloud,
         } => {
             if trust.is_some() || trust_policy {
@@ -970,6 +986,7 @@ fn app(cli: Cli) -> Result<Value> {
                 let dir = home()?.join("pool-trust");
                 let policy = dir.join(spec::digest(file.as_os_str().as_encoded_bytes()));
                 if let Some(trust) = trust {
+                    inbox::by_a_person("trust updates")?;
                     let safe = trust == "safe";
                     std::fs::create_dir_all(dir)?;
                     store::save(&policy, &safe)?;
@@ -977,6 +994,18 @@ fn app(cli: Cli) -> Result<Value> {
                 }
                 let safe = policy.try_exists()? && read::<bool>(&policy)?;
                 return Ok(json!({"version":1,"auto_trust_safe_updates":safe}));
+            }
+            // Switching one off stops something, and that anybody can do.
+            if !connect.is_empty() || !on.is_empty() || !uses.is_empty() {
+                inbox::by_a_person("choose the workers")?;
+            }
+            // What they start is not there, and what a new one needs would go to the old folder.
+            if !connect.is_empty() || !on.is_empty() {
+                kit::all_stay(&pool)?;
+            }
+            if moved {
+                inbox::by_a_person("write where a factory is")?;
+                return kit::settle(&path);
             }
             if let Some(id) = disconnect {
                 return hosted::remove(&path, state, &id);
@@ -1301,6 +1330,7 @@ fn serve() -> std::process::ExitCode {
         upkeep::begin(&cli.pool);
     }
     let bus = matches!(cli.command, Some(Command::Bus(_)));
+    let team = matches!(cli.command, Some(Command::Team(_)));
     let queue = matches!(cli.command, Some(Command::Queue { .. }));
     let run = matches!(
         cli.command,
@@ -1421,7 +1451,11 @@ fn serve() -> std::process::ExitCode {
             let why = if hands {
                 why.trim_end().into()
             } else {
-                json!({"error":why,"docs":help::after_error()}).to_string()
+                let mut out = json!({"error":why,"docs":help::after_error()});
+                if let Some(told) = team::told(&why).filter(|_| team) {
+                    out["tell"] = told.into();
+                }
+                out.to_string()
             };
             // Only stdout may be a pipe. JSON leaves some hidden characters as they are.
             let why = if std::io::IsTerminal::is_terminal(&std::io::stderr()) {

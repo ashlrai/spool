@@ -86,7 +86,9 @@ you, there and in your [inbox](inbox.md):
 - a request that was answered three times, or that an agent tried without success,
 - a branch that somebody else changed.
 
-What you write there yourself counts as your answer to all that was said before.
+What you write there yourself counts as your answer to all that was said before. While your
+[queue](queue.md) works, Spool looks once an hour at what waits for you, and takes from the inbox
+what you answered or what landed. `--results` looks at once.
 
 If somebody there says no to a request, or two in a row are closed and none of them landed, that
 project gets nothing more until you decide. Your inbox has their words and asks once, and

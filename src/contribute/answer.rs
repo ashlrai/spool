@@ -830,6 +830,7 @@ impl Desk<'_> {
         let mut why = None;
         weekly::change(self.state, self.url, |done| {
             done.waits = waits(done, self.pull);
+            done.looked = Some(now());
             let you = done.waits.as_ref().filter(|waits| waits.on == YOU);
             why = you.map(|waits| waits.why.clone());
         })?;

@@ -107,7 +107,8 @@ fn on(host: &str) -> String {
     }
 }
 
-/// A person signs in in a terminal, which Spool opens where it can.
+/// A person signs in in a terminal, which Spool opens where it can. A second account of a tool
+/// has a name of its own.
 fn sign_in(tool: &str, host: &str, done: String) -> Answer {
     if !sign_ins::opens(tool) {
         return Answer::open(
@@ -681,9 +682,10 @@ impl<'a> See<'a> {
                 ..Entry::new("start", &about, ask, why)
             });
         }
-        for (name, why, queue) in service::failing(self.state) {
+        for (name, why, queue, since) in service::failing(self.state) {
             let what = if queue { "the queue" } else { &name };
             out.push(Entry {
+                since,
                 waiting: if queue { waiting } else { 0 },
                 answers: vec![
                     Answer::open("See what runs", "queue", &["service", "status"]),
@@ -804,6 +806,7 @@ impl<'a> See<'a> {
             out.push(Entry {
                 host: Some(host.clone()),
                 waiting: waits.count(),
+                since: row["since"].as_u64(),
                 answers: vec![Answer::open("See what takes the space", "disk", &run)],
                 ..Entry::new(
                     "disk",
@@ -897,7 +900,7 @@ impl<'a> See<'a> {
                 )
             };
             let mut answers = Vec::from_iter(
-                (key.is_none() && !tool.is_empty()).then(|| sign_in(tool, host, done.clone())),
+                (key.is_none() && !tool.is_empty()).then(|| sign_in(&kept, host, done.clone())),
             );
             if let Some(key) = replacement {
                 answers.push(Answer::open(
@@ -929,7 +932,8 @@ impl<'a> See<'a> {
                 )
             }
         };
-        let ended = out.keys().map(|(host, tool, _)| (*host, *tool)).collect();
+        let ended = out.keys().map(|(host, _, kept)| (*host, kept.clone()));
+        let ended = ended.collect();
         let soon = self.sign_ins_that_end(&ended);
         out.into_iter().map(entry).chain(soon).collect()
     }
@@ -984,16 +988,20 @@ impl<'a> See<'a> {
     }
 
     /// Those that nobody has to renew yet, once, and early enough that no job waits.
-    fn sign_ins_that_end(&self, ended: &BTreeSet<(&str, &str)>) -> Vec<Entry> {
+    fn sign_ins_that_end(&self, ended: &BTreeSet<(&str, String)>) -> Vec<Entry> {
         let ids = self.pool.resources.keys();
         let used = ids.filter(|id| self.data["workers"][id]["off"] == false);
-        let places = used.filter_map(|id| sign_ins::place(self.pool, id));
-        let entry = |(host, tool)| {
-            let ends = access::ends_at(self.pool, self.state, host, tool)?;
-            if ended.contains(&(host, tool)) || ends > self.at + WEEK {
+        let places = used.filter_map(|id| {
+            let (_, tool) = sign_ins::place(self.pool, id)?;
+            Some((sign_ins::kept(self.pool, id)?, tool))
+        });
+        let entry = |(of, tool): ((&str, String), &str)| {
+            let (host, kept) = &of;
+            let ends = access::ends_at(self.pool, self.state, host, kept)?;
+            if ended.contains(&of) || ends > self.at + WEEK {
                 return None;
             }
-            let (name, place) = (topology::title(tool), on(host));
+            let (name, place) = (sign_ins::title(kept), on(host));
             let when = match ends.saturating_sub(self.at) {
                 0 => "at any moment".into(),
                 left => format!("in {}", countdown(left)),
@@ -1002,12 +1010,12 @@ impl<'a> See<'a> {
             Some(Entry {
                 case: "signin.soon",
                 due: Some(ends),
-                answers: vec![sign_in(tool, host, done), Answer::go("Later")],
+                answers: vec![sign_in(kept, host, done), Answer::go("Later")],
                 provider: Some(tool.into()),
-                host: Some(host.into()),
+                host: Some((*host).into()),
                 ..Entry::new(
                     "signin",
-                    &format!("{tool}-{host}-{ends}"),
+                    &format!("{}-{host}-{ends}", kept.replace(':', "-")),
                     format!("Sign in to {name} on {place} again."),
                     format!("The sign-in there can end {when}. Then its agents could not work."),
                 )
@@ -1483,14 +1491,14 @@ impl<'a> See<'a> {
             }
             // The loop writes `red` while the checks of its own request fail, with the time it
             // began. That says nothing about the branch that the request goes to.
+            let listed = |list: &Value, between: &str| {
+                let names = list.as_array().into_iter().flatten();
+                let names = names.filter_map(Value::as_str).collect::<Vec<_>>();
+                Some(names.join(between)).filter(|names| !names.is_empty())
+            };
             if let Some(since) = d["red"]["since"].as_u64()
                 && self.at.saturating_sub(since) >= 30 * 60
             {
-                let listed = |list: &Value, between: &str| {
-                    let names = list.as_array().into_iter().flatten();
-                    let names = names.filter_map(Value::as_str).collect::<Vec<_>>();
-                    Some(names.join(between)).filter(|names| !names.is_empty())
-                };
                 let request = match d["number"].as_u64() {
                     Some(number) => format!("pull request {number}"),
                     None => "the open pull request".into(),
@@ -1518,6 +1526,25 @@ impl<'a> See<'a> {
                         &format!("{name}-{since}"),
                         format!("Look at why {request} fails."),
                         why,
+                    )
+                });
+            }
+            // The branch that requests go to. An agent tries to repair that once.
+            let theirs = &d["theirs"];
+            let over = theirs["repair"]["done"] == true && theirs["repair"]["why"].is_string();
+            if let Some(since) = theirs["since"].as_u64().filter(|_| over) {
+                let branch = said(d, "there").splitn(4, '/').nth(3).unwrap_or("main");
+                let checks = listed(&theirs["names"], ", ").unwrap_or_else(|| "A check".into());
+                out.push(Entry {
+                    since: Some(since),
+                    answers: look("See why"),
+                    ..Entry::new(
+                        "branch",
+                        &format!("{name}-{since}"),
+                        format!("Look at why {branch} fails."),
+                        format!(
+                            "{checks} failed on GitHub without any change of the loop {name}, and an agent could not repair it."
+                        ),
                     )
                 });
             }

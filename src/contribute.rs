@@ -64,7 +64,7 @@ pub(crate) mod receive;
 mod unwanted;
 mod weekly;
 use ask::{Answer, Helpers, ask, call};
-pub(crate) use weekly::{told, turned_away, waiting};
+pub(crate) use weekly::{follow, told, turned_away, waiting};
 
 /// The label of issues that anybody's agents may take.
 const LABEL: &str = "agent ready";
@@ -618,9 +618,11 @@ impl Pull {
 }
 
 /// A project gets no more than it can answer. Spool answers by itself, so there only the
-/// person's own count, and in a project of their own only what Spool sent.
+/// person's own count, and in a project of their own only what Spool sent. The dependency
+/// repairs of a project come from its own loop and can wait there for long.
 fn full(pulls: &[Pull], login: &str, most: usize, repo: &str, ours: bool) -> bool {
-    let spool = |pull: &&Pull| pull.head_ref_name.starts_with("spool/") || pull.body.contains(MARK);
+    let sent = |head: &str| head.starts_with("spool/") && !head.contains("-repair-prs/");
+    let spool = |pull: &&Pull| sent(&pull.head_ref_name) || pull.body.contains(MARK);
     let own = pulls.iter().filter(|pull| pull.author.is(login));
     let own = own.filter(|pull| !ours || spool(pull));
     let alone = repo.eq_ignore_ascii_case(SPOOL);
@@ -1621,7 +1623,7 @@ pub fn run(
     let mut late = vec![];
     let told = transport::takes_back(|| {
         late = weekly::sweep(state, Some(options))?;
-        weekly::refresh(state);
+        weekly::refresh(state, |_| true);
         let told = answer::go_on(
             options,
             left,
@@ -1916,7 +1918,7 @@ fn visit<'a>(
         read?;
         // That took minutes, and somebody can have said no meanwhile.
         if report.attempted < limit {
-            weekly::refresh(state);
+            weekly::refresh(state, |_| true);
             if let Some(why) = weekly::away(state, repo) {
                 return report.end(AWAY, &why);
             }

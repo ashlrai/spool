@@ -22,7 +22,11 @@ use std::{
     collections::BTreeSet,
     fs,
     path::Path,
-    sync::atomic::Ordering,
+    sync::{
+        atomic::Ordering,
+        mpsc::{RecvTimeoutError, Sender, channel},
+    },
+    thread,
     time::{Duration, Instant},
 };
 
@@ -40,6 +44,8 @@ const NAME: &str = "contribute";
 /// After so many seconds the next round begins, with the pool as it is then.
 const ROUND: &str = "3600";
 const WEEK: u64 = 7 * DAY;
+/// After so many seconds a shift asks again about a request that waits for the person.
+const LOOK_AGAIN: u64 = 3600;
 /// So many of them are kept, the newest.
 const KEPT: usize = 500;
 pub(super) const DISCORD: &str = "https://discord.gg/rtBcPuDJxG";
@@ -109,6 +115,17 @@ pub(super) struct Done {
     /// Who waits there for whom, as GitHub said it last.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub waits: Option<Waits>,
+    /// When GitHub was asked last, whether or not it answered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub looked: Option<u64>,
+}
+
+impl Done {
+    /// What the person has to do there.
+    fn asks_person(&self) -> Option<&Waits> {
+        let open = self.state == "open";
+        self.waits.as_ref().filter(|w| open && w.on == answer::YOU)
+    }
 }
 
 impl Done {
@@ -386,17 +403,33 @@ pub(crate) fn waiting(state: &Path) -> Vec<Value> {
             && no.is_some_and(|no| waits.at.is_none_or(|at| at <= no.at))
     };
     let row = |done: &Done| {
-        let waits = done
-            .waits
-            .as_ref()
-            .filter(|waits| waits.on == answer::YOU && !known(&done.repo, waits))?;
-        let open = done.state == "open";
-        open.then(|| {
+        let waits = done.asks_person().filter(|w| !known(&done.repo, w))?;
+        Some(
             json!({"at":waits.at.unwrap_or(done.at), "repo":done.repo, "url":done.url, "title":done.title,
-                "why":waits.why, "key":waits.key})
-        })
+                "why":waits.why, "key":waits.key}),
+        )
     };
     all.iter().filter_map(row).collect()
+}
+
+/// The person answers on GitHub, or the project takes the change, and nobody tells Spool. The
+/// inbox itself asks nobody, so a shift looks again at what is in it, until the answer of this is
+/// dropped.
+pub(crate) fn follow(state: &Path) -> Sender<()> {
+    let (stop, stopped) = channel();
+    let state = state.to_owned();
+    thread::spawn(move || {
+        loop {
+            refresh(&state, |done| {
+                let before = done.looked.map_or(0, |at| at + LOOK_AGAIN);
+                done.asks_person().is_some() && before <= now()
+            });
+            if stopped.recv_timeout(Duration::from_secs(60)) != Err(RecvTimeoutError::Timeout) {
+                break;
+            }
+        }
+    });
+    stop
 }
 
 /// Whether the person still says that it may answer.
@@ -568,7 +601,7 @@ pub(super) fn pass(pool: &Pool, state: &Path, seconds: u64) -> Result<Value> {
     };
     let mut last = json!({"version":1,"status":"stopped","why":"Nobody has said yes to this, or it was taken back."});
     sweep(state, None)?;
-    refresh(state);
+    refresh(state, |_| true);
     let Some(Yes { projects, .. }) = load(state, YES)? else {
         return Ok(last);
     };
@@ -630,7 +663,7 @@ pub(super) fn pass(pool: &Pool, state: &Path, seconds: u64) -> Result<Value> {
                 Ok(out) => {
                     last = out;
                     // Somebody can have turned it away meanwhile.
-                    refresh(state);
+                    refresh(state, |_| true);
                 }
                 // The next project can do without this one.
                 Err(error) => {
@@ -708,18 +741,22 @@ fn rest<'a>(known: &'a Map<String>, key: &str) -> Option<(u64, Option<&'a str>)>
     (now() < until && until <= now() + DAY).then_some((until, why))
 }
 
-/// Ask GitHub what became of the requests that were open. What it does not say now, it
-/// says the next time. That takes a moment, and a job can end meanwhile.
-pub(super) fn refresh(state: &Path) {
+/// Ask GitHub what became of the requests that were open, or of `which` of them. What it does
+/// not say now, it says the next time. That takes a moment, and a job can end meanwhile.
+pub(super) fn refresh(state: &Path, which: impl Fn(&Done) -> bool) {
     let Ok(Some(mut all)) = load::<Vec<Done>>(state, DONE) else {
         return;
     };
-    let (mut news, mut said) = (Map::new(), vec![]);
+    let (mut looked, mut news, mut said) = (BTreeSet::new(), Map::new(), vec![]);
     for at in 0..all.len() {
-        if all[at].state != "open" {
+        if all[at].state != "open" || !which(&all[at]) {
             continue;
         }
-        let (Some(url), Some(now)) = (all[at].url.clone(), whereabouts(&all[at])) else {
+        let Some(url) = all[at].url.clone() else {
+            continue;
+        };
+        looked.insert(url.clone());
+        let Some(now) = whereabouts(&all[at]) else {
             continue;
         };
         if now == "landed" {
@@ -747,13 +784,16 @@ pub(super) fn refresh(state: &Path) {
         }
     }
     // A no that cannot be kept is read again, because its request is not over then.
-    if note_no(state, &all, said).is_err() || news.is_empty() {
+    if note_no(state, &all, said).is_err() || looked.is_empty() {
         return;
     }
     let keep = || -> Result<()> {
         let _turn = turn(state)?;
         let mut all: Vec<Done> = load(state, DONE)?.unwrap_or_default();
         for done in &mut all {
+            if done.url.as_ref().is_some_and(|url| looked.contains(url)) {
+                done.looked = Some(now());
+            }
             if let Some(new) = done.url.as_ref().and_then(|url| news.get(url)) {
                 done.state = new.state.clone();
                 done.ended = new.ended;
@@ -915,7 +955,7 @@ pub(crate) fn told(pool: &Pool, state: &Path) -> Option<Value> {
 /// The same for a person.
 pub(super) fn results(pool: &Pool, state: &Path, ask: bool) -> Result<Value> {
     if ask {
-        refresh(state);
+        refresh(state, |_| true);
     }
     let Some(mut told) = told(pool, state) else {
         return Ok(

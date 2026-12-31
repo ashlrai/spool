@@ -8,7 +8,7 @@ use super::{finishing::Finishing, *};
 use crate::{
     Permissions,
     awake::Awake,
-    compute,
+    compute, contribute,
     engine::{self, Choice, Desk, Engine, Running, Waits, workers},
     extra, factories,
     flow::places::{self, Places},
@@ -237,6 +237,7 @@ impl Task {
             ensure!(hash(&revision)? == *expected, "changed revision");
             mission.revision = Some(revision);
         }
+        mission.piece_of = entry.piece_of().map(str::to_owned);
         mission.source.at.clone_from(&entry.identity.origin);
         if let Some((dir, _)) = &mut mission.source.at
             && !dir.is_dir()
@@ -648,7 +649,7 @@ fn prepare(
     let mut task = match Task::load(queue, e.clone()) {
         Ok(t) => t,
         Err(error) => {
-            if queue.came_from_elsewhere(&e.id) {
+            if queue.came_from_elsewhere(&e.id) && lacks_a_file(queue, e) {
                 // It can go on there, whether somebody had begun with it or not.
                 let status = match e.binding {
                     None => Status::Blocked,
@@ -900,6 +901,17 @@ pub(super) fn changed_files(queue: &Queue, e: &Entry) -> Option<String> {
     }
 }
 
+/// Whether something that its check reads is not on this computer. What is here, and only not
+/// as it was, is no reason to wait for the other one.
+fn lacks_a_file(queue: &Queue, e: &Entry) -> bool {
+    let job = queue.path(&e.id);
+    let mission: Result<Mission> = read(&job.join("mission.json"));
+    mission.map_or(true, |mission| {
+        let mut files = mission.verify_files.iter();
+        files.any(|path| !job.join(path).is_file())
+    })
+}
+
 /// Whether one that may do it only waits until its plan starts over. The others can have
 /// any reason, since that one is enough.
 fn used_up(nobody: &str, pool: &Pool, may: impl Fn(&String) -> bool) -> bool {
@@ -1124,6 +1136,7 @@ impl Beside {
             _asks: vec![
                 sign_ins::follow(pool, p, state),
                 teammates::follow(pool, state),
+                contribute::follow(state),
             ],
         }
     }
@@ -1382,7 +1395,10 @@ fn can_launch_producers(elsewhere: &finishing::Inventory, running: usize) -> boo
 /// Why a job waits for the other computer.
 fn only_there(error: &str) -> String {
     improve::line(
-        &format!("What it needs is only on the other computer. {error}"),
+        &format!(
+            "What it needs is only on the other computer. If that one is gone for good, say \
+             spool cloud standby --off. {error}"
+        ),
         600,
     )
 }
@@ -1610,6 +1626,7 @@ fn consume(
     let mut tried = None;
     // Held together with other shifts, and let go while new jobs wait for an update.
     let mut tools = take_tools(queue.state)?;
+    queue.clear_halves();
     let mut digest = hash(pool)?;
     let timed = opts.for_seconds != 0;
     let watching = timed && (opts.discover.is_some() || !opts.feed.is_empty());

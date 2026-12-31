@@ -245,6 +245,9 @@ fn capture(mapping: &Mapping, open: bool) -> Result<Reading> {
 }
 
 pub(super) fn run(options: Options, path: &Path) -> Result<Value> {
+    if options.refresh {
+        crate::hands::may_use_apps()?;
+    }
     ensure!(
         !options.refresh || cfg!(target_os = "macos"),
         "Use the Chrome extension on this platform"

@@ -746,15 +746,22 @@ impl Drop for KitCleanup {
 /// Agents that a factory can also get later. The others need a model, a folder or a grant.
 const LATER: [&str; 6] = ["claude", "opus", "fable", "codex", "grok", "agy"];
 
-/// What reads the limits that an agent keeps to.
+/// What reads the limits that an agent keeps to, the best first.
 fn need(id: &str) -> &str {
     match id {
         "claude" | "opus" => "claude-cli",
         "fable" => "claude-cli,fable",
         "devin" => "devin-pro, devin-max or devin-max-cli",
-        "grok" => "grok or grok-cli",
+        // The other one gives it no work until Chrome shows a page. This one reads a terminal,
+        // which Windows has no way to do.
+        "grok" if cfg!(unix) => "grok-cli or grok",
         _ => id,
     }
+}
+
+/// The first of them.
+pub(crate) fn reads(id: &str) -> &str {
+    need(id).split(" or ").next().unwrap_or(id)
 }
 
 /// Whose limits are read, and who works within them.
@@ -874,7 +881,7 @@ fn enable(pool: &mut Pool, ids: &[&String], all_in: bool) -> Result<()> {
 pub(crate) fn later(pool: &Pool, id: &str) -> Option<String> {
     let used = |r: &Resource| r.group == account(id) && !r.disabled;
     let known = LATER.contains(&id) && pool.groups.contains_key(account(id));
-    let track = need(id).split(" or ").next()?;
+    let track = reads(id);
     (known && !pool.resources.values().any(used))
         .then(|| format!("spool pool --connect {id} --track {track}"))
 }
@@ -1251,7 +1258,12 @@ pub fn init(options: Options) -> Result<Value> {
     }
     let peers = parse_peers(&peers)?;
     // Resolve only the existing parent so parameter errors leave no partial kit.
-    let name = dir.file_name().context("choose a new directory")?;
+    let name = dir.file_name().with_context(|| {
+        format!(
+            "{} is there already, and a factory gets a new folder. Name one, as in `spool init spool-home`",
+            dir.display()
+        )
+    })?;
     let parent = dir
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -1450,10 +1462,10 @@ pub fn init(options: Options) -> Result<Value> {
     kit::put(&root, &scripts, Map::new())?;
     fs::write(root.join("slots.py"), SOURCE)?;
     fs::write(root.join("check.py"), CHECK)?;
-    fs::write(
-        root.join(".gitignore"),
-        ".spool/\npool.json\nbrowser.json\nclaude-usage/node_modules/\n",
-    )?;
+    // Inside a project, none of this belongs into its next commit or its checks.
+    let inside = crate::checks::objects(&root).is_ok();
+    let kept = ".spool/\npool.json\nbrowser.json\nclaude-usage/node_modules/\n";
+    fs::write(root.join(".gitignore"), if inside { "*\n" } else { kept })?;
     mission.snapshot(&root)?;
     mission.verifier(&root)?;
     save(&root.join("mission.json"), &mission)?;
@@ -1847,6 +1859,29 @@ mod tests {
             assert!(dir.join(file).is_file());
         }
         assert!(pool.resources.values().all(|r| r.disabled));
+        Ok(())
+    }
+
+    #[test]
+    fn a_new_folder_inside_a_project_adds_nothing_to_its_next_commit() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(temp.path())
+                .output();
+            String::from_utf8(out.unwrap().stdout).unwrap()
+        };
+        cli_init(&temp.path().join("alone"), &[])?;
+        let ignored = |name: &str| fs::read_to_string(temp.path().join(name).join(".gitignore"));
+        assert!(ignored("alone")?.contains("pool.json"));
+        assert_ne!(ignored("alone")?, "*\n");
+        fs::remove_dir_all(temp.path().join("alone"))?;
+
+        git(&["init", "-q"]);
+        cli_init(&temp.path().join("factory"), &[])?;
+        assert_eq!(ignored("factory")?, "*\n");
+        assert_eq!(git(&["status", "--short"]), "");
         Ok(())
     }
 

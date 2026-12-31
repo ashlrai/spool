@@ -26,7 +26,7 @@ fn run(dir: &Path, terminal: bool, args: &[&str]) -> (i32, String) {
     }
     command.env("XDG_CONFIG_HOME", dir.join("config"));
     // An agent at a terminal gets words too, and no picture that goes on.
-    command.env("TERM", "dumb");
+    command.env("TERM", "dumb").env_remove("SPOOL_WORKER");
     let out = command.args(args).current_dir(dir).output().unwrap();
     let text = [out.stdout, out.stderr].concat();
     (out.status.code().unwrap(), String::from_utf8(text).unwrap())
@@ -766,6 +766,51 @@ fn a_queue_that_waits_says_so_and_how_to_end_it() {
     let note = "Some plans, finds or team messages are skipped, because they were approved for \
                 the pool\nas it was. Approve them again, or undo the edit.\n";
     assert!(shown.starts_with(&format!("{line}{note}")), "{shown}");
+}
+
+#[test]
+fn who_works_and_for_how_much_is_for_a_person_to_choose() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    let home = tempfile::tempdir().unwrap();
+    let agent = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_spool"))
+            .args(["--pool", "demo/pool.json", "pool"])
+            .args(args)
+            .current_dir(dir.path())
+            .env("HOME", home.path())
+            .env("XDG_CONFIG_HOME", home.path().join("config"))
+            .env("SPOOL_WORKER", "1")
+            .output()
+            .unwrap()
+    };
+    let shown = agent(&[]);
+    let pool: Value = serde_json::from_slice(&shown.stdout).unwrap();
+    let id = pool["resources"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .next()
+        .unwrap();
+    // Anybody can stop something.
+    assert!(agent(&["--off", id]).status.success());
+    for args in [
+        &["--on", id][..],
+        &["--use", "all"],
+        &["--connect", "grok"],
+        &["--trust", "safe"],
+    ] {
+        let out = agent(args);
+        let why = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?} {why}");
+        assert!(why.contains("for a person"), "{args:?} {why}");
+    }
+    // Whether updates are trusted is no secret.
+    let told: Value = serde_json::from_slice(&agent(&["--trust-policy"]).stdout).unwrap();
+    assert_eq!(told["auto_trust_safe_updates"], false);
+    let after: Value = serde_json::from_slice(&agent(&[]).stdout).unwrap();
+    assert_eq!(after["ledger"]["off"], json!([id]), "{after}");
 }
 
 #[test]
