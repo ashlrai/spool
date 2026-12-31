@@ -134,8 +134,134 @@ fn capture(mut pipe: impl Read, limit: usize) -> io::Result<Option<Vec<u8>>> {
     }
 }
 
+/// Where the engine and all it starts look for programs.
+#[cfg(unix)]
+mod path {
+    use std::{
+        env,
+        ffi::OsStr,
+        io::{IsTerminal, Read},
+        path::{Path, PathBuf},
+        process::{Command, Stdio},
+        sync::{OnceLock, mpsc},
+        thread,
+        time::Duration,
+    };
+
+    /// Known places first, then what the app was started with, then what only the shell knows.
+    pub fn folders(home: Option<PathBuf>, present: &OsStr, shell: &[PathBuf]) -> Vec<PathBuf> {
+        let own = [".local/bin", ".lmstudio/bin", ".cargo/bin"];
+        let own = home.iter().flat_map(|home| own.map(|at| home.join(at)));
+        let all = ["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from);
+        let mut paths: Vec<_> = own.chain(all).collect();
+        for path in env::split_paths(present).chain(shell.iter().cloned()) {
+            if path.is_absolute() && !paths.contains(&path) {
+                paths.push(path);
+            }
+        }
+        paths
+    }
+
+    /// The folders of this person's login shell, where nvm, volta, bun and others put theirs.
+    /// It is asked once, and only by an app that no terminal started.
+    pub fn of_the_shell() -> &'static [PathBuf] {
+        static FOUND: OnceLock<Vec<PathBuf>> = OnceLock::new();
+        FOUND.get_or_init(|| {
+            let terminal = env::var_os("TERM").is_some() || std::io::stdin().is_terminal();
+            let shell = env::var_os("SHELL").filter(|_| !terminal && !cfg!(test));
+            let found = shell.and_then(|shell| ask(Path::new(&shell), Duration::from_secs(4)));
+            found.unwrap_or_default()
+        })
+    }
+
+    /// Only what stands between the marks is read. A profile can print anything around it.
+    fn ask(shell: &Path, limit: Duration) -> Option<Vec<PathBuf>> {
+        const MARK: &str = "-- spool asks for the path --";
+        let question = format!("echo '{MARK}'; command printenv PATH; echo '{MARK}'");
+        let mut command = Command::new(shell);
+        command.args(["-ilc", &question]);
+        command.stdin(Stdio::null()).stderr(Stdio::null());
+        let turn = super::turn();
+        let mut child = command.stdout(Stdio::piped()).spawn().ok()?;
+        drop(turn);
+        let mut out = child.stdout.take()?;
+        let (send, answer) = mpsc::channel();
+        thread::spawn(move || {
+            // What a profile leaves running can hold the pipe open, so do not wait for its end.
+            let (mut all, mut part, mut text) = (vec![], [0; 4096], String::new());
+            while all.len() < 1 << 20 && text.matches(MARK).count() < 2 {
+                match out.read(&mut part) {
+                    Ok(n) if n > 0 => all.extend(&part[..n]),
+                    _ => break,
+                }
+                text = String::from_utf8_lossy(&all).into();
+            }
+            let _ = send.send(text);
+        });
+        let text = answer.recv_timeout(limit);
+        if text.is_err() {
+            let _ = child.kill();
+        }
+        thread::spawn(move || child.wait());
+        let text = text.ok()?;
+        let [_, path, _] = text.split(MARK).collect::<Vec<_>>()[..] else {
+            return None;
+        };
+        let path = path.trim();
+        (!path.is_empty()).then(|| env::split_paths(path).collect())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::{fs, os::unix::fs::PermissionsExt, time::Instant};
+
+        #[test]
+        fn what_only_the_shell_knows_comes_last_and_once() {
+            let shell = ["/me/.nvm/bin", "/usr/bin", "not/whole"].map(PathBuf::from);
+            let present = OsStr::new("/usr/bin:/me/.local/bin::/bin");
+            let paths = folders(Some("/me".into()), present, &shell);
+            let paths = paths.iter().map(|path| path.to_str().unwrap());
+            assert_eq!(
+                paths.collect::<Vec<_>>().join(":"),
+                "/me/.local/bin:/me/.lmstudio/bin:/me/.cargo/bin:/opt/homebrew/bin:\
+                 /usr/local/bin:/usr/bin:/bin:/me/.nvm/bin"
+            );
+        }
+
+        #[test]
+        fn a_shell_is_asked_for_its_path_and_for_nothing_else() {
+            let dir = tempfile::tempdir().unwrap();
+            let ask = |name: &str, script: &str| {
+                let shell = dir.path().join(name);
+                fs::write(&shell, format!("#!/bin/sh\n{script}\n")).unwrap();
+                fs::set_permissions(&shell, PermissionsExt::from_mode(0o755)).unwrap();
+                super::ask(&shell, Duration::from_secs(3))
+            };
+            // As a real one does it: its profile talks, waits for an answer and leaves something
+            // running, and then it does what it is asked.
+            let talks = "echo \"Welcome $1\"; read answer; sleep 9 &\n\
+                 export PATH=\"/me/.nvm/bin:/me/with a space:$PATH\"\n\
+                 [ \"$1\" = -ilc ] && eval \"$2\"; echo Bye";
+            let started = Instant::now();
+            let found = ask("talks", talks).unwrap();
+            let own = ["/me/.nvm/bin", "/me/with a space"].map(PathBuf::from);
+            assert_eq!(found[..2], own);
+            assert!(!found.iter().any(|path| path.ends_with("Bye")));
+            assert_eq!(ask("silent", "echo $PATH"), None);
+            assert_eq!(ask("broken", "eval \"$2\" | head -2"), None);
+            assert_eq!(super::ask(&dir.path().join("none"), Duration::ZERO), None);
+            assert!(started.elapsed() < Duration::from_secs(30));
+            assert_eq!(ask("hangs", "exec sleep 60"), None);
+        }
+    }
+}
+
 impl Engine {
     pub fn bundled() -> Result<Self> {
+        // The first request waits for it less then.
+        #[cfg(unix)]
+        std::thread::spawn(path::of_the_shell);
         let exe = env::current_exe()?;
         let path = exe
             .parent()
@@ -190,26 +316,11 @@ impl Engine {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x08000000);
         }
-        // A Finder launch lacks user-installed CLIs. Add known bin locations
-        // without loading shell profiles or looking for tools in a repository.
+        // A Finder launch lacks user-installed CLIs. Never look for tools in a repository.
         #[cfg(unix)]
         {
-            let mut paths = vec![];
-            if let Some(home) = env::var_os("HOME") {
-                paths.push(PathBuf::from(&home).join(".local/bin"));
-                paths.push(PathBuf::from(home).join(".lmstudio/bin"));
-            }
-            paths.extend([
-                PathBuf::from("/opt/homebrew/bin"),
-                PathBuf::from("/usr/local/bin"),
-            ]);
-            for path in
-                env::split_paths(&env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into()))
-            {
-                if path.is_absolute() && !paths.contains(&path) {
-                    paths.push(path);
-                }
-            }
+            let present = env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into());
+            let paths = path::folders(env::home_dir(), &present, path::of_the_shell());
             cmd.env("PATH", env::join_paths(paths)?);
         }
         if let Some(p) = pool {
