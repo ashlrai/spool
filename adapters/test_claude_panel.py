@@ -584,11 +584,13 @@ precondition(wrongOpen == nil)
 final class Node {
     var fields: [String:String]
     var items: [Node]
+    var titleReads = 0
     init(_ role: String, _ kind: String = "", _ items: [Node] = []) {
         self.fields = ["AXRole":role,"AXSubrole":kind]
         self.items = items
     }
     func field(_ key: String) -> String? {
+        if key == "AXTitle" { titleReads += 1 }
         if fields[key] == "PRIVATE" { fatalError("Inspected an unrelated field") }
         return fields[key]
     }
@@ -624,6 +626,8 @@ func result(_ expected: String = label) -> [[String]]? {
 let captured = try result().unwrap()
 let expected = [["weekly","1% used",line]]
 precondition(captured == expected)
+precondition(panel.titleReads == 0 && bar.titleReads == 0)
+precondition(button.titleReads == 1 && credits.titleReads == 1)
 precondition(result() == expected && result("Other") == nil)
 let precomposed = "Caf\u{E9} Plan"
 let decomposed = "Cafe\u{301} Plan"
