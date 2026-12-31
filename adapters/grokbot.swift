@@ -96,27 +96,21 @@ struct Reader {
 
     // Stop at the first web landmark. In particular, never enumerate children
     // of AXLandmarkMain, AXDialog, any text field, or any other semantic area.
-    mutating func sidebars(_ node: Node, depth: Int = 0, web: Bool = false) throws -> [Node] {
-        var found = [Node]()
-        try sidebars(node, depth: depth, web: web, found: &found)
-        return found
-    }
-
-    private mutating func sidebars(_ node: Node, depth: Int = 0, web: Bool = false, found: inout [Node]) throws {
+    mutating func sidebars(_ node: Node, depth: Int = 0, web: Bool = false, seen: Int = 0) throws -> [Node] {
         try check()
         guard depth <= 14 else { throw Unavailable.layout }
         let name = role(node)
-        guard ["AXWindow", "AXSplitGroup", "AXGroup", "AXScrollArea", "AXWebArea"].contains(name) else { return }
+        guard ["AXWindow", "AXSplitGroup", "AXGroup", "AXScrollArea", "AXWebArea"].contains(name) else { return [] }
         let sub = subrole(node)
-        if name == "AXGroup" && web && sub == "AXLandmarkComplementary" {
-            found.append(node)
-            return
-        }
-        guard sub.isEmpty || name == "AXWindow" && sub != "AXDialog" && sub != "AXSystemDialog" else { return }
+        if name == "AXGroup" && web && sub == "AXLandmarkComplementary" { return [node] }
+        guard sub.isEmpty || name == "AXWindow" && sub != "AXDialog" && sub != "AXSystemDialog" else { return [] }
+        var found = [Node]()
         for child in try children(node) {
-            try sidebars(child, depth: depth+1, web: web || name == "AXWebArea", found: &found)
-            if found.count > 1 { return }
+            let more = try sidebars(child, depth: depth+1, web: web || name == "AXWebArea", seen: seen + found.count)
+            found += more
+            if seen + found.count > 1 { return found }
         }
+        return found
     }
 
     mutating func sections(_ node: Node, depth: Int = 0) throws -> [(Node, Bool)] {
@@ -208,7 +202,8 @@ struct Reader {
     mutating func read(_ windows: [Node]) throws -> Roster {
         var bars = [Node]()
         for window in windows {
-            try sidebars(window, found: &bars)
+            let more = try sidebars(window, seen: bars.count)
+            bars += more
             if bars.count > 1 { throw Unavailable.layout }
         }
         guard bars.count == 1 else { throw Unavailable.layout }
