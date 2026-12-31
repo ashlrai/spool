@@ -3745,7 +3745,10 @@ fn the_repair_of_what_broke_waits_for_no_place() {
     let f = four_parts("");
     edit(&f.root().join("improve.json"), |p| p["at_once"] = json!(1));
     f.fails("Nothing here helps.");
-    f.turns(5);
+    f.turns(4);
+    // Whoever waited longest is next, and the loop counts in seconds.
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    f.turns(1);
     let breaks = |part: &str| {
         let file = f.root().join("app").join(format!("{part}.py"));
         fs::write(file, "def value():\n    return 2\n").unwrap();
