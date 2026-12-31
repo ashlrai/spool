@@ -122,6 +122,15 @@ impl Fixture {
         workers.sort();
         workers
     }
+    /// Take the rules of this folder, and give the names of all notes of the team.
+    fn bring(&self, folder: &str) -> Vec<String> {
+        let preview = self.ok(&["project", folder]);
+        let expect = preview["preview_sha256"].as_str().unwrap();
+        self.ok(&["project", folder, "--expect", expect]);
+        let status = self.ok(&["status"]);
+        let notes = status["memories"].as_array().unwrap().iter();
+        notes.map(|n| n["id"].as_str().unwrap().into()).collect()
+    }
     fn child(&self, args: &[&str], input: Option<Value>) -> Child {
         let mut child = Command::new(env!("CARGO_BIN_EXE_spool"))
             .current_dir(self.dir.path())
@@ -662,10 +671,39 @@ fn a_request_tried_by_another_pass_while_queued_does_not_use_the_allowance() {
     let rows = out["results"].as_array().unwrap();
     assert!(
         rows.iter()
-            .any(|row| row["message_id"] == "b" && row["reason"] == "existing_turn"),
+            .any(|row| row["message_id"] == "b" && row["reason"] == "failed_turn"),
         "{out}"
     );
     assert_eq!(f.events("calls"), ["a", "b", "c"]);
+}
+
+#[test]
+fn a_request_whose_answer_failed_says_how_to_ask_again() {
+    let f = Fixture::new();
+    f.init();
+    f.send("first", "operator", "a", None);
+    f.write("a.bad", "");
+    let failed = f.child(&["respond", "--id", "first", "--live"], None);
+    let failed = failed.wait_with_output().unwrap();
+    let failed: Value = serde_json::from_slice(&failed.stdout).unwrap();
+    assert_eq!(failed["status"], "failed");
+    assert!(failed["why"].as_str().unwrap().contains("under a new --id"));
+    fs::remove_file(f.path("a.bad")).unwrap();
+    // Before, each of the two sent to the other one.
+    for more in [&[][..], &["--resume"]] {
+        let args = [&["respond", "--id", "first", "--live"], more].concat();
+        let out = f.child(&args, None).wait_with_output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(
+            !out.status.success() && said.contains("under a new --id"),
+            "{said}"
+        );
+        assert!(said.contains("spool trace answer-"), "{said}");
+    }
+    assert_eq!(f.events("calls"), ["a"]);
+    f.send("again", "operator", "a", None);
+    let answered = f.ok(&["respond", "--id", "again", "--live"]);
+    assert_eq!(answered["status"], "verified");
 }
 
 #[test]
@@ -803,6 +841,47 @@ fn hold_details_are_bounded_and_do_not_consume_the_new_request_allowance() {
     assert_eq!(report["results"].as_array().unwrap().len(), 33);
     assert_eq!(report["results"][0]["reason"], "probe_required");
     assert_eq!(f.events("calls"), ["a"]);
+}
+
+#[test]
+fn a_pass_that_nobody_could_take_says_how_to_learn_why() {
+    let mut f = Fixture::new();
+    // Nobody ever read how much of this plan is used.
+    f.pool.as_object_mut().unwrap().remove("collectors");
+    f.init();
+    f.send("first", "operator", "plan", None);
+    f.send("second", "operator", "plan", None);
+    let report = f.ok(&["work", "--agent", "plan", "--all-in", "--live"]);
+    let reason = |at: usize| report["results"][at]["reason"].as_str().unwrap();
+    assert_eq!(
+        [reason(0), reason(1)],
+        ["admission_or_claim", "worker_unavailable"]
+    );
+    let next = report["next"].as_str().unwrap();
+    assert!(
+        next.contains("`spool team respond --id first --all-in --live`"),
+        "{next}"
+    );
+    // The command allows what this one allowed.
+    let allowed = [
+        "work",
+        "--agent",
+        "plan",
+        "--allow",
+        "subscription",
+        "--live",
+    ];
+    let next = f.ok(&allowed)["next"].clone();
+    let next = next.as_str().unwrap();
+    assert!(
+        next.contains("first --allow subscription --live`"),
+        "{next}"
+    );
+    let alone = ["respond", "--id", "first", "--all-in", "--live"];
+    let why = f.child(&alone, None).wait_with_output().unwrap();
+    assert!(!why.status.success());
+    let why = String::from_utf8(why.stderr).unwrap();
+    assert!(why.contains("Nobody can take this job now"), "{why}");
 }
 
 #[test]
@@ -1347,34 +1426,78 @@ fn project_import_names_the_file_it_cannot_read() {
 fn a_refused_import_names_the_saved_note_it_collides_with() {
     let f = Fixture::new();
     f.init();
-    for name in ["one", "two"] {
-        fs::create_dir(f.path(name)).unwrap();
-        f.write(&format!("{name}/AGENTS.md"), "Run the tests.\n");
-    }
-    let preview = f.ok(&["project", "one"]);
-    f.ok(&[
-        "project",
-        "one",
-        "--expect",
-        preview["preview_sha256"].as_str().unwrap(),
-    ]);
-    let note = json!({"id":"project-agents-01","author":"operator","source":"other","text":"Hi."});
-    f.write(
-        "import.json",
-        &json!({"version":1,"memories":[note]}).to_string(),
-    );
+    fs::create_dir(f.path("one")).unwrap();
+    f.write("one/AGENTS.md", "Run the tests.\n");
+    f.bring("one");
     let before = f.ok(&["status"]);
-    for (args, reason) in [
-        (["project", "two"], "different project root"),
-        (["import", "import.json"], "memory origin changed"),
+    for (source, reason) in [
+        ("agents", "different project root"),
+        ("other", "memory origin changed"),
     ] {
-        let out = f.child(&args, None).wait_with_output().unwrap();
+        let note =
+            json!({"id":"project-agents-01","author":"operator","source":source,"text":"Hi."});
+        let packet = json!({"version":1,"memories":[note]});
+        f.write("import.json", &packet.to_string());
+        let import = ["import", "import.json"];
+        let out = f.child(&import, None).wait_with_output().unwrap();
         let message = String::from_utf8_lossy(&out.stderr).into_owned();
         Fixture::result(out, false);
         assert!(message.contains(reason), "{message}");
         assert!(message.contains("project-agents-01"), "{message}");
     }
     assert_eq!(f.ok(&["status"]), before);
+}
+
+#[test]
+fn each_of_several_projects_has_its_own_rules_in_the_team() {
+    let f = Fixture::new();
+    f.init();
+    for name in ["one", "two"] {
+        fs::create_dir(f.path(name)).unwrap();
+        f.write(&format!("{name}/AGENTS.md"), &format!("Rules of {name}.\n"));
+    }
+    assert_eq!(f.bring("one"), ["project-agents-01"]);
+    // Before, only one project of a team could have any.
+    let both = f.bring("two");
+    let second = both.iter().find(|id| *id != "project-agents-01").unwrap();
+    assert!(
+        both.len() == 2 && second.ends_with("-agents-01"),
+        "{both:?}"
+    );
+    let text = |id: &str| f.ok(&["read", "--kind", "memory", "--id", id])["text"].clone();
+    // Each changes and goes away on its own.
+    f.write("two/AGENTS.md", "Other rules.\n");
+    assert_eq!(f.bring("two"), both);
+    assert_eq!(text(second), "Other rules.");
+    assert_eq!(text("project-agents-01"), "Rules of one.");
+    fs::remove_file(f.path("two/AGENTS.md")).unwrap();
+    assert_eq!(f.bring("two"), ["project-agents-01"]);
+
+    // A folder with another name is still the same project.
+    fs::rename(f.path("one"), f.path("moved")).unwrap();
+    assert_eq!(f.bring("moved"), ["project-agents-01"]);
+    f.write("moved/AGENTS.md", "New rules.\n");
+    assert_eq!(f.bring("moved"), ["project-agents-01"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_the_instructions_beside_it_is_no_second_copy() {
+    use std::os::unix::fs::symlink;
+    let f = Fixture::new();
+    f.init();
+    fs::create_dir(f.path("docs")).unwrap();
+    f.write("docs/AGENTS.md", "Run the tests.\n");
+    f.write("secret.md", "PRIVATE\n");
+    symlink("AGENTS.md", f.path("docs/CLAUDE.md")).unwrap();
+    assert_eq!(f.bring("docs"), ["project-agents-01"]);
+    // One that leads out of the project, or to a file with another name, is not followed.
+    f.write("docs/other.md", "PRIVATE\n");
+    for target in ["../secret.md", "other.md", "gone.md", "GEMINI.md"] {
+        fs::remove_file(f.path("docs/CLAUDE.md")).unwrap();
+        symlink(target, f.path("docs/CLAUDE.md")).unwrap();
+        f.error(&["project", "docs"]);
+    }
 }
 
 #[test]
@@ -1592,6 +1715,127 @@ fn a_full_mailbox_names_the_requests_it_cannot_answer() {
     assert_eq!(report["units"], 0);
     assert_eq!(report["results"][0]["reason"], "mailbox_full");
     assert!(f.events("calls").is_empty());
+}
+
+#[test]
+fn done_messages_make_room_and_what_is_still_needed_stays() {
+    let f = Fixture::new();
+    f.init();
+    f.send("open", "operator", "a", None);
+    f.send("asked", "operator", "b", None);
+    f.send("answered", "b", "operator", Some("asked"));
+    let path = f.state();
+    let mut state: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    state["messages"]["asked"]["at"] = json!(1);
+    state["messages"]["asked"]["acknowledged_at"] = json!(1);
+    for n in 0..2045 {
+        let day = if n < 2000 { 1 } else { u64::MAX / 2 };
+        state["messages"][format!("fill{n:04}")] = json!({"from":"operator","to":"b","at":1,
+            "acknowledged_at":day,"reply_to":null,"text":"PRIVATE_REQUEST_fill"});
+    }
+    fs::write(path, state.to_string()).unwrap();
+    let send = |ok: bool| {
+        let args = ["send", "--id", "new", "--from", "operator", "--to", "a"];
+        let child = f.child(&args, Some(json!({"text":"PRIVATE_REQUEST_new"})));
+        let out = child.wait_with_output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        Fixture::result(out, ok);
+        said
+    };
+    let said = send(false);
+    assert!(said.contains("spool team prune"), "{said}");
+    let shown = f.ok(&["prune"]);
+    // The answer is still open, so its question stays. The others were done just now.
+    assert_eq!(
+        (&shown["messages"], &shown["can_go"]),
+        (&json!(2048), &json!(2000))
+    );
+    let revision = shown["revision"].as_u64().unwrap();
+    f.error(&["prune", "--revision", &(revision + 1).to_string()]);
+    assert_eq!(f.ok(&["prune"])["can_go"], 2000);
+    let done = f.ok(&["prune", "--revision", &revision.to_string()]);
+    assert_eq!(
+        (&done["removed"], &done["messages"]),
+        (&json!(2000), &json!(48))
+    );
+    send(true);
+    f.ok(&["ack", "--agent", "operator", "--id", "answered"]);
+    let revision = f.ok(&["prune"])["revision"].to_string();
+    // Nothing old is left, and that is no new revision.
+    let done = f.ok(&["prune", "--revision", &revision]);
+    assert_eq!(
+        (&done["removed"], &done["revision"].to_string()),
+        (&json!(0), &revision)
+    );
+}
+
+#[test]
+fn a_request_that_is_too_long_for_its_worker_holds_back_no_other_one() {
+    let mut f = Fixture::new();
+    f.pool["resources"]["a"]["context_bytes"] = json!(12_000);
+    f.init();
+    let long = format!("PRIVATE_REQUEST_{}", "\"".repeat(4000));
+    let args = ["send", "--id", "long", "--from", "operator", "--to", "a"];
+    let child = f.child(&args, Some(json!({"text":long})));
+    Fixture::result(child.wait_with_output().unwrap(), true);
+    f.send("short", "operator", "a", None);
+    for verified in [1, 0] {
+        let report = f.ok(&["work", "--agent", "a", "--live"]);
+        assert_eq!(report["verified"], verified, "{report}");
+        let rows = report["results"].as_array().unwrap();
+        let long = rows.iter().find(|row| row["message_id"] == "long").unwrap();
+        assert_eq!(long["reason"], "too_long", "{report}");
+    }
+    assert_eq!(f.events("calls"), ["a"]);
+}
+
+#[test]
+fn a_change_of_the_mailbox_waits_for_the_one_before() {
+    let f = Fixture::new();
+    f.init();
+    let path = f.state().with_file_name("team.lock");
+    let file = fs::File::options().write(true).open(path).unwrap();
+    file.lock().unwrap();
+    let other = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(500));
+        drop(file);
+    });
+    f.send("one", "operator", "a", None);
+    other.join().unwrap();
+}
+
+#[test]
+fn a_paid_answer_is_delivered_although_the_clock_went_back() {
+    let f = Fixture::new();
+    f.init();
+    f.send("one", "operator", "a", None);
+    let path = f.state();
+    let mut saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let at = saved["messages"]["one"]["at"].as_u64().unwrap() + 3600;
+    saved["messages"]["one"]["at"] = json!(at);
+    fs::write(&path, saved.to_string()).unwrap();
+    let report = f.ok(WORK);
+    assert_eq!(report["verified"], 1, "{report}");
+    let status = f.ok(&["status"]);
+    let rows = status["messages"].as_array().unwrap();
+    let answer = rows.iter().find(|row| row["reply_to"] == "one").unwrap();
+    assert_eq!(answer["at"], at, "{status}");
+}
+
+#[test]
+fn a_search_looks_at_the_whole_note() {
+    let f = Fixture::new();
+    f.init();
+    for (id, text) in [
+        ("long", format!("{}zebra", "word ".repeat(400))),
+        ("newer", "about something else".into()),
+    ] {
+        let args = ["remember", "--agent", "operator", "--id", id];
+        let child = f.child(&args, Some(json!({"text":text})));
+        Fixture::result(child.wait_with_output().unwrap(), true);
+    }
+    let brief = f.ok(&["brief", "--agent", "a", "--query", "zebra"]);
+    assert_eq!(brief["memories"][0]["id"], "long");
 }
 
 #[test]

@@ -264,6 +264,7 @@ function shows(tool:Tool|undefined,filter:Filter){
 }
 const advice:Record<string,string>={
   use_app_updater:'Update in the app',use_vendor_updater:'Use the vendor updater',version_not_reported:'Version not reported',
+  update_lms_with_lm_studio:'Update LM Studio or run lms daemon update.',
   process_running:'Quit and check again',process_state_unavailable:'Could not check activity',plan_changed:'Check versions again',
   managed_installation:'Managed installation',recovery_required:'Review the previous update',unsupported_package:'Package unsupported',
   app_stays_open:'It did not end when asked',restart_brought_nothing:'Its own updater did nothing',

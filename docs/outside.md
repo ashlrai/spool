@@ -15,10 +15,12 @@ The session where you typed last is marked `steered`.
 | Codex | In a terminal, in its app and in an editor | Yes |
 | Grok Build | In a terminal | Yes |
 | Antigravity | In a terminal, without a title | No |
+| Devin | In a terminal | No |
 
 A session is there while it works and for an hour after its last sign of life. What Spool
-or another program started is left out. Devin's command line is not read yet: it keeps its
-sessions in a database, and those that Spool started stand in it too.
+or another program started is left out. Devin keeps every session in one database; Spool
+reads the names, the project and the times, never a word of a chat. A session whose folder
+Spool made for a call is left out.
 
 An agent that you started in Conductor, Paradev, Emdash or T3 Code is found the same way. Those
 apps give it a copy of the project, so Spool names the project and the app.
@@ -69,6 +71,7 @@ spool outside --brief ID
 | Codex | `codex exec fork` with `--ephemeral` | Nothing |
 | Grok Build | `--resume` with `--fork-session` | The copy, in its list of sessions |
 | Antigravity | It does not say which chat that was. Tell the leader in a sentence what you work on | |
+| Devin | Spool cannot ask for a summary there yet. Tell the leader in a few sentences | |
 
 The copy has no tools, so it can change nothing. The line is gone once you ask the leader
 something.

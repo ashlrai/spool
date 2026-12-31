@@ -213,6 +213,8 @@ class Site(unittest.TestCase):
         path, _, part = link.replace(OURS, "", 1).partition("#")
         if path == "/contact?topic=spool-cloud":
             path = "/contact"  # Fixed frontend intent; verify the same generated contact page.
+        if path.split("?", 1)[0] in ("/api/auth/github", "/api/account"):
+            return  # Session endpoints are functions, not files in the static build.
         if not path and link.startswith(OURS):
             path = "/"
         if path.startswith("https://"):
@@ -259,7 +261,9 @@ class Site(unittest.TestCase):
         self.assertIn('<a href="mailto:support@ashlr.ai">support@ashlr.ai</a>', page.source)
         self.assertNotRegex(HOME.source, r'/contact\.\w+\.(js|css)')
         self.assertRegex(page.source, r'/contact\.\w+\.js')
-        self.assertTrue(all("form-action 'none'" in h["value"] for r in json.loads((SITE / "vercel.json").read_text())["headers"] for h in r["headers"] if h["key"] == "Content-Security-Policy"))
+        policies = [h["value"] for r in json.loads((SITE / "vercel.json").read_text())["headers"] for h in r["headers"] if h["key"] == "Content-Security-Policy"]
+        self.assertTrue(all("form-action 'none'" in value or "form-action 'self'" in value for value in policies))
+        self.assertTrue(all("form-action 'none'" in value for r in json.loads((SITE / "vercel.json").read_text())["headers"] if r.get("source") not in ("/account", "/account/device", "/cloud/device") for h in r["headers"] if h["key"] == "Content-Security-Policy" for value in [h["value"]]))
 
     def test_home_links_to_pairing_for_a_running_factory(self):
         self.assertIn('<a href="/docs/phone">Pair your phone</a>', HOME.source)
@@ -293,7 +297,7 @@ class Site(unittest.TestCase):
     def test_every_page_says_what_it_is(self):
         # A page of `docs` is here as soon as the index lists it, and `tests/docs.py` asks for that.
         listed = set(re.findall(r"\]\(([\w-]+)\.md", (ROOT / "docs/README.md").read_text()))
-        self.assertEqual(LISTED.keys(), {"/", "/agents", "/changelog", "/docs", "/numbers", "/contact", *(f"/docs/{name}" for name in listed)})
+        self.assertEqual(LISTED.keys(), {"/", "/agents", "/changelog", "/docs", "/numbers", "/contact", "/pricing", "/account", "/account/device", "/cloud/device", "/connect", "/resources", *(f"/docs/{name}" for name in listed)})
         for words in ("title", "about"):
             found = {}
             for address, page in LISTED.items():
@@ -362,6 +366,8 @@ class Site(unittest.TestCase):
                     path, _, part = link[len(OURS):].partition("#")
                     if path == "/contact?topic=spool-cloud":
                         path = "/contact"
+                    if path.split("?", 1)[0].startswith("/api/"):
+                        continue
                     self.assertTrue((OUT / path[1:]).is_file() or path in PAGES, f"{twin}: {link}")
                     # The first page has a face of its own. As Markdown it is the README.
                     ids = {re.sub(r"[^\w -]", "", line).strip().lower().replace(" ", "-") for line in
@@ -370,7 +376,7 @@ class Site(unittest.TestCase):
                     self.assertTrue(not part or part in ids, f"{twin}: {link}")
         self.assertLess(len(lists), 50_000)
         self.assertRegex(lists, r"^# Spool\n\n> ")
-        self.assertIn(f"{round(len(full) / 1000)} KB", lists)
+        self.assertIn(f"{round(len(full.encode()) / 1000)} KB", lists)
         for link in re.findall(r"https://[^\s)>\"'`]+", lists):
             self.leads_somewhere(link.rstrip(".,"), HOME)
 
@@ -424,7 +430,7 @@ class Site(unittest.TestCase):
                 self.assertEqual([step["position"] for step in steps], list(range(1, len(steps) + 1)))
                 self.assertEqual(steps[-1]["item"], OURS + address)
                 article = graph.get("TechArticle")
-                self.assertEqual(article is None, address in ("/docs", "/changelog", "/contact"), address)
+                self.assertEqual(article is None, address in ("/docs", "/changelog", "/contact", "/account", "/account/device", "/cloud/device"), address)
                 if article:
                     self.assertEqual((article["url"], article["headline"]), (OURS + address, steps[-1]["name"]))
                     self.assertEqual(article["dateModified"], DAYS.get(address, "2026-01-01"))
@@ -653,7 +659,7 @@ class Site(unittest.TestCase):
         for name in ("site.0123abcd.js", "docs.0123abcd.css"):
             self.assertIn("immutable", str([rule["headers"] for rule in config["headers"] if re.fullmatch(rule["source"], f"/{name}")]))
         for rule in config["headers"]:
-            if rule["source"] == "/((?!numbers$)(?!contact$).+)":
+            if rule["source"] == "/((?!numbers$)(?!contact$)(?!pricing$)(?!account$)(?!account/device$)(?!cloud/device$).+)":
                 continue  # Explicit single negative lookahead for the noncanonical paths.
             self.assertNotRegex(re.sub(r"\([^()]*\)", "", rule["source"]), r"[][{}*+?]")
         # Vercel skips a build when this command succeeds.
@@ -684,20 +690,36 @@ class Site(unittest.TestCase):
         rules = config["headers"]
         policies = [h["value"] for r in rules for h in r["headers"] if h["key"] == "Content-Security-Policy"]
         contact_enabled = strict.replace("connect-src 'none'", "connect-src https://spoolsf.com/api/contact")
-        self.assertEqual(set(policies), {strict, enabled, home_enabled, contact_enabled})
+        account_enabled = strict.replace("form-action 'none'", "form-action 'self'").replace("connect-src 'none'", "connect-src 'self'")
+        self.assertEqual(set(policies), {strict, enabled, home_enabled, contact_enabled, account_enabled})
         diagnostic = next(r for r in config["routes"] if r["src"] == "/" and
                           {"type": "query", "key": "look"} in r.get("has", []))
         self.assertEqual(diagnostic["dest"], "/look")
         self.assertFalse(diagnostic.get("continue", False))
         self.assertEqual(diagnostic["headers"]["Content-Security-Policy"], strict)
-        self.assertEqual(config["functions"], {"api/latest-numbers.mjs": {"maxDuration": 3}, "api/latest-stars.mjs": {"maxDuration": 3}, "api/contact.mjs": {"maxDuration": 15}})
+        self.assertEqual(config["functions"]["api/contact.mjs"], {"maxDuration": 15})
+        self.assertEqual(config["functions"]["api/auth/github.mjs"]["maxDuration"], 10)
+        self.assertEqual(config["functions"]["api/billing/webhook.mjs"]["maxDuration"], 15)
+        self.assertEqual(set(config["functions"]), {
+            "api/latest-numbers.mjs", "api/latest-stars.mjs", "api/contact.mjs",
+            "api/auth/github.mjs", "api/auth/callback.mjs", "api/auth/session.mjs", "api/auth/signout.mjs",
+            "api/auth/device/start.mjs", "api/auth/device/poll.mjs", "api/auth/device/approve.mjs",
+            "api/account.mjs", "api/account/entitlements.mjs", "api/account/quota.mjs",
+            "api/billing/checkout.mjs", "api/billing/portal.mjs", "api/billing/webhook.mjs", "api/billing/usage.mjs",
+            "api/cloud/device.mjs", "api/cloud/link.mjs", "api/cloud/status.mjs",
+            "api/cloud/heartbeat.mjs", "api/cloud/lease.mjs", "api/cloud/writer.mjs", "api/cloud/checkpoint.mjs",
+            "api/cloud/grants.mjs", "api/cloud/device/token.mjs", "api/cloud/device/confirm.mjs",
+        })
+        self.assertEqual(config["functions"]["api/cloud/status.mjs"]["includeFiles"], "cloud/{schema,auth}.sql")
+        self.assertEqual(config["functions"]["api/auth/github.mjs"]["includeFiles"], "cloud/{schema,auth}.sql")
+        self.assertEqual(config["functions"]["api/billing/usage.mjs"]["includeFiles"], "{cloud/schema.sql,cloud/auth.sql,pricing.json}")
 
         def applies(part, host, accept, query):
             value = {"host": host, "header": accept, "query": query.get(part.get("key"))}[part["type"]]
             return value is not None and ("value" not in part or re.fullmatch(part["value"], value))
 
         for path in ("/", "/numbers", "/look", "/numbers.md", "/index.md", "/index.html", "/numbers.html",
-                     "/numbers/", "/Numbers", "/contact", "/contact.md", "/contact.html", "/contact/", "/Contact", "/api/contact", "/api/latest-numbers", "/api/latest-stars", "/docs/about", "/images/a.svg", "/missing"):
+                     "/numbers/", "/Numbers", "/contact", "/contact.md", "/contact.html", "/contact/", "/Contact", "/account", "/account/device", "/account.md", "/cloud/device", "/api/contact", "/api/latest-numbers", "/api/latest-stars", "/docs/about", "/images/a.svg", "/missing"):
             for host in ("spoolsf.com", "spool.ashlr.ai", "www.spoolsf.com", "preview.invalid", None):
                 for accept in ("text/html", "application/json, text/markdown", "*/*", None):
                     for query in ({}, {"look": ""}, {"look": "1"}):
@@ -705,8 +727,8 @@ class Site(unittest.TestCase):
                                     and all(applies(p, host, accept, query) for p in r.get("has", []))
                                     and not any(applies(p, host, accept, query) for p in r.get("missing", []))
                                     for h in r["headers"] if h["key"] == "Content-Security-Policy"]
-                        live = host == "spoolsf.com" and path in ("/", "/numbers", "/contact") and "text/markdown" not in (accept or "") and (path != "/" or "look" not in query)
-                        self.assertEqual(selected, [home_enabled if live and path == "/" else contact_enabled if live and path == "/contact" else enabled if live else strict], (path, host, accept, query))
+                        live = host == "spoolsf.com" and path in ("/", "/numbers", "/contact", "/account", "/account/device", "/cloud/device") and "text/markdown" not in (accept or "") and (path != "/" or "look" not in query)
+                        self.assertEqual(selected, [home_enabled if live and path == "/" else contact_enabled if live and path == "/contact" else account_enabled if live and path in ("/account", "/account/device", "/cloud/device") else enabled if live else strict], (path, host, accept, query))
         self.assertFalse(any(r["destination"].startswith("https:") for r in config["rewrites"]))
 
 
@@ -758,16 +780,16 @@ class Site(unittest.TestCase):
         coding = [row | {"name": labels.get(row["id"], row["name"])} for row in programs.values()]
         examples = json.loads((REPO / "site/workspace-examples.json").read_text())
         workbenches = read("workbenches")
-        cloud = {"name": "Spool Cloud", "mark": "spool", "how": "Contact the team about hosted Spool factory continuity.",
-                 "page": "docs/hosted.md#spool-cloud-private-beta"}
+        cloud = {"name": "Spool Cloud", "mark": "spool", "how": "Sign in with GitHub to use a hosted Spool factory.",
+                 "page": "docs/hosted.md#spool-cloud"}
         wanted = [coding, alone, workbenches + examples, others["models"], others["chat"], [cloud] + others["places"]]
         collections = page.partition('<div class="works">')[2].partition('<p class="yours">')[0]
         parts = re.findall(r'<div><h3>([^<]+)</h3><p>(.*?)</p></div><ul[^>]*>(.*?)</ul>', collections)
         self.assertEqual([title for title, _, _ in parts], [
             "Coding agents", "Persistent agents", "Apps for many agents", "Models", "Chat", "Where it runs"])
-        beta_link = ' <a href="/contact?topic=spool-cloud">Request access</a>.'
+        beta_link = ' <a href="/account">Sign in</a>.'
         self.assertTrue(parts[5][1].endswith(beta_link))
-        self.assertIn("Spool Cloud is in private beta.", parts[5][1])
+        self.assertIn("Spool Cloud is available with GitHub sign-in.", parts[5][1])
         self.assertNotIn("Related guides", collections)
         self.assertNotIn("More agent tools", collections)
         # Independent read of the contribution column, not the runner's tried flag.
@@ -789,7 +811,7 @@ class Site(unittest.TestCase):
                 if group == 2:
                     return ("Recognized workspace" if row["name"] in {one["name"] for one in workbenches} else "Independent tool") + ". "
                 if group == 5 and row["name"] == cloud["name"]:
-                    return "Private beta. "
+                    return "Sign in. "
                 return ""
             def guide(row):
                 path, _, part = row["href"].partition("#")

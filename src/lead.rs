@@ -15,7 +15,7 @@ use crate::{
     },
     overview, report, show,
     spec::{Action, InputSizes, Map, Mission, Pool, Reply, hash, identifier, left_of_limit, read},
-    store::{Ledger, Record, lock, lock_run, now, run_dir, save},
+    store::{Ledger, Record, holds, lock, lock_run, now, run_dir, save},
     team::{Focus, Focused},
     transport::object,
 };
@@ -27,7 +27,7 @@ use std::{
     collections::BTreeSet,
     fs,
     io::Read,
-    path::Path,
+    path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -222,16 +222,36 @@ struct Answer {
     action: String,
     /// What it wants to know first.
     #[serde(default)]
-    ask: Vec<String>,
+    ask: Option<Vec<String>>,
     /// What it does after that.
-    #[serde(default, rename = "do")]
-    steps: Vec<acts::Step>,
+    #[serde(default, rename = "do", deserialize_with = "each")]
+    steps: Vec<Option<acts::Step>>,
     /// What came of steps of earlier turns.
-    #[serde(default)]
-    came: Vec<acts::Seen>,
+    #[serde(default, deserialize_with = "each")]
+    came: Vec<Option<acts::Seen>>,
     /// Questions that only a person can decide, in the leader's own words.
-    #[serde(default)]
-    pass: Vec<Pass>,
+    #[serde(default, deserialize_with = "each")]
+    pass: Vec<Option<Pass>>,
+}
+
+/// One of these that has another form must not take the answer with it, which is paid.
+fn each<'de, D, T>(from: D) -> Result<Vec<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Said<T> {
+        Fits(T),
+        Odd(serde::de::IgnoredAny),
+    }
+    let all = Option::<Vec<Said<T>>>::deserialize(from)?.unwrap_or_default();
+    let one = |said| match said {
+        Said::Fits(one) => Some(one),
+        Said::Odd(_) => None,
+    };
+    Ok(all.into_iter().map(one).collect())
 }
 
 #[derive(Deserialize)]
@@ -258,17 +278,24 @@ impl Pass {
 }
 
 fn answer(bytes: &[u8]) -> Option<Answer> {
-    object::<Answer>(bytes)
-        .filter(|a| valid_text(&a.answer) && ACTIONS.contains(&a.action.as_str()))
-        .filter(|a| a.steps.iter().all(acts::Step::fits))
-        .filter(|a| a.came.iter().all(acts::Seen::fits))
-        .filter(|a| a.pass.iter().all(Pass::fits))
+    let mut said = object::<Answer>(bytes)
+        .filter(|a| valid_text(&a.answer) && ACTIONS.contains(&a.action.as_str()))?;
+    for step in &mut said.steps {
+        step.take_if(|step| !step.fits());
+    }
+    for seen in &mut said.came {
+        seen.take_if(|seen| !seen.fits());
+    }
+    for pass in &mut said.pass {
+        pass.take_if(|pass| !pass.fits());
+    }
+    Some(said)
 }
 
 /// What a leader asks the map instead of answering.
 pub(crate) fn asks(reply: &Reply) -> Option<Vec<String>> {
     let said: Answer = object(reply.edits.get("answer.json")?.as_bytes())?;
-    let mut ask = said.ask;
+    let mut ask = said.ask?;
     ask.truncate(QUESTIONS);
     let fits = |q: &String| q.len() <= 300 && !q.chars().any(char::is_control);
     (!ask.is_empty() && ask.iter().all(fits)).then_some(ask)
@@ -352,13 +379,16 @@ pub(crate) fn look(e: &Engine, rec: &mut Record, now: Attempt, asked: &[String])
             continue;
         };
         let mut text = text.clone();
-        while text.to_string().len() > room / 2 && shorter(&mut text) {}
+        while text.to_string().len() > room / 2 && shorter(asked, &mut text) {}
         let says = match asked.as_str() {
             NEWS => "What is new in the tools",
             NOTES => "What the team shares",
             _ => "Earlier answers",
         };
-        if text.to_string().len() <= room / 2 {
+        let none = text.as_array().is_some_and(Vec::is_empty);
+        if none || text.to_string().len() > room / 2 {
+            others.push(json!({"asked":asked, "error":"there is no room for it in this turn"}));
+        } else {
             others.push(json!({"asked":asked, "says":says, SAID:text}));
             quotes = true;
         }
@@ -391,8 +421,32 @@ pub(crate) fn look(e: &Engine, rec: &mut Record, now: Attempt, asked: &[String])
     rec.event(now.dir, "looked", detail)
 }
 
-/// Leaves out one of the notes of a team, as long as there is one.
-fn shorter(notes: &mut Value) -> bool {
+/// The beginning of a text, with no letter cut in two.
+fn begins(text: &str, most: usize) -> &str {
+    let mut end = text.len().min(most);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+/// Leaves out a part of this, as long as there is one: the oldest news or answer, or one
+/// of the notes of a team.
+fn shorter(asked: &str, notes: &mut Value) -> bool {
+    if let Some(all) = notes.as_array_mut() {
+        if let [Value::String(text)] = &mut all[..]
+            && text.len() > 200
+        {
+            text.truncate(begins(text, text.len() / 2).len());
+            text.push('…');
+            return true;
+        }
+        return match asked {
+            // The newest is the last one there, and the first one of the news.
+            EARLIER if !all.is_empty() => !all.remove(0).is_null(),
+            _ => all.pop().is_some(),
+        };
+    }
     ["memories", "handoffs"]
         .iter()
         .any(|key| notes[key].as_array_mut().and_then(Vec::pop).is_some())
@@ -424,17 +478,19 @@ pub fn check() -> Result<Value> {
 }
 
 /// How the operator pays for what runs on an account. Nothing works for nothing.
-fn paid(kind: &str) -> &'static str {
+fn paid(kind: &str, billing: &Value) -> &'static str {
     match kind {
         "Subscription" => {
             "a paid plan at a fixed price: a job adds nothing to the bill, and what is left when a limit starts over is lost"
         }
         "Persistent agent" => "a credit or a plan of its maker",
-        "API credit" => "money paid in advance, which each call spends",
-        "API key" => "money for each call",
-        _ => {
+        "Local model" | "Computer" => {
             "a computer of the operator: no bill, but it takes its memory, disk and power, and slows it down"
         }
+        "API key" => "money for each call",
+        _ if billing == "api" => "money for each call",
+        // Whatever comes new costs money, until somebody says here that it does not.
+        _ => "money paid in advance, which each call spends",
     }
 }
 
@@ -458,8 +514,10 @@ fn fleet(data: &Value) -> Value {
         });
         // A computer is called by its address.
         let own = matches!(kind, "Local model" | "Computer");
+        let group = a["groups"][0].as_str().unwrap_or_default();
+        let billing = &data["groups"][group]["billing"];
         accounts.push(json!({
-            "id":a["id"], "name":(!own).then_some(&a["name"]), "kind":kind, "paid":paid(kind),
+            "id":a["id"], "name":(!own).then_some(&a["name"]), "kind":kind, "paid":paid(kind, billing),
             "about":a["about"], "cost":a["cost"]["says"], "state":a["state"],
             "limits":limits.collect::<Vec<_>>(),
         }));
@@ -504,6 +562,16 @@ fn u8_is_zero(n: &u8) -> bool {
     *n == 0
 }
 
+/// No writer that may have this message can read so much at once. Another one can still fit.
+#[derive(Debug)]
+pub(crate) struct TooLong;
+impl std::fmt::Display for TooLong {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the complete message and fleet exceed the selected writers' context")
+    }
+}
+impl std::error::Error for TooLong {}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Snapshot {
@@ -535,9 +603,25 @@ struct Snapshot {
     /// Whether nobody asked, and something stands still.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     spoke: bool,
+    /// Where Spool was when it began, if that is known. Its check is bound to that.
+    #[serde(skip)]
+    program: Option<PathBuf>,
 }
 
+/// The file beside a turn that says where Spool was. An older Spool leaves it alone.
+const PROGRAM: &str = "program";
+
 impl Snapshot {
+    /// One that was saved, with the program that it began with.
+    fn saved(path: &Path) -> Result<Self> {
+        let turn: Self = history::checkpoint(path)?;
+        let program = fs::read_to_string(path.with_file_name(PROGRAM)).ok();
+        Ok(Self {
+            program: program.map(PathBuf::from),
+            ..turn
+        })
+    }
+
     fn new(pool: &Pool, state: &Path, opts: &Options, from: From<'_>) -> Result<Self> {
         let (assignment, still) = match from {
             From::Person => (None, None),
@@ -585,6 +669,7 @@ impl Snapshot {
             fleet: Value::Null,
             resources: ids.clone(),
             pool_sha256: Some(hash(pool)?),
+            program: None,
             grants: opts.permissions.allow.iter().cloned().collect(),
             budget: 0,
             focused: None,
@@ -700,7 +785,7 @@ impl Snapshot {
             self.resources
                 .iter()
                 .any(|id| pool.resources[id].input_limit() >= size),
-            "the complete message and fleet exceed the selected writers' context"
+            TooLong
         );
         Ok(())
     }
@@ -733,7 +818,9 @@ impl Snapshot {
     fn fit_context(&mut self, pool: &Pool, context: Value) -> Result<()> {
         // What it asks the map needs room, too.
         let kept = usize::from(self.rounds) * 2 * LEAST;
-        self.fit(pool, "project_context", context, kept, shorter)
+        self.fit(pool, "project_context", context, kept, |notes| {
+            shorter(NOTES, notes)
+        })
     }
 
     /// Tell it that too, as far as it fits beside so many bytes for what comes later.
@@ -855,7 +942,10 @@ impl Snapshot {
             inbox::MARK,
             ACTIONS.join(", ")
         );
-        let exe = std::env::current_exe()?;
+        let exe = match &self.program {
+            Some(program) => program.clone(),
+            None => crate::upkeep::spool()?,
+        };
         Ok(Mission {
             version: 1,
             family: if self.spoke { SPEAKS } else { LEADER }.into(),
@@ -886,6 +976,7 @@ impl Snapshot {
             limits: Map::new(),
             revision: None,
             source: Default::default(),
+            programs: Default::default(),
         })
     }
 
@@ -979,8 +1070,17 @@ fn unanswered(record: &Record) -> &'static str {
     match reply {
         None => "No agent gave an answer.",
         Some(reply) if asks(reply).is_some() => {
-            "It still wanted to look something up, and may not ask any more. With a larger --budget \
-             it can ask up to three times."
+            let looked = record.events.iter().filter(|e| e["event"] == "looked");
+            match looked.count() >= ROUNDS.into() {
+                true => {
+                    "It still wanted to look something up after three times, and that is all it \
+                     may. A narrower question can help."
+                }
+                false => {
+                    "It still wanted to look something up, and may not ask any more. With a \
+                     larger --budget, and agents with enough room, it can ask up to three times."
+                }
+            }
         }
         Some(_) => "Its answer did not have the form that Spool needs.",
     }
@@ -990,6 +1090,7 @@ fn receipt(record: &Record, dir: &Path, mut files: Map<String>) -> Result<Value>
     let result = if record.status == "verified" {
         record.check_candidate(dir)?;
         let body = fs::read_to_string(dir.join("candidate/answer.json"))?;
+        crate::io_counts::read(body.len());
         let value = answer(body.as_bytes()).context("invalid verified answer")?;
         let (writer, _) = record.route();
         let step = &record.events.last().context("missing leader check")?["detail"]["step"];
@@ -1004,6 +1105,8 @@ fn receipt(record: &Record, dir: &Path, mut files: Map<String>) -> Result<Value>
             record.candidate_sha256 == Some(hash(&files)?),
             "leader candidate drift"
         );
+        // What it was asked stands there too.
+        holds(&dir.join("candidate"), &files)?;
         Some(value)
     } else {
         None
@@ -1125,6 +1228,16 @@ pub(crate) fn respond(pool: &Pool, state: &Path, job: Assignment) -> Result<Valu
     )
 }
 
+/// What a person says about one step of a turn, from wherever they are: do it, or take it back.
+pub(crate) fn step(
+    place: (&Pool, &Path, &Path),
+    turn: &str,
+    n: usize,
+    undo: bool,
+) -> Result<Value> {
+    acts::press(place, turn, n, undo)
+}
+
 pub fn run(pool: &Pool, state: &Path, path: &Path, opts: Options) -> Result<Value> {
     if let Some(n) = opts.step.or(opts.undo) {
         ensure!(
@@ -1134,6 +1247,11 @@ pub fn run(pool: &Pool, state: &Path, path: &Path, opts: Options) -> Result<Valu
         let turn = opts.id.as_deref().context("leader turn ID required")?;
         return acts::press((pool, state, path), turn, n, opts.undo.is_some());
     }
+    // Its steps can answer a question for a person, too.
+    ensure!(
+        !opts.act || std::env::var_os(inbox::WORKER).is_none(),
+        "an agent cannot let the leader act. Without --act it offers its steps to a person"
+    );
     execute((pool, state, path), opts, From::Person)
 }
 
@@ -1211,7 +1329,7 @@ pub(crate) fn repeats(pool: &Pool, state: &Path, facts: &Facts, job: &Mission) -
         ),
         ("facts.json".into(), facts_text),
     ]);
-    let exe = std::env::current_exe()?;
+    let exe = crate::upkeep::spool()?;
     let units: u32 = resources
         .iter()
         .map(|id| pool.resources[id].units)
@@ -1251,6 +1369,7 @@ pub(crate) fn repeats(pool: &Pool, state: &Path, facts: &Facts, job: &Mission) -
         limits: Map::new(),
         revision: None,
         source: Default::default(),
+        programs: Default::default(),
     };
     let engine = Engine {
         pool,
@@ -1267,7 +1386,7 @@ pub(crate) fn repeats(pool: &Pool, state: &Path, facts: &Facts, job: &Mission) -
     let record = engine.execute(&id, Some(choice))?;
     let mut result = json!({
         "version":1, "status":record.status, "id":id, "writer":record.route().0,
-        "units":record.units
+        "units":record.counted()
     });
     if record.status == "verified" {
         let dir = run_dir(state, &id)?;
@@ -1344,24 +1463,36 @@ fn permitted_all(pool: &Pool, state: &Path, jobs: &[Mission]) -> Result<Vec<Stri
     Ok(ids)
 }
 
-fn job_view(state: &Path, pool: &Path, job: &str) -> Result<(Mission, Value)> {
+fn job(state: &Path, job: &str) -> Result<(std::path::PathBuf, Mission)> {
     let dir = state.join("queue/jobs").join(job);
     let mission: Mission = read(&dir.join("mission.json"))?;
-    let root = pool.parent().unwrap_or(pool).join(&mission.root);
-    let mut files = Map::new();
-    for name in &mission.files {
-        if let Ok(text) = fs::read_to_string(root.join(name)) {
-            let mut end = text.len().min(2000);
-            while !text.is_char_boundary(end) {
-                end -= 1;
-            }
-            files.insert(name.clone(), text[..end].to_owned());
+    // The queue keeps its own copy of what the job may read.
+    Ok((dir.join(&mission.root), mission))
+}
+
+/// The files of a job, each from its beginning, as far as there is room for them. Those
+/// that the question names come first.
+fn job_files(root: &Path, mission: &Mission, question: &str, mut room: usize) -> Value {
+    const EACH: usize = 2000;
+    let mut names: Vec<_> = mission.files.iter().collect();
+    names.sort_by_key(|name| !question.contains(name.as_str()));
+    let (mut files, mut left) = (Map::new(), 0);
+    for name in names {
+        // Not all of them are text.
+        let Ok(text) = fs::read_to_string(root.join(name)) else {
+            continue;
+        };
+        let part = begins(&text, EACH);
+        // As it goes to the agent, in a file that is a text of its own.
+        let size = json!(json!({name:part}).to_string()).to_string().len();
+        if size > room {
+            left += 1;
+            continue;
         }
+        room -= size;
+        files.insert(name.clone(), part.to_owned());
     }
-    Ok((
-        mission.clone(),
-        json!({"goal": mission.goal, "files": files}),
-    ))
+    json!({"files":files, "files_left_out":left})
 }
 
 /// One turn that answers what agents ask. The family is not `leader`, so a person
@@ -1369,20 +1500,28 @@ fn job_view(state: &Path, pool: &Path, job: &str) -> Result<(Mission, Value)> {
 ///
 /// The answer to a persistent agent leaves this computer. So its question has a turn of
 /// its own, where nothing of any job is known.
-pub(crate) fn ask_agents(pool: &Pool, state: &Path, path: &Path) -> Result<Value> {
+pub(crate) fn ask_agents(pool: &Pool, state: &Path, path: &Path, due: &[String]) -> Result<()> {
     let _guard = lock(&state.join("asks.lock"))?;
-    let open = inbox::open_asks(state)?;
-    ensure!(!open.is_empty(), "nothing asks");
-    let (away, here): (Vec<_>, Vec<_>) = open.into_iter().partition(|(_, q)| q.mate.is_some());
-    let turns = away.into_iter().map(|one| vec![one]).chain([here]);
-    let turns = turns.filter(|these| !these.is_empty());
-    // One without an answer keeps no other waiting.
-    let turns: Vec<_> = turns.map(|these| ask((pool, state, path), these)).collect();
-    turns.into_iter().next_back().context("nothing asks")?
+    let mut open = inbox::open_asks(state)?;
+    open.retain(|(id, _)| due.contains(id));
+    let (mut alone, mut here): (Vec<_>, Vec<_>) =
+        open.into_iter().partition(|(_, q)| q.mate.is_some());
+    // Each job says who may hear of it. If nobody may hear of all, each has its own turn.
+    let jobs = here.iter().filter_map(|(_, q)| q.job.as_ref());
+    let jobs: Vec<_> = jobs.filter_map(|id| Some(job(state, id).ok()?.1)).collect();
+    if permitted_all(pool, state, &jobs).is_err() {
+        alone.append(&mut here);
+    }
+    let turns = alone.into_iter().map(|one| vec![one]).chain([here]);
+    for these in turns.filter(|these| !these.is_empty()) {
+        // One without an answer keeps no other waiting. It stays open, and that is seen.
+        let _ = ask((pool, state, path), these);
+    }
+    Ok(())
 }
 
-fn ask((pool, state, path): Place<'_>, open: Vec<(String, inbox::Question)>) -> Result<Value> {
-    let mut jobs = vec![];
+fn ask((pool, state, path): Place<'_>, open: Vec<(String, inbox::Question)>) -> Result<()> {
+    let (mut jobs, mut views) = (vec![], vec![]);
     let mut questions = vec![];
     for (id, question) in &open {
         let mut row = json!({
@@ -1396,16 +1535,27 @@ fn ask((pool, state, path): Place<'_>, open: Vec<(String, inbox::Question)>) -> 
             row["where"] = json!(question.url);
             row["reads_it"] = json!("outside this computer, so say nothing private");
         }
-        if let Some(job) = &question.job
-            && let Ok((mission, view)) = job_view(state, path, job)
+        if let Some(id) = &question.job
+            && let Ok((root, mission)) = job(state, id)
         {
-            row["goal"] = view["goal"].clone();
-            row["files"] = view["files"].clone();
+            row["goal"] = json!(mission.goal);
+            views.push((questions.len(), root));
             jobs.push(mission);
         }
         questions.push(row);
     }
     let resources = permitted_all(pool, state, &jobs)?;
+    // Half of what the smallest of them reads is for the files.
+    let limits = resources.iter().map(|id| pool.resources[id].input_limit());
+    let room = limits.min().unwrap_or(0) / 2 / views.len().max(1);
+    for ((n, root), mission) in views.iter().zip(&jobs) {
+        let text = questions[*n]["text"].as_str().unwrap_or_default();
+        let seen = job_files(root, mission, text, room);
+        questions[*n]["files"] = seen["files"].clone();
+        if seen["files_left_out"] != 0 {
+            questions[*n]["files_left_out"] = seen["files_left_out"].clone();
+        }
+    }
     let permissions = Permissions {
         all_in: true,
         allow: vec![],
@@ -1421,7 +1571,7 @@ fn ask((pool, state, path): Place<'_>, open: Vec<(String, inbox::Question)>) -> 
             serde_json::to_string(&json!({"questions": questions}))?,
         ),
     ]);
-    let exe = std::env::current_exe()?;
+    let exe = crate::upkeep::spool()?;
     let units: u32 = resources
         .iter()
         .map(|id| pool.resources[id].units)
@@ -1465,6 +1615,7 @@ fn ask((pool, state, path): Place<'_>, open: Vec<(String, inbox::Question)>) -> 
         limits: Map::new(),
         revision: None,
         source: Default::default(),
+        programs: Default::default(),
     };
     let engine = Engine {
         pool,
@@ -1479,17 +1630,11 @@ fn ask((pool, state, path): Place<'_>, open: Vec<(String, inbox::Question)>) -> 
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let id = format!("asks-{}", &hash(&stamp.to_string())?[..24]);
     let record = engine.execute(&id, Some(choice))?;
-    let mut result = json!({
-        "version":1, "status":record.status, "id":id, "writer":record.route().0,
-        "units":record.units
-    });
     if record.status == "verified" {
         let dir = run_dir(state, &id)?;
         record.check_candidate(&dir)?;
         let body = fs::read_to_string(dir.join("candidate/answer.json"))?;
         let value = answer(body.as_bytes()).context("invalid verified answer")?;
-        result["answer"] = json!(value.answer);
-        result["action"] = json!(value.action);
         let by = record.route().0;
         // What it read was written by others, so every step but an answer stays an offer.
         let may = acts::May {
@@ -1498,7 +1643,21 @@ fn ask((pool, state, path): Place<'_>, open: Vec<(String, inbox::Question)>) -> 
             ..Default::default()
         };
         acts::take((pool, state, path), &id, by, value.steps, may)?;
+        let mut wrong = None;
         for passed in value.pass {
+            let Some(mut passed) = passed else {
+                wrong.get_or_insert(anyhow::anyhow!(
+                    "Spool could not read a question that the leader passed on"
+                ));
+                continue;
+            };
+            // An agent can name the job, which stands beside the ID.
+            let mut of_job = open
+                .iter()
+                .filter(|(_, q)| q.job.as_ref() == Some(&passed.to));
+            if let (Some((qid, _)), None) = (of_job.next(), of_job.next()) {
+                passed.to = qid.clone();
+            }
             let mut told = inbox::Passed {
                 ask: passed.ask,
                 why: passed.why,
@@ -1512,7 +1671,10 @@ fn ask((pool, state, path): Place<'_>, open: Vec<(String, inbox::Question)>) -> 
                 told.ask = theirs.ask;
                 told.why = format!("{} {}", theirs.why, told.why);
             }
-            inbox::pass_on(state, &passed.to, told)?;
+            // One that is wrong takes no other with it.
+            if let Err(error) = inbox::pass_on(state, &passed.to, told) {
+                wrong.get_or_insert(error);
+            }
         }
         // A question about what only a person decides is never answered here.
         for (qid, question) in &open {
@@ -1525,11 +1687,11 @@ fn ask((pool, state, path): Place<'_>, open: Vec<(String, inbox::Question)>) -> 
                 }
             }
         }
-        result["steps"] = json!(acts::of(&acts::rows(state), &id));
+        wrong.map_or(Ok(()), Err)?;
     } else {
         anyhow::bail!("the leader could not answer");
     }
-    Ok(result)
+    Ok(())
 }
 
 /// Use a choice for this one turn. The file of the pool and its fingerprint stay as
@@ -1583,7 +1745,7 @@ fn execute(place: Place<'_>, opts: Options, from: From<'_>) -> Result<Value> {
             snapshot_path.try_exists()?,
             "leader run {id} has no saved request, start again under a new --id"
         );
-        let s: Snapshot = history::checkpoint(&snapshot_path)?;
+        let s = Snapshot::saved(&snapshot_path)?;
         ensure!(
             assignment.is_none_or(|msg| msg == s.request.message
                 && s.request.history.is_empty()
@@ -1684,6 +1846,7 @@ fn execute(place: Place<'_>, opts: Options, from: From<'_>) -> Result<Value> {
             if let Some(check) = check {
                 check()?;
             }
+            fs::write(dir.join(PROGRAM), &m.verify[0])?;
             return save(&snapshot_path, &snapshot);
         }
         let saved: Record = history::checkpoint(&dir.join("record.json"))?;
@@ -1693,7 +1856,7 @@ fn execute(place: Place<'_>, opts: Options, from: From<'_>) -> Result<Value> {
                 && saved.batch_sha256.as_ref() == Some(&binding)
                 && saved.pool_sha256 == hash(pool)?
                 && saved.input_sha256 == e.input_hash()?,
-            "leader snapshot, pool or permissions changed"
+            "leader snapshot, pool or permissions changed, or this turn began with a spool in another folder; start again under a new --id"
         );
         let open = saved.open();
         if open
@@ -1707,7 +1870,7 @@ fn execute(place: Place<'_>, opts: Options, from: From<'_>) -> Result<Value> {
             && saved.replies.is_empty()
             && !Ledger::load(state)?.pending.contains_key(id)
         {
-            snapshot.refresh(pool, state, &opts, saved.units)?;
+            snapshot.refresh(pool, state, &opts, saved.counted())?;
         }
         Ok(())
     })?;
@@ -1732,7 +1895,8 @@ fn execute(place: Place<'_>, opts: Options, from: From<'_>) -> Result<Value> {
         result["steps"] = json!(acts::of(&acts::rows(state), id));
     }
     if snapshot.acts.is_some() && result["came"].is_array() {
-        let seen = serde_json::from_value(result["came"].take())?;
+        let seen: Vec<Option<_>> = serde_json::from_value(result["came"].take())?;
+        let seen = seen.into_iter().flatten().collect();
         acts::came(state, &snapshot.fleet[STEPS], seen, quotes)?;
     }
     let own = result.as_object_mut().context("leader receipt")?;
@@ -1743,6 +1907,8 @@ fn execute(place: Place<'_>, opts: Options, from: From<'_>) -> Result<Value> {
         .and_then(|text| Question::find(LEADER, text));
     if let Some((mut question, _)) = asked {
         question.quoted = quotes;
+        // Nobody but the person may answer its own question, with all-in neither.
+        question.person = true;
         // The answer holds it too, so nothing is lost when no more can wait.
         let _ = question.put(state);
     }
@@ -1777,7 +1943,7 @@ pub(crate) fn settled_answer(
             && r.live
             && r.status == "verified"
             && r.units > 0
-            && r.units <= s.budget.into()
+            && r.counted() <= s.budget.into()
             && r.batch_sha256 == Some(s.binding(id, r.all_in(), r.live)?)
             && r.route()
                 .0

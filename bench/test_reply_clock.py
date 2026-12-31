@@ -9,6 +9,8 @@ from unittest.mock import patch
 
 import reply_clock as clock
 
+WEB = "https://github.com/ashlrai/spool"
+
 START = clock.timestamp("2026-01-01T00:00:00Z")
 CUTOFF = START + dt.timedelta(hours=4)
 
@@ -16,7 +18,7 @@ CUTOFF = START + dt.timedelta(hours=4)
 def row(key, minutes=0, seconds=0, *, actor="visitor", kind="issue", affiliation="NONE",
         thread="1", bot=False, body="A question"):
     return clock.Event(key, thread, START + dt.timedelta(minutes=minutes, seconds=seconds),
-                       f"{clock.WEB}/issues/{thread}", actor, affiliation, kind, bot, body)
+                       f"{WEB}/issues/{thread}", actor, affiliation, kind, bot, body)
 
 
 def reply(key, minutes, seconds=0, *, bot=False, body="Run the check and send the error.", thread="1"):
@@ -33,7 +35,7 @@ def report(*events, answers=None, questions=None, faults=None, newcomers=None, c
 def rest_row(number, minute, *, body="", user_type="User", affiliation="NONE", **extra):
     return {"id": number, "number": number, "created_at": clock.stamp(START + dt.timedelta(minutes=minute)),
             "updated_at": clock.stamp(CUTOFF), "body": body, "user": {"id": number, "type": user_type},
-            "author_association": affiliation, "html_url": f"{clock.WEB}/issues/{number}", **extra}
+            "author_association": affiliation, "html_url": f"{WEB}/issues/{number}", **extra}
 
 
 class ClockTests(unittest.TestCase):
@@ -122,7 +124,7 @@ class ClockTests(unittest.TestCase):
         q, other = row("q"), row("other", 1, actor="other", thread="2")
         cutoff = START + dt.timedelta(days=2)
         faults = {"q": {"confirmed_at": clock.stamp(START), "result": {
-            "at": clock.stamp(START + dt.timedelta(days=1)), "kind": "repair", "url": f"{clock.WEB}/pull/2"}},
+            "at": clock.stamp(START + dt.timedelta(days=1)), "kind": "repair", "url": f"{WEB}/pull/2"}},
             "other": {"confirmed_at": clock.stamp(START)}}
         counts = report(q, other, faults=faults, cutoff=cutoff)
         self.assertEqual({"confirmed": 2, "within_day": 1, "late": 0, "day_open": 0, "overdue": 1}, counts["faults"])

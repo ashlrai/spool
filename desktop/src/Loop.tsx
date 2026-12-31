@@ -1,13 +1,14 @@
-import { useId, useLayoutEffect, useMemo, useRef } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Plus } from 'lucide-react'
 import { drawn, reading, appearanceResting, share, stateOf } from './accounts'
 import { Brand } from './brands'
 import type { AtWork, Row } from './inventory'
-import { allWork, duration, formatNum, jobName, jobNumber, pretty, until } from './model'
+import { allWork, duration, formatNum, jobName, jobNumber, modelOf, pretty, until, workOf } from './model'
 import { openTrace, traceSays } from './Trace'
-import type { Account, Limit, Outside, ReportedCloud } from './types'
+import type { Account, Job, Limit, Outside, ReportedCloud } from './types'
 import { cloudReportLabel } from './reportedCloud'
 import { outsideKey, outsideWorkLabel } from './Outside'
+import { still, timing } from './motion'
 import { RingThread, useWidth } from './ui'
 import { useReport, type Report } from './useReport'
 import type { App } from './useSpool'
@@ -57,10 +58,27 @@ function useBeads(all:AtWork,local:number){
   return {beads:shown,places,more:all.length-shown.reduce((n,bead)=>n+bead.jobs.length,0)}
 }
 
-/** Name the tool whose mark is shown; the model and effort remain secondary. */
-function loopName(row:Row){
-  const tool=row.mark==='claude-code'?'Claude Code':row.mark==='codex'?'Codex':row.tool
-  return row.model&&row.model!==tool?tool+' ('+row.model+')':tool
+type Bead=ReturnType<typeof useBeads>['beads'][number]
+/** A bead whose job is done shrinks first, then leaves. Reduced motion skips that. */
+function useLeavingBeads(beads:Bead[]){
+  const [leaving,setLeaving]=useState<Bead[]>([])
+  const held=useRef(beads), latest=useRef(beads), keys=beads.map(bead=>bead.key).join()
+  latest.current=beads
+  useEffect(()=>{
+    const gone=held.current.filter(bead=>!latest.current.some(now=>now.key===bead.key))
+    held.current=latest.current
+    if(!gone.length||still()){if(still())setLeaving([]);return}
+    setLeaving(gone)
+    const timer=setTimeout(()=>setLeaving([]),timing('--fast').duration)
+    return()=>clearTimeout(timer)
+  },[keys])
+  return leaving.filter(bead=>!beads.some(now=>now.key===bead.key))
+}
+
+/** Name the tool whose mark is shown; the model and effort remain secondary. At work it is the model of that job. */
+function loopName(row:Row,job?:Job){
+  const tool=row.mark==='claude-code'?'Claude Code':row.mark==='codex'?'Codex':row.tool,model=job?modelOf(row.worker!,workOf(job,row.worker!))?.name:row.model
+  return model&&model!==tool?tool+' ('+model+')':tool
 }
 
 function currentLimit(l:Limit|undefined,now:number){
@@ -113,10 +131,10 @@ function Week({app}:{app:App}){
 export function Loop({app,agents,all,local,outside,cloudReports,reported,stale}:{app:App;agents:Row[];all:AtWork;local:Account[];outside:Outside[];cloudReports:ReportedCloud[];reported:Account[];stale:boolean}){
   const s=app.snapshot!, mask=useId(), [ref,width]=useWidth<HTMLDivElement>(340), scale=width/WIDE
   // The thread shows the tool that does the work, not the model inside it.
-  const {beads,more,places}=useBeads(all,local.length+outside.length+cloudReports.length),reports=local.slice(0,places)
+  const {beads,more,places}=useBeads(all,local.length+outside.length+cloudReports.length),leaving=useLeavingBeads(beads),reports=local.slice(0,places)
   const hosted=cloudReports.slice(0,Math.max(0,places-reports.length)),external=outside.slice(0,Math.max(0,places-reports.length-hosted.length))
   const hiddenCloud=cloudReports.length-hosted.length,hidden=local.length+outside.length-reports.length-external.length
-  const by=useSeats([...beads.map(({key})=>key),...reports.map(a=>'mate:'+a.id),...external.map(a=>'outside:'+outsideKey(a)),...hosted.map(a=>'cloud-report:'+a.id),...(more||hidden?['more']:[])])
+  const by=useSeats([...beads.map(({key})=>key),...leaving.map(({key})=>key),...reports.map(a=>'mate:'+a.id),...external.map(a=>'outside:'+outsideKey(a)),...hosted.map(a=>'cloud-report:'+a.id),...(more||hidden?['more']:[])])
   const size=19*scale, seats=[...by].join()
   const moving=local.length>0||outside.length>0||cloudReports.length>0||all.some(b=>b.job.away)||all.length>0&&(s.queue.consumer_active||app.working)
   const gone=useRef(0)
@@ -171,13 +189,16 @@ export function Loop({app,agents,all,local,outside,cloudReports,reported,stale}:
         const {key}=bead
         const [{row,job},...others]=bead.jobs
         if(others.length){
-          const n=others.length+1,what=[...new Set(bead.jobs.map(({row})=>loopName(row)))].join(', ')+': '+n+' jobs'
+          const n=others.length+1,what=[...new Set(bead.jobs.map(({row,job})=>loopName(row,job)))].join(', ')+': '+n+' jobs'
           return <button key={key} className={'bead'+(n>9?' wide':'')} data-seat={by.get(key)} style={n>9?{minWidth:size,height:size}:place} title={what} aria-label={what+'. Show them in Live'} onClick={()=>app.navigate('live')}>
             <Brand id={row.mark} size={Math.round(size*.46)}/>{n}</button>
         }
-        const what=loopName(row)+', '+jobName(job.id)+(job.away?', hosted session':'')+(job.calling?job.calling.role==='reader'?', reviewing':'':', running checks')
+        const what=loopName(row,job)+', '+jobName(job.id)+(job.away?', hosted session':'')+(job.calling?job.calling.role==='reader'?', reviewing':'':', running checks')
         return <button key={key} className="bead" data-seat={by.get(key)} style={place} title={what+'\n'+job.id} aria-label={what+'. '+traceSays(app,job.run)}
           onClick={()=>openTrace(app,job.run,job.calling&&{worker:row.worker!,step:job.calling.step,start:job.calling.at})}><Brand id={row.mark} size={mark}/></button>})}
+      {leaving.map(bead=>{
+        const [{row}]=bead.jobs
+        return <span key={'leaving:'+bead.key} className="bead leaving" data-seat={by.get(bead.key)} style={place} aria-hidden="true"><Brand id={row.mark} size={mark}/></span>})}
       {reports.map(a=>{const what=a.name+', working (owner-local activity report; provider session unverified)'
         return <button key={'mate:'+a.id} className="bead localActivity" data-seat={by.get('mate:'+a.id)} style={place} title={what} aria-label={what+'. Show resource pool'} onClick={()=>app.navigate('usage')}><Brand id={a.mark??'local'} size={mark}/></button>})}
       {external.map(a=>{const what=outsideWorkLabel(a)

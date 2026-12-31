@@ -6,17 +6,14 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::{
-    path::{Path, PathBuf},
-    sync::Mutex,
-};
+use std::path::{Path, PathBuf};
 
 const AGAIN: &str = "Review this proposal again in the current factory.";
 const BUSY: &str = "Finish the active proposal operation first.";
 const MISSING: &str = "Check team sharing, the assigned agent and current mission files.";
 
 #[derive(Default)]
-pub(super) struct Gate(Mutex<Option<Approval>>);
+pub(super) struct Gate(super::Gate<Option<Approval>>);
 
 enum Approval {
     Offer {
@@ -34,6 +31,13 @@ enum Approval {
         patch: String,
         verified: bool,
     },
+}
+
+/// The engine's own words, without the folders of this computer.
+fn placeless(why: &str) -> String {
+    let words = why.split(' ');
+    let words = words.map(|word| word.rsplit(['/', '\\']).next().unwrap_or_default());
+    words.collect::<Vec<_>>().join(" ")
 }
 
 fn hash(text: &str) -> String {
@@ -115,6 +119,20 @@ fn row(v: &Value, id: &str, agent: Option<&str>, states: &[&str]) -> Result<()> 
         field(v, "review_sha256")?;
     }
     Ok(())
+}
+
+/// The answer to a check. Only a failed one also says why, with the end of what it printed.
+fn verdict(v: &Value, id: &str) -> Result<()> {
+    let mut receipt = v.clone();
+    for key in ["reason", "why", "output"] {
+        let said = receipt.as_object_mut().and_then(|v| v.remove(key));
+        ensure!(
+            said.is_none_or(|said| v["status"] == "failed"
+                && said.as_str().is_some_and(|text| text.len() <= 16 * 1024)),
+            AGAIN
+        );
+    }
+    row(&receipt, id, None, &["verified", "failed"])
 }
 
 fn packet(v: &Value, id: &str, agent: &str) -> Result<()> {
@@ -240,9 +258,8 @@ fn review(v: &Value, id: &str, pool: &str) -> Result<Approval> {
 }
 
 impl Gate {
-    pub(super) fn clear(&self) -> Result<()> {
-        *self.0.try_lock().map_err(|_| anyhow::anyhow!(BUSY))? = None;
-        Ok(())
+    pub(super) fn clear(&self) {
+        self.0.clear();
     }
 
     pub(super) fn handle(
@@ -251,15 +268,18 @@ impl Gate {
         call: impl Fn(&[&str]) -> Result<Value>,
         pick: impl FnOnce(&str) -> Option<PathBuf>,
     ) -> Result<Value> {
-        let invoke = |pool: &str, id: Option<&str>, args: &[&str]| -> Result<Value> {
+        type Told<'a> = &'a dyn Fn(String) -> String;
+        let ask = |pool: &str, id: Option<&str>, args: &[&str], told: Told| -> Result<Value> {
             ensure!(digest(pool) && id.is_none_or(local), AGAIN);
             let mut cmd = vec!["team", "--expect-pool", pool, "proposal"];
             cmd.extend(args);
             if let Some(name) = id {
                 cmd.extend(["--id", name]);
             }
-            call(&cmd).map_err(|_| anyhow::anyhow!(MISSING))
+            call(&cmd).map_err(|why| anyhow::anyhow!(told(why.to_string())))
         };
+        let invoke =
+            |pool: &str, id: Option<&str>, args: &[&str]| ask(pool, id, args, &|_| MISSING.into());
         if let Request::ProposalList { pool_sha256: pool } = op {
             let v = invoke(&pool, None, &["list"])?;
             let rows = v["proposals"].as_array().context(AGAIN)?;
@@ -410,10 +430,13 @@ impl Gate {
                 let request = invoke(&pool, Some(&id), &["request", "--agent", &agent])?;
                 packet(&request, &id, &agent)?;
                 ensure!(request["request_sha256"] == request_sha256, AGAIN);
-                let v = invoke(
+                let file = path_str(&path)?;
+                let name = path.file_name().and_then(|name| name.to_str());
+                let v = ask(
                     &pool,
                     Some(&id),
-                    &["submit", "--agent", &agent, "--file", path_str(&path)?],
+                    &["submit", "--agent", &agent, "--file", file],
+                    &|why| placeless(&why.replace(file, name.unwrap_or_default())),
                 )?;
                 row(&v, &id, Some(&agent), &["submitted"])?;
                 ensure!(
@@ -453,9 +476,10 @@ impl Gate {
                     id == saved && pool_sha256 == pool && review_sha256 == pin,
                     AGAIN
                 );
-                let v=invoke(&pool,Some(&id),&["verify","--expect",&pin])
-                    .map_err(|_|anyhow::anyhow!("Check the saved proposal status before continuing. Verification may have started."))?;
-                row(&v, &id, None, &["verified", "failed"])?;
+                let v = ask(&pool, Some(&id), &["verify", "--expect", &pin], &|why| {
+                    placeless(&why)
+                })?;
+                verdict(&v, &id)?;
                 ensure!(v["review_sha256"] == pin, AGAIN);
                 Ok(v)
             }

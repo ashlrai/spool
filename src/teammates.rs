@@ -1,10 +1,13 @@
 //! Agents that live on a computer of their own, such as a bot in a chat. Spool
 //! starts none of them, and nobody can ask them how they are. So it says only what
 //! they left themselves: a branch, a pull request, a signed comment or a file.
+mod seen;
 mod talk;
-pub(crate) use talk::{claims, stops};
+use seen::{Seen, Sign};
+pub(crate) use talk::{TAKEN_BACK, claims, stops};
 
 use crate::{
+    accounts::Whose,
     agents,
     queue::{
         improve::{Hub, line},
@@ -33,6 +36,8 @@ const LIVE_FOR: u64 = 120;
 /// How a comment begins that takes an issue, and one that needs a person.
 const TAKES: &str = "taking this";
 const WAITS: &str = "waiting for";
+/// What a commit is said to be. Whoever writes one chooses its time.
+const PUSHED: &str = "Pushed to ";
 const FAILED: &str =
     "GitHub did not answer. `gh auth status` says whether somebody is signed in there.";
 
@@ -77,6 +82,10 @@ pub struct Teammate {
     /// Its number or mail address in Messages. With it Spool may write to it from this Mac.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     messages: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    worker: Option<String>,
+    #[serde(default, skip_serializing_if = "crate::spec::is_false")]
+    web: bool,
     /// Whether Spool reads what it answers there. macOS asks for Full Disk Access for that.
     #[serde(default, skip_serializing_if = "crate::spec::is_false")]
     answers: bool,
@@ -86,6 +95,19 @@ pub struct Teammate {
     /// Whether it may merge its own pull requests once every check has passed.
     #[serde(default, skip_serializing_if = "crate::spec::is_false")]
     merges: bool,
+    /// Always there: Spool keeps it supplied. `persistent` is the same.
+    #[serde(
+        default,
+        alias = "persistent",
+        skip_serializing_if = "crate::spec::is_false"
+    )]
+    unlimited: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    channel: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    app: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    idle: Option<u64>,
 }
 
 impl Teammate {
@@ -122,21 +144,18 @@ impl Teammate {
             "`messages` of teammate {name} has to be a number such as +15550100000 or a mail address"
         );
         ensure!(
-            !self.answers || self.messages.is_some(),
-            "`answers` of teammate {name} needs its address in `messages` too"
-        );
-        ensure!(
             self.work.is_none()
+                || self.unlimited
                 || self
                     .work()
-                    .is_some_and(|(_, l, _)| line(l, 50) == l && !l.is_empty()),
-            "`work` of teammate {name} is a label of at most 50 letters, and needs `project` and `messages` too"
+                    .is_some_and(|(_, l)| line(l, 50) == l && !l.is_empty()),
+            "`work` of teammate {name} is a label of at most 50 letters, and needs `project` and `messages`, `app` or `web` too"
         );
         ensure!(
             self.project.is_some() || self.file.is_some(),
             "teammate {name} needs a project or a file, where its work can be seen"
         );
-        Ok(())
+        talk::check_feed(self, name)
     }
 
     /// Where it leaves its signs. The rest of the entry says nothing about them.
@@ -144,13 +163,10 @@ impl Teammate {
         (&self.project, &self.branches, &self.file)
     }
 
-    /// The project, the label there and the address, for one that Spool keeps supplied.
-    fn work(&self) -> Option<(&str, &str, &str)> {
-        Some((
-            self.project.as_deref()?,
-            self.work.as_deref()?,
-            self.messages.as_deref()?,
-        ))
+    /// The project and the label, for one that Spool keeps supplied.
+    fn work(&self) -> Option<(&str, &str)> {
+        self.reach()?;
+        Some((self.project.as_deref()?, self.work.as_deref()?))
     }
 
     /// What people call it.
@@ -165,66 +181,6 @@ impl Teammate {
             true => std::slice::from_ref(name),
             false => &self.branches,
         }
-    }
-}
-
-/// Something it did itself.
-#[derive(Clone, Default, Serialize, Deserialize)]
-struct Sign {
-    at: u64,
-    what: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    url: Option<String>,
-    /// What it waits for, in its own words.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    asks: Option<String>,
-}
-
-#[derive(Default, Serialize, Deserialize)]
-struct Seen {
-    /// Whose signs these are. They say nothing about one that is declared otherwise.
-    of: Teammate,
-    #[serde(default)]
-    last: Option<Sign>,
-    /// The pull requests and issues it works on.
-    #[serde(default)]
-    open: Vec<Value>,
-    #[serde(default)]
-    checked_at: Option<u64>,
-    #[serde(default)]
-    failed: Option<String>,
-    /// Whether macOS did not let Spool read its answers.
-    #[serde(default, skip_serializing_if = "crate::spec::is_false")]
-    closed: bool,
-}
-
-impl Seen {
-    fn heard(&mut self, signs: impl IntoIterator<Item = Sign>) {
-        let signs = signs.into_iter().chain(self.last.take());
-        // Whoever writes a commit chooses its time.
-        let signs = signs.map(|sign| Sign {
-            at: sign.at.min(now()),
-            ..sign
-        });
-        self.last = signs.max_by_key(|sign| sign.at);
-        self.checked_at = Some(now());
-        self.failed = None;
-    }
-
-    /// Verified is whoever left something in the last week. Nothing else counts.
-    fn state(&self, at: u64) -> &'static str {
-        let since = |age| self.last.as_ref().is_some_and(|sign| sign.at + age > at);
-        match &self.last {
-            _ if !since(WEEK) => "unseen",
-            Some(sign) if sign.asks.is_some() => "waits",
-            _ if !self.open.is_empty() && since(DAY) => "working",
-            _ => "idle",
-        }
-    }
-
-    /// It left a sign once, and none for a day. One that never reported is not this.
-    fn quiet(&self, at: u64) -> bool {
-        self.last.as_ref().is_some_and(|sign| sign.at + DAY <= at)
     }
 }
 
@@ -271,7 +227,7 @@ fn nodes(of: &Value) -> impl Iterator<Item = &Value> {
     of["nodes"].as_array().into_iter().flatten()
 }
 
-fn ask(dir: &Path, project: &str, branches: &[&String]) -> Result<Value> {
+fn ask(project: &str, branches: &[&String]) -> Result<Value> {
     let (owner, name) = project.split_once('/').context("project")?;
     let refs = branches.iter().enumerate().map(|(n, branch)| {
         format!("b{n}: refs(refPrefix: \"refs/heads/{branch}/\", first: 100) {{ nodes {{ name target {{ ... on Commit {{ committedDate }} }} }} }}\n")
@@ -290,8 +246,13 @@ fn ask(dir: &Path, project: &str, branches: &[&String]) -> Result<Value> {
     ];
     let mut argv = vec!["gh", "api", "graphql"];
     argv.extend(fields.iter().flat_map(|field| ["-f", field]));
-    let out = Hub::call(dir, &argv, &[]).ok().filter(|out| out.success);
-    let mut said: Value = serde_json::from_slice(&out.context(FAILED)?.stdout).context(FAILED)?;
+    let out = Hub::gh(Whose::Project(project), &argv, FAILED)?;
+    let mut said: Value = serde_json::from_slice(&out.stdout).context(FAILED)?;
+    ensure!(
+        said["errors"][0]["type"] != "NOT_FOUND",
+        "GitHub has no {project} that you may see. Is the name in the pool file right?"
+    );
+    ensure!(out.success, FAILED);
     let mut found = said["data"]["repository"].take();
     let pulls = found["pullRequests"]["nodes"].as_array_mut();
     let own = (0..branches.len()).map(|n| &said["data"][format!("p{n}")]);
@@ -305,6 +266,7 @@ fn signs(found: &Value, project: &str, name: &String, of: &Teammate) -> (Vec<Sig
     let mut sign = |at: &Value, what: String, url: &str, asks: Option<String>| {
         signs.extend(seconds(at).map(|at| Sign {
             at,
+            chosen: what.starts_with(PUSHED),
             what,
             url: Some(url.into()),
             asks,
@@ -317,7 +279,7 @@ fn signs(found: &Value, project: &str, name: &String, of: &Teammate) -> (Vec<Sig
             let whole = format!("{branch}/{}", text(row, "name"));
             let url = format!("https://github.com/{project}/tree/{whole}");
             let at = &row["target"]["committedDate"];
-            sign(at, format!("Pushed to {whole}"), &url, None);
+            sign(at, format!("{PUSHED}{whole}"), &url, None);
         }
     }
     for pull in nodes(&found["pullRequests"]) {
@@ -333,7 +295,7 @@ fn signs(found: &Value, project: &str, name: &String, of: &Teammate) -> (Vec<Sig
         let single = |c: &&Value| c["commit"]["parents"]["totalCount"].as_u64() < Some(2);
         if let Some(last) = nodes(&pull["commits"]).filter(single).last() {
             let at = &last["commit"]["committedDate"];
-            sign(at, format!("Pushed to #{number}"), &url, None);
+            sign(at, format!("{PUSHED}#{number}"), &url, None);
         }
         let mut work = work(pull);
         // Then it is somebody else's turn.
@@ -516,7 +478,7 @@ pub(crate) fn asking(pool: &Pool, state: &Path) -> Vec<Asking> {
     let all: Map<Seen> = read(&path(state)).unwrap_or_default();
     let waits = |(name, seen): (String, Seen)| {
         let of = pool.teammates.get(&name)?;
-        let own = of.work().is_some() && of.leaves() == seen.of.leaves();
+        let own = (of.work().is_some() || of.feed().is_some()) && of.leaves() == seen.of.leaves();
         if !own || seen.state(now()) != "waits" {
             return None;
         }
@@ -544,6 +506,11 @@ pub fn look(pool: &Pool, state: &Path) -> Result<()> {
         let of = pool.teammates.get(name);
         of.is_some_and(|of| of.leaves() == seen.of.leaves())
     });
+    let before = all
+        .iter()
+        .map(|(name, seen)| (name.clone(), seen.checked_at));
+    let before: Map<_> = before.collect();
+    let looked = |name: &String| before.get(name).copied().flatten().unwrap_or(0);
     let heard = talk::hear(pool, state).unwrap_or_default();
     let mut projects = Map::<Vec<&String>>::new();
     for (name, of) in &pool.teammates {
@@ -553,13 +520,14 @@ pub fn look(pool: &Pool, state: &Path) -> Result<()> {
         });
         // Without an answer to this one, GitHub still counts.
         seen.closed = heard.closed && of.answers;
-        if let Some((at, asks)) = heard.last.get(name) {
-            seen.heard([Sign {
-                at: *at,
-                what: "Answered in Messages".into(),
-                asks: asks.clone(),
+        if let Some(last) = heard.last.get(name) {
+            let sign = Sign {
+                at: last.at,
+                what: format!("Answered in {}", last.place),
+                asks: last.asks.clone(),
                 ..Sign::default()
-            }]);
+            };
+            seen.heard(looked(name), [sign]);
         }
         if let Some(project) = &of.project {
             projects.entry(project.clone()).or_default().push(name);
@@ -567,17 +535,19 @@ pub fn look(pool: &Pool, state: &Path) -> Result<()> {
         let written = of.file.as_ref().and_then(|file| saved(file));
         let written = written.and_then(|at| at.duration_since(UNIX_EPOCH).ok());
         if let Some(at) = written {
-            seen.heard([Sign {
+            let sign = Sign {
                 at: at.as_secs(),
                 what: "Wrote in its file".into(),
+                chosen: true,
                 ..Sign::default()
-            }]);
+            };
+            seen.heard(looked(name), [sign]);
         }
     }
     for (project, names) in projects {
         let own = names.iter().flat_map(|n| pool.teammates[*n].branches(n));
         let branches: Vec<_> = own.collect();
-        let mut found = ask(state, &project, &branches);
+        let mut found = ask(&project, &branches);
         if let Ok(found) = &mut found {
             for (n, branch) in branches.iter().enumerate() {
                 found["branches"][branch.as_str()] = found[format!("b{n}")].take();
@@ -588,7 +558,7 @@ pub fn look(pool: &Pool, state: &Path) -> Result<()> {
             match &found {
                 Ok(found) => {
                     let (signs, open) = signs(found, &project, name, &pool.teammates[name]);
-                    seen.heard(signs);
+                    seen.heard(looked(name), signs);
                     seen.open = open;
                 }
                 Err(error) => seen.failed = Some(error.to_string()),
@@ -620,6 +590,12 @@ pub fn view(pool: &Pool, state: &Path, at: u64) -> Value {
             "quiet":seen.quiet(at).then_some(true),
             "activity":scope.as_ref().and_then(|(pool,state_sha)| local_activity(pool,state_sha,of,state,name,at)),
             "closed":(of.answers && seen.closed).then_some(true),
+            "unlimited":of.unlimited.then_some(true),
+            "channel":of.channel.as_ref(),
+            // Its name for --talk and --write, where the pool has an address of it. The address stays here.
+            "talk":of.reach().map(|()| name),
+            "assignment":talk::assignment(state, name),
+            "reply":talk::reply(state, name),
         });
         (name.clone(), row)
     });
@@ -658,7 +634,7 @@ pub struct Options {
     go_on: bool,
     /// Read all that was said with this one.
     #[arg(long, value_name = "NAME", conflicts_with = "refresh")]
-    talk: Option<String>,
+    pub talk: Option<String>,
     /// Go on with these after you took away what stopped it. What Messages refused goes
     /// out now, and one that gave no answer gets work again.
     #[arg(long, value_name = "NAME", value_delimiter = ',', conflicts_with_all = ["hand", "talk", "refresh", "go_on"])]
@@ -721,17 +697,24 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     Ok(out)
 }
 
+/// Look, then keep unlimited teammates supplied. The queue shift does this too.
+pub fn feed(pool: &Pool, state: &Path) -> Result<()> {
+    look(pool, state)?;
+    talk::go_on(pool, state)
+}
+
 /// Look now and then, until the answer of this is dropped.
 pub fn follow(pool: &Pool, state: &Path) -> Sender<()> {
     let (stop, stopped) = channel();
     if pool.teammates.is_empty() || crate::storage::trial(state) {
         return stop;
     }
+    let wait = talk::every(pool);
     let (pool, state) = (pool.clone(), state.to_owned());
     thread::spawn(move || {
         loop {
             let _ = look(&pool, &state).and_then(|()| talk::go_on(&pool, &state));
-            if stopped.recv_timeout(EVERY) != Err(RecvTimeoutError::Timeout) {
+            if stopped.recv_timeout(wait) != Err(RecvTimeoutError::Timeout) {
                 break;
             }
         }

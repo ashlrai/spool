@@ -52,12 +52,284 @@ fn files_that_a_pushed_branch_changes_come_last() {
     assert_eq!(order(0, &asked), "abcd");
 }
 
+#[cfg(unix)]
+impl Factory {
+    /// Somebody puts a key on `main` with a commit of its own.
+    fn leaks(&self) {
+        fs::write(self.root().join("app/secret.env"), "KEY=abc\n").unwrap();
+        self.commit("Oops, a key");
+        self.git(&["push", "-q", "origin", "main"]);
+    }
+    /// Then they take it out of the history and push by force. Whatever came after stays.
+    fn takes_it_out(&self) {
+        self.git(&["fetch", "-q", "origin", "main"]);
+        self.git(&["checkout", "-q", "-B", "main", "FETCH_HEAD"]);
+        let oops = self.git(&["log", "-1", "--format=%H", "--grep=Oops", "main"]);
+        let onto = format!("{oops}^");
+        self.git(&["rebase", "-q", "--rebase-merges", "--onto", &onto, &oops, "main"]);
+        self.git(&["push", "-qf", "origin", "main"]);
+    }
+    /// One more change of Spool's own is on its branch.
+    fn lands(&self, name: &str) {
+        let work = "../.spool/improve/main/tree";
+        let tree = self.root().join(".spool/improve/main/tree");
+        fs::write(tree.join(name), "# More.\n").unwrap();
+        let said = format!("Add {name}\n\nSpool-Job: {name}");
+        self.git(&["-C", work, "add", "-A"]);
+        self.git(&["-C", work, "commit", "-qm", &said]);
+    }
+    /// Every file that was ever on a branch at GitHub.
+    fn ever(&self, branch: &str) -> String {
+        self.git(&["fetch", "-q", "origin", branch]);
+        self.git(&["log", "-m", "--format=", "--name-only", "FETCH_HEAD"])
+    }
+    fn begins_anew(&self) {
+        let inbox = self.json(&["inbox"]);
+        let all = inbox["entries"].as_array().unwrap().iter();
+        let mut all = all.filter(|entry| entry["id"].to_string().contains("release-"));
+        let (Some(entry), None) = (all.next(), all.next()) else {
+            panic!("{inbox}")
+        };
+        assert_eq!(entry["ask"], "Begin Spool's branch anew?");
+        let why = entry["why"].as_str().unwrap();
+        assert!(why.contains("rewrote origin/main") && why.contains("Oops, a key"), "{why}");
+        self.json(&["inbox", "answer", entry["id"].as_str().unwrap(), "anew"]);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn what_somebody_takes_out_of_main_by_force_does_not_come_back() {
+    let f = four_wait("import a, b, c, d");
+    f.ships();
+    f.leaks();
+    f.until("merged", json!(1));
+    f.takes_it_out();
+    f.lands("later.py");
+    let sent = f.called("\"create\"");
+    for _ in 0..3 {
+        let done = f.pass();
+        let held = &done["delivery"]["held"];
+        assert_eq!(held["titles"], json!(["Oops, a key"]), "{}", done["delivery"]);
+        assert_eq!(done["delivery"]["merged"], 1);
+        f.recall("at", json!(1));
+    }
+    assert_eq!(f.called("\"create\""), sent);
+    assert!(!f.ever("main").contains("secret.env"));
+    // The loop begins with what the project's own folder has.
+    let good = f.git(&["rev-parse", "main"]);
+    f.git(&["reset", "-q", "--hard", "spool/improve"]);
+    assert_eq!(f.pass()["delivery"]["held"]["here"], true);
+    let why = f.json(&["inbox"])["entries"].to_string();
+    assert!(why.contains("Your own folder has it too"), "{why}");
+    f.git(&["reset", "-q", "--hard", &good]);
+    f.recall("at", json!(1));
+    f.pass();
+
+    f.begins_anew();
+    let done = f.until("merged", json!(2));
+    assert_eq!(done["delivery"]["held"], Value::Null);
+    assert_eq!(done["landed"], 4);
+    for branch in ["main", "spool/improve"] {
+        let ever = f.ever(branch);
+        assert!(!ever.contains("secret.env") && ever.contains("later.py"), "{ever}");
+    }
+    assert!(f.git(&["show", "origin/main:a.py"]).ends_with("return 1"));
+    // Only the change that was not there yet went out, and what the branch had is kept here.
+    assert_eq!(f.request()["body"].to_string().matches("### ").count(), 1);
+    f.git(&["cat-file", "-e", "refs/spool/before/spool/improve:secret.env"]);
+    let again = f.run(&["improve", "anew"]);
+    let said = String::from_utf8_lossy(&again.stderr);
+    assert!(said.contains("nothing was taken out"), "{said}");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_open_request_brings_nothing_back_that_was_taken_out_by_force() {
+    for landed_there in [false, true] {
+        let f = four_wait("import a, b, c, d");
+        f.ships();
+        f.leaks();
+        f.checks(json!([{"name":"Linux"}]));
+        assert_eq!(f.pass()["delivery"]["stage"], "checking");
+        assert!(f.ever("spool/improve").contains("secret.env"));
+        f.takes_it_out();
+        if landed_there {
+            // The person takes what Spool made by hand.
+            let own = ["log", "--reverse", "--format=%H", "--grep=^Spool-Job: "];
+            let own = f.git(&[&own[..], &["main..spool/improve"]].concat());
+            let own: Vec<_> = own.lines().collect();
+            f.git(&[&["cherry-pick"][..], &own].concat());
+            f.git(&["push", "-q", "origin", "main"]);
+        }
+        f.checks(json!([{"name":"Linux","conclusion":"SUCCESS"}]));
+        let done = f.pass();
+        assert_eq!(done["delivery"]["held"]["titles"], json!(["Oops, a key"]));
+        assert_eq!(done["delivery"]["merged"], 0);
+
+        f.begins_anew();
+        if landed_there {
+            f.until("stage", json!("idle"));
+            assert_eq!(f.request()["state"], "CLOSED");
+        } else {
+            f.until("merged", json!(1));
+        }
+        for branch in ["main", "spool/improve"] {
+            assert!(!f.ever(branch).contains("secret.env"), "{branch}");
+        }
+        assert!(f.git(&["show", "origin/main:d.py"]).ends_with("return 1"));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_squash_or_a_rebase_on_github_rewrites_nothing() {
+    let f = four_wait("import a, b, c, d");
+    f.ships();
+    f.checks(json!([{"name":"Linux"}]));
+    assert_eq!(f.pass()["delivery"]["stage"], "checking");
+    // Somebody squashes the request, so its commits never get there.
+    f.git(&["fetch", "-q", "origin", "main", "spool/improve"]);
+    f.git(&["merge", "-q", "--squash", "origin/spool/improve"]);
+    f.git(&["commit", "-qm", "Four changes (#7)"]);
+    f.git(&["push", "-q", "origin", "main"]);
+    let mut request = f.request();
+    request["state"] = json!("MERGED");
+    request["mergeCommit"] = json!({"oid":f.git(&["rev-parse", "main"])});
+    fs::write(f.root().join("request"), request.to_string()).unwrap();
+    f.checks(json!([{"name":"Linux","conclusion":"SUCCESS"}]));
+    assert_eq!(f.pass()["delivery"]["merged"], 1);
+    // And a branch of theirs lands by a rebase, as other commits than those it had.
+    f.git(&["checkout", "-q", "-b", "theirs", "main^"]);
+    for n in ["one", "two"] {
+        fs::write(f.root().join("app").join(n), n).unwrap();
+        f.commit(n);
+    }
+    f.git(&["push", "-q", "origin", "theirs"]);
+    f.git(&["rebase", "-q", "main"]);
+    f.git(&["push", "-q", "origin", "theirs:main"]);
+    f.git(&["checkout", "-q", "main"]);
+    f.lands("later.py");
+    f.recall("at", json!(1));
+    // First goes out once more what somebody squashed.
+    let done = f.until("merged", json!(3));
+    assert_eq!(done["delivery"]["held"], Value::Null);
+    let there = f.ever("main");
+    assert!(there.contains("later.py") && there.contains("two"), "{there}");
+}
+
 /// The four are out, and one of them fails there.
 #[cfg(unix)]
 fn four_go_out(culprit: &str, log: &str) -> Factory {
     let f = four_are_ready(&format!("{culprit}.py"), "return 1", log);
     assert_eq!(f.pass()["landed"], 4);
     f
+}
+
+#[cfg(unix)]
+impl Factory {
+    /// In front of git or gh stands a script, which can let the call through with `on`.
+    fn before(&self, tool: &str, script: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = self.root().join("bin");
+        let (file, real) = (bin.join(tool), bin.join("real-gh"));
+        let on = if tool == "gh" {
+            if !real.exists() {
+                fs::rename(&file, &real).unwrap();
+            }
+            format!("exec {real:?} \"$@\"")
+        } else {
+            "PATH=${PATH#*:} exec git \"$@\"".into()
+        };
+        let text = format!("#!/bin/sh\non() {{ {on}; }}\n{script}\non \"$@\"\n");
+        fs::write(&file, text).unwrap();
+        fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_line_to_github_that_hangs_holds_up_no_change() {
+    let f = four_wait("import a, b, c, d");
+    f.ships();
+    let hung = f.root().join("hung");
+    let hangs = format!("echo x >> {hung:?}; exec sleep 600");
+    let git = format!("for a; do case $a in ls-remote|fetch|push) {hangs};; esac; done");
+    f.before("git", &git);
+    f.before("gh", &hangs);
+    let start = Instant::now();
+    let mut run = f.spawn(&["improve", "run", "improve.json", "--for-seconds", "300"]);
+    let landed = |f: &Factory| f.json(&["improve", "status", "--all"])["landed"].clone();
+    while landed(&f).as_u64().unwrap_or(0) < 2 {
+        // One call that hangs may take two minutes.
+        assert!(start.elapsed().as_secs() < 110, "{}", landed(&f));
+        assert!(run.try_wait().unwrap().is_none());
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert_eq!(fs::read_to_string(hung).unwrap(), "x\n");
+    f.json(&["queue", "stop"]);
+    run.wait().unwrap();
+    let done = f.json(&["improve", "status", "--all"]);
+    assert_eq!(done["delivery"]["why"], "GitHub gives no answer.");
+}
+
+#[cfg(unix)]
+#[test]
+fn what_does_not_go_out_says_why_and_since_when() {
+    let f = four_wait("import a, b, c, d");
+    f.ships();
+    let start = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap();
+    let start = start.as_secs();
+    let refused = |verb: &str, said: &str| {
+        format!("for a; do [ \"$a\" = {verb} ] && {{ printf '%b\\n' {said:?} >&2; exit 128; }}; done")
+    };
+    let there = "https://op:hunter2@github.com/acme/app/";
+    let none = format!("fatal: unable to access '{there}': Could not resolve host: github.com");
+    let denied = "Warning: Permanently added a host.\nremote: Permission to acme/app.git denied.";
+    for (tool, script, says) in [
+        (
+            "git",
+            refused("ls-remote", &none),
+            "`git ls-remote` failed: fatal: unable to access 'https://github.com/acme/app/': \
+             Could not resolve host: github.com",
+        ),
+        (
+            "git",
+            refused("push", denied),
+            "`git push` failed: Permission to acme/app.git denied.",
+        ),
+        (
+            "gh",
+            "echo 'To use a token, set GH_TOKEN.' >&2; exit 4".into(),
+            "Nobody is signed in to GitHub here. Run `gh auth login`.",
+        ),
+        (
+            "gh",
+            "echo 'HTTP 401: Bad credentials for ghp_hunter2' >&2; exit 1".into(),
+            "`gh pr` failed: HTTP 401: Bad credentials for [a key]",
+        ),
+        (
+            "gh",
+            "echo '<html>Welcome to our network</html>'; exit".into(),
+            "`gh pr` got an answer that is not GitHub's. A network can want a sign-in of its own",
+        ),
+    ] {
+        f.before("git", "");
+        f.before("gh", "");
+        f.before(tool, &script);
+        let done = f.pass();
+        assert_eq!(done["delivery"]["why"], says);
+        let inbox = f.json(&["inbox"]);
+        let mut all = inbox["entries"].as_array().unwrap().iter();
+        let entry = all.find(|e| e["ask"] == "Look at why nothing goes out to GitHub.");
+        let since = entry.unwrap_or_else(|| panic!("{inbox}"))["since"].as_u64();
+        assert!(since.is_some_and(|at| at >= start), "{inbox}");
+    }
+    f.before("git", "");
+    f.before("gh", "");
+    let done = f.until("merged", json!(1));
+    assert_eq!(done["delivery"]["why"], Value::Null);
+    assert_eq!(done["delivery"]["failed"], Value::Null);
 }
 
 #[cfg(unix)]
@@ -428,6 +700,190 @@ fn pending_delivery_repair() -> Factory {
             .contains("waiting")
     );
     f
+}
+
+/// A worker proposes this patch for the whole request, and nothing else is asked for.
+#[cfg(unix)]
+fn repairs_with(f: &Factory, file: &str, lines: &str) {
+    let patch = format!("diff --git a/{file} b/{file}\n--- a/{file}\n+++ b/{file}\n{lines}");
+    let answer = json!({"brief":"Make the full check pass.","edits":{"repair.diff":patch}});
+    fs::write(f.root().join("delivery-repair"), answer.to_string()).unwrap();
+    f.json(&["improve", "continue"]);
+    f.pass();
+    f.json(&["improve", "pause"]);
+    f.json(&["queue", "work", "--live"]);
+    assert_eq!(f.requests("delivery-repair").len(), 1);
+}
+#[cfg(unix)]
+const READY: &str = "@@ -1 +1 @@\n-READY = False\n+READY = True\n";
+
+/// The same, with something to do after each merge.
+#[cfg(unix)]
+fn pending_delivery_repair_and_release() -> Factory {
+    let f = pending_delivery_repair();
+    edit(&f.root().join("improve.json"), |plan| {
+        let then = "echo $SPOOL_COMMIT >> ../../../../released";
+        plan["ship"]["then"] = json!(["sh", "-c", then]);
+    });
+    f
+}
+
+#[cfg(unix)]
+#[test]
+fn a_repair_of_the_whole_request_is_read_before_it_is_released() {
+    let f = pending_delivery_repair_and_release();
+    repairs_with(&f, "outside.py", READY);
+    let done = f.until("merged", json!(1));
+    // It landed like any other change, and nobody has read it.
+    assert_eq!(done["unread"]["changes"], 1, "{done}");
+    assert_eq!(done["delivery"]["due"].as_array().unwrap().len(), 1);
+    f.pass();
+    assert!(!f.root().join("released").exists());
+
+    f.json(&["queue", "work", "--live"]);
+    let read = f.requests("faults");
+    let last = read.last().unwrap()["files"].to_string();
+    assert!(last.contains("+READY = True"), "{last}");
+    let merged = f.git(&["--git-dir=../hub.git", "rev-parse", "main"]);
+    f.until("released", json!(merged));
+    assert_eq!(f.called("\"create\""), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_repair_with_a_fault_that_belongs_to_no_area_is_taken_back() {
+    let f = pending_delivery_repair_and_release();
+    repairs_with(&f, "outside.py", READY);
+    f.until("merged", json!(1));
+    let wrong = "It says ready before anything is, and it should wait.";
+    f.reads("", json!([["+READY = True", "A first start.", wrong]]));
+    f.json(&["queue", "work", "--live"]);
+    // No area can repair that file, so nobody is asked to.
+    let done = f.until("merged", json!(2));
+    assert_eq!(done["faults"]["open"], 0, "{done}");
+    let there = f.git(&["--git-dir=../hub.git", "show", "main:outside.py"]);
+    assert_eq!(there, "READY = False");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_repair_cannot_make_a_check_pass_by_taking_it_apart() {
+    let f = pending_delivery_repair();
+    let lines = "@@ -2,2 +2 @@\n import outside\n-assert outside.READY\n";
+    repairs_with(&f, "slow.py", lines);
+    let why = f.pass()["delivery"]["why"].clone();
+    let refused = "Delivery repair did not land: the repair patch takes lines out of the test slow.py";
+    assert_eq!(why, refused);
+    f.remember(|old| {
+        let log = old["log"].as_array().unwrap();
+        assert!(log.iter().all(|c| c["angle"] != "repair"), "{log:?}");
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_repair_waits_for_github_and_goes_out_once_that_answers() {
+    let f = pending_delivery_repair();
+    repairs_with(&f, "outside.py", READY);
+    let (gh, away) = (f.root().join("bin/gh"), f.root().join("away-gh"));
+    let hub = |name: &str| f.root().join(name);
+    let waits = || {
+        f.pass();
+        let mut repair = Value::Null;
+        f.remember(|old| repair = old["delivery"]["red"]["repair"].clone());
+        let why = repair["why"].to_string();
+        assert!(why.contains("Spool tries every five minutes"), "{repair}");
+        assert_eq!(repair["done"], false);
+        why
+    };
+    // First `git` reaches nothing, then `gh`.
+    fs::rename(hub("hub.git"), hub("away.git")).unwrap();
+    assert!(waits().contains("`git ls-remote` failed"));
+    fs::rename(hub("away.git"), hub("hub.git")).unwrap();
+    fs::rename(&gh, &away).unwrap();
+    fs::copy("/bin/false", &gh).unwrap();
+    assert!(waits().contains("`gh pr` failed"));
+    let day_ago = |f: &Factory| {
+        f.remember(|old| old["delivery"]["red"]["repair"]["waits_since"] = json!(1));
+    };
+    let record = f.root().join(".spool/improve/main/progress.json");
+    let before = fs::read(&record).unwrap();
+    // Nothing else goes out meanwhile, so it does not wait for good.
+    day_ago(&f);
+    let why = f.pass()["delivery"]["why"].to_string();
+    assert!(why.contains("Delivery repair did not land"), "{why}");
+    fs::write(&record, before).unwrap();
+
+    fs::rename(&away, &gh).unwrap();
+    f.until("merged", json!(1));
+    let there = f.git(&["--git-dir=../hub.git", "show", "main:outside.py"]);
+    assert_eq!(there, "READY = True");
+    assert_eq!(f.requests("delivery-repair").len(), 1);
+}
+
+/// Linux calls the program of a running loop `spool (deleted)` once an update took its place.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_loop_whose_program_was_replaced_gives_its_jobs_the_new_one() {
+    let f = pending_delivery_repair();
+    let (own, next) = (f.root().join("own-spool"), f.root().join("next-spool"));
+    edit(&f.root().join("improve.json"), |plan| {
+        let then = "echo $SPOOL_BIN > ../../../../released_by";
+        plan["ship"]["then"] = json!(["sh", "-c", then]);
+    });
+    let patch = format!(
+        "diff --git a/outside.py b/outside.py\n--- a/outside.py\n+++ b/outside.py\n{READY}"
+    );
+    let answer = json!({"brief":"Make the full check pass.","edits":{"repair.diff":patch}});
+    fs::write(f.root().join("delivery-repair"), answer.to_string()).unwrap();
+    for file in [&own, &next] {
+        fs::copy(env!("CARGO_BIN_EXE_spool"), file).unwrap();
+    }
+    let jobs = || -> std::collections::BTreeSet<_> {
+        let all = fs::read_dir(f.root().join(".spool/queue/jobs")).unwrap();
+        all.map(|e| e.unwrap().path()).collect()
+    };
+    let old = jobs();
+
+    f.json(&["improve", "pause"]);
+    let as_usual = f.spool(&[
+        "improve", "run", "improve.json", "--for-seconds", "300", "--interval-seconds", "1",
+    ]);
+    let mut command = Command::new(&own);
+    command.current_dir(f.root()).args(as_usual.get_args());
+    command.envs(as_usual.get_envs().filter_map(|(k, v)| Some((k, v?))));
+    let mut running = command.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let start = Instant::now();
+    let waits = |what: &str, done: &dyn Fn() -> bool| {
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(240), "no {what}");
+            sleep(Duration::from_millis(100));
+        }
+    };
+    let program = format!("/proc/{}/exe", running.id());
+    waits("loop", &|| fs::read_link(&program).is_ok_and(|p| p == own));
+    fs::rename(&next, &own).unwrap();
+    f.json(&["improve", "continue"]);
+
+    let seen = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        waits("release", &|| {
+            f.json(&["queue", "work", "--live"]);
+            for job in jobs().difference(&old) {
+                let Ok(text) = fs::read(job.join("mission.json")) else {
+                    continue;
+                };
+                let mission: Value = serde_json::from_slice(&text).unwrap();
+                assert_eq!(mission["verify"][0], own.to_str().unwrap(), "{mission}");
+            }
+            f.root().join("released_by").exists()
+        });
+    }));
+    running.kill().unwrap();
+    running.wait().unwrap();
+    seen.unwrap();
+    assert_eq!(f.requests("delivery-repair").len(), 1);
+    let by = fs::read_to_string(f.root().join("released_by")).unwrap();
+    assert_eq!(by.trim(), own.to_str().unwrap());
 }
 
 #[cfg(unix)]
@@ -877,6 +1333,157 @@ fn a_delivery_repair_keeps_its_grant_when_the_queue_receipt_is_unreadable() {
     assert!(!corrupt.join("receipt.json").exists());
 }
 
+/// A request fails on GitHub because of a file that is in no area. Nobody has repaired it for
+/// more than an hour, so a job for the whole request waits in the queue. Returns its name.
+#[cfg(unix)]
+fn waiting_delivery_repair(meanwhile: impl Fn(&Factory)) -> (Factory, String) {
+    let f = on_github();
+    fs::write(f.root().join("app/outside.py"), "READY = False\n").unwrap();
+    f.commit("A file outside any area");
+    f.slow("import outside\nassert outside.READY\n");
+    f.program(json!({"ship":{"every_minutes":0}}));
+    f.checks(
+        json!([{"name":"Linux","with":["outside.py","False"],
+        "detailsUrl":"https://github.com/acme/app/actions/runs/1/job/22"}]),
+    );
+    let log = "✗ slow 0.1 s\nAn assertion failed.";
+    fs::write(f.root().join("said22"), log).unwrap();
+    f.turns(2);
+    f.until("stage", json!("failing"));
+    f.recall_red(|red| red["since"] = json!(1));
+    meanwhile(&f);
+    let mut job = None;
+    for _ in 0..4 {
+        f.pass();
+        f.recall_red(|red| job = red["repair"]["job"].as_str().map(str::to_owned));
+        if job.is_some() {
+            break;
+        }
+    }
+    let job = job.expect("no job for the repair");
+    assert_eq!(f.json(&["queue", "status", &job])["status"], "queued");
+    // Nothing else is asked for from here on.
+    f.json(&["improve", "pause"]);
+    (f, job)
+}
+
+#[cfg(unix)]
+impl Factory {
+    fn recall_red(&self, edit: impl FnOnce(&mut Value)) {
+        self.remember(|old| edit(&mut old["delivery"]["red"]));
+    }
+    /// The person repairs the project by hand.
+    fn by_hand(&self) {
+        fs::write(self.root().join("app/outside.py"), "READY = True\n").unwrap();
+        self.commit("Repair it");
+        self.git(&["push", "-q", "origin", "main"]);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_repair_on_main_goes_out_before_one_that_no_agent_has_begun() {
+    let (f, job) = waiting_delivery_repair(|_| ());
+    let before = f.pass();
+    assert_eq!(before["delivery"]["stage"], "failing");
+    let tried = f.tried();
+    f.by_hand();
+    // As if an agent had answered once, and waited for its second call.
+    let receipt = format!(".spool/queue/jobs/{job}/receipt.json");
+    let units = |key: &str| edit(&f.root().join(&receipt), |entry| entry[key] = json!(1));
+    units("units");
+    assert_eq!(f.pass()["delivery"]["stage"], "failing");
+    assert_eq!(f.tried(), tried);
+    // One that only heard that its plan is used up has not begun.
+    units("refused");
+    let done = f.until("merged", json!(1));
+    assert_eq!(f.git(&["show", "origin/main:outside.py"]), "READY = True");
+    assert_eq!(f.tried(), tried + 1);
+    // Nobody works on what is repaired, and what that was granted is free again.
+    assert_eq!(f.json(&["queue", "status", &job])["status"], "cancelled");
+    let granted = |report: &Value| report["granted_units"].as_u64().unwrap();
+    assert_eq!(granted(&done) + 2, granted(&before));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_repair_that_an_agent_has_begun_keeps_the_request_as_it_was() {
+    let (f, job) = waiting_delivery_repair(|_| ());
+    let patch = "diff --git a/outside.py b/outside.py\n--- a/outside.py\n+++ b/outside.py\n\
+                 @@ -1 +1 @@\n-READY = False\n+READY = True\n";
+    let answer = json!({"brief":"Make it ready.","edits":{"repair.diff":patch},"seconds":3});
+    fs::write(f.root().join("delivery-repair"), answer.to_string()).unwrap();
+    let tried = f.tried();
+    let mut shift = f.spawn(&["queue", "work", "--live"]);
+    let until = Instant::now() + Duration::from_secs(60);
+    while f.requests("delivery-repair").is_empty() {
+        assert!(Instant::now() < until, "nobody began it");
+        sleep(Duration::from_millis(20));
+    }
+    fs::write(f.root().join("app/far.py"), "FAR = 1\n").unwrap();
+    f.commit("Something else");
+    f.git(&["push", "-q", "origin", "main"]);
+    assert_eq!(f.pass()["delivery"]["stage"], "failing");
+    assert_eq!(f.tried(), tried);
+    assert!(shift.wait().unwrap().success());
+    let status = f.json(&["queue", "status", &job]);
+    assert_eq!(status["status"], "verified", "{status}");
+    f.until("merged", json!(1));
+    assert_eq!(f.git(&["show", "origin/main:outside.py"]), "READY = True");
+}
+
+#[cfg(unix)]
+#[test]
+fn what_main_had_before_a_repair_was_asked_for_gives_an_agent_an_hour_to_begin() {
+    // Where others merge every few minutes, no repair would ever be begun otherwise.
+    let (f, job) = waiting_delivery_repair(Factory::by_hand);
+    for _ in 0..2 {
+        assert_eq!(f.pass()["delivery"]["stage"], "failing");
+    }
+    assert_eq!(f.json(&["queue", "status", &job])["status"], "queued");
+    let receipt = format!(".spool/queue/jobs/{job}/receipt.json");
+    edit(&f.root().join(receipt), |entry| {
+        let came = entry["submitted_ns"].as_u64().unwrap();
+        entry["submitted_ns"] = json!(came - 3_601_000_000_000);
+    });
+    f.until("merged", json!(1));
+    assert_eq!(f.json(&["queue", "status", &job])["status"], "cancelled");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_request_that_fails_does_not_end_a_loop_that_has_no_area_left() {
+    let f = on_github();
+    f.program(json!({"ship":{"every_minutes":0}}));
+    f.checks(json!([{"name":"Linux","status":"IN_PROGRESS","conclusion":""}]));
+    assert_eq!(f.round()["delivery"]["stage"], "checking");
+    fs::create_dir(f.root().join("app/lib")).unwrap();
+    for name in ["code_.py", "check.py"] {
+        f.git(&["mv", name, &format!("lib/{name}")]);
+    }
+    fs::write(f.root().join("app/whole.py"), "x = 1\n").unwrap();
+    f.commit("Move the files");
+    f.git(&["push", "-q", "origin", "main"]);
+    fs::write(f.root().join("said22"), "Something failed.").unwrap();
+    f.checks(json!([{"name":"Linux","conclusion":"FAILURE",
+        "detailsUrl":"https://github.com/acme/app/actions/runs/1/job/22"}]));
+    f.until("stage", json!("failing"));
+    let done = f.pass();
+    assert_eq!(done["areas"][0]["missing"], "code_.py", "{done}");
+    let asked = f.asked(false).len();
+    // Once an area has the files, it hears of the failure.
+    f.program(json!({"ship":{"every_minutes":0},"areas":[{"id":"mean","files":["lib/code_.py"],
+        "tests":["lib/check.py"],"test":[PYTHON,"-B","lib/check.py"]}]}));
+    f.turns(2);
+    assert!(
+        f.asked(false)[asked..]
+            .iter()
+            .any(|request| request["goal"].as_str().unwrap().contains("fails on GitHub")),
+        "{}",
+        f.pass()["delivery"]
+    );
+}
+
 #[test]
 fn a_repair_goes_before_an_idea_for_another_area() {
     let f = four_parts("import a, b, c, d");
@@ -950,7 +1557,9 @@ fn what_the_logs_on_github_point_at_is_left_out_at_once() {
         let why = &recent.iter().find(|c| c["area"] == name).unwrap()["why"];
         let why = why.as_str().unwrap();
         assert!(why.starts_with(&format!("{check} failed on GitHub with it. Its log says: ")));
-        assert!(why.contains(&end) && said.contains(why), "{why}\n{said}");
+        assert!(why.contains(&end) && said.contains(&end), "{why}\n{said}");
+        // Everybody can read that one, so it names no place on any computer.
+        assert!(why.contains("D:\\a") && !said.contains("D:\\a"), "{why}\n{said}");
     }
     // What lands next goes into a new request.
     f.json(&["improve", "continue"]);
@@ -1248,8 +1857,9 @@ if Path({flag:?}).exists():
     fs::write(f.root().join("app/whole.py"), test).unwrap();
     fs::write(f.root().join("app/extra.txt"), "").unwrap();
     edit(&f.root().join("app/checks.json"), |plan| {
+        // By its own name in `needs`, each check would get it on the first run.
         plan["groups"][0] = json!({"id":"each","each":"{name}.py",
-            "run":[PYTHON,"-B","{name}.py"],"needs":["*.py","extra.txt"]});
+            "run":[PYTHON,"-B","{name}.py"],"needs":["*.py","*.txt"]});
     });
     f.commit("A check can need more files on a second run");
     assert_eq!(f.json(&["check", "app", "--only", "each/whole"])["ran"], 1);
@@ -1474,6 +2084,33 @@ fn a_search_takes_in_what_somebody_else_pushes_meanwhile() {
         assert!(has("spool/improve"));
         assert_eq!(has("origin/main"), key == "merged");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn what_a_search_sends_is_on_record_as_ours_before_it_goes_out() {
+    let f = four_go_out("b", "KeyError: 'nt'");
+    f.until("again", json!(true));
+    f.pass();
+    let record = || {
+        let file = f.root().join(".spool/improve/main/progress.json");
+        serde_json::from_slice::<Value>(&fs::read(file).unwrap()).unwrap()["delivery"].take()
+    };
+    let mut sent = vec![];
+    loop {
+        let known = record().to_string();
+        f.pass();
+        if record()["search"].is_null() {
+            break;
+        }
+        let there = f.git(&["ls-remote", "origin", "refs/heads/spool/improve"]);
+        let there = there.split('\t').next().unwrap().to_owned();
+        // If Spool had ended after sending it, the next one would still know whose it is.
+        assert!(known.contains(&there), "{there} is not in {known}");
+        sent.push(there);
+    }
+    sent.dedup();
+    assert!(sent.len() > 1, "{sent:?}");
 }
 
 #[cfg(unix)]
@@ -1880,6 +2517,12 @@ fn a_change_that_arrived_says_what_it_waited_for() {
     let way: Value = serde_json::from_str(&line).unwrap();
     assert_eq!((&way["area"], &way["to"]), (&json!("mean"), &json!("main")));
     assert!(way["took"]["computer"].as_u64() >= Some(1), "{way}");
+    let request = json!("https://github.com/acme/app/pull/7");
+    assert_eq!(
+        (&way["request"], &way["passed"]),
+        (&request, &json!(true))
+    );
+    assert_eq!(f.json(&["outcome"])["verified_outcome"], 1);
     let said = f.json(&["analytics"]);
     assert_eq!(said["way"]["changes"], 1);
     let first = said["says"].as_str().unwrap();
@@ -1894,6 +2537,32 @@ fn a_change_that_arrived_says_what_it_waited_for() {
     assert!(ms("works") >= Some(1000), "{places:?}");
     assert!(ms("no_job") > ms("works"), "{places:?}");
     assert_eq!(said["places"]["accounts"].as_array().unwrap().len(), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn what_somebody_merged_before_its_checks_passed_is_no_verified_outcome() {
+    for (status, conclusion) in [("COMPLETED", "FAILURE"), ("IN_PROGRESS", "")] {
+        let f = on_github();
+        f.program(json!({"ship":{"every_minutes":0}}));
+        let mac = |status: &str, conclusion: &str| {
+            f.checks(json!([{"name":"Mac","status":status,"conclusion":conclusion}]));
+        };
+        mac("IN_PROGRESS", "");
+        f.round();
+        f.pass();
+        mac(status, conclusion);
+        let head = f.git(&["ls-remote", "origin", "spool/improve"]);
+        let head = head.split_whitespace().next().unwrap();
+        let merge = ["pr", "merge", "7", "--match-head-commit", head];
+        let gh = Command::new(f.root().join("bin/gh")).args(merge).status();
+        assert!(gh.unwrap().success());
+        assert_eq!(f.pass()["delivery"]["merged"], 1);
+
+        let line = fs::read_to_string(f.root().join(".spool/queue/arrived.jsonl")).unwrap();
+        assert!(line.contains("/pull/7"), "{line}");
+        assert_eq!(f.json(&["outcome"])["verified_outcome"], 0, "{line}");
+    }
 }
 
 #[cfg(unix)]
@@ -1940,6 +2609,28 @@ fn a_release_has_only_what_a_judge_has_read_and_what_is_repaired() {
 
 #[cfg(unix)]
 #[test]
+fn a_release_that_fails_is_not_forgotten_while_the_next_request_is_open() {
+    let f = on_github();
+    f.program(json!({"ship":{"every_minutes":0,"then":["false"]}}));
+    f.ci("SUCCESS");
+    f.round();
+    f.until("merged", json!(1));
+    let done = f.until("fails", json!(true));
+    assert_eq!(done["delivery"]["released"], Value::Null);
+
+    // The next change goes out, and its checks run.
+    f.ci("");
+    let test = "assert mean([]) == 0\nassert mean(iter([1, 3])) == 2\n";
+    f.changes(LISTED, test, "Take the mean of a generator.");
+    f.round();
+    f.until("stage", json!("checking"));
+    let done = f.pass();
+    assert_eq!(done["delivery"]["stage"], "checking", "{done}");
+    assert_eq!(done["delivery"]["fails"], true, "{done}");
+}
+
+#[cfg(unix)]
+#[test]
 fn what_a_merge_queue_gives_back_is_checked_with_what_landed_before_it() {
     let f = on_github();
     f.program(json!({"ship":{"every_minutes":0}}));
@@ -1974,7 +2665,7 @@ fn a_request_of_somebody_else_that_stands_green_in_conflict_is_measured() {
     let f = on_github();
     f.program(json!({"ship":{"every_minutes":0}}));
     let pulls = |open: Value, merged: Value| {
-        let all = json!({"open":{"nodes":open},"merged":{"nodes":merged}});
+        let all = json!({"nameWithOwner":"acme/app","open":{"nodes":open},"merged":{"nodes":merged}});
         fs::write(f.root().join("pulls"), all.to_string()).unwrap();
     };
     pulls(
@@ -1985,7 +2676,7 @@ fn a_request_of_somebody_else_that_stands_green_in_conflict_is_measured() {
     f.pass();
     assert_eq!(f.json(&["analytics"])["requests"], Value::Null);
     // As if that had been five minutes ago.
-    let file = f.root().join(".spool/queue/requests.json");
+    let file = f.root().join(".spool/queue/requests/acme--app.json");
     let mut seen: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
     assert_eq!(seen["requests"]["3"]["waits"], "conflict");
     seen["looked"] = json!(seen["looked"].as_u64().unwrap() - 300);

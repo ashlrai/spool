@@ -4,9 +4,10 @@
     python3 -I fence.py --write FOLDER [--write FOLDER ...] [--local] -- PROGRAM [ARGUMENT ...]
     python3 -I fence.py --write FOLDER [--write FOLDER ...] --serve
 
-It can still read what you can read, and use the network. On Linux, /tmp and
-/run/user are empty for it. The exit code is its own. Its output ends only when
-all that it started is gone, even after a kill.
+It can still read what you can read, and use the network. On Linux, /tmp,
+/run/user and the folders where Docker Desktop, LXD, Incus, libvirt and Podman
+listen are empty for it. The exit code is its own. Its output ends only when all that it started is gone, even
+after a kill.
 
 With --local it has no network. On this computer it reaches only the servers
 that it starts itself. On Linux, all of /run is empty for it then.
@@ -71,6 +72,10 @@ LOCAL = """(deny network-outbound mach-lookup mach-register)
 FOLDER = """(allow file-write* network-outbound (subpath (param "{0}")))
 (deny file-write-unlink (literal (param "{0}")))
 """
+# Whoever may ask one of these for a container or a virtual computer can write
+# anywhere outside. The socket of Docker itself is a file in /run.
+HOSTS = ("/run/libvirt", "/run/podman", "/run/containerd", "/run/crio", "/var/lib/lxd", "/var/snap/lxd/common",
+         "/var/lib/incus", "/var/lib/incus-user")
 # Of the Model Context Protocol. A newer client asks for more and then takes one of these.
 VERSIONS = "2025-11-25", "2025-06-18"
 # Claude Code and Codex cut the middle out of an answer with more than 10,000 characters.
@@ -206,8 +211,13 @@ def on_linux(folders, program, local=False):
     status, ours = os.pipe()
     os.set_inheritable(ours, True)
     aside(wait_for_the_rest, status, ours)
-    # Sockets of other programs are mostly in these two.
-    places = "/tmp", "/run" if local else "/run/user"
+    # Sockets of other programs are mostly in these. Docker Desktop has its own in
+    # the home folder. The whole folder goes, so that it also holds when that
+    # starts later.
+    docker = (os.path.realpath(os.path.expanduser("~/.docker/" + name)) for name in ("desktop", "run"))
+    # All of /run is empty without the network.
+    hosts = (os.path.realpath(place) for place in HOSTS if not (local and place.startswith("/run/")))
+    places = *docker, *hosts, "/tmp", "/run" if local else "/run/user"
     hidden = [word for place in places if os.path.isdir(place) for word in ("--tmpfs", place)]
     binds = ["--unshare-net"] * local
     # By its name, a folder could be another one by the next call of a server.
@@ -219,7 +229,9 @@ def on_linux(folders, program, local=False):
         hidden += ["--ro-bind", "/dev/null", "/run/docker.sock"]
     return [
         bwrap, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", *hidden,
-        *binds, "--unshare-ipc", "--unshare-pid", "--die-with-parent", "--new-session", "--json-status-fd", str(ours), "--", *program,
+        # Without the last pair, root could mount all of it again and write.
+        *binds, "--unshare-ipc", "--unshare-pid", "--die-with-parent", "--new-session", "--cap-drop", "ALL",
+        "--json-status-fd", str(ours), "--", *program,
     ]
 
 

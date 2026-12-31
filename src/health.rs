@@ -14,11 +14,19 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
     path::Path,
+    sync::{Mutex, PoisonError},
     thread,
     time::{Duration, Instant},
 };
 
 const FRESH: Duration = Duration::from_secs(30);
+/// A worker on another computer that says nothing for this long is not refused. Its
+/// computer sleeps, or the line to it swallows everything.
+const SILENCE: Duration = Duration::from_secs(2);
+
+/// Workers whose computer gave no answer, by all that the pool says of them, and when each
+/// was last asked.
+static SILENT: Mutex<Map<Instant>> = Mutex::new(Map::new());
 
 pub fn authorize(pool: &Pool, permissions: &Permissions, id: &str) -> Result<()> {
     let r = &pool.resources[id];
@@ -75,9 +83,15 @@ pub struct Observation {
     models: Map<Offer>,
     #[serde(skip)]
     recovery: bool,
+    /// The program that is not on this computer, so that nobody could be asked.
+    #[serde(skip)]
+    missing: Option<String>,
     /// The computer it was asked on, if that is another one.
     #[serde(skip)]
     host: Option<String>,
+    /// Whether it starts sessions in the cloud of its maker.
+    #[serde(skip)]
+    away: bool,
 }
 
 impl Observation {
@@ -89,7 +103,9 @@ impl Observation {
             started: Instant::now(),
             models: Map::new(),
             recovery: false,
+            missing: None,
             host: None,
+            away: false,
         }
     }
 
@@ -98,13 +114,22 @@ impl Observation {
         if !r.probe {
             return Self::unknown("probe_unsupported");
         }
+        let hosted = crate::topology::Environment::HostedSession;
         let mut result = Self {
             host: r.host.clone(),
+            away: r
+                .target
+                .as_ref()
+                .is_some_and(|target| target.kind == hosted),
             ..Self::unknown("probe_failed")
         };
         // Some workers can't use apps. Better to learn that before a task.
         let hands = crate::hands::offer(pool, id, "probe").unwrap_or_default();
         let Ok(out) = transport::worker(r, None, None, hands) else {
+            let here = r.command.first().filter(|_| r.host.is_none());
+            result.missing = here
+                .filter(|name| transport::program(name).is_none())
+                .cloned();
             return result;
         };
         if !out.success {
@@ -130,6 +155,8 @@ impl Observation {
                     | "signed_out"
                     | "settings_missing"
                     | "workspace_invalid"
+                    | "project_invalid"
+                    | "sandbox_missing"
                     | "placeholder"
             ) | ("unknown", "inventory_unknown")
         );
@@ -161,6 +188,44 @@ impl Observation {
         result
     }
 
+    /// The same, but one whose computer gave no answer a moment ago keeps nobody waiting.
+    /// It is asked again beside the work.
+    fn soon(pool: &Pool, id: &str) -> Self {
+        let Some((host, key)) = pool.resources[id]
+            .host
+            .clone()
+            .zip(hash(&pool.resources[id]).ok())
+        else {
+            return Self::observe(pool, id);
+        };
+        let mut silent = SILENT.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(last) = silent.get_mut(&key) else {
+            drop(silent);
+            return Self::hear(pool, id, key);
+        };
+        if last.elapsed() >= FRESH {
+            *last = Instant::now();
+            let (pool, id) = (pool.clone(), id.to_owned());
+            let _ = thread::Builder::new().spawn(move || Self::hear(&pool, &id, key));
+        }
+        Self {
+            host: Some(host),
+            ..Self::unknown("probe_failed")
+        }
+    }
+
+    /// Ask it, and remember whether its computer said anything.
+    fn hear(pool: &Pool, id: &str, key: String) -> Self {
+        let seen = Self::observe(pool, id);
+        let mut silent = SILENT.lock().unwrap_or_else(PoisonError::into_inner);
+        if seen.evidence == "probe_failed" && seen.started.elapsed() >= SILENCE {
+            silent.insert(key, Instant::now());
+        } else {
+            silent.remove(&key);
+        }
+        seen
+    }
+
     pub(crate) fn ready(&self) -> bool {
         self.state == "available"
     }
@@ -172,9 +237,20 @@ impl Observation {
             "model_missing" => ". Load its model, for Ollama with ollama pull.",
             "cli_missing" => ". Install its program, or put it on PATH.",
             "signed_out" => ". Sign in to its program.",
+            "sandbox_missing" => {
+                ". Its sandbox needs bubblewrap and socat. On Debian and Ubuntu: \
+                 sudo apt-get install bubblewrap socat"
+            }
             "placeholder" => ". Fill in what its command in pool.json leaves open.",
             "workspace_invalid" => ". Its workspace has to be an empty folder.",
+            "project_invalid" => {
+                ". Its project has to be the top folder of a Git repository with a commit."
+            }
             "billing_mismatch" => ". Check its group billing in pool.json.",
+            "settings_missing" if self.away => {
+                ". This page names its keys and settings: \
+                 https://github.com/ashlrai/spool/blob/main/docs/hosted.md"
+            }
             "settings_missing" => {
                 ". This page names its keys and settings: \
                  https://github.com/ashlrai/spool/blob/main/docs/providers.md"
@@ -186,7 +262,15 @@ impl Observation {
                 ". See whether `ssh {host} true` works without a question, and with \
                  `spool peer --host {host} --check` whether its worker is there."
             ),
-            _ => String::new(),
+            (Some(host), "invalid_probe") => format!(". {}", transport::hidden(host)),
+            _ => match self.missing.as_deref() {
+                Some(python) if python == transport::PYTHON => {
+                    ". It starts with Python 3.9 or newer, which is not on PATH. Install that"
+                        .into()
+                }
+                Some(name) => format!(". `{name}` is not on PATH. Install it"),
+                None => String::new(),
+            },
         };
         ensure!(
             self.ready(),
@@ -239,7 +323,7 @@ pub fn inspect<'a>(
         return Map::new();
     }
     inspect_with(pool, state, permissions, ids, |id| {
-        Observation::observe(pool, id)
+        Observation::soon(pool, id)
     })
 }
 
@@ -251,7 +335,7 @@ pub(crate) fn inspect_dispatch<'a>(
     ledger: &Ledger,
     checked: &Map<Observation>,
 ) -> Map<Observation> {
-    let needs = |id: &str| rests::needs_probe(ledger, id);
+    let needs = |id: &str| rests::needs_probe(pool, ledger, id);
     inspect_with(
         pool,
         state,
@@ -270,22 +354,19 @@ pub(crate) fn inspect_dispatch<'a>(
                 result.recovery = true;
                 result
             } else {
-                Observation::observe(pool, id)
+                Observation::soon(pool, id)
             }
         },
     )
 }
 
 fn recovery_probe(pool: &Pool, state: &Path, id: &String, first: bool) -> Observation {
-    if !pool.resources[id].probe {
-        return Observation::unknown("probe_unsupported");
-    }
     let mut lease = None;
     let claimed = change(state, |ledger| {
         let at = now();
         let mut trial = ledger.clone();
         trial.first = first;
-        if rests::needs_probe(ledger, id)
+        if rests::needs_probe(pool, ledger, id)
             && trial.stage_at(pool, std::slice::from_ref(id), at).is_ok()
         {
             let end = at + 60;
@@ -298,7 +379,7 @@ fn recovery_probe(pool: &Pool, state: &Path, id: &String, first: bool) -> Observ
     let (Ok(()), Some(end)) = (claimed, lease) else {
         return Observation::unknown("recovery_pending");
     };
-    let result = Observation::observe(pool, id);
+    let result = Observation::soon(pool, id);
     if change(state, |ledger| {
         rests::finish_probe(ledger, id, end, result.ready(), now());
         Ok(())
@@ -361,12 +442,20 @@ pub fn require<'a>(
     Ok(())
 }
 
+/// Whether one of those that could not be used before is seen ready now.
+pub(crate) fn back(away: &BTreeSet<String>, reports: &Map<Observation>) -> bool {
+    away.iter()
+        .filter_map(|id| Some((id, reports.get(id)?)))
+        .any(|(id, seen)| seen.require(id).is_ok())
+}
+
 pub(crate) fn require_recovery<'a>(
+    pool: &Pool,
     reports: &Map<Observation>,
     ledger: &Ledger,
     ids: impl Iterator<Item = &'a String>,
 ) -> Result<()> {
-    for id in ids.filter(|id| rests::needs_probe(ledger, id)) {
+    for id in ids.filter(|id| rests::needs_probe(pool, ledger, id)) {
         reports
             .get(id)
             .context("missing recovery probe")?
@@ -403,6 +492,22 @@ pub fn doctor(pool: &Pool, state: &Path, permissions: &Permissions) -> Result<Va
     let reports = inspect(pool, state, permissions, ids);
     let ledger = Ledger::load(state)?;
     let mut report = diagnose(pool, permissions, &reports, &ledger, now())?;
+    let sessions = sign_ins::sessions(pool, &ledger, now());
+    if !sessions.is_empty() {
+        let row = |(id, why): (String, Option<String>)| {
+            // One that was asked can lack something else.
+            let asked = || Some(reports.get(&id)?.require(&id).err()?.to_string());
+            let why = why.or_else(asked);
+            let target = pool.resources[&id].target.as_ref();
+            let row =
+                json!({"provider":target.map(|t| &t.provider),"can_start":why.is_none(),"why":why});
+            (id, row)
+        };
+        report["sessions"] = sessions.into_iter().map(row).collect();
+    }
+    if let Some(slow) = crate::meter::slow_sources(pool) {
+        report["slow_sources"] = json!(slow);
+    }
     report["checks"] = json!({
         "sandboxed":pool.check_inside.is_some(),
         "blocked":crate::sandbox::prove(pool).err().map(|e| e.to_string()),
@@ -422,6 +527,7 @@ pub(crate) fn diagnose(
     at: u64,
 ) -> Result<Value> {
     let mut resources = Map::new();
+    let out = sign_ins::needed(pool, ledger);
     // A starter kit holds a template of everything. Nobody asks about those.
     for (id, r) in pool.resources.iter().filter(|(_, r)| !r.disabled) {
         let g = &pool.groups[&r.group];
@@ -439,13 +545,18 @@ pub(crate) fn diagnose(
                 .err()
                 .map(|e| e.to_string())
         };
-        let blocked = why(false);
-        let leads = blocked.as_ref().and_then(|_| why(true));
+        // The next call may try whether the tool is right. Until then nobody counts on it.
+        let out = || out.contains(id).then(|| sign_ins::missing(pool, id));
+        let blocked = why(false).or_else(out);
+        let leads = blocked.as_ref().and_then(|_| why(true).or_else(out));
+        let said = blocked
+            .as_ref()
+            .map(|why| crate::meter::plain(pool, ledger, why));
         resources.insert(
             id.clone(),
             json!({
                 "group":r.group, "billing":g.billing, "host":r.host,
-                "probe":r.probe, "blocked":blocked, "leader_blocked":leads,
+                "probe":r.probe, "blocked":blocked, "why":said, "leader_blocked":leads,
                 "observation":reports.get(id), "free_slots":(crate::extra::places(ledger,pool,&r.group,at) as usize).saturating_sub(busy),
                 "remaining_units":remaining,"expires_at":g.expires_at,
                 "funding":crate::pace::writer(pool,ledger,at,id),
@@ -470,6 +581,27 @@ mod tests {
         report.require("writer").unwrap();
         report.started -= FRESH;
         assert!(report.require("writer").is_err());
+    }
+
+    #[test]
+    fn a_worker_whose_program_is_not_here_names_it() {
+        let pool = |program: &str| -> Pool {
+            serde_json::from_value(serde_json::json!({
+                "version":1, "default":"a", "actions":{"a":{"writer":"a"}},
+                "groups":{"a":{"slots":1,"limit":1,"billing":"local"}},
+                "resources":{"a":{"group":"a","command":[program],"units":1,"probe":true,"context_bytes":4096}},
+            }))
+            .unwrap()
+        };
+        let why = |program| {
+            let seen = Observation::observe(&pool(program), "a");
+            seen.require("a").unwrap_err().to_string()
+        };
+        let why = why("spool-has-no-such-program");
+        assert!(
+            why.contains("`spool-has-no-such-program` is not on PATH"),
+            "{why}"
+        );
     }
 
     #[test]

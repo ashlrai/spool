@@ -4,25 +4,29 @@
 use crate::{
     Permissions, access,
     fleet::LOCAL,
-    health, inbox, integrations,
+    health, hosted, inbox, integrations,
     queue::Queue,
     rehearsal,
     report::countdown,
     show,
-    spec::{Map, Pool},
+    spec::{Map, Pool, Resource, unlimited},
     storage::trial,
     store::{Ledger, change, lock_file, now},
-    topology, trace,
+    topology, trace, transport,
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+#[cfg(unix)]
+use std::os::fd::OwnedFd as Owned;
+#[cfg(windows)]
+use std::os::windows::io::OwnedHandle as Owned;
 use std::{
     collections::BTreeSet,
     fs,
     io::Read,
     path::Path,
-    process::{Command, Stdio},
+    process::Command,
     sync::mpsc::{RecvTimeoutError, Sender, channel},
     thread,
     time::{Duration, Instant},
@@ -45,10 +49,14 @@ const HOW: [(&str, &str, &str); 6] = [
     ("grok", "grok login", CODE),
     ("agy", "agy login", " --no-browser"),
 ];
+/// So begins the name under which the sign-in of a program is kept that Spool does not know.
+pub(crate) const WORKER: &str = "worker:";
 const MINUTE: u64 = 60;
 const HOUR: u64 = 60 * MINUTE;
 /// So long a person may take to sign in.
 const PATIENCE: Duration = Duration::from_secs(10 * MINUTE);
+/// So long the tools of one computer may take to answer, and a bit.
+const ANSWER: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Ended {
@@ -60,7 +68,7 @@ pub struct Ended {
     pub told: bool,
 }
 
-/// By computer, then by tool or by the provider of a key.
+/// By computer, then by tool or by the provider of a key. See `kept`.
 pub type AllEnded = Map<Map<Ended>>;
 
 /// Where a worker signs in.
@@ -72,9 +80,40 @@ pub(crate) fn place<'a>(pool: &'a Pool, id: &str) -> Option<(&'a str, &'a str)> 
     Some((host, name.filter(|_| own)?))
 }
 
-fn ended<'a>(ledger: &'a Ledger, pool: &Pool, id: &str) -> Option<&'a Ended> {
-    let (host, tool) = place(pool, id)?;
-    ledger.signed_out.get(host)?.get(tool)
+/// The key that a worker of the OpenAI API names itself, as for a second project.
+fn own_key<'a>(worker: &'a Resource, tool: &str) -> Option<&'a str> {
+    let args = worker.own().iter();
+    let joined = || args.clone().rev().find_map(|a| a.strip_prefix("--key="));
+    (tool == "openai")
+        .then(|| worker.argument(|a| a == "--key").or_else(joined))
+        .flatten()
+}
+
+/// Under which names the ledger keeps how the sign-in of this worker is. One refused key
+/// says nothing about another one of the same provider.
+pub(crate) fn kept<'a>(pool: &'a Pool, id: &str) -> Option<(&'a str, String)> {
+    let Some((host, tool)) = place(pool, id) else {
+        // A program that Spool does not know. Its worker stands for it.
+        let host = pool.resources.get(id)?.host.as_deref().unwrap_or(LOCAL);
+        return Some((host, format!("{WORKER}{id}")));
+    };
+    let usual = crate::holdings::key_from(tool).map(|(key, _)| key);
+    let own = own_key(&pool.resources[id], tool).filter(|key| Some(*key) != usual);
+    Some((
+        host,
+        own.map_or_else(|| tool.into(), |key| format!("{tool}:{key}")),
+    ))
+}
+
+/// Whether this call ended because nobody was signed in. Then nobody worked on it, just as
+/// when a limit was used up.
+pub(crate) fn refused(event: &Value) -> bool {
+    event["event"] == "worker_stopped" && event["detail"]["stage"] == "signed_out"
+}
+
+pub(crate) fn ended<'a>(ledger: &'a Ledger, pool: &Pool, id: &str) -> Option<&'a Ended> {
+    let (host, tool) = kept(pool, id)?;
+    ledger.signed_out.get(host)?.get(&tool)
 }
 
 /// Whether a call of this worker may find out how it is.
@@ -87,7 +126,9 @@ pub(crate) fn signs_in(tool: &str) -> bool {
     HOW.iter().any(|(id, ..)| *id == tool)
 }
 
-pub(crate) fn vault_key<'a>(pool: &'a Pool, host: &str, tool: &str) -> Option<&'a str> {
+/// The key of the vault behind this name of `kept`, unless the environment has one.
+pub(crate) fn vault_key<'a>(pool: &'a Pool, host: &str, name: &str) -> Option<&'a str> {
+    let tool = name.split(':').next()?;
     let (key, _) = crate::holdings::key_from(tool)?;
     if host != LOCAL || signs_in(tool) {
         return None;
@@ -95,28 +136,16 @@ pub(crate) fn vault_key<'a>(pool: &'a Pool, host: &str, tool: &str) -> Option<&'
     let mut workers = pool
         .resources
         .iter()
-        .filter(|(id, worker)| !worker.disabled && place(pool, id) == Some((host, tool)))
+        .filter(|(id, worker)| {
+            let here = kept(pool, id);
+            !worker.disabled && here.is_some_and(|(at, tool)| at == host && tool == name)
+        })
         .map(|(_, worker)| {
-            let key = if tool == "openai" {
-                worker
-                    .own()
-                    .iter()
-                    .rev()
-                    .enumerate()
-                    .find_map(|(i, arg)| {
-                        arg.strip_prefix("--key=").or_else(|| {
-                            (arg == "--key" && i > 0)
-                                .then(|| worker.own()[worker.own().len() - i].as_str())
-                        })
-                    })
-                    .unwrap_or(key)
-            } else {
-                key
-            };
+            let key = own_key(worker, tool).unwrap_or(key);
             worker.env.iter().any(|name| name == key).then_some(key)
         });
     let key = workers.next()??;
-    (std::env::var_os(key).is_none() && workers.all(|name| name == Some(key))).then_some(key)
+    (!crate::providers::present(key) && workers.all(|name| name == Some(key))).then_some(key)
 }
 
 pub(crate) fn key_replaced(pool: &Pool, state: &Path, key: &str) {
@@ -145,10 +174,21 @@ pub(crate) fn needed(pool: &Pool, ledger: &Ledger) -> BTreeSet<String> {
     pool.resources.keys().filter(out).cloned().collect()
 }
 
+/// What to do about it, for a person.
+pub(crate) fn missing(pool: &Pool, id: &str) -> String {
+    let how = match place(pool, id) {
+        Some((LOCAL, tool)) if signs_in(tool) => {
+            format!("`spool access --sign-in {tool}` opens the sign-in")
+        }
+        _ => "Sign in to its program there, or renew its key".into(),
+    };
+    format!("nobody is signed in for {id}. {how}, and `spool access --refresh` tells Spool")
+}
+
 /// Keep what a call told about the sign-in of its worker. One refusal can pass,
 /// because a tool renews what has run out when it starts the next time.
 pub(crate) fn heard(ledger: &mut Ledger, pool: &Pool, id: &str, works: bool) {
-    let Some((host, tool)) = place(pool, id) else {
+    let Some((host, tool)) = kept(pool, id) else {
         return;
     };
     let at = now();
@@ -159,16 +199,70 @@ pub(crate) fn heard(ledger: &mut Ledger, pool: &Pool, id: &str, works: bool) {
     };
     let tools = ledger.signed_out.entry(host.into()).or_default();
     if works {
-        tools.remove(tool);
+        tools.remove(&tool);
     } else {
-        let new = !tools.contains_key(tool);
-        let ended = tools.entry(tool.into()).or_insert(first);
+        let new = !tools.contains_key(&tool);
+        let ended = tools.entry(tool).or_insert(first);
         // A call that began before the first refusal is no new try.
         if ended.again <= at {
             ended.again = at + if new { MINUTE } else { HOUR };
         }
     }
     ledger.signed_out.retain(|_, tools| !tools.is_empty());
+}
+
+/// Why a worker in the cloud cannot start a session now, or nothing if it can as far as
+/// Spool knows. It says variables by their names only, and asks nobody.
+pub(crate) fn sessions(pool: &Pool, ledger: &Ledger, at: u64) -> Map<Option<String>> {
+    let on = |worker: &Resource| !worker.disabled && hosted::is(worker);
+    let all = pool.resources.iter().filter(|(_, worker)| on(worker));
+    all.map(|(id, worker)| (id.clone(), held_back(pool, ledger, at, id, worker)))
+        .collect()
+}
+
+fn held_back(
+    pool: &Pool,
+    ledger: &Ledger,
+    at: u64,
+    id: &String,
+    worker: &Resource,
+) -> Option<String> {
+    let missing = worker.env.iter().filter(|name| !crate::vault::has(name));
+    let missing: Vec<_> = missing.collect();
+    if !missing.is_empty() {
+        let is = if missing.len() == 1 { "is" } else { "are" };
+        let names: Vec<_> = missing.iter().map(|name| format!("`{name}`")).collect();
+        let keep = missing.iter().filter_map(|name| hosted::keep(name));
+        let keep: String = keep.map(|how| format!(" {how}")).collect();
+        return Some(format!(
+            "{} {is} not set here, and not in Spool's vault either.{keep}",
+            names.join(" and ")
+        ));
+    }
+    let group = &pool.groups[&worker.group];
+    // The loop starts none then, because nobody said how much that may cost.
+    if matches!(&*group.billing, "api" | "credit") && group.limit >= unlimited() {
+        return Some(hosted::PAID.into());
+    }
+    let units = u64::from(worker.units);
+    let spent = ledger.spent.get(&worker.group).copied().unwrap_or(0);
+    if group.limit.saturating_sub(spent) < units {
+        return Some(format!(
+            "The `limit` of its group `{}` is used up.",
+            worker.group
+        ));
+    }
+    let window = |id: &String| match ledger.usage.remaining(pool, id, at) {
+        Ok(left) if left >= units => None,
+        Ok(_) => Some(format!("Nothing is left of `{id}` before it starts over.")),
+        Err(_) => Some(format!(
+            "Nobody read lately what is left of `{id}`. `spool usage --refresh` does."
+        )),
+    };
+    pool.limits(worker).find_map(window).or_else(|| {
+        let why = ledger.clone().stage_at(pool, std::slice::from_ref(id), at);
+        why.err().map(|why| format!("It has to wait: {why}."))
+    })
 }
 
 /// Write to the ledger only what is new. Whoever asks next says it again.
@@ -371,14 +465,26 @@ fn sign_in_by_code(pool: &Pool, state: &Path, tool: &str, host: &str) -> Result<
         "sign in at your computer, this needs a window there"
     );
     let command = command(pool, tool, host, true)?;
-    let mut child = Command::new("sh")
-        .args(["-c", &format!("exec 2>&1; exec {command}")])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
-    let mut out = child.stdout.take().context("output")?;
     let (state_too, id) = (state.to_owned(), format!("signin-{tool}-{host}"));
+    let done = show_code(&command, PATIENCE, move |page, code| {
+        let says = format!("Enter {code} on {page} and Spool goes on when you are done.");
+        inbox::says(&state_too, &id, &says).is_ok()
+    })?;
+    signed_in(pool, state, tool, host, done)
+}
+
+/// Run this command, tell the page and the code that it names, and say whether it ended
+/// well. When it takes too long, all that it started ends with it. Otherwise a program
+/// behind it could still sign in somebody long after.
+fn show_code(
+    command: &str,
+    patience: Duration,
+    tell: impl Fn(&str, &str) -> bool + Send + 'static,
+) -> Result<bool> {
+    let (mut out, tells) = {
+        let _turn = transport::turn();
+        std::io::pipe()?
+    };
     thread::spawn(move || {
         // Kept here only. What it says is for the person and for no file.
         let (mut said, mut part, mut told) = (vec![], [0; 1024], false);
@@ -388,24 +494,24 @@ fn sign_in_by_code(pool: &Pool, state: &Path, tool: &str, host: &str) -> Result<
             }
             said.extend(&part[..some]);
             if let Some((page, code)) = page_and_code(&String::from_utf8_lossy(&said)) {
-                let says = format!("Enter {code} on {page} and Spool goes on when you are done.");
-                told = inbox::says(&state_too, &id, &says).is_ok();
+                told = tell(&page, &code);
             }
         }
     });
-    let until = Instant::now() + PATIENCE;
-    let done = loop {
-        if let Some(status) = child.try_wait()? {
-            break status.success();
-        }
-        if Instant::now() > until {
-            child.kill()?;
-            child.wait()?;
-            anyhow::bail!("nobody signed in within ten minutes");
-        }
-        thread::sleep(Duration::from_millis(200));
-    };
-    signed_in(pool, state, tool, host, done)
+    let _watch = transport::Watch::begin();
+    let (mut shell, began) = (Command::new("sh"), Instant::now());
+    shell.args(["-c", &format!("exec {command}")]);
+    let done = transport::run_logged(
+        shell,
+        patience.as_millis() as u64,
+        Owned::from(tells).into(),
+    );
+    transport::leave_if_interrupted();
+    ensure!(
+        done.is_ok() || began.elapsed() < patience,
+        "nobody signed in within ten minutes"
+    );
+    done
 }
 
 /// The page and the code in what a tool says, however it words that.
@@ -440,8 +546,24 @@ fn signed_in(pool: &Pool, state: &Path, tool: &str, host: &str, done: bool) -> R
             tools.retain(|id, ended| id != tool || ended.told && TELL.contains(&tool));
         }
     });
+    // A shift asks as well, now and then. What it heard is from before, and two cannot
+    // ask at once.
+    let until = Instant::now() + ANSWER;
+    let _turn = loop {
+        let turn = try_poll(state)?;
+        let free = turn.is_some() && !access::asking(pool, state, host);
+        if free || Instant::now() >= until {
+            break turn;
+        }
+        drop(turn);
+        thread::sleep(Duration::from_millis(100));
+    };
     let machines = ask(pool, state, &[host.to_owned()]);
-    let said = machines[host]["providers"][tool]["state"].clone();
+    let said = match machines[host]["scan_failed"] == true {
+        // The report is then an old one, from before somebody signed in.
+        true => json!("unknown"),
+        false => machines[host]["providers"][tool]["state"].clone(),
+    };
     ensure!(said != "signed_out", "{name} says that nobody is signed in");
     Ok(json!({"version":1,"tool":tool,"host":host,"state":said}))
 }
@@ -531,7 +653,9 @@ fn poll(pool: &Pool, state: &Path, hosts: &[String], idle: bool) -> Result<Vec<S
 /// that its work goes on soon after somebody signed in or updated it.
 fn due(pool: &Pool, state: &Path, ledger: &Ledger, host: &str) -> bool {
     let tools = ledger.signed_out.get(host);
-    let out = tools.is_some_and(|tools| tools.values().any(|ended| ended.told));
+    let tells = |tool: &String| TELL.contains(&tool.as_str());
+    let out = |(tool, ended): (&String, &Ended)| ended.told || tells(tool);
+    let out = tools.is_some_and(|tools| tools.iter().any(out));
     let out = out || rehearsal::waits(ledger, host);
     let pause = if out { 10 * MINUTE } else { HOUR };
     access::asked(pool, state, host).is_none_or(|at| at + pause <= now())
@@ -676,6 +800,108 @@ mod tests {
         // What nobody needs is no reason to sign in.
         assert!(!said.contains("--sign-in gemini"), "{said}");
         assert_eq!(said.matches("--sign-in").count(), 1);
+    }
+
+    #[test]
+    fn a_worker_in_the_cloud_says_what_keeps_it_from_starting_a_session() {
+        let pool = |change: &dyn Fn(&mut Value)| -> Pool {
+            let mut pool = json!({"version":1,"default":"here",
+                "groups":{"here":{"billing":"local","slots":1,"limit":9},
+                    "cloud":{"billing":"subscription","slots":1,"limit":10,"windows":["week"]}},
+                "windows":{"week":{"kind":"observed","limit":100,"max_age_seconds":300}},
+                "resources":{"here":{"group":"here","command":["true"],"units":1,"context_bytes":9},
+                    "far":{"group":"cloud","command":["true"],"units":2,"context_bytes":9,"probe":true,
+                        "env":["PATH"],"target":{"kind":"hosted_session","provider":"claude"}}},
+                "actions":{"here":{"writer":"here"}}});
+            change(&mut pool);
+            serde_json::from_value(pool).unwrap()
+        };
+        let at = 1000;
+        let says = |pool: &Pool, ledger: &Ledger, at: u64| {
+            let mut all = sessions(pool, ledger, at);
+            // The others start none, and one that is not in use is no route yet.
+            assert_eq!(all.keys().collect::<Vec<_>>(), ["far"]);
+            all.remove("far").unwrap().unwrap_or_default()
+        };
+        let plain = pool(&|_| {});
+        let mut read = Ledger::default();
+        assert_eq!(
+            says(&plain, &read, at),
+            "Nobody read lately what is left of `week`. `spool usage --refresh` does."
+        );
+        read.usage
+            .observe(&plain, "week", 5000, 9000, at, at)
+            .unwrap();
+        assert_eq!(says(&plain, &read, at), "");
+        assert_eq!(
+            says(&plain, &read, at + 301),
+            "Nobody read lately what is left of `week`. `spool usage --refresh` does."
+        );
+        let mut empty = Ledger::default();
+        empty
+            .usage
+            .observe(&plain, "week", 100, 9000, at, at)
+            .unwrap();
+        assert_eq!(
+            says(&plain, &empty, at),
+            "Nothing is left of `week` before it starts over."
+        );
+        let mut spent = read.clone();
+        spent.spent.insert("cloud".into(), 9);
+        assert_eq!(
+            says(&plain, &spent, at),
+            "The `limit` of its group `cloud` is used up."
+        );
+        let mut off = read.clone();
+        off.off.insert("far".into());
+        assert_eq!(says(&plain, &off, at), "It has to wait: far is turned off.");
+
+        let missing = pool(&|pool| {
+            pool["resources"]["far"]["env"] = json!(["PATH", "NOBODY_SET_THIS", "NOR_THIS"]);
+        });
+        assert_eq!(
+            says(&missing, &read, at),
+            "`NOBODY_SET_THIS` and `NOR_THIS` are not set here, and not in Spool's vault either."
+        );
+        let credit = |limit: Value| {
+            pool(&|pool| {
+                pool["groups"]["cloud"] = json!({"billing":"credit","slots":1});
+                if !limit.is_null() {
+                    pool["groups"]["cloud"]["limit"] = limit.clone();
+                }
+            })
+        };
+        let nothing = Ledger::default();
+        assert_eq!(
+            says(&credit(Value::Null), &nothing, at),
+            "It is paid for each use, so its group needs a `limit` in the pool."
+        );
+        assert_eq!(says(&credit(json!(5)), &nothing, at), "");
+        let unused = pool(&|pool| pool["resources"]["far"]["disabled"] = json!(true));
+        assert!(sessions(&unused, &read, at).is_empty());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_code_that_nobody_enters_leaves_no_program_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        // As a tool that is started by a script of its own.
+        let tool = dir.path().join("tool");
+        let script = "#!/bin/sh\nsleep 60 &\necho $! > \"$0.pid\"\nwait\n";
+        save_program(&tool, script).unwrap();
+        let command = tool.to_str().unwrap();
+        let error = show_code(command, Duration::from_secs(2), |_, _| true).unwrap_err();
+        assert_eq!(error.to_string(), "nobody signed in within ten minutes");
+        let pid = fs::read_to_string(tool.with_extension("pid")).unwrap();
+        let alive = || {
+            // SAFETY: signal 0 only asks whether the process is there.
+            unsafe { libc::kill(pid.trim().parse().unwrap(), 0) == 0 }
+        };
+        let until = Instant::now() + Duration::from_secs(5);
+        while alive() && Instant::now() < until {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!alive());
     }
 
     #[test]

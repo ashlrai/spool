@@ -17,7 +17,7 @@ env:
   CARGO_TERM_COLOR: never
 
 # `checks.json` lists every check, here and on your own computer. Pull requests
-# start five balanced Linux runners in parallel (no planner wave) and report one required
+# start seven balanced runners in parallel (no planner wave) and report one required
 # `Verified` check. The merge queue runs only `Linux 1` to compile everything
 # together. Macs and Windows check `main` after merge; a red `main` opens an issue.
 jobs:
@@ -30,11 +30,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: Linux 1, os: ubuntu-latest, build: engine, part: 1/3, groups: &linux --except app --except ui --except page --except types --except bridge}
+          - {name: Linux 1, os: ubuntu-latest, build: engine, part: 1/4, groups: &linux --except app --except ui --except screens --except page --except types --except bridge --long engine/improve --long lint --long engine/service --long unit --long adapters-with-engine --long engine/outside --long engine/improve_ship}
     steps: &steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The merge that GitHub made, and `main` before it.
+          fetch-depth: 2
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
@@ -81,7 +83,9 @@ jobs:
           set -o pipefail
           part="${{ github.event_name == 'merge_group' && '1/1' || matrix.part }}"
           groups="${{ github.event_name == 'schedule' && '--all --only unit --only engine --only adapters --only adapters-with-engine' || github.event_name == 'merge_group' && '--only style --only lint' || matrix.groups }}"
-          target/debug/spool check --jobs 6 --memory "$RUNNER_TEMP/checks" --part $part $groups | tee "$RUNNER_TEMP/check-report-${{ matrix.name }}.json"
+          # A request runs what it can change. `main` runs all of it after the merge.
+          since="${{ github.event_name == 'pull_request' && '--since HEAD^1' || '' }}"
+          target/debug/spool check --jobs 6 --memory "$RUNNER_TEMP/checks" --part $part $groups $since | tee "$RUNNER_TEMP/check-report-${{ matrix.name }}.json"
         env:
           SPOOL_TEST_CHROME: ${{ runner.os == 'Linux' && '/usr/bin/google-chrome' || '' }}
       # Windows runs only on main. What does not compile for it is found here, tests included.
@@ -127,10 +131,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: Linux 2, os: ubuntu-latest, build: engine, part: 2/3, groups: *linux}
-          - {name: Linux 3, os: ubuntu-latest, build: engine, part: 3/3, groups: *linux}
-          - {name: Interface 1, os: ubuntu-latest, build: ui, part: 1/2, groups: &interface --only ui --only page --only types --only bridge}
-          - {name: Interface 2, os: ubuntu-latest, build: ui, part: 2/2, groups: *interface}
+          - {name: Linux 2, os: ubuntu-latest, build: engine, part: 2/4, groups: *linux}
+          - {name: Linux 3, os: ubuntu-latest, build: engine, part: 3/4, groups: *linux}
+          - {name: Linux 4, os: ubuntu-latest, build: engine, part: 4/4, groups: *linux}
+          - {name: Interface 1, os: ubuntu-latest, build: ui, part: 1/3, groups: &interface --only ui --only screens --only page --only types --only bridge --long screens/design --long page --long ui/phone --long screens/maintenance --long screens/pool --long ui/leader}
+          - {name: Interface 2, os: ubuntu-latest, build: ui, part: 2/3, groups: *interface}
+          - {name: Interface 3, os: ubuntu-latest, build: ui, part: 3/3, groups: *interface}
     steps: *steps
 
   # Macs and Windows check what is on `main`: a release needs them green,

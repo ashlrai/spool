@@ -5,12 +5,18 @@ Spool keeps the queue and [checks the pull request](#what-it-merges) when it com
 
 Keep the computer running Spool online. A cloud agent can keep working while that
 computer sleeps, but the queue, [phone page](phone.md) and [chat](chat.md) need it.
-## Spool Cloud private beta
+## Spool Cloud
 
-We're testing hosted Spool factory continuity privately. [Contact the Spool team](https://spoolsf.com/contact?topic=spool-cloud)
-to express interest in the beta. Public hosted signup is not available; see the
-[hosted factory roadmap](https://github.com/ashlrai/spool/issues/563). The provider-hosted jobs below
-are separate from a hosted Spool factory.
+Sign in with GitHub at [spoolsf.com/account](https://spoolsf.com/account). The
+account page shows who is signed in, the plan, and linked factories. The command
+line starts a device code at `/api/cloud/device` or `/api/auth/device/start`, the
+person approves it at [spoolsf.com/cloud/device](https://spoolsf.com/cloud/device)
+or [spoolsf.com/account/device](https://spoolsf.com/account/device), and the
+command line polls `/api/cloud/device/token` or `/api/auth/device/poll`. Plans, prices and Stripe price IDs come from
+the pricing config, not from this page. The site needs `GITHUB_CLIENT_ID`,
+`GITHUB_CLIENT_SECRET`, `SESSION_SECRET`, `DATABASE_URL`, `STRIPE_SECRET_KEY`,
+`STRIPE_WEBHOOK_SECRET` and the price IDs named by that config. The provider-hosted
+jobs below are separate from a hosted Spool factory.
 
 ## Choose a worker
 
@@ -86,15 +92,19 @@ about a fork. It all needs Git 2.38 or newer.
 
 ## Sessions in the cloud
 
-A session gets one job and the repository on GitHub, and nothing else from you. It needs a
-worker in [your pool](protocol.md#the-pool), in a group of its own.
+A session gets one job and the repository on GitHub, and nothing else from you. Set it up at
+its maker first, as described for each below. Then connect it beside your `pool.json`:
 
-| Provider | Hosted setup or alternative | Billing in the pool | Evidence |
+```sh
+spool pool --connect claude-cloud --routine trig_ID
+```
+
+| Provider | Connect it with | Billing in the pool | Evidence |
 | --- | --- | --- | --- |
-| [Codex](#codex) | Published cloud environment, local Codex sign-in, `HOME` and `--environment`. | `subscription` | Adapter; setup not followed here. |
-| [Claude](#claude) | Repository-linked API-triggered scheduled task, `CLAUDE_ROUTINE_TOKEN` and `--routine`. | `subscription` | Adapter; setup not followed here. |
-| [Devin](#devin) | Repository access, service-user key `DEVIN_API_KEY`, `--organization` and `--most-acus`. | `credit` | Adapter; setup not followed here. |
-| [Grok](#grok) | Repository integration and Cloud Agents API key `GROK_BUILD_API_KEY`. | `credit` | Adapter; setup not followed here. |
+| [Codex](#codex) | `codex-cloud --environment asenvcfg_ID`, with your local Codex sign-in. | `subscription` | Adapter; setup not followed here. |
+| [Claude](#claude) | `claude-cloud --routine trig_ID`, with the key `CLAUDE_ROUTINE_TOKEN`. | `subscription` | Adapter; setup not followed here. |
+| [Devin](#devin) | `devin-cloud --organization org-ID --most-acus 5 --limit 20`, with the key `DEVIN_API_KEY`. | `credit` | Adapter; setup not followed here. |
+| [Grok](#grok) | `grok-cloud --limit 20`, with the key `GROK_BUILD_API_KEY`. | `credit` | Adapter; setup not followed here. |
 | [Antigravity](providers.md#antigravity) | No hosted start in Spool; use the connected Antigravity CLI on a computer you supply. | No hosted route | Not implemented. |
 | [Gemini](providers.md#use-any-other-agent) | No hosted start in Spool; connect Gemini CLI on a computer you supply. | No hosted route | Not implemented. |
 
@@ -104,12 +114,34 @@ not been followed in this documentation check. A probe checks configuration;
 it does not prove that the provider will accept a session or that it is included
 in your allowance.
 
-This is one for Claude:
+The command writes a worker and a group of its own into [your pool](protocol.md#the-pool). It
+asks nobody, starts nothing, and says what is still missing.
+
+- **The plan.** Where Spool [reads what is left](usage.md) of that maker's plan, a session starts
+  only while something is left. If your pool has more than one account of that maker, say with
+  `--account` which one pays.
+- **The most.** `--limit` is how many sessions it may start in all. What draws on credits needs
+  one. So does a plan that Spool does not read, because some go on with credits.
+- **At a time.** One works at a time, beside the calls on your own computer. For more, raise
+  `slots` of its group in the pool.
+- **The key.** It goes into [the vault](vault.md), never into the command or the pool.
+- **Again.** The same command twice is the same as once. Everything else in the file stays as you
+  wrote it.
+
+`spool pool --off claude-cloud` gives it no new jobs. This takes it out of the pool, once none of
+its sessions may still work:
+
+```sh
+spool pool --disconnect claude-cloud
+```
+
+You can also write it by hand, for example for a second environment under another name. This is
+what the command writes for Claude:
 
 ```json
 {
   "groups": {
-    "claude-cloud": {"billing": "subscription", "windows": ["claude-week"], "slots": 2, "limit": 100}
+    "claude-cloud": {"billing": "subscription", "windows": ["claude-short", "claude-week"], "slots": 1}
   },
   "resources": {
     "claude-cloud": {
@@ -121,11 +153,10 @@ This is one for Claude:
 }
 ```
 
-Two may work at once, beside the calls on your own computer, and 100 may start in all.
 `windows` names the limits of that plan in your pool. With a non-estimated observed window,
 missing or stale readings block work; exhausted windows also block work. Without `windows`,
-only the group limits are checked. `spool init` and updates put `hosted.py` beside the pool, but `spool init` and
-`spool pool --connect` only register local workers (`worker.py`), never a `hosted_session` worker.
+only the group limits are checked. A group with the billing `credit` takes no estimated window,
+such as `grok-week` from `--track grok-cli`, so there only `limit` bounds it.
 A `detected` cloud node in `spool topology --refresh` only reflects CLI flags (`advertises`), not
 a configured hosted route. Omit `host`, keep hosted workers out of `actions`, and list only
 variable names in `env` so no secret is copied into `pool.json` or `improve.json`.
@@ -146,6 +177,11 @@ spool topology --allow subscription --live --focus worker:claude-cloud
 spool improve run improve.json --plan
 ```
 
+Under **Sessions in the cloud**, `spool doctor` says in one sentence why each of these workers can
+start none now: a variable that is not set and how to keep it, a plan with nothing left, a reading
+that is too old or missing, or a paid group without a `limit`. It says names of variables, never
+their values. `spool pool --connect` ends with the same sentence.
+
 To check a `hosted_session` target, use `--live`. With the supplied `hosted.py` adapter,
 `spool doctor --live` and `spool topology --live` run only `--probe`, which starts no session. `--allow subscription` checks
 subscription workers (`claude`, `codex`) without allowing `credit`. In `spool topology`, a
@@ -156,6 +192,15 @@ capability (`advertises`).
 Each job gets one session. If a start fails, the next worker in the list gets the job. If
 nobody can tell whether it began, it is not repeated, and `spool improve status` says where to
 look. After six hours Spool waits no longer, and stops the session if its maker has a way.
+
+**If a session fails,** its worker starts no other one for an hour, and `spool improve status` says
+why. That counts only where the maker itself calls it failed, as Codex, Devin and Grok do. Its job
+goes back to the loop and gets no second session.
+
+**If a session does not stop,** Spool asks again every five minutes, 12 times in all. After that
+`spool improve status` names the session and its page for a day, and stopping it is up to you. When
+you take `ship` out of `improve.json`, Spool stops its sessions in the same way, one after the other,
+while `spool improve run` goes on.
 
 **When your own computer has no room,** because checks wait for free cores or more programs want
 to run than it has cores, more goes out. Spool then opens a job for each free place in `cloud`,
@@ -188,9 +233,9 @@ that asks for a pull request and passed checks, and for no review.
   sends it for the owner of this project.`
 - Its [environment](https://code.claude.com/docs/en/cloud-environments) reaches GitHub and
   package registries. A setup script there can install what your tests need.
-- The API trigger address holds the ID for the end of the
-  command, `trig_ID`. Keep the token, which is shown once: `spool vault set
-  CLAUDE_ROUTINE_TOKEN --for api.anthropic.com`.
+- The API trigger address holds its ID, `trig_ID`. Keep the token, which is shown once:
+  `spool vault set CLAUDE_ROUTINE_TOKEN --for api.anthropic.com`.
+- Connect it: `spool pool --connect claude-cloud --routine trig_ID`.
 
 A session draws on that account's plan and can use credits if enabled. Stop it yourself
 on [its page](https://claude.ai/code). The trigger API is in preview.
@@ -208,9 +253,7 @@ claude --cloud "Do the job in issue 12 of this project, as it says there."
   and what its tests need, and publish it.
 - Sign in here with `codex login`. A session draws on your ChatGPT plan, and then on credits
   if you have some.
-- Write `"provider": "codex"`, `"env": ["HOME"]` and your Codex windows from `pool.json` (such as
-  `"windows": ["codex-primary"]`, or `["codex-primary", "codex-secondary"]` with `codex-dual`)
-  instead of `["claude-week"]`, and end the command with `"codex", "--environment", "asenvcfg_ID"`.
+- Connect it: `spool pool --connect codex-cloud --environment asenvcfg_ID`.
 
 OpenAI does not say that a session opens a pull request by itself. If yours does not, open it
 on [its page](https://chatgpt.com/codex), and Spool goes on from there. That is also where you
@@ -221,15 +264,14 @@ stop it.
 - Connect [GitHub](https://app.devin.ai/settings/connections/github) with this repository.
 - Make [a service user](https://docs.devin.ai/api-reference/getting-started/teams-quickstart)
   and keep its key: `spool vault set DEVIN_API_KEY --for api.devin.ai`.
-- Write `"provider": "devin"`, `"env": ["DEVIN_API_KEY"]`, `"billing": "credit"` and your Devin
-  window from `pool.json` (such as `"windows": ["devin-max-week"]`) instead of `["claude-week"]`,
-  and end the command with `"devin", "--organization", "org-ID", "--most-acus", "5"`. That ID
-  stands at the top of the page with the service users.
-- Call the group and the worker `devin-cloud` where the example says `claude-cloud`, also in
-  `cloud` of `improve.json`. Check them with `--allow credit` in place of `--allow subscription`.
+- Connect it: `spool pool --connect devin-cloud --organization org-ID --most-acus 5 --limit 20`.
+  That ID stands at the top of the page with the service users.
+- Call it `devin-cloud` where the text above says `claude-cloud`, also in `cloud` of
+  `improve.json`. Check it with `--allow credit` in place of `--allow subscription`.
 
 These [API sessions](https://docs.devin.ai/api-reference/v3/sessions/post-organizations-sessions)
-may cost credits. The example limits one session to five Agent Compute Units (ACUs).
+may cost credits. The example limits one session to five Agent Compute Units (ACUs), and all of
+them together to 20 sessions.
 See [how Devin accounts and limits work](devin.md#move-a-bounded-job-to-devin-cloud).
 
 ### Grok
@@ -237,8 +279,7 @@ See [how Devin accounts and limits work](devin.md#move-a-bounded-job-to-devin-cl
 - Connect [GitHub](https://grok.com/dashboard/integrations) with this repository.
 - Make [a key](https://grok.com/dashboard/api-keys) for the [Grok Build Cloud Agents API](https://docs.grok.com/build/agents-window/cloud-agent/api/endpoints)
   and keep it: `spool vault set GROK_BUILD_API_KEY --for api.cursor.com`.
-- Write `"provider": "grok"`, `"env": ["GROK_BUILD_API_KEY"]`, `"billing": "credit"` and
-  `"windows": ["grok-week"]` instead of `["claude-week"]`, and end the command with `"grok"`.
+- Connect it: `spool pool --connect grok-cloud --limit 20`.
 
 These API sessions may cost credits. Set [a
 limit](https://docs.grok.com/x-subscription/spending-caps) there too.

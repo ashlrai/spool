@@ -2,17 +2,125 @@
 //! address into the pool, says that it is Spool, and never sends the same twice.
 use super::{DAY, Seen, Teammate};
 use crate::{
-    agents,
-    queue::improve::{Hub, ready},
+    accounts::Whose,
+    agents, hands,
+    queue::{
+        self,
+        improve::{Hub, line, ready, ready_issues},
+    },
     show,
-    spec::{Map, Pool, read},
+    spec::{Map, Pool, read, source_path},
     store::{lock, now, save},
     transport,
 };
 use anyhow::{Context, Error, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, io, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::{self, IsTerminal},
+    path::Path,
+};
+
+/// How often the queue looks. Unlimited teammates are asked more often.
+pub(super) fn every(pool: &Pool) -> std::time::Duration {
+    match pool.teammates.values().any(Teammate::unlimited) {
+        true => std::time::Duration::from_secs(60),
+        false => super::EVERY,
+    }
+}
+
+/// What an unlimited teammate needs, beyond the rest of its entry.
+pub(super) fn check_feed(of: &Teammate, name: &str) -> Result<()> {
+    let line = crate::queue::improve::line;
+    ensure!(
+        of.work
+            .as_deref()
+            .is_none_or(|l| line(l, 50) == l && !l.is_empty()),
+        "`work` of teammate {name} is a label of at most 50 letters"
+    );
+    if of.unlimited {
+        let channel = of.channel.as_deref().unwrap_or("");
+        ensure!(
+            matches!(channel, "messages" | "app" | "web"),
+            "unlimited teammate {name} needs `channel` as `messages`, `app` or `web`"
+        );
+        ensure!(
+            of.project.is_some(),
+            "unlimited teammate {name} needs a project"
+        );
+        ensure!(
+            channel != "messages" || of.messages.is_some(),
+            "unlimited teammate {name} needs its address in `messages`"
+        );
+        ensure!(
+            channel != "app"
+                || of
+                    .app
+                    .as_deref()
+                    .is_some_and(|app| line(app, 60) == app && !app.is_empty()),
+            "unlimited teammate {name} needs the name of its `app`"
+        );
+        ensure!(
+            channel != "web" || (of.web() && of.kind == "claude-duet"),
+            "unlimited teammate {name} needs `web` for the web channel"
+        );
+        ensure!(
+            of.idle.is_none_or(|idle| (60..=DAY).contains(&idle)),
+            "`idle` of teammate {name} is a number of seconds from 60 to a day"
+        );
+    } else {
+        ensure!(
+            of.channel.is_none() && of.idle.is_none() && (of.app.is_none() || of.worker.is_some()),
+            "`channel` and `idle` of teammate {name} need `unlimited`"
+        );
+    }
+    ensure!(
+        !of.answers || of.messages.is_some() || of.app.is_some() || of.web,
+        "`answers` of teammate {name} needs `messages`, `app` or `web` too"
+    );
+    ensure!(
+        !of.web || of.kind == "claude-duet",
+        "`web` of teammate {name} is only for Claude Duet"
+    );
+    of.worker
+        .as_deref()
+        .map_or(Ok(()), crate::spec::identifier)?;
+    Ok(())
+}
+
+impl Teammate {
+    pub(crate) fn unlimited(&self) -> bool {
+        self.unlimited
+    }
+
+    pub(crate) fn idle_for(&self) -> u64 {
+        self.idle.unwrap_or(45 * 60)
+    }
+
+    pub(crate) fn feed(&self) -> Option<(&str, &str, &str)> {
+        if !self.unlimited {
+            return None;
+        }
+        Some((
+            self.project.as_deref()?,
+            self.work.as_deref().unwrap_or("agent ready"),
+            self.channel.as_deref()?,
+        ))
+    }
+
+    pub(crate) fn reach(&self) -> Option<()> {
+        (self.messages.is_some() || self.app.is_some() || self.web).then_some(())
+    }
+
+    pub(crate) fn web(&self) -> bool {
+        self.web
+    }
+
+    pub(crate) fn app(&self) -> Option<(&str, &str)> {
+        Some((self.app.as_deref()?, self.worker.as_deref()?))
+    }
+}
 
 /// So many lines are kept of each conversation.
 const KEPT: usize = 400;
@@ -21,8 +129,11 @@ const HOUR: u64 = 3600;
 const LONG: usize = 4000;
 /// How long nothing happens before Spool asks, asks once more, and gives up.
 const PATIENCE: [u64; 3] = [4 * HOUR, DAY, DAY];
+/// The job that keeps what an unlimited teammate was given and what it answered.
+const JOBS: &str = "teammate-jobs.json";
 /// It reads the database of Messages, and only the talks that it is told.
 const READER: &str = include_str!("../../adapters/answers.py");
+const WEB: &str = include_str!("../../adapters/duet_web.py");
 const NO_MAC: &str = "Only a Mac can write in Messages.";
 
 /// What a line does with the issue it is about.
@@ -32,6 +143,7 @@ enum Step {
     #[default]
     Hand,
     Again,
+    /// Thanks for one that is closed, or only a note of that while it still has another.
     Done,
     /// No message, only a note that somebody else may have it.
     Back,
@@ -49,6 +161,10 @@ struct Line {
     project: Option<String>,
     #[serde(default)]
     step: Step,
+    /// Whether a person handed it over beside another one, which it still has. An older Spool
+    /// did not say, so then nobody knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    beside: Option<bool>,
     /// Whether it went out. Nothing means that nobody knows.
     #[serde(default)]
     sent: Option<bool>,
@@ -68,6 +184,7 @@ impl Line {
             text,
             issue: Some(issue),
             project: Some(project.into()),
+            beside: (step == Step::Hand).then_some(false),
             step,
             sent: None,
             why: None,
@@ -76,14 +193,133 @@ impl Line {
     }
 }
 
-/// The issue it has from Spool, when that was last said, and how often Spool asked.
-fn has(lines: &[Line]) -> Option<(u64, &Line, usize)> {
-    let told = |l: &&Line| l.issue.is_some() && l.sent != Some(false);
-    let mut told = lines.iter().rev().filter(told).peekable();
-    let last = *told.peek()?;
-    let asked = told.take_while(|l| l.step == Step::Again).count();
-    let open = matches!(last.step, Step::Hand | Step::Again);
-    open.then_some((last.issue?, last, asked))
+fn told(line: &&Line) -> bool {
+    line.issue.is_some() && line.sent != Some(false)
+}
+
+/// What stands in a talk once a person let one go on.
+const GOES_ON: &str = "It gets work again.";
+
+fn closing(issue: u64) -> String {
+    format!("Issue #{issue} is closed.")
+}
+
+/// Written down for whoever reads the talk, and never meant to go out. Without this it
+/// looks like a message of which nobody knows whether it went out.
+fn note(line: &Line) -> bool {
+    let own = |n| line.text == closing(n);
+    line.step == Step::Back
+        || line.sent.is_none() && (line.text == GOES_ON || line.issue.is_some_and(own))
+}
+
+/// The issues it has from Spool, the newest last. Each stays until it is closed or somebody
+/// else may have it. The next one that Spool hands over by itself comes after those.
+fn held(lines: &[Line]) -> Vec<u64> {
+    let mut held = Vec::new();
+    for line in lines.iter().filter(told) {
+        let Some(issue) = line.issue else { continue };
+        if line.step == Step::Hand && line.beside == Some(false) {
+            held.clear();
+        }
+        let open = matches!(line.step, Step::Hand | Step::Again);
+        // To ask about one does not make it the newest.
+        if !open || line.step == Step::Hand {
+            held.retain(|n| *n != issue);
+        }
+        if open && !held.contains(&issue) {
+            held.push(issue);
+        }
+    }
+    held
+}
+
+/// The last word of Spool about this issue, and how often Spool asked since it handed it over.
+fn about(lines: &[Line], issue: u64) -> Option<(&Line, usize)> {
+    let here = |l: &&Line| told(l) && l.issue == Some(issue);
+    let last = lines.iter().rfind(here)?;
+    let back = lines.iter().rev().filter(here);
+    Some((last, back.take_while(|l| l.step == Step::Again).count()))
+}
+
+/// What all others of this project have now.
+fn theirs(pool: &Pool, all: &Talks, of: &Teammate) -> BTreeSet<u64> {
+    let same = |name: &String| {
+        let other = pool.teammates.get(name);
+        other.is_some_and(|other| other.project == of.project)
+    };
+    let here = all.iter().filter(|(name, _)| same(name));
+    here.flat_map(|(_, lines)| held(lines)).collect()
+}
+
+fn is_open(project: &str, issue: u64) -> bool {
+    let path = format!("repos/{project}/issues/{issue}");
+    let out = Hub::call(
+        Whose::Project(project),
+        &["gh", "api", &path, "--jq", ".state"],
+        &[],
+    );
+    // Without an answer nobody is thanked. One that is gone ends in no sign at all.
+    !out.is_ok_and(|out| out.success && out.stdout.trim_ascii() == b"closed")
+}
+
+/// When it last got an answer that belongs to no handover. Since then it is its turn again.
+fn answered(lines: &[Line]) -> u64 {
+    let told = |l: &&Line| l.issue.is_none() && l.guid.is_none() && l.sent == Some(true);
+    lines.iter().rfind(told).map_or(0, |l| l.at)
+}
+
+/// What it does now. One that `told` answered waits no more.
+fn does(seen: &Seen, at: u64, told: u64) -> &'static str {
+    let sign = seen.last.as_ref().map_or(0, |sign| sign.at);
+    match seen.state(at) {
+        "waits" if told > sign => "idle",
+        does => does,
+    }
+}
+
+/// Whether a change of it passed every check, and somebody else has to merge that.
+fn passed(of: &Teammate, seen: &Seen) -> bool {
+    !of.merges && seen.open.iter().any(|work| work["green"] == true)
+}
+
+/// The newest issue of those it has that is still open, or else the one that was closed last.
+fn current(
+    state: &Path,
+    all: &mut Talks,
+    name: &str,
+    project: &str,
+) -> Result<(Option<u64>, Option<u64>)> {
+    let Some(lines) = all.get_mut(name) else {
+        return Ok((None, None));
+    };
+    let mut held = held(lines);
+    let newest = held.last().copied();
+    let mut closed = Vec::new();
+    while let Some(issue) = held.pop() {
+        if is_open(project, issue) {
+            if !closed.is_empty() {
+                // It goes on with one that it had before, so this is no message.
+                lines.extend(
+                    closed
+                        .into_iter()
+                        .map(|n| Line::new(closing(n), project, n, Step::Done)),
+                );
+                save(&state.join("talks.json"), all)?;
+            }
+            return Ok((Some(issue), None));
+        }
+        closed.push(issue);
+    }
+    Ok((None, newest))
+}
+
+/// All that it has is open to others now.
+fn give_back(state: &Path, all: &mut Talks, name: &str, project: &str, text: &str) -> Result<()> {
+    let lines = all.entry(name.into()).or_default();
+    for issue in held(lines) {
+        lines.push(Line::new(text.into(), project, issue, Step::Back));
+    }
+    save(&state.join("talks.json"), all)
 }
 
 type Talks = Map<Vec<Line>>;
@@ -117,7 +353,10 @@ pub(crate) fn claims(pool: &Pool, state: &Path, project: &str) -> Result<BTreeMa
         if !repo.eq_ignore_ascii_case(project) {
             continue;
         }
-        if let Some((issue, line, _)) = has(lines) {
+        for issue in held(lines) {
+            let Some((line, _)) = about(lines, issue) else {
+                continue;
+            };
             let same = line.project.as_ref().map_or_else(
                 || {
                     let url = format!("https://github.com/{repo}/issues/{issue}");
@@ -164,7 +403,9 @@ fn words(
     let branch = &of.branches[..];
     let branch = branch.first().map_or(name, String::as_str);
     let what = format!("issue #{issue} of {project}\nhttps://github.com/{project}/issues/{issue}");
-    if lines.iter().any(|l| l.sent == Some(true)) {
+    // What a person wrote to it said nothing of that.
+    let knows = |l: &Line| l.step == Step::Hand && l.issue.is_some() && l.sent == Some(true);
+    if lines.iter().any(knows) {
         let thanks = over.map(|n| format!("Issue #{n} is closed, thank you. "));
         let thanks = thanks.unwrap_or_default();
         return format!(
@@ -215,6 +456,127 @@ fn again(name: &str, project: &str, issue: u64, quiet: &str, asked: usize, reads
     )
 }
 
+/// Write to it on the channel the pool names.
+fn send_on(
+    pool: &Pool,
+    state: &Path,
+    of: &Teammate,
+    name: &str,
+    text: &str,
+) -> Result<Result<(), String>> {
+    match of.feed().map(|(_, _, channel)| channel) {
+        Some("web") => send_web(state, text),
+        Some("app") => match send_app(pool, state, name, of, text)? {
+            Ok(()) => Ok(Ok(())),
+            Err(_) if of.web() => send_web(state, text),
+            Err(why) => Ok(Err(why)),
+        },
+        Some(_) => {
+            let to = of.messages.as_deref().context("messages")?;
+            send(state, to, text)
+        }
+        None if of.messages.is_some() => {
+            let to = of.messages.as_deref().context("messages")?;
+            send(state, to, text)
+        }
+        None if of.app.is_some() => match send_app(pool, state, name, of, text)? {
+            Ok(()) => Ok(Ok(())),
+            Err(_) if of.web() => send_web(state, text),
+            Err(why) => Ok(Err(why)),
+        },
+        None if of.web() => send_web(state, text),
+        None => {
+            bail!("the pool has no address of {name}. Put it there as `messages`, `app` or `web`")
+        }
+    }
+}
+
+fn send_web(state: &Path, text: &str) -> Result<Result<(), String>> {
+    let said = match web(state, "talk", text) {
+        Ok(said) => said,
+        Err(why) => return Ok(Err(why)),
+    };
+    ensure!(
+        said.sent,
+        "Spool pressed Send on the page of Claude Duet and could not see what came of it"
+    );
+    Ok(Ok(()))
+}
+
+fn web(state: &Path, action: &str, text: &str) -> Result<Web, String> {
+    hands::may_use_apps().map_err(|e| e.to_string())?;
+    let argv = [transport::PYTHON, "-I", "-S", "-B", "-X", "utf8", "-c", WEB];
+    let command = transport::command(
+        &argv.map(str::to_owned),
+        state,
+        &[
+            "HOME".into(),
+            "SPOOL_DUET_WEB".into(),
+            "SPOOL_CHROME_DEBUG".into(),
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    let input = json!({"action":action,"text":text}).to_string();
+    let out =
+        transport::run(command, input.as_bytes(), 60_000, 1 << 20).map_err(|e| e.to_string())?;
+    let said: Value = serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
+    if said["ok"] != true {
+        return Err(said["why"]
+            .as_str()
+            .unwrap_or("Duet on the web did not answer")
+            .into());
+    }
+    Ok(Web {
+        text: said["text"].as_str().unwrap_or("").into(),
+        sent: said["sent"] == true,
+    })
+}
+
+struct Web {
+    text: String,
+    /// Whether the page let the message go. If not, nobody knows.
+    sent: bool,
+}
+
+/// Talk through the desktop app of a worker that may use it.
+fn send_app(
+    pool: &Pool,
+    state: &Path,
+    name: &str,
+    of: &Teammate,
+    text: &str,
+) -> Result<Result<(), String>> {
+    let app = of.app.as_deref().context("app")?;
+    let worker = of
+        .worker
+        .as_deref()
+        .and_then(|name| pool.resources.get_key_value(name))
+        .or_else(|| {
+            pool.resources.iter().find(|(_, r)| {
+                !r.disabled
+                    && r.apps.iter().any(|listed| {
+                        let file = listed.rsplit(['/', '\\']).next().unwrap_or(listed);
+                        file.strip_suffix(".app").unwrap_or(file) == app || listed == app
+                    })
+            })
+        });
+    let Some((worker, _)) = worker else {
+        return Ok(Err(format!(
+            "no worker may use {app}. Put it in the apps of one."
+        )));
+    };
+    let Err(error) = hands::talk_to(&hands::pool_file(state), state, worker, name, app, text)
+    else {
+        return Ok(Ok(()));
+    };
+    match hands::went_out(state, name, app, text) {
+        // Its answer can come later, and is read then.
+        Some(Some(true)) => Ok(Ok(())),
+        Some(None) => Err(error),
+        _ => Ok(Err(error.to_string())),
+    }
+}
+
 /// Give it to Messages on this Mac. An error means that nobody knows whether it went out.
 fn send(state: &Path, to: &str, text: &str) -> Result<Result<(), String>> {
     let text = text.replace('\\', "\\\\").replace('"', "\\\"");
@@ -258,6 +620,16 @@ fn send(state: &Path, to: &str, text: &str) -> Result<Result<(), String>> {
 /// Write it down, send it once, and write down how that went. A crash in between can
 /// lose a message but never repeat it.
 fn post(state: &Path, all: &mut Talks, name: &str, to: &str, line: Line) -> Result<()> {
+    post_with(state, all, name, line, |text| send(state, to, text))
+}
+
+fn post_with(
+    state: &Path,
+    all: &mut Talks,
+    name: &str,
+    line: Line,
+    send: impl FnOnce(&str) -> Result<Result<(), String>>,
+) -> Result<()> {
     let text = line.text.clone();
     let lines = all.entry(name.into()).or_default();
     // What never went out makes room for the next try.
@@ -267,8 +639,8 @@ fn post(state: &Path, all: &mut Talks, name: &str, to: &str, line: Line) -> Resu
     lines.drain(..old);
     let path = state.join("talks.json");
     save(&path, all)?;
-    let went = send(state, to, &text)
-        .context("Nobody knows whether it went out. Look in Messages before you write again")?;
+    let went = send(&text)
+        .context("Nobody knows whether it went out. Look there before you write again")?;
     let last = all.get_mut(name).and_then(|lines| lines.last_mut());
     let last = last.context("line")?;
     (last.sent, last.why) = (Some(went.is_ok()), went.clone().err());
@@ -276,13 +648,118 @@ fn post(state: &Path, all: &mut Talks, name: &str, to: &str, line: Line) -> Resu
     went.map_err(Error::msg)
 }
 
+/// One assignment of an unlimited teammate, kept as a job.
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct Job {
+    issue: u64,
+    status: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reply: Option<String>,
+    updated_at: u64,
+}
+
+fn jobs(state: &Path) -> Map<Job> {
+    read(&state.join(JOBS)).unwrap_or_default()
+}
+
+fn save_job(state: &Path, name: &str, job: Job) -> Result<()> {
+    let mut all = jobs(state);
+    all.insert(name.into(), job);
+    save(&state.join(JOBS), &all)
+}
+
+/// The issue it has now, for `spool status`.
+pub(super) fn assignment(state: &Path, name: &str) -> Option<u64> {
+    if let Some(job) = jobs(state).get(name)
+        && job.status == "running"
+    {
+        return Some(job.issue);
+    }
+    held(talks(state).ok()?.get(name)?).pop()
+}
+
+/// The last thing it answered, for `spool status`.
+pub(super) fn reply(state: &Path, name: &str) -> Option<String> {
+    if let Some(reply) = jobs(state).get(name).and_then(|job| job.reply.clone()) {
+        return Some(reply);
+    }
+    let lines = talks(state).ok()?.remove(name)?;
+    lines
+        .iter()
+        .rev()
+        .find(|l| l.by == name)
+        .map(|l| line_of(&l.text))
+}
+
+fn line_of(text: &str) -> String {
+    crate::queue::improve::line(text, 160)
+}
+
+/// Paths that a text names, such as `src/teammates.rs`.
+fn files_in(text: &str) -> BTreeSet<String> {
+    let mut files = BTreeSet::new();
+    for word in text.split(|c: char| !(c.is_ascii_alphanumeric() || "/._-".contains(c))) {
+        let word = word.trim_matches('.');
+        if source_path(word) && (word.contains('/') || word.contains('.')) && word.len() <= 200 {
+            files.insert(word.into());
+        }
+    }
+    files
+}
+
+fn overlaps(files: &BTreeSet<String>, busy: &BTreeSet<String>) -> bool {
+    files.iter().any(|file| busy.contains(file))
+}
+
+/// Files of every open pull request of this project, whoever opened it. None if GitHub
+/// gives no answer.
+fn pull_files(project: &str) -> Option<BTreeSet<String>> {
+    let list = ["gh", "pr", "list", "--repo", project, "--state", "open"];
+    let what = [
+        "--limit",
+        "200",
+        "--json",
+        "files",
+        "--jq",
+        ".[].files[].path",
+    ];
+    let out = Hub::call(Whose::Project(project), &[&list[..], &what].concat(), &[]).ok()?;
+    let files = String::from_utf8_lossy(&out.stdout).into_owned();
+    let files = files.lines().filter(|name| source_path(name));
+    out.success.then(|| files.map(str::to_owned).collect())
+}
+
+/// Files that another unlimited teammate of this project holds. One that left the pool
+/// holds nothing.
+fn leased(pool: &Pool, state: &Path, project: &str, except: &str) -> BTreeSet<String> {
+    let here = |name: &String| {
+        let of = pool.teammates.get(name);
+        name != except && of.is_some_and(|of| of.project.as_deref() == Some(project))
+    };
+    jobs(state)
+        .into_iter()
+        .filter(|(name, job)| here(name) && job.status == "running")
+        .flat_map(|(_, job)| job.files)
+        .collect()
+}
+
 /// What came back in Messages.
 #[derive(Default)]
 pub(super) struct Heard {
     /// macOS did not let Spool read there.
     pub closed: bool,
-    /// When each of them last wrote, and what it needs from a person, if it said so.
-    pub last: Map<(u64, Option<String>)>,
+    pub last: Map<Last>,
+}
+
+/// The last word of one of them.
+pub(super) struct Last {
+    pub at: u64,
+    /// What it needs from a person, if it said so.
+    pub asks: Option<String>,
+    /// Where it stands.
+    pub place: &'static str,
 }
 
 /// Read the answers of those whose entry allows it, since Spool first wrote to them.
@@ -312,6 +789,7 @@ pub(super) fn hear(pool: &Pool, state: &Path) -> Result<Heard> {
         })
         .collect();
     if asks.is_empty() {
+        hear_more(pool, state, &mut heard)?;
         return Ok(heard);
     }
     let argv = [
@@ -339,9 +817,14 @@ pub(super) fn hear(pool: &Pool, state: &Path) -> Result<Heard> {
             continue;
         };
         let text = show::plain(text);
-        heard
-            .last
-            .insert(name.clone(), (at.min(now()), super::waits(&text)));
+        heard.last.insert(
+            name.clone(),
+            Last {
+                at: at.min(now()),
+                asks: needs(&text),
+                place: "Messages",
+            },
+        );
         let lines = all.get_mut(name).context("talk")?;
         if lines.iter().any(|l| l.guid.as_deref() == Some(guid)) {
             continue;
@@ -355,19 +838,192 @@ pub(super) fn hear(pool: &Pool, state: &Path) -> Result<Heard> {
             issue: None,
             project: None,
             step: Step::default(),
+            beside: None,
             sent: None,
             why: None,
             guid: Some(guid.into()),
         };
+        let said = line_of(&answer.text);
         lines.insert(end, answer);
         let old = lines.len().saturating_sub(KEPT);
         lines.drain(..old);
         new = true;
+        let mut held = jobs(state);
+        if let Some(job) = held.get_mut(name)
+            && job.status == "running"
+        {
+            job.reply = Some(said);
+            job.updated_at = at.min(now());
+            let _ = save(&state.join(JOBS), &held);
+        }
     }
     if new {
         save(&state.join("talks.json"), &all)?;
     }
+    hear_more(pool, state, &mut heard)?;
     Ok(heard)
+}
+
+fn hear_more(pool: &Pool, state: &Path, heard: &mut Heard) -> Result<()> {
+    hear_apps(pool, state, heard)?;
+    hear_devin(pool, state, heard)
+}
+
+fn hear_apps(pool: &Pool, state: &Path, heard: &mut Heard) -> Result<()> {
+    for (name, of) in &pool.teammates {
+        if !of.answers {
+            continue;
+        }
+        const WEB: &str = "its chat on the web";
+        let (text, place) = if let Some(app) = of.app.as_deref() {
+            let worker = of.worker.clone().or_else(|| {
+                pool.resources.iter().find_map(|(worker, r)| {
+                    r.apps
+                        .iter()
+                        .any(|listed| crate::hands::app_name(listed).eq_ignore_ascii_case(app))
+                        .then(|| worker.clone())
+                })
+            });
+            match worker.and_then(|worker| {
+                hands::read_app(&hands::pool_file(state), state, &worker, app).ok()
+            }) {
+                Some(text) => (text, "its app"),
+                None if of.web() => match web(state, "read", "") {
+                    Ok(said) => (said.text, WEB),
+                    Err(_) => continue,
+                },
+                None => continue,
+            }
+        } else if of.web() {
+            match web(state, "read", "") {
+                Ok(said) => (said.text, WEB),
+                Err(_) => continue,
+            }
+        } else {
+            continue;
+        };
+        hear_page(state, name, (&show::plain(&text), place), false, heard)?;
+    }
+    Ok(())
+}
+
+fn hear_devin(pool: &Pool, state: &Path, heard: &mut Heard) -> Result<()> {
+    if pool
+        .teammates
+        .values()
+        .all(|of| of.kind != "devin-bot" || !of.answers)
+    {
+        return Ok(());
+    }
+    let argv = ["devin", "list", "--format", "json"].map(str::to_owned);
+    let Ok(command) = transport::command(&argv, state, &["HOME".into(), "PATH".into()]) else {
+        return Ok(());
+    };
+    let Ok(out) = transport::run(command, &[], 30_000, 1 << 20) else {
+        return Ok(());
+    };
+    let said: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+    let rows = said
+        .as_array()
+        .cloned()
+        .or_else(|| said["sessions"].as_array().cloned())
+        .unwrap_or_default();
+    for (name, of) in &pool.teammates {
+        if of.kind != "devin-bot" || !of.answers {
+            continue;
+        }
+        let mut text = String::new();
+        let (mut works, mut needs) = (false, None);
+        for row in &rows {
+            let status = row["status"]
+                .as_str()
+                .or(row["state"].as_str())
+                .unwrap_or("");
+            let title = row["title"].as_str().or(row["name"].as_str()).unwrap_or("");
+            if !title.is_empty() || !status.is_empty() {
+                text.push_str(&format!("{title} {status}\n"));
+            }
+            let says = |word| status.to_ascii_lowercase().contains(word);
+            works |= says("running") || says("working");
+            if says("need") {
+                needs = Some(status.to_owned());
+            }
+        }
+        hear_page(state, name, (text.trim(), "Devin"), works, heard)?;
+        if let Some(last) = heard.last.get_mut(name) {
+            last.asks = needs;
+        }
+    }
+    Ok(())
+}
+
+/// What stands on a page for the first time. A page is read whole, with all that was said before
+/// and with what Spool wrote there itself. Digits do not count, as in "2 minutes ago".
+fn news(lines: &[Line], page: &str) -> String {
+    let plain = |text: &str| -> String {
+        let text: String = text.chars().filter(|c| !c.is_ascii_digit()).collect();
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let mut known = Map::<usize>::new();
+    let kept = lines.iter().filter(|l| l.guid.is_none());
+    for part in kept.flat_map(|l| l.text.lines()) {
+        *known.entry(plain(part)).or_default() += 1;
+    }
+    let mut new = |part: &&str| {
+        let part = plain(part);
+        match known.get_mut(&part) {
+            _ if part.is_empty() => false,
+            Some(left) if *left > 0 => {
+                *left -= 1;
+                false
+            }
+            _ => true,
+        }
+    };
+    let new: Vec<_> = page.lines().filter(|part| new(part)).collect();
+    new.join("\n")
+}
+
+/// Keeps what a page says that is new. One that stays as it is gives no sign of life, unless it
+/// shows that somebody `works` there.
+fn hear_page(
+    state: &Path,
+    name: &str,
+    (page, place): (&str, &'static str),
+    works: bool,
+    heard: &mut Heard,
+) -> Result<()> {
+    let mut all = talks(state)?;
+    let lines = all.entry(name.into()).or_default();
+    let new = news(lines, page);
+    if !new.is_empty() {
+        lines.push(Line {
+            at: now(),
+            by: name.into(),
+            text: new,
+            issue: None,
+            project: None,
+            step: Step::default(),
+            beside: None,
+            sent: None,
+            why: None,
+            guid: None,
+        });
+        let old = lines.len().saturating_sub(KEPT);
+        lines.drain(..old);
+    }
+    let Some(last) = lines.iter().rfind(|l| l.by == name) else {
+        return Ok(());
+    };
+    let needs = |text: &str| {
+        let input = || text.to_ascii_lowercase().contains("needs input");
+        needs(text).or_else(|| input().then(|| "Needs input".into()))
+    };
+    // What it asked for can be gone from there since.
+    let asks = needs(&last.text).filter(|_| page.lines().any(|part| needs(part).is_some()));
+    let at = if works { now() } else { last.at };
+    heard.last.insert(name.into(), Last { at, asks, place });
+    save(&state.join("talks.json"), &all)
 }
 
 /// The words that hand over one issue, and with `out` also send them.
@@ -403,7 +1059,11 @@ pub fn hand(pool: &Pool, state: &Path, name: &String, issue: u64, out: bool) -> 
         !lines.iter().any(lately),
         "{name} was handed issue {issue} within the last day"
     );
-    let line = Line::new(text, project, issue, Step::Hand);
+    let has = held(lines);
+    let line = Line {
+        beside: Some(has.iter().any(|n| is_open(project, *n))),
+        ..Line::new(text, project, issue, Step::Hand)
+    };
     let told = json!({"to":name,"text":line.text,"sent":true});
     post(state, &mut all, name, to, line)?;
     Ok(told)
@@ -413,27 +1073,159 @@ pub fn hand(pool: &Pool, state: &Path, name: &String, issue: u64, out: bool) -> 
 /// ask where nothing moves. At most one message to each, and only where the pool
 /// names a label for it.
 pub fn go_on(pool: &Pool, state: &Path) -> Result<()> {
-    if pool.teammates.values().all(|of| of.work.is_none()) {
+    if pool
+        .teammates
+        .values()
+        .all(|of| of.work.is_none() && of.feed().is_none())
+    {
         return Ok(());
     }
     let seen: Map<Seen> = read(&super::path(state))?;
     let _lock = lock(&state.join("talks.lock"))?;
     let mut all = talks(state)?;
-    for (name, of) in &pool.teammates {
+    let mut names: Vec<_> = pool.teammates.keys().cloned().collect();
+    names.sort_by_key(|name| rank(pool, state, &pool.teammates[name]));
+    for name in names {
+        let of = &pool.teammates[&name];
+        // It stands in the talk, and one of them keeps nobody else waiting.
+        let _ = answer_confirmation(pool, state, &mut all, &name, of);
         // What nobody could look at a moment ago says nothing.
         let seen = seen
-            .get(name)
+            .get(&name)
             .filter(|seen| seen.of.leaves() == of.leaves());
         let seen = seen.filter(|seen| seen.failed.is_none());
-        if let (Some(work), Some(seen)) = (of.work(), seen) {
-            // It stands in the talk, and one of them keeps nobody else waiting.
-            if !rests(all.get(name)) {
-                let _ = supply(pool, state, &mut all, name, of, work, seen);
+        if !rests(all.get(&name))
+            && let Some(seen) = seen
+        {
+            if let Some(feed) = of.feed() {
+                let _ = keep(pool, state, &mut all, &name, of, feed, seen);
+            } else if let Some(work) = of.work() {
+                let _ = supply(pool, state, &mut all, &name, of, work, seen);
             }
         }
     }
     Ok(())
 }
+
+fn rank(pool: &Pool, state: &Path, of: &Teammate) -> (u8, u64) {
+    if of.unlimited || matches!(of.kind.as_str(), "chatgpt-dot" | "instinct") {
+        return (0, 0);
+    }
+    let Ok(ledger) = crate::store::Ledger::load(state) else {
+        return (1, u64::MAX);
+    };
+    let Ok(usage) = crate::meter::snapshot(pool, &ledger, now(), Map::new()) else {
+        return (1, u64::MAX);
+    };
+    let windows: &[&str] = match of.kind.as_str() {
+        "claude-duet" => &["duet-day", "duet-week"],
+        _ => &[],
+    };
+    let reset = windows
+        .iter()
+        .filter_map(|id| usage["windows"][id]["reset_at"].as_u64())
+        .min()
+        .unwrap_or(u64::MAX);
+    (1, reset)
+}
+
+/// How some of them ask whether they may do something.
+const MAY: [&str; 3] = [
+    "waiting for your confirmation",
+    "waiting for confirmation",
+    "confirm that i may",
+];
+
+fn asks_leave(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    MAY.iter().any(|ask| text.contains(ask))
+}
+
+/// What one of them needs from a person, in its own words.
+fn needs(text: &str) -> Option<String> {
+    super::waits(text).or_else(|| asks_leave(text).then(|| line(text, 300)))
+}
+
+/// Whether nothing is said here but that it would like to begin this issue. Any other word
+/// can be about money, or about what nobody can take back.
+fn only_begins(text: &str, issue: u64) -> bool {
+    const WORDS: &[&str] = &[
+        "i",
+        "i'm",
+        "am",
+        "waiting",
+        "for",
+        "your",
+        "confirmation",
+        "please",
+        "confirm",
+        "that",
+        "may",
+        "now",
+        "to",
+        "begin",
+        "start",
+        "take",
+        "work",
+        "on",
+        "with",
+        "the",
+        "this",
+        "it",
+        "issue",
+    ];
+    let text = text.to_ascii_lowercase().replace('’', "'");
+    let mut words = text
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|word| !word.is_empty());
+    words.all(|word| WORDS.contains(&word) || word == issue.to_string())
+}
+
+/// Some ask once more whether they may begin what Spool gave them. A person said yes to
+/// that when they let Spool hand it over. Whatever else one of them asks is for a person.
+fn answer_confirmation(
+    pool: &Pool,
+    state: &Path,
+    all: &mut Talks,
+    name: &str,
+    of: &Teammate,
+) -> Result<()> {
+    let lines = all.get(name).map(Vec::as_slice).unwrap_or_default();
+    if !lines.last().is_some_and(|last| asks_leave(&last.text)) {
+        return Ok(());
+    }
+    // Also what it said just before that, because the last line can be about it.
+    let said: Vec<_> = lines
+        .iter()
+        .rev()
+        .take_while(|line| line.by == name)
+        .collect();
+    let means = |issue: &u64| said.iter().all(|line| only_begins(&line.text, *issue));
+    let Some(issue) = held(lines).into_iter().rev().find(means) else {
+        return Ok(());
+    };
+    let line = Line {
+        by: "spool".into(),
+        issue: None,
+        project: None,
+        ..Line::new(
+            format!(
+                "This is Spool. You may take the work in #{issue}. Go on with that, and with \
+                 nothing else."
+            ),
+            "",
+            0,
+            Step::Done,
+        )
+    };
+    post_with(state, all, name, line, |text| {
+        send_on(pool, state, of, name, text)
+    })
+}
+
+/// What one of them hears when a person takes an answer back.
+pub(crate) const TAKEN_BACK: &str =
+    "This is Spool. The answer I sent you no longer holds. Wait for the next one.";
 
 /// Send these words once, as they are. They are about no issue, so nothing that Spool
 /// hands over depends on them.
@@ -444,11 +1236,14 @@ pub(super) fn write(
     text: String,
     by: &str,
 ) -> Result<Value> {
+    ensure!(
+        !std::io::stdin().is_terminal(),
+        "pipe {{\"text\":\"…\"}} to stdin"
+    );
     let of = pool.teammates.get(name);
     let of = of.with_context(|| format!("the pool has no teammate {name}"))?;
-    let to = of.messages.as_ref();
-    let to = to.with_context(|| {
-        format!("the pool has no address of {name}. Put it there as `messages`")
+    of.reach().with_context(|| {
+        format!("the pool has no address of {name}. Put it there as `messages`, `app` or `web`")
     })?;
     let text = text.trim().to_owned();
     ensure!(
@@ -461,8 +1256,12 @@ pub(super) fn write(
     let lines = all.get(name).map(Vec::as_slice).unwrap_or_default();
     // Also one of which nobody knows whether it went out.
     let same = |l: &Line| l.text == text && l.sent != Some(false) && l.at + DAY > now();
+    // What was taken back since then can be said again.
+    let since = lines
+        .iter()
+        .rposition(|l| l.text == TAKEN_BACK && text != TAKEN_BACK);
     ensure!(
-        !lines.iter().any(same),
+        !lines[since.unwrap_or(0)..].iter().any(same),
         "{name} was sent just that within the last day"
     );
     let line = Line {
@@ -472,7 +1271,9 @@ pub(super) fn write(
         ..Line::new(text, "", 0, Step::Done)
     };
     let told = json!({"to":name,"text":line.text,"sent":true});
-    post(state, &mut all, name, to, line)?;
+    post_with(state, &mut all, name, line, |text| {
+        send_on(pool, state, of, name, text)
+    })?;
     Ok(told)
 }
 
@@ -492,7 +1293,7 @@ pub(crate) struct Stop {
 }
 
 pub(crate) fn stops(pool: &Pool, state: &Path) -> Vec<Stop> {
-    if pool.teammates.values().all(|of| of.messages.is_none()) {
+    if pool.teammates.values().all(|of| of.reach().is_none()) {
         return vec![];
     }
     let mut all = talks(state).unwrap_or_default();
@@ -501,9 +1302,11 @@ pub(crate) fn stops(pool: &Pool, state: &Path) -> Vec<Stop> {
         // Whoever wrote it heard that it did not go out.
         last.issue?;
         // Another computer can do nothing about Messages on a Mac.
-        let refused = last.sent == Some(false) && last.why.as_deref() != Some(NO_MAC);
-        let silent = last.step == Step::Back && of.work().is_some();
-        (of.messages.is_some() && (refused || silent)).then(|| Stop {
+        let refused = of.messages.is_some()
+            && last.sent == Some(false)
+            && last.why.as_deref() != Some(NO_MAC);
+        let silent = last.step == Step::Back && (of.work().is_some() || of.feed().is_some());
+        (of.reach().is_some() && (refused || silent)).then(|| Stop {
             name: name.clone(),
             issue: last.issue,
             at: last.at,
@@ -543,19 +1346,26 @@ pub fn resume(pool: &Pool, state: &Path, names: &[String]) -> Result<Value> {
                 by: "you".into(),
                 issue: None,
                 project: None,
-                ..Line::new("It gets work again.".into(), "", 0, Step::Done)
+                ..Line::new(GOES_ON.into(), "", 0, Step::Done)
             });
             save(&state.join("talks.json"), &all)?;
         }
-        match (of.work(), &of.messages) {
-            (Some(work), _) => {
+        match (of.feed(), of.work(), &of.messages) {
+            (Some(feed), _, _) => {
+                let seen = seen.get(name).context("teammate")?;
+                if let Some(why) = &seen.failed {
+                    bail!("{why}");
+                }
+                keep(pool, state, &mut all, name, of, feed, seen)?;
+            }
+            (None, Some(work), _) => {
                 let seen = seen.get(name).context("teammate")?;
                 if let Some(why) = &seen.failed {
                     bail!("{why}");
                 }
                 supply(pool, state, &mut all, name, of, work, seen)?;
             }
-            (None, Some(to)) if refused => {
+            (None, None, _) if refused && of.reach().is_some() => {
                 let line = all.get_mut(name).and_then(Vec::pop).context("line")?;
                 let line = Line {
                     at: now(),
@@ -563,7 +1373,9 @@ pub fn resume(pool: &Pool, state: &Path, names: &[String]) -> Result<Value> {
                     why: None,
                     ..line
                 };
-                post(state, &mut all, name, to, line)?;
+                post_with(state, &mut all, name, line, |text| {
+                    send_on(pool, state, of, name, text)
+                })?;
             }
             _ => {}
         }
@@ -576,41 +1388,188 @@ pub fn resume(pool: &Pool, state: &Path, names: &[String]) -> Result<Value> {
     Ok(json!({"resumed":names,"sent":sent}))
 }
 
+/// Keep an unlimited teammate productive: lease free work, hear it, nudge once,
+/// and release the lease if it stays silent.
+fn keep(
+    pool: &Pool,
+    state: &Path,
+    all: &mut Talks,
+    name: &str,
+    of: &Teammate,
+    (project, label, _channel): (&str, &str, &str),
+    seen: &Seen,
+) -> Result<()> {
+    let at = now();
+    let idle = of.idle_for();
+    let (own, over) = current(state, all, name, project)?;
+    let lines = all.get(name).map(Vec::as_slice).unwrap_or_default();
+    let last = lines.last();
+    let sign = seen.last.as_ref().map_or(0, |sign| sign.at);
+    let reply = lines
+        .iter()
+        .rev()
+        .find(|l| l.by == name)
+        .map_or(0, |l| l.at);
+    let ready = ready_issues(project, label)?;
+    let mut line = None;
+    match own.and_then(|n| Some((n, about(lines, n)?))) {
+        Some((issue, (last, asked))) => {
+            let told = answered(lines);
+            let quiet = at.saturating_sub(last.at.max(sign).max(reply).max(told));
+            let doing = does(seen, at, told);
+            // Somebody else has to answer or to merge.
+            let others = doing == "waits" || passed(of, seen);
+            // Who has a pull request open was there today. It can hear a question.
+            let there = asked >= 1 && doing == "working";
+            if others || there || quiet < idle {
+                if let Some(text) = lines.iter().rev().find(|l| l.by == name) {
+                    let mut job = jobs(state).get(name).cloned().unwrap_or(Job {
+                        issue,
+                        status: "running".into(),
+                        files: vec![],
+                        reply: None,
+                        updated_at: at,
+                    });
+                    job.reply = Some(line_of(&text.text));
+                    job.updated_at = text.at;
+                    let _ = save_job(state, name, job);
+                }
+                return Ok(());
+            }
+            if asked >= 1 {
+                let text = format!(
+                    "No sign of it for {} minutes. Others may take the issue now.",
+                    quiet / 60
+                );
+                give_back(state, all, name, project, &text)?;
+                let mut job = jobs(state).get(name).cloned().unwrap_or_default();
+                job.issue = issue;
+                job.status = "released".into();
+                job.updated_at = at;
+                return save_job(state, name, job);
+            }
+            let quiet = format!("{} minutes", quiet / 60);
+            line = Some(Line::new(
+                again(
+                    name,
+                    project,
+                    issue,
+                    &quiet,
+                    asked,
+                    of.answers && !seen.closed,
+                ),
+                project,
+                issue,
+                Step::Again,
+            ));
+        }
+        None if over.is_none()
+            && matches!(seen.state(at), "waits" | "working")
+            && at.saturating_sub(sign.max(reply)) < idle =>
+        {
+            return Ok(());
+        }
+        None if last.is_some_and(|l| l.step == Step::Back && sign <= l.at && reply <= l.at) => {
+            return Ok(());
+        }
+        None => {
+            if let Some(issue) = over {
+                let mut job = jobs(state).get(name).cloned().unwrap_or_default();
+                job.issue = issue;
+                job.status = "done".into();
+                job.updated_at = at;
+                let _ = save_job(state, name, job);
+            }
+        }
+    }
+    let line = line.or_else(|| {
+        let theirs = theirs(pool, all, of);
+        let mut busy = queue::busy_files(state);
+        if !ready.is_empty() {
+            // Without an answer nobody gets what somebody else may be changing.
+            busy.extend(pull_files(project)?);
+        }
+        busy.extend(leased(pool, state, project, name));
+        let had = |n: &u64| {
+            lines
+                .iter()
+                .any(|l| l.issue == Some(*n) && l.sent != Some(false))
+        };
+        let next = ready
+            .into_iter()
+            .find(|(n, text)| !theirs.contains(n) && !had(n) && !overlaps(&files_in(text), &busy));
+        match (next, over) {
+            (Some((next, text)), _) => {
+                let files: Vec<_> = files_in(&text).into_iter().collect();
+                let _ = save_job(
+                    state,
+                    name,
+                    Job {
+                        issue: next,
+                        status: "running".into(),
+                        files,
+                        reply: None,
+                        updated_at: at,
+                    },
+                );
+                let text = words(name, of, project, next, lines, over);
+                Some(Line::new(text, project, next, Step::Hand))
+            }
+            (None, Some(over)) => Some(Line::new(
+                format!(
+                    "This is Spool. Issue #{over} is closed, thank you. Nothing else is ready for \
+                     you now. I write when there is."
+                ),
+                project,
+                over,
+                Step::Done,
+            )),
+            (None, None) => None,
+        }
+    });
+    match line {
+        Some(line) => {
+            let handed = line.step == Step::Hand;
+            let issue = line.issue;
+            let sent = post_with(state, all, name, line, |text| {
+                send_on(pool, state, of, name, text)
+            });
+            let refused = |lines: &Vec<Line>| lines.last().is_some_and(|l| l.sent == Some(false));
+            if handed && sent.is_err() && all.get(name).is_none_or(refused) {
+                let mut job = jobs(state).get(name).cloned().unwrap_or_default();
+                job.issue = issue.unwrap_or(0);
+                job.status = "released".into();
+                job.updated_at = at;
+                let _ = save_job(state, name, job);
+            }
+            sent
+        }
+        None => Ok(()),
+    }
+}
+
 fn supply(
     pool: &Pool,
     state: &Path,
     all: &mut Talks,
     name: &str,
     of: &Teammate,
-    (project, label, to): (&str, &str, &str),
+    (project, label): (&str, &str),
     seen: &Seen,
 ) -> Result<()> {
     let at = now();
+    let (own, over) = current(state, all, name, project)?;
     let lines = all.get(name).map(Vec::as_slice).unwrap_or_default();
     let last = lines.last();
     let sign = seen.last.as_ref().map_or(0, |sign| sign.at);
-    let own = has(lines);
-    let ready = ready(state, project, label)?;
-    let is_open = |issue: u64| {
-        let path = format!("repos/{project}/issues/{issue}");
-        let out = Hub::call(state, &["gh", "api", &path, "--jq", ".state"], &[]);
-        // Without an answer nobody is thanked. One that is gone ends in no sign at all.
-        !out.is_ok_and(|out| out.success && out.stdout.trim_ascii() == b"closed")
-    };
+    let ready = ready(project, label)?;
     let mut line = None;
-    match own {
-        Some((issue, last, asked)) if is_open(issue) => {
-            // Since then it is its turn again.
-            let told = |l: &&Line| l.issue.is_none() && l.guid.is_none() && l.sent == Some(true);
-            let told = lines.iter().rfind(told).map_or(0, |l| l.at);
+    match own.and_then(|n| Some((n, about(lines, n)?))) {
+        Some((issue, (last, asked))) => {
+            let told = answered(lines);
             let quiet = at.saturating_sub(last.at.max(sign).max(told));
-            let does = match seen.state(at) {
-                "waits" if told > sign => "idle",
-                does => does,
-            };
             // It is at work, or somebody else has to answer or to merge.
-            let others = !of.merges && seen.open.iter().any(|work| work["green"] == true);
-            let busy = matches!(does, "waits" | "working") || others;
+            let busy = matches!(does(seen, at, told), "waits" | "working") || passed(of, seen);
             if busy || quiet < PATIENCE[asked.min(2)] {
                 return Ok(());
             }
@@ -620,9 +1579,7 @@ fn supply(
             };
             if asked == 2 {
                 let text = format!("No sign of it for {quiet}. Others may take the issue now.");
-                let lines = all.entry(name.into()).or_default();
-                lines.push(Line::new(text, project, issue, Step::Back));
-                return save(&state.join("talks.json"), all);
+                return give_back(state, all, name, project, &text);
             }
             line = Some(Line::new(
                 again(
@@ -638,21 +1595,13 @@ fn supply(
                 Step::Again,
             ));
         }
-        None if matches!(seen.state(at), "waits" | "working") => return Ok(()),
+        None if over.is_none() && matches!(seen.state(at), "waits" | "working") => return Ok(()),
         // Whoever gave no answer gets nothing new before the next sign.
         None if last.is_some_and(|l| l.step == Step::Back && sign <= l.at) => return Ok(()),
         _ => {}
     }
-    let over = own.map(|(issue, ..)| issue);
     let line = line.or_else(|| {
-        let theirs = |(other, lines): (&String, &Vec<Line>)| {
-            let same = pool
-                .teammates
-                .get(other)
-                .is_some_and(|o| o.project == of.project);
-            has(lines).filter(|_| same).map(|(issue, ..)| issue)
-        };
-        let theirs: Vec<_> = all.iter().filter_map(theirs).collect();
+        let theirs = theirs(pool, all, of);
         let had = |n: &u64| {
             lines
                 .iter()
@@ -677,7 +1626,9 @@ fn supply(
         }
     });
     match line {
-        Some(line) => post(state, all, name, to, line),
+        Some(line) => post_with(state, all, name, line, |text| {
+            send_on(pool, state, of, name, text)
+        }),
         None => Ok(()),
     }
 }
@@ -688,13 +1639,27 @@ pub fn said(pool: &Pool, state: &Path, name: &String) -> Result<Value> {
         pool.teammates.contains_key(name),
         "the pool has no teammate {name}"
     );
+    let said = |line: &Line| {
+        let mut row = serde_json::to_value(line)?;
+        if note(line) {
+            row["note"] = json!(true);
+        }
+        Ok(row)
+    };
     let lines = talks(state)?.remove(name).unwrap_or_default();
+    let lines: Vec<_> = lines.iter().map(said).collect::<Result<_>>()?;
     Ok(json!({"with":name,"lines":lines}))
 }
 
-/// The words for a person who copies them.
+/// The words for a person who copies them, or what was said so far.
 pub fn text(out: &Value) -> String {
     let said = |key: &str| out[key].as_str().unwrap_or_default();
+    if let Some(lines) = out["lines"].as_array() {
+        return match lines.is_empty() {
+            true => format!("Nothing was said with {} yet.", said("with")),
+            false => crate::show::text(out),
+        };
+    }
     if out["sent"] == true {
         return format!("Sent to {}:\n\n{}", said("to"), said("text"));
     }
@@ -713,6 +1678,34 @@ pub fn text(out: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_talk_in_which_nothing_was_said_yet_says_so() {
+        let empty = json!({"with":"dot","lines":[]});
+        assert_eq!(text(&empty), "Nothing was said with dot yet.");
+        let begun = json!({"with":"dot","lines":[{"by":"dot","text":"Go on."}]});
+        assert!(text(&begun).contains("Go on."), "{}", text(&begun));
+    }
+
+    #[test]
+    fn only_a_wish_to_begin_the_issue_gets_a_yes() {
+        for ask in [
+            "Waiting for your confirmation",
+            "I'm waiting for your confirmation to begin.",
+            "Please confirm that I may start work on issue #12.",
+        ] {
+            assert!(asks_leave(ask) && only_begins(ask, 12), "{ask}");
+        }
+        for ask in [
+            "I would buy shop.example for 480 dollars. Waiting for your confirmation.",
+            "Please confirm that I may delete them for good.",
+            "Please confirm that I may merge #12.",
+            "Please confirm that I may take issue #13.",
+        ] {
+            assert!(asks_leave(ask) && !only_begins(ask, 12), "{ask}");
+            assert!(needs(ask).is_some(), "{ask}");
+        }
+    }
 
     #[test]
     fn it_hears_where_spool_looks_for_its_answer() {

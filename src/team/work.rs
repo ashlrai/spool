@@ -34,6 +34,9 @@ pub(super) struct Options {
     permissions: Permissions,
 }
 
+/// Its worker cannot read so much at once. Others can still go there.
+const TOO_LONG: &str = "too_long";
+
 struct Request<'a> {
     key: &'a str,
     message: &'a Message,
@@ -64,7 +67,10 @@ impl Request<'_> {
             {
                 return Ok(Prior::Receipt);
             }
-            return Ok(Prior::Held("existing_turn"));
+            return Ok(Prior::Held(match respond::failed(&turn) {
+                true => "failed_turn",
+                false => "existing_turn",
+            }));
         }
         if respond::exists(&respond::claimed(dir, &self.run))? {
             return Ok(Prior::Held("claimed"));
@@ -105,6 +111,7 @@ impl Request<'_> {
         match respond::dispatch(pool, state, args, Some(mode)) {
             Ok(result) => self.row(result),
             Err(_) if restore => self.hold("unverified_receipt"),
+            Err(error) if error.is::<crate::lead::TooLong>() => self.hold(TOO_LONG),
             Err(_) => self.hold("admission_or_claim"),
         }
     }
@@ -289,9 +296,11 @@ fn drain(
             }
             let (id, worker, row) = results.recv()?;
             active.remove(&id);
-            // Nothing was spent, so do not check this worker again in this pass.
-            let refused =
-                row["status"] != "verified" && row["units"].as_u64().unwrap_or_default() == 0;
+            // Nothing was spent, so do not check this worker again in this pass, unless it was
+            // only this request that it cannot take.
+            let refused = row["status"] != "verified"
+                && row["reason"] != TOO_LONG
+                && row["units"].as_u64().unwrap_or_default() == 0;
             report.record(row, true);
             if refused {
                 report.hold_if(queue, "worker_unavailable", |r| r.worker == worker);
@@ -406,10 +415,32 @@ pub(super) fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
                     .cmp(&right["message_id"].as_str())
             })
     });
-    Ok(json!({
+    // This report keeps what a worker says to itself. Asked alone, it says why it refused.
+    let refused = |row: &&Value| row["reason"] == "admission_or_claim";
+    let refused = report.results.iter().find(refused);
+    let next = refused
+        .and_then(|row| row["message_id"].as_str())
+        .map(|id| {
+            let may = &opts.permissions;
+            let all_in = if may.all_in { " --all-in" } else { "" };
+            let allow: Vec<_> = may.allow.iter().map(String::as_str).collect();
+            let allow = match &*allow {
+                [] => String::new(),
+                some => format!(" --allow {}", some.join(",")),
+            };
+            format!(
+                "`spool team respond --id {id}{all_in}{allow} --live` asks for {id} alone, and \
+                 says why if nobody can take it"
+            )
+        });
+    let mut out = json!({
         "version":1,"pool_sha256":team.pool_sha256,"revision":team.revision,
         "jobs":opts.jobs,"limit":opts.limit,"eligible":eligible,"attempted":report.attempted,
         "verified":report.verified,"restored":report.restored,"held":report.held,
         "deferred":queue.len(),"units":report.units,"omitted":report.omitted,"results":report.results
-    }))
+    });
+    if let Some(next) = next {
+        out["next"] = json!(next);
+    }
+    Ok(out)
 }

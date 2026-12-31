@@ -7,7 +7,7 @@ impl Engine<'_> {
     fn needs_refresh(&self, rec: &Record) -> bool {
         self.permissions.all_in
             && !self.pool.collectors.is_empty()
-            && rec.units < u64::from(self.mission.budget)
+            && rec.counted() < u64::from(self.mission.budget)
     }
 
     /// After a joined reader group or a confirmed writer stop, a different
@@ -37,7 +37,7 @@ impl Engine<'_> {
             let key = &action.writer;
             let worker = &self.pool.resources[key];
             if step > action.attempts(self.mission)
-                || rec.units + u64::from(worker.units) > u64::from(self.mission.budget)
+                || rec.counted() + u64::from(worker.units) > u64::from(self.mission.budget)
                 || self.allowed(key).is_err()
                 || (self.permissions.live && !worker.probe)
                 || !action.accepts_reviews_from(initial)

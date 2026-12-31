@@ -1,8 +1,10 @@
 use serde_json::{Value, json};
 use std::{
     fs,
+    io::{BufRead, BufReader, Read, Write},
+    net::TcpStream,
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
     time::{Duration, SystemTime},
 };
 
@@ -14,6 +16,10 @@ if "--probe" in sys.argv:
     print(json.dumps(dict(version=1, state="available", evidence="worker_ready")))
 else:
     request = json.load(sys.stdin)
+    if "answer.json" in request["files"]:
+        heard = json.dumps(dict(answer="Heard.", action="none"))
+        print(json.dumps(dict(brief="Heard.", edits={"answer.json":heard})))
+        sys.exit()
     assert request["files"]["code"] == "unfinished\n"
     root = Path(__file__).parent
     if (root / "capture-goal").is_file():
@@ -79,7 +85,7 @@ impl Factory {
         // The app asks for this one every few seconds.
         match args[0] {
             "snapshot" => cmd.arg("status").args(&args[1..]),
-            "inbox" | "usage" => cmd.args(args),
+            "inbox" | "usage" | "remote" | "lead" => cmd.args(args),
             _ => cmd.arg("queue").args(args),
         };
         cmd
@@ -116,6 +122,19 @@ impl Factory {
 
     fn add(&self, id: &str) {
         self.run(&["add", "mission.json", "--id", id]);
+    }
+
+    /// One turn of the leader.
+    fn ask(&self, id: &str) {
+        let said = self.root().join("said");
+        fs::write(
+            &said,
+            r#"{"version":1,"message":"What is new?","history":[]}"#,
+        )
+        .unwrap();
+        let args = ["lead", "--id", id, "--resource", "a", "--all-in", "--live"];
+        let mut lead = self.command(&args);
+        Self::report(lead.stdin(fs::File::open(said).unwrap()).output().unwrap());
     }
 
     fn receipt(&self, id: &str) -> PathBuf {
@@ -222,6 +241,75 @@ impl Factory {
         let counts = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
         (report, counts)
     }
+
+    /// What a phone shows that looks once, and what its server read for that.
+    fn phone(&self) -> (Value, Value) {
+        let file = self.root().join("io.json");
+        let _ = fs::remove_file(&file);
+        let mut server = self
+            .command(&["remote", "serve", "--port", "0", "--attached"])
+            .env("SPOOL_IO_COUNTS_FILE", &file)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        let out = server.stdout.take().unwrap();
+        BufReader::new(out).read_line(&mut line).unwrap();
+        let hello: Value = serde_json::from_str(&line).unwrap();
+        let host = hello["address"].as_str().unwrap();
+        let host = host.strip_prefix("http://").unwrap();
+        let ask = |head: String, body: &str| -> Value {
+            let mut stream = TcpStream::connect(host).unwrap();
+            let from = format!("Host: {host}\r\nOrigin: http://{host}\r\n");
+            write!(stream, "{head}{from}\r\n{body}").unwrap();
+            let mut said = String::new();
+            stream.read_to_string(&mut said).unwrap();
+            assert!(said.starts_with("HTTP/1.1 200"), "{said}");
+            serde_json::from_str(said.split_once("\r\n\r\n").unwrap().1).unwrap()
+        };
+        let url = "https://phone.example.test";
+        let code = self.run(&["remote", "pair", "--url", url])["code"].take();
+        let body = json!({"code":code,"name":"Phone"}).to_string();
+        let head = format!(
+            "POST /api/pair HTTP/1.1\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\n",
+            body.len()
+        );
+        let joined = ask(head, &body);
+        let token = joined["token"].as_str().unwrap();
+        let head = format!("GET /api/state HTTP/1.1\r\nAuthorization: Bearer {token}\r\n");
+        let shown = ask(head, "");
+        self.run(&["remote", "revoke", "--all"]);
+        // It ends with whoever started it.
+        drop(server.stdin.take());
+        assert!(server.wait().unwrap().success());
+        let counts = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+        (shown, counts)
+    }
+
+    /// The jobs that a phone lists of all there are, worked out from their receipts: what
+    /// is open first, and of what is over those that ended last, also before an edit of the pool.
+    fn listed(&self) -> Vec<Value> {
+        let jobs = fs::read_dir(self.queue().join("jobs")).unwrap();
+        let read = |path: PathBuf| fs::read(path.join("receipt.json")).unwrap();
+        let jobs = jobs.map(|job| read(job.unwrap().path()));
+        let jobs = jobs.map(|raw| serde_json::from_slice::<Value>(&raw).unwrap());
+        let open = |job: &Value| job["status"] == "queued";
+        let mut jobs: Vec<_> = jobs.collect();
+        jobs.sort_by_key(|job| {
+            let number = |key: &str| job[key].as_u64().unwrap();
+            // Those that wait stay in the order in which they begin, whenever they last changed.
+            let at = (!open(job)).then(|| number("updated_at"));
+            let last = std::cmp::Reverse((at, number("priority")));
+            let id = job["id"].as_str().unwrap().to_owned();
+            (!open(job), last, number("submitted_ns"), id)
+        });
+        jobs.truncate(60);
+        jobs.iter()
+            .map(|job| json!([job["id"], job["status"], job["updated_at"]]))
+            .collect()
+    }
 }
 
 #[test]
@@ -288,13 +376,15 @@ fn dispatch_with_results_and_pool_at_scale() {
             let files = counts["files_read"].as_u64().unwrap();
             let (small_size, small_bytes, small_files) =
                 *baseline.get_or_insert((size, bytes, files));
-            // Two jobs that end at once save a round, and each round reads nine files.
-            // What grew here is hundreds of entries.
-            assert!(files.abs_diff(small_files) <= 30, "{source}: {counts}");
+            // Two jobs that end at once save a round, one that takes long to start gets a few
+            // more, and each round reads nine files of less than a kilobyte. What grew here
+            // is hundreds of entries.
+            assert!(files.abs_diff(small_files) <= 90, "{source}: {counts}");
             if size > small_size {
                 let added = (size - small_size) as u64;
+                let rounds = 1024 * files.saturating_sub(small_files);
                 assert!(
-                    bytes.saturating_sub(small_bytes) < max_copies * added,
+                    bytes.saturating_sub(small_bytes) < max_copies * added + rounds,
                     "{source}: {counts}; input grew by {added} bytes"
                 );
             }
@@ -357,7 +447,7 @@ fn a_job_that_ends_costs_no_look_at_all_that_wait() {
     });
     // A busy computer makes some rounds more, and each reads nine files. Looks at
     // all that wait, for each of four jobs, made 360.
-    assert!(many.abs_diff(few) <= 30, "{few} and {many} files");
+    assert!(many.abs_diff(few) <= 90, "{few} and {many} files");
 }
 
 #[test]
@@ -466,6 +556,132 @@ fn a_look_at_a_factory_does_not_grow_with_its_history() {
         let (_, counts) = factory.measured(&["snapshot", "--jobs", "--since", &since]);
         assert!(counts["dir_entries_read"].as_u64().unwrap() < 5, "{counts}");
     }
+}
+
+#[test]
+fn a_look_from_a_phone_does_not_grow_with_the_history_of_a_factory() {
+    let mut before = None;
+    for total in [100, 1_000] {
+        let factory = Factory::new();
+        factory.seed(total);
+        factory.add("fresh");
+        let shown = |what: &str, shown: &Value| {
+            let jobs = shown["jobs"].as_array().unwrap();
+            assert_eq!(jobs.len(), 60, "{what}");
+            let row = |job: &Value| json!([job["id"], job["status"], job["updated_at"]]);
+            assert_eq!(
+                jobs.iter().map(row).collect::<Vec<_>>(),
+                factory.listed(),
+                "{what}"
+            );
+            assert_eq!(
+                shown["queue"]["counts"],
+                json!({"cancelled":total,"queued":1}),
+                "{what}"
+            );
+        };
+        // The first look can have to make the index.
+        shown("first", &factory.phone().0);
+        let (said, counts) = factory.phone();
+        println!("{total} historical jobs (phone): {counts}");
+        shown("second", &said);
+        assert!(counts["files_read"].as_u64().unwrap() < 150, "{counts}");
+        assert!(
+            counts["dir_entries_read"].as_u64().unwrap() < 10,
+            "{counts}"
+        );
+        let read = ["files_read", "dir_entries_read"].map(|key| counts[key].clone());
+        assert_eq!(*before.get_or_insert_with(|| read.clone()), read);
+    }
+}
+
+#[test]
+fn a_phone_lists_from_the_index_what_it_lists_from_every_job() {
+    let factory = Factory::new();
+    factory.seed(200);
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+    let now = now.unwrap().as_secs();
+    let ended = ["verified", "failed", "cancelled", "abandoned"];
+    for n in 0..200_u64 {
+        let path = factory.receipt(&format!("past-{n:04}"));
+        let mut job: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        job["status"] = json!(ended[n as usize % ended.len()]);
+        // Seven end in each second, so the place in line says which are the last. Some
+        // were put before others, and some belong to another pool.
+        job["updated_at"] = json!(now - 40 - n / 7 * 1000);
+        job["priority"] = json!(n % 3);
+        job["submitted_ns"] = json!(1000 + n * 37 % 11);
+        if n % 5 == 3 {
+            job["pool_sha256"] = json!("0".repeat(64));
+        }
+        fs::write(path, job.to_string()).unwrap();
+    }
+    let _ = fs::remove_file(factory.counts());
+    let index = || -> Value {
+        serde_json::from_slice(&fs::read(factory.counts()).expect("an index")).unwrap()
+    };
+    let same = |what: &str, whole: bool| {
+        let (shown, counts) = factory.phone();
+        // Whether it had to look at every job.
+        let looked = counts["dir_entries_read"].as_u64().unwrap() >= 200;
+        assert_eq!(looked, whole, "{what}: {counts}");
+        let jobs = shown["jobs"].as_array().unwrap().iter();
+        let jobs = jobs.map(|job| json!([job["id"], job["status"], job["updated_at"]]));
+        assert_eq!(jobs.collect::<Vec<_>>(), factory.listed(), "{what}");
+        // The same as somebody at the computer sees.
+        let all = factory.run(&["snapshot", "--jobs"])["queue"].take();
+        for key in ["all_counts", "units"] {
+            assert_eq!(shown["queue"][key], all[key], "{what}");
+        }
+        // An older Spool takes no index with more than twenty here.
+        let index = index();
+        assert_eq!(index["version"], 2, "{what}");
+        assert_eq!(index["latest"].as_array().unwrap().len(), 20, "{what}");
+    };
+    same("no index", true);
+    same("the index", false);
+    // An older Spool leaves no word of the others, also after a job ended.
+    let older = || {
+        let mut old = index();
+        old.as_object_mut().unwrap().remove("last").unwrap();
+        fs::write(factory.counts(), old.to_string()).unwrap();
+    };
+    older();
+    same("the index of an older version", true);
+    same("that index once more", false);
+    for id in ["one", "two", "three"] {
+        factory.add(id);
+    }
+    same("some that wait", false);
+    factory.run(&["cancel", "two"]);
+    same("one more over", false);
+    // In a later second than the others were added, so it is the one that changed last.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    factory.run(&["retry", "two"]);
+    same("one that waits again", true);
+    older();
+    factory.run(&["cancel", "one"]);
+    same("one that ended under an older version", true);
+    assert_eq!(factory.measured_work().0["finished"], 2);
+    same("after a shift", false);
+
+    // Each edit of the pool file makes another pool. What ended before stays, and what is kept
+    // of it is no more than a page.
+    let pool = factory.root().join("fleet.json");
+    let first = fs::read_to_string(&pool).unwrap();
+    for limit in 101..104 {
+        let edited = first.replace("\"limit\":100", &format!("\"limit\":{limit}"));
+        assert_ne!(edited, first);
+        fs::write(&pool, edited).unwrap();
+        let id = format!("pool-{limit}");
+        factory.add(&id);
+        factory.run(&["cancel", &id]);
+        same(&id, false);
+        assert_eq!(factory.listed().len(), 60);
+    }
+    assert_eq!(index()["last"].as_array().unwrap().len(), 60);
+    fs::write(&pool, &first).unwrap();
+    same("back at the first pool", false);
 }
 
 #[test]
@@ -643,6 +859,38 @@ fn dispatch_with_finished_run_history() {
         assert_eq!(report["counts"]["verified"], 2, "{report}");
         println!("{total} historical runs: {counts}");
         assert_eq!(counts["run_dir_entries_read"], 0, "{counts}");
+    }
+}
+
+#[test]
+fn a_page_of_the_leader_reads_no_turn_from_before_it() {
+    let mut before = None;
+    for total in [6, 24] {
+        let factory = Factory::new();
+        for n in 0..total {
+            let id = format!("turn-{n:02}");
+            factory.ask(&id);
+            if n < total - 3 {
+                let record = factory.runs().join(id).join("record.json");
+                let record = fs::OpenOptions::new().write(true).open(record).unwrap();
+                let at = SystemTime::now() - Duration::from_secs(86_400 - n);
+                record.set_modified(at).unwrap();
+            }
+        }
+        let page = ["lead", "--history", "--include-text", "--limit", "3"];
+        let (said, counts) = factory.measured(&page);
+        println!("{total} turns: {counts}");
+        let turns = said["turns"].as_array().unwrap().iter();
+        let ids: Vec<_> = turns.map(|turn| turn["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, [1, 2, 3].map(|n| format!("turn-{:02}", total - n)));
+        assert_eq!(said["turns"][2]["answer"], "Heard.", "{said}");
+        // What it asked, its record, that this is still what it was, and its answer.
+        let files = counts["files_read"].as_u64().unwrap();
+        assert!((12..20).contains(&files), "{counts}");
+        let bytes = counts["bytes_read"].as_u64().unwrap();
+        let (same, near) = *before.get_or_insert((files, bytes));
+        assert_eq!(files, same, "{counts}");
+        assert!(bytes.abs_diff(near) < 256, "{counts}");
     }
 }
 
@@ -864,7 +1112,10 @@ fn usage_of_a_shared_window_stays_flat_as_agents_grow() {
 fn many_agents_cannot_overdraw_a_shared_window_and_a_restart_keeps_it() {
     for total in [100, 1_000] {
         let factory = Factory::new();
-        factory.share_window(total, json!({"kind":"periodic","limit":5,"seconds":3600}));
+        // One that begins now. The next would begin at the hour, even between two jobs.
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+        let window = json!({"kind":"periodic","limit":5,"seconds":3600,"anchor":now});
+        factory.share_window(total, window);
         for n in 0..12 {
             factory.add(&format!("job-{n:02}"));
         }

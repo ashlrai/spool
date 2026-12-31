@@ -57,17 +57,27 @@ test('what is chosen goes from one to the next, in a row of choices as in the ta
 test('a sheet has a moment to leave, and none with reduced motion',async({page})=>{
   await demo(page)
   const sheet=page.locator('dialog')
+  /** Closes it. Whether it was seen leaving does not depend on how busy the computer is. */
   const close=async()=>{
     await page.getByRole('button',{name:'Search and commands'}).click();await expect(sheet).toBeVisible()
-    return page.evaluate(()=>new Promise<number>(done=>{
-      const from=performance.now(),look=()=>document.querySelector('dialog')?requestAnimationFrame(look):done(performance.now()-from)
-      document.querySelector('dialog')!.dispatchEvent(new Event('cancel',{cancelable:true}));look()}))
+    return page.evaluate(()=>new Promise<{leaves:boolean;time:number}>(done=>{
+      const from=performance.now(),dialog=document.querySelector('dialog')!
+      let leaves=false
+      const watch=new MutationObserver(()=>{
+        leaves||=!!dialog.closest('.leaving')
+        if(dialog.isConnected)return
+        watch.disconnect()
+        done({leaves,time:performance.now()-from})
+      })
+      watch.observe(document.documentElement,{subtree:true,childList:true,attributeFilter:['class']})
+      dialog.dispatchEvent(new Event('cancel',{cancelable:true}))
+    }))
   }
-  // A stalled frame can only make a leave look longer, so the fastest of three shows whether there was none.
-  const quick=[await close(),await close(),await close()]
-  expect(Math.min(...quick)).toBeLessThan(110)
+  expect((await close()).leaves).toBe(false)
   await alive(page)
-  expect(await close()).toBeGreaterThanOrEqual(115)
+  const slow=await close()
+  expect(slow.leaves).toBe(true)
+  expect(slow.time).toBeGreaterThanOrEqual(115)
   // Another one can come at once.
   await page.getByRole('button',{name:'Search and commands'}).click()
   await expect(sheet).toBeVisible()

@@ -84,6 +84,12 @@ impl Fleet {
     fn drain(&self) -> Value {
         self.work(&["--jobs", "2", "--all-in", "--live", "--learn"])
     }
+
+    /// The same, but one job after the other. Two that want one agent can begin at once, and
+    /// the one that has to wait then says nothing about how long such a job takes.
+    fn drain_in_turn(&self) -> Value {
+        self.work(&["--jobs", "1", "--all-in", "--live", "--learn"])
+    }
 }
 
 #[test]
@@ -258,7 +264,7 @@ fn forecast_uses_only_comparable_checked_runs_and_is_read_only() {
         "another",
         json!({"family":"PRIVATE_OTHER","allow_resources":["a"]}),
     );
-    let completed = f.drain();
+    let completed = f.drain_in_turn();
     assert_eq!(completed["counts"], json!({"verified":5}));
     let root = f.dir.path();
     let path = root.join("m.json");
@@ -302,7 +308,7 @@ fn forecast_reports_a_verified_record_with_contradictory_times() {
     for job in ["one", "two", "three"] {
         f.add(job, &["a"]);
     }
-    assert_eq!(f.drain()["counts"], json!({"verified":3}));
+    assert_eq!(f.drain_in_turn()["counts"], json!({"verified":3}));
     let args = ["plan", "m.json", "--forecast", "--all-in", "--live"];
     assert_eq!(f.cli(&args)["forecast"]["unreadable"], 0);
     assert!(f.cli(&args)["forecast"].get("next").is_none());
@@ -334,7 +340,7 @@ fn forecast_rejects_a_run_that_starts_before_its_job_was_submitted() {
     for job in ["one", "two", "three"] {
         f.add(job, &["a"]);
     }
-    assert_eq!(f.drain()["counts"], json!({"verified":3}));
+    assert_eq!(f.drain_in_turn()["counts"], json!({"verified":3}));
     let args = ["plan", "m.json", "--forecast", "--all-in", "--live"];
     let plan = f.cli(&args);
     assert_eq!(plan["forecast"]["actions"]["a"]["verified"], 3);
@@ -358,7 +364,7 @@ fn forecast_does_not_read_a_run_through_a_symlink() {
     for job in ["one", "two", "three"] {
         f.add(job, &["a"]);
     }
-    assert_eq!(f.drain()["counts"], json!({"verified":3}));
+    assert_eq!(f.drain_in_turn()["counts"], json!({"verified":3}));
     let args = ["plan", "m.json", "--forecast", "--all-in", "--live"];
     let before = f.cli(&args);
     assert_eq!(before["forecast"]["actions"]["a"]["verified"], 3);
@@ -382,7 +388,7 @@ fn forecast_does_not_read_a_hard_linked_file() {
     for job in ["one", "two", "three"] {
         f.add(job, &["a"]);
     }
-    assert_eq!(f.drain()["counts"], json!({"verified":3}));
+    assert_eq!(f.drain_in_turn()["counts"], json!({"verified":3}));
     let args = ["plan", "m.json", "--forecast", "--all-in", "--live"];
     let before = f.cli(&args);
     assert_eq!(before["forecast"]["actions"]["a"]["verified"], 3);
@@ -414,10 +420,10 @@ fn a_later_failure_does_not_hide_a_verified_duration() {
     for job in ["one", "two", "three"] {
         f.add(job, &["a"]);
     }
-    assert_eq!(f.drain()["counts"], json!({"verified":3}));
+    assert_eq!(f.drain_in_turn()["counts"], json!({"verified":3}));
     fs::write(f.dir.path().join("bad"), "").unwrap();
     f.submit("again", json!({"goal":"one","allow_resources":["a"]}));
-    f.drain();
+    f.drain_in_turn();
     assert_eq!(f.cli(&["queue", "status", "again"])["status"], "failed");
     let plan = f.cli(&["plan", "m.json", "--forecast", "--all-in", "--live"]);
     let action = &plan["forecast"]["actions"]["a"];
@@ -433,7 +439,7 @@ fn forecast_does_not_read_older_repeats_of_a_timed_repair() {
     let jobs = ["first", "second", "third", "newest"];
     for job in jobs {
         f.submit(job, json!({"goal":"one","allow_resources":["a"]}));
-        f.drain();
+        f.drain_in_turn();
         assert_eq!(f.cli(&["queue", "status", job])["status"], "verified");
     }
     // Every contradictory record that is read adds one to the unreadable count.
@@ -464,14 +470,14 @@ fn forecast_reads_a_repeated_input_of_another_family_once() {
     let mut f = Fleet::new();
     f.pool["groups"]["a"]["limit"] = json!(20);
     f.submit("mine", json!({"goal":"one","allow_resources":["a"]}));
-    f.drain();
+    f.drain_in_turn();
     let jobs = ["first", "second", "newest"];
     for job in jobs {
         f.submit(
             job,
             json!({"goal":"one","family":"other","allow_resources":["a"]}),
         );
-        f.drain();
+        f.drain_in_turn();
         assert_eq!(f.cli(&["queue", "status", job])["status"], "verified");
     }
     // Plan for the first family again. This job stays queued.
@@ -511,7 +517,7 @@ fn forecast_reads_a_repeated_input_of_this_family_once_across_actions() {
     for i in 0..10 {
         let job = format!("job{i}");
         f.submit(&job, json!({"goal":"one","allow_resources":actions}));
-        f.drain();
+        f.drain_in_turn();
         assert_eq!(f.cli(&["queue", "status", &job])["status"], "verified");
         jobs.push(job);
     }
@@ -541,10 +547,10 @@ fn forecast_reports_a_failed_check_with_contradictory_times() {
     let mut f = Fleet::new();
     f.pool["groups"]["a"]["limit"] = json!(20);
     f.add("one", &["a"]);
-    assert_eq!(f.drain()["counts"], json!({"verified":1}));
+    assert_eq!(f.drain_in_turn()["counts"], json!({"verified":1}));
     fs::write(f.dir.path().join("bad"), "").unwrap();
     f.add("two", &["a"]);
-    f.drain();
+    f.drain_in_turn();
     assert_eq!(f.cli(&["queue", "status", "two"])["status"], "failed");
     let args = ["plan", "m.json", "--forecast", "--all-in", "--live"];
     let plan = f.cli(&args);
@@ -567,10 +573,10 @@ fn forecast_counts_a_failed_input_that_ended_before_its_check() {
     let mut f = Fleet::new();
     f.pool["groups"]["a"]["limit"] = json!(20);
     f.add("one", &["a"]);
-    assert_eq!(f.drain()["counts"], json!({"verified":1}));
+    assert_eq!(f.drain_in_turn()["counts"], json!({"verified":1}));
     fs::write(f.dir.path().join("bad"), "").unwrap();
     f.add("two", &["a"]);
-    f.drain();
+    f.drain_in_turn();
     assert_eq!(f.cli(&["queue", "status", "two"])["status"], "failed");
     let args = ["plan", "m.json", "--forecast", "--all-in", "--live"];
     assert_eq!(f.cli(&args)["forecast"]["actions"]["a"]["tasks"], 2);
@@ -596,7 +602,7 @@ fn forecast_reports_a_damaged_failed_run_that_ended_before_its_check() {
     f.pool["groups"]["a"]["limit"] = json!(20);
     fs::write(f.dir.path().join("bad"), "").unwrap();
     f.add("two", &["a"]);
-    f.drain();
+    f.drain_in_turn();
     assert_eq!(f.cli(&["queue", "status", "two"])["status"], "failed");
     let args = ["plan", "m.json", "--forecast", "--all-in", "--live"];
     assert_eq!(f.cli(&args)["forecast"]["unreadable"], 0);
@@ -627,7 +633,7 @@ fn forecast_reports_a_failed_job_whose_saved_check_passed() {
     f.pool["groups"]["a"]["limit"] = json!(20);
     fs::write(f.dir.path().join("bad"), "").unwrap();
     f.add("two", &["a"]);
-    f.drain();
+    f.drain_in_turn();
     assert_eq!(f.cli(&["queue", "status", "two"])["status"], "failed");
     let args = ["plan", "m.json", "--forecast", "--all-in", "--live"];
     assert_eq!(f.cli(&args)["forecast"]["unreadable"], 0);
@@ -653,7 +659,7 @@ fn forecast_reports_a_failed_check_with_a_trailing_event() {
     f.pool["groups"]["a"]["limit"] = json!(20);
     fs::write(f.dir.path().join("bad"), "").unwrap();
     f.add("two", &["a"]);
-    f.drain();
+    f.drain_in_turn();
     assert_eq!(f.cli(&["queue", "status", "two"])["status"], "failed");
     let args = ["plan", "m.json", "--forecast", "--all-in", "--live"];
     assert_eq!(f.cli(&args)["forecast"]["unreadable"], 0);
@@ -679,7 +685,7 @@ fn forecast_reports_an_unanswered_job_with_a_failed_check() {
     f.pool["groups"]["a"]["limit"] = json!(20);
     fs::write(f.dir.path().join("bad"), "").unwrap();
     f.add("two", &["a"]);
-    f.drain();
+    f.drain_in_turn();
     assert_eq!(f.cli(&["queue", "status", "two"])["status"], "failed");
     let args = ["plan", "m.json", "--forecast", "--all-in", "--live"];
     assert_eq!(f.cli(&args)["forecast"]["actions"]["a"]["tasks"], 1);
@@ -718,7 +724,7 @@ fn forecast_names_only_a_few_of_many_damaged_jobs() {
     for job in &jobs {
         f.add(job, &["a"]);
     }
-    assert_eq!(f.drain()["counts"], json!({"verified":30}));
+    assert_eq!(f.drain_in_turn()["counts"], json!({"verified":30}));
     for job in &jobs {
         let path = format!(".spool/queue/jobs/{job}/mission.json");
         fs::remove_file(f.dir.path().join(path)).unwrap();
@@ -1175,12 +1181,21 @@ fn a_damaged_job_does_not_hide_the_peer_behind_it() {
 
 #[test]
 fn jobs_for_a_used_up_plan_do_not_hide_the_peer_behind_them() {
+    check_peer_after_used_up_plan(8);
+}
+
+#[test]
+fn many_jobs_for_a_used_up_plan_do_not_hide_a_later_peer() {
+    check_peer_after_used_up_plan(70);
+}
+
+fn check_peer_after_used_up_plan(spent_jobs: usize) {
     let f = wave();
     let args = ["--jobs", "2", "--all-in", "--live"];
     f.add("use", &["c"]);
     assert_eq!(f.work(&args)["counts"], json!({"verified":1}));
     f.add("flex", &["a", "b"]);
-    for i in 0..8 {
+    for i in 0..spent_jobs {
         f.add(&format!("spent{i}"), &["c"]);
     }
     f.add("narrow", &["a"]);

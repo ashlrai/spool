@@ -3,30 +3,49 @@
 //! nobody can tell why a free place got no job.
 use super::DAY;
 use crate::{
+    health,
+    queue::{Queue, Status},
+    report::countdown,
     spec::{Map, Pool, read},
-    store::{Ledger, now, save},
+    store::{Ledger, now, run_dir, save},
 };
 use anyhow::Result;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 
 const FILE: &str = "queue/places.json";
 const LOOK: Duration = Duration::from_secs(2);
+/// A job that starts can have its call at once, and the time until the next look counts as
+/// what the last one saw. So the first look after a start comes this soon, and each later
+/// one after twice the time.
+const START: Duration = Duration::from_millis(100);
 const SAVE: Duration = Duration::from_secs(60);
+const HOUR_MS: u64 = 3_600_000;
 /// Hours kept, a week and today.
 const HOURS: u64 = 8 * 24;
 
 pub(crate) const WORKS: &str = "works";
+const NO_JOB: &str = "no_job";
+/// Idle time that could have been used.
+const OPEN_ISSUE: &str = "open_issue";
+const RAN: &str = "ran";
+/// Why a shift gives out no more jobs.
+pub(crate) const NEW_VERSION: &str = "new_version";
+pub(crate) const SHIFT_ENDS: &str = "shift_ends";
 /// What a place does, by the word in the file.
-const DOES: [(&str, &str); 14] = [
+const DOES: [(&str, &str); 17] = [
     (WORKS, "at work"),
     ("starts", "held for a job that runs its first check"),
     ("lost", "held by a call that nobody heard from again"),
-    ("no_job", "no job was waiting"),
+    (NO_JOB, "no job was waiting"),
+    (
+        OPEN_ISSUE,
+        "no job was waiting, but open issues with the loop's label were there",
+    ),
     ("no_fitting_job", "no waiting job may go there"),
     ("limit", "its allowance is used up"),
     ("off", "turned off"),
@@ -41,6 +60,11 @@ const DOES: [(&str, &str); 14] = [
         "as many jobs ran as the queue may run at once",
     ),
     ("waits_for_quicker", "the job waited for a quicker agent"),
+    (
+        NEW_VERSION,
+        "the shift let its calls end for a new version of Spool",
+    ),
+    (SHIFT_ENDS, "the shift was over and only finished its jobs"),
     ("paused", "the queue was paused"),
     ("other", "for no reason that Spool knows"),
 ];
@@ -80,7 +104,8 @@ const BEYOND: [(&str, &str, &str); 7] = [
     ("paused", "the queue was paused", "Let it go on"),
 ];
 
-/// Milliseconds by hour, account and what its places did.
+/// Milliseconds by hour, account and what its places did. The account without a name says
+/// how long a shift looked.
 type Hours = BTreeMap<u64, Map<Map<u64>>>;
 
 /// A job that waits: which accounts may do it, if that is known, and whether it
@@ -96,6 +121,8 @@ pub(crate) struct Places {
     /// Since the last look: account, what, and how many places.
     now: Vec<(String, &'static str, u64)>,
     looked: Instant,
+    /// The time until the next look.
+    next: Duration,
     saved: Instant,
 }
 
@@ -108,30 +135,53 @@ impl Places {
             path,
             now: vec![],
             looked: Instant::now(),
+            next: LOOK,
             saved: Instant::now(),
         }
     }
 
     pub(crate) fn due(&self) -> bool {
-        self.now.is_empty() || self.looked.elapsed() >= LOOK
+        self.now.is_empty() || self.looked.elapsed() >= self.next
     }
 
-    /// Count the time since the last look, and go on with what they do now.
-    pub(crate) fn turn(&mut self, now_do: Vec<(String, &'static str, u64)>) {
-        let hour = now() / 3600;
-        let ms = self.looked.elapsed().as_millis() as u64;
-        self.looked = Instant::now();
-        for (group, what, places) in std::mem::replace(&mut self.now, now_do) {
-            let row = self
-                .hours
-                .entry(hour)
-                .or_default()
-                .entry(group)
-                .or_default();
-            *row.entry(what.into()).or_default() += ms * places;
-        }
+    /// Count the time since the last look, and go on with what they do now. One of them may
+    /// just have `begun`.
+    pub(crate) fn turn(&mut self, now_do: Vec<(String, &'static str, u64)>, begun: bool) {
+        self.next = match now_do.iter().any(|(_, what, _)| *what == "starts") {
+            true if begun => START,
+            true => (2 * self.next).min(LOOK),
+            false => LOOK,
+        };
+        let now_ms = UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as u64;
+        let looked = Instant::now();
+        let elapsed_ms = looked.duration_since(self.looked).as_millis() as u64;
+        self.looked = looked;
+        self.turn_at(now_ms, elapsed_ms);
+        self.now = now_do;
         if self.saved.elapsed() >= SAVE {
             self.keep();
+        }
+    }
+
+    fn turn_at(&mut self, now_ms: u64, elapsed_ms: u64) {
+        // Skip expired hours before walking the interval, even after a long sleep.
+        let first = (now_ms / HOUR_MS).saturating_sub(HOURS - 1);
+        let mut start = now_ms.saturating_sub(elapsed_ms).max(first * HOUR_MS);
+        while start < now_ms {
+            let hour = start / HOUR_MS;
+            let ms = (now_ms - start).min(HOUR_MS - start % HOUR_MS);
+            let ran = (String::new(), RAN, 1);
+            let ran = (!self.now.is_empty()).then_some(&ran);
+            for (group, what, places) in self.now.iter().chain(ran) {
+                let row = self
+                    .hours
+                    .entry(hour)
+                    .or_default()
+                    .entry(group.clone())
+                    .or_default();
+                *row.entry((*what).into()).or_default() += ms * places;
+            }
+            start += ms;
         }
     }
 
@@ -146,7 +196,7 @@ impl Places {
 
 impl Drop for Places {
     fn drop(&mut self) {
-        self.turn(vec![]);
+        self.turn(vec![], false);
         self.keep();
     }
 }
@@ -188,6 +238,12 @@ fn held(pool: &Pool, ledger: &Ledger, group: &str, at: u64) -> Option<&'static s
     why
 }
 
+/// The accounts that get no job because nobody could read what is left of them.
+pub(crate) fn unread<'a>(pool: &'a Pool, ledger: &Ledger, at: u64) -> Vec<&'a String> {
+    let unread = |id: &&String| held(pool, ledger, id, at) == Some("unreadable");
+    pool.groups.keys().filter(unread).collect()
+}
+
 /// What a shift sees when it looks.
 pub(crate) struct Look<'a> {
     pub(crate) pool: &'a Pool,
@@ -199,7 +255,11 @@ pub(crate) struct Look<'a> {
     /// The runs that somebody still works on.
     pub(crate) running: BTreeSet<&'a String>,
     pub(crate) waiting: Vec<Waiting>,
+    /// How many open issues have the label of a loop and nobody works on them.
+    pub(crate) issues: usize,
     pub(crate) paused: bool,
+    /// Why nothing new begins until the shift is over, if it is about to be.
+    pub(crate) over: Option<&'static str>,
     /// No other job may start before one ends.
     pub(crate) full: bool,
 }
@@ -210,6 +270,7 @@ pub(crate) fn now_do(look: Look) -> Vec<(String, &'static str, u64)> {
         pool,
         ledger,
         mut waiting,
+        mut issues,
         ..
     } = look;
     let at = now();
@@ -240,22 +301,28 @@ pub(crate) fn now_do(look: Look) -> Vec<(String, &'static str, u64)> {
         (held.is_some() || look.silent.contains(id), held, id, places)
     });
     for (held, id, places) in free {
-        let none = if waiting.is_empty() {
-            "no_job"
-        } else {
-            "no_fitting_job"
-        };
+        let empty = waiting.is_empty();
+        let could = held.is_none() && !look.silent.contains(id) && !look.full;
         for taken in 0..places {
             let fits = |w: &Waiting| w.groups.as_ref().is_none_or(|g| g.contains(id));
             let job = waiting.iter().position(fits).map(|n| waiting.remove(n));
             let why = match (job, held) {
                 _ if look.paused => "paused",
                 // The rest of its places would have had nothing to do anyway.
-                (None, _) if taken > 0 => "no_job",
-                (None, _) => none,
+                (None, _) if empty || taken > 0 => {
+                    // Like a job, an issue is missing at one place only.
+                    if could && issues > 0 {
+                        issues -= 1;
+                        OPEN_ISSUE
+                    } else {
+                        NO_JOB
+                    }
+                }
+                (None, _) => "no_fitting_job",
                 (_, Some(held)) => held,
                 _ if look.silent.contains(id) => "unreachable",
                 _ if look.full => "too_many_jobs",
+                _ if let Some(why) = look.over => why,
                 (Some(job), _) if job.on_purpose => "waits_for_quicker",
                 _ => "other",
             };
@@ -267,6 +334,98 @@ pub(crate) fn now_do(look: Look) -> Vec<(String, &'static str, u64)> {
         .collect()
 }
 
+/// What each idle worker does now, by the same keys as `now_do`. A worker at
+/// work is left out. The phrases stay in `DOES`.
+pub(crate) fn told(
+    pool: &Pool,
+    state: &Path,
+    ledger: &Ledger,
+    permissions: &crate::Permissions,
+) -> Result<Map<String>> {
+    let queue = Queue::new(state);
+    let entries = queue.active_entries().unwrap_or_default();
+    let waiting = entries.iter().filter(|e| {
+        matches!(e.status, Status::Queued | Status::Blocked | Status::Paused)
+            && !ledger.pending.contains_key(&e.run)
+    });
+    let waiting = waiting.map(|e| {
+        let team = e.binding.as_ref().and(e.action.as_ref());
+        let own =
+            team.and_then(|id| Some(&pool.resources.get(&pool.actions.get(id)?.writer)?.group));
+        Waiting {
+            groups: own.map(|group| vec![group.clone()]),
+            on_purpose: false,
+        }
+    });
+    let used: Vec<_> = pool
+        .resources
+        .iter()
+        .filter(|(id, r)| !r.disabled && health::authorize(pool, permissions, id).is_ok())
+        .map(|(id, _)| id)
+        .collect();
+    let group = |id: &String| &pool.resources[id].group;
+    let accounts: BTreeSet<_> = used.iter().map(|id| group(id)).collect();
+    let running: BTreeSet<_> = ledger
+        .pending
+        .keys()
+        .filter(|run| {
+            entries.iter().any(|e| e.run == **run)
+                || run_dir(state, run).is_ok_and(|dir| crate::activity::alive(&dir))
+        })
+        .collect();
+    let at = now();
+    let busy = entries.iter().any(|e| {
+        matches!(e.status, Status::Running | Status::Uncertain)
+            || ledger.pending.contains_key(&e.run)
+    });
+    let full = busy && ledger.pending.len() >= crate::extra::all(ledger, pool, at);
+    let seen = now_do(Look {
+        pool,
+        ledger,
+        silent: BTreeSet::new(),
+        accounts,
+        running,
+        waiting: waiting.collect(),
+        issues: crate::queue::improve::still::waiting_issues(state),
+        paused: queue.paused().unwrap_or(false),
+        over: if queue.hold().ok().flatten().is_some() {
+            Some(NEW_VERSION)
+        } else if queue.stopping().unwrap_or(false) {
+            Some(SHIFT_ENDS)
+        } else {
+            None
+        },
+        full,
+    });
+    let mut why = Map::new();
+    for (id, worker) in &pool.resources {
+        if worker.disabled || ledger.off.contains(id) {
+            why.insert(id.clone(), "off".into());
+            continue;
+        }
+        let works = entries.iter().any(|e| {
+            e.writer.as_deref() == Some(id.as_str())
+                && (matches!(e.status, Status::Running | Status::Uncertain)
+                    || ledger.pending.contains_key(&e.run))
+        });
+        if works {
+            continue;
+        }
+        let idle = |what: &&str| !matches!(*what, WORKS | "starts" | "lost");
+        let rows = seen
+            .iter()
+            .filter(|(group, what, _)| group == &worker.group && idle(what));
+        let pick = rows
+            .clone()
+            .find(|(_, what, _)| *what == OPEN_ISSUE)
+            .or_else(|| rows.max_by_key(|(_, _, n)| *n));
+        if let Some((_, what, _)) = pick {
+            why.insert(id.clone(), (*what).into());
+        }
+    }
+    Ok(why)
+}
+
 /// Why jobs waited for an agent in the last day, where no code of a project can change
 /// that, and what a person can do about it.
 pub(crate) fn beyond(report: &Value) -> Option<(&'static str, &'static str)> {
@@ -276,7 +435,11 @@ pub(crate) fn beyond(report: &Value) -> Option<(&'static str, &'static str)> {
     // Below a tenth of the time it is not what matters.
     let busy = |row: &&Value| row["does"] == WORKS && 10 * ms(row) >= 9 * whole;
     // A place was free, and a job waited beside it.
-    let beside = |row: &&Value| row["does"] != WORKS && row["does"] != "no_job";
+    let beside = |row: &&Value| {
+        ![WORKS, NO_JOB, OPEN_ISSUE]
+            .iter()
+            .any(|does| row["does"] == *does)
+    };
     let idle: u64 = rows.iter().filter(beside).map(|row| ms(&row)).sum();
     let most = || rows.iter().filter(beside).max_by_key(ms);
     let most = most().filter(|row| 2 * ms(row) > idle && 10 * ms(row) >= whole);
@@ -295,7 +458,11 @@ pub(crate) fn report(state: &Path) -> Result<Value> {
     let hours = hours.split_off(&((now() - DAY) / 3600 + 1));
     let mut sum = Map::<u64>::new();
     let mut accounts = Map::<Map<u64>>::new();
-    for (group, row) in hours.into_values().flatten() {
+    // An older version did not note how long it looked.
+    let looked = |hour: &Map<Map<u64>>| hour.get("")?.get(RAN).copied();
+    let ran = hours.values().map(looked).sum::<Option<u64>>();
+    let rows = hours.into_values().flatten();
+    for (group, row) in rows.filter(|(group, _)| !group.is_empty()) {
         for (what, ms) in row {
             *sum.entry(what.clone()).or_default() += ms;
             *accounts
@@ -321,7 +488,9 @@ pub(crate) fn report(state: &Path) -> Result<Value> {
     }
     let all = rows(&sum);
     let work = sum.get(WORKS).copied().unwrap_or(0) * 100 / whole;
-    let mut says = format!("The places of the agents were at work for {work}% of the last day.");
+    let long = ran.map_or("time".into(), |ms| countdown((ms / 1000).max(1)));
+    let of = format!("the {long} that the queue ran in the last day");
+    let mut says = format!("The places of the agents were at work for {work}% of {of}.");
     if let Some(most) = all.iter().find(|row| row["does"] != WORKS) {
         let share = most["share_bps"].as_u64().unwrap_or(0) / 100;
         let what = most["what"].as_str().unwrap_or_default();
@@ -330,7 +499,9 @@ pub(crate) fn report(state: &Path) -> Result<Value> {
     let accounts = accounts
         .iter()
         .map(|(id, did)| json!({"account":id, "ms":did.values().sum::<u64>(), "places":rows(did)}));
-    Ok(json!({"says":says, "ms":whole, "places":all, "accounts":accounts.collect::<Vec<_>>()}))
+    Ok(
+        json!({"says":says, "of":of, "ran_ms":ran, "ms":whole, "places":all, "accounts":accounts.collect::<Vec<_>>()}),
+    )
 }
 
 #[cfg(test)]
@@ -382,7 +553,9 @@ mod tests {
                 silent: BTreeSet::new(),
                 running: BTreeSet::from([&here]),
                 waiting,
+                issues: 0,
                 paused: false,
+                over: None,
                 full,
             });
             let all = all.iter().map(|(id, what, n)| format!("{id} {n} {what}"));
@@ -440,7 +613,9 @@ mod tests {
                 silent,
                 running: BTreeSet::from([&here]),
                 waiting,
+                issues: 0,
                 paused: false,
+                over: None,
                 full: false,
             });
             all.iter()
@@ -484,25 +659,179 @@ mod tests {
     }
 
     #[test]
+    fn a_place_says_when_nothing_begins_because_the_shift_is_about_to_end() {
+        let pool = pool();
+        let mut ledger = Ledger::default();
+        // What keeps an account from work in any case says more.
+        ledger.off.insert("c".into());
+        for over in [NEW_VERSION, SHIFT_ENDS] {
+            let all = now_do(Look {
+                pool: &pool,
+                ledger: &ledger,
+                accounts: pool.groups.keys().collect(),
+                silent: BTreeSet::new(),
+                running: BTreeSet::new(),
+                waiting: vec![
+                    waits(&["a"], false),
+                    waits(&["b"], true),
+                    waits(&["c"], false),
+                ],
+                issues: 0,
+                paused: false,
+                over: Some(over),
+                full: false,
+            });
+            let all: Map<u64> = all
+                .into_iter()
+                .map(|(id, what, n)| (format!("{id} {what}"), n))
+                .collect();
+            let row = |id: &str, what: &str, n| (format!("{id} {what}"), n);
+            assert_eq!(
+                all,
+                Map::from([
+                    row("a", over, 1),
+                    row("a", NO_JOB, 2),
+                    row("b", over, 1),
+                    row("b", NO_JOB, 1),
+                    row("c", "off", 1),
+                ])
+            );
+        }
+    }
+
+    #[test]
+    fn an_idle_place_says_when_an_open_issue_could_have_been_work() {
+        let pool = pool();
+        let mut ledger = Ledger::default();
+        let c = pool.groups.get_key_value("c").unwrap().0;
+        let see = |ledger: &Ledger, waiting: Vec<Waiting>, issues: usize, full: bool| {
+            now_do(Look {
+                pool: &pool,
+                ledger,
+                accounts: pool.groups.keys().collect(),
+                silent: BTreeSet::from([c]),
+                running: BTreeSet::new(),
+                waiting,
+                issues,
+                paused: false,
+                over: None,
+                full,
+            })
+        };
+        let row = |id: &str, what, n| (id.to_owned(), what, n);
+        // Six places are free, and the one of `c` does not answer.
+        let none = [
+            row("a", NO_JOB, 3),
+            row("b", NO_JOB, 2),
+            row("c", NO_JOB, 1),
+        ];
+        assert_eq!(see(&ledger, vec![], 0, false), none);
+        assert_eq!(
+            see(&ledger, vec![], 3, false),
+            [
+                row("a", OPEN_ISSUE, 3),
+                row("b", NO_JOB, 2),
+                row("c", NO_JOB, 1)
+            ]
+        );
+        assert_eq!(
+            see(&ledger, vec![], 9, false),
+            [
+                row("a", OPEN_ISSUE, 3),
+                row("b", OPEN_ISSUE, 2),
+                row("c", NO_JOB, 1)
+            ]
+        );
+        // As many jobs run as may run.
+        assert_eq!(see(&ledger, vec![], 3, true), none);
+        // A job that waits comes first, and a used up account could do neither.
+        ledger.spent.insert("a".into(), 10);
+        assert_eq!(
+            see(&ledger, vec![waits(&["b"], true)], 3, false),
+            [
+                row("a", NO_JOB, 3),
+                row("b", OPEN_ISSUE, 1),
+                row("b", "waits_for_quicker", 1),
+                row("c", NO_JOB, 1)
+            ]
+        );
+    }
+
+    #[test]
     fn a_shift_keeps_the_time_of_every_place_by_the_hour() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("queue")).unwrap();
         assert_eq!(report(dir.path()).unwrap(), Value::Null);
         let mut places = Places::new(dir.path());
-        places.turn(vec![("a".into(), WORKS, 1), ("a".into(), "no_job", 3)]);
+        places.turn(
+            vec![("a".into(), WORKS, 1), ("a".into(), "no_job", 3)],
+            false,
+        );
         places.looked -= Duration::from_secs(10);
         drop(places);
         // The next shift goes on with the same file.
         let mut places = Places::new(dir.path());
-        places.turn(vec![("b".into(), WORKS, 4)]);
+        places.turn(vec![("b".into(), WORKS, 4)], false);
         places.looked -= Duration::from_secs(10);
         drop(places);
         let said = report(dir.path()).unwrap();
         assert_eq!(said["ms"].as_u64().unwrap() / 1000, 80);
         assert_eq!(
             said["says"],
-            "The places of the agents were at work for 62% of the last day. Most of the rest, 37%: no job was waiting."
+            "The places of the agents were at work for 62% of the 20s that the queue ran in the last day. Most of the rest, 37%: no job was waiting."
         );
         assert_eq!(said["accounts"][0]["places"][1]["does"], "no_job");
+        assert_eq!(said["accounts"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_job_that_starts_is_looked_at_again_before_two_seconds_have_passed() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("queue")).unwrap();
+        let mut places = Places::new(dir.path());
+        let does = |what| vec![("a".to_owned(), what, 1)];
+        places.turn(does("starts"), true);
+        // How long each look counts for what it saw, while the first check goes on.
+        let mut waits = vec![];
+        for _ in 0..7 {
+            waits.push(places.next.as_millis());
+            assert!(!places.due());
+            places.looked -= places.next;
+            assert!(places.due());
+            places.turn(does("starts"), false);
+        }
+        assert_eq!(waits, [100, 200, 400, 800, 1600, 2000, 2000]);
+        // Once it has its call, there is time again.
+        places.turn(does(WORKS), false);
+        assert_eq!(places.next, LOOK);
+        // Another start does not wait for the end of that.
+        places.turn(does("starts"), true);
+        assert_eq!(places.next, START);
+    }
+
+    #[test]
+    fn place_time_is_divided_between_the_hours_it_covers() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("queue")).unwrap();
+        let mut places = Places::new(dir.path());
+        places.turn(vec![("a".into(), WORKS, 2)], false);
+        let hour = now() / 3600;
+        places.turn_at(hour * HOUR_MS + 30_000, 90_000);
+        assert_eq!(places.hours[&hour]["a"][WORKS], 60_000);
+        assert_eq!(places.hours[&(hour - 1)]["a"][WORKS], 120_000);
+
+        // A long interval ending on the hour adds nothing to the current hour.
+        places.turn_at(hour * HOUR_MS, (HOURS + 1) * HOUR_MS);
+        assert!(places.hours.keys().copied().eq(hour + 1 - HOURS..=hour));
+        assert_eq!(places.hours[&(hour + 1 - HOURS)]["a"][WORKS], 2 * HOUR_MS);
+        assert_eq!(places.hours[&hour]["a"][WORKS], 60_000);
+
+        // Save only the measured intervals, excluding time spent running the test.
+        places.now.clear();
+        drop(places);
+        let full_hours = 23 - (now() / 3600 - hour);
+        let said = report(dir.path()).unwrap();
+        assert_eq!(said["ms"], 2 * (full_hours * HOUR_MS + 90_000));
+        assert_eq!(said["ran_ms"], full_hours * HOUR_MS + 90_000);
     }
 }

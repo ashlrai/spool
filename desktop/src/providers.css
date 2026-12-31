@@ -74,6 +74,9 @@
 .pvMeta p { margin-top: 1px; }
 .pvCloud { grid-column: 2/-1; gap: 5px; font-size: 12px; }
 .pvCloud code { background: var(--bg); border-radius: 5px; padding: 3px 7px; }
+.pvSessions { display: grid; grid-template-columns: repeat(auto-fill,minmax(min(100%,300px),1fr)); gap: 0 32px; margin: 8px 0 0; padding: 0; list-style: none; }
+.pvSessions li { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; border-bottom: 1px solid var(--rule); }
+.pvSessions b { color: var(--ink); font-weight: 550; }
 .pvMissing { display: flex; align-items: flex-start; gap: 12px; padding: 16px; background: var(--float); border: 1px solid var(--rule); border-radius: 10px; }
 .pvMissing p { margin-top: 3px; }
 @container providers (max-width: 694px) {

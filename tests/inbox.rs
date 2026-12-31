@@ -21,7 +21,7 @@ from pathlib import Path
 root, name = Path(__file__).parent, sys.argv[1]
 request = json.load(sys.stdin)
 with (root/'calls').open('a', encoding='utf-8') as log:
-    log.write(json.dumps(dict(name=name, goal=request['goal'], worker=os.environ.get('SPOOL_WORKER'), files=list((request.get('files') or {}).keys()))) + '\n')
+    log.write(json.dumps(dict(name=name, goal=request['goal'], worker=os.environ.get('SPOOL_WORKER'), files=list((request.get('files') or {}).keys()), asked=(request.get('files') or {}).get('questions.json'))) + '\n')
 end = time.monotonic() + 15
 while (root/'hold').exists() and time.monotonic() < end:
     time.sleep(0.02)
@@ -46,6 +46,12 @@ if 'answer.json' in files and 'questions.json' in files:
         body['do'] = steps
     if passed:
         body['pass'] = passed
+    if (root/'wrong-pass').exists():
+        wrong = dict(to='nobody', ask='What?', why='No.', choices=[])
+        body['pass'] = [wrong, dict(wrong, why=None)] + (body.get('pass') or [])
+    if (root/'pass-by-job').exists():
+        for one in body['pass']:
+            one['to'] = next(q['job'] for q in asked['questions'])
     if (root/'steps-asks').exists():
         body['do'] = (body.get('do') or []) + json.loads((root/'steps-asks').read_text())
     print(json.dumps(dict(brief='Heard.', edits={'answer.json': json.dumps(body)})))
@@ -57,13 +63,23 @@ if 'fleet.json' in files:
         body['do'] = json.loads((root/'steps').read_text())
     print(json.dumps(dict(brief='Said.', edits={'answer.json': json.dumps(body)})))
     raise SystemExit(0)
-says = root/'says'
+# Two calls at once each take a line of their own.
+says, mine = root/'says', root/'says.lock'
+while True:
+    try:
+        mine.mkdir()
+        break
+    except OSError:
+        time.sleep(0.01)
 lines = says.read_text(encoding='utf-8').splitlines() if says.exists() else []
 if lines:
     says.write_text('\n'.join(lines[1:]), encoding='utf-8')
+mine.rmdir()
 if lines and lines[0] == 'lost':
     print('{"version":1,"status":"uncertain","stage":"transport"}')
     sys.exit(70)
+if lines and lines[0] == 'broke':
+    sys.exit(1)
 print(lines[0] if lines else json.dumps(dict(brief='edit', edits={'code':'fixed'})))
 "#;
 
@@ -276,6 +292,10 @@ fn why(out: &Output) -> String {
     error["error"].as_str().unwrap().into()
 }
 
+fn said<'a>(entry: &'a Value, key: &str) -> &'a str {
+    entry[key].as_str().unwrap()
+}
+
 /// What can be answered, by the names of the answers.
 fn answers(entry: &Value) -> Vec<&str> {
     let all = entry["answers"].as_array().unwrap().iter();
@@ -338,6 +358,147 @@ fn a_job_asks_waits_and_goes_on_with_the_answer() {
     assert!(goal.contains(told), "{goal}");
 }
 
+/// What the agents of this job heard as answers.
+fn heard(f: &Factory, job: &str) -> Vec<String> {
+    let notes = f.json(&["queue", "notes", job])["notes"].take();
+    let text = |note: &Value| note["text"].as_str().unwrap().to_owned();
+    let notes = notes.as_array().unwrap().iter().map(text);
+    notes
+        .filter_map(|text| Some(text.split_once("The operator answers: ")?.1.into()))
+        .collect()
+}
+
+#[test]
+fn a_question_answered_in_two_places_at_once_has_one_answer() {
+    let f = Factory::new(&["a"]);
+    for (job, second) in [("other", "2"), ("same", "1")] {
+        f.add(job, json!({}));
+        f.says(&[json!({"brief":QUESTION,"edits":{}})]);
+        f.work();
+        let id = said(&f.entry("question"), "id").to_owned();
+        // Both have read the question before either can tell the job.
+        let queue = fs::File::options()
+            .append(true)
+            .open(f.root().join(".spool/queue/edit.lock"))
+            .unwrap();
+        queue.lock().unwrap();
+        let mut both = vec![];
+        for answer in ["1", second] {
+            let mut press = f.command(&["inbox", "answer", &id, answer]);
+            press.stdout(Stdio::piped()).stderr(Stdio::piped());
+            both.push(press.spawn().unwrap());
+        }
+        thread::sleep(Duration::from_secs(1));
+        assert!(both.iter_mut().all(|one| one.try_wait().unwrap().is_none()));
+        drop(queue);
+        let outs = both.into_iter().map(|one| one.wait_with_output().unwrap());
+        let (went, not): (Vec<_>, Vec<_>) = outs.partition(|out| out.status.success());
+        let notes = heard(&f, job);
+        assert_eq!(notes.len(), 1, "{went:?} {not:?}");
+        if job == "same" {
+            // One button pressed twice is one answer.
+            assert_eq!((went.len(), &*notes[0]), (2, "quiet"));
+            continue;
+        }
+        assert_eq!((went.len(), not.len()), (1, 1), "{notes:?}");
+        assert_eq!(why(&not[0]), "this is settled already");
+        let sent: Value = serde_json::from_slice(&went[0].stdout).unwrap();
+        assert_eq!(sent["sent"], *notes[0]);
+        f.json(&["queue", "cancel", job]);
+    }
+}
+
+#[test]
+fn the_same_answer_later_is_no_error_and_another_one_is() {
+    let f = Factory::new(&["a"]);
+    let ask = "Which name should it get?";
+    let choices = ["--choice", "quiet", "--choice", "silent"];
+    f.json(&[&["ask", ask][..], &choices].concat());
+    f.add("name", json!({}));
+    f.says(&[json!({"brief":QUESTION,"edits":{}})]);
+    f.work();
+    let all = f.inbox();
+    let all: Vec<_> = all.iter().filter(|e| e["kind"] == "question").collect();
+    assert_eq!(all.len(), 2, "{all:?}");
+    for entry in all {
+        let id = said(entry, "id");
+        let first = f.answer(entry, "2");
+        for same in ["2", "silent", "choice-2"] {
+            assert_eq!(f.answer(entry, same), first);
+        }
+        assert_eq!(f.say(&["inbox", "answer", id], "silent")["sent"], "silent");
+        for other in ["1", "yourself"] {
+            let why = f.refused(&["inbox", "answer", id, other]);
+            assert_eq!(why, "this is settled already");
+        }
+    }
+    assert_eq!(heard(&f, "name"), ["silent"]);
+}
+
+/// As if the last question had been asked this long ago.
+fn asked_before(f: &Factory, seconds: u64) {
+    f.change(".spool/inbox.json", |book| {
+        for question in book["questions"].as_object_mut().unwrap().values_mut() {
+            question["at"] = json!(now() - seconds);
+        }
+    });
+}
+
+#[test]
+fn an_answer_that_its_job_has_is_not_asked_for_again_after_a_crash() {
+    let f = Factory::new(&["a"]);
+    f.add("name", json!({}));
+    f.says(&[json!({"brief":QUESTION,"edits":{}})]);
+    f.work();
+    asked_before(&f, 60);
+    let id = said(&f.entry("question"), "id").to_owned();
+    let before = f.read(".spool/inbox.json");
+    f.json(&["inbox", "answer", &id, "1"]);
+    // It was killed as soon as the answer was with the job.
+    f.write(".spool/inbox.json", &before);
+    f.became("name", "held", "asked");
+    let why = f.refused(&["inbox", "answer", &id, "2"]);
+    assert_eq!(why, "this is settled already");
+    f.json(&["inbox", "answer", &id, "1"]);
+    assert_eq!(heard(&f, "name"), ["quiet"]);
+    // Nobody has to say it again, and the job goes on with it.
+    f.write(".spool/inbox.json", &before);
+    f.became("name", "held", "asked");
+    f.work();
+    assert_eq!(f.job("name")["status"], "verified");
+    // It was killed a little later, and the job has ended since.
+    f.write(".spool/inbox.json", &before);
+    assert_eq!(f.waiting(), [""; 0]);
+}
+
+#[test]
+fn the_same_question_can_get_another_answer_when_it_is_asked_again() {
+    let f = Factory::new(&["a"]);
+    f.add("name", json!({"budget":4}));
+    let ask = json!({"brief":QUESTION,"edits":{}});
+    f.says(&[ask.clone(), ask]);
+    f.work();
+    f.answer(&f.entry("question"), "1");
+    f.work();
+    f.answer(&f.entry("question"), "2");
+    assert_eq!(heard(&f, "name"), ["quiet", "silent"]);
+}
+
+#[test]
+fn undo_asks_again_also_after_the_job_has_ended() {
+    let f = Factory::new(&["a"]);
+    f.add("name", json!({}));
+    f.says(&[json!({"brief":QUESTION,"edits":{}})]);
+    f.work();
+    asked_before(&f, 60);
+    f.json(&["queue", "work", "--all-in"]);
+    f.work();
+    assert_eq!(f.job("name")["status"], "verified");
+    let id = asks_id(&f);
+    f.json(&["lead", "--id", &id, "--undo", "1"]);
+    assert_eq!(f.waiting(), ["question"]);
+}
+
 #[test]
 fn a_question_beside_a_change_stops_nothing() {
     let f = Factory::new(&["a"]);
@@ -360,7 +521,7 @@ fn a_question_beside_a_change_stops_nothing() {
         (&again["status"], &again["revises"]),
         (&json!("queued"), &json!("name"))
     );
-    f.says(&[json!({"brief":"edit","edits":{"code":"fixed\n"}})]);
+    f.says(&[json!({"brief":"edit","edits":{"code":"fixed"}})]);
     f.work();
     let calls = f.calls();
     let goal = calls[1]["goal"].as_str().unwrap();
@@ -368,6 +529,30 @@ fn a_question_beside_a_change_stops_nothing() {
         goal.contains("The operator answers: Neither. Take calm."),
         "{goal}"
     );
+    // The change was that way already, so the same one again is right.
+    assert!(goal.contains("make the same change"), "{goal}");
+    assert_eq!(f.job("name-r2")["status"], "verified");
+    assert_eq!(f.calls().len(), 2);
+}
+
+#[test]
+fn whoever_agrees_with_what_an_agent_did_starts_nobody() {
+    let f = Factory::new(&["a"]);
+    f.add("name", json!({}));
+    f.says(&[json!({"brief":QUESTION,"edits":{"code":"fixed"}})]);
+    f.work();
+    // It said that it would take quiet, and so it did.
+    let entry = f.entry("question");
+    let then = |n: usize| entry["answers"][n]["then"].as_str().unwrap();
+    assert_eq!(
+        then(0),
+        "It did it this way already, so nobody starts again."
+    );
+    assert_eq!(then(1), "An agent does the job again with this.");
+    let told = f.answer(&entry, "quiet");
+    assert_eq!(told["says"], "You agree with what the job brought.");
+    assert_eq!(f.kinds(), [""; 0]);
+    assert!(!f.root().join(".spool/queue/jobs/name-r2").exists());
 }
 
 #[test]
@@ -405,6 +590,33 @@ fn another_way_to_settle_a_question_takes_it_away() {
     f.json(&["queue", "cancel", "three"]);
     assert_eq!(f.kinds(), ["start"]);
     assert_eq!(f.job("one")["status"], "queued");
+}
+
+#[test]
+fn a_check_that_cannot_start_is_named_with_the_question() {
+    let f = Factory::new(&["a"]);
+    f.add("name", json!({"verify":["no-such-program"]}));
+    f.work();
+    assert_eq!(f.job("name")["status"], "held");
+    let entry = f.entry("held");
+    assert_eq!(entry["ask"], "The check of “Name” cannot run. Try again?");
+    let why = entry["why"].as_str().unwrap();
+    for part in ["nobody has begun. What broke: ", "no-such-program"] {
+        assert!(why.contains(part), "{why}");
+    }
+    // On a split job others worked, so another thing broke.
+    let split = f.root().join(".spool/queue/jobs/name/split.json");
+    fs::write(&split, "{}").unwrap();
+    let ask = f.entry("held")["ask"].clone();
+    assert_eq!(ask, "The check of “Name” broke. Try again?");
+    fs::remove_file(split).unwrap();
+    // Of two, each broke in its own way.
+    f.add("other", json!({"verify":["no-other-program"]}));
+    f.work();
+    let all = f.inbox()[0]["all"].to_string();
+    assert!(all.contains("The check of 2 jobs cannot run"), "{all}");
+    assert!(!all.contains("What broke"), "{all}");
+    assert_eq!(f.calls().len(), 0);
 }
 
 #[test]
@@ -548,12 +760,15 @@ fn a_stopped_queue_distinguishes_blocked_from_ready_work_without_changing_its_ac
 
     f.became("one", "blocked", "no_eligible_route");
     let blocked = f.entry("start");
-    assert_eq!(blocked["ask"], "Start the queue to recheck blocked jobs?");
+    assert_eq!(
+        blocked["ask"],
+        "Start the agents to look at blocked jobs again?"
+    );
     assert!(
         blocked["why"]
             .as_str()
             .unwrap()
-            .contains("does not establish an eligible route")
+            .contains("nobody could take these jobs")
     );
     for key in ["id", "kind", "waiting", "since", "answers"] {
         assert_eq!(blocked[key], queued[key], "{key}");
@@ -570,6 +785,37 @@ fn a_stopped_queue_distinguishes_blocked_from_ready_work_without_changing_its_ac
     f.became("two", "held", "execution_error");
     assert_eq!(f.kinds(), ["held", "held"]);
     assert!(f.calls().is_empty(), "no agent was executed");
+}
+
+#[test]
+fn a_job_whose_sandbox_does_not_start_says_so() {
+    let f = Factory::new(&["a"]);
+    f.add("one", json!({}));
+    let pool = fs::read(f.root().join("pool.json")).unwrap();
+    let mut pool: Value = serde_json::from_slice(&pool).unwrap();
+    pool["check_inside"] = json!(["false"]);
+    f.write("pool.json", &pool);
+    f.became("one", "held", "execution_error");
+    // What the queue says of it is what everybody else hears of this sandbox.
+    let why = f.json(&["doctor"])["checks"]["blocked"].take();
+    assert!(why.is_string(), "{why}");
+    f.change(".spool/queue/jobs/one/receipt.json", |receipt| {
+        receipt["why"] = why.clone();
+    });
+    let entry = f.entry("held");
+    let ask = entry["ask"].as_str().unwrap();
+    assert!(
+        ask.starts_with("The sandbox for checks does not start."),
+        "{ask}"
+    );
+    for key in ["why", "best"] {
+        let says = entry[key].as_str().unwrap();
+        assert!(!says.contains("good"), "nothing was made: {says}");
+    }
+    assert!(entry["why"].as_str().unwrap().contains("spool doctor"));
+    // It goes on as any other job that is held.
+    f.answer(&entry, "I repaired it");
+    assert_eq!(f.job("one")["status"], "queued");
 }
 
 #[test]
@@ -696,7 +942,22 @@ fn a_job_that_broke_off_is_tried_again_or_cancelled() {
     fs::write(&check, "lax").unwrap();
     f.work();
     let entry = f.entry("changed");
-    assert_eq!(labels(&entry), ["I put it back", "Cancel it"]);
+    let answers = ["I put it back", "Cancel it", "See which file it is"];
+    assert_eq!(labels(&entry), answers);
+    let which = ["queue", "describe", "four"];
+    assert_eq!(entry["answers"][2]["run"], json!(which));
+    // The report of a job never has a private path, and its owner can ask for that.
+    let short = f.job("four")["why"].as_str().unwrap().to_owned();
+    assert!(
+        short.contains("describe four") && !short.contains("/check"),
+        "{short}"
+    );
+    let why = why(&f.command(&which).output().unwrap());
+    let check_path = check.canonicalize().unwrap();
+    assert!(
+        why.contains(&format!("{} changed", check_path.display())),
+        "{why}"
+    );
     fs::write(&check, "strict").unwrap();
     f.answer(&entry, "retry");
     f.work();
@@ -716,9 +977,9 @@ fn a_kind_can_be_left_to_spool_and_taken_back() {
     // All of it that waits is done at once.
     assert!(on(&f.json(&["inbox", "always", "held"]), "held"));
     assert_eq!(f.job("one")["status"], "queued");
-    // Then a shift does it.
+    // Then a shift does it, so somebody has to work.
     f.became("one", "held", "execution_error");
-    assert_eq!(f.kinds(), [""; 0]);
+    assert_eq!(f.kinds(), ["start"]);
     f.change(".spool/inbox.json", |book| {
         book["tries"]["held-one"] = json!([1, 1]);
     });
@@ -741,7 +1002,7 @@ fn a_kind_can_be_left_to_spool_and_taken_back() {
     assert!(why.ends_with("Spool tried 3 times by itself."), "{why}");
     f.answer(&entry, "retry");
     f.became("two", "held", "execution_error");
-    assert_eq!(f.kinds(), [""; 0], "Spool has its tries again");
+    assert_eq!(f.kinds(), ["start"], "Spool has its tries again");
     assert!(!on(&f.json(&["inbox", "always", "held", "--off"]), "held"));
     assert_eq!(f.kinds(), ["held"]);
 
@@ -881,13 +1142,48 @@ fn with_all_in_a_factory_asks_nobody_about_its_own_jobs() {
     f.json(&["inbox", "always", "failed"]);
     assert_eq!(f.kinds(), [""; 0]);
 
-    // A shift with less than all-in asks again.
+    // Spool tries again what broke off, but only while somebody works.
     f.add("five", json!({}));
     f.became("five", "held", "execution_error");
+    let start = f.entry("start");
+    assert_eq!(f.kinds(), ["start"], "only that nobody works");
+    assert_eq!(start["waiting"], 1);
+    let why = start["why"].as_str().unwrap();
+    assert!(why.contains("broke off"), "{why}");
+    // The same goes for a question from outside, which has no job here.
+    let ask = "Which name should it get? I would take quiet.";
+    f.json(&["ask", ask, "--from", "builder"]);
+    assert_eq!(f.kinds(), ["start"]);
+    assert_eq!(f.entry("start")["waiting"], 1, "no job waits for it");
+    f.answer(&f.entry("start"), "go");
     assert_eq!(f.kinds(), [""; 0]);
+
+    // That was about these two. A new job asks for somebody again.
     f.add("six", json!({}));
+    assert_eq!(f.kinds(), ["start"]);
+    // A shift with less than all-in asks again.
     f.work();
     assert_eq!(f.entry("held")["job"], "five");
+}
+
+#[test]
+fn a_job_whose_call_broke_off_needs_somebody_who_works() {
+    let f = Factory::new(&["a"]);
+    f.add("one", json!({}));
+    fs::write(f.root().join("says"), "broke").unwrap();
+    f.work();
+    assert_eq!(f.job("one")["reason"], "lost_calls");
+    let start = f.entry("start");
+    assert_eq!(start["ask"], "Start the agents?");
+    assert_eq!(start["waiting"], 1);
+    // The time of this call is up, so a shift may ask again.
+    f.add("two", json!({}));
+    f.became("two", "uncertain", "unconfirmed_dispatch");
+    assert_eq!(f.entry("start")["waiting"], 2);
+    assert_eq!(f.kinds(), ["start"]);
+    let shift = f.shift();
+    f.until("work", || f.kinds().is_empty());
+    drop(shift);
 }
 
 #[test]
@@ -924,7 +1220,7 @@ fn agents_decide_their_own_questions_once_a_person_says_so() {
     f.until("work", || f.calls().len() == 1);
     drop(shift);
     assert_eq!(f.job("name")["reason"], "asked");
-    assert_eq!(f.kinds(), [""; 0]);
+    assert_eq!(f.kinds(), ["start"]);
     // The next shift begins with it.
     f.work();
     assert_eq!(f.job("name")["status"], "verified");
@@ -1286,17 +1582,15 @@ fn replacing_a_refused_vault_key_lets_the_next_call_try_it() {
         pool["resources"]["openai"]["command"] = json!(["python3", "worker.py", "openai"]);
         pool["resources"]["openai"]["env"] = json!(["OPENAI_API_KEY"]);
     });
-    let command = |args: &[&str], external: bool| {
+    let command = |args: &[&str], given: Option<&str>| {
         let mut command = f.command(args);
         command.env("XDG_CONFIG_HOME", f.root().join("config"));
         command.env_remove("OPENAI_API_KEY");
-        if external {
-            command.env("OPENAI_API_KEY", "external-fixture");
-        }
+        command.envs(given.map(|value| ("OPENAI_API_KEY", value)));
         command
     };
-    let inbox = |external| {
-        let out = command(&["inbox"], external).output().unwrap();
+    let inbox = |given| {
+        let out = command(&["inbox"], given).output().unwrap();
         assert!(out.status.success(), "{out:?}");
         let report: Value = serde_json::from_slice(&out.stdout).unwrap();
         report["entries"]
@@ -1307,35 +1601,40 @@ fn replacing_a_refused_vault_key_lets_the_next_call_try_it() {
             .cloned()
     };
     let key = "OPENAI_API_KEY";
-    let save = |args: &[&str], value| f.told(command(args, false), &json!(value));
+    let save = |args: &[&str], value| f.told(command(args, None), &json!(value));
     let out = save(
         &["vault", "set", "--for", "example.invalid", key],
         "first-fixture",
     );
     assert!(out.status.success(), "{out:?}");
-    assert!(inbox(false).is_none());
+    assert!(inbox(None).is_none());
 
     signed_out(&f, "openai", false);
-    let entry = inbox(false).unwrap();
+    let entry = inbox(None).unwrap();
     assert_eq!(entry["account"], "openai");
     assert_eq!(entry["key"], key);
     assert_eq!(answers(&entry), ["open", "off"]);
     assert_eq!(entry["answers"][0]["label"], "Enter the new key");
     assert_eq!(entry["answers"][0]["open"], "key");
-    assert_eq!(answers(&inbox(true).unwrap()), ["done", "off"]);
+    let external = Some("external-fixture");
+    assert_eq!(answers(&inbox(external).unwrap()), ["done", "off"]);
+    // What a shell has from a cleaned .env file is no key, and neither is nothing.
+    for given in ["kept-in-spool-vault", ""] {
+        assert_eq!(answers(&inbox(Some(given)).unwrap()), ["open", "off"]);
+    }
 
     let replace = ["vault", "set", "--replace", key];
     let out = save(&replace, "short");
     assert!(!out.status.success());
-    assert!(inbox(false).is_some());
+    assert!(inbox(None).is_some());
     let out = save(&replace, "second-fixture");
     assert!(out.status.success(), "{out:?}");
     let kept: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(kept["hosts"], json!(["example.invalid"]));
-    assert!(inbox(false).is_none());
+    assert!(inbox(None).is_none());
 
     signed_out(&f, "openai", false);
-    assert!(inbox(false).is_some());
+    assert!(inbox(None).is_some());
 }
 
 /// A stand-in for the tool itself. It answers while no file `wait` is there.
@@ -1613,14 +1912,14 @@ fn the_improvement_loop_brings_what_it_cannot_do_itself() {
 }
 
 #[test]
-fn the_inbox_says_when_main_has_been_red_for_half_an_hour() {
+fn the_inbox_says_when_a_pull_request_of_the_loop_fails_for_half_an_hour() {
     let f = Factory::new(&["a"]);
-    let reds = |since: u64| {
+    let fails = |since: u64, ids: &[&str]| {
         f.write(
             ".spool/improve/main/progress.json",
             &json!({"serial":1,"granted":1,"areas":{},"log":[],
-                "delivery":{"stage":"failing","at":now(),"commit":"c0ffee","merged":0,
-                    "red":{"names":["lint"],"since":since,"head":"abc","ids":["lint"]}}}),
+                "delivery":{"stage":"failing","at":now(),"commit":"c0ffee","merged":0,"number":12,
+                    "red":{"names":["Linux 1"],"since":since,"head":"abc","ids":ids}}}),
         );
     };
     let found = || {
@@ -1629,31 +1928,104 @@ fn the_inbox_says_when_main_has_been_red_for_half_an_hour() {
             .filter(|entry| entry["kind"] == "red")
             .collect::<Vec<_>>()
     };
-    reds(now());
+    f.write(
+        ".spool/improve/main/tree/checks.json",
+        &json!({"version":1,"groups":[
+            {"id":"lint","run":["true"],"needs":["*"]},
+            {"id":"engine","run":["true"],"each":"tests/{name}.rs","needs":["*"]}]}),
+    );
+    fails(now(), &["lint"]);
     assert!(
         found().is_empty(),
         "none before half an hour: {:?}",
         found()
     );
-    reds(now() - 29 * 60);
+    fails(now() - 29 * 60, &["lint"]);
     assert!(
         found().is_empty(),
         "none before half an hour: {:?}",
         found()
     );
-    reds(now() - 30 * 60);
+    fails(now() - 30 * 60, &["lint"]);
     let first = found();
     assert_eq!(first.len(), 1, "{first:?}");
     let text = format!("{} {}", first[0]["ask"], first[0]["why"]);
-    assert!(text.contains("lint"), "{text}");
+    // It is the request of the loop that fails, and `main` may be fine.
+    assert!(text.contains("pull request 12"), "{text}");
+    assert!(text.contains("Linux 1"), "{text}");
+    assert!(
+        !text.contains("is red") && !text.contains("been red"),
+        "{text}"
+    );
     assert!(text.contains("spool check --only lint"), "{text}");
     assert_eq!(found().len(), 1, "never two: {:?}", found());
+
+    // `spool check` knows nothing of what only GitHub runs.
+    fails(now() - 30 * 60, &["Linux 1"]);
+    let text = found()[0]["why"].to_string();
+    assert!(!text.contains("spool check"), "{text}");
+    fails(now() - 30 * 60, &["Linux 1", "engine/inbox", "lint"]);
+    let text = found()[0]["why"].to_string();
+    assert!(
+        text.contains("`spool check --only engine/inbox,lint`"),
+        "{text}"
+    );
+
+    // Only a loop that works repairs it.
+    let nothing = || found()[0]["nothing"].as_str().unwrap().to_owned();
+    assert_eq!(
+        nothing(),
+        "If you do nothing, it stays open. Nobody repairs it before the loop works again."
+    );
+    let lock = fs::File::create(f.root().join(".spool/improve/main/lock")).unwrap();
+    lock.lock().unwrap();
+    assert_eq!(nothing(), "If you do nothing, the loop keeps repairing it.");
+    f.write(".spool/improve/main/paused", &json!(true));
+    assert!(nothing().contains("before the loop works again"));
+    drop(lock);
+
     f.write(
         ".spool/improve/main/progress.json",
         &json!({"serial":1,"granted":1,"areas":{},"log":[],
             "delivery":{"stage":"idle","at":now(),"commit":"c0ffee","merged":0}}),
     );
     assert!(found().is_empty(), "none after green: {:?}", found());
+}
+
+#[test]
+fn what_stops_the_factory_comes_before_what_only_informs() {
+    let f = Factory::new(&["a"]);
+    for (id, ago) in [("late", 10), ("early", 20)] {
+        f.add(id, json!({}));
+        f.became(id, "held", "execution_error");
+        let receipt = format!(".spool/queue/jobs/{id}/receipt.json");
+        f.change(&receipt, |receipt| {
+            receipt["updated_at"] = json!(now() - ago);
+        });
+    }
+    // The loop looked long before its request failed, and what it found only informs.
+    f.write(
+        ".spool/improve/main/progress.json",
+        &json!({"serial":1,"granted":1,"areas":{},"log":[],
+            "longest":{"nobody":["idea", "waiting for its turn", 900_000]},
+            "delivery":{"stage":"failing","at":now(),"commit":"c0ffee","merged":0,
+                "red":{"names":["lint"],"since":now() - 3600,"head":"abc","ids":["lint"]}}}),
+    );
+    assert_eq!(f.kinds(), ["red", "held", "held", "slow"]);
+    let shift = f.shift();
+    // It begins with an empty file of its own, a moment after it counts as at work.
+    let disks = ".spool/queue/storage.json";
+    f.until("look at the disks", || f.root().join(disks).is_file());
+    f.write(
+        disks,
+        &json!({"local":{"status":"full","words":"The disk of this computer has 1.1 GB left."}}),
+    );
+    assert_eq!(f.kinds(), ["red", "disk", "held", "held", "slow"]);
+    // Those of one kind keep their order.
+    let inbox = f.inbox();
+    let jobs: Vec<_> = inbox.iter().filter_map(|e| e["job"].as_str()).collect();
+    assert_eq!(jobs, ["early", "late"]);
+    drop(shift);
 }
 
 #[test]
@@ -1893,6 +2265,62 @@ fn what_waits_is_told_once_together_and_only_to_who_turned_it_on() {
         assert_eq!((next(), news()), (Value::Null, false));
         later(&f, 3600);
     }
+}
+
+#[test]
+fn a_pool_file_that_waits_for_a_yes_is_told_once_for_each_version() {
+    let f = Factory::new(&["codex"]);
+    let next =
+        |pool: &str| f.json(&["inbox", "tell", "--next", "--pool-waits", pool])["notice"].take();
+    // Also for somebody who only wants to hear what jobs wait for, since no agent goes on.
+    f.json(&["inbox", "tell", "--app", "on", "--about", "stops"]);
+    for version in ["one", "two"] {
+        assert_eq!(next(version), Value::Null);
+        later(&f, 601);
+        let notice = next(version);
+        assert_eq!(
+            (&notice["title"], &notice["body"], &notice["ids"]),
+            (
+                &json!("Something needs you"),
+                &json!("A new pool file."),
+                &json!(format!("pool-{version}"))
+            )
+        );
+        later(&f, 601);
+        assert_eq!(next(version), Value::Null);
+    }
+}
+
+#[test]
+fn a_job_that_breaks_off_again_is_told_again() {
+    let f = Factory::new(&["codex"]);
+    let next = || f.json(&["inbox", "tell", "--next"])["notice"].take();
+    let news = || f.json(&["inbox"])["tell"]["news"] == true;
+    let breaks = |at: u64| {
+        f.became("one", "held", "execution_error");
+        let receipt = ".spool/queue/jobs/one/receipt.json";
+        f.change(receipt, |receipt| receipt["updated_at"] = json!(at));
+    };
+    let told = || {
+        assert!(news());
+        next();
+        later(&f, 61);
+        let notice = next();
+        assert_eq!(notice["body"], "A job that broke off. 1 job waits for it.");
+    };
+    f.add("one", json!({}));
+    f.json(&["inbox", "tell", "--app", "on"]);
+    breaks(now() - 7200);
+    told();
+    later(&f, 3600);
+    assert_eq!((next(), news()), (Value::Null, false), "it is the same one");
+
+    // Somebody lets it go on, and it breaks off once more under its old name.
+    f.answer(&f.entry("held"), "Try again");
+    assert!(!f.kinds().contains(&"held".into()));
+    breaks(now());
+    told();
+    assert_eq!((next(), news()), (Value::Null, false));
 }
 
 #[test]
@@ -2284,6 +2712,9 @@ fn with_all_in_the_leader_answers_a_question_about_code() {
         })
         .collect();
     assert_eq!(asked.len(), 1, "{asked:?}");
+    // It knows what the job is about.
+    let read: Value = serde_json::from_str(asked[0]["asked"].as_str().unwrap()).unwrap();
+    assert_eq!(read["questions"][0]["files"], json!({"code":"broken"}));
     let inbox = f.json(&["inbox"]);
     let decided = inbox["decided"].as_array().unwrap();
     assert_eq!(decided.len(), 1, "{decided:?}");
@@ -2296,6 +2727,48 @@ fn with_all_in_the_leader_answers_a_question_about_code() {
     let calls = f.calls();
     let goal = calls.last().unwrap()["goal"].as_str().unwrap();
     assert!(goal.contains("The operator answers: quiet"), "{goal}");
+}
+
+#[test]
+fn a_step_of_the_leader_is_shown_whole() {
+    let f = Factory::new(&["a", "b"]);
+    f.json(&["pool", "--off", "b"]);
+    f.add("other", json!({"allow_resources":["b"]}));
+    f.add("name", json!({}));
+    let short = "Keep the old names and add --fast.";
+    let start = "Keep the names as they are.\n".repeat(20);
+    let long = ["Then write them down.", "Then add --fast."].map(|end| format!("{start}{end}"));
+    let note = |text: &str| json!({"do":"note","to":"other","text":text,"why":"Both jobs touch the options."});
+    let idea =
+        json!({"do":"idea","to":"core","text":"Export\u{202e} twice as fast.","why":"It is slow."});
+    let steps = json!([note(short), note(&long[0]), note(&long[1]), idea]);
+    f.write("steps-asks", &steps);
+    f.says(&[json!({"brief":QUESTION,"edits":{}})]);
+    f.json(&["queue", "work", "--all-in"]);
+    let entries = f.inbox();
+    let steps: Vec<_> = entries.iter().filter(|e| e["kind"] == "step").collect();
+    assert_eq!(steps.len(), 4, "{entries:?}");
+    let of = |part: &str| *steps.iter().find(|e| e.to_string().contains(part)).unwrap();
+    let first = of("old names");
+    assert_eq!(first["ask"], format!("Tell other: “{short}”?"));
+    assert_eq!(first["why"], "Both jobs touch the options.");
+    assert_eq!(first["job"], "other");
+    // One that is long begins the question, and all of it stands below.
+    for (text, end) in [(&long[0], "write them down"), (&long[1], "add --fast")] {
+        let entry = steps[1..].iter().find(|e| said(e, "why").contains(end));
+        let entry = entry.unwrap();
+        let (ask, line) = (said(entry, "ask"), text.replace('\n', " "));
+        assert!(ask.starts_with("Tell other: “Keep the names") && ask.ends_with("…”?"));
+        assert!(ask.chars().count() < 130, "{ask}");
+        let why = format!("Both jobs touch the options. All of it: “{line}”");
+        assert_eq!(entry["why"], why);
+    }
+    // What would show it in another order is marked.
+    let ask = "Give core an idea: “Export\u{fffd} twice as fast.”?";
+    assert_eq!(of("twice as fast")["ask"], ask);
+    f.answer(first, "Do it");
+    let notes = f.json(&["queue", "notes", "other"])["notes"].clone();
+    assert_eq!(notes[0]["text"], short);
 }
 
 #[test]
@@ -2351,6 +2824,21 @@ fn only_what_an_agent_asks_for_reaches_the_person_and_in_its_words() {
 }
 
 #[test]
+fn one_wrong_word_of_the_leader_keeps_no_decision_from_the_person() {
+    for how in ["wrong-pass", "pass-by-job"] {
+        let f = Factory::new(&["a"]);
+        f.add("pay", json!({}));
+        fs::write(f.root().join(how), "").unwrap();
+        let raw = "Ask the operator: May I spend money on a larger plan?";
+        f.says(&[json!({"brief": raw, "edits":{}})]);
+        f.json(&["queue", "work", "--all-in"]);
+        let entry = f.entry("decision");
+        let ask = "Should this factory spend or share what only you can give?";
+        assert_eq!(entry["ask"], ask, "{how}");
+    }
+}
+
+#[test]
 fn a_question_about_money_reaches_the_person_in_the_leaders_words() {
     let f = Factory::new(&["a"]);
     f.add("pay", json!({}));
@@ -2371,6 +2859,38 @@ fn a_question_about_money_reaches_the_person_in_the_leaders_words() {
 }
 
 #[test]
+fn what_a_teammate_asks_the_person_is_not_hidden_with_all_in() {
+    let f = Factory::new(&["a"]);
+    team(&f);
+    f.add("job", json!({}));
+    f.json(&["queue", "work", "--all-in"]);
+    let to = ["--from", "builder", "--to", "operator", "--id", "ask"];
+    f.say(&[&["team", "send"][..], &to].concat(), QUESTION);
+    f.json(&["queue", "work", "--all-in"]);
+    assert_eq!(f.waiting(), ["question"]);
+    f.answer(&f.entry("question"), "quiet");
+    assert_eq!(f.waiting(), [""; 0]);
+}
+
+#[test]
+fn a_job_that_can_hear_no_more_answers_waits_for_none() {
+    let f = Factory::new(&["a"]);
+    f.add("name", json!({"budget":40}));
+    let asks = |n: usize| json!({"brief":format!("Ask the operator: Which way? {n}"),"edits":{}});
+    f.says(&(0..9).map(asks).collect::<Vec<_>>());
+    for n in 0..8 {
+        f.work();
+        assert_eq!(f.job("name")["reason"], "asked", "{n}");
+        f.answer(&f.entry("question"), &format!("Take way {n}."));
+    }
+    f.work();
+    // The ninth answer goes to a new job, which has place for it.
+    assert_eq!(f.job("name")["status"], "failed");
+    f.answer(&f.entry("question"), "Take way 8.");
+    assert_eq!(f.job("name-r2")["status"], "queued");
+}
+
+#[test]
 fn undo_of_a_leader_answer_asks_the_person_and_tells_the_job() {
     let f = Factory::new(&["a"]);
     f.add("name", json!({}));
@@ -2382,6 +2902,169 @@ fn undo_of_a_leader_answer_asks_the_person_and_tells_the_job() {
     let notes = f.json(&["queue", "notes", "name"]);
     let text = notes.to_string();
     assert!(text.contains("The answer no longer holds."), "{text}");
+
+    // The person gives the same answer. The job has heard it before, but what it hears
+    // last is what holds.
+    let last = || {
+        let notes = f.json(&["queue", "notes", "name"])["notes"].take();
+        let last = &notes.as_array().unwrap().last().unwrap()["text"];
+        last.as_str().unwrap().to_owned()
+    };
+    f.answer(&f.entry("question"), "quiet");
+    assert!(
+        last().ends_with("The operator answers: quiet"),
+        "{}",
+        last()
+    );
+}
+
+#[test]
+fn the_leaders_answer_to_a_finished_job_of_a_loop_begins_its_next_one() {
+    let f = Factory::new(&["a"]);
+    f.write(
+        ".spool/improve/main/progress.json",
+        &json!({"serial":1,"granted":1,"areas":{},"log":[]}),
+    );
+    let id = "improve-main-names-1";
+    f.add(id, json!({}));
+    f.says(&[json!({"brief":QUESTION,"edits":{"code":"fixed"}})]);
+    f.json(&["queue", "work", "--all-in"]);
+    assert_eq!(f.job(id)["status"], "verified");
+    assert_eq!((asked(&f), f.waiting()), (1, vec![]));
+    let ideas = f.root().join(".spool/improve/main/ideas");
+    let mut ideas = fs::read_dir(ideas)
+        .unwrap()
+        .map(|idea| idea.unwrap().path());
+    let idea = fs::read_to_string(ideas.next().unwrap()).unwrap();
+    assert!(idea.contains("The operator answers: quiet"), "{idea}");
+}
+
+/// How often the leader had to answer agents.
+fn asked(f: &Factory) -> usize {
+    let asks = |call: &Value| !call["asked"].is_null();
+    f.calls().iter().filter(|call| asks(call)).count()
+}
+
+#[test]
+fn what_was_asked_beside_a_finished_change_is_settled_without_a_call() {
+    let f = Factory::new(&["a"]);
+    f.add("done", json!({}));
+    f.says(&[json!({"brief":QUESTION,"edits":{"code":"fixed"}})]);
+    let work = || f.json(&["queue", "work", "--all-in"]);
+    for _ in 0..4 {
+        work();
+        hurry(&f);
+    }
+    assert_eq!(f.job("done")["status"], "verified");
+    assert_eq!((asked(&f), f.waiting()), (0, vec![]));
+    let book = f.read(".spool/inbox.json");
+    assert_eq!(book["tries"], json!({}), "{book}");
+
+    // Money is still for a person. But the job is over, and no press begins it again.
+    f.add("paid", json!({}));
+    let raw = "Ask the operator: May I buy a larger plan for this?";
+    f.says(&[json!({"brief":raw,"edits":{"code":"fixed"}})]);
+    work();
+    assert_eq!(f.job("paid")["status"], "verified");
+    let entry = f.entry("decision");
+    let labels: Vec<_> = entry["answers"].as_array().unwrap().iter().collect();
+    assert_eq!(labels.len(), 1, "{entry}");
+    assert_eq!(labels[0]["label"], "Leave it as it is");
+    let nothing = "If you do nothing, what the job brought stays.";
+    assert_eq!(
+        (&entry["waiting"], &entry["nothing"]),
+        (&json!(0), &json!(nothing))
+    );
+    assert!(
+        entry["why"]
+            .as_str()
+            .unwrap()
+            .contains("Its job has ended."),
+        "{entry}"
+    );
+    f.answer(&entry, "Leave it as it is");
+    assert_eq!(f.waiting(), [""; 0]);
+    assert!(!f.root().join(".spool/queue/jobs/paid-r2").exists());
+}
+
+#[test]
+fn a_question_has_three_tries_of_its_own_and_none_keeps_another_from_the_leader() {
+    let f = Factory::new(&["a", "b"]);
+    let work = || f.json(&["queue", "work", "--all-in"]);
+    let ask = |id: &str, more: Value| {
+        f.add(id, more);
+        f.says(&[json!({"brief":QUESTION,"edits":{}})]);
+        work();
+    };
+    // The leader is lost for a while.
+    fs::write(f.root().join("fail-asks"), "").unwrap();
+    ask("first", json!({}));
+    for _ in 0..2 {
+        hurry(&f);
+        work();
+    }
+    let told = |id: &str| f.json(&["queue", "notes", id])["notes"].to_string();
+    assert!(
+        told("first").contains("Decide this yourself"),
+        "{}",
+        told("first")
+    );
+    fs::remove_file(f.root().join("fail-asks")).unwrap();
+    f.says(&[]);
+    work();
+    assert_eq!(f.job("first")["status"], "verified");
+    ask("second", json!({}));
+    assert!(
+        told("second").contains("answers: quiet"),
+        "{}",
+        told("second")
+    );
+    f.says(&[]);
+    work();
+
+    // No agent may hear of both, so each question goes to one that may.
+    for id in ["left", "right"] {
+        f.add(
+            id,
+            json!({"allow_resources":[if id == "left" { "a" } else { "b" }]}),
+        );
+    }
+    let question = json!({"brief":QUESTION,"edits":{}});
+    f.says(&[question.clone(), question]);
+    work();
+    for id in ["left", "right"] {
+        assert!(told(id).contains("answers: quiet"), "{id}: {}", told(id));
+    }
+}
+
+#[test]
+fn undo_shows_what_was_asked_and_what_was_answered() {
+    let f = Factory::new(&["a"]);
+    f.add("name", json!({}));
+    f.says(&[json!({"brief":QUESTION,"edits":{}})]);
+    f.json(&["queue", "work", "--all-in"]);
+    let row = f.json(&["inbox"])["decided"][0].take();
+    let says = row["says"].as_str().unwrap();
+    assert!(says.contains("Which name should it get?"), "{row}");
+    assert_eq!(row["text"], "quiet");
+}
+
+#[test]
+fn whoever_asked_hears_which_question_the_person_read() {
+    let f = Factory::new(&["a"]);
+    f.add("job", json!({}));
+    let ask = ["ask", "May I spend money on this?", "--from", "builder"];
+    f.json(&ask);
+    f.json(&["queue", "work", "--all-in"]);
+    let entry = f.entry("decision");
+    // The leader turned the question around, so a yes means something else now.
+    assert_eq!(labels(&entry)[0], "Leave it");
+    let sent = f.answer(&entry, "Leave it");
+    assert_eq!(sent["sent"], "Leave it");
+    let answer = f.json(&ask)["answer"].take();
+    let read =
+        "Leave it (the operator read “Should this factory spend or share what only you can give?”)";
+    assert_eq!(answer, read);
 }
 
 #[test]
@@ -2443,12 +3126,17 @@ fn only_an_answer_and_passing_on_happen_at_once() {
     f.says(&[json!({"brief":QUESTION,"edits":{}})]);
     f.json(&["queue", "work", "--all-in"]);
     assert_eq!(f.json(&["queue", "status"])["paused"], false);
-    let id = asks_id(&f);
-    let steps = f.json(&["lead", "--history", "--include-text"]);
-    let _ = (id, steps);
     let decided = f.json(&["inbox"])["decided"].clone();
     assert_eq!(decided[0]["undo"], true);
     assert_eq!(f.job("name")["status"], "queued");
+
+    // Nobody asked for this turn, so what it proposes is in no conversation. It waits here.
+    let entry = f.entry("step");
+    let text = entry.to_string();
+    assert!(text.contains("The questions can wait."), "{text}");
+    f.answer(&entry, "Do it");
+    assert_eq!(f.json(&["queue", "status"])["paused"], true);
+    assert!(!f.waiting().contains(&"step".into()));
 }
 
 #[test]

@@ -21,7 +21,8 @@ that `spool` starts. It puts `spool` in `~/.local/bin`, on Windows in
 app goes to `~/Applications`. On Debian and Ubuntu, apt installs the app and asks for your
 password. On Windows, its setup program runs without questions and puts it in the Start
 menu. From then on Spool [keeps itself up to date](#keep-spool-up-to-date). You can still
-run the line again, for the app after you quit it. It always selects the newest release
+run the line again, for the app after you quit it. A Mac app that Spool has updated itself
+is left to it, unless you turned that off. The line always selects the newest release
 on GitHub and does not replace a newer version. To go back to a previous release that
 Spool kept, use [rollback](#go-back) rather than deleting your current installation.
 
@@ -116,7 +117,7 @@ GitHub notes for each file which workflow built it from which commit. Download o
 example is for a Mac with an Apple chip. The table above has the names of the other files:
 
 ```sh
-tag=v0.1.57
+tag=v0.1.59
 file="spool-$tag-aarch64-apple-darwin"
 curl -fLO "https://github.com/ashlrai/spool/releases/download/$tag/$file"
 ```
@@ -145,7 +146,7 @@ only exit code 0 tells. Stop if it fails or a file is missing. `commit` comes fr
 repository, not from the page you are checking. If it is empty, `:?` stops, because the
 check would pass without it.
 
-In PowerShell, write `curl.exe`, `$tag = 'v0.1.57'` and `$file = "..."`, put the first word
+In PowerShell, write `curl.exe`, `$tag = 'v0.1.59'` and `$file = "..."`, put the first word
 that `git ls-remote` prints in place of `"${commit:?}"`, and each command on one line.
 
 Then make a downloaded file executable with `chmod +x`, except on Windows. Rename it to
@@ -159,7 +160,9 @@ it looks for a newer release, [checks who built it](#check-a-download-before-you
 puts it in the place of the old one. For this it needs Python 3.9 and
 [GitHub's command line](https://cli.github.com) 2.88.1 or newer, but no sign-in. If one of
 them is missing, it installs nothing and says so. It reads GitHub's public pages, also
-beside a command that contacts nobody itself, and sends nothing about you or your work.
+beside a command that contacts nobody itself, and sends nothing about you or your work. To
+check who built a file, `gh` also has to reach `tuf-repo-cdn.sigstore.dev` and
+`tuf-repo.github.com`.
 
 ```sh
 spool upkeep status
@@ -169,7 +172,9 @@ spool upkeep self off
 
 `status` says whether everything is current, or what waits and why. The page **Updates** in
 the app begins with the same. `update` looks now, tries a version again that failed, and says
-yes to one that waits for you.
+yes to one that waits for you. If it could not look, for example without a network, it ends
+with exit code 2. A slow line takes its time. A download that stands still or breaks off
+starts again after 15 minutes.
 
 The JSON from `spool upkeep --json status` also lists `vendor_handoffs` by computer for
 software whose own updater must do the work. It distinguishes old or undated readings,
@@ -180,11 +185,14 @@ starts with `DISABLE_UPDATES=1` in its environment, that counts as `off` too.
 
 - **What it replaces.** Only an exact copy of a release, and only with a newer one. It finds
   those that this page installs, and the one you run. A build of your own stays, and so does
-  a file that belongs to another user. For one that Homebrew brought, `status` tells you to
-  run `brew upgrade spool`. On Windows it knows an app by the `spool.exe` in it.
+  a file that belongs to another user. One that is made for another chip, as after a move from
+  an Intel Mac to one with an Apple chip, stays until you run the install line again, and
+  `status` says so. For one that Homebrew brought, `status` tells you to run
+  `brew upgrade spool`. On Windows it knows an app by the `spool.exe` in it.
 - **While agents work** nothing is replaced, because a shift starts its program again for
   every job. What you [keep running](queue.md#keep-it-running) makes a pause between two
-  rounds. A shift of more than four hours makes one when an update waits. Then it goes on as
+  rounds. A shift of more than four hours makes one when an update waits. The calls that run
+  end first, and a job that needs another one gets it afterwards. Then the shift goes on as
   the new version, with the time it had left. `queue stop` still counts during the pause,
   and if you start another shift then, the first one ends. If a new program is put in place
   during a round, each kept command finishes the step it began and starts again on that
@@ -212,6 +220,13 @@ starts with `DISABLE_UPDATES=1` in its environment, that counts as `off` too.
 - **If it fails,** the old version stays or comes back. For an app that does not open, that
   takes about two minutes, also while agents work. If its window stays empty, close it, and
   the old one opens. After two tries, Spool waits for the next version.
+- **If a folder is a link,** nothing is replaced. That is about `~/.local`, `~/.local/share`,
+  `~/.config/spool` and what Spool keeps in them, because Spool only changes what it can tell
+  is its own. `status` names the folder. Put a real folder there. It can hold links to what
+  others keep in it. Or turn updates `off` and run the install line for each new version.
+- **After one `sudo spool`,** what it keeps in `~/.local/share/spool` can belong to root, and
+  it cannot update itself any more. `sudo chown -R $USER ~/.local/share/spool` gives it back.
+  No command of `spool` needs `sudo`.
 - **Apple's check.** A release that Apple has not [notarized](signing.md) only replaces an
   app that macOS did not approve either. It never replaces an approved one.
 
@@ -237,11 +252,20 @@ spool upkeep self rollback
 ```
 
 If Spool's updater kept a previous version, this brings it back while the program is idle.
-Spool then waits for a release newer than the one you left. With `--kind desktop` it is
-about the app, which you quit first. Pools, limits and waiting jobs stay as they are.
+It checks once more who built that one. Without a network or without `gh`, the copy counts
+that was checked when it came, if it has not changed since. Spool then waits for a release
+newer than the one you left. `spool upkeep self update` brings that one back, and **Check for
+updates** in the app does not. With `--kind desktop` it is about the app, which you quit
+first. Pools, limits and waiting jobs stay as they are.
+On Windows this cannot replace the command line, because the program that you run is the one
+in use.
 It does not select any older release by version number. If no previous version is recorded,
 see [how to choose a download](#choose-a-download) and [verify it](#check-a-download-before-you-run-it).
 For a Homebrew-managed installation, use Homebrew rather than Spool's rollback.
+
+For this Spool keeps a copy of each version, up to three for each program. If you move or
+delete a program, its copies go 30 days later. They stay as long as the folder that it was in
+is missing too, because a disk may only be away. Files that came halfway go after a day.
 
 If the computer went off during an update, the next look settles that. To do it at once, run
 `spool upkeep self recover`, or the same with `--kind desktop`.
@@ -252,12 +276,13 @@ To choose the moment for each version, turn the rest `off` and run this. Next to
 `pool.json`, `install` is refused while agents work there.
 
 ```sh
-tag=v0.1.57
+tag=v0.1.59
 spool upkeep self check
 spool upkeep self stage --tag "$tag"
 spool upkeep self install --tag "$tag"
 ```
 
+If one of them stops, **Reason** is one word for scripts and **Why** says it in a sentence.
 `check` names the newest version, the only one `stage` takes. If it returns
 `network_error`, the check could not finish; do not stage or install a version
 until it succeeds. Check that your computer can reach GitHub. `stage` downloads it and
@@ -338,25 +363,49 @@ only after its checks pass. If they fail, the version stays available for the ne
 attempt. While `main` is red it begins none. Last it writes the version, the links and the sizes of the apps into
 `site/release.json` and pushes that, and the website shows them.
 Nobody confirms a step. If it stops, run it again. It finishes the release
-it had begun, unless its build failed, and then takes up what came since. An
-[improvement loop](improve.md) can run it after each merge. It needs Python 3.11,
+it had begun, unless its build failed, and then takes up what came since. It needs Python 3.11,
 a Git sign-in that may push and a `gh` sign-in that may start workflows and publish.
 
 - `--every 24` does nothing if the last release is younger than 24 hours. What came since
   waits for the next one.
-- When a loop runs it, a new version waits while `main` has changes of that loop that no
-  judge has read yet.
 - After a change from somebody outside, a new version waits until that change has been on
   `main` for six hours, so that somebody can still take it back. The page of the release
   names these changes. `--at-once` does not wait. It is for a person who has read them.
 - It raises only the last number. For a bigger step, first change the version in the files
   that `VERSIONED` in `release/publish.py` lists.
-- A release has 15 files: two for each of six systems, the source, the checksums and the
-  proof. If a draft has fewer, the script stops. Delete the draft and run it again.
+- A release has 19 files: two for each of six systems, a disk image for each Mac, a `.gz` for
+  each Linux, the source, the checksums and the proof. If a draft has fewer, the script
+  stops. Delete the draft and run it again.
 - A public release is never changed and a tag never moves.
-- To take a bad one back, run `gh release edit TAG --prerelease`. Then nobody gets it any
-  more, and whoever has it gets the next one. Do not delete it. Spool replaces only what it
-  can compare with the release it came from.
+- To take a bad one back, run `gh release edit TAG --prerelease`. Then the install line and
+  Spool's own updates do not bring it any more, and whoever has it gets the next one.
+  Homebrew and the website name its files until you run `python3 -B release/publish.py`
+  again. That leads both back to the release before and goes on with the next version. Do not
+  delete the bad one. Spool replaces only what it can compare with the release it came from.
+
+**Whether one is due.** `python3 -B release/due.py` says whether `main` is green, whether it
+has something the last release does not have, and how old that release is. It ends with 0 only
+when a release is due, which means all three and at least 24 hours. `--every` sets another
+number of hours. It publishes nothing.
+
+**After each merge, by itself.** With this in `improve.json` an [improvement loop](improve.md)
+releases what it merged:
+
+```json
+"ship": { "into": "main", "then": ["python3", "-B", "release/publish.py", "--every", "24"] }
+```
+
+The loop runs `then` once a judge has read what is new in the merge and what was wrong with it
+is repaired. It runs in a clean copy of that commit, and may take three hours. The script then
+decides whether a new version begins. It does not while
+
+- the last release is younger than 24 hours,
+- `main` is red,
+- `main` has changes of the loop that no judge has read yet, or
+- a change from somebody outside has been on `main` for less than six hours.
+
+Then it says why and ends, and the next merge asks again. If it fails, the loop runs it again
+every five minutes. Without `--every` a red `main` is such a failure.
 
 All packages come from one archive of the tagged commit. Each is built and opened by a job
 that cannot publish. The Intel Mac package is built on an Apple chip and opened there

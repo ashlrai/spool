@@ -53,8 +53,11 @@ class Answers(unittest.TestCase):
     def say(self, chat, text=None, *, blob=None, at=AT, mine=0, kind=0, tap=0, nano=True):
         self.count += 1
         date = at - answers.EPOCH
-        self.db.execute("INSERT INTO message VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                        (self.count, f"id-{self.count}", text, blob, date * 10**9 if nano else date, mine, kind, tap))
+        self.db.execute(
+            "INSERT INTO message (ROWID, guid, text, attributedBody, date, is_from_me, item_type, associated_message_type) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (self.count, f"id-{self.count}", text, blob, date * 10**9 if nano else date, mine, kind, tap),
+        )
         self.db.execute("INSERT INTO chat_message_join VALUES (?, ?)", (chat, self.count))
         self.db.commit()
 
@@ -145,6 +148,36 @@ class Answers(unittest.TestCase):
         self.addCleanup(db.close)
         with self.assertRaises(sqlite3.OperationalError):
             db.execute("DELETE FROM message")
+
+    def test_a_talk_is_found_by_its_handle_or_any_service_guid(self):
+        db = self.fill()
+        db.executescript("""
+ALTER TABLE chat ADD COLUMN guid TEXT;
+CREATE TABLE handle (ROWID INTEGER PRIMARY KEY, id TEXT);
+CREATE TABLE chat_handle_join (chat_id INTEGER, handle_id INTEGER);
+""")
+        db.execute("UPDATE chat SET chat_identifier = '', guid = 'any;-;+15550100000' WHERE ROWID = 1")
+        db.execute("INSERT INTO handle VALUES (1, '+15550100000')")
+        db.execute("INSERT INTO chat_handle_join VALUES (1, 1)")
+        db.commit()
+        self.say(1, None, blob=archived("Noted, the issue stays untouched."))
+        self.say(2, "A private word")
+        got = self.texts(("+15550100000", AT))
+        self.assertEqual(got, [(0, "Noted, the issue stays untouched.")])
+        self.assertNotIn("+1555", json.dumps(self.read(("+15550100000", AT))))
+
+    def test_a_rich_link_preview_counts_as_the_reply(self):
+        db = self.fill()
+        db.execute("ALTER TABLE message ADD COLUMN payload_data BLOB")
+        db.commit()
+        link = "https://github.com/acme/app/pull/12"
+        self.say(1, None, blob=None)
+        self.db.execute(
+            "UPDATE message SET payload_data = ? WHERE ROWID = ?",
+            (b"pluginPayloadAttachment" + link.encode() + b"\x00preview", self.count),
+        )
+        self.db.commit()
+        self.assertEqual(self.texts(("+15550100000", AT)), [(0, link)])
 
     def test_one_that_is_not_there_or_not_allowed_or_damaged_says_so(self):
         self.assertEqual(self.read(("+15550100000", 0)), {"state": "missing", "lines": []})

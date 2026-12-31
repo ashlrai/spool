@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use std::{
@@ -9,6 +9,7 @@ use std::{
 };
 
 mod names;
+pub(crate) mod written;
 use names::no_parent;
 pub(crate) use names::{source_path, windows_component};
 
@@ -38,9 +39,21 @@ pub fn read<T: DeserializeOwned>(path: &Path) -> Result<T> {
 
 /// `path` is only for the error.
 pub(crate) fn parse<T: DeserializeOwned>(path: &Path, bytes: &[u8]) -> Result<T> {
-    serde_json::from_slice(bytes)
-        .map_err(foreign)
+    unmarked(bytes)
+        .and_then(|bytes| serde_json::from_slice(bytes).map_err(foreign))
         .with_context(|| format!("parse {}", path.display()))
+}
+
+/// What a person wrote. Windows PowerShell begins a file with a mark that says how its letters are
+/// written. It is no part of what the file says.
+pub(crate) fn unmarked(bytes: &[u8]) -> Result<&[u8]> {
+    ensure!(
+        ![[0xff, 0xfe], [0xfe, 0xff]]
+            .iter()
+            .any(|mark| bytes.starts_with(mark)),
+        "it is UTF-16. Save it as UTF-8"
+    );
+    Ok(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))
 }
 
 /// A word that this Spool does not know is misspelled, or from a newer one. The
@@ -76,6 +89,19 @@ pub fn identifier(id: &str) -> Result<()> {
         "expected an identifier of 1–96 letters, digits, underscores or hyphens"
     );
     Ok(())
+}
+
+/// The same for one of many names. An error says which one, and what it is a name of.
+pub(crate) fn named(what: impl std::fmt::Display, id: &str) -> Result<()> {
+    identifier(id).with_context(|| format!("{what} {id:?}"))
+}
+
+/// The same for a variable. Somebody can write its value there too, and no message repeats that.
+pub(crate) fn variable(of: impl std::fmt::Display, name: &str) -> Result<()> {
+    if let Some((name, _)) = name.split_once('=') {
+        bail!("env of {of}: only the name {name:?} belongs there, without its value");
+    }
+    named(format_args!("env of {of}:"), name)
 }
 
 pub(crate) fn ssh_alias(host: &str) -> Result<()> {
@@ -384,6 +410,10 @@ pub struct Mission {
     /// Where GitHub is asked whether `public` is still true.
     #[serde(skip)]
     pub(crate) source: Source,
+    /// Those of its files that can be started, as they were when the files were read. A
+    /// check may start them. No part of the hash, so a job keeps its identity.
+    #[serde(skip)]
+    pub(crate) programs: OnceLock<BTreeSet<String>>,
 }
 
 /// The repository of a public mission, and what GitHub last said about it.
@@ -404,8 +434,15 @@ impl Source {
 
     /// Whether GitHub says that everybody can read it. No answer means no.
     pub(crate) fn public(&self) -> bool {
-        let ask = |(dir, origin): &(PathBuf, String)| crate::contribute::public(dir, origin);
-        *self.open.get_or_init(|| self.at.as_ref().is_some_and(ask))
+        *self.open.get_or_init(|| self.visible() == Some(true))
+    }
+
+    /// The same, with None for no answer. One that is on no server is not public.
+    pub(crate) fn visible(&self) -> Option<bool> {
+        let Some((dir, origin)) = &self.at else {
+            return Some(false);
+        };
+        crate::contribute::public(dir, origin)
     }
 
     pub(crate) fn closed(&self) -> bool {
@@ -599,16 +636,30 @@ impl Pool {
         }
         for (name, teammate) in &self.teammates {
             teammate.validate(name)?;
+            if let Some((app, worker)) = teammate.app() {
+                let resource = self.resources.get(worker);
+                ensure!(
+                    resource.is_some(),
+                    "teammate {name} names worker {worker}, which is not in the pool"
+                );
+                let listed = resource.is_some_and(|r| {
+                    r.apps
+                        .iter()
+                        .any(|listed| crate::hands::app_name(listed).eq_ignore_ascii_case(app))
+                });
+                ensure!(
+                    listed,
+                    "teammate {name} names app {app}, which worker {worker} may not use"
+                );
+            }
         }
         for (name, g) in &self.groups {
-            identifier(name)?;
+            named("group", name)?;
+            ensure!(g.slots > 0, "group {name} needs slots above 0");
             ensure!(
-                g.slots > 0
-                    && matches!(
-                        g.billing.as_str(),
-                        "local" | "subscription" | "credit" | "api"
-                    ),
-                "invalid slots or billing for group {name}"
+                ["local", "subscription", "credit", "api"].contains(&g.billing.as_str()),
+                "group {name} has billing {:?}. It can be local, subscription, credit or api",
+                g.billing
             );
             ensure!(
                 g.spare.is_none() || g.billing == "local",
@@ -620,13 +671,15 @@ impl Pool {
             );
         }
         for (name, r) in &self.resources {
-            identifier(name)?;
+            named("worker", name)?;
             ensure!(
-                self.groups.contains_key(&r.group)
-                    && r.units > 0
-                    && r.context_bytes > 0
-                    && command_ok(&r.command),
-                "invalid resource {name}"
+                self.groups.contains_key(&r.group),
+                "worker {name} names group {}, which is not in the pool",
+                r.group
+            );
+            ensure!(
+                r.units > 0 && r.context_bytes > 0 && command_ok(&r.command),
+                "worker {name} needs a command, and units and context_bytes above 0"
             );
             if let Some(target) = &r.target {
                 target.validate(r, &self.groups[&r.group])?;
@@ -639,7 +692,7 @@ impl Pool {
                 );
             }
             for key in &r.env {
-                identifier(key)?;
+                variable(format_args!("worker {name}"), key)?;
             }
             ensure!(
                 crate::hands::valid(&r.apps) && (r.apps.is_empty() || r.host.is_none()),
@@ -647,7 +700,7 @@ impl Pool {
             );
             if let Some(host) = &r.host {
                 // OpenSSH joins remote argv with spaces. Only fixed shell-safe words can cross.
-                ssh_alias(host)?;
+                ssh_alias(host).with_context(|| format!("host of worker {name}"))?;
                 ensure!(
                     r.env.is_empty(),
                     "{name} works on {host}, so its variables are set there. Remove its env"
@@ -671,7 +724,7 @@ impl Pool {
                 a.max_attempts.is_none_or(|n| (1..=8).contains(&n)),
                 "invalid attempt ceiling for {id}"
             );
-            identifier(id)?;
+            named("action", id)?;
             ensure!(
                 a.readers.len() <= 16
                     && a.readers.iter().collect::<BTreeSet<_>>().len() == a.readers.len(),
@@ -686,18 +739,29 @@ impl Pool {
 }
 
 impl Mission {
+    /// Where its project really is.
+    pub(crate) fn home(&self, base: &Path) -> Result<PathBuf> {
+        find(&base.join(&self.root)).context("root")
+    }
+
     pub fn verifier(&self, base: &Path) -> Result<Map<String>> {
         let mut inputs = Map::new();
         for name in &self.verify_files {
-            ensure!(no_parent(name), "path leaves the folder of the mission");
-            let path = base.join(name).canonicalize()?;
+            no_parent("verify_files", name)?;
+            let path = find(&base.join(name)).context("verify_files")?;
             let key = path
                 .to_str()
                 .context("verifier needs UTF-8 paths")?
                 .to_owned();
             ensure!(
-                path.is_file() && fs::metadata(&path)?.len() <= MAX as u64,
-                "invalid verifier input"
+                path.is_file(),
+                "verify_files names {}, which is no file",
+                name.display()
+            );
+            ensure!(
+                fs::metadata(&path)?.len() <= MAX as u64,
+                "verify_files names {}, which is over 2 MiB",
+                name.display()
             );
             inputs.insert(key, digest(&fs::read(&path)?));
         }
@@ -705,14 +769,16 @@ impl Mission {
     }
 
     pub fn snapshot(&self, base: &Path) -> Result<Map<String>> {
+        ensure!(self.version == 1, "version of a mission must be 1");
         ensure!(
-            self.version == 1
-                && !self.goal.trim().is_empty()
-                && self.goal.chars().count() <= 65536
-                && command_ok(&self.verify),
-            "expected mission v1 with a goal and verifier command"
+            !self.goal.trim().is_empty() && self.goal.chars().count() <= 65536,
+            "goal must have 1 to 65536 letters"
         );
-        identifier(&self.family)?;
+        ensure!(
+            command_ok(&self.verify),
+            "verify must begin with a program that checks the result"
+        );
+        named("family", &self.family)?;
         ensure!(
             self.guards.len() <= 32
                 && self
@@ -729,17 +795,30 @@ impl Mission {
             );
         }
         for (id, hint) in &self.verify_hints {
-            identifier(id)?;
-            ensure!(one_line(hint, 448), "invalid verifier hint");
+            named("verify_hints", id)?;
+            ensure!(
+                one_line(hint, 448),
+                "verify_hints {id:?} must have 1 to 448 letters on one line"
+            );
         }
         ensure!(
-            (1..=8).contains(&self.attempts)
-                && (1..=3_600_000).contains(&self.timeout_ms)
-                && self.budget > 0,
-            "invalid attempts, timeout or budget"
+            (1..=8).contains(&self.attempts),
+            "attempts must be from 1 to 8, not {}",
+            self.attempts
         );
         ensure!(
-            !self.writable.is_empty() && self.files.len() <= 512,
+            (1..=3_600_000).contains(&self.timeout_ms),
+            "timeout_ms must be from 1 to 3600000, which is an hour, not {}",
+            self.timeout_ms
+        );
+        ensure!(self.budget > 0, "budget must be 1 or more");
+        ensure!(
+            self.files.len() <= 512,
+            "files names {} files. A mission takes up to 512",
+            self.files.len()
+        );
+        ensure!(
+            !self.writable.is_empty(),
             "writable must select at least one input file"
         );
         // A name reaches requests and messages, where it must stay on one line.
@@ -755,12 +834,10 @@ impl Mission {
                 "writable names {name}, which is not an input file. Add it to files or remove it"
             );
         }
-        ensure!(
-            no_parent(&self.root),
-            "path leaves the folder of the mission"
-        );
-        let root = base.join(&self.root).canonicalize()?;
-        ensure!(root.is_dir(), "invalid mission root");
+        no_parent("root", &self.root)?;
+        let root = self.home(base)?;
+        ensure!(root.is_dir(), "root {} is no folder", root.display());
+        let mut programs = BTreeSet::new();
         let mut checked = Vec::with_capacity(self.files.len());
         let mut bytes = 0;
         let mut names = BTreeSet::new();
@@ -774,8 +851,12 @@ impl Mission {
                 find(&path)? == path && path.is_file(),
                 "input file {name} must be a regular file without symlinks. Replace it or remove it from files"
             );
-            bytes += fs::metadata(&path)?.len();
+            let meta = fs::metadata(&path)?;
+            bytes += meta.len();
             ensure!(bytes <= MAX as u64, "mission exceeds 2 MiB");
+            if starts(&meta) {
+                programs.insert(name.clone());
+            }
             checked.push((name, path));
         }
         let mut files = Map::new();
@@ -785,8 +866,40 @@ impl Mission {
             crate::io_counts::read(body.len());
             files.insert(name.clone(), body);
         }
+        // A job that was made from another one has those already.
+        let _ = self.programs.set(programs);
         Ok(files)
     }
+
+    /// Put its files in a new folder, where its programs can be started as in the project.
+    pub(crate) fn place(&self, dir: &Path, files: &Map<String>) -> Result<()> {
+        materialize(dir, files)?;
+        #[cfg(unix)]
+        for name in self.programs.get().into_iter().flatten() {
+            use std::os::unix::fs::PermissionsExt;
+            if files.contains_key(name) {
+                let path = dir.join(name);
+                let mode = fs::metadata(&path)?.permissions().mode();
+                // Whoever may read it, as Git does it.
+                let mode = fs::Permissions::from_mode(mode | (mode & 0o444) >> 2);
+                fs::set_permissions(path, mode)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Whether its owner can start this file as a program.
+#[cfg(unix)]
+fn starts(meta: &fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode() & 0o100 != 0
+}
+
+/// Windows goes by the name alone, and that is kept anyway.
+#[cfg(not(unix))]
+fn starts(_: &fs::Metadata) -> bool {
+    false
 }
 
 #[derive(schemars::JsonSchema, Serialize, Deserialize, Debug, Clone)]
@@ -891,6 +1004,73 @@ impl InputSizes {
             writer: size("writer")?,
         })
     }
+
+    /// When every allowed route is too small, name the job, the largest allowed
+    /// route and whether more than one file could be split. A job that fits
+    /// says nothing. This raises no limit and drops no file.
+    pub fn too_large(
+        pool: &Pool,
+        mission: &Mission,
+        files: &Map<String>,
+    ) -> Result<Option<String>> {
+        let sizes = Self::minimum(mission, files)?;
+        let mut largest: Option<(&str, usize)> = None;
+        for (name, action) in &pool.actions {
+            let Some(room) = route_room(pool, mission, action) else {
+                continue;
+            };
+            if room.writer >= sizes.writer && room.reader >= sizes.reader {
+                return Ok(None);
+            }
+            if largest.is_none_or(|(_, size)| room.limit > size) {
+                largest = Some((name, room.limit));
+            }
+        }
+        let needed = sizes.writer.max(sizes.reader);
+        let files = if mission.files.len() > 1 {
+            "more than one file"
+        } else {
+            "one file"
+        };
+        Ok(Some(match largest {
+            Some((route, limit)) => format!(
+                "This job needs {needed} bytes. The largest allowed route {route} holds {limit} bytes. It has {files}."
+            ),
+            None => format!(
+                "This job needs {needed} bytes. No allowed route can take it. It has {files}."
+            ),
+        }))
+    }
+}
+
+struct RouteRoom {
+    writer: usize,
+    reader: usize,
+    limit: usize,
+}
+
+fn allowed_worker<'a>(pool: &'a Pool, mission: &Mission, id: &str) -> Option<&'a Resource> {
+    let resource = pool.resources.get(id)?;
+    (!resource.disabled && mission.permits(id, resource)).then_some(resource)
+}
+
+fn route_room(pool: &Pool, mission: &Mission, action: &Action) -> Option<RouteRoom> {
+    let writer = allowed_worker(pool, mission, &action.writer)?;
+    let mut reader = usize::MAX;
+    for id in &action.readers {
+        reader = reader.min(allowed_worker(pool, mission, id)?.input_limit());
+    }
+    let writer_limit = writer.input_limit();
+    let reader_limit = if action.readers.is_empty() {
+        usize::MAX
+    } else {
+        reader
+    };
+    Some(RouteRoom {
+        writer: writer_limit,
+        reader: reader_limit,
+        limit: writer_limit.min(reader_limit),
+    })
 }
 
 // Keep duplicate labels from silently replacing stricter limits or source bindings.

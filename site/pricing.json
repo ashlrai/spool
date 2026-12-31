@@ -1,0 +1,171 @@
+{
+  "version": 1,
+  "currency": "usd",
+  "annual_months_charged": 10,
+  "meters": {
+    "hosted_factory_hour": {
+      "unit": "hour",
+      "stripe_meter_env": "STRIPE_METER_HOSTED_FACTORY_HOUR",
+      "stripe_price_env": "STRIPE_PRICE_HOSTED_FACTORY_HOUR"
+    },
+    "agent_run": {
+      "unit": "run",
+      "stripe_meter_env": "STRIPE_METER_AGENT_RUN",
+      "stripe_price_env": "STRIPE_PRICE_AGENT_RUN"
+    },
+    "compute_minute": {
+      "unit": "minute",
+      "bills": "spool_provided_compute_only",
+      "stripe_meter_env": "STRIPE_METER_COMPUTE_MINUTE",
+      "stripe_price_env": "STRIPE_PRICE_COMPUTE_MINUTE"
+    },
+    "verified_outcome": {
+      "unit": "outcome",
+      "stripe_meter_env": "STRIPE_METER_VERIFIED_OUTCOME",
+      "stripe_price_env": "STRIPE_PRICE_VERIFIED_OUTCOME"
+    }
+  },
+  "outcome": {
+    "revert_window_seconds": 604800,
+    "price_usd": 2,
+    "monthly_cap": 50,
+    "refund_on_revert": true,
+    "counts": "merged_pr_checks_passed_not_reverted"
+  },
+  "overage_usd": {
+    "hosted_factory_hour": 0.08,
+    "agent_run": 0.12,
+    "compute_minute": 0.01
+  },
+  "payg_usd": {
+    "hosted_factory_hour": 0.1,
+    "agent_run": 0.15,
+    "compute_minute": 0.012
+  },
+  "byo_compute_billed": false,
+  "architecture_concurrency_cap": null,
+  "credit_packs_usd": [20, 50, 100],
+  "alert_percents": [50, 80, 100],
+  "plans": [
+    {
+      "id": "local",
+      "name": "Local",
+      "monthly_usd": 0,
+      "annual_usd": 0,
+      "per_seat": false,
+      "min_seats": 1,
+      "hosted_factory": false,
+      "checkout": false,
+      "contact": false,
+      "stripe_price_monthly_env": "",
+      "stripe_price_annual_env": "",
+      "included": {
+        "hosted_factory_hours": 0,
+        "agent_runs": 0,
+        "compute_minutes": 0,
+        "concurrent_jobs": null,
+        "linked_repos": 0,
+        "seats": 1
+      },
+      "failover": false,
+      "support": "community",
+      "billing": { "plan": false, "usage": false, "outcome": false }
+    },
+    {
+      "id": "payg",
+      "name": "Pay as you go",
+      "monthly_usd": 0,
+      "annual_usd": 0,
+      "per_seat": false,
+      "min_seats": 1,
+      "hosted_factory": true,
+      "checkout": false,
+      "contact": false,
+      "stripe_price_monthly_env": "",
+      "stripe_price_annual_env": "",
+      "included": {
+        "hosted_factory_hours": 0,
+        "agent_runs": 0,
+        "compute_minutes": 0,
+        "concurrent_jobs": null,
+        "linked_repos": 3,
+        "seats": 1
+      },
+      "failover": true,
+      "support": "email",
+      "billing": { "plan": false, "usage": true, "outcome": false }
+    },
+    {
+      "id": "pro",
+      "name": "Pro",
+      "monthly_usd": 29,
+      "annual_usd": 290,
+      "per_seat": false,
+      "min_seats": 1,
+      "hosted_factory": true,
+      "checkout": true,
+      "contact": false,
+      "stripe_price_monthly_env": "STRIPE_PRICE_PRO_MONTHLY",
+      "stripe_price_annual_env": "STRIPE_PRICE_PRO_ANNUAL",
+      "included": {
+        "hosted_factory_hours": 730,
+        "agent_runs": 200,
+        "compute_minutes": 4000,
+        "concurrent_jobs": null,
+        "linked_repos": 5,
+        "seats": 1
+      },
+      "failover": true,
+      "support": "email",
+      "billing": { "plan": true, "usage": true, "outcome": false }
+    },
+    {
+      "id": "team",
+      "name": "Team",
+      "monthly_usd": 39,
+      "annual_usd": 390,
+      "per_seat": true,
+      "min_seats": 2,
+      "hosted_factory": true,
+      "checkout": true,
+      "contact": false,
+      "stripe_price_monthly_env": "STRIPE_PRICE_TEAM_MONTHLY",
+      "stripe_price_annual_env": "STRIPE_PRICE_TEAM_ANNUAL",
+      "included": {
+        "hosted_factory_hours": 730,
+        "agent_runs": 400,
+        "compute_minutes": 8000,
+        "concurrent_jobs": null,
+        "linked_repos": 20,
+        "seats": 2
+      },
+      "failover": true,
+      "support": "email",
+      "billing": { "plan": true, "usage": true, "outcome": false }
+    },
+    {
+      "id": "enterprise",
+      "name": "Enterprise",
+      "monthly_usd": null,
+      "annual_usd": null,
+      "per_seat": true,
+      "min_seats": 1,
+      "hosted_factory": true,
+      "checkout": false,
+      "contact": true,
+      "stripe_price_monthly_env": "",
+      "stripe_price_annual_env": "",
+      "included": {
+        "hosted_factory_hours": null,
+        "agent_runs": null,
+        "compute_minutes": null,
+        "concurrent_jobs": null,
+        "linked_repos": null,
+        "seats": null
+      },
+      "failover": true,
+      "support": "named",
+      "billing": { "plan": true, "usage": true, "outcome": false }
+    }
+  ]
+}

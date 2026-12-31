@@ -806,6 +806,44 @@ fn a_reading_with_another_end_that_leaves_less_counts_at_once() {
 }
 
 #[test]
+fn a_profile_hears_which_window_is_missing_and_why_another_does_not_do() {
+    let f = Reader::new();
+    let original = read(&f.root.join("profile.json"));
+    let error = |window: &str| {
+        let mut profile = original.clone();
+        profile["sources"]["grok"]["windows"]["weekly"] = json!(window);
+        save(&f.root.join("profile.json"), profile);
+        let spool = Path::new(env!("CARGO_BIN_EXE_spool"));
+        let out = f.command(spool).args(PREPARE).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        let body: Value = serde_json::from_slice(&out.stderr).unwrap();
+        body["error"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(
+        error("g-weeks"),
+        "grok names window g-weeks, which is not in the pool"
+    );
+    // This one is there, but nobody can read it.
+    let says = "set an observed window lifetime longer than the poll interval for month";
+    assert_eq!(error("month"), says);
+}
+
+#[test]
+fn a_reader_works_with_a_pool_that_begins_with_a_byte_order_mark() {
+    let f = Reader::new();
+    let pool = fs::read(f.root.join("pool.json")).unwrap();
+    fs::write(
+        f.root.join("pool.json"),
+        [b"\xef\xbb\xbf", &pool[..]].concat(),
+    )
+    .unwrap();
+    f.cli(PREPARE, 0);
+    f.link("register", "chrome", ID, 0);
+    let status = f.cli(&["browser", "status"], 0);
+    assert_eq!(status["state"], "registered", "{status}");
+}
+
+#[test]
 fn conflicting_profiles_and_changed_artifacts_cannot_be_registered() {
     let f = Reader::new();
     let original = read(&f.root.join("profile.json"));
@@ -995,6 +1033,37 @@ fn native_rows_update_only_bound_windows_and_withdraw_unreliable_readings() {
     }
     assert_eq!(missing["windows"]["g-week"]["remaining"], 75);
     assert!(!fs::read_to_string(f.ledger()).unwrap().contains("PRIVATE_"));
+}
+
+/// Claude Duet's 24 hours start with the first use. Until then the page names no end for
+/// them, and the week beside them still counts.
+#[test]
+fn a_day_of_duet_that_nobody_used_yet_leaves_claude_its_week() {
+    let f = Reader::registered();
+    let at = now() - 8;
+    let reset = if at % 86400 < 43200 {
+        "Resets at 6:00 PM"
+    } else {
+        "Resets at 6:00 AM"
+    };
+    let page = |at, used, end| {
+        let day = [json!("24-hour limit"), json!(used), json!(end)];
+        report("claude", at, json!([["This week", "38% used", reset], day]))
+    };
+    for (seconds, used, end, left) in [
+        (0, "$0.00 / $10.00 USD used", "", 100),
+        // The end that stands in moves along until somebody uses it.
+        (2, "$0.00 / $10.00 USD used", "", 100),
+        (4, "$3.00 / $10.00 USD used", reset, 70),
+    ] {
+        f.message(page(at + seconds, used, end), true);
+        let windows = &f.cli(&["usage"], 0)["windows"];
+        assert_eq!(windows["c-week"]["remaining"], 62);
+        assert_eq!(windows["c-day"]["remaining"], left);
+    }
+    // One that was used has an end, so this page was not read right.
+    f.message(page(at + 6, "$3.00 / $10.00 USD used", ""), false);
+    assert_eq!(f.cli(&["usage"], 0)["windows"]["c-day"]["remaining"], 0);
 }
 
 #[test]

@@ -4,13 +4,19 @@ use super::*;
 use crate::spec::MAX;
 use std::{fs::File, time::SystemTime};
 
+/// A turn is saved right after what it says happened last. A disk on another computer can
+/// have a clock that is so many seconds late.
+const LATE: u64 = 300;
+
 pub(super) fn checkpoint<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
     let meta = path.symlink_metadata()?;
     ensure!(
         meta.is_file() && meta.len() <= (MAX * 4) as u64,
         "invalid leader checkpoint; start again under a new --id"
     );
-    object(&fs::read(path)?).context("invalid leader checkpoint; start again under a new --id")
+    let raw = fs::read(path)?;
+    crate::io_counts::read(raw.len());
+    object(&raw).context("invalid leader checkpoint; start again under a new --id")
 }
 
 fn terminal(r: &Record) -> bool {
@@ -25,13 +31,26 @@ fn has_proof(path: &Path) -> Result<bool> {
     }
 }
 
+// An empty proof was created and never written. It seals nothing.
+fn sealed(path: &Path) -> Result<bool> {
+    match path.symlink_metadata() {
+        Ok(meta) if meta.is_file() && meta.len() == 0 => Ok(false),
+        Ok(_) => Ok(true),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err.into()),
+    }
+}
+
 // Completions are immutable. Record a separate digest for the entire receipt,
 // including events and private replies. Mutable turns stay resumable through
 // the engine's original input binding and outstanding reservation checks.
 pub(super) fn save_completion(r: &Record, dir: &Path, s: &Snapshot) -> Result<()> {
     if s.pool_sha256.is_some() && terminal(r) {
         let path = dir.join("lead-completion.json");
-        if !has_proof(&path)? {
+        if !sealed(&path)? {
+            if has_proof(&path)? {
+                fs::remove_file(&path)?;
+            }
             save(&path, &json!({"version":1,"sha256":hash(r)?}))?;
         }
         verify_completion(r, dir, s)?;
@@ -41,15 +60,17 @@ pub(super) fn save_completion(r: &Record, dir: &Path, s: &Snapshot) -> Result<()
 
 pub(super) fn verify_completion(r: &Record, dir: &Path, s: &Snapshot) -> Result<()> {
     let path = dir.join("lead-completion.json");
-    if !has_proof(&path)? {
+    if !sealed(&path)? {
         return Ok(());
     }
     let proof: Value = checkpoint(&path)?;
+    let saved = fs::read(dir.join("record.json"))?;
+    crate::io_counts::read(saved.len());
     ensure!(
         s.pool_sha256.is_some()
             && terminal(r)
             && proof == json!({"version":1,"sha256":hash(r)?})
-            && fs::read(dir.join("record.json"))? == serde_json::to_vec_pretty(r)?,
+            && saved == serde_json::to_vec_pretty(r)?,
         "leader receipt changed; start again under a new --id"
     );
     Ok(())
@@ -108,7 +129,7 @@ fn project(
         return Ok(Some((reply.at, modified, reply.row(id, include_text))));
     }
     let path = dir.join("record.json");
-    let s: Snapshot = checkpoint(&dir.join("lead.json"))?;
+    let s = Snapshot::saved(&dir.join("lead.json"))?;
     if s.pool_sha256.as_ref().is_some_and(|h| h != pool_hash) {
         return Ok(None);
     }
@@ -143,7 +164,7 @@ fn project(
     );
     // A coordinator can stop after the final record but before its proof.
     let unsealed =
-        terminal(&r) && s.pool_sha256.is_some() && !has_proof(&dir.join("lead-completion.json"))?;
+        terminal(&r) && s.pool_sha256.is_some() && !sealed(&dir.join("lead-completion.json"))?;
     verify_completion(&r, dir, &s)?;
     let (mut state, units) = status(dir, &r, ledger)?;
     if s.spoke && !matches!(state, "verified" | "running") {
@@ -154,7 +175,7 @@ fn project(
     let last = r.events.last().context("missing leader event")?;
     let at = last["at"].as_u64().context("missing leader time")?;
     ensure!(
-        units <= u64::from(s.budget)
+        units.saturating_sub(r.refused()) <= u64::from(s.budget)
             && writer.is_none_or(|w| s.resources.iter().any(|id| id == w))
             && ((state == "verified") == r.candidate_sha256.is_some()),
         "invalid leader result"
@@ -174,13 +195,14 @@ fn project(
         .metadata()?
         .modified()
         .unwrap_or(SystemTime::UNIX_EPOCH);
-    // A full page of newer turns would drop this row, so skip its receipt.
+    // A full page of newer turns would drop this row, so skip its receipt. The time of its
+    // file did not tell.
     if oldest.is_some_and(|o| (at, modified, id) < (o.0, o.1, o.2.as_str())) {
         return Ok(None);
     }
     let files = s.files()?;
-    // The verifier includes this executable's path. A different installation
-    // may read a turn without being able to continue its exact mission.
+    // The verifier includes the path of the program, which is saved beside a turn. Without
+    // that, another installation may read it and cannot go on with its exact mission.
     let resume = if !s.spoke
         && matches!(state, "paused" | "interrupted" | "held")
         && s.grants.is_empty()
@@ -226,11 +248,11 @@ pub(super) fn list(pool: &Pool, state: &Path, limit: usize, include_text: bool) 
         let ledger = Ledger::load(state)?;
         let revision = hash(pool)?;
         let steps = acts::rows(state);
-        // Newest first, so older turns can skip their receipts. The runs of jobs
-        // are no turns, and there can be thousands of them.
+        // Newest first, so that older turns can be left alone. The runs of jobs are no
+        // turns, and there can be thousands of them.
         let mut files = fs::read_dir(runs)?.collect::<std::io::Result<Vec<_>>>()?;
         files.retain(|f| !f.file_name().to_string_lossy().starts_with("q-"));
-        files.sort_by_cached_key(|f| {
+        let saved = |f: &fs::DirEntry| {
             let meta = f.file_type().ok().filter(|t| t.is_dir()).and_then(|_| {
                 let dir = f.path();
                 dir.join("record.json")
@@ -244,9 +266,11 @@ pub(super) fn list(pool: &Pool, state: &Path, limit: usize, include_text: bool) 
                             .filter(|m| m.is_file())
                     })
             });
-            std::cmp::Reverse(meta.and_then(|m| m.modified().ok()))
-        });
-        for file in files {
+            meta.and_then(|m| m.modified().ok())
+        };
+        let mut files: Vec<_> = files.into_iter().map(|f| (saved(&f), f)).collect();
+        files.sort_by_key(|(saved, _)| std::cmp::Reverse(*saved));
+        for (saved, file) in files {
             let Ok(id) = file.file_name().into_string() else {
                 continue;
             };
@@ -259,6 +283,15 @@ pub(super) fn list(pool: &Pool, state: &Path, limit: usize, include_text: bool) 
                 continue;
             }
             if !kind.is_dir() {
+                continue;
+            }
+            // With a full page of newer turns, none that was saved before them is even read.
+            let oldest = turns.keys().next().filter(|_| turns.len() == limit);
+            let before = |(saved, oldest): (SystemTime, &(u64, SystemTime, String))| {
+                let saved = saved.duration_since(SystemTime::UNIX_EPOCH);
+                saved.is_ok_and(|at| at.as_secs() + LATE < oldest.0)
+            };
+            if saved.zip(oldest).is_some_and(before) {
                 continue;
             }
             let dir = file.path();
@@ -276,15 +309,16 @@ pub(super) fn list(pool: &Pool, state: &Path, limit: usize, include_text: bool) 
                 }
                 Ok(true) => {}
             }
-            let oldest = turns.keys().next().filter(|_| turns.len() == limit);
             // Never include a parser diagnostic or a corrupt turn's ID.
             match project(pool, &revision, &ledger, &dir, &id, include_text, oldest) {
                 Err(_) => unreadable += 1,
                 Ok(None) => {}
                 Ok(Some((at, modified, mut row))) => {
-                    let steps = acts::of(&steps, &id);
-                    if include_text && !steps.is_empty() {
-                        row["steps"] = json!(steps);
+                    if include_text {
+                        let steps = acts::shown(state, &steps, &id);
+                        if !steps.is_empty() {
+                            row["steps"] = json!(steps);
+                        }
                     }
                     turns.insert((at, modified, id), row);
                     if turns.len() > limit {

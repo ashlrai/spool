@@ -9,7 +9,7 @@ use std::{collections::BTreeSet, path::Path};
 /// a replacement is known. A path that was never in the project stays, so the
 /// area can wait for it.
 pub(super) fn fit(listed: &[Area], tree: &Tree) -> Result<Vec<Area>> {
-    let gone = deleted(tree)?;
+    let gone = deleted(listed, tree)?;
     let mut out = Vec::new();
     for area in listed {
         if let Some(area) = one(area, &tree.dir, &gone) {
@@ -49,13 +49,19 @@ fn tests(area: &Area, dir: &Path, gone: &BTreeSet<String>) -> Vec<String> {
         .filter(|name| dir.join(name).is_file())
         .cloned()
         .collect();
-    let named = named(&area.test, dir);
-    // The command runs other files than the ones listed. Those are the tests
-    // a change has to extend, or every attempt ends with no new test.
-    if !named.is_empty() && exist.iter().all(|name| !named.contains(name)) {
-        return named;
-    }
+    let (mut named, guessed) = named(&area.test, dir);
     if !exist.is_empty() {
+        // The command runs other tests than the ones listed. Those are the ones
+        // a change has to extend, or every attempt ends with no new test. What
+        // only runs them, or only has a name in common, is none of them.
+        let kind = |name: &String| Path::new(name).extension().map(ToOwned::to_owned);
+        let other = |name: &String| exist.iter().all(|had| kind(had) != kind(name));
+        if !named.is_empty()
+            && !named.iter().any(other)
+            && exist.iter().all(|name| !named.contains(name))
+        {
+            return named;
+        }
         let mut tests = exist;
         for name in &area.tests {
             if !dir.join(name).is_file() && !gone.contains(name) && !tests.contains(name) {
@@ -64,6 +70,7 @@ fn tests(area: &Area, dir: &Path, gone: &BTreeSet<String>) -> Vec<String> {
         }
         return tests;
     }
+    named.extend(guessed);
     if !named.is_empty() {
         return named;
     }
@@ -74,9 +81,24 @@ fn tests(area: &Area, dir: &Path, gone: &BTreeSet<String>) -> Vec<String> {
     keep(&area.tests, dir, gone)
 }
 
-/// Test files the command already names, if they exist.
-fn named(command: &[String], dir: &Path) -> Vec<String> {
-    let mut out = Vec::new();
+/// The tests of all areas that have one of these files. Where only one area has it, a change
+/// there has passed them already, and nobody else wrote a test for it.
+pub(super) fn tests_of(areas: &[Area], files: &BTreeSet<String>) -> BTreeSet<String> {
+    let mut tests = BTreeSet::new();
+    for file in files {
+        let have = areas.iter().filter(|area| area.files.contains(file));
+        let have: Vec<_> = have.collect();
+        if have.len() > 1 {
+            tests.extend(have.iter().flat_map(|area| area.tests.iter().cloned()));
+        }
+    }
+    tests
+}
+
+/// Tests that the command names, if they exist, and other files that it could
+/// mean: a script among the tests, or a test with the name of an argument.
+fn named(command: &[String], dir: &Path) -> (Vec<String>, Vec<String>) {
+    let (mut out, mut guessed) = (Vec::new(), Vec::new());
     let mut args = command.iter();
     while let Some(arg) = args.next() {
         if arg == "--test" {
@@ -88,14 +110,16 @@ fn named(command: &[String], dir: &Path) -> Vec<String> {
         if arg.starts_with('-') {
             continue;
         }
-        push_file(&mut out, dir, arg);
-        let module = arg.replace('.', "/");
-        push_file(&mut out, dir, &format!("{module}.py"));
+        for name in [arg.clone(), format!("{}.py", arg.replace('.', "/"))] {
+            let sure = called_test(&name);
+            push_file(if sure { &mut out } else { &mut guessed }, dir, &name);
+        }
         if let Some(stem) = Path::new(arg).file_stem().and_then(|s| s.to_str()) {
-            push_file(&mut out, dir, &format!("tests/{stem}.rs"));
+            push_file(&mut guessed, dir, &format!("tests/{stem}.rs"));
         }
     }
-    out
+    guessed.retain(|name| !out.contains(name));
+    (out, guessed)
 }
 
 fn beside(files: &[String], dir: &Path) -> Vec<String> {
@@ -131,35 +155,50 @@ fn push_file(out: &mut Vec<String>, dir: &Path, name: &str) {
 }
 
 fn test_path(name: &str) -> bool {
+    name.starts_with("tests/") || called_test(name)
+}
+
+/// Whether the file is a test by its own name, wherever it is.
+fn called_test(name: &str) -> bool {
     let file = Path::new(name)
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or(name);
-    name.starts_with("tests/")
-        || file.starts_with("test_")
-        || file.ends_with("_test.py")
-        || file.starts_with("check")
+    file.starts_with("test_") || file.ends_with("_test.py") || file.starts_with("check")
 }
 
-fn deleted(tree: &Tree) -> Result<BTreeSet<String>> {
+/// Listed paths that are not there and that the project once had. A history can have many
+/// thousands of others, so Git is asked about these alone, and only if there are any.
+fn deleted(listed: &[Area], tree: &Tree) -> Result<BTreeSet<String>> {
+    let names = |a: &Area| [&a.files[..], &a.tests, &a.read].concat();
+    let mut asked: Vec<_> = listed.iter().flat_map(names).collect();
+    asked.retain(|name| !tree.dir.join(name).is_file());
+    if asked.is_empty() {
+        return Ok(BTreeSet::new());
+    }
     let out = tree.git(
         &[
+            // A name is no pattern.
+            "--literal-pathspecs",
             "log",
+            "HEAD",
+            // They can be too many for a command line.
+            "--stdin",
+            // Also what came and went on a branch that was merged.
+            "--full-history",
             "--diff-filter=D",
             "--pretty=format:",
             "--name-only",
             "--no-renames",
+            // Without this it puts a name with a letter such as ö in quotes.
+            "-z",
         ],
-        &[],
+        format!("--\n{}\n", asked.join("\n")).as_bytes(),
     )?;
     if !out.success {
         return Ok(BTreeSet::new());
     }
     let text = String::from_utf8_lossy(&out.stdout);
-    Ok(text
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(|line| line.replace('\\', "/"))
-        .collect())
+    let names = text.split('\0').filter(|name| !name.is_empty());
+    Ok(names.map(str::to_owned).collect())
 }

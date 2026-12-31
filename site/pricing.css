@@ -1,0 +1,4 @@
+.pricing {display: grid; gap: 16px; max-width: 42em}
+.pricing article {border: 1px solid var(--line); border-radius: 12px; padding: 16px}
+.pricing h2 {margin: 0 0 8px}
+.pricing p {margin: 0 0 8px}

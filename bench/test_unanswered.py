@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 import unanswered
-from test_reply_clock import CUTOFF, START, clock, reply, report, row
+from test_reply_clock import CUTOFF, START, WEB, clock, reply, report, row
 
 HOUR = dt.timedelta(hours=1)
 
@@ -63,7 +63,7 @@ class UnansweredTests(unittest.TestCase):
                 self.assertEqual(["q"], ids(json.loads(output.getvalue())["no_reply"]))
             with patch.object(sys, "stdout", new_callable=io.StringIO) as output:
                 self.assertEqual(0, unanswered.main(base + ["--format", "markdown"]))
-                self.assertIn(f"- [Issue #1]({clock.WEB}/issues/1): 4h 0m 0s.", output.getvalue())
+                self.assertIn(f"- [Issue #1]({WEB}/issues/1): 4h 0m 0s.", output.getvalue())
                 self.assertIn("None.", output.getvalue())
         with patch.object(sys, "stderr", new_callable=io.StringIO):
             self.assertEqual(1, unanswered.main(base + ["--older-than", "-1"]))

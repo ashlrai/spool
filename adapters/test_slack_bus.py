@@ -267,6 +267,36 @@ class SlackTests(unittest.TestCase):
         with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
             bus.proof(dict(packet, thread=root), dict(shared, text=BODY))
 
+    def test_a_link_or_a_file_in_a_reply_does_not_stop_the_thread(self):
+        root = "1700000000.000001"
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
+                      text=BODY, page_sha256="1" * 64, after=None, expect="2" * 64)
+        reply = lambda n, text, **more: dict(ts=f"1700000000.00000{n}", thread_ts=root, text=text, **more)
+        link = "See <https://example.com/log>"
+        rows = [dict(ts=root, text=BODY),
+                # Slack adds the preview. The sender wrote nothing of it.
+                reply(2, link, attachments=[dict(title="PREVIEW", text="PREVIEW")]),
+                reply(3, "", files=[dict(name="PRIVATE.log")], subtype="file_share"),
+                reply(4, "The log.", files=[dict(name="PRIVATE.log")]),
+                reply(5, "go on")]
+        pages = []
+
+        def call(action, msg, digest=None, data=None):
+            if action == "thread":
+                return packet
+            pages.append(data)
+            return {"state": "recorded", "id": msg, "imported": len(data["rows"])}
+
+        with patch.object(bus, "connected", return_value=USER), \
+                patch.object(bus, "api", return_value={"messages": rows}):
+            result = bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
+        self.assertEqual((result["imported"], result["after"]), (4, rows[-1]["ts"]))
+        file = "(A file came with this. It is only in Slack.)"
+        self.assertEqual([row["text"] for row in pages[0]["rows"]],
+                         [link, file, f"The log.\n{file}", "go on"])
+        self.assertNotIn("PREVIEW", str(pages))
+        self.assertNotIn("PRIVATE", str(pages))
+
     def test_identity_and_external_shares_are_checked_before_release(self):
         with patch.object(bus, "api", return_value={"team_id": "T1111111111"}) as api:
             with self.assertRaisesRegex(bus.Hold, "different_workspace"):
@@ -438,11 +468,39 @@ class SlackTests(unittest.TestCase):
     def test_replies_never_carry_terminal_or_format_controls_into_local_mail(self):
         packet = dict(ROUTE, external_id="1700000000.000001", thread=None, text=BODY)
         base = dict(ts="1700000000.000002", thread_ts=packet["external_id"])
-        for text in ("answer\x1b[2J", "answer\u202eops", "answer\ufeff"):
-            with self.subTest(text=text), self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
-                bus.proof(packet, dict(base, text=text), True)
+        shown = lambda text, **more: bus.proof(packet, dict(base, text=text, **more), True)["text"]
+        for text, plain in (("answer\x1b[2J", "answer[2J"), ("answer\u202eops", "answerops"),
+                            ("answer\ufeff", "answer")):
+            self.assertEqual(shown(text), plain)
         for text in ("line one\nline two", "\tindented"):
-            self.assertEqual(bus.proof(packet, dict(base, text=text), True)["text"], text)
+            self.assertEqual(shown(text), text)
+        # Our own post is still compared as it is.
+        with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+            bus.proof(dict(packet, text="answer\ufeff"), dict(ts=base["ts"], text="answer\ufeff"))
+
+    def test_an_ordinary_answer_in_any_language_does_not_stop_the_thread(self):
+        packet = dict(ROUTE, external_id="1700000000.000001", thread=None, text=BODY)
+        base = dict(ts="1700000000.000002", thread_ts=packet["external_id"])
+        shown = lambda text, **more: bus.proof(packet, dict(base, text=text, **more), True)["text"]
+        self.assertEqual(shown("R\u00e9sultat\u00a0: oui"), "R\u00e9sultat : oui")
+        # Two people joined to one sign, and a Persian word with a joiner in it.
+        self.assertEqual(shown("ok \U0001f469\u200d\U0001f4bb"), "ok \U0001f469\U0001f4bb")
+        self.assertEqual(shown("\u0645\u06cc\u200c\u062e"), "\u0645\u06cc\u062e")
+        self.assertEqual(shown("one\u2028two"), "one\ntwo")
+        self.assertEqual(shown("if a &lt; b &amp;&amp; c &gt; d, write &amp;lt;"), "if a < b && c > d, write &lt;")
+        rest = "\n(The rest is only in Slack.)"
+        for sign in ("a", "\u0436", "\U0001f469"):
+            text = shown(sign * 5000)
+            self.assertLessEqual(len(text.encode("utf8")), 4096)
+            self.assertGreater(len(text.encode("utf8")), 4090)
+            self.assertEqual(set(text.removesuffix(rest)), {sign})
+        # An app can post blocks alone, and Slack says so when a message is gone.
+        empty = "(This has no text that can be shown here. It is only in Slack.)"
+        for text in ("", " \u200b", None):
+            self.assertEqual(shown(text, subtype="bot_message"), empty)
+        self.assertEqual(shown("This message was deleted.", subtype="tombstone"), "This message was deleted.")
+        with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+            shown(["text"])
 
     def test_posts_escape_control_characters_and_receipts_keep_the_original_text(self):
         text = "a < b && c > d <!channel>"

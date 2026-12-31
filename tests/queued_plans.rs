@@ -144,6 +144,26 @@ if '--probe' not in sys.argv:
         d
     }
 
+    /// A plan whose check needs something that is away after each answer.
+    fn holding() -> Self {
+        let d = Self::new(&["fix"]);
+        let worker = d.root().join("fix/worker.py");
+        let source = fs::read_to_string(&worker).unwrap();
+        let log = "if '--probe' not in sys.argv:\n";
+        let away = format!("{log}    (Path(__file__).parent.parent / 'away').touch()\n");
+        fs::write(&worker, source.replacen(log, &away, 1)).unwrap();
+        for mission in ["fix/boundary.json", "fix/balance.json"] {
+            d.edit(mission, |m| {
+                let original = m["verify"][4].as_str().unwrap();
+                let setup = "import sys\nfrom pathlib import Path\n\
+                    if Path(sys.argv[1], 'away').exists(): sys.exit(2)\n";
+                m["verify"][4] = json!(format!("{setup}{original}"));
+                m["verify"].as_array_mut().unwrap().push(json!(d.root()));
+            });
+        }
+        d
+    }
+
     fn time_is_up(&self) {
         let ledger = |l: &mut Value| l["pending"]["q-seq-fix-1"]["until"] = json!(1);
         self.edit(".spool/capacity.json", ledger);
@@ -317,6 +337,23 @@ fn cancellation_and_input_drift_cannot_create_work() {
         assert_eq!(plans["drift"]["status"], "invalid");
     }
     assert_eq!(d.calls(), 0);
+}
+
+#[test]
+fn a_plan_whose_patch_was_applied_says_that_it_passed() {
+    let d = Shift::new(&["fix"]);
+    d.enqueue("fix", false);
+    verified(&d.run(&["work"]), "fix");
+    let path = d.root().join("fix/solution.py");
+    let before = fs::read_to_string(&path).unwrap();
+    fs::write(&path, format!("{before}# as in the patch\n")).unwrap();
+    let patch = ["advance", "fix/plan.json", "--id", "fix", "--patch"];
+    let said = d.refused(&patch);
+    assert!(said.contains("fix passed, and its plan"), "{said}");
+    assert!(
+        said.contains("If you applied its patch, nothing is left to do"),
+        "{said}"
+    );
 }
 
 #[test]
@@ -588,6 +625,55 @@ fn a_plan_waits_for_an_uncertain_child_and_then_goes_on() {
 }
 
 #[test]
+fn a_plan_goes_on_once_its_held_job_was_tried_again() {
+    let d = Shift::holding();
+    d.enqueue("fix", false);
+    for calls in [1, 2] {
+        let job = format!("seq-fix-{calls}");
+        for _ in 0..2 {
+            let report = d.run(&["work"]);
+            let plan = &report["plans"]["fix"];
+            assert_eq!(plan["status"], "stopped", "{report}");
+            assert_eq!(plan["job"], json!(job));
+            assert_eq!(plan["job_status"], "held");
+            assert_eq!(d.calls(), calls);
+        }
+        fs::remove_file(d.root().join("away")).unwrap();
+        d.run(&["retry", &job]);
+    }
+    let report = d.run(&["work"]);
+    verified(&report, "fix");
+    // What was paid for is checked again. No agent answers twice.
+    assert_eq!(d.calls(), 2);
+    let marker = d.root().join(".spool/queue/registered/open-v2/fix");
+    assert!(!marker.exists());
+}
+
+#[test]
+fn a_plan_that_waits_for_its_held_job_can_be_dropped() {
+    let d = Shift::holding();
+    d.enqueue("fix", false);
+    d.run(&["work"]);
+    assert_eq!(d.run(&["cancel-plan", "fix"])["status"], "cancelled");
+    assert_eq!(d.run(&["status", "seq-fix-1"])["status"], "cancelled");
+    let marker = d.root().join(".spool/queue/registered/open-v2/fix");
+    assert!(!marker.exists());
+}
+
+#[test]
+fn a_plan_goes_on_once_its_cancelled_job_is_back() {
+    let d = Shift::blocked();
+    d.run(&["cancel", "seq-fix-1"]);
+    let work = ["work", "--allow", "subscription"];
+    let report = d.run(&work);
+    assert_eq!(report["plans"]["fix"]["status"], "stopped");
+    assert_eq!(d.calls(), 0);
+    d.run(&["retry", "seq-fix-1"]);
+    verified(&d.run(&work), "fix");
+    assert_eq!(d.calls(), 2);
+}
+
+#[test]
 fn nobody_is_asked_again_for_the_uncertain_child_of_a_closed_plan() {
     for closed in ["cancelled", "invalid"] {
         let d = Shift::losing();
@@ -701,7 +787,9 @@ sys.exit(75)
         p["resources"]["primary"] = json!({"group":"first","command":["python3","-I","-S",primary],"units":1,"context_bytes":32768});
         p["actions"]["primary"] = json!({"writer":"primary"});
     });
-    d.edit("fix/plan.json", |p| p["budget"] = json!(3));
+    // The refused call takes nothing of either, but the plan tells it with the others.
+    d.edit("fix/plan.json", |p| p["budget"] = json!(2));
+    d.edit("fix/boundary.json", |m| m["budget"] = json!(1));
     d.enqueue("fix", false);
     let work = ["work", "--all-in", "--learn"];
     thread::scope(|scope| {
@@ -883,6 +971,57 @@ fn drifted_plan_leaves_the_open_index_when_claim_invalidates_it() {
     assert_eq!(report["plans"]["fix"]["status"], "invalid");
     assert_eq!(open_count(), 0);
     assert_eq!(d.calls(), 0);
+}
+
+#[test]
+fn a_check_that_broke_does_not_end_the_plan() {
+    let d = Shift::new(&["fix"]);
+    d.edit("fix/shape.json", |m| {
+        let original = m["verify"][4].as_str().unwrap();
+        let setup = "import sys\nfrom pathlib import Path\n\
+            if Path(sys.argv[1], 'away').exists(): sys.exit(2)\n";
+        m["verify"][4] = json!(format!("{setup}{original}"));
+        m["verify"].as_array_mut().unwrap().push(json!(d.root()));
+    });
+    let away = d.root().join("away");
+    fs::write(&away, "").unwrap();
+    d.enqueue("fix", false);
+    let ticket = ".spool/queue/registered/fix.json";
+    for failed in [1, 1, 2] {
+        if failed == 2 {
+            d.edit(ticket, |t| t["progress"]["failed"][1] = json!(1));
+        }
+        let plan = d.run(&["work"])["plans"]["fix"].take();
+        assert_eq!(
+            (&plan["status"], &plan["failed"]),
+            (&json!("queued"), &json!(failed))
+        );
+        assert!(plan["again_at"].as_u64().unwrap() > 1);
+    }
+    assert_eq!(d.calls(), 0);
+    fs::remove_file(away).unwrap();
+    d.edit(ticket, |t| t["progress"]["failed"][1] = json!(1));
+    let report = d.run(&["work"]);
+    verified(&report, "fix");
+    assert!(report["plans"]["fix"]["again_at"].is_null(), "{report}");
+}
+
+#[test]
+fn half_of_a_file_does_not_end_the_plan_that_it_belongs_to() {
+    let d = Shift::blocked();
+    let path = d.root().join("fix/balance.json");
+    let whole = fs::read_to_string(&path).unwrap();
+    fs::write(&path, &whole[..whole.len() / 2]).unwrap();
+    let work = ["work", "--allow", "subscription"];
+    let report = d.run(&work);
+    assert_eq!(report["plans"]["fix"]["status"], "waiting", "{report}");
+    assert_eq!(
+        d.calls(),
+        0,
+        "nobody knows yet whether the plan is still the same"
+    );
+    fs::write(path, whole).unwrap();
+    verified(&d.run(&work), "fix");
 }
 
 #[test]

@@ -263,19 +263,68 @@ fn status_says_how_much_of_the_last_day_places_were_idle_and_why() {
     assert_eq!(idle["share_bps"], 5555);
     assert_eq!(idle["most"]["does"], "no_job");
     assert_eq!(idle["most"]["share_bps"], 3333);
-    let says = "55% of the last day. Most of it, 33%: no job was waiting";
+    // An older version did not write down how long the queue ran.
+    let says =
+        "55% of the time that the queue ran in the last day. Most of it, 33%: no job was waiting";
     assert_eq!(idle["says"], says);
     shows(&format!("Idle places  {says}"));
 
-    day(json!({"desktop":{"works":3_600_000}}), old.clone());
+    let ran = |ms: u64| json!({"":{"ran":ms},"desktop":{"works":3 * ms,"off":ms}});
+    day(ran(12_000), old.clone());
+    shows(
+        "Idle places  25% of the 12s that the queue ran in the last day. Most of it, 25%: turned off",
+    );
+    let mut works = ran(9 * 3_600_000 + 720_000);
+    works["desktop"].as_object_mut().unwrap().remove("off");
+    day(works, old.clone());
     assert_eq!(f.cli(&["status"])["idle"]["share_bps"], 0);
-    shows("Idle places  none in the last day");
+    shows("Idle places  none in the 9h 12m that the queue ran in the last day");
 
     // Only older hours, and a file that nobody can read.
     day(json!({}), old);
     assert_eq!(f.cli(&["status"])["idle"], nothing);
     f.write(".spool/queue/places.json", "broken");
     assert_eq!(f.cli(&["status"])["idle"], nothing);
+    f.untouched();
+}
+
+#[test]
+fn status_counts_jobs_that_are_too_large_apart_from_other_blocked_ones() {
+    let f = Fleet::new();
+    let line = || {
+        let table = f.raw(&["status", "--table"], 0);
+        let mut lines = table.lines().filter(|line| line.starts_with("Too large"));
+        lines.next().map(str::to_owned)
+    };
+    for id in ["one", "two", "other"] {
+        f.add(id, 0);
+    }
+    assert_eq!(f.cli(&["status"])["queue"]["too_large"], 0);
+    assert_eq!(line(), None);
+    let large = "Nobody can take this job now.\nInput too large on every considered route: \
+        writer minimum request 9000 bytes, largest rejected limit 8192 bytes. \
+        Split into smaller jobs with the same checks.\n  cpu: input too large for cpu";
+    let blocked = |id: &str, why: &str| {
+        let path = format!(".spool/queue/jobs/{id}/receipt.json");
+        let mut receipt = f.read(&path);
+        receipt["status"] = json!("blocked");
+        receipt["reason"] = json!("no_eligible_route");
+        receipt["why"] = json!(why);
+        f.write(&path, &receipt.to_string());
+    };
+    blocked("one", large);
+    blocked("two", large);
+    blocked("other", "Nobody can take this job now.\n  cpu: signed out");
+    let q = &f.cli(&["status"])["queue"];
+    assert_eq!(q["too_large"], 2, "{q}");
+    assert_eq!(q["counts"], json!({"blocked":3}));
+    let says = "Too large    2 wait, since no allowed route has room";
+    assert_eq!(line().as_deref(), Some(says));
+    // It goes on as smaller jobs.
+    f.write(".spool/queue/jobs/two/split.json", "{}");
+    assert_eq!(f.cli(&["status", "--jobs"])["queue"]["too_large"], 1);
+    let says = "Too large    1 waits, since no allowed route has room";
+    assert_eq!(line().as_deref(), Some(says));
     f.untouched();
 }
 
@@ -1197,6 +1246,13 @@ fn live_status_overlaps_forty_probes_in_one_round() {
         }
         assert!(attempt < 3, "forty probes never overlapped: {view}");
     }
+}
+
+#[test]
+fn status_does_not_print_widen() {
+    let f = Fleet::new();
+    let view = f.cli(&["status"]);
+    assert!(view["queue"].get("widen").is_none(), "{}", view["queue"]);
 }
 
 #[test]

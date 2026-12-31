@@ -1,21 +1,25 @@
 //! Generate an offline starter kit. Enable only explicitly selected workers.
 use crate::kit;
-use crate::spec::{Action, Group, Map, Mission, Pool, Resource, digest, find, hash};
+use crate::quota::Window;
+use crate::spec::{Action, Group, Map, Mission, Pool, Resource, digest, find, hash, identifier};
 use crate::store::save;
-use crate::transport::PYTHON;
-use crate::{agents, factories};
+use crate::transport::{self, PYTHON};
+use crate::{agents, factories, map, meter, show};
 use anyhow::{Context, Result, ensure};
+use clap::builder::{PossibleValue, PossibleValuesParser};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
     fmt::Write,
     fs,
     path::{Path, PathBuf},
+    process::Command,
 };
 
 pub(crate) const CONSOLE: &str = "claude-console";
 
 #[derive(clap::Args, Default)]
+#[command(group(clap::ArgGroup::new("limits").args(["track", "limit"]).multiple(true)))]
 pub struct Options {
     #[arg(default_value = "spool-home")]
     dir: PathBuf,
@@ -34,15 +38,18 @@ pub struct Options {
     )]
     peers: Vec<String>,
     /// Configure collectors or dashboard windows without contacting providers.
-    #[arg(long,value_delimiter=',',value_parser=["codex","codex-dual","agy","claude","claude-web","claude-cli","claude-cli-dual","duet","fable","grok","grok-cli","glm","muse","devin-pro","devin-max","devin-max-cli","openai","anthropic"])]
+    #[arg(long, value_delimiter = ',', value_parser = profiles())]
     track: Vec<String>,
     /// Budget monitored accounts to one basis point per dispatch, with no percentage reserve.
-    #[arg(long, requires = "track")]
+    #[arg(long, requires = "limits")]
     all_in: bool,
-    /// Enable agents by name. Some need --track and --all-in, all others --project. Verify the account, credit scope and spending controls first.
+    /// Your own limit for an account whose sign-in shows none, such as claude=12/5h for 12 calls in any five hours. Takes the place of its --track.
+    #[arg(long, requires = "all_in", value_delimiter = ',', value_name = "ACCOUNT=CALLS/TIME", value_parser = own_limit)]
+    limit: Vec<(String, Window)>,
+    /// Enable agents by name. Some need --all-in with --track or --limit, all others --project. Verify the account, credit scope and spending controls first.
     #[arg(long, value_delimiter = ',', value_parser = agents::names())]
     connect: Vec<String>,
-    /// Git repository that connected agents without --track work in, in a copy of it.
+    /// Git repository that connected agents without --track or --limit work in, in a copy of it.
     #[arg(long, requires = "connect", value_name = "PATH")]
     project: Option<PathBuf>,
     /// Let agents work that may cost money, where Spool cannot see who pays. Without it, a terminal asks.
@@ -81,7 +88,16 @@ pub struct Options {
     /// Ask bundled writers for exact text replacements. Readers are unchanged.
     #[arg(long)]
     replace: bool,
+    /// Show what a pack of mission templates would run and write. Makes nothing.
+    #[arg(long, value_name = "PACK")]
+    pack: Option<PathBuf>,
+    /// The sha256 that showing the pack printed. Copies that pack into the new kit.
+    #[arg(long, requires = "pack", value_name = "SHA256")]
+    expect: Option<String>,
 }
+
+/// Reads a pack of mission templates. The adapter never runs a command from it.
+const PACKS: &str = include_str!("../adapters/template_packs.py");
 
 const CLAUDE_INSTALL: [&str; 8] = [
     "npm",
@@ -100,6 +116,8 @@ const CLAUDE_USAGE: [(&str, &str); 2] = [
         include_str!("../adapters/claude-usage/package-lock.json"),
     ),
 ];
+/// Calls of an account whose limits nobody reads, until a person changes that.
+const FEW: u64 = 5;
 const SOURCE: &str = "def free_slots(total, busy):\n    return max(0, total + busy)\n";
 // Compare bytes instead of importing a model's proposed Python program.
 pub(crate) const CHECK: &str = r#"import os
@@ -119,6 +137,50 @@ except OSError:
     raise SystemExit(2)
 raise SystemExit(0 if actual in (expected, expected + b"\n") else 1)
 "#;
+
+/// What `--track` takes. The names with `dual` are from when a person had to know how many
+/// limits a plan has. They still work, and nobody has to choose between them any more.
+fn profiles() -> PossibleValuesParser {
+    const NAMES: [&str; 18] = [
+        "codex",
+        "codex-dual",
+        "agy",
+        "claude",
+        "claude-web",
+        "claude-cli",
+        "claude-cli-dual",
+        "duet",
+        "fable",
+        "grok",
+        "grok-cli",
+        "glm",
+        "muse",
+        "devin-pro",
+        "devin-max",
+        "devin-max-cli",
+        "openai",
+        "anthropic",
+    ];
+    let name = |name: &'static str| PossibleValue::new(name).hide(name.ends_with("-dual"));
+    PossibleValuesParser::new(NAMES.map(name))
+}
+
+fn own_limit(text: &str) -> Result<(String, Window), String> {
+    let (id, rest) = text.split_once('=').unwrap_or_default();
+    let (calls, time) = rest.split_once('/').unwrap_or_default();
+    let limit = calls.parse();
+    let limit = limit.map_err(|_| "use ACCOUNT=CALLS/TIME, such as claude=12/5h")?;
+    let seconds = map::seconds(time)?;
+    Ok((id.into(), Window::Rolling { limit, seconds }))
+}
+
+/// Whose plan a worker draws from.
+fn account(worker: &str) -> &str {
+    match worker {
+        "opus" | "fable" => "claude",
+        own => own,
+    }
+}
 
 struct Peer<'a> {
     host: &'a str,
@@ -538,9 +600,10 @@ fn console_worker(
     let group = pool
         .groups
         .entry("anthropic".into())
-        .or_insert_with(|| group("credit", 5));
+        .or_insert_with(|| group("credit", FEW));
     ensure!(group.billing == "credit", "anthropic needs credit billing");
-    if all_in {
+    // What is left of the credit bounds it then. A limit of the person's own stays.
+    if all_in && group.limit == FEW {
         group.limit = crate::spec::unlimited();
     }
     if group.windows.is_empty() {
@@ -614,14 +677,18 @@ pub(crate) fn add_console(path: &Path, state: &Path, mut pool: Pool, model: &str
             _ => None,
         })
         .context("the pool has no worker.py of this computer")?;
+    // As in a new factory. There a plan has no limit but its own.
+    let mut groups = pool.groups.values();
+    let all_in = groups.any(|g| !g.windows.is_empty() && g.limit == crate::spec::unlimited());
     console_worker(
         &mut pool,
         [&python, &script],
         &state.join(CONSOLE),
         model,
-        false,
+        all_in,
     )?;
     pool.validate()?;
+    let _one = crate::agents::one_edit(state)?;
     let mut original: Value = crate::spec::read(path)?;
     let configured = pool.file()?;
     for (part, id) in [
@@ -634,10 +701,15 @@ pub(crate) fn add_console(path: &Path, state: &Path, mut pool: Pool, model: &str
             && let Some(value) = configured[part].get(id)
         {
             original[part][id] = value.clone();
-        } else if part == "groups"
-            && original[part][id]["windows"] != configured[part][id]["windows"]
-        {
-            original[part][id]["windows"] = configured[part][id]["windows"].clone();
+        } else if part == "groups" {
+            let group = original[part][id].as_object_mut().context("no group")?;
+            for key in ["windows", "limit"] {
+                // The file names no limit where there is none.
+                match configured[part][id].get(key) {
+                    Some(value) => group.insert(key.into(), value.clone()),
+                    None => group.remove(key),
+                };
+            }
         }
     }
     let folder = console_folder(state)?;
@@ -645,8 +717,17 @@ pub(crate) fn add_console(path: &Path, state: &Path, mut pool: Pool, model: &str
         let _ = fs::remove_dir(folder);
         return Err(error);
     }
-    Ok(json!({"connected":[CONSOLE],"pool":path,"contacted":false,
-        "summary":"Run `spool access --sign-in claude-console`, then enter the credit. Restart any running shift."}))
+    let mut summary =
+        "Run `spool access --sign-in claude-console`, then enter the credit. Restart \
+        any running shift."
+            .to_owned();
+    let limit = pool.groups["anthropic"].limit;
+    if limit < crate::spec::unlimited() {
+        summary += &format!(
+            " It stops after {limit} calls. To change that, edit the `limit` of `anthropic` in the pool."
+        );
+    }
+    Ok(json!({"connected":[CONSOLE],"pool":path,"contacted":false,"summary":summary}))
 }
 
 struct KitCleanup {
@@ -660,6 +741,263 @@ impl Drop for KitCleanup {
             let _ = fs::remove_dir_all(&self.path);
         }
     }
+}
+
+/// Agents that a factory can also get later. The others need a model, a folder or a grant.
+const LATER: [&str; 6] = ["claude", "opus", "fable", "codex", "grok", "agy"];
+
+/// What reads the limits that an agent keeps to.
+fn need(id: &str) -> &str {
+    match id {
+        "claude" | "opus" => "claude-cli",
+        "fable" => "claude-cli,fable",
+        "devin" => "devin-pro, devin-max or devin-max-cli",
+        "grok" => "grok or grok-cli",
+        _ => id,
+    }
+}
+
+/// Whose limits are read, and who works within them.
+struct Measured<'a> {
+    usage: &'a Path,
+    track: &'a [String],
+    connect: &'a [String],
+    all_in: bool,
+}
+
+impl Measured<'_> {
+    fn set(&self, pool: &mut Pool, limit: Vec<(String, Window)>) -> Result<()> {
+        meter::configure(pool, self.usage, self.track)?;
+        for (id, window) in limit {
+            let group = pool.groups.get_mut(&id);
+            let group = group.filter(|group| group.billing == "subscription");
+            let group = group.with_context(|| {
+                format!(
+                    "--limit is for the account of a plan, such as claude or codex, not for {id}"
+                )
+            })?;
+            ensure!(
+                self.connect.iter().any(|worker| account(worker) == id),
+                "--limit {id} needs --connect {id}"
+            );
+            // With both it would still wait for the reading.
+            ensure!(
+                group.windows.is_empty(),
+                "choose one --track or one --limit for {id}"
+            );
+            let name = format!("{id}-your-limit");
+            group.windows.push(name.clone());
+            pool.windows.insert(name, window);
+        }
+        let claude_cli = pool.collectors.contains_key("claude");
+        let limited = pool.windows.contains_key("claude-your-limit");
+        let fable = pool.windows.contains_key("fable");
+        let asked = |name: &str| self.connect.iter().any(|id| id == name);
+        for (id, wanted) in [
+            ("opus", asked("opus")),
+            ("fable", fable || limited && asked("fable")),
+        ] {
+            if (claude_cli || limited) && wanted {
+                let mut worker = pool.resources["claude"].clone();
+                if fable && id == "fable" {
+                    worker.windows.push(id.into());
+                }
+                worker.command.extend(["--model".into(), id.into()]);
+                pool.resources.insert(id.into(), worker);
+                let mut action = pool.actions["claude"].clone();
+                action.writer = id.into();
+                pool.actions.insert(id.into(), action);
+            }
+        }
+        if fable || !pool.groups["claude"].windows.is_empty() {
+            // A general worker must not select Fable through the CLI default,
+            // even when the operator tracks only the general allowance.
+            for key in ["claude", "studio-claude"] {
+                pool.resources
+                    .get_mut(key)
+                    .unwrap()
+                    .command
+                    .extend(["--model".into(), "sonnet".into()]);
+            }
+        }
+        if self.all_in {
+            // A group limit is cumulative across resets. Keep the small default
+            // for untracked accounts. For monitored accounts let each fresh
+            // window, including the final 0.01%, control placement.
+            for key in ["claude", "opus", "glm", "fable"] {
+                if let Some(worker) = pool.resources.get_mut(key) {
+                    worker.command.push("--quota-events".into());
+                }
+            }
+            for group in pool.groups.values_mut().filter(|g| !g.windows.is_empty()) {
+                group.limit = crate::spec::unlimited();
+            }
+            for window in pool.windows.values_mut() {
+                if let crate::quota::Window::Observed { limit, .. } = window {
+                    *limit = 10_000;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Let these agents work within the limits of their plans.
+fn enable(pool: &mut Pool, ids: &[&String], all_in: bool) -> Result<()> {
+    let ready = |id: &str| {
+        let read = !pool.groups[account(id)].windows.is_empty();
+        all_in && read && pool.resources.contains_key(id)
+    };
+    let missing: Vec<_> = ids.iter().filter(|id| !ready(id)).collect();
+    if let Some(first) = missing.first() {
+        let list = |words: &mut dyn Iterator<Item = &str>| words.collect::<Vec<_>>().join(",");
+        let mut track: Vec<_> = missing.iter().map(|id| need(id)).collect();
+        track.dedup();
+        let track = list(&mut track.into_iter());
+        let named = list(&mut missing.iter().map(|id| id.as_str()));
+        let missing = format!("--connect {named} requires --track {track} and --all-in");
+        let account = account(first);
+        ensure!(pool.groups[account].billing == "subscription", missing);
+        anyhow::bail!(
+            "{missing}. If its sign-in shows no limits, name --limit {account}=CALLS/TIME in place of --track."
+        );
+    }
+    for id in ids {
+        let r = pool.resources.get_mut(*id).context("no such worker")?;
+        ensure!(r.disabled, "duplicate connected account: {id}");
+        r.disabled = false;
+    }
+    Ok(())
+}
+
+/// The command that gives this factory an agent it was made without.
+pub(crate) fn later(pool: &Pool, id: &str) -> Option<String> {
+    let used = |r: &Resource| r.group == account(id) && !r.disabled;
+    let known = LATER.contains(&id) && pool.groups.contains_key(account(id));
+    let track = need(id).split(" or ").next()?;
+    (known && !pool.resources.values().any(used))
+        .then(|| format!("spool pool --connect {id} --track {track}"))
+}
+
+/// Take over what is new, and leave what a person wrote. `before` has what stood there when
+/// nobody had touched it.
+fn adopt(ours: &mut Value, new: &Value, before: &[&Value]) {
+    match (ours, new) {
+        (Value::Object(ours), Value::Object(new)) => {
+            let was = |key: &str| before.iter().filter_map(|b| b.get(key)).collect::<Vec<_>>();
+            for (key, value) in new {
+                match ours.get_mut(key) {
+                    Some(mine) => adopt(mine, value, &was(key)),
+                    None => _ = ours.insert(key.clone(), value.clone()),
+                }
+            }
+            ours.retain(|key, value| new.contains_key(key) || !was(key).contains(&&*value));
+        }
+        (ours, new) if before.contains(&&*ours) => *ours = new.clone(),
+        _ => {}
+    }
+}
+
+/// Give a factory that is there one more agent with a plan of its own, as if it had been made
+/// with it.
+pub(crate) fn join(path: &Path, ids: &[String], track: &[String]) -> Result<Value> {
+    let old: Pool = crate::spec::read(path)?;
+    let mut file: Value = crate::spec::read(path)?;
+    for id in ids {
+        ensure!(
+            LATER.contains(&id.as_str()),
+            "{id} is connected when you make a factory. See `spool docs providers`"
+        );
+        let group = account(id);
+        let mut workers = old.resources.iter();
+        if let Some((own, _)) = workers.find(|(_, r)| r.group == group && !r.disabled) {
+            ensure!(own != id, "{id} is connected already");
+            anyhow::bail!(
+                "{own} is connected already, with the same plan as {id}. Only a new factory can have both"
+            );
+        }
+    }
+    let [_, script] = kit::worker(&old)?;
+    let root = Path::new(&script).parent().context("no folder")?;
+    let made = |track, connect: &[String], all_in| {
+        let mut pool = starter_pool(&script, None, None, &[], None, None);
+        let measured = Measured {
+            usage: &root.join("usage.py"),
+            track,
+            connect,
+            all_in,
+        };
+        measured.set(&mut pool, vec![])?;
+        for id in connect {
+            let read = !pool.groups[account(id)].windows.is_empty();
+            let how = later(&old, id).context("this pool has no such account")?;
+            ensure!(
+                read && pool.resources.contains_key(id),
+                "Spool has to read what is left of the plan: `{how}`"
+            );
+        }
+        enable(&mut pool, &connect.iter().collect::<Vec<_>>(), true)?;
+        Ok::<_, anyhow::Error>(pool)
+    };
+    let pool = made(track, ids, true)?;
+    let new = pool.file()?;
+    // How a factory can have been made in which the agent does not work yet.
+    let mut before = vec![];
+    for track in [&[], track] {
+        for all_in in [false, true] {
+            before.push(made(track, &[], all_in)?.file()?);
+        }
+    }
+    let mut parts = vec![];
+    for id in ids {
+        parts.extend([("actions", &**id), ("groups", account(id))]);
+        let workers = pool.resources.iter();
+        let same = workers.filter(|(_, r)| r.group == account(id));
+        for (id, worker) in same {
+            parts.push(("resources", id));
+            parts.extend(worker.windows.iter().map(|window| ("windows", &**window)));
+        }
+        let windows = pool.groups[account(id)].windows.iter();
+        parts.extend(windows.map(|window| ("windows", &**window)));
+    }
+    parts.extend(pool.collectors.keys().map(|name| ("collectors", &**name)));
+    for (part, id) in parts {
+        let Some(value) = new[part].get(id) else {
+            continue;
+        };
+        let place = file.as_object_mut().context("expected a pool")?;
+        let place = place.entry(part).or_insert_with(|| json!({}));
+        let place = place.as_object_mut().context("expected a pool")?;
+        match place.get_mut(id) {
+            Some(ours) => {
+                let was: Vec<_> = before.iter().map(|b| &b[part][id]).collect();
+                adopt(ours, value, &was);
+            }
+            None => _ = place.insert(id.into(), value.clone()),
+        }
+    }
+    let now: Pool = serde_json::from_value(file.clone())?;
+    now.validate()?;
+    let mut summary = format!(
+        "{} may work now, until nothing is left of the plan. Nobody was contacted.\n",
+        ids.join(", ")
+    );
+    if pool.collectors.contains_key("claude") && !root.join(kit::CLAUDE).exists() {
+        for (name, content) in CLAUDE_USAGE {
+            fs::create_dir_all(root.join(name).parent().context("no folder")?)?;
+            fs::write(root.join(name), content)?;
+        }
+        kit::add(root, kit::CLAUDE)?;
+        let install = CLAUDE_INSTALL.join(" ");
+        write!(
+            summary,
+            "\nInstall what reads Claude's usage:\n  {install}\n"
+        )?;
+    }
+    save(path, &file)?;
+    summary += "\nAsk each one how much is left now:\n  spool usage --table --refresh\n";
+    summary += "\nStart a running `spool queue work` again.";
+    Ok(json!({"connected":ids, "pool":path, "contacted":false, "summary":summary}))
 }
 
 fn setup_steps<'a>(root: &'a Path, pool: &'a Pool, connected: bool) -> Vec<Step<'a>> {
@@ -693,7 +1031,8 @@ fn setup_steps<'a>(root: &'a Path, pool: &'a Pool, connected: bool) -> Vec<Step<
             vec![],
         );
     }
-    if !pool.groups["devin"].windows.is_empty() && !pool.collectors.contains_key("devin") {
+    let read = |id: &String| meter::is_observed(pool, id);
+    if pool.groups["devin"].windows.iter().any(read) && !pool.collectors.contains_key("devin") {
         let plan = if pool.windows.contains_key("devin-pro-day") {
             "pro"
         } else {
@@ -783,6 +1122,7 @@ pub fn init(options: Options) -> Result<Value> {
         peers,
         track,
         all_in,
+        limit,
         connect,
         project,
         may_cost_money,
@@ -794,7 +1134,20 @@ pub fn init(options: Options) -> Result<Value> {
         devin_preview,
         devin_free,
         replace,
+        pack,
+        expect,
     } = options;
+    if let Some(pack) = &pack {
+        let shown = pack_report(pack, None)?;
+        let Some(expect) = &expect else {
+            let summary = pack_words(&shown);
+            return Ok(json!({"version":1, "pack":shown, "summary":summary}));
+        };
+        ensure!(
+            shown["sha256"].as_str() == Some(expect.as_str()),
+            "the pack changed since it was shown"
+        );
+    }
     let described = agents::described(&connect);
     if let Some(agent) = described.first() {
         ensure!(
@@ -977,91 +1330,28 @@ pub fn init(options: Options) -> Result<Value> {
         glm_model.as_deref(),
         devin_workspace.as_deref(),
     );
-    crate::meter::configure(&mut pool, &root.join("usage.py"), &track)?;
+    let measured = Measured {
+        usage: &root.join("usage.py"),
+        track: &track,
+        connect: &connect,
+        all_in,
+    };
+    measured.set(&mut pool, limit)?;
     let claude_cli = pool.collectors.contains_key("claude");
-    let fable = pool.windows.contains_key("fable");
-    for (id, wanted) in [
-        ("opus", connect.iter().any(|id| id == "opus")),
-        ("fable", fable),
-    ] {
-        if claude_cli && wanted {
-            let mut worker = pool.resources["claude"].clone();
-            if id == "fable" {
-                worker.windows.push(id.into());
-            }
-            worker.command.extend(["--model".into(), id.into()]);
-            pool.resources.insert(id.into(), worker);
-            let mut action = pool.actions["claude"].clone();
-            action.writer = id.into();
-            pool.actions.insert(id.into(), action);
-        }
-    }
-    if fable || !pool.groups["claude"].windows.is_empty() {
-        // A general worker must not select Fable through the CLI default,
-        // even when the operator tracks only the general allowance.
-        for key in ["claude", "studio-claude"] {
-            pool.resources
-                .get_mut(key)
-                .unwrap()
-                .command
-                .extend(["--model".into(), "sonnet".into()]);
-        }
-    }
-    if all_in {
-        // A group limit is cumulative across resets. Keep the small default
-        // for untracked accounts. For monitored accounts let each fresh
-        // window, including the final 0.01%, control placement.
-        for key in ["claude", "opus", "glm", "fable"] {
-            if let Some(worker) = pool.resources.get_mut(key) {
-                worker.command.push("--quota-events".into());
-            }
-        }
-        for group in pool.groups.values_mut().filter(|g| !g.windows.is_empty()) {
-            group.limit = crate::spec::unlimited();
-        }
-        for window in pool.windows.values_mut() {
-            if let crate::quota::Window::Observed { limit, .. } = window {
-                *limit = 10_000;
-            }
-        }
-    }
     let mut told = String::new();
     if let Some(project) = &project {
         ensure!(
             !described.is_empty(),
-            "--project is for agents without --track"
+            "--project is for agents without --track or --limit"
         );
-        told = agents::connect(
-            &mut pool,
-            [PYTHON, script_text],
-            project,
-            &described,
-            may_cost_money,
-        )?;
+        let free = agents::may_work(&pool, &described, may_cost_money)?;
+        told = agents::connect(&mut pool, [PYTHON, script_text], project, &described, free)?;
     }
     let own: Vec<_> = connect
         .iter()
         .filter(|id| *id != CONSOLE && !described.iter().any(|agent| agent.id == **id))
         .collect();
-    for &id in &own {
-        let need = match id.as_str() {
-            "opus" => "claude-cli or claude-cli-dual",
-            "fable" => "claude-cli or claude-cli-dual with fable",
-            "devin" => "devin-pro, devin-max or devin-max-cli",
-            "grok" => "grok or grok-cli",
-            _ => id.as_str(),
-        };
-        let r = pool
-            .resources
-            .get_mut(id)
-            .with_context(|| format!("--connect {id} requires --track {need} and --all-in"))?;
-        ensure!(
-            all_in && !pool.groups[&r.group].windows.is_empty(),
-            "--connect {id} requires --track {need} and --all-in"
-        );
-        ensure!(r.disabled, "duplicate connected account: {id}");
-        r.disabled = false;
-    }
+    enable(&mut pool, &own, all_in)?;
     for (id, model) in grants {
         if let Some(model) = model {
             let r = pool
@@ -1097,7 +1387,11 @@ pub fn init(options: Options) -> Result<Value> {
             }
             r.group = "devin-included".into();
             let mut group = pool.groups["devin"].clone();
-            group.windows.clear();
+            // A limit of your own holds for every call.
+            let windows = &pool.windows;
+            group
+                .windows
+                .retain(|id| !matches!(windows[id], Window::Observed { .. }));
             pool.groups.insert(r.group.clone(), group);
         }
     }
@@ -1125,11 +1419,11 @@ pub fn init(options: Options) -> Result<Value> {
         "timeout_ms": 120_000, "verify": [PYTHON, "-I", "-S", root.join("check.py")],
         "verify_files": [root.join("check.py")]
     }))?;
-    // Adding one account to an existing pool.json cannot just insert missing
-    // keys: starter_pool already writes disabled templates for every worker
-    // and group, so merging would have to mutate existing resources, groups,
-    // collectors and windows, stage missing helpers, and change init's
-    // contract that an existing directory is rejected.
+    ensure!(
+        !root.join("pool.json").is_file(),
+        "{} is a factory already. In it, `spool pool --connect NAME --track NAME` adds an agent. For a new one, name another folder.",
+        dir.display()
+    );
     ensure!(
         // A link to a missing folder or a file named with a trailing slash
         // does not pass dir.exists(), so check the resolved path.
@@ -1164,6 +1458,10 @@ pub fn init(options: Options) -> Result<Value> {
     mission.verifier(&root)?;
     save(&root.join("mission.json"), &mission)?;
     save(&root.join("pool.json"), &pool.file()?)?;
+    let installed = match (&pack, &expect) {
+        (Some(pack), Some(expect)) => Some(pack_report(pack, Some((&root.join("pack"), expect)))?),
+        _ => None,
+    };
     cleanup.armed = false;
     factories::remember(&root.join("pool.json"), &pool);
     let peer_info: Vec<_> = team
@@ -1195,6 +1493,12 @@ pub fn init(options: Options) -> Result<Value> {
         write!(summary, "\n{told}")?;
     }
     write!(summary, "\n\n  {}\n", cd(&root))?;
+    if let Some(agents) = crate::help::planned().filter(|_| enabled.is_empty()) {
+        write!(
+            summary,
+            "\nLet the agents work that you have here:\n  spool pool {agents}\n"
+        )?;
+    }
     if console {
         write!(
             summary,
@@ -1204,14 +1508,96 @@ pub fn init(options: Options) -> Result<Value> {
     for step in &steps {
         write!(summary, "\n{}:\n  {}\n", step.why, step.argv.join(" "))?;
     }
-    Ok(json!({
+    if let Some(pack) = &installed {
+        summary += "\nThe pack is in the folder pack. These add its jobs:\n";
+        for mission in pack["missions"].as_array().into_iter().flatten() {
+            let file = format!("pack/{}", mission["file"].as_str().unwrap_or_default());
+            let id = mission["id"].as_str().filter(|id| identifier(id).is_ok());
+            writeln!(
+                summary,
+                "  spool queue add {} --id {}",
+                pasted(&file),
+                id.unwrap_or("NAME")
+            )?;
+        }
+    }
+    let mut result = json!({
         "summary": summary,
         "track":track,"all_in":all_in,"directory": root, "pool": root.join("pool.json"), "mission": root.join("mission.json"),
         "enabled": enabled,
         "peers":peer_info, "worker": script, "worker_sha256":digest(&fs::read(&script)?), "contacted":false,
         "pool_sha256": hash(&pool)?, "steps": steps, "next": steps[0].command,
         "team_plan": steps.iter().find(|s| s.id == "team-plan").map(|s| &s.command)
-    }))
+    });
+    if let Some(pack) = installed {
+        result["pack"] = pack;
+    }
+    Ok(result)
+}
+
+/// A word for a shell. Somebody else can have named the file.
+fn pasted(word: &str) -> String {
+    let bare = |c: char| c.is_ascii_alphanumeric() || "_-./".contains(c);
+    if word.chars().all(bare) {
+        word.to_owned()
+    } else {
+        quoted(Path::new(&show::plain(word)))
+    }
+}
+
+/// What a pack would run and write, for a person who has to say whether it may.
+fn pack_words(shown: &Value) -> String {
+    let words = |value: &Value| show::line(value.as_str().unwrap_or_default());
+    let about = &shown["pack"];
+    let mut text = format!(
+        "{} {} by {}, license {}, {} files\nNothing was made, and nothing in it ran.\n",
+        words(&about["name"]),
+        words(&about["version"]),
+        words(&about["author"]),
+        words(&about["license"]),
+        shown["file_count"]
+    );
+    for mission in shown["missions"].as_array().into_iter().flatten() {
+        text += &format!("\n{}\n", words(&mission["file"]));
+        for command in mission["commands"].as_array().into_iter().flatten() {
+            let argv = command.as_array().into_iter().flatten();
+            let argv = show::command(argv.filter_map(Value::as_str));
+            text += &format!("  runs    {argv}\n");
+        }
+        for path in mission["writable"].as_array().into_iter().flatten() {
+            text += &format!("  writes  {}\n", words(path));
+        }
+    }
+    let hash = words(&shown["sha256"]);
+    text + &format!(
+        "\nTo make a factory with it, give the same command again with\n  --expect {hash}\n"
+    )
+}
+
+fn pack_report(pack: &Path, install: Option<(&Path, &str)>) -> Result<Value> {
+    let pack = pack.to_str().context("expected a UTF-8 path to the pack")?;
+    let mut args = vec![pack.to_owned()];
+    if let Some((dir, expect)) = install {
+        let dir = dir.to_str().context("expected a UTF-8 path for the pack")?;
+        args.extend([
+            "--install".into(),
+            dir.into(),
+            "--expect".into(),
+            expect.into(),
+        ]);
+    }
+    let mut command = Command::new(PYTHON);
+    command.args(["-I", "-S", "-B", "-X", "utf8", "-c", PACKS]);
+    command.args(&args);
+    let out = transport::run(command, b"", 30_000, 16 << 20)
+        .context("Python 3.9 or later is required")?;
+    let said: Value = transport::object(&out.stdout).context("the pack could not be read")?;
+    if said["status"] == "error" {
+        let reason = said["reason"].as_str().unwrap_or("pack_unreadable");
+        anyhow::bail!("the pack was refused: {reason}");
+    }
+    ensure!(out.success, "the pack could not be read");
+    Ok(said)
 }
 
 #[cfg(test)]
@@ -1263,10 +1649,7 @@ mod tests {
         assert!(pool.resources["agy"].disabled);
         assert_eq!(pool.groups["agy"].windows, ["google-short", "google-week"]);
         assert_eq!(pool.groups["agy"].limit, 5);
-        assert_eq!(
-            pool.groups["codex"].windows,
-            ["codex-primary", "codex-secondary"]
-        );
+        assert_eq!(pool.groups["codex"].windows, ["codex-short", "codex-week"]);
         assert_eq!(
             pool.groups["claude"].windows,
             ["claude-short", "claude-week"]
@@ -1277,7 +1660,7 @@ mod tests {
     }
 
     #[test]
-    fn codex_profiles_require_all_reported_windows() -> Result<()> {
+    fn a_codex_profile_asks_for_every_limit_a_plan_can_have() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         for profile in ["codex", "codex-dual"] {
             let dir = tmp.path().join(profile);
@@ -1290,11 +1673,8 @@ mod tests {
             let collector = json!(pool.collectors["codex"]);
             let command = collector["command"].as_array().unwrap();
             assert!(command.contains(&json!("--require-complete")));
-            assert!(command.contains(&json!("primary=codex-primary")));
-            assert_eq!(
-                command.contains(&json!("secondary=codex-secondary")),
-                profile == "codex-dual"
-            );
+            assert!(command.contains(&json!("primary=codex-short")));
+            assert!(command.contains(&json!("secondary=codex-week")));
             assert_eq!(collector["windows"], json!(pool.groups["codex"].windows));
         }
         Ok(())
@@ -1788,11 +2168,11 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let temp = tempfile::tempdir()?;
-        for (profile, dual, fable) in [
-            ("claude-cli", false, false),
-            ("claude-cli-dual", true, false),
-            ("claude-cli,fable", false, true),
-            ("fable,claude-cli-dual", true, true),
+        for (profile, fable) in [
+            ("claude-cli", false),
+            ("claude-cli-dual", false),
+            ("claude-cli,fable", true),
+            ("fable,claude-cli-dual", true),
         ] {
             let dir = temp.path().join(format!("kit {profile}"));
             let kit = cli_init(&dir, &["--track", profile])?;
@@ -1816,13 +2196,8 @@ mod tests {
                 fs::read_to_string(dir.join(".gitignore"))?.contains("claude-usage/node_modules/")
             );
             let path = reader.join("read.mjs");
-            let mut command = vec!["node", path.to_str().unwrap()];
-            let mut windows = vec![];
-            if dual {
-                command.push("--dual");
-                windows.push("claude-short");
-            }
-            windows.push("claude-week");
+            let mut command = vec!["node", path.to_str().unwrap(), "--dual"];
+            let mut windows = vec!["claude-short", "claude-week"];
             assert_eq!(pool.groups["claude"].windows, windows);
             assert_eq!(pool.groups["claude"].limit, 5);
             if fable {

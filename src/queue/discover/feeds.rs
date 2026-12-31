@@ -35,13 +35,20 @@ impl Active {
     }
 }
 
+#[derive(PartialEq, Eq)]
+enum Scan {
+    Ready,
+    OnRelease,
+    Idle,
+}
+
 pub(in crate::queue) struct Prepared<'a> {
     scanner: Scanner<'a>,
     template: Campaign,
     cap: Capacity,
     items: Vec<Value>,
     passes: u64,
-    ready: bool,
+    scan: Scan,
 }
 
 impl Prepared<'_> {
@@ -120,7 +127,7 @@ pub(in crate::queue) fn prepare<'a>(
             cap,
             items: vec![],
             passes: 0,
-            ready: true,
+            scan: Scan::Ready,
         });
     }
     let dir = q.dir.join("discovery");
@@ -232,7 +239,7 @@ fn rotate(feeds: &mut [Prepared<'_>]) -> Result<()> {
         let mut published = false;
         for i in 0..feeds.len() {
             let mut feed = &mut feeds[i];
-            if !feed.ready {
+            if feed.scan != Scan::Ready {
                 continue;
             }
             while feed.items.len() < feed.template.targets.len() {
@@ -294,7 +301,7 @@ fn rotate(feeds: &mut [Prepared<'_>]) -> Result<()> {
     }
 }
 
-fn authority_changed(error: &anyhow::Error) -> bool {
+pub(super) fn authority_changed(error: &anyhow::Error) -> bool {
     error
         .chain()
         .any(|cause| cause.to_string() == "discovery profile, mission, pool or verifier changed")
@@ -314,14 +321,41 @@ fn deferrable_source_failure(t: &Campaign, error: &anyhow::Error) -> bool {
     source_missing(t) && !authority_changed(error)
 }
 
-fn source_missing(t: &Campaign) -> bool {
+fn source_paths(t: &Campaign) -> impl Iterator<Item = PathBuf> {
+    t.templates
+        .iter()
+        .flat_map(|t| t.files.keys().map(|p| t.mission.root.join(p)))
+}
+
+pub(super) fn source_missing(t: &Campaign) -> bool {
     // An interrupted write can leave a source that is no longer valid text.
-    t.templates.iter().any(|t| {
-        t.files.keys().any(|p| {
-            let path = t.mission.root.join(p);
-            !path.is_file() || fs::read_to_string(path).is_err()
+    source_paths(t).any(|path| !path.is_file() || fs::read_to_string(path).is_err())
+}
+
+type SourceStamp = Option<(u64, Option<SystemTime>)>;
+
+fn source_stamps(t: &Campaign) -> Vec<SourceStamp> {
+    source_paths(t)
+        .map(|path| {
+            let meta = fs::metadata(path).ok()?;
+            meta.is_file().then(|| (meta.len(), meta.modified().ok()))
         })
-    })
+        .collect()
+}
+
+fn mark_restored(feeds: &mut [Prepared<'_>], missing: &Map<Vec<SourceStamp>>) -> bool {
+    let mut restored = false;
+    for feed in feeds {
+        let Some(before) = missing.get(&feed.scanner.opts.id) else {
+            continue;
+        };
+        let after = source_stamps(&feed.template);
+        if after != *before && after.iter().all(Option::is_some) {
+            feed.scan = Scan::Ready;
+            restored = true;
+        }
+    }
+    restored
 }
 
 pub(in crate::queue) fn follow(
@@ -343,14 +377,16 @@ pub(in crate::queue) fn follow(
         save(&path, &active)?;
     }
     let mut wake = Instant::now();
-    let mut refill = false;
+    let mut next_probe = wake + Duration::from_secs(1);
+    let mut early = false;
+    let mut missing = Map::new();
     let mut clean = BTreeSet::new();
     loop {
         rotate(&mut feeds)?;
         for feed in &feeds {
             clean.extend(feed.scanner.clean.values().cloned());
         }
-        for feed in feeds.iter_mut().filter(|feed| feed.ready) {
+        for feed in feeds.iter_mut().filter(|feed| feed.scan == Scan::Ready) {
             let scanner = &feed.scanner;
             let mut result = match scanner.finish(&feed.template, std::mem::take(&mut feed.items)) {
                 Ok(result) => result,
@@ -359,6 +395,7 @@ pub(in crate::queue) fn follow(
                 {
                     let status = scanner.controls()?.unwrap_or("check_error");
                     let id = &scanner.opts.id;
+                    missing.insert(id.clone(), source_stamps(&feed.template));
                     if let Some(result) = results.get_mut(id) {
                         result["status"] = json!(status);
                         result["jobs"] = json!(feed.cap.jobs);
@@ -382,7 +419,7 @@ pub(in crate::queue) fn follow(
                         );
                     }
                     active.update(original, feed.progress(status, Map::new()));
-                    feed.ready = false;
+                    feed.scan = Scan::Idle;
                     continue;
                 }
                 Err(error) => return Err(feed_error(&scanner.opts.id, error)),
@@ -395,7 +432,11 @@ pub(in crate::queue) fn follow(
             );
             row.jobs = serde_json::from_value(result["jobs"].clone())?;
             row.granted_units = serde_json::from_value(result["granted_units"].clone())?;
-            feed.ready = row.counts.contains_key("backlog") || row.counts.contains_key("active");
+            feed.scan = if row.counts.contains_key("backlog") || row.counts.contains_key("active") {
+                Scan::OnRelease
+            } else {
+                Scan::Idle
+            };
             results.insert(row.id.clone(), result);
             active.update(original, row);
         }
@@ -413,39 +454,43 @@ pub(in crate::queue) fn follow(
         let Some(end) = scanner.end else { break };
         // Refill only deferred campaigns. A busy queue must neither hammer a
         // broken sibling's checker nor postpone its ordinary scan forever.
-        if !refill {
+        if !early {
             wake = end.min(Instant::now() + Duration::from_secs(scanner.opts.interval_seconds));
         }
-        refill = false;
+        early = false;
         let paused = results.values().any(|r| r["status"] == "paused");
-        let deferred = !paused && feeds.iter().any(|feed| feed.ready);
-        while Instant::now() < wake && scanner.controls()? == paused.then_some("paused") {
-            if deferred && released.load(Ordering::Acquire) {
-                refill = true;
+        let deferred = !paused && feeds.iter().any(|feed| feed.scan == Scan::OnRelease);
+        while Instant::now() < wake && feeds[0].scanner.controls()? == paused.then_some("paused") {
+            if !paused && !missing.is_empty() && Instant::now() >= next_probe {
+                next_probe = Instant::now() + Duration::from_secs(1);
+                early = mark_restored(&mut feeds, &missing);
+            }
+            if early || deferred && released.load(Ordering::Acquire) {
+                early = true;
                 break;
             }
             thread::sleep(
                 Duration::from_millis(50).min(wake.saturating_duration_since(Instant::now())),
             );
         }
-        // A release after this reset either appears in the fresh snapshot or
-        // wakes the next wait. Never poll the whole queue while it stays full.
-        released.store(false, Ordering::Release);
+        // A release racing a restored source joins this pass or wakes the next.
+        let freed = released.swap(false, Ordering::AcqRel);
         for feed in &mut feeds {
-            // Released capacity can unblock a sibling target in this same
-            // profile. Only a new snapshot or an ordinary pass retries errors.
-            if !refill {
+            if !early || feed.scan == Scan::Ready {
+                missing.remove(&feed.scanner.opts.id);
                 feed.scanner.check_errors.clear();
+                feed.scan = Scan::Ready;
+            } else if freed && feed.scan == Scan::OnRelease {
+                feed.scan = Scan::Ready;
             }
-            feed.ready |= !refill;
-            if feed.ready {
-                feed.template = match feed.scanner.reload() {
+            if feed.scan == Scan::Ready {
+                feed.template = match feed.scanner.settled(&feed.template) {
                     Ok(template) => template,
-                    // A lost or unreadable source defers only its campaign until the
-                    // next ordinary pass. Changed authority still ends the shift.
+                    // Changed authority still ends the shift.
                     Err(error) if deferrable_source_failure(&feed.template, &error) => {
                         let status = feed.scanner.controls()?.unwrap_or("check_error");
                         let id = &feed.scanner.opts.id;
+                        missing.insert(id.clone(), source_stamps(&feed.template));
                         if let Some(result) = results.get_mut(id) {
                             result["status"] = json!(status);
                         }
@@ -455,7 +500,7 @@ pub(in crate::queue) fn follow(
                                 row.updated_at = now();
                             }
                         }
-                        feed.ready = false;
+                        feed.scan = Scan::Idle;
                         continue;
                     }
                     Err(error) => return Err(feed_error(&feed.scanner.opts.id, error)),

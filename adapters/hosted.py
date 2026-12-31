@@ -169,6 +169,12 @@ def codex_start(args, job):
     raise TimeoutError
 
 
+def failure(said=None):
+    """What a look adds where the maker itself calls the session failed."""
+    said = "".join(ch for ch in said if ch.isprintable()).strip(" .")[:200] if isinstance(said, str) else ""
+    return dict(failed=True, why=f"The session failed{': ' + said if said else ''}.")
+
+
 def codex_look(args, job):
     # The log is only added to. An unfinished line is read again only when
     # its end arrives.
@@ -180,13 +186,13 @@ def codex_look(args, job):
         if type(at) is not int or at < 0 or type(ended) is not bool:
             raise ValueError
         if ended:
-            return dict(state="ended")
+            return dict(state="ended", **old.get("more", {}))
         seen = old.get("seen")
         if type(seen) is not int or seen < at:
             raise ValueError
     except (OSError, ValueError, KeyError, TypeError):
         at, ended, seen = None, False, None
-    size = path.stat().st_size
+    size, more = path.stat().st_size, {}
     if size == seen:
         return dict(state="working")
     if seen is None or seen > size or size - at > (1 << 16):
@@ -205,13 +211,17 @@ def codex_look(args, job):
         lines = data.splitlines(True)
         if lines and not lines[-1].endswith((b"\n", b"\r")):
             data = data[:-len(lines.pop())]
-        ended = any(codex_events(lines, "turn.completed", "turn.failed"))
+        last = next(codex_events(reversed(lines), "turn.completed", "turn.failed"), None)
+        ended = last is not None
+        if ended and last["type"] == "turn.failed":
+            error = last.get("error")
+            more = failure(error.get("message") if isinstance(error, dict) else None)
         at += len(data)
     try:
-        mark.write_text(json.dumps(dict(at=at, end=ended, seen=seen + len(fresh))))
+        mark.write_text(json.dumps(dict(at=at, end=ended, seen=seen + len(fresh), more=more)))
     except OSError:
         pass
-    return dict(state="ended" if ended else "working")
+    return dict(state="ended" if ended else "working", **more)
 
 
 def identity(text):
@@ -306,7 +316,8 @@ def devin_look(args, job):
     detail = detail if isinstance(detail, str) else ""
     over = not status_is_working(now, ("new", "claimed", "running", "resuming"), ("exit", "error", "suspended")) or detail == "finished"
     return dict(state="ended" if over else "waiting" if detail.startswith("waiting") else "working",
-                pull_request=pull_request(now.get("pull_requests"), "pr_url", job["remote"]))
+                pull_request=pull_request(now.get("pull_requests"), "pr_url", job["remote"]),
+                **(failure(detail) if now["status"] == "error" else {}))
 
 
 def devin_stop(args, job):
@@ -351,7 +362,8 @@ def grok_look(args, job):
     works = status_is_working(now, ("CREATING", "RUNNING", "WAITING_FOR_BACKGROUND_WORK"), ("FINISHED", "FAILED"))
     git = now.get("git")
     return dict(state="working" if works else "ended",
-                pull_request=pull_request(git.get("branches") if isinstance(git, dict) else None, "prUrl", job["remote"]))
+                pull_request=pull_request(git.get("branches") if isinstance(git, dict) else None, "prUrl", job["remote"]),
+                **(failure() if now["status"] == "FAILED" else {}))
 
 
 def grok_stop(args, job):
@@ -407,7 +419,7 @@ def answer(args):
         why = f"The job is not valid JSON: {failed}."
         if args.action == "start":
             return dict(state="refused", why=why)
-        return dict(state="unknown" if args.action == "look" else "by_hand", why=why)
+        return dict(state="unknown", why=why)
     act = ACTIONS[args.maker].get(args.action)
     if args.action == "start":
         try:
@@ -434,13 +446,21 @@ def answer(args):
             detail = f"{failed} " if isinstance(failed, InvalidReply) else ""
             return dict(state="unclear", why=f"{detail}{args.maker} did not say whether it started a session. "
                                              f"Look for one at {PAGES[args.maker]}.")
+    if not act:
+        return dict(state="unknown" if args.action == "look" else "by_hand")
     try:
-        if act:
-            said = act(args, job)
-            return said if args.action == "look" else dict(state="stopped")
+        said = act(args, job)
+        return said if args.action == "look" else dict(state="stopped")
     except Exception:
         pass
-    return dict(state="unknown" if args.action == "look" else "by_hand")
+    if args.action == "stop":
+        # One that is over can refuse to be stopped.
+        try:
+            if ACTIONS[args.maker]["look"](args, job)["state"] == "ended":
+                return dict(state="stopped")
+        except Exception:
+            pass
+    return dict(state="unknown")
 
 
 def main():

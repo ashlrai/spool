@@ -36,7 +36,10 @@ pub(crate) fn text(pool: &Value) -> String {
                 false => "on",
             };
             let pays = paid(account["billing"].as_str().unwrap_or_default());
-            let place = r["host"].as_str().unwrap_or("this computer");
+            let place = match r["cloud"] == true {
+                true => "the cloud of its maker",
+                false => r["host"].as_str().unwrap_or("this computer"),
+            };
             [
                 id.clone(),
                 state.into(),
@@ -100,6 +103,9 @@ pub(crate) fn text(pool: &Value) -> String {
     out
 }
 
+/// Nobody was asked to start one, so this is all that Spool can say.
+const CAN_START: &str = "It can start one, as far as Spool knows.";
+
 /// Who can take work now, and what keeps each other one from it.
 pub(crate) fn doctor(seen: &Value) -> String {
     let none = Map::new();
@@ -112,7 +118,12 @@ pub(crate) fn doctor(seen: &Value) -> String {
             continue;
         };
         // It stands beside the name, so it need not say that again.
+        let why = agent["why"].as_str().unwrap_or(why);
         let why = why.replace(&format!(": {id} ("), " (");
+        let why = match why.strip_prefix("nobody has read yet ") {
+            Some(what) => format!("nobody has read yet {what}. spool usage --refresh does"),
+            None => why,
+        };
         let why = match why.strip_prefix("requires ") {
             Some(option) => format!("It needs your permission: {option}, or --all-in for all"),
             None => why,
@@ -125,9 +136,13 @@ pub(crate) fn doctor(seen: &Value) -> String {
     let count = agents.len() as u64;
     let can = ready.lines().count() as u64;
     let mut out = match (can, count) {
-        (_, 0) => "No agent is on. spool pool shows all that are here. To use one, take \"disabled\" from \
-                   it in the pool file, or name it with spool init --connect in a new folder."
-            .into(),
+        (_, 0) => {
+            let run = crate::help::planned();
+            let run = run.unwrap_or("--connect NAME --track NAME".into());
+            format!(
+                "No agent is on. spool pool shows all that are here. This turns on yours: spool pool {run}"
+            )
+        }
         (0, 1) => "The only agent that is on cannot take work now.".into(),
         (0, n) => format!("None of the {n} agents that are on can take work now."),
         (can, n) if can == n => format!("{} can take work now.", many(n, "agent")),
@@ -141,6 +156,22 @@ pub(crate) fn doctor(seen: &Value) -> String {
         if !rows.is_empty() {
             out += &format!("\n{title}\n{rows}");
         }
+    }
+    let sessions = seen["sessions"].as_object().unwrap_or(&none);
+    if !sessions.is_empty() {
+        let wide = sessions.keys().map(|id| self::seen(id)).max().unwrap_or(0);
+        out += "\nSessions in the cloud\n";
+        for (id, session) in sessions {
+            let why = session["why"].as_str().unwrap_or(CAN_START);
+            out += &format!("  {id:wide$}  {why}\n");
+        }
+    }
+    let slow = seen["slow_sources"].as_array().into_iter().flatten();
+    let slow: String = slow
+        .filter_map(|says| Some(format!("  {}\n", says.as_str()?)))
+        .collect();
+    if !slow.is_empty() {
+        out += &format!("\nUsage\n{slow}");
     }
     let checks = &seen["checks"];
     out += "\nChecks\n";
@@ -162,7 +193,7 @@ mod tests {
         let agent = |group: &str, disabled: bool| json!({"group":group,"disabled":disabled});
         let mut far = agent("own", false);
         far["host"] = json!("mini");
-        let pool = json!({"default":"solo","pool_sha256":"abc","may_use":{"how":"all"},
+        let mut pool = json!({"default":"solo","pool_sha256":"abc","may_use":{"how":"all"},
             "groups":{"plan":{"billing":"subscription"},"own":{"billing":"local"},"key":{"billing":"api"}},
             "resources":{"a":agent("key", true),"b":agent("plan", false),"c":far},
             "ledger":{"off":["b"]},
@@ -186,6 +217,12 @@ How much Spool may use
 Default      solo
 Pool sha256  abc";
         assert_eq!(said, want);
+        pool["resources"]["b"]["cloud"] = json!(true);
+        assert!(
+            text(&pool).contains(
+                "  b      off         plan, a subscription      the cloud of its maker\n"
+            )
+        );
     }
 
     #[test]
@@ -216,6 +253,18 @@ Checks
         seen["checks"] = json!({"blocked":"bwrap is missing","note":null});
         assert!(doctor(&seen).contains("can take work now.\n"));
         assert!(doctor(&seen).ends_with("Checks\n  Blocked  bwrap is missing"));
+        seen["sessions"] = json!({"far":{"why":null},"farther":{"why":"`KEY` is not set here."}});
+        let cloud = "
+Sessions in the cloud
+  far      It can start one, as far as Spool knows.
+  farther  `KEY` is not set here.
+
+Checks
+";
+        assert!(doctor(&seen).contains(cloud), "{}", doctor(&seen));
+        seen["slow_sources"] = json!(["Source grok is slow."]);
+        let slow = "\nUsage\n  Source grok is slow.\n\nChecks\n";
+        assert!(doctor(&seen).contains(slow), "{}", doctor(&seen));
         seen["resources"] = json!({});
         assert!(doctor(&seen).starts_with("No agent is on."));
     }

@@ -1,6 +1,6 @@
 //! What of a loop stands still. It is read by whoever looks, also while the loop
 //! itself hangs.
-use super::{BTreeMap, Change, PathBuf, Progress, State, fs, load, running, ship};
+use super::{BTreeMap, Change, PathBuf, Progress, State, fs, issues::Tracker, load, running, ship};
 use crate::{
     still::{Event, LANDING, ROUND, known},
     store::saved,
@@ -17,6 +17,13 @@ pub(crate) fn any(state: &Path) -> bool {
     folders.flatten().any(|folder| running(&folder.path()))
 }
 
+/// How many open issues with the label of a loop wait for a worker.
+pub(crate) fn waiting_issues(state: &Path) -> usize {
+    let mut loops = Loops::default();
+    let _ = loops.look(state);
+    loops.issues()
+}
+
 /// How many changes landed since then, of all loops here.
 pub(super) fn landed(state: &Path, since: u64) -> usize {
     let folders = fs::read_dir(state.join("improve")).into_iter().flatten();
@@ -28,11 +35,35 @@ pub(super) fn landed(state: &Path, since: u64) -> usize {
         .sum()
 }
 
+/// Whether this loop asked for nothing at some time since then.
+pub(super) fn idle(state: &Path, id: &str, since: u64) -> bool {
+    let progress = load(&state.join("improve").join(id));
+    progress.is_ok_and(|progress| progress.idle_at >= since)
+}
+
 /// What each loop saved last. It is read again only when that is new.
 #[derive(Default)]
 pub(crate) struct Loops(BTreeMap<PathBuf, (SystemTime, Progress)>);
 
 impl Loops {
+    /// How many open issues with the label of a loop waited for a worker at the last look.
+    /// A person who paused a loop wants them to wait.
+    pub(crate) fn issues(&self) -> usize {
+        self.open().map(Tracker::waiting).sum()
+    }
+
+    /// The same, without the loops that have begun one of theirs.
+    pub(crate) fn untouched(&self) -> usize {
+        let idle = self.open().filter(|tracker| !tracker.begun());
+        idle.map(Tracker::waiting).sum()
+    }
+
+    fn open(&self) -> impl Iterator<Item = &Tracker> {
+        let all = self.0.iter();
+        let open = all.filter(|(dir, _)| !dir.join("paused").exists());
+        open.map(|(_, (_, progress))| &progress.tracker)
+    }
+
     pub(crate) fn look(&mut self, state: &Path) -> Vec<Event> {
         let folders = fs::read_dir(state.join("improve")).into_iter().flatten();
         let mut rows = vec![];
@@ -64,7 +95,7 @@ impl Loops {
             rows.push(row((ROUND, round)));
             if let Some((_, progress)) = self.0.get(&dir) {
                 rows.extend(landing(progress).map(|found| row((LANDING, found))));
-                rows.extend(ship::still(&progress.delivery).map(row));
+                rows.extend(ship::still(&progress.delivery).into_iter().map(row));
             }
         }
         rows

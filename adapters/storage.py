@@ -42,9 +42,12 @@ if MAC:
         TEMPS.insert(0, os.confstr(65537))
 # The home of Ollama where Linux runs it as a service.
 SERVICE = "/usr/share/ollama"
+# Where disks are connected, and where a Linux desktop does that in a folder for each person.
+DISKS, PEOPLE = ["/Volumes", "/mnt", "/media", "/run/media"], ["/media", "/run/media"]
 USER = getattr(os, "getuid", int)()
 MB, HOUR = 1 << 20, 3600
 PEER_BUILD_AGE = 14 * 24 * HOUR
+ENVIRONMENT, MODEL = "pyvenv.cfg", "models--"  # What Python and Hugging Face name so.
 TAG, SIGNATURE = "CACHEDIR.TAG", b"Signature: 8a477f597d28d172789f06886806bc55"
 # In the file `lock` of every folder made for one program. src/storage.rs and
 # worker.py write it, and hold that lock for as long as they need the folder.
@@ -58,8 +61,9 @@ NONE = dict(items=0, bytes=0, removable=0, freed=0)
 class Row:
     """A folder that may go, or one that `stays` and only counts."""
 
-    def __init__(self, kind, path, fits=None, quiet=0, dead=False, stays=False, build=False):
+    def __init__(self, kind, path, fits=None, quiet=0, dead=False, stays=False, build=False, part=False, apart=()):
         self.kind, self.path, self.quiet, self.dead, self.stays = kind, path, quiet, dead, stays
+        self.part, self.apart = part, apart  # One in `apart` has a row of its own, as a `part` that is no item.
         self.fits = fits or (lambda path: True)  # Is it still what it was taken for?
         self.build, self.within = build, False  # A build has its lock and its list beside it.
 
@@ -73,13 +77,22 @@ def ours(info):
     return info.st_uid == USER and not getattr(info, "st_file_attributes", 0) & 0x400
 
 
+def owned(item):
+    """Whether what a listing named belongs to this user. Things in a temp folder go all
+    the time, and one that went since must not hide the others."""
+    try:
+        return ours(item.stat(follow_symlinks=False))
+    except FileNotFoundError:
+        return False
+
+
 def folders(path):
     """The real folders in a folder that belong to this user. None behind a link."""
     if os.path.realpath(path) != path:
         return []
     try:
         with os.scandir(path) as items:
-            return [i for i in items if i.is_dir(follow_symlinks=False) and ours(i.stat(follow_symlinks=False))]
+            return [i for i in items if i.is_dir(follow_symlinks=False) and owned(i)]
     except OSError:
         return []
 
@@ -121,7 +134,7 @@ def noted(path):
 
 def tagged(path):
     # Some tools tag a virtual environment as well.
-    environment = os.path.lexists(os.path.join(path, "pyvenv.cfg"))
+    environment = os.path.lexists(os.path.join(path, ENVIRONMENT))
     return start(os.path.join(path, TAG), len(SIGNATURE)) == SIGNATURE and not environment
 
 
@@ -140,7 +153,8 @@ def gone(path, name):
             above = os.path.dirname(repository)
         while not os.path.lexists(above) and os.path.dirname(above) != above:
             above = os.path.dirname(above)
-        top = os.path.dirname(above) == above or above in ("/Volumes", "/mnt", "/media")
+        top = (os.path.dirname(above) == above or above in DISKS
+               or os.path.dirname(above) in PEOPLE and not os.path.ismount(above))
         try:
             with os.scandir(above) as items:
                 return not top and next(items, None) is not None
@@ -186,9 +200,14 @@ def open_on_mac():
 
 
 def open_on_linux():
+    loaded = {}
     for pid in filter(str.isdigit, os.listdir("/proc")):
         try:
             files = [file.path for file in os.scandir(f"/proc/{pid}/fd")]
+            # A library that a program has loaded is closed again, and still in use.
+            with open(f"/proc/{pid}/maps", "rb") as maps:
+                libraries = {row[5].rstrip(b"\n") for row in (line.split(None, 5) for line in maps)
+                             if len(row) == 6 and row[5].startswith(b"/")}
         except OSError:
             continue  # Another user's, or it just ended.
         for name in (f"/proc/{pid}/cwd", f"/proc/{pid}/exe", *files):
@@ -196,6 +215,13 @@ def open_on_linux():
                 yield pid, key(os.stat(name))
             except OSError:
                 pass
+        for name in libraries:
+            if name not in loaded:
+                loaded[name] = None
+                with contextlib.suppress(OSError):
+                    loaded[name] = key(os.stat(name))
+            if loaded[name]:
+                yield pid, loaded[name]
 
 
 def hold(path, base=None):
@@ -455,22 +481,25 @@ class Storage:
         while stack:
             if time.monotonic() >= self.end:
                 raise TimeoutError(path)
-            with os.scandir(stack.pop()) as items:
+            within = stack.pop()
+            with os.scandir(within) as items:
                 for item in items:
                     s = item.stat(follow_symlinks=False)
                     folder = stat.S_ISDIR(s.st_mode)
                     if s.st_uid != USER or s.st_dev != top.st_dev and not WINDOWS:
                         raise PermissionError(item.path)
-                    if folder and row.stays and item.name == "built":
-                        continue  # Its builds are rows of their own.
+                    if folder and item.path in row.apart:
+                        continue  # What is in it are rows of their own.
                     checkout = row.kind == "caches" and item.name == ".git"
                     if folder and ours(s) and not checkout:
                         stack.append(item.path)
                     if not folder and LOCK.fullmatch(item.name):
                         row.locks.append(item.path[len(path):])
                     if row.kind == "caches":
-                        # Somebody works in a checkout there, and that is no cache.
-                        row.active = row.active or checkout
+                        # Somebody works in a checkout there, and that is no cache. Nor is a model, or
+                        # an environment such as those in `.tox`. A tool's own lie deeper in its cache.
+                        row.active = (row.active or checkout or folder and item.name.startswith(MODEL)
+                                      or item.name == ENVIRONMENT and os.path.dirname(within) == path)
                         if not folder and item.name != TAG:
                             row.used = max(row.used, s.st_atime)
                     row.used = max(row.used, s.st_mtime, s.st_ctime)
@@ -497,7 +526,6 @@ class Storage:
             self.complete = False
             return None
         except PermissionError:
-            self.complete = False
             self.refused[row.path] = (
                 "was not measured in full, so it was left alone, check that it and everything inside belong to this user, "
                 "can be read and lie on one disk, and clean again")
@@ -540,7 +568,15 @@ class Storage:
                     yield Row("checks", cache.path, lambda path, name=cache.name: gone(path, name), 600, dead=True)
                     continue
                 yield from self.builds(cache.path)
-                yield Row("checks", cache.path, stays=True)
+                apart = [os.path.join(cache.path, "built")]
+                for item in folders(cache.path):
+                    # What Git stored of files that no commit has. A check stores again what it needs.
+                    # An older version had no lock, so nobody knows whether it is at work there.
+                    stored = item.name == "objects" and os.path.lexists(item.path + ".lock")
+                    if stored or ASIDE.fullmatch(item.name):
+                        apart.append(item.path)
+                        yield Row("checks", item.path, quiet=24 * HOUR if stored else 0, build=stored, dead=True, part=True)
+                yield Row("checks", cache.path, stays=True, apart=apart)
 
     def builds(self, cache, quiet=0, ascii_only=False):
         for group in folders(os.path.join(cache, "built")):
@@ -581,6 +617,8 @@ class Storage:
                 continue
             if listed:
                 self.refused[given] = why
+        if not roots:
+            return found.values()
         unseen = set(roots)
         model_trees = sorted(os.path.normcase(model) for model in models.found if isinstance(model, str))
         model_paths = set(model_trees)
@@ -610,7 +648,6 @@ class Storage:
                         items = list(items)
                 except OSError as error:
                     if marker in roots:
-                        self.complete = False
                         self.refused[path] = (
                             f"cannot be read ({error.strerror}), "
                             "check that this cache folder is yours and can be read")
@@ -619,10 +656,13 @@ class Storage:
                 # What is on its way out is Spool's by its name alone. Its tag may be gone already.
                 half = bool(ASIDE.fullmatch(os.path.basename(path)))
                 # Not in a virtual environment, and not in what counts as another kind.
-                if not half and (path in (self.base, self.peer_base) or "pyvenv.cfg" in names or "lock" in names and noted(path)):
+                if not half and (path in (self.base, self.peer_base) or ENVIRONMENT in names or "lock" in names and noted(path)):
                     continue
-                # Hugging Face tags the folder that keeps its models. It holds models, so it stays.
+                # Hugging Face tags the folder that keeps its models, wherever that is. It holds models,
+                # so it stays.
                 if not half and TAG in names:
+                    if any(name.startswith(MODEL) for name in names):
+                        continue
                     at = bisect.bisect_left(model_trees, marker + os.sep)
                     holds_model = at < len(model_trees) and model_trees[at].startswith(marker + os.sep)
                     if marker in model_paths or holds_model:
@@ -636,7 +676,7 @@ class Storage:
                     if row and (row.idle or row.bytes < 10 * MB):
                         continue
                 for item in items:
-                    if item.name != ".git" and item.is_dir(follow_symlinks=False):
+                    if item.name != ".git" and not item.name.startswith(MODEL) and item.is_dir(follow_symlinks=False):
                         try:
                             info = os.lstat(item.path)
                         except OSError:
@@ -658,7 +698,7 @@ class Storage:
         try:
             with os.scandir(base) as items:
                 rows = [Row("leftovers", item.path, quiet=12 * HOUR) for item in items
-                        if not item.is_symlink()
+                        if not item.is_symlink() and owned(item)
                         and not ((item.name.startswith("spool-") or ASIDE.fullmatch(item.name)) and noted(item.path))
                         and not (ASIDE.fullmatch(item.name) and item.is_dir(follow_symlinks=False)
                                  and empty(item.path))]
@@ -769,7 +809,7 @@ def main():
         for row in filter(None, rows()):
             kind = kinds[row.kind]
             if not row.within:
-                kind["items"] += not row.stays
+                kind["items"] += not (row.stays or row.part)
                 kind["bytes"] += row.bytes
             kind["removable"] += row.bytes * row.idle
             idle += [row] * row.idle

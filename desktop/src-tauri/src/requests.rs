@@ -471,6 +471,15 @@ pub enum Request {
     Notes {
         id: String,
     },
+    /// All that was said with a persistent agent, by its name in the pool.
+    Talk {
+        name: String,
+    },
+    /// What the person writes to it. It goes out once, as it is.
+    TalkWrite {
+        name: String,
+        text: String,
+    },
     /// A button or words for what waits. Several entries are comma-separated.
     Answer {
         ids: String,
@@ -492,6 +501,8 @@ pub enum Request {
         id: String,
         new_id: String,
         text: String,
+        #[serde(default)]
+        notes: Vec<Value>,
     },
     TeamSend {
         id: String,
@@ -505,6 +516,9 @@ pub enum Request {
     },
     TeamAck {
         id: String,
+        /// Mail to the leader, which has no hands of its own to put it away.
+        #[serde(default)]
+        leader: bool,
     },
     TeamRespond {
         id: String,

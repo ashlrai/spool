@@ -1,6 +1,6 @@
 import { identityMark, workerMarks } from './brands/catalog'
 import { owners, type Owner } from './layout'
-import { about, blockedBy, elapsed, formatNum, jobsOf, lastUsed, limitedUntil, meterName, modelName, modeOf, modes, otherCapabilities, ownName, percent, pretty, readingValid, targetLabel, time, workerName, workerState, type Mode } from './model'
+import { about, blockedBy, elapsed, formatNum, jobsOf, lastUsed, limitedUntil, meterName, modelName, modeOf, modes, otherCapabilities, ownName, percent, pretty, readingValid, targetLabel, time, workerName, workerState, workOf, type Mode } from './model'
 import { hostName, loginOf, nameOf } from './names'
 import type { Reading, Snapshot, TopologyNode, TopologyReport, Uses, Worker, WorkerInfo } from './types'
 
@@ -13,6 +13,7 @@ export type Left={share:number|null;text:string;at:number|null;ends?:boolean;tit
   own?:boolean
   /** Why this number is only a previous reading. */
   old?:string}
+export type ModelNow=Pick<Uses,'words'|'name'|'more'|'mark'|'model'>
 export type Row={
   key:string;name:string;kind:Kind;owner:Owner;mark:string;host:string|null;tool:string;model?:string|null;detail?:string|null
   mode:Mode;state:string;until?:number|null;left?:Left
@@ -20,6 +21,8 @@ export type Row={
   why?:string
   /** Who pays for it, and what it works with now. */
   account?:string;uses?:Uses
+  /** The models of its open calls, or else the one it is set to. */
+  models?:ModelNow[]
   /** A worker of this pool. Anything else is a node of the topology report. */
   worker?:string;node?:TopologyNode;disabled?:boolean;words:string[]
 }
@@ -72,9 +75,13 @@ function workers(s:Snapshot,now:number):Row[]{
     const on=Object.hasOwn(s.workers,id)?s.workers[id]:null
     const kind=kindOf(w),mark=workerMarks(id,w.provider??w.tool,w.model).tool??id,tool=toolOf(id,w)
     const uses=w.uses??undefined,model=uses?.words??(w.model&&modelName(w.model)),state=on?workerState(s,id,on):'Off',owner=w.billing==='local'||kind==='local'?'local':makers[identityMark(w.provider,id)??'']??'other'
-    return {key:'worker:'+id,name:workerName(id),kind,owner,mark,tool,host:hostName(w.peer),model,uses,account:w.account??undefined,detail:model??(on?.target?targetLabel(on.target):null),
+    // Two calls of one agent can have two models, and none of them has to be the one it is set to.
+    const own=model?{words:model,name:uses?.name??model,more:uses?.more,mark:uses?.mark,model:uses?.model??model}:undefined
+    const open=jobsOf(s,id).map(j=>workOf(j,id)).filter(work=>work.end===null).map(({uses})=>uses&&typeof uses==='object'?uses:own)
+    const models=[...new Map((open.length?open:[own]).flatMap(m=>m?[[m.words,m] as const]:[])).values()]
+    return {key:'worker:'+id,name:workerName(id),kind,owner,mark,tool,host:hostName(w.peer),model,uses,models,account:w.account??undefined,detail:model??(on?.target?targetLabel(on.target):null),
       mode:modeOf(state),state,until:on&&state==='Limited'?limitedUntil(s,on):null,why:on?why(s,id,on)[0]:'In the pool file',left:leftOf(s,w,now),worker:id,disabled:!on,
-      words:[id,w.group,w.account??'',w.model??'',uses?.model??'',...on?otherCapabilities(on):[],on?.target?.accelerator??'']}
+      words:[id,w.group,w.account??'',w.model??'',uses?.model??'',...models.flatMap(m=>[m.words,m.model??'']),...on?otherCapabilities(on):[],on?.target?.accelerator??'']}
   })
 }
 
@@ -98,6 +105,8 @@ const reasons:[RegExp,string,string?][]=[
   [/model_missing/,'Its model was not found','Load it, or name another one in the pool file.'],
   [/settings_missing/,'Its settings are missing'],
   [/workspace_invalid/,'Its folder cannot be used'],
+  [/project_invalid/,'Its project cannot be used','It has to be the top folder of a Git repository with a commit.'],
+  [/sandbox_missing/,'Its sandbox cannot start','On Debian and Ubuntu: sudo apt-get install bubblewrap socat. Then choose Check now.'],
   [/placeholder/,'It is not set up yet','Fill in its command in the pool file.'],
   [/worker_unavailable/,'It did not answer'],
   [/billing_mismatch/,'Its billing does not match','Correct the billing of its group in the pool file.'],
@@ -184,6 +193,15 @@ function found(s:Snapshot,report:TopologyReport):Row[]{
       detail:kind==='api'?node.label:kind==='sdk'?(node.evidence[0]?.startsWith('python')?'Python':'Node.js'):mark==='chatgpt-dot'?'Model chosen by OpenAI':channel?nameOf(channel):null,
       words:[node.label,provider,...node.evidence]}]
   })
+}
+
+/** What the engine's own map calls this thing, with a name for people. Null for what that map does not have. */
+export function mapOf({id,kind,label}:Pick<TopologyNode,'id'|'kind'|'label'>):{map:string;says:string}|null{
+  const name=id.slice(id.indexOf(':')+1)
+  return kind==='account'?{map:id,says:label}:
+    // A `computer` of this list is a hosted one or an app, and the map knows neither.
+    kind==='host'?{map:'computer:'+name,says:hostName(label)}:
+    kind==='worker'||kind==='agent'?{map:'agent:'+name,says:workerName(name)}:null
 }
 
 function computers(s:Snapshot,report:TopologyReport|null):Row[]{

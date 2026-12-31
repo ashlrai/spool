@@ -115,6 +115,9 @@ pub(crate) struct Node {
     reset_at: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active: Option<u64>,
+    /// What the group of a hosted session has room for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sessions: Option<Value>,
 }
 #[derive(Serialize, Ord, PartialOrd, Eq, PartialEq)]
 struct Edge {
@@ -142,6 +145,7 @@ impl Graph {
             remaining_bps: None,
             reset_at: None,
             active: None,
+            sessions: None,
         })
     }
     pub fn link(&mut self, from: &str, to: &str, relation: &str) {
@@ -292,6 +296,9 @@ impl Graph {
                 let target = format!("{kind}:target:{id}");
                 let n = self.add(&target, t.label(), state, provider);
                 n.evidence.push("Requires a fresh allocation check".into());
+                if t.kind == Environment::HostedSession {
+                    n.sessions = Some(sessions(g, r.units, a));
+                }
                 if let Some(gpu) = &t.accelerator {
                     n.evidence.push(format!("Requested hardware · {gpu}"))
                 }
@@ -313,6 +320,9 @@ impl Graph {
                 }
             }
             for window in g.windows.iter().chain(&r.windows) {
+                if usage["windows"][window]["absent"] == true {
+                    continue;
+                }
                 self.window(window, usage, provider, at);
                 let key = format!("window:{window}");
                 self.link(
@@ -350,6 +360,17 @@ impl Graph {
             }
         }
     }
+}
+
+/// The places of a group for sessions, and how many more its limit lets start.
+/// A window that runs out before that is a node of its own. A group without a
+/// limit has a number that nobody knows, which is not the same as no end.
+fn sessions(group: &Group, units: u32, used: &Value) -> Value {
+    let limit = left_of_limit(group.limit);
+    let left = limit.and(used["remaining"].as_u64());
+    let told = |n: Option<u64>| n.map_or(json!("unknown"), |n| json!(n));
+    json!({"places":used["places"], "taken":used["active"], "limit":told(limit),
+        "starts_left":told(left.map(|n| n / u64::from(units.max(1))))})
 }
 
 pub(crate) fn refresh(pool: &Pool, state: &Path, hosts: &[String]) -> usize {
@@ -405,4 +426,76 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     graph.workers(pool, &inventory, &usage, live.as_ref(), at);
     crate::team::attach(pool, state, &mut graph, at)?;
     graph.output(opts.focus.as_deref(), pool, at)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hosted_session_says_its_places_and_what_nobody_knows() {
+        let hosted = |group: &str, provider: &str, units: u32| {
+            json!({"group":group,"units":units,"context_bytes":9,"probe":true,"command":["python3","hosted.py"],
+                "target":{"kind":"hosted_session","provider":provider}})
+        };
+        let pool: Pool = serde_json::from_value(json!({"version":1,"default":"none","actions":{},
+            "groups":{"claude-cloud":{"billing":"subscription","slots":3,"limit":20},
+                "codex-cloud":{"billing":"subscription","slots":2},
+                "spent":{"billing":"credit","slots":1,"limit":2},
+                "gpu":{"billing":"credit","slots":1,"limit":2}},
+            "resources":{"claude-cloud":hosted("claude-cloud","claude",2),"codex-cloud":hosted("codex-cloud","codex",1),
+                "devin-cloud":hosted("spent","devin",1),
+                "gpu":{"group":"gpu","units":1,"context_bytes":9,"probe":true,"command":["python3","vm.py"],
+                    "target":{"kind":"vm","provider":"devin"}}}}))
+        .unwrap();
+        let at = now();
+        let mut ledger = Ledger::default();
+        for (group, units) in [("claude-cloud", 5), ("codex-cloud", 7), ("spent", 2)] {
+            ledger.spent.insert(group.into(), units);
+        }
+        for (job, group) in [
+            ("a", "claude-cloud"),
+            ("b", "claude-cloud"),
+            ("c", "codex-cloud"),
+        ] {
+            ledger.sessions.insert(job.into(), (group.into(), at + 60));
+        }
+        let usage = meter::snapshot(&pool, &ledger, at, Map::new()).unwrap();
+        let routes: Map<Value> = pool
+            .resources
+            .iter()
+            .map(|(id, r)| {
+                let provider = &r.target.as_ref().unwrap().provider;
+                (id.clone(), json!({"provider":provider}))
+            })
+            .collect();
+        let mut graph = Graph::default();
+        graph.workers(&pool, &json!({"routes":routes}), &usage, None, at);
+        let report = graph.output(None, &pool, at).unwrap();
+        let sessions = |id: &str| {
+            let nodes = report["nodes"].as_array().unwrap();
+            let node = nodes.iter().find(|n| n["id"] == id).unwrap();
+            node["sessions"].clone()
+        };
+        // Five of twenty units are spent, and each start takes two.
+        assert_eq!(
+            sessions("cloud:target:claude-cloud"),
+            json!({"places":3,"taken":2,"limit":20,"starts_left":7})
+        );
+        assert_eq!(
+            sessions("cloud:target:codex-cloud"),
+            json!({"places":2,"taken":1,"limit":"unknown","starts_left":"unknown"})
+        );
+        assert_eq!(
+            sessions("cloud:target:devin-cloud"),
+            json!({"places":1,"taken":0,"limit":2,"starts_left":0})
+        );
+        for id in [
+            "cloud:target:gpu",
+            "worker:claude-cloud",
+            "account:claude-cloud",
+        ] {
+            assert_eq!(sessions(id), Value::Null, "{id}");
+        }
+    }
 }

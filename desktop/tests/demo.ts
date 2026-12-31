@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test'
 import type { ComputeSample } from '../src/Compute'
-import type { Account, ActivityCall, Inbox, Issue, Job, Limit, Model, Operation, Reading, Snapshot, Still, Trace, TraceCall, Uses, Worker } from '../src/types'
+import type { Account, ActivityCall, Inbox, Issue, Job, Limit, Model, Operation, Reading, Snapshot, Still, TalkLine, Trace, TraceCall, Uses, Worker } from '../src/types'
 import type { Did } from '../src/types'
 import { kinds, now as today, several } from './waiting'
 
@@ -27,6 +27,10 @@ for(const [id,[name,more,mark]] of Object.entries(uses))workers[id].uses={name,m
 
 const windows={'claude-week':reading(5400,7*day,2*day+4000),'claude-short':reading(8100,5*hour,2*hour),'codex-primary':reading(0,7*day,3*day),'grok-week':reading(3100,7*day,4*day),
   'google-week':reading(7700,7*day,6*day),'google-short':reading(600,5*hour,hour),'devin-pro-week':reading(9200,7*day,5*day),'glm-week':reading(10000,7*day,6*day)}
+// The longest limit of a plan keeps what it had left at each reset. A week nobody read stays unknown.
+windows['claude-week']={...windows['claude-week'],at_resets:{last_bps:300,average_bps:800,under_goal:false,read:3,unread:1}}
+windows['codex-primary']={...windows['codex-primary'],at_resets:{last_bps:0,average_bps:400,under_goal:true,read:4,unread:0}}
+windows['google-week']={...windows['google-week'],at_resets:{last_bps:null,average_bps:null,under_goal:null,read:0,unread:0}}
 const limit=(id:keyof typeof windows,name:string,more:Partial<Limit>={}):Limit=>{const left=windows[id].observed_remaining_bps!;return {id,name,state:left?'current':'used_up',percent_left:left/100,resets_at:windows[id].reset_at!,read_at:now-40,...more}}
 const accounts:Account[]=([['claude','Claude subscription','Anthropic','claude-code',['opus','sonnet','claude-cloud'],[limit('claude-short','5 hours',{lasts_until_reset:true}),limit('claude-week','Weekly',{lasts_until_reset:true,tightest:true})]],
   ['openai','Codex subscription','OpenAI','codex',['codex'],[limit('codex-primary','Weekly',{tightest:true})]],['xai','Grok subscription','xAI','grok',['grok'],[limit('grok-week','Weekly',{tightest:true,runs_out_at:now+32*hour})]],
@@ -49,7 +53,7 @@ const job=(i:number,status:string,ago:number,more:Partial<Job>={}):Job=>{
 }
 const running=Array.from({length:7},(_,i)=>job(i,'running',30+i*50,{writer:pick(writers,i),units:1,calling:i===5?undefined:{workers:[pick(writers,i)],role:i%4===3?'reader':'writer',step:1+i%2,at:now-40-i*70}}))
 const waiting=Array.from({length:9},(_,i)=>job(7+i,'queued',20+i*8,{why:i%3?'Waits for opus, which is busy but should deliver in about '+(1+i)+' min, sooner than qwen, which has room (4 min).':'Everyone who may do it is busy.'}))
-const over=Array.from({length:70},(_,i)=>job(20+i,i%11===4?'failed':'verified',90+i*i*22,{writer:pick(writers,i*5+2),units:1+i%3,candidate_sha256:i%11===4?null:sha(i),evidence_recorded:true}))
+const over=Array.from({length:70},(_,i)=>job(20+i,i%11===4?'failed':'verified',90+i*i*22,{writer:pick(writers,i*5+2),uses:workers[pick(writers,i*5+2)].uses,units:1+i%3,candidate_sha256:i%11===4?null:sha(i),evidence_recorded:true}))
 const jobs=[...running,...waiting,job(16,'held',400,{writer:'agy',units:2,reason:'execution_error'}),{...job(17,'verified',700,{writer:'opus',units:2,notes:2}),id:'fix-the-rounding-of-totals'},...over]
 const pull='https://github.com/example/workshop/pull/', session='https://claude.ai/code/session_'
 const issues:Issue[]=[{id:52,title:'search: Compare the code with its own comments, help text and documentation',status:'A session works on it.',by:'claude-cloud',session:session+1},
@@ -61,7 +65,7 @@ const away=issues.slice(0,2).map((issue,i)=>({...job(92+i,'running',i*400+130,{w
 const solo=Object.fromEntries(Object.keys(workers).map(writer=>[writer,{readers:[],writer}]))
 const slots=(billing:string,used:number,limit:number,windows:string[]=[])=>({active:1,slots:4,used,limit,billing,windows,expires_at:null,paused_until:null})
 const inbox:Inbox={done:[],always:kinds.map((k,i)=>({...k,on:!i})),entries:several.map(e=>({...e,since:e.since&&e.since+now-today}))}
-const snapshot:Snapshot={...head,inbox,all_in:true,live:true,status:'ok',message:'',next:'',pending_reservations:0,updates:2,collectors:{},
+export const snapshot:Snapshot={...head,inbox,all_in:true,live:true,status:'ok',message:'',next:'',pending_reservations:0,updates:2,collectors:{},
   accounts,windows,may_use:{how:'all'},
   leftovers:{yes:{projects:['ashlrai/spool'],most:50,open:3,accounts:['claude','google']},runs:true,landed:2,open:1,tried:4,took:{claude:6.4,google:2.1},
     welcome:'Your first change is in ashlrai/spool: Say which file is missing. You are the 12th person whose change landed there. Thank you! Come and meet the others: https://discord.gg/rtBcPuDJxG',
@@ -85,7 +89,7 @@ export const offered:Snapshot={...snapshot,workers:{...workers,codex:agent('open
   account('Grok','grok','grok',69,4,[model('grok','Grok 4.7','grok'),model('grok','Grok 4.6','grok')]),account('Antigravity','antigravity','agy',0,.1,[model('agy','Gemini 4 Neon','gemini','low')]),
 ]}
 
-const call=(worker:string,at:number,took:number|null,more:Partial<ActivityCall>={}):ActivityCall=>({worker,role:'writer',step:1,start:now-at,end:took===null?null:now-at+took,elapsed_ms:took&&took*1000,notes:0,outcome:took===null?'working':'replied',...more})
+const call=(worker:string,at:number,took:number|null,more:Partial<ActivityCall>={}):ActivityCall=>({worker,role:'writer',step:1,start:now-at,end:took===null?null:now-at+took,elapsed_ms:took&&took*1000,notes:0,outcome:took===null?'working':'replied',...took!==null&&{uses:workers[worker].uses?.words},...more})
 const activity={as_of:now,since:now-hour,unreadable:0,truncated:false,hands_stopped:false,runs:[
   ...running.map((j,i)=>({run:j.run,job:j.id,status:'running',units:1,marks:[],calls:j.calling?[call(j.writer!,now-j.calling.at,null,{role:j.calling.role,step:j.calling.step,...i%3!==2&&{tokens:90_000+i*31_000,billing:'subscription',...i%3===0&&{micro_usd:120_000+i*70_000}}})]:[call(j.writer!,400,320)],
     ...i===2&&{hands:{app:'Safari',at:now-12,actions:14}}})),
@@ -163,7 +167,7 @@ const analytics=(days:number)=>({...head,spend:spend(days),days,since:now-days*d
       {part:'computer',what:'waiting for a computer at GitHub',share_bps:462,mean_ms:180_000,slowest:[{job:job(14,'',0).id,ms:360_000}]},
       {part:'github',what:'the checks at GitHub',share_bps:462,mean_ms:180_000,slowest:[{job:job(15,'',0).id,ms:300_000}]},
     ]},
-  places:{says:'The places of the agents were at work for 37% of the last day. Most of the rest, 31%: no job was waiting.'}})
+  places:{says:'The places of the agents were at work for 37% of the 9h 12m that the queue ran in the last day. Most of the rest, 31%: no job was waiting.'}})
 const traceSummary={...head,since:now-7*day,runs:420,unreadable:0,truncated:false,
   workers:Object.fromEntries(writers.map((id,i)=>[id,{calls:300>>i,traced:280>>i,ms:(9-i)*hour*1000,time:{thinking:(4-i%3)*hour*900,editing:hour*700,testing:hour*1200,reading:hour*300,waiting:i*hour*150},untold_ms:hour*90}])),
   waste:[['retry','python -m pytest'],['reread','src/dates.py'],['idle',null],['failed_check',null]].map(([kind,target],i)=>({kind,worker:pick(writers,i),target,count:40-i*7,ms:(30-i*6)*minute*1000,runs:over.slice(i,i+3).map(j=>j.run)}))}
@@ -233,6 +237,16 @@ export const beside={version:1,as_of:now,on:true,sessions:[
 export const calm={snapshot:{...snapshot,inbox:{...inbox,entries:[],decided:[
   {id:'asks-quiet.1',n:1,says:'Answered quiet-option',text:'quiet',why:'The job asked which name the option should get.',undo:true,at:now-120},
 ]}}}
+/** The same factory with an address of one persistent agent, and what was said with it: what went out, an answer, what is only a note, what did not go out and what nobody knows. */
+export const talked={snapshot:{...snapshot,accounts:accounts.map(a=>a.id==='chatgpt-dot'?{...a,teammate:{kind:'chatgpt-dot',state:'idle' as const,open:[],checked_at:now-minute,talk:'dot',
+  seen:'Pushed to #12',seen_at:now-5*hour,url:'https://github.com/example/workshop/pull/12'}}:a)},talk:{with:'dot',lines:[
+  {at:now-26*hour,by:'spool',text:'This is Spool. The next one for you is issue #12 of example/workshop\nhttps://github.com/example/workshop/issues/12\n\nIt goes like the one before: write "Taking this. dot" there first, prove the change with a check that fails without it, begin the text of the pull request with "Closes #12", and watch it until it is merged.',
+    issue:12,project:'example/workshop',step:'hand',sent:true},
+  {at:now-25*hour,by:'dot',text:'On it. Is the short name of the option fine?',step:'hand',sent:null},
+  {at:now-5*hour,by:'spool',text:'Issue #12 is closed.',issue:12,project:'example/workshop',step:'done',sent:null,note:true},
+  {at:now-2*hour,by:'spool',text:'This is Spool. Issue #12 is closed, thank you. Nothing else is ready for you now. I write when there is.',issue:12,project:'example/workshop',step:'done',sent:null},
+  {at:now-9*minute,by:'you',text:'Take the short name.',step:'done',sent:false,why:'macOS did not let Spool write in Messages. Allow it in System Settings, under Privacy & Security, Automation.'},
+] satisfies (TalkLine&{step:string})[]}}
 /** The same factory before its person gave leftovers to anybody. */
 export const keeps={snapshot:{...snapshot,leftovers:null}}
 /** Two things stand still in it, and one of them holds up most agents. */

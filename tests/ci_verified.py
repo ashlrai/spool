@@ -202,8 +202,13 @@ def tell_main(repo: str, body: str, results: set[str], token: str, opener=urllib
     number = next((i["number"] for i in known if MARKER in (i.get("body") or "")), None)
     if red:
         ask = "`main` is red. Repair it, or take back the change that broke it. This issue closes by itself."
-        text = {"title": "Repair main", "body": f"{body}\n\n{ask}", "labels": ["agent ready"]}
-        where, method = (f"{issues}/{number}", "PATCH") if number else (issues, "POST")
+        text = {"title": "Repair main", "body": f"{body}\n\n{ask}"}
+        if number:
+            where, method = f"{issues}/{number}", "PATCH"
+        else:
+            where, method = issues, "POST"
+            # The loop reads `agent ready`. `for the factory` is for Spool's own loop first.
+            text["labels"] = ["agent ready", "for the factory"]
         _request(where, token, method=method, payload=text, opener=opener)
     elif number:
         _request(f"{issues}/{number}", token, method="PATCH", payload={"state": "closed"}, opener=opener)

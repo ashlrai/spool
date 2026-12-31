@@ -82,8 +82,8 @@ test('a combined factory maps exact model IDs to the right account and tracks Cl
     await check(name).first().check()
   }
   await dialog.getByLabel('Devin plan').selectOption('devin-max')
-  await check(/^Codex also/).check()
-  await check(/^Claude also/).check()
+  // Which limits a plan has is for its first reading, not for a person to know.
+  await expect(check(/has a limit/)).toHaveCount(0)
   await check(/^Let these agents work/).check()
   await check(/^Include Claude Opus/).check()
   expect(await valid()).toBe(false)
@@ -93,7 +93,7 @@ test('a combined factory maps exact model IDs to the right account and tracks Cl
   expect(await valid()).toBe(false)
   await dialog.getByLabel('OpenAI grant model').fill('gpt-example')
   const combined=await submit()
-  expect(combined.track.sort()).toEqual(['agy','anthropic','claude-cli-dual','codex-dual','devin-max-cli','fable','glm','grok-cli','openai'])
+  expect(combined.track.sort()).toEqual(['agy','anthropic','claude-cli','codex','devin-max-cli','fable','glm','grok-cli','openai'])
   expect(combined.connect.sort()).toEqual(['agy','anthropic','claude','codex','devin','fable','glm','grok','openai','opus'])
   expect(combined).toMatchObject({allIn:true,glmModel:'GLM-5.3',openaiModel:'gpt-example',anthropicModel:'claude-example',devinModel:''})
   expect(combined).not.toHaveProperty('devinWorkspace')
@@ -132,6 +132,18 @@ test('first launch distinguishes creating, opening and contributing; cancel leav
   await page.getByRole('button',{name:'Contribute to Spool'}).click()
   await expect(page.getByText('← Back to Spool')).toBeVisible()
   expect(calls.filter(c=>c.op==='choose')).toHaveLength(1)
+})
+
+test('a dialog stays open when somebody marks its text and lets go beside it',async({page})=>{
+  await openFactory(page)
+  const dialog=page.getByRole('dialog'),name=dialog.getByLabel('New folder name')
+  await name.fill('atlas-of-winter')
+  const box=(await name.boundingBox())!
+  await page.mouse.move(box.x+box.width/2,box.y+box.height/2);await page.mouse.down()
+  await page.mouse.move(4,4,{steps:4});await page.mouse.up()
+  await expect(name).toHaveValue('atlas-of-winter')
+  await page.mouse.click(4,4)
+  await expect(dialog).toHaveCount(0)
 })
 
 for(const kind of ['with reader setup','local only','tracking only'] as const)

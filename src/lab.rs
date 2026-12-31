@@ -79,8 +79,11 @@ impl Paired {
 impl Score {
     fn add(&mut self, r: &Record) -> Result<()> {
         ensure!(
-            matches!(r.status.as_str(), "verified" | "failed"),
-            "trial is inconclusive"
+            has_result(r),
+            "trial is inconclusive, because the run {id} is {}. See why with spool trace {id}. \
+             The same command goes on from there and pays for nothing again",
+            r.status,
+            id = r.id
         );
         self.tasks += 1;
         self.verified += u64::from(r.status == "verified");
@@ -91,6 +94,98 @@ impl Score {
     fn better(&self, other: &Self) -> bool {
         self.verified > other.verified
             || (self.verified == other.verified && self.verified > 0 && self.units < other.units)
+    }
+}
+
+fn has_result(r: &Record) -> bool {
+    matches!(r.status.as_str(), "verified" | "failed")
+}
+
+/// The runs of one experiment. The folder of its results gives them their names, so the
+/// same command finds what it has paid for already.
+struct Runs<'a> {
+    state: &'a Path,
+    prefix: Option<String>,
+}
+
+impl<'a> Runs<'a> {
+    /// Before it has begun its folder is not there, and neither is a run.
+    fn new(state: &'a Path, out: &Path) -> Result<Self> {
+        let prefix = match out.symlink_metadata() {
+            Ok(_) => Some(hash(&out.canonicalize()?)?[..12].to_string()),
+            Err(_) => None,
+        };
+        Ok(Self { state, prefix })
+    }
+
+    fn record(&self, name: &str) -> Result<Option<Record>> {
+        let Some(prefix) = &self.prefix else {
+            return Ok(None);
+        };
+        let path = run_dir(self.state, &format!("{prefix}-{name}"))?.join("record.json");
+        path.try_exists()?.then(|| read(&path)).transpose()
+    }
+
+    /// A run without a result goes on with the choice that it began with.
+    fn take(
+        &self,
+        engine: &Engine,
+        name: &str,
+        choose: impl FnOnce() -> Result<Choice>,
+    ) -> Result<Record> {
+        let prefix = self.prefix.as_ref().context("missing output directory")?;
+        let choice = match self.record(name)? {
+            Some(_) => None,
+            None => Some(choose()?),
+        };
+        engine.execute(&format!("{prefix}-{name}"), choice)
+    }
+}
+
+/// What an experiment has not paid for yet.
+#[derive(Default)]
+struct Left<'a> {
+    train: Vec<(&'a Task, &'a Action)>,
+    control: Vec<&'a Task>,
+    challenger: Vec<&'a Task>,
+}
+
+impl<'a> Left<'a> {
+    fn new(
+        pool: &'a Pool,
+        state: &Path,
+        out: &Path,
+        base: &Policy,
+        round: &'a Round,
+    ) -> Result<Self> {
+        let runs = Runs::new(state, out)?;
+        let open = |name: String| -> Result<bool> {
+            Ok(!runs.record(&name)?.is_some_and(|r| has_result(&r)))
+        };
+        // It is there once the training has ended.
+        let chosen = out.join(CHALLENGER);
+        let chosen: Option<Policy> = chosen.is_file().then(|| read(&chosen)).transpose()?;
+        let same = |family: &str| {
+            let new = chosen.as_ref().and_then(|c| c.routes.get(family));
+            new == Some(base.routes.get(family).unwrap_or(&pool.default))
+        };
+        let mut left = Self::default();
+        for (i, task) in round.train.iter().enumerate() {
+            for (j, action) in pool.actions.values().enumerate() {
+                if open(format!("train-{i}-{j}"))? {
+                    left.train.push((task, action));
+                }
+            }
+        }
+        for (i, task) in round.test.iter().enumerate() {
+            if open(format!("test-{i}-a"))? {
+                left.control.push(task);
+            }
+            if !same(&task.mission.family) && open(format!("test-{i}-b"))? {
+                left.challenger.push(task);
+            }
+        }
+        Ok(left)
     }
 }
 
@@ -170,7 +265,7 @@ fn check_challenger(
     pool: &Pool,
     ledger: &Ledger,
     base: &Policy,
-    test: &[Task],
+    test: &[&Task],
     at: u64,
 ) -> Result<()> {
     #[derive(Ord, PartialOrd, Eq, PartialEq)]
@@ -310,13 +405,7 @@ fn resolve_base(pool: &Pool, incumbent: Option<Policy>) -> Result<Policy> {
     Ok(base)
 }
 
-fn check_quota(
-    pool: &Pool,
-    state: &Path,
-    base: &Policy,
-    train: &[Task],
-    test: &[Task],
-) -> Result<()> {
+fn check_quota(pool: &Pool, state: &Path, base: &Policy, left: &Left) -> Result<()> {
     let mut ledger = Ledger::load(state)?;
     // Use one instant throughout the projection. A rollover while calculating
     // costs must not erase debits from earlier arms of this same panel.
@@ -328,19 +417,17 @@ fn check_quota(
         }
         Ok(())
     };
-    for task in train {
-        for action in pool.actions.values() {
-            project(action, task)?;
-        }
+    for (task, action) in &left.train {
+        project(action, task)?;
     }
-    for task in test {
+    for task in &left.control {
         let name = base
             .routes
             .get(&task.mission.family)
             .unwrap_or(&pool.default);
         project(&pool.actions[name], task)?;
     }
-    check_challenger(pool, &ledger, base, test, at)
+    check_challenger(pool, &ledger, base, &left.challenger, at)
 }
 
 // A campaign must be able to start every arm. Check grants and context
@@ -351,12 +438,13 @@ fn preflight(
     state: &Path,
     permissions: &crate::Permissions,
     base: &Policy,
-    train: &[Task],
-    test: &[Task],
+    round: &Round,
+    out: &Path,
     checked: bool,
 ) -> Result<usize> {
     // Validate every panel member before contacting even one worker.
-    for task in train.iter().chain(test) {
+    let tasks = || round.train.iter().chain(&round.test);
+    for task in tasks() {
         check_panel(pool, state, permissions, task)?;
     }
     let peak = pool
@@ -365,11 +453,12 @@ fn preflight(
         .map(|a| a.readers.len().max(1))
         .max()
         .unwrap_or(1);
-    check_quota(pool, state, base, train, test)?;
+    let left = Left::new(pool, state, out, base, round)?;
+    check_quota(pool, state, base, &left)?;
     check_health(pool, state, permissions)?;
     // Checks can be slow, so run them only once the whole panel fits.
     if !checked {
-        for task in train.iter().chain(test) {
+        for task in tasks() {
             check_failing(pool, state, permissions, task)?;
         }
     }
@@ -432,10 +521,19 @@ fn load_round(pool: &Pool, path: &Path, seen: &mut BTreeSet<String>) -> Result<R
     Ok(Round { train, test, floor })
 }
 
-// Checks and probes can be slow, so refuse a used directory before them.
-fn check_fresh(out: &Path) -> Result<()> {
+/// What an experiment was asked. It is there from before its first call.
+const INPUTS: &str = "inputs.json";
+/// What the training chose.
+const CHALLENGER: &str = "challenger.json";
+/// The last file of an experiment or a cycle.
+const REPORT: &str = "report.json";
+
+// Checks and probes can be slow, so refuse a used directory before them. One where an
+// experiment broke off has the inputs and no report, and the same command goes on with it.
+fn check_unended(out: &Path, first: &Path) -> Result<()> {
+    let on = |name: &Path| out.join(name).is_file();
     ensure!(
-        out.symlink_metadata().is_err(),
+        out.symlink_metadata().is_err() || (on(first) && !on(REPORT.as_ref())),
         "{} is already there. Name another output directory.",
         out.display()
     );
@@ -450,7 +548,7 @@ pub fn experiment(
     out: &Path,
     incumbent: Option<Policy>,
 ) -> Result<Value> {
-    check_fresh(out)?;
+    check_unended(out, INPUTS.as_ref())?;
     let round = load_round(pool, path, &mut BTreeSet::new())?;
     let base = resolve_base(pool, incumbent)?;
     trial(pool, state, permissions, round, out, base, false)
@@ -467,20 +565,43 @@ fn trial(
     checked: bool,
 ) -> Result<Value> {
     let start = Instant::now();
-    let Round { train, test, floor } = round;
-    let peak = preflight(pool, state, permissions, &base, &train, &test, checked)?;
-    fs::create_dir(out).context("use a fresh experiment output directory")?;
-    let prefix = hash(&out.canonicalize()?)?[..12].to_string();
+    let asked = |tasks: &[Task]| -> Result<Vec<_>> {
+        let one = |t| engine(pool, state, permissions, t).input_hash();
+        tasks.iter().map(one).collect()
+    };
+    let inputs = json!({"train":asked(&round.train)?,"test":asked(&round.test)?,
+        "minimum_per_family":round.floor,"incumbent_sha256":hash(&base)?});
+    let resumed = out.symlink_metadata().is_ok();
+    if resumed {
+        ensure!(
+            read::<Value>(&out.join(INPUTS))? == inputs,
+            "{} began with other jobs, another pool or another --incumbent. Go on with those, \
+             or name another output directory",
+            out.display()
+        );
+        if out.join(REPORT).is_file() {
+            return read(&out.join(REPORT));
+        }
+    }
+    let peak = preflight(pool, state, permissions, &base, &round, out, checked)?;
+    if !resumed {
+        fs::create_dir(out).context("use a fresh experiment output directory")?;
+    }
+    let _held = lock(&out.join("lock"))?;
     save(&out.join("incumbent.json"), &base)?;
-    let mut data = fs::File::create_new(out.join("train.jsonl"))?;
+    save(&out.join(INPUTS), &inputs)?;
+    let Round { train, test, floor } = round;
+    let runs = Runs::new(state, out)?;
+    let mut data = fs::File::create(out.join("train.jsonl"))?;
     let mut scores: Map<Map<Score>> = Map::new();
     let mut training_units = 0u64;
     let mut training_runs = 0usize;
     for (i, t) in train.iter().enumerate() {
         let e = engine(pool, state, permissions, t);
         for (j, name) in pool.actions.keys().enumerate() {
-            let choice = e.choose(Some(name), None, false)?;
-            let r = e.execute(&format!("{prefix}-train-{i}-{j}"), Some(choice))?;
+            let r = runs.take(&e, &format!("train-{i}-{j}"), || {
+                e.choose(Some(name), None, false)
+            })?;
             scores
                 .entry(t.mission.family.clone())
                 .or_default()
@@ -508,15 +629,16 @@ fn trial(
         }
         candidate.routes.insert(family.clone(), best.clone());
     }
-    save(&out.join("challenger.json"), &candidate)?;
+    save(&out.join(CHALLENGER), &candidate)?;
     let mut total = Paired::default();
     let mut by_family = Map::<Paired>::new();
     let mut pairs = Vec::new();
     for (i, t) in test.iter().enumerate() {
         let e = engine(pool, state, permissions, t);
         let run = |policy: &Policy, arm: &str| -> Result<Record> {
-            let choice = e.choose(None, Some(policy), false)?;
-            e.execute(&format!("{prefix}-test-{i}-{arm}"), Some(choice))
+            runs.take(&e, &format!("test-{i}-{arm}"), || {
+                e.choose(None, Some(policy), false)
+            })
         };
         // Two runs of one action compare nothing, so one record serves both arms.
         let before = base.routes.get(&t.mission.family).unwrap_or(&pool.default);
@@ -551,11 +673,12 @@ fn trial(
             "test_tasks":test.len(), "completed_pairs":pairs.len()
         },
         "training_units":training_units, "peak_requested_parallelism":peak,
-        "elapsed_ms":start.elapsed().as_millis(), "promoted":promoted,
+        // Nobody knows how long the part took that broke off.
+        "elapsed_ms":(!resumed).then(|| start.elapsed().as_millis()), "promoted":promoted,
         "active_sha256":hash(chosen)?, "training":scores, "pairs":pairs, "minimum_per_family":floor
     });
-    save(&out.join("report.json"), &report)?;
     save(&out.join("active.json"), chosen)?;
+    save(&out.join(REPORT), &report)?;
     Ok(report)
 }
 
@@ -664,6 +787,8 @@ pub fn up(dir: &Path, model: Option<&str>, port: Option<u16>, probe: bool) -> Re
             .is_some_and(|mut command| command.status().is_ok_and(|status| status.success()));
     ensure!(python, "install Python 3.9 or newer to run the Spool demo");
     fs::create_dir(dir).context("choose a new demo directory")?;
+    // Inside a project, none of the example belongs into its next commit.
+    fs::write(dir.join(".gitignore"), "*\n")?;
     let root = dir.canonicalize()?;
     let state = root.join(".spool");
     let live = model.is_some();
@@ -729,24 +854,66 @@ fn story(
         None => ["One quick writer", "Two readers and a writer"],
         Some(model) => ["A small script", model],
     };
-    let mut out = "Spool tried two ways to fix three small bugs.\n\n".to_owned();
-    for (name, side) in names
+    // The second way goes only to the kinds of bug where it was better for practice. The
+    // first one did the others, and what it did is no result of a model.
+    let pairs = report["pairs"].as_array().map_or(&[][..], Vec::as_slice);
+    let second = pairs
         .iter()
-        .zip([&report["control"], &report["challenger"]])
-    {
-        let (done, tasks, units) = (&side["verified"], &side["tasks"], &side["units"]);
+        .filter(|p| p["challenger"]["run"] != p["control"]["run"]);
+    let asked = second.count();
+    let practice = model.is_some() && asked == 0;
+    let mut out = "Spool tried two ways to fix three small bugs".to_owned();
+    out += if practice {
+        " for practice.\n\n"
+    } else {
+        ".\n\n"
+    };
+    let sides = if practice {
+        ["solo", "model"].map(|way| {
+            let kinds = report["training"].as_object().into_iter().flatten();
+            let sum = |what: &str| {
+                kinds
+                    .clone()
+                    .filter_map(|(_, k)| k[way][what].as_u64())
+                    .sum()
+            };
+            [sum("verified"), sum("tasks"), sum("units")]
+        })
+    } else {
+        ["control", "challenger"].map(|side| {
+            ["verified", "tasks", "units"].map(|what| report[side][what].as_u64().unwrap_or(0))
+        })
+    };
+    for (i, (name, [done, tasks, units])) in names.iter().zip(sides).enumerate() {
+        let name = match i == 1 && model.is_some() && !practice && asked < pairs.len() {
+            true => format!("{name}, for {asked} of them"),
+            false => (*name).to_owned(),
+        };
         out += &format!("  {name:<26}  fixed {done} of {tasks} for {units} units\n");
     }
-    out += match report["promoted"] == true {
-        true => "\nIt kept the second way",
-        false => "\nThe second was no better, so it kept the first",
-    };
-    out += " and used it on a new bug. ";
-    out += if fixed {
-        "The test passed:\n\n"
+    out += if practice {
+        "\nThe second was no better at any of them, so Spool did not use it again. \
+         It used the first way"
+    } else if report["promoted"] == true {
+        "\nIt kept the second way and used it"
     } else {
-        "That one is still broken.\n\n"
+        "\nThe second was no better, so it kept the first and used it"
     };
+    out += " on a new bug. ";
+    out += match (fixed, &change) {
+        (true, Some(_)) => "The test passed:\n\n",
+        (true, None) => "The test passed.\n",
+        (false, _) => "That one is still broken.\n\n",
+    };
+    if fixed && change.is_none() && crate::transport::program("git").is_none() {
+        let cd = crate::init::cd(root);
+        return format!(
+            "{out}\nGit is not installed here. Spool needs it to show a change and to work on a \
+             project.\nInstall it, then print the change:\n  {cd}\n  \
+             spool patch next/mission.json --id next\n\n{}",
+            crate::help::make()
+        );
+    }
     for line in change.iter().flat_map(|c| c.lines()) {
         out += &format!("{line}\n");
     }
@@ -778,7 +945,7 @@ pub fn cycle(
     out: &Path,
     incumbent: Option<Policy>,
 ) -> Result<Value> {
-    check_fresh(out)?;
+    check_unended(out, &Path::new("round-1").join(INPUTS))?;
     let spec: Cycle = read(path)?;
     ensure!(
         spec.version == 1 && !spec.rounds.is_empty() && !spec.work.is_empty(),
@@ -799,14 +966,17 @@ pub fn cycle(
         check_work(pool, state, permissions, task)?;
     }
     let mut policy = resolve_base(pool, incumbent)?;
-    check_quota(pool, state, &policy, &rounds[0].train, &rounds[0].test)?;
+    let left = Left::new(pool, state, &out.join("round-1"), &policy, &rounds[0])?;
+    check_quota(pool, state, &policy, &left)?;
     check_health(pool, state, permissions)?;
     for round in &rounds {
         for task in round.train.iter().chain(&round.test) {
             check_failing(pool, state, permissions, task)?;
         }
     }
-    fs::create_dir(out).context("use a fresh cycle output directory")?;
+    if out.symlink_metadata().is_err() {
+        fs::create_dir(out).context("use a fresh cycle output directory")?;
+    }
     let mut history = vec![];
     for (index, tasks) in rounds.into_iter().enumerate() {
         let round = out.join(format!("round-{}", index + 1));
@@ -825,28 +995,36 @@ pub fn cycle(
             "active policy changed"
         );
         history.push(json!({"generation":index+1,"promoted":report["promoted"],
-            "active_sha256":report["active_sha256"],"report":round.join("report.json")}));
+            "active_sha256":report["active_sha256"],"report":round.join(REPORT)}));
         save(&out.join("history.json"), &history)?;
         save(&out.join("active.json"), &policy)?;
     }
-    let prefix = hash(&out.canonicalize()?)?[..12].to_string();
+    let runs = Runs::new(state, out)?;
     let mut receipts = vec![];
-    let mut status = "already_passing";
+    let mut status = "already_passing".to_owned();
     for (index, task) in work.iter().enumerate() {
         let engine = engine(pool, state, permissions, task);
-        let decision = engine.choose(None, Some(&policy), false)?;
-        let record = engine.execute(&format!("{prefix}-work-{index}"), Some(decision))?;
+        let record = runs.take(&engine, &format!("work-{index}"), || {
+            engine.choose(None, Some(&policy), false)
+        })?;
         receipts.push(record.summary(&run_dir(state, &record.id)?)?);
         save(&out.join("work.json"), &receipts)?;
-        if record.status == "verified" {
-            status = "verified";
-        }
-        if record.status == "failed" {
-            status = "failed";
-            break;
+        match record.status.as_str() {
+            "already_passing" => {}
+            "verified" => status = record.status,
+            _ => {
+                status = record.status;
+                break;
+            }
         }
     }
-    Ok(json!({"status":status,"history":history,"work":receipts}))
+    let mut report = json!({"status":status,"history":history,"work":receipts});
+    if matches!(status.as_str(), "verified" | "already_passing" | "failed") {
+        save(&out.join(REPORT), &report)?;
+    } else {
+        report["next"] = json!("The same command goes on from there and pays for nothing again");
+    }
+    Ok(report)
 }
 
 #[cfg(test)]

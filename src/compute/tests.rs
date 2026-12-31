@@ -197,6 +197,111 @@ fn a_person_says_how_many_cores_checks_may_use() {
     }
 }
 
+/// What a shift sees that takes a sample every minute.
+fn watched(host: &mut Machine, from: u64, minutes: u64, cpu: u16) -> u64 {
+    let end = from + minutes * 60;
+    for at in (from + 60..=end).step_by(60) {
+        host.receive(Some(reading(at, cpu)), at);
+    }
+    end
+}
+
+/// Noon of some day, wherever this runs.
+fn noon() -> u64 {
+    let at = 1_800_000_000;
+    at - crate::leftover::wall(at) % 86_400 + 43_200
+}
+
+#[test]
+fn a_day_of_work_counts_although_only_the_last_samples_are_kept() {
+    let mut host = Machine::default();
+    assert_eq!(host.idle_today(noon()), json!({"says": "unknown"}));
+    host.receive(Some(reading(noon(), 9000)), noon());
+    // One sample says nothing about how long.
+    assert_eq!(host.idle_today(noon()), json!({"says": "unknown"}));
+    let at = watched(&mut host, noon(), 300, 9000);
+    let at = watched(&mut host, at, 100, 500);
+    assert_eq!(
+        host.idle_today(at),
+        json!({"share_bps": 2500, "idle_seconds": 6000, "seconds": 24_000,
+            "says": "25% of the 6h 40m that Spool saw today"})
+    );
+    // Time that nobody watched counts for neither, and one that could take no work is not idle.
+    let at = at + 3600;
+    let mut battery = reading(at, 100);
+    battery.on_battery = Some(true);
+    host.receive(Some(battery.clone()), at);
+    battery.observed_at += 800;
+    host.receive(Some(battery), at + 800);
+    let today = host.idle_today(at + 800);
+    assert_eq!(
+        (&today["idle_seconds"], &today["seconds"]),
+        (&json!(6000), &json!(24_800))
+    );
+    // The next day begins anew.
+    let midnight = noon() + 43_200;
+    host.receive(Some(reading(midnight - 60, 500)), midnight - 60);
+    assert_eq!(host.idle_today(midnight)["says"], "unknown");
+    host.receive(Some(reading(midnight + 40, 500)), midnight + 40);
+    let today = host.idle_today(midnight + 40);
+    assert_eq!(
+        (&today["idle_seconds"], &today["seconds"]),
+        (&json!(40), &json!(40))
+    );
+}
+
+#[test]
+fn compute_json_says_idle_today_for_each_computer() {
+    let pool: Pool = serde_json::from_value(json!({
+        "version":1,"default":"work",
+        "groups":{"local":{"billing":"local","slots":1,"limit":10}},
+        "resources":{"work":{"group":"local","units":1,"command":["work"],"context_bytes":1024}},
+        "actions":{"work":{"writer":"work"}}
+    }))
+    .unwrap();
+    pool.validate().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let file = History::path(state.path(), &pool).unwrap();
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let at = now();
+    let mut history = History::default();
+    let host = history.machines.entry("local".into()).or_default();
+    host.trend = vec![reading(at, 1000)];
+    host.today = Some(Today {
+        day: crate::leftover::wall(at) / 86_400,
+        idle_seconds: 90,
+        seconds: 120,
+    });
+    let took = Map::from([("local".to_owned(), (Some(reading(at, 1000)), at))]);
+    save(&file, &history).unwrap();
+    save(
+        &days(&file),
+        &Map::from([("local".to_owned(), host_today(&history))]),
+    )
+    .unwrap();
+    assert_eq!(keep(&file, took).1, None);
+    // An older Spool refuses a history with a word that it does not know.
+    let kept = fs::read_to_string(&file).unwrap();
+    assert!(!kept.contains("today"), "{kept}");
+    let report = report(&pool, state.path(), vec!["local".into()], false).unwrap();
+    assert_eq!(
+        report["machines"]["local"]["idle_today"]["says"],
+        "75% of the 2m 0s that Spool saw today"
+    );
+    let empty = report_without_samples(&pool, state.path());
+    assert_eq!(empty["machines"]["local"]["idle_today"]["says"], "unknown");
+}
+
+fn host_today(history: &History) -> Today {
+    history.machines["local"].today.unwrap()
+}
+
+fn report_without_samples(pool: &Pool, state: &Path) -> Value {
+    let file = History::path(state, pool).unwrap();
+    fs::write(&file, b"{\"machines\":{}}").unwrap();
+    report(pool, state, vec!["local".into()], false).unwrap()
+}
+
 #[test]
 fn a_sample_keeps_the_model_a_person_knows_and_refuses_a_serial_or_a_user_name() {
     let mut sample = reading(200, 100);

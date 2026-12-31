@@ -408,12 +408,13 @@ fn if_nobody_can_take_a_job_those_who_are_on_say_why() {
     assert!(!read.success());
     assert_eq!(
         refused(&allowed),
-        "Nobody can take this job now.\n  a: how much is left of week could not be read\n\
-         spool usage --refresh says why a reading is missing."
+        "Nobody can take this job now.\n  a: how much is left of week could not be read. It did \
+         not say why. See who is signed in with spool access --refresh, or run its command from \
+         pool.json yourself."
     );
     // A job that asks for somebody by name learns that this one is off.
     f.change("m.json", |m| m["allow_resources"] = json!(["b"]));
-    let on = "To switch one on, name it with spool init --connect in a new folder, or take \
+    let on = "To switch one on, name it with spool pool --connect, or take \
               \"disabled\" from it in pool.json.";
     assert_eq!(
         refused(&allowed),
@@ -601,6 +602,43 @@ fn a_busy_computer_gets_less_but_no_plan_and_no_money_is_lost_for_it() {
                 why,
                 "{hours} {billing} {here} {there} {all:?}"
             );
+        }
+    }
+}
+
+/// A cap says how much a paid key may cost at most. Nobody loses what is left of it.
+#[test]
+fn a_cap_does_not_send_work_to_a_paid_key_before_a_plan() {
+    let f = Fleet::new(&["plan", "key"]);
+    f.mission("job");
+    let day = json!({"kind":"periodic","limit":20,"seconds":86_400});
+    // It begins now. One by the calendar can have less left than the grant.
+    let week = json!({"kind":"periodic","limit":500,"seconds":604_800,"anchor":now()});
+    let grant = json!({"kind":"expires","limit":20,"expires_at":now() + 3600});
+    f.change("pool.json", |pool| {
+        pool["groups"]["key"]["billing"] = json!("api");
+    });
+    for (own, first) in [(None, "plan"), (Some(&day), "plan"), (Some(&grant), "key")] {
+        // The plan has a week, or it is a model of one's own without any limit.
+        for billing in ["subscription", "local"] {
+            f.change("pool.json", |pool| {
+                pool["windows"] = json!({"week":week});
+                pool["groups"]["plan"]["billing"] = json!(billing);
+                pool["groups"]["plan"]["windows"] = match billing {
+                    "local" => json!([]),
+                    _ => json!(["week"]),
+                };
+                pool["groups"]["key"]["windows"] = json!([]);
+                if let Some(own) = own {
+                    pool["windows"]["own"] = own.clone();
+                    pool["groups"]["key"]["windows"] = json!(["own"]);
+                }
+            });
+            for all in [&[][..], &["--all-in"]] {
+                let allowed = ["plan", "m.json", "--allow", "subscription,api"];
+                let plan = f.json(&[&allowed[..], all].concat());
+                assert_eq!(plan["action"], first, "{own:?} {billing} {all:?} {plan}");
+            }
         }
     }
 }
@@ -958,6 +996,39 @@ impl Fleet {
     }
 }
 
+/// The first job waits until its probe gives up. No job after it does.
+#[cfg(unix)]
+#[test]
+fn a_computer_that_sleeps_keeps_no_agent_here_waiting() {
+    let f = Fleet::new(&["here", "far"]);
+    let ssh = f.root().join("ssh");
+    fs::write(&ssh, "#!/bin/sh\nexec sleep 60\n").unwrap();
+    fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    f.change("pool.json", |pool| {
+        pool["resources"]["here"]["probe"] = json!(true);
+        pool["resources"]["far"]["probe"] = json!(true);
+        pool["resources"]["far"]["host"] = json!("mini");
+        pool["resources"]["far"]["command"] = json!(["worker"]);
+    });
+    for id in ["one", "two", "three", "four"] {
+        f.add(id);
+    }
+    let path = format!("{}:{}", f.root().display(), std::env::var("PATH").unwrap());
+    let mut work = f.command(&["queue", "work", "--live", "--allow", "subscription,ssh"]);
+    let mut work = work
+        .env("PATH", path)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    f.wait("calls");
+    let first = Instant::now();
+    assert!(work.wait().unwrap().success());
+    // A probe of a computer that says nothing takes five seconds, and three jobs were left.
+    let took = first.elapsed();
+    assert!(took < Duration::from_secs(10), "{took:?}");
+    assert_eq!(f.calls().matches(" here").count(), 4, "{}", f.calls());
+}
+
 #[test]
 fn an_agent_works_on_the_next_job_while_its_answer_is_checked() {
     let f = Fleet::new(&["only"]);
@@ -1020,7 +1091,7 @@ fn only_what_an_agent_works_on_counts_as_a_job() {
 
 #[test]
 fn another_try_goes_back_to_its_agent_once_that_has_a_place() {
-    for how in ["--all-in", "--live"] {
+    let goes_back = |how| {
         let f = Fleet::new(&["mine", "other"]);
         f.change("pool.json", |pool| {
             for name in ["mine", "other"] {
@@ -1036,9 +1107,9 @@ fn another_try_goes_back_to_its_agent_once_that_has_a_place() {
         }
         let args = [&WORK[..], &[how]].concat();
         let mut work = f.command(&args).stdout(Stdio::null()).spawn().unwrap();
-        // Its first answer takes a while, so its next one is worth waiting for.
+        // Its first answer takes a while, so its next one is worth waiting for that long.
         f.wait("calls");
-        thread::sleep(Duration::from_millis(2500));
+        thread::sleep(Duration::from_secs(6));
         fs::remove_file(f.root().join("hold")).unwrap();
         f.wait("saw-wrong");
         // Somebody else takes the free place before the check ends.
@@ -1054,9 +1125,16 @@ fn another_try_goes_back_to_its_agent_once_that_has_a_place() {
                 job["calling"]["workers"][0] == "mine"
             });
         }
+        // This answer takes a while too, because "two" waits no longer than that for its next
+        // one while "one" has the agent. But "one" has to wait only for the end of it, much
+        // less long than its own first answer took, also on a busy computer.
+        let end = Instant::now() + Duration::from_secs(10);
+        while f.calls().lines().count() < 2 {
+            assert!(Instant::now() < end, "{how} {}", f.calls());
+            thread::sleep(Duration::from_millis(20));
+        }
+        thread::sleep(Duration::from_millis(1500));
         fs::remove_file(f.root().join("hold-wrong")).unwrap();
-        // This answer takes a while too, but much less long than "one" waits for it,
-        // also on a busy computer.
         thread::sleep(Duration::from_millis(500));
         assert_eq!(f.calls(), "one mine\ntwo mine\n", "{how}");
         // While it is checked, a new job may have its agent. So keep that agent
@@ -1086,6 +1164,83 @@ fn another_try_goes_back_to_its_agent_once_that_has_a_place() {
             calls.ends_with("\nthree mine\nthree mine\n"),
             "{how} {calls}"
         );
+    };
+    thread::scope(|scope| {
+        for how in ["--all-in", "--live"] {
+            scope.spawn(move || goes_back(how));
+        }
+    });
+}
+
+#[test]
+fn a_job_that_waits_for_its_agent_takes_no_place_and_asks_nobody() {
+    for how in ["--all-in", "--live"] {
+        let f = Fleet::new(&["mine", "other"]);
+        f.change("pool.json", |pool| {
+            for name in ["mine", "other"] {
+                pool["resources"][name]["probe"] = json!(true);
+            }
+        });
+        f.remember(&[("mine", 5, true)]);
+        let add = |id: &str, agent: &str| {
+            f.mission(id);
+            f.change("m.json", |mission| {
+                mission["allow_resources"] = json!([agent]);
+                mission["attempts"] = json!(2);
+            });
+            f.json(&["queue", "add", "m.json", "--id", id]);
+        };
+        let until_called = |calls: &str| {
+            let end = Instant::now() + Duration::from_secs(10);
+            while f.calls() != calls {
+                assert!(Instant::now() < end, "{how} {}", f.calls());
+                thread::sleep(Duration::from_millis(20));
+            }
+        };
+        for file in ["twice", "hold", "hold-wrong", "probes"] {
+            fs::write(f.root().join(file), "").unwrap();
+        }
+        f.add_slow_check("one", 2);
+        // By default there are as many places as the pool has, so one for each agent.
+        let args = ["queue", "work", "--learn", "--allow", "subscription", how];
+        let mut work = f.command(&args).stdout(Stdio::null()).spawn().unwrap();
+        // Its first answer takes a while, so later it waits that long for its agent.
+        until_called("one mine\n");
+        thread::sleep(Duration::from_secs(4));
+        fs::remove_file(f.root().join("hold")).unwrap();
+        f.wait("saw-wrong");
+        fs::write(f.root().join("hold"), "").unwrap();
+        add("two", "mine");
+        until_called("one mine\ntwo mine\n");
+        fs::remove_file(f.root().join("hold-wrong")).unwrap();
+        let record = f.root().join(".spool/runs/q-one/record.json");
+        let end = Instant::now() + Duration::from_secs(10);
+        while !fs::read_to_string(&record).is_ok_and(|text| text.contains("\"check\"")) {
+            assert!(Instant::now() < end, "{how} {}", f.calls());
+            thread::sleep(Duration::from_millis(20));
+        }
+        add("three", "other");
+        until_called("one mine\ntwo mine\nthree other\n");
+        let waits = || f.json(&["queue", "status", "one"])["status"] == "running";
+        assert!(waits(), "{how}");
+        if cfg!(unix) {
+            // It sees by itself that the place is taken.
+            let asked = || fs::read_to_string(f.root().join("probes")).unwrap();
+            let before = asked();
+            thread::sleep(Duration::from_secs(1));
+            assert_eq!(asked(), before, "{how}");
+            assert!(waits(), "{how}");
+        }
+        fs::remove_file(f.root().join("hold")).unwrap();
+        assert!(work.wait().unwrap().success());
+        for id in ["one", "two", "three"] {
+            let job = f.json(&["queue", "status", id]);
+            assert_eq!(
+                (&job["status"], &job["units"]),
+                (&json!("verified"), &json!(2)),
+                "{how} {job}"
+            );
+        }
     }
 }
 
@@ -1124,6 +1279,18 @@ fn what_failed_its_check_goes_to_whoever_does_best() {
         ),
         (&json!("one"), &json!("usual"), &json!(false))
     );
+}
+
+/// The cheap one is quick at what it can do. That says nothing about a job at which it failed.
+#[test]
+fn what_the_best_one_failed_at_goes_to_the_next_best() {
+    let f = Fleet::new(&["cheap", "strong"]);
+    f.remember(&[("cheap", 10, true), ("strong", 15, true)].repeat(2));
+    fs::write(f.root().join("twice"), "").unwrap();
+    f.add_slow_check("one", 2);
+    f.json(&[&WORK[..], &["--all-in"]].concat());
+    assert_eq!(f.calls(), "one cheap\none strong\n");
+    assert_eq!(f.json(&["queue", "status", "one"])["status"], "verified");
 }
 
 #[test]

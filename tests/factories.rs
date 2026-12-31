@@ -140,6 +140,33 @@ fn the_factory_at_work_comes_first_with_what_it_does() {
 }
 
 #[test]
+fn a_factory_that_does_a_job_without_a_queue_is_at_work_too() {
+    let here = Computer::new();
+    let alone = here.factory("alone");
+    // A shift without a job writes down where it is.
+    here.run(&alone, &["queue", "work"]);
+    fs::write(alone.join("hold"), "").unwrap();
+    let mut work = here.spool(&alone, &["run", "job.json", "--id", "first"]);
+    let work = work.stdout(Stdio::piped()).spawn().unwrap();
+    until("agent at work", || alone.join("started").exists());
+    let [seen] = here.list().try_into().unwrap();
+    fs::remove_file(alone.join("hold")).unwrap();
+    assert_eq!(
+        answer(work.wait_with_output().unwrap())["status"],
+        "verified"
+    );
+    assert_eq!(
+        (&seen["state"], &seen["running"], &seen["says"]),
+        (
+            &json!("working"),
+            &json!(1),
+            &json!("The factory in alone is working: 1 job running.")
+        )
+    );
+    assert_eq!(here.list()[0]["state"], "resting");
+}
+
+#[test]
 fn a_new_factory_is_known_and_can_have_a_name() {
     let here = Computer::new();
     let elsewhere = here.path("");
@@ -230,6 +257,24 @@ fn a_factory_that_is_gone_or_only_for_practice_is_not_listed() {
     let list = here.run(&here.path("pilot"), &["factories"]);
     assert_eq!(list["factories"].as_array().unwrap().len(), 2);
     assert_eq!(here.records(), 1);
+}
+
+#[test]
+fn a_factory_keeps_its_name_while_its_disk_is_away() {
+    let here = Computer::new();
+    let (disk, away) = (here.factory("disk"), here.path("away"));
+    here.run(&disk, &["factories", "--name", "Night shift"]);
+    fs::rename(&disk, &away).unwrap();
+    assert!(here.list().is_empty());
+    assert_eq!(here.records(), 1);
+    // The folder for a disk can be there without the disk.
+    fs::create_dir(&disk).unwrap();
+    assert!(here.list().is_empty());
+    assert_eq!(here.records(), 1);
+    fs::remove_dir(&disk).unwrap();
+    fs::rename(&away, &disk).unwrap();
+    let [row] = here.list().try_into().unwrap();
+    assert_eq!(row["name"], "Night shift", "{row}");
 }
 
 #[cfg(unix)]
@@ -577,4 +622,105 @@ fn a_factory_record_with_the_wrong_pool_is_repaired_when_seen_again() {
     let [row] = here.list().try_into().unwrap();
     assert_eq!(row["name"], "repair");
     assert_eq!(row["pool"], json!(dir.join("pool.json")));
+}
+
+/// The computers of a pool have a list each, and `ssh` here is a script that goes to the
+/// home folder of the other one.
+#[cfg(unix)]
+#[test]
+fn the_factories_of_other_computers_are_in_the_list_when_somebody_asks_for_them() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let (here, mini) = (Computer::new(), Computer::new());
+    let factory = |computer: &Computer, name: &str| {
+        let dir = computer.factory(name);
+        computer.run(&dir, &["queue", "add", "job.json", "--id", "one"]);
+        computer.run(&dir, &["queue", "work"]);
+        dir
+    };
+    let (ours, theirs) = (factory(&here, "ours"), factory(&mini, "theirs"));
+    // Without a name of its own it is called by its folder.
+    let folder = "a-client-and-its-project-".repeat(4);
+    mini.run(&mini.factory(&folder), &["factories"]);
+    // There it is where the installer puts it, which `ssh` alone does not look into.
+    fs::create_dir_all(mini.path(".local/bin")).unwrap();
+    symlink(env!("CARGO_BIN_EXE_spool"), mini.path(".local/bin/spool")).unwrap();
+    let bin = here.path("bin");
+    fs::create_dir(&bin).unwrap();
+    let ssh = format!(
+        "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\ncase $2 in\n\
+         mini) echo 'Welcome to mini'; HOME='{0}' XDG_CONFIG_HOME='{0}/config' exec sh -c \"$3\";;\n\
+         new) echo '{{\"version\":1,\"factories\":[]}}';;\n\
+         odd) echo '{{\"factories\":[{{\"name\":\"a\\u001b[2J\",\"state\":\"working\"}},{{\"name\":\"x\",\"state\":\"on fire\"}}]}}';;\n\
+         *) exit 255;;\nesac\n",
+        mini.path("").display()
+    );
+    fs::write(bin.join("ssh"), ssh).unwrap();
+    fs::set_permissions(bin.join("ssh"), fs::Permissions::from_mode(0o700)).unwrap();
+    let pool = ours.join("pool.json");
+    let mut there: Value = serde_json::from_slice(&fs::read(&pool).unwrap()).unwrap();
+    for host in ["mini", "new", "odd", "away"] {
+        let worker =
+            json!({"group":"here","units":1,"context_bytes":32768,"command":["true"],"host":host});
+        there["resources"][host] = worker;
+    }
+    fs::write(&pool, there.to_string()).unwrap();
+
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    let ask = |args: &[&str]| {
+        let mut run = here.spool(&ours, args);
+        answer(run.env("PATH", &path).output().unwrap())["factories"].clone()
+    };
+    let all = ask(&["factories", "--everywhere"]);
+    let rows = all.as_array().unwrap();
+    let of = |host: &str| {
+        rows.iter()
+            .filter(|row| row["host"] == host)
+            .collect::<Vec<_>>()
+    };
+    let [local] = of("local")[..] else {
+        panic!("{all}")
+    };
+    assert_eq!(
+        (&local["name"], &local["pool"]),
+        (&json!("ours"), &json!(pool))
+    );
+    let [other, cut] = of("mini")[..] else {
+        panic!("{all}")
+    };
+    assert_eq!(
+        (&cut["name"], &cut["pool"]),
+        (
+            &json!(folder[..60]),
+            &json!(mini.path(&folder).join("pool.json"))
+        )
+    );
+    assert_eq!(
+        *other,
+        json!({"host":"mini","name":"theirs","pool":theirs.join("pool.json"),"state":"resting",
+            "running":0,"waiting":0,"finished_at":other["finished_at"]})
+    );
+    assert!(other["finished_at"].is_u64());
+    // Nobody takes a computer without a factory for one that does not answer, and what another
+    // version says in another way is not passed on.
+    assert_eq!(of("new")[0]["state"], "none");
+    let [odd] = of("odd")[..] else {
+        panic!("{all}")
+    };
+    assert_eq!(
+        (&odd["state"], &odd["name"]),
+        (&json!("unknown"), &json!(null))
+    );
+    assert!(
+        odd["why"].as_str().unwrap().contains("cannot read"),
+        "{odd}"
+    );
+    let away = of("away")[0];
+    assert_eq!(away["state"], "unknown");
+    assert!(away["why"].as_str().unwrap().contains("no answer over SSH"));
+    assert_eq!(rows.len(), 6);
+    // Without that word nobody else is asked, and the rows are what they were.
+    fs::remove_file(bin.join("ssh")).unwrap();
+    let plain = ask(&["factories"]);
+    assert_eq!(plain.as_array().unwrap().len(), 1);
+    assert_eq!(plain[0].get("host"), None);
 }

@@ -175,6 +175,95 @@ fn a_regression_cannot_earn_a_verified_receipt() {
 }
 
 #[test]
+fn a_failed_candidate_stops_before_unneeded_checks() {
+    // Four checks that log their names; each passes while its flag exists.
+    let checks = |d: &Example| {
+        let log = d.root().join("checks");
+        let mut plan = d.get("plan.json");
+        let missions = plan["missions"].as_array_mut().unwrap();
+        missions.clear();
+        for (name, cond) in [
+            ("first", "True"),
+            ("second", "b' <= ' in open('solution.py', 'rb').read()"),
+            ("third", "True"),
+            ("fourth", "True"),
+        ] {
+            let flag = d.root().join(name);
+            let script = format!(
+                "import pathlib, sys; open({log:?}, 'a').write('{name}\\n'); \
+                 sys.exit(0 if {cond} and pathlib.Path({flag:?}).exists() else 1)"
+            );
+            d.set(
+                &format!("{name}.json"),
+                json!({"version":1,"family":name,
+                    "goal":"Accept costs totaling at most the limit.",
+                    "root":".","files":["solution.py"],"writable":["solution.py"],
+                    "verify":["python3","-I","-S","-c",script],
+                    "budget":2,"timeout_ms":5000}),
+            );
+            missions.push(json!(format!("{name}.json")));
+        }
+        d.set("plan.json", plan);
+    };
+    let flag = |d: &Example, name: &str| fs::write(d.root().join(name), "1").unwrap();
+    let ran = |d: &Example| fs::read_to_string(d.root().join("checks")).unwrap();
+    let failed = |d: &Example| {
+        let out = d
+            .cmd(&["advance", "plan.json", "--id", "fix"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert!(out.stdout.is_empty());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("candidate failed its target or regressed a passing check"),
+            "{stderr}"
+        );
+    };
+
+    // The candidate fails its own target, so nothing else has to run.
+    let d = Example::new();
+    checks(&d);
+    flag(&d, "first");
+    d.advance();
+    flag(&d, "second");
+    d.drain();
+    fs::remove_file(d.root().join("second")).unwrap();
+    fs::write(d.root().join("checks"), "").unwrap();
+    failed(&d);
+    assert_eq!(ran(&d), "second\n");
+
+    // The target passes but a previously passing check regresses.
+    let d = Example::new();
+    checks(&d);
+    flag(&d, "first");
+    d.advance();
+    flag(&d, "second");
+    d.drain();
+    fs::remove_file(d.root().join("first")).unwrap();
+    fs::write(d.root().join("checks"), "").unwrap();
+    failed(&d);
+    assert_eq!(ran(&d), "second\nfirst\n");
+
+    // A candidate that lands still runs and records every check.
+    let d = Example::new();
+    checks(&d);
+    flag(&d, "first");
+    d.advance();
+    for name in ["second", "third", "fourth"] {
+        flag(&d, name);
+    }
+    d.drain();
+    fs::write(d.root().join("checks"), "").unwrap();
+    let result = d.advance();
+    assert_eq!(result["status"], "verified", "{result}");
+    assert_eq!(result["passed"], 4);
+    assert_eq!(ran(&d), "second\nfirst\nthird\nfourth\n");
+    let history = d.get(".spool/queue/plans/fix.json");
+    assert_eq!(history["promotions"][0]["passing"], json!([0, 1, 2, 3]));
+}
+
+#[test]
 fn publication_recovery_declarations_and_infrastructure_fail_closed() {
     let d = Example::new();
     let mut mission = d.get("balance.json");

@@ -321,6 +321,57 @@ fn a_limit_says_what_is_left_and_whether_it_lasts() {
 }
 
 #[test]
+fn what_starts_over_next_comes_first_and_the_rest_keeps_its_order() {
+    let p = pool(json!({
+        "windows":observed(&["claude-short","claude-week","codex-primary","grok-week","openai-grant"]),
+        "groups":{
+            "claude":{"billing":"subscription","windows":["claude-week","claude-short"]},
+            "codex":{"billing":"subscription","windows":["codex-primary"]},
+            "grok":{"billing":"subscription","windows":["grok-week"]},
+            "openai":{"billing":"credit","windows":["openai-grant"]},
+            "xai":{"billing":"api"}
+        },
+        "resources":{"claude":worker("claude","claude"),"codex":worker("codex","codex"),
+            "grok":worker("grok","grok"),"openai":worker("openai","openai"),"xai":worker("xai","xai")}
+    }));
+    let mut l = Ledger::default();
+    let (soon, later, end) = (NOW + 2 * HOUR, NOW + 4 * HOUR, NOW + 9 * DAY);
+    read(&mut l, &p, "claude-week", 60, NOW + 84 * HOUR, NOW);
+    read(&mut l, &p, "claude-short", 90, later, NOW);
+    read(&mut l, &p, "codex-primary", 25, soon, NOW);
+    read(&mut l, &p, "openai-grant", 40, end, NOW);
+    let by_reset = |at: u64| by_reset(&json!({"as_of":at,"accounts":accounts(&p, &l, at)}));
+    assert_eq!(
+        by_reset(NOW + 60),
+        json!([
+            {"id":"codex","name":"Codex subscription","limit":"Weekly","state":"current",
+                "percent_left":25.0,"resets_at":soon},
+            {"id":"claude","name":"Claude subscription","limit":"5 hours","state":"current",
+                "percent_left":90.0,"resets_at":later},
+            {"id":"openai","name":"OpenAI organization","limit":"Credit","state":"current",
+                "percent_left":40.0,"ends_at":end},
+            {"id":"grok","name":"Grok subscription","limit":"Weekly","state":"unread"},
+            {"id":"xai","name":"xAI organization"}
+        ])
+    );
+    // All that was read is over, and nobody knows what comes next.
+    let old = by_reset(NOW + 10 * DAY);
+    let ids: Vec<_> = old
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| &row["id"])
+        .collect();
+    assert_eq!(ids, ["claude", "codex", "grok", "openai", "xai"]);
+    // A credit that has ended does not start over.
+    assert_eq!(
+        old[3],
+        json!({"id":"openai","name":"OpenAI organization","limit":"Credit","state":"ended",
+            "ended_at":end})
+    );
+}
+
+#[test]
 fn a_credit_that_somebody_entered_shows_its_dollars() {
     let window = "anthropic-grant";
     let mut p = pool(json!({"windows":observed(&[window]),
@@ -364,11 +415,17 @@ fn a_credit_that_somebody_entered_shows_its_dollars() {
             &json!("What blocks it: its own spending limit.")
         )
     );
+    assert_eq!(
+        turns(limit),
+        Some(("ends_at", end)),
+        "not when the block ends"
+    );
     let open = row(&p, blocked, NOW + 10 * DAY, true);
     assert_eq!(open["limits"][0]["state"], "current");
     assert_eq!(open["note"], "No agent of this pool uses it.");
     let over = row(&p, credit.clone(), end, true);
     assert_eq!(over["limits"][0]["state"], "ended");
+    assert_eq!(over["limits"][0]["dollars_left"], 0.0);
     let note = over["limits"][0]["note"].as_str().unwrap();
     assert!(note.starts_with("The next one has come."), "{note}");
     assert_eq!(
@@ -396,6 +453,7 @@ fn a_credit_that_somebody_entered_shows_its_dollars() {
         [&limit["next_dollars"], &limit["next_at"], &limit["ends_at"]],
         [&json!(400.0), &json!(end), &Value::Null]
     );
+    assert_eq!(turns(limit), Some(("resets_at", end)), "the next one comes");
     let come = row(&p, again, end, false);
     assert_eq!([&come["state"], &come["fix"]], ["ended", "credit"]);
 

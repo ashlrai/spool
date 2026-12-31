@@ -201,21 +201,37 @@ class CommandTests(unittest.TestCase):
         a, b = held = [os.open(os.path.dirname(__file__), os.O_RDONLY) for _ in "ab"]
         self.addCleanup(lambda: [os.close(one) for one in held])
         for local, hidden, binds in (
-            (False, "/run/user --ro-bind /dev/null /run/docker.sock", f"--bind-fd {a} /tmp/a --bind-fd {b} /b"),
-            (True, "/run", f"--unshare-net --bind-fd {a} /tmp/a --bind-fd {b} /b"),
+            (False, "/tmp --tmpfs /run/user --ro-bind /dev/null /run/docker.sock", f"--bind-fd {a} /tmp/a --bind-fd {b} /b"),
+            (True, "/tmp --tmpfs /run", f"--unshare-net --bind-fd {a} /tmp/a --bind-fd {b} /b"),
         ):
             with self.subTest(local=local), patch("shutil.which", return_value="/usr/bin/bwrap"), patch("os.path.exists", return_value=True), \
-                    patch("os.path.isdir", return_value=True), patch("fence.aside") as aside:
+                    patch("os.path.isdir", return_value=True), patch.dict(os.environ, HOME="/me"), patch("fence.HOSTS", ()), \
+                    patch("fence.aside") as aside:
                 argv = fence.on_linux({"/tmp/a": a, "/b": b}, ["tool", "--flag"], local)
                 _, status, ours = aside.call_args[0]
                 os.close(status)
                 os.close(ours)
                 # A later place covers an earlier one.
                 self.assertEqual(" ".join(argv), (
-                    f"/usr/bin/bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --tmpfs {hidden}"
+                    "/usr/bin/bwrap --ro-bind / / --dev /dev --proc /proc"
+                    f" --tmpfs /me/.docker/desktop --tmpfs /me/.docker/run --tmpfs {hidden}"
                     f" {binds}"
-                    f" --unshare-ipc --unshare-pid --die-with-parent --new-session --json-status-fd {ours} -- tool --flag"))
+                    " --unshare-ipc --unshare-pid --die-with-parent --new-session --cap-drop ALL"
+                    f" --json-status-fd {ours} -- tool --flag"))
                 self.assertEqual([os.get_inheritable(one) for one in held], [True, True])
+
+    def test_no_program_that_starts_containers_can_be_asked(self):
+        """Such a program does outside what it is asked, so it could write anywhere."""
+        there = {"/run/libvirt", "/run/podman", "/var/lib/incus", "/var/lib/lxd", "/var/snap/lxd/common"}
+        for local, hidden in (False, there), (True, {place for place in there if place.startswith("/var/")}):
+            with self.subTest(local=local), patch("shutil.which", return_value="/usr/bin/bwrap"), \
+                    patch("os.path.realpath", side_effect=str), patch("os.path.isdir", side_effect=there.__contains__), patch("fence.aside") as aside:
+                argv = fence.on_linux({}, ["tool"], local)
+            _, status, ours = aside.call_args[0]
+            os.close(status)
+            os.close(ours)
+            # Without the network all of /run is empty, wherever that is a folder.
+            self.assertEqual({argv[at + 1] for at, word in enumerate(argv) if word == "--tmpfs"}, hidden)
 
     def test_a_folder_is_held_open_when_the_network_is_allowed(self):
         held = os.open(os.path.dirname(__file__), os.O_RDONLY)
@@ -1020,6 +1036,38 @@ attempt("signal", lambda: os.kill({os.getpid()}, 0))
 attempt("child", lambda: os.waitpid(-1, os.WNOHANG))
 """)
         self.assertEqual(worked, [])
+
+    @unittest.skipIf(MAC, "Docker Desktop has its socket there on Linux, and macOS closes all sockets")
+    def test_it_cannot_reach_docker_desktop_in_the_home_folder(self):
+        for folder in "desktop", "run":
+            with self.subTest(folder), patch.dict(os.environ, HOME=str(self.out)), socket.socket(socket.AF_UNIX) as server:
+                place = self.out / ".docker" / folder / "docker.sock"
+                place.parent.mkdir(parents=True)
+                server.bind(str(place))
+                server.listen()
+                worked = self.inside(f"""
+attempt("socket", lambda: socket.socket(socket.AF_UNIX).connect({str(place)!r}))
+attempt("home", lambda: (pathlib.Path(sys.argv[1]) / "mine").read_text())
+""")
+                self.assertEqual(worked, ["home"])
+
+    @unittest.skipIf(MAC or os.geteuid(), "only root on Linux has rights to give up")
+    def test_a_program_of_root_cannot_open_the_fence_from_inside(self):
+        worked = self.inside("""
+import ctypes
+def writable():
+    around = pathlib.Path(sys.argv[1])
+    while not around.is_mount():
+        around = around.parent
+    if ctypes.CDLL(None).mount(None, bytes(around), None, 32 | 4096, None):  # MS_REMOUNT and MS_BIND, without MS_RDONLY.
+        raise OSError
+attempt("writable", writable)
+attempt("outside", lambda: (pathlib.Path(sys.argv[1]) / "new").write_text("x"))
+print(*[line.split()[1].strip("0") for line in open("/proc/self/status") if line.startswith("CapEff")])
+attempt("inside", lambda: pathlib.Path("new").write_text("x"))
+""")
+        self.assertEqual(worked, ["inside"])
+        self.assertFalse((self.out / "new").exists())
 
     @unittest.skipUnless(MAC, "these are ways of macOS")
     def test_no_app_disk_or_setting_changes_for_it(self):

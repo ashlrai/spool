@@ -108,8 +108,8 @@ comes back only for another factory.
 
 You trust each factory by itself, and exactly the pool file that you saw. Any other one
 opens to look at. When the file changes, the app says what is different and has one
-button to allow the new version. Lower limits or another order let nobody do more than
-you allowed, so they need no answer.
+button to allow the new version. Until then you can look, pause and stop. Lower limits or
+another order let nobody do more than you allowed, so they need no answer.
 
 On a Mac, a folder such as Desktop or Documents opens to an app only once you agree. While
 macOS waits for your answer, the window and the menu bar say which folder it is about. You
@@ -122,7 +122,7 @@ Spool has an item in the menu bar of a Mac, the notification area of Windows
 and the tray of Linux. A Mac shows the number of running jobs beside it. A
 dot on the mark means that something needs you. The menu says it all in words:
 what runs, what needs you and what is left of each plan. Choose a line to
-open its place in the window. In a pool you trust, you can also pause new work.
+open its place in the window. In a pool that you have allowed, you can also pause new work.
 
 The item uses what the window has read. While the window is closed it reads
 the same report itself, about every five seconds. With **Keep readings current**
@@ -205,8 +205,9 @@ watch **Trace**. See [note limits](../docs/queue.md#steer-a-job-with-a-note).
 ## Send a patch back
 
 Open a verified job, choose **Patch** and write what should change in the box
-below it. A new job makes the whole change again. The first job and its patch
-stay as they are. See [what the new job gets](../docs/queue.md#send-a-patch-back).
+below it. To write about one line, press it, or go there with the arrow keys and
+press Enter. All of it goes along with **Send back**. A new job makes the whole
+change again. The first job and its patch stay as they are. See [what the new job gets](../docs/queue.md#send-a-patch-back).
 
 ## Arrange the window
 

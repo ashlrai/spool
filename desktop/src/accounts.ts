@@ -1,5 +1,6 @@
 import { arrange, owners, type Layout, type LayoutState } from './layout'
 import { about, lastUsed, meterName, percent, readingValid, until } from './model'
+import { talks } from './talkWords'
 import type { Account, Limit, Reading, Snapshot } from './types'
 import type { App } from './useSpool'
 
@@ -29,10 +30,13 @@ export function hasConsole(app:App,a:Account){
   })
 }
 
+/** The credit that a person reads for Spool on a billing page. A limit that the pool file sets is none, and an account that pays by use has none. */
+export const creditOf=(a:Account)=>a.limits.find(l=>/-(credit|grant)$/.test(l.id))
+
 /** What helps an account, in a word or two for its row and in full, and doing it. */
 const fixes:Record<NonNullable<Account['fix']>,[string,string,(app:App,a:Account)=>void]>={
   key:['Connect','Connect it',(app,account)=>app.requireTrust()&&app.open({type:'connect',account})],
-  credit:['Connect','Enter what is left',(app,account)=>app.requireTrust()&&app.open({type:hasConsole(app,account)&&!account.limits[0]?.dollars?'connect':'credit',account})],
+  credit:['Connect','Enter what is left',(app,account)=>app.requireTrust()&&app.open({type:hasConsole(app,account)&&!creditOf(account)?.dollars?'connect':'credit',account})],
   sign_in:['Sign in','Sign in',(app,a)=>hasConsole(app,a)?app.requireTrust()&&app.open({type:'connect',account:a}):app.open({type:'agent',id:a.workers[0]})],
   turn_on:['Turn on','See how to turn it on',app=>app.navigate('agents')],
   refresh:['Read now','Read it now',app=>void app.pull(true)],
@@ -41,9 +45,24 @@ const fixes:Record<NonNullable<Account['fix']>,[string,string,(app:App,a:Account
   program:['Connect','See what it needs',app=>app.navigate('usage')],
   agent:['Connect','Copy the link to what it needs',app=>app.copy('https://spoolsf.com/docs/persistent-agents')],
 }
-export const helpFor=(a:Account)=>a.fix&&fixes[a.fix]
+export const helpFor=(a:Account)=>talks(a)?undefined:a.fix&&fixes[a.fix]
 /** The same for its row. A credit that somebody entered says more than the key that a job would need. */
 export const lacks=(a:Account)=>tightest(a)?.dollars_left==null?helpFor(a):undefined
+
+export type LocalModel={id:string;name:string;words:string;disk?:number;memory?:number}
+/** The models that a computer of one's own would use: those of its workers that are on, each once. */
+export function modelsOf(s:Snapshot,a:Account):LocalModel[]{
+  const found=new Map<string,LocalModel>()
+  if(a.kind==='Local model')for(const id of a.workers){
+    const {off,uses}=s.workers[id]??{},size=a.sizes?.[id]
+    if(!off&&uses?.model&&!found.has(uses.model))found.set(uses.model,{id:uses.model,name:uses.name,words:uses.words,disk:size?.disk_bytes,memory:size?.memory_bytes})
+  }
+  return [...found.values()]
+}
+/** The row of this computer has the name of its model, because the two do not fit beside each other, and says "here". Its
+ * group already says that it is local. With several models only the job decides, so nothing here names one. */
+export const modelHere=(a:Account,models:LocalModel[])=>a.name!=='This computer'||!models.length?undefined:
+  models.length===1?{name:models[0].name,word:'here'}:{name:a.name,word:models.length+' models'}
 
 /** The pool as this person arranged it, and how to arrange it. */
 export function arranged(app:App,{layout:{pool},change}:LayoutState){

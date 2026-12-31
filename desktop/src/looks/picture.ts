@@ -237,14 +237,6 @@ function places(scene:PictureScene,active:PictureThread[],h:number){
   })
 }
 
-/** Whether anything moves at that moment. */
-export function pictureMoves(scene:PictureScene,now:number){
-  return scene.threads.some(t=>{
-    const ends=t.end?.[0]
-    return t.start<=now&&(ends===undefined?!t.rests||now-t.start<LEAVING:now-ends<LEAVING)
-  })
-}
-
 /** The picture at a moment, row by row. */
 export function picture(scene:PictureScene,now:number,w:number,h:number):Cell[]{
   const canvas=new Canvas(w,h)
@@ -420,10 +412,6 @@ export function picture(scene:PictureScene,now:number,w:number,h:number):Cell[]{
   })
   return canvas.cells(scene.dots)
 }
-
-export const pictureText=(cells:Cell[],w:number)=>
-  Array.from({length:Math.ceil(cells.length/Math.max(1,w))},(_,row)=>
-    cells.slice(row*w,row*w+w).map(cell=>cell.sign).join('').replace(/\s+$/,'')).join('\n')+(cells.length?'\n':'')
 
 const MARK:Record<string,Hue>={claude:'claude','claude-code':'claude','claude-duet':'claude',anthropic:'anthropic',
   gemini:'google',antigravity:'google',codex:'codex',openai:'openai',devin:'devin'}

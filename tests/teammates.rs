@@ -2,7 +2,14 @@
 //! `gh` here is made up and answers from a file, with ages in place of times.
 #![cfg(unix)]
 use serde_json::{Value, json};
-use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::Path,
+    process::Command,
+    thread::sleep,
+    time::{Duration, UNIX_EPOCH},
+};
 
 const GH: &str = r#"#!/usr/bin/env python3
 from datetime import datetime, timedelta, timezone
@@ -11,9 +18,22 @@ import json, sys
 root = Path(__file__).parent.parent
 with (root/"asked").open("a") as out:
     out.write("\n".join(sys.argv[1:]) + "\n")
+if sys.argv[1:3] == ["pr", "list"]:
+    # What all open pull requests of the project change.
+    print((root/"files").read_text() if (root/"files").exists() else "")
+    sys.exit((root/"no-files").exists())
 if any(word.startswith("repos/") for word in sys.argv):
+    # Those that are closed while others are not.
+    closed = (root/"closed").read_text().split() if (root/"closed").exists() else []
+    if any(word.endswith("/issues/" + n) for word in sys.argv for n in closed):
+        print("closed")
+        sys.exit()
     print((root/"state").read_text())
     sys.exit()
+if (root/"refused").exists():
+    code, said = json.loads((root/"refused").read_text())
+    print(json.dumps(said))
+    sys.exit(code)
 labeled = any(word.startswith("label=") for word in sys.argv)
 if not (root/"answer").exists():
     sys.exit(1)
@@ -66,6 +86,11 @@ impl Place {
     }
 
     fn run(&self, args: &[&str]) -> Result<Value, String> {
+        self.run_with(args, "/dev/null")
+    }
+
+    /// The same with this file as its input.
+    fn run_with(&self, args: &[&str], input: &str) -> Result<Value, String> {
         let root = self.root();
         fs::write(root.join("pool.json"), self.pool.to_string()).unwrap();
         let path = format!(
@@ -78,6 +103,9 @@ impl Place {
             .current_dir(root)
             .env("HOME", root)
             .env("PATH", path)
+            .env("SPOOL_HANDS_DESK", root.join("desk.json"))
+            .env("SPOOL_DUET_WEB", root.join("web.json"))
+            .stdin(fs::File::open(root.join(input)).unwrap())
             .output()
             .unwrap();
         match out.status.success() {
@@ -177,6 +205,84 @@ fn each_is_what_it_left_on_github() {
         (&json!("working"), &json!("Pushed to #5"))
     );
     assert!(later["failed"].as_str().unwrap().contains("gh auth status"));
+}
+
+#[test]
+fn its_project_is_asked_about_with_the_account_of_the_owner_or_not_at_all() {
+    let place = Place::new(json!({"dot":{"kind":"chatgpt-dot","project":"acme/app"}}));
+    let root = place.root();
+    fs::rename(root.join("bin/gh"), root.join("bin/gh-real")).unwrap();
+    let who =
+        "#!/bin/sh\necho \"${GH_CONFIG_DIR:-anybody}\" >> \"$HOME/who\"\nexec \"$0-real\" \"$@\"\n";
+    fs::write(root.join("bin/gh"), who).unwrap();
+    fs::set_permissions(root.join("bin/gh"), fs::Permissions::from_mode(0o700)).unwrap();
+    // The factory lies in a repository of somebody else, which decides nothing here.
+    for args in [
+        &["init", "-q"][..],
+        &["remote", "add", "origin", "https://github.com/else/one.git"],
+    ] {
+        let git = Command::new("git").args(args).current_dir(root).status();
+        assert!(git.unwrap().success());
+    }
+    let answer = json!({"pullRequests":{"nodes":[pull(5, "dot/a", "OPEN", MINUTE)]}});
+    let asked = |name: &str, owner: &str| {
+        let add = ["account", "add", name, "--owner", owner];
+        place.run(&add).unwrap();
+        let dot = place.look(&answer)["dot"].take();
+        let who = fs::read_to_string(root.join("who")).unwrap_or_default();
+        _ = fs::remove_file(root.join("who"));
+        (who, dot)
+    };
+    assert_eq!(asked("other", "else").0, "anybody\n");
+    let (who, dot) = asked("work", "acme");
+    assert!(who.ends_with("/accounts/work/gh\n"), "{who}");
+    assert_eq!(dot["state"], "working");
+    let (who, dot) = asked("more", "acme");
+    assert_eq!(who, "", "GitHub was asked as somebody");
+    let why = dot["failed"].as_str().unwrap();
+    assert!(why.contains("2 accounts are for acme: more, work"), "{why}");
+}
+
+#[test]
+fn it_says_what_a_person_can_do_when_github_refuses() {
+    let place = Place::new(json!({"dot":{"kind":"chatgpt-dot","project":"acme/ap"}}));
+    let why = |place: &Place| {
+        let all = place.run(&["teammates", "--refresh"]).unwrap();
+        all["teammates"]["dot"]["failed"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let refused = |code: u8, said: Value| {
+        fs::write(
+            place.root().join("refused"),
+            json!([code, said]).to_string(),
+        )
+        .unwrap();
+        why(&place)
+    };
+    // As `gh` answers for a name with a slip, and with nobody signed in.
+    let missing = json!({"type":"NOT_FOUND","path":["repository"]});
+    let slip = refused(1, json!({"data":{"repository":null},"errors":[missing]}));
+    assert!(slip.contains("no acme/ap that you may see"), "{slip}");
+    let nobody = refused(4, json!(null));
+    assert!(nobody.contains("Run `gh auth login`"), "{nobody}");
+    let other = refused(1, json!({"message":"Bad credentials"}));
+    assert!(other.contains("gh auth status"), "{other}");
+
+    // Only what is in this folder, so that no other `gh` can answer.
+    let bin = place.root().join("bin");
+    fs::remove_file(bin.join("gh")).unwrap();
+    let mut ask = Command::new(env!("CARGO_BIN_EXE_spool"));
+    ask.args(["teammates", "--refresh"])
+        .current_dir(place.root());
+    let out = ask
+        .env("HOME", place.root())
+        .env("PATH", bin)
+        .output()
+        .unwrap();
+    let out = String::from_utf8(out.stdout).unwrap();
+    assert!(out.contains("https://cli.github.com"), "{out}");
 }
 
 #[test]
@@ -351,6 +457,144 @@ fn spool_sends_a_piece_of_work_once_and_keeps_what_was_said() {
     assert!(!seen.contains("+1555"), "{seen}");
     place.pool["teammates"]["dot"]["messages"] = json!("Mom\" & quit");
     assert!(send(&place, "17").unwrap_err().contains("+15550100000"));
+}
+
+/// What Spool said to one of them, as the step and the issue of each line.
+fn talk(place: &Place, name: &str) -> Vec<(String, Value)> {
+    let said = place.run(&["teammates", "--talk", name]).unwrap();
+    let lines = said["lines"].as_array().unwrap().iter();
+    lines
+        .filter(|l| l["by"] == "spool")
+        .map(|l| (l["step"].as_str().unwrap().into(), l["issue"].clone()))
+        .collect()
+}
+
+/// Which lines of a talk were only written down for whoever reads it.
+fn notes(place: &Place, name: &str) -> Vec<bool> {
+    let said = place.run(&["teammates", "--talk", name]).unwrap();
+    let lines = said["lines"].as_array().unwrap().iter();
+    lines.map(|l| l["note"] == true).collect()
+}
+
+/// As if all that was said and seen had been so many seconds before.
+fn rewind(place: &Place, seconds: u64) {
+    let back = |row: &mut Value| {
+        if let Some(at) = row["at"].as_u64() {
+            row["at"] = json!(at - seconds);
+        }
+    };
+    let change = |file: &str, change: &dyn Fn(&mut Value)| {
+        let path = place.root().join(".spool").join(file);
+        let mut all: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        all.as_object_mut().unwrap().values_mut().for_each(change);
+        fs::write(&path, all.to_string()).unwrap();
+    };
+    change("talks.json", &|lines| {
+        lines.as_array_mut().unwrap().iter_mut().for_each(back);
+    });
+    change("teammates.json", &|seen| back(&mut seen["last"]));
+}
+
+/// An open pull request whose checks all passed.
+fn green(number: u64, branch: &str, pushed: i64) -> Value {
+    let mut pull = pull(number, branch, "OPEN", pushed);
+    let commits = pull["commits"]["nodes"].as_array_mut().unwrap();
+    for commit in commits {
+        commit["commit"]["statusCheckRollup"] = json!({"state":"SUCCESS"});
+    }
+    pull
+}
+
+#[test]
+fn two_issues_that_a_person_hands_to_one_both_stay_with_it() {
+    let place = Place::new(json!({
+        "dot":{"kind":"chatgpt-dot","project":"acme/app","messages":"+15550100000","work":"mine"},
+        "instinct":{"kind":"instinct","project":"acme/app","messages":"+15550100001","work":"agent ready"}}));
+    let put = |name: &str, what: &str| fs::write(place.root().join(name), what).unwrap();
+    let none = json!({"nodes":[]});
+    let answer = json!({"pullRequests":none,"issues":none,"b0":none,"b1":none});
+    put("answer", &answer.to_string());
+    let ready = [
+        labeled(12, "Yes."),
+        labeled(13, "Yes."),
+        labeled(14, "Yes."),
+    ];
+    let ready = json!({"issues":{"nodes":ready},"refs":none});
+    put("ready", &ready.to_string());
+    put("state", "open");
+    for issue in ["12", "13"] {
+        let hand = ["teammates", "--hand", "dot", "--issue", issue, "--send"];
+        place.run(&hand).unwrap();
+    }
+    place.run(&["teammates", "--go-on"]).unwrap();
+    // Before, the first one of them went to the other agent a minute later.
+    assert_eq!(talk(&place, "instinct"), [("hand".into(), json!(14))]);
+    // An older Spool did not say that it still has the first, so nobody knows.
+    let talks = place.root().join(".spool/talks.json");
+    let mut all: Value = serde_json::from_slice(&fs::read(&talks).unwrap()).unwrap();
+    for line in all["dot"].as_array_mut().unwrap() {
+        line.as_object_mut().unwrap().remove("beside").unwrap();
+    }
+    fs::write(&talks, all.to_string()).unwrap();
+    assert_eq!(
+        place.run(&["status"]).unwrap()["teammates"]["dot"]["assignment"],
+        13
+    );
+
+    // The newest one is closed, and it still has the first.
+    put("closed", "13");
+    place.run(&["teammates", "--go-on"]).unwrap();
+    let said = talk(&place, "dot");
+    assert_eq!(said.last().unwrap(), &("done".into(), json!(13)));
+    let status = place.run(&["status"]).unwrap();
+    assert_eq!(status["teammates"]["dot"]["assignment"], 12);
+    let sent = || fs::read_to_string(place.root().join("scripts")).unwrap();
+    let before = sent().matches("tell application").count();
+    place.run(&["teammates", "--go-on"]).unwrap();
+    assert_eq!(sent().matches("tell application").count(), before);
+    assert_eq!(talk(&place, "dot"), said);
+
+    // Without a sign it loses what it has, and the other one can get that.
+    for hours in [4, 24, 24] {
+        rewind(&place, hours * 3600);
+        place.run(&["teammates", "--go-on"]).unwrap();
+    }
+    assert_eq!(
+        talk(&place, "dot")[3..],
+        ["again", "again", "back"].map(|step| (step.into(), json!(12)))
+    );
+    // That one is closed and that one is lost were no messages, and nobody has to look for them.
+    assert_eq!(
+        notes(&place, "dot"),
+        [false, false, true, false, false, true]
+    );
+}
+
+#[test]
+fn what_a_person_wrote_to_one_does_not_take_the_place_of_the_rules() {
+    let place = Place::new(json!({"dot":{"kind":"chatgpt-dot","project":"acme/app",
+        "messages":"+15550100000","branches":["agent"]}}));
+    let hello = json!({"text":"Hi, Spool will write to you soon."}).to_string();
+    fs::write(place.root().join("hello"), hello).unwrap();
+    place
+        .run_with(&["teammates", "--write", "dot"], "hello")
+        .unwrap();
+    let hand = |issue: &str| {
+        let args = ["teammates", "--hand", "dot", "--issue", issue, "--send"];
+        place.run(&args).unwrap()["text"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let first = hand("12");
+    for rule in [
+        "begins with \"agent/\"",
+        "It is done when",
+        "\"Waiting for\"",
+    ] {
+        assert!(first.contains(rule), "{first}");
+    }
+    assert!(hand("13").contains("It goes like the one before"));
 }
 
 /// An issue with the label, as the list of those that are ready has it.
@@ -835,6 +1079,7 @@ fn one_that_lost_its_issue_gets_work_again_when_a_person_says_so() {
         (&talk[2]["by"], &talk[3]["issue"], &talk[3]["sent"]),
         (&json!("you"), &json!(13), &json!(true))
     );
+    assert_eq!(notes(&place, "dot"), [false, true, true, false]);
 
     // One that is there again by itself needs nobody.
     lost();
@@ -877,6 +1122,50 @@ fn what_an_agent_waits_for_on_github_is_in_the_inbox_until_it_goes_on() {
     assert_eq!(waits(&place), Vec::<Value>::new());
 }
 
+#[test]
+fn a_commit_from_a_clock_that_is_ahead_hides_no_question() {
+    let none = json!({"nodes":[]});
+    let state = |place: &Place, committed: i64, said: &[(&str, i64)]| {
+        let mut work = pull(7, "dot/export", "OPEN", committed);
+        work["createdAt"] = json!(2 * 60 * MINUTE);
+        let said = said
+            .iter()
+            .map(|(said, age)| issue(7, said, "MEMBER", *age));
+        let said: Vec<_> = said.map(|i| i["comments"]["nodes"][0].clone()).collect();
+        work["comments"]["nodes"] = json!(said);
+        let work = json!({"nodes":[work]});
+        let mut all = place.look(&json!({"pullRequests":work,"issues":none,"b0":none}));
+        (all["dot"]["state"].take(), all["dot"]["asks"].take())
+    };
+    let dot = json!({"dot":{"kind":"chatgpt-dot","project":"acme/app"}});
+    let key = "Waiting for the key. dot";
+    let (works, asks) = (
+        (json!("working"), Value::Null),
+        (json!("waits"), json!(key)),
+    );
+    let now = || UNIX_EPOCH.elapsed().unwrap().as_secs() as i64;
+    // Both are there at the first look, and at the second one the commit has the same time.
+    let ahead = now() + 9 * 60 * MINUTE;
+    let place = Place::new(dot.clone());
+    assert_eq!(state(&place, ahead, &[(key, 10 * MINUTE)]), asks);
+    assert_eq!(state(&place, ahead, &[(key, 10 * MINUTE)]), asks);
+    // The next commit is newer than the question.
+    let later = ahead + MINUTE;
+    assert_eq!(state(&place, later, &[(key, 10 * MINUTE)]), works);
+
+    // The question comes later, and still stands once the time of the commit has come.
+    let place = Place::new(dot);
+    let soon = now() + 4;
+    assert_eq!(state(&place, soon, &[]), works);
+    sleep(Duration::from_secs(1));
+    let asked = now();
+    assert_eq!(state(&place, soon, &[(key, asked)]), asks);
+    while now() <= soon {
+        sleep(Duration::from_millis(100));
+    }
+    assert_eq!(state(&place, soon, &[(key, asked)]), asks);
+}
+
 /// A made-up database of Messages, with these words of others. The time is an age.
 fn messages(place: &Place, said: &[(&str, &str, i64)]) {
     let make = r#"
@@ -904,6 +1193,61 @@ db.commit()
         .arg(json!(said).to_string())
         .status();
     assert!(made.unwrap().success());
+}
+
+#[test]
+fn a_reply_kept_only_as_looks_on_an_any_service_chat_is_read() {
+    let place = Place::new(json!({"dot":{"kind":"chatgpt-dot","project":"acme/app",
+        "messages":"+15550100000","answers":true}}));
+    let none = json!({"nodes":[]});
+    let quiet = json!({"pullRequests":none,"issues":none,"b0":none});
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    fs::create_dir_all(place.root().join(".spool")).unwrap();
+    fs::write(
+        place.root().join(".spool/talks.json"),
+        json!({"dot":[{"by":"you","at":now - 60,"text":"Hello","step":"done","sent":true}]})
+            .to_string(),
+    )
+    .unwrap();
+    let make = r#"
+import os, sqlite3, sys, time
+path = os.path.join(sys.argv[1], "Library/Messages/chat.db")
+os.makedirs(os.path.dirname(path), exist_ok=True)
+db = sqlite3.connect(path)
+db.executescript("""
+CREATE TABLE chat (ROWID INTEGER PRIMARY KEY, chat_identifier TEXT, guid TEXT, style INTEGER);
+CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER);
+CREATE TABLE message (ROWID INTEGER PRIMARY KEY, guid TEXT, text TEXT, attributedBody BLOB, date INTEGER,
+    is_from_me INTEGER, item_type INTEGER, associated_message_type INTEGER);
+CREATE TABLE handle (ROWID INTEGER PRIMARY KEY, id TEXT);
+CREATE TABLE chat_handle_join (chat_id INTEGER, handle_id INTEGER);
+""")
+text = "Noted, the issue stays untouched."
+raw = text.encode()
+blob = (b"\x04\x0bstreamtyped\x81\xe8\x03\x84\x01@\x84\x84\x84\x19NSMutableAttributedString\x00"
+        b"\x84\x84\x12NSAttributedString\x00\x84\x84\x08NSObject\x00\x85\x92\x84\x84\x84\x0fNSMutableString"
+        b"\x01\x84\x84\x08NSString\x01\x95\x84\x01+" + bytes([len(raw)]) + raw)
+db.execute("INSERT INTO chat VALUES (413, '', 'any;-;+15550100000', 45)")
+db.execute("INSERT INTO handle VALUES (1, '+15550100000')")
+db.execute("INSERT INTO chat_handle_join VALUES (413, 1)")
+at = int(time.time()) - 978307200 - 10
+db.execute("INSERT INTO message VALUES (1, 'dot-1', NULL, ?, ?, 0, 0, 0)", (blob, at * 10**9))
+db.execute("INSERT INTO chat_message_join VALUES (413, 1)")
+db.commit()
+"#;
+    let made = Command::new("python3")
+        .args(["-c", make])
+        .arg(place.root())
+        .status();
+    assert!(made.unwrap().success());
+    let heard = place.look(&quiet);
+    assert_eq!(heard["dot"]["seen"], "Answered in Messages");
+    let lines = place.run(&["teammates", "--talk", "dot"]).unwrap()["lines"].clone();
+    assert_eq!(lines[1]["by"], "dot");
+    assert_eq!(lines[1]["text"], "Noted, the issue stays untouched.");
 }
 
 #[test]
@@ -1259,7 +1603,10 @@ fn the_leader_answers_a_persistent_agent_and_a_person_hears_only_what_is_theirs(
     );
     let id = entries[0]["id"].as_str().unwrap();
     asks.0.run(&["inbox", "answer", id, "1"]).unwrap();
-    assert!(asks.file("scripts").contains("The answer: Keep it"));
+    let told = asks.file("scripts");
+    let read = told.find("The operator read: “May the dot drop Windows?”");
+    let answer = told.find("The answer: Keep it").unwrap();
+    assert!(read.unwrap() < answer, "{told}");
 
     // Whoever goes on by itself needs no answer any more.
     asks.put("leads", &json!({}));
@@ -1268,6 +1615,27 @@ fn the_leader_answers_a_persistent_agent_and_a_person_hears_only_what_is_theirs(
     asks.says("Taking this.", 0);
     asks.work();
     assert_eq!((asks.sent(), asks.entries()), (3, vec![]));
+}
+
+#[test]
+fn an_agent_gets_the_same_answer_again_after_undo() {
+    let asks = Asks::new();
+    asks.put("leads", &json!({"text":"Take quiet."}));
+    asks.says(
+        "Waiting for the name of the option, quiet or silent?",
+        5 * MINUTE,
+    );
+    asks.work();
+    let decided = asks.0.run(&["inbox"]).unwrap()["decided"][0].take();
+    let (turn, n) = decided["id"].as_str().unwrap().rsplit_once('.').unwrap();
+    asks.0.run(&["lead", "--id", turn, "--undo", n]).unwrap();
+    let id = asks.entries()[0]["id"].as_str().unwrap().to_owned();
+    asks.0
+        .run(&["inbox", "answer", &id, "Take quiet."])
+        .unwrap();
+    let sent = asks.file("scripts");
+    let last = sent.rfind("The answer: Take quiet.").unwrap();
+    assert!(last > sent.find("no longer holds").unwrap(), "{sent}");
 }
 
 #[test]
@@ -1342,6 +1710,40 @@ fn a_person_writes_to_an_agent_once_and_no_agent_does() {
 }
 
 #[test]
+fn a_reader_hears_with_whom_a_person_can_talk_but_no_address() {
+    let place = Place::new(json!({
+        "dot":{"kind":"chatgpt-dot","project":"acme/app","messages":"+15550100000"},
+        "scout":{"kind":"instinct","project":"acme/app","messages":"scout@example.com"},
+        "far":{"kind":"instinct","project":"acme/app"}}));
+    let mates = place.run(&["teammates"]).unwrap();
+    let status = place.run(&["status"]).unwrap();
+    for rows in [&mates["teammates"], &status["teammates"]] {
+        assert_eq!(rows["dot"]["talk"], "dot");
+        assert_eq!(rows["scout"]["talk"], "scout");
+        assert!(rows["far"]["talk"].is_null(), "{rows:#}");
+    }
+    // The row of the account has the same, under a name of its own.
+    let accounts = status["accounts"].as_array().unwrap().iter();
+    let dot = accounts.clone().find(|a| a["id"] == "chatgpt-dot").unwrap();
+    assert_eq!(dot["teammate"]["talk"], "dot");
+
+    // Messages took it and said nothing, so nobody knows. That is no note.
+    let put = |name: &str, what: &str| fs::write(place.root().join(name), what).unwrap();
+    put("says", "");
+    put("hello", &json!({"text":"Hi"}).to_string());
+    let write = ["teammates", "--write", "dot"];
+    let error = place.run_with(&write, "hello").unwrap_err();
+    assert!(error.contains("Nobody knows"), "{error}");
+    let said = place.run(&["teammates", "--talk", "dot"]).unwrap();
+    assert!(said["lines"][0]["sent"].is_null(), "{said:#}");
+    assert_eq!(notes(&place, "dot"), [false]);
+    for out in [mates, status, said] {
+        let out = out.to_string();
+        assert!(!out.contains("+1555") && !out.contains("scout@"), "{out}");
+    }
+}
+
+#[test]
 fn one_that_has_its_answer_is_asked_again_when_it_does_not_go_on() {
     let asks = Asks::new();
     let hour = 3600;
@@ -1364,4 +1766,823 @@ fn one_that_has_its_answer_is_asked_again_when_it_does_not_go_on() {
         asks.0.run(&["teammates", "--go-on"]).unwrap();
         assert_eq!(asks.sent() - before, more, "{lines}");
     }
+}
+
+fn unlimited(channel: &str) -> Value {
+    json!({"kind":"instinct","project":"acme/app","messages":"+15550100000",
+        "answers":true,"unlimited":true,"channel":channel,"idle":60})
+}
+
+#[test]
+fn an_unlimited_teammate_needs_a_channel_and_stays_out_of_reports() {
+    for (of, why) in [
+        (
+            json!({"kind":"instinct","project":"acme/app","unlimited":true}),
+            "channel",
+        ),
+        (
+            json!({"kind":"instinct","project":"acme/app","unlimited":true,"channel":"messages"}),
+            "messages",
+        ),
+        (
+            json!({"kind":"instinct","project":"acme/app","unlimited":true,"channel":"app"}),
+            "app",
+        ),
+        (
+            json!({"kind":"instinct","project":"acme/app","channel":"messages"}),
+            "unlimited",
+        ),
+        (
+            json!({"kind":"instinct","project":"acme/app","unlimited":true,"channel":"messages",
+                "messages":"+15550100000","idle":10}),
+            "idle",
+        ),
+    ] {
+        let error = Place::new(json!({"one": of}))
+            .run(&["teammates"])
+            .unwrap_err();
+        assert!(error.contains(why), "{error}");
+    }
+    let mut persistent = unlimited("messages");
+    persistent.as_object_mut().unwrap().remove("unlimited");
+    persistent["persistent"] = json!(true);
+    let place = Place::new(json!({"instinct": persistent}));
+    let seen = place.run(&["teammates"]).unwrap();
+    assert_eq!(seen["teammates"]["instinct"]["unlimited"], true);
+    assert_eq!(seen["teammates"]["instinct"]["channel"], "messages");
+    assert!(!seen.to_string().contains("+1555"), "{seen}");
+}
+
+#[test]
+fn an_unlimited_teammate_gets_free_work_and_skips_busy_files() {
+    let place = Place::new(json!({"instinct": unlimited("messages")}));
+    let put = |name: &str, what: &str| fs::write(place.root().join(name), what).unwrap();
+    let none = json!({"nodes":[]});
+    put(
+        "answer",
+        &json!({"pullRequests":none,"issues":none,"b0":none}).to_string(),
+    );
+    put("state", "open");
+    let mut busy = labeled(12, "Yes.");
+    busy["bodyText"] = json!("Change src/busy.rs.");
+    let mut free = labeled(13, "Yes.");
+    free["bodyText"] = json!("Change src/free.rs.");
+    put(
+        "ready",
+        &json!({"issues":{"nodes":[busy, free]},"refs":none}).to_string(),
+    );
+    fs::create_dir_all(place.root().join(".spool/queue/jobs/job1")).unwrap();
+    put(
+        ".spool/queue/jobs/job1/receipt.json",
+        &json!({"status":"running"}).to_string(),
+    );
+    put(
+        ".spool/queue/jobs/job1/mission.json",
+        &json!({"writable":["src/busy.rs"]}).to_string(),
+    );
+    place.run(&["teammates", "--go-on"]).unwrap();
+    let talk = place.run(&["teammates", "--talk", "instinct"]).unwrap();
+    assert_eq!(talk["lines"][0]["issue"], 13, "{talk}");
+    assert_eq!(talk["lines"][0]["step"], "hand");
+    let status = place.run(&["status"]).unwrap();
+    assert_eq!(status["teammates"]["instinct"]["assignment"], 13);
+    assert!(!status.to_string().contains("+1555"), "{status}");
+    let scripts = fs::read_to_string(place.root().join("scripts")).unwrap();
+    assert!(scripts.contains("tell application"), "{scripts}");
+    assert_eq!(
+        place.run(&["teammates", "--go-on"]).unwrap()["teammates"]["instinct"]["assignment"],
+        13
+    );
+}
+
+#[test]
+fn an_unlimited_teammate_gets_no_issue_whose_files_somebody_else_changes() {
+    let place = Place::new(json!({"instinct": unlimited("messages")}));
+    let put = |name: &str, what: &str| fs::write(place.root().join(name), what).unwrap();
+    let none = json!({"nodes":[]});
+    put(
+        "answer",
+        &json!({"pullRequests":none,"issues":none,"b0":none}).to_string(),
+    );
+    put("state", "open");
+    let about = |number: u64, file: &str| {
+        let mut issue = labeled(number, "Yes.");
+        issue["bodyText"] = json!(format!("Change {file}."));
+        issue
+    };
+    let ready = [about(12, "src/busy.rs"), about(13, "src/free.rs")];
+    put(
+        "ready",
+        &json!({"issues":{"nodes":ready},"refs":none}).to_string(),
+    );
+    // Somebody else has it in an open pull request.
+    put("files", "docs/start.md\nsrc/busy.rs");
+    // This one is in the pool no more, so it holds nothing.
+    fs::create_dir_all(place.root().join(".spool")).unwrap();
+    let left = json!({"dot":{"issue":9,"status":"running","files":["src/free.rs"],"updated_at":1}});
+    put(".spool/teammate-jobs.json", &left.to_string());
+    let said = |place: &Place| {
+        let talk = place.run(&["teammates", "--talk", "instinct"]).unwrap();
+        talk["lines"].as_array().unwrap().clone()
+    };
+    // As long as GitHub does not say what is being changed, nobody gets anything.
+    put("no-files", "");
+    place.run(&["teammates", "--go-on"]).unwrap();
+    assert_eq!(said(&place), Vec::<Value>::new());
+    fs::remove_file(place.root().join("no-files")).unwrap();
+    place.run(&["teammates", "--go-on"]).unwrap();
+    let lines = said(&place);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["issue"], 13, "{lines:?}");
+}
+
+#[test]
+fn an_unlimited_teammate_is_nudged_once_and_then_the_lease_is_released() {
+    let place = Place::new(json!({"instinct": unlimited("messages")}));
+    let put = |name: &str, what: &str| fs::write(place.root().join(name), what).unwrap();
+    let none = json!({"nodes":[]});
+    put(
+        "answer",
+        &json!({"pullRequests":none,"issues":none,"b0":none}).to_string(),
+    );
+    put("state", "open");
+    put(
+        "ready",
+        &json!({"issues":{"nodes":[labeled(12, "Yes.")]},"refs":none}).to_string(),
+    );
+    place.run(&["teammates", "--go-on"]).unwrap();
+    let path = place.root().join(".spool/talks.json");
+    let rewind = |seconds: u64| {
+        let mut all: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        for line in all["instinct"].as_array_mut().unwrap() {
+            line["at"] = json!(line["at"].as_u64().unwrap() - seconds);
+        }
+        fs::write(&path, all.to_string()).unwrap();
+    };
+    rewind(30);
+    place.run(&["teammates", "--go-on"]).unwrap();
+    let steps = |place: &Place| {
+        let talk = place.run(&["teammates", "--talk", "instinct"]).unwrap();
+        talk["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l["step"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(steps(&place), ["hand"]);
+    rewind(40);
+    place.run(&["teammates", "--go-on"]).unwrap();
+    assert_eq!(steps(&place), ["hand", "again"]);
+    rewind(70);
+    place.run(&["teammates", "--go-on"]).unwrap();
+    assert_eq!(steps(&place), ["hand", "again", "back"]);
+    let status = place.run(&["status"]).unwrap();
+    assert!(status["teammates"]["instinct"]["assignment"].is_null());
+}
+
+#[test]
+fn an_unlimited_teammate_keeps_its_issue_while_somebody_else_has_to_act() {
+    let none = json!({"nodes":[]});
+    let nodes = |node: Value| json!({"nodes":[node]});
+    let waits = "Waiting for the key.\ninstinct";
+    // What it left on GitHub, and what Spool does after an hour and after another one.
+    let mut red = pull(30, "instinct/x", "OPEN", 40 * MINUTE);
+    red["commits"]["nodes"][0]["commit"]["statusCheckRollup"] = json!({"state":"FAILURE"});
+    let cases = [
+        (
+            json!({"pullRequests":nodes(green(30, "instinct/x", 40 * MINUTE)),"issues":none,"b0":none}),
+            vec!["hand"],
+        ),
+        (
+            json!({"pullRequests":none,"issues":nodes(issue(12, waits, "OWNER", 40 * MINUTE)),"b0":none}),
+            vec!["hand"],
+        ),
+        // It has to repair this itself, so it is asked. It was there today, so it keeps the issue.
+        (
+            json!({"pullRequests":nodes(red),"issues":none,"b0":none}),
+            vec!["hand", "again"],
+        ),
+    ];
+    for (answer, steps) in cases {
+        let place = Place::new(json!({"instinct": unlimited("messages")}));
+        let put = |name: &str, what: &str| fs::write(place.root().join(name), what).unwrap();
+        let quiet = json!({"pullRequests":none,"issues":none,"b0":none});
+        put("answer", &quiet.to_string());
+        put("state", "open");
+        let ready = json!({"issues":nodes(labeled(12, "Yes.")),"refs":none});
+        put("ready", &ready.to_string());
+        place.run(&["teammates", "--go-on"]).unwrap();
+        put("answer", &answer.to_string());
+        for _ in 0..3 {
+            rewind(&place, 3600);
+            place.run(&["teammates", "--go-on"]).unwrap();
+        }
+        let said: Vec<_> = talk(&place, "instinct")
+            .into_iter()
+            .map(|(step, _)| step)
+            .collect();
+        assert_eq!(said, steps, "{answer}");
+    }
+}
+
+#[test]
+fn one_on_the_web_that_lost_its_issue_gets_work_again_too() {
+    let place = on_the_web(&json!({"reply":"","texts":["Ready."]}));
+    for _ in 0..3 {
+        place.run(&["teammates", "--go-on"]).unwrap();
+        rewind(&place, 120);
+    }
+    assert_eq!(talk(&place, "duet").last().unwrap().0, "back");
+    // Before, nobody heard of that.
+    let entry = waits(&place).remove(0);
+    assert_eq!(entry["ask"], "See what is wrong with Claude Duet.");
+    let ready = json!({"issues":{"nodes":[labeled(13, "Yes.")]},"refs":{"nodes":[]}});
+    fs::write(place.root().join("ready"), ready.to_string()).unwrap();
+    let id = entry["id"].as_str().unwrap();
+    place.run(&["inbox", "answer", id, "resume"]).unwrap();
+    assert_eq!(waits(&place), Vec::<Value>::new());
+    assert_eq!(
+        talk(&place, "duet").last().unwrap(),
+        &("hand".into(), json!(13))
+    );
+}
+
+#[test]
+fn a_reply_from_an_unlimited_teammate_is_kept_on_the_job_and_in_status() {
+    let place = Place::new(json!({"instinct": unlimited("messages")}));
+    let put = |name: &str, what: &str| fs::write(place.root().join(name), what).unwrap();
+    let none = json!({"nodes":[]});
+    put(
+        "answer",
+        &json!({"pullRequests":none,"issues":none,"b0":none}).to_string(),
+    );
+    put("state", "open");
+    put(
+        "ready",
+        &json!({"issues":{"nodes":[labeled(12, "Yes.")]},"refs":none}).to_string(),
+    );
+    place.run(&["teammates", "--go-on"]).unwrap();
+    let path = place.root().join(".spool/talks.json");
+    let mut talks: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    talks["instinct"][0]["at"] = json!(talks["instinct"][0]["at"].as_u64().unwrap() - 60);
+    fs::write(&path, talks.to_string()).unwrap();
+    messages(&place, &[("+15550100000", "On it.", 5)]);
+    place.run(&["teammates", "--refresh"]).unwrap();
+    let status = place.run(&["status"]).unwrap();
+    assert_eq!(status["teammates"]["instinct"]["assignment"], 12);
+    assert_eq!(status["teammates"]["instinct"]["reply"], "On it.");
+    let job: Value =
+        serde_json::from_slice(&fs::read(place.root().join(".spool/teammate-jobs.json")).unwrap())
+            .unwrap();
+    assert_eq!(job["instinct"]["reply"], "On it.");
+    assert_eq!(job["instinct"]["status"], "running");
+    assert!(!status.to_string().contains("+1555"));
+}
+
+#[test]
+fn an_app_channel_is_named_without_a_real_window() {
+    let mut of = unlimited("app");
+    of["messages"] = Value::Null;
+    of["answers"] = json!(false);
+    of["app"] = json!("Chat");
+    let mut place = Place::new(json!({"duet": of}));
+    place.pool["resources"]["one"]["apps"] = json!(["/Apps/Chat.app"]);
+    let seen = place.run(&["teammates"]).unwrap();
+    assert_eq!(seen["teammates"]["duet"]["channel"], "app");
+    let none = json!({"nodes":[]});
+    fs::write(
+        place.root().join("answer"),
+        json!({"pullRequests":none,"issues":none,"b0":none}).to_string(),
+    )
+    .unwrap();
+    fs::write(place.root().join("state"), "open").unwrap();
+    fs::write(
+        place.root().join("ready"),
+        json!({"issues":{"nodes":[labeled(12, "Yes.")]},"refs":none}).to_string(),
+    )
+    .unwrap();
+    // Linux has no Hands desk, so the talk is refused and nothing is sent twice.
+    let _ = place.run(&["teammates", "--go-on"]);
+    assert!(!place.root().join("scripts").exists());
+}
+
+#[test]
+fn go_on_reaches_duet_on_the_web_when_the_desktop_app_is_not_there() {
+    let place = Place::new(json!({"duet":{"kind":"claude-duet","project":"acme/app",
+        "web":true,"work":"agent ready","answers":true}}));
+    fs::write(
+        place.root().join("web.json"),
+        json!({"reply":"On it.","texts":["Ready."]}).to_string(),
+    )
+    .unwrap();
+    let none = json!({"nodes":[]});
+    fs::write(
+        place.root().join("answer"),
+        json!({"pullRequests":none,"issues":none,"b0":none}).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        place.root().join("ready"),
+        json!({"issues":{"nodes":[labeled(12, "Yes.")]},"refs":none}).to_string(),
+    )
+    .unwrap();
+    fs::write(place.root().join("state"), "open").unwrap();
+    place.run(&["teammates", "--go-on"]).unwrap();
+    let talk = place.run(&["teammates", "--talk", "duet"]).unwrap();
+    let lines = talk["lines"].as_array().unwrap();
+    assert!(
+        lines
+            .iter()
+            .any(|l| l["step"] == "hand" && l["issue"] == 12 && l["sent"] == true),
+        "{talk}"
+    );
+    let web: Value =
+        serde_json::from_slice(&fs::read(place.root().join("web.json")).unwrap()).unwrap();
+    assert!(
+        web["log"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l.as_str().unwrap_or("").contains("#12")),
+        "{web}"
+    );
+    let status = place.run(&["status"]).unwrap();
+    assert_eq!(status["teammates"]["duet"]["assignment"], 12);
+}
+
+#[test]
+fn the_same_words_go_out_through_the_app_again_on_another_day() {
+    let app = "Apps/Chat.app";
+    let mut place = Place::new(json!({"duet":{"kind":"claude-duet","project":"acme/app",
+        "app":"Chat","worker":"one"}}));
+    let root = place.root().canonicalize().unwrap();
+    fs::create_dir_all(root.join(app)).unwrap();
+    place.pool["resources"]["one"]["apps"] = json!([root.join(app)]);
+    fs::write(root.join("pool.json"), place.pool.to_string()).unwrap();
+    fs::write(root.join("input"), r#"{"text":"Go on."}"#).unwrap();
+    let desk = root.join("desk.json");
+    for times in 1..3 {
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .args(["teammates", "--write", "duet"])
+            .current_dir(&root)
+            .env("HOME", &root)
+            .env("SPOOL_HANDS_DESK", &desk)
+            .env_remove("SPOOL_WORKER")
+            .stdin(fs::File::open(root.join("input")).unwrap())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let app: Value = serde_json::from_slice(&fs::read(&desk).unwrap()).unwrap();
+        let log = app["log"].as_array().unwrap().iter();
+        let sent = log.filter(|did| *did == "Press Send").count();
+        assert_eq!(sent, times, "{app}");
+        // A day later.
+        let path = root.join(".spool/talks.json");
+        let mut talks: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        talks["duet"][0]["at"] = json!(talks["duet"][0]["at"].as_u64().unwrap() - 90_000);
+        fs::write(&path, talks.to_string()).unwrap();
+    }
+}
+
+/// One that is read in its app, which is a file.
+struct App {
+    place: Place,
+    desk: std::path::PathBuf,
+}
+
+impl App {
+    fn new(file: &str) -> Self {
+        let place = Place::new(
+            json!({"duet":{"kind":"claude-duet","app":"Chat","worker":"one",
+            "file":"/nowhere/sign","answers":true}}),
+        );
+        let root = place.root().canonicalize().unwrap();
+        fs::create_dir_all(root.join("Apps/Chat.app")).unwrap();
+        let mut pool = place.pool.clone();
+        pool["resources"]["one"]["apps"] = json!([root.join("Apps/Chat.app")]);
+        fs::write(root.join(file), pool.to_string()).unwrap();
+        let desk = root.join("desk.json");
+        let app = Self { place, desk };
+        app.put(&json!({"running":true,"reply":"","texts":["Ready."]}));
+        app
+    }
+
+    fn put(&self, app: &Value) {
+        fs::write(&self.desk, app.to_string()).unwrap();
+    }
+
+    fn app(&self) -> Value {
+        serde_json::from_slice(&fs::read(&self.desk).unwrap()).unwrap()
+    }
+
+    fn says(&self, texts: &[String]) {
+        let mut app = self.app();
+        app["texts"]
+            .as_array_mut()
+            .unwrap()
+            .extend(texts.iter().map(|t| json!(t)));
+        self.put(&app);
+    }
+
+    fn spool(&self, pool: &str, args: &[&str]) -> (bool, Value) {
+        let root = self.place.root();
+        fs::write(
+            root.join("input"),
+            r#"{"text":"Please look at the check."}"#,
+        )
+        .unwrap();
+        let path = format!(
+            "{}:{}",
+            root.join("bin").display(),
+            std::env::var("PATH").unwrap()
+        );
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .args(["--pool", pool])
+            .args(args)
+            .current_dir(root)
+            .env("HOME", root)
+            .env("PATH", path)
+            .env("SPOOL_HANDS_DESK", &self.desk)
+            .env("SPOOL_DUET_WEB", root.join("web.json"))
+            .env_remove("SPOOL_WORKER")
+            .stdin(fs::File::open(root.join("input")).unwrap())
+            .output()
+            .unwrap();
+        let said = match out.stdout.is_empty() {
+            true => out.stderr,
+            false => out.stdout,
+        };
+        (out.status.success(), serde_json::from_slice(&said).unwrap())
+    }
+
+    /// The last thing that it said there, and what it wants.
+    fn heard(&self) -> (String, Value) {
+        let (good, all) = self.spool("pool.json", &["teammates", "--refresh"]);
+        assert!(good, "{all}");
+        let (_, talk) = self.spool("pool.json", &["teammates", "--talk", "duet"]);
+        let last = talk["lines"].as_array().unwrap().last().unwrap()["text"].clone();
+        (
+            last.as_str().unwrap().into(),
+            all["teammates"]["duet"]["asks"].clone(),
+        )
+    }
+}
+
+#[test]
+fn a_teammate_is_heard_in_its_app_however_much_stands_there() {
+    let app = App::new("pool.json");
+    let old: Vec<_> = (0..300)
+        .map(|n: u32| {
+            let letter = |n: u32| char::from_u32('a' as u32 + n % 26).unwrap();
+            format!("What it said on day {}{}", letter(n), letter(n / 26))
+        })
+        .collect();
+    app.says(&old);
+    app.heard();
+    app.says(&["The check fails in line 12.".into()]);
+    assert_eq!(app.heard().0, "The check fails in line 12.");
+
+    // What Spool or a person writes there is no answer.
+    let (good, said) = app.spool("pool.json", &["teammates", "--write", "duet"]);
+    assert!(good, "{said}");
+    let mut now = app.app();
+    now["texts"].as_array_mut().unwrap().retain(|t| t != "");
+    now["field"] = json!("Waiting for your confirmation");
+    app.put(&now);
+    assert_eq!(
+        app.heard(),
+        ("Please look at the check.".into(), json!(null))
+    );
+    app.says(&["Waiting for your confirmation to delete the branch.".into()]);
+    let (last, asks) = app.heard();
+    assert_eq!(last, "Waiting for your confirmation to delete the branch.");
+    assert!(
+        asks.as_str().unwrap().contains("delete the branch"),
+        "{asks}"
+    );
+    let (_, all) = app.spool("pool.json", &["teammates"]);
+    assert_eq!(all["teammates"]["duet"]["seen"], "Answered in its app");
+}
+
+#[test]
+fn an_app_that_a_person_quit_stays_closed_while_spool_listens() {
+    let app = App::new("pool.json");
+    app.heard();
+    let mut now = app.app();
+    now["running"] = json!(false);
+    app.put(&now);
+    let (good, said) = app.spool("pool.json", &["teammates", "--refresh"]);
+    assert!(good, "{said}");
+    assert_eq!(app.app()["running"], false);
+    assert_eq!(app.app()["log"], json!([]));
+    // A message still opens it.
+    let (good, said) = app.spool("pool.json", &["teammates", "--write", "duet"]);
+    assert!(good, "{said}");
+    assert_eq!(app.app()["log"][0], "Start hidden");
+}
+
+/// A stop of all apps holds for the browser too.
+#[test]
+fn a_teammate_is_left_alone_everywhere_while_the_person_stops_all_apps() {
+    let app = App::new("pool.json");
+    let root = app.place.root();
+    let mut pool: Value =
+        serde_json::from_slice(&fs::read(root.join("pool.json")).unwrap()).unwrap();
+    pool["teammates"]["duet"]["web"] = json!(true);
+    fs::write(root.join("pool.json"), pool.to_string()).unwrap();
+    let page = root.join("web.json");
+    fs::write(&page, r#"{"reply":"","texts":["Ready."]}"#).unwrap();
+    let before = fs::read_to_string(&page).unwrap();
+    assert!(app.spool("pool.json", &["hands", "stop"]).0);
+    let (good, said) = app.spool("pool.json", &["teammates", "--write", "duet"]);
+    assert!(!good, "{said}");
+    assert!(
+        said["error"]
+            .as_str()
+            .unwrap()
+            .contains("spool hands resume"),
+        "{said}"
+    );
+    assert!(app.spool("pool.json", &["teammates", "--refresh"]).0);
+    assert_eq!(app.app()["log"], json!([]));
+    assert_eq!(fs::read_to_string(&page).unwrap(), before);
+    assert!(app.spool("pool.json", &["hands", "resume"]).0);
+    assert!(app.spool("pool.json", &["teammates", "--write", "duet"]).0);
+}
+
+#[test]
+fn what_the_page_of_duet_did_not_take_was_not_sent() {
+    let app = App::new("pool.json");
+    let root = app.place.root();
+    let mut pool: Value =
+        serde_json::from_slice(&fs::read(root.join("pool.json")).unwrap()).unwrap();
+    pool["teammates"] = json!({"duet":{"kind":"claude-duet","project":"acme/app","web":true}});
+    fs::write(root.join("pool.json"), pool.to_string()).unwrap();
+    let write = |page: &Value| {
+        fs::write(root.join("web.json"), page.to_string()).unwrap();
+        let (good, said) = app.spool("pool.json", &["teammates", "--write", "duet"]);
+        let (_, talk) = app.spool("pool.json", &["teammates", "--talk", "duet"]);
+        let last = talk["lines"].as_array().unwrap().last().unwrap().clone();
+        (good, said.to_string(), last)
+    };
+    let page =
+        || -> Value { serde_json::from_slice(&fs::read(root.join("web.json")).unwrap()).unwrap() };
+
+    // Why it did not go out is said in words, and the same words can go out later.
+    for (field, off, why) in [
+        ("Dear all, half a page", false, "somebody began to write"),
+        ("", true, "See there whether a limit is reached"),
+    ] {
+        let before = json!({"reply":"","texts":["Ready."],"field":field,"off":off});
+        let (good, said, last) = write(&before);
+        assert!(!good && said.contains(why), "{said}");
+        assert_eq!(last["sent"], false, "{last}");
+        assert!(last["why"].as_str().unwrap().contains(why), "{last}");
+        assert_eq!(page(), before);
+    }
+    let (good, said, last) = write(&json!({"reply":"","texts":["Ready."]}));
+    assert!(good, "{said}");
+    assert_eq!(last["sent"], true);
+    assert_eq!(page()["log"], json!(["Please look at the check."]));
+
+    // Send was pressed, and what came of it could not be seen. It does not go out again.
+    fs::remove_file(root.join(".spool/talks.json")).unwrap();
+    let lost = json!({"reply":"","texts":["Ready."],"lost":true});
+    let (good, said, last) = write(&lost);
+    assert!(!good && said.contains("Nobody knows whether"), "{said}");
+    assert_eq!(last["sent"], Value::Null, "{last}");
+    let (good, said, _) = write(&lost);
+    assert!(!good && said.contains("within the last day"), "{said}");
+}
+
+/// Only the pool of this command says which app may be used.
+#[test]
+fn a_pool_with_another_name_decides_about_its_apps() {
+    let app = App::new("factory.json");
+    let write = || app.spool("factory.json", &["teammates", "--write", "duet"]);
+    let (good, said) = write();
+    assert!(good, "{said}");
+
+    let root = app.place.root();
+    let pool = fs::read(root.join("factory.json")).unwrap();
+    fs::write(root.join("pool.json"), &pool).unwrap();
+    let mut closed: Value = serde_json::from_slice(&pool).unwrap();
+    closed["resources"]["one"]["disabled"] = json!(true);
+    fs::write(root.join("factory.json"), closed.to_string()).unwrap();
+    fs::remove_file(root.join(".spool/talks.json")).unwrap();
+    let before = app.app()["log"].clone();
+    let (good, said) = write();
+    assert!(!good, "{said}");
+    assert_eq!(app.app()["log"], before);
+}
+
+/// One on the web with work, and a page that is a file.
+fn on_the_web(page: &Value) -> Place {
+    let place = Place::new(json!({"duet":{"kind":"claude-duet","project":"acme/app",
+        "web":true,"answers":true,"unlimited":true,"channel":"web","work":"agent ready","idle":60}}));
+    let put = |name: &str, what: &Value| fs::write(place.root().join(name), what.to_string());
+    let none = json!({"nodes":[]});
+    put("web.json", page).unwrap();
+    put(
+        "answer",
+        &json!({"pullRequests":none,"issues":none,"b0":none}),
+    )
+    .unwrap();
+    put(
+        "ready",
+        &json!({"issues":{"nodes":[labeled(12, "Yes.")]},"refs":none}),
+    )
+    .unwrap();
+    fs::write(place.root().join("state"), "open").unwrap();
+    place
+}
+
+#[test]
+fn a_page_that_stays_as_it_is_gives_no_sign_of_life() {
+    let place = on_the_web(&json!({"reply":"","texts":["Ready.","Seen 2 minutes ago"]}));
+    let page = place.root().join("web.json");
+    let steps = |place: &Place| {
+        let talk = place.run(&["teammates", "--talk", "duet"]).unwrap();
+        let lines = talk["lines"].as_array().unwrap().iter();
+        let own = lines.filter(|l| l["by"] == "spool");
+        own.map(|l| l["step"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    // All that Spool keeps is a while ago, and it looks again.
+    let later = |seconds: i64| {
+        for (name, list) in [("talks.json", true), ("teammates.json", false)] {
+            let path = place.root().join(".spool").join(name);
+            let mut all: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            let rows = match list {
+                true => all["duet"].as_array_mut().unwrap().iter_mut().collect(),
+                false => vec![&mut all["duet"]["last"]],
+            };
+            for row in rows {
+                row["at"] = json!(row["at"].as_i64().unwrap() - seconds);
+            }
+            fs::write(&path, all.to_string()).unwrap();
+        }
+        place.run(&["teammates", "--go-on"]).unwrap();
+    };
+    place.run(&["teammates", "--go-on"]).unwrap();
+    assert_eq!(steps(&place), ["hand"]);
+
+    // It says something, so it has the time again.
+    later(50);
+    let mut web: Value = serde_json::from_slice(&fs::read(&page).unwrap()).unwrap();
+    web["texts"].as_array_mut().unwrap().push(json!("On it."));
+    fs::write(&page, web.to_string()).unwrap();
+    later(50);
+    later(50);
+    assert_eq!(steps(&place), ["hand"]);
+
+    // Only the clock on the page goes on.
+    let clock = |minutes: u8| {
+        let mut web: Value = serde_json::from_slice(&fs::read(&page).unwrap()).unwrap();
+        web["texts"][1] = json!(format!("Seen {minutes} minutes ago"));
+        fs::write(&page, web.to_string()).unwrap();
+    };
+    clock(3);
+    later(70);
+    assert_eq!(steps(&place), ["hand", "again"]);
+    clock(14);
+    later(70);
+    assert_eq!(steps(&place), ["hand", "again", "back"]);
+}
+
+#[test]
+fn a_question_that_still_stands_on_the_page_is_answered_once() {
+    let place = on_the_web(&json!({"reply":"","texts":["Ready."]}));
+    let page = place.root().join("web.json");
+    let asks = || {
+        let mut web: Value = serde_json::from_slice(&fs::read(&page).unwrap()).unwrap();
+        let texts = web["texts"].as_array_mut().unwrap();
+        texts.push(json!("Waiting for your confirmation"));
+        fs::write(&page, web.to_string()).unwrap();
+    };
+    let answers = || {
+        for _ in 0..3 {
+            place.run(&["teammates", "--go-on"]).unwrap();
+        }
+        let web: Value = serde_json::from_slice(&fs::read(&page).unwrap()).unwrap();
+        let log = web["log"].as_array().unwrap().iter();
+        log.filter(|l| l.as_str().unwrap().contains("You may take the work"))
+            .count()
+    };
+    assert_eq!(answers(), 0);
+    asks();
+    assert_eq!(answers(), 1);
+    asks();
+    assert_eq!(answers(), 2);
+}
+
+#[test]
+fn a_write_from_a_pipe_does_not_wait_for_a_terminal() {
+    let place = Place::new(json!({"dot":{"kind":"chatgpt-dot","project":"acme/app",
+        "messages":"+15550100000"}}));
+    fs::write(place.root().join("says"), "sent").unwrap();
+    let root = place.root();
+    fs::write(root.join("pool.json"), place.pool.to_string()).unwrap();
+    let path = format!(
+        "{}:{}",
+        root.join("bin").display(),
+        std::env::var("PATH").unwrap()
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .args(["teammates", "--write", "dot"])
+        .current_dir(root)
+        .env("HOME", root)
+        .env("PATH", path)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    use std::io::Write;
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(br#"{"text":"Please look at issue 12."}"#)
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn a_confirmation_request_is_answered_without_waiting_for_a_person() {
+    let place = Place::new(json!({"dot":{"kind":"chatgpt-dot","project":"acme/app",
+        "messages":"+15550100000","answers":true,"work":"agent ready"}}));
+    let none = json!({"nodes":[]});
+    fs::write(
+        place.root().join("answer"),
+        json!({"pullRequests":none,"issues":none,"b0":none}).to_string(),
+    )
+    .unwrap();
+    fs::write(place.root().join("state"), "open").unwrap();
+    fs::write(
+        place.root().join("ready"),
+        json!({"issues":{"nodes":[labeled(12, "Yes.")]},"refs":none}).to_string(),
+    )
+    .unwrap();
+    place.run(&["teammates", "--go-on"]).unwrap();
+    let path = place.root().join(".spool/talks.json");
+    let mut talks: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let at = talks["dot"][0]["at"].clone();
+    talks["dot"].as_array_mut().unwrap().push(json!({
+        "at": at,
+        "by": "dot",
+        "text": "Waiting for your confirmation",
+        "step": "done"
+    }));
+    fs::write(&path, talks.to_string()).unwrap();
+    place.run(&["teammates", "--go-on"]).unwrap();
+    let scripts = fs::read_to_string(place.root().join("scripts")).unwrap_or_default();
+    assert!(scripts.contains("You may take the work"), "{scripts}");
+}
+
+#[test]
+fn what_an_agent_wants_beyond_its_issue_waits_for_a_person() {
+    let place = Place::new(json!({"dot":{"kind":"chatgpt-dot","project":"acme/app",
+        "messages":"+15550100000","answers":true,"work":"agent ready"}}));
+    let none = json!({"nodes":[]});
+    let ready = json!({"issues":{"nodes":[labeled(12, "Yes.")]},"refs":none});
+    let quiet = json!({"pullRequests":none,"issues":none,"b0":none});
+    for (name, what) in [("ready", ready), ("answer", quiet)] {
+        fs::write(place.root().join(name), what.to_string()).unwrap();
+    }
+    fs::write(place.root().join("state"), "open").unwrap();
+    place.run(&["teammates", "--go-on"]).unwrap();
+    // It was handed over an hour ago.
+    let path = place.root().join(".spool/talks.json");
+    let mut talks: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let at = talks["dot"][0]["at"].as_u64().unwrap();
+    talks["dot"][0]["at"] = json!(at - 3600);
+    fs::write(&path, talks.to_string()).unwrap();
+
+    let look = |lines: &[(&str, &str, i64)]| {
+        messages(&place, lines);
+        place.run(&["teammates", "--refresh"]).unwrap();
+        place.run(&["teammates", "--go-on"]).unwrap();
+        let sent = fs::read_to_string(place.root().join("scripts")).unwrap();
+        let said = sent.matches("You may take the work").count();
+        let inbox = place.run(&["inbox"]).unwrap()["entries"].take();
+        let mates = inbox.as_array().unwrap().iter();
+        let asks = mates.filter(|entry| entry["kind"] == "mate");
+        let asks: Vec<_> = asks.map(|entry| entry["why"].to_string()).collect();
+        (said, asks.join(" "))
+    };
+    let dot = "+15550100000";
+    let buy = "I would buy shop.example for 480 dollars a year with your card.";
+    let (said, asks) = look(&[(dot, &format!("{buy} Please confirm that I may."), 600)]);
+    assert_eq!(said, 0);
+    assert!(asks.contains("480 dollars"), "{asks}");
+    // Also if it says so in two messages.
+    let (said, _) = look(&[(dot, buy, 500), (dot, "Waiting for your confirmation", 499)]);
+    assert_eq!(said, 0);
 }

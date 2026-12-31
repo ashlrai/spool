@@ -27,7 +27,8 @@ def run(name, conclusion="SUCCESS", at=PASSED, workflow=True):
 
 def request(number, merge, merged, checks, body="", login="ann"):
     return {"number": number, "updatedAt": merged, "mergedAt": merged, "body": body, "author": login and {"login": login}, "mergeCommit": {"oid": merge},
-            "commits": {"nodes": [{"commit": {"oid": f"head{number}", "statusCheckRollup": checks and {"contexts": {"nodes": checks}}}}]}}
+            "commits": {"nodes": [{"commit": {"oid": f"head{number}", "statusCheckRollup": checks and {"contexts": {
+                "pageInfo": {"hasNextPage": len(checks) > 100}, "nodes": checks[:100]}}}}]}}
 
 
 def release(tag, published, prerelease=False):
@@ -78,7 +79,7 @@ class Project:
                 {"type": "Anonymous", "name": "Bob", "email": "bob@example.com"}, {"type": "Anonymous", "name": "Spool", "email": "spool@localhost"}],
             f"repos/{REPO}/releases?per_page=100": [release("v2", None), release("v1", "2026-01-02T15:00:00Z")],
             f"repos/{REPO}/issues?state=all&per_page=100": [],
-            "search/repositories?q=topic:built-with-app&per_page=1": [{"total_count": 7}],
+            "search/repositories?q=topic:built-with-app&per_page=1": [{"total_count": 7}] * 7,
         }
         self.git("tag", "v1", first)
         self.git("clone", "--quiet", str(self.home), str(self.clone), cwd=self.room)
@@ -108,8 +109,10 @@ class Project:
         if words[0] != "gh":
             return REAL(*words, **more)
         self.asked.append(words)
-        if words[2] != "graphql":
+        if words[2] == "--paginate":
             return "".join(json.dumps(row) + "\n" for row in self.answers[words[3]])
+        if words[2] != "graphql":
+            return json.dumps(self.answers[words[2]][0])
         # Two on each page, the last changed first.
         at = int(next((word[6:] for word in words if word.startswith("after=")), 0))
         return json.dumps({"data": {"repository": {"pullRequests": {
@@ -204,6 +207,15 @@ class Numbers(unittest.TestCase):
         self.assertEqual(sum("graphql" in words for words in self.project.asked), 1)
         self.assertEqual(self.project.git("rev-list", "--count", "numbers"), "2")
         self.assertEqual(self.project.git("status", "--short", cwd=self.project.clone), "")
+
+    def test_the_last_proof_counts_too_if_nobody_lent_an_agent_for_it(self):
+        self.project.requests[:] = [one for one in self.project.requests if one["number"] != 4]
+        first = self.project.main("--publish")
+        self.assertEqual(self.project.git("show", "numbers:verified.tsv").split()[-1], "Verified")
+        self.project.git("fetch", "--quiet", "origin", "+refs/heads/*:refs/remotes/origin/*", cwd=self.project.clone)
+        for one in self.project.requests:
+            one["commits"]["nodes"][0]["commit"]["statusCheckRollup"] = None
+        self.assertEqual(self.project.main("--publish"), first)
 
     def test_spools_numbers_branch_disables_git_deployments_without_changing_receipts(self):
         # Use the existing local-only Git origin and synthetic GitHub answers.
@@ -545,7 +557,10 @@ class Parts(unittest.TestCase):
                 ([run("A"), run("B", "NEUTRAL")], (), ["A"]), ([run("A"), run("B", "FAILURE")], (), []), ([run("A"), run("B", None, None)], (), []),
                 ([run("A", "SKIPPED")], (), []), ([run("A", at="2026-01-02T12:00:01Z")], (), []), ([], (), []), (None, (), []),
                 ([old], (), []), ([old], ("ci/other",), ["ci/other"]), ([run("A", workflow=False)], (), []),
-                ([run("A"), run("B", "FAILURE")], ("A",), ["A"]), ([run("A"), run("B")], ("B", "C"), ["B"])):
+                ([run("A"), run("B", "FAILURE")], ("A",), ["A"]), ([run("A"), run("B")], ("B", "C"), ["B"]),
+                # GitHub shows a hundred of them. One that nobody read can have failed.
+                ([run("A")] * 99 + [run("B")], ("B",), ["B"]), ([run("A")] * 99 + [run("B"), run("B", "FAILURE")], ("B",), []),
+                ([run("A")] * 100 + [run("B", "FAILURE")], ("B",), [])):
             self.assertEqual(numbers.passed(request(1, "m", merged, checks), set(required)), names, (checks, required))
 
     def test_a_worker_has_the_name_of_its_agent(self):
@@ -570,12 +585,12 @@ class Parts(unittest.TestCase):
         at = numbers.seconds("2026-01-01T09:00:00Z")
         landed = [at, at + 899, at + 900, at + 1800, at + 1800, at + 7200]
         checked = [at + 899, at + 1800, at + 7200]
-        found = numbers.pace(landed, checked)
+        found = numbers.pace(landed, checked, at + 7200)
         self.assertEqual(found, {"bucket_seconds": 900, "rows": [
             [at, 2, 1], [at + 900, 1, 0], [at + 1800, 2, 1], [at + 7200, 1, 1]]})
         self.assertEqual(sum(row[1] for row in found["rows"]), len(landed))
         self.assertEqual(sum(row[2] for row in found["rows"]), len(checked))
-        self.assertEqual(numbers.pace([], []), {"bucket_seconds": 900, "rows": []})
+        self.assertEqual(numbers.pace([], [], at), {"bucket_seconds": 900, "rows": []})
         report = {"read_at": numbers.stamp(at + 7200), "pace": found}
         bins = numbers.recent_pace(report)
         self.assertEqual(len(bins), 48)
@@ -583,6 +598,20 @@ class Parts(unittest.TestCase):
         self.assertEqual(bins[-4], [2, 1])
         self.assertEqual(bins[-5], [3, 1])
         self.assertEqual(bins[-3:-1], [[0, 0], [0, 0]])
+
+    def test_a_day_of_more_than_a_month_ago_is_one_row_so_that_the_website_can_read_it_for_years(self):
+        now, day = numbers.seconds("2026-03-01T12:00:00Z"), numbers.DAY
+        month = numbers.seconds("2026-01-30T00:00:00Z")
+        landed = [month - day + 900, month - 900, month - 1, month, month + 900, now]
+        found = numbers.pace(landed, [month - 1, month + 900], now)["rows"]
+        # The row stands at the first quarter-hour of that day in which something landed.
+        self.assertEqual(found, [[month - day + 900, 3, 1], [month, 1, 0], [month + 900, 1, 1], [now, 1, 0]])
+        years = range(now - 3650 * day, now, 900)
+        found = numbers.pace(years, years, now)["rows"]
+        self.assertLess(len(found), 7000)
+        self.assertEqual(sum(row[1] for row in found), len(years))
+        # The website shows quarter-hours, half-hours and hours for 30 days at most.
+        self.assertEqual([at for at, _, _ in found if at >= now - 30 * day], list(range(now - 30 * day, now, 900)))
 
     def test_the_picture_says_the_number_in_both_themes(self):
         def shown(**more):

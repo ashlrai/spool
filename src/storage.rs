@@ -10,25 +10,27 @@ use crate::{
     spec::{Map, Pool, hash},
     store::now,
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{fmt::Write, fs, path::Path};
 
 mod folder;
 mod keeper;
+mod kept;
 mod models;
-pub(crate) use folder::Folder;
+pub(crate) use folder::{Folder, reopen, wipe};
 pub(crate) use keeper::{Keeper, trial};
 pub(crate) use models::Shelves;
 
 const SCRIPT: &str = include_str!("../adapters/storage.py");
 const GIB: u64 = 1 << 30;
-/// What the script knows, in the words people read.
-const KINDS: [(&str, &str); 4] = [
+/// What the script knows and what the factory keeps, in the words people read.
+const KINDS: [(&str, &str); 5] = [
     ("checks", "builds kept by spool check"),
     ("caches", "folders tagged as a cache"),
     ("work", "work folders of programs"),
+    (kept::KEPT, "jobs and runs of this factory"),
     ("leftovers", "what others left in the temp folder"),
 ];
 
@@ -67,6 +69,64 @@ impl Cleaning {
     }
 }
 
+/// Why a job waits that needs room on a disk.
+pub(crate) const NO_ROOM: &str = "disk_full";
+
+/// With less than this free, a disk of this size is full.
+fn least(total: u64) -> u64 {
+    (total / 100).min(2 * GIB)
+}
+
+/// The bytes that a test says are left. No test can fill a disk.
+fn pretended() -> Option<u64> {
+    let test = std::env::var_os("SPOOL_TEST_DISK_LEFT");
+    let test = test.filter(|_| cfg!(debug_assertions))?;
+    fs::read_to_string(test).ok()?.trim().parse().ok()
+}
+
+/// What a write meets on a disk that a test says is full.
+#[cfg(debug_assertions)]
+pub(crate) fn pretend() -> std::io::Result<()> {
+    match pretended() {
+        Some(0) => Err(std::io::ErrorKind::StorageFull.into()),
+        _ => Ok(()),
+    }
+}
+
+/// How large the disk of this folder is, and how much of it is free.
+#[cfg(unix)]
+fn space(folder: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::ffi::OsStrExt;
+    let folder = std::ffi::CString::new(folder.as_os_str().as_bytes()).ok()?;
+    // SAFETY: the system reads a string that ends and fills a struct that lives here.
+    let mut disk: libc::statvfs = unsafe { std::mem::zeroed() };
+    let known = unsafe { libc::statvfs(folder.as_ptr(), &mut disk) } == 0;
+    // A Mac counts in smaller numbers.
+    #[allow(clippy::unnecessary_cast)]
+    let of = |blocks| blocks as u64 * disk.f_frsize as u64;
+    known.then(|| (of(disk.f_blocks), of(disk.f_bavail)))
+}
+
+#[cfg(not(unix))]
+fn space(_: &Path) -> Option<(u64, u64)> {
+    None
+}
+
+/// Whether the disk of this factory, or the one on which checks work, is as full as one that
+/// gets no new job. What fails then says nothing about whoever made it.
+pub(crate) fn full(state: &Path) -> bool {
+    if let Some(left) = pretended() {
+        return left < GIB;
+    }
+    // A trial leaves the jobs of others alone, also where a disk is only nearly full.
+    let most = if trial(state) { 16 << 20 } else { 2 * GIB };
+    let temp = std::env::temp_dir();
+    let spaces = [state, &temp].into_iter().filter_map(space);
+    spaces
+        .into_iter()
+        .any(|(total, free)| free < least(total).min(most))
+}
+
 /// One reading of a disk. A program can really have `available`: a Mac gives
 /// back what deleted files still take in its snapshots, but not in an instant.
 #[derive(Clone, Copy)]
@@ -83,7 +143,7 @@ impl Disk {
     }
 
     fn full(&self) -> bool {
-        self.pressure == Pressure::Critical || self.free < (self.total / 100).min(2 * GIB)
+        self.pressure == Pressure::Critical || self.free < least(self.total)
     }
 
     /// Room for new jobs again after it was full.
@@ -98,7 +158,7 @@ impl Disk {
         if self.available < enough {
             (self.available, enough)
         } else {
-            (self.free, (self.total / 100).min(2 * GIB))
+            (self.free, least(self.total))
         }
     }
 
@@ -128,7 +188,7 @@ struct Kind {
 struct Look {
     version: u8,
     observed_at: u64,
-    /// It saw all it knows.
+    /// It had the time to look at all it knows. What it could not read is in `refused`.
     complete: bool,
     /// Another cleaning was at work, so this one took nothing.
     busy: bool,
@@ -184,6 +244,10 @@ impl Look {
     /// A shift looks every few minutes, and what grew in so short a time tells
     /// nothing. So an earlier look stays the one to compare with, for a day.
     fn compare(&mut self, old: Self) {
+        // What lies in a folder that was not searched before did not grow.
+        if old.roots != self.roots || !old.refused.keys().eq(self.refused.keys()) {
+            return;
+        }
         let observed = self.observed_at;
         let Some(since) = observed.checked_sub(old.observed_at) else {
             return;
@@ -253,13 +317,15 @@ fn pass(pool: &Pool, state: &Path, host: &str, free: Option<&str>, seconds: u64)
     look.roots = allowed.caches;
     // Only a look that was saved here tells what grew, never the computer itself.
     look.before = None;
+    // Nothing of it goes. A sweep while there is room tells nobody what takes the space.
+    look.kinds.remove(kept::KEPT);
+    if host == LOCAL && free != Some("0") {
+        look.kinds.insert(kept::KEPT.into(), kept::measure(state));
+    }
     let models = std::mem::take(&mut look.models);
     let models = models::remember(pool, state, host, look.observed_at, models)?;
     if look.complete && !look.busy {
-        // What lies in a folder that was not searched before did not grow.
-        if let Ok(Some(old)) = Look::cached(state, pool, host)
-            && old.roots == look.roots
-        {
+        if let Ok(Some(old)) = Look::cached(state, pool, host) {
             look.compare(old);
         }
         let _ = look.store(state, pool, host);
@@ -305,8 +371,8 @@ pub(crate) fn belongs(cache: &Path, repository: &Path) -> Result<()> {
     if let Some(text) = repository.to_str()
         && fs::read(&file).ok().as_deref() != Some(text.as_bytes())
     {
-        fs::create_dir_all(cache)?;
-        fs::write(file, text)?;
+        let write = || fs::create_dir_all(cache).and_then(|()| fs::write(file, text));
+        write().with_context(|| format!("cannot write to {}", cache.display()))?;
     }
     Ok(())
 }
@@ -515,10 +581,17 @@ fn page(host: &str, row: &Value, look: Option<&Look>, free: bool) -> Result<Stri
     if !free && !look.busy && can("checks") + can("caches") + can("work") + others > 0 {
         write!(text, "\n  Free it now: spool storage --free{place}")?;
     }
+    if let Some(kept) = look.kinds.get(kept::KEPT).filter(|k| k.bytes >= 1_000_000) {
+        write!(
+            text,
+            "\n  Spool keeps the {} jobs and runs of this factory in .spool on purpose, and nothing removes them",
+            kept.items
+        )?;
+    }
     // Something is there, and none of it goes.
     let caches = look.kinds.get("caches").filter(|k| k.bytes >= 1_000_000);
     if caches.is_some_and(|k| k.removable + k.freed == 0) {
-        text += "\n  A tagged cache can go once nobody used it for 3 hours";
+        text += "\n  A tagged cache can go 3 hours after the last use that was noted";
     }
     let left = look.kinds.get("leftovers").map_or(0, |kind| kind.bytes);
     if left > 0 && row["leftovers"] == false {
@@ -689,6 +762,12 @@ mod tests {
             assert!(next.before.as_ref().unwrap().0 + 86_400 + 1800 > minute * 60);
             last = next;
         }
+        // What could not be read before did not grow.
+        let mut wider = look(3010, 500);
+        wider.compare(serde_json::from_value(json!({"version":1,"observed_at":3000 * 60,
+            "complete":true,"busy":false,"refused":{"/tmp/old":"was not measured in full"},"kinds":{}}))
+        .unwrap());
+        assert!(wider.before.is_none());
         // A clock that stepped back does not compare with a later look.
         let mut earlier = look(100, 100);
         earlier.compare(last);
