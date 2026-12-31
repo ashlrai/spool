@@ -132,9 +132,7 @@ def executable(name):
     entries = getattr(PATH_LISTINGS, "current", None)
     # No relative paths, command interpreters or Windows script shims.
     if WINDOWS and isinstance(name, str) and name.isascii() and not name.islower():
-        folded = name.casefold()
-        if re.fullmatch(NAME, folded):
-            name = folded
+        name = name.casefold()
     require(isinstance(name, str) and re.fullmatch(NAME, name))
     suffix = ".exe" if WINDOWS else ""
     targets = tuple((alias, alias + suffix, (alias + ".cmd", alias + ".bat") if WINDOWS else ())
