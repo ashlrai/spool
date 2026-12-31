@@ -529,6 +529,17 @@ fn two_issues_that_a_person_hands_to_one_both_stay_with_it() {
     place.run(&["teammates", "--go-on"]).unwrap();
     // Before, the first one of them went to the other agent a minute later.
     assert_eq!(talk(&place, "instinct"), [("hand".into(), json!(14))]);
+    // An older Spool did not say that it still has the first, so nobody knows.
+    let talks = place.root().join(".spool/talks.json");
+    let mut all: Value = serde_json::from_slice(&fs::read(&talks).unwrap()).unwrap();
+    for line in all["dot"].as_array_mut().unwrap() {
+        line.as_object_mut().unwrap().remove("beside").unwrap();
+    }
+    fs::write(&talks, all.to_string()).unwrap();
+    assert_eq!(
+        place.run(&["status"]).unwrap()["teammates"]["dot"]["assignment"],
+        13
+    );
 
     // The newest one is closed, and it still has the first.
     put("closed", "13");

@@ -161,9 +161,10 @@ struct Line {
     project: Option<String>,
     #[serde(default)]
     step: Step,
-    /// A person handed it over beside another one, which it still has.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    beside: bool,
+    /// Whether a person handed it over beside another one, which it still has. An older Spool
+    /// did not say, so then nobody knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    beside: Option<bool>,
     /// Whether it went out. Nothing means that nobody knows.
     #[serde(default)]
     sent: Option<bool>,
@@ -183,8 +184,8 @@ impl Line {
             text,
             issue: Some(issue),
             project: Some(project.into()),
+            beside: (step == Step::Hand).then_some(false),
             step,
-            beside: false,
             sent: None,
             why: None,
             guid: None,
@@ -217,7 +218,7 @@ fn held(lines: &[Line]) -> Vec<u64> {
     let mut held = Vec::new();
     for line in lines.iter().filter(told) {
         let Some(issue) = line.issue else { continue };
-        if line.step == Step::Hand && !line.beside {
+        if line.step == Step::Hand && line.beside == Some(false) {
             held.clear();
         }
         let open = matches!(line.step, Step::Hand | Step::Again);
@@ -851,7 +852,7 @@ fn hear_messages(pool: &Pool, state: &Path, heard: &mut Heard) -> Result<bool> {
             issue: None,
             project: None,
             step: Step::default(),
-            beside: false,
+            beside: None,
             sent: None,
             why: None,
             guid: Some(guid.into()),
@@ -1011,7 +1012,7 @@ fn hear_page(
             issue: None,
             project: None,
             step: Step::default(),
-            beside: false,
+            beside: None,
             sent: None,
             why: None,
             guid: None,
@@ -1068,7 +1069,7 @@ pub fn hand(pool: &Pool, state: &Path, name: &String, issue: u64, out: bool) -> 
     );
     let has = held(lines);
     let line = Line {
-        beside: has.iter().any(|n| is_open(project, *n)),
+        beside: Some(has.iter().any(|n| is_open(project, *n))),
         ..Line::new(text, project, issue, Step::Hand)
     };
     let told = json!({"to":name,"text":line.text,"sent":true});

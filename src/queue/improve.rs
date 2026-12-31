@@ -1487,7 +1487,7 @@ impl Round<'_> {
         if !area.aim.trim().is_empty() {
             goal.push_str(&format!("About this part: {}\n\n", area.aim.trim()));
         }
-        goal.push_str("Make one improvement to this part of the project. ");
+        goal.push_str(ONE);
         match &next.idea {
             Some(i) if i.repairs.is_some() => goal.push_str(&look::repair(self, i)),
             Some(i) if i.judge => goal.push_str(&format!(
@@ -1506,7 +1506,8 @@ impl Round<'_> {
             goal.push_str("\n\nThe tests of this part fail as the project is now, without any change. They have to pass with yours.");
         }
         let tests = area.tests.join(" or ");
-        goal.push_str("\n\nWrite in the style of the file and with the helpers it already has. No new dependencies, options, renames or reformatting. ");
+        goal.push_str(STYLE);
+        goal.push_str(" and with the helpers it already has. No new dependencies, options, renames or reformatting. ");
         goal.push_str(&if next.angle == SIMPLIFY {
             format!(
                 "Prefer one real simplification over many small ones.\n\
@@ -2478,6 +2479,35 @@ fn keep_reasons(progress: &mut Progress, q: &Queue) {
     }
 }
 
+const STYLE: &str = "\n\nWrite in the style of the file";
+const ONE: &str = "Make one improvement to this part of the project. ";
+
+/// An older Spool did not keep the words of a person beside the job that it made of them. Its
+/// mission has them, and without them a job that ends without an answer would lose them.
+fn remember_ideas(progress: &mut Progress, q: &Queue) {
+    let made = progress.log.iter_mut().filter(|change| {
+        let own = change.idea_at.is_some() && change.issue.is_none() && change.repairs.is_none();
+        change.state == State::Writing && change.idea.is_none() && own
+    });
+    for change in made {
+        let mission = read::<Mission>(&q.path(&change.job).join("mission.json"));
+        let Ok(mission) = mission else { continue };
+        let mut said = mission.goal.split_once(ONE).map_or("", |(_, said)| said);
+        for end in ["\n\nThe tests of this part fail as", STYLE] {
+            said = said.split(end).next().unwrap_or(said);
+        }
+        // What a reviewer said comes back by itself.
+        if said.is_empty() || said.starts_with("A reviewer of") {
+            continue;
+        }
+        change.idea = Some(Idea {
+            text: said.to_owned(),
+            at: change.idea_at,
+            ..Idea::default()
+        });
+    }
+}
+
 // A blocked job is retryable: a larger permitted route might become available.
 // An observation cannot be permission to cancel or replace its frozen request.
 const CONTEXT_WAIT: &str = "The request is frozen and still reserves its area. A running improvement loop reads its program once. A narrower program only affects new requests; review the old job and preserve its checks and intent before replacing it.";
@@ -3161,6 +3191,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let queue = Queue::new(state);
     let mut progress = load(&dir)?;
     keep_reasons(&mut progress, &queue);
+    remember_ideas(&mut progress, &queue);
     let mut tree = Tree::open(dir.join("tree"), &repo, &program.branch, "HEAD", true)?;
     tree.elsewhere = ship::checked(&program, &progress);
     tree.hosts = crate::fleet::checkers(pool);
