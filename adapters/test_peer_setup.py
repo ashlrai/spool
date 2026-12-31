@@ -621,6 +621,27 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(self.backup.read_bytes(), b"concurrent")
         self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup})
 
+    def test_a_rolled_back_upgrade_is_synced(self):
+        self.prior()
+        original, fsync = peer.move, os.fsync
+        folder = self.folder.stat()
+        synced = []
+
+        def sync(fd):
+            if os.path.samestat(os.fstat(fd), folder):
+                synced.append(self.worker.read_bytes())
+            fsync(fd)
+
+        def race(fd, src, dest, exchange):
+            original(fd, src, dest, exchange)
+            if dest == "worker.py":
+                self.backup.write_bytes(b"concurrent")
+
+        with patch.object(os, "fsync", sync), patch.object(peer, "move", race):
+            self.call("changed", BEFORE, PAYLOAD)
+        # Once for the backup, and once for putting the old worker back.
+        self.assertEqual(synced, [OLD, OLD])
+
     def test_racing_creation_and_last_instant_swap_preserve_other_writer(self):
         self.folder.mkdir()
         original = peer.move
@@ -871,17 +892,29 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(lookups, [])
 
     def test_failed_stage_lookup_does_not_fail_a_completed_install(self):
-        original = peer.lookup
+        self.prior()
+        original, fsync = peer.lookup, os.fsync
+        folder = self.folder.stat()
+        synced = False
+        failures = []
+
+        def sync(fd):
+            nonlocal synced
+            fsync(fd)
+            if os.path.samestat(os.fstat(fd), folder):
+                synced = self.worker.read_bytes() == NEW
 
         def lookup(fd, name):
-            if peer.TOKEN.fullmatch(name) and self.worker.exists():
+            if synced and peer.TOKEN.fullmatch(name):
+                failures.append(self.folder / name)
                 raise OSError("private diagnostic")
             return original(fd, name)
 
-        with patch.object(peer, "lookup", lookup):
-            self.call("installed", "absent", PAYLOAD, current=AFTER)
+        with patch.object(os, "fsync", sync), patch.object(peer, "lookup", lookup):
+            self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        self.assertEqual(len(failures), 1)
         self.assertEqual(self.worker.read_bytes(), NEW)
-        self.assertEqual(list(self.folder.iterdir()), [self.worker])
+        self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup, *failures})
 
     def test_unremovable_stage_file_does_not_fail_a_completed_upgrade(self):
         self.prior()

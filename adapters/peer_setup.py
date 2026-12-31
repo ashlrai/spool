@@ -187,6 +187,9 @@ def publish(folder, name, payload, previous, guard):
             current = lookup(folder, name)
             if current and stamp(current) == staged[0]:
                 move(folder, name, stage, swap)
+                # A power cut must not bring the rejected file back.
+                with suppress(OSError):
+                    os.fsync(folder)
             raise
         cleanup = previous[0] if swap else None
         return staged
