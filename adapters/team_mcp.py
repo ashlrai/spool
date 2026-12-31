@@ -99,7 +99,7 @@ class Told(ValueError):
 
 
 def encode(value):
-    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf8")
+    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
 
 
 def decode(raw):
@@ -108,7 +108,7 @@ def decode(raw):
         require(len(result) == len(pairs))
         return result
 
-    return json.loads(raw.decode("utf8"), object_pairs_hook=unique, parse_constant=lambda _: require(False))
+    return json.loads(raw.decode(), object_pairs_hook=unique, parse_constant=lambda _: require(False))
 
 
 def matches(value, pattern):
@@ -350,8 +350,7 @@ class Native:
                 and self.pool.is_file() and not cancelled.is_set())
         env = {"SYSTEMROOT": os.environ["SYSTEMROOT"]} if os.name == "nt" else {}
         said = tempfile.TemporaryFile()
-        child = subprocess.Popen(argv, cwd=spool.parent, env=env, shell=False, stdin=subprocess.PIPE,
-                                 stdout=subprocess.PIPE, stderr=said)
+        child = subprocess.Popen(argv, cwd=spool.parent, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=said)
         # Drain with a byte cap so a stalled CLI cannot block cancellation.
         output = []
 
@@ -390,7 +389,7 @@ class Native:
                     raise Told(told)
             require(output[0])
             if public:
-                require(visible(text := output[0].decode("utf8")))
+                require(visible(text := output[0].decode()))
                 return text
             row = decode(output[0])
             if self.proposal is not None:
@@ -414,7 +413,7 @@ def error(request_id, code, message, data=None):
 
 def valid_id(value):
     return number(value, -(2**53 - 1), 2**53 - 1) or (
-        isinstance(value, str) and value.isprintable() and 0 < len(value.encode("utf8")) <= 256)
+        isinstance(value, str) and value.isprintable() and 0 < len(value.encode()) <= 256)
 
 
 def tool_error(text):
