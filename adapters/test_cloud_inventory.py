@@ -1004,6 +1004,27 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(commands, {"exec"})
         self.assertEqual(sum(copies), 0)
 
+    def test_help_indent_counts_leading_spaces_without_copying_blocks(self):
+        copied = []
+
+        class Block(str):
+            def lstrip(self, chars=None):
+                copied.append(len(self))
+                return super().lstrip(chars)
+
+        real_split = cloud.re.split
+
+        def split(pattern, text, *args, **kw):
+            return [Block(part) for part in real_split(pattern, text, *args, **kw)]
+
+        text = ("Usage: claude [OPTIONS]\nOptions:\n" + "  --flag\n" * 1000
+                + "\nExamples:\n    --example\n")
+        with patch.object(cloud.re, "split", split):
+            flags, commands = cloud.help_fields(text, "claude")
+        self.assertEqual(flags, {"flag"})
+        self.assertEqual(commands, set())
+        self.assertEqual(copied, [])
+
     def test_plain_help_output_skips_ansi_stripping(self):
         calls = []
         real_sub = cloud.re.sub

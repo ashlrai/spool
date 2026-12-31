@@ -282,7 +282,7 @@ def help_fields(text, usage):
     if "--" in plain:
         skip_indent = None
         for block in re.split(r"(?m)\n(?=[ \t]*[A-Za-z][^:\n]*:[ \t]*$)", plain):
-            indent = len(block) - len(block.lstrip(" \t"))
+            indent = re.match(r"[ \t]*", block).end()
             if skip_indent is not None and indent > skip_indent:
                 continue  # Indented captions belong to the skipped section.
             skip = re.match(r"[^:\n]*\b(unsupported|removed|examples?)\b", block, re.I)
