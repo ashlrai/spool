@@ -1537,6 +1537,13 @@ sys.stdin.read()"""
         self.assertEqual([row["name"] for row in report["models"]], ["Chat-4bit", "own"])
         self.assertEqual(report["refused"], {})
 
+    def test_non_string_lm_studio_downloads_folder_hides_no_models(self):
+        self.file(self.home / ".lmstudio/settings.json", b'{"downloadsFolder": 123}')
+        self.file(self.home / ".lmstudio/models/maker/Chat-4bit/model.safetensors")
+        report = self.sweep("--free", 0)
+        self.assertEqual([row["name"] for row in report["models"]], ["Chat-4bit"])
+        self.assertEqual(report["refused"], {})
+
     def test_null_omlx_settings_sections_hide_no_models(self):
         self.file(self.home / ".omlx/settings.json", b'{"model": null, "cache": null}')
         self.file(self.home / ".omlx/models/own/model.safetensors")
