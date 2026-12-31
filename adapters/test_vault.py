@@ -1258,6 +1258,22 @@ class VaultTests(unittest.TestCase):
             self.assertEqual(json.loads(reply.read())["authorization"], "[K39]")
         self.assertEqual(reads, len(keys) + 20)
 
+    def test_a_stand_in_used_twenty_times_has_its_hosts_read_once(self):
+        reads = 0
+
+        class Key(dict):
+            def __getitem__(self, field):
+                nonlocal reads
+                if field == "hosts":
+                    reads += 1
+                return super().__getitem__(field)
+
+        key = Key(name="KEY", secret=SECRET, ticket=TICKET, hosts=[self.host], mark=str(self.mark))
+        text = " ".join([TICKET] * 20)
+        out, _ = vault.unlock([key], self.host, [("X-Key", text)])
+        self.assertEqual(out[0][1], " ".join([SECRET] * 20))
+        self.assertEqual(reads, 1)
+
     def test_an_unknown_host_names_the_hosts_that_are_allowed(self):
         reply = self.ask("/evil.example/", Authorization=TICKET)
         error = json.loads(reply.read())["error"]
