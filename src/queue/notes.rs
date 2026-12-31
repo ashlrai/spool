@@ -83,7 +83,7 @@ fn recipients(rec: &Record, id: u8) -> Vec<Value> {
         for worker in detail["workers"].as_array().into_iter().flatten() {
             // One step can dispatch to several writers. Only this call's
             // outcome counts, so stop at the next dispatch.
-            let outcome = rec.events[at + 1..]
+            let end = rec.events[at + 1..]
                 .iter()
                 .take_while(|e| e["event"] != "dispatch")
                 .find(|e| {
@@ -101,9 +101,11 @@ fn recipients(rec: &Record, id: u8) -> Vec<Value> {
                                     | "worker_stopped"
                             )
                         )
-                })
-                .and_then(|e| e["event"].as_str());
-            if matches!(outcome, Some("quota_paused" | "dispatch_declined")) {
+                });
+            let outcome = end.and_then(|e| e["event"].as_str());
+            if matches!(outcome, Some("quota_paused" | "dispatch_declined"))
+                || end.is_some_and(crate::sign_ins::refused)
+            {
                 continue;
             }
             out.push(json!({
@@ -126,6 +128,24 @@ pub(crate) fn heard(state: &Path, id: &str) -> bool {
     let queue = Queue::new(state);
     let reads = |entry: Entry| reachable(&entry, queue.record(&entry).as_ref());
     queue.get(id).is_ok_and(reads)
+}
+
+/// The answers that this job got after this moment, without those that were taken back.
+pub(crate) fn said(state: &Path, id: &str, after: u64) -> Vec<Note> {
+    let queue = Queue::new(state);
+    let mut notes = queue.notes(id).unwrap_or_default();
+    let back = |note: &Note| note.text.starts_with(TAKEN_BACK);
+    notes.drain(..notes.iter().rposition(back).map_or(0, |at| at + 1));
+    // Within the same second, one that an agent has read came before.
+    let read = |note: &Note| {
+        let rec = queue.get(id).ok().and_then(|entry| queue.record(&entry));
+        rec.is_some_and(|rec| !recipients(&rec, note.id).is_empty())
+    };
+    notes.retain(|note| {
+        note.text.starts_with(crate::inbox::ASKED)
+            && (note.at > after || note.at == after && !read(note))
+    });
+    notes
 }
 
 fn omitted(rec: &Record, id: u8) -> bool {
@@ -189,8 +209,9 @@ impl Queue<'_> {
             false => notes.iter().rposition(|note| back(&note.text)).unwrap_or(0),
         };
         let duplicate = notes[since..].iter().any(|note| note.text == text);
+        // The inbox has to see an Undo, also after the last call.
         ensure!(
-            duplicate || reachable(&entry, self.record(&entry).as_ref()),
+            duplicate || back(&text) || reachable(&entry, self.record(&entry).as_ref()),
             "this job will not call another agent, so no agent would read a note"
         );
         // The hosted runner accepts one exact public request. Any extra text

@@ -667,11 +667,13 @@ fn a_command_that_finished_while_spool_was_paused_keeps_its_result() {
     let mut p = Project::new();
     p.mission["timeout_ms"] = json!(1500);
     fs::write(p.root().join("code"), "new").unwrap();
-    // The check pauses Spool and finishes. Its helper wakes Spool too late.
+    // The check pauses Spool and finishes. Its helper wakes Spool too late. A pause begins a
+    // moment after it was asked for, and until then Spool would end the helper with the check.
     fs::write(
         p.root().join("check"),
         r#"(sleep 2; kill -CONT "$PPID") &
 kill -STOP "$PPID"
+until ps -o state= -p "$PPID" | grep -q T; do sleep 0.01; done
 grep -qx new code"#,
     )
     .unwrap();

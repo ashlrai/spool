@@ -346,7 +346,8 @@ spool queue land empty-mean none-mean empty-total
 `--plan` names the files that several of these jobs change, and changes nothing. Without it,
 each job becomes one commit on the branch `spool/ready`, in the order you give. **Next** in
 the answer is the command that shows them. Your checkout and your own branch stay as they
-are.
+are. You can stop it at any time, and the branch has what landed until then. While you have
+the branch checked out yourself, nothing lands on it.
 
 The branch starts at your newest commit, so first commit what the jobs started from. Before
 the branch takes a change, Spool runs the [checks](checks.md) it can affect, on that
@@ -389,7 +390,7 @@ What only you can change is also in [your inbox](inbox.md), with a button for ea
 | `blocked` with `signed_out` | An agent that could take it is signed out | Sign in to it there, then run `spool access --refresh`. A running queue also finds out by itself, after about ten minutes |
 | `blocked` with `other_computer` | What its check needs is only on [the computer that it came from](three-macs.md#go-on-while-the-laptop-is-away) | Nothing. It goes on there. Or put what is missing here in its place, and the next shift tries it again |
 | `paused` with `signed_out` | It found out that its agent is signed out. The refused call takes nothing from its budget | The same |
-| `paused` | It waits for capacity | With `--for-seconds` it goes on by itself. Otherwise start `queue work` again later |
+| `paused` | It waits for capacity. `waiting_for` names whose, and `until` when that should be back, if a clock can tell | With `--for-seconds` it goes on by itself. Otherwise start `queue work` again later |
 | `paused` with `requires_original_mode` | It began in a shift that had other permissions | Start `queue work` with those. `spool queue status ID` names them. `--learn` makes no difference |
 | `failed` | No attempt passed the check, or the budget is used up | Read `spool trace q-ID`. [Say what should change](#send-a-patch-back), or add it again with a larger budget |
 | `unanswered` | No agent gave an answer that could be used to a job of the family `review`, `changelog` or `news`, which Spool adds for itself | Nothing. It asks you nothing and changed no file. `spool trace q-ID` says what came |

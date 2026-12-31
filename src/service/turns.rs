@@ -331,7 +331,10 @@ impl Side {
         self.back = there.then(|| self.back.unwrap_or_else(Instant::now));
         let long = Duration::from_secs(BACK) / pace();
         let stopped = !self.laptop() && book["other_works"] == false;
-        if stopped || self.back.is_some_and(|since| since.elapsed() >= long) {
+        // A laptop that starts again is there before it takes over. Whoever begins again here
+        // in between does its jobs a second time.
+        let gave = there && book["checkpoint"] == true;
+        if stopped || gave || self.back.is_some_and(|since| since.elapsed() >= long) {
             return self.give_back(&book, &epoch, stopped);
         }
         if epoch != self.kept.epoch {
