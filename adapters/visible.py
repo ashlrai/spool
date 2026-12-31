@@ -61,8 +61,8 @@ _PREAMBLE = r"""
             const mask = style.webkitTextSecurity;
             const fill = style.webkitTextFillColor || style.color;
             if (style.visibility !== 'visible' || (mask && mask !== 'none') ||
-                (fill && ((fill.startsWith('rgba(') && fill.endsWith(', 0)')) ||
-                fill.endsWith(' / 0)')))) invisible.add(p);
+                (fill && (/^rgba\(.*,\s*0(?:\.0+)?%?\s*\)$/.test(fill) ||
+                /\/\s*0(?:\.0+)?%?\s*\)$/.test(fill)))) invisible.add(p);
             if (p === el && invisible.has(p)) return true;
             if (Number(style.opacity) === 0 || EXTRA_HIDDEN ||
                 /(?:^|\s)opacity\(0%?\)(?:\s|$)/.test(style.filter)) { result = true; break; }

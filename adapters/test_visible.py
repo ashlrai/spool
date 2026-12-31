@@ -184,6 +184,8 @@ if (capture({webkitTextFillColor:"rgba(0, 0, 0, 0)"}) !== "[]") process.exit(3);
 if (capture({color:"rgb(0, 0, 0)"}) !== read || capture({webkitTextFillColor:"rgb(255, 0, 0)"}) !== read) process.exit(4);
 if (capture({color:"rgba(0, 0, 0, 0)", webkitTextFillColor:"rgb(255, 0, 0)"}) !== read) process.exit(5);
 if (capture({color:"color(display-p3 1 0 0 / 0)"}) !== "[]") process.exit(6);
+if (capture({color:"rgba(0, 0, 0, 0%)"}) !== "[]") process.exit(10);
+if (capture({color:"color(display-p3 1 0 0 / 0%)"}) !== "[]") process.exit(11);
 if (capture({color:"color(display-p3 1 0 0 / 0.5)"}) !== read) process.exit(7);
 for (const webkitTextSecurity of ["circle", "disc", "square"])
     if (capture({webkitTextSecurity}) !== "[]") process.exit(8);
