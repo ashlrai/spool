@@ -543,7 +543,7 @@ pub(super) const WORDS: &[Words] = &[
     Words { of: "maintainer", several: "",
         ask: "", why: "",
         answers: &[
-            way("open", "", "The request on GitHub, where you can answer. What you write there counts.", ""),
+            way("open", "", "The request on GitHub, where you can answer. While your agents work, Spool looks there once an hour.", ""),
             way("go", "", "It stays as it is, and you hear of it again once something is added to it.", "You left it as it is."),
         ],
         best: "",

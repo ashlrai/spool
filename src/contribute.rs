@@ -64,7 +64,7 @@ pub(crate) mod receive;
 mod unwanted;
 mod weekly;
 use ask::{Answer, Helpers, ask, call};
-pub(crate) use weekly::{told, waiting};
+pub(crate) use weekly::{follow, told, waiting};
 
 /// The label of issues that anybody's agents may take.
 const LABEL: &str = "agent ready";
