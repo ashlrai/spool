@@ -72,6 +72,23 @@ class SlackTests(unittest.TestCase):
                     bus.connected(TOKEN, ROUTE["workspace"], ROUTE["target"], posting=True)
             self.assertEqual(held.exception.details, details)
 
+    def test_channel_not_approved_names_the_cause_and_the_next_step(self):
+        base = dict(id=ROUTE["target"], is_member=True, is_archived=False, is_ext_shared=False)
+        cases = [
+            ({"id": "C2222222222"}, {"cause": "channel_mismatch", "next": "rebind_channel"}),
+            ({"is_member": False}, {"cause": "not_in_channel", "next": "invite_sender"}),
+            ({"is_archived": True}, {"cause": "channel_archived", "next": "rebind_channel"}),
+            ({"is_im": True}, {"cause": "direct_message", "next": "rebind_channel"}),
+            ({"is_ext_shared": True}, {"cause": "shared_channel", "next": "rebind_channel"}),
+        ]
+        for override, details in cases:
+            with self.subTest(override=override), \
+                    patch.object(bus, "identity", return_value=USER), \
+                    patch.object(bus, "api", return_value={"channel": dict(base, **override)}):
+                with self.assertRaisesRegex(bus.Hold, "channel_not_approved") as held:
+                    bus.connected(TOKEN, ROUTE["workspace"], ROUTE["target"])
+            self.assertEqual(held.exception.details, details)
+
 
     def test_receive_parses_the_root_and_saved_cursor_once_each(self):
         root, after = (f"1700000000.00000{n}" for n in "12")

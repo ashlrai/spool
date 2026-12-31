@@ -171,15 +171,22 @@ def connected(token, workspace, target, labels=None, *, posting=False, expected=
         check(user == expected, "different_sender")
     response = api(token, "conversations.info", {"channel": target})
     info = response.get("channel")
-    check(isinstance(info, dict) and info.get("id") == target and info.get("is_member") is True
-          and info.get("is_archived") is False and info.get("is_ext_shared") is False
-          and all(info.get(key) is None or info.get(key) is False
-                  for key in ("is_shared", "is_org_shared", "is_pending_ext_shared",
-                              "is_im", "is_mpim"))
-          and all(info.get(key) is None or info.get(key) == []
-                  for key in ("pending_shared", "pending_connected_team_ids",
-                              "connected_team_ids", "connected_limited_team_ids",
-                              "shared_team_ids")), "channel_not_approved")
+    if not isinstance(info, dict) or info.get("id") != target:
+        raise Hold("channel_not_approved", cause="channel_mismatch", next="rebind_channel")
+    if info.get("is_member") is not True:
+        raise Hold("channel_not_approved", cause="not_in_channel", next="invite_sender")
+    if info.get("is_archived") is not False:
+        raise Hold("channel_not_approved", cause="channel_archived", next="rebind_channel")
+    if any(info.get(key) is not None and info.get(key) is not False for key in ("is_im", "is_mpim")):
+        raise Hold("channel_not_approved", cause="direct_message", next="rebind_channel")
+    if (info.get("is_ext_shared") is not False
+            or any(info.get(key) is not None and info.get(key) is not False
+                   for key in ("is_shared", "is_org_shared", "is_pending_ext_shared"))
+            or any(info.get(key) is not None and info.get(key) != []
+                   for key in ("pending_shared", "pending_connected_team_ids",
+                               "connected_team_ids", "connected_limited_team_ids",
+                               "shared_team_ids"))):
+        raise Hold("channel_not_approved", cause="shared_channel", next="rebind_channel")
     _label(labels, "channel_name", info.get("name"))
     if posting:
         # Bind the sender and a recent lower bound from Slack's clock in
