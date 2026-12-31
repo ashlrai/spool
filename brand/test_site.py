@@ -772,11 +772,8 @@ class Site(unittest.TestCase):
 
     def test_readme_links_each_worker_under_its_recorded_status(self):
         source = (REPO / "README.md").read_text()
-        text = (OUT / "index.md").read_text()
-        marks = (SITE / "images/tool-marks.svg").read_text()
-        self.assertEqual(marks, logos.readme(), "run python3 brand/logos.py")
-        ids = re.findall(r'<view id="([^"]+)"', marks)
-        self.assertEqual(len(ids), len(set(ids)))
+        texts = [(OUT / file).read_text() for file in ("index.md", "llms-full.txt")]
+        self.assertEqual(source.count("tool-marks.svg"), 0, "GitHub can show the entire sheet for a fragment")
         groups = [[], [], []]
         aliases = {"grok": "Grok Build TUI", "cursor": "Grok Build ACP (Cursor)",
                    "amp": "Amp (amp-acp)", "crush": "Charm Crush", "hermes": "Hermes Agent"}
@@ -795,14 +792,33 @@ class Site(unittest.TestCase):
         groups.append([("orca", "Orca", "docs/apps-many-agents.md#orca")])
         titles = ["**Built-in workers**", "**Project workers with a completed job here**",
                   "**Setups awaiting a first completed job**", "### Work requests", "### Workspace handoff", "### Other connections"]
+        files = []
         for title, end, expected in zip(titles, titles[1:], groups):
             section = source.split(title)[1].split(end)[0]
-            links = re.findall(r'\[<img src="site/images/tool-marks\.svg#([\w-]+)" alt="([^"]+)" [^>]+>\]\(([^)]+)\)', section)
+            links = re.findall(r'\[<img src="site/images/tool-([\w-]+)\.svg" alt="([^"]+)" title="\2" '
+                               r'width="48" height="48">\]\(([^)]+)\)', section)
+            self.assertEqual(section.count("<img "), len(links), title)
             self.assertCountEqual(links, expected, title)
             for mark, name, link in links:
-                self.assertIn(mark, ids)
-                self.assertIn(f"[{name}](", text)
-        self.assertNotIn("tool-marks.svg", text)
+                files.append(SITE / f"images/tool-{mark}.svg")
+                target = f"{OURS}/{link}" if link.startswith("docs/") else link
+                for text in texts:
+                    self.assertIn(f"[{name}]({target})", text)
+        self.assertEqual(source.count('src="site/images/tool-'), len(files))
+        self.assertCountEqual(files, (SITE / "images").glob("tool-*.svg"))
+        for text in texts:
+            self.assertNotIn("site/images/tool-", text)
+
+    def test_readme_marks_are_standalone_icons(self):
+        for file in (SITE / "images").glob("tool-*.svg"):
+            with self.subTest(file=file.name):
+                source = file.read_text()
+                tile = ElementTree.fromstring(source)
+                self.assertEqual(tile.get("viewBox"), "0 0 48 48")
+                icon, = tile.findall(".//{*}svg")
+                self.assertEqual((icon.get("width"), icon.get("height")), ("36", "36"))
+                self.assertNotRegex(source, r"<(?:view|text|image|use)\b")
+                self.assertEqual(source, logos.readme(file.stem.removeprefix("tool-")), "run python3 brand/logos.py")
 
     def test_tools_outside_the_catalog_have_sources_and_no_worker_cards(self):
         guide = (REPO / "docs/providers.md").read_text().split("### Tools outside the catalog")[1].split("\n### ")[0]

@@ -211,7 +211,7 @@ function toMarkdown(file) {
   let text = source(file).replace(PICTURE, html =>
     `![${html.match(/alt="([^"]*)"/)[1]}](${html.match(/<img[^>]* src="([^"]*)"/)[1]})`)
   // Keep the names and their links in the text-only README.
-  if (file === 'README.md') text = text.replace(/<img src="site\/images\/tool-marks\.svg#[\w-]+" alt="([^"]+)"[^>]*>/g, '$1')
+  if (file === 'README.md') text = text.replace(/<img src="site\/images\/tool-[\w-]+\.svg" alt="([^"]+)"[^>]*>/g, '$1')
   return `> Every page of Spool: ${SITE}/llms.txt\n\n` + text.split(/(^ *```[^]*?^ *```$|`[^`]+`)/m).map((part, i) =>
     i % 2 ? part : part.replace(/\]\(([^)\s]+)\)/g, (_, to) => `](${away(to, file)})`)).join('')
 }
