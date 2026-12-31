@@ -1375,7 +1375,8 @@ class Installer:
                     raise
             if action == "install":
                 row = self.state["staged"]
-                require(row and row["tag"] == tag, "not_staged")
+                require(row, "not_staged")
+                require(row["tag"] == tag, "tag_mismatch")
                 require(source == row.get("source", False), "source_mode_mismatch")
             else:
                 require(action in ("stage", "build"), "invalid_arguments")

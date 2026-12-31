@@ -1504,6 +1504,21 @@ class UpdateTests(unittest.TestCase):
             app.run("install", None)
         self.assertFalse(app.destination.exists())
 
+    def test_install_reports_a_different_staged_tag(self):
+        app = self.app()
+        app.run("stage", self.tag)
+        updater.fetch.reset_mock()
+        args = ["install.py", "install", "--kind", "cli", "--current", app.current, "--tag", "v1.1.0"]
+        with patch.object(sys, "argv", args), patch.object(Path, "home", return_value=self.home), \
+             patch.object(updater, "host", return_value=self.target):
+            reply = updater.main()
+        self.assertEqual((reply["status"], reply["reason"], reply["staged"]),
+                         ("error", "tag_mismatch", "1.0.0"))
+        self.assertFalse(app.destination.exists())
+        app.run("install", "v" + reply["staged"])
+        self.assertEqual(app.destination.read_bytes(), self.files[self.asset])
+        updater.fetch.assert_not_called()
+
     def test_duplicate_activation_is_serialized(self):
         app = self.app()
         app.run("stage", None)
