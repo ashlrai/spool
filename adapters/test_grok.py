@@ -88,7 +88,7 @@ class GrokTests(unittest.TestCase):
 import json,os,sys
 assert not set(os.environ)&{'GROK_BUILD_API_KEY','XAI_API_KEY','CLOAK','NODE_OPTIONS'}
 commands={
- ("--version",):"grok 1.0.116 (d45bc0d81417)",
+ ("--version",):"grok 1.0.116 (d45bc0d81417) [stable]",
  ("--help",):"  usage    Print your plan's usage limit",
  ("usage","--help"):"  --json   Print plan JSON",
  ("usage","--json"):json.dumps({"private":"SYNTHETIC_PRIVATE_VALUE","used_percent":0}),
@@ -139,6 +139,16 @@ print(commands[tuple(sys.argv[2:])])
             result = self.invoke(["inventory"])
         self.assertEqual(result["cli"], "ok")
         self.assertEqual(run.call_args.args[3]["PATH"], str(self.root))
+
+    def test_a_slash_at_the_end_of_a_path_entry_hides_no_grok(self):
+        exe = self.root / ("grok.exe" if grok.WINDOWS else "grok")
+        exe.write_text("")
+        exe.chmod(0o700)
+        around = os.path.join(str(self.root), "deeper", "..")
+        for entry, state in ((str(self.root) + os.sep, "ok"), (around, "missing")):
+            os.environ["PATH"] = entry
+            with self.subTest(entry), patch("grok.local_command", return_value=b"grok 1.0.0"):
+                self.assertEqual(self.invoke(["inventory"])["cli"], state)
 
     def test_cli_temporary_files_stay_in_the_private_directory(self):
         name = "grok.exe" if grok.WINDOWS else "grok"

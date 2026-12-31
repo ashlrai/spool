@@ -27,6 +27,8 @@ PAGES = {"claude": "https://claude.ai/code", "codex": "https://chatgpt.com/codex
 CLAUDE, CLAUDE_KEY = "api.anthropic.com", "CLAUDE_ROUTINE_TOKEN"
 DEVIN, DEVIN_KEY = "api.devin.ai", "DEVIN_API_KEY"
 GROK, GROK_KEY = "api.cursor.com", "GROK_BUILD_API_KEY"
+# Some makers answer a start only once the session runs. `spool improve` gives up after 300 seconds.
+START = 280
 
 
 if not globals().get("READY"):
@@ -63,6 +65,32 @@ def codex_mark(path):
 
 def codex_thread(path):
     return path.with_name(path.name + ".thread")
+
+
+def codex_note(path):
+    return path.with_name(path.name + ".process")
+
+
+def began(pid):
+    """When this process began, in words that only this computer understands. None if it is gone."""
+    if sys.platform == "linux":
+        try:
+            state, *rest = Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()
+        except (FileNotFoundError, ProcessLookupError):
+            return None
+        return None if state in "ZX" else rest[18]
+    said = subprocess.run(["/bin/ps", "-o", "stat=,lstart=", "-p", str(pid)], env=dict(LC_ALL="C", TZ="UTC"),
+                          stdout=subprocess.PIPE, timeout=20).stdout.decode().split()
+    return None if not said or said[0].startswith("Z") else " ".join(said[1:])
+
+
+def codex_gone(path):
+    """Whether nobody writes the log any more. Its number alone can belong to another process by now."""
+    try:
+        pid, at = json.loads(codex_note(path).read_text())
+        return began(pid) != at
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        return False
 
 
 def codex_note_thread(path, event):
@@ -122,6 +150,10 @@ def codex_start(args, job):
         path.unlink(missing_ok=True)
         raise Refused(f"`codex` could not be started: {run.strerror or run}.") from None
     try:
+        codex_note(path).write_text(json.dumps([run.pid, began(run.pid)]))
+    except (OSError, subprocess.SubprocessError):
+        pass  # Then only the log says when it ends.
+    try:
         run.stdin.write(job["task"].encode())
         run.stdin.close()
     except BrokenPipeError:
@@ -163,6 +195,7 @@ def codex_start(args, job):
             delay = min(5.0, delay * 2)
     if over:
         path.unlink()
+        codex_note(path).unlink(missing_ok=True)
         raise Refused("Codex is not signed in. Run `codex login`." if signed_out else
                       f"Codex started no session. It said: {last.rstrip('.')[:200]}. Its environment has to be "
                       "published, with this project in it: https://chatgpt.com/codex/settings/environments")
@@ -192,8 +225,10 @@ def codex_look(args, job):
             raise ValueError
     except (OSError, ValueError, KeyError, TypeError):
         at, ended, seen = None, False, None
+    # Asked before the log is read, since its last line can come in between.
+    gone = codex_gone(path)
     size, more = path.stat().st_size, {}
-    if size == seen:
+    if size == seen and not gone:
         return dict(state="working")
     if seen is None or seen > size or size - at > (1 << 16):
         at = seen = max(0, size - (1 << 16))
@@ -217,6 +252,9 @@ def codex_look(args, job):
             error = last.get("error")
             more = failure(error.get("message") if isinstance(error, dict) else None)
         at += len(data)
+    # A restart or a broken line ends the program without a last word. What the session did
+    # still shows in Git, so this is no failure.
+    ended = ended or gone
     try:
         mark.write_text(json.dumps(dict(at=at, end=ended, seen=seen + len(fresh), more=more)))
     except OSError:
@@ -235,17 +273,19 @@ def token(name):
     return key if re.fullmatch(r"[\w.-]{8,512}", key, re.ASCII) else None
 
 
-def api(host, name, method, path, body=None, headers=None):
-    """One request to a maker's own service. No redirect is followed."""
+def api(host, name, method, path, body=None, headers=None, wait=30):
+    """One request to a maker's own service, with `wait` seconds for it. No redirect is followed."""
     key = token(name)
     if not key:
         raise Refused(f"{name} is not set.")
-    line = http.client.HTTPSConnection(host, timeout=30, context=trust())
+    end = time.monotonic() + wait
+    line = http.client.HTTPSConnection(host, timeout=min(wait, 30), context=trust())
     try:
         try:
             line.connect()
         except OSError:
             raise Refused(f"{host} cannot be reached.") from None
+        line.sock.settimeout(max(1, end - time.monotonic()))
         line.request(method, path, None if body is None else json.dumps(body).encode(), {
             "Authorization": "Bearer " + key, "Content-Type": "application/json", "User-Agent": "Spool",
             **(headers or {})})
@@ -295,18 +335,19 @@ def claude_start(args, job):
     routine is its maker's way for a program. It keeps the repository, the model
     and the owner's word that it may do what comes in."""
     made = api(CLAUDE, CLAUDE_KEY, "POST", f"/v1/claude_code/routines/{args.routine}/fire", dict(text=job["task"]),
-               {"anthropic-version": "2026-10-21", "anthropic-beta": "experimental-cc-routine-2026-04-01"})
+               {"anthropic-version": "2026-10-21", "anthropic-beta": "experimental-cc-routine-2026-04-01"}, START)
     return started("claude", made["claude_code_session_id"], made.get("claude_code_session_url"))
 
 
-def devin(args, method, path="", body=None):
-    return api(DEVIN, DEVIN_KEY, method, f"/v3/organizations/{identity(args.organization)}/sessions{path}", body)
+def devin(args, method, path="", body=None, wait=30):
+    return api(DEVIN, DEVIN_KEY, method, f"/v3/organizations/{identity(args.organization)}/sessions{path}", body,
+               wait=wait)
 
 
 def devin_start(args, job):
     made = devin(args, "POST", body=dict(
         prompt=job["task"], title=job["title"], repos=[repository(job["remote"])], tags=["spool"],
-        max_acu_limit=args.most_acus))
+        max_acu_limit=args.most_acus), wait=START)
     return started("devin", made["session_id"], made.get("url"))
 
 
@@ -324,8 +365,8 @@ def devin_stop(args, job):
     devin(args, "DELETE", f"/{identity(job['id'])}?archive=true")
 
 
-def grok(method, path, body=None):
-    return api(GROK, GROK_KEY, method, "/v1/agents" + path, body)
+def grok(method, path, body=None, wait=30):
+    return api(GROK, GROK_KEY, method, "/v1/agents" + path, body, wait=wait)
 
 
 def grok_start(args, job):
@@ -340,16 +381,16 @@ def grok_start(args, job):
     if args.model:
         body["model"] = dict(id=args.model)
     try:
-        made = grok("POST", "", body)["agent"]
-    except OSError as failed:
-        if failed.args != (409,):
-            raise
+        made = grok("POST", "", body, START - 20)["agent"]
+        return started("grok", made["id"], made.get("url"))
+    except Refused:
+        raise
+    except Exception as failed:
+        # It can run all the same, and then it has the name that it was given here.
         try:
-            found = grok("GET", "/" + own)
-        except Refused:
+            return started("grok", own, grok("GET", "/" + own, wait=10).get("url"))
+        except Exception:
             raise failed from None
-        return started("grok", own, found.get("url"))
-    return started("grok", made["id"], made.get("url"))
 
 
 def grok_run(job):

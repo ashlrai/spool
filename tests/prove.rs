@@ -494,6 +494,57 @@ fn a_program_in_the_files_can_run_without_the_change_too() {
     }
 }
 
+#[test]
+fn a_rust_test_in_the_source_file_is_tried_on_the_code_from_before() {
+    let dir = tempfile::tempdir().unwrap();
+    let [original, changed, whole, memory] =
+        ["original", "changed", "whole", "memory"].map(|name| dir.path().join(name));
+    let source = |body: &str, more: &str| {
+        format!(
+            "pub fn first(a: &[i32]) -> i32 {{\n    {body}\n}}\n#[cfg(test)]\nmod tests {{\n    \
+             #[test]\n    fn one() {{\n        assert_eq!(super::first(&[1]), 1)\n    }}\n{more}}}\n"
+        )
+    };
+    let old = source("a[0]", "");
+    put(&original, &[("src/lib.rs", &old)]);
+    git_repo(&whole);
+    let commit = Command::new("git")
+        .args(["-C", whole.to_str().unwrap(), "rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    let commit = String::from_utf8(commit.stdout).unwrap();
+    let build = "rustc --edition 2021 --test src/lib.rs -o program && ./program -q";
+    for (test, result) in [
+        (
+            "    #[test]\n    fn none() {\n        assert_eq!(super::first(&[]), 0)\n    }\n",
+            json!({"version":1,"status":"proven"}),
+        ),
+        // It holds for the code from before, too.
+        (
+            "    #[test]\n    fn two() {\n        assert_eq!(super::first(&[2, 3]), 2)\n    }\n",
+            json!({"version":1,"failed":["test-proves-nothing"]}),
+        ),
+    ] {
+        let new = source("*a.first().unwrap_or(&0)", test);
+        put(&changed, &[("src/lib.rs", &new)]);
+        let of = ["--original", original.to_str().unwrap()];
+        let within = [
+            "--project",
+            whole.to_str().unwrap(),
+            "--at",
+            commit.trim(),
+            "--memory",
+            memory.to_str().unwrap(),
+        ];
+        for project in [&[][..], &within] {
+            let check = ["--test-file", "src/lib.rs", "--", "sh", "-c", build];
+            let args = [&of[..], project, &check].concat();
+            assert_eq!(said(&prove(&changed, &args)), result, "{project:?}");
+        }
+        fs::remove_dir_all(&changed).unwrap();
+    }
+}
+
 fn put(root: &std::path::Path, files: &[(&str, &str)]) {
     for (name, text) in files {
         let at = root.join(name);
