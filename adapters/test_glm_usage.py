@@ -657,6 +657,20 @@ class GlmTests(unittest.TestCase):
                 connection.request("GET", "/")
             connect.assert_not_called()
 
+    def test_windows_timeout_during_headers_skips_the_body(self):
+        connections = []
+
+        def reply():
+            connections.append(None)  # windows_fetch timed out during getresponse().
+            return self.response
+
+        self.connection.getresponse.side_effect = reply
+        self.response.read.return_value = json.dumps(envelope(SHORT)).encode()
+        with self.assertRaises(TimeoutError):
+            glm_usage.fetch(connections)
+        self.response.read.assert_not_called()
+        self.response.close.assert_called_once_with()
+
     def test_windows_result_timeout_closes_the_connection(self):
         class Pending:
             def result(self, timeout):

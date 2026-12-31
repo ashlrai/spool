@@ -129,6 +129,8 @@ def fetch(connections=None, key=None):
         response = connection.getresponse()
         # With Connection: close, the response owns the socket.
         cleanup.callback(response.close)
+        if connections is not None and connections[-1] is None:
+            raise TimeoutError()  # Timed out while waiting for headers.
         if response.status != 200:
             refuse(response.status)
         size = response.length
