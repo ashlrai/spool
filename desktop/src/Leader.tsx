@@ -163,7 +163,7 @@ function Reply({app,turn}:{app:App;turn:Turn}){
 
 type LeaderProps={app:App;state:LayoutState;close:()=>void;dock:()=>void;carry:{map:string;says:string}|null;drop:()=>void}
 /** Where somebody was in the message field, under which version of the pool file. */
-type Wrote={token:string;focused:boolean;range:Parameters<HTMLTextAreaElement['setSelectionRange']>|null}|null
+type Wrote={token:string;focused:boolean;top:number;range:Parameters<HTMLTextAreaElement['setSelectionRange']>|null}|null
 /** A draft belongs to the current factory, not whether its panel is open or which version its pool file has. */
 export function Leader(props:LeaderProps){
   const {token,file}=props.app.session!,[input,change]=useDraft(file,'leader.text'),wrote=useRef<Wrote>(null)
@@ -183,8 +183,11 @@ function LeaderPanel({app,state,close,dock,carry,drop,input,setInput,wrote}:Lead
   useEffect(()=>{if(!seen)setDropped(null)},[seen?.map])
   const {token,access:{trusted}}=app.session!,ready=trusted&&(!!app.leaders.length||!!who)
   function restoreSelection(){
-    const range=wrote.current?.range
-    if(range)box.current?.setSelectionRange(...range)
+    const field=box.current,saved=wrote.current
+    if(field&&saved?.range){
+      field.setSelectionRange(...saved.range)
+      field.scrollTop=saved.top
+    }
     wrote.current=null
   }
   useLayoutEffect(()=>{
@@ -194,7 +197,7 @@ function LeaderPanel({app,state,close,dock,carry,drop,input,setInput,wrote}:Lead
     else wrote.current=null
     return()=>{
       const field=box.current
-      wrote.current=field?{token,focused:document.activeElement===field,
+      wrote.current=field?{token,focused:document.activeElement===field,top:field.scrollTop,
         range:field.value?[field.selectionStart,field.selectionEnd,field.selectionDirection]:null}:null
     }
   },[token,wrote])

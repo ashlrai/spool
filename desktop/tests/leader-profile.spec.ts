@@ -292,3 +292,21 @@ test('reopening the leader keeps '+(compact?'the selection after Escape':'the ca
   await page.keyboard.insertText(compact?'green':'dark ')
   await expect(message).toHaveValue('Review the draft.\nUse '+(compact?'green':'dark blue'))
 })
+
+test('the last line of a long Leader draft stays in view when reopened',async({page})=>{
+  await page.setViewportSize({width:585,height:430})
+  await demo(page,calm)
+  const show=page.getByRole('button',{name:'Show leader',exact:true})
+  const message=page.getByRole('textbox',{name:'Message the leader'})
+  const lastLine=()=>message.evaluate(field=>
+    field.scrollHeight-field.scrollTop-field.clientHeight<parseFloat(getComputedStyle(field).lineHeight))
+  await show.click()
+  await expect(message).toBeFocused()
+  await page.keyboard.insertText('Earlier line\n'.repeat(24)+'Use blue')
+  for(let i=0;i<4;i++)await page.keyboard.press('Shift+ArrowLeft')
+  await expect.poll(lastLine).toBe(true)
+  await page.getByRole('button',{name:'Close leader'}).click()
+  await show.click()
+  await expect(message).toBeFocused()
+  await expect.poll(lastLine).toBe(true)
+})
