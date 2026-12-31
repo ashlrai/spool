@@ -163,7 +163,7 @@ fn what_does_not_go_out_says_why_and_since_when() {
     f.before("gh", "");
     let done = f.until("merged", json!(1));
     assert_eq!(done["delivery"]["why"], Value::Null);
-    assert_eq!(done["delivery"]["stuck"], Value::Null);
+    assert_eq!(done["delivery"]["failed"], Value::Null);
 }
 
 #[cfg(unix)]

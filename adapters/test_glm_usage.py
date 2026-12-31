@@ -1093,6 +1093,21 @@ class GlmTests(unittest.TestCase):
             reason="unrecognized",
         )
 
+    def test_missing_or_mistyped_row_type_names_the_field(self):
+        reason = "quota entry type is missing or is not a string"
+        for row in (
+            dict(SHORT, type=None),
+            dict(SHORT, type=3),
+            dict(SHORT, type=True),
+        ):
+            with self.subTest(row=row):
+                self.invoke(envelope(row), reason=reason)
+                self.invoke(envelope(row), "--fetch", *MAPS, reason=reason)
+        row = dict(SHORT)
+        del row["type"]
+        self.invoke(envelope(row), reason=reason)
+        self.invoke(envelope(row), "--fetch", *MAPS, reason=reason)
+
     def test_missing_or_mistyped_model_period_fields(self):
         for field, value in (("unit", "3"), ("number", 5.0)):
             with self.subTest(field=field):

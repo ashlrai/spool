@@ -489,7 +489,7 @@ test('a scripted loop shows what landed, what was refused, and takes an idea',as
   expect(asked.at(-1).goal).toContain('Skip rows that are empty instead of failing.')
 })
 
-test('an idea that is not sent yet stays while somebody looks at another page',async({page})=>{
+test('an idea that is not sent yet stays while somebody looks at another page, and through a restart',async({page})=>{
   const {snapshot}=calm,idea='Say which line of the file is wrong'
   await demo(page,{...calm,improve:{version:1,pool_sha256:snapshot.pool_sha256,as_of:snapshot.as_of,paused:false,running:true,waiting:0,landed:0,refused:0,nothing:0,broke:0,overtaken:0,granted_units:0,lines:0,
     open:[],landings:[],refusals:[],workers:[],areas:[{id:'parser',landed:0,closed:0,resting:false}],delivery:{}}})
@@ -498,6 +498,22 @@ test('an idea that is not sent yet stays while somebody looks at another page',a
   await box.fill(idea)
   await page.getByRole('navigation',{name:'Factory'}).getByRole('button',{name:/^Live/}).click()
   await expect(box).toHaveCount(0)
+  await visit(page,'Improve')
+  await expect(box).toHaveValue(idea)
+  // Spool restarts for its update while the page is not there.
+  await page.getByRole('navigation',{name:'Factory'}).getByRole('button',{name:/^Live/}).click()
+  await page.evaluate(()=>{
+    const w=window as unknown as {stands?:unknown;__TAURI_INTERNALS__:{invoke:(command:string,frame:{request:{op:string;page?:unknown}})=>unknown}},real=w.__TAURI_INTERNALS__.invoke
+    w.__TAURI_INTERNALS__.invoke=(command,frame)=>{if(frame.request.op==='restart')w.stands=frame.request.page;return real(command,frame)}
+    dispatchEvent(new CustomEvent('spool-update',{detail:{answer:'',on:true,version:'0.1.0',latest:'0.2.0',notes:[],ready:'0.2.0',works:false,asks:false,agreed:false,failed:null,registered:true,computers:[]}}))
+  })
+  await page.getByRole('button',{name:'Restart now'}).click()
+  const stands=()=>page.evaluate(()=>(window as unknown as {stands?:unknown}).stands)
+  await expect.poll(stands).toBeTruthy()
+  await page.addInitScript(stands=>{Object.assign(window,{spoolStood:stands})},await stands())
+  // A restart opens a new page. The same address once more could count as a reload, which tells nothing.
+  await page.goto('about:blank')
+  await page.goto('/')
   await visit(page,'Improve')
   await expect(box).toHaveValue(idea)
 })

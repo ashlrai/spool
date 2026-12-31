@@ -18,6 +18,7 @@ import { Alone, want } from './Inbox'
 import { heldQuestion } from './jobResponsibility'
 import { NoteBar, NoteList, ReviseBar, takesNotes, useNotes } from './Notes'
 import { Diff, samePlace, type Place } from './Diff'
+import { TalkSheet } from './Talk'
 import { TraceView } from './Trace'
 import { Markdown } from './Reading'
 import type { App } from './useSpool'
@@ -343,7 +344,7 @@ function CommandMenu({app}:{app:App}){
     {name:'New job',icon:Plus,key:'N',run:()=>{if(app.requireTrust())app.open({type:'add'})}},
     {name:'Settings',icon:Settings2,key:',',run:()=>app.open({type:'access'})},
     {name:'Switch factory',icon:Layers3,key:'',run:()=>app.open({type:'switch'})},
-    {name:'Phone access',icon:Smartphone,key:'',run:()=>{if(app.requireTrust())app.open({type:'phone'})}},
+    {name:'Phone access',icon:Smartphone,key:'',run:()=>{if(app.session?.changed||app.requireTrust())app.open({type:'phone'})}},
     {name:'Leader order',icon:ListOrdered,key:'',run:()=>app.open({type:'route'})},
     {name:'Refresh usage and probes',icon:RefreshCw,key:'R',run:()=>{app.close();void app.pull(true)}},
     {name:'Message the leader',icon:MessageSquareText,key:'L',run:()=>{app.close();leaderPart(app,'leader-message')?.focus()}},
@@ -393,6 +394,7 @@ export function Sheets({app,sheet}:{app:App;sheet:Sheet}){
     case 'alone':return <Alone app={app}/>
     case 'draft':return <Review app={app} draft={sheet.draft}/>
     case 'agent':return <AgentDetail app={app} id={sheet.id} report={sheet.report}/>
+    case 'talk':return <TalkSheet app={app} id={sheet.id}/>
     case 'node':return <NodeDetail key={sheet.id} app={app} id={sheet.id} report={sheet.report}/>
     case 'case':return <CaseDetail app={app} item={sheet.item} job={sheet.job}/>
     case 'challenge':return <ChallengeDetail app={app} challenge={sheet.challenge}/>

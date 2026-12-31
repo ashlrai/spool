@@ -647,6 +647,17 @@ print(json.dumps(%r))
                 ask.assert_called_once()
                 send.assert_not_called()
 
+    def test_codex_usage_error_stops_before_the_model_request(self):
+        ask = Mock(side_effect=[{}, {"error": PRIVATE}, {"data": []}])
+        with _DIRECT, patch.dict(usage.os.environ, {"SPOOL_MODELS": "1"}), patch.object(
+            usage, "rpc_client", return_value=(Mock(), ask)
+        ):
+            with self.assertRaises(ValueError):
+                usage.read_codex(Mock())
+        self.assertEqual(
+            [call[0][0] for call in ask.call_args_list], ["initialize", "account/rateLimits/read"]
+        )
+
     def test_invalid_replies_fail_without_logging(self):
         for frame in (
             {"id": 1, "error": {"message": PRIVATE}},
@@ -1331,6 +1342,18 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         for period in ("5h", "weekly"):
             self.assertEqual(failed[period], {"state": "unknown"})
 
+    def test_agy_inventory_allows_only_failed_groups_to_omit_buckets(self):
+        data = agy()
+        group = data["command"]["data"]["groups"][-1]
+        del group["buckets"]
+        self.reject(data, *INVENTORY)
+        group["error"] = PRIVATE
+        self.reject(data, *AGY)
+        other, failed = self.inventory(data)
+        self.assertEqual(other["5h"]["remaining_bps"], 10000)
+        unknown = {"state": "unknown"}
+        self.assertEqual(failed, {"name": group["name"], "5h": unknown, "weekly": unknown})
+
     def test_agy_inventory_and_collector_reject_conflicting_evidence(self):
         data = agy()
         collision = agy()
@@ -1729,6 +1752,23 @@ print(json.dumps(%r))
         self.assertEqual(json.loads(emit.call_args[0][0])["windows"], {
             f"w{i}": {"remaining_bps": (i % 2) * 10000, "reset_at": RESET} for i in range(64)
         })
+
+    def test_a_reused_parser_starts_with_a_fresh_mapping_list(self):
+        parsers = []
+
+        class Parser(usage.Parser):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                parsers.append(self)
+
+        data = {"quota": {"a": {"remaining_fraction": 1, "reset_time": STAMP}}}
+        stdin = Mock(buffer=io.BytesIO(json.dumps(data).encode()))
+        with _DIRECT, patch.multiple(usage, Parser=Parser, emit=Mock()), patch.multiple(
+            sys, argv=[str(FILTER), "antigravity", "--map", "a=x"], stdin=stdin
+        ):
+            usage.main()
+        args = parsers[0].parse_args(["antigravity", "--map", "b=y"])
+        self.assertEqual(args.map, ["b=y"])
 
     def test_mappings_for_checks_duplicate_targets_without_scanning(self):
         checks = 0

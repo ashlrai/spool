@@ -35,11 +35,22 @@ pub fn alias(host: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
-/// Replace a private file as a whole. A crash never leaves half of one.
+/// Replace a private file as a whole. A crash never leaves half of one. What it says
+/// already needs no room on the disk.
 pub fn keep(dir: &Path, name: &str, value: &impl Serialize) -> Result<()> {
+    let value = serde_json::to_vec(value)?;
+    if read_limited(&dir.join(name)).is_ok_and(|kept| kept == value) {
+        return Ok(());
+    }
+    // Only a mounted disk can really be full.
+    #[cfg(test)]
+    ensure!(
+        !dir.ancestors().take(2).any(|dir| dir.join("full").exists()),
+        "No space left on device"
+    );
     fs::create_dir_all(dir)?;
     let mut tmp = NamedTempFile::new_in(dir)?;
-    tmp.write_all(&serde_json::to_vec(value)?)?;
+    tmp.write_all(&value)?;
     tmp.as_file().sync_all()?;
     tmp.persist(dir.join(name))?;
     Ok(())
@@ -117,6 +128,14 @@ pub struct Workspace {
         deserialize_with = "read_grants"
     )]
     pub grant_bindings: GrantBindings,
+    /// The pool that each of them was reviewed for, so that the window can say
+    /// that the setup changed before anybody reads it again.
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "read_grants"
+    )]
+    pub grant_pools: GrantBindings,
     /// The app opened it by itself. That is no choice, so it may open another
     /// one the next time.
     #[serde(skip)]
@@ -146,6 +165,7 @@ impl Workspace {
             maintenance: None,
             grok_binding: None,
             grant_bindings: GrantBindings::new(),
+            grant_pools: GrantBindings::new(),
             found: false,
         })
     }
@@ -225,6 +245,7 @@ impl Workspace {
         if !access.trusted {
             self.grok_binding = None;
             self.grant_bindings.clear();
+            self.grant_pools.clear();
         }
         self.access = access;
         Ok(())
@@ -236,16 +257,18 @@ impl Workspace {
         self.configure(access)
     }
 
-    /// Take over all that was allowed for this very file. Each digest covers it,
-    /// so none of them goes on to another version.
+    /// Take over what was allowed for this file. The upkeep is for one version of it.
+    /// The regular checks of a usage page stay: each names the pool that it was reviewed
+    /// for. If that is another one now, the engine reads nothing and the window says that
+    /// the setup changed, instead of that nobody ever wanted them.
     pub fn inherit(&mut self, prior: Self) -> Result<()> {
+        let same = prior.token == self.token;
         self.configure(prior.access)?;
         if self.access.trusted {
-            self.maintenance = prior.maintenance.filter(|pin| digest(pin));
-            if cfg!(target_os = "macos") {
-                self.grok_binding = prior.grok_binding.filter(|pin| digest(pin));
-                self.grant_bindings = prior.grant_bindings;
-            }
+            self.maintenance = prior.maintenance.filter(|pin| same && digest(pin));
+            self.grok_binding = prior.grok_binding.filter(|pin| digest(pin));
+            self.grant_bindings = prior.grant_bindings;
+            self.grant_pools = prior.grant_pools;
         }
         Ok(())
     }

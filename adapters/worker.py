@@ -584,6 +584,8 @@ class Steps:
                 if self.on:  # Windows has no pread, so only the end tells what was used.
                     output.seek(0)
                     for line in output:
+                        if b"{" not in line:
+                            continue
                         with suppress(Exception):
                             self.spend(json.loads(line))
             return
@@ -602,6 +604,8 @@ class Steps:
                             if line.startswith(b"Model: "):  # Aider prints no events.
                                 named = re.match(r"Model: (\S+) with ", line.decode())
                                 self.tell(model=named and named[1])
+                                continue
+                            if b"{" not in line:  # Even with a byte order mark, an event needs an opening brace.
                                 continue
                             for event in common(json.loads(line)):
                                 self.feed(event)
@@ -1792,10 +1796,11 @@ def common(event):
         elif method == "turn/completed":
             yield ended(told["terminal"] == "completed", told.get("error"))
     elif kind == "message_end" and event["message"]["role"] == "assistant":
-        message, now = event["message"], event["message"]["usage"]
+        message, now = event["message"], event["message"].get("usage")
         yield said(model=message.get("model"), type="text", text="".join(b["text"] for b in message["content"] if b["type"] == "text"))
-        yield used(message["timestamp"], message.get("model"), input_tokens=now["input"], cache_read_input_tokens=now["cacheRead"],
-                   cache_creation_input_tokens=now["cacheWrite"], output_tokens=now["output"], thinking_tokens=now.get("reasoning"))
+        if isinstance(now, dict):
+            yield used(message["timestamp"], message.get("model"), input_tokens=now.get("input"), cache_read_input_tokens=now.get("cacheRead"),
+                       cache_creation_input_tokens=now.get("cacheWrite"), output_tokens=now.get("output"), thinking_tokens=now.get("reasoning"))
         yield ended(message["stopReason"] == "stop")
     elif kind == "tool_execution_start":
         yield called(event["toolCallId"], event["toolName"], event["args"])
@@ -1816,7 +1821,7 @@ def common(event):
 
 
 def looks_like_json(line):
-    return line.lstrip().startswith(b"{")
+    return line.removeprefix(b"\xef\xbb\xbf").lstrip().startswith(b"{")
 
 
 def speaks_in_events(output):
@@ -1873,7 +1878,7 @@ def stream_reply(provider, output, reading=None):
             continue
         if reading is not None:
             reading.stage = "stream_decode"
-        value = decode(line.decode())
+        value = decode(line)
         if reading is not None:
             reading.stage = "event_shape"
         for event in common(value):
@@ -1888,9 +1893,9 @@ def stream_reply(provider, output, reading=None):
                 said = event["item"]["text"]
             elif kind == "result":
                 finished = event["subtype"] == "success" and event["is_error"] is False
-                if finished:
+                if finished and (provider == "claude" or not said):
                     # Grok repeats everything it said on the way here.
-                    said = event["result"] if provider == "claude" else said or event.get("result")
+                    said = event.get("result")
             elif kind in ("turn.completed", "turn.failed"):
                 finished, wrong = kind == "turn.completed", event.get("error") or {}
     if reading is not None:
@@ -1901,7 +1906,7 @@ def stream_reply(provider, output, reading=None):
         if wrong.get("quota"):
             raise QuotaPaused((wrong["quota"].get("resetsAtMs") or 0) // 1000 or None)
         output.seek(0)
-        error, until, model = claude_error(decode(line.decode()) for line in output if looks_like_json(line))
+        error, until, model = claude_error(decode(line) for line in output if looks_like_json(line))
         if error == "rate_limit":
             raise QuotaPaused(until, model)
     require(finished and len((said or "").encode(errors="replace")) <= LIMIT, "the agent did not finish")
@@ -1976,13 +1981,11 @@ def claude_settings(args, room, env):
     if env.get("CLAUDE_CODE_EFFORT_LEVEL") in ("auto", "unset"):
         return {}
     level = effort_word(env.get("CLAUDE_CODE_EFFORT_LEVEL"))
-    files = []
-    if args.project:
-        files += [(room / ".claude" / "settings.local.json", False), (room / ".claude" / "settings.json", False)]
+    project = [(room / ".claude", False)] if args.project else []
     home = Path(env.get("CLAUDE_CONFIG_DIR") or Path(env["HOME"], ".claude"))
-    files += [(home / "settings.local.json", True), (home / "settings.json", True)]
-    for path, user_file in files:
-        level = level or claude_file_effort(read_json(path), args.model, user_file)
+    for folder, user_file in (*project, (home, True)):
+        for name in ("settings.local.json", "settings.json"):
+            level = level or claude_file_effort(read_json(folder / name), args.model, user_file)
     return {"effort": level} if level else {}
 
 
@@ -2180,7 +2183,9 @@ def project_copy(args, request, room, agent_env):
         return os.fsdecode(done.stdout)  # On Linux a name can be any bytes.
 
     try:
-        commit = git(args.project, "rev-parse", "--verify", "--end-of-options", args.at + "^{commit}").strip()
+        revision = git(args.project, "rev-parse", "--show-prefix", "--verify", "--end-of-options", args.at + "^{commit}")
+        require(revision.startswith("\n"), "--project points to a subfolder. Use the root of the Git repository")
+        commit = revision.strip()
     except subprocess.CalledProcessError:
         raise Refusal("Git could not resolve --at to a commit in --project") from None
     source = ["."]
@@ -2392,7 +2397,8 @@ def hands_request(args, request, tmp):
     others = [name for name in changed() if name not in edits]
     if others and edits:
         # An answer is cut at its end, so a long one makes room for these names and its question.
-        end = ("\n\nAlso changed, but not kept: " + ", ".join(others[:20])).encode()[:1024]
+        names = ", ".join(name if name.isprintable() else repr(name) for name in others[:20])
+        end = ("\n\nAlso changed, but not kept: " + names).encode()[:1024]
         left = BRIEF - len(end) - (min(len(question.encode()) + 2, BRIEF // 2) if question else 0)
         brief = (brief.encode()[:left] + end).decode(errors="ignore")
     brief = "\n\n".join(part for part in (brief, question) if part)

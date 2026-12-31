@@ -23,6 +23,7 @@ async function member(second) {
   const store = memoryStore()
   const token = 'checkout-session'
   await store.upsertUser({ user_id: 'user', github_id: '1' })
+  await store.keepCustomer('user', 'cus_1')
   await store.createSession({ user_id: 'user', session_hash: sha256(token), expires_at: 3600 })
   const calls = []
   const fetcher = async (url, { headers, body }) => {
@@ -56,7 +57,7 @@ test('checkout waits 250 ms after a connection failure and sends the same form a
   assert.deepEqual(await started.json(), session)
   assert.equal(calls.length, 2)
   assert.deepEqual(calls[1], calls[0])
-  assert.equal(calls[0].key, 'checkout-' + sha256(JSON.stringify(['user', order.client_request_id])))
+  assert.equal(calls[0].key, 'checkout-' + sha256(JSON.stringify(['user', order.client_request_id, 'cus_1'])))
   assert.equal(new URLSearchParams(calls[0].form).get('line_items[0][price]'), 'price_pro_year')
 })
 
