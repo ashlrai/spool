@@ -1604,5 +1604,14 @@ class InventoryTests(unittest.TestCase):
                 self.assertIsNone(cloud.executable("codex"))
 
 
+    def test_stdout_closing_before_flush_reports_the_interrupted_write(self):
+        stdout = Mock()
+        stdout.flush.side_effect = ValueError("I/O operation on closed file")
+        stdout.fileno.side_effect = ValueError("I/O operation on closed file")
+        with patch.object(sys, "stdout", stdout):
+            with self.assertRaisesRegex(SystemExit, "open stdout"):
+                cloud.write_report({})
+
+
 if __name__ == "__main__":
     unittest.main()

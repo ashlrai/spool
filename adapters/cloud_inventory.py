@@ -478,12 +478,15 @@ def write_report(data):
     terminal = False
     with suppress(AttributeError, OSError, ValueError):
         terminal = sys.stdout.isatty()
+    output = json.dumps(data, separators=(",", ":"))
     try:
-        print(json.dumps(data, separators=(",", ":")))
+        print(output)
         sys.stdout.flush()
-    except OSError as error:
+    except (OSError, ValueError) as error:
         reason = None
-        if error.errno == errno.ENOSPC:
+        if isinstance(error, ValueError):
+            pass
+        elif error.errno == errno.ENOSPC:
             reason = "the disk is full. Free space or redirect stdout to another disk"
         elif hasattr(errno, "EDQUOT") and error.errno == errno.EDQUOT:
             reason = "the disk quota was exceeded. Free space or redirect stdout to another disk"
