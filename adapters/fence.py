@@ -183,7 +183,8 @@ def wait_for_the_rest(status, ours):
         except (AttributeError, ValueError):
             first = None
         said.read()
-    if not first:
+    # True would name process 1. Linux takes a signed 32-bit PID.
+    if type(first) is not int or not 0 < first < (1 << 31):
         return
     pidfd = None
     if hasattr(os, "pidfd_open"):
