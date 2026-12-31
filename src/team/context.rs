@@ -126,19 +126,18 @@ impl Team {
             !state::reorders(&text),
             "message text contains hidden direction overrides"
         );
-        self.messages.insert(
-            id,
-            Message {
-                from,
-                to,
-                reply_to,
-                at,
-                acknowledged_at: None,
-                text,
-                receipt: None,
-                relay: None,
-            },
-        );
+        let msg = Message {
+            from,
+            to,
+            reply_to,
+            at,
+            acknowledged_at: None,
+            text,
+            receipt: None,
+            relay: None,
+        };
+        bus::can_go_out(self, &msg)?;
+        self.messages.insert(id, msg);
         Ok(true)
     }
     pub fn ack(&mut self, agent: &str, id: &str, at: u64) -> Result<bool> {

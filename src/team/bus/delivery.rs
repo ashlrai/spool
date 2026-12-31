@@ -163,6 +163,20 @@ pub(super) fn thread_parent<'a>(team: &'a Team, msg: &Message) -> Result<Option<
     Ok(Some(thread))
 }
 
+/// Nobody reads the mailbox of a Slack channel here. What can never be posted there would lie
+/// in it for good, so its writer hears that at once. Members on other ways can read theirs.
+pub(in crate::team) fn can_go_out(team: &Team, msg: &Message) -> Result<()> {
+    let route = team.bus.routes.get(&msg.to);
+    if route.is_none_or(|r| r.transport != "slack") {
+        return Ok(());
+    }
+    ensure!(
+        msg.from == OPERATOR,
+        "only the operator writes to this channel, so send it to operator"
+    );
+    Ok(())
+}
+
 pub(super) fn confirmed_inbound<'a>(
     team: &'a Team,
     parent: &str,

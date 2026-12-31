@@ -807,12 +807,13 @@ fn a_binding_cannot_be_reassigned_and_a_second_bridge_cannot_replay_a_claim() {
     for id in ["operator", "leader", "worker"] {
         s.input(&format!("bus bind --agent {id}"), route(), false);
     }
+    // Nobody reads the mailbox of a channel, so what could never be posted there is not taken.
     s.input(
         "team send --from worker --to room --id uncontrolled",
         json!({"text":"PRIVATE_POST"}),
-        true,
+        false,
     );
-    s.deny("bus preview --id uncontrolled");
+    assert_eq!(s.ok("team inbox --agent room")["total"], 0);
     s.input(
         "team send --from operator --to room --id inbound-forged",
         json!({"text":"PRIVATE_POST"}),
