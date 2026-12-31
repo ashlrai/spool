@@ -955,7 +955,7 @@ pathlib.Path('new.py').write_text('x')
                 self.refused("setup changed a file of the request", "--setup", setup)
 
     def test_only_a_name_inside_the_project_is_carried(self):
-        for name in (str(self.repo / ".env"), "/etc/hosts", "../x", "a/../../x", "", ".", ".git/config"):
+        for name in (str(self.repo / ".env"), "/etc/hosts", "../x", "a/../../x", "", ".", ".git/config", ".GIT/config", "sub/.Git/config"):
             with self.subTest(name):
                 done = self.start("pass", options=("--carry", name))
                 self.assertEqual((done.returncode, done.stderr), (1, "--carry needs a name inside the project\n"))

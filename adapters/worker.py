@@ -2987,7 +2987,7 @@ def options():
     require(1 <= args.setup_timeout <= 3600, "invalid setup timeout")
     for name in map(Path, args.carry):
         require(
-            name.parts and not name.is_absolute() and {"..", ".git"}.isdisjoint(name.parts),
+            name.parts and not name.is_absolute() and {"..", ".git"}.isdisjoint(map(str.casefold, name.parts)),
             "--carry needs a name inside the project",
         )
     args.apps = decode(os.environ.pop("SPOOL_APPS", "null"))
