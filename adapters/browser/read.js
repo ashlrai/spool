@@ -254,9 +254,11 @@ function readDashboard(source, account, labels, offers) {
       el.getAttribute("aria-label") === label && rendered(el));
     if (sections.length !== 1) return null;
     const section = sections[0];
-    if (section.closest([unsafe, anyDialog, busy].join(",")) ||
-        section.querySelector([unsafe, anyDialog, '[role="region"]', busy, '[role="progressbar"]'].join(","))) return null;
-    const bars = [...section.querySelectorAll('[role="meter"]')].filter(rendered);
+    if (section.closest([unsafe, anyDialog, busy].join(","))) return null;
+    const exclude = [unsafe, anyDialog, '[role="region"]', busy, '[role="progressbar"]'].join(",");
+    const nodes = [...section.querySelectorAll(exclude + ',[role="meter"]')];
+    if (nodes.some(n => n.matches(exclude))) return null;
+    const bars = nodes.filter(rendered);
     if (bars.length !== 1 || bars[0].getAttribute("aria-label") !== label ||
         bars[0].getAttribute("aria-valuemin") !== "0" || bars[0].getAttribute("aria-valuemax") !== "100") return null;
     const amount = bars[0].getAttribute("aria-valuenow");

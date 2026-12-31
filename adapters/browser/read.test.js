@@ -451,10 +451,22 @@ test("Grok reads a single matching weekly meter and ignores plan and API values"
     "aria-valuemax": "100", "aria-valuenow": "24", "aria-valuetext": "24% used" });
   const region = () => element("div", { role: "region", "aria-label": label }, [bar()], "Weekly\n" + reset);
   const usage = region();
+  const extra = Array.from({ length: 20 }, () => element("span"));
+  let checks = 0;
+  for (const node of extra) {
+    const matches = node.matches;
+    node.matches = function (selector) {
+      if (selector.includes("meter") || selector.includes("progressbar")) checks++;
+      return matches.call(this, selector);
+    };
+    node.parentElement = usage;
+    usage.children.push(node);
+  }
   const api = element("div", { role: "region", "aria-label": "API credit" }, [bar()]);
   Object.defineProperty(api, "innerText", { get() { throw Error("out of scope"); } });
   const options = { labels: ["weekly"] };
   assert.deepEqual(run("grok", [button(), api, usage], options), [["weekly", "24% used", reset]]);
+  assert.equal(checks, extra.length);
   assert.equal(run("grok", [button("Other"), usage], options), null);
   assert.equal(run("grok", [element("button", { "aria-busy": "true" }, [], org), usage], options), null);
   const picker = element("div", { role: "dialog" }, [button()]);
@@ -467,6 +479,7 @@ test("Grok reads a single matching weekly meter and ignores plan and API values"
     r => { r.attrs.hidden = ""; },
     r => { r.children.push(element("div", { role: "progressbar" })); },
     r => { r.children.push(bar()); },
+    r => { r.children[0].attrs["aria-busy"] = "true"; },
     r => { r.children[0].attrs["aria-valuenow"] = "25"; },
     r => { r.children[0].attrs["aria-valuemax"] = "99"; },
     r => { r.children[0].attrs["aria-label"] = "Plan"; },
