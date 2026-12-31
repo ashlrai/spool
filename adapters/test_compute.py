@@ -355,9 +355,11 @@ class ComputeTests(unittest.TestCase):
         text += b"1024 00:00:03 grep ollama\n" * 20
         text += b"1048576 00:00:04 vllm serve\n"
         with patch.object(m.subprocess, "Popen", return_value=listing(text)), \
-                patch.object(m, "SERVER", wraps=m.SERVER) as server:
+                patch.object(m, "SERVER", wraps=m.SERVER) as server, \
+                patch.object(m, "float", wraps=float, create=True) as number:
             rows = list(m.running())
         self.assertEqual(server.match.call_count, 3)
+        self.assertEqual(number.call_count, 9)  # Three fields for each distinct server time.
         expected = [(m.GIB // 2, 1.0, "ollama serve"), (m.GIB, 2.0, "ollama serve")] * 10
         self.assertEqual(rows, expected + [(m.GIB, 4.0, "vllm serve")])
 
