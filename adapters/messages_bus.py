@@ -50,8 +50,7 @@ def seen(body):
 
     def sign(char):
         if char not in signs:
-            signs[char] = ("" if char == "\u2139" or not char or char.isascii()
-                           else unicodedata.category(char))
+            signs[char] = "" if char == "\u2139" or char.isascii() else unicodedata.category(char)
         return char == "\u2139" or signs[char] in ("So", "Sm", "Sk", "Po", "Pd")
 
     def joinable(char):
