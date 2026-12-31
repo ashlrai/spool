@@ -133,6 +133,19 @@ class PacketTests(unittest.TestCase):
                 bus.packet(self.args, "preview")
         self.assertEqual(held.exception.sign, "U+200D ZERO WIDTH JOINER")
 
+    def test_arrows_join_only_inside_an_emoji_sequence(self):
+        text = "\U0001f642\u200d\u2194\ufe0f"
+        data = json.dumps(dict(self.row, text=text)).encode()
+        output = SimpleNamespace(returncode=0, stdout=data)
+        with patch.object(bus.subprocess, "run", return_value=output):
+            self.assertEqual(bus.packet(self.args, "preview")["text"], text)
+        data = json.dumps(dict(self.row, text="\u21e6\u200d\u21e8")).encode()
+        output = SimpleNamespace(returncode=0, stdout=data)
+        with patch.object(bus.subprocess, "run", return_value=output):
+            with self.assertRaisesRegex(bus.Hold, "invalid_packet") as held:
+                bus.packet(self.args, "preview")
+        self.assertEqual(held.exception.sign, "U+200D ZERO WIDTH JOINER")
+
     def test_combining_grapheme_joiner_is_rejected_before_the_shortcut(self):
         data = json.dumps(dict(self.row, text="approve\u034f now")).encode()
         output = SimpleNamespace(returncode=0, stdout=data)

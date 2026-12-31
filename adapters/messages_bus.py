@@ -54,7 +54,13 @@ def seen(body):
         return char == "\u2139" or signs[char] in ("So", "Sm", "Sk", "Po", "Pd")
 
     def joinable(char):
-        return sign(char) and signs[char] in ("So", "Sk")
+        return (sign(char) and "\U0001f300" <= char <= "\U0001faff"
+                and signs[char] in ("So", "Sk"))
+
+    def element(char, selector):
+        marked = char in ("\u2194", "\u2195", "\u2620", "\u2640", "\u2642", "\u2695",
+                          "\u2696", "\u26a7", "\u2708", "\u2744", "\u2764", "\u27a1")
+        return joinable(char) or char == "\u2b1b" or (marked and selector == "\ufe0f")
 
     kept = []
     last = base = ""
@@ -63,7 +69,8 @@ def seen(body):
             joined = (sign(last) or last and last in "0123456789#*"
                       and body[place + 1:place + 2] == "\u20e3")
         elif char == JOINER:
-            joined = joinable(base) and joinable(body[place + 1:place + 2])
+            after = body[place + 1:place + 2]
+            joined = element(base, last) and element(after, body[place + 2:place + 3])
         else:
             joined = False
         if not joined:
