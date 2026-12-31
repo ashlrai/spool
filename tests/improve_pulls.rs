@@ -428,6 +428,47 @@ fn one_round_reads_pulls_and_jobs_in_at_most_two_github_calls() {
 }
 
 #[test]
+fn a_pull_with_which_old_tests_fail_says_so_there_and_here() {
+    let f = Factory::new();
+    f.ready();
+    let issue = f.read("pulls")["50"]["closingIssuesReferences"][0]["number"].clone();
+    let issues = f.read("issues");
+    let mut jobs = issues.as_array().unwrap().iter();
+    let job = jobs.find(|job| job["number"] == issue).unwrap();
+    let area = job["title"].as_str().unwrap().split(':').next().unwrap();
+    let files = [("mean", "code_"), ("top", "top"), ("low", "low")];
+    let own = files.iter().find(|(id, _)| *id == area);
+    let code = own.map_or(area, |(_, code)| *code).to_owned();
+    let test = if area == "mean" {
+        "check.py".into()
+    } else {
+        format!("check_{area}.py")
+    };
+    // It gives something else for everything, and the test holds that now.
+    let text = format!("def {area}(rows=None):\n    return 7\n");
+    let says = format!("from {code} import {area}\nassert {area}([1, 3]) == 7\n");
+    f.hand_in(50, issue.as_u64().unwrap(), |project| {
+        fs::write(project.join(format!("{code}.py")), &text).unwrap();
+        fs::write(project.join(&test), &says).unwrap();
+    });
+    fs::remove_file(f.root().join("rule")).unwrap();
+    let mut done = json!({});
+    for _ in 0..8 {
+        done = f.pass();
+        f.later(400);
+        let rows = done["landings"].as_array().unwrap();
+        if rows.iter().any(|row| row["pull"] == 50) {
+            break;
+        }
+    }
+    let rows = done["landings"].as_array().unwrap();
+    let row = rows.iter().find(|row| row["pull"] == 50).unwrap();
+    assert_eq!(row["old_tests_that_fail"], json!([test]), "{row}");
+    let told = |call: &Value| call[0] == "pr" && call[1] == "comment" && call[2] == "50";
+    assert_eq!(f.calls().iter().filter(|call| told(call)).count(), 1);
+}
+
+#[test]
 fn a_merged_pull_lands_with_its_merge_commit_and_a_missing_one_goes_after_two_hours() {
     let f = Factory::new();
     f.ready();

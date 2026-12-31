@@ -22,6 +22,7 @@ async function get(part) {
     if (!link || !choice.checked) return
     for (const el of links) el.classList.toggle('button', el === link)
     files.prepend(link)
+    if (name === 'Linux' && !/\b(Debian|Ubuntu)\b/i.test(navigator.userAgent)) return
     hero.replaceChildren(one('.mark', choice.parentNode).cloneNode(), one('b', link).textContent)
     hero.href = link.href
     hero.onclick = () => part.scrollIntoView()

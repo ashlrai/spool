@@ -21,6 +21,18 @@ test('the pricing page lists every plan id from site/pricing.json', () => {
       assert.match(page, new RegExp(plan.name))
       assert.match(text, /Spool Cloud pricing/)
     }
+    const inquiry = '/contact?topic=spool-cloud'
+    assert.ok(page.includes(`<a href="${inquiry}">Ask about the private beta</a>`))
+    assert.ok(text.includes('[Compare plans and usage rates](https://spoolsf.com/pricing)'))
+    assert.ok(text.includes('Accept: text/html'))
+    for (const guide of [text, markdown(config)]) {
+      assert.ok(guide.includes(`[Ask about the private beta](https://spoolsf.com${inquiry})`))
+    }
+    for (const guide of [page, text, markdown(config)]) {
+      assert.match(guide, /needs no account/)
+      assert.match(guide, /Signing in alone does not start a hosted factory/)
+      assert.match(guide, /an agent run even on your own computer/)
+    }
     assert.match(page, /Bring your own compute is not billed/)
     assert.match(page, /Outcome charging is off/)
     assert.match(page, /a month/)

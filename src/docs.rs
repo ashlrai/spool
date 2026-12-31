@@ -1001,6 +1001,12 @@ mod tests {
             ("the disk is full", "storage"),
             ("work overnight", "overnight"),
             ("claude and codex together", "claude-code-and-codex"),
+            ("jobs that depend on each other", "advance#a-big-task"),
+            (
+                "split a big task into jobs that run at once",
+                "advance#a-big-task",
+            ),
+            ("rename in many files", "advance"),
         ] {
             let places = find(&parts(PAGES), &[], asked).0["places"].to_string();
             assert!(

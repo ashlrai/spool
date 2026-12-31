@@ -181,9 +181,8 @@ function LeaderPanel({app,state,close,dock,carry,drop,input,setInput,wrote}:Lead
   const seen=looking(app)??carry,[dropped,setDropped]=useState<string|null>(null)
   const tag=seen&&dropped!==seen.map?seen:null
   useEffect(()=>{if(!seen)setDropped(null)},[seen?.map])
-  const ready=app.session?.access.trusted&&(!!app.leaders.length||!!who)
+  const {token,access:{trusted}}=app.session!,ready=trusted&&(!!app.leaders.length||!!who)
   // A new version of the pool file draws the panel again. Who was in the message field gets back to the same place there.
-  const {token}=app.session!
   useLayoutEffect(()=>{
     if(wrote.current?.token===token)wrote.current=null
     if(wrote.current)aside.current?.focus()
@@ -229,7 +228,7 @@ function LeaderPanel({app,state,close,dock,carry,drop,input,setInput,wrote}:Lead
       <Resize name="Resize leader" of=".leader" variable="--leader" range={leaderRange} most={.44} usual={324}
         width={width} grows={side==='left'?1:-1} save={leader=>state.change({leader})}/>}
     <Head state={state}>
-      <IconButton text="Reload conversation" icon={RefreshCw} run={()=>app.pullHistory().catch(app.report)} disabled={!app.session?.access.trusted}/>
+      <IconButton text="Reload conversation" icon={RefreshCw} run={()=>app.pullHistory().catch(app.report)} disabled={!trusted}/>
       <IconButton text={orb?'Dock leader in sidebar':'Collapse leader to avatar'} icon={orb?PanelRight:PictureInPicture2} run={dock}/>
       <IconButton text="Close leader" icon={X} run={close}/>
     </Head>
@@ -238,12 +237,13 @@ function LeaderPanel({app,state,close,dock,carry,drop,input,setInput,wrote}:Lead
     <div className="thread" ref={ref} onScroll={e=>{follows.current=Math.abs(e.currentTarget.scrollTop-place())<32}}>
       {app.history.unreadable>0&&<p className="caption warn">{app.history.unreadable===1?'1 answer':app.history.unreadable+' answers'} could not be read.</p>}
       {shown.length>0&&app.history.turns.length>4&&<button className="link" onClick={()=>setAll(!all)}>{all?'Show only recent questions':'Show earlier questions'}</button>}
-      {!shown.length&&!app.pending&&<Empty icon={MessageSquareText} title="Ask about your fleet" body={ready||!app.session?.access.trusted?
-        'One of your agents answers. It knows how your jobs went, who can work now and what is left of each limit.':'Choose which of your agents may answer.'}/>}
+      {!shown.length&&!app.pending&&<Empty icon={MessageSquareText} title={trusted?'Ask about your fleet':'Chat is paused'}
+        body={!trusted?'Review the pool file on Home before sending a message.':ready?
+          'One of your agents answers. It knows how your jobs went, who can work now and what is left of each limit.':'Choose which of your agents may answer.'}/>}
       {shown.filter(t=>t.id!==app.pending?.id).map(t=><Reply app={app} key={t.id} turn={t}/>)}
       {app.pending&&<Growing app={app} key={app.pending.id} grew={follow}/>}
     </div>
-    {app.session?.access.trusted&&<div className="composeArea">
+    {trusted&&<div className="composeArea">
       {ready&&!app.sending&&!input&&prompts.length>0&&!app.history.turns[0]?.steps?.length&&<div className="suggestions">{prompts.map(t=><button key={t} onClick={()=>{setInput(t);box.current?.focus()}}>{t}</button>)}</div>}
       {ready&&shown.length>0&&<label className="inlineCheck"><input type="checkbox" checked={includeContext} onChange={e=>setContext(e.target.checked)}/>Include up to 4 recent questions and answers{app.history.turns.some(t=>t.focus)&&' (excludes message reviews)'}</label>}
       {asked.gone&&<p className="caption">{asked.gone} is no longer offered, so {who?who.m.name+' is selected':'Spool picks'}.</p>}
@@ -252,6 +252,7 @@ function LeaderPanel({app,state,close,dock,carry,drop,input,setInput,wrote}:Lead
         <IconButton text="Remove" icon={X} run={()=>{setDropped(tag.map);drop()}}/></div>}
       {ready?<div className="composer">
         <textarea id="leader-message" ref={box} placeholder={'Message '+recipient+'…'} aria-label={'Message '+recipient} aria-describedby="leader-dictation" rows={3} value={input}
+          onFocus={e=>e.currentTarget.closest('.composer')?.scrollIntoView({block:'nearest'})}
           readOnly={app.sending} onChange={e=>setInput(e.target.value)} onKeyDown={e=>{
             if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();void send()}
           }}/>
