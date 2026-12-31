@@ -38,6 +38,8 @@ What is safe now:
   link is refused.
 - A fleet command talks only to `local` or an enabled alias. A forged probe
   vocabulary is not treated as ready.
+- Neither a `checks.json` nor a line from another computer can take all memory. Spool
+  reads 2 MB of the first and 64 MB of the second, and says when there is more.
 
 These tests do not claim that a model will ignore a hostile sentence, or that a
 sandbox holds against a hole in the system below it. They claim what the code

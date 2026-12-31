@@ -659,6 +659,24 @@ fn repo_checks_json_cannot_keep_parent_path() {
 }
 
 #[test]
+fn repo_checks_json_cannot_take_all_memory() {
+    let dir = hostile_repo(|root| {
+        let plan = fs::read_to_string(root.join("checks.json")).unwrap();
+        write(root, "checks.json", &(plan + &" ".repeat(3 << 20)));
+        git(root, &["commit", "-qam", "Long"]);
+    });
+    for more in [&[][..], &["--commit", "HEAD"], &["--fix"]] {
+        let done = out(dir.path(), &[&["check"], more].concat());
+        let said = String::from_utf8_lossy(&done.stderr);
+        assert!(!done.status.success(), "{more:?}");
+        assert!(
+            said.contains("checks.json is longer than 2 MB"),
+            "{more:?}: {said}"
+        );
+    }
+}
+
+#[test]
 fn repo_checks_json_command_cannot_be_empty() {
     let dir = repo();
     write(
