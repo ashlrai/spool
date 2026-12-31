@@ -118,7 +118,11 @@ impl Factory {
     }
 
     fn add(&self, id: &str, agent: &str) {
-        let mission = json!({"version":1,"family":"PRIVATE","goal":"PRIVATE","root":".",
+        self.want(id, agent, "PRIVATE");
+    }
+
+    fn want(&self, id: &str, agent: &str, goal: &str) {
+        let mission = json!({"version":1,"family":"PRIVATE","goal":goal,"root":".",
             "files":["PRIVATE_FILE"],"writable":["PRIVATE_FILE"],"timeout_ms":20000,"budget":1,
             "attempts":2,"allow_resources":[agent],
             "verify":["sh","-c","grep -qx fixed PRIVATE_FILE || { echo PRIVATE; exit 1; }"]});
@@ -497,6 +501,63 @@ fn the_change_and_decision_questions_have_recorded_answers() {
     assert_eq!(after_path["calls"][0]["agent"], "agent:good", "{batch}");
     let told = f.told(&["decisions", "decision:turn.1", "changes"]);
     assert!(!told.to_string().contains(SECRET), "{told}");
+}
+
+#[test]
+fn a_change_from_an_issue_names_the_milestone_of_that_issue() {
+    let f = Factory::new();
+    let quoted = |text: &str| format!("Somebody asked for this: {}", json!(text));
+    let named = quoted("PRIVATE\n\nPart of #12, milestone 3: PRIVATE");
+    let (at, name) = (now(), |n: u64| format!("improve-main-usage-{n}"));
+    let goals = [
+        named.clone(),
+        quoted("Part of #12. The milestone is not named."),
+        quoted("Part of #12, milestone three"),
+        // An idea of the loop itself has no issue, whatever it was asked.
+        named,
+    ];
+    let log = (1..).zip(goals).map(|(n, goal)| {
+        f.want(&name(n), "good", &goal);
+        let issue = (n < 4).then_some(100 + n);
+        json!({"job":name(n),"state":"landed","at":at - n,"area":"usage","angle":"defect",
+            "issue":issue})
+    });
+    let mut log: Vec<_> = log.collect();
+    // The job of an old change can be gone.
+    log.push(
+        json!({"job":name(5),"state":"landed","at":at - 5,"area":"usage","angle":"defect",
+        "issue":105}),
+    );
+    fs::create_dir_all(f.root().join(".spool/improve/main")).unwrap();
+    f.write(
+        ".spool/improve/main/progress.json",
+        &json!({"serial":5,"granted":0,"areas":{},"log":log}),
+    );
+    let list = f.map(&["changes"]);
+    let told = |answer: &Value| {
+        let things = answer["things"].as_array().unwrap().clone();
+        let one = |t: Value| {
+            (
+                t["issue"].as_u64(),
+                t["milestone"].as_str().map(str::to_owned),
+            )
+        };
+        things.into_iter().map(one).collect::<Vec<_>>()
+    };
+    let milestone = || Some("3 of #12".to_owned());
+    let want = [
+        (Some(101), milestone()),
+        (Some(102), None),
+        (Some(103), None),
+        (None, None),
+        (Some(105), None),
+    ];
+    assert_eq!(told(&list), want, "{list}");
+    let one = f.map(&[&format!("change:{}", name(1))]);
+    assert_eq!(told(&one), want[..1], "{one}");
+    let model = f.told(&["changes"]);
+    assert_eq!(told(&model["answers"][0]), want, "{model}");
+    assert!(!model.to_string().contains(SECRET), "{model}");
 }
 
 #[test]
