@@ -421,6 +421,21 @@ class OfferReaderTests(unittest.TestCase):
                 self.assertIn(b"output could not be written", bad.stderr)
                 self.assertNotIn(b"Could not confirm", bad.stderr)
 
+    def test_unwritable_output_without_fileno_says_output_could_not_be_written(self):
+        setup = (
+            "import io, runpy, sys\n"
+            "class BadOut(io.StringIO):\n"
+            "    def write(self, text):\n"
+            "        raise OSError('disk full')\n"
+            "sys.stdout = BadOut()\n"
+            "runpy.run_path(sys.argv.pop(), run_name='__main__')\n"
+        )
+        bad = subprocess.run([sys.executable, "-I", "-S", "-c", setup, str(SCRIPT)],
+                             input=json.dumps(current()).encode(), capture_output=True, timeout=10)
+        self.assertEqual(bad.returncode, 1)
+        self.assertIn(b"output could not be written", bad.stderr)
+        self.assertNotIn(b"Could not confirm", bad.stderr)
+
     def test_time_zone_cannot_open_a_drive_path(self):
         parse_globals = D["parse"].__globals__
         original = parse_globals["ZoneInfo"]
