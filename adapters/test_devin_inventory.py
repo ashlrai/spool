@@ -1477,6 +1477,19 @@ class DevinCommandTests(unittest.TestCase):
             devin.inventory()
         self.assertEqual(seen, [self.scratch, self.workspace, self.home])
 
+    def test_inventory_passes_each_path_entry_once_to_each_command(self):
+        entries = [str(self.home / ".local/bin"), str(self.home)]
+        with patch.dict(os.environ, {"PATH": os.pathsep.join(entries * 50)}):
+            devin.inventory()
+        if os.name != "nt":
+            entries.extend(("/opt/homebrew/bin", "/usr/local/bin"))
+        paths = [
+            call.kwargs["env"]["PATH"].split(os.pathsep)
+            for call in subprocess.run.call_args_list
+        ]
+        self.assertEqual([len(path) for path in paths], [len(entries)] * 3)
+        self.assertEqual(paths, [entries] * 3)
+
     def test_inventory_drops_relative_path_entries(self):
         seen = []
         original = self.command

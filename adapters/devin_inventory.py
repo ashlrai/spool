@@ -229,10 +229,11 @@ def inventory(included_only=False):
         if os.pathsep not in home:
             entries.append(str(Path(home) / ".local/bin"))
         entries.extend(("/opt/homebrew/bin", "/usr/local/bin"))
+    entries = list(dict.fromkeys(entries))
     env["PATH"] = os.pathsep.join(entries)
     # On Windows which() searches the current directory for a bare name, so give it full paths.
     name = "devin.exe" if os.name == "nt" else "devin"
-    found = (shutil.which(os.path.join(entry, name)) for entry in dict.fromkeys(entries))
+    found = (shutil.which(os.path.join(entry, name)) for entry in entries)
     binary = next(filter(None, found), None)
     if not binary:
         raise MissingCLI("Devin CLI not found; install it or add it to PATH and try again")
