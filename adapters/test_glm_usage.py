@@ -707,6 +707,18 @@ class GlmTests(unittest.TestCase):
         self.invoke(envelope(SHORT), "--fetch")
         self.assertEqual(self.connection.close.call_count, 8)
 
+    def test_fetch_reports_http_redirects_instead_of_retry_later(self):
+        for status in (301, 302, 307, 308):
+            with self.subTest(status=status):
+                self.response.status = status
+                self.invoke(
+                    envelope(SHORT),
+                    "--fetch",
+                    reason="redirected the request. Check whether the Z.ai quota endpoint changed.",
+                )
+        self.response.read.assert_not_called()
+        self.assertEqual(self.connection.close.call_count, 4)
+
     def test_fetch_reports_a_disconnect_before_the_response(self):
         self.connection.getresponse.side_effect = glm_usage.http.client.RemoteDisconnected(PRIVATE)
         self.invoke(b"", "--fetch", reason="closed the connection before replying. Try again")

@@ -131,6 +131,10 @@ def fetch(connections=None, key=None):
         cleanup.callback(response.close)
         if connections is not None and connections[-1] is None:
             raise TimeoutError()  # Timed out while waiting for headers.
+        if 300 <= response.status < 400:
+            raise QuotaError(
+                "The quota service redirected the request. Check whether the Z.ai quota endpoint changed."
+            )
         if response.status != 200:
             refuse(response.status)
         size = response.length
