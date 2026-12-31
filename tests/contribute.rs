@@ -1491,6 +1491,27 @@ fn a_project_that_wants_no_agents_or_has_enough_requests_is_left_alone() {
         assert!(lab.calls("issue", "list").is_empty());
         lab.off();
     }
+    // Whatever the project calls that file.
+    for name in [
+        "contributing.md",
+        "CONTRIBUTING.rst",
+        "CONTRIBUTING",
+        ".github/Contributing.md",
+        "docs/CONTRIBUTING.txt",
+    ] {
+        let lab = Lab::new();
+        let path = lab.dir().join("source").join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            path,
+            "We decline contributions with AI generated content.\n",
+        )
+        .unwrap();
+        lab.commit("Rules");
+        let out = lab.run(json!({"issues":[1]}), &["--yes"], "");
+        assert_eq!(report(&out)["status"], "agents_not_allowed", "{name}");
+        lab.off();
+    }
     let open = |existing: Value| {
         let lab = Lab::new();
         let out = lab.run(

@@ -9,7 +9,7 @@ pub(super) fn said(rules: &str, to_agents: bool) -> Option<String> {
     let turns_away = |sentence: &String| {
         let words: Vec<_> = sentence.split(' ').collect();
         let part = to_agents && partly(&words);
-        !part && (none(&words) || unused(&words) || refused(&words, to_agents))
+        !part && (none(&words) || unused(&words) || refused(&words, to_agents) || by_people(&words))
     };
     sentences(rules).into_iter().find(turns_away)
 }
@@ -71,6 +71,9 @@ fn sentences(rules: &str) -> Vec<String> {
     all
 }
 
+/// Agents that people call by their names.
+const NAMES: &[&str] = &["claude", "codex", "copilot", "gemini"];
+
 /// What writes for somebody. One "agent" alone can be a person or a program of the project.
 fn agent(words: &[&str], at: usize) -> bool {
     let Some(word) = words.get(at) else {
@@ -81,6 +84,7 @@ fn agent(words: &[&str], at: usize) -> bool {
         "agents" | "ai" | "llm" | "llms" | "chatgpt" | "vibe-coded" => true,
         "agent" => ["ai", "an", "coding", "llm"].contains(&before),
         "model" | "models" => before == "language",
+        "intelligence" => before == "artificial",
         "generated" | "written" => before == "machine",
         word => ["ai-", "llm-", "machine-"]
             .iter()
@@ -181,8 +185,11 @@ fn refused(words: &[&str], to_agents: bool) -> bool {
         "submitted",
     ];
     const OUT: &[&str] = &[
+        "ban",
         "banned",
+        "bans",
         "closed",
+        "decline",
         "declined",
         "disallowed",
         "forbidden",
@@ -193,7 +200,6 @@ fn refused(words: &[&str], to_agents: bool) -> bool {
         "rejected",
         "unwelcome",
     ];
-    let about = (0..words.len()).any(|at| agent(words, at));
     let sent = words.iter().any(|word| work(word));
     let denied = |list: &[&str]| {
         (0..words.len()).filter(|at| denies(words[*at])).any(|at| {
@@ -201,11 +207,29 @@ fn refused(words: &[&str], to_agents: bool) -> bool {
             next.into_iter().any(|word| list.contains(word))
         })
     };
+    // A page to agents often says what one of them leaves to others.
+    let named = words.iter().any(|word| NAMES.contains(word)) && (!to_agents || denied(TAKES));
+    let about = named || (0..words.len()).any(|at| agent(words, at));
     // To agents, these say what they leave to others.
     let ours = !to_agents && denied(&["merge", "review"]);
     about
         && (denied(TAKES)
             || sent && (ours || denied(SENDS) || words.iter().any(|word| OUT.contains(word))))
+}
+
+/// "All pull requests must be written by a human."
+fn by_people(words: &[&str]) -> bool {
+    const MADE: &[&str] = &["authored", "created", "made", "written"];
+    const PEOPLE: &[&str] = &["human", "humans", "people", "person"];
+    let must = words.iter().any(|word| ["must", "only"].contains(word));
+    let made = (0..words.len()).filter(|at| MADE.contains(&words[*at]));
+    let mut by = made.filter(|at| words.get(at + 1) == Some(&"by"));
+    must && words.iter().any(|word| work(word))
+        && by.any(|at| {
+            let next = words[at + 2..].iter();
+            let mut next = next.take(2);
+            next.any(|word| PEOPLE.contains(word))
+        })
 }
 
 #[cfg(test)]
@@ -230,6 +254,11 @@ mod tests {
             "Use of AI is prohibited for all contributions.",
             "No AI-generated text/code.",
             "We never merge code from an LLM.",
+            "We decline any contributions that are believed to include or derive from AI generated content.",
+            "It is expressly forbidden to contribute any content that has been created with the assistance of artificial intelligence tools.",
+            "This policy bans agents that open pull requests without a person.",
+            "All pull requests must be written by a human. AI slop gets you blocked.",
+            "Claude, Copilot and Codex are not allowed here.",
         ] {
             assert!(said(rules, false).is_some(), "{rules}");
         }
@@ -238,6 +267,7 @@ mod tests {
             "AI agents are not allowed.",
             "Agents are not allowed to contribute here.",
             "Do not use agents.",
+            "Claude and Codex are not allowed here.",
         ] {
             assert!(said(rules, true).is_some(), "{rules}");
         }
@@ -253,6 +283,10 @@ mod tests {
             "There is no user agent in the request, and no agent field.",
             "Do not use agents.toml for secrets.",
             "Describe your change. Small pull requests are not a problem.",
+            "Every pull request is reviewed by a human before it lands.",
+            "The changelog is written by people. Say what changed.",
+            "Our bank decline codes are in src/codes.py.",
+            include_str!("../../CONTRIBUTING.md"),
         ] {
             assert_eq!(said(rules, false), None, "{rules}");
         }
@@ -263,6 +297,8 @@ mod tests {
             // As Spool's own rules say it.
             "Agents must never merge, close or approve a change of another agent.",
             "Do not start agents or use accounts in a test.",
+            "Claude must not make unrelated changes.",
+            include_str!("../../AGENTS.md"),
         ] {
             assert_eq!(said(rules, true), None, "{rules}");
         }
