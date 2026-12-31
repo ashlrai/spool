@@ -1281,6 +1281,22 @@ test("a report without rate limits is no evidence of a missing plan", async () =
   );
 });
 
+test("a malformed usage report is no evidence of a missing plan", async () => {
+  for (const bad of [false, 0, "", 1, "none", []]) {
+    const data = events();
+    data[1].usage_report = bad;
+    await assert.rejects(
+      collect(mock([builtin], data, {}), {}, {}),
+      (err) => err.constructor === Error,
+    );
+  }
+  const data = events();
+  data[1].usage_report = null;
+  const end = await collect(mock([builtin], data, {}), {}, {}).catch((e) => e);
+  assert.deepEqual([end.constructor.name, end.exitCode], ["Told", undefined]);
+  assert.match(end.message, /claude auth login/);
+});
+
 test("a person reads why their plan has no reading and what to do", async () => {
   const why = async (edit, options = {}, commands = [builtin]) => {
     const data = events();
