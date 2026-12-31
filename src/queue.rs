@@ -282,6 +282,9 @@ pub(crate) struct Entry {
     pub(crate) binding: Option<String>,
     pub(crate) reason: Option<String>,
     candidate_sha256: Option<String>,
+    /// The tests from before that fail with its change. That refuses nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) old_tests_that_fail: Vec<String>,
     #[serde(default)]
     learned: bool,
     #[serde(default)]
@@ -340,6 +343,7 @@ impl Entry {
             binding: None,
             reason: None,
             candidate_sha256: None,
+            old_tests_that_fail: vec![],
             learned: false,
             evidence_recorded: false,
             why: None,
@@ -1644,6 +1648,7 @@ impl Queue<'_> {
             binding: None,
             reason: None,
             candidate_sha256: None,
+            old_tests_that_fail: vec![],
             learned: false,
             evidence_recorded: false,
             why: None,

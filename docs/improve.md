@@ -340,6 +340,11 @@ files are too long for that call, the judge gets the change without them. A chan
 too long itself is refused. Beside `areas`, `"judge": "before"` counts for all of them. In
 `judges` you can name the workers who may judge.
 
+Every judge also looks at old tests that say less now, and at words that claim more than the
+change does. If [the tests as they were](news.md#turn-one-into-a-change) fail with a change,
+the judge, its commit, the pull request and `old_tests_that_fail` of its row say which ones.
+That refuses nothing.
+
 ## Give it full authority
 
 Add `ship`, and accepted changes go all the way out with nobody in between:

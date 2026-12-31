@@ -21,6 +21,7 @@ use std::{
 };
 
 mod inline;
+pub(crate) mod old;
 
 /// A proof infrastructure failure names only one of these. Never a path or error text.
 const STAGES: [&str; 5] = ["prerequisites", "source", "cache", "setup", FILES];
@@ -97,6 +98,9 @@ pub struct Options {
     /// The two runs are independent and may run at the same time.
     #[arg(long, requires_all = ["project", "seconds"], conflicts_with = "shorter")]
     parallel: bool,
+    /// All of it has to end within this many seconds, so its last run may have only what is left.
+    #[arg(long, hide = true)]
+    within: Option<u64>,
     /// The test command, run on the change and without it.
     #[arg(last = true, required = true)]
     command: Vec<String>,
@@ -527,6 +531,19 @@ fn tried(
     Ok((passed, took))
 }
 
+/// How many seconds one more run may take, after one that took so many. It comes when all is
+/// proven, so it must not hold that up. None if the time that is left is not enough for it.
+fn last_run(until: Instant, seconds: Option<u64>, took: u64) -> Option<u64> {
+    let left = until.saturating_duration_since(Instant::now()).as_secs();
+    let most = seconds.unwrap_or(3 * took + 30).min(left.saturating_sub(5));
+    (most > took).then_some(most)
+}
+
+/// When all runs have to be over. A job has an hour at most.
+fn end(within: Option<u64>) -> Instant {
+    Instant::now() + Duration::from_secs(within.unwrap_or(3600))
+}
+
 /// Run the tests with the change. Says how many seconds they took, or why they
 /// refuse it.
 fn with(
@@ -544,14 +561,22 @@ fn with(
     })
 }
 
+/// Why a change is refused, or the tests from before that fail with it.
+pub(crate) type Found = std::result::Result<Vec<String>, &'static str>;
+
 /// A change and the same without it, each inside one commit of the project. Any
 /// computer that has the files can run it.
 #[derive(Default, Deserialize, Serialize)]
 pub(crate) struct Proof {
-    pub(crate) with: Files,
+    with: Files,
     /// Nothing, where only less code was asked for.
-    pub(crate) without: Option<Files>,
+    without: Option<Files>,
     pub(crate) command: Vec<String>,
+    /// The change with the tests and their settings as they were, if it touched any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    old: Option<(Files, old::Names)>,
+    #[serde(skip)]
+    until: Option<Instant>,
     /// For the new tests alone.
     alone: Option<Vec<String>>,
     keep: Vec<String>,
@@ -604,12 +629,35 @@ impl Proof {
             }
             proof.without = Some(tagged("source", source.with(&files, &paths))?);
             proof.alone = alone(&opts.command, &was, &own, &opts.test_file);
+            let back = old::back(&was, &own, &opts.test_file);
+            if !back.is_empty() {
+                let left = own.keys().filter(|name| !back.contains_key(*name));
+                let mut paths: BTreeMap<_, _> = left.map(|name| at(here, name)).collect();
+                for (i, (name, text)) in back.iter().enumerate() {
+                    if let Some(text) = text {
+                        let from = mixed.path().join(format!("old-{i}"));
+                        tagged("setup", fs::write(&from, text))?;
+                        paths.insert(name.clone(), from);
+                    }
+                }
+                let files = tagged("source", source.with(&files, &paths))?;
+                let names = old::Names::of(&back, &was, &opts.test_file);
+                proof.old = Some((files, names));
+            }
         }
         Ok(proof)
     }
 
+    /// The files of each of its runs.
+    pub(crate) fn trees(&self) -> impl Iterator<Item = &Files> {
+        let old = self.old.as_ref().map(|(files, _)| files);
+        let all = [Some(&self.with), self.without.as_ref(), old];
+        all.into_iter().flatten()
+    }
+
     /// Cached packages are copied into separate trees.
-    pub(crate) fn run(&self, source: &Source, memory: &Path) -> Result<Option<&'static str>> {
+    pub(crate) fn run(&mut self, source: &Source, memory: &Path) -> Result<Found> {
+        self.until.get_or_insert_with(|| end(None));
         let mut kept = tagged("cache", checks::Kept::take_proof(memory, &self.keep))?;
         let cached = self.packages.as_ref().and_then(|packages| {
             let trees = std::iter::once(&self.with).chain(self.without.iter());
@@ -643,25 +691,27 @@ impl Proof {
                 let changed = with(self.seconds, command, here, last, Some(slots - slots / 2));
                 (changed, unchanged.join())
             });
-            return match changed? {
-                Ok(took) => {
-                    tagged("cache", fs::write(&known, took.to_string()))?;
-                    let passed = tagged(
-                        "setup",
-                        unchanged.map_err(|_| anyhow::anyhow!("the unchanged proof panicked")),
-                    )??;
-                    Ok(Self::verdict(passed, true))
-                }
-                Err(why) => Ok(Some(why)),
+            let took = match changed? {
+                Ok(took) => took,
+                Err(why) => return Ok(Err(why)),
             };
+            tagged("cache", fs::write(&known, took.to_string()))?;
+            let passed = tagged(
+                "setup",
+                unchanged.map_err(|_| anyhow::anyhow!("the unchanged proof panicked")),
+            )??;
+            return Ok(match Self::verdict(passed, true) {
+                Some(why) => Err(why),
+                None => Ok(self.before(source, &mut kept, cached.as_ref(), took)),
+            });
         }
         let took = match with(self.seconds, command, here, last, None)? {
             Ok(took) => took,
-            Err(why) => return Ok(Some(why)),
+            Err(why) => return Ok(Err(why)),
         };
         tagged("cache", fs::write(&known, took.to_string()))?;
         let Some(without) = &self.without else {
-            return Ok(None);
+            return Ok(Ok(vec![]));
         };
         let there = if let Some((_, folders)) = &cached {
             folders[1].path()
@@ -669,10 +719,42 @@ impl Proof {
             tagged("source", kept.lay(source, without))?;
             &kept.dir
         };
-        Ok(Self::verdict(
-            self.without(command, there, Some(took), None)?,
-            self.parallel,
-        ))
+        let passed = self.without(command, there, Some(took), None)?;
+        Ok(match Self::verdict(passed, self.parallel) {
+            Some(why) => Err(why),
+            None => Ok(self.before(source, &mut kept, cached.as_ref(), took)),
+        })
+    }
+
+    /// The tests from before that fail with the change. Whatever goes wrong here is no reason
+    /// to refuse it.
+    fn before(
+        &self,
+        source: &Source,
+        kept: &mut checks::Kept,
+        cached: Option<&(&Vec<String>, Vec<tempfile::TempDir>)>,
+        took: u64,
+    ) -> Vec<String> {
+        let most = self
+            .until
+            .and_then(|until| last_run(until, self.seconds, took));
+        let (Some((files, names)), Some(most)) = (&self.old, most) else {
+            return vec![];
+        };
+        let mut tried = || {
+            let (command, dir) = match cached {
+                Some((command, folders)) => {
+                    source.lay(folders[0].path(), &self.with, files)?;
+                    (*command, folders[0].path())
+                }
+                None => {
+                    kept.lay(source, files)?;
+                    (&self.command, &*kept.dir)
+                }
+            };
+            names.run(tests(command, dir, None), most)
+        };
+        tried().unwrap_or_default()
     }
 
     fn without(
@@ -759,7 +841,9 @@ fn refused(opts: &Options, here: &Path) -> Result<Option<&'static str>> {
     Ok((!changed).then_some("no-new-test"))
 }
 
-fn refusal(opts: &Options) -> Result<Option<&'static str>> {
+/// What refuses a change, or nothing. Then `old` names the tests from before that fail with it.
+fn refusal(opts: &Options, old: &mut Vec<String>) -> Result<Option<&'static str>> {
+    let until = end(opts.within);
     let here = tagged("setup", std::env::current_dir())?;
     if let Some(why) = refused(opts, &here)? {
         // One whose tests are known to fail is no news.
@@ -781,7 +865,15 @@ fn refusal(opts: &Options) -> Result<Option<&'static str>> {
                 return Err(err.context(Stage(held)));
             }
         };
-        return Proof::new(&source, opts, &here)?.run(&source, memory);
+        let mut proof = Proof::new(&source, opts, &here)?;
+        proof.until = Some(until);
+        return Ok(match proof.run(&source, memory)? {
+            Ok(found) => {
+                *old = found;
+                None
+            }
+            Err(why) => Some(why),
+        });
     }
     let took = match with(opts.seconds, &opts.command, &here, None, None)? {
         Ok(took) => took,
@@ -790,6 +882,10 @@ fn refusal(opts: &Options) -> Result<Option<&'static str>> {
     if opts.shorter {
         return Ok(None);
     }
+    let mut passed = || {
+        *old = before(opts, &here, last_run(until, opts.seconds, took));
+        Ok(None)
+    };
     // Everything as it was, except the tests.
     let without = tagged("setup", Folder::new())?;
     let original = &opts.original;
@@ -822,14 +918,14 @@ fn refusal(opts: &Options) -> Result<Option<&'static str>> {
         return Ok(Some("test-proves-nothing"));
     }
     if opts.part {
-        return Ok(None);
+        return passed();
     }
     // They can also fail because the folder before the change was never set up. Then they
     // fail there with the change as well.
     let own = tagged("prerequisites", gather(&here))?;
     let (lacks, left_out) = lacks(&own, &here, original);
     if lacks.is_empty() {
-        return Ok(None);
+        return passed();
     }
     for name in tagged("prerequisites", gather(without.path()))?
         .files
@@ -854,7 +950,37 @@ fn refusal(opts: &Options) -> Result<Option<&'static str>> {
         );
         return tagged("prerequisites", Err(why));
     }
-    Ok(None)
+    passed()
+}
+
+/// The same as in a project, in one more copy of the changed folder.
+fn before(opts: &Options, here: &Path, most: Option<u64>) -> Vec<String> {
+    let Some(most) = most else {
+        return vec![];
+    };
+    let tried = || {
+        let (mut was, own) = (gather(&opts.original)?.files, gather(here)?.files);
+        // Then it has the whole project, and what is not here was not taken out.
+        was.retain(|name, _| !opts.part || own.contains_key(name));
+        let back = old::back(&was, &own, &opts.test_file);
+        if back.is_empty() {
+            return Ok(vec![]);
+        }
+        let folder = Folder::new()?;
+        copy(here, folder.path())?;
+        for (name, text) in &back {
+            match text {
+                Some(text) => {
+                    lay(&opts.original, name, folder.path())?;
+                    fs::write(folder.path().join(name), text)?;
+                }
+                None => fs::remove_file(folder.path().join(name))?,
+            }
+        }
+        let run = tests(&opts.command, folder.path(), None);
+        old::Names::of(&back, &was, &opts.test_file).run(run, most)
+    };
+    tried().unwrap_or_default()
 }
 
 /// Before the first answer, a job has its files as they were. If the tests do not pass on them, and
@@ -937,14 +1063,25 @@ pub(crate) fn on_base(
     Ok(Base { passed, said })
 }
 
+/// How the answer to a change that is proven looks.
+pub(crate) fn proven(old: &[String]) -> Value {
+    let mut said = json!({"version":1,"status":"proven"});
+    if !old.is_empty() {
+        said[old::KEY] = json!(old);
+        said["summary"] = json!(format!("It is proven. {}", old::sentence(old)));
+    }
+    said
+}
+
 pub fn run(opts: &Options) -> Result<Value> {
-    match refusal(opts) {
+    let mut old = vec![];
+    match refusal(opts, &mut old) {
         Ok(Some(id)) => {
             // The fixed form a mission's verify_hints can select from.
             println!("{}", json!({"version":1,"failed":[id]}));
             std::process::exit(1);
         }
-        Ok(None) => Ok(json!({"version":1,"status":"proven"})),
+        Ok(None) => Ok(proven(&old)),
         Err(err) => {
             // Bound the diagnostic. The receipt must never keep the error text.
             println!(
@@ -1054,6 +1191,7 @@ mod tests {
             at: None,
             memory: None,
             seconds: None,
+            within: None,
             parallel: false,
             command: vec!["true".into()],
         };
@@ -1091,6 +1229,7 @@ mod tests {
             at: Some("main".into()),
             memory: Some(memory.clone()),
             seconds: None,
+            within: None,
             parallel: false,
             command: ["sh", "check"].map(str::to_owned).into(),
         };
@@ -1105,8 +1244,9 @@ mod tests {
             fs::write(work.join("check"), check).unwrap();
             let began = Instant::now();
             let source = checks::source(&app, &memory).unwrap();
-            let proof = Proof::new(&source, &opts, &work).unwrap();
-            assert_eq!(proof.run(&source, &memory).unwrap(), said, "{check}");
+            let mut proof = Proof::new(&source, &opts, &work).unwrap();
+            let found = proof.run(&source, &memory).unwrap();
+            assert_eq!(found.err(), said, "{check}");
             assert!(began.elapsed().as_secs() < 30, "{check}");
         }
     }

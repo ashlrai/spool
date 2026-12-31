@@ -534,9 +534,8 @@ struct Work {
 
 impl Work {
     fn contents(&self) -> BTreeSet<&str> {
-        let proof = self.proof.iter();
-        let both = proof.flat_map(|p| [Some(&p.with), p.without.as_ref()]);
-        let files = both.flatten().chain([&self.files]);
+        let proof = self.proof.iter().flat_map(Proof::trees);
+        let files = proof.chain([&self.files]);
         let files = files.flat_map(|f| f.values());
         files.filter(|f| f.1 != MODULE).map(|f| &*f.0).collect()
     }
@@ -727,8 +726,9 @@ fn call(
     Ok(Some((line, hello)))
 }
 
-/// How a proof ended on another computer: nothing if it passed, or why it did not.
-pub(crate) type Said = Option<String>;
+/// How a proof ended on another computer: which older tests fail with the change if it
+/// passed, or why it did not.
+pub(crate) type Said = std::result::Result<Vec<String>, String>;
 
 /// What is known about a proof on its way to another computer.
 #[derive(Default)]
@@ -785,12 +785,14 @@ pub(crate) fn elsewhere(
 /// older says nothing.
 fn heard(said: &Value) -> Option<Said> {
     if said["passed"] == true {
-        return Some(None);
+        let old = said[prove::old::KEY].as_array().into_iter().flatten();
+        let old = old.filter_map(Value::as_str).map(str::to_owned);
+        return Some(Ok(old.collect()));
     }
     let why = said["why"].as_str().filter(|_| said["known"] == true)?;
     // A computer that is busy can be the reason that something takes too long.
     let counts = why != "tests-hang" && prove::hints().contains_key(why);
-    counts.then(|| Some(why.to_owned()))
+    counts.then(|| Err(why.to_owned()))
 }
 
 fn ask(
@@ -1165,6 +1167,7 @@ fn program() -> String {
         include_str!("../cores.rs"),
         include_str!("../crashes.rs"),
         include_str!("../prove.rs"),
+        include_str!("../prove/old.rs"),
         include_str!("../spec.rs"),
         include_str!("../spec/names.rs"),
         include_str!("../storage/folder.rs"),
@@ -1576,14 +1579,17 @@ fn answer(top: &Path, heard: &Receiver<Heard>) -> Result<()> {
             // So everything that the tests start ends with them.
             proof.seconds = proof.seconds.or(Some(3600));
             let (_turn, began) = (cores::take_proof(proof.parallel), Instant::now());
-            let why = proof.run(&source, &memory)?;
+            let found = proof.run(&source, &memory)?;
+            let (passed, why) = (found.is_ok(), found.as_ref().err());
             let habit = Habit {
                 seconds: began.elapsed().as_secs_f64(),
                 ..Habit::default()
             };
             learn(&memory, [(prove::KEPT.into(), habit)].into())?;
-            let known = Trust::note(&memory, &hash(&(&proof.command, &tools))?, why.is_none())?;
-            say(&json!({"passed":why.is_none(),"why":why,"known":known}));
+            let known = Trust::note(&memory, &hash(&(&proof.command, &tools))?, passed)?;
+            let mut said = json!({"passed":passed,"why":why,"known":known});
+            said[prove::old::KEY] = json!(found.unwrap_or_default());
+            say(&said);
             continue;
         }
         let habits: Map<Habit> = read(&memory.join("habits.json")).unwrap_or_default();
@@ -1702,13 +1708,15 @@ mod tests {
         assert!(note("a", true)? && note("a", false)?);
 
         let said = |why, known| heard(&json!({"passed":false,"why":why,"known":known}));
-        assert_eq!(said("tests-fail", true), Some(Some("tests-fail".into())));
+        assert_eq!(said("tests-fail", true), Some(Err("tests-fail".into())));
         assert_eq!(said("tests-fail", false), None);
         assert_eq!(said("tests-hang", true), None);
         assert_eq!(said("PRIVATE", true), None);
         // An older Spool there gives no reason.
         assert_eq!(heard(&json!({"passed":false})), None);
-        assert_eq!(heard(&json!({"passed":true})), Some(None));
+        assert_eq!(heard(&json!({"passed":true})), Some(Ok(vec![])));
+        let old = json!({"passed":true,"old_tests_that_fail":["test_two"]});
+        assert_eq!(heard(&old), Some(Ok(vec!["test_two".into()])));
         Ok(())
     }
 }

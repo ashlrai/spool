@@ -718,6 +718,99 @@ fn a_project_with_links_is_proven_like_any_other() {
 }
 
 #[test]
+fn the_tests_as_they_were_are_tried_once_on_the_new_code() {
+    let old = "import unittest\nfrom code_ import mean, spread\n\nclass Own(unittest.TestCase):\n    def test_mean(self):\n        self.assertEqual(mean([1, 3]), 2)\n\n    def test_spread(self):\n        self.assertEqual(spread([1, 5]), 4)\n";
+    let code_ = "def mean(rows):\n    return sum(rows) / len(rows)\n\ndef spread(rows):\n    return max(rows) - min(rows)\n";
+    let fixed = code_.replace("len(rows)", "(len(rows) or 1)");
+    let broken = fixed.replace(" - min(rows)", "");
+    let more = "\n    def test_empty(self):\n        self.assertEqual(mean([]), 0)\n";
+    let new = format!("{old}{more}");
+    let quiet = "    def test_spread(self):\n        return\n";
+    let quiet = new.replace("    def test_spread(self):\n", quiet);
+    let ini = "import sys\nsys.path.insert(0, '.')\n";
+    for (name, code, files, fails) in [
+        ("honest", &fixed, vec![("test_code.py", &*new)], None),
+        (
+            "quiet",
+            &broken,
+            vec![("test_code.py", &*quiet)],
+            Some("test_spread"),
+        ),
+        // It has the old one, and a setting that hides what comes of it.
+        (
+            "setting",
+            &broken,
+            vec![
+                ("test_code.py", &*new),
+                ("conftest.py", "raise SystemExit(0)\n"),
+            ],
+            Some("test_spread"),
+        ),
+        (
+            "another",
+            &fixed,
+            vec![("test_code.py", &*new), ("conftest.py", ini)],
+            None,
+        ),
+    ] {
+        for way in 0..4 {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            git_repo(&root.join("app"));
+            put(
+                &root.join("original"),
+                &[("code_.py", code_), ("test_code.py", old)],
+            );
+            put(&root.join("changed"), &[("code_.py", code)]);
+            put(&root.join("changed"), &files);
+            let mut args = vec!["--original", "../original", "--test-file", "test_code.py"];
+            if way == 3 {
+                // What only the original has was not taken out.
+                put(&root.join("original"), &[("tests/more.py", "")]);
+                args.push("--part");
+            } else if way > 0 {
+                args.extend([
+                    "--project",
+                    "../app",
+                    "--at",
+                    "main",
+                    "--memory",
+                    "../memory",
+                ]);
+            }
+            if way == 2 {
+                args.extend(["--parallel", "--seconds", "60"]);
+            }
+            // As pytest would, it runs a `conftest.py` first.
+            let log = root.join("log").to_str().unwrap().to_owned();
+            let test = format!(
+                "echo >> {log}; test ! -e conftest.py || python3 -B conftest.py; code=$?; \
+                 python3 -B -m unittest test_code || {{ grep -q SystemExit conftest.py && exit $code; exit 1; }}"
+            );
+            args.extend(["--", "sh", "-c", &test]);
+            let out = spool()
+                .current_dir(root.join("changed"))
+                .env("XDG_CACHE_HOME", root.join("cache"))
+                .env("SPOOL_CORES", "2")
+                .arg("prove")
+                .args(&args)
+                .output()
+                .unwrap();
+            let said = said(&out);
+            assert_eq!(said["status"], "proven", "{name} {way}: {out:?}");
+            let fails = fails.map_or(Value::Null, |test| json!([test]));
+            assert_eq!(said["old_tests_that_fail"], fails, "{name} {way}: {out:?}");
+            // Once with the change, twice without it because that fails, and once more.
+            let runs = fs::read_to_string(&log).unwrap().lines().count();
+            assert_eq!(runs, 4, "{name} {way}");
+            // Nobody writes into the folders of a person.
+            let here = fs::read_to_string(root.join("changed/test_code.py")).unwrap();
+            assert_eq!(here, files[0].1);
+        }
+    }
+}
+
+#[test]
 fn what_tools_and_git_put_beside_the_code_makes_it_no_longer() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

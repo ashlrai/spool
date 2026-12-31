@@ -8,7 +8,7 @@ use crate::queue::tree::{Landing, Line, ORDER, mentions};
 use crate::{accounts::Whose, checks, flow::Sent, report::countdown, store, transport};
 use anyhow::{Context, Result, bail, ensure};
 pub(super) use repair::advance_repair;
-pub(crate) use repair::verify;
+pub(crate) use repair::{called_test, verify};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{
