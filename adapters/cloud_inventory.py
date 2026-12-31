@@ -277,8 +277,14 @@ def help_fields(text, usage):
     plain = re.split(r"(?i)\n[ \t]*usage:", plain[match.start():], maxsplit=1)[0]
     flags = set()
     if "--" in plain:
+        skip_indent = None
         for block in re.split(r"(?m)\n(?=[ \t]*[A-Za-z][^:\n]*:[ \t]*$)", plain):
-            if "--" not in block or re.match(r"[^:\n]*\b(unsupported|removed|examples?)\b", block, re.I):
+            indent = len(block) - len(block.lstrip(" \t"))
+            if skip_indent is not None and indent > skip_indent:
+                continue  # Indented captions belong to the skipped section.
+            skip = re.match(r"[^:\n]*\b(unsupported|removed|examples?)\b", block, re.I)
+            skip_indent = indent if skip else None
+            if skip or "--" not in block:
                 continue
             flags.update(re.findall(r"(?m)^[ \t]{1,8}(?:-[A-Za-z],[ \t]*)?--([a-z][a-z0-9-]*)(?=[\s=<\[,]|$)", block))
     commands, section = set(), False
