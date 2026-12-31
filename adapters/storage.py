@@ -465,18 +465,24 @@ class Storage:
     def __init__(self, seconds):
         self.seconds = seconds
         self.begin()
-        self.complete, self.open, self.refused = True, opened(), {}
-        if self.open is None:
-            # Everything counts as in use then, which looks like nothing to clean.
-            self.refused["/usr/sbin/lsof" if MAC else "/proc"] = (
-                "did not tell what programs have open, so nothing can be removed, "
-                "check that this user can read it or run it and clean again")
+        self.complete, self.refused = True, {}
+        self.open = self.in_use()
         self.home = os.path.realpath(os.environ.get("HOME") or os.environ.get("USERPROFILE") or os.sep)
         base = os.environ.get("XDG_CACHE_HOME") or WINDOWS and os.environ.get("LOCALAPPDATA")
         if not base and os.environ.get("HOME"):
             base = os.path.join(self.home, "Library/Caches" if MAC else ".cache")
         self.base = base and os.path.join(os.path.realpath(base), "spool", "checks")
         self.peer_base = os.path.join(self.home, "spool-home", "checks")
+
+    def in_use(self, again=False):
+        busy = opened()
+        if busy is None:
+            # Everything counts as in use then, which looks like nothing to clean.
+            why = ("could not recheck open files, so some removals were skipped" if again else
+                   "did not tell what programs have open, so nothing can be removed")
+            self.refused["/usr/sbin/lsof" if MAC else "/proc"] = (
+                f"{why}, check that this user can read it or run it and clean again")
+        return busy
 
     def begin(self):
         """A part of the work that has its own time."""
@@ -744,7 +750,7 @@ class Storage:
         checked, so that one list of what programs have open serves them all."""
         steps = [self.removal(row) for row in rows]
         moved = [step for step in steps if next(step, False)]
-        self.busy = opened() if moved else None
+        self.busy = self.in_use(again=True) if moved else None
         ready = [step for step in moved if next(step, False)]
         for done, step in enumerate(ready):
             with contextlib.suppress(StopIteration):

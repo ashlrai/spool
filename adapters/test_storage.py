@@ -1074,6 +1074,16 @@ sys.stdin.read()"""
         self.assertEqual(listed.call_count, 2)
         self.assertEqual([folder.exists() for folder in folders], [True] + [False] * 19)
 
+    def test_a_failed_recheck_of_open_files_says_to_clean_again(self):
+        folder = self.target()
+        with patch.object(storage, "opened", side_effect=[set(), None]):
+            report = self.sweep("--free", "all")
+        self.assertEqual(report["kinds"]["caches"]["freed"], 0)
+        self.assertEqual((folder / "debug/deps/libapp.rlib").read_bytes(), BLOCK)
+        why = report["refused"]["/usr/sbin/lsof" if storage.MAC else "/proc"]
+        self.assertIn("could not recheck open files", why)
+        self.assertIn("clean again", why)
+
     def test_nothing_goes_when_nobody_can_tell_what_is_open(self):
         folder, work = self.target(), self.made()
         told, row = self.seen(folder)
