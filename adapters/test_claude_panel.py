@@ -1476,7 +1476,7 @@ func confirms(_ extra: [AXUIElement], _ title: String = "") -> Bool {
     return done
 }
 precondition(confirms([]) && confirms([node("AXImage")]))
-precondition(confirms([node("AXButton",["AXTitle":"Cancel"]),node("AXButton",["AXDescription":"Close"])]) && nameReads == 39)
+precondition(confirms([node("AXButton",["AXTitle":"Cancel"]),node("AXButton",["AXDescription":"Close"])]) && nameReads == 43)
 precondition(!confirms([node("AXButton",["AXTitle":"Other"])]))
 precondition(!confirms([node("AXStaticText",["AXValue":"Loading",kAXElementBusyAttribute:true])]))
 for kind in ["AXRadioGroup","AXPopUpButton","AXTable"] {
@@ -1618,6 +1618,28 @@ onAttr = { element, key in
 }
 pressed = []
 precondition((try? redeem(changedView,deadline:deadline,remaining:0)) == nil && pressed == [changedReset])
+onAttr = nil
+let changedCancel = node("AXButton",["AXTitle":"Cancel"])
+let cancelSlot = node("AXGroup")
+let (cancelView, cancelReset) = try redeemSetup([])
+fields[page]!["AXChildren"] = try children(page) + [cancelSlot]
+fields[cancelSlot]!["AXParent"] = page
+onPress = {
+    fields[cancelSlot]!["AXSubrole"] = "AXApplicationAlertDialog"
+    let prompt = node("AXStaticText",["AXValue":"Use your weekly reset?"])
+    let confirm = node("AXButton",["AXTitle":"Reset for free"])
+    fields[cancelSlot]!["AXChildren"] = [prompt, confirm, changedCancel]
+    fields[prompt]!["AXParent"] = cancelSlot
+    fields[confirm]!["AXParent"] = cancelSlot
+    fields[changedCancel]!["AXParent"] = cancelSlot
+}
+onAttr = { element, key in
+    if CFEqual(element, changedCancel) && key == "AXTitle" {
+        fields[changedCancel]!["AXTitle"] = "Buy credits"
+    }
+}
+pressed = []
+precondition((try? redeem(cancelView,deadline:deadline,remaining:0)) == nil && pressed == [cancelReset])
 onAttr = nil
 onPress = nil
 // Refresh polling skips walking an unchanged document before Chrome swaps it.
