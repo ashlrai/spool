@@ -440,6 +440,7 @@ aside and goes on with the others.
 | The shift | 3 minutes | 15 minutes |
 | A shift or a loop that ended without being told to | at once | 10 minutes |
 | One that goes on without a key of its former terminal | at once | never |
+| Jobs wait, nobody is at work, and what is left of an account that could do them cannot be read | 20 minutes | never |
 
 A shift is told to end by its time, by `spool queue stop`, by `spool service stop` if that
 kept it, and by whoever works in its terminal. Ctrl-C there ends it for good, also when

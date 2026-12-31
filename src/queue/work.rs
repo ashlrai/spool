@@ -1325,7 +1325,12 @@ fn admit(
         let edit = queue.edit()?;
         queue.forget_dead_shifts();
         queue.known_finishing()?;
-        return Ok(Some((edit, lock(&worker)?)));
+        // Another one that starts at this moment ends the same way.
+        let own = lock(&worker).context(
+            "a shift works on this queue already. See it with `spool queue status`, and end it \
+             with `spool queue stop`",
+        )?;
+        return Ok(Some((edit, own)));
     }
     let mut waiting = false;
     loop {

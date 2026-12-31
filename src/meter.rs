@@ -78,7 +78,7 @@ fn parse<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     // requires named fields and must not echo arbitrary payloads on error.
     ensure!(
         bytes.trim_ascii_start().starts_with(b"{"),
-        "invalid observation"
+        "invalid observation: it is not in JSON, check the program that sends it"
     );
     let invalid = |error: serde_json::Error| {
         anyhow::Error::msg(if error.is_eof() {

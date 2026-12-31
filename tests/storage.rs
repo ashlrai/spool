@@ -910,6 +910,31 @@ fn a_full_disk_with_nothing_to_remove_asks_a_person_to_make_room() {
 }
 
 #[test]
+fn a_home_that_takes_no_file_is_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let (project, home) = (dir.path().join("project"), dir.path().join("file/home"));
+    fs::create_dir(&project).unwrap();
+    // Nobody can make a folder in there, not even root.
+    fs::write(dir.path().join("file"), "").unwrap();
+    let checks = json!({"version":1,"groups":[{"id":"all","run":["true"],"needs":["*.py"]}]});
+    fs::write(project.join("checks.json"), checks.to_string()).unwrap();
+    let git = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&project)
+        .status();
+    assert!(git.unwrap().success());
+    let mut spool = Command::new(env!("CARGO_BIN_EXE_spool"));
+    spool.arg("check").current_dir(&project).env("HOME", &home);
+    spool
+        .env_remove("XDG_CACHE_HOME")
+        .env_remove("XDG_CONFIG_HOME");
+    let out = spool.output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    let says = format!("cannot write to {}", home.display());
+    assert!(!out.status.success() && said.contains(&says), "{said}");
+}
+
+#[test]
 fn a_busy_cleaning_says_to_wait_and_hides_a_free_that_would_do_nothing() {
     let place = Place::new();
     place.stand_ins();

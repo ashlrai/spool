@@ -327,6 +327,11 @@ pub(super) const WORDS: &[Words] = &[
         nothing: "If you do nothing, all other work goes on." },
 
     // Accounts, keys and this computer.
+    Words { of: "unread", several: "",
+        ask: "", why: "",
+        answers: &[way("open", "See the accounts", "What each of them says, and when it was last read.", "")],
+        best: "",
+        nothing: "If you do nothing, no new work starts until one can be read." },
     Words { of: "disk", several: "",
         ask: "", why: "",
         answers: &[way("open", "", "The largest folders. Nothing is deleted without you.", "")],

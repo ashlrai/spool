@@ -55,6 +55,7 @@ pub(super) fn all(pool: &Pool, state: &Path, book: &Book, data: &Value) -> Vec<E
         See::decisions,
         See::steps,
         See::queue,
+        See::unread,
         See::oversized,
         See::computers,
         See::sign_ins,
@@ -718,6 +719,27 @@ impl<'a> See<'a> {
             });
         }
         out
+    }
+
+    /// Nobody can read what is left of the accounts, so all jobs wait.
+    fn unread(&self) -> Vec<Entry> {
+        let mut events = still::events(self.state);
+        events.retain(|event| event.kind == still::UNREAD);
+        let entry = |event: still::Event| {
+            let why = event.said.map_or(event.why, |said| said.text);
+            Entry {
+                since: Some(event.since),
+                waiting: event.evidence["jobs"].as_u64().unwrap_or(0) as usize,
+                answers: vec![Answer::open("", "usage", &["usage", "--refresh"])],
+                ..Entry::new(
+                    "unread",
+                    "accounts",
+                    "See why nobody can read what is left of your accounts.",
+                    format!("Spool asks every minute, and nothing useful comes back: {why}."),
+                )
+            }
+        };
+        events.into_iter().map(entry).collect()
     }
 
     /// Jobs that were too large for every allowed route a day ago and still are. One
