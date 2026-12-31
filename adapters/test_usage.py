@@ -2225,7 +2225,18 @@ print(json.dumps(%r))
             isDefault=False,
             defaultReasoningEffort="persistent",
         )
+        # A missing key also drops the list, so record reads past the first bad effort.
+        reads = []
+
+        class EmptyEntry(dict):
+            def __getitem__(self, key):
+                reads.append(key)
+                return super().__getitem__(key)
+
         for place, rows in enumerate((
+            [dict(valid, defaultReasoningEffort=None, supportedReasoningEfforts=[EmptyEntry()])],
+            [dict(valid, defaultReasoningEffort="--flag", supportedReasoningEfforts=[EmptyEntry()])],
+            [dict(valid, supportedReasoningEfforts=[{"reasoningEffort": "--flag"}, EmptyEntry()])],
             [dict(valid, supportedReasoningEfforts=False)],
             [dict(valid, supportedReasoningEfforts=0)],
             [dict(valid, supportedReasoningEfforts="")],
@@ -2238,6 +2249,7 @@ print(json.dumps(%r))
                 usage.os.environ, {"SPOOL_MODELS": "1"}
             ), patch.object(usage, "rpc_client", return_value=(Mock(), ask)):
                 self.assertEqual(usage.read_codex(Mock()), (limits, {}))
+        self.assertEqual(reads, [])
 
     def test_read_codex_validates_a_repeated_effort_once_per_model(self):
         rows = [

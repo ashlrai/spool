@@ -531,6 +531,9 @@ def read_codex(child, *, want_models=True):
                         faster = tier_id == "priority"
                 supported = row.get("supportedReasoningEfforts")
                 require(supported is None or isinstance(supported, list))
+                needs_max = effort in skip
+                if not needs_max:
+                    require(isinstance(effort, str) and _EFFORT.fullmatch(effort))
                 efforts = []
                 seen = set(skip)
                 for item in supported or ():
@@ -540,15 +543,17 @@ def read_codex(child, *, want_models=True):
                     if level not in seen:
                         seen.add(level)
                         efforts.append(level)
-                if effort in skip:
+                        if not needs_max and level != effort:
+                            require(_EFFORT.fullmatch(level))
+                if needs_max:
                     if "max" not in seen:
                         require(not default)  # Skipping it could hide a second default.
                         continue
                     effort = "max"
-                require(isinstance(effort, str) and _EFFORT.fullmatch(effort))
-                for level in efforts:
-                    if level != effort:
-                        require(_EFFORT.fullmatch(level))
+                    require(_EFFORT.fullmatch(effort))
+                    for level in efforts:
+                        if level != effort:
+                            require(_EFFORT.fullmatch(level))
                 uses = {"model": model, "effort": effort, "fast": fast, "place": place,
                         "efforts": efforts, "faster": faster}
                 found[model] = uses
