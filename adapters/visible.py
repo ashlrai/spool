@@ -179,6 +179,7 @@ _TABLE = r"""
         matchesIfPresent(el, 'aria-rowindex', row) &&
         matchesIfPresent(el, 'aria-colindex', column);
     const plain = row => (c, i) => c.colSpan === 1 && c.rowSpan === 1 &&
+        matchesIfPresent(c, 'aria-colspan', 1) && matchesIfPresent(c, 'aria-rowspan', 1) &&
         positioned(c, row, i + 1) && visible(c);
     const matches = table => {
         const head = table.tHead, headerRows = head && head.rows;

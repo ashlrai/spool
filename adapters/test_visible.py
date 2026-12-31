@@ -942,6 +942,11 @@ for (const header of [false, true]) {
     if (project(withIndex(index, index, "aria-rowindex")).length !== 2) process.exit(17);
     if (project(withIndex("2", null, "aria-rowindex")) !== "") process.exit(18);
     if (project(withIndex(index, "2", "aria-rowindex")) !== "") process.exit(19);
+    for (const attr of ["aria-colspan", "aria-rowspan"]) {
+        if (project(withIndex(null, "1", attr)).length !== 2) process.exit(20);
+        for (const span of ["0", "2", ""])
+            if (project(withIndex(null, span, attr)) !== "") process.exit(21);
+    }
 }
 for (const selector of ["progress", '[role="progressbar"]'])
     if (project(t=>t.querySelector=s=>s.split(",").includes(selector)) !== "") process.exit(9);
