@@ -745,15 +745,22 @@ impl Drop for KitCleanup {
 /// Agents that a factory can also get later. The others need a model, a folder or a grant.
 const LATER: [&str; 6] = ["claude", "opus", "fable", "codex", "grok", "agy"];
 
-/// What reads the limits that an agent keeps to.
+/// What reads the limits that an agent keeps to, the best first.
 fn need(id: &str) -> &str {
     match id {
         "claude" | "opus" => "claude-cli",
         "fable" => "claude-cli,fable",
         "devin" => "devin-pro, devin-max or devin-max-cli",
-        "grok" => "grok or grok-cli",
+        // The other one gives it no work until Chrome shows a page. This one reads a terminal,
+        // which Windows has no way to do.
+        "grok" if cfg!(unix) => "grok-cli or grok",
         _ => id,
     }
+}
+
+/// The first of them.
+pub(crate) fn reads(id: &str) -> &str {
+    need(id).split(" or ").next().unwrap_or(id)
 }
 
 /// Whose limits are read, and who works within them.
@@ -873,7 +880,7 @@ fn enable(pool: &mut Pool, ids: &[&String], all_in: bool) -> Result<()> {
 pub(crate) fn later(pool: &Pool, id: &str) -> Option<String> {
     let used = |r: &Resource| r.group == account(id) && !r.disabled;
     let known = LATER.contains(&id) && pool.groups.contains_key(account(id));
-    let track = need(id).split(" or ").next()?;
+    let track = reads(id);
     (known && !pool.resources.values().any(used))
         .then(|| format!("spool pool --connect {id} --track {track}"))
 }

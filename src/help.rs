@@ -381,14 +381,8 @@ pub fn make() -> String {
 
 fn tracked(agents: &[&str]) -> String {
     let connect = agents.join(",");
-    // These two say themselves what is left. Without it, an agent gets no work until
-    // Chrome shows a page. Grok shows it in a terminal, which Windows has no way to read.
-    let own = |name: &&str| match *name {
-        "claude" => "claude-cli".into(),
-        "grok" if cfg!(unix) => "grok-cli".into(),
-        name => name.to_owned(),
-    };
-    let track = agents.iter().map(own).collect::<Vec<_>>().join(",");
+    let track = agents.iter().map(|id| crate::init::reads(id));
+    let track = track.collect::<Vec<_>>().join(",");
     format!("--track {track} --connect {connect}")
 }
 

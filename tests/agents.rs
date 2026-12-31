@@ -436,6 +436,12 @@ fn it_says_what_is_missing_and_makes_nothing() {
             "`spool pool --connect codex --track codex`",
         ),
         ("--on codex", "`spool pool --connect codex --track codex`"),
+        // With `--track grok` it would wait for a page in Chrome.
+        ("--on grok", "`spool pool --connect grok --track grok-cli`"),
+        (
+            "--connect grok",
+            "`spool pool --connect grok --track grok-cli`",
+        ),
     ] {
         desk.refuses(&format!("{pool} {words}"), why);
     }
