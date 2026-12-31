@@ -145,6 +145,9 @@ const MOST: u64 = 8 * 1024 * 1024;
 /// gives one that kept failing another chance without anybody asking.
 const WEEKS: u64 = 14 * 86_400;
 const LATEST: usize = 200;
+/// So many of them say how an agent does now. It can get worse from one day to the next, and
+/// a hundred good results from before would hide that for as many jobs.
+const LATELY: usize = 40;
 /// A few failures can be bad luck, and whoever goes last gets few jobs to show
 /// it. An agent that failed counts as untried until it had this many.
 const ENOUGH: u64 = 5;
@@ -405,6 +408,11 @@ impl Sum {
     fn known(self) -> bool {
         self.jobs >= ENOUGH && self.passed > 0
     }
+
+    /// Whether most of its jobs went wrong.
+    fn fails(self) -> bool {
+        2 * self.passed < self.jobs
+    }
 }
 
 pub(crate) struct Costs {
@@ -568,14 +576,21 @@ impl History {
 
     fn recent(&self, family: &str, way: &str, at: u64) -> Sum {
         let tries = self.tries.get(&(family.into(), way.into()));
-        let recent = tries.into_iter().flatten();
-        recent
-            .filter(|t| t.at.saturating_add(WEEKS) > at)
-            .fold(Sum::default(), |sum, t| Sum {
-                jobs: sum.jobs + 1,
-                passed: sum.passed + u64::from(t.passed),
-                ms: sum.ms + t.ms,
-            })
+        let recent = tries.into_iter().flatten().rev();
+        let recent = recent.filter(|t| t.at.saturating_add(WEEKS) > at);
+        let (mut sum, mut lately) = (Sum::default(), Sum::default());
+        for t in recent.take(LATELY) {
+            sum.jobs += 1;
+            sum.passed += u64::from(t.passed);
+            sum.ms += t.ms;
+            if sum.jobs >= ENOUGH && 6 * sum.passed >= 5 * sum.jobs {
+                lately = sum;
+            }
+        }
+        // Whoever failed most of the time and then did well for a while got better. It gets
+        // few jobs until this counts, so what was before that is left out.
+        let better = lately.jobs > 0 && sum.fails();
+        if better { lately } else { sum }
     }
 
     /// The recent jobs that only these workers did, and since when none is missing.
@@ -743,7 +758,16 @@ impl History {
         let free = pool.actions.iter().filter(|(id, action)| {
             action.readers.is_empty() && !busy.contains_key(*id) && engine.plan(action)
         });
-        let new = free.flat_map(|(id, action)| {
+        let free: Vec<_> = free.collect();
+        // Half of these jobs go to one that goes last because it failed. Only with a job it can
+        // show that it got better.
+        let last = free.iter().filter(|(id, _)| {
+            let sum = self.recent(family, &ways[*id], at);
+            sum.jobs >= ENOUGH && sum.fails() && sum.cost(average) > best * SLOW
+        });
+        let turn = |id: &str| digest(format!("{job} again {id}").as_bytes());
+        let last = last.map(|(id, _)| *id).max_by_key(|id| turn(id));
+        let new = free.into_iter().flat_map(|(id, action)| {
             let own = open.iter().filter(|way| *way.worker == action.writer);
             let near = own.filter(|way| way.near(&fleet[way.worker], open));
             near.map(move |way| (self.recent(family, &way.id(), at), id, way))
@@ -753,10 +777,19 @@ impl History {
         });
         // Finish one before the next. Between equals the job decides, so that one whose
         // results never count does not take the turn of the others.
-        let (sum, action, way) = new.max_by_key(|(sum, _, way)| {
+        let new = new.max_by_key(|(sum, _, way)| {
             let turn = digest(format!("{job} {}", way.id()).as_bytes());
             (sum.jobs, turn)
-        })?;
+        });
+        if let Some(id) = last.filter(|id| new.is_none() || turn(id).as_str() < "8") {
+            let why = format!(
+                "{} gets another try, like one such job in {LOT}. So far {} went well.",
+                called(pool, id, ledger),
+                self.recent(family, &ways[id], at).told().0
+            );
+            return Some((id.clone(), pool.clone(), why));
+        }
+        let (sum, action, way) = new?;
         let mut tried = pool.clone();
         way.take(&mut tried);
         let so_far = match sum.jobs {
@@ -1373,6 +1406,76 @@ mod tests {
         assert_eq!(many.usual("fix", "fast", at + 2 * WEEKS), None);
         let ways = ways(&pool, &Ledger::default());
         assert!(many.costs(&ways, "other", at).is_none());
+    }
+
+    #[test]
+    fn whoever_got_worse_goes_last_after_a_dozen_jobs_and_comes_back_after_a_few_good_ones() {
+        let pool = accounts();
+        // Both did 150 such jobs well, in as much time.
+        let old = |id| (0..150).map(move |_| (id, AT, 60_000, true));
+        let mut tries: Vec<_> = old("fast").chain(old("slow")).collect();
+        let goes_last = |tries: &[_]| {
+            let costs = costing(&pool, tries, AT).unwrap();
+            costs.ms["fast"] > costs.ms["slow"] * SLOW
+        };
+        // Then an update makes one of them fail at four of five jobs.
+        let mut jobs = 0;
+        while !goes_last(&tries) {
+            tries.push(("fast", AT, 60_000, jobs % 5 == 4));
+            jobs += 1;
+        }
+        assert_eq!(jobs, 16, "of which 13 failed");
+        // One bad day does not do that: four failures among many good ones.
+        let mut day: Vec<_> = old("fast").chain(old("slow")).collect();
+        day.extend([("fast", AT, 60_000, false); 4]);
+        assert!(!goes_last(&day));
+
+        // It goes on like that for a while, and the next update repairs it.
+        tries.extend((0..30).map(|n| ("fast", AT, 60_000, n % 5 == 4)));
+        tries.extend([("fast", AT, 60_000, false); 2]);
+        assert!(goes_last(&tries));
+        let mut jobs = 0;
+        while goes_last(&tries) {
+            tries.push(("fast", AT, 60_000, true));
+            jobs += 1;
+        }
+        assert_eq!(jobs, ENOUGH);
+        // One more failure is bad luck again, and three say that nothing was repaired.
+        tries.push(("fast", AT, 60_000, false));
+        assert!(!goes_last(&tries));
+        tries.extend([("fast", AT, 60_000, false); 2]);
+        assert!(goes_last(&tries));
+    }
+
+    #[test]
+    fn one_job_in_twenty_shows_whether_whoever_failed_got_better() -> Result<()> {
+        let pool = accounts();
+        let jobs: Vec<_> = (0..4000).map(|n| format!("job-{n}")).collect();
+        let again = |rows: &[_], busy: &[&str]| {
+            let busy = busy.iter().map(|id| ((*id).to_owned(), String::new()));
+            let (busy, ledger) = (busy.collect(), Ledger::default());
+            let mut found = vec![];
+            deciding(&pool, |engine| {
+                let history = results(rows);
+                let new = |job| history.untried(engine, &[], &busy, &ledger, job, AT);
+                found = jobs.iter().filter_map(|job| new(job)).collect();
+                Ok(())
+            })
+            .unwrap();
+            found
+        };
+        let (good, bad) = (("fast", 30, 30, 60), ("slow", 30, 6, 60));
+        let found = again(&[good, bad], &[]);
+        assert!((150..250).contains(&found.len()), "{}", found.len());
+        assert!(found.iter().all(|(id, ..)| id == "slow"));
+        let why = &found[0].2;
+        let said = " gets another try, like one such job in 20. So far 6 of 30 went well.";
+        assert!(why.ends_with(said), "{why}");
+        assert!(again(&[good, bad], &["slow"]).is_empty(), "it has no room");
+        // One that is only slow would not get quicker, and a good one needs no more tries.
+        assert!(again(&[good, ("slow", 30, 30, 600)], &[]).is_empty());
+        assert!(again(&[good, ("slow", 30, 20, 60)], &[]).is_empty());
+        Ok(())
     }
 
     /// Codex without a model in the pool, and Claude Code with a family.
