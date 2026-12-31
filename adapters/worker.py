@@ -372,9 +372,16 @@ class Steps:
     def record(self, key, row):
         if row and (old := self.spent.get(key)) != row:
             self.spent[key] = row
-            if old is not None:  # A correction can change the model too.
-                self.sums = None
-            elif self.sums is not None:
+            if old is not None and self.sums is not None:
+                group = old.get("model"), old.get("fast")
+                if group == (row.get("model"), row.get("fast")) and old.keys() <= row.keys():
+                    sums = self.sums[group]
+                    for part, n in old.items():
+                        if type(n) is int:
+                            sums[part] -= n
+                else:  # A model or one of its counts may be gone.
+                    self.sums = None
+            if self.sums is not None:
                 self.add_usage(row)
             self.recount = True
 
