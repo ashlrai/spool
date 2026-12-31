@@ -1620,6 +1620,14 @@ class PublishTests(unittest.TestCase):
         self.assertNotIn("compare/None...", page)
         self.assertIn("into one team. The first release.", page)
 
+    def test_inline_heading_markers_are_kept_on_the_release_page(self):
+        text = ("It is better.\n\n### New\n\n- **More.**\n\n"
+                "A note can mention ### inline.\n")
+        with patch.object(publish, "entry_for", return_value=text):
+            page = publish.notes("v9.9.9", "v9.9.8", self.draft("v9.9.9"))
+        self.assertIn("\n\n## New\n\n- **More.**\n", page)
+        self.assertIn("mention ### inline", page)
+
 
 if __name__ == "__main__":
     unittest.main()
