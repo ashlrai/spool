@@ -57,6 +57,9 @@ for. A thing that is settled in another way goes from the list by itself.
 | A [chat app](chat.md#when-something-waits-for-you) | `inbox` says how much waits and of what kind, never what is asked |
 | A terminal | `spool inbox`, and `spool inbox answer ID` with the number of an answer, its name or your own words. If it asks for a number, write the number itself |
 
+A question has one answer. Whoever gives another one at the same moment, such as on a
+phone, reads that it is settled already. The same button pressed twice is one answer.
+
 Where an answer can be taken back, **Undo** stands beside the line that says what was
 done, and `spool inbox answer ID undo` does the same. One Undo takes back all that one
 press answered, or nothing of it. An answer to an agent, a sign-in, a message that was

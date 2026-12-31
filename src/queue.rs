@@ -2151,6 +2151,22 @@ pub(crate) fn wait_asked(state: &Path, id: &str) -> Result<()> {
     Ok(())
 }
 
+/// The job that asked has its answer, so it goes on. A crash can come between the two.
+pub(crate) fn answered(state: &Path, id: &str) -> Result<()> {
+    let queue = Queue::new(state);
+    let waits = |e: &Entry| e.status == Status::Held && e.reason.as_deref() == Some("asked");
+    if waits(&queue.get(id)?) {
+        let _lock = queue.edit()?;
+        let old = queue.get(id)?;
+        if waits(&old) {
+            let mut entry = old.clone();
+            entry.set(Status::Queued, None);
+            queue.save_receipt(&old, &entry)?;
+        }
+    }
+    Ok(())
+}
+
 pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
     let queue = Queue::new(state);
     match command {

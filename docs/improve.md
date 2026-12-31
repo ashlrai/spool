@@ -30,8 +30,8 @@ What failed, was refused or taken back goes into the next request with the reaso
 the same idea does not come back. A job that touches lines another landed job wrote in
 the last three days sees that job's title and reason. If it decides otherwise, it says
 why. Without that reason the change is not written. A repair needs none for the change that it repairs. When several fail for one reason, the [leader](lead.md#when-the-loop-fails-for-one-reason) hears of it. A part rests once no question finds anything new, and wakes up when
-its files change. If one of them is gone, not there yet or no UTF-8 text, that part waits
-and the others go on. `missing` in `spool improve status` names the file. A path the project
+its files change. If one of them is gone, not there yet, a symbolic link or no UTF-8 text, that
+part waits and the others go on. `missing` in `spool improve status` names the file. A path the project
 deleted is dropped from the area. If the listed tests are gone, or the area's command
 names another test, the loop uses the one that the command names, or the usual test
 beside the remaining source.
@@ -149,6 +149,12 @@ spool improve continue
 ```
 
 `continue` does not start the loop.
+
+You can move the project. Correct `repo` in `improve.json`, if it names another folder now,
+and start the loop again. If Git was cut off in the loop's own folder, such as with the
+power, the next start removes the locks that are left there and on its branch. A folder that
+Git cannot use any more is made again. What was in it stays beside it as `tree.broken-1`,
+until that happens once more.
 
 On macOS and Linux, a proof can copy [packages already installed by a check](checks.md#install-packages-once).
 Set the area's `test` to the check's install and test commands joined by `&&`,

@@ -1092,9 +1092,16 @@ fn another_try_goes_back_to_its_agent_once_that_has_a_place() {
                 job["calling"]["workers"][0] == "mine"
             });
         }
+        // This answer takes a while too, because "two" waits no longer than that for its next
+        // one while "one" has the agent. But "one" has to wait only for the end of it, much
+        // less long than its own first answer took, also on a busy computer.
+        let end = Instant::now() + Duration::from_secs(10);
+        while f.calls().lines().count() < 2 {
+            assert!(Instant::now() < end, "{how} {}", f.calls());
+            thread::sleep(Duration::from_millis(20));
+        }
+        thread::sleep(Duration::from_millis(1500));
         fs::remove_file(f.root().join("hold-wrong")).unwrap();
-        // This answer takes a while too, but much less long than "one" waits for it,
-        // also on a busy computer.
         thread::sleep(Duration::from_millis(500));
         assert_eq!(f.calls(), "one mine\ntwo mine\n", "{how}");
         // While it is checked, a new job may have its agent. So keep that agent

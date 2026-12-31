@@ -1790,6 +1790,10 @@ def common(event):
     def used(key, model=None, **usage):
         return {"type": "assistant", "message": {"id": key, "model": model, "stop_reason": "end", "content": [], "usage": usage}}
 
+    def table(value):
+        """What it says of its tokens. One that it leaves out must not cost the answer."""
+        return value if isinstance(value, dict) else {}
+
     def ended(well, error=None):
         return {"type": "turn.completed" if well else "turn.failed", "error": error}
 
@@ -1798,7 +1802,7 @@ def common(event):
         item, done = told.get("item") or {}, method == "item/completed"
         if item.get("kind") == "toolCall" and method == "item/started":
             given = None
-            with suppress(ValueError, KeyError):  # The model wrote it, so it can be broken.
+            with suppress(ValueError, KeyError, TypeError):  # The model wrote it, so it can be broken.
                 given = json.loads(item["args"])
             yield called(item["itemId"], item["tool"], given)
         elif item.get("kind") == "toolCall" and done:
@@ -1806,16 +1810,17 @@ def common(event):
         elif item.get("kind") in ("agentMessage", "reasoning") and done:
             yield said(type="text" if item["kind"] == "agentMessage" else "thinking", text=item.get("text", ""))
         elif method == "session/tokenUsage":
-            now = told["usage"]
-            yield used(told["viewCursor"], told["modelId"], input_tokens=told["promptTokens"], cached_input_tokens=now["cachedTokens"],
-                       output_tokens=now["outputTokens"], thinking_tokens=now["reasoningTokens"])
+            now = table(told.get("usage"))
+            yield used(told.get("viewCursor"), told.get("modelId"), input_tokens=told.get("promptTokens"),
+                       cached_input_tokens=now.get("cachedTokens"), output_tokens=now.get("outputTokens"),
+                       thinking_tokens=now.get("reasoningTokens"))
         elif method == "turn/completed":
             yield ended(told["terminal"] == "completed", told.get("error"))
     elif kind == "message_end" and event["message"]["role"] == "assistant":
         message, now = event["message"], event["message"].get("usage")
         yield said(model=message.get("model"), type="text", text="".join(b["text"] for b in message["content"] if b["type"] == "text"))
         if isinstance(now, dict):
-            yield used(message["timestamp"], message.get("model"), input_tokens=now.get("input"), cache_read_input_tokens=now.get("cacheRead"),
+            yield used(message.get("timestamp"), message.get("model"), input_tokens=now.get("input"), cache_read_input_tokens=now.get("cacheRead"),
                        cache_creation_input_tokens=now.get("cacheWrite"), output_tokens=now.get("output"), thinking_tokens=now.get("reasoning"))
         yield ended(message["stopReason"] == "stop")
     elif kind == "tool_execution_start":
@@ -1828,9 +1833,12 @@ def common(event):
         yield called(part["id"], part["tool"], part["state"].get("input"))
         yield back(part["id"], part["state"]["status"] == "error")
     elif kind == "step_finish" and part:
-        now = part["tokens"]  # Its output leaves the thinking out.
-        yield used(part["id"], input_tokens=now["input"], cache_read_input_tokens=now["cache"]["read"],
-                   cache_creation_input_tokens=now["cache"]["write"], output_tokens=now["output"] + now["reasoning"], thinking_tokens=now["reasoning"])
+        now = table(part.get("tokens"))
+        cache, output, thinking = table(now.get("cache")), now.get("output"), now.get("reasoning")
+        if type(output) is type(thinking) is int:  # Its output leaves the thinking out.
+            output += thinking
+        yield used(part.get("id"), input_tokens=now.get("input"), cache_read_input_tokens=cache.get("read"),
+                   cache_creation_input_tokens=cache.get("write"), output_tokens=output, thinking_tokens=thinking)
         yield ended(part["reason"] == "stop")
     else:
         yield event
@@ -2589,7 +2597,7 @@ def acp_reply(stdin, lines, task, room, scratch, *, steps=None):
         nonlocal said, before
         kind = change["sessionUpdate"]
         if kind == "agent_message_chunk":
-            said += change["content"].get("text", "")
+            said += (change.get("content") or {}).get("text") or ""
         elif kind == "tool_call":
             said, before = "", said or before
         if kind in ("tool_call", "tool_call_update"):
@@ -2607,7 +2615,11 @@ def acp_reply(stdin, lines, task, room, scratch, *, steps=None):
         while True:
             line = next(lines, b"")
             require(line.endswith(b"\n"), "the agent ended without an answer")
-            message = decode(line)
+            message = None
+            with suppress(ValueError):
+                message = decode(line)
+            if not isinstance(message, dict) or "jsonrpc" not in message:
+                continue  # A notice of the tool, or of what it runs in.
             method = message.get("method")
             if method == "session/update":
                 if steps and not steps.on:  # With a trace, follow() counts these already.

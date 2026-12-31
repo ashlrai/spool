@@ -2721,8 +2721,16 @@ fn a_busy_shift_holds_new_jobs_until_an_update_is_in_place() {
     assert_eq!(job("second")["status"], "queued");
     assert_eq!(status["counts"]["held"].as_u64().unwrap_or(0), 0);
     let report = p.ok(&["status", "--jobs"]);
-    assert_eq!(report["queue"]["hold"], status["hold"]);
     assert_eq!(report["next"], "holding");
+    let hold = &report["queue"]["hold"];
+    assert_eq!(hold["reason"], "update");
+    // The pass puts the end off for as long as it waits, so it can be another second by now.
+    let after = p.ok(&["queue", "status"])["hold"]["until"].as_u64();
+    let told = hold["until"].as_u64();
+    assert!(
+        Some(until) <= told && told <= after,
+        "{until} {hold} {after:?}"
+    );
     // The running call still holds the software lock with the shift.
     let lock = File::open(p.state().join("software.lock")).unwrap();
     assert!(lock.try_lock().is_err());

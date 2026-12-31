@@ -243,7 +243,7 @@ export function jobSays(s:Snapshot,j:Job){
   const again=paused?'It goes on when you allow new work.':on?'It goes on by itself.':'It goes on when you run the queue.'
   switch(j.status){
     case 'queued':return paused?'It starts when you allow new work.':hold&&hold.until>s.as_of?'It starts after the update, in '+until(hold.until,s.as_of)+' at the latest.':!on?'It starts when you run the queue.':assignmentWhy(s,j)||'It waits for its turn.'
-    case 'paused':return (j.reason==='checkpoint_requested'?'You stopped the queue. ':'No account has room for it now. ')+again
+    case 'paused':return (j.reason==='checkpoint_requested'?'You stopped the queue. ':j.reason==='signed_out'?'An agent that could go on with it is signed out. ':'No account has room for it now. ')+again
     case 'blocked':return j.reason==='disk_full'?'The computers that could take it have no space left. It goes on once there is room.'
       :j.reason==='no_agent_allowed'?'Nobody who is on may do it. Home says what would help.'
       :j.reason==='signed_out'?'An agent that could take it is signed out. Sign in to it again under Connections.'
@@ -271,7 +271,7 @@ export type Wait={says:string;worker?:string;first?:{seconds:number;text:string}
 function waitsFor(s:Snapshot,j:Job):Omit<Wait,'jobs'>{
   if(j.cancels)return {says:'for cancellation'}
   switch(j.status){
-    case 'paused':return {says:j.reason==='checkpoint_requested'?'since you stopped the queue':'for room on an account'}
+    case 'paused':return {says:j.reason==='checkpoint_requested'?'since you stopped the queue':j.reason==='signed_out'?'for you to sign in':'for room on an account'}
     case 'blocked':{
       if(j.reason==='no_eligible_route'){
         if(j.pool_sha256!==s.pool_sha256)return {says:'for a route check in this pool',route:true}

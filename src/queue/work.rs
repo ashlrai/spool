@@ -858,7 +858,6 @@ fn prepare(
     Ok(Some(task))
 }
 
-/// Whether somebody who signs in again could get this job going.
 /// Which files of a check are no longer as they were when somebody added the job. The job
 /// has one hash for all of them, so the time of the last change tells, and without that
 /// it can be any of them. Only who asks for it by hand may read their names, and nobody for
@@ -900,6 +899,7 @@ fn used_up(nobody: &str, pool: &Pool, may: impl Fn(&String) -> bool) -> bool {
     })
 }
 
+/// Whether somebody who signs in again could get this job going.
 fn signed_out(engine: &Engine, ledger: &Ledger) -> bool {
     let out = sign_ins::needed(engine.pool, ledger);
     let may = |id: &String| engine.allowed(id).is_ok() && !ledger.off.contains(id);
