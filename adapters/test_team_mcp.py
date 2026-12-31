@@ -210,6 +210,18 @@ class Wire(unittest.TestCase):
         m.source_map({path: "edited"})
         self.assertEqual(path.scans, 1)
 
+    def test_ascii_edit_paths_skip_unicode_normalization(self):
+        edits = {f"src/file_{i}.py": "edited" for i in range(128)}
+        with patch.object(m.unicodedata, "normalize", wraps=m.unicodedata.normalize) as norm, \
+                patch.object(m.re, "sub", wraps=m.re.sub) as sub:
+            m.source_map(edits)
+            self.assertEqual(norm.call_count, 0)
+            self.assertEqual(sub.call_count, 0)
+            with self.assertRaises(ValueError):
+                m.source_map({"src/caf\u00e9": "a", "src/cafe\u0301": "b"})
+            with self.assertRaises(ValueError):
+                m.source_map({"src/.g\u200cit/config": "a"})
+
     def test_deep_paths_use_a_constant_number_of_regex_scans(self):
         path = "src/" + "/".join(f"part{i}" for i in range(32))
         search, fullmatch = m.re.search, m.re.fullmatch
