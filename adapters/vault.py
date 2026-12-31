@@ -69,6 +69,7 @@ def forms(secret):
     """The key itself, and the encodings a careless program often prints."""
     pct = lambda fmt: "".join(chr(b) if bytes((b,)).isalnum() or chr(b) in "-_.~" else fmt % b for b in secret).encode()
     found = {secret, secret.hex().encode(), secret.hex().upper().encode(),
+             json.dumps(secret.decode())[1:-1].encode(),
              base64.b64encode(secret), base64.b64encode(secret).rstrip(b"="),
              base64.urlsafe_b64encode(secret), base64.urlsafe_b64encode(secret).rstrip(b"="),
              pct("%%%02X"), pct("%%%02x")}
