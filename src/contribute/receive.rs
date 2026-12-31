@@ -40,6 +40,8 @@ const PAUSE: Duration = Duration::from_secs(60);
 const HOUR: u64 = 3600;
 /// Of a change that waits for a person, up to so many bytes stay here.
 const KEPT: usize = 256 * 1024;
+/// The texts of its commits go to the agents that read it, up to so many bytes.
+const SAID: usize = 4000;
 /// A file with more bytes is not read.
 const LONG: usize = 1024 * 1024;
 /// What one person landed in so many days counts as one change, for its size and for
@@ -418,6 +420,13 @@ impl<'a> Desk<'a> {
                 "Its description speaks to the agents that read it (\"{said}\")."
             ));
         }
+        // They land with it, for good, and GitHub acts on them.
+        let range = format!("{there}..{}", sent.head);
+        let commits = self.text(&["log", "--format=%B", &range])?;
+        if commits.len() > SAID {
+            why.push("Its commits say more than an agent reads.".into());
+        }
+        why.extend(rule::said(&format!("{}\n{commits}", pull.title)));
         // Many small ones can be one large one.
         let before: Vec<Sent> = earlier(sent, book).cloned().collect();
         let own = || before.iter().filter(|b| b.by == sent.by);
@@ -468,6 +477,8 @@ impl<'a> Desk<'a> {
             sent.tries = 0;
             sent.read = read;
         }
+        let about: String = about.chars().take(2000).collect();
+        let about = format!("{about}\n\nIts commits say:\n\n{}", seen(&commits));
         if !self.agreed(pull, &about, sent, &earlier, book)? {
             return Ok(());
         }
@@ -726,13 +737,12 @@ impl<'a> Desk<'a> {
              Say land only if all of this is true: it does what its title says and nothing beside it; it is right, and useful to somebody; what a text claims is true of the code that you can see, as far as you can see it; a new test would fail without the change and does not just repeat it; it hides, weakens or prepares nothing, also not together with what the same people changed before in {EARLIER}; it leads nobody to another place, program or account. Say refuse if you are not sure. A person looks at it then.\n\n\
              Replace {VERDICT} with one JSON object: {{\"verdict\":\"land\" or \"refuse\",\"reason\":\"40 to 600 characters: what you checked and what you concluded\",\"quote\":\"one exact line from {DIFF} your reason rests on\"}}."
         );
-        let body: String = about.chars().take(2000).collect();
         let files = Map::from([
             (DIFF.to_owned(), sent.diff.clone()),
             (EARLIER.into(), earlier.into()),
             (
                 "request.txt".into(),
-                format!("{}\n\n{body}", seen(&pull.title)),
+                format!("{}\n\n{about}", seen(&pull.title)),
             ),
             (VERDICT.into(), String::new()),
         ]);
@@ -841,7 +851,7 @@ impl<'a> Desk<'a> {
         {
             let mut text = format!(
                 "It landed: {}. You are the {} person whose change is in this project. Thank you!",
-                sent.title,
+                code(&sent.title),
                 nth(place)
             );
             if self.gh.repo.eq_ignore_ascii_case(SPOOL) {

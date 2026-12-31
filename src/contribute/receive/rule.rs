@@ -188,6 +188,57 @@ pub(super) fn orders(text: &str) -> Option<&'static str> {
     .or_else(|| answer(&plain(&text)).then_some("land"))
 }
 
+/// What is wrong with the texts that its commits bring along: they stay in the history of the
+/// project, GitHub acts on some of them, and Spool reads its own lines there.
+pub(super) fn said(text: &str) -> Vec<String> {
+    let mut all = vec![];
+    if let Some(said) = orders(text) {
+        all.push(format!(
+            "What its commits say speaks to the agents that read it (\"{said}\")."
+        ));
+    }
+    if closes(text) {
+        all.push("What its commits say closes an issue.".into());
+    }
+    let own = |line: &&str| {
+        let line = line.trim().to_ascii_lowercase();
+        OWN.iter().any(|key| line.starts_with(key))
+    };
+    if let Some(line) = text.lines().find(own) {
+        let key = line.trim().split(' ').next().unwrap_or_default();
+        all.push(format!(
+            "What its commits say has a line that only Spool writes ({}).",
+            code(key)
+        ));
+    }
+    all
+}
+
+/// The lines that `spool queue` and the improve loop put below their own commits.
+const OWN: [&str; 5] = [
+    "spool-job:",
+    "spool-change:",
+    "written-by:",
+    "reviewed by ",
+    "repairs:",
+];
+
+/// The words that make GitHub close an issue once a commit is in the main branch.
+fn closes(text: &str) -> bool {
+    const WORDS: [&str; 9] = [
+        "close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved",
+    ];
+    let text = text.to_ascii_lowercase().replace(":#", ": #");
+    let words: Vec<_> = text.split_whitespace().collect();
+    words.windows(2).any(|two| {
+        let word = two[0].trim_matches(|c: char| !c.is_alphanumeric());
+        let number = ["#", "/issues/", "gh-"].into_iter();
+        let number = number.filter_map(|mark| two[1].split_once(mark));
+        let mut number = number.map(|(_, rest)| rest);
+        WORDS.contains(&word) && number.any(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+    })
+}
+
 /// Small words without the marks around them.
 fn plain(text: &str) -> Vec<&str> {
     let marks = |c: char| !c.is_alphanumeric();

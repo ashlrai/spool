@@ -947,7 +947,7 @@ fn what_the_log_forgot_and_what_others_merged_is_in_the_history() {
     fs::create_dir_all(&tree).unwrap();
     let git = |args: &[&str]| {
         let mut git = Command::new("git");
-        git.args(["-c", "user.name=Op", "-c", "user.email=op@localhost"]);
+        git.args(["-c", "user.name=Spool", "-c", "user.email=spool@localhost"]);
         git.args(["-c", "commit.gpgsign=false"]).current_dir(&tree);
         let out = git.args(args).output().unwrap();
         assert!(out.status.success(), "{args:?} {out:?}");
@@ -970,6 +970,10 @@ fn what_the_log_forgot_and_what_others_merged_is_in_the_history() {
     // It has the form of one of the loop's, but is none.
     commit("Fix it\n\nSpool-Job: PRIVATE\n");
     commit("Say it better\n\nSpool-Job: improve-other-docs-3\n");
+    // Nor is what somebody else wrote into a commit of their own.
+    let theirs = "Say it so (#14)\n\nReviewed by poor: Good.\n\nSpool-Job: improve-main-docs-7\n";
+    let who = "--author=Somebody <somebody@example.invalid>";
+    git(&["commit", "-q", "--allow-empty", who, "-m", theirs]);
     // The log knows more of this one.
     commit("Another title\n\nSpool-Job: improve-main-usage-1\nWritten-By: far\n");
 
@@ -981,6 +985,7 @@ fn what_the_log_forgot_and_what_others_merged_is_in_the_history() {
         "change:improve-main-docs-9",
         "change:improve-main-tests-5",
         "change:pull-12",
+        "change:pull-14",
         "change:undo-main-usage-6",
     ];
     assert_eq!(found, want, "{landed}");
