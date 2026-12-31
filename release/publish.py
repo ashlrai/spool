@@ -154,8 +154,11 @@ def red():
 def newest_main():
     """Fetch main and go to its newest commit."""
     run("git", "fetch", "--quiet", "--tags", "origin", "main", timeout=300)
-    run("git", "merge", "--quiet", "--ff-only", "origin/main")
     head = run("git", "rev-parse", "origin/main")
+    here = run("git", "rev-parse", "HEAD")
+    if here != head:
+        require(run("git", "merge-base", "HEAD", "origin/main") == here, "Push your own commits first.")
+        run("git", "merge", "--quiet", "--ff-only", "origin/main")
     require(run("git", "rev-parse", "HEAD") == head, "Push your own commits first.")
     return head
 

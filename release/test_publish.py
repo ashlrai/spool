@@ -261,6 +261,26 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(git("log", "--format=%s", "--name-only", "-1").strip(), "Spool v1.2.3")
         self.assertEqual(git("status", "--short").strip(), "A  new")
 
+    def test_own_commits_on_main_are_named_before_the_merge_runs(self):
+        calls = []
+
+        def run(*argv, timeout=60):
+            calls.append(argv)
+            if argv[1] == "merge":
+                raise publish.ReleaseError("Not possible to fast-forward")
+            if argv[1] == "merge-base":
+                return NEW
+            if argv[1] == "rev-parse" and argv[-1] == "origin/main":
+                return NEW
+            if argv[1] == "rev-parse":
+                return OLD
+            return ""
+
+        with patch.object(publish, "run", run):
+            with self.assertRaisesRegex(publish.ReleaseError, "Push your own commits first"):
+                publish.newest_main()
+        self.assertFalse([argv for argv in calls if argv[1] == "merge"])
+
     def test_what_no_judge_has_read_yet_is_not_released(self):
         self.unread = "abc1234"
         with patch.dict(publish.os.environ, SPOOL_COMMIT=OLD):
