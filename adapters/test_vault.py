@@ -340,6 +340,17 @@ class VaultTests(unittest.TestCase):
         scrub = vault.Scrub([{"name": "KEY", "secret": "sk\u00e9"}])
         self.assertEqual(scrub.feed(b"url=sk%C3%A9", True), b"url=[KEY]")
 
+    def test_each_key_is_encoded_as_base64_once_for_all_four_forms(self):
+        # The first six bytes put both / and + in the encoding.
+        secrets = (b"???>>>", b"???>>>x", b"???>>>xy")
+        with patch.object(base64, "b64encode", wraps=base64.b64encode) as encode:
+            found = [vault.forms(secret) for secret in secrets]
+        self.assertEqual(encode.call_count, len(secrets))
+        for secret, forms in zip(secrets, found):
+            for form in (base64.b64encode(secret), base64.urlsafe_b64encode(secret)):
+                self.assertIn(form, forms)
+                self.assertIn(form.rstrip(b"="), forms)
+
     def test_a_urlsafe_base64_key_in_an_answer_is_scrubbed(self):
         secret = "sk-real?>?"
         scrub = vault.Scrub([{"name": "KEY", "secret": secret}])
