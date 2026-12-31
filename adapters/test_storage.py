@@ -229,6 +229,19 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.sweep("--free", "all")["kinds"], {})
         self.assertTrue(all(path.exists() for path in kept))
 
+    def test_check_cache_names_are_matched_before_ownership(self):
+        (self.root / "clones/other").mkdir(parents=True)
+        objects = self.root / "clones/app/.git/objects"
+        objects.mkdir(parents=True)
+        cache = self.cache(objects)
+        shutil.rmtree(self.root / "clones/app")
+        for n in range(20):
+            (self.checks / f"other-{n}").mkdir()
+        with patch.object(storage, "owned", wraps=storage.owned) as checked:
+            rows = list(storage.Storage(60).checks())
+        self.assertEqual([row.path for row in rows], [str(cache)])
+        self.assertEqual(checked.call_count, 1)
+
     def test_a_repository_that_comes_back_keeps_its_cache(self):
         objects = self.file(self.root / "clones/app/objects/pack").parent
         cache = self.cache(objects)

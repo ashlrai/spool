@@ -605,7 +605,8 @@ class Storage:
         if os.path.realpath(self.base) != self.base:
             self.refused[self.base] = "is a link to " + os.path.realpath(self.base)
             return
-        for cache in folders(self.base):
+        wanted = lambda name: bool(ASIDE.fullmatch(name) or re.fullmatch("[0-9a-f]{16}", name))
+        for cache in folders(self.base, wanted):
             if ASIDE.fullmatch(cache.name):
                 yield Row("checks", cache.path, dead=True)
             elif re.fullmatch("[0-9a-f]{16}", cache.name):
