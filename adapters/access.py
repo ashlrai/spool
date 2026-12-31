@@ -489,9 +489,10 @@ def observe(names=COMMANDS):
 
 if __name__ == "__main__":
     def closed_pipe(kind):
-        with suppress(OSError, ValueError):
-            print(f"access.py could not write its {kind}: standard output is closed. "
-                  "Retry without the pipe or redirect output to a file.", file=sys.stderr)
+        if sys.stderr is not None:
+            with suppress(OSError, ValueError):
+                print(f"access.py could not write its {kind}: standard output is closed. "
+                      "Retry without the pipe or redirect output to a file.", file=sys.stderr)
         if sys.stdout is not None:
             with suppress(OSError):
                 sys.stdout.close()
