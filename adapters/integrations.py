@@ -212,6 +212,8 @@ def collect(rows, project):
 
 def app(row):
     app_id = row.get("id")
+    if not isinstance(app_id, str):
+        return None
     runtime = row.get("runtimeName")
     key = label(app_id)
     name = label(runtime) if runtime and runtime != app_id else None

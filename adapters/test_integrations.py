@@ -783,13 +783,14 @@ class Integrations(unittest.TestCase):
     def test_unknown_apps_with_invalid_fields_do_not_discard_the_catalog(self):
         rows = [
             APP,
+            dict(runtimeName="Google Drive"),
             dict(APP, id=PRIVATE, runtimeName=PRIVATE, enabled="yes", callable=1),
             {},
             dict(id=None, runtimeName=PRIVATE),
             dict(id=1, runtimeName=PRIVATE),
         ]
         result = scan.collect(rows, scan.app)
-        self.assertEqual(result["other"], 4)
+        self.assertEqual(result["other"], 5)
         self.assertEqual(
             result["items"], [scan.item("google-drive", enabled=True, callable=False)]
         )
