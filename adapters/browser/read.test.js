@@ -177,7 +177,7 @@ test("the style of a grant table is read once however many rows it has", () => {
 
 test("reject duplicate grants, invalid balances and unbounded output", () => {
   const other = ["Jan 2, 2031", ...credit.slice(1)];
-  for (const rows of [[], [credit, credit], [credit, other], [credit.slice(0, 3)],
+  for (const rows of [[credit, credit], [credit, other], [credit.slice(0, 3)],
     [[org, "Pending", credit[2], credit[3]]], [[org, "Active", "$21 / $20", credit[3]]],
     [[org, "Active", credit[2], "Unknown"]], [["\u200b", ...credit.slice(1)]],
     [["x".repeat(257), ...credit.slice(1)]]]) {
@@ -222,7 +222,7 @@ test("retain complete overlapping credit rows without adding balances or inferri
     assert.deepEqual(run("openai", [button(), table(rows)]), rows);
   }
   assert.deepEqual(run("anthropic", [button(), table([promo, extra], true)]), [promo, extra]);
-  assert.equal(run("openai", [button(), table([exhausted])]), null);
+  assert.deepEqual(run("openai", [button(), table([exhausted])]), [exhausted]);
   for (const bad of [[credit, exhausted], [later, [...exhausted.slice(0, 3), "Unknown"]],
                      [later, exhausted, ["Jan 2, 2031", ...exhausted.slice(1)]]]) {
     assert.equal(run("openai", [button(), table(bad)]), null);
@@ -995,4 +995,15 @@ test("Claude usage rejects headings, meter cards and offers containing nested di
   for (const item of [reset, gift]) { item.parentElement = p; p.children.push(item); }
   assert.deepEqual(run("claude", [p], { offers: true }),
     { rows: [week], offer: { rows: [week], weekly_reset: "", boost_until: "", claim_by: "" } });
+});
+
+test("a verified grant table with nothing left is an empty reading, not a failure", () => {
+  const used = credit.with(2, "$0 / $20");
+  const old = ["Oct 1, 2030", "Expired", "$0 / $10", "-"];
+  assert.deepEqual(run("openai", [button(), table([used, old])]), [used, old]);
+  assert.deepEqual(run("openai", [button(), table([])]), []);
+  const drained = promo.with(1, "$0 of $30");
+  assert.deepEqual(run("anthropic", [button(), table([drained], true)], { labels: [] }), [drained]);
+  // A used-up row with a bad date still fails the whole table.
+  assert.equal(run("openai", [button(), table([used.with(3, "soon")])]), null);
 });

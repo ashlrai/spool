@@ -1138,3 +1138,20 @@ test("a worker killed during a read leaves a mark that names its tab, which clos
   assert.deepEqual(wake.session, {});
   assert.match(wake.titles.at(-1), /claude: accepted/);
 });
+
+test("a page whose grants are all used up says so and still withdraws its limits", async () => {
+  for (const source of ["openai", "anthropic"]) {
+    const profiles = [{ source, account: "Example Org", labels: ["credit"] }];
+    const w = worker({ profiles, read: ({ result }) => { result.result = []; } });
+    await w.click();
+    assert.equal(w.reads.length, 2);
+    assert.deepEqual(w.closed, [1]);
+    assert.deepEqual(w.session, {});
+    assert.deepEqual(w.sent, [{ name: "ai.ashlr.spool",
+      payload: { version: 1, source, observed_at: 2_000_000_000, rows: null } }]);
+    assert.equal(w.badges.at(-1), "!");
+    assert.match(w.titles.at(-1),
+      new RegExp(source + ": no credit to use now\\. The page is right\\. The next poll looks again\\."));
+    assert.doesNotMatch(w.titles.at(-1), /browser\.json/);
+  }
+});

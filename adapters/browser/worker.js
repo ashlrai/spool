@@ -186,7 +186,7 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
         list.every(row => Array.isArray(row) && row.length === width &&
           // Claude names no end for a limit that nobody has used yet.
           row.every((v, i) => printable(v, source === "claude" && i === 2)));
-      if (!grid(rows) || (!rows.length && !offer)) return null;
+      if (!grid(rows) || (!rows.length && source === "claude" && !offer)) return null;
       // The host gets the known fields of an offer and nothing else from the page.
       if (offer && (!grid(offer.rows) ||
           Object.keys(offer).sort().join() !== "boost_until,claim_by,rows,weekly_reset" ||
@@ -236,7 +236,7 @@ async function sample(profile, ticket) {
   const payload = {
     version: 1, source: profile.source,
     observed_at: reading?.observed_at ?? Math.floor(Date.now() / 1000),
-    rows: reading?.rows ?? null,
+    rows: reading?.rows?.length ? reading.rows : null,
   };
   if (reading?.offer) payload.offer = reading.offer;
   try {
@@ -250,6 +250,9 @@ async function sample(profile, ticket) {
       return "dashboard unavailable. It retries automatically. If it continues, check " + setting +
         " in browser.json, and that the page is in English" +
         (profile.source === "grok" ? "." : " with US dollars.");
+    }
+    if (!reading.rows.length && !reading.offer) {
+      return "no credit to use now. The page is right. The next poll looks again.";
     }
     return reply?.ok === true ? "accepted" : "reading rejected. Run spool browser status and check browser.json.";
   } catch {
