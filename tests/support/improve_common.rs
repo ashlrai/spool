@@ -558,3 +558,76 @@ impl Factory {
         goals.filter(|goal| goal.contains(words)).count()
     }
 }
+
+fn open(f: &Factory) -> String {
+    let done = f.pass();
+    let rows = done["open"].as_array().unwrap().iter();
+    let mut areas: Vec<_> = rows.map(|r| r["area"].as_str().unwrap()).collect();
+    areas.sort_unstable();
+    areas.concat()
+}
+
+fn idea(f: &Factory, area: &str) {
+    f.json(&["improve", "idea", area, "Reject what is no number."]);
+}
+
+/// An agent that reads the files and leaves them as they are.
+const NOTHING: &str = "An empty list gives zero already, in the first line of mean.";
+
+impl Factory {
+    /// Somebody breaks the test that the project has.
+    fn breaks(&self) -> String {
+        let broken = CODE.replace("len(rows)", "(len(rows) + 1)");
+        fs::write(self.root().join("app/code_.py"), &broken).unwrap();
+        self.commit("Count the rows in a simpler way");
+        broken
+    }
+    /// The next agent does not find it.
+    fn miscounts(&self, broken: &str) {
+        let edits = json!({"code_.py": broken.replace("+ 1", "+ 2")});
+        let answer = json!({"brief": "Count two more.", "edits": edits});
+        fs::write(self.root().join("change"), answer.to_string()).unwrap();
+    }
+    /// The next agent takes that back, and the test is as it was.
+    fn mends(&self) {
+        let edits = json!({"code_.py": CODE, "check.py": TEST});
+        let brief = "Divide by the number of rows again. One more was counted.";
+        let answer = json!({"brief": brief, "edits": edits});
+        fs::write(self.root().join("change"), answer.to_string()).unwrap();
+        let said = json!({"verdict":"land","reason":REASON,"quote":"return sum(rows) / len(rows)","next":""});
+        let answer = json!({"brief":"Judged.","edits":{"verdict.json":said.to_string()}});
+        fs::write(self.root().join("verdict"), answer.to_string()).unwrap();
+    }
+}
+
+impl Factory {
+    /// So the queue leaves a job that an agent had begun and that nobody goes on with.
+    fn ends(&self, job: &str, status: &str, reason: &str) {
+        let jobs = self.root().join(".spool/queue/jobs");
+        edit(&jobs.join(job).join("receipt.json"), |job| {
+            job["status"] = json!(status);
+            job["reason"] = json!(reason);
+            job["units"] = json!(1);
+        });
+    }
+
+    /// A person takes back the job that waits.
+    fn take_back(&self) {
+        let queue = self.json(&["queue", "status"]);
+        let jobs = queue["jobs"].as_array().unwrap().iter();
+        let mut waits = jobs.filter(|job| job["status"] == "queued");
+        let id = waits.next().unwrap()["id"].as_str().unwrap();
+        self.json(&["queue", "cancel", id]);
+    }
+}
+
+/// A loop that takes these issues, asks once for each change and ships. The
+/// check on GitHub passes.
+#[cfg(unix)]
+fn with_issues(issues: &[Value]) -> Factory {
+    let f = on_github();
+    f.program(json!({"issues":"agent ready","attempts":1,"ship":{"every_minutes":0}}));
+    f.ci("SUCCESS");
+    f.issues(issues);
+    f
+}

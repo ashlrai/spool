@@ -105,7 +105,7 @@
       "id": "bundle",
       "each": "tests/test_{name}.py",
       "run": ["python3", "-B", "-m", "unittest", "discover", "-s", "tests", "-p", "test_{name}.py"],
-      "needs": ["LICENSE", "checks.json", "**/*.test.*", ".github/workflows/*", "tests/*.py", "release/**", "Cargo.*", "desktop/*.*", "desktop/scripts/**", "desktop/src/**", "desktop/src-tauri/**"]
+      "needs": ["LICENSE", "checks.json", "**/*.test.*", ".github/workflows/*", "tests/*.py", "tests/*.rs", "tests/support/*.rs", "release/**", "Cargo.*", "desktop/*.*", "desktop/scripts/**", "desktop/src/**", "desktop/src-tauri/**"]
     },
     {
       "id": "browser",
@@ -132,6 +132,11 @@
       "id": "cycle",
       "run": ["python3", "-B", "-m", "unittest", "discover", "-s", "examples/cycle-repair"],
       "needs": ["examples/cycle-repair/**"]
+    },
+    {
+      "id": "discord-support",
+      "run": ["python3", "-B", "-m", "unittest", "discover", "-s", "examples/discord-support"],
+      "needs": ["examples/discord-support/**"]
     },
     {
       "id": "brands",

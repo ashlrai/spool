@@ -81,6 +81,25 @@ class ChecksJsonTests(unittest.TestCase):
         self.assertIn("adapters/agents.json", outside)
         self.assertEqual([path for path in sorted(outside) if not finds(screens, path)], [])
 
+    def test_the_slowest_checks_go_to_different_runners(self):
+        # `--part` deals out what `--long` names there and back again, and all others by their name. One file
+        # of tests of the improvement loop once kept a runner busy until its limit while the others were done.
+        text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        linux = text[text.index("groups: &linux"):].splitlines()[0]
+        slow = re.findall(r"--long ([\w/-]+)", linux)
+        runners = len(re.findall(r"part: \d/\d, groups: [&*]linux", text))
+        here = {group["id"] for group in GROUPS} | {f"engine/{path.stem}" for path in (ROOT / "tests").glob("*.rs")}
+        self.assertEqual([name for name in slow if name not in here], [])
+        ways = [*range(runners), *reversed(range(runners))]
+        goes = {name: ways[at % len(ways)] for at, name in enumerate(slow)}
+        # The tests of `improve_ship` are in `tests/support`.
+        files = [*(ROOT / "tests").glob("improve*.rs"), ROOT / "tests/support/improve_ship.rs"]
+        tests = {f"engine/{path.stem}": path.read_text(encoding="utf-8").count("#[test]") for path in files}
+        loop = [name for name in tests if tests[name] > 20]
+        self.assertEqual(len({goes.get(name) for name in loop}), min(len(loop), runners))
+        # With 230 of them, one file took five minutes in every fourth run.
+        self.assertLess(max(tests.values()), 120)
+
 
 if __name__ == "__main__":
     unittest.main()

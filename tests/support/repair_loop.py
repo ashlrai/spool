@@ -95,12 +95,10 @@ def adapter(root, args):
         fixture.doCleanups()
 
 
-def stop_the_loop(root, once):
-    """Only where the test asked for it, and only once."""
-    stop = root / once
-    if stop.exists():
-        subprocess.run([stop.read_text(), "queue", "stop"], cwd=root, check=True, stdout=subprocess.DEVNULL)
-        stop.unlink()
+def stop_once(flag):
+    if flag.exists():
+        subprocess.run([flag.read_text(), "queue", "stop"], cwd=flag.parent, check=True, stdout=subprocess.DEVNULL)
+        flag.unlink()
 
 
 def forge(root, args):
@@ -124,7 +122,7 @@ def forge(root, args):
     if args[1] == "list":
         exists = receipt.exists() and json.loads(receipt.read_text())["head"] == branch
         if exists and name == "rubygems":
-            stop_the_loop(root, "stop-after-repeat")
+            stop_once(root / "stop-after-repeat")
         print(json.dumps([row] if exists else []))
         return
     assert args[args.index("--base") + 1] == "main"
@@ -136,7 +134,7 @@ def forge(root, args):
     with receipt.open("x") as out:
         json.dump({"at": time.time_ns(), "head": branch, "body": body}, out)
     if name == "rubygems":
-        stop_the_loop(root, "stop-after-opened")
+        stop_once(root / "stop-after-last")
     print(row["url"])
 
 
