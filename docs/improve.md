@@ -372,7 +372,8 @@ on this computer is left to GitHub.
 1. Accepted changes are pushed and opened as one pull request on GitHub, with
    what each says about itself. Paths of this computer are taken out of all that goes
    there. More can land meanwhile. The next request begins after the merge, and at the
-   earliest `every_minutes` after this one.
+   earliest `every_minutes` after this one. Only a repair of your main branch does not wait
+   for that.
 2. Once all its checks there have passed, also those that wait for others, that exact
    commit is merged. A merge queue is fine: if it gives the request back, Spool takes in
    what landed before it, and the checks run once more on both together. The branch has
@@ -416,8 +417,11 @@ on this computer is left to GitHub.
    after ten minutes where they fail without the request too, one worker gets the whole
    request and may change any file in it. A repair that changes
    `checks.json` or `.github`, or takes a line out of a test, is refused. One that passes
-   what failed lands like any other change, and a judge reads it before `then` runs. While
-   GitHub does not answer, the repair waits, for a day at most.
+   what failed lands like any other change, and a judge reads it before `then` runs. If a
+   patch does not help, or no longer fits what came in meanwhile, another one is asked for,
+   with the reason, up to three in all. You hear of it once none of them helped, no agent
+   gave a patch that Spool may take, or nobody could begin for a day. While GitHub does not
+   answer, a repair that is ready waits, for a day at most.
 8. What others merged in the meantime is taken in, without a check here. A waiting
    change that no longer fits is left out and counts as overtaken.
 9. A request that has failed for so long gets a job of its own, which may

@@ -1300,6 +1300,32 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect(buttons).toHaveText(['Upgrade to Pro', 'Upgrade to Team'])
   }))
 
+  test('A customer sets what a month may cost from the keyboard', () => withPage({ canonicalContact: true, bypassCSP: true }, async page => {
+    const asked = []
+    await page.route('**/api/account', route => route.fulfill({ json: {
+      user: { login: 'someone' }, csrf: 'c', plan: { id: 'pro', name: 'Pro', status: 'active', subscribed: true }, factories: [],
+      plans: [{ id: 'pro', name: 'Pro', paid: true, hosted_factory: true }],
+    } }))
+    await page.route('**/api/cloud/resources', route => route.fulfill({ json: { resources: [] } }))
+    const meter = { used: 1, included: 2, overage_cents: 0 }
+    await page.route(/\/api\/billing\/usage/, route => route.fulfill({ json: {
+      meters: { hosted_factory_hour: meter, agent_run: meter, compute_minute: meter }, invoice_preview: { total_cents: 2900 }, projection: null,
+      spend_cap: { cap_cents: asked.length ? 2000 : 10_000, remaining_cents: 2000, state: 'ok' },
+    } }))
+    await page.route('**/api/billing/cap', route => {
+      asked.push(route.request().postDataJSON())
+      return route.fulfill({ json: { ok: true } })
+    })
+    await page.goto('/account')
+    const field = page.getByLabel('What a month may cost on top of the plan, in dollars')
+    await expect(field).toHaveValue('100')
+    await field.fill('20')
+    await field.press('Enter')
+    await expect(page.locator('#account-status')).toHaveText(/^From \$20 on top of your plan/)
+    await expect(field).toHaveValue('20')
+    assert.deepEqual(asked, [{ cap_usd: 20, csrf: 'c' }])
+  }))
+
   test('Whoever is signed in can allow a computer', () => withPage({ canonicalContact: true, bypassCSP: true }, async page => {
     const asked = []
     await page.route('**/api/account', route => route.fulfill({ json: {
@@ -1399,6 +1425,34 @@ describe('site pages', { concurrency: 6 }, () => {
     for (const thing of await page.locator('dt a, .pages a:visible').all()) {
       assert.ok((await thing.boundingBox()).height >= 44, `${await thing.textContent()} is too low`)
     }
+  }))
+
+  test('A phone can jump to a guide section by keyboard without scripts', () => withPage({
+    viewport: { width: 320, height: 640 }, javaScriptEnabled: false,
+  }, async page => {
+    const tab = browser.browserType().name() === 'webkit' ? 'Alt+Tab' : 'Tab'
+    await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Docs' }).press('Enter')
+    await page.locator('article a[href="/docs/start"]').press('Enter')
+    await page.getByRole('link', { name: 'Skip to content' }).press('Enter')
+    await page.keyboard.press(tab)
+    const summary = page.locator('article summary', { hasText: 'On this page' })
+    await expect(summary).toBeFocused()
+    await page.keyboard.press('Enter')
+    const headings = await page.locator('article h2').allTextContents()
+    const links = page.locator('article details a')
+    await expect(links).toHaveText(headings)
+    for (const link of await links.all()) {
+      await page.keyboard.press(tab)
+      await expect(link).toBeFocused()
+      const box = await link.boundingBox()
+      assert.ok(box.height >= 44 && box.x >= 0 && box.x + box.width <= 320)
+    }
+    await page.keyboard.press('Enter')
+    await expect(page.locator('article h2:target')).toHaveText(headings.at(-1))
+    await expect(page.locator('article h2:target')).toBeInViewport()
+    await page.setViewportSize({ width: 901, height: 640 })
+    await expect(summary).toBeHidden()
+    await expect(page.locator('.pages li li a:visible')).toHaveText(headings)
   }))
 
   test('On a phone a page ends with its own subject, and a table that a program printed stays one', () => withPage({ viewport: { width: 390, height: 780 } }, async page => {
