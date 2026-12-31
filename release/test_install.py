@@ -1682,6 +1682,20 @@ class UpdateTests(unittest.TestCase):
             result = keeper.renew(app, path, row, old, now)
         self.assertEqual((result["state"], result["version"]), ("current", "1.1.0"))
 
+    def test_rest_holds_both_factory_locks_until_the_update_finishes(self):
+        state = self.home / ".spool"
+        (state / "queue").mkdir(parents=True)
+        locks = (state / "software.lock", state / "queue/worker.lock")
+        for lock in locks:
+            lock.touch()
+        keeper = updater.Keeper(self.home, self.target, state=state)
+        with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.home / "config")}):
+            with keeper.rest(0):
+                for lock in locks:
+                    with self.assertRaisesRegex(updater.Stop, "update_busy"), updater.exclusive(lock):
+                        pass
+            self.assertFalse(keeper.works())
+
     def test_look_checks_factory_locks_at_most_once_across_places(self):
         for folder in (self.home / ".local/share/spool/bin", self.home / ".local/bin"):
             folder.mkdir(parents=True)

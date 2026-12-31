@@ -1652,11 +1652,7 @@ class Keeper:
                                 path.lstat()
                             except FileNotFoundError:
                                 continue
-                            if path.name == "software.lock":
-                                held.enter_context(exclusive(path))
-                            else:
-                                with exclusive(path):
-                                    pass
+                            held.enter_context(exclusive(path))
                     # An agent of the computer that sent this can have come since.
                     require(not (PARCEL and worker_active()), "at_work")
                 except (Stop, OSError) as error:
