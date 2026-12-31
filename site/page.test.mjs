@@ -1679,14 +1679,14 @@ describe('site pages', { concurrency: 6 }, () => {
     for (const [section, columns] of [[chat, chatColumns], [places, placeColumns]]) {
       const links = section.getByRole('list').getByRole('link')
       const cards = await links.evaluateAll(rows => rows.map(a => {
-        const tip = a.querySelector('.work-tip'), box = a.getBoundingClientRect(), text = tip.getBoundingClientRect()
+        const tip = a.getAttribute('aria-description'), box = a.getBoundingClientRect()
         const mark = a.querySelector('img'), icon = mark.getBoundingClientRect(), label = document.createRange()
         label.selectNodeContents([...a.childNodes].find(n => n.nodeType === Node.TEXT_NODE))
         return {
           name: label.toString(), left: icon.left, lines: label.getClientRects().length,
-          tip: tip.textContent, mark: mark.getAttribute('src'), target: a.getAttribute('href'),
+          tip, mark: mark.getAttribute('src'), target: a.getAttribute('href'),
           fits: a.scrollWidth <= a.clientWidth + 1 && box.height >= 44 && box.left >= 0 && box.right <= innerWidth + 1
-            && box.width >= 44 && text.height === 0 && tip.hidden && a.getAttribute('aria-describedby') === tip.id,
+            && box.width >= 44 && !!tip && !a.querySelector('.work-tip'),
         }
       }))
       assert.equal(cards[0].left, model.x, 'Marks line up with the model providers')
