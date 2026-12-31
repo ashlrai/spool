@@ -803,9 +803,12 @@ def npm_broken(install, cwd):
     """What npm put here does not start. A slow start, or no Node.js to try it with, proves nothing."""
     try:
         node, _ = npm_programs(install.prefix)
-        return npm_answers(install.tool, node, install.prefix, cwd) is None
+        observed = npm_answers(install.tool, node, install.prefix, cwd)
     except (OSError, Refusal, FutureTimeout, subprocess.TimeoutExpired):
         return False
+    # Only a failed start lets apply skip verification of the old version.
+    require(observed is None or observed == install.current)
+    return observed is None
 
 
 def npm_install(tool, root, launcher):
