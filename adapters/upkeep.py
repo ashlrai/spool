@@ -1046,7 +1046,7 @@ def node_script(words, resolve=os.path.realpath):
     """The program that Node.js runs, from the words after `node`. Only that one is kept."""
     words = iter(words)
     for word in words:
-        if word in {"-r", "--require", "--import", "--loader", "--experimental-loader"}:
+        if word in {"-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions"}:
             next(words, None)
         elif word == "-" or word.partition("=")[0] in {"-e", "--eval", "-p", "--print", "-pe"}:
             # Inline code and scripts read from stdin have no script path.
