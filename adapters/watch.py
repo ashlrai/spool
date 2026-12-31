@@ -233,8 +233,10 @@ class Mission:
             if raw is None:
                 raw = stream.read(MAX + 1)
         require(stamp(self.path) == before)
+        if len(raw) > MAX:
+            raise Refused("invalid", "mission",
+                          action="shrink the mission file to at most 2 MiB, then restart watch")
         try:
-            require(len(raw) <= MAX)
             spec = decode(raw)
             files, checks = spec["files"], spec.get("verify_files", [])
             require(isinstance(files, list) and isinstance(checks, list) and 1 <= len(files) <= 512)

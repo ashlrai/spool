@@ -627,6 +627,24 @@ class WatchTests(unittest.TestCase):
                 )
         self.assertFalse(self.calls.exists())
 
+    def test_oversized_mission_names_the_size_limit(self):
+        raw = self.mission.read_bytes().ljust(watch.MAX)
+        self.mission.write_bytes(raw + b" ")
+        (refusal,) = self.once(code=2)
+        self.assertEqual(
+            refusal,
+            dict(
+                version=1,
+                event="refused",
+                reason="invalid",
+                component="mission",
+                action="shrink the mission file to at most 2 MiB, then restart watch",
+            ),
+        )
+        self.assertFalse(self.calls.exists())
+        self.mission.write_bytes(raw)
+        self.assertEqual(self.once()[0]["event"], "queued")
+
     def test_undecodable_mission_is_named(self):
         spec = json.loads(self.mission.read_text())
         bad_budget = json.dumps(dict(spec, budget=float("nan")))
