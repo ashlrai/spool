@@ -1686,6 +1686,18 @@ class VisibleTests(unittest.TestCase):
         self.read.side_effect = [b"$12", b".34\n", b""]
         self.observe(expected=246)
 
+    def test_unfinished_pipe_output_is_reported_as_a_timeout(self):
+        reader = self.mock("visible.threading.Thread").return_value
+        reader.is_alive.return_value = True
+        with self.assertRaises(subprocess.TimeoutExpired) as caught:
+            visible.read_visible("chrome", URL, PRIVATE)
+        self.assertEqual(caught.exception.timeout, 5)
+        self.assertNotIn(PRIVATE, str(caught.exception))
+        self.assertNotIn(PRIVATE, repr(caught.exception))
+        timeout = reader.join.call_args.args[0]
+        self.assertGreaterEqual(timeout, 0)
+        self.assertLessEqual(timeout, 5)
+
     def test_invalid_reset_time_says_to_use_unix_seconds(self):
         for reset in ("tomorrow", "2027-01-01", str(RESET) + ".0"):
             self.args[9] = reset

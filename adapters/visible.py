@@ -457,6 +457,7 @@ def _read(browser, script, url, limit, extra=None):
 
             reader = threading.Thread(target=drain, daemon=True)
             reader.start()
+            deadline = time.monotonic() + 5
             expired = None
             try:
                 status = process.wait(timeout=5)
@@ -466,7 +467,9 @@ def _read(browser, script, url, limit, extra=None):
             # Raise outside the handler to keep the command out of the exception chain.
             if expired is not None:
                 raise expired
-            reader.join()
+            reader.join(max(0, deadline - time.monotonic()))
+            if reader.is_alive():
+                raise subprocess.TimeoutExpired(argv[0], 5)
     except OSError as error:
         # A failed kill can retain the original timeout and its command.
         status = None
