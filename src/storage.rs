@@ -21,6 +21,7 @@ mod kept;
 mod models;
 mod space;
 pub(crate) use folder::{Folder, reopen, wipe};
+use keeper::MANY;
 pub(crate) use keeper::{Keeper, trial};
 pub(crate) use models::Shelves;
 #[cfg(debug_assertions)]
@@ -210,6 +211,9 @@ struct Look {
 
 impl Snapshot for Look {
     const NAME: &'static str = "storage";
+    fn place(state: &Path, _: &str, host: &str) -> std::path::PathBuf {
+        fleet::of_computer(state, Self::NAME, host)
+    }
     fn observed_at(&self) -> u64 {
         self.observed_at
     }
@@ -390,12 +394,15 @@ pub struct Options {
 
 pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let hosts = opts.scope.select(pool)?;
+    // Whoever stops this wants no more of it taken away.
     let looks = fleet::parallel(&hosts, |host| {
-        if opts.free {
-            pass(pool, state, host, Some("all"), 900)
-        } else {
-            pass(pool, state, host, None, 300)
-        }
+        crate::transport::ends_with_spool(|| {
+            if opts.free {
+                pass(pool, state, host, Some("all"), 900)
+            } else {
+                pass(pool, state, host, None, 300)
+            }
+        })
     });
     // The looks took long. A sample that fails now must not lose them.
     let (computers, refresh_failed) = match compute::report(pool, state, hosts.clone(), true) {
@@ -478,7 +485,13 @@ fn page(host: &str, row: &Value, look: Option<&Look>, free: bool) -> Result<Stri
     match (bytes("total_bytes"), bytes("free_bytes")) {
         (Some(total), Some(now_free)) => {
             let available = bytes("available_bytes").unwrap_or(now_free);
-            if fresh {
+            if fresh && available == 0 {
+                write!(
+                    text,
+                    "\n  No room for another file on {}.{MANY}",
+                    size(total)
+                )?;
+            } else if fresh {
                 write!(text, "\n  {} of {} available", size(available), size(total))?;
                 if available > now_free {
                     write!(
@@ -517,7 +530,10 @@ fn page(host: &str, row: &Value, look: Option<&Look>, free: bool) -> Result<Stri
         let bytes = |key: &str| size(other[key].as_u64().unwrap_or(0));
         let (left, total) = (bytes("available_bytes"), bytes("total_bytes"));
         let what = other["what"].as_str().unwrap_or_default();
-        write!(text, "\n  {left} of {total} available on the {what}")?;
+        match other["available_bytes"].as_u64() {
+            Some(0) => write!(text, "\n  No room for another file on the {what}.{MANY}")?,
+            _ => write!(text, "\n  {left} of {total} available on the {what}")?,
+        }
     }
     let ahead = &row["forecast"];
     if let (Some(hourly), Some(at)) = (ahead["bytes_per_hour"].as_i64(), ahead["full_at"].as_u64())

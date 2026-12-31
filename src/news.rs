@@ -1053,7 +1053,7 @@ pub fn advisories(lockfile: &Path, fixes: bool) -> Result<Value> {
 pub fn repair(options: &Repair) -> Result<Value> {
     let ecosystem = options.ecosystem;
     if options.all {
-        return repair_batch(&options.project, ecosystem);
+        return repair_batch(&options.project, ecosystem, None);
     }
     let (Some(package), Some(advisory), Some(fixed)) =
         (&options.package, &options.advisory, &options.fixed)
@@ -1065,11 +1065,18 @@ pub fn repair(options: &Repair) -> Result<Value> {
         ecosystem,
         false,
         &[package, advisory, fixed],
+        None,
     )
 }
 
-pub(crate) fn repair_batch(project: &Path, ecosystem: RepairEcosystem) -> Result<Value> {
-    run_repair(project, ecosystem, true, &[])
+/// Whoever does this again and again passes on what had its turn before, the last one at the
+/// end, by the `cause` that the report gives it. The others come first then.
+pub(crate) fn repair_batch(
+    project: &Path,
+    ecosystem: RepairEcosystem,
+    tried: Option<&str>,
+) -> Result<Value> {
+    run_repair(project, ecosystem, true, &[], tried)
 }
 
 /// What tells pip where packages come from. A key can stand in it, so the adapter keeps it from
@@ -1112,6 +1119,7 @@ fn run_repair(
     ecosystem: RepairEcosystem,
     all: bool,
     pins: &[&str],
+    tried: Option<&str>,
 ) -> Result<Value> {
     let name = match ecosystem {
         RepairEcosystem::Npm => "npm",
@@ -1140,6 +1148,9 @@ fn run_repair(
     security_report(
         |child| {
             child.env("PATH", path).arg(flag).arg(project).args(pins);
+            if let Some(tried) = tried {
+                child.env("SPOOL_REPAIRS_TRIED", tried);
+            }
             if matches!(ecosystem, RepairEcosystem::Pypi) {
                 child
                     .envs(given(&["HOME", "PYTHONUSERBASE"]))

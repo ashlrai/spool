@@ -10,7 +10,8 @@ use std::{
 };
 
 const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
-/// Prints the lines the test wrote for it as its steps. "sleep" is a pause.
+/// Prints the lines the test wrote for it as its steps. "sleep" is a pause, and "hold" waits
+/// until the test lets it go.
 const WORKER: &str = r#"
 import json, os, sys, time
 from pathlib import Path
@@ -24,6 +25,10 @@ with (root / "asked").open("a") as log:
 for line in (root / "steps").read_text().splitlines() if (root / "steps").exists() else ():
     if line.startswith("sleep"):
         time.sleep(float(line.split()[1]))
+    elif line == "hold":
+        (root / "holds").touch()
+        while (root / "holds").exists():
+            time.sleep(0.02)
     elif line == "flood":
         for n in range(1, 4000):
             print(json.dumps(dict(n=n, kind="command", at=0, end=1, target="x" * 150)), file=sys.stderr)
@@ -376,6 +381,77 @@ fn the_model_that_an_agent_names_stays_with_its_call_and_with_the_agent() {
     assert_eq!(of("one"), "Opus 5.6 extra high, fast");
     assert_eq!(of("two"), "Gemini 4 Neon low");
     assert_eq!(uses()["words"], "Gemini 4 Neon low");
+}
+
+#[test]
+fn an_open_call_keeps_the_model_that_it_began_with_when_its_agent_gets_another_one() {
+    let f = Factory::new();
+    let model = |id: &str| json!({"from":"tool","model":id});
+    let read = |args: &[&str]| -> Value { serde_json::from_str(&f.spool(args)).unwrap() };
+    let agent = || read(&["status"])["workers"]["ann"]["uses"]["words"].clone();
+    let holds = f.root().join("holds");
+    let wait = |over: &dyn Fn() -> bool| {
+        let start = Instant::now();
+        while !over() {
+            assert!(start.elapsed() < Duration::from_secs(20));
+            thread::sleep(Duration::from_millis(50));
+        }
+    };
+    // Another call of the same agent, after somebody chose another model in its tool.
+    let change = |id: &str, run: &str| {
+        f.steps(&[model(id)]);
+        f.spool(&["run", "app/mission.json", "--id", run]);
+    };
+    // The agent says nothing in the first one, and in the second one it says at once that it
+    // got another model since its last call.
+    let silent = [json!("hold")];
+    let told = [model("gemini-4-neon-medium"), json!("hold")];
+    for (id, steps, began, then) in [
+        (
+            "one",
+            &silent[..],
+            "Gemini 4 Neon high",
+            "gemini-4-neon-low",
+        ),
+        ("two", &told, "Gemini 4 Neon medium", "gemini-4-neon-high"),
+    ] {
+        change("gemini-4-neon-high", &format!("before-{id}"));
+        f.steps(steps);
+        f.spool(&["queue", "add", "app/mission.json", "--id", id]);
+        let mut shift = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(f.root())
+            .args(["queue", "work"])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        wait(&|| holds.exists());
+        // The job and the feed behind the live view say the same.
+        let says = || {
+            let status = read(&["status", "--jobs"]);
+            let jobs = status["queue"]["jobs"].as_array().unwrap();
+            let job = jobs.iter().find(|job| job["id"] == id).unwrap();
+            [
+                job["calling"]["uses"]["ann"]["words"].clone(),
+                f.call(id)["uses"].clone(),
+            ]
+        };
+        wait(&|| says() == [began, began]);
+        change(then, &format!("during-{id}"));
+        assert_ne!(agent(), began);
+        assert_eq!(says(), [began, began]);
+        fs::remove_file(&holds).unwrap();
+        assert!(shift.wait().unwrap().success());
+        // One line of the record sent it, and that has only what a call that is over has too.
+        let sent = f.detail(id, "dispatch");
+        let level = began.rsplit(' ').next().unwrap();
+        let model = format!("gemini-4-neon-{level}");
+        assert_eq!(sent["uses"], json!({"ann":{"model":model,"effort":level}}));
+        let kinds = f
+            .events(id)
+            .into_iter()
+            .filter(|e| e["event"] == "dispatch");
+        assert_eq!(kinds.count(), 1);
+    }
 }
 
 #[test]

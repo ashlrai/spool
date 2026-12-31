@@ -56,8 +56,9 @@ should speak for themselves.
 
 ## What leaves your computer
 
-The self-hosted Spool engine has no account or server of its own and sends nothing to us.
-It talks to what you connect:
+The self-hosted Spool engine has no account or server of its own and sends nothing to us,
+unless you [link a factory](cloud.md#device-link) to an account at this website. That sends its
+jobs with their source files. It talks to what you connect:
 
 - **Your agents** get the files of a job and send them to their maker, as they do without
   Spool. [All-in](all-in.md) says who may get what.
@@ -72,7 +73,8 @@ Keys stay [in the keychain](vault.md) of your computer.
 
 ## This website
 
-It sets no cookies, counts nobody and loads nothing from another place. It is hosted by
+It counts nobody and loads nothing from another place. It sets no cookie before you sign in, and
+then one that keeps you signed in. It is hosted by
 Vercel. The downloads come from GitHub, where Spool is built. If you submit the
 contact form, Ashlr receives and stores your email, inquiry and optional name
 and organization to respond. The form also uses a keyed network-address digest

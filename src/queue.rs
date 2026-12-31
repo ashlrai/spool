@@ -851,6 +851,23 @@ impl Queue<'_> {
             Ok(0)
         }
     }
+    /// Take away the copies that a killed program had begun to make here. Nobody reads them, and
+    /// to make one takes seconds.
+    fn clear_halves(&self) {
+        let old = |item: &fs::DirEntry| {
+            item.file_name().to_string_lossy().starts_with(".tmp")
+                && item.metadata().is_ok_and(|about| {
+                    let age = about.modified().map(|at| at.elapsed().unwrap_or_default());
+                    about.is_dir() && age.is_ok_and(|age| age > Duration::from_secs(3600))
+                })
+        };
+        for folder in [&self.dir, &self.state.join("runs")] {
+            let items = fs::read_dir(folder).into_iter().flatten().flatten();
+            for item in items.filter(old) {
+                let _ = fs::remove_dir_all(item.path());
+            }
+        }
+    }
     // Probe the held lock itself. A PID or an old file is not a liveness signal.
     pub(crate) fn consumer_active(&self) -> Result<bool> {
         let file = match File::open(self.dir.join("worker.lock")) {
@@ -1734,6 +1751,16 @@ impl Queue<'_> {
         read::<BTreeSet<String>>(&self.dir.join(ELSEWHERE)).is_ok_and(|all| all.contains(id))
     }
 
+    /// Nobody comes back for these jobs, so they are like all others here.
+    pub(crate) fn keep_all(&self) -> Result<()> {
+        let list = self.dir.join(ELSEWHERE);
+        if list.try_exists()? {
+            let _edit = self.edit()?;
+            fs::remove_file(list)?;
+        }
+        Ok(())
+    }
+
     /// Put a job before all others that wait, or back where it was.
     fn put_first(&self, id: &str, back: bool) -> Result<Value> {
         let _lock = self.edit()?;
@@ -1752,7 +1779,7 @@ impl Queue<'_> {
             e.first = Some(since.as_nanos().try_into()?);
         }
         self.save_receipt(&old, &e)?;
-        split::pass_on(self, id)?;
+        split::pass_on(self, id, None)?;
         Ok(serde_json::to_value(e)?)
     }
 

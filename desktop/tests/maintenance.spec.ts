@@ -1010,7 +1010,7 @@ test('each state of a job says what it means and what to do',async({page,fixture
     submitted_ns:0,updated_at:s.as_of,pending:false,binding:null,candidate_sha256:null,evidence_recorded:false,learned:false,reason:null,pool_sha256:pool,...more})
   queue.jobs=[job('next','queued',{pool_sha256:'9'.repeat(64)}),job('later','queued',{why:'studio gets this job, and it should have room in about 4 minutes.'}),
     job('no-room','paused',{reason:'waiting_for_capacity'}),job('nobody','blocked',{reason:'no_eligible_route',why:'Nobody can take this job now.\n  local: no free slots'}),job('no-space','blocked',{reason:'disk_full'}),
-    job('no-sign-in','blocked',{reason:'signed_out'}),job('used-up','blocked',{reason:'waiting_for_capacity',why:'Nobody can take this job now.\n  local: quota exhausted in window week'}),job('not-here','blocked',{reason:'other_computer'}),
+    job('no-sign-in','blocked',{reason:'signed_out'}),job('used-up','blocked',{reason:'waiting_for_capacity',why:'Nobody can take this job now.\n  local: quota exhausted in window week'}),job('not-here','blocked',{reason:'other_computer'}),job('gone','blocked',{reason:'plan_unreadable'}),
     job('other-ways','paused',{reason:'requires_original_mode'}),
     job('odd-check','held',{reason:'execution_error',why:'could not start command ./gradlew'}),job('cut-off','interrupted'),job('no-luck','failed'),job('done','verified',{why:'Only local can start this job now.'}),
     job('left','queued',{pool_sha256:'9'.repeat(64),plan:'steps'}),job('old','verified',{pool_sha256:'9'.repeat(64)})]
@@ -1027,6 +1027,7 @@ test('each state of a job says what it means and what to do',async({page,fixture
     ['no-sign-in','for you to sign in','An agent that could take it is signed out.'],
     ['other-ways','for the permissions they began with','It began with other permissions'],
     ['not-here','for the other computer','What its check needs is only on the other computer, so it goes on there.'],
+    ['gone','for a file of their plan','A file of its plan is gone or damaged.'],
     ['cut-off','since the queue stopped in the middle','The queue stopped in the middle.']]){
     await expect(page.getByRole('table',{name:'Waiting '+on,exact:true}).getByRole('row').filter({hasText:id})).toHaveAttribute('title',new RegExp('^'+why))
   }
