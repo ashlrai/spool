@@ -635,7 +635,8 @@ print(json.dumps(packet))
             request(1, "tools/list"),
             request(2, "tools/call", name="spool_docs", arguments={"find": "queue", "page": "queue"}))
         self.assertTrue(refused["result"]["isError"])
-        self.assertIn("descriptions", refused["result"]["content"][0]["text"])
+        self.assertEqual(refused["result"]["content"][0]["text"],
+                         "Invalid arguments. No call started. Check schema descriptions.")
         [docs] = [t for t in listing["result"]["tools"] if t["name"] == "spool_docs"]
         self.assertIn("not both", docs["description"])
         self.assertEqual(docs["inputSchema"].get("maxProperties"), 1)

@@ -541,7 +541,7 @@ class Server:
             checked = arguments(name, fields, self.native.actor, self.proposal)
         except (ValueError, UnicodeError) as why:
             return self.result(idx, tool_error(str(why) if isinstance(why, Told) else
-                                               "Invalid arguments. Follow the tool schema and its descriptions."), modern)
+                                               "Invalid arguments. No call started. Check schema descriptions."), modern)
         flag = threading.Event()
         try:
             self.jobs.put_nowait((idx, modern, name, fields, flag, checked))
