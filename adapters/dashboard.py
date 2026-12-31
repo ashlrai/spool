@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 import errno
 import fcntl
 from fractions import Fraction
-from functools import cache
+from functools import cache, lru_cache
 import hashlib
 import io
 import json
@@ -74,6 +74,7 @@ def zone_names(local, zone):
     return local.tzname(), offset, offset.removesuffix("+0")
 
 
+@lru_cache(maxsize=128)
 def offset_key(value):
     parts = re.fullmatch(
         r"(?:GMT|UTC)([+-])([01]?[0-9]|2[0-3])(?::([0-5][0-9]))?",

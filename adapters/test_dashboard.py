@@ -810,6 +810,39 @@ class Dashboard(unittest.TestCase):
             with self.subTest(shown=shown):
                 self.assertEqual(D["date_time"](f"Feb 4, 2030, 3:23 PM {shown}", zone), stamp)
 
+    def test_shared_numeric_time_zone_suffixes_are_canonicalized_once(self):
+        scans = 0
+        real_fullmatch = D["re"].fullmatch
+
+        def counted(pattern, value):
+            nonlocal scans
+            if pattern.startswith("(?:GMT|UTC)([+-])"):
+                scans += 1
+            return real_fullmatch(pattern, value)
+
+        class Regex:
+            @staticmethod
+            def fullmatch(pattern, value):
+                return counted(pattern, value)
+
+        rows = [
+            [
+                "Dec 1, 2029",
+                "Active",
+                "$40 / $40",
+                f"Jan 5, 2030, 2:{minute:02d} PM UTC-5",
+            ]
+            for minute in range(20)
+        ]
+        getattr(D["offset_key"], "cache_clear", lambda: None)()
+        with mock.patch.dict(D["grants"].__globals__, {"re": Regex}):
+            result = D["grants"]("openai", rows, ZONE, NOW, None)
+        self.assertEqual(
+            result,
+            (10000, int(datetime.datetime(2030, 1, 5, 19, tzinfo=ZoneInfo("UTC")).timestamp())),
+        )
+        self.assertEqual(scans, 1)
+
     def test_command_says_when_the_displayed_time_zone_does_not_match(self):
         row = ["Dec 1, 2029", "Active", "$40 / $40", "Jan 5, 2030, 2:23 PM GMT"]
         argv = [
