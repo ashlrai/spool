@@ -422,6 +422,9 @@ fn conflict_in_the_delivered_pair(f: &Factory) {
     fs::write(f.root().join("app/a.py"), "def value():\n    return int(False)\n").unwrap();
     f.commit("Change the same line on main");
     f.git(&["push", "-q", "origin", "main"]);
+    // From now on nobody finds anything to do in a part.
+    let nothing = json!({"brief":"All of it is right.","edits":{}});
+    fs::write(f.root().join("change"), nothing.to_string()).unwrap();
 }
 
 #[cfg(unix)]
@@ -604,7 +607,7 @@ fn the_same_red_request_gets_one_repair_that_can_change_other_files() {
     assert_eq!(f.git(&["show", "origin/main:outside.py"]), "READY = True");
     assert_eq!(
         f.git(&["show", "origin/main:a.py"]),
-        "def value():\n    return 2"
+        "def value():\n    return int(False)"
     );
     assert!(
         !f.git(&["show", "origin/main:check_a.py"])
