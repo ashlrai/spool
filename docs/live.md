@@ -21,6 +21,10 @@ ring as long as what is left of its limit.
 - **The timeline** has a row for each agent and reaches back up to a day. A solid bar
   passed its check, a hatched one failed it, a pale one ended without a change. A line
   between two bars means that another agent took over.
+- An agent can do one job with one model and the next with another. So each bar and each
+  result names the model of that very call, with how hard it thought, and the row has what
+  those names share. A call from before Spool wrote that down has only the family, such as
+  "Gemini 4 Neon".
 - A call that is still open has its job and a timer beside its bar. The button next to
   them opens the job, where you can send it a [note](queue.md#steer-a-job-with-a-note).
   Home lists the six longest of these calls.
