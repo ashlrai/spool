@@ -1345,6 +1345,15 @@ let trailingBanner = node("AXGroup",["AXSubrole":"AXApplicationGroup","AXDescrip
 precondition(rows([week],[trailingBanner]) == [week])
 let trailingView = try View()
 precondition(trailingView.boost.isEmpty && trailingView.deadline.isEmpty)
+// A weekly reset without a button cannot be claimed. Leave its labels unread.
+let offerLines = ["Weekly reset","Expires Dec 25, 2:59 AM EST"] + Array(repeating:"Note",count:32)
+let offerLabels = offerLines.map { node("AXStaticText",["AXValue":$0]) }
+let noButton = node("AXGroup",["AXSubrole":"AXApplicationGroup","AXTitle":"Weekly reset"],offerLabels)
+precondition(rows([week],[noButton]) == [week])
+valueReads = [:]
+let noButtonView = try View()
+precondition(noButtonView.rows == [week] && noButtonView.buttons.isEmpty && noButtonView.expiration.isEmpty)
+precondition(valueReads.values.reduce(0,+) == 3 && offerLabels.allSatisfy { valueReads[$0] == nil })
 // Offer and promo lookup reads each application group's description and title once.
 let sectionReset = node("AXButton",["AXDescription":"Reset for free Weekly reset","AXEnabled":true])
 let titledOffer = node("AXGroup",["AXSubrole":"AXApplicationGroup","AXTitle":"Weekly reset"],
