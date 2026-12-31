@@ -1067,6 +1067,50 @@ fn a_day_of_duet_that_nobody_used_yet_leaves_claude_its_week() {
 }
 
 #[test]
+fn offers_of_an_account_that_spool_does_not_keep_them_for_are_refused_at_once() {
+    let f = Reader::new();
+    let mut profile = read(&f.root.join("profile.json"));
+    profile["sources"] = json!({"claude":{"windows":{"This week":"claude-week"},"offers":true}});
+    save(&f.root.join("profile.json"), profile);
+    let mut pool = read(&f.root.join("pool.json"));
+    pool["windows"]["claude-week"] = pool["windows"]["c-week"].clone();
+    // Every reading of the other one would be rejected later.
+    for (group, code) in [("claude-max", 2), ("claude", 0)] {
+        let mut pool = pool.clone();
+        pool["groups"][group] =
+            json!({"billing":"subscription","slots":1,"limit":100,"windows":["claude-week"]});
+        save(&f.root.join("pool.json"), pool);
+        f.cli(PREPARE, code);
+    }
+}
+
+/// Claude can take a card of Duet away. The week stands there as always.
+#[test]
+fn a_card_that_is_gone_from_claudes_page_takes_only_its_own_limit_with_it() {
+    let f = Reader::registered();
+    let at = now() - 8;
+    let reset = if at % 86400 < 43200 {
+        "Resets at 6:00 PM"
+    } else {
+        "Resets at 6:00 AM"
+    };
+    let (week, day) = (
+        json!(["This week", "38% used", reset]),
+        json!(["24-hour limit", "$3.00 / $10.00 USD used", reset]),
+    );
+    f.message(report("claude", at, json!([week, day])), true);
+    f.message(report("claude", at + 2, json!([week])), true);
+    let windows = &f.cli(&["usage"], 0)["windows"];
+    assert_eq!(windows["c-week"]["remaining"], 62);
+    assert_eq!(windows["c-day"]["remaining"], 0);
+    assert_eq!(windows["c-day"]["unavailable_at"], at + 2);
+    // Without the week this may be another page.
+    f.message(report("claude", at + 4, json!([day])), false);
+    let windows = &f.cli(&["usage"], 0)["windows"];
+    assert_eq!(windows["c-week"]["remaining"], 0);
+}
+
+#[test]
 fn a_reset_without_a_zone_needs_the_time_zone_of_this_computer() {
     let f = Reader::new();
     let mut profile = read(&f.root.join("profile.json"));

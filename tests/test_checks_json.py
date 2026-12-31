@@ -45,6 +45,15 @@ class ChecksJsonTests(unittest.TestCase):
                 self.assertIn(f"paths: &paths [{', '.join(files)}]\n", push)
                 self.assertEqual(pull_request, "    paths: *paths")
 
+    def test_a_fork_leaves_nothing_that_its_next_run_would_believe(self):
+        # As the Action does it, and here it stands in the workflow.
+        text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        saves = text[:text.index("\n  interface:")].split("actions/cache/save@")[:-1]
+        self.assertGreater(len(saves), 1)
+        for before in saves:
+            save = before.splitlines()[-2]
+            self.assertTrue("github.event_name == 'push'" in save or "head.repo.full_name == github.repository)" in save, save)
+
     def test_a_script_of_its_own_runs_no_test_of_the_engine_or_the_app(self):
         # Most new scripts in `adapters/` are used by nothing here. With `adapters/**`, each of them ran every
         # test again. A script that the engine contains has to be named, or the build does not find it.

@@ -245,6 +245,20 @@ class OfferReaderTests(unittest.TestCase):
         panel["rows"][1][2] = ""
         self.assertEqual(D["parse"](panel, START)["duet"], {})
 
+    def test_a_week_that_nobody_used_yet_still_shows_the_free_reset(self):
+        def read(used):
+            panel = labels()
+            panel["rows"][0] = ["This week", used, ""]
+            return D["parse"](panel, START)
+
+        data = read("0% used")
+        # The page names no end before the first use. This one stands in until the next reading.
+        self.assertEqual((data["remaining_bps"], data["reset_at"]), (10000, START + 900))
+        self.assertEqual(data["weekly_expires_at"], 1798185540)
+        for used in ("1% used", "100% used", ""):
+            with self.subTest(used=used), self.assertRaises(ValueError):
+                read(used)
+
     def test_no_break_spaces_read_like_ordinary_spaces(self):
         expected = D["parse"](labels(), START)
         for space in ("\u00a0", "\u202f"):
