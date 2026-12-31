@@ -404,6 +404,34 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual(self.invoke(["cloud"])["state"], "invalid_response")
         client.getresponse.return_value.read.assert_not_called()
 
+    def test_unsupported_transfer_encodings_are_rejected_before_reading(self):
+        for encoding in ("gzip", "chunked, gzip"):
+            client = self.reply(200, [{"id": MODEL}])
+            response = client.getresponse.return_value
+
+            def header(name, default="", encoding=encoding):
+                if name == "Transfer-Encoding":
+                    return encoding
+                if name == "Content-Type":
+                    return "application/json"
+                return default
+
+            response.getheader.side_effect = header
+            self.assertEqual(self.invoke(["cloud"])["state"], "invalid_response")
+            response.read.assert_not_called()
+
+        client = self.reply(200, [{"id": MODEL}])
+
+        def chunked(name, default=""):
+            if name == "Transfer-Encoding":
+                return "chunked"
+            if name == "Content-Type":
+                return "application/json"
+            return default
+
+        client.getresponse.return_value.getheader.side_effect = chunked
+        self.assertEqual(self.invoke(["cloud"])["state"], "ok")
+
     def test_identity_content_encoding_is_case_insensitive(self):
         client = self.reply(200, [{"id": MODEL}])
 

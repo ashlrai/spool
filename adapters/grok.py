@@ -412,6 +412,8 @@ def exchange(path):
                     504: "timeout",
                 }
                 raise Problem(codes.get(response.status, "failed"))
+            transfer_encoding = response.getheader("Transfer-Encoding", None)
+            require(transfer_encoding is None or transfer_encoding.lower() == "chunked")
             content_encoding = response.getheader("Content-Encoding", "identity")
             require(content_encoding.strip().lower() == "identity")
             content_type = response.getheader("Content-Type", "")
