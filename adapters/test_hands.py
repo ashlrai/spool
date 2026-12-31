@@ -708,8 +708,10 @@ pathlib.Path(os.environ['HOME'], 'lock.json').write_text(json.dumps([lock.read()
         code, reply = self.work("pass")
         self.assertEqual((code, reply), (0, dict(brief="Fixed the sum. Ran the tests.", edits={}, tokens=7)))
 
-    def test_a_link_and_a_failure_are_not_proposals(self):
+    def test_a_link_a_file_of_others_and_a_failure_are_not_proposals(self):
         cases = [
+            # It changed something, only nothing that it may.
+            ("pathlib.Path('tool.py').write_text('better')", 65),
             ("pathlib.Path('sum.py').unlink(); os.symlink('/etc/hosts', 'sum.py')", 68),
             ("pathlib.Path('sum.py').unlink(); os.symlink('missing', 'sum.py')", 68),
             ("'FAIL'", 68),

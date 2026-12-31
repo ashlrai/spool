@@ -30,8 +30,8 @@ What failed, was refused or taken back goes into the next request with the reaso
 the same idea does not come back. A job that touches lines another landed job wrote in
 the last three days sees that job's title and reason. If it decides otherwise, it says
 why. Without that reason the change is not written. A repair needs none for the change that it repairs. When several fail for one reason, the [leader](lead.md#when-the-loop-fails-for-one-reason) hears of it. A part rests once no question finds anything new, and wakes up when
-its files change. If one of them is gone, not there yet or no UTF-8 text, that part waits
-and the others go on. `missing` in `spool improve status` names the file. A path the project
+its files change. If one of them is gone, not there yet, a symbolic link or no UTF-8 text, that
+part waits and the others go on. `missing` in `spool improve status` names the file. A path the project
 deleted is dropped from the area. If the listed tests are gone, or the area's command
 names another test, the loop uses the one that the command names, or the usual test
 beside the remaining source.
@@ -42,13 +42,14 @@ can prove itself there, so the area waits and `failing` in `spool improve status
 It is tried again on every new commit, because the repair can be in another file, and after
 you change the command. Three things do not wait:
 
-- If the tests passed here before, the loop asks for their repair at once, and shows what
-  came in since. It does so once each time they break.
+- If the same command passed here before, the loop asks for a repair at once, and shows what
+  came in since. It does so once each time the tests break, and not when they only took too
+  long.
 - An issue called "Repair main".
 - An idea of yours that names the failing test.
 
-A repair needs no new test, because one fails without it already. A weaker test repairs
-nothing.
+Such a repair needs no new test, because one fails without it already. Whoever judges it
+looks for a test that says less than before.
 
 With [`ship`](#give-it-full-authority), parts whose files somebody else changes on a pushed
 branch come last, until that branch is merged or had no commit for a day. Whoever lands
@@ -159,6 +160,12 @@ spool improve continue
 
 `continue` does not start the loop.
 
+You can move the project. Correct `repo` in `improve.json`, if it names another folder now,
+and start the loop again. If Git was cut off in the loop's own folder, such as with the
+power, the next start removes the locks that are left there and on its branch. A folder that
+Git cannot use any more is made again. What was in it stays beside it as `tree.broken-1`,
+until that happens once more.
+
 On macOS and Linux, a proof can copy [packages already installed by a check](checks.md#install-packages-once).
 Set the area's `test` to the check's install and test commands joined by `&&`,
 for example `["sh", "-c", "npm ci && npm test"]`. Both runs get their own copy
@@ -262,8 +269,8 @@ requests. Cargo PRs record the passing `cargo test --locked` result and its
 static import evidence.
 
 For a Python project, use `"pypi_repairs": "dependencies"` with an
-area that allows both `pyproject.toml` and `uv.lock`, both `Pipfile` and
-`Pipfile.lock`, or `requirements.txt`. Add
+area that allows both `pyproject.toml` and `uv.lock` or `poetry.lock`, both `Pipfile`
+and `Pipfile.lock`, or `requirements.txt`. Add
 `"pypi_repair_prs": "main"` to open PRs. They record the passing test run
 and the static import evidence, including whether the module name is a guess.
 
@@ -394,14 +401,15 @@ on this computer is left to GitHub.
    left out for good, the next request for its area says why, and the rest ships.
 7. If no change is to blame, because the check fails without them too or the branch
    may not be overwritten, what the log says goes into the next request. The fix
-   goes on top of the same pull request. If the same checks still fail after an hour, one
-   worker gets the whole request and may change any file in it. A repair that changes
+   goes on top of the same pull request. If the same checks still fail after an hour, or
+   after ten minutes where they fail without the request too, one worker gets the whole
+   request and may change any file in it. A repair that changes
    `checks.json` or `.github`, or takes a line out of a test, is refused. One that passes
    what failed lands like any other change, and a judge reads it before `then` runs. While
    GitHub does not answer, the repair waits, for a day at most.
 8. What others merged in the meantime is taken in, without a check here. A waiting
    change that no longer fits is left out and counts as overtaken.
-9. A request that has failed for more than an hour gets a job of its own, which may
+9. A request that has failed for so long gets a job of its own, which may
    change any file. If you repair `main` before an agent begins that job, your repair goes
    out and the job is cancelled. What was on `main` before the job goes out like this only
    if nobody has begun it for an hour.
@@ -418,6 +426,12 @@ It uses `git` and [`gh`](https://cli.github.com) as you, or as the
 owner. If it is not clear which one that is, it does nothing on GitHub and
 `spool improve status` says why. Spool gives the workers no sign-in for GitHub, but one
 that uses its own tools [can read what you can](providers.md#let-an-agent-use-its-own-tools).
+
+If nothing can go out, changes go on landing here, and Spool tries again every five
+minutes. The [inbox](inbox.md) says since when that is so. `spool improve status` has the
+first line that `git` or `gh` said about it, without keys. After a call that gets no
+answer at all, for example because a VPN is down, nothing here asks GitHub for five
+minutes.
 
 ## Run the Spool that this loop improves
 
@@ -493,8 +507,9 @@ for the next until its time is up.
 When the change ships, the pull request says `Closes #12`. A judge reads the change
 together with the issue. What it leaves out is repaired then, but the issue stays
 closed. If no change lands, the issue stays open and is left alone until its text
-changes. Nothing is written to it. When an agent finds that all of it is there already,
-`spool improve status` shows what it said, and closing the issue is up to you.
+changes. Nothing is written to it. When an agent that works with its own tools finds that
+all of it is there already, `spool improve status` shows what it said, and closing the issue
+is up to you.
 In a worker's own words `#12` becomes `# 12`, so that it closes no issue.
 
 `spool improve status` shows each issue and what it waits for.

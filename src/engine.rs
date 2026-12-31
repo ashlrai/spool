@@ -247,6 +247,8 @@ impl Outcome {
             | Self::QuotaPaused(..)
             | Self::Rejected("edit_rejected", _) => Some(true),
             Self::Rejected(_, Some(("stage", stage))) if stage == "signed_out" => Some(false),
+            // It read the files and changed none.
+            Self::Rejected(_, Some(("said", _))) => Some(true),
             _ => None,
         }
     }
@@ -255,6 +257,7 @@ impl Outcome {
     fn answered(&self) -> Option<bool> {
         match self {
             Self::Reply(..) | Self::Asked(_) | Self::Rejected("edit_rejected", _) => Some(true),
+            Self::Rejected(_, Some(("said", _))) => Some(true),
             // Somebody has to sign in, see `sign_ins`.
             Self::Rejected(..) if self.signed_in() == Some(false) => None,
             Self::Rejected("worker_stopped", _) | Self::Unknown(..) => Some(false),

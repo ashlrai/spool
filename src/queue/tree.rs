@@ -9,6 +9,7 @@ use std::{
 };
 
 mod first;
+mod left;
 pub(super) use first::Line;
 
 #[derive(Clone)]
@@ -70,6 +71,22 @@ fn in_the_way(repo: &Path, full: &str) -> Option<String> {
         .lines()
         .filter(|name| names.contains(name) || name.starts_with(&below));
     Some(found.next()?.strip_prefix("refs/heads/")?.into())
+}
+
+/// Why Git did not make this branch or a worktree for it.
+fn refused(repo: &Path, branch: &str) -> String {
+    let full = format!("refs/heads/{branch}");
+    if let Some(other) = elsewhere(repo, &full) {
+        return format!(
+            "`{branch}` is in use in {other}, such as by another factory. Go on there, or name another `branch` in improve.json"
+        );
+    }
+    match in_the_way(repo, &full) {
+        Some(other) => format!(
+            "Git cannot have `{branch}` beside your branch `{other}`. Rename yours, or name another branch for Spool"
+        ),
+        None => format!("cannot create `{branch}`. Commit your project first"),
+    }
 }
 
 impl Tree {
@@ -149,6 +166,9 @@ impl Tree {
 
     /// A worktree of Spool's own, on its own branch. Everything in it is a
     /// commit, so an interrupted round is undone by returning to the last one.
+    /// What a person lands by hand is not `strict`. That worktree is on no branch, and only
+    /// `advance` moves the one it is for. So the person can have it at any time, also if this
+    /// was cut off.
     pub(super) fn open(
         dir: PathBuf,
         repo: &Path,
@@ -165,6 +185,7 @@ impl Tree {
             String::from_utf8_lossy(&head.stdout).trim() != branch,
             "`{branch}` is checked out in your project. Choose a branch for Spool alone"
         );
+        left::recover(repo, &dir, Some(branch))?;
         let tree = Self {
             dir,
             branch: branch.into(),
@@ -172,6 +193,16 @@ impl Tree {
             elsewhere: false,
             hosts: vec![],
         };
+        let apart = !strict;
+        let how = if apart { "--detach" } else { "--checkout" };
+        if apart {
+            tree.alone(repo)?;
+            let has = ["rev-parse", "--verify", "--quiet", &tree.own()];
+            if !transport::project_git(repo, &has, &[], None)?.success {
+                let made = transport::project_git(repo, &["branch", branch, base], &[], None)?;
+                ensure!(made.success, refused(repo, branch));
+            }
+        }
         if !tree.dir.join(".git").exists() {
             let full = format!("refs/heads/{branch}");
             let known = transport::project_git(
@@ -181,28 +212,13 @@ impl Tree {
                 None,
             )?;
             let dir = tree.dir.to_str().context("expected a UTF-8 path")?;
-            // Git still knows a worktree whose folder is gone, and would refuse
-            // to add it again. One that is there without its `.git` stays.
-            let gone = ["worktree", "remove", "--force", dir];
-            transport::project_git(repo, &gone, &[], None)?;
             let args = if known.success {
-                vec!["worktree", "add", dir, branch]
+                vec!["worktree", "add", how, dir, branch]
             } else {
                 vec!["worktree", "add", "-b", branch, dir, base]
             };
-            if !transport::project_git(repo, &args, &[], None)?.success {
-                match elsewhere(repo, &full) {
-                    Some(other) => bail!(
-                        "`{branch}` is in use in {other}, such as by another factory. Go on there, or name another `branch` in improve.json"
-                    ),
-                    None => match in_the_way(repo, &full) {
-                        Some(other) => bail!(
-                            "Git cannot have `{branch}` beside your branch `{other}`. Rename yours, or name another branch for Spool"
-                        ),
-                        None => bail!("cannot create `{branch}`. Commit your project first"),
-                    },
-                }
-            }
+            let made = transport::project_git(repo, &args, &[], None)?;
+            ensure!(made.success, refused(repo, branch));
         }
         tree.belongs(repo)?;
         let on = tree.git(&["symbolic-ref", "-q", "--short", "HEAD"], &[])?;
@@ -220,23 +236,38 @@ impl Tree {
         };
         // Only a person can have done this, so what is there may be theirs.
         ensure!(
-            on == branch,
+            on == branch || apart && on == "no branch",
             "Spool's own worktree is on {on}, not on `{branch}`. Save what you need from {}, delete that folder and run this again",
             tree.dir.display()
         );
         tree.clear("HEAD")?;
+        if apart {
+            tree.text(&["checkout", "--quiet", "--detach", &tree.own()])?;
+        }
         Ok(tree)
+    }
+
+    /// The branch, by its whole name.
+    fn own(&self) -> String {
+        format!("refs/heads/{}", self.branch)
+    }
+
+    /// What is on the branch must not change under somebody who has it checked out.
+    fn alone(&self, repo: &Path) -> Result<()> {
+        let at = |dir: &Path| dir.canonicalize().ok();
+        if let Some(other) = elsewhere(repo, &self.own())
+            && at(Path::new(&other)).is_some_and(|other| Some(other) != at(&self.dir))
+        {
+            bail!(
+                "`{}` is checked out in {other}. Switch to another branch there, or choose one for Spool alone",
+                self.branch
+            );
+        }
+        Ok(())
     }
 
     /// Only what this commit has, also after an interruption.
     fn clear(&self, commit: &str) -> Result<()> {
-        // Git leaves this behind then, and refuses to go on. Nobody else works
-        // here, so it is not in use.
-        let left = self.text(&["rev-parse", "--git-path", "index.lock"])?;
-        let left = self.dir.join(left);
-        if left.exists() {
-            fs::remove_file(&left).with_context(|| format!("cannot remove {}", left.display()))?;
-        }
         self.text(&["reset", "--hard", commit])?;
         // A reset keeps new files that no commit has.
         self.text(&["clean", "-fdq"])?;
@@ -247,6 +278,7 @@ impl Tree {
     /// keeps nobody from working here.
     pub(super) fn beside(&self, name: &str, commit: &str) -> Result<Self> {
         let dir = self.dir.with_file_name(name);
+        left::recover(&self.dir, &dir, None)?;
         if !dir.join(".git").exists() {
             let dir = dir.to_str().context("expected a UTF-8 path")?;
             self.text(&["worktree", "add", "--force", "--detach", dir, commit])?;
@@ -267,7 +299,7 @@ impl Tree {
     }
 
     /// Whether one commit is part of the history of another one.
-    fn within(&self, a: &str, b: &str) -> Result<bool> {
+    pub(super) fn within(&self, a: &str, b: &str) -> Result<bool> {
         let args = ["merge-base", "--is-ancestor", a, b];
         Ok(self.git(&args, &[])?.success)
     }
@@ -1422,9 +1454,11 @@ impl Tree {
 
     /// Move the branch to a commit that passed, from where it was then.
     pub(super) fn advance(&self, from: &str, to: &str) -> Result<()> {
-        let name = format!("refs/heads/{}", self.branch);
-        self.text(&["update-ref", &name, to, from])?;
-        self.text(&["reset", "--hard", "HEAD"])?;
+        if !self.strict {
+            self.alone(&self.dir)?;
+        }
+        self.text(&["update-ref", &self.own(), to, from])?;
+        self.text(&["reset", "--hard", to])?;
         Ok(())
     }
 
@@ -1714,12 +1748,27 @@ pub(super) mod tests {
             self.tree.head()
         }
 
+        /// Forty changes, each with a file of its own. One program writes them all, because
+        /// Windows takes long to start three for each.
         pub(in crate::queue) fn many(&self, name: &str) -> Result<()> {
-            (0..40).try_for_each(|n| {
-                let file = format!("{name}{n}");
-                self.change(&format!("Add {file}"), &[(&file, "x\n")])
-                    .map(drop)
-            })
+            let branch = self.tree.text(&["symbolic-ref", "HEAD"])?;
+            let who = format!("Op <op@localhost> {} +0000", crate::store::now());
+            let mut from = format!("from {}\n", self.tree.head()?);
+            let commits = (0..40).map(|n| {
+                let (file, title) = (format!("{name}{n}"), format!("Add {name}{n}"));
+                let from = std::mem::take(&mut from);
+                format!(
+                    "commit {branch}\ncommitter {who}\ndata {}\n{title}\n{from}\
+                     M 100644 inline {file}\ndata 2\nx\n\n",
+                    title.len()
+                )
+            });
+            let commits: String = commits.collect();
+            let made = self
+                .tree
+                .git(&["fast-import", "--quiet"], commits.as_bytes())?;
+            ensure!(made.success, "cannot write the changes");
+            self.tree.text(&["reset", "-q", "--hard"]).map(drop)
         }
 
         pub(in crate::queue) fn upstream(&self, files: &[(&str, &str)]) -> Result<String> {

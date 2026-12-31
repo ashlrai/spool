@@ -221,8 +221,9 @@ fails if that was the last one. Without `attempts` there is only one. After 68 t
 `held` as soon as nobody is left to ask, and its attempt does not count. It goes on when any
 agent answers again, or after ten minutes, and each further wait is twice as long, up to two
 hours. `until` in its status is that moment. A job in the queue does so by itself, sooner with
-`spool queue retry ID`. Continue a single run with `spool resume MISSION --id RUN` from
-then on. The units of each call stay spent. Only a call that ended with 75 takes nothing of the
+`spool queue retry ID`. While somebody else could be back sooner, it is `paused` instead, and
+goes on with whoever comes first. Continue a single run with `spool resume MISSION --id RUN`
+from then on. The units of each call stay spent. Only a call that ended with 75 takes nothing of the
 `budget` of its job.
 
 - `stage` is optional and tells people where it got stuck: `deadline`, `setup`,
@@ -234,6 +235,11 @@ then on. The units of each call stay spent. Only a call that ended with 75 takes
 - With 75, `resets_at` may say in Unix seconds when the limit starts over. The account then
   rests until that moment, and without it for five minutes. With `"of":"model"` only the model
   of this worker has reached a limit. Then only this worker rests.
+- With 68 and `signed_out` nobody worked on the job. So that call takes nothing of the
+  `budget`, and the attempt goes on with the next agent. If nobody else can take over, the job
+  is `paused` with the reason `signed_out` until somebody has signed in. Spool tries the worker
+  again after a minute. If it still says so, [your inbox](inbox.md) asks you to sign in, and
+  from then on Spool tries it once an hour.
 - Any other end counts like 68, and a reply that cannot be used, such as one without
   edits, like 66. `why` in the trace names the exit code or what was wrong.
 - A worker that starts its agent on another computer has to say 70 whenever it cannot

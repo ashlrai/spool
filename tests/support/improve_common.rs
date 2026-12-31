@@ -399,6 +399,8 @@ fn on_github() -> Factory {
     f
 }
 
+// Each file that includes this uses its part of it.
+#[allow(dead_code)]
 #[cfg(unix)]
 impl Factory {
     /// As if the request had been sent so many seconds earlier.

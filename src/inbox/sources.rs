@@ -813,8 +813,8 @@ impl<'a> See<'a> {
             // Those that are off need no sign-in.
             if self.data["workers"][&id]["off"] == false
                 && let Some((host, kept)) = sign_ins::kept(self.pool, &id)
-                && let Some((_, tool)) = sign_ins::place(self.pool, &id)
             {
+                let tool = sign_ins::place(self.pool, &id).map_or("", |(_, tool)| tool);
                 out.entry((host, tool, kept)).or_default().push(id);
             }
         }
@@ -828,6 +828,7 @@ impl<'a> See<'a> {
             let key = holdings::key_from(tool).filter(|_| !sign_ins::signs_in(tool));
             let name = key.map_or(topology::title(tool), |(_, maker)| maker);
             let (name, place) = match kept.split_once(':') {
+                _ if tool.is_empty() => (ids[0].clone(), on(host)),
                 Some((_, own)) => (format!("{name} ({own})"), on(host)),
                 None => (name.to_owned(), on(host)),
             };
@@ -873,8 +874,9 @@ impl<'a> See<'a> {
                     "I signed in",
                 )
             };
-            let mut answers =
-                Vec::from_iter(key.is_none().then(|| sign_in(tool, host, done.clone())));
+            let mut answers = Vec::from_iter(
+                (key.is_none() && !tool.is_empty()).then(|| sign_in(tool, host, done.clone())),
+            );
             if let Some(key) = replacement {
                 answers.push(Answer::open(
                     "Enter the new key",
@@ -891,7 +893,7 @@ impl<'a> See<'a> {
                 waiting: waits.count(),
                 since: Some(ended.since),
                 answers,
-                provider: Some(tool.into()),
+                provider: (!tool.is_empty()).then(|| tool.into()),
                 host: Some(host.into()),
                 account: account
                     .and_then(|row| row["id"].as_str())
@@ -1349,7 +1351,9 @@ impl<'a> See<'a> {
             let run = ["improve", "status", "--id", name];
             let look = |label| vec![Answer::open(label, "improve", &run), Answer::go("Leave it")];
             let key = |text: &str| format!("{name}-{}", &digest(text.as_bytes())[..12]);
-            let since = d["at"].as_u64();
+            // Before the first request there is no such time.
+            let sent = d["at"].as_u64().filter(|at| *at > 0);
+            let since = d["failed"][0].as_u64().or(sent);
             if d["stage"] == "closed" {
                 let mut answers = vec![Answer::go("")];
                 if let Some(url) = d["url"].as_str().filter(|url| url.starts_with("https://")) {

@@ -13,11 +13,12 @@ import {POST as writer} from './writer.mjs'
 
 const secret = 'session-test-secret-aaaaaaaaaaaaaaaa'
 
-/** Somebody on Pro with a browser and a computer that is linked. `lease` is what answers for it. */
-async function world(t, lease = standIn('lease-secret').fetch) {
+/** Somebody on Pro with a browser and a computer that is linked. `lease` is what answers from then on. */
+async function world(t, lease) {
+  let answers = standIn('lease-secret').fetch
   const kept = {fetch: globalThis.fetch, env: {...process.env}}
   Object.assign(process.env, {SESSION_SECRET: secret, SPOOL_LEASE_URL: 'https://lease.test', SPOOL_LEASE_TOKEN: 'lease-secret'})
-  globalThis.fetch = (url, init) => lease(new Request(url, init))
+  globalThis.fetch = (url, init) => answers(new Request(url, init))
   t.after(() => {
     globalThis.fetch = kept.fetch
     process.env = kept.env
@@ -37,6 +38,7 @@ async function world(t, lease = standIn('lease-secret').fetch) {
   }
   const mac = {authorization: 'Bearer mac'}, web = {cookie: 'spool_session=web'}
   await ask(link, '/api/cloud/link', mac, {factory_id: 'one', pool_sha256: 'x'})
+  answers = lease ?? answers
   return {
     store,
     beat: () => ask(writer, '/api/cloud/writer', mac, {factory_id: 'one', op: 'beat', host: 'laptop'}),
@@ -77,9 +79,11 @@ test('without an answer of the lease in time the website goes on with what it ha
   })
   for (const lease of [slow, async () => { throw new TypeError('fetch failed') }, async () => new Response('busy', {status: 503}), async () => Response.json({error: 'no'}, {status: 401})]) {
     const {store, status, factory, first} = await world(t, lease)
+    // A link may take longer.
+    deadlines.length = 0
     assert.deepEqual([await status(), (await factory()).lease_epoch, (await first()).next], [null, null, 'start_job'])
     await store.takeLease({user_id: 'ann', factory_id: 'one', holder: 'ann', epoch: 4})
     assert.deepEqual([await status(), (await factory()).lease_epoch], [{holder: 'ann', epoch: 4}, 4])
+    assert.ok(deadlines.length && deadlines.every(ms => ms <= 2000), deadlines.join())
   }
-  assert.ok(deadlines.length && deadlines.every(ms => ms <= 2000), deadlines.join())
 })

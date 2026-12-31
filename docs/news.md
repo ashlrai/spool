@@ -54,7 +54,8 @@ This sends registry dependency names and exact locked versions to [OSV](https://
 It supports npm lockfiles (versions 2 and 3), pnpm lockfiles (`pnpm-lock.yaml`,
 version 9, which pnpm 9 and newer write), Bundler lockfiles (`Gemfile.lock`
 or `gems.locked`), Cargo-generated `Cargo.lock` files (versions 3 and 4), uv
-lockfiles (`uv.lock`, version 1), Pipenv lockfiles (`Pipfile.lock`, spec 6), the exact
+lockfiles (`uv.lock`, version 1), Poetry lockfiles (`poetry.lock`, version 2), Pipenv
+lockfiles (`Pipfile.lock`, spec 6), the exact
 versions in a requirements file, and Go module files (`go.mod` and `go.sum`).
 It needs no account, pool or worker and does not install
 dependencies or run project code. Only scan projects whose dependency names and
@@ -237,7 +238,7 @@ spool news repair path/to/project --ecosystem pypi example-package GHSA-xxxx-yyy
 spool news repair path/to/project --ecosystem pypi --all
 ```
 
-Use Git on Linux or macOS, uv, Pipenv or pip, and pytest in the project's
+Use Git on Linux or macOS, uv, Poetry, Pipenv or pip, and pytest in the project's
 dependencies. Run this only if you trust the project's tests.
 
 **uv:** With a committed `uv.lock`, Spool checks every package in it that comes from
@@ -254,6 +255,14 @@ with the extras and groups that hold pytest or the repaired package, and for a
 workspace with `--all-packages`. After 25 minutes no other repair starts, and what is
 left says `not_tried`.
 
+**Poetry:** With a committed `poetry.lock` of Poetry 1.3 or newer, Spool does the same with
+your own Poetry. A range in `pyproject.toml` that leaves the fix out moves if it has one of
+the forms `^1.0`, `~1.0`, `~=1.0` or an exact version. It runs `poetry run python -m pytest`
+in an environment of its own, with all groups and extras, and with a Python that the project
+allows, if this computer has one. A newer Poetry than the one that wrote the lockfile will do:
+what the repair does not change stays word for word. Only Poetry 1 cannot repair a lockfile
+of Poetry 2.
+
 **Pipenv:** With committed `Pipfile` and `Pipfile.lock` files, Spool repairs
 exact direct PyPI requirements written as strings, such as
 `example-package = "==1.2.2"`, where the lock identifies the default public
@@ -266,8 +275,10 @@ other byte stays. If pip says that another package there does not fit together w
 the fixed version, that one moves too, to the newest version that fits. The checks run in a
 new virtual environment with the Python that runs Spool's own scripts. It gets
 `requirements.txt` and, if there is one, `requirements-dev.txt`, `requirements-test.txt` or
-`dev-requirements.txt`. If pytest is among them, Spool runs `python -m pytest`, otherwise
-`python -m unittest discover`. A file with hashes is not repaired yet. If a
+`dev-requirements.txt`. If that one holds the same version, it moves there too. If pytest is among them, Spool runs `python -m pytest`, otherwise
+`python -m unittest discover`. In a file with hashes, each version that moves gets the
+hashes of all its files from PyPI, and pip checks them before the tests. If the fixed
+version needs a package that such a file does not name, the report says which. If a
 `requirements.in` leaves the fixed version out, the report says so, because
 `pip-compile` would take the repair back.
 
