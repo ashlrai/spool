@@ -499,13 +499,12 @@ class Door(BaseHTTPRequestHandler):
     def back(self, answer, host, extra=()):
         empty = self.command == "HEAD" or answer.status in (204, 304)
         lengths = [v.strip(" \t") for v in answer.headers.get_all("Content-Length", ())]
-        codings = answer.headers.get_all("Transfer-Encoding", ())
+        codings = [v.strip().lower() for v in answer.headers.get_all("Transfer-Encoding", ())]
         if (
             len(set(lengths)) > 1
             or any(not re.fullmatch(r"[0-9]+", v) for v in lengths)
-            or len(codings) > 1
+            or codings not in ([], ["chunked"])
             or (lengths and codings)
-            or any(v.strip().lower() != "chunked" for v in codings)
         ):
             raise Refused(502, "the service sent an answer whose length was not clear")
         # No upgrade was asked for, so the bytes after this are not HTTP.
