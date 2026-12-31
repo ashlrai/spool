@@ -224,6 +224,12 @@ list.items = [closed, brokenWrapper, intact]
 let recovered = read()!
 precondition(recovered.incomplete && recovered.state == "partial")
 precondition(recovered.ids == [opaqueID("Intact Synthetic")!])
+region.items = [grid, list]
+list.items = [intact]
+grid.canList = false
+let degraded = read()!
+precondition(degraded.incomplete && degraded.state == "partial")
+precondition(degraded.ids == [opaqueID("Intact Synthetic")!])
 print("ok")
 """
 
