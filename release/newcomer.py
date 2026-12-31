@@ -78,7 +78,7 @@ if os.path.isfile(path):
 STEPS = {
     "install": "The line that installs it fails.",
     "version": "`spool --version` fails or gives unexpected output.",
-    "origin": "`gh attestation verify` does not accept the file.",
+    "origin": "We could not verify the file with `gh attestation verify`.",
     "again": "The same line, run again, changes the file.",
     "demo": "`spool up spool-demo` does not end with a proven change.",
     "app": "The line that also installs the app fails, or changes it when it runs again.",
@@ -188,7 +188,9 @@ class Person:
         if self.inside:
             copy = os.path.join(self.at["cwd"], "spool")
             # A link would arrive as a link and could lead to a file of this computer.
-            need("docker", "cp", "--follow-link", f"{self.container}:{path}", copy)
+            code, out, log = start("docker", "cp", "--follow-link", f"{self.container}:{path}", copy)
+            if code:
+                return code, out, log
             path = copy
         return start("gh", "attestation", "verify", path, "--repo", REPO, "--source-ref", "refs/heads/main",
                      "--signer-workflow", f"{REPO}/.github/workflows/release.yml", "--deny-self-hosted-runners")

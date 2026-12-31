@@ -877,6 +877,22 @@ class PersonTests(unittest.TestCase):
         self.verifies = 1
         self.assertEqual(list(self.tried()), ["origin"])
 
+    def test_a_failed_container_copy_keeps_earlier_and_later_failures(self):
+        self.program = PROGRAM.replace("9.8.7", "9.8.6").replace("true", "false")
+        real_start = newcomer.start
+
+        def start(*argv, **options):
+            if argv[:2] == ("docker", "cp"):
+                return 1, "", "No space left on device"
+            if argv[:2] == ("gh", "attestation"):
+                self.fail("Cannot verify a failed copy")
+            return real_start(*argv, **options)
+
+        with patch.object(newcomer, "start", start):
+            failed = self.tried(FEDORA)
+        self.assertEqual(list(failed), ["version", "origin", "demo"])
+        self.assertIn("No space left on device", failed["origin"])
+
     def test_a_link_in_a_container_is_followed_there_not_on_this_computer(self):
         self.installer = ('mkdir -p ~/.local/bin; [ -e ~/.local/bin/spool ] || '
                           '{ cp "$PROGRAM" ~/.local/bin/real; ln -s real ~/.local/bin/spool; }')
