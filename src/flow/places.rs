@@ -238,6 +238,12 @@ fn held(pool: &Pool, ledger: &Ledger, group: &str, at: u64) -> Option<&'static s
     why
 }
 
+/// The accounts that get no job because nobody could read what is left of them.
+pub(crate) fn unread<'a>(pool: &'a Pool, ledger: &Ledger, at: u64) -> Vec<&'a String> {
+    let unread = |id: &&String| held(pool, ledger, id, at) == Some("unreadable");
+    pool.groups.keys().filter(unread).collect()
+}
+
 /// What a shift sees when it looks.
 pub(crate) struct Look<'a> {
     pub(crate) pool: &'a Pool,

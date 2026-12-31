@@ -34,6 +34,10 @@ COMMANDS = {
     # The first line of its list of models tells it, and asks no model.
     "grok": (("models",), rf"grok ({VERSION})(?: \([0-9a-f]{{5,40}}\))?(?: \[[a-z]+\])?"),
 }
+# A second account of a tool has a settings folder of its own, which this variable names.
+# Then the name of the tool is grok+GROK_HOME.
+FOLDERS = {"codex": "CODEX_HOME", "claude": "CLAUDE_CONFIG_DIR", "grok": "GROK_HOME"}
+SECOND = {f"{tool}+{folder}": (tool, folder) for tool, folder in FOLDERS.items()}
 # Nested shells often repeat PATH entries. Parse each spelling once.
 SEARCH = dict.fromkeys(os.environ.get("PATH", "").split(os.pathsep))
 SEARCH = tuple(dict.fromkeys(p for p in map(Path, SEARCH)
@@ -203,6 +207,9 @@ def environment(folder, status):
     elif status:
         user = getattr(PATH_LISTINGS, "user", posix_user)()
         env.update(USER=user, LOGNAME=user)
+    own = getattr(PATH_LISTINGS, "own", None)
+    if status and os.environ.get(own or ""):
+        env[own] = os.environ[own]
     return env
 
 
@@ -426,17 +433,19 @@ def inspect(tool, deadline):
 def observe(names=COMMANDS):
     end = time.monotonic() + DEADLINE
     names = tuple(dict.fromkeys(names))
-    entries = path_listings(names)
+    entries = path_listings([SECOND.get(name, (name,))[0] for name in names])
     user = cached(posix_user)
 
     def probe(name):
         PATH_LISTINGS.current = entries
         PATH_LISTINGS.user = user
+        tool, PATH_LISTINGS.own = SECOND.get(name, (name, None))
         try:
-            return inspect(name, end)
+            return inspect(tool, end)
         finally:
             del PATH_LISTINGS.current
             del PATH_LISTINGS.user
+            del PATH_LISTINGS.own
 
     probes = {name: background(probe, name) for name in names}
     providers = {}
@@ -460,7 +469,8 @@ if __name__ == "__main__":
 
     help_flags = ("-h", "--help")
     helping = len(sys.argv) == 2 and sys.argv[1] in help_flags
-    invalid = next((i for i, name in enumerate(sys.argv[1:], 1) if not re.fullmatch(NAME, name)), None)
+    invalid = next((i for i, name in enumerate(sys.argv[1:], 1)
+                    if name not in SECOND and not re.fullmatch(NAME, name)), None)
     # A missing stdout discards output silently. A closed one raises ValueError.
     if (helping or invalid is None) and (sys.stdout is None or getattr(sys.stdout, "closed", False)):
         closed_pipe("usage" if helping else "report")

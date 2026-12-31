@@ -57,6 +57,9 @@ for. A thing that is settled in another way goes from the list by itself.
 | A [chat app](chat.md#when-something-waits-for-you) | `inbox` says how much waits and of what kind, never what is asked |
 | A terminal | `spool inbox`, and `spool inbox answer ID` with the number of an answer, its name or your own words. If it asks for a number, write the number itself |
 
+A question has one answer. Whoever gives another one at the same moment, such as on a
+phone, reads that it is settled already. The same button pressed twice is one answer.
+
 Where an answer can be taken back, **Undo** stands beside the line that says what was
 done, and `spool inbox answer ID undo` does the same. One Undo takes back all that one
 press answered, or nothing of it. An answer to an agent, a sign-in, a message that was
@@ -85,6 +88,7 @@ other kinds they offer it below the first. In a terminal, put commas between the
 | A job that was too large for every allowed route for a day, and that Spool cannot split | See how large it is, cancel it, or leave it. Split it yourself, or [give a worker more room](providers.md#give-a-worker-more-room) |
 | Jobs for agents that are off, not allowed or missing | Turn one on, choose who may work, or connect an account |
 | A sign-in that ended, or a key that was refused | **Sign in** [opens a terminal](providers.md#see-who-is-signed-in). **Enter the new key** replaces a local key in Spool's vault; the next call shows whether it works. For a key supplied outside the vault, replace it there and choose **I replaced it** |
+| Accounts of which nobody can read what is left, while jobs wait for them | See what each of them says |
 | A tool update that Spool no longer understands | See updates, update Spool or use a version of the tool it understands. The entry shows how many jobs wait and goes away when the affected agents can use the tool again. If an earlier version already works for them, no entry appears |
 | A monthly [credit](usage.md#credits-that-expire) that is over | The next one is there, or not yet. Or enter what its page says |
 | A sign-in that ends within a week | Sign in again before it does, or later |

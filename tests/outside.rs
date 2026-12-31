@@ -284,6 +284,7 @@ impl Outside {
                 "PATH",
                 format!("{}:{path}", self.root().join("bin").display()),
             )
+            .env("HOME", self.root())
             .env("XDG_CONFIG_HOME", self.root().join("config"))
             .env("XDG_CACHE_HOME", self.root().join("cache"))
             .args(args)
@@ -1245,6 +1246,33 @@ fn a_session_gets_one_job_and_a_place_of_its_own() {
 }
 
 #[test]
+fn a_session_that_a_command_connected_waits_for_the_program_to_name_it() {
+    let f = Outside::new(json!({}));
+    let codex = f.root().join("bin/codex");
+    fs::write(&codex, "#!/bin/sh\ntouch \"$0.asked\"\n").unwrap();
+    fs::set_permissions(&codex, fs::Permissions::from_mode(0o755)).unwrap();
+    let connect = "pool --connect codex-cloud --environment asenvcfg_7 --limit 3";
+    let connect: Vec<_> = connect.split(' ').collect();
+    assert_eq!(f.json(&connect)["can_start"], true);
+    f.pass();
+    f.pass();
+    let trouble = || f.json(&["improve", "status"])["issues"]["why"].take();
+    assert_eq!(f.status(41), "Open for others.");
+    assert_eq!(trouble(), json!(null));
+
+    f.program(json!({"cloud":["codex-cloud"]}));
+    let plan = f.json(&["improve", "run", "improve.json", "--plan"]);
+    assert_eq!(plan["status"], "plan");
+    assert_eq!(trouble(), json!(null));
+    // Now it is asked. A folder stands in for GitHub here, and there no session finds one.
+    f.pass();
+    let why = trouble();
+    let refused = "codex-cloud: The project is not on github.com";
+    assert!(why.as_str().unwrap_or("").contains(refused), "{why}");
+    assert!(!codex.with_extension("asked").exists());
+}
+
+#[test]
 fn a_session_shows_beside_the_agents_here_and_gets_the_credit() {
     let f = Outside::new(json!({"cloud":["sky"]}));
     fs::write(f.root().join("sky.start"), STARTED).unwrap();
@@ -1925,7 +1953,7 @@ fn owner_cloud_report_is_display_only_and_respects_outside_off() {
     assert!(!brief.status.success());
     // Run the worker control with a valid fresh input; no receipt change.
     assert!(!report(true).status.success());
-    let receipt = root.path().join("spool/outside-cloud/devin.json");
+    let receipt = root.path().join(".config/spool/outside-cloud/devin.json");
     let bytes = fs::read(&receipt).unwrap();
     let off = read(&["outside", "--off", "--json"]);
     assert_eq!(off["reported_cloud"], json!([]));
@@ -1934,7 +1962,7 @@ fn owner_cloud_report_is_display_only_and_respects_outside_off() {
     assert_eq!(fs::read(&receipt).unwrap(), bytes);
     // Legacy local scanning may still be enabled on a malformed switch, but
     // external owner reports must be fail-closed independently.
-    fs::write(root.path().join("spool/outside.json"), "{").unwrap();
+    fs::write(root.path().join(".config/spool/outside.json"), "{").unwrap();
     let malformed = read(&["outside", "--json"]);
     assert_eq!(malformed["reported_cloud"], json!([]));
     assert!(!report(false).status.success());

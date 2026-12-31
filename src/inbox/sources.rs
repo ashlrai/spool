@@ -55,6 +55,7 @@ pub(super) fn all(pool: &Pool, state: &Path, book: &Book, data: &Value) -> Vec<E
         See::decisions,
         See::steps,
         See::queue,
+        See::unread,
         See::oversized,
         See::computers,
         See::sign_ins,
@@ -106,7 +107,8 @@ fn on(host: &str) -> String {
     }
 }
 
-/// A person signs in in a terminal, which Spool opens where it can.
+/// A person signs in in a terminal, which Spool opens where it can. A second account of a tool
+/// has a name of its own.
 fn sign_in(tool: &str, host: &str, done: String) -> Answer {
     if !sign_ins::opens(tool) {
         return Answer::open(
@@ -721,6 +723,27 @@ impl<'a> See<'a> {
         out
     }
 
+    /// Nobody can read what is left of the accounts, so all jobs wait.
+    fn unread(&self) -> Vec<Entry> {
+        let mut events = still::events(self.state);
+        events.retain(|event| event.kind == still::UNREAD);
+        let entry = |event: still::Event| {
+            let why = event.said.map_or(event.why, |said| said.text);
+            Entry {
+                since: Some(event.since),
+                waiting: event.evidence["jobs"].as_u64().unwrap_or(0) as usize,
+                answers: vec![Answer::open("", "usage", &["usage", "--refresh"])],
+                ..Entry::new(
+                    "unread",
+                    "accounts",
+                    "See why nobody can read what is left of your accounts.",
+                    format!("Spool asks every minute, and nothing useful comes back: {why}."),
+                )
+            }
+        };
+        events.into_iter().map(entry).collect()
+    }
+
     /// Jobs that were too large for every allowed route a day ago and still are. One
     /// that Spool could split goes on as smaller jobs, and the loop looks after its own.
     fn oversized(&self) -> Vec<Entry> {
@@ -815,8 +838,8 @@ impl<'a> See<'a> {
             // Those that are off need no sign-in.
             if self.data["workers"][&id]["off"] == false
                 && let Some((host, kept)) = sign_ins::kept(self.pool, &id)
-                && let Some((_, tool)) = sign_ins::place(self.pool, &id)
             {
+                let tool = sign_ins::place(self.pool, &id).map_or("", |(_, tool)| tool);
                 out.entry((host, tool, kept)).or_default().push(id);
             }
         }
@@ -830,6 +853,7 @@ impl<'a> See<'a> {
             let key = holdings::key_from(tool).filter(|_| !sign_ins::signs_in(tool));
             let name = key.map_or(topology::title(tool), |(_, maker)| maker);
             let (name, place) = match kept.split_once(':') {
+                _ if tool.is_empty() => (ids[0].clone(), on(host)),
                 Some((_, own)) => (format!("{name} ({own})"), on(host)),
                 None => (name.to_owned(), on(host)),
             };
@@ -875,8 +899,9 @@ impl<'a> See<'a> {
                     "I signed in",
                 )
             };
-            let mut answers =
-                Vec::from_iter(key.is_none().then(|| sign_in(tool, host, done.clone())));
+            let mut answers = Vec::from_iter(
+                (key.is_none() && !tool.is_empty()).then(|| sign_in(&kept, host, done.clone())),
+            );
             if let Some(key) = replacement {
                 answers.push(Answer::open(
                     "Enter the new key",
@@ -893,7 +918,7 @@ impl<'a> See<'a> {
                 waiting: waits.count(),
                 since: Some(ended.since),
                 answers,
-                provider: Some(tool.into()),
+                provider: (!tool.is_empty()).then(|| tool.into()),
                 host: Some(host.into()),
                 account: account
                     .and_then(|row| row["id"].as_str())
@@ -907,7 +932,8 @@ impl<'a> See<'a> {
                 )
             }
         };
-        let ended = out.keys().map(|(host, tool, _)| (*host, *tool)).collect();
+        let ended = out.keys().map(|(host, _, kept)| (*host, kept.clone()));
+        let ended = ended.collect();
         let soon = self.sign_ins_that_end(&ended);
         out.into_iter().map(entry).chain(soon).collect()
     }
@@ -962,16 +988,20 @@ impl<'a> See<'a> {
     }
 
     /// Those that nobody has to renew yet, once, and early enough that no job waits.
-    fn sign_ins_that_end(&self, ended: &BTreeSet<(&str, &str)>) -> Vec<Entry> {
+    fn sign_ins_that_end(&self, ended: &BTreeSet<(&str, String)>) -> Vec<Entry> {
         let ids = self.pool.resources.keys();
         let used = ids.filter(|id| self.data["workers"][id]["off"] == false);
-        let places = used.filter_map(|id| sign_ins::place(self.pool, id));
-        let entry = |(host, tool)| {
-            let ends = access::ends_at(self.pool, self.state, host, tool)?;
-            if ended.contains(&(host, tool)) || ends > self.at + WEEK {
+        let places = used.filter_map(|id| {
+            let (_, tool) = sign_ins::place(self.pool, id)?;
+            Some((sign_ins::kept(self.pool, id)?, tool))
+        });
+        let entry = |(of, tool): ((&str, String), &str)| {
+            let (host, kept) = &of;
+            let ends = access::ends_at(self.pool, self.state, host, kept)?;
+            if ended.contains(&of) || ends > self.at + WEEK {
                 return None;
             }
-            let (name, place) = (topology::title(tool), on(host));
+            let (name, place) = (sign_ins::title(kept), on(host));
             let when = match ends.saturating_sub(self.at) {
                 0 => "at any moment".into(),
                 left => format!("in {}", countdown(left)),
@@ -980,12 +1010,12 @@ impl<'a> See<'a> {
             Some(Entry {
                 case: "signin.soon",
                 due: Some(ends),
-                answers: vec![sign_in(tool, host, done), Answer::go("Later")],
+                answers: vec![sign_in(kept, host, done), Answer::go("Later")],
                 provider: Some(tool.into()),
-                host: Some(host.into()),
+                host: Some((*host).into()),
                 ..Entry::new(
                     "signin",
-                    &format!("{tool}-{host}-{ends}"),
+                    &format!("{}-{host}-{ends}", kept.replace(':', "-")),
                     format!("Sign in to {name} on {place} again."),
                     format!("The sign-in there can end {when}. Then its agents could not work."),
                 )
@@ -1351,7 +1381,9 @@ impl<'a> See<'a> {
             let run = ["improve", "status", "--id", name];
             let look = |label| vec![Answer::open(label, "improve", &run), Answer::go("Leave it")];
             let key = |text: &str| format!("{name}-{}", &digest(text.as_bytes())[..12]);
-            let since = d["at"].as_u64();
+            // Before the first request there is no such time.
+            let sent = d["at"].as_u64().filter(|at| *at > 0);
+            let since = d["failed"][0].as_u64().or(sent);
             if d["stage"] == "closed" {
                 let mut answers = vec![Answer::go("")];
                 if let Some(url) = d["url"].as_str().filter(|url| url.starts_with("https://")) {
@@ -1364,7 +1396,7 @@ impl<'a> See<'a> {
                     ..Entry::new(CLOSED, &format!("{name}-{}", d["number"]), "", "")
                 });
             // Agents repair what fails in an open one.
-            } else if d["stage"] == "idle" && d["why"].is_string() {
+            } else if d["stage"] == "idle" && d["why"].is_string() && d["held"].is_null() {
                 let (then, sent) = (said(d, "then"), said(d, "commit"));
                 out.push(Entry {
                     since,
@@ -1407,6 +1439,40 @@ impl<'a> See<'a> {
                                 ),
                                 (_, true) => "No area of the loop owns it.".into(),
                                 _ => "Three changes of the loop did not make that shorter.".into(),
+                            }
+                        ),
+                    )
+                });
+            }
+            // It does not matter how far the request is. None goes out now.
+            if let Some(titles) = d["held"]["titles"].as_array() {
+                let titles: Vec<_> = titles.iter().filter_map(Value::as_str).collect();
+                let there = said(d, "there").trim_start_matches("refs/remotes/");
+                let more = titles.len().saturating_sub(3);
+                let more = if more > 0 {
+                    format!(" and {more} more")
+                } else {
+                    String::new()
+                };
+                out.push(Entry {
+                    since: d["held"]["since"].as_u64(),
+                    case: "release.rewritten",
+                    answers: vec![
+                        Answer::new("anew", "", &["improve", "anew", "--id", name]),
+                        Answer::go(""),
+                    ],
+                    ..Entry::new(
+                        "release",
+                        &key(&titles.concat()),
+                        "Begin Spool's branch anew?",
+                        format!(
+                            "Somebody rewrote {there}, and Spool's branch still has what was \
+                             taken out: {}{more}. So nothing goes out.{}",
+                            titles[..titles.len().min(3)].join(", "),
+                            if d["held"]["here"] == true {
+                                " Your own folder has it too, so bring that up to date first."
+                            } else {
+                                ""
                             }
                         ),
                     )

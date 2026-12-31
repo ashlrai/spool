@@ -117,10 +117,11 @@ export function UsageView({app}:Props){
   // A maker offers something to those who pay it.
   const offered=app.snapshot!.windows['claude-week']||Object.values(app.snapshot!.groups).some(g=>g.billing!=='local')
   const choices=['Allowances',...(offered?['Offers']:[]),...(grok?['Grok']:[]),...(grants?['Grants']:[])]
-  const tab=choices.includes(chosen)?chosen:'Allowances'
+  // Another page, or the sidebar beside this one, can ask for a tab. That holds until somebody picks one.
+  const tab=[app.query,chosen].find(t=>choices.includes(t))??'Allowances'
   return <Usage app={app} show={tab==='Allowances'} showRefresh={tab==='Allowances'}>
     {choices.length>1&&<div className="segmented" role="group" aria-label="Usage views">
-      {choices.map(t=><button key={t} aria-pressed={t===tab} onClick={()=>setTab(t)}>{t}</button>)}
+      {choices.map(t=><button key={t} aria-pressed={t===tab} onClick={()=>{setTab(t);app.setQuery('')}}>{t}</button>)}
     </div>}
     {tab!=='Allowances'&&(app.session?.access.trusted?<>
       {tab==='Offers'?<Offers app={app}/>:tab==='Grok'?<GrokUsage app={app}/>:<GrantUsage app={app}/>}

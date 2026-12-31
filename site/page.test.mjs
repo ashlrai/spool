@@ -1503,6 +1503,16 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect(box.locator('code')).not.toBeEmpty()
   }, `Object.defineProperty(navigator,'clipboard',{value:undefined})`))
 
+  test('The manual agent link tells a newcomer it is for unlisted agents', () => withPage({
+    viewport: { width: 320, height: 844 }, javaScriptEnabled: false,
+  }, async page => {
+    const link = page.getByRole('link', { name: 'connect an unlisted agent manually', exact: true })
+    await expect(link).toHaveAttribute('href', '/docs/providers#connect-one-by-hand')
+    await link.click()
+    await expect(page).toHaveURL(/\/docs\/providers#connect-one-by-hand$/)
+    await expect(page.getByRole('heading', { name: 'Connect one by hand', exact: true })).toBeVisible()
+  }))
+
   for (const [width, colorScheme] of [[320, 'light'], [390, 'dark'], [1440, 'light']]) test(`Workspace links share one grid at ${width}px without scripts`, () => withPage({
     viewport: { width, height: 844 }, colorScheme, javaScriptEnabled: false, hasTouch: width < 500,
   }, async page => {
@@ -1738,8 +1748,9 @@ describe('site speed', { skip: browser.browserType().name() !== 'chromium' && 'o
 
   test('A task that does hold it up is found', async () => {
     await withPage(phone, async page => {
+      // Of this time a busy computer gives the page only a part, and that part is what counts.
       await page.evaluate(() => addEventListener('scroll', () => {
-        for (const from = performance.now(); performance.now() - from < 200;);
+        for (const from = performance.now(); performance.now() - from < 1000;);
       }, { once: true }))
       const most = await longest(page, 600)
       assert.ok(most > 50, `the longest task takes ${most} ms`)

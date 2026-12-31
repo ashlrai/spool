@@ -468,7 +468,7 @@ fn turn(state: &Path) -> Option<turns::Kept> {
     Lease::load(state).ok()??;
     let mut turn = turns::Kept::load(state);
     if turn.says.is_empty() {
-        turn.says = "It asks the cloud lease whose turn it is.".into();
+        turn.says = "It asks the lease whose turn it is.".into();
     }
     Some(turn)
 }

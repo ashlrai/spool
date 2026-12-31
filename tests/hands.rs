@@ -54,6 +54,12 @@ impl Hands {
         Ok(vec!["build/Demo.app".into()])
     }
 
+    pub fn late(&mut self) -> bool {
+        false
+    }
+
+    pub fn leave(&mut self) {}
+
     pub fn call(&mut self, _: &Verb) -> anyhow::Result<(String, Option<std::path::PathBuf>)> {
         unreachable!()
     }
@@ -428,6 +434,11 @@ cat "$HOME/receipt"
         json!({"version":1,"host":"desk.invalid","stopped":true,"macos":"ready",
             "workers":{"peer":["/Applications/Preview.app"]}})
     );
+    // Its shell can greet before that.
+    let receipt = fs::read_to_string(root.join("receipt")).unwrap();
+    fs::write(root.join("receipt"), format!("Welcome\n{receipt}")).unwrap();
+    let greeted = run(&["hands", "status", "--host", "desk.invalid"]);
+    assert_eq!(greeted.stdout, out.stdout, "{greeted:?}");
     let args = fs::read_to_string(root.join("args")).unwrap();
     let args: Vec<_> = args.lines().collect();
     for flag in [
@@ -683,6 +694,57 @@ fn a_stop_holds_for_every_program_of_the_person_and_needs_no_factory() {
     assert_eq!(stopped(), [false, true]);
     assert_eq!(spool(mine, false, &["hands", "resume"])["stopped"], false);
     assert!(!old.exists());
+}
+
+/// The same for the sessions outside Spool, which a person can turn off in a terminal.
+#[test]
+fn outside_is_off_for_every_program_of_the_person() {
+    let home = tempfile::tempdir().unwrap();
+    let on = |config: bool, args: &[&str]| {
+        let mut spool = Command::new(env!("CARGO_BIN_EXE_spool"));
+        spool.current_dir(home.path()).env_clear();
+        spool.env("HOME", home.path()).arg("outside").args(args);
+        if config {
+            spool.env("XDG_CONFIG_HOME", home.path().join("mine"));
+        }
+        let out = spool.output().unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        let said: Value = serde_json::from_slice(&out.stdout).unwrap();
+        said["on"] == true
+    };
+    for (from, back) in [(true, false), (false, true), (true, true)] {
+        assert!(!on(from, &["--off"]));
+        assert_eq!([on(true, &[]), on(false, &[])], [false, false]);
+        assert!(on(back, &["--on"]));
+        assert_eq!([on(true, &[]), on(false, &[])], [true, true]);
+    }
+
+    // An older Spool left it where this terminal keeps its settings.
+    let old = home.path().join("mine/spool");
+    fs::create_dir_all(&old).unwrap();
+    fs::write(old.join("outside.json"), r#"{"off":true}"#).unwrap();
+    assert!(!on(true, &[]));
+    assert!(on(true, &["--on"]));
+    assert!(on(true, &[]));
+}
+
+/// Spool reads pages in the browser of the person by itself, and the names in an app.
+#[test]
+fn a_stop_also_holds_for_what_spool_reads_there_itself() {
+    let project = Project::new();
+    let reads = [
+        &["browser", "grok", "--refresh"][..],
+        &["browser", "grants", "openai", "--refresh"],
+        &["offers", "--refresh"],
+        &["team", "sync", "--grok-bot"],
+    ];
+    project.spool(&["team", "init"]);
+    project.json(&["hands", "stop"]);
+    for args in reads {
+        let (code, answer, why) = project.spool(args);
+        assert_ne!(code, 0, "{args:?} {answer}");
+        assert!(why.contains("spool hands resume"), "{args:?} {why}");
+    }
 }
 
 #[test]
@@ -1615,7 +1677,7 @@ fn target_only_quotes_the_name_on_error() {
 }
 
 #[test]
-fn a_disabled_lookalike_does_not_hide_the_one_control_that_can_act() {
+fn a_name_that_a_disabled_control_has_too_needs_a_reference() {
     let button = |disabled: bool| view::Part {
         role: "Button".into(),
         name: "Add".into(),
@@ -1634,9 +1696,13 @@ fn a_disabled_lookalike_does_not_hide_the_one_control_that_can_act() {
         ..Default::default()
     };
     let view = view::View::new(look, 200);
-    let line = view.target("Add").unwrap().expect("the enabled Add");
+    // The one that is off can be the one that is meant.
+    let error = view.target("Add").err().unwrap().to_string();
+    let why = "\"Add\" fits 2 controls, and 1 of them can't be used right now. Use a reference";
+    assert!(error.contains(why), "{error}");
+    let refers = error.split_whitespace().last().unwrap();
+    let line = view.target(refers).unwrap().expect("the enabled Add");
     assert!(!line.part.disabled);
-    assert!(line.reference.starts_with('@'));
 }
 
 #[test]
@@ -1668,7 +1734,7 @@ fn ambiguous_targets_only_list_usable_controls_for_references() {
     kids.extend([button(false), button(false)]);
     let error = view_of(kids).target("Add").err().unwrap().to_string();
     assert!(
-        error.contains("\"Add\" fits 2 controls. Use a reference, such as these:\n"),
+        error.contains("\"Add\" fits 12 controls, and 10 of them can't be used right now. "),
         "{error}"
     );
     assert!(!error.contains("disabled"), "{error}");

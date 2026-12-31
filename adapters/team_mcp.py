@@ -357,15 +357,16 @@ class Native:
 
         def exchange():
             try:
-                with child.stdout, child.stderr:
-                    with child.stdin:
-                        child.stdin.write(body)
-                    raw = child.stdout.read(OUTPUT_LIMIT + 1)
-                    if len(raw) <= OUTPUT_LIMIT:
-                        output.append(raw if child.wait() == 0 else None)
-                        said.append(child.stderr.read(4096))
+                with child.stdin:
+                    child.stdin.write(body)
             except OSError:
+                # Spool can refuse before it reads this. How it ended says so.
                 pass
+            with child.stdout, child.stderr:
+                raw = child.stdout.read(OUTPUT_LIMIT + 1)
+                if len(raw) <= OUTPUT_LIMIT:
+                    output.append(raw if child.wait() == 0 else None)
+                    said.append(child.stderr.read(4096))
 
         thread = threading.Thread(target=exchange, daemon=True)
         end = time.monotonic() + TIMEOUT

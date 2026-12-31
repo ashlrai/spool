@@ -330,6 +330,29 @@ fn what_a_mission_has_wrong_is_named() {
             json!(["../b"]),
             "verify_files ../b leaves the folder of the".into(),
         ),
+        ("version", json!(2), "version of a mission must be 1".into()),
+        ("goal", json!(" "), "goal must have 1 to 65536".into()),
+        (
+            "verify",
+            json!([]),
+            "verify must begin with a program".into(),
+        ),
+        (
+            "verify_hints",
+            json!({"a":"x".repeat(449)}),
+            "verify_hints \"a\" must have 1 to 448 letters".into(),
+        ),
+        (
+            "attempts",
+            json!(9),
+            "attempts must be from 1 to 8, not 9".into(),
+        ),
+        (
+            "timeout_ms",
+            json!(7_200_000),
+            "timeout_ms must be from 1 to 3600000, which is an hour, not 7200000".into(),
+        ),
+        ("budget", json!(0), "budget must be 1 or more".into()),
     ] {
         let why = why(check(field, value));
         assert!(why.starts_with(&says), "{why}\n{says}");
@@ -375,6 +398,23 @@ fn what_a_pool_has_wrong_is_named() {
         near("group", json!("plam")),
         "worker near names group plam, which is not in the pool"
     );
+    // The value of a variable is private, wherever somebody wrote it.
+    assert_eq!(
+        near("env", json!(["MY_KEY=PRIVATE"])),
+        "env of worker near: only the name \"MY_KEY\" belongs there, without its value"
+    );
+    assert_eq!(
+        near("host", json!("me@studio")),
+        "host of worker near: use an SSH config alias"
+    );
+    let plan = |field: &'static str, value: serde_json::Value| {
+        why(check(&|pool| pool["groups"]["plan"][field] = value.clone()))
+    };
+    assert_eq!(plan("slots", json!(0)), "group plan needs slots above 0");
+    assert_eq!(
+        plan("billing", json!("Subscription")),
+        "group plan has billing \"Subscription\". It can be local, subscription, credit or api"
+    );
     for (field, value) in [
         ("units", json!(0)),
         ("context_bytes", json!(0)),
@@ -398,6 +438,8 @@ fn a_mark_before_the_first_letter_of_a_file_is_no_part_of_it() {
     assert!(parse::<Map<u8>>(path, &twice).is_err());
     let wrong = why(parse::<Map<u8>>(path, b"\xef\xbb\xbf{\"a\": x}"));
     assert!(wrong.ends_with("at line 1 column 7"), "{wrong}");
+    let wrong = why(parse::<Map<u8>>(path, b"\xff\xfe{\0}\0"));
+    assert_eq!(wrong, "parse pool.json: it is UTF-16. Save it as UTF-8");
 }
 
 #[test]

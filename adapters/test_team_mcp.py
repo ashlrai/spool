@@ -234,11 +234,21 @@ class Wire(unittest.TestCase):
     def test_a_proposal_that_spool_refuses_is_not_sent_again(self):
         self.native = m.Native(SimpleNamespace(actor="alice", expect_pool=SCOPE, contribute=True, proposal="repair",
                                                spool=sys.executable, pool=str(Path(__file__).resolve())))
+        begin = subprocess.Popen
+
+        def refuses_unread(*args, **kwargs):
+            child = begin(*args, **kwargs)
+            child.wait()
+            return child
+
         # Python takes none of these arguments for its own, so it ends by itself like a refusal.
-        [submit] = self.exchange(proposal(1, "submit", request_sha256=SCOPE, edits={"a": "b"}))
-        text = submit["result"]["content"][0]["text"]
-        self.assertIn("the same edits will be again", text)
-        self.assertNotIn("again.\n", text)
+        # It can have ended before anybody writes the edits to it.
+        for start in (begin, refuses_unread):
+            with self.subTest(start=start), patch.object(subprocess, "Popen", start):
+                [submit] = self.exchange(proposal(1, "submit", request_sha256=SCOPE, edits={"a": "b"}))
+                text = submit["result"]["content"][0]["text"]
+                self.assertIn("the same edits will be again", text)
+                self.assertNotIn("again.\n", text)
 
     def test_a_repeated_proposal_is_received_after_its_check_began(self):
         fields = dict(request_sha256=SCOPE, edits={"a": "b"})

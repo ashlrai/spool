@@ -65,6 +65,9 @@ spool pool --on codex
 
 A call that already runs finishes. The [leader](lead.md#who-answers) may still ask it.
 
+A session on the computers of Claude, Codex, Devin or Grok is [connected with one command
+too](hosted.md#sessions-in-the-cloud).
+
 ## See who is signed in
 
 ```sh
@@ -102,6 +105,10 @@ spool access --sign-in codex --host studio
 
 This needs macOS, or a Linux with `xdg-terminal-exec`. Elsewhere Spool says which command
 to run yourself.
+
+A second account of Codex, Claude Code or Grok on this computer has a settings folder of its
+own, and its worker names `CODEX_HOME`, `CLAUDE_CONFIG_DIR` or `GROK_HOME` in its `env`. Spool
+asks for each folder by itself. The name of that sign-in is then `grok:GROK_HOME`.
 
 Codex and Grok can also sign in from [your phone](phone.md). There **Sign in** opens no
 window. The entry shows a code from the tool and opens the page of the provider, and you enter
@@ -437,6 +444,8 @@ agent changed other files too, its summary names them.
 - The agent's own sandbox keeps its writes inside the copy and `/tmp`. It can still
   **read** what your account can read, and its provider sees what it reads. Use an
   account or a computer that holds only what it may see.
+- On Linux the sandbox of Claude Code needs bubblewrap and socat. Without them it would run
+  its commands outside of one, so Spool gives it no job until they are there.
 - MCP servers of Claude Code, Codex and Grok stay off, because they act outside
   the copy. Only Spool's own are there: for the [Mac apps](hands.md) that a worker may
   use, and for [a shell that starts a browser](#let-it-test-in-a-browser). Codex skips
@@ -621,7 +630,8 @@ folder. Write `command` in place of `acp`. It gets the task on standard input, o
 of its arguments says `{prompt}`. The worker's `--model` and `--effort` go where they say
 `{model}` and `{effort}`. Without them, the argument before goes too. Spool reads the answer, the model and the tokens from the
 events of Claude Code, Codex, OpenCode, Pi and Muse Code. From any other it takes the last
-lines as its answer.
+lines as its answer. A line among the events or messages that is none, such as a notice,
+changes nothing.
 
 If the trace of its first job says that it stopped before it was done, start what follows `--`
 yourself in the project. Spool does not keep what the agent wrote about its error, because

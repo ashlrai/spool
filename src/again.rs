@@ -299,6 +299,11 @@ impl Run {
         let mut command = service::apart(&self.program);
         // The last one of each counts.
         command.args(&self.args);
+        if again {
+            // Somebody can stop the queue before this one has its lock, and is told that
+            // nothing starts any more.
+            command.args(["--stops-before", &self.stops.to_string()]);
+        }
         command.args(["--for-seconds", &seconds.to_string()]);
         if let Some(most) = self.most {
             let left = most.saturating_sub(now());
