@@ -100,11 +100,10 @@ function readDashboard(source, account, labels, offers) {
   }
 
   function usage() {
-    const requested = labels;
-    if ((account != null && account !== "") || (!offers && !requested.length) ||
-        requested.length > names.length || new Set(requested).size !== requested.length ||
-        !requested.every(label => names.includes(label))) return null;
-    if (offers) labels = [...new Set([...requested, "This week"])];
+    if ((account != null && account !== "") || (!offers && !labels.length) ||
+        labels.length > names.length || new Set(labels).size !== labels.length ||
+        !labels.every(label => names.includes(label))) return null;
+    const needed = offers ? [...new Set([...labels, "This week"])] : labels;
     // Never examine chat text, including on /new. Start only at an open dialog.
     // One pass per dialog finds every node the read may look at. The ancestors
     // of unsafe controls and nested dialogs are kept so reads never pull their text.
@@ -158,7 +157,7 @@ function readDashboard(source, account, labels, offers) {
         const lines = p.innerText.split(/\r?\n/).map(clean);
         const keys = lines.filter(line => names.includes(line));
         const resets = lines.filter(line => /^Resets\b/.test(line));
-        if (!keys.some(k => labels.includes(k))) continue;
+        if (!keys.some(k => needed.includes(k))) continue;
         if (keys.length !== 1 || resets.length > 1 || found.has(keys[0])) return null;
         value ??= clean(bar.getAttribute("aria-valuetext") || "");
         pending = resets.length ? null : keys[0];
@@ -176,11 +175,11 @@ function readDashboard(source, account, labels, offers) {
     }
     // Claude can take a card of Duet away. While the week still stands there, this is the page
     // and the other limits count.
-    if (found.size !== labels.length && !(requested.includes("This week") && found.has("This week"))) return null;
+    if (found.size !== needed.length && !(labels.includes("This week") && found.has("This week"))) return null;
     const there = list => list.map(label => found.get(label)).filter(Boolean);
-    const rows = there(requested);
+    const rows = there(labels);
     if (!offers) return rows;
-    const offer = bonus(there(labels), nodes, under, blocked);
+    const offer = bonus(there(needed), nodes, under, blocked);
     return offer && { rows, offer };
   }
 
