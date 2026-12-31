@@ -679,6 +679,13 @@ class Readiness(unittest.TestCase):
         for name, row in report["providers"].items():
             self.assertEqual(row, IN if name == "codex" else UNKNOWN)
 
+    def test_antigravity_is_another_name_for_agy(self):
+        with patch.object(access, "inspect", return_value=IN) as inspect:
+            report = access.observe(["antigravity", "agy"])
+        self.assertEqual(report["providers"], {"agy": IN})
+        self.assertEqual(inspect.call_count, 1)
+        self.assertEqual(inspect.call_args.args[0], "agy")
+
     def test_duplicate_provider_names_are_probed_once(self):
         with patch.object(access, "inspect", return_value=IN) as inspect:
             report = access.observe(["codex", "codex"])

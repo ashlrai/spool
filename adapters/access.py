@@ -437,7 +437,7 @@ def inspect(tool, deadline):
 
 def observe(names=COMMANDS):
     end = time.monotonic() + DEADLINE
-    names = tuple(dict.fromkeys(names))
+    names = tuple(dict.fromkeys("agy" if name == "antigravity" else name for name in names))
     entries = path_listings(names)
     user = cached(posix_user)
 
