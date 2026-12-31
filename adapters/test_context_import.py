@@ -395,6 +395,14 @@ class Import(unittest.TestCase):
                     self.convert(*args)
                 self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
 
+    def test_archive_with_prepended_bytes_reports_unsupported_format(self):
+        bundle = self.root / "export.zip"
+        bundle.write_bytes(b"#!/bin/sh\n" + archive([("summary.md", ANS)]))
+        args = self.args("claude-memory", bundle, "--member", "summary.md")
+        with self.assertRaisesRegex(converter.Refused, "unsupported_format"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
+
     def test_corrupted_archive_member_reports_unsupported_format(self):
         bundle = self.root / "export.zip"
         raw = archive([("summary.md", ANS)])
