@@ -145,14 +145,19 @@ function readDashboard(source, account, labels, offers) {
       if (depth === 5) deep.push(bar);
     }
     const found = new Map();
+    let next = 0;
     for (const bar of meters) {
+      const before = deep[next - 1];
+      if (deep[next] === bar) next++;
+      const after = deep[next];
       if (inside(bar, blocked) || !rendered(bar)) continue;
       let p = bar, pending = null, value;
       for (let depth = 0; depth < 5; depth++) {
         p = p.parentElement;
-        // The cap can miss a deep meter, so check only capped meters against a reached wrapper.
-        if (!p || p === panel || counts.get(p) !== bar ||
-            deep.some(m => m !== bar && p.contains(m)) || under.has(p)) break;
+        // A wrapper spans consecutive meters in document order. If the cap missed
+        // another meter inside it, the nearest capped one on that side is inside too.
+        if (!p || p === panel || counts.get(p) !== bar || under.has(p) ||
+            (before && p.contains(before)) || (after && p.contains(after))) break;
         if (!rendered(p)) continue;
         const lines = p.innerText.split(/\r?\n/).map(clean);
         const keys = lines.filter(line => names.includes(line));

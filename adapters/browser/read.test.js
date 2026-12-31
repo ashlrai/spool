@@ -837,6 +837,28 @@ test("Claude usage stops at containers shared with a deeper meter card", () => {
     shared,
   ]);
   assert.deepEqual(run("claude", [dialog]), [week]);
+  shared.children.reverse();
+  assert.deepEqual(run("claude", [dialog]), [week]);
+});
+
+test("Claude usage checks only neighboring deep meters for each card", () => {
+  const extra = Array.from({ length: 31 }, (_, i) => ["Other " + i, "10% used", week[2]]);
+  const p = panel([week, ...extra]);
+  const cards = p.children.slice(1);
+  let checks = 0;
+  for (const card of cards) {
+    let inner = card.children[0];
+    for (let i = 0; i < 4; i++) inner = element("div", {}, [inner]);
+    inner.parentElement = card;
+    card.children[0] = inner;
+    const contains = card.contains;
+    card.contains = function (node) {
+      checks++;
+      return contains.call(this, node);
+    };
+  }
+  assert.deepEqual(run("claude", [p]), [week]);
+  assert.equal(checks, 2 * (cards.length - 1));
 });
 
 test("Claude usage checks only capped meters when verifying card wrappers", () => {
