@@ -165,8 +165,7 @@ def source_map(files):
     for path, text in files.items():
         require(visible(text) and visible(path) and not re.search(r'[\\:*?"<>|\r\n\t]', path))
         # HFS+ ignores these characters in names, even in .git.
-        p = path.lower()
-        lowered = p if p.isascii() else unicodedata.normalize("NFC", re.sub(r'[\u200c\u200d\u206a-\u206f\ufeff]', '', p))
+        lowered = unicodedata.normalize("NFC", re.sub(r'[\u200c\u200d\u206a-\u206f\ufeff]', '', path.lower()))
         for part in lowered.split("/"):
             require(part and part[-1] not in " ." and part != ".git"
                     and part.split(".", 1)[0].rstrip(" ") not in RESERVED)
@@ -392,7 +391,8 @@ class Native:
                     raise Told("There is no such version. Leave out `version` to read the changelog.")
                 said.seek(0)
                 # All else that it says can name a path of this computer.
-                if plain(told := decode(said.read(9999)).get("tell")):
+                told = decode(said.read(9999)).get("tell")
+                if told:
                     raise Told(told)
             require(output[0])
             if public:

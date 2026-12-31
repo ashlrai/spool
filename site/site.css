@@ -130,11 +130,9 @@ td:nth-child(n + 2){min-width:130px;color:var(--soft)}
   .hole .front{stroke:var(--dye)}
   .hole .on{stroke:var(--bead);stroke-width:12.8;stroke-linecap:round;stroke-dasharray:0 15.6}
   .hole.live > :not(canvas){display:none}
-/* Reduced motion keeps a finished picture. */
   .calm canvas{opacity:0;transition:opacity 1.2s}
   .calm canvas.seen{opacity:1}
 
-/* Mobile tool list is an overlay. */
   .words details[open]{
     position:fixed; z-index:9; inset:20vh 0 0; margin:0; overflow:auto; overscroll-behavior:contain; padding:0 var(--edge) 32px;
     border-radius:24px 24px 0 0; background:var(--paper); box-shadow:0 0 0 100vmax rgb(0 0 0 / .5);
@@ -201,7 +199,6 @@ td:nth-child(n + 2){min-width:130px;color:var(--soft)}
 .turns .front{stroke:#fff}
 .turns .gap,.turns .front{stroke-dasharray:1 1;stroke-dashoffset:calc(1 - var(--wound,1))}
 
-/* One thread, with a return to the requirement. */
 .flywheel{padding-top:clamp(48px,7vw,96px)}
 .flywheel ol{grid-column:1/-1;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:16px 36px;border-top:2px solid var(--line);margin:0;padding:12px 0 0 24px}
 .flywheel li::marker{color:var(--dye);font-weight:600}
@@ -317,14 +314,13 @@ figcaption{margin-top:14px;color:var(--soft);font-size:16px}
 
 .pair{display:grid;grid-template-columns:1fr 1fr;gap:72px;padding-inline:var(--edge)}
 .pair > div{display:grid;align-content:start;gap:22px}
-/* Keep the same footprint before the optional controls and hardware load.
-   The captured bottom bar occupies 66 of the phone's 390 × 844 CSS pixels. */
 .phone-preview{margin:14px 0 0;display:grid;justify-items:center;gap:24px;min-width:0}
 .phone-stage{isolation:isolate;position:relative;width:min(482px,100%);--handset:min(100%,56% + 83px,340px);--glass:#f6f7fa;--dock:#fff;--phone-ink:#192233}
 .phone-device{position:relative;width:var(--handset);margin-left:auto;padding:8px;border:1px solid #727b8c;border-radius:46px;background:#11141b;box-shadow:0 18px 38px -16px #171a3d4a}
 .phone-glass{position:relative;overflow:hidden;border-radius:37px;padding-top:36px;background:var(--glass);color:var(--phone-ink)}
 .phone-screen{position:relative}
 .phone-device picture,.phone-device img{display:block;width:100%;height:auto}
+/* Overlap the captured dock by 66px at 390px wide. */
 .phone-glass::after{content:"";display:block;height:74px;margin-top:-16.92308%;background:var(--dock)}
 .phone-preview figcaption{margin:0;font-size:14px;line-height:1.5;color:var(--soft);text-align:center}
 @media (scripting: none){
@@ -392,7 +388,6 @@ figcaption{margin-top:14px;color:var(--soft);font-size:16px}
 .copy{position:relative;margin-top:20px;padding-right:74px;border-radius:14px;background:var(--wash)}
 .copy .button{position:absolute;right:14px;top:15px;padding:.45em .85em;border:1.5px solid var(--line);background:var(--paper);color:var(--dye);font-size:15px}
 .copy output:not(:empty){display:block;padding:0 18px 12px}
-/* Agent prompt is prose. */
 [data-send] :is(pre,code){font:400 17px/1.5 system-ui,sans-serif}
 pre{margin:0;padding:20px 22px;overflow:auto;font-size:15px;line-height:1.65;white-space:pre-wrap;overflow-wrap:anywhere}
 code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace}
@@ -402,7 +397,6 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",mo
 .audiences ul{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:24px;margin:28px 0;padding:0;list-style:none}
 .audiences a{display:inline-flex;align-items:center;min-height:44px}
 
-/* Inquiry form; direct email remains available without JavaScript. */
 .contact{margin:100px var(--edge) 0;padding-top:40px;border-top:1px solid var(--line);display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(30px,6vw,92px)}
 .contact .lede{margin:16px 0 20px}
 .contact a{overflow-wrap:anywhere}

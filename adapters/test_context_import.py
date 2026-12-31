@@ -336,17 +336,15 @@ class Import(unittest.TestCase):
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_archive")
 
     def test_empty_member_flag_is_refused_for_regular_file(self):
-        reason = "remove_member_flag_for_non_archive_input"
-        for member in ("", "note.md"):
-            args = self.args("markdown", self.note, "--member", member)
-            with self.subTest(member=member), self.assertRaisesRegex(converter.Refused, "^" + reason + "$"):
-                self.convert(*args)
-            self.assertEqual(self.run_adapter(args, ok=False)["reason"], reason)
-        bundle = self.root / "export.zip"
-        bundle.write_bytes(archive([("note.md", ANS)]))
-        missing = self.args("claude-memory", bundle)
-        with self.assertRaisesRegex(converter.Refused, "^select_one_member$"):
-            self.convert(*missing)
+        args = self.args("markdown", self.note, "--lines", "2-2")
+        reason = "non_zip_input_omit_member"
+        for member in ("", self.note.name):
+            flagged = [*args, "--member", member]
+            with self.subTest(member=member):
+                with self.assertRaisesRegex(converter.Refused, reason):
+                    self.convert(*flagged)
+                self.assertEqual(self.run_adapter(flagged, ok=False)["reason"], reason)
+        self.assertEqual(self.write(args)["text"], ANS)
 
     def test_truncated_archive_reports_unsupported_format(self):
         bundle = self.root / "export.zip"
@@ -614,6 +612,19 @@ class Import(unittest.TestCase):
         with self.assertRaisesRegex(converter.Refused, "unsupported_format"):
             converter.section(lines + ["    <!--"], "Summary")
 
+    def test_heading_scan_skips_trimming_plain_lines(self):
+        class Text(str):
+            strips = 0
+
+            def lstrip(self, chars=None):
+                Text.strips += 1
+                return str.lstrip(self, chars)
+
+        lines = [Text("# Summary"), Text(ANS)]
+        lines += [Text("Plain body line.") for _ in range(200)] + [Text("# Other"), Text("PRIVATE_OTHER")]
+        self.assertEqual(converter.section(lines, "Summary"), lines[:-2])
+        self.assertEqual(Text.strips, 0)
+
     def test_heading_scan_skips_regexes_on_plain_lines(self):
         lines = ["# Summary", ANS, *("Plain body line." for _ in range(200)), "# Other", "PRIVATE_OTHER"]
         with mock.patch.object(converter.re, "match", wraps=converter.re.match) as match, \
@@ -632,7 +643,7 @@ class Import(unittest.TestCase):
         for member in ("dup.md", "../bad.md", "long.md", "missing.md", "/bad.md", "link.md", "x\\y.md"):
             with self.subTest(member=member), self.assertRaises(converter.Refused):
                 self.convert(*self.args("claude-memory", bundle, "--member", member))
-        with self.assertRaises(converter.Refused):
+        with self.assertRaisesRegex(converter.Refused, "select_one_member"):
             self.convert(*self.args("claude-memory", bundle))
         self.assertFalse((self.root / "bad.md").exists())
 
@@ -711,12 +722,12 @@ class Import(unittest.TestCase):
             converter.safe_text(note + "é")
         self.assertEqual(scan.call_count, 1)
 
-    def test_ascii_notes_skip_joiner_scans(self):
+    def test_printable_ascii_skips_joiner_scans(self):
+        note = "Keep\t" + ANS
         with mock.patch.object(converter, "JOINERS", wraps=converter.JOINERS) as joiners:
-            converter.safe_text("Ship now.\n" * 400)
-        self.assertEqual(joiners.sub.call_count + joiners.search.call_count, 0)
-        with self.assertRaisesRegex(converter.Refused, "select_nonempty_note"):
-            converter.safe_text(" \t\n")
+            converter.safe_text(note)
+        self.assertEqual(joiners.sub.call_count, 0)
+        self.assertEqual(joiners.search.call_count, 0)
 
     def test_ascii_notes_skip_the_separate_ascii_scan(self):
         class Text(str):
@@ -999,7 +1010,7 @@ class Import(unittest.TestCase):
             converter.safe_text("\u200d \u00ad")
 
     def test_a_joiner_does_not_hide_a_secret(self):
-        for c in ("\u200c", "\u200d", "\u00ad", "\u034f"): 
+        for c in ("\u200c", "\u200d", "\u00ad"):
             for secret in ("sk-proj-PRI%sVATE_abcdefghj01234", "pass%sword: PRIVATE", "%ssk-proj-PRIVATE_abcdefghj01234",
                            "x%ssk-proj-PRIVATE_abcdefghj01234", "A1b2C3d4E5f6G7h8%sI9j0K1l2M3n4O5p6Q7r8"):
                 with self.subTest(c=ascii(c), secret=secret), \
@@ -1066,6 +1077,32 @@ class Import(unittest.TestCase):
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], "select_one_note")
         self.assertEqual(self.write([*args, "--lines", "2-2"])["text"], answer)
 
+    def test_a_list_of_who_does_what_is_a_note(self):
+        for note in ("- Claude: reviews every pull request\n- Codex: writes the code\n- Grok: reads the news\n",
+                     "1. Codex: writes the change\n2. Claude: reads it before it lands\n",
+                     "- **Claude Code**: reviews\n- **Codex**: writes\n",
+                     "- Claude\n- Codex\n",
+                     "## Claude\nReviews every pull request.\n\n## Codex\nWrites the code.\n",
+                     "> Codex: one job at a time\n> Claude: two jobs at a time\n",
+                     "- User: can read reports\n- Human: approves the payment\n",
+                     # One answer that names them is still one.
+                     "Assistant: This is who does what.\n- Claude: reviews\n- Codex: writes\n"):
+            self.note.write_text(note, encoding="utf-8")
+            with self.subTest(note=note):
+                self.assertEqual(self.convert(*self.args("markdown", self.note))["status"], "preview")
+
+    def test_agents_that_speak_in_turns_require_a_single_selected_answer(self):
+        # Without a person there, only a second turn of the same one tells them from a list of agents.
+        for first, second in (("- Claude: ", "- Codex: "), ("> Claude Code: ", "> Codex: "),
+                              ("### Claude\n", "### Codex\n")):
+            self.note.write_text(first + "PRIVATE_PLAN\n" + second + ANS + "\n" + first.lower() + "Agreed.\n",
+                                 encoding="utf-8")
+            args = self.args("markdown", self.note)
+            with self.subTest(first=first):
+                with self.assertRaisesRegex(converter.Refused, "select_one_note"):
+                    self.convert(*args)
+                self.assertEqual(self.run_adapter(args, ok=False)["reason"], "select_one_note")
+
     def test_bold_speaker_headings_require_a_single_selected_answer(self):
         self.note.write_text("### **User**\nPRIVATE_QUESTION\n### **Assistant**\n" + ANS, encoding="utf-8")
         args = self.args("markdown", self.note)
@@ -1082,25 +1119,6 @@ class Import(unittest.TestCase):
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], "select_one_note")
         self.assertEqual(self.write([*args, "--lines", "2-2"])["text"], answer)
 
-    def test_inline_code_speaker_labels_require_one_answer(self):
-        args = self.args("markdown", self.note)
-        answer = "`Assistant`: " + ANS
-        for label in ("`User`:", "``User``:", "`User:`"):
-            self.note.write_text(label + " PRIVATE_QUESTION\n" + answer, encoding="utf-8")
-            with self.subTest(label=label), self.assertRaisesRegex(converter.Refused, "select_one_note"):
-                self.convert(*args)
-        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "select_one_note")
-        self.assertEqual(self.write([*args, "--lines", "2-2"])["text"], answer)
-
-    def test_long_marker_transcript_requires_a_single_selected_answer(self):
-        args = self.args("markdown", self.note)
-        answer = "````Assistant````: " + ANS
-        self.note.write_text("````User````: PRIVATE_QUESTION\n" + answer, encoding="utf-8")
-        with self.assertRaisesRegex(converter.Refused, "select_one_note"):
-            self.convert(*args)
-        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "select_one_note")
-        self.assertEqual(self.write([*args, "--lines", "2-2"])["text"], answer)
-
     def test_speaker_headings_with_closing_marks_require_one_answer(self):
         args = self.args("markdown", self.note)
         answer = "### Assistant #\n" + ANS
@@ -1110,6 +1128,16 @@ class Import(unittest.TestCase):
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], "select_one_note")
         self.assertEqual(self.write([*args, "--heading", "Assistant"])["text"], answer)
         self.assertIsNone(converter.SPEAKER.search("User #\n### Assistant#"))
+
+    def test_variation_selectors_cannot_hide_a_transcript(self):
+        args = self.args("markdown", self.note)
+        answer = "Assistant: " + ANS
+        for selector in ("\u180b", "\u180c", "\u180d", "\u180f", "\ufe0f"):
+            self.note.write_text("U" + selector + "ser: PRIVATE_QUESTION\n" + answer, encoding="utf-8")
+            with self.subTest(selector=ascii(selector)), self.assertRaisesRegex(converter.Refused, "select_one_note"):
+                self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "select_one_note")
+        self.assertEqual(self.write([*args, "--lines", "2-2"])["text"], answer)
 
     def test_underscored_transcript_requires_a_single_selected_answer(self):
         self.note.write_text("__User__\nPRIVATE_QUESTION\n__Assistant__\n" + ANS)
@@ -1130,8 +1158,8 @@ class Import(unittest.TestCase):
         self.assertEqual(self.write([*args, "--lines", "2-2"])["text"], answer)
 
     def test_copied_chat_page_requires_a_single_selected_answer(self):
-        for mark, close in (("", ""), ("##### ", ""), ("**", "**"), ("##### _", "_"), ("***", "***")):
-            self.note.write_text(f"{mark}You{close} said:\nPRIVATE_QUESTION\n{mark}ChatGPT{close} said:\n{ANS}")
+        for mark in ("", "##### "):
+            self.note.write_text(mark + "You said:\nPRIVATE_QUESTION\n" + mark + "ChatGPT said:\n" + ANS)
             with self.subTest(mark=mark), self.assertRaisesRegex(converter.Refused, "select_one_note"):
                 self.convert(*self.args("markdown", self.note))
             chosen = self.convert(*self.args("markdown", self.note, "--lines", "4-4"))

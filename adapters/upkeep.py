@@ -6,12 +6,9 @@
     python3 -I -S upkeep.py --apply --tool codex --expect-current 0.172.0 --expect-available 0.179.0
 
 No model calls or login. Use --check without --apply to preview updates.
-If --apply reports update_unconfirmed, the update may have succeeded.
-Run --check for the same tool without --apply. Do not retry if current
-matches the requested version.
-If --apply reports plan_changed, the installation or proposed update
-no longer matches the plan. Run --check for the same tool without --apply.
-Review current and available before retrying with both version options.
+If --apply reports update_unconfirmed, the new version may already be
+installed. Run --check without --apply and compare current with the
+requested version before retrying.
 If --check reports restart_to_update, the Mac app has downloaded an update.
 When the app is idle, --apply can quit and reopen it without --now. See
 docs/integrations.md for the supported managers and update boundaries.
@@ -262,7 +259,7 @@ def signed(path, bundle, team, cwd):
 
 def probed(tool, exe, cwd):
     flags = ["--no-auto-update"] if tool == "grok" else []
-    raw = command([exe, *flags, "--version"], cwd)
+    raw = command([exe, *flags, "--version"], cwd, include_errors=tool == "ollama")
     return probe_version(tool, raw)
 
 
@@ -809,8 +806,7 @@ def npm_broken(install, cwd):
         observed = npm_answers(install.tool, node, install.prefix, cwd)
     except (OSError, Refusal, FutureTimeout, subprocess.TimeoutExpired):
         return False
-    # Only a failed start lets apply skip verification of the old version.
-    require(observed is None or observed == install.current)
+    require(observed in (None, install.current))
     return observed is None
 
 
@@ -1080,7 +1076,10 @@ def node_script(words, resolve=os.path.realpath):
 def proc_words(file):
     # Linux separates arguments with NUL. A word can span several reads.
     parts = []
-    while block := file.read(4096):
+    # A short script path can precede a long prompt. Split only the first block.
+    size, first = 4096, 256
+    sizes = iter((first, size - first))
+    while block := file.read(next(sizes, size)):
         start = 0
         while (end := block.find(b"\0", start)) >= 0:
             parts.append(block[start:end])
@@ -1128,17 +1127,17 @@ def process_images(cwd):
     nodes = [pid for pid, image in rows if is_node(image.strip())]
     if nodes:
         try:
-            raw = command(["/bin/ps", "-ww", "-o", "args=", "-p", ",".join(nodes)], cwd)
+            raw = command(["/bin/ps", "-ww", "-o", "pid=,args=", "-p", ",".join(nodes)], cwd)
         except Refusal:
-            # ps can fail when every Node process has ended since the first scan.
-            require(not any(alive(int(pid)) for pid in nodes), "process_state_unavailable")
-        else:
-            @cache
-            def scripts(line):
-                return node_script(line.split()[1:], resolve)
-
-            for line in raw.decode("utf-8", "replace").splitlines():
-                images.extend(scripts(line))
+            raw = b""
+        # ps can omit processes that ended between scans, or fail if all ended.
+        missing = set(nodes)
+        for line in raw.decode("utf-8", "replace").splitlines():
+            words = line.split()
+            if len(words) >= 2 and words[0] in missing:
+                missing.remove(words[0])
+                images.extend(node_script(words[2:], resolve))
+        require(not any(alive(int(pid)) for pid in missing), "process_state_unavailable")
     return images
 
 
@@ -1315,7 +1314,7 @@ def validate_npm_plan(plan, root, package, current, target):
 
     def location(row):
         path = Path(row["path"])
-        require(path == root or path.is_relative_to(modules), "unexpected_package")
+        require(path == root or modules in path.parents, "unexpected_package")
         require(
             path.is_absolute() and ".." not in path.parts and path.resolve() == path, "unexpected_package"
         )
@@ -1549,9 +1548,12 @@ def cursor_links(install):
     links = [local / "bin" / name for name in ("cursor-agent", "agent")]
     require(install.path == links[0] and versions.stat().st_dev == links[0].parent.stat().st_dev)
     for link in links:
-        info = link.lstat()
-        require(stat.S_ISLNK(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.getuid())
-        require(link.resolve(strict=True) == active / "cursor-agent", "launcher_mismatch")
+        try:
+            info = link.lstat()
+            require(stat.S_ISLNK(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.getuid())
+            require(link.resolve(strict=True) == active / "cursor-agent", "launcher_mismatch")
+        except FileNotFoundError as exc:
+            raise Refusal("launcher_mismatch") from exc
     return links
 
 
@@ -1666,9 +1668,9 @@ def validate_zip(archive, expected):
                 joined = posixpath.normpath(posixpath.join(posixpath.dirname(name), dest))
                 require(dest and joined.startswith(expected + "/") and "\0" not in dest, "unsupported_package")
                 # A ".." after a name can follow another link, unlike the text above.
+                climbs = dest.split("/").count("..")
                 require(
-                    ".." not in dest
-                    or dest.split("/").count("..") == posixpath.normpath(dest).split("/").count(".."),
+                    not climbs or posixpath.normpath(dest).split("/").count("..") == climbs,
                     "unsupported_package",
                 )
                 links.add(key)
@@ -2152,6 +2154,8 @@ def parse(argv):
             "without keyboard or pointer input. "
             "For app_in_front, switch to another app and leave the Mac idle "
             f"for {REST // 60} minutes before retrying. "
+            "For used_elsewhere, a program from the app bundle is running separately. "
+            "Wait for that program to finish before retrying. "
             "For busy_inside, the app or one of its subprocesses started recently. "
             f"Retry when all have run for at least {PROCESS_AGE_MINUTES} minutes. "
             "If upkeep cannot read idle time (idle_unknown) or see the app (desktop_unseen) "

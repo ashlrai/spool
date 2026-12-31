@@ -385,17 +385,6 @@ class ComputeTests(unittest.TestCase):
         expected = [(m.GIB // 2, 1.0, "ollama serve"), (m.GIB, 2.0, "ollama serve")] * 10
         self.assertEqual(rows, expected + [(m.GIB, 4.0, "vllm serve")])
 
-    def test_running_scans_identical_ps_rows_once_and_counts_every_process(self):
-        text = b"524288 00:00:01 ollama serve\n" * 20
-        text += b"1024 00:00:03 worker\n" * 20
-        text += b"bad 00:00:04 ollama serve\n" * 10
-        text += b"1048576 00:00:02 ollama serve\n"
-        with patch.object(m.subprocess, "Popen", return_value=listing(text)), \
-                patch.object(m, "SERVER_BYTES", wraps=m.SERVER_BYTES) as server:
-            rows = m.model_servers(m.running())
-        self.assertEqual(server.search.call_count, 4)
-        self.assertEqual(rows, [dict(name="Ollama", memory_bytes=11 * m.GIB, cpu_ms=22000)])
-
     def test_running_parses_time_only_for_model_servers(self):
         text = "\n".join(f"1024 0:01.00 worker{number}" for number in range(12)).encode()
         text += b"\n1024 0:01.00 omlx-server\n"
@@ -2046,6 +2035,11 @@ class ComputeTests(unittest.TestCase):
             self.assertIsNone(m.label(text), text)
         self.assertEqual(m.label("Example CPU@3.20GHz"), "Example CPU@3.20GHz")
 
+    def test_label_drops_ipv4_addresses(self):
+        for text in ("10.0.0.8", "Model X (10.0.0.8)"):
+            self.assertIsNone(m.label(text), text)
+        self.assertEqual(m.label("Model X 1.2.3"), "Model X 1.2.3")
+
     def test_label_drops_home_directory_paths(self):
         for path in ("/home/alex", "/Users/alex", r"C:\Users\alex", "C:/users/alex"):
             self.assertIsNone(m.label(f"Model X ({path})"), path)
@@ -2100,14 +2094,21 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(m.linux_stalls(raw), "critical")
         self.assertEqual(m.linux_stalls("some avg10=nan\nfull avg10=bad\n"), "unknown")
 
-    def test_linux_cpu_rejects_malformed_counters(self):
-        for counter in ("1_0", "+1", "-0", "bad", "1\ufffd"):
-            self.assertIsNone(m.linux_cpu(f"cpu 1 2 3 {counter}"), counter)
-
     def test_linux_cpu_counters_must_fit_in_64_bits(self):
         limit = 2**64 - 1
         self.assertEqual(m.linux_cpu(f"cpu {limit} 0 0 0"), (limit, 0))
         self.assertIsNone(m.linux_cpu(f"cpu {limit + 1} 0 0 0"))
+
+    def test_linux_cpu_rejects_signed_and_grouped_counters_before_conversion(self):
+        for counter in ("+10", "1_0"):
+            with patch.object(m, "int", wraps=int, create=True) as number:
+                self.assertIsNone(m.linux_cpu(f"cpu {counter} 0 0 0"))
+            number.assert_not_called()
+
+    def test_linux_cpu_rejects_non_decimal_digits_before_conversion(self):
+        with patch.object(m, "int", wraps=int, create=True) as number:
+            self.assertIsNone(m.linux_cpu("cpu ² 0 0 0"))
+        number.assert_not_called()
 
     def test_linux_cpu_rejects_oversized_counters_before_conversion(self):
         counter = "9" * 4301

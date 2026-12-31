@@ -289,14 +289,6 @@ class GlmTests(unittest.TestCase):
                 self.invoke(data, reason=reason)
                 self.invoke(data, "--fetch", *MAPS, reason=reason)
 
-    def test_invalid_success_flag_names_the_field(self):
-        reason = "success field in the quota response must be true or false without quotes"
-        for flag in (None, 0, 1, "true", PRIVATE):
-            with self.subTest(flag=flag):
-                data = dict(envelope(SHORT, WEEK), success=flag)
-                self.invoke(data, reason=reason)
-                self.invoke(data, "--fetch", *MAPS, reason=reason)
-
     def test_refusal_inside_a_successful_http_reply_names_the_cause(self):
         for code, reason in ((401, "Plan Overview"), (403, "Plan Overview"), (429, "rate limited")):
             with self.subTest(code=code):
@@ -312,12 +304,13 @@ class GlmTests(unittest.TestCase):
         self.invoke(data, "--summary", reason="Try again later")
         self.invoke(data, "--fetch", *MAPS, reason="Try again later")
 
-    def test_missing_code_and_success_names_both_fields(self):
-        data = envelope(SHORT, WEEK)
-        del data["code"], data["success"]
-        reason = "missing both code and success. Check the full response from Z.ai"
-        self.invoke(data, reason=reason)
-        self.invoke(data, "--fetch", *MAPS, reason=reason)
+    def test_invalid_success_flag_explains_the_expected_values(self):
+        reason = "success flag in the quota response. Check for true or false without quotes."
+        for flag in (None, 0, 1, "true", PRIVATE):
+            with self.subTest(flag=flag):
+                data = dict(envelope(SHORT), success=flag)
+                self.invoke(data, "--summary", reason=reason)
+                self.invoke(data, "--fetch", *MAPS, reason=reason)
 
     def test_error_without_code_or_success_says_to_retry(self):
         data = {"error": PRIVATE}
@@ -879,40 +872,12 @@ class GlmTests(unittest.TestCase):
             self.assertEqual(windows["5h"]["remaining_bps"], 9999 - used * 100)
         self.assertEqual(fraction.call_count, 0)
 
-    def test_repeated_percentage_balances_are_calculated_once(self):
-        glm_usage.remaining_bps.cache_clear()
-        first = glm_usage.number("12.345")
-        second = glm_usage.number("20.000000000000000000000000000001")
-        for _ in range(50):
-            for used, expected in ((first, 8765), (second, 7999)):
-                windows = glm_usage.readings([dict(SHORT, percentage=used)], NOW)
-                self.assertEqual(windows["5h"]["remaining_bps"], expected)
-        info = glm_usage.remaining_bps.cache_info()
-        self.assertEqual((info.misses, info.hits), (2, 98))
-
     def test_integer_percentages_do_not_build_fractions(self):
         fraction = self.mock("fractions.Fraction.__new__", wraps=Fraction.__new__)
         for used in range(101):
             windows = glm_usage.readings([dict(SHORT, percentage=used)], NOW)
             self.assertEqual(windows["5h"]["remaining_bps"], 10000 - used * 100)
         self.assertEqual(fraction.call_count, 0)
-
-    def test_integer_percentages_skip_remaining_bps_cache(self):
-        glm_usage.remaining_bps.cache_clear()
-        decimal = glm_usage.number("12.345")
-        self.assertEqual(
-            glm_usage.readings([dict(SHORT, percentage=decimal)], NOW)["5h"]["remaining_bps"],
-            8765,
-        )
-        for used in range(101):
-            windows = glm_usage.readings([dict(SHORT, percentage=used)], NOW)
-            self.assertEqual(windows["5h"]["remaining_bps"], 10000 - used * 100)
-        self.assertEqual(
-            glm_usage.readings([dict(SHORT, percentage=decimal)], NOW)["5h"]["remaining_bps"],
-            8765,
-        )
-        info = glm_usage.remaining_bps.cache_info()
-        self.assertEqual((info.misses, info.hits), (1, 1))
 
     def test_percentage_outside_numeric_limits_names_the_field(self):
         raw = json.dumps(envelope(SHORT, WEEK)).encode()
@@ -1129,18 +1094,16 @@ class GlmTests(unittest.TestCase):
             err.getvalue(), "Could not write the quota result to standard output.\n"
         )
 
-    def test_missing_stdout_skips_quota_requests_and_stdin_reads(self):
+    def test_missing_stdout_does_not_consume_stdin_or_fetch(self):
         raw = json.dumps(envelope(SHORT)).encode()
+        self.stdin.buffer = io.BytesIO(raw)
         self.response.read.return_value = raw
-        self.stdin.buffer.read.return_value = raw
         with redirect_stdout(None), redirect_stderr(io.StringIO()) as err:
-            for _ in range(10):
-                self.assertEqual(glm_usage.main(["--fetch"]), 1)
-                self.assertEqual(glm_usage.main([]), 1)
-        self.assertEqual(self.connection.request.call_count, 0)
-        self.assertEqual(self.stdin.buffer.read.call_count, 0)
-        self.assertEqual(err.getvalue().count("standard output"), 20)
-        self.assertNotIn(PRIVATE, err.getvalue())
+            self.assertEqual(glm_usage.main([]), 1)
+            self.assertEqual(glm_usage.main(["--fetch"]), 1)
+        self.assertEqual(self.stdin.buffer.tell(), 0)
+        self.https.assert_not_called()
+        self.assertEqual(err.getvalue().count("standard output"), 2)
 
     def test_missing_stdout_does_not_report_success(self):
         self.stdin.buffer.read.return_value = json.dumps(envelope(SHORT)).encode()
@@ -1167,13 +1130,10 @@ class GlmTests(unittest.TestCase):
         out.close()
         with redirect_stdout(out), redirect_stderr(err):
             self.assertEqual(glm_usage.main([]), 1)
-            self.assertEqual(glm_usage.main(["--fetch"]), 1)
-            self.assertEqual(err.getvalue().count("standard output"), 2)
+            self.assertIn("standard output", err.getvalue())
             self.assertNotIn(PRIVATE, err.getvalue())
             err.close()
             self.assertEqual(glm_usage.main([]), 1)
-        self.stdin.buffer.read.assert_not_called()
-        self.https.assert_not_called()
 
     def test_idle_stdin_does_not_wait_forever(self):
         class Pending:
@@ -1278,19 +1238,13 @@ class GlmTests(unittest.TestCase):
             reason="unrecognized",
         )
 
-    def test_non_object_quota_response_says_object_is_required(self):
-        reason = "The quota response must be a JSON object."
-        for data in ([], None, True, 200, PRIVATE):
-            with self.subTest(data=data):
-                self.invoke(data, reason=reason)
-                self.invoke(data, "--fetch", *MAPS, reason=reason)
-
-    def test_non_object_quota_entry_names_the_list(self):
-        reason = "Each entry in data.limits must be a JSON object."
-        for row in (None, PRIVATE, [], True, 1):
+    def test_non_object_quota_entries_name_the_expected_shape(self):
+        reason = "quota entry must be an object"
+        for row in (None, [], PRIVATE, 0, True):
             with self.subTest(row=row):
-                data = envelope(SHORT, row, WEEK)
+                data = envelope(row)
                 self.invoke(data, reason=reason)
+                self.invoke(data, "--summary", reason=reason)
                 self.invoke(data, "--fetch", *MAPS, reason=reason)
 
     def test_missing_or_mistyped_row_type_names_the_field(self):
@@ -1539,22 +1493,19 @@ class GlmTests(unittest.TestCase):
                 self.invoke(data, expected={"5h": short, "weekly": week})
         self.assertEqual(make_encoder.call_count, 0)
 
-    def test_repeated_fetch_refusals_encode_each_reason_once(self):
-        if hasattr(glm_usage, "error_reply"):
-            glm_usage.error_reply.cache_clear()
-        encode = self.mock("glm_usage.ENCODER.encode", wraps=glm_usage.ENCODER.encode)
-        for _ in range(5):
-            for status, reason in ((401, "Plan Overview"), (429, "rate limited")):
-                self.response.status = status
-                self.invoke(b"", "--fetch", reason=reason)
-        self.assertEqual(self.connection.request.call_count, 10)
-        self.assertEqual(encode.call_count, 2)
-
     def test_main_reuses_json_encoder_on_error_replies(self):
         with patch.object(glm_usage.json, "dumps", wraps=glm_usage.json.dumps) as dump:
             for _ in range(10):
                 self.invoke(b"{", reason="not valid JSON")
         self.assertEqual(dump.call_count, 0)
+
+    def test_identical_failure_replies_are_encoded_once(self):
+        if hasattr(glm_usage, "reason_json"):
+            glm_usage.reason_json.cache_clear()
+        encode = self.mock("glm_usage.ENCODER.encode", wraps=glm_usage.ENCODER.encode)
+        for _ in range(32):
+            self.invoke(b"{", reason="not valid JSON")
+        self.assertEqual(encode.call_count, 1)
 
     def test_map_rejects_window_name_starting_with_hyphen(self):
         for target in ("-", "-short", "--fetch"):

@@ -610,16 +610,16 @@ test('Jobs distinguishes the listed pool rows from eligible queue totals and a s
     await expect(page.getByRole('main',{name:'Home'})).toContainText('65 waiting')
     await tab(page,'Jobs')
     const jobs=page.getByRole('main',{name:'Jobs'})
-    await expect(jobs).toContainText('Showing 0 listed jobs for this pool.')
-    await expect(jobs).toContainText('No jobs are listed for this pool.')
+    await expect(jobs).toContainText('Showing 0 listed jobs for this factory.')
+    await expect(jobs).toContainText('No jobs are listed for this factory.')
     await expect(jobs).toContainText('Queue totals on Home can include eligible work beyond this list.')
     listed=60
-    await soon(page,expect=>expect(jobs).toContainText('Showing 60 listed jobs for this pool.'))
+    await soon(page,expect=>expect(jobs).toContainText('Showing 60 listed jobs for this factory.'))
     await expect(jobs.locator('.jobs li')).toHaveCount(60)
     const offline=(route:Route)=>route.abort()
     await page.route('**/api/state',offline)
     await soon(page,expect=>expect(page.locator('header')).toContainText('What you see is'))
-    await expect(jobs).toContainText('Last reading: showing 60 listed jobs for this pool.')
+    await expect(jobs).toContainText('Last reading: showing 60 listed jobs for this factory.')
     await expect(jobs.locator('.jobs li')).toHaveCount(60)
     expect(posts).toEqual([])
   }finally{await close();await server.stop()}
@@ -1612,7 +1612,7 @@ test('every page fits a small and a large phone in light and dark, whatever it h
       await page.getByLabel('Code').fill('WWWW-WWWW')
       await fits(page,'pair',scheme)
       await paired(page,none.address,native)
-      for(const [title,text] of [['Inbox','Nothing needs you.'],['Home','Add a job'],['Jobs','No jobs are listed for this pool'],['Usage','No reading yet'],['Leader','Ask what to run']]){
+      for(const [title,text] of [['Inbox','Nothing needs you.'],['Home','Add a job'],['Jobs','No jobs are listed for this factory'],['Usage','No reading yet'],['Leader','Ask what to run']]){
         await tab(page,title)
         await expect(page.locator('main')).toContainText(text)
         await fits(page,title.toLowerCase()+'-empty',scheme)

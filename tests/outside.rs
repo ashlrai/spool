@@ -2070,7 +2070,7 @@ fn owner_cloud_report_is_display_only_and_respects_outside_off() {
     assert!(!brief.status.success());
     // Run the worker control with a valid fresh input; no receipt change.
     assert!(!report(true).status.success());
-    let receipt = root.path().join("spool/outside-cloud/devin.json");
+    let receipt = root.path().join(".config/spool/outside-cloud/devin.json");
     let bytes = fs::read(&receipt).unwrap();
     let off = read(&["outside", "--off", "--json"]);
     assert_eq!(off["reported_cloud"], json!([]));
@@ -2079,7 +2079,7 @@ fn owner_cloud_report_is_display_only_and_respects_outside_off() {
     assert_eq!(fs::read(&receipt).unwrap(), bytes);
     // Legacy local scanning may still be enabled on a malformed switch, but
     // external owner reports must be fail-closed independently.
-    fs::write(root.path().join("spool/outside.json"), "{").unwrap();
+    fs::write(root.path().join(".config/spool/outside.json"), "{").unwrap();
     let malformed = read(&["outside", "--json"]);
     assert_eq!(malformed["reported_cloud"], json!([]));
     assert!(!report(false).status.success());

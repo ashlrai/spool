@@ -31,7 +31,7 @@ KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 REFERENCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
 JSON_TOKEN = re.compile(rb'"[^"\\]*(?:\\.[^"\\]*)*"|([\[{])|([\]}])', re.DOTALL)
 # Joined emoji and Persian need the first two, and a soft hyphen says where a word may break.
-JOINERS = re.compile("[\u200c\u200d\u00ad\u034f]")
+JOINERS = re.compile("[\u200c\u200d\u00ad\u180b-\u180d\u180f\ufe00-\ufe0f\U000e0100-\U000e01ef]")
 # What is no letter counts as a word of one.
 WORD = re.compile(r"[A-Z]?[a-z]+|[A-Z]+|.")
 # Conservative guard for common accidentally pasted secrets. Never print
@@ -52,12 +52,15 @@ SENSITIVE = re.compile(
     re.IGNORECASE,
 )
 SPEAKER = re.compile(
-    r"^(?:[ \t>]|(?:[-+*]|[0-9]{1,9}[.)])[ \t])*(?P<heading>#{1,6}[ \t]+)?[*_`]*"
-    r"(?:user|assistant|system|developer|human|tool|"
-    r"chatgpt|claude(?:[ \t]+code)?|codex|devin|gemini|grok|instinct|you(?=[*_`]*[ \t]+said))"
-    r"(?:[*_`]*[ \t]+said)?"
-    r"(?:[*_`]+)?(?:[ \t]*:|(?(heading)(?:[ \t]+#+)?)[ \t]*$)", re.IGNORECASE | re.MULTILINE,
+    r"^(?P<marks>(?:[ \t>]|(?:[-+*]|[0-9]{1,9}[.)])[ \t])*)(?P<heading>#{1,6}[ \t]+)?[*_]{0,3}"
+    r"(?P<name>user|assistant|system|developer|human|tool|"
+    r"chatgpt|claude(?:[ \t]+code)?|codex|devin|gemini|grok|instinct|you(?=[ \t]+said))"
+    r"(?:[ \t]+said)?"
+    r"(?:[*_]{1,3})?(?:[ \t]*:|(?(heading)(?:[ \t]+#+)?)[ \t]*$)", re.IGNORECASE | re.MULTILINE,
 )
+PEOPLE = {"human", "user", "you"}
+# Roles that neither ask nor answer.
+OTHERS = {"developer", "system", "tool"}
 
 
 class Refused(Exception):
@@ -119,6 +122,21 @@ def path_like(value):
     return max(map(len, odd), default=0) <= 5 and len("".join(odd)) * 4 <= len(value)
 
 
+def several_turns(text):
+    """Whether it has more than one turn of a chat. Lists, quotes and headings also say who does what,
+    so two names are no chat there before one comes back or a person and an agent both speak."""
+    names, plain = set(), 0
+    for line in SPEAKER.finditer(text):
+        name = " ".join(line["name"].lower().split())
+        plain += not (line["heading"] or line["marks"].strip())
+        if name in names or plain == 2:
+            return True
+        names.add(name)
+        if names & PEOPLE and names - PEOPLE - OTHERS:
+            return True
+    return False
+
+
 def safe_text(text):
     # Every character needs at least one byte, so refuse a long note before scanning it.
     require(len(text) <= NOTE_LIMIT, "select_shorter_note")
@@ -148,8 +166,7 @@ def safe_text(text):
         require(not SENSITIVE.search(normalized), "sensitive_content")
     # A second speaker can only match after a newline.
     if "\n" in normalized:
-        speakers = SPEAKER.finditer(normalized)
-        require(next(speakers, None) is None or next(speakers, None) is None, "select_one_note")
+        require(not several_turns(normalized), "select_one_note")
     for match in re.finditer(r"[A-Za-z0-9+/_=-]{36,}", normalized):
         value = match[0]
         # Splitting cannot add length, digits or distinct characters.
@@ -232,6 +249,11 @@ def archive_entries(stream):
     return entries
 
 
+def valid_member(name):
+    require(name and len(name) <= 512 and all(p not in ("", ".", "..") for p in name.split("/"))
+            and "\\" not in name and ":" not in name and name.isprintable(), "invalid_member")
+
+
 def archive_member(stream, name, limit):
     # Read one regular member in memory. Never unpack, open a nested ZIP,
     # follow a link or interpret member names as local paths.
@@ -272,11 +294,11 @@ def read_source(args):
     if archive:
         require(args.source in ("chatgpt", "claude-memory"), "unsupported_archive")
         require(args.member, "select_one_member")
-        require(len(args.member) <= 512 and all(p not in ("", ".", "..") for p in args.member.split("/"))
-                and "\\" not in args.member and ":" not in args.member and args.member.isprintable(), "invalid_member")
+        valid_member(args.member)
+        name = args.member.split("/")[-1]
     else:
-        require(args.member is None, "remove_member_flag_for_non_archive_input")
-    name = args.member.split("/")[-1] if archive else path.name
+        require(args.member is None, "non_zip_input_omit_member")
+        name = path.name
     if args.source == "chatgpt":
         require(re.fullmatch(r"conversations(?:[-_]?[0-9]+)?\.json", name), "conversation_file")
     elif args.source == "project":
@@ -353,9 +375,11 @@ def section(lines, title):
     for i, line in enumerate(lines):
         require("<!--" not in line, "unsupported_format")
         # Headings and fences allow at most three leading spaces.
+        if not line.startswith((" ", "#", "=", "-", "`", "~")):
+            continue
         if line.startswith("    "):
             continue
-        stripped = line.lstrip(" ")
+        stripped = line.lstrip(" ") if line.startswith(" ") else line
         marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line) if stripped.startswith(fence or ("```", "~~~")) else None
         if marker:
             mark = marker[1]
@@ -429,10 +453,8 @@ def selected_text(args, raw):
             text = raw.decode("utf-8-sig")
         except UnicodeDecodeError:
             raise Refused("unsupported_format")
-    if "\r" in text:
-        text = text.replace("\r\n", "\n").replace("\r", "\n")
-    if "\u2028" in text or "\u2029" in text:
-        text = text.replace("\u2028", "\n").replace("\u2029", "\n")
+    if "\r" in text or "\u2028" in text or "\u2029" in text:
+        text = re.sub("\r\n?|[\u2028\u2029]", "\n", text)
     # Only a line or heading selector needs each line.
     if args.lines is not None:
         start, end = line_bounds(args.lines)
@@ -443,7 +465,7 @@ def selected_text(args, raw):
         text = "\n".join(lines[start - 1:end])
     elif args.heading is not None:
         text = "\n".join(section(text.split("\n"), args.heading))
-    note = text.strip(" \t\r\n")
+    note = text.strip(" \t\n")
     safe_text(note)
     return source, note
 

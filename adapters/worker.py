@@ -40,7 +40,7 @@ ANY = ("acp", "command")
 CLI = ("agy", "codex", "claude", "glm", "grok", "devin", *ANY)
 CODEX_NO_SUBAGENTS = ("--disable", "multi_agent", "--disable", "multi_agent_v2")
 WINDOWS = os.name == "nt"
-KEYS = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|_PASS|_PWD|_AUTH)$", re.IGNORECASE)
+KEYS = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|_PASS|_PWD|_AUTH|_PAT)$", re.IGNORECASE)
 # A pool can name a link to the newest folder. A call that runs keeps the files it began with.
 HERE = Path(__file__).resolve()
 
@@ -359,7 +359,8 @@ class Steps:
         self.start, self.room = time.monotonic(), os.sep
         self.count, self.open, self.changed, self.edits, self.calls, self.model = 0, {}, [], set(), {}, None
         # The first line also says that this worker ends once nobody waits, see watch().
-        self.begin("model", "waiting", ends=not WINDOWS)
+        # What a busy computer takes from here to there belongs to the first wait too.
+        self.begin("model", "waiting", at=0, ends=not WINDOWS)
         self.flush()
 
     def begin(self, key, kind, target=None, **more):
@@ -377,8 +378,17 @@ class Steps:
     def record(self, key, row):
         if row and (old := self.spent.get(key)) != row:
             self.spent[key] = row
+            if old is not None and self.sums is not None:
+                group = old.get("model"), old.get("fast")
+                if group == (row.get("model"), row.get("fast")) and old.keys() <= row.keys():
+                    sums = self.sums[group]
+                    for part, n in old.items():
+                        if type(n) is int:
+                            sums[part] -= n
+                else:  # A model or one of its counts may be gone.
+                    self.sums = None
             if self.sums is not None:
-                self.add_usage(row, old)
+                self.add_usage(row)
             self.recount = True
 
     def spend(self, event):
@@ -406,19 +416,10 @@ class Steps:
             index = change.get("step_index")
             self.record(index if index is not None else object(), counts(change["usage"], model=change.get("model")))
 
-    def add_usage(self, row, old=None):
-        key = row.get("model"), row.get("fast")
-        # A correction can remove the last count of its kind or the last message of a model.
-        if old is not None and (key != (old.get("model"), old.get("fast")) or not old.keys() <= row.keys()):
-            self.sums = None
-            return
-        sums = self.sums.setdefault(key, {})
+    def add_usage(self, row):
+        sums = self.sums.setdefault((row.get("model"), row.get("fast")), {})
         for part, n in row.items():
-            if type(n) is int:
-                n += sums.get(part, 0)
-                if old is not None:
-                    n -= old.get(part, 0)
-            sums[part] = n
+            sums[part] = sums.get(part, 0) + n if type(n) is int else n
 
     def tokens(self):
         """A reply needs only the total. Reuse the sums if a trace already made them."""
@@ -1581,8 +1582,6 @@ def agy_model(args, tmp, env):
 
 def agy_request(args, tmp, env, prompt, *, strict=False):
     args.model = agy_model(args, tmp, env)
-    with suppress(Exception):
-        args.steps.tell("settings", **own_settings(args, Path(tmp), env))
     args.steps.tell(model=args.model)
     # Wait for configuration acknowledgement before handing over any code.
     # The outer worker alarm covers the handshake, streaming and exit.
@@ -2565,8 +2564,7 @@ def hands_request(args, request, tmp):
         try:
             text, _, tokens = run_cli(args, argv, given, room, env, tmp)
         except Unfinished as end:
-            # By now follow() has counted the last ACP usage update.
-            text, tokens, cut = end.said, end.tokens or args.steps.tokens(), end
+            text, tokens, cut = end.said, end.tokens or total(args.steps.used()), end
     text = whole(text).strip()
     edits, writable = {}, request["writable"] if request["role"] == "writer" else ()
     for name in writable:

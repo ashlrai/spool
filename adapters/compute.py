@@ -13,7 +13,6 @@ import re
 import shutil
 import subprocess
 from functools import cached_property
-from itertools import groupby
 from pathlib import Path
 import sys
 import threading
@@ -185,6 +184,7 @@ def strongest(*levels):
 
 # Keys and files that name a person or a machine. Never open or keep them.
 PRIVATE = re.compile(
+    r"(?<![\w.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![\w.])|"
     r"(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}|(?:[0-9a-f]{4}\.){2}[0-9a-f]{4}|"
     r"[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|"
     r"\S+@(?:[\w-]+\.)+[a-z]{2,}|[/\\](?:home|users)[/\\]|"
@@ -348,7 +348,7 @@ def running():
                               stderr=subprocess.DEVNULL, env=PROBE_ENV) as ps:
             timer = threading.Timer(5, ps.kill)
             timer.start()
-            for line, copies in groupby(ps.stdout):
+            for line in ps.stdout:
                 if not SERVER_BYTES.search(line):
                     continue
                 text = line.decode("utf-8", "replace").rstrip("\r\n")
@@ -364,8 +364,7 @@ def running():
                     continue
                 if memory_bytes < 0 or not math.isfinite(seconds) or seconds < 0:
                     continue
-                for _ in copies:
-                    yield memory_bytes, seconds, command
+                yield memory_bytes, seconds, command
     finally:
         if timer is not None:
             timer.cancel()
@@ -409,10 +408,10 @@ def linux_cpu(raw, selected=None):
             continue
         parts = line.split()
         counters = parts[1:9]
-        if len(counters) < 4 or any(len(value) > 20 or not value.isdecimal() for value in counters):
+        if len(counters) < 4 or any(not value.isdecimal() or len(value) > 20 for value in counters):
             return None
         numbers = list(map(int, counters))
-        if max(numbers) >= 2**64:
+        if min(numbers) < 0 or max(numbers) >= 2**64:
             return None
         idle += sum(numbers[3:5])
         work += sum(numbers[:3]) + sum(numbers[5:])

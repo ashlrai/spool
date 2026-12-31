@@ -195,7 +195,7 @@ def environment(folder):
     return clean
 
 
-def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4, decode=True):
+def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
     until = min(deadline, time.monotonic() + wait)
     if until <= time.monotonic():
         raise TimeoutError()
@@ -239,7 +239,7 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4, decod
         if child.wait(timeout=max(0, until - time.monotonic())):
             raise OSError()
         require(body)
-        return body.decode("utf8") if decode else body
+        return body if profile is not None else body.decode("utf8")
     except Exception:
         if child.returncode is None:
             with suppress(OSError, subprocess.TimeoutExpired):
@@ -338,6 +338,10 @@ def empty(state):
             "evidence": [], "active_local": None}
 
 
+def is_directory_or_symlink(path):
+    return stat.S_IFMT(path.lstat().st_mode) in (stat.S_IFDIR, stat.S_IFLNK)
+
+
 def inspect(tool, exe, folder, deadline):
     prefix = ["--no-auto-update"] if tool == "grok" else []
     # The first start after an install or reboot can be slow; later ones are not.
@@ -385,10 +389,9 @@ def inspect(tool, exe, folder, deadline):
         if record("json" in agent_flags, "claude_agents_json") and "setting-sources" in agent_flags:
             with suppress(Invalid, KeyError, *PROBE_ERRORS):
                 profile = user_home() / ".claude"
-                mode = profile.lstat().st_mode if local_path(profile) else 0
-                if stat.S_ISDIR(mode) or stat.S_ISLNK(mode):
+                if local_path(profile) and is_directory_or_symlink(profile):
                     body = run(exe, ["agents", "--json", "--setting-sources", ""], folder, deadline,
-                               limit=256 * 1024, profile=profile, decode=False)
+                               limit=256 * 1024, profile=profile)
                     active = active_count(body)
     elif tool == "devin":
         local = record("print" in flags, "devin_print")
@@ -441,10 +444,6 @@ def report():
             "computer_use": computer_use()}
 
 
-def stdout_failed(reason):
-    return f"cloud inventory could not write its report because {reason} and run it again."
-
-
 def check_stdout():
     try:
         closed = sys.stdout is None or getattr(sys.stdout, "closed", False) is True
@@ -454,35 +453,38 @@ def check_stdout():
         sys.exit(STDOUT_ERROR)
     writable = getattr(sys.stdout, "writable", None)
     if callable(writable) and not writable():
-        sys.exit(stdout_failed("stdout is read-only. Redirect stdout to a writable file"))
+        sys.exit("cloud inventory could not write its report because stdout is read-only. "
+                 "Redirect stdout to a writable file and run it again.")
 
 
-def stdout_terminal():
-    try:
-        return not WINDOWS and os.isatty(sys.stdout.fileno())
-    except (AttributeError, OSError, TypeError, ValueError):
-        return False
-
-
-def write_report(data, *, was_terminal=None):
+def write_report(data):
     check_stdout()
-    if was_terminal is None:
-        was_terminal = stdout_terminal()
+    message = STDOUT_ERROR
+    terminal = False
+    with suppress(AttributeError, OSError, ValueError):
+        terminal = sys.stdout.isatty()
     try:
         print(json.dumps(data, separators=(",", ":")))
         sys.stdout.flush()
     except OSError as error:
-        reason = ({
-            errno.ENOSPC: "the disk is full. Free space or redirect stdout to another disk",
-            getattr(errno, "EDQUOT", -1): "the disk quota was exceeded. Free space or redirect stdout to another disk",
-            errno.EROFS: "the file system is read-only. Redirect stdout to a writable disk",
-            errno.EFBIG: "the file size limit was reached. Raise the limit or redirect stdout to a new file",
-        }.get(error.errno) or (isinstance(error, BlockingIOError)
-                               and "stdout would block. Let the reader catch up or redirect stdout to a file"))
+        if error.errno == errno.ENOSPC:
+            message = ("cloud inventory could not write its report because the disk is full. "
+                       "Free space or redirect stdout to another disk and run it again.")
+        elif hasattr(errno, "EDQUOT") and error.errno == errno.EDQUOT:
+            message = ("cloud inventory could not write its report because the disk quota was exceeded. "
+                       "Free space or redirect stdout to another disk and run it again.")
+        elif error.errno == errno.EFBIG:
+            message = ("cloud inventory could not write its report because the file size limit "
+                       "was reached. Raise the limit or redirect stdout to a new file and run it again.")
+        elif isinstance(error, BlockingIOError):
+            message = ("cloud inventory could not write its report because stdout would block. "
+                       "Let the reader catch up or redirect stdout to a file and run it again.")
+        elif not WINDOWS and error.errno == errno.EIO and terminal:
+            message = ("cloud inventory could not write its report because writing to the terminal "
+                       "failed. Redirect stdout to a file and run it again.")
         # Windows can report a closed pipe as an invalid argument on flush.
-        if not (reason or isinstance(error, ConnectionError) or error.errno == errno.EBADF
-                or (WINDOWS and error.errno == errno.EINVAL)
-                or (was_terminal and error.errno == errno.EIO)):
+        elif (not isinstance(error, ConnectionError) and error.errno != errno.EBADF
+                and not (WINDOWS and error.errno == errno.EINVAL)):
             raise
         with suppress(AttributeError, OSError, ValueError):
             fd = sys.stdout.fileno()
@@ -492,13 +494,11 @@ def write_report(data, *, was_terminal=None):
             finally:
                 if devnull != fd:
                     os.close(devnull)
-        sys.exit(stdout_failed(reason) if reason else STDOUT_ERROR)
+        sys.exit(message)
 
 
 if __name__ == "__main__":
     if len(sys.argv) != 1:
         sys.exit("cloud inventory takes no arguments; run it again without any")
     check_stdout()
-    # On Linux, isatty() returns False once the terminal hangs up.
-    was_terminal = stdout_terminal()
-    write_report(report(), was_terminal=was_terminal)
+    write_report(report())

@@ -621,6 +621,36 @@ class Readiness(unittest.TestCase):
         self.assertEqual([call.args[2] for call in run.call_args_list],
                          [("--version",), ("--help",), ("models",)])
 
+    @unittest.skipIf(access.WINDOWS, "the tool here is a shell script")
+    def test_a_second_account_is_asked_in_its_own_folder(self):
+        self.stub("grok").write_text(
+            '#!/bin/sh\ncase "$*" in\n'
+            "  --version) echo 'grok 1.0.116 (d45bc0d81417) [stable]';;\n"
+            "  --help) printf 'Usage: grok\\nCommands:\\n  models  List\\n'; [ -z \"$GROK_HOME\" ];;\n"
+            '  models) [ -e "${GROK_HOME:-$HOME/.grok}/in" ] && echo "You are logged in with grok.com." '
+            '|| echo "You are not authenticated.";;\nesac\n')
+        for first, second in ((".grok", "work"), ("work", ".grok")):
+            with self.subTest(first=first), tempfile.TemporaryDirectory(dir=self.root) as home:
+                home = Path(home)
+                for name in (".grok", "work"):
+                    (home / name).mkdir()
+                (home / first / "in").touch()
+                with patch.dict(os.environ, HOME=str(home), GROK_HOME=str(home / "work")), \
+                        patch.object(access, "SEARCH", (self.root, Path("/usr/bin"), Path("/bin"))), \
+                        patch.object(access, "MAC", False):
+                    said = access.observe(["grok", "grok+GROK_HOME"])["providers"]
+                usual, own = (IN, OUT) if first == ".grok" else (OUT, IN)
+                self.assertEqual(said, {"grok": told("grok", usual), "grok+GROK_HOME": told("grok", own)})
+
+    def test_second_accounts_without_settings_skip_the_probe(self):
+        with patch.dict(os.environ), patch.object(access, "inspect", return_value=IN) as inspect:
+            for name, (_, folder) in access.SECOND.items():
+                os.environ.pop(folder, None)
+                self.assertEqual(access.observe([name])["providers"], {name: UNKNOWN})
+                os.environ[folder] = ""
+                self.assertEqual(access.observe([name])["providers"], {name: UNKNOWN})
+            inspect.assert_not_called()
+
     def test_missing_and_unverified_providers_never_start_a_prompt(self):
         with patch.object(access, "run") as run:
             tools = [*access.COMMANDS, "gemini", "goose", "cursor-agent"]
@@ -713,13 +743,6 @@ class Readiness(unittest.TestCase):
         self.assertEqual(set(report["providers"]), set(access.COMMANDS))
         for name, row in report["providers"].items():
             self.assertEqual(row, IN if name == "codex" else UNKNOWN)
-
-    def test_antigravity_is_another_name_for_agy(self):
-        with patch.object(access, "inspect", return_value=IN) as inspect:
-            report = access.observe(["antigravity", "agy"])
-        self.assertEqual(report["providers"], {"agy": IN})
-        self.assertEqual(inspect.call_count, 1)
-        self.assertEqual(inspect.call_args.args[0], "agy")
 
     def test_duplicate_provider_names_are_probed_once(self):
         with patch.object(access, "inspect", return_value=IN) as inspect:
@@ -1158,6 +1181,31 @@ class Readiness(unittest.TestCase):
                     access.executable(Name("codex"))
             self.assertCountEqual(suffixes, [".exe", ".cmd", ".bat"])
 
+    def test_windows_cached_shims_ignore_program_name_case(self):
+        (self.root / "codex.cmd").touch()
+        strasse = self.root / "strasse.exe"
+        strasse.touch()
+        strasse.chmod(0o700)
+        entries = access.path_listings()
+        self.assertEqual(entries(self.root), {"codex.cmd", "strasse.exe"})
+        folds = []
+
+        class Name(str):
+            def casefold(self):
+                folds.append(self)
+                return super().casefold()
+
+        with patch.object(access, "WINDOWS", True), \
+                patch.object(access.PATH_LISTINGS, "current", entries, create=True), \
+                patch.object(os.path, "isfile", wraps=os.path.isfile) as is_file:
+            with self.assertRaises(access.Unavailable):
+                access.executable(Name("Codex"))
+            self.assertIsNone(access.executable(Name("c")))
+            self.assertEqual(folds, ["Codex"])
+            with self.assertRaises(access.Unavailable):
+                access.executable("straße")
+        is_file.assert_called_once_with(self.root / "codex.cmd")
+
     def test_windows_checks_native_executables_only(self):
         with patch.object(access, "WINDOWS", True):
             (self.root / "codex.cmd").touch()
@@ -1506,6 +1554,26 @@ class Readiness(unittest.TestCase):
                  {"__name__": "__main__"})
         self.assertEqual(ended.exception.code, 1)
 
+    def test_a_closed_stderr_file_keeps_the_intended_exit_status(self):
+        source = Path(access.__file__).read_text()
+
+        def run(args, stdout):
+            stderr = io.StringIO()
+            stderr.close()
+            with patch.object(sys, "argv", [access.__file__, *args]), \
+                    patch.object(sys, "stdout", stdout), \
+                    patch.object(sys, "stderr", stderr):
+                with self.assertRaises(SystemExit) as ended:
+                    exec(compile(source, access.__file__, "exec"),
+                         {"__name__": "__main__"})
+            return ended.exception.code
+
+        stdout = io.StringIO()
+        self.assertEqual(run(["PRIVATE"], stdout), 2)
+        self.assertEqual(stdout.getvalue(), "")
+        stdout.close()
+        self.assertEqual(run(["--help"], stdout), 1)
+
     def test_invalid_arguments_with_a_closed_stderr_still_exit_with_status_two(self):
         class Closed(io.StringIO):
             def write(self, s):
@@ -1531,18 +1599,6 @@ class Readiness(unittest.TestCase):
                 exec(source, {"__name__": "__main__"})
         self.assertEqual(ended.exception.code, 2)
         self.assertEqual(stdout.getvalue(), "")
-
-    def test_closed_stderr_still_exits_cleanly(self):
-        source = compile(Path(access.__file__).read_text(), access.__file__, "exec")
-        closed = io.StringIO()
-        closed.close()
-        for args, stdout, stderr, code in (([], closed, closed, 1), (["--help"], closed, None, 1),
-                                           (["PRIVATE"], io.StringIO(), closed, 2)):
-            with patch.object(sys, "argv", [access.__file__, *args]), \
-                    patch.object(sys, "stdout", stdout), patch.object(sys, "stderr", stderr):
-                with self.assertRaises(SystemExit) as ended:
-                    exec(source, {"__name__": "__main__"})
-            self.assertEqual(ended.exception.code, code)
 
     def test_extra_arguments_explain_how_to_get_the_report(self):
         proc = subprocess.run([sys.executable, "-I", "-S", access.__file__, "codex", "PRIVATE", "claude"],

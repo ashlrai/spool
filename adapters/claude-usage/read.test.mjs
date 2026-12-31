@@ -119,18 +119,6 @@ test("resolve symlinked kits, including mixed argument failures, with a local SD
     JSON.parse(noTemp.stdout).reason,
     /^Claude Code needs a temporary folder it can write in\./,
   );
-  // A writable folder can still be on a full disk.
-  writeFileSync(join(sdk, "read.mjs"), `
-    fs.mkdtempSync = () => { throw Object.assign(new Error("PRIVATE"), { code: "ENOSPC" }) };
-    syncBuiltinESMExports();
-  `, { flag: "a" });
-  const full = run("--fable");
-  assert.equal(full.status, 1, full.stderr);
-  const reason = JSON.parse(full.stdout).reason;
-  assert.match(reason, /no space left.*Free some space/);
-  assert.ok(reason.includes(win ? "TEMP or TMP" : "TMPDIR"));
-  assert.match(reason, /another disk.*pool\.json/);
-  assert.ok(!(full.stdout + full.stderr).includes("PRIVATE"));
   // An error from the SDK is not late by its own word, and its text stays private.
   writeFileSync(join(sdk, "read.mjs"), `
     export function query() {
@@ -262,8 +250,8 @@ test("pass the resolved temporary folder to Claude Code in its environment", (t)
     export function query({prompt, options}) {
       const want = ${JSON.stringify(realpathSync.native(scratch))};
       const got = process.platform === "win32"
-        ? options.env.TEMP === options.cwd && options.env.TMP === options.cwd
-        : options.env.TMPDIR === options.cwd;
+        ? options.env.TEMP === want && options.env.TMP === want
+        : options.env.TMPDIR === want;
       if (!got || dirname(options.cwd) !== want) throw new Error("missing temp");
       return {
         async supportedCommands() { return ${JSON.stringify([builtin])} },

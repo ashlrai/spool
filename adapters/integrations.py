@@ -29,7 +29,15 @@ import time
 
 if not globals().get("READY"):
     import runpy
-    _runtime = runpy.run_path(str(Path(__file__).resolve().with_name("runtime.py")))
+    _runtime_path = str(Path(__file__).resolve().with_name("runtime.py"))
+    try:
+        _runtime = runpy.run_path(_runtime_path)
+    except FileNotFoundError as error:
+        if error.filename != _runtime_path:
+            raise
+        raise SystemExit(
+            "Shared runtime missing. Restore runtime.py beside integrations.py and retry."
+        ) from None
     globals().update((key, _runtime[key]) for key in _runtime if not key.startswith("_"))
 
 LIMIT = 16 * 1024 * 1024
@@ -112,12 +120,12 @@ def python_spellings(name):
 
 
 # SDK names may use hyphens or underscores after the first component.
-PYTHON_PREFIXES = tuple(
-    spelling + "-" + digit
-    for name in PYTHON
-    for spelling in python_spellings(name)
-    for digit in "0123456789"
-)
+PYTHON_PREFIXES = {}
+for name in PYTHON:
+    first = name.partition("_")[0]
+    PYTHON_PREFIXES[first] = PYTHON_PREFIXES.get(first, ()) + tuple(
+        spelling + "-" for spelling in python_spellings(name)
+    )
 
 NODE = {
     "@anthropic-ai/sdk": "anthropic",
@@ -347,7 +355,14 @@ def python_sdks():
                 if entry.name[-10:].lower() != ".dist-info":
                     continue
                 lower = entry.name.lower()
-                if not lower.startswith(PYTHON_PREFIXES):
+                separator = lower.find("-")
+                underscore = lower.find("_")
+                if 0 <= underscore < separator:
+                    separator = underscore
+                for prefix in PYTHON_PREFIXES.get(lower[:separator], ()):
+                    if lower.startswith(prefix) and lower[len(prefix)] in "0123456789":
+                        break
+                else:
                     continue
                 # Each prefix is a known SDK spelling followed by a hyphen and a digit.
                 version = re.search(r"-[0-9]", lower)
@@ -654,26 +669,26 @@ def inventory(refresh):
 
 
 def main(args):
-    def report(message):
+    def fail(status, message):
+        # print(file=None) would send diagnostics to stdout.
         if sys.stderr is not None:
-            # A failed write could expose the original error in a traceback.
-            with suppress(Exception):
+            with suppress(OSError, ValueError):
                 print(message, file=sys.stderr)
+        return status
 
     if args not in ([], ["--refresh"]):
-        report(
-            "Unknown arguments. From the adapters directory, run "
-            "python3 -I -S integrations.py to check local SDKs only. "
-            "Add --refresh to also ask local CLIs for metadata."
+        return fail(
+            2,
+            "Unknown arguments. Run python3 -I -S integrations.py to check local SDKs only. "
+            "Add --refresh to also ask local CLIs for metadata.",
         )
-        return 2
 
     def write_error():
-        report(
+        return fail(
+            1,
             "Could not write the integration inventory. "
-            "Redirect stdout to a writable file and retry."
+            "Redirect stdout to a writable file and retry.",
         )
-        return 1
 
     try:
         require(sys.stdout is not None and not getattr(sys.stdout, "closed", False))
@@ -690,8 +705,7 @@ def main(args):
             else "From the adapters directory, run python3 -I -S integrations.py "
             "to retry the local SDK check in isolated mode."
         )
-        report("Integration inventory unavailable. " + hint)
-        return 1
+        return fail(1, "Integration inventory unavailable. " + hint)
     try:
         result += "\n"
         require(sys.stdout.write(result) == len(result))

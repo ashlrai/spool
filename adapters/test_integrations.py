@@ -519,6 +519,45 @@ class Integrations(unittest.TestCase):
                 self.assertEqual(scan.python_sdks(), scan.sdks(scan.PYTHON.values()))
             self.assertEqual(search.call_count, len(scan.PYTHON))
 
+    def test_python_sdks_skip_prefix_checks_for_unrelated_packages(self):
+        comparisons = []
+
+        class Name(str):
+            def lower(self):
+                return Name(super().lower())
+
+            def startswith(self, prefix):
+                if str.startswith(self, "pkg_"):
+                    comparisons.append(len(prefix) if isinstance(prefix, tuple) else 1)
+                return super().startswith(prefix)
+
+        class Entries(list):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def entry(name, marker=False):
+            return SimpleNamespace(
+                name=Name(name),
+                path=name,
+                is_dir=lambda follow_symlinks=False, marker=marker: marker,
+            )
+
+        files = [entry("openai-1.dist-info", marker=True)]
+        files.extend(entry(f"pkg_{i}-1.dist-info") for i in range(3))
+        with tempfile.TemporaryDirectory() as temp:
+            with (
+                patch("integrations.sysconfig.get_path", return_value=temp),
+                patch("integrations.site.getusersitepackages", return_value=temp),
+                patch("integrations.site.getsitepackages", return_value=[]),
+                patch("integrations.WINDOWS", False),
+                patch("integrations.os.scandir", return_value=Entries(files)),
+            ):
+                self.assertEqual(scan.python_sdks(), scan.sdks(["openai"]))
+        self.assertEqual(sum(comparisons), 0)
+
     def test_python_sdks_skip_error_handlers_for_unrelated_packages(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -1295,8 +1334,7 @@ class Integrations(unittest.TestCase):
         self.assertNotIn(PRIVATE, err.getvalue())
         self.assertEqual(
             err.getvalue(),
-            "Unknown arguments. From the adapters directory, run "
-            "python3 -I -S integrations.py to check local SDKs only. "
+            "Unknown arguments. Run python3 -I -S integrations.py to check local SDKs only. "
             "Add --refresh to also ask local CLIs for metadata.\n",
         )
         self.assertEqual(out.getvalue(), "")
@@ -1323,6 +1361,26 @@ class Integrations(unittest.TestCase):
         self.assertEqual(cli.call_count, 2)
         self.assertNotIn(PRIVATE, json.dumps(result))
 
+    def test_missing_stderr_keeps_stdout_for_json(self):
+        out = io.StringIO()
+        with (
+            redirect_stdout(out),
+            redirect_stderr(None),
+            patch("integrations.inventory", return_value={}) as inventory,
+        ):
+            self.assertEqual(scan.main([PRIVATE]), 2)
+            self.assertEqual(out.getvalue(), "")
+            broken = io.StringIO()
+            broken.close()
+            with redirect_stderr(broken):
+                self.assertEqual(scan.main([PRIVATE]), 2)
+            self.assertEqual(scan.main(["--refresh"]), 0)
+            with patch.object(out, "write", side_effect=OSError(PRIVATE)):
+                self.assertEqual(scan.main([]), 1)
+            inventory.side_effect = RuntimeError(PRIVATE)
+            self.assertEqual(scan.main([]), 1)
+        self.assertEqual(out.getvalue(), "{}\n")
+
     def test_missing_stdout_skips_the_inventory(self):
         closed = io.StringIO()
         closed.close()
@@ -1337,37 +1395,6 @@ class Integrations(unittest.TestCase):
                     self.assertEqual(scan.main(["--refresh"]), 1)
                 self.assertIn("Redirect stdout to a writable file and retry.", err.getvalue())
         inventory.assert_not_called()
-
-    def test_missing_stderr_never_writes_errors_to_stdout(self):
-        out = io.StringIO()
-        with (
-            patch("integrations.inventory", side_effect=RuntimeError(PRIVATE)),
-            redirect_stderr(None),
-            redirect_stdout(out),
-        ):
-            self.assertEqual(scan.main([PRIVATE]), 2)
-            self.assertEqual(scan.main([]), 1)
-        self.assertEqual(out.getvalue(), "")
-        with (
-            patch("integrations.inventory", return_value={}),
-            patch.object(out, "write", side_effect=OSError(PRIVATE)),
-            redirect_stderr(None),
-            redirect_stdout(out),
-        ):
-            self.assertEqual(scan.main([]), 1)
-
-    def test_stderr_write_failures_do_not_expose_private_errors(self):
-        out, err = io.StringIO(), io.StringIO()
-        with (
-            patch("integrations.inventory", side_effect=[RuntimeError(PRIVATE), {}]),
-            patch.object(err, "write", side_effect=OSError),
-            redirect_stderr(err),
-            redirect_stdout(out),
-        ):
-            self.assertEqual(scan.main(["--refresh"]), 1)
-            with patch.object(out, "write", side_effect=OSError(PRIVATE)):
-                self.assertEqual(scan.main([]), 1)
-        self.assertEqual(out.getvalue(), "")
 
     def test_inventory_output_errors_suggest_a_writable_destination(self):
         for method, effect in [
@@ -2181,6 +2208,24 @@ class Integrations(unittest.TestCase):
                 patch("integrations.WINDOWS", False),
             ):
                 self.assertEqual(scan.node_sdks(), scan.sdks(()))
+
+    def test_missing_runtime_is_reported_without_a_traceback(self):
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp) / "integrations.py"
+            target.write_bytes((ROOT / "integrations.py").read_bytes())
+            result = subprocess.run(
+                [sys.executable, "-I", "-S", str(target)],
+                capture_output=True,
+                cwd=temp,
+                timeout=12,
+            )
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, b"")
+        self.assertEqual(
+            result.stderr.replace(b"\r\n", b"\n"),
+            b"Shared runtime missing. Restore runtime.py beside integrations.py "
+            b"and retry.\n",
+        )
 
 
 FAKE = (

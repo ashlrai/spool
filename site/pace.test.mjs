@@ -162,6 +162,32 @@ test('a day that has become one row must have what was counted there before', as
   }
 })
 
+test('the build client restores the whole floor before accepting a newer count', async () => {
+  const {controller, project} = await import('./latest-numbers.mjs')
+  const floor = project(years(1), {now:Infinity}), next = years(2)
+  const marker = {...floor, history:{step:floor.history.step}, pace:{bucket_seconds:900}}
+  const data = {history:floor.history.rows, pace:floor.pace.rows.map(([,a,v],i)=>[i ? 1 : start/900,a,v])}
+  const doc = {visibilityState:'visible', querySelector:()=>({textContent:JSON.stringify(marker)})}
+  let tick = Date.parse(next.read_at), response = structuredClone(next)
+  const state = rows => controller({doc, rows, location:new URL('https://spoolsf.com/'), clock:()=>tick, paint:()=>true,
+    fetcher:async()=>Response.json(response)})
+  for (const rows of [null, {...data, history:[]}, {...data, pace:data.pace.slice(1)},
+    {...data, pace:[[String(start/900),3,2], ...data.pace.slice(1)]}]) assert.equal(state(rows).eligible(), false)
+  const client = state(data)
+  assert.deepEqual(client.receipt(), floor)
+  // Same totals, but a landing moved between closed quarters.
+  response.pace.rows[1][1]++
+  response.pace.rows[2][1]--
+  assert.ok(project(response, {now:tick}))
+  assert.equal(await client.poll(), false)
+  assert.deepEqual(client.receipt(), floor)
+  response = next
+  assert.equal(await client.poll(), false)
+  tick += 60000
+  assert.equal(await client.poll(), true)
+  assert.deepEqual(client.receipt(), project(next, {now:tick}))
+})
+
 test('diagnostic pages never start public count refresh, with or without a receipt', async () => {
   const {boot,controller} = await import('./latest-numbers.mjs')
   const read_at='2026-01-01T00:01:00Z', started_at='2026-01-01T00:00:00Z'

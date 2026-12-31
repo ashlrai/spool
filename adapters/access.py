@@ -34,6 +34,10 @@ COMMANDS = {
     # The first line of its list of models tells it, and asks no model.
     "grok": (("models",), rf"grok ({VERSION})(?: \([0-9a-f]{{5,40}}\))?(?: \[[a-z]+\])?"),
 }
+# A second account of a tool has a settings folder of its own, which this variable names.
+# Then the name of the tool is grok+GROK_HOME.
+FOLDERS = {"codex": "CODEX_HOME", "claude": "CLAUDE_CONFIG_DIR", "grok": "GROK_HOME"}
+SECOND = {f"{tool}+{folder}": (tool, folder) for tool, folder in FOLDERS.items()}
 # Nested shells often repeat PATH entries. Parse each spelling once.
 SEARCH = dict.fromkeys(os.environ.get("PATH", "").split(os.pathsep))
 SEARCH = tuple(dict.fromkeys(p for p in map(Path, SEARCH)
@@ -127,6 +131,10 @@ join_search_path = cached(lambda search: os.pathsep.join(map(str, search)))
 def executable(name):
     entries = getattr(PATH_LISTINGS, "current", None)
     # No relative paths, command interpreters or Windows script shims.
+    if WINDOWS and isinstance(name, str) and name.isascii() and not name.islower():
+        folded = name.casefold()
+        if re.fullmatch(NAME, folded):
+            name = folded
     require(isinstance(name, str) and re.fullmatch(NAME, name))
     suffix = ".exe" if WINDOWS else ""
     targets = tuple((alias, alias + suffix, (alias + ".cmd", alias + ".bat") if WINDOWS else ())
@@ -206,6 +214,9 @@ def environment(folder, status):
     elif status:
         user = getattr(PATH_LISTINGS, "user", posix_user)()
         env.update(USER=user, LOGNAME=user)
+    own = getattr(PATH_LISTINGS, "own", None)
+    if status and os.environ.get(own or ""):
+        env[own] = os.environ[own]
     return env
 
 
@@ -429,7 +440,8 @@ def inspect(tool, deadline):
             # Installed by its long name, it also calls itself that.
             return code, text.replace("antigravity", "agy") if tool == "agy" else text
 
-        matched = re.fullmatch(version, command("--version")[1])
+        said = command("--version")[1]
+        matched = re.fullmatch(version, said)
         require(matched)
         # Some CLIs treat an unknown subcommand as a model prompt.
         for i, name in enumerate(args):
@@ -442,18 +454,22 @@ def inspect(tool, deadline):
 
 def observe(names=COMMANDS):
     end = time.monotonic() + DEADLINE
-    names = tuple(dict.fromkeys("agy" if name == "antigravity" else name for name in names))
-    entries = path_listings(names)
+    names = tuple(dict.fromkeys(names))
+    entries = path_listings([SECOND.get(name, (name,))[0] for name in names])
     user = cached(posix_user)
 
     def probe(name):
         PATH_LISTINGS.current = entries
         PATH_LISTINGS.user = user
+        tool, PATH_LISTINGS.own = SECOND.get(name, (name, None))
         try:
-            return inspect(name, end)
+            # Without its settings folder the CLI would check the default account again.
+            require(not PATH_LISTINGS.own or os.environ.get(PATH_LISTINGS.own))
+            return inspect(tool, end)
         finally:
             del PATH_LISTINGS.current
             del PATH_LISTINGS.user
+            del PATH_LISTINGS.own
 
     probes = {name: background(probe, name) for name in names}
     providers = {}
@@ -467,10 +483,9 @@ def observe(names=COMMANDS):
 
 if __name__ == "__main__":
     def closed_pipe(kind):
-        if sys.stderr is not None and not getattr(sys.stderr, "closed", False):
-            with suppress(OSError):
-                print(f"access.py could not write its {kind}: standard output is closed. "
-                      "Retry without the pipe or redirect output to a file.", file=sys.stderr)
+        with suppress(OSError, ValueError):
+            print(f"access.py could not write its {kind}: standard output is closed. "
+                  "Retry without the pipe or redirect output to a file.", file=sys.stderr)
         if sys.stdout is not None:
             with suppress(OSError):
                 sys.stdout.close()
@@ -478,12 +493,14 @@ if __name__ == "__main__":
 
     help_flags = ("-h", "--help")
     helping = len(sys.argv) == 2 and sys.argv[1] in help_flags
-    invalid = next((i for i, name in enumerate(sys.argv[1:], 1) if not re.fullmatch(NAME, name)), None)
+    invalid = next((i for i, name in enumerate(sys.argv[1:], 1)
+                    if name not in SECOND and not re.fullmatch(NAME, name)), None)
     # A missing stdout discards output silently. A closed one raises ValueError.
     if (helping or invalid is None) and (sys.stdout is None or getattr(sys.stdout, "closed", False)):
         closed_pipe("usage" if helping else "report")
     if helping or invalid is not None:
-        usage = (f"access.py takes names of programs ({', '.join(COMMANDS)}), or none to check all. "
+        names = ", ".join(COMMANDS)
+        usage = (f"access.py takes names of programs ({names}), or none to check all. "
                  "It prints the sign-in status of each as JSON. "
                  "A program can be signed out even when access.py exits 0. "
                  "Check that providers.<name>.state is signed_in.")
@@ -493,24 +510,23 @@ if __name__ == "__main__":
             except BrokenPipeError:
                 closed_pipe("usage")
             raise SystemExit(0)
-        with suppress(BrokenPipeError):
-            arg = sys.argv[invalid]
-            if arg in help_flags:
+        with suppress(BrokenPipeError, ValueError):
+            if sys.argv[invalid] in help_flags:
                 reason = "is a help flag. Use -h or --help alone, or remove the flag to check programs."
-            elif arg.startswith("-"):
+            elif sys.argv[invalid].startswith("-"):
                 reason = "is an unsupported flag. access.py only accepts -h or --help; remove the flag to check programs."
-            elif re.search(r"[\\/]", arg):
+            elif re.search(r"[\\/]", sys.argv[invalid]):
                 reason = ("looks like a path. Add the program's folder to PATH using an absolute path. "
                           "Pass only the program name, such as codex.")
-            elif re.fullmatch(NAME + r"\.exe", arg, re.I):
+            elif re.fullmatch(NAME + r"\.exe", sys.argv[invalid], re.I):
                 reason = "ends in .exe. Use the lowercase name without the extension, as in access.py codex."
-            elif "," in arg:
+            elif "," in sys.argv[invalid]:
                 reason = "contains a comma. Separate program names with spaces, as in access.py codex claude."
             else:
                 reason = ("is not a valid program name. "
                           "Use 1 to 32 characters (a-z, 0-9 or hyphens), starting with a letter.")
             # With stderr missing, print(file=None) writes to stdout.
-            if sys.stderr is not None and not getattr(sys.stderr, "closed", False):
+            if sys.stderr is not None:
                 print(f"No programs were checked because argument {invalid} {reason}", file=sys.stderr)
                 print(usage, file=sys.stderr)
         raise SystemExit(2)

@@ -4,7 +4,12 @@ use crate::team::proposal::visible;
 use anyhow::{Result, bail, ensure};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{cmp::Reverse, collections::HashMap, ops::Range};
+use std::{
+    cmp::Reverse,
+    collections::{HashMap, HashSet},
+    ops::Range,
+    sync::Arc,
+};
 
 /// The most one answer holds.
 const LINES: usize = 200;
@@ -90,7 +95,12 @@ impl Part {
     }
 
     fn usable(&self) -> bool {
-        !(self.disabled || self.foreign || self.secret())
+        !self.disabled && self.control()
+    }
+
+    /// It can be used, though perhaps not right now.
+    fn control(&self) -> bool {
+        !(self.foreign || self.secret())
             && (self.selectable
                 || self.takes_text()
                 || self.takes_number()
@@ -414,6 +424,10 @@ pub struct Line {
     pub part: Part,
 }
 
+/// What stands around a control when an agent reads it: the words of the closest part of the
+/// window that says something, and how many parts out from the control that is.
+pub type Beside = (usize, Arc<Vec<String>>);
+
 /// The same, one line for each part that says or does something.
 pub struct View {
     pub lines: Vec<Line>,
@@ -422,6 +436,8 @@ pub struct View {
     /// Which lines belong to one part of a window.
     parts: Vec<Range<usize>>,
     titles: Vec<String>,
+    /// What the rows that are selected are called, and the first text in each.
+    chosen: Vec<String>,
     /// The keys of the menus that are open.
     pub open: Vec<usize>,
     /// How to look again, to compare the same lists.
@@ -448,6 +464,7 @@ impl View {
                 .filter(|m| !m.foreign)
                 .map(|m| m.name.clone())
                 .collect(),
+            chosen: vec![],
             open: look.open().iter().map(|m| m.key).collect(),
             again: Read::Short,
             front: look.front,
@@ -543,6 +560,12 @@ impl View {
         // does not, because each text in it can be a choice of its own. Nor does
         // a field, because that text is what somebody typed.
         let mut told = vec![part.name.clone(), part.value.clone().unwrap_or_default()];
+        if part.role == "Row" && part.selected {
+            let mut inside = vec![];
+            Part::texts(&kids, &mut inside);
+            self.chosen.push(part.name.clone());
+            self.chosen.extend(inside.into_iter().next());
+        }
         let lists = part.lists();
         let holds = lists || part.takes_text() || matches!(part.role.as_str(), "Menu" | "TabGroup");
         if part.name.is_empty() && !holds && (part.role == "Row" || part.usable()) {
@@ -655,6 +678,22 @@ impl View {
             .count()
     }
 
+    /// Whether a chat with this name is open: a heading, the title of a window or the row that is
+    /// selected says so. A count of what is new can stand beside the name.
+    pub fn in_chat(&self, name: &str) -> bool {
+        let bare = |text: &str| {
+            let text = text.replace(char::is_numeric, "").to_lowercase();
+            let words: Vec<_> = text.split_whitespace().collect();
+            let mark = |c: char| !c.is_alphanumeric();
+            words.join(" ").trim_matches(mark).to_owned()
+        };
+        let titles = self.lines.iter().map(|l| &l.part);
+        let titles = titles.filter(|p| matches!(p.role.as_str(), "Window" | "Heading"));
+        let mut titles = titles.map(|p| &p.name).chain(&self.chosen);
+        let name = bare(name);
+        !name.is_empty() && titles.any(|title| bare(title) == name)
+    }
+
     /// The first window, and whether another process draws something in it or
     /// puts a window of its own into the app.
     pub fn window(&self) -> Option<(&Part, bool)> {
@@ -673,6 +712,75 @@ impl View {
             depth = depth.min(self.lines[*i].depth);
             outside
         })
+    }
+
+    /// What is said in one part of the window. Controls are called the same on every page, and a
+    /// number changes while the page stays, so neither counts. A row can be used and says who it is.
+    fn said(&self, part: &Range<usize>) -> Vec<String> {
+        let says = |l: &&Line| {
+            let role = l.part.role.as_str();
+            role == "Row" || ["StaticText", "Heading"].contains(&role) && !l.part.control()
+        };
+        let lines = self.lines[part.clone()].iter().filter(says);
+        let words = lines.map(|l| l.part.name.replace(char::is_numeric, ""));
+        let words = words.map(|w| w.trim().to_owned());
+        words.filter(|w| w.contains(char::is_alphabetic)).collect()
+    }
+
+    /// The parts of the window around a line, from the inside out.
+    fn holding(&self, at: usize) -> impl Iterator<Item = (usize, &Range<usize>)> {
+        let parts = self.parts.iter().enumerate();
+        parts.filter(move |(_, part)| part.contains(&at))
+    }
+
+    /// Whether some of the words that stood around this line are still there.
+    pub fn still(&self, at: usize, (out, words): &Beside) -> bool {
+        let part = self.holding(at).take(out + 1).last();
+        let now = part.map_or(vec![], |(_, part)| self.said(part));
+        words.is_empty() || words.iter().any(|word| now.contains(word))
+    }
+
+    /// Keep what stands around each reference in this answer, which an agent reads now. After a
+    /// call it also knows what changed around those that it had `before`.
+    pub fn give(&self, answer: &str, before: Option<&View>, given: &mut HashMap<String, Beside>) {
+        let read = answer
+            .split_whitespace()
+            .filter(|word| word.starts_with('@'));
+        let read: HashSet<_> = read.collect();
+        let old = before.map_or(&[][..], |view| &view.lines).iter();
+        let old = old.enumerate().map(|(at, l)| (l.reference.as_str(), at));
+        let old: HashMap<_, _> = old.collect();
+        let mut said = HashMap::<usize, Arc<Vec<String>>>::new();
+        for (at, line) in self.lines.iter().enumerate() {
+            let name = line.reference.as_str();
+            let knew = || {
+                let (view, at) = before.zip(old.get(name))?;
+                Some(view.still(*at, given.get(name)?))
+            };
+            if name.is_empty() || !read.contains(name) && knew() != Some(true) {
+                continue;
+            }
+            let mut around = self.holding(at).map(|(nth, part)| {
+                let said = said.entry(nth);
+                said.or_insert_with(|| self.said(part).into()).clone()
+            });
+            let words = around.by_ref().enumerate().find(|(_, w)| !w.is_empty());
+            drop(around);
+            given.insert(name.into(), words.unwrap_or_default());
+        }
+    }
+
+    /// Where a line of this view stands.
+    pub fn at(&self, line: &Line) -> usize {
+        let at = self.lines.iter().position(|l| std::ptr::eq(l, line));
+        // A menu item stands in no part of a window.
+        at.unwrap_or(self.lines.len())
+    }
+
+    /// Whether a web page shows this line.
+    pub fn in_page(&self, line: &Line) -> bool {
+        let mut around = self.around(self.at(line));
+        around.any(|i| self.lines[i].part.role == "WebArea")
     }
 
     /// The row with this reference, if no other in its list is selected. It has
@@ -786,32 +894,49 @@ impl View {
             return Ok(None);
         }
         let name = || self.quote(target, 80, &mut HashMap::new());
-        let last = format!(" > {target}");
         let means = |l: &&Line| match target.starts_with('@') {
             true => l.reference == target,
-            false => {
-                (l.part.role != "StaticText" || l.part.usable()) && l.part.name == target
-                    || l.part.role == "MenuItem" && l.part.name.ends_with(&last)
-            }
+            false => (l.part.role != "StaticText" || l.part.usable()) && l.part.name == target,
+        };
+        let show = |found: &[&Line]| {
+            let lines: Vec<_> = found.iter().take(10).map(|l| l.text.trim()).collect();
+            list(&lines, "", "")
         };
         let found: Vec<_> = self.lines.iter().chain(&self.items).filter(means).collect();
+        // One that is off right now can be the one that is meant.
+        let count = found.iter().filter(|l| l.part.control()).count();
         let usable: Vec<_> = found.iter().copied().filter(|l| l.part.usable()).collect();
-        let found = if !usable.is_empty() { usable } else { found };
+        let none = usable.is_empty();
+        let found = if none { found } else { usable };
         let line = match found[..] {
-            [line] => line,
-            [] => return Ok(None),
+            [line] if none || count == 1 => line,
+            [] => {
+                let last = format!(" > {target}");
+                let items = self.items.iter();
+                let items: Vec<_> = items.filter(|l| l.part.name.ends_with(&last)).collect();
+                ensure!(
+                    items.is_empty(),
+                    "{} is only in a menu. Use its whole name or its reference:\n{}",
+                    name(),
+                    show(&items)
+                );
+                return Ok(None);
+            }
             _ => {
-                let lines: Vec<_> = found.iter().take(10).map(|l| l.text.trim()).collect();
-                let hint = if found[0].part.usable() {
-                    "Use a reference, such as these:"
-                } else {
+                let hint = if none {
                     "None can be used right now:"
+                } else {
+                    "Use a reference, such as these:"
+                };
+                let off = match count.saturating_sub(found.len()) {
+                    0 => String::new(),
+                    off => format!(", and {off} of them can't be used right now"),
                 };
                 bail!(
-                    "{} fits {} controls. {hint}\n{}",
+                    "{} fits {} controls{off}. {hint}\n{}",
                     name(),
-                    found.len(),
-                    list(&lines, "", "")
+                    count.max(found.len()),
+                    show(&found)
                 )
             }
         };

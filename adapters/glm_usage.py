@@ -52,13 +52,16 @@ INVALID_JSON = (
 MISSING = object()
 # Spool shows a reason to somebody who never started this script.
 LOOK = "Look at both with python3 -I glm_usage.py --fetch --summary in the folder of pool.json."
-CHECK_PLAN = " Check the plan in Z.ai before retrying."
 # Every fetch of this process shares one context.
 trust = lru_cache(maxsize=None)(trust)
 
 
 class QuotaError(ValueError):
     """Fixed operator guidance only. Never interpolate provider data or arguments."""
+
+
+def plan_error(message):
+    return QuotaError(message + " Check the plan in Z.ai before retrying.")
 
 
 def require(ok):
@@ -214,17 +217,22 @@ DECODER = json.JSONDecoder(
 ENCODER = json.JSONEncoder(separators=(",", ":"))
 
 
+@lru_cache(maxsize=32)
+def reason_json(reason):
+    return ENCODER.encode({"version": 1, "reason": reason})
+
+
 def limits(raw):
     if len(raw) > MAX_BYTES:
         raise QuotaError("The quota response is too large.")
     require(len(raw) > 0)
     data = DECODER.decode(raw.decode("utf-8"))
-    if not isinstance(data, dict):
-        raise QuotaError("The quota response must be a JSON object.")
+    require(isinstance(data, dict))
+    has_code = True
     try:
         code = data["code"]
     except KeyError:
-        code = MISSING
+        has_code = False
     else:
         if type(code) is not int:
             raise QuotaError("The code field in the quota response must be an integer.")
@@ -235,14 +243,12 @@ def limits(raw):
         raise QuotaError(NO_READING)
     if "error" in data:
         raise QuotaError("The quota service reported an error. Try again later.")
-    if code is MISSING and success is MISSING:
-        raise QuotaError(
-            "The quota response is missing both code and success. "
-            "Check the full response from Z.ai before retrying."
-        )
+    if not has_code:
+        require(success is not MISSING)
     if success is not True and success is not MISSING:
         raise QuotaError(
-            "The success field in the quota response must be true or false without quotes."
+            "Invalid success flag in the quota response. "
+            "Check for true or false without quotes."
         )
     payload = data.get("data")
     rows = payload.get("limits") if isinstance(payload, dict) else None
@@ -259,12 +265,6 @@ def reset_time(milliseconds, now, period):
         if now < seconds and milliseconds <= (now + DURATIONS[period]) * 1000:
             return seconds
     return None
-
-
-@lru_cache(maxsize=32)
-def remaining_bps(used):
-    numerator, denominator = used.as_integer_ratio()
-    return (100 * denominator - numerator) * 100 // denominator
 
 
 def summary_state(milliseconds, used, reset, now, period):
@@ -285,13 +285,13 @@ def readings(rows, now, *, summary=False, mapped=False):
     windows = {}
     for row in rows:
         if not isinstance(row, dict):
-            raise QuotaError("Each entry in data.limits must be a JSON object.")
+            raise plan_error("A quota entry must be an object.")
         try:
             kind = row["type"]
         except KeyError:
             kind = None
         if not isinstance(kind, str):
-            raise QuotaError("A quota entry type is missing or is not a string." + CHECK_PLAN)
+            raise plan_error("A quota entry type is missing or is not a string.")
         if kind not in ("TOKENS_LIMIT", "CREDIT_LIMIT"):
             continue  # MCP calls and unrelated allowances never fund model work.
         unit = row.get("unit")
@@ -301,9 +301,9 @@ def readings(rows, now, *, summary=False, mapped=False):
         if type(unit) is int and type(count) is int:
             period = {(3, 5): "5h", (6, 1): "weekly"}.get((unit, count))
         if period is None:
-            raise QuotaError("An unrecognized model quota is present." + CHECK_PLAN)
+            raise plan_error("An unrecognized model quota is present.")
         if period in windows:
-            raise QuotaError("Duplicate quota periods." + CHECK_PLAN)
+            raise plan_error("Duplicate quota periods.")
         disabled = row.get("disabled", False)
         if disabled is True:
             windows[period] = {"state": "disabled"}
@@ -319,8 +319,9 @@ def readings(rows, now, *, summary=False, mapped=False):
             except (ArithmeticError, ValueError):
                 used = None
         if type(used) not in (int, Decimal) or not (0 <= used <= 100):
-            raise QuotaError("A model quota percentage is missing or invalid." + CHECK_PLAN)
-        remaining = (100 - used) * 100 if type(used) is int else remaining_bps(used)
+            raise plan_error("A model quota percentage is missing or invalid.")
+        numerator, denominator = used.as_integer_ratio()
+        remaining = (100 * denominator - numerator) * 100 // denominator
         milliseconds = row.get("nextResetTime")
         reset = reset_time(milliseconds, now, period)
         if mapped and used == 0 and milliseconds is None:
@@ -464,11 +465,6 @@ def observe(argv):
     return dict(sample, source="glm-coding-plan", windows=windows)
 
 
-@lru_cache(maxsize=32)
-def error_reply(reason):
-    return ENCODER.encode({"version": 1, "reason": reason})
-
-
 def show(line, out, err):
     try:
         require(out is not None)
@@ -488,14 +484,11 @@ def show(line, out, err):
 def main(argv):
     # Another job may redirect either stream while we wait for a response.
     out, err = sys.stdout, sys.stderr
+    if out is None:  # Do not consume a fresh response we cannot return.
+        show(None, out, err)
+        return 1
     try:
-        if getattr(out, "closed", False) is True:
-            out = None
-        if out is None:
-            parse_arguments(tuple(argv))  # Let --help exit before skipping the quota check.
-            output = None
-        else:
-            output = ENCODER.encode(observe(argv))
+        output = ENCODER.encode(observe(argv))
     except QuotaError as error:
         reason = str(error)
     except (Deadline, TimeoutError, FutureTimeout, socket.timeout):
@@ -513,7 +506,7 @@ def main(argv):
     else:
         return 0 if show(output, out, err) else 1
     # Spool shows this to the person.
-    show(error_reply(reason), out, err)
+    show(reason_json(reason), out, err)
     return 1
 
 

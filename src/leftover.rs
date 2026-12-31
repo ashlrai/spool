@@ -1037,6 +1037,10 @@ fn report(pool: &Pool, all: History, data: &mut Value, wall: fn(u64) -> u64) {
         if row["absent"] == true {
             continue;
         }
+        // The end that stands in for it goes by soon, and then the reading is an old one.
+        if holdings::waits(id, row) {
+            row["unbegun"] = json!(true);
+        }
         if let Some(until) = row["credit"]["blocked_until"].as_u64() {
             let why = row["credit"]["blocked_by"].as_str();
             let why = why.filter(|why| !why.is_empty());
@@ -1108,6 +1112,10 @@ fn report(pool: &Pool, all: History, data: &mut Value, wall: fn(u64) -> u64) {
                 "used_up_at":f.used_up_at,"bps_per_hour":f.per_hour.round() as u64,
                 "held_by":holds});
         } else if view.now.contains(id.as_str()) && view.unstarted(id) {
+            // An end before its reading stands in for none.
+            if row["reset_at"].as_u64() > row["observed_at"].as_u64() {
+                row["unbegun"] = json!(true);
+            }
             text.push(format!(
                 "{limit} has not started. Its time begins with the first request."
             ));

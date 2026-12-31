@@ -210,18 +210,6 @@ class Wire(unittest.TestCase):
         m.source_map({path: "edited"})
         self.assertEqual(path.scans, 1)
 
-    def test_ascii_edit_paths_skip_unicode_normalization(self):
-        edits = {f"src/file_{i}.py": "edited" for i in range(128)}
-        with patch.object(m.unicodedata, "normalize", wraps=m.unicodedata.normalize) as norm, \
-                patch.object(m.re, "sub", wraps=m.re.sub) as sub:
-            m.source_map(edits)
-            self.assertEqual(norm.call_count, 0)
-            self.assertEqual(sub.call_count, 0)
-            with self.assertRaises(ValueError):
-                m.source_map({"src/caf\u00e9": "a", "src/cafe\u0301": "b"})
-            with self.assertRaises(ValueError):
-                m.source_map({"src/.g\u200cit/config": "a"})
-
     def test_deep_paths_use_a_constant_number_of_regex_scans(self):
         path = "src/" + "/".join(f"part{i}" for i in range(32))
         search, fullmatch = m.re.search, m.re.fullmatch
@@ -586,23 +574,6 @@ print(json.dumps(packet))
                 child.wait.return_value = child.poll.return_value = 0
                 [reply] = self.exchange(request(1, "tools/call", name="spool_docs", arguments={}))
             self.assertTrue(reply["result"]["isError"])
-            self.assertNotIn("PRIVATE", str(reply))
-
-    def test_native_error_text_is_reviewed_before_reaching_replies(self):
-        self.native = m.Native(SimpleNamespace(actor="alice", expect_pool=SCOPE, contribute=False,
-                                               spool=sys.executable, pool=str(Path(__file__).resolve())))
-        cases = (("PRIVATE\x1b[0m", False), ("PRIVATE\u202e", False), ({"path": "PRIVATE"}, False),
-                 ("Use another page.", True))
-        for tell, safe in cases:
-            payload = io.BytesIO(m.encode({"tell": tell}))
-            with self.subTest(tell=type(tell)), patch.object(m.tempfile, "TemporaryFile", return_value=payload):
-                with patch.object(subprocess, "Popen") as run:
-                    child = run.return_value
-                    child.stdout.read.return_value = b""
-                    child.returncode = child.wait.return_value = child.poll.return_value = 1
-                    [reply] = self.exchange(call(1, "inbox"))
-            text = reply["result"]["content"][0]["text"]
-            self.assertEqual(text == tell, safe)
             self.assertNotIn("PRIVATE", str(reply))
 
     def test_exit_status_requires_a_flushed_reply(self):

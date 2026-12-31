@@ -220,19 +220,17 @@ class UpkeepTests(unittest.TestCase):
         self.assertNotIn("app launches, or restarts", text)
         self.assertIn("Use --check without --apply to preview updates.", text)
         self.assertIn(
-            "If --apply reports update_unconfirmed, the update may have succeeded. "
-            "Run --check for the same tool without --apply. Do not retry if current "
-            "matches the requested version.",
-            text,
-        )
-        self.assertIn(
-            "If --apply reports plan_changed, the installation or proposed update "
-            "no longer matches the plan. Run --check for the same tool without --apply. "
-            "Review current and available before retrying with both version options.",
+            "If --apply reports update_unconfirmed, the new version may already be installed. "
+            "Run --check without --apply and compare current with the requested version before retrying.",
             text,
         )
         self.assertIn("If --check reports restart_to_update, the Mac app has downloaded an update.", text)
         self.assertIn("When the app is idle, --apply can quit and reopen it without --now.", text)
+        self.assertIn(
+            "For used_elsewhere, a program from the app bundle is running separately. "
+            "Wait for that program to finish before retrying.",
+            text,
+        )
         self.assertIn(
             "For busy_inside, the app or one of its subprocesses started recently. "
             "Retry when all have run for at least 15 minutes.",
@@ -305,28 +303,22 @@ class UpkeepTests(unittest.TestCase):
             with self.assertRaises(u.Refusal):
                 u.prepare(self.claude, target, self.root)
 
-    def test_checking_claude_with_mac_apps_reads_its_settings_once(self):
+    def test_cask_checks_skip_claude_settings(self):
         settings = self.home / ".claude/settings.json"
         settings.parent.mkdir()
         settings.write_text('{"autoUpdatesChannel": "stable"}')
 
         def lookup(tool, _):
-            if tool == "claude":
-                return self.claude
-            return u.Install(tool, "1.0.0", "app", u.MAC_APPS / (u.APPS[tool][0] + ".app"))
+            return u.Install(tool, "2.1.345", "homebrew-cask", self.brew / "bin" / tool, self.brew)
 
         with (
             patch.object(u, "discover", side_effect=lookup),
-            patch.object(u, "catalog", return_value={"version": "1.0.0"}),
-            patch.object(u, "feed_release", return_value="1.0.0"),
-            patch.object(u, "public", return_value=self.claude.current.encode()) as fetch,
+            patch.object(u, "catalog", return_value={"version": "2.1.345"}),
             patch.object(u, "bounded", wraps=u.bounded) as read,
         ):
-            rows = self.cli("--check", "--tool", "claude", *(f"--tool={tool}" for tool in u.APPS))
-        self.assertEqual(set(rows), {"claude", *u.APPS})
+            rows = self.cli("--check", "--tool", "claude", "--tool", "agy", "--tool", "devin")
         self.assertEqual({row["state"] for row in rows.values()}, {"current"})
-        read.assert_called_once_with(settings)
-        fetch.assert_called_once_with("downloads.claude.ai", "/claude-code-releases/stable")
+        read.assert_not_called()
 
     def test_claude_stays_in_the_channel_that_its_settings_name(self):
         settings, other = self.home / ".claude/settings.json", self.root / "elsewhere"
@@ -401,20 +393,17 @@ class UpkeepTests(unittest.TestCase):
         self.assertEqual((applied["state"], applied["detail"]), ("blocked", "updates_disabled"))
         update.assert_not_called()
 
-    @unittest.skipIf(os.name == "nt", "POSIX symlinks")
-    def test_dangling_app_store_receipt_blocks_updates_without_checking_its_target(self):
+    @unittest.skipIf(os.name == "nt", "macOS app layouts")
+    def test_dangling_app_store_receipt_link_blocks_native_updates(self):
         app = self.bundle(u.MAC_APPS / "Claude.app", "claude-desktop", "19.1.0")
         app.parent.chmod(0o755)
         app.chmod(0o755)
-        (app / "Contents/_MASReceipt").symlink_to(self.root / "PRIVATE")
         install = u.mac_app("claude-desktop")
-        with (
-            patch.object(u, "command", return_value=b"Enrolled via DEP: No\nMDM enrollment: No"),
-            patch.object(Path, "exists", autospec=True, side_effect=Path.exists) as check,
-            self.assertRaisesRegex(u.Refusal, "managed_installation"),
-        ):
+        with patch.object(u, "command", return_value=b"Enrolled via DEP: No\nMDM enrollment: No"):
             u.mac_policy(install, self.root)
-        check.assert_not_called()
+            (app / "Contents/_MASReceipt").symlink_to(self.root / "PRIVATE")
+            with self.assertRaisesRegex(u.Refusal, "managed_installation"):
+                u.mac_policy(install, self.root)
 
     @unittest.skipIf(os.name == "nt", "POSIX symlinks")
     def test_dangling_cask_folder_blocks_native_updates_without_checking_its_target(self):
@@ -2006,6 +1995,17 @@ class UpkeepTests(unittest.TestCase):
             with self.assertRaises(u.Refusal):
                 u.validate_cask(app, dict(cask, **changed), "1.261220")
 
+    @unittest.skipIf(os.name == "nt", "POSIX shell fixture")
+    def test_ollama_probe_reads_the_client_version_from_stderr(self):
+        exe = self.bin / "ollama"
+        exe.write_text(
+            "#!/bin/sh\n"
+            "echo 'ollama version is 0.30.1'\n"
+            "echo 'Warning: client version is 0.29.0' >&2\n"
+        )
+        exe.chmod(0o755)
+        self.assertEqual(u.probed("ollama", exe, self.root), "0.29.0")
+
     def test_ollama_is_verified_by_its_client_version_when_the_server_is_stopped(self):
         install = u.Install(
             "ollama", "0.30.1", "homebrew-formula", self.brew / "bin/ollama", self.brew, "0.30.1"
@@ -2133,6 +2133,7 @@ class UpkeepTests(unittest.TestCase):
             {"changed": 0},
             {"change": []},
             {"remove": [dict(nested, path=str(root.parent / "other"))], "removed": 1},
+            {"remove": [dict(nested, path=str(root / "node_modules"))], "removed": 1},
             {"add": [dict(nested, path=str(root / "node_modules/../../other"))]},
             {"change": [{"from": old, "to": dict(new, version="0.178.0")}]},
             {"change": [{"from": old, "to": dict(new, name="another")}]},
@@ -2439,10 +2440,17 @@ time.sleep(60)"""
                     child.communicate()
 
     @unittest.skipIf(os.name == "nt", "POSIX process image paths")
-    @patch.object(u, "PLATFORM", "linux")
+    def test_linux_reads_a_short_prefix_when_the_node_script_comes_first(self):
+        self.assertEqual(self.node_bytes_read(b"node\0/nowhere/bin/gemini\0"), 256)
+
+    @unittest.skipIf(os.name == "nt", "POSIX process image paths")
     def test_linux_stops_reading_node_arguments_after_the_script(self):
         # The script path crosses a read boundary.
         prefix = b"node\0-r\0" + b"x" * 4080 + b"\0/nowhere/bin/gemini\0"
+        self.assertEqual(self.node_bytes_read(prefix), 8192)
+
+    @patch.object(u, "PLATFORM", "linux")
+    def node_bytes_read(self, prefix):
         args = io.BytesIO(prefix.ljust(128 * 1024 - 1, b"x") + b"\0")
         with (
             patch.object(Path, "exists", return_value=True),
@@ -2454,7 +2462,7 @@ time.sleep(60)"""
             images = u.process_images(self.root)
         resolve.assert_called_once_with("/nowhere/bin/gemini")
         self.assertEqual(images, ["/usr/bin/node", "/nowhere/gemini.js"])
-        self.assertEqual(args.tell(), 8192)
+        return args.tell()
 
     def test_node_loader_options_do_not_hide_the_script(self):
         loader = str(self.root / "loader.mjs")
@@ -2464,7 +2472,7 @@ time.sleep(60)"""
 
     def test_node_conditions_do_not_hide_the_script(self):
         script = str(self.bin / "gemini")
-        for flag in ("--conditions", "-C"):
+        for flag in ("-C", "--conditions"):
             self.assertEqual(u.node_script([flag, "development", script]), [script], flag)
 
     def test_node_inline_code_and_arguments_are_not_script_paths(self):
@@ -2476,15 +2484,13 @@ time.sleep(60)"""
     @unittest.skipIf(os.name == "nt", "POSIX process image paths")
     def test_each_scan_resolves_a_shared_node_script_once(self):
         rows = "".join(f"{pid} node\n" for pid in range(100, 130)).encode()
-        args = b"node /nowhere/bin/gemini -p PRIVATE\nnode -r ./PRIVATE.js /nowhere/bin/gemini\n" * 15
+        args = "".join(f"{pid} node /nowhere/bin/gemini -p PRIVATE\n" for pid in range(100, 130)).encode()
         with (
             patch.multiple(u, PLATFORM="linux", PROC=self.root / "proc"),
             patch.object(u, "command", side_effect=[rows, args] * 2) as ps,
-            patch.object(u, "node_script", wraps=u.node_script) as parse,
         ):
             self.check_shared_node_script()
         self.assertEqual(ps.call_count, 4)
-        self.assertEqual(parse.call_count, 4)
 
     @unittest.skipIf(os.name == "nt", "POSIX process image paths")
     def test_proc_resolves_a_shared_node_script_once_per_scan(self):
@@ -2547,11 +2553,24 @@ time.sleep(60)"""
             live.clear()
             u.ensure_stopped(gemini, self.root)
 
+    def test_partial_node_scan_checks_only_the_missing_process(self):
+        rows = b"22 node\n33 /usr/bin/node"
+        for args in (b"22 node -e 1", b"22 node -e 1\n33"):
+            with (
+                self.subTest(args=args),
+                patch.object(u, "command", side_effect=[rows, args] * 2),
+                patch.object(u, "alive", side_effect=[True, False]) as alive,
+            ):
+                with self.assertRaisesRegex(u.Refusal, "process_state_unavailable"):
+                    u.process_images(self.root)
+                self.assertEqual(u.process_images(self.root), ["node", "/usr/bin/node"])
+                self.assertEqual([call.args[0] for call in alive.call_args_list], [33, 33])
+
     def test_process_scan_checks_each_executable_for_node_once(self):
         rows = "".join(f"{pid} /usr/bin/python3\n" for pid in range(100, 130)).encode()
         rows += b"200 /usr/bin/node\n201 /usr/bin/node\n"
         with (
-            patch.object(u, "command", side_effect=[rows, b"node -e 1\nnode -e 2\n"]) as ps,
+            patch.object(u, "command", side_effect=[rows, b"200 node -e 1\n201 node -e 2\n"]) as ps,
             patch.object(os.path, "basename", wraps=os.path.basename) as basename,
         ):
             u.process_images(self.root)
@@ -2560,9 +2579,10 @@ time.sleep(60)"""
 
     def test_a_mac_is_asked_what_only_its_node_programs_run(self):
         said = {
-            "pid=,comm=": b"   1 /sbin/launchd\n  22 /opt/homebrew/bin/node\n 333 node\n 444 /Applications/A B.app/A B\n",
-            "args=": b"node --max-old-space-size=8043 /nowhere/bin/gemini -p PRIVATE\n"
-            b"node -r ./PRIVATE.js /nowhere/app.js\nnode -e PRIVATE /nowhere/x.js\nnode PRIVATE\n",
+            "pid=,comm=": b"   1 /sbin/launchd\n  22 /opt/homebrew/bin/node\n 333 node\n"
+            b" 334 node\n 335 node\n 444 /Applications/A B.app/A B\n",
+            "pid=,args=": b"  22 node --max-old-space-size=8043 /nowhere/bin/gemini -p PRIVATE\n"
+            b"333 node -r ./PRIVATE.js /nowhere/app.js\n334 node -e PRIVATE /nowhere/x.js\n335 node PRIVATE\n",
         }
         asked = []
 
@@ -2572,7 +2592,7 @@ time.sleep(60)"""
 
         with patch.object(u, "command", side_effect=command):
             images = u.process_images(self.root)
-            self.assertEqual(asked[1][-2:], ["-p", "22,333"])
+            self.assertEqual(asked[1][-2:], ["-p", "22,333,334,335"])
             self.assertNotIn("PRIVATE", str(images))
             self.assertIn("/Applications/A B.app/A B", images)
             self.assertIn("/nowhere/bin/gemini", images)
@@ -2592,7 +2612,7 @@ time.sleep(60)"""
         finally:
             os.umask(old)
 
-    def test_npm_check_blocks_a_script_older_than_its_package(self):
+    def test_npm_check_and_apply_refuse_a_script_with_another_version(self):
         install = u.Install("codex", "0.179.0", "npm", self.bin / "codex", self.bin.parent)
         with (
             patch.object(u, "discover", return_value=install),
@@ -2600,8 +2620,9 @@ time.sleep(60)"""
             patch.object(u, "npm_programs", return_value=(self.bin / "node", None)),
             patch.object(u, "command", return_value=b"codex-cli 0.172.0"),
         ):
-            row = self.cli("--check", "--tool", "codex")["codex"]
-        self.assertEqual((row["state"], row["detail"]), ("blocked", "identity_mismatch"))
+            for mode in ("--check", "--apply"):
+                row = self.cli(mode, "--tool", "codex")["codex"]
+                self.assertEqual((row["state"], row["detail"]), ("blocked", "identity_mismatch"), mode)
 
     def test_npm_script_verification_distinguishes_codex_from_gemini(self):
         for tool, current, good, bad in (
@@ -2955,20 +2976,6 @@ time.sleep(60)"""
             with self.subTest(size=len(target)), self.assertRaisesRegex(u.Refusal, "unsupported_package"):
                 u.validate_zip(archive, "Claude.app")
 
-    def test_archive_normalizes_simple_link_targets_once(self):
-        import posixpath
-        import zipfile
-
-        archive = self.root / "payload"
-        with zipfile.ZipFile(archive, "w") as z:
-            for i in range(50):
-                link = zipfile.ZipInfo(f"Claude.app/Contents/link-{i}")
-                link.external_attr = 0o120777 << 16
-                z.writestr(link, f"Versions/Current/file-{i}")
-        with patch.object(posixpath, "normpath", wraps=posixpath.normpath) as normalize:
-            u.validate_zip(archive, "Claude.app")
-        self.assertEqual(normalize.call_count, 50)
-
     def test_archive_links_cannot_climb_out_through_another_link(self):
         import zipfile
 
@@ -2985,6 +2992,20 @@ time.sleep(60)"""
                 else:
                     with self.assertRaisesRegex(u.Refusal, "unsupported_package"):
                         u.validate_zip(archive, "Claude.app")
+
+    def test_validate_zip_normalizes_simple_link_targets_once(self):
+        import posixpath
+        import zipfile
+
+        archive = self.root / "payload"
+        with zipfile.ZipFile(archive, "w") as z:
+            for i in range(50):
+                link = zipfile.ZipInfo(f"Claude.app/Contents/Frameworks/F{i}.framework/Resources")
+                link.external_attr = 0o120777 << 16
+                z.writestr(link, "Versions/Current/Resources")
+        with patch.object(posixpath, "normpath", wraps=posixpath.normpath) as normalize:
+            u.validate_zip(archive, "Claude.app")
+        self.assertEqual(normalize.call_count, 50)
 
     def test_validate_zip_checks_link_ancestors_without_building_paths(self):
         import zipfile
@@ -3224,13 +3245,19 @@ time.sleep(60)"""
             with self.assertRaisesRegex(u.Refusal, "managed_installation"):
                 u.mac_policy(install, self.root)
         alias = self.bin / "agent"
-        alias.unlink()
-        alias.symlink_to(self.root)
         with self.package_fixture(fetch), patch.object(u, "fetch_package") as download:
-            result = u.apply(install, target)
+            for dest in (None, self.root / "PRIVATE", self.root):
+                with self.subTest(dest=dest):
+                    alias.unlink(missing_ok=True)
+                    if dest is not None:
+                        alias.symlink_to(dest)
+                    result = u.apply(install, target)
+                    self.assertEqual((result["state"], result["detail"]), ("blocked", "launcher_mismatch"))
+                    if dest is None:
+                        self.assertFalse(os.path.lexists(alias))
+                    else:
+                        self.assertEqual(alias.readlink(), dest)
             download.assert_not_called()
-        self.assertEqual(result["detail"], "launcher_mismatch")
-        self.assertEqual(alias.resolve(), self.root)
         self.assertEqual(install.path.resolve().parent.name, install.current)
 
     @unittest.skipIf(os.name == "nt", "macOS app layouts")

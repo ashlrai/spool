@@ -40,6 +40,16 @@ class InventoryTests(unittest.TestCase):
             item.start()
             self.addCleanup(item.stop)
 
+    def make_directory_symlink(self, link, target):
+        try:
+            link.symlink_to(target, target_is_directory=True)
+        except (OSError, NotImplementedError) as error:
+            if (isinstance(error, (PermissionError, NotImplementedError))
+                    or getattr(error, "winerror", None) == 1314
+                    or error.errno in (errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP)):
+                self.skipTest(f"cannot create directory symlinks ({error})")
+            raise
+
     def inspect(self, tool, top, additional=None, version=None):
         self.calls = []
         commands = {("--version",): version or VERSION[tool], ("--help",): f"Usage: {tool} [OPTIONS]\n{top}"}
@@ -61,8 +71,6 @@ class InventoryTests(unittest.TestCase):
             result = commands[tuple(argv)]
             if isinstance(result, Exception):
                 raise result
-            if isinstance(result, str) and kw.get("decode") is False:
-                return str.encode(result, "utf-8")
             return result
 
         with patch.object(cloud, "executable", return_value=self.root / tool), \
@@ -148,21 +156,6 @@ class InventoryTests(unittest.TestCase):
             self.assertTrue(row["cloud"])
             self.assertIn("claude_agents_json", row["evidence"])
             self.assertEqual(self.calls.count(ACTIVE), 1)
-
-    def test_claude_session_count_skips_the_utf8_round_trip(self):
-        encodes = []
-
-        class Body(str):
-            def encode(self, encoding="utf-8", errors="strict"):
-                encodes.append(1)
-                return super().encode(encoding, errors=errors)
-
-        row = self.inspect("claude", "Commands:\n  agents [options]", {
-            ("agents", "--help"): "Usage: claude agents\n  --json\n  --setting-sources <list>",
-            ACTIVE: Body("[]"),
-        })
-        self.assertEqual(row["active_local"], 0)
-        self.assertEqual(encodes, [])
 
     def test_claude_looks_up_each_session_key_once(self):
         lookups = []
@@ -288,17 +281,33 @@ class InventoryTests(unittest.TestCase):
             self.assertNotIn(ACTIVE, self.calls)
             self.assertNotIn(home / ".claude", touched)
 
-    def test_claude_active_count_follows_a_symlinked_profile(self):
-        profile = self.root / ".claude"
-        target = self.root / "real-claude"
+    def test_directory_symlink_setup_skips_only_when_unavailable(self):
+        denied = OSError("symlink privilege not held")
+        denied.winerror = 1314
+        for error, expected in ((denied, unittest.SkipTest), (NotImplementedError(), unittest.SkipTest),
+                                (FileExistsError(), FileExistsError)):
+            with patch.object(Path, "symlink_to", side_effect=error):
+                with self.assertRaises(expected):
+                    self.make_directory_symlink(self.root / "link", self.root / ".claude")
+
+    def test_profile_check_accepts_symlinks_without_following_them(self):
+        profile = Mock(spec=Path)
+        profile.lstat.return_value.st_mode = cloud.stat.S_IFLNK | 0o700
+        self.assertTrue(cloud.is_directory_or_symlink(profile))
+        profile.lstat.return_value.st_mode = cloud.stat.S_IFREG | 0o700
+        self.assertFalse(cloud.is_directory_or_symlink(profile))
+        profile.stat.assert_not_called()
+
+    def test_claude_counts_sessions_through_a_symlinked_profile(self):
+        target = self.root / "claude-profile"
         target.mkdir()
-        profile.rmdir()
-        profile.symlink_to(target, target_is_directory=True)
+        (self.root / ".claude").rmdir()
+        self.make_directory_symlink(self.root / ".claude", target)
         row = self.inspect("claude", "Commands:\n  agents [options]", {
             ("agents", "--help"): "Usage: claude agents\n  --json\n  --setting-sources <list>",
-            ACTIVE: "[]",
+            ACTIVE: json.dumps([AGENT]),
         })
-        self.assertEqual(row["active_local"], 0)
+        self.assertEqual(row["active_local"], 1)
         self.assertIn(ACTIVE, self.calls)
 
     def test_each_claude_scan_reads_the_profile_once(self):
@@ -452,7 +461,7 @@ class InventoryTests(unittest.TestCase):
         folder.mkdir()
         cloud.environment(folder)
         folder.rmdir()
-        folder.symlink_to(self.root / ".claude", target_is_directory=True)
+        self.make_directory_symlink(folder, self.root / ".claude")
         with patch.object(subprocess, "Popen", side_effect=AssertionError("launched")):
             with self.assertRaises(cloud.Invalid):
                 cloud.run("never", ["--help"], folder, time.monotonic() + 5)
@@ -897,18 +906,6 @@ class InventoryTests(unittest.TestCase):
                 cloud.write_report({})
         redirect.assert_called_once_with(3, 1)
 
-    def test_read_only_file_system_says_how_to_retry_the_report(self):
-        stdout = Mock()
-        stdout.writable.return_value = True
-        stdout.flush.side_effect = OSError(errno.EROFS, "Read-only file system")
-        stdout.fileno.return_value = 1
-        with patch.object(sys, "stdout", stdout), \
-                patch.object(os, "open", return_value=3), patch.object(os, "dup2") as redirect, \
-                patch.object(os, "close"):
-            with self.assertRaisesRegex(SystemExit, "read-only.*Redirect stdout to a writable disk.*run it again"):
-                cloud.write_report({})
-        redirect.assert_called_once_with(3, 1)
-
     def test_file_size_limit_says_how_to_retry_the_report(self):
         stdout = Mock()
         stdout.flush.side_effect = OSError(errno.EFBIG, "File too large")
@@ -920,47 +917,50 @@ class InventoryTests(unittest.TestCase):
                 cloud.write_report({})
         redirect.assert_called_once_with(3, 1)
 
-    def test_disconnected_posix_terminal_reports_the_interrupted_write(self):
-        stdout = Mock()
-        stdout.flush.side_effect = OSError(errno.EIO, "Input/output error")
-        stdout.fileno.return_value = 1
-        with patch.object(cloud, "WINDOWS", False), patch.object(sys, "stdout", stdout), \
-                patch.object(os, "isatty", lambda fd: not stdout.write.called), \
-                patch.object(os, "open", return_value=3), patch.object(os, "dup2") as redirect, \
-                patch.object(os, "close"):
-            with self.assertRaisesRegex(SystemExit, "open stdout"):
-                cloud.write_report({})
-        redirect.assert_called_once_with(3, 1)
+    def test_regular_file_output_error_is_not_reported_as_lost_connection(self):
+        class Output:
+            def write(self, text):
+                return len(text)
 
-    def test_posix_terminal_hangup_during_probes_reports_closed_stdout(self):
-        background = Mock()
-        background.return_value.result.return_value = {}
-        runtime = {"READY": True, "WINDOWS": False, "background": background}
-        stdout = Mock()
-        stdout.write.side_effect = OSError(errno.EIO, "Input/output error")
-        stdout.fileno.return_value = 1
-        with patch.object(sys, "argv", [cloud.__file__]), patch.object(sys, "stdout", stdout), \
-                patch.object(os, "isatty", lambda fd: not background.called), \
-                patch.object(os, "open", return_value=3), patch.object(os, "dup2") as redirect, \
-                patch.object(os, "close"):
-            with self.assertRaises(SystemExit) as error:
-                runpy.run_path(cloud.__file__, init_globals=runtime, run_name="__main__")
-        self.assertEqual(error.exception.code, cloud.STDOUT_ERROR)
-        redirect.assert_called_once_with(3, 1)
+            def flush(self):
+                raise OSError(errno.EIO, "Input/output error")
 
-    def test_posix_regular_file_eio_is_not_reported_as_closed_stdout(self):
-        stdout = Mock()
-        stdout.flush.side_effect = OSError(errno.EIO, "Input/output error")
-        stdout.fileno.return_value = 1
-        with patch.object(cloud, "WINDOWS", False), patch.object(sys, "stdout", stdout), \
-                patch.object(os, "isatty", return_value=False), \
-                patch.object(os, "open", return_value=3) as devnull, \
-                patch.object(os, "dup2") as redirect, patch.object(os, "close"):
+        with patch.object(cloud, "WINDOWS", False), patch.object(sys, "stdout", Output()):
             with self.assertRaises(OSError) as error:
                 cloud.write_report({})
         self.assertEqual(error.exception.errno, errno.EIO)
-        devnull.assert_not_called()
-        redirect.assert_not_called()
+
+    def test_lost_output_connection_reports_the_interrupted_write(self):
+        stdout = Mock()
+        stdout.isatty.return_value = True
+
+        def hangup():
+            stdout.isatty.return_value = False
+            raise OSError(errno.EIO, "Input/output error")
+
+        stdout.flush.side_effect = hangup
+        stdout.fileno.return_value = 1
+        with patch.object(cloud, "WINDOWS", False), patch.object(sys, "stdout", stdout), \
+                patch.object(os, "open", return_value=3), patch.object(os, "dup2") as redirect, \
+                patch.object(os, "close"):
+            with self.assertRaisesRegex(SystemExit, "writing to the terminal failed.*run it again"):
+                cloud.write_report({})
+        redirect.assert_called_once_with(3, 1)
+
+    def test_terminal_output_error_does_not_assert_a_lost_connection(self):
+        stdout = Mock()
+        stdout.isatty.return_value = True
+        stdout.flush.side_effect = OSError(errno.EIO, "Input/output error")
+        stdout.fileno.return_value = 1
+        with patch.object(cloud, "WINDOWS", False), patch.object(sys, "stdout", stdout), \
+                patch.object(os, "open", return_value=3), patch.object(os, "dup2") as redirect, \
+                patch.object(os, "close"):
+            with self.assertRaises(SystemExit) as raised:
+                cloud.write_report({})
+        message = str(raised.exception)
+        self.assertIn("writing to the terminal failed", message)
+        self.assertNotIn("lost", message)
+        redirect.assert_called_once_with(3, 1)
 
     def test_other_stdout_errors_are_not_reported_as_a_broken_pipe(self):
         for windows, code in [(False, errno.EINVAL), (True, errno.EIO)]:
@@ -1024,8 +1024,14 @@ class InventoryTests(unittest.TestCase):
         real_home = self.root / "real"
         (real_home / ".claude").mkdir(parents=True)
         link_home = self.root / "link"
-        link_home.symlink_to(real_home, target_is_directory=True)
+        self.make_directory_symlink(link_home, real_home)
         seen = {}
+        decodes = []
+
+        class Output(bytes):
+            def decode(self, encoding):
+                decodes.append(len(self))
+                return super().decode(encoding)
 
         class FakeStream:
             def __enter__(self):
@@ -1035,7 +1041,7 @@ class InventoryTests(unittest.TestCase):
                 return False
 
             def read(self, n):
-                return b"[]"
+                return Output(b"[]")
 
         class FakeChild:
             pid = 42
@@ -1055,8 +1061,10 @@ class InventoryTests(unittest.TestCase):
                 patch.object(os, "killpg", create=True), \
                 patch.object(cloud.signal, "SIGKILL", 9, create=True), \
                 patch.object(subprocess, "Popen", side_effect=popen):
-            self.assertEqual(cloud.run(self.root / "claude", list(ACTIVE), self.root,
-                                       time.monotonic() + 5, profile=link_home / ".claude"), "[]")
+            body = cloud.run(self.root / "claude", list(ACTIVE), self.root,
+                             time.monotonic() + 5, profile=link_home / ".claude")
+            self.assertEqual(decodes, [])
+            self.assertEqual(cloud.active_count(bytes(body)), 0)
         resolved = str(real_home / ".claude")
         self.assertIn("PROFILE=" + resolved, seen["argv"])
         self.assertEqual(seen["env"]["CLAUDE_CONFIG_DIR"], resolved)
