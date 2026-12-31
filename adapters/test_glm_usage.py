@@ -826,6 +826,17 @@ class GlmTests(unittest.TestCase):
             self.assertEqual(windows["5h"]["remaining_bps"], 9999 - used * 100)
         self.assertEqual(fraction.call_count, 0)
 
+    def test_repeated_percentage_balances_are_calculated_once(self):
+        glm_usage.remaining_bps.cache_clear()
+        first = glm_usage.number("12.345")
+        second = glm_usage.number("20.000000000000000000000000000001")
+        for _ in range(50):
+            for used, expected in ((first, 8765), (second, 7999)):
+                windows = glm_usage.readings([dict(SHORT, percentage=used)], NOW)
+                self.assertEqual(windows["5h"]["remaining_bps"], expected)
+        info = glm_usage.remaining_bps.cache_info()
+        self.assertEqual((info.misses, info.hits), (2, 98))
+
     def test_integer_percentages_do_not_build_fractions(self):
         fraction = self.mock("fractions.Fraction.__new__", wraps=Fraction.__new__)
         for used in range(101):

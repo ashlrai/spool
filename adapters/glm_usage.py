@@ -249,6 +249,12 @@ def reset_time(milliseconds, now, period):
     return None
 
 
+@lru_cache(maxsize=32)
+def remaining_bps(used):
+    numerator, denominator = used.as_integer_ratio()
+    return (100 * denominator - numerator) * 100 // denominator
+
+
 def summary_state(milliseconds, used, reset, now, period):
     if reset is not None:
         return "exhausted" if used == 100 else "reported"
@@ -302,8 +308,7 @@ def readings(rows, now, *, summary=False, mapped=False):
                 used = None
         if type(used) not in (int, Decimal) or not (0 <= used <= 100):
             raise QuotaError("A model quota percentage is missing or invalid." + CHECK_PLAN)
-        numerator, denominator = used.as_integer_ratio()
-        remaining = (100 * denominator - numerator) * 100 // denominator
+        remaining = remaining_bps(used)
         milliseconds = row.get("nextResetTime")
         reset = reset_time(milliseconds, now, period)
         if mapped and used == 0 and milliseconds is None:
