@@ -146,6 +146,10 @@ precondition(read()!.ids.count == 3)
 second.items.reverse()
 second.items[0].text = "synthetic one"
 precondition(read()!.ids.count == 2 && read()!.state == "partial")
+pin.text = "Synthetic Four · active"
+let ambiguous = read()!
+precondition(ambiguous.ids.isEmpty && ambiguous.state == "partial")
+pin.text = "Synthetic Three · active"
 second.items[0].text = "Synthetic Two"
 list.selector = "other"
 let pinnedOnly = read()!

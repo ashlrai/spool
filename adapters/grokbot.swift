@@ -63,8 +63,8 @@ struct Roster: Equatable {
 
     var ids: [String] { counts.compactMap { $0.value == 1 ? $0.key : nil }.sorted() }
     var state: String {
-        if ids.isEmpty { return "not_visible" }
-        return clipped || incomplete || counts.count != ids.count ? "partial" : "ok"
+        if clipped || incomplete || counts.count != ids.count { return "partial" }
+        return ids.isEmpty ? "not_visible" : "ok"
     }
 
     mutating func record(_ label: String?) {
