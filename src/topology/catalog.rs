@@ -22,6 +22,9 @@ pub(super) struct Capability {
     pub cloud: bool,
     pub evidence: Vec<String>,
     pub active_local: Option<u32>,
+    /// When this was read, if the last look at it failed. No computer says this itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen_at: Option<u64>,
 }
 
 impl Capability {
@@ -32,7 +35,8 @@ impl Capability {
                 && !self.local
                 && !self.cloud
                 && self.evidence.is_empty()
-                && self.active_local.is_none();
+                && self.active_local.is_none()
+                && self.seen_at.is_none();
         }
         let Some(version) = self.cli_version.as_deref() else {
             return false;
@@ -125,12 +129,33 @@ impl Snapshot for Catalog {
                 && self.providers.len() == PROVIDERS.len()
                 && PROVIDERS
                     .iter()
-                    .all(|p| self.providers.get(*p).is_some_and(|s| s.valid(p))),
+                    .all(|p| self.providers.get(*p).is_some_and(|s| s.valid(p)))
+                && self
+                    .providers
+                    .values()
+                    .all(|s| s.seen_at <= Some(self.observed_at)),
             "invalid cloud inventory"
         );
         Ok(())
     }
 }
+impl Catalog {
+    /// A tool that was too slow once keeps what was known about it, with the time of that.
+    fn keep(&mut self, old: Self) {
+        for (tool, known) in old.providers {
+            let row = self.providers.get_mut(&tool);
+            if let Some(row) = row.filter(|row| row.state == "failed" && known.state == "ok") {
+                let seen_at = known.seen_at.or(Some(old.observed_at));
+                *row = Capability {
+                    seen_at: seen_at.min(Some(self.observed_at)),
+                    active_local: None,
+                    ..known
+                };
+            }
+        }
+    }
+}
+
 pub(super) struct Scan {
     pub catalog: Option<Catalog>,
     pub failed: bool,
@@ -140,9 +165,13 @@ pub(super) fn scan(pool: &Pool, state: &Path, hosts: &[String], online: bool) ->
     fleet::parallel(hosts, |host| {
         // A reading dated ahead would count as fresh on a later day.
         if online
-            && let Ok(row) = fleet::invoke_script::<Catalog>(pool, host, SCRIPT, &[], 25_000)
+            && let Ok(mut row) = fleet::invoke_script::<Catalog>(pool, host, SCRIPT, &[], 25_000)
             && row.observed_at <= now() + 300
+            && row.providers.values().all(|s| s.seen_at.is_none())
         {
+            if let Ok(Some(old)) = Catalog::cached(state, pool, host) {
+                row.keep(old);
+            }
             return Scan {
                 cache_failed: row.store(state, pool, host).is_err(),
                 catalog: Some(row),
@@ -170,6 +199,7 @@ mod tests {
             cloud: false,
             evidence: vec!["grok_single".into()],
             active_local: None,
+            seen_at: None,
         };
         assert!(s.valid("grok"));
         s.cloud = true;

@@ -9,6 +9,7 @@ async function resources(page:Page,allIn=true,tools=['devin','grok']){
   const hash='b'.repeat(64)
   const now=Math.floor(Date.now()/1000)
   const settings={grok_build:{configured:true}}
+  const cloud:{state:'ok'|'offline'}={state:'ok'}
   const snapshot:Snapshot={
     pool_sha256:hash,as_of:now,all_in:allIn,live:false,status:'ok',message:'',next:'',pending_reservations:0,
     windows:{},collectors:{},mix:{calls:{}},
@@ -48,7 +49,7 @@ async function resources(page:Page,allIn=true,tools=['devin','grok']){
       sessions:{antigravity:'none',claude:'hosted_session',codex:'hosted_session',devin:'local',gemini:'none',grok:'local'},
       machines:{local:host(stamp),peer:host(stamp),older:host(now-900),other:{scan_failed:true}}}
     if(r.cloud)report.machines.local={...host(stamp),cloud:{version:1,observed_at:now,
-      state:'ok',models:['grok-4.6'],cloud_key:true,billing:'unknown'}}
+      state:cloud.state,models:cloud.state==='ok'?['grok-4.6']:[],cloud_key:true,billing:'unknown'}}
     return report
   })
   await page.addInitScript(()=>{
@@ -66,11 +67,11 @@ async function resources(page:Page,allIn=true,tools=['devin','grok']){
   const machine=page.getByLabel('Computer',{exact:true})
   await expect(machine).toBeVisible()
   expect(calls).toEqual([{op:'providers',refresh:false}])
-  return {calls,errors,copies,machine,button:(name:string)=>page.getByRole('button',{name,exact:true})}
+  return {calls,errors,copies,cloud,machine,button:(name:string)=>page.getByRole('button',{name,exact:true})}
 }
 
 test('provider catalogs expose only fresh, exact preview setup and keep cloud discovery explicit',async({page})=>{
-  const {calls,errors,copies,machine,button}=await resources(page)
+  const {calls,errors,copies,cloud,machine,button}=await resources(page)
   await page.getByLabel('Search Devin models').fill('glm-5.3')
   await expect(button('Copy preview command')).toHaveCount(0)
   await button('Check models').click()
@@ -95,6 +96,10 @@ test('provider catalogs expose only fresh, exact preview setup and keep cloud di
   await expect(page.getByText('The check failed')).toBeVisible()
   await machine.selectOption('local')
   expect(calls.at(-1)).toEqual({op:'providers',refresh:true,cloud:false})
+  cloud.state='offline'
+  await button('Check cloud').click()
+  await expect(page.getByText('No connection',{exact:true})).toBeVisible()
+  cloud.state='ok'
   await button('Check cloud').click()
   await expect(page.getByText('grok-4.6')).toBeVisible()
   expect(calls.at(-1)).toEqual({op:'providers',refresh:true,cloud:true})
