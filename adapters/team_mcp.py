@@ -551,23 +551,18 @@ class Server:
         worker = threading.Thread(target=self.serve_calls, daemon=True)
         worker.start()
         try:
-            while not self.disconnected:
-                raw = source.readline(FRAME_LIMIT + 1)
-                if not raw:
-                    break
+            while not self.disconnected and (raw := source.readline(FRAME_LIMIT + 1)):
+                why = None
                 oversized = len(raw) > FRAME_LIMIT
                 if oversized or not raw.endswith(b"\n"):
                     why = f"Message exceeds {FRAME_LIMIT} bytes including newline" if oversized else "Missing newline"
                     while raw and not raw.endswith(b"\n"):
                         raw = source.readline(FRAME_LIMIT + 1)
-                    with self.lock:
-                        self.write(error(None, -32700, why))
-                    continue
                 with self.lock:
                     if self.disconnected:
                         break
                     try:
-                        packet = self.handle(decode(raw))
+                        packet = error(None, -32700, why) if why else self.handle(decode(raw))
                     except (TypeError, ValueError, RecursionError, OverflowError):
                         packet = error(None, -32700, "Parse error")
                     if packet is not None:
@@ -575,6 +570,8 @@ class Server:
         finally:
             self.jobs.put(None)
             worker.join()
+        # The last flush can fail after EOF.
+        return not self.disconnected
 
 
 class Options(argparse.ArgumentParser):
@@ -596,13 +593,15 @@ def main():
         print("Invalid Spool team configuration.", file=sys.stderr)
         return 2
     try:
-        Server(native, sys.stdout.buffer, args.structured).serve(sys.stdin.buffer)
+        if Server(native, sys.stdout.buffer, args.structured).serve(sys.stdin.buffer):
+            return 0
+        message = "Cannot write MCP output."
     except (OSError, ValueError):
-        print("Cannot read MCP input.", file=sys.stderr)
-        return 1
+        message = "Cannot read MCP input."
     except KeyboardInterrupt:
         return 1
-    return 0
+    print(message, file=sys.stderr)
+    return 1
 
 
 if __name__ == "__main__":

@@ -559,6 +559,20 @@ print(json.dumps(packet))
         server.serve(io.BytesIO(frames(request(1, "ping"))))
         self.assertTrue(server.disconnected)
 
+    def test_exit_status_requires_a_flushed_reply(self):
+        argv = ["team_mcp.py", "--spool", "spool", "--pool", "pool", "--actor", "alice", "--expect-pool", SCOPE]
+        for problem in (None, BrokenPipeError("PRIVATE")):
+            source = io.BytesIO(frames(call(1, "inbox")))
+            stream, errors = Mock(), io.StringIO()
+            stream.write.side_effect = len
+            stream.flush.side_effect = problem
+            with patch.object(m, "Native", return_value=self.native), patch.multiple(
+                    sys, argv=argv, stdin=SimpleNamespace(buffer=source), stdout=SimpleNamespace(buffer=stream),
+                    stderr=errors):
+                self.assertEqual(m.main(), 1 if problem else 0)
+            stream.flush.assert_called_once_with()
+            self.assertEqual(errors.getvalue(), "Cannot write MCP output.\n" if problem else "")
+
     def test_input_failure_drains_calls_and_keeps_exception_details_private(self):
         argv = ["team_mcp.py", "--spool", "spool", "--pool", "pool", "--actor", "alice", "--expect-pool", SCOPE]
         for problem in (ConnectionResetError("PRIVATE"), ValueError("PRIVATE")):
