@@ -312,6 +312,12 @@ def setup(worker_sha256, expected, payload_hex):
                     return "busy", None, None
                 time.sleep(0.1)
 
+        def guard_file(name, verified):
+            # Any write or change of mode moves ctime, so the bytes need no second read.
+            seen, _, ctime = verified
+            current = lookup(folder, name)
+            unchanged(current is not None and stamp(current) == seen and current.st_ctime_ns == ctime)
+
         backup = None
 
         def guard():
@@ -320,10 +326,7 @@ def setup(worker_sha256, expected, payload_hex):
                 unchanged(current is not None and identity(current) == seen)
                 owned(current, at)
             if backup is not None:
-                # Any write or change of mode moves ctime, so the bytes need no second read.
-                current = lookup(folder, backup_name)
-                unchanged(current is not None and stamp(current) == backup[0]
-                          and current.st_ctime_ns == backup[2])
+                guard_file(backup_name, backup)
 
         guard()
         previous = read(folder, WORKER)
@@ -388,9 +391,7 @@ def setup(worker_sha256, expected, payload_hex):
                 guard()
                 # A fence-only upgrade has no worker swap to catch a later edit.
                 if old == worker_sha256:
-                    current = lookup(folder, WORKER)
-                    unchanged(current is not None and stamp(current) == previous[0]
-                              and current.st_ctime_ns == previous[2])
+                    guard_file(WORKER, previous)
 
             # First, so that a new worker never meets an old one.
             fence = publish(folder, BESIDE, fence_data, fence, guard_fence)
@@ -417,16 +418,12 @@ def setup(worker_sha256, expected, payload_hex):
                 finally:
                     os.close(fd)
                 os.fsync(folder)
-            kept = lookup(folder, backup_name)
-            unchanged(kept is not None and stamp(kept) == backup[0]
-                      and kept.st_ctime_ns == backup[2])
+            guard_file(backup_name, backup)
 
         def guard_worker():
             guard()
             if sha256:
-                current = lookup(folder, BESIDE)
-                unchanged(current is not None and stamp(current) == fence[0]
-                          and current.st_ctime_ns == fence[2])
+                guard_file(BESIDE, fence)
 
         publish(folder, WORKER, payload, previous, guard_worker)
         prune()
