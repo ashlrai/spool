@@ -21,7 +21,11 @@ use std::{
     collections::BTreeSet,
     fs,
     path::Path,
-    sync::atomic::Ordering,
+    sync::{
+        atomic::Ordering,
+        mpsc::{RecvTimeoutError, Sender, channel},
+    },
+    thread,
     time::{Duration, Instant},
 };
 
@@ -32,6 +36,8 @@ const NAME: &str = "contribute";
 /// After so many seconds the next round begins, with the pool as it is then.
 const ROUND: &str = "3600";
 const WEEK: u64 = 7 * DAY;
+/// After so many seconds a shift asks again about a request that waits for the person.
+const LOOK_AGAIN: u64 = 3600;
 /// So many of them are kept, the newest.
 const KEPT: usize = 500;
 pub(super) const DISCORD: &str = "https://discord.gg/rtBcPuDJxG";
@@ -88,6 +94,17 @@ pub(super) struct Done {
     /// Who waits there for whom, as GitHub said it last.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub waits: Option<Waits>,
+    /// When GitHub was asked last, whether or not it answered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub looked: Option<u64>,
+}
+
+impl Done {
+    /// What the person has to do there.
+    fn asks_person(&self) -> Option<&Waits> {
+        let open = self.state == "open";
+        self.waits.as_ref().filter(|w| open && w.on == answer::YOU)
+    }
 }
 
 /// One answer to an open request, or a try.
@@ -164,17 +181,33 @@ pub(super) fn change(state: &Path, url: &str, change: impl FnOnce(&mut Done)) ->
 pub(crate) fn waiting(state: &Path) -> Vec<Value> {
     let all: Vec<Done> = load(state, DONE).ok().flatten().unwrap_or_default();
     let row = |done: &Done| {
-        let waits = done
-            .waits
-            .as_ref()
-            .filter(|waits| waits.on == answer::YOU)?;
-        let open = done.state == "open";
-        open.then(|| {
+        let waits = done.asks_person()?;
+        Some(
             json!({"at":waits.at.unwrap_or(done.at), "repo":done.repo, "url":done.url, "title":done.title,
-                "why":waits.why, "key":waits.key})
-        })
+                "why":waits.why, "key":waits.key}),
+        )
     };
     all.iter().filter_map(row).collect()
+}
+
+/// The person answers on GitHub, or the project takes the change, and nobody tells Spool. The
+/// inbox itself asks nobody, so a shift looks again at what is in it, until the answer of this is
+/// dropped.
+pub(crate) fn follow(state: &Path) -> Sender<()> {
+    let (stop, stopped) = channel();
+    let state = state.to_owned();
+    thread::spawn(move || {
+        loop {
+            refresh(&state, |done| {
+                let before = done.looked.map_or(0, |at| at + LOOK_AGAIN);
+                done.asks_person().is_some() && before <= now()
+            });
+            if stopped.recv_timeout(Duration::from_secs(60)) != Err(RecvTimeoutError::Timeout) {
+                break;
+            }
+        }
+    });
+    stop
 }
 
 /// Whether the person still says that it may answer.
@@ -287,7 +320,7 @@ pub(super) fn pass(pool: &Pool, state: &Path, seconds: u64) -> Result<Value> {
             || transport::interrupted()
     };
     let mut last = json!({"version":1,"status":"stopped","why":"Nobody has said yes to this, or it was taken back."});
-    refresh(state);
+    refresh(state, |_| true);
     let Some(Yes { projects, .. }) = load(state, YES)? else {
         return Ok(last);
     };
@@ -398,18 +431,22 @@ fn rest(text: &str) -> (u64, Option<&str>) {
     (until.parse().unwrap_or(0), why)
 }
 
-/// Ask GitHub what became of the requests that were open. What it does not say now, it
-/// says the next time. That takes a moment, and a job can end meanwhile.
-fn refresh(state: &Path) {
+/// Ask GitHub what became of the requests that were open, or of `which` of them. What it does
+/// not say now, it says the next time. That takes a moment, and a job can end meanwhile.
+fn refresh(state: &Path, which: impl Fn(&Done) -> bool) {
     let Ok(Some(mut all)) = load::<Vec<Done>>(state, DONE) else {
         return;
     };
-    let mut news = Map::new();
+    let (mut looked, mut news) = (BTreeSet::new(), Map::new());
     for at in 0..all.len() {
-        if all[at].state != "open" {
+        if all[at].state != "open" || !which(&all[at]) {
             continue;
         }
-        let (Some(url), Some(now)) = (all[at].url.clone(), whereabouts(&all[at])) else {
+        let Some(url) = all[at].url.clone() else {
+            continue;
+        };
+        looked.insert(url.clone());
+        let Some(now) = whereabouts(&all[at]) else {
             continue;
         };
         if now == "landed" {
@@ -428,13 +465,16 @@ fn refresh(state: &Path) {
             news.insert(url, all[at].clone());
         }
     }
-    if news.is_empty() {
+    if looked.is_empty() {
         return;
     }
     let keep = || -> Result<()> {
         let _turn = turn(state)?;
         let mut all: Vec<Done> = load(state, DONE)?.unwrap_or_default();
         for done in &mut all {
+            if done.url.as_ref().is_some_and(|url| looked.contains(url)) {
+                done.looked = Some(now());
+            }
             if let Some(new) = done.url.as_ref().and_then(|url| news.get(url)) {
                 done.state = new.state.clone();
                 done.place = new.place;
@@ -551,7 +591,7 @@ pub(crate) fn told(pool: &Pool, state: &Path) -> Option<Value> {
 /// The same for a person.
 pub(super) fn results(pool: &Pool, state: &Path, ask: bool) -> Result<Value> {
     if ask {
-        refresh(state);
+        refresh(state, |_| true);
     }
     let Some(mut told) = told(pool, state) else {
         return Ok(

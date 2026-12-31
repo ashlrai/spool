@@ -2819,6 +2819,33 @@ class NpmRangeRepairTests(unittest.TestCase):
         self.assertEqual([(repair["package"], repair["status"]) for repair in repairs],
                          [("direct", "tested"), ("deep", "not_tried")])
 
+    def test_what_had_no_turn_yet_comes_before_what_was_tried(self):
+        self.project({"middle": "^1.0.0", "direct": "^1.0.0"}, direct="1.0.0", middle="1.0.0", deep="1.0.0")
+
+        def turns(tried, *late):
+            with patch.dict(news.os.environ, SPOOL_REPAIRS_TRIED=" ".join(tried)), \
+                    patch.object(news.time, "monotonic", side_effect=[0, 1, *late]):
+                repairs = self.repairs()["repairs"]
+                # The tests of the project need not see it.
+                self.assertIsNone(news.os.environ.get("SPOOL_REPAIRS_TRIED"))
+            return {repair["package"]: repair["cause"] for repair in repairs}, \
+                [(repair["package"], repair["status"]) for repair in repairs]
+
+        late = news.REPAIR_TIME + 1
+        cause, first = turns([], late)
+        self.assertEqual(first, [("direct", "tested"), ("deep", "not_tried")])
+        _, second = turns([cause["direct"]], late)
+        self.assertEqual(second, [("deep", "tested"), ("direct", "not_tried")])
+        # Of those that all had a turn, the one that waited longest is next.
+        self.assertEqual(turns([cause["deep"], cause["direct"]], late)[1][0], ("deep", "tested"))
+        self.assertEqual(turns([cause["direct"], cause["deep"]], late)[1][0], ("direct", "tested"))
+        # Another fixed version makes it a new one.
+        self.fixes["direct"] = ["1.0.1", "1.4.0"]
+        again, third = turns([cause["direct"], cause["deep"]], 2)
+        self.assertEqual([package for package, _ in third], ["direct", "deep"])
+        self.assertNotEqual(again["direct"], cause["direct"])
+        self.assertEqual(again["deep"], cause["deep"])
+
     def test_one_repair_by_name_finds_the_affected_version_in_the_lock(self):
         self.project({"middle": "^1.0.0"}, middle="1.0.0", deep="1.0.0")
         with patch.object(news, "repair_command", side_effect=self.npm), \

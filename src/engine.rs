@@ -28,7 +28,7 @@ use std::{
     collections::HashMap,
     fs,
     path::Path,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, PoisonError, Weak, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -1506,8 +1506,14 @@ impl Engine<'_> {
     }
 
     /// Keep what a worker says about its model, for its call and for the next look
-    /// at the fleet. Nothing depends on it, so a failure here is no error.
-    fn hear(&self, id: &str, said: &Arc<Mutex<Vec<name::Said>>>) -> crate::trace::Hear {
+    /// at the fleet. Nothing depends on it, so a failure here is no error. Whoever waits for the
+    /// call gets the `news` as well, but a pipe that stays open does not keep them waiting.
+    fn hear(
+        &self,
+        id: &str,
+        said: &Arc<Mutex<Vec<name::Said>>>,
+        news: Weak<mpsc::Sender<(String, Vec<name::Said>)>>,
+    ) -> crate::trace::Hear {
         let (state, id, said) = (self.state.to_owned(), id.to_owned(), said.clone());
         let r = &self.pool.resources[&id];
         let (asked, picked) = (name::asked(r), r.pick.is_some());
@@ -1515,6 +1521,9 @@ impl Engine<'_> {
             said.lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .clone_from(&all.to_vec());
+            if let Some(news) = news.upgrade() {
+                let _ = news.send((id.clone(), all.to_vec()));
+            }
             if picked {
                 return; // It says nothing about the worker's next call.
             }
@@ -1825,19 +1834,32 @@ impl Engine<'_> {
             detail["earlier_patch"] = json!(sent);
         }
         crate::models::annotate(self.pool, keys.iter(), &mut detail);
+        // The worker can get another model while this call is open.
+        let uses = |key: &str, said: &[name::Said]| {
+            let used = name::open(key, &self.pool.resources[key], said, &ledger);
+            Some(used).filter(|used| !used["model"].is_null())
+        };
+        for key in keys {
+            if let Some(used) = uses(key, &[]) {
+                detail["uses"][key] = used;
+            }
+        }
         rec.event(dir, "dispatch", detail)?;
         let event = rec.events.len() - 1;
         let sent = rec.events[event]["at"].as_u64().unwrap_or(0);
         let start = Instant::now();
-        let run = &rec.id;
+        let run = &rec.id.clone();
         let request = (input, self.most(keys));
         let wish = queue.and_then(|queue| queue.wish(run));
         let history = Ledger::load(self.state).ok();
         let results = thread::scope(|scope| {
+            let (news, heard) = mpsc::channel();
+            let (news, wish, history) = (Arc::new(news), &wish, &history);
             let jobs: Vec<_> = keys
                 .iter()
                 .map(|key| {
-                    scope.spawn(|| {
+                    let news = news.clone();
+                    scope.spawn(move || {
                         // Time each call separately, including parallel readers.
                         let started = Instant::now();
                         let said = Arc::default();
@@ -1845,7 +1867,7 @@ impl Engine<'_> {
                         let revision = hash(&self.pool.resources[key]).ok();
                         let ear = crate::trace::Ear {
                             path: crate::trace::path(dir, event, key),
-                            hear: self.hear(key, &said),
+                            hear: self.hear(key, &said, Arc::downgrade(&news)),
                             words: self.leads(),
                             wish: wish.clone(),
                             silence_ms: revision.as_deref().and_then(|revision| {
@@ -1864,6 +1886,16 @@ impl Engine<'_> {
                     })
                 })
                 .collect();
+            drop(news);
+            // Its settings can have changed since its last call. Then its first word says so, and
+            // the record too, because that is what everybody sees until the call ends.
+            for (key, said) in heard {
+                let sent = &mut rec.events[event]["detail"];
+                if let Some(used) = uses(&key, &said).filter(|used| *used != sent["uses"][&key]) {
+                    sent["uses"][key] = used;
+                    let _ = save(&dir.join("record.json"), rec);
+                }
+            }
             jobs.into_iter()
                 .map(|h| h.join().expect("worker thread"))
                 .collect::<Vec<_>>()
@@ -2171,16 +2203,18 @@ impl Engine<'_> {
         Ok(Verdict::new(false, Some(how)))
     }
 
-    /// Whether this is Spool's own command, and whether it proves a change.
+    /// Whether this is Spool's own command, and whether it runs tests for a proof. Inside a
+    /// project it runs none before there is a change.
     fn proves(&self, files: &Map<String>, command: &[String]) -> (bool, bool) {
         let own = crate::upkeep::ours(&command[0]);
-        let proof = command.get(1).is_some_and(|name| name == "prove") && *files != self.files;
-        (own, own && proof)
+        let proof = command.get(1).is_some_and(|name| name == "prove");
+        let project = command.iter().any(|arg| arg == "--project");
+        (own, own && proof && (!project || *files != self.files))
     }
 
     /// Room for a check on this computer. Those of Spool only read the answer,
-    /// except for the proof of a change, which runs tests. Without a change it
-    /// ends before that. A factory in a temp folder leaves all others alone.
+    /// except for the proof of a change, which runs tests. A factory in a temp folder leaves
+    /// all others alone.
     fn turn(&self, files: &Map<String>, command: &[String]) -> Option<cores::Turn> {
         let (own, proof) = self.proves(files, command);
         ((!own || proof) && !crate::storage::trial(self.state))
@@ -2233,11 +2267,20 @@ impl Engine<'_> {
                 });
             }
         };
+        // The folder has the files of the job and not all of the project.
+        let mut own = command.to_vec();
+        if self.proves(files, command).1
+            && !own
+                .iter()
+                .any(|arg| matches!(&**arg, "--project" | "--shorter" | "--part"))
+        {
+            own.insert(2, "--part".into());
+        }
         let once = || {
             let dir = crate::storage::Folder::new()?;
             self.mission.place(dir.path(), files)?;
             admitted()?;
-            let out = sandbox::run(self.pool, command, dir.path(), timeout_ms)?;
+            let out = sandbox::run(self.pool, &own, dir.path(), timeout_ms)?;
             Ok::<_, anyhow::Error>((dir, out))
         };
         let (mut dir, mut out) = once()?;

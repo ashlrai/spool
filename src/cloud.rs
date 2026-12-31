@@ -323,6 +323,16 @@ fn without_token(mut value: Value) -> Value {
 }
 
 pub fn run(pool: &Pool, state: &Path, options: Options) -> Result<Value> {
+    let alone = matches!(options.action, Action::Standby { off: true, .. });
+    let said = act(pool, state, options)?;
+    if alone {
+        // No job waits for the other computer any more, also after a move without a lease.
+        crate::queue::Queue::new(state).keep_all()?;
+    }
+    Ok(said)
+}
+
+fn act(pool: &Pool, state: &Path, options: Options) -> Result<Value> {
     match options.action {
         Action::Standby { off: true, .. } => off(state),
         Action::Standby { url, name, .. } => standby(state, url, name),
