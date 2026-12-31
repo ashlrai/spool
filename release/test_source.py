@@ -14,7 +14,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import source_build as source
 import spool_release as release
@@ -291,6 +291,16 @@ class SourceTests(unittest.TestCase):
                 self.assertRaisesRegex(Stop, "dependency_digest_mismatch"):
             Builder.copy_cache(cached, self.output, checksum)
         remove.assert_called_once()
+
+    def test_copy_cache_hashes_a_large_dependency_in_two_chunks(self):
+        cached = self.root / "cached.tar"
+        body = b"abc" * (1024 * 1024)
+        cached.write_bytes(body)
+        digest = Mock(wraps=hashlib.sha256())
+        with patch.object(hashlib, "new", return_value=digest):
+            Builder.copy_cache(cached, self.output, hashlib.sha256(body).hexdigest())
+        self.assertEqual(digest.update.call_count, 2)
+        self.assertEqual(self.output.read_bytes(), body)
 
     def test_copy_cache_stats_each_source_file_once(self):
         home = self.root / "operator"

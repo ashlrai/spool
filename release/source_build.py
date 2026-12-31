@@ -171,9 +171,12 @@ class SourceBuild:
             return
         if checksum:
             digest = hashlib.new(algorithm)
+            # Size the reusable buffer from the source, but hash the copy through EOF.
+            size = min(2 * 1024 * 1024, max(io.DEFAULT_BUFFER_SIZE, info.st_size))
+            chunk = memoryview(bytearray(size))
             with dest.open("rb") as stream:
-                for chunk in iter(lambda: stream.read(128 * 1024), b""):
-                    digest.update(chunk)
+                while count := stream.readinto(chunk):
+                    digest.update(chunk[:count])
             if digest.hexdigest() != checksum:
                 with suppress(OSError):
                     dest.unlink(missing_ok=True)
