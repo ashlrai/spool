@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Pool- and actor-bound stdio bridge to Spool's local team commands.
-
-No shell, client-controlled CLI options, external transport or dispatch.
-See docs/team.md before sharing project context with an agent.
-"""
+# Pool- and actor-bound stdio bridge to Spool's local team commands.
+#
+# No shell, client-controlled CLI options, external transport or dispatch.
+# See docs/team.md before sharing project context with an agent.
+# On Windows this file goes into one command line, and there only comments cost nothing.
 
 import argparse
 import hashlib
@@ -98,6 +98,14 @@ class Slow(ValueError):
 
 class Told(ValueError):
     pass
+
+
+# Why the engine refused a message, in its own words, and what to do instead. The same call
+# would be refused again.
+KNOWN = {
+    b"unknown team": "Not sent. No member has this name. See spool_team_brief.",
+    b"ID already used": "Not sent. This id has other words. Take a new one.",
+}
 
 
 def encode(value):
@@ -316,7 +324,7 @@ def proposal_view(row, actor, proposal, fields):
 
 
 def program(path):
-    """Whether this can be started; an update may replace it mid-session."""
+    # Whether this can be started; an update may replace it mid-session.
     return (stat.S_ISREG(path.lstat().st_mode) and os.access(path, os.X_OK)
             and (os.name != "nt" or path.suffix.lower() == ".exe"))
 
@@ -343,18 +351,19 @@ class Native:
                 and self.pool.is_file() and not cancelled.is_set())
         env = {"SYSTEMROOT": os.environ["SYSTEMROOT"]} if os.name == "nt" else {}
         child = subprocess.Popen(argv, cwd=self.spool.parent, env=env, shell=False, stdin=subprocess.PIPE,
-                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         # Drain with a byte cap so a stalled CLI cannot block cancellation.
-        output = []
+        output, said = [], []
 
         def exchange():
             try:
-                with child.stdout:
+                with child.stdout, child.stderr:
                     with child.stdin:
                         child.stdin.write(body)
                     raw = child.stdout.read(OUTPUT_LIMIT + 1)
                     if len(raw) <= OUTPUT_LIMIT:
                         output.append(raw if child.wait() == 0 else None)
+                        said.append(child.stderr.read(4096))
             except OSError:
                 pass
 
@@ -374,6 +383,10 @@ class Native:
                     raise Told("There is no such page. Leave out `page` to list them all.")
                 if "version" in fields:
                     raise Told("There is no such version. Leave out `version` to read the changelog.")
+                # Only these are passed on. Another reason can name a file or a key.
+                for words, answer in KNOWN.items():
+                    if command[0] == "send" and words in said[0]:
+                        raise Told(answer)
             require(output[0])
             if public:
                 return output[0].decode("utf8")
@@ -405,9 +418,8 @@ def tool_error(text):
     return dict(isError=True, content=[dict(type="text", text=text)])
 
 
+# Serialize native calls while framing and cancellation stay responsive.
 class Server:
-    """Serialize native calls while framing and cancellation stay responsive."""
-
     def __init__(self, native, stream, structured=False):
         self.native = native
         self.stream = stream
@@ -486,7 +498,8 @@ class Server:
             idx = frame.get("id") if isinstance(frame, dict) and "method" in frame else None
             return error(idx if valid_id(idx) and idx not in self.pending else None, -32600, "Invalid request")
         method = frame["method"]
-        params = frame.get("params", {})
+        # Some clients write null for what they leave out.
+        params = frame.get("params") or {}
         if "id" not in frame:
             if isinstance(params, dict):
                 self.notify(method, params)
@@ -528,11 +541,11 @@ class Server:
         if modern:
             views["server/discover"] = dict(supportedVersions=[VERSION, *LEGACY], capabilities=CAPABILITIES, **cache)
         if method in views:
-            return invalid if params else self.result(idx, views[method], modern)
+            return invalid if any(params.values()) else self.result(idx, views[method], modern)
         if method != "tools/call":
             return error(idx, -32601, "Method not found")
         name = params.get("name")
-        fields = params.get("arguments", {})
+        fields = params.get("arguments") or {}
         if (params.keys() - {"name", "arguments"} or not isinstance(fields, dict)
                 or not isinstance(name, str) or name not in self.catalog):
             return invalid

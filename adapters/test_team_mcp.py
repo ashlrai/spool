@@ -658,6 +658,19 @@ print(json.dumps(packet))
         cmd, _ = m.arguments("spool_team_brief", dict(offset=12), "alice")
         self.assertNotIn("--query", cmd)
 
+    def test_null_stands_for_what_a_client_leaves_out(self):
+        hello = dict(protocolVersion="2025-06-18", capabilities={}, clientInfo=CLIENT)
+        answers = self.exchange(
+            request(1, "initialize", False, **hello),
+            dict(jsonrpc="2.0", method="notifications/initialized", params=None),
+            request(2, "tools/list", False, cursor=None),
+            request(3, "tools/call", False, name="spool_team_brief", arguments=None),
+            request(4, "tools/list", False, cursor="2"))
+        _, listing, brief, wrong = sorted(answers, key=lambda answer: answer["id"])
+        self.assertEqual(len(listing["result"]["tools"]), 4)
+        self.assertFalse(brief["result"]["isError"])
+        self.assertEqual(wrong["error"]["code"], -32602)
+
     def test_errors_do_not_echo_exceptions_or_input(self):
         self.native.call.side_effect = RuntimeError("PRIVATE_FAILURE")
         [failure] = self.exchange(call(1, "brief", query="PRIVATE"), structured=True)
@@ -970,6 +983,19 @@ class Native(unittest.TestCase):
         by_id = {packet["id"]: packet for packet in map(json.loads, proc.stdout.splitlines())}
         self.assertEqual(len(by_id), len(commands))
         return [by_id[cmd["id"]]["result"] for cmd in commands]
+
+    def test_a_message_that_would_be_refused_again_says_why(self):
+        self.command("init", "--share-all")
+        _, other, nobody, late = self.bridge(
+            "alice", call(1, "send", to="bob", id="one", text="First."),
+            call(2, "send", to="bob", id="one", text="Second."),
+            call(3, "send", to="nobody", id="two", text="First."),
+            call(4, "send", to="bob", id="three", reply_to="gone", text="First."), contribute=True)
+        text = [answer["content"][0]["text"] for answer in (other, nobody, late)]
+        self.assertEqual(text, [
+            "Not sent. This id has other words. Take a new one.",
+            "Not sent. No member has this name. See spool_team_brief.",
+            "Team operation unconfirmed. Check access, pool revision and the local record."])
 
     def test_native_handoff_receipts_revision_and_revocation(self):
         status = self.command("init", "--share-all")
