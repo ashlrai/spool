@@ -23,6 +23,11 @@ func text(_ node: AXUIElement, _ key: String) -> String { text(attr(node, key) a
 var knownRoles = [AXUIElement: String]()
 var knownSubroles = [AXUIElement: String]()
 var knownParents = [AXUIElement: AXUIElement]()
+func clearCache(parents: Bool = true) {
+    knownRoles.removeAll()
+    knownSubroles.removeAll()
+    if parents { knownParents.removeAll() }
+}
 func role(_ node: AXUIElement) -> String {
     if let known = knownRoles[node] { return known }
     let value = text(node, "AXRole")
@@ -125,9 +130,7 @@ func descendants(_ root: AXUIElement, findDialogs: Bool = false, singleDialog: B
 }
 func usage(at url: String? = nil, replacing prior: AXUIElement? = nil) throws -> (area:AXUIElement, panel:AXUIElement, nodes:[AXUIElement]) {
     // A previous reading must not answer this one.
-    knownRoles.removeAll()
-    knownSubroles.removeAll()
-    knownParents.removeAll()
+    clearCache()
     let pages = try areas()
     if let prior, pages.count == 1, CFEqual(pages[0], prior) { throw PanelError.unavailable }
     let candidates = pages.filter { url == nil || address($0) == url }
@@ -145,8 +148,7 @@ func usage(at url: String? = nil, replacing prior: AXUIElement? = nil) throws ->
     }
     // Drop roles and subroles from the dialog search. The next walk is the snapshot
     // reused for the heading, meters and offers. Keep the parent links that reach the dialog.
-    knownRoles.removeAll()
-    knownSubroles.removeAll()
+    clearCache(parents: false)
     var matches = [(AXUIElement, AXUIElement, [AXUIElement])]()
     for (area,dialog) in dialogs {
         let nodes = try descendants(dialog)
@@ -1002,9 +1004,7 @@ func redeem(_ view: View, deadline: Int, remaining: Int) throws {
     try check(weekly[1].hasSuffix("% used"))
     guard let percent=Double(weekly[1].dropLast(6)) else {throw PanelError.unavailable}
     try check(percent.isFinite && percent>=0 && percent<=100 && abs(percent*100-Double(10000-remaining))<0.001)
-    knownRoles.removeAll()
-    knownSubroles.removeAll()
-    knownParents.removeAll()
+    clearCache()
     let dialogs=try descendants(view.area,findDialogs:true)
     try check(dialogs.count==1 && CFEqual(dialogs[0],view.panel))
     let button=try only(view.buttons)
@@ -1013,9 +1013,7 @@ func redeem(_ view: View, deadline: Int, remaining: Int) throws {
     confirming: for _ in 0..<20 {
         Thread.sleep(forTimeInterval:0.2)
         try check(permitted(view.area))
-        knownRoles.removeAll()
-        knownSubroles.removeAll()
-        knownParents.removeAll()
+        clearCache()
         let next=try descendants(view.area,findDialogs:true).filter{!CFEqual($0,view.panel)}
         if next.isEmpty {continue}
         let modal = try only(next)
