@@ -341,12 +341,14 @@ pub(super) fn sweep(state: &Path, asked: Option<&Options>) -> Result<Vec<Value>>
         }
         gh.release(&mut done);
         match &*done.state {
-            WORKING => done.state = "broke_off".into(),
+            WORKING => {
+                done.state = "broke_off".into();
+                // It ended at some point before this.
+                done.share.iter_mut().for_each(|share| share.since = now());
+            }
             SENDING => done.state = "failed".into(),
             _ => {}
         }
-        // It ended at some point before this.
-        done.share.iter_mut().for_each(|share| share.since = now());
         note(state, &done)?;
     }
     Ok(opened)
@@ -744,8 +746,8 @@ pub(super) fn refresh(state: &Path) {
             news.insert(url, all[at].clone());
         }
     }
-    _ = note_no(state, &all, said);
-    if news.is_empty() {
+    // A no that cannot be kept is read again, because its request is not over then.
+    if note_no(state, &all, said).is_err() || news.is_empty() {
         return;
     }
     let keep = || -> Result<()> {

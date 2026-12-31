@@ -2499,6 +2499,13 @@ fn a_project_that_says_no_gets_nothing_until_the_person_answers() {
         assert!(lab.inbox().is_empty(), "{became}");
         assert_eq!(lab.published().len(), 2, "{became}");
     }
+    // Somebody says it while an agent works on the next one that was allowed.
+    let lab = Lab::new();
+    let said = json!({"state":"CLOSED","comments":[{"body":words}]});
+    let scenario = json!({"became":"CLOSED","issues":[1, 2],"said":said});
+    let result = report(&lab.run(scenario, &["--yes", "--limit", "2"], ""));
+    assert_eq!(result["status"], "turned_away", "{result}");
+    assert_eq!(result["opened"].as_array().unwrap().len(), 1);
 }
 
 #[test]

@@ -1769,13 +1769,6 @@ fn visit<'a>(
         if report.attempted >= limit || mute.count() >= 3 {
             break;
         }
-        // The one before took minutes, and somebody can have said no meanwhile.
-        if report.attempted > 0 {
-            weekly::refresh(state);
-            if let Some(why) = weekly::away(state, repo) {
-                return report.end(AWAY, &why);
-            }
-        }
         let key = format!("{}#{number}", repo.to_ascii_lowercase());
         let text = issue.text()?;
         let before = tried(state)?.remove(&key);
@@ -1921,6 +1914,13 @@ fn visit<'a>(
             Err(error) => return report.end("failed", &format!("{error:#}")),
         }
         read?;
+        // That took minutes, and somebody can have said no meanwhile.
+        if report.attempted < limit {
+            weekly::refresh(state);
+            if let Some(why) = weekly::away(state, repo) {
+                return report.end(AWAY, &why);
+            }
+        }
     }
     if report.opened.is_empty() && !report.failed.is_empty() {
         report.end("failed", "Nothing was sent. `failed` says why.")
@@ -1987,8 +1987,8 @@ mod tests {
         let all = given(1 << 16)?;
         assert_eq!(all.0, ["AGENTS.md", "a.py", "b.py", "src/c.py"]);
         assert_eq!(all.1, ["src/c.py", "a.py", "b.py"]);
-        // The least room in which it fits has none for the others.
-        // Without room for that one there is nothing to do.
+        // The least room in which that one fits has none for the others, and with less there is
+        // nothing to do.
         let least = (0..1 << 13).find_map(|room| given(room).ok());
         let least = least.context("no room is enough")?;
         assert_eq!(least.0, ["AGENTS.md", "src/c.py"]);
