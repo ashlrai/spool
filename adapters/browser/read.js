@@ -284,7 +284,7 @@ function readDashboard(source, account, labels, offers) {
     });
     if (tables.length !== 1) return null;
     const table = tables[0];
-    const pageLink = el => (el.getAttribute("rel") || "").split(/\s+/).some(token => /^(?:next|prev)$/i.test(token));
+    const pageLink = el => (el.getAttribute("rel") || "").split(/\s+/).some(token => /^(?:next|prev|first|last)$/i.test(token));
     if (table.closest(anyDialog + "," + busy) ||
         table.querySelector([unsafe, busy, anyDialog, '[role="progressbar"]'].join(",")) ||
         [...document.querySelectorAll('[aria-label*="pagination" i],a[rel]')].some(el =>

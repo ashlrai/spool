@@ -691,6 +691,8 @@ test("reject grant tables paginated by a plain link", () => {
     element("a", { href: "#previous", "aria-label": "Go to previous page" }, [], ">"),
     element("a", { href: "#2", rel: "nofollow next" }, [], "2"),
     element("a", { href: "#2", rel: "NEXT" }, [], "2"),
+    element("a", { href: "#1", rel: "first" }, [], "1"),
+    element("a", { href: "#last", rel: "LAST" }, [], "»"),
   ]) {
     assert.equal(run("openai", [button(), table(), extra]), null);
   }
