@@ -202,7 +202,8 @@ def limits(raw):
         raise QuotaError("The quota response is too large.")
     require(len(raw) > 0)
     data = DECODER.decode(raw.decode("utf-8"))
-    require(isinstance(data, dict))
+    if not isinstance(data, dict):
+        raise QuotaError("The quota response must be a JSON object.")
     try:
         code = data["code"]
     except KeyError:

@@ -1137,6 +1137,13 @@ class GlmTests(unittest.TestCase):
             reason="unrecognized",
         )
 
+    def test_non_object_quota_response_says_object_is_required(self):
+        reason = "The quota response must be a JSON object."
+        for data in ([], None, True, 200, PRIVATE):
+            with self.subTest(data=data):
+                self.invoke(data, reason=reason)
+                self.invoke(data, "--fetch", *MAPS, reason=reason)
+
     def test_non_object_quota_entry_names_the_list(self):
         reason = "Each entry in data.limits must be a JSON object."
         for row in (None, PRIVATE, [], True, 1):
