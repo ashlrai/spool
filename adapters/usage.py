@@ -716,12 +716,17 @@ def fetch(provider, timeout, *, want_models=True):
 
             signal.signal(signal.SIGALRM, expire)
             signal.alarm(timeout)
+        stopped = False
         try:
             if read:
                 return read_codex(child, want_models=False) if read is read_codex and not want_models else read(child)
             result, models = decode(child.stdout.read(MAX_BYTES + 1)), {}
             groups = require_agy_success(result)
             require(child.wait() == 0)
+            # A reaped CLI frees its process group's ID. End the group's helpers
+            # now, before a model request gives that ID time to be another job's.
+            stop(child)
+            stopped = True
             if groups and want_models and os.environ.get("SPOOL_MODELS") == "1":
                 remaining = deadline - time.monotonic()
                 if remaining > 0:
@@ -743,7 +748,8 @@ def fetch(provider, timeout, *, want_models=True):
                 signal.alarm(0)
             # The timer may fire late, or a model list may swallow its error.
             late = time.monotonic() >= deadline
-            stop(child)
+            if not stopped:
+                stop(child)
             if expired or late:
                 raise TimeoutError()
 
