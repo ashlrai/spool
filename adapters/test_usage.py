@@ -35,9 +35,6 @@ NO_GROUP = ("The configured agy group is not in the usage report. List the exact
             "names with --inventory.")
 TWO_LIMITS = ("Your plan has a second limit, which this pool does not know. Start over in a new "
               "folder with spool init.")
-# usage.py prints this and exits when main() raises. Kept here so a direct call
-# still produces the same stderr the process would.
-OBSERVATION = "No observation. Check the snapshot, mappings and reset times with --help."
 ARGUMENTS = "No observation. The command line is invalid. Check it with --help."
 _DIRECT = threading.Lock()
 
@@ -73,17 +70,20 @@ class UsageTests(unittest.TestCase):
     def setUp(self):
         self.env = {}
 
+    def run_filter(self, raw, *args):
+        return subprocess.run(
+            [sys.executable, "-I", "-B", "-S", FILTER, *args],
+            input=raw,
+            env=self.env,
+            capture_output=True,
+            timeout=5,
+        )
+
     def invoke(self, data, *args):
         raw = data if isinstance(data, bytes) else json.dumps(data).encode()
         # A fetch arms a deadline and launches a CLI, so it has to be a process.
         if "--fetch" in args:
-            return subprocess.run(
-                [sys.executable, "-I", "-B", "-S", FILTER, *args],
-                input=raw,
-                env=self.env,
-                capture_output=True,
-                timeout=5,
-            )
+            return self.run_filter(raw, *args)
         out = io.BytesIO()
         err = io.StringIO()
         stdout = io.TextIOWrapper(out, encoding="utf-8", write_through=True)
@@ -96,15 +96,12 @@ class UsageTests(unittest.TestCase):
                 contextlib.redirect_stderr(err),
             ):
                 try:
-                    usage.main()
-                except usage.Reason as why:
-                    code = usage.refuse(why)
-                except usage.Arguments as why:
-                    print(str(why) or ARGUMENTS, file=sys.stderr)
-                    code = 1
-                except Exception:
-                    print(OBSERVATION, file=sys.stderr)
-                    code = 1
+                    usage.cli()
+                except SystemExit as stopped:
+                    code = stopped.code
+                    if isinstance(code, str):
+                        print(code, file=sys.stderr)
+                        code = 1
             stdout.flush()
             payload, message = out.getvalue(), err.getvalue().encode()
         stdout.detach()
@@ -1325,10 +1322,13 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
     def test_agy_map_without_a_group_says_how_to_list_exact_names(self):
         why = ("No observation. agy --map requires --group with the exact name "
                "of an enabled group. List the exact group names with --inventory.")
-        result = self.invoke(agy(), "agy", "--map", "5h=short")
-        self.assertEqual(result.returncode, 1)
-        self.assertEqual(result.stdout, b"")
-        self.assertEqual(result.stderr.strip(), why.encode())
+        raw = json.dumps(agy()).encode()
+        for run in (self.run_filter, self.invoke):
+            with self.subTest(run=run.__name__):
+                result = run(raw, "agy", "--map", "5h=short")
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, b"")
+                self.assertEqual(result.stderr, (why + "\n").encode())
 
     def test_an_absent_agy_group_says_how_to_list_exact_names(self):
         self.reject(
