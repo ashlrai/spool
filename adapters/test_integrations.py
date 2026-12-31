@@ -1768,6 +1768,19 @@ class Integrations(unittest.TestCase):
             self.assertIsNone(scan.executable("codex"))
             find.assert_called_once_with("codex.exe", path=scan.search_path())
 
+    def test_windows_executable_rejects_paths_relative_to_the_current_drive(self):
+        from pathlib import PureWindowsPath
+
+        with (
+            patch("integrations.WINDOWS", True),
+            patch("integrations.Path", PureWindowsPath),
+            patch("integrations.os.path.isabs", return_value=True),
+            patch("integrations.shutil.which", return_value=r"\tools\codex.exe"),
+            patch("integrations.os.path.realpath", return_value=r"C:\tools\codex.exe") as resolve,
+        ):
+            self.assertIsNone(scan.executable("codex", r"\tools"))
+        resolve.assert_not_called()
+
     def test_node_sdk_directory_check_rejects_windows_junctions(self):
         mount, other = 0xA0000003, 0x9000001A
         for tag in (mount, other):

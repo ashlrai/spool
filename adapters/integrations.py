@@ -366,7 +366,7 @@ def search_path():
 
 def executable(name, path=None):
     path = shutil.which(name + (".exe" if WINDOWS else ""), path=path or search_path())
-    if path and os.path.isabs(path):
+    if path and os.path.isabs(path) and (not WINDOWS or Path(path).is_absolute()):
         if WINDOWS:
             path = os.path.realpath(path)
             if not path.lower().endswith(".exe"):
