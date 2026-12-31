@@ -12,6 +12,8 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+mod support;
+
 struct Repo(tempfile::TempDir);
 
 impl Repo {
@@ -1202,7 +1204,7 @@ fn a_folder_that_a_check_shut_stops_nothing() {
     // SAFETY: it only says who runs this.
     let root = unsafe { libc::geteuid() } == 0;
     let spool = repo.0.path().join("spool");
-    fs::copy(env!("CARGO_BIN_EXE_spool"), &spool).unwrap();
+    support::install_cli(&spool);
     let check = || {
         if root {
             let own = "find \"$0\" -exec chown -h 65534 {} +";
