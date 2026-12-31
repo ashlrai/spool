@@ -1848,6 +1848,7 @@ class VisibleTests(unittest.TestCase):
     def test_dashboard_missing_or_malformed_data_is_private(self):
         for raw in (b"\n", b"[]\n", b"[[1,2,3]]\n", b'[["This week","0%"]]\n',
                     b'[["Other","0%","Resets later"]]\n', b'[["Fable","0%","?"]]\n',
+                    b'[["Fable","0%","Resets "]]\n', b'[["Fable","0%","Resets   "]]\n',
                     b'[["Fable","0%","Resets soon"]]\n\n',
                     PRIVATE.encode() * 500 + b"\n", b'[["PRIVATE_BROWSER_DATA"]]\n',
                     b'[["This week","PRIVATE_BROWSER_DATA","Resets later"]]\n',
