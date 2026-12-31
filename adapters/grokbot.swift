@@ -180,7 +180,7 @@ struct Reader {
         guard labels.count == expected else { result.incomplete = true; return }
         let first = frame(labels[0])
         guard first.height >= 10, first.width > 1 else { result.clipped = true; return }
-        guard first.minX >= box.minX, first.maxX <= box.maxX + 1 else { result.clipped = true; return }
+        guard first.minX >= box.minX, first.maxX <= box.maxX else { result.clipped = true; return }
         if pinned {
             guard first.minY >= box.midY else { result.incomplete = true; return }
             guard first.maxY <= box.maxY + 1 else { result.clipped = true; return }

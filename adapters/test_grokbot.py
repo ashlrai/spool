@@ -104,6 +104,15 @@ decoratedPin.canDescribe = true
 var decorated = Roster()
 try! walker.row(decoratedPin, pinned: true, result: &decorated)
 precondition(decorated.ids == [opaqueID("Synthetic Six")!])
+let edgeTile = Node("AXStaticText", y: 50, h: 12, text: "Edge Case")
+edgeTile.canRead = true
+edgeTile.rect.origin.x = 99
+edgeTile.rect.size.width = 2
+let edgePin = Node("AXButton", [Node("AXImage"), edgeTile], css: "sand-agent-item", h: 80)
+edgePin.rect.size.width = 100
+var edge = Roster()
+try! walker.row(edgePin, pinned: true, result: &edge)
+precondition(edge.clipped && !edge.incomplete && edge.ids.isEmpty)
 frameReads = 0
 let good = read()!
 precondition(good.state == "ok" && good.ids.count == 4 && frameReads == 9)
