@@ -1169,6 +1169,21 @@ class GlmTests(unittest.TestCase):
                 self.assertEqual(glm_usage.main([]), 1)
         self.assertEqual(out.getvalue(), b"")
 
+    def test_closed_stdout_does_not_consume_stdin_or_fetch(self):
+        raw = json.dumps(envelope(SHORT)).encode()
+        self.stdin.buffer.read.return_value = raw
+        self.response.read.return_value = raw
+        out = io.StringIO()
+        out.close()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()) as err:
+            for _ in range(10):
+                self.assertEqual(glm_usage.main([]), 1)
+                self.assertEqual(glm_usage.main(["--fetch"]), 1)
+        self.assertEqual(self.stdin.buffer.read.call_count, 0)
+        self.assertEqual(self.connection.request.call_count, 0)
+        self.https.assert_not_called()
+        self.assertEqual(err.getvalue().count("standard output"), 20)
+
     def test_closed_text_streams_do_not_raise(self):
         self.stdin.buffer.read.return_value = json.dumps(envelope(SHORT)).encode()
         out, err = io.StringIO(), io.StringIO()

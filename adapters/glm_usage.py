@@ -490,8 +490,12 @@ def show(line, out, err):
 def main(argv):
     # Another job may redirect either stream while we wait for a response.
     out, err = sys.stdout, sys.stderr
-    if out is None:  # Do not consume a fresh response we cannot return.
-        show(None, out, err)
+    try:
+        closed = getattr(out, "closed", False)
+    except (OSError, TypeError, ValueError):
+        closed = False  # Let show() try the write if the stream cannot report its state.
+    if out is None or closed is True:  # Do not consume a fresh response we cannot return.
+        show(None, None, err)
         return 1
     try:
         output = ENCODER.encode(observe(argv))
