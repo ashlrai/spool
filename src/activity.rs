@@ -151,6 +151,7 @@ fn why(kind: &str, detail: &Value) -> Option<String> {
     let words = match (detail["stage"].as_str(), kind) {
         (None, _) => detail["why"].as_str()?,
         (Some("dropped"), _) => "its job was cancelled",
+        (Some("not_started"), _) => detail["why"].as_str()?,
         // Its agent may still work.
         (Some("deadline"), "unknown") => "it did not answer in time",
         (Some("transport"), "unknown") => "the connection to it broke",
@@ -702,6 +703,7 @@ mod tests {
             ("quota_paused", json!({}), 0),
             ("dispatch_declined", json!({}), 0),
             ("worker_stopped", json!({"stage":"signed_out"}), 0),
+            ("worker_stopped", json!({"stage":"not_started"}), 0),
             ("worker_stopped", json!({"stage":"silent"}), 1),
             ("reply", json!({"tokens":7}), 1),
         ] {
@@ -981,11 +983,13 @@ mod tests {
             assert_eq!(told(&events), (Some(20), Some(words.into())));
         }
         for (stage, words) in [
+            ("not_started", "could not start command x"),
             ("signed_out", "nobody is signed in to it"),
             ("no_answer", "its model gave no answer"),
             ("silent", "it showed no step"),
         ] {
-            let detail = json!({"step":1,"worker":"a","elapsed_ms":9500,"stage":stage});
+            let detail = json!({"step":1,"worker":"a","elapsed_ms":9500,"stage":stage,
+                "why":"could not start command x"});
             events[1] = json!({"event":"worker_stopped","at":20,"detail":detail});
             assert_eq!(told(&events), (Some(20), Some(words.into())));
         }

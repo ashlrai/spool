@@ -135,7 +135,7 @@ impl Turns {
             asked: (0, Instant::now()),
             word: None,
         };
-        thread::spawn(move || side.run());
+        crate::transport::apart(move || side.run());
         turns
     }
 

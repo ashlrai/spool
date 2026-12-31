@@ -30,6 +30,28 @@ static LINGERS: AtomicUsize = AtomicUsize::new(0);
 const SIGNALS: [libc::c_int; 3] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP];
 static BEFORE: [AtomicUsize; SIGNALS.len()] = [const { AtomicUsize::new(0) }; SIGNALS.len()];
 
+/// Files that Spool may have open at a time. Each agent takes about seven, and a terminal on a
+/// Mac gives 256. macOS takes no more than 10240.
+const FILES: libc::rlim_t = 10_240;
+
+/// Put right what Spool got from whoever started it. Once, before any other thread starts.
+pub(crate) fn begin() {
+    // SAFETY: plain numbers, and one struct that lives until both calls return.
+    unsafe {
+        // A program that ignores the end of its children hands that on. Then nobody hears how a
+        // command ended.
+        libc::signal(libc::SIGCHLD, libc::SIG_DFL);
+        let mut files: libc::rlimit = std::mem::zeroed();
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut files) == 0 {
+            let most = files.rlim_max.min(FILES);
+            if files.rlim_cur < most {
+                files.rlim_cur = most;
+                libc::setrlimit(libc::RLIMIT_NOFILE, &files);
+            }
+        }
+    }
+}
+
 thread_local! {
     static CHECKS: Cell<bool> = const { Cell::new(false) };
 }
@@ -486,7 +508,7 @@ pub(super) fn run(
                 ""
             };
             let what = format!("could not start command {}{hint}", program.display());
-            anyhow::Error::new(e).context(what)
+            anyhow::Error::new(e).context(super::NotStarted(what))
         })?,
         check,
         stopped: false,

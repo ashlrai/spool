@@ -413,7 +413,8 @@ Never work the numbers out from a countdown. To take a reading back, write
 ## Your own source
 
 A program under `collectors` in `pool.json` can read any other account. It gets `PATH`, a
-temp folder and the variables in `env`, has 45 seconds and prints one object:
+temp folder, [the way to the internet](providers.md#behind-a-web-proxy) and the variables in
+`env`, has 45 seconds and prints one object:
 
 ```json
 {"version": 1, "observed_at": 1893456000, "windows": {"plan": {"remaining_bps": 6250, "reset_at": 1893474000}}}

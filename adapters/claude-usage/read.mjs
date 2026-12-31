@@ -30,6 +30,15 @@ function check(value) {
   if (!value) throw new Error("No reliable Claude usage observation");
 }
 
+// How this computer reaches the internet, where that is only through a proxy or with certificates
+// of its own. Spool passes on these, see `network` in src/transport.rs.
+const NETWORK = Object.fromEntries(
+  [
+    ...["HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "https_proxy", "all_proxy", "no_proxy"],
+    ...["SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS"],
+  ].flatMap((name) => (process.env[name] ? [[name, process.env[name]]] : [])),
+);
+
 const empty = (v) => v && typeof v === "object" && !Array.isArray(v) && !Object.keys(v).length;
 const none = (v) => Array.isArray(v) && !v.length;
 
@@ -415,7 +424,12 @@ async function main() {
         "pool.json.",
     );
   }
-  const env = { HOME, PATH: directories.join(delimiter), USER: userInfo().username };
+  const env = { HOME, PATH: directories.join(delimiter), ...NETWORK };
+  try {
+    env.USER = userInfo().username;
+  } catch {
+    // In a container the number of the user can have no name. Only a Mac needs one, and has it.
+  }
   if (windows) {
     if (!SYSTEMROOT || !isAbsolute(SYSTEMROOT)) {
       throw told(

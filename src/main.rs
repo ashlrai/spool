@@ -1296,6 +1296,8 @@ fn serve() -> std::process::ExitCode {
                 }
         )
     );
+    #[cfg(unix)]
+    transport::begin();
     cores::begin(shift, work);
     if cli.command.as_ref().is_some_and(|command| !command.inner()) {
         upkeep::begin(&cli.pool);

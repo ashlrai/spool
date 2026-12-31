@@ -269,15 +269,18 @@ fn may_be_key(name: &str, value: &str) -> bool {
 
 /// The keys that this worker was given. They must not come back in a file name or a command.
 pub(crate) fn secrets(r: &Resource) -> Vec<(String, String)> {
-    r.env
-        .iter()
+    // The address of a proxy can have a password in it.
+    let network = crate::transport::network();
+    let proxies = network.filter(|name| std::env::var(name).is_ok_and(|to| to.contains('@')));
+    let names = r.env.iter().cloned().chain(proxies);
+    names
         .filter_map(|name| {
             Some((
                 name.clone(),
-                std::env::var(name)
+                std::env::var(&name)
                     .ok()
                     .filter(|value| vault::real(value.as_ref()))
-                    .or_else(|| vault::variable(name))?,
+                    .or_else(|| vault::variable(&name))?,
             ))
         })
         .filter(|(name, value)| value.len() >= 6 && may_be_key(name, value))
@@ -302,7 +305,7 @@ pub(crate) fn record(
         first,
         silence_ms: _,
     } = ear;
-    std::thread::spawn(move || {
+    crate::transport::apart(move || {
         let _done = done;
         let mut from = BufReader::new(pipe);
         let (mut file, mut shift, mut left) = (None, None, MAX_FILE);
@@ -509,13 +512,10 @@ pub fn print(state: &Path, id: &str, hands_outcomes: bool, person: bool) -> Resu
     }
     if person {
         let text = page::page(&record, alive, &record.events, &told);
-        print!("{}", crate::show::plain(&text));
-        return Ok(());
+        return crate::show::print(&crate::show::plain(&text));
     }
-    for event in record.events {
-        println!("{event}");
-    }
-    Ok(())
+    let lines = record.events.iter().map(|event| format!("{event}\n"));
+    crate::show::print(&lines.collect::<String>())
 }
 
 /// Work done more than once, or for nothing.

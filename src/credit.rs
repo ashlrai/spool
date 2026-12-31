@@ -246,7 +246,8 @@ impl Credit {
 
 /// Whether nobody took a call, by the event that says how it ended. Then it cost nothing.
 pub(crate) fn refused(event: &str, stage: Option<&str>) -> bool {
-    matches!(event, "quota_paused" | "dispatch_declined") || stage == Some("signed_out")
+    matches!(event, "quota_paused" | "dispatch_declined")
+        || matches!(stage, Some("signed_out" | "not_started"))
 }
 
 /// What a call cost, from the event that says how it ended.

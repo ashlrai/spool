@@ -235,6 +235,10 @@ impl Observation {
         let step = match self.evidence.as_str() {
             "server_unreachable" => ". Start its server.",
             "model_missing" => ". Load its model, for Ollama with ollama pull.",
+            "cli_missing" if crate::service::kept() => {
+                ". Install its program. If your terminal finds it, `spool service status` there \
+                 says how this kept command does too."
+            }
             "cli_missing" => ". Install its program, or put it on PATH.",
             "signed_out" => ". Sign in to its program.",
             "sandbox_missing" => {
@@ -409,7 +413,7 @@ fn inspect_with<'a>(
             let observe = &observe;
             let jobs: Vec<_> = batch
                 .iter()
-                .map(|&id| (id, scope.spawn(move || observe(id))))
+                .map(|&id| (id, crate::transport::beside(scope, move || observe(id))))
                 .collect();
             for (id, job) in jobs {
                 reports.insert(

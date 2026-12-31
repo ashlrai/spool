@@ -482,7 +482,8 @@ impl Delivery {
         };
         let (waits, sent) = std::thread::scope(|scope| {
             let sent = self.last.as_ref();
-            let sent = sent.map(|(last, _)| scope.spawn(|| titles(&before(last), last)));
+            let sent = sent
+                .map(|(last, _)| crate::transport::beside(scope, || titles(&before(last), last)));
             let waits = titles(&from, "HEAD");
             (waits, sent.map(|sent| sent.join().expect("titles")))
         });
@@ -1031,7 +1032,13 @@ impl<'a> Hub<'a> {
             guarded.extend(full[at + 1..].iter().cloned());
             full = guarded;
         }
-        let mut command = transport::command(&full, dir, &keep.map(str::to_owned))?;
+        // GitHub too can be reached through a proxy alone.
+        let keep: Vec<_> = keep
+            .map(str::to_owned)
+            .into_iter()
+            .chain(transport::network())
+            .collect();
+        let mut command = transport::command(&full, dir, &keep)?;
         command
             .envs(transport::GUARD_ENV)
             .env("GIT_TERMINAL_PROMPT", "0")
@@ -1910,7 +1917,7 @@ impl<'a> Hub<'a> {
             ..self.tree.clone()
         };
         let head = d.commit.clone();
-        Ok(Some(std::thread::spawn(move || {
+        Ok(Some(crate::transport::apart(move || {
             let mut line = search.line(&tree, &head)?;
             let mut fails = |search: &mut Search, n: usize| {
                 let state = search.state(&tree, &mut line, n)?;
@@ -2012,8 +2019,8 @@ impl<'a> Hub<'a> {
             let ids = d.red.as_ref().map(|r| r.ids.as_slice()).unwrap_or_default();
             let ids = checks::mends(&self.tree.dir, ids)?;
             let (tree, commit) = (self.tree.clone(), d.commit.clone());
-            let run =
-                (!ids.is_empty()).then(|| std::thread::spawn(move || tree.mended(&commit, &ids)));
+            let run = (!ids.is_empty())
+                .then(|| crate::transport::apart(move || tree.mended(&commit, &ids)));
             watch.mend = Some((d.commit.clone(), run));
         }
         let run = watch.mend.as_mut().and_then(|(_, run)| run.take());
@@ -2660,7 +2667,7 @@ impl<'a> Hub<'a> {
                 watch.all.get_or_insert_with(|| {
                     let sent = d.commit.clone();
                     let run = move || Ok(tree.failing(&sent, &[])?.is_empty());
-                    (d.commit.clone(), std::thread::spawn(run))
+                    (d.commit.clone(), crate::transport::apart(run))
                 });
             }
             return Ok(None);
@@ -2809,7 +2816,7 @@ impl<'a> Hub<'a> {
         // It can hand a job to this factory, whatever `spool` its path has.
         command.env("SPOOL_BIN", crate::upkeep::spool()?);
         let log = fs::File::create(dir.join("shipped.log"))?;
-        Ok(std::thread::spawn(move || {
+        Ok(crate::transport::apart(move || {
             transport::run_logged(command, THEN_MS, log)
         }))
     }

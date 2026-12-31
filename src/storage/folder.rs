@@ -28,9 +28,21 @@ done
 exec /usr/bin/mktemp $flags "$TMPDIR/$prefix.XXXXXXXXXX"
 "#;
 
+/// Where temporary files go. The folder that Spool got from whoever started it can go away with
+/// them, as in a nix-shell or a job on a cluster. From then on it is the usual one, for everything
+/// here that asks `tempfile` too.
+pub(crate) fn temp() -> PathBuf {
+    let named = tempfile::env::temp_dir();
+    if cfg!(windows) || named.is_dir() {
+        return named;
+    }
+    let _ = tempfile::env::override_temp_dir(Path::new("/tmp"));
+    tempfile::env::temp_dir()
+}
+
 /// Where these folders are.
 pub(super) fn base() -> PathBuf {
-    short(std::env::temp_dir())
+    short(temp())
 }
 
 /// The user's own temp folder on a Mac has a long path, and the path of a

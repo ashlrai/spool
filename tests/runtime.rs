@@ -1316,6 +1316,7 @@ fn a_program_that_is_there_but_cannot_start_is_not_called_missing() {
     let trace = String::from_utf8(p.out(&["trace", "test"], 0).stdout).unwrap();
     let why = r#""why":"could not start command /dev/null"#;
     assert!(trace.contains(why), "{trace}");
+    assert!(trace.contains(r#""stage":"not_started""#), "{trace}");
     assert!(!trace.contains("Check that it is installed"), "{trace}");
 }
 

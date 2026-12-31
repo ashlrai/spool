@@ -534,7 +534,7 @@ fn own_checks(
         let fails = std::sync::Mutex::new(BTreeSet::new());
         std::thread::scope(|scope| {
             for _ in 0..crate::cores::jobs().min(asked.len()) {
-                scope.spawn(|| {
+                crate::transport::beside(scope, || {
                     let turn = || next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     while let Some(&n) = asked.get(turn()) {
                         // One that cannot run here says nothing.

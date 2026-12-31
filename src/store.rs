@@ -74,13 +74,18 @@ pub(crate) fn spread<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Syn
 }
 
 fn user_dir(xdg: &str, win: &str, fallback: &str) -> Result<PathBuf> {
-    use std::env::var_os;
-    let base = if let Some(dir) = var_os(xdg) {
-        PathBuf::from(dir)
+    // What is empty or begins nowhere would mean the folder that somebody is in, such as a
+    // project. The rules for these names say that it counts as not set.
+    let set = |name: &str| {
+        let dir = std::env::var_os(name).map(PathBuf::from);
+        dir.filter(|dir| dir.is_absolute())
+    };
+    let base = if let Some(dir) = set(xdg) {
+        dir
     } else if cfg!(windows) {
-        PathBuf::from(var_os(win).with_context(|| format!("{win} is not set"))?)
+        set(win).with_context(|| format!("{win} is not set"))?
     } else {
-        PathBuf::from(var_os("HOME").context("HOME is not set")?).join(fallback)
+        set("HOME").context("HOME is not set")?.join(fallback)
     };
     Ok(base.join("spool"))
 }
@@ -1384,7 +1389,8 @@ impl Record {
         open.then_some(last)
     }
 
-    /// The units of the calls that a provider refused at once because a limit was used up.
+    /// The units of the calls that a provider refused at once because a limit was used up, and of
+    /// those whose program did not start.
     /// Nobody worked on them. An agent that came to the limit in the middle of its work used
     /// that much of the plan, and each further try from the start would do so again.
     pub(crate) fn refused(&self) -> u64 {
@@ -1396,7 +1402,10 @@ impl Record {
                 Some(event)
                     if detail["used"].is_null()
                         && (event == "quota_paused"
-                            || event == "worker_stopped" && detail["stage"] == "signed_out") =>
+                            || event == "worker_stopped"
+                                && ["signed_out", "not_started"]
+                                    .iter()
+                                    .any(|s| detail["stage"] == *s)) =>
                 {
                     let each = call.zip(detail["worker"].as_str());
                     units += each.and_then(|(each, id)| each[id].as_u64()).unwrap_or(0);

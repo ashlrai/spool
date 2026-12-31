@@ -485,7 +485,7 @@ fn show_code(
         let _turn = transport::turn();
         std::io::pipe()?
     };
-    thread::spawn(move || {
+    crate::transport::apart(move || {
         // Kept here only. What it says is for the person and for no file.
         let (mut said, mut part, mut told) = (vec![], [0; 1024], false);
         while let Ok(some @ 1..) = out.read(&mut part) {
@@ -673,7 +673,7 @@ pub(crate) fn follow(pool: &Pool, permissions: &Permissions, state: &Path) -> Se
     }
     let (pool, state) = (pool.clone(), state.to_owned());
     let hosts: Vec<_> = hosts.into_iter().collect();
-    thread::spawn(move || {
+    crate::transport::apart(move || {
         while stopped.recv_timeout(Duration::from_secs(MINUTE)) == Err(RecvTimeoutError::Timeout) {
             let _ = poll(&pool, &state, &hosts, false);
         }

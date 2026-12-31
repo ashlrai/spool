@@ -147,7 +147,8 @@ impl Awake {
         let slot = Slot::default();
         let (wake, asleep) = mpsc::channel();
         let (stop, report, held) = (self.stop.clone(), report.clone(), slot.clone());
-        let thread = thread::spawn(move || watch(host.as_deref(), &stop, &held, &report, &asleep));
+        let thread =
+            crate::transport::apart(move || watch(host.as_deref(), &stop, &held, &report, &asleep));
         self.keepers.push(Keeper { slot, wake, thread });
     }
 }
@@ -337,7 +338,7 @@ fn start(
     let (send, lines) = mpsc::channel();
     // Dropping `open` lets the reader close the pipe.
     let (open, shut) = mpsc::channel();
-    thread::spawn(move || {
+    crate::transport::apart(move || {
         // A login banner can come first. Read a bounded amount of it, and never
         // take a line without this holder's tag for the answer.
         let own = format!("spool{tag} ");

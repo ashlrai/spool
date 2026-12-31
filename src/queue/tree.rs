@@ -73,8 +73,15 @@ fn in_the_way(repo: &Path, full: &str) -> Option<String> {
     Some(found.next()?.strip_prefix("refs/heads/")?.into())
 }
 
-/// Why Git did not make this branch or a worktree for it.
-fn refused(repo: &Path, branch: &str) -> String {
+/// Let Git make this branch or a worktree for it from `base`, or say why there is none.
+fn make(repo: &Path, branch: &str, base: &str, args: &[&str]) -> Result<()> {
+    let git = transport::project_command(repo, args)?;
+    let (made, said) = transport::heard(git, &[], 120_000, 1 << 16)?;
+    ensure!(made.success, refused(repo, branch, base, &said));
+    Ok(())
+}
+
+fn refused(repo: &Path, branch: &str, base: &str, said: &str) -> String {
     let full = format!("refs/heads/{branch}");
     if let Some(other) = elsewhere(repo, &full) {
         return format!(
@@ -85,7 +92,17 @@ fn refused(repo: &Path, branch: &str) -> String {
         Some(other) => format!(
             "Git cannot have `{branch}` beside your branch `{other}`. Rename yours, or name another branch for Spool"
         ),
-        None => format!("cannot create `{branch}`. Commit your project first"),
+        None => {
+            let commit = format!("{base}^{{commit}}");
+            let there = ["rev-parse", "--verify", "--quiet", &commit];
+            let there = transport::project_git(repo, &there, &[], None);
+            // Without a commit Git calls `HEAD` a wrong name.
+            let why = match there.is_ok_and(|there| there.success) {
+                true => crate::checks::gist(said).unwrap_or_default(),
+                false => ". Commit your project first".into(),
+            };
+            format!("cannot create `{branch}`{why}")
+        }
     }
 }
 
@@ -199,8 +216,7 @@ impl Tree {
             tree.alone(repo)?;
             let has = ["rev-parse", "--verify", "--quiet", &tree.own()];
             if !transport::project_git(repo, &has, &[], None)?.success {
-                let made = transport::project_git(repo, &["branch", branch, base], &[], None)?;
-                ensure!(made.success, refused(repo, branch));
+                make(repo, branch, base, &["branch", branch, base])?;
             }
         }
         if !tree.dir.join(".git").exists() {
@@ -217,8 +233,7 @@ impl Tree {
             } else {
                 vec!["worktree", "add", "-b", branch, dir, base]
             };
-            let made = transport::project_git(repo, &args, &[], None)?;
-            ensure!(made.success, refused(repo, branch));
+            make(repo, branch, base, &args)?;
         }
         tree.belongs(repo)?;
         let on = tree.git(&["symbolic-ref", "-q", "--short", "HEAD"], &[])?;
@@ -1567,6 +1582,34 @@ pub(super) enum Landing {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+
+    #[test]
+    fn a_branch_that_git_does_not_make_says_why() -> Result<()> {
+        let room = tempfile::tempdir()?;
+        let repo = room.path().join("app");
+        fs::create_dir(&repo)?;
+        let git = |args: &[&str]| transport::project_git(&repo, args, &[], None);
+        let open = |strict| {
+            let made = Tree::open(room.path().join("tree"), &repo, "spool/work", "HEAD", strict);
+            made.err().map(|error| error.to_string())
+        };
+        git(&["init", "-q"])?;
+        let first = Some("cannot create `spool/work`. Commit your project first".to_owned());
+        assert_eq!((open(true), open(false)), (first.clone(), first));
+
+        git(&["commit", "--allow-empty", "-qm", "Start"])?;
+        // What Git cannot write to because it belongs to somebody else, for everyone.
+        let heads = repo.join(".git/refs/heads/spool");
+        fs::write(&heads, "")?;
+        for strict in [true, false] {
+            let why = open(strict).unwrap_or_default();
+            assert!(why.starts_with("cannot create `spool/work`: "), "{why}");
+            assert!(why.contains("refs/heads/spool"), "{why}");
+        }
+        fs::remove_file(heads)?;
+        assert_eq!(open(true), None);
+        Ok(())
+    }
 
     #[test]
     fn oversized_history_keeps_the_order_and_complete_messages() -> Result<()> {

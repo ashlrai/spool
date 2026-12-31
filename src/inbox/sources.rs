@@ -700,6 +700,25 @@ impl<'a> See<'a> {
                 )
             });
         }
+        for (name, lost, again) in service::blind(self.state, self.pool) {
+            let what = if name == "queue" { "the queue" } else { &name };
+            out.push(Entry {
+                waiting,
+                answers: vec![
+                    Answer::open("See what runs", "queue", &["service", "status"]),
+                    Answer::go("Not now"),
+                ],
+                ..Entry::new(
+                    "blind",
+                    &format!("{name}-{}", lost.join("-")),
+                    format!("Tell {what} where {} is now.", lost.join(" and ")),
+                    format!(
+                        "It looks where your terminal looked when you began it. This terminal \
+                         finds that in another folder. To let it look there too, type: {again}"
+                    ),
+                )
+            });
+        }
         let damaged = q["unreadable"].as_u64().unwrap_or(0);
         if damaged > 0 {
             out.push(Entry {

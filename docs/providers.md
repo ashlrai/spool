@@ -118,6 +118,16 @@ then while `queue work` runs. Where nobody is signed in, no more calls go until 
 has signed in, and the jobs that wait for it say so. A key that its provider refuses
 gets one more call after a minute, and then one each hour.
 
+## Behind a web proxy
+
+Where a computer reaches the internet only through a proxy, or with certificates of a
+company, your terminal says so in variables. Spool passes these on to the agents on this
+computer, to what reads their usage, and to `git` and `gh`: `HTTPS_PROXY`, `ALL_PROXY`,
+`NO_PROXY`, `SSL_CERT_FILE`, `SSL_CERT_DIR` and `NODE_EXTRA_CA_CERTS`. `HTTP_PROXY` is not
+among them, because a model on this computer would be asked through it too. An agent that
+needs it gets it when `env` of its worker in `pool.json` names it. What Spool asks by itself,
+such as OpenAI's and Anthropic's APIs or a page of news, does not go through a proxy.
+
 ## When a tool updates itself
 
 Agents update themselves, and a new version may write its answers in another way. So

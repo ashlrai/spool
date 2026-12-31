@@ -448,7 +448,9 @@ class Storage:
                 "did not tell what programs have open, so nothing can be removed, "
                 "check that this user can read it or run it and clean again")
         self.home = os.path.realpath(os.environ.get("HOME") or os.environ.get("USERPROFILE") or os.sep)
-        base = os.environ.get("XDG_CACHE_HOME") or WINDOWS and os.environ.get("LOCALAPPDATA")
+        base = os.environ.get("XDG_CACHE_HOME", "")
+        if not os.path.isabs(base):  # As Spool itself sees it in src/store.rs.
+            base = WINDOWS and os.environ.get("LOCALAPPDATA")
         if not base and os.environ.get("HOME"):
             base = os.path.join(self.home, "Library/Caches" if MAC else ".cache")
         self.base = base and os.path.join(os.path.realpath(base), "spool", "checks")

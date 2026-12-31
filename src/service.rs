@@ -13,11 +13,13 @@ mod turns;
 use crate::{
     Cli, Command as Typed,
     cloud::Lease,
+    models::name,
     queue::{self, Queue},
     remote,
     report::countdown,
-    spec::{Map, identifier, read},
+    spec::{Map, Pool, identifier, read},
     store::{BUSY, held, now, replace, save, wait},
+    transport,
 };
 use anyhow::{Context, Result, bail, ensure};
 use clap::{CommandFactory, parser::ValueSource};
@@ -25,6 +27,7 @@ use entry::Entry;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeSet,
     env,
     ffi::OsString,
     fs::{self, File},
@@ -92,6 +95,9 @@ struct Order {
     /// Agents are often found only through this. It is here and not in what
     /// the system knows, because Windows has no place for it there.
     path: Option<String>,
+    /// The other variables of the terminal that Spool or its agents cannot do without: where
+    /// settings are, and how this computer reaches the internet.
+    settings: Map<String>,
     /// How often the queue had been stopped. One more stop is for good.
     stops: Option<u64>,
     /// Tells it from the one before, which can have been the same.
@@ -140,6 +146,17 @@ fn with_time(command: &[String], seconds: u64) -> Vec<String> {
     args
 }
 
+fn settings() -> Map<String> {
+    let folders = ["XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"].map(String::from);
+    let names = folders.into_iter().chain(transport::network());
+    names
+        .filter_map(|name| {
+            let value = env::var(&name).ok().filter(|value| !value.is_empty())?;
+            Some((name, value))
+        })
+        .collect()
+}
+
 impl Order {
     /// What to keep going, and what it is called if nobody says.
     fn new(command: Vec<String>, state: &Path, pool: &Path) -> Result<(String, Self)> {
@@ -181,6 +198,7 @@ impl Order {
             folder: env::current_dir()?,
             pool: pool.to_owned(),
             path: env::var_os("PATH").map(|path| path.to_string_lossy().into()),
+            settings: settings(),
             stops: stops.transpose()?,
             turn: 0,
         };
@@ -310,35 +328,7 @@ impl Kept {
         }
         lines.push(self.command());
         if self.status(alive) == "failed" {
-            let quote = |text: &str| {
-                if !text.is_empty()
-                    && text
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || "_./-".contains(c))
-                {
-                    text.to_owned()
-                } else {
-                    format!("'{}'", text.replace('\'', "'\\''"))
-                }
-            };
-            let pool = match self.order.pool.strip_prefix(&self.order.folder) {
-                Ok(rel) if rel == Path::new("pool.json") => None,
-                Ok(rel) => Some(rel),
-                Err(_) if self.order.pool.as_os_str().is_empty() => None,
-                Err(_) => Some(self.order.pool.as_path()),
-            };
-            let pool = pool.map_or_else(String::new, |path| {
-                format!("--pool {} ", quote(&path.to_string_lossy()))
-            });
-            let args: Vec<_> = with_time(&self.order.args, self.order.seconds)
-                .iter()
-                .map(|arg| quote(arg))
-                .collect();
-            lines.push(format!(
-                "To try now: spool {pool}service start --name {} {}",
-                quote(name),
-                args.join(" ")
-            ));
+            lines.push(format!("To try now: {}", self.again(name)));
         }
         if let Some(error) = self.failure() {
             let before = self
@@ -349,6 +339,43 @@ impl Kept {
         }
         let gap = format!("\n{:wide$}  ", "");
         format!("{name:wide$}  {}\n", lines.join(&gap))
+    }
+
+    /// What gives this command anew, from the folder it belongs to.
+    fn again(&self, name: &str) -> String {
+        let quote = |text: &str| {
+            let safe = |c: char| c.is_ascii_alphanumeric() || "_./-".contains(c);
+            match !text.is_empty() && text.chars().all(safe) {
+                true => text.to_owned(),
+                false => format!("'{}'", text.replace('\'', "'\\''")),
+            }
+        };
+        let pool = match self.order.pool.strip_prefix(&self.order.folder) {
+            Ok(rel) if rel == Path::new("pool.json") => None,
+            Ok(rel) => Some(rel),
+            Err(_) if self.order.pool.as_os_str().is_empty() => None,
+            Err(_) => Some(self.order.pool.as_path()),
+        };
+        let pool = pool.map(|path| format!("--pool {} ", quote(&path.to_string_lossy())));
+        let args = with_time(&self.order.args, self.order.seconds);
+        let args: Vec<_> = args.iter().map(|arg| quote(arg)).collect();
+        format!(
+            "spool {}service start --name {} {}",
+            pool.unwrap_or_default(),
+            quote(name),
+            args.join(" ")
+        )
+    }
+
+    /// Which of these programs whoever asks finds, and this command would not.
+    fn blind(&self, programs: &BTreeSet<String>) -> Vec<String> {
+        let Some(path) = &self.order.path else {
+            return vec![];
+        };
+        let there = |name: &String| transport::program_in(path.as_ref(), name).is_some();
+        let here = |name: &&String| transport::program(name).is_some();
+        let lost = programs.iter().filter(|name| !there(name)).filter(here);
+        lost.cloned().collect()
     }
 
     fn older(&self, alive: bool) -> Option<handover::Older> {
@@ -487,6 +514,31 @@ pub(crate) fn failing(state: &Path) -> Vec<(String, String, bool)> {
     live(state).wanted().filter_map(bad).collect()
 }
 
+/// What a kept command does not find any more, although whoever asks does: its name, these
+/// programs, and what gives it the `PATH` from here. A version manager puts an agent into another
+/// folder with every version.
+pub(crate) fn blind(state: &Path, pool: &Pool) -> Vec<(String, Vec<String>, String)> {
+    let book = live(state);
+    if book.wanted().next().is_none() {
+        return vec![];
+    }
+    let here = |r: &&crate::spec::Resource| !r.disabled && r.host.is_none();
+    let agents = pool.resources.values().filter(here);
+    let agents = agents.flat_map(|r| [name::tool(r), r.command.first().map(String::as_str)]);
+    let readers = pool.collectors.values().map(|c| c.program());
+    let programs: BTreeSet<_> = agents
+        .chain(readers)
+        .flatten()
+        .filter(|name| !name.contains(['/', '\\']))
+        .map(String::from)
+        .collect();
+    let lost = |(name, kept): (&String, &Kept)| {
+        let lost = kept.blind(&programs);
+        (!lost.is_empty()).then(|| (name.clone(), lost, kept.again(name)))
+    };
+    book.wanted().filter_map(lost).collect()
+}
+
 /// One line for everything that happens.
 fn log(state: &Path, mut row: Value) {
     row["at"] = json!(now());
@@ -546,7 +598,7 @@ pub fn run(action: Action, state: &Path, pool: &Path, allow_sleep: bool) -> Resu
         Action::Start { name, mut command } => {
             // Tests work among these too. So no mistake in one of them can add
             // something to the sign-in of this computer.
-            let passing = env::temp_dir().canonicalize();
+            let passing = crate::storage::temp().canonicalize();
             ensure!(
                 !passing.is_ok_and(|dir| pool.starts_with(dir)),
                 "temporary files do not last, so nothing is kept going for {}. Move its folder first",
@@ -561,7 +613,7 @@ pub fn run(action: Action, state: &Path, pool: &Path, allow_sleep: bool) -> Resu
             let (first, order) = Order::new(command, state, pool)?;
             start(&name.unwrap_or(first), order, &entry, state, pool)
         }
-        Action::Status => Ok(status(&entry, state)),
+        Action::Status => Ok(status(&entry, state, pool)),
         Action::Stop { name } => stop(name.as_deref(), &entry, state),
         Action::Run { copied } => Keeper::new(state, pool).run(&entry, copied),
     }
@@ -642,7 +694,7 @@ fn start(name: &str, mut order: Order, entry: &Entry, state: &Path, pool: &Path)
     Ok(row)
 }
 
-fn status(entry: &Entry, state: &Path) -> Value {
+fn status(entry: &Entry, state: &Path, pool: &Path) -> Value {
     let (alive, known) = (alive(state), entry.known());
     let (mut book, error) = match load(state) {
         Ok(book) => (book, None),
@@ -687,6 +739,16 @@ fn status(entry: &Entry, state: &Path) -> Value {
         }
         .into()
     };
+    let pool = read::<Pool>(pool).ok();
+    for (name, lost, again) in pool.iter().flat_map(|pool| blind(state, pool)) {
+        if let Some(row) = commands.get_mut(&name) {
+            row["finds_no"] = json!(lost);
+        }
+        lines += &format!(
+            "\n{name} does not find {}, and this terminal does. To let it look where this one looks:\n{again}\n",
+            lost.join(" and ")
+        );
+    }
     let gap = if lines.is_empty() { "" } else { "\n" };
     let mut row = json!({
         "version":1, "running":alive, "starts_at_sign_in":known, "commands":commands, "error":error,
@@ -1408,12 +1470,13 @@ impl<'a> Keeper<'a> {
         } else {
             command.args(&order.args);
         }
-        let said = tempfile::tempfile()?;
+        let said = tempfile::tempfile_in(crate::storage::temp())?;
         // To write down that it runs can take longer than a short run.
         let began = Instant::now();
         let child = command
             .current_dir(&order.folder)
             .envs(order.path.as_ref().map(|path| ("PATH", path)))
+            .envs(&order.settings)
             .stdin(Stdio::piped())
             .stdout(said.try_clone()?)
             .stderr(said.try_clone()?)
@@ -1508,6 +1571,7 @@ impl<'a> Keeper<'a> {
         }
         let path = orders().find_map(|order| order.path.as_ref());
         command.envs(path.map(|path| ("PATH", path)));
+        command.envs(orders().flat_map(|order| &order.settings));
         let (done, error) = match command.stdin(Stdio::null()).output() {
             Ok(out) => {
                 let done = told(&out.status, &out.stdout);

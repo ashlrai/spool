@@ -212,8 +212,11 @@ The first line ends one command, the second all of them. What runs is finished f
 Nothing starts again after that, also not after a restart. `spool queue stop`, your phone
 and the app stop for good too. They end every kept `queue` and `improve`.
 
-- **Keys.** What the system starts does not know what you set in your terminal. Of all that,
-  Spool keeps only `PATH`. Put keys for workers in [the vault](vault.md#one-vault-for-everything).
+- **Your terminal.** What the system starts does not know what you set there. Of all that,
+  Spool keeps `PATH`, where your settings are, as in `XDG_CONFIG_HOME`, and [how this computer
+  reaches the internet](providers.md#behind-a-web-proxy). If a version manager puts your agents
+  into another folder later, `spool service status` in a terminal that finds them names the
+  command that tells it. Put keys for workers in [the vault](vault.md#one-vault-for-everything).
 - **Sleep.** A queue that never ends [keeps computers awake](#keep-computers-awake) day and
   night. If they may sleep, begin with `spool service start --allow-sleep queue work`.
 - **Mac.** If your files are on the Desktop, in Documents or in Downloads, macOS asks whether

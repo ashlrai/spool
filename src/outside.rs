@@ -877,7 +877,7 @@ fn made_by_spool(cwd: &str) -> bool {
         "/private/var/folders/",
     ];
     let path = Path::new(cwd);
-    (temp.iter().any(|dir| cwd.starts_with(dir)) || path.starts_with(env::temp_dir()))
+    (temp.iter().any(|dir| cwd.starts_with(dir)) || path.starts_with(crate::storage::temp()))
         && path
             .iter()
             .any(|part| part.to_string_lossy().starts_with("spool-"))

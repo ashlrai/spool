@@ -47,6 +47,12 @@ pub struct Collector {
     every_seconds: Option<u64>,
 }
 
+impl Collector {
+    pub(crate) fn program(&self) -> Option<&str> {
+        self.command.first().map(String::as_str)
+    }
+}
+
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Sample {
@@ -737,7 +743,12 @@ fn collect(
         thread::scope(|scope| -> Result<()> {
             let threads: Vec<_> = chunk
                 .iter()
-                .map(|&(id, c)| (id, scope.spawn(move || poll(pool, state, id, c, named))))
+                .map(|&(id, c)| {
+                    (
+                        id,
+                        crate::transport::beside(scope, move || poll(pool, state, id, c, named)),
+                    )
+                })
                 .collect();
             for (id, reader) in threads {
                 outcomes.insert(id.clone(), join(reader)?);

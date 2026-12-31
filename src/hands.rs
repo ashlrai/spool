@@ -1325,10 +1325,8 @@ pub fn run(options: Options, pool: &Path, state: &Path) -> Result<Value> {
                     (text, picture.map(|_| hands.last_picture()))
                 }
             };
-            print!("{text}");
-            if let Some(file) = picture {
-                println!("{}", file.display());
-            }
+            let file = picture.map(|file| format!("{}\n", file.display()));
+            crate::show::print(&(text + &file.unwrap_or_default()))?;
             Ok(Value::Null)
         }
         (Command::Serve, through) => {

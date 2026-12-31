@@ -685,7 +685,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
 pub(crate) fn here() -> Option<Sample> {
     let argv = [transport::PYTHON, "-I", "-S", "-"].map(str::to_owned);
     let script = transport::with_runtime_bytes(SAMPLE);
-    let (at, env) = (std::env::temp_dir(), ["HOME".to_owned()]);
+    let (at, env) = (crate::storage::temp(), ["HOME".to_owned()]);
     let out = transport::invoke(&argv, &at, &script, 12_000, 1 << 19, &env).ok()?;
     transport::object::<Sample>(&out.stdout).filter(Sample::valid)
 }

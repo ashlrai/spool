@@ -281,7 +281,7 @@ fn drain(
                             .or_default() += 1;
                         active.insert(request.run.clone(), request.worker.as_str());
                         let done = done.clone();
-                        scope.spawn(move || {
+                        crate::transport::beside(scope, move || {
                             let row = std::panic::catch_unwind(|| {
                                 request.attempt(pool, state, opts, false)
                             })

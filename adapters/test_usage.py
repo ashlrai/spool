@@ -603,6 +603,12 @@ print(json.dumps(%r))
         self.env["PATH"] = pathsep.join((str(home), "", ".", "bin"))
         self.check(PRIVATE, *AGY, "--fetch", short=9876)
 
+    def test_fetch_tells_the_cli_how_this_computer_reaches_the_internet(self):
+        network = {"HTTPS_PROXY": "http://proxy.example:3128", "SSL_CERT_FILE": "/etc/company.pem"}
+        self.fake_cli("agy", f"assert {network!r}.items() <= os.environ.items() and 'HTTP_PROXY' not in os.environ\nprint(json.dumps({agy()!r}))")
+        self.env.update(network, HTTP_PROXY="http://proxy.example:3128")
+        self.check(PRIVATE, *AGY, "--fetch", short=9876)
+
     def test_posix_fetch_never_launches_a_cli_from_a_relative_path(self):
         env = dict(HOME="home", PATH=".")
         installed = str(FILTER.resolve().with_name("codex"))

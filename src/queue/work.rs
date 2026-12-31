@@ -1278,7 +1278,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
             None
         } else if opts.discover.is_some() || !opts.feed.is_empty() {
             let looks = signals.looks();
-            Some(scope.spawn(move || {
+            Some(crate::transport::beside(scope, move || {
                 let _looks = looks;
                 let outcome = scan();
                 if outcome.is_err() {
@@ -1295,7 +1295,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
             let _ = inbox::by_itself(pool, queue.state, pool_path);
         } else {
             let looks = signals.looks();
-            scope.spawn(move || {
+            crate::transport::beside(scope, move || {
                 let _looks = looks;
                 inbox::follow(&signals.pool, queue.state, pool_path, &signals.cancelled);
             });
@@ -1944,7 +1944,7 @@ fn consume(
                         let child = id.clone();
                         producers.push((
                             id,
-                            scope.spawn(move || {
+                            crate::transport::beside(scope, move || {
                                 let _notice = Completion(signal);
                                 advance::inbox::step(
                                     queue,
@@ -1972,7 +1972,7 @@ fn consume(
                         let last = id.clone();
                         producers.push((
                             id,
-                            scope.spawn(move || {
+                            crate::transport::beside(scope, move || {
                                 let _notice = Completion(signal);
                                 let permissions = &opts.permissions;
                                 super::split::check_without_route(queue, pool, permissions, &last)
@@ -2345,7 +2345,7 @@ fn consume(
                             way: task.entry.action.as_ref().and_then(|id| ways.remove(id)),
                             releases_at_start: releases,
                             resume_group,
-                            handle: scope.spawn(move || {
+                            handle: crate::transport::beside(scope, move || {
                                 let _notice = Completion(signal);
                                 task.execute(queue, &planned, opts, limits)
                             }),

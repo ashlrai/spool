@@ -1640,11 +1640,18 @@ def claude_env(args):
     return env
 
 
+def network():
+    """How this computer reaches the internet, where that is only through a proxy or with
+    certificates of its own. Spool passes on these, see `network` in src/transport.rs."""
+    names = "HTTPS_PROXY ALL_PROXY NO_PROXY https_proxy all_proxy no_proxy SSL_CERT_FILE SSL_CERT_DIR NODE_EXTRA_CA_CERTS"
+    return {name: os.environ[name] for name in names.split() if os.environ.get(name)}
+
+
 def cli_env(provider):
     """What every CLI gets. Dedicated local sign-ins only: no ambient API credentials or
     provider URL overrides for a subscription command. A second account of a tool has a
     settings folder of its own. The variable for it is here only if the pool names it."""
-    env = {"HOME": key("HOME"), "PATH": key("PATH"), "LC_ALL": "en_US.UTF-8"}
+    env = {"HOME": key("HOME"), "PATH": key("PATH"), "LC_ALL": "en_US.UTF-8", **network()}
     folder = {"codex": "CODEX_HOME", "claude": "CLAUDE_CONFIG_DIR", "grok": "GROK_HOME"}.get(provider)
     if os.environ.get(folder or ""):
         env[folder] = key(folder)
@@ -3087,7 +3094,7 @@ def console_signed_out(args):
     """Without a paid call, Claude Code says who is signed in to a folder. A plan is no organization."""
     result = sign_in_output(
         cli_argv(["claude", "auth", "status"]),
-        env={"HOME": key("HOME"), "PATH": key("PATH"), "LC_ALL": "en_US.UTF-8", **claude_env(args)},
+        env={"HOME": key("HOME"), "PATH": key("PATH"), "LC_ALL": "en_US.UTF-8", **network(), **claude_env(args)},
     )
     said = json.loads(result)
     return not said["loggedIn"] or said["authMethod"] == "claude.ai"

@@ -263,6 +263,8 @@ impl Outcome {
             Self::Rejected(_, Some(("said", _))) => Some(true),
             // Somebody has to sign in, see `sign_ins`.
             Self::Rejected(..) if self.signed_in() == Some(false) => None,
+            // This computer had no place for it.
+            Self::Rejected("worker_stopped", Some(("not_started", _))) => None,
             Self::Rejected("worker_stopped", _) | Self::Unknown(..) => Some(false),
             _ => None,
         }
@@ -271,6 +273,7 @@ impl Outcome {
     /// Whether it stopped and nobody knows why, or its answer could not be read.
     fn unexplained(&self) -> bool {
         match self {
+            Self::Rejected("worker_stopped", Some(("not_started", _))) => false,
             Self::Rejected("worker_stopped", Some(("stage", stage))) => !matches!(
                 stage.as_str(),
                 "deadline" | "silent" | "setup" | "reply_size" | "no_answer" | "signed_out"
@@ -1362,7 +1365,7 @@ impl Engine<'_> {
             let input = serde_json::to_vec(
                 &json!({"family":self.mission.family,"goal":self.mission.goal}),
             )?;
-            let wd = tempfile::tempdir()?;
+            let wd = tempfile::tempdir_in(crate::storage::temp())?;
             let out = invoke(&pool.planner, wd.path(), &input, 30_000, 4096, &[])?;
             ensure!(out.success, "external planner failed");
             #[derive(serde::Deserialize)]
@@ -1507,6 +1510,9 @@ impl Engine<'_> {
             Ok(outcome) => outcome,
             Err(why) if why.is::<crate::transport::Silent>() => {
                 Outcome::Rejected("worker_stopped", Some(("stage", "silent".into())))
+            }
+            Err(why) if over && why.is::<crate::transport::NotStarted>() => {
+                Outcome::Rejected("worker_stopped", Some(("not_started", format!("{why:#}"))))
             }
             Err(why) if over => Outcome::Rejected("worker_stopped", Some(("why", why.to_string()))),
             Err(why) => Outcome::Unknown(why, None),
@@ -1861,7 +1867,7 @@ impl Engine<'_> {
                 .iter()
                 .map(|key| {
                     let news = news.clone();
-                    scope.spawn(move || {
+                    crate::transport::beside(scope, move || {
                         // Time each call separately, including parallel readers.
                         let started = Instant::now();
                         let said = Arc::default();
@@ -1957,6 +1963,10 @@ impl Engine<'_> {
                     // Keep the local attempt charge without pausing an account.
                     let mut detail = json!({"worker":key,"step":step,"role":role});
                     if let Some((name, text)) = how {
+                        if name == "not_started" {
+                            detail["stage"] = json!(name);
+                        }
+                        let name = if name == "not_started" { "why" } else { name };
                         detail[name] = json!(text);
                     }
                     if kind == "proposal_rejected" && detail["why"].is_null() {

@@ -700,7 +700,7 @@ fn serve(options: Serve, state: &Path, pool: &Path) -> Result<Value> {
     chat::watch(&server);
     push::watch(&server);
     if attached {
-        thread::spawn(|| {
+        crate::transport::apart(|| {
             let mut rest = Vec::new();
             let _ = std::io::stdin().read_to_end(&mut rest);
             // Every write is atomic, so there is nothing to finish. A shift
@@ -719,7 +719,7 @@ fn serve(options: Serve, state: &Path, pool: &Path) -> Result<Value> {
             http::write(&mut stream, &fail(503, "Too many connections"));
             continue;
         }
-        thread::spawn(move || {
+        crate::transport::apart(move || {
             let reply = match http::read(&mut stream) {
                 Ok(request) => slot.0.handle(&request),
                 Err(Some(408)) => fail(408, "The request took too long to arrive"),

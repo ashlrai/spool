@@ -19,7 +19,7 @@ use std::{
     fs::{self, File},
     path::{Path, PathBuf},
     process::Command,
-    thread::{self, JoinHandle},
+    thread::JoinHandle,
     time::UNIX_EPOCH,
 };
 
@@ -603,7 +603,7 @@ pub(super) fn step(p: &Round, watch: &mut Watch) -> Result<()> {
         (record.looked, record.trouble) = (looked, found.as_ref().err().map(why));
     })?;
     if let Some((commit, work)) = found? {
-        watch.0 = Some((commit, thread::spawn(move || work.run())));
+        watch.0 = Some((commit, crate::transport::apart(move || work.run())));
     }
     Ok(())
 }

@@ -2,11 +2,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs, {
-  copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync,
+  copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { delimiter, join, sep } from "node:path";
+import { pathToFileURL } from "node:url";
 import { collect, executable, observation } from "./read.mjs";
 
 const reset = "2099-04-13T09:00:00+00:00";
@@ -118,6 +119,28 @@ test("resolve symlinked kits, including mixed argument failures, with a local SD
     JSON.parse(noTemp.stdout).reason,
     /^Claude Code needs a temporary folder it can write in\./,
   );
+  // The number of a user in a container can have no name, and a computer can reach the internet
+  // only through a proxy.
+  const preload = join(root, "nameless.mjs");
+  writeFileSync(preload, `
+    import os from "node:os";
+    import { syncBuiltinESMExports } from "node:module";
+    os.userInfo = () => { throw new Error("uv_os_get_passwd returned ENOENT") };
+    syncBuiltinESMExports();
+  `);
+  const kept = readFileSync(join(sdk, "read.mjs"), "utf8");
+  writeFileSync(join(sdk, "read.mjs"), kept.replace(
+    "if (options.persistSession",
+    `if ("USER" in options.env || options.env.HTTPS_PROXY !== "http://proxy.example:3128") throw new Error();
+      if (options.persistSession`,
+  ));
+  const nameless = spawnSync(
+    process.execPath,
+    ["--import", pathToFileURL(preload).href, join(link, "read.mjs"), "--fable"],
+    { cwd: root, env: { ...env, HTTPS_PROXY: "http://proxy.example:3128" }, timeout: 5000, encoding: "utf8" },
+  );
+  assert.equal(nameless.status, 0, nameless.stdout + nameless.stderr);
+  assert.deepEqual(JSON.parse(nameless.stdout).windows, JSON.parse(sample.stdout).windows);
   // An error from the SDK is not late by its own word, and its text stays private.
   writeFileSync(join(sdk, "read.mjs"), `
     export function query() {

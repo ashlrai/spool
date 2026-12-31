@@ -560,7 +560,10 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
                         .into_iter()
                         .map(|i| {
                             let task = &tasks[i];
-                            (i, scope.spawn(move || task.execute(None, bound)))
+                            (
+                                i,
+                                crate::transport::beside(scope, move || task.execute(None, bound)),
+                            )
                         })
                         .collect();
                     let mut first_err = None;
@@ -771,7 +774,10 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
                     .into_iter()
                     .map(|(i, c)| {
                         let task = &tasks[i];
-                        (i, scope.spawn(move || task.execute(Some(c), bound)))
+                        (
+                            i,
+                            crate::transport::beside(scope, move || task.execute(Some(c), bound)),
+                        )
                     })
                     .collect();
                 let mut first_err = None;

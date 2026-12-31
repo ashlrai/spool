@@ -18,7 +18,6 @@ use std::{
         Arc, Mutex,
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
-    thread,
     time::{Duration, Instant},
 };
 
@@ -96,7 +95,7 @@ impl Keeper {
                 holds: keeper.holds.clone(),
                 unsaved: Cell::new(false),
             };
-            thread::spawn(move || watch.run(&tell, &events, Some(known)));
+            crate::transport::apart(move || watch.run(&tell, &events, Some(known)));
         });
         let _ = first.recv_timeout(FIRST);
         keeper
@@ -134,7 +133,7 @@ fn watch_disks(
 /// A Mac has two of them, and a program that hears of neither can lie in both.
 pub(crate) fn trial(state: &Path) -> bool {
     let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
-    let temps = [std::env::temp_dir(), base()];
+    let temps = [crate::storage::temp(), base()];
     temps.iter().any(|temp| real(state).starts_with(real(temp)))
 }
 
@@ -212,7 +211,7 @@ impl Watch {
     /// Make room beside the looks, because that can take minutes and a disk fills faster.
     fn sweep(&self, disk: Option<Disk>, tell: Sender<Event>) {
         let (pool, state, host) = (self.pool.clone(), self.state.clone(), self.host.clone());
-        thread::spawn(move || {
+        crate::transport::apart(move || {
             let _ = tell.send(Event::Swept(tidy(&pool, &state, &host, disk.as_ref())));
         });
     }

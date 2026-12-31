@@ -17,7 +17,7 @@ mod unix;
 #[cfg(windows)]
 mod windows;
 #[cfg(unix)]
-pub(crate) use unix::{end, ended};
+pub(crate) use unix::{begin, end, ended};
 #[cfg(windows)]
 pub(crate) use windows::{end, ended, wait_stdio};
 
@@ -122,9 +122,14 @@ pub(crate) fn with_runtime_bytes(script: &[u8]) -> Vec<u8> {
 // resolve an implicit Windows command extension such as .cmd or .bat. Keep the name of
 // a link: it is all by which a version manager knows which of its programs is meant.
 pub(crate) fn program(name: &str) -> Option<std::path::PathBuf> {
+    program_in(&std::env::var_os("PATH")?, name)
+}
+
+/// The same with the `PATH` of another program.
+pub(crate) fn program_in(path: &std::ffi::OsStr, name: &str) -> Option<std::path::PathBuf> {
     use std::env;
     let name = format!("{name}{}", env::consts::EXE_SUFFIX);
-    env::split_paths(&env::var_os("PATH")?)
+    env::split_paths(path)
         .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join(&name))
         // Windows puts a link there that only opens its store, and that one leads nowhere.
@@ -136,6 +141,10 @@ pub(crate) fn isolated_python(script: &str) -> Option<Command> {
     let mut cmd = Command::new(program(PYTHON)?);
     cmd.args(["-I", "-S", "-B", "-X", "utf8", "-c", script])
         .env_clear();
+    // It can be the small script of a version manager, which finds the real one with these.
+    for name in ["PATH", "HOME"] {
+        cmd.envs(std::env::var_os(name).map(|value| (name, value)));
+    }
     #[cfg(windows)]
     cmd.env("SystemRoot", std::env::var_os("SystemRoot")?);
     Some(cmd)
@@ -294,14 +303,123 @@ pub(crate) fn turn() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// With as many programs, threads or open files as this person may have, the system starts no
+/// other one. That is over as soon as one of them ends.
+fn no_place(error: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    let files = matches!(error.raw_os_error(), Some(libc::EMFILE | libc::ENFILE));
+    #[cfg(windows)]
+    let files = false;
+    files || error.kind() == std::io::ErrorKind::WouldBlock
+}
+
+/// How long to wait for that. A command that did not start is told of, but without its threads a
+/// shift cannot go on.
+const PLACE: Duration = Duration::from_secs(10);
+const THREADS: Duration = Duration::from_secs(60);
+
+fn when_there_is_a_place<T>(
+    wait: Duration,
+    mut start: impl FnMut() -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    let began = Instant::now();
+    loop {
+        match start() {
+            Err(error) if no_place(&error) && began.elapsed() < wait => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            said => return said,
+        }
+    }
+}
+
 pub(crate) fn spawn(command: &mut Command) -> std::io::Result<std::process::Child> {
-    let _turn = turn();
-    command.spawn()
+    when_there_is_a_place(PLACE, || {
+        let _turn = turn();
+        command.spawn()
+    })
+}
+
+/// What a thread shall do. A start that fails takes away what it was given, so each only gets a
+/// way to it.
+struct Work<F>(std::sync::Arc<Mutex<Option<F>>>);
+
+impl<F> Work<F> {
+    fn new(work: F) -> Self {
+        Self(std::sync::Arc::new(Mutex::new(Some(work))))
+    }
+
+    fn again(&self) -> Self {
+        Self(self.0.clone())
+    }
+
+    fn run<T>(self) -> T
+    where
+        F: FnOnce() -> T,
+    {
+        let work = self.0.lock().ok().and_then(|mut work| work.take());
+        work.expect("work that no other thread did")()
+    }
+}
+
+/// Do this beside the rest.
+pub(crate) fn beside<'scope, 'env, T: Send + 'scope>(
+    scope: &'scope std::thread::Scope<'scope, 'env>,
+    work: impl FnOnce() -> T + Send + 'scope,
+) -> std::thread::ScopedJoinHandle<'scope, T> {
+    let work = Work::new(work);
+    let started = when_there_is_a_place(THREADS, || {
+        let work = work.again();
+        std::thread::Builder::new().spawn_scoped(scope, move || work.run())
+    });
+    started.expect("the system starts no thread")
+}
+
+/// The same for what goes on without whoever starts it.
+pub(crate) fn apart<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> std::thread::JoinHandle<T> {
+    let work = Work::new(work);
+    let started = when_there_is_a_place(THREADS, || {
+        let work = work.again();
+        std::thread::Builder::new().spawn(move || work.run())
+    });
+    started.expect("the system starts no thread")
+}
+
+/// A program that did not start, so nobody did anything.
+#[derive(Debug)]
+pub(crate) struct NotStarted(String);
+
+impl std::fmt::Display for NotStarted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// How a computer reaches the internet, where it does so only through a proxy or with
+/// certificates of its own, as in many companies. The terminal of a person gives these to an
+/// agent, and without them it reaches nobody. HTTP_PROXY is not among them: no provider is asked
+/// without encryption, but a model on this computer is.
+pub(crate) fn network() -> impl Iterator<Item = String> {
+    let names = [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "NO_PROXY",
+        "no_proxy",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "NODE_EXTRA_CA_CERTS",
+    ];
+    let set = |name: &&str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    names.into_iter().filter(set).map(String::from)
 }
 
 /// A process that lives until Spool closes its input. The caller supervises it.
 pub(crate) fn holder(argv: &[String], pass_env: &[String]) -> Result<Command> {
-    command(argv, &std::env::temp_dir(), pass_env)
+    command(argv, &crate::storage::temp(), pass_env)
 }
 
 /// A probe shares the exact route with dispatch. No mission bytes are
@@ -317,6 +435,7 @@ pub fn worker(
 ) -> Result<Output> {
     let mut argv = vec![];
     let mut env = r.env.clone();
+    env.extend(network());
     if let Some(alias) = &r.host {
         argv = ssh(alias);
         let asks = ear.iter().flat_map(crate::trace::Ear::asks);
@@ -439,7 +558,8 @@ pub(crate) fn reader(
     limit: usize,
     pass_env: &[String],
 ) -> Result<Output> {
-    let mut command = command(argv, cwd, pass_env)?;
+    let env: Vec<_> = pass_env.iter().cloned().chain(network()).collect();
+    let mut command = command(argv, cwd, &env)?;
     command.env("SPOOL_MODELS", "1");
     run(command, &[], timeout_ms, limit)
 }
@@ -475,7 +595,7 @@ pub(crate) fn swift(
 pub(crate) fn developer_tools() -> bool {
     let ask = [TOOLS.to_owned(), "--print-path".into()];
     let env = ["HOME".into(), "DEVELOPER_DIR".into()];
-    invoke(&ask, &std::env::temp_dir(), &[], 2_000, 4096, &env).is_ok_and(|out| out.success)
+    invoke(&ask, &crate::storage::temp(), &[], 2_000, 4096, &env).is_ok_and(|out| out.success)
 }
 
 // Unit tests are a Mac without the tools.
@@ -607,7 +727,7 @@ fn trusted(repo: &Path) -> Vec<String> {
     }
     let ask = ["git", "config", "-z", "--type=path", "--get-all"].map(String::from);
     let ask = [&ask[..], &["safe.directory".into()]].concat();
-    let told = command(&ask, &std::env::temp_dir(), &CONFIGS.map(String::from));
+    let told = command(&ask, &crate::storage::temp(), &CONFIGS.map(String::from));
     let told = told.and_then(|mut git| {
         git.env("GIT_DIR", git_null());
         run(git, &[], 10_000, 1 << 16)
@@ -1125,6 +1245,33 @@ mod tests {
     /// No program here needs a second. A check on a full computer can wait far longer
     /// for its turn, and then a change would fail that has nothing to do with it.
     const PATIENT: u64 = 60_000;
+
+    #[test]
+    fn a_start_waits_for_a_place_and_every_other_error_is_told_at_once() {
+        let full = || std::io::Error::from(std::io::ErrorKind::WouldBlock);
+        let mut tries = 0;
+        let started = when_there_is_a_place(PLACE, || {
+            tries += 1;
+            if tries < 3 { Err(full()) } else { Ok(tries) }
+        });
+        assert_eq!(started.unwrap(), 3);
+        let never = when_there_is_a_place(Duration::from_millis(60), || Err::<(), _>(full()));
+        assert_eq!(never.unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        let mut tries = 0;
+        let missing = when_there_is_a_place(PLACE, || {
+            tries += 1;
+            Err::<(), _>(std::io::Error::from(std::io::ErrorKind::NotFound))
+        });
+        assert_eq!((missing.is_err(), tries), (true, 1));
+
+        // A start that failed takes nothing along that the next one needs.
+        let work = Work::new(|| "done");
+        drop(work.again());
+        assert_eq!(work.again().run(), "done");
+        assert_eq!(apart(|| 1).join().unwrap(), 1);
+        let two = std::thread::scope(|scope| beside(scope, || 2).join().unwrap());
+        assert_eq!(two, 2);
+    }
 
     fn run(script: &str, input: &[u8], timeout: u64, limit: usize) -> Result<Output> {
         invoke(

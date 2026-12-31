@@ -79,7 +79,10 @@ impl QueueMeters {
         let free = READERS.saturating_sub(readers.len());
         for (name, c) in others.into_iter().chain(resting).take(free) {
             self.begin(name, c);
-            readers.push((name, scope.spawn(move || poll(pool, state, name, c, false))));
+            readers.push((
+                name,
+                crate::transport::beside(scope, move || poll(pool, state, name, c, false)),
+            ));
         }
         self.read(pool, state, ledger, missing, Map::new())
     }

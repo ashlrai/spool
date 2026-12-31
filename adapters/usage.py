@@ -638,7 +638,10 @@ def stop(child):
 def fetch(provider, timeout, *, want_models=True):
     command = {"codex": ["codex", "app-server"], "agy": ["agy", "usage", "--json"], "muse": ["muse", "serve"]}[provider]
     read = {"codex": read_codex, "muse": read_muse}.get(provider)
+    # The last ones say how this computer reaches the internet, see `network` in src/transport.rs.
+    names = "HTTPS_PROXY ALL_PROXY NO_PROXY https_proxy all_proxy no_proxy SSL_CERT_FILE SSL_CERT_DIR NODE_EXTRA_CA_CERTS"
     env = {"HOME": os.environ.get("HOME"), "PATH": os.environ.get("PATH")}
+    env.update((name, os.environ[name]) for name in names.split() if os.environ.get(name))
     if not env["PATH"]:
         not_started(provider)
     # Keep shell launchers on Windows and relative PATH entries out of the trusted command path.
