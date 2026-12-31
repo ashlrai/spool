@@ -88,7 +88,10 @@ def windows_fetch(timeout):
         connection = connections[0]
         if connection is not None:
             connection.auto_open = False  # close() alone lets request() reconnect.
-            connection.close()
+            try:
+                connection.close()
+            except OSError:
+                pass
         raise
 
 
