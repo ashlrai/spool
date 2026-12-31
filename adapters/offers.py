@@ -87,9 +87,8 @@ def _date_parts(label):
     return parts.groups()
 
 
-def end_time(label, zone, now, *, pacific=False):
+def _end_time(label, zone, now, *, pacific=False):
     """Resolve a yearless, minute-granularity promotional deadline."""
-    require(isinstance(label, str) and 8 <= len(label) <= 40)
     day, hour, minutes, am_pm, tz = _date_parts(plain_spaces(label))
     if pacific:
         require(tz == "PT")
@@ -114,6 +113,25 @@ def end_time(label, zone, now, *, pacific=False):
         resolved = _resolve_year(2024, stamp, tz, zone) is not None
     require(resolved or passed)
     raise ValueError("date not within 100 days")
+
+
+_END_TIMES = {}
+
+
+def end_time(label, zone, now, *, pacific=False):
+    """Reuse a resolved deadline while time moves toward it."""
+    require(isinstance(label, str) and 8 <= len(label) <= 40)
+    key = (label, zone, pacific)
+    hit = _END_TIMES.get(key)
+    if hit is not None:
+        since, end = hit
+        if since <= now < end <= now + 100 * 86400:
+            return end
+    end = _end_time(label, zone, now, pacific=pacific)
+    if key not in _END_TIMES and len(_END_TIMES) >= 64:
+        del _END_TIMES[next(iter(_END_TIMES))]
+    _END_TIMES[key] = (now, end)
+    return end
 
 
 def parse(panel, now):

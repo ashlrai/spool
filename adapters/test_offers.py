@@ -149,6 +149,33 @@ class OfferReaderTests(unittest.TestCase):
         self.assertEqual(zone_calls, 1)
         self.assertEqual(ts_calls, 3)
 
+    def test_repeated_parses_resolve_each_offer_deadline_once(self):
+        calls = 0
+        parse_globals = D["parse"].__globals__
+        original = parse_globals["datetime"]
+
+        class CountedDatetime(original):
+            @classmethod
+            def fromtimestamp(cls, timestamp, tz=None):
+                nonlocal calls
+                calls += 1
+                return original.fromtimestamp(timestamp, tz)
+
+        parse_globals["datetime"] = CountedDatetime
+        self.addCleanup(parse_globals.__setitem__, "datetime", original)
+        end_times = parse_globals.get("_END_TIMES")
+        if end_times is not None:
+            end_times.clear()
+        panel = dict(labels(), weekly_reset="Dec 28, 2:59 AM EST",
+                     claim_by="Dec 28, 2:59 AM EST", boost_until="Jan 6, 4 PM PT")
+        first = D["parse"](panel, START)
+        for step in range(1, 20):
+            result = D["parse"](panel, START + step * 60)
+            self.assertEqual(result["weekly_expires_at"],
+                             first["weekly_expires_at"])
+            self.assertEqual(result["boost_until"], first["boost_until"])
+        self.assertEqual(calls, 2)
+
     def test_repeated_parses_reuse_parsed_claude_meter(self):
         calls = 0
         original = D["METER"]["claude_meter"]
