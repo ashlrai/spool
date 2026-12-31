@@ -957,6 +957,70 @@ fn hosted_stops_stay_serial_while_other_sessions_are_polled() {
     assert_eq!(fs::read_to_string(calls).unwrap(), "stop 2\n");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_maker_that_is_slow_to_answer_keeps_no_other_one_waiting() {
+    let f = hosted_offer("devin", "https://github.com/acme/app.git");
+    with_words_on_issues(&f);
+    let root = f.root();
+    // The slow one answers only once the other one was asked too.
+    fs::write(
+        root.join("two.py"),
+        r#"
+import json, sys, time
+from pathlib import Path
+root, name, action = Path(__file__).parent, sys.argv[1], sys.argv[-1]
+if action == "--probe":
+    print(json.dumps(dict(version=1, state="available", evidence="worker_ready", billing_class="subscription",
+        target=dict(kind="hosted_session", provider="devin"))))
+    sys.exit(0)
+(root / f"{name}-{action}").write_text("asked")
+other, end = root / f"quick-{action}", time.monotonic() + 30
+while not other.exists() and time.monotonic() < end:
+    time.sleep(0.02)
+said = dict(start="started", stop="stopped")[action] if other.exists() else "unknown"
+print(json.dumps(dict(version=1, state=said, id=name)))
+"#,
+    )
+    .unwrap();
+    edit(&root.join("pool.json"), |pool| {
+        for id in ["slow", "quick"] {
+            pool["groups"][id] = json!({"billing":"subscription","slots":1});
+            pool["resources"][id] = json!({"group":id,"units":1,"context_bytes":65536,"probe":true,
+                "target":{"kind":"hosted_session","provider":"devin"},
+                "command":[PYTHON,"-I","-S","-B",root.join("two.py"),id]});
+        }
+    });
+    f.program(
+        json!({"issues":"agent ready","ship":{"every_minutes":0},"budget":10,
+        "offer":2,"cloud":["slow","quick"]}),
+    );
+    f.issues(&[12, 13].map(|n| issue(n, "Hosted work", &[])));
+    f.remember(|old| {
+        let jobs = &mut old["tracker"]["offers"]["jobs"];
+        jobs["13"] = jobs["12"].clone();
+        jobs["13"]["job"] = json!("offer-13");
+    });
+
+    f.hosted_pass();
+    f.remember(|old| {
+        for (n, worker) in [("12", "slow"), ("13", "quick")] {
+            let job = &mut old["tracker"]["offers"]["jobs"][n];
+            assert_eq!(job["session"]["worker"], worker, "{n}");
+            assert_eq!(job["session"]["id"], worker, "{n}");
+            job["over"] = job["at"].clone();
+        }
+    });
+    // It is the same when both are to stop.
+    f.hosted_pass();
+    f.remember(|old| {
+        for n in ["12", "13"] {
+            let session = &old["tracker"]["offers"]["jobs"][n]["session"];
+            assert_eq!(session["over"], true, "{n}");
+        }
+    });
+}
+
 /// Here GitHub takes a word about an issue while `online` is there.
 #[cfg(unix)]
 fn with_words_on_issues(f: &Factory) {

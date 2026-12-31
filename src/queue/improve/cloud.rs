@@ -110,14 +110,14 @@ impl Start {
 #[derive(Default)]
 pub struct Errands {
     readiness: Map<health::Observation>,
-    control: Option<Errand>,
+    /// One start or stop for each worker, so that a slow one keeps no other waiting.
+    control: BTreeMap<String, Errand>,
     looks: BTreeMap<u64, Errand>,
 }
 
 impl Errands {
     fn contains(&self, number: u64) -> bool {
-        self.looks.contains_key(&number)
-            || self.control.as_ref().is_some_and(|e| e.number == number)
+        self.looks.contains_key(&number) || self.control.values().any(|e| e.number == number)
     }
 }
 
@@ -264,16 +264,12 @@ impl Session {
     }
 }
 
-/// Look at sessions together, but change only one at a time.
+/// Look at sessions together, but let each worker change only one at a time.
 pub fn step(p: &mut Round, watch: &mut issues::Watch, hub: &Hub, held: bool) -> Result<()> {
     let errands = &mut watch.offers.errands;
-    let control = errands.control.is_none();
     let room = LOOKS - errands.looks.len();
-    if !control && room == 0 {
-        return Ok(());
-    }
     let at = now();
-    let mut stop = None;
+    let mut stops = BTreeMap::new();
     let mut looks = BinaryHeap::new();
     let mut silent = vec![];
     for (&number, offer) in &p.progress.tracker.offers.jobs {
@@ -287,7 +283,9 @@ pub fn step(p: &mut Round, watch: &mut issues::Watch, hub: &Hub, held: bool) -> 
             silent.push(number);
         }
         match session.due(offer.over.is_some(), at) {
-            Some("stop") if control && stop.is_none() => stop = Some(number),
+            Some("stop") if !errands.control.contains_key(&session.worker) => {
+                stops.entry(session.worker.clone()).or_insert(number);
+            }
             Some("look") if room > 0 => {
                 looks.push((session.looked, number));
                 if looks.len() > room {
@@ -304,14 +302,11 @@ pub fn step(p: &mut Round, watch: &mut issues::Watch, hub: &Hub, held: bool) -> 
     for number in silent {
         said = said.and(say(p, number, hub));
     }
-    if !control {
-        return said;
+    for (worker, number) in stops {
+        let errand = send(p, hub, number, "stop")?;
+        watch.offers.errands.control.insert(worker, errand);
     }
-    watch.offers.errands.control = match stop {
-        Some(number) => Some(send(p, hub, number, "stop")?),
-        None if !held => start(p, watch, hub)?,
-        None => None,
-    };
+    while !held && start(p, watch, hub)? {}
     said
 }
 
@@ -379,10 +374,10 @@ pub fn has_place(p: &mut Round, errands: &mut Errands) -> Result<bool> {
     Ok(false)
 }
 
-/// Give the next job that nobody has to a worker with a free place.
-fn start(p: &mut Round, watch: &mut issues::Watch, hub: &Hub) -> Result<Option<Errand>> {
+/// Give the next job that nobody has to a worker with a free place. Returns whether one got it.
+fn start(p: &mut Round, watch: &mut issues::Watch, hub: &Hub) -> Result<bool> {
     if p.program.cloud.is_empty() {
-        return Ok(None);
+        return Ok(false);
     }
     let (pool, state) = (p.pool, p.q.state);
     let offers = &p.progress.tracker.offers;
@@ -396,13 +391,13 @@ fn start(p: &mut Round, watch: &mut issues::Watch, hub: &Hub) -> Result<Option<E
         .filter(|(_, offer)| free(offer))
         .peekable();
     if waiting.peek().is_none() {
-        return Ok(None);
+        return Ok(false);
     }
     let ledger = Ledger::load(state)?;
     let Some((&number, offer)) =
         waiting.find(|(_, offer)| !ledger.sessions.contains_key(&offer.job))
     else {
-        return Ok(None);
+        return Ok(false);
     };
     let job = offer.job.clone();
     let rests = |id: &String| {
@@ -412,7 +407,7 @@ fn start(p: &mut Round, watch: &mut issues::Watch, hub: &Hub) -> Result<Option<E
             .is_some_and(|(until, _)| now() < *until)
     };
     let mut ids = p.program.cloud.clone();
-    ids.retain(|id| !rests(id));
+    ids.retain(|id| !rests(id) && !watch.offers.errands.control.contains_key(id));
     prefer_included(pool, &mut ids);
     for id in ids {
         if !capped(pool, &id) {
@@ -436,7 +431,7 @@ fn start(p: &mut Round, watch: &mut issues::Watch, hub: &Hub) -> Result<Option<E
             if watch.at > 0 {
                 watch.next = None;
             }
-            return Ok(None);
+            return Ok(false);
         }
         if let Err(error) = ready(pool, state, &id, &mut watch.offers.errands.readiness) {
             let why = (now() + REST, line(&error.to_string(), 300));
@@ -470,7 +465,7 @@ fn start(p: &mut Round, watch: &mut issues::Watch, hub: &Hub) -> Result<Option<E
         p.progress.granted += units;
         let offer = p.progress.tracker.offers.jobs.get_mut(&number);
         offer.context("missing job")?.session = Some(Session {
-            worker: id,
+            worker: id.clone(),
             units,
             at: now(),
             looked: now(),
@@ -482,9 +477,10 @@ fn start(p: &mut Round, watch: &mut issues::Watch, hub: &Hub) -> Result<Option<E
         p.save()?;
         let mut errand = send(p, hub, number, "start")?;
         errand.start = start;
-        return Ok(Some(errand));
+        watch.offers.errands.control.insert(id, errand);
+        return Ok(true);
     }
-    Ok(None)
+    Ok(false)
 }
 
 /// Whether a session can be started. That its name is in the program is the
@@ -647,8 +643,15 @@ fn send(p: &Round, hub: &Hub, number: u64, action: &'static str) -> Result<Erran
 pub fn hear(p: &mut Round, errands: &mut Errands, wait: bool, hub: &Hub) -> Result<()> {
     let ready = |errand: &Errand| wait || errand.run.is_finished();
     let mut heard = Ok(());
-    if let Some(errand) = errands.control.take_if(|errand| ready(errand)) {
-        heard = receive(p, errand, hub);
+    let done: Vec<_> = errands
+        .control
+        .iter()
+        .filter_map(|(worker, errand)| ready(errand).then(|| worker.clone()))
+        .collect();
+    for worker in done {
+        if let Some(errand) = errands.control.remove(&worker) {
+            heard = heard.and(receive(p, errand, hub));
+        }
     }
     let done: Vec<_> = errands
         .looks
