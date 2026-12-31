@@ -481,6 +481,15 @@ class Import(unittest.TestCase):
         result = self.convert(*self.args("markdown", self.note, "--heading", "Notes on C#"))
         self.assertEqual(result["status"], "preview")
 
+    def test_heading_match_preserves_nonbreaking_spaces(self):
+        chosen = ["# Summary\t##\t", ANS]
+        for label in ("\u00a0Summary", "Summary\u00a0", "Summary ##\u00a0", "Summary\u00a0 ##"):
+            other = ["# " + label, "PRIVATE_OTHER"]
+            with self.subTest(label=label):
+                with self.assertRaisesRegex(converter.Refused, "select_one_heading"):
+                    converter.section(other, "Summary")
+                self.assertEqual(converter.section(other + chosen, "Summary"), chosen)
+
     def test_empty_heading_ends_the_selected_section(self):
         chosen = "# Summary\n" + ANS
         self.note.write_text(chosen + "\n#\nPRIVATE_OTHER\n", encoding="utf-8")
@@ -625,6 +634,13 @@ class Import(unittest.TestCase):
         with mock.patch.object(converter.unicodedata, "normalize", wraps=normalize) as scan:
             converter.safe_text(note + "é")
         self.assertEqual(scan.call_count, 1)
+
+    def test_printable_ascii_skips_joiner_scans(self):
+        note = "Keep\t" + ANS
+        with mock.patch.object(converter, "JOINERS", wraps=converter.JOINERS) as joiners:
+            converter.safe_text(note)
+        self.assertEqual(joiners.sub.call_count, 0)
+        self.assertEqual(joiners.search.call_count, 0)
 
     def test_mixed_note_skips_printable_ascii_in_character_loop(self):
         # Count characters passed to the loop directly or in matched runs.

@@ -256,7 +256,7 @@ def signed(path, bundle, team, cwd):
 
 def probed(tool, exe, cwd):
     flags = ["--no-auto-update"] if tool == "grok" else []
-    raw = command([exe, *flags, "--version"], cwd)
+    raw = command([exe, *flags, "--version"], cwd, include_errors=tool == "ollama")
     return probe_version(tool, raw)
 
 
@@ -1281,9 +1281,11 @@ def validate_npm_plan(plan, root, package, current, target):
     counts = {"add": "added", "remove": "removed", "change": "changed"}
     require(set(plan) <= {*counts, *counts.values(), "audited", "funding"}, "unsupported_plan")
 
+    modules = root / "node_modules"
+
     def location(row):
         path = Path(row["path"])
-        require(path == root or path.is_relative_to(root / "node_modules"), "unexpected_package")
+        require(path == root or modules in path.parents, "unexpected_package")
         require(
             path.is_absolute() and ".." not in path.parts and path.resolve() == path, "unexpected_package"
         )

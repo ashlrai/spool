@@ -1894,6 +1894,17 @@ class UpkeepTests(unittest.TestCase):
             with self.assertRaises(u.Refusal):
                 u.validate_cask(app, dict(cask, **changed), "1.261220")
 
+    @unittest.skipIf(os.name == "nt", "POSIX shell fixture")
+    def test_ollama_probe_reads_the_client_version_from_stderr(self):
+        exe = self.bin / "ollama"
+        exe.write_text(
+            "#!/bin/sh\n"
+            "echo 'ollama version is 0.30.1'\n"
+            "echo 'Warning: client version is 0.29.0' >&2\n"
+        )
+        exe.chmod(0o755)
+        self.assertEqual(u.probed("ollama", exe, self.root), "0.29.0")
+
     def test_ollama_is_verified_by_its_client_version_when_the_server_is_stopped(self):
         install = u.Install(
             "ollama", "0.30.1", "homebrew-formula", self.brew / "bin/ollama", self.brew, "0.30.1"
@@ -1986,8 +1997,12 @@ class UpkeepTests(unittest.TestCase):
                 calls.append(path)
             return resolve(path, *args, **kwargs)
 
-        with patch.object(Path, "resolve", counted):
+        with (
+            patch.object(Path, "resolve", counted),
+            patch.object(Path, "__truediv__", autospec=True, side_effect=Path.__truediv__) as join,
+        ):
             u.validate_npm_plan(plan, root, old["name"], old["version"], "0.179.0")
+        self.assertEqual(sum(call.args == (root, "node_modules") for call in join.call_args_list), 1)
         self.assertEqual(len(calls), len(changes))
 
     def test_npm_json_plan_rejects_removals_of_siblings_and_missing_detail(self):
@@ -2017,6 +2032,7 @@ class UpkeepTests(unittest.TestCase):
             {"changed": 0},
             {"change": []},
             {"remove": [dict(nested, path=str(root.parent / "other"))], "removed": 1},
+            {"remove": [dict(nested, path=str(root / "node_modules"))], "removed": 1},
             {"add": [dict(nested, path=str(root / "node_modules/../../other"))]},
             {"change": [{"from": old, "to": dict(new, version="0.178.0")}]},
             {"change": [{"from": old, "to": dict(new, name="another")}]},

@@ -571,6 +571,8 @@ class Readiness(unittest.TestCase):
             with patch.object(access, "WINDOWS", windows), patch.object(access, "SEARCH", (self.root, later)):
                 fallback = self.stub("antigravity")
                 agy = self.stub("later/agy")
+                if windows:
+                    (self.root / "antigravity.cmd").touch()
                 self.assertEqual(access.executable("agy"), agy)
                 if windows:
                     (self.root / "agy.cmd").touch()
