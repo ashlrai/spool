@@ -684,27 +684,20 @@ final class ChromeUsage {
     }
 
     func execute(_ source: String) throws -> NSAppleEventDescriptor {
+        func checked<T>(_ action: () throws -> T) throws -> T {
+            let result = Result(catching: action)
+            try check(alive(), .chromeNotRunning)
+            return try result.get()
+        }
         try check(alive(), .chromeNotRunning)
         let run: () throws -> NSAppleEventDescriptor
         if let cached = scripts[source] {
             run = cached
         } else {
-            do { run = try compile(source) }
-            catch {
-                try check(alive(), .chromeNotRunning)
-                throw error
-            }
-            try check(alive(), .chromeNotRunning)
+            run = try checked { try compile(source) }
             scripts[source] = run
         }
-        let result: NSAppleEventDescriptor
-        do { result = try run() }
-        catch {
-            try check(alive(), .chromeNotRunning)
-            throw error
-        }
-        try check(alive(), .chromeNotRunning)
-        return result
+        return try checked(run)
     }
 
     func lookup() throws -> UsageTab? {
