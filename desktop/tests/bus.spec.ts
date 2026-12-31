@@ -1,5 +1,5 @@
 import { type Page } from '@playwright/test'
-import { expect, test, visit } from './app'
+import { expect, soon, test, visit } from './app'
 import {join} from 'node:path'
 import type { BusReport } from '../src/Bus'
 import type { Operation, Snapshot } from '../src/types'
@@ -40,7 +40,7 @@ function network(now:number,hash:string):BusReport{
   }
 }
 
-async function mailbox(page:Page,mode:'active'|'disabled'|'untrusted'='active'){
+async function mailbox(page:Page,mode:'active'|'disabled'|'untrusted'='active',teammates?:Snapshot['teammates']){
   const token='a'.repeat(64)
   const hash='b'.repeat(64)
   const now=Math.floor(Date.now()/1000)
@@ -73,7 +73,7 @@ async function mailbox(page:Page,mode:'active'|'disabled'|'untrusted'='active'){
     if(r.op==='outside')return {on:false,sessions:[]}
     if(frame.token!==token&&frame.token!==other)errors.push('Wrong factory')
     if(r.op==='history')return {turns:[],unreadable:0}
-    if(r.op==='snapshot')return snapshot
+    if(r.op==='snapshot')return frame.token===other?snapshot:{...snapshot,teammates}
     if(r.op==='busDevice'){
       deviceOps.push(r)
       if(!service.record)throw Error('Unexpected computer link')
@@ -183,6 +183,85 @@ test('receipt stages retain their exact meaning without reading bodies, IDs or p
   expect(errors).toEqual([])
 })
 
+test('Network separates local teammate work from deliveries and hides private words',async({page})=>{
+  await page.setViewportSize({width:790,height:680})
+  const now=Math.floor(Date.now()/1000)
+  const pull={number:42,title:'hidden-title',url:'https://github.com/example/hidden-project/pull/42'}
+  const writer={kind:'writer',state:'working' as const,talk:'writer',checked_at:now-20,seen_at:now-60,
+    seen:'Answered in Messages',reply:'RESULT hidden-text 👍',asks:'hidden-question',
+    open:[pull,{...pull,title:'Updated title'},{...pull,number:91},{...pull,number:17,url:'https://github.com/example/hidden-project/issues/17'}]}
+  const {report,view,button,errors,reads}=await mailbox(page,'active',{
+    writer,review:{kind:'review',state:'unseen',closed:true,open:[],failed:'hidden-error'},
+    other:{kind:'other',state:'idle',talk:'other',seen:'👍',seen_at:now-1,open:[]},
+    retired:{kind:'writer',state:'idle',seen:'Answered in Messages',seen_at:now-1,open:[]},
+    future:{kind:'writer',state:'idle',talk:'future',seen:'Answered in Messages',seen_at:now+600,open:[]},
+  })
+  report.deliveries=[]
+  await button('Refresh network').click()
+  await button('Deliveries 0').click()
+  const work=view.getByRole('region',{name:'Teammate work'})
+  await expect(work).toBeVisible()
+  await expect(work.getByText('Pull request #42',{exact:true})).toHaveCount(1)
+  await expect(work).toContainText('Issue #17')
+  await expect(work.getByText('Messages reply',{exact:true})).toHaveCount(1)
+  await expect(work).toContainText('Messages read blocked')
+  await expect(work).toContainText('GitHub read failed')
+  await expect(work).not.toContainText(/Verified|Delivered|Acknowledged|#91|👍/)
+  await expect(work.getByRole('button')).toHaveCount(0)
+  expect(await work.evaluate(el=>el.outerHTML)).not.toContain('hidden-')
+  await expect(view.getByRole('region',{name:'Delivery receipts'})).toContainText('No team deliveries')
+  await expect(button('Events 12')).toBeVisible()
+  await expect.poll(()=>page.locator('main').evaluate(e=>e.scrollWidth-e.clientWidth)).toBeLessThanOrEqual(1)
+  await view.getByLabel('Focus agent',{exact:true}).selectOption('devin')
+  await expect(work).toHaveCount(0)
+  await button('Clear agent focus').click()
+  await expect(work).toBeVisible()
+  await button('Pause view').click()
+  await page.getByRole('button',{name:'Switch factory'}).click()
+  await page.getByRole('dialog').getByText('Open an existing pool',{exact:true}).click()
+  await expect(page.getByRole('navigation',{name:'Factory'})).toContainText('Other')
+  await visit(page,'Network')
+  await expect(button('Events 1')).toBeVisible()
+  await expect(work).toHaveCount(0)
+  expect(reads).toEqual([])
+  expect(errors).toEqual([])
+})
+
+test('a trusted factory can see local work before enabling a team network',async({page})=>{
+  // The engine observes ordinary emoji and RESULT messages. A tapback supplies no such observation.
+  const reply={kind:'writer',state:'idle' as const,open:[],seen:'Answered in Messages',seen_at:Math.floor(Date.now()/1000)-90}
+  const first={...reply,talk:'first',reply:'👍'}
+  const second={...reply,talk:'second',reply:'RESULT: hidden-text'}
+  const {errors,reads}=await mailbox(page,'disabled',{first,second,
+    third:{kind:'writer',talk:'third',state:'unseen',open:[]}})
+  await expect(page.getByText('No team network yet')).toBeVisible()
+  const work=page.getByRole('region',{name:'Teammate work'})
+  for(const name of ['first','second'])await expect(work.getByRole('group',{name})).toContainText('Messages reply')
+  await expect(work).not.toContainText(/third|👍|RESULT|hidden-|Acknowledged|Verified/)
+  await expect(page.getByRole('region',{name:'Agent network'})).toHaveCount(0)
+  expect(reads).toEqual([])
+  expect(errors).toEqual([])
+})
+
+test('repeated observations count once and the paused view keeps its own work',async({page})=>{
+  await page.clock.install()
+  const checked_at=Math.floor(Date.now()/1000)-120
+  const open=Array.from({length:6},(_,i)=>({number:i+1,title:'',url:'https://github.com/example/project/pull/'+(i+1)}))
+  const {view,button,errors}=await mailbox(page,'active',{writer:{kind:'writer',state:'working',open,checked_at}})
+  const work=view.getByRole('region',{name:'Teammate work'})
+  await expect(work.getByText(/^Pull request #/)).toHaveCount(5)
+  await work.getByRole('button',{name:'Show 1 more'}).press('Enter')
+  await expect(work.getByText(/^Pull request #/)).toHaveCount(6)
+  await button('Pause view').click()
+  open.splice(0,6,open[0],open[0])
+  await page.clock.fastForward(10000)
+  await expect(work.getByText(/^Pull request #/)).toHaveCount(6)
+  await button('Resume').click()
+  await soon(page,async check=>check(work.getByText(/^Pull request #/)).toHaveCount(1))
+  await expect(work).toContainText('Pull request #1')
+  expect(errors).toEqual([])
+})
+
 test('a paused timeline holds its snapshot during reads, warns on missed events and resumes at the current cursor',async({page})=>{
   const {report,view,button,events,polls,errors}=await mailbox(page)
   await button('Pause view').click()
@@ -206,7 +285,8 @@ test('a paused timeline holds its snapshot during reads, warns on missed events 
 })
 
 test('an untrusted network performs no discovery',async({page})=>{
-  const {polls,errors}=await mailbox(page,'untrusted')
+  const {polls,errors}=await mailbox(page,'untrusted',{writer:{kind:'writer',state:'unseen',closed:true,open:[]}})
+  await expect(page.getByRole('region',{name:'Teammate work'})).toHaveCount(0)
   await expect(page.locator('main').getByRole('button',{name:'Review access'})).toBeVisible()
   expect(polls).toEqual([])
   expect(errors).toEqual([])
