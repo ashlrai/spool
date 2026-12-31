@@ -426,8 +426,11 @@ def written(before, changes):
                 changes = changes[:len(changes) // 2]
             payload = json.dumps(changes, indent=0, ensure_ascii=False)
         older = entries(ROOT / CHANGELOG, 2)
-        pages = {path.stem: heading(path)
-                 for path in sorted((ROOT / "docs").glob("*.md")) if path.stem != "README"}
+        docs = ROOT / "docs"
+        pages = {} if docs.is_symlink() else {
+            path.stem: heading(path) for path in sorted(docs.glob("*.md"))
+            if path.stem != "README" and not path.is_symlink() and path.is_file()
+        }
         files = dict(zip(changelog.FILES, ("", payload,
                                            older, json.dumps(pages, indent=0))))
         check = str(ROOT / "release/changelog.py")

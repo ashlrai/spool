@@ -968,6 +968,7 @@ class PublishTests(unittest.TestCase):
             text = f"# Page {number}\n" + ("x" * 99 + "\n") * 30
             whole += len(text)
             (root / "docs" / f"page{number}.md").write_text(text, encoding="utf-8")
+        (root / "docs" / "linked.md").symlink_to(self.root / "docs/releases.md")
         consumed, captured = {"docs": 0, "changelog": 0}, {}
         real_open = Path.open
 
