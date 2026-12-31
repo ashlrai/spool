@@ -647,9 +647,8 @@ class Storage:
 
     def peer_builds(self):
         """Only builds, not the rest of what a peer keeps for checks."""
-        for cache in folders(self.peer_base):
-            if re.fullmatch("[0-9a-fA-F]{16}", cache.name):
-                yield from self.builds(cache.path, PEER_BUILD_AGE, ascii_only=True)
+        for cache in folders(self.peer_base, lambda name: bool(re.fullmatch("[0-9a-fA-F]{16}", name))):
+            yield from self.builds(cache.path, PEER_BUILD_AGE, ascii_only=True)
 
     def caches(self, models):
         """The outermost tagged folders below the roots. In one that is in use, look on."""

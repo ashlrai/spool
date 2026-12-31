@@ -306,6 +306,16 @@ class StorageTests(unittest.TestCase):
         self.file(group / "².json", b"{}")
         self.assertNotIn("checks", self.sweep(hours=15 * 24)["kinds"])
 
+    def test_peer_build_cache_names_are_matched_before_ownership(self):
+        build = self.peer_checks / "0123456789abcdef/built/unit/0"
+        self.file(build / "target/spool")
+        for n in range(20):
+            (self.peer_checks / f"other-{n}").mkdir()
+        with patch.object(storage, "owned", wraps=storage.owned) as checked:
+            rows = list(storage.Storage(60).peer_builds())
+        self.assertEqual([row.path for row in rows], [str(build)])
+        self.assertEqual(checked.call_count, 3)
+
     def test_the_list_of_a_check_build_counts_as_its_last_use(self):
         (self.root / "clones/app").mkdir(parents=True)
         built = self.cache(self.root / "clones/app") / "built/unit"
