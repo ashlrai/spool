@@ -468,7 +468,8 @@ def write_report(data):
             message = stdout_failed(reason)
         # Windows can report a closed pipe as an invalid argument on flush.
         elif (not isinstance(error, ConnectionError) and error.errno != errno.EBADF
-                and not (WINDOWS and error.errno == errno.EINVAL)):
+                and not (WINDOWS and error.errno == errno.EINVAL)
+                and not (not WINDOWS and error.errno == errno.EIO)):
             raise
         with suppress(AttributeError, OSError, ValueError):
             fd = sys.stdout.fileno()
