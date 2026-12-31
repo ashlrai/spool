@@ -779,6 +779,14 @@ class GlmTests(unittest.TestCase):
         self.assertEqual(self.connection.request.call_count, 2)
         self.assertEqual(self.connection.close.call_count, 2)
 
+    def test_close_failure_does_not_hide_a_completed_response_or_refusal(self):
+        expected = {"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}}
+        self.connection.close.side_effect = OSError(PRIVATE)
+        self.invoke(envelope(SHORT), "--fetch", expected=expected)
+        self.response.status = 429
+        self.invoke(envelope(SHORT), "--fetch", reason="rate limited")
+        self.assertEqual(self.connection.close.call_count, 2)
+
     def test_connection_reset_during_body_read_says_it_was_cut_short(self):
         self.response.read.side_effect = ConnectionResetError(PRIVATE)
         self.invoke(envelope(SHORT), "--fetch", reason="cut short")

@@ -120,6 +120,13 @@ def plan_key():
     return os.environ.get("ZAI_CODING_PLAN_KEY", "")
 
 
+def close_quietly(close):
+    try:
+        close()
+    except OSError:
+        pass
+
+
 def fetch(connections=None, key=None):
     if key is None:
         key = plan_key()
@@ -132,7 +139,7 @@ def fetch(connections=None, key=None):
     # enabling SSLKEYLOGFILE. http.client has no proxy or redirect handler.
     connection = http.client.HTTPSConnection("api.z.ai", timeout=6, context=trust())
     with ExitStack() as cleanup:
-        cleanup.callback(connection.close)
+        cleanup.callback(close_quietly, connection.close)
         if connections is not None:
             connections.append(connection)
             if connections[0] is None:  # Timed out while preparing TLS.
@@ -144,7 +151,7 @@ def fetch(connections=None, key=None):
             raise TimeoutError()  # Timed out while sending the request.
         response = connection.getresponse()
         # With Connection: close, the response owns the socket.
-        cleanup.callback(response.close)
+        cleanup.callback(close_quietly, response.close)
         if connections is not None and connections[-1] is None:
             raise TimeoutError()  # Timed out while waiting for headers.
         if 300 <= response.status < 400:
