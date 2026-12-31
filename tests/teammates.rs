@@ -529,6 +529,17 @@ fn two_issues_that_a_person_hands_to_one_both_stay_with_it() {
     place.run(&["teammates", "--go-on"]).unwrap();
     // Before, the first one of them went to the other agent a minute later.
     assert_eq!(talk(&place, "instinct"), [("hand".into(), json!(14))]);
+    // An older Spool did not say that it still has the first, so nobody knows.
+    let talks = place.root().join(".spool/talks.json");
+    let mut all: Value = serde_json::from_slice(&fs::read(&talks).unwrap()).unwrap();
+    for line in all["dot"].as_array_mut().unwrap() {
+        line.as_object_mut().unwrap().remove("beside").unwrap();
+    }
+    fs::write(&talks, all.to_string()).unwrap();
+    assert_eq!(
+        place.run(&["status"]).unwrap()["teammates"]["dot"]["assignment"],
+        13
+    );
 
     // The newest one is closed, and it still has the first.
     put("closed", "13");
@@ -1132,17 +1143,17 @@ fn a_commit_from_a_clock_that_is_ahead_hides_no_question() {
         (json!("working"), Value::Null),
         (json!("waits"), json!(key)),
     );
-    // Both are there at the first look.
-    let ahead = -9 * 60 * MINUTE;
+    let now = || UNIX_EPOCH.elapsed().unwrap().as_secs() as i64;
+    // Both are there at the first look, and at the second one the commit has the same time.
+    let ahead = now() + 9 * 60 * MINUTE;
     let place = Place::new(dot.clone());
     assert_eq!(state(&place, ahead, &[(key, 10 * MINUTE)]), asks);
     assert_eq!(state(&place, ahead, &[(key, 10 * MINUTE)]), asks);
     // The next commit is newer than the question.
-    let later = ahead - MINUTE;
+    let later = ahead + MINUTE;
     assert_eq!(state(&place, later, &[(key, 10 * MINUTE)]), works);
 
     // The question comes later, and still stands once the time of the commit has come.
-    let now = || UNIX_EPOCH.elapsed().unwrap().as_secs() as i64;
     let place = Place::new(dot);
     let soon = now() + 4;
     assert_eq!(state(&place, soon, &[]), works);

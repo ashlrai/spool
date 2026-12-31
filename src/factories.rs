@@ -132,7 +132,8 @@ fn ask(host: &str) -> Result<Vec<Value>, &'static str> {
     let env = transport::SSH_ENV.map(String::from);
     let out = transport::invoke(&argv, &env::temp_dir(), &[], 30_000, 1 << 20, &env);
     let out = out.ok().filter(|out| out.success).ok_or(SILENT)?;
-    let said: Value = serde_json::from_slice(&out.stdout).map_err(|_| SILENT)?;
+    let said = transport::after_greeting(out.stdout);
+    let said: Value = serde_json::from_slice(&said).map_err(|_| SILENT)?;
     let all = said["factories"].as_array().ok_or(SILENT)?;
     let rows: Vec<_> = all.iter().filter_map(|row| there(host, row)).collect();
     match rows.is_empty() && !all.is_empty() {

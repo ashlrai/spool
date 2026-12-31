@@ -3,12 +3,13 @@
 #![cfg(unix)]
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeSet,
     fs,
     os::unix::fs::PermissionsExt,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 struct Repo(tempfile::TempDir);
@@ -342,13 +343,14 @@ fn what_git_cannot_take_is_named() {
         "{said}"
     );
     fs::remove_dir_all(repo.root().join("scratch")).unwrap();
-    // A Mac has no such names.
+    // A Mac has no such names. None of these checks gets this one.
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::ffi::OsStrExt;
         let name = std::ffi::OsStr::from_bytes(b"caf\xe9.zip");
         fs::write(repo.root().join(name), "").unwrap();
-        assert!(refused(&[]).contains("the name of the file caf\u{fffd}.zip is not UTF-8"));
+        let (ok, said) = repo.check(&[]);
+        assert!(ok, "{said}");
     }
 }
 
@@ -967,6 +969,60 @@ fn a_shared_build_runs_once_and_sees_only_real_changes() {
     };
     assert!(left_over(2 << 30));
     assert!(!left_over(4 << 30));
+}
+
+/// What Git stored here of files that no commit has. All of it is as old as this then.
+fn stored(memory: &Path, age: Option<Duration>) -> BTreeSet<PathBuf> {
+    let list = |dir: PathBuf| {
+        let items = fs::read_dir(dir).unwrap();
+        items.map(|item| item.unwrap().path())
+    };
+    let files: BTreeSet<_> = list(memory.join("objects")).flat_map(list).collect();
+    for path in age.is_some().then_some(&files).into_iter().flatten() {
+        let file = fs::File::open(path).unwrap();
+        file.set_modified(SystemTime::now() - age.unwrap()).unwrap();
+    }
+    files
+}
+
+#[test]
+fn what_git_stored_of_a_file_without_a_commit_goes_after_a_day() {
+    let days = |n: u64| Some(Duration::from_secs(n * 86_400 + 60));
+    let repo = Repo::new(
+        json!([{"id":"all","run":["true"],"needs":["**"]}]),
+        &[("code", "1\n")],
+    );
+    let look = |text: &str, args: &[&str]| {
+        repo.write("data", text);
+        let (ok, said) = repo.check(args);
+        assert!(ok, "{said}");
+    };
+    look("one\n", &[]);
+    let memory = repo.memory();
+    let first = stored(&memory, days(0));
+    assert!(!first.is_empty());
+
+    // Not while another check is at work, which may need it.
+    let busy = fs::File::create(memory.join("objects.lock")).unwrap();
+    busy.lock_shared().unwrap();
+    look("two\n", &[]);
+    let both = stored(&memory, None);
+    assert!(both.is_superset(&first) && both.len() > first.len());
+    drop(busy);
+
+    // Afterwards only what this look needs stays, however old it is.
+    let second: BTreeSet<_> = both.difference(&first).cloned().collect();
+    stored(&memory, days(1));
+    look("two\n", &[]);
+    assert_eq!(stored(&memory, None), second);
+
+    // A folder that somebody named can hold something else of theirs.
+    let own = repo.0.path().join("own");
+    let args = ["--memory", own.to_str().unwrap()];
+    look("one\n", &args);
+    let first = stored(&own, days(1));
+    look("two\n", &args);
+    assert!(stored(&own, None).is_superset(&first));
 }
 
 #[test]
@@ -2946,6 +3002,44 @@ fn a_first_plan_names_a_broken_package_and_still_finds_the_rest() {
     let (ok, said) = repo.check(&["--write", "--list"]);
     assert!(ok && ids(&said) == ["make-test"], "{said}");
     assert!(left(&said, "package.json").contains("not a JSON object"));
+}
+
+/// Old Notepad and PowerShell 5 write one, and npm passes over it.
+#[test]
+fn the_mark_that_windows_puts_in_front_of_a_file_is_no_part_of_it() {
+    let scripts = json!({"scripts":{"test":"cat a"}});
+    let repo = Repo::plain(&[("package.json", &format!("\u{feff}{scripts}")), ("a", "\n")]);
+    let (ok, said) = repo.check(&["--write"]);
+    assert!(ok && ids(&said) == ["npm-test"], "{said}");
+    let plan = fs::read_to_string(repo.root().join("checks.json")).unwrap();
+    repo.write("checks.json", &format!("\u{feff}{plan}"));
+    let (ok, said) = repo.check(&["--all"]);
+    assert!(ok && said["ran"] == 1, "{said}");
+}
+
+/// Old projects have such names, and only Linux keeps them.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_name_that_is_not_utf_8_stops_only_a_check_that_needs_it() {
+    use std::os::unix::ffi::OsStrExt;
+    let group = |id: &str, needs: &str| json!({"id":id,"run":["true"],"needs":[needs]});
+    let repo = Repo::new(
+        json!([group("some", "*.py"), group("all", "**")]),
+        &[("a.py", "")],
+    );
+    let odd = std::ffi::OsStr::from_bytes(b"caf\xe9.txt");
+    fs::write(repo.root().join(odd), "").unwrap();
+    for committed in [false, true] {
+        if committed {
+            repo.git(&["add", "-A"]);
+            repo.git(&["commit", "-qm", "Add it"]);
+        }
+        let (ok, said) = repo.check(&["--all"]);
+        assert!(!ok && said["ran"] == 2, "{said}");
+        let failed = said["failed"].as_array().unwrap();
+        assert_eq!((failed.len(), &failed[0]["id"]), (1, &json!("all")));
+        assert_eq!(failed[0]["error"], r"unsupported file name: caf\xe9.txt");
+    }
 }
 
 #[test]
