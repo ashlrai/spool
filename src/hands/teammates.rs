@@ -199,6 +199,12 @@ fn words(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// The same for its signs, such as quotes. What counts is that no word is missing or new.
+fn letters(text: &str) -> String {
+    let text = text.chars().filter(|c| c.is_alphanumeric());
+    text.collect::<String>().to_lowercase()
+}
+
 /// How many buttons stop something. A chat has one more while the answer is written.
 fn stops(view: &View) -> usize {
     let stop = |l: &&Line| {
@@ -267,11 +273,12 @@ fn sender(hands: &mut Hands) -> Result<(String, View)> {
     }
 }
 
-/// Empty the field if nothing but this message is in it, which Spool has just written.
+/// Empty the field if nothing but words of this message is in it, which Spool has just written.
 fn take_back(hands: &mut Hands, app: &App, message: &str) -> Result<bool> {
     let view = look(hands)?;
     let line = field(&view, true)?;
-    if draft(line) != words(message) {
+    let held = letters(&draft(line));
+    if held.is_empty() || !letters(message).contains(&held) {
         return Ok(false);
     }
     hands.free(view.front, app)?;
@@ -294,7 +301,7 @@ fn went(hands: &mut Hands, app: &App, message: &str) -> Option<bool> {
     };
     match held {
         held if held.is_empty() => pressed.then_some(true),
-        held if held == words(message) => {
+        held if letters(&held) == letters(message) => {
             let back = take_back(hands, app, message).unwrap_or(false);
             (back || !pressed).then_some(false)
         }
@@ -425,6 +432,18 @@ pub(super) fn talk(
         // Whatever can still refuse comes before that, or it could never be sent again.
         let ready = typed.and_then(|_| {
             let (send, view) = sender(hands)?;
+            // It can take only so many letters, and "do not merge" would become "do".
+            let held = field(&view, false)?
+                .part
+                .value
+                .as_deref()
+                .unwrap_or_default();
+            ensure!(
+                letters(held) == letters(message),
+                "The field of {} holds something else than the message, so it was not sent. The \
+                 message can be too long for it.",
+                listed.name
+            );
             hands.free(view.front, &listed)?;
             Ok((send, view))
         });
@@ -540,6 +559,8 @@ mod tests {
         stop: bool,
         /// It does nothing with a message, because a limit is reached.
         deaf: bool,
+        /// How many letters its field takes.
+        room: usize,
         /// It answers nothing for so long after Send.
         busy: Duration,
         until: Option<Instant>,
@@ -630,7 +651,7 @@ mod tests {
             match act {
                 Act::Text(text) => {
                     if let Some(field) = find(&mut app.windows, &used.name) {
-                        field.value = Some((*text).into());
+                        field.value = Some(text.chars().take(app.room).collect());
                     }
                 }
                 Act::Do(_) if app.deaf => (),
@@ -751,6 +772,7 @@ mod tests {
                 later: vec![],
                 stop: false,
                 deaf: false,
+                room: usize::MAX,
                 busy: Duration::ZERO,
                 until: None,
             })));
@@ -942,6 +964,19 @@ mod tests {
         assert_eq!(room.talk("Chat", "One.").unwrap()["reply"], "On it.");
         assert_eq!(room.went("One."), Some(Some(true)));
         assert_eq!(room.log(), ["Text Message: One.", "Press Send"]);
+    }
+
+    #[test]
+    fn a_message_that_the_field_cuts_is_not_sent() {
+        let mut room = Room::new(Room::chat());
+        room.change(|app| app.room = 36);
+        let message = "Look at the check, but do not merge or release anything.";
+        let why = room.talk("Chat", message).unwrap_err().to_string();
+        assert!(why.contains("holds something else"), "{why}");
+        assert_eq!(room.went(message), Some(Some(false)));
+        assert_eq!(room.holds(), "");
+        let sent = room.log().iter().any(|did| did == "Press Send");
+        assert!(!sent, "{:?}", room.log());
     }
 
     #[test]
