@@ -845,6 +845,23 @@ impl Queue<'_> {
             Ok(0)
         }
     }
+    /// Take away the copies that a killed program had begun to make here. Nobody reads them, and
+    /// to make one takes seconds.
+    fn clear_halves(&self) {
+        let old = |item: &fs::DirEntry| {
+            item.file_name().to_string_lossy().starts_with(".tmp")
+                && item.metadata().is_ok_and(|about| {
+                    let age = about.modified().map(|at| at.elapsed().unwrap_or_default());
+                    about.is_dir() && age.is_ok_and(|age| age > Duration::from_secs(3600))
+                })
+        };
+        for folder in [&self.dir, &self.state.join("runs")] {
+            let items = fs::read_dir(folder).into_iter().flatten().flatten();
+            for item in items.filter(old) {
+                let _ = fs::remove_dir_all(item.path());
+            }
+        }
+    }
     // Probe the held lock itself. A PID or an old file is not a liveness signal.
     pub(crate) fn consumer_active(&self) -> Result<bool> {
         let file = match File::open(self.dir.join("worker.lock")) {
@@ -1310,7 +1327,7 @@ impl Queue<'_> {
         let workspace = if self.has_job(id)? {
             None
         } else {
-            workspace::prepare(&submission)?
+            workspace::prepare(&submission, &snapshot.root)?
         };
         // A look adds nothing. The hash that it shows is for the same command again.
         if let Some(shown) = &workspace
@@ -1344,13 +1361,14 @@ impl Queue<'_> {
 
     /// An open-ended job from the operator's own mission. Its test command
     /// must pass with the change and fail on the new tests without it. With no
-    /// tests to extend, it must pass and leave less code than before.
+    /// tests to extend, it must pass and leave less code than before. If it is `failing`
+    /// already, the change needs no new test.
     pub(crate) fn improve(
         &self,
         id: &str,
         pool: &Pool,
         mission: &Path,
-        tests: &[String],
+        (tests, failing): (&[String], bool),
         note: &str,
         project: Option<([&Path; 3], Option<improve::Lot>, Option<u64>)>,
     ) -> Result<Value> {
@@ -1394,6 +1412,9 @@ impl Queue<'_> {
         } else if let Some(seconds) = project.as_ref().and_then(|(_, _, seconds)| *seconds) {
             verify.extend(["--parallel".into(), "--seconds".into(), seconds.to_string()]);
         }
+        if failing {
+            verify.push("--failing".into());
+        }
         verify.push("--".into());
         verify.append(&mut mission.verify);
         mission.verify = verify;
@@ -1410,10 +1431,10 @@ impl Queue<'_> {
         // Only the loop supplies optional history. A news job needs its whole note.
         mission.goal.push_str(note);
         // On the original files, prove always returns this hint before the first call.
-        let hint = if tests.is_empty() {
-            "not-shorter"
-        } else {
-            "no-new-test"
+        let hint = match (tests.is_empty(), failing) {
+            (true, _) => "not-shorter",
+            (_, true) => "tests-fail",
+            _ => "no-new-test",
         };
         let history = (project.is_some() && !note.is_empty()).then_some((note, hint));
         let parent = path.parent().context("missing parent")?;
@@ -1721,6 +1742,16 @@ impl Queue<'_> {
         read::<BTreeSet<String>>(&self.dir.join(ELSEWHERE)).is_ok_and(|all| all.contains(id))
     }
 
+    /// Nobody comes back for these jobs, so they are like all others here.
+    pub(crate) fn keep_all(&self) -> Result<()> {
+        let list = self.dir.join(ELSEWHERE);
+        if list.try_exists()? {
+            let _edit = self.edit()?;
+            fs::remove_file(list)?;
+        }
+        Ok(())
+    }
+
     /// Put a job before all others that wait, or back where it was.
     fn put_first(&self, id: &str, back: bool) -> Result<Value> {
         let _lock = self.edit()?;
@@ -1739,7 +1770,7 @@ impl Queue<'_> {
             e.first = Some(since.as_nanos().try_into()?);
         }
         self.save_receipt(&old, &e)?;
-        split::pass_on(self, id)?;
+        split::pass_on(self, id, None)?;
         Ok(serde_json::to_value(e)?)
     }
 

@@ -63,6 +63,8 @@ impl World<'_> {
             })
             .map(|(job, (_, target, undo))| (job.clone(), target.clone().unwrap(), *undo))
             .collect();
+        let gone = repairs.iter().filter(|(_, _, undo)| *undo);
+        let gone: BTreeSet<_> = gone.map(|(_, target, _)| target.clone()).collect();
         let known: BTreeSet<_> = self.things.iter().map(|t| t.id.clone()).collect();
         for (job, (thing, _, undo)) in &mut rows {
             if !*undo && jobs.contains(job.as_str()) {
@@ -94,7 +96,9 @@ impl World<'_> {
             fix.links.push((there, format!("change:{target}")));
             let (original, _, _) = rows.get_mut(&target).expect("original");
             original.links.push((back, format!("change:{job}")));
+            // A repair that was taken back itself left the fault where it was.
             if original.says("state") == "landed"
+                && !gone.contains(&job)
                 && original.facts.get("outcome_at").and_then(Value::as_u64) <= at.as_u64()
             {
                 original.facts.insert(

@@ -1,0 +1,8 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "spool",
+  "description": "Use the existing Spool skill with a trusted Spool CLI and pool.",
+  "homepage": "https://spoolsf.com",
+  "repository": "https://github.com/ashlrai/spool",
+  "license": "MIT"
+}

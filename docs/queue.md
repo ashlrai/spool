@@ -388,7 +388,8 @@ What only you can change is also in [your inbox](inbox.md), with a button for ea
 | `blocked` with `waiting_for_capacity` | Every plan that could take it is used up | `spool usage` says when one starts over. Then it is the same as for `paused` |
 | `blocked` with `disk_full` | The computers that could take it have no space left | [See what takes the space](storage.md). It goes on by itself once there is room |
 | `blocked` with `signed_out` | An agent that could take it is signed out | Sign in to it there, then run `spool access --refresh`. A running queue also finds out by itself, after about ten minutes |
-| `blocked` with `other_computer` | What its check needs is only on [the computer that it came from](three-macs.md#go-on-while-the-laptop-is-away) | Nothing. It goes on there. Or put what is missing here in its place, and the next shift tries it again |
+| `blocked` with `other_computer` | What its check needs is only on [the computer that it came from](three-macs.md#go-on-while-the-laptop-is-away) | Nothing. It goes on there. Or put what is missing here in its place, and the next shift tries it again. If that computer is gone for good, say `spool cloud standby --off` |
+| `blocked` with `plan_unreadable` | A file of [its plan](advance.md) is gone or damaged | `spool queue status ID` names it. Put it back as it was, and the next shift goes on. One that runs does so by itself |
 | `paused` with `signed_out` | It found out that its agent is signed out. The refused call takes nothing from its budget | The same |
 | `paused` | It waits for capacity. `waiting_for` names whose, and `until` when that should be back, if a clock can tell | With `--for-seconds` it goes on by itself. Otherwise start `queue work` again later |
 | `paused` with `requires_original_mode` | It began in a shift that had other permissions | Start `queue work` with those. `spool queue status ID` names them. `--learn` makes no difference |
@@ -471,6 +472,10 @@ minute more. What runs already goes on.
 Home in the app and the first page on your phone begin with it too. If it lasts longer
 than 30 minutes, a [linked chat](chat.md) gets one message. The phone and the chat get
 only Spool's own words, because those of a check can name private files.
+
+A loop that tests [dependency repairs](improve.md#propose-tested-npm-repairs) counts only
+after 75 minutes, and what Spool did about it has failed after 150. The same goes for changes
+and issues that wait for a loop whose last pass of repairs took more than ten minutes.
 
 A loop that usually lands less often gets three times as long as usual. Nothing counts
 while this computer sleeps, or from before the shift began. When all goes on, you see

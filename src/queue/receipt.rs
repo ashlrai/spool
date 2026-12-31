@@ -30,6 +30,12 @@ pub(crate) fn held_why(code: Option<i32>, stage: Option<&str>) -> String {
         None => "the check was ended from outside".into(),
     };
     match stage.filter(|stage| crate::prove::known_stage(stage)) {
+        Some(crate::prove::FILES) => {
+            "the tests of this job pass in the project, and not with the files of the job alone. Add to \
+             `files` what they need, such as pyproject.toml. Packages have to be installed by the \
+             command itself, as in sh -c \"npm ci && npm test\""
+                .into()
+        }
         Some(stage) => format!("{ended}. What broke is its {stage}"),
         None => format!("{ended}. Run it yourself to see what it says"),
     }
@@ -96,7 +102,7 @@ fn a_proof_stage_is_taken_only_from_a_short_exact_receipt() {
     let spool = std::env::current_exe().unwrap();
     let own = [spool.to_string_lossy().into_owned(), "prove".into()];
     let told = |raw: &[u8]| proof_stage(&own, raw);
-    for stage in ["prerequisites", "source", "cache", "setup"] {
+    for stage in ["prerequisites", "source", "cache", "setup", "files"] {
         let raw = serde_json::to_vec(&serde_json::json!({
             "version":1,"status":"held","stage":stage
         }))

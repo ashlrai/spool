@@ -1025,6 +1025,53 @@ fn half_of_a_file_does_not_end_the_plan_that_it_belongs_to() {
 }
 
 #[test]
+fn a_plan_says_which_file_is_gone_and_goes_on_once_it_is_back() {
+    let d = Shift::blocked();
+    let path = d.root().join("fix/balance.json");
+    let whole = fs::read_to_string(&path).unwrap();
+    fs::remove_file(&path).unwrap();
+    let work = ["work", "--allow", "subscription"];
+    let ticket = ".spool/queue/registered/fix.json";
+    for failed in [1, 1, 2] {
+        if failed == 2 {
+            d.edit(ticket, |t| t["progress"]["failed"][1] = json!(1));
+        }
+        let report = d.run(&work);
+        let plan = &report["plans"]["fix"];
+        assert_eq!(
+            (&plan["status"], &plan["failed"]),
+            (&json!("waiting"), &json!(failed)),
+            "{report}"
+        );
+        assert!(plan["again_at"].as_u64().unwrap() > 1);
+        let job = d.run(&["status", "seq-fix-1"]);
+        assert_eq!(
+            (&job["status"], &job["reason"]),
+            (&json!("blocked"), &json!("plan_unreadable")),
+            "{job}"
+        );
+        let why = job["why"].as_str().unwrap();
+        assert!(why.contains("missing mission file balance.json"), "{why}");
+    }
+    assert_eq!(d.calls(), 0);
+    // Who looks at the inbox now reads why nobody begins, and not only that nobody does.
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(d.root())
+        .args(["--json", "inbox"])
+        .output()
+        .unwrap();
+    let inbox: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let ask = &inbox["entries"][0]["ask"];
+    assert_eq!(ask, "Start the agents to look at blocked jobs again?");
+
+    // Nobody waits for the next try, because every shift looks.
+    fs::write(path, whole).unwrap();
+    let report = d.run(&work);
+    verified(&report, "fix");
+    assert!(report["plans"]["fix"]["failed"].is_null(), "{report}");
+}
+
+#[test]
 fn a_symlinked_open_index_cannot_change_another_file() {
     let d = Shift::new(&["fix", "other"]);
     d.enqueue("fix", false);
