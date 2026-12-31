@@ -194,6 +194,9 @@ func meter(_ bar: AXUIElement, _ panel: AXUIElement, _ grouped: [AXUIElement:[AX
     guard let label = keys.first(where: { description == $0 || title == $0 }) else {return nil}
     let value = text(bar,"AXValueDescription")
     let readable = value.count <= 80 && matches(value,#"^([0-9.]+%|\$[0-9.,]+ / \$[0-9.,]+ USD) used$"#)
+    // offers.py accepts a blank only for Duet, which is separate from the week.
+    let duet = ["Claude Duet credit","24-hour limit"].contains(label)
+    try check(readable || duet)
     var reset = "", p = bar
     for _ in 0..<6 where reset.isEmpty {
         let seen = p
@@ -209,8 +212,7 @@ func meter(_ bar: AXUIElement, _ panel: AXUIElement, _ grouped: [AXUIElement:[AX
             reset=line
         }
     }
-    // offers.py accepts a blank only for Duet, which is separate from the week.
-    try check(readable && !reset.isEmpty || ["Claude Duet credit","24-hour limit"].contains(label))
+    try check(!reset.isEmpty || duet)
     return [label,readable ? value : "",reset]
 }
 struct View {

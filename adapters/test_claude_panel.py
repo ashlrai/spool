@@ -1232,6 +1232,12 @@ precondition(rows([],[node("AXGroup",[:],oneReset+spare+[secondReset])]) == nil)
 valueReads = [:]
 precondition(rows([],[node("AXGroup",[:],oneReset+[secondReset]+spare)]) == nil)
 precondition(valueReads.values.reduce(0,+) == 2)
+// An incomplete weekly value rules out the card before reading any reset text.
+fields[weekBar]!["AXValueDescription"] = "70%"
+valueReads = [:]
+precondition(rows([],[node("AXGroup",[:],oneReset+spare)]) == nil)
+precondition(valueReads.values.reduce(0,+) == 0)
+fields[weekBar]!["AXValueDescription"] = week[1]
 let deepDialog = node("AXGroup",["AXSubrole":"AXApplicationDialog"],[
     node("AXHeading",["AXTitle":"Usage"]),node("AXGroup",[:],[card(week[0],week[1],week[2])])])
 var shell = deepDialog
