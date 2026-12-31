@@ -660,7 +660,7 @@ pub fn line_up(p: &mut Round, watch: &mut Watch) -> Result<Option<u64>> {
             (_, Some(state), _) if state.open() => "It is being worked on.".into(),
             // Only a person closes it. What an agent says is no proof.
             (_, Some(State::Nothing), _) if said.is_some() => format!(
-                "An agent changed nothing for it and says {}. Close it if it is done, or edit it and set the label again.",
+                "An agent changed nothing for it: {} Close it if it is done, or edit it and set the label again.",
                 json!(said)
             ),
             // Others were faster. That says nothing against the issue.
