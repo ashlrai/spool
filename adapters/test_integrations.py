@@ -1219,8 +1219,13 @@ class Integrations(unittest.TestCase):
     def test_missing_stdout_skips_the_inventory(self):
         closed = io.StringIO()
         closed.close()
-        with patch("integrations.inventory", return_value={}) as inventory:
-            for out in (None, closed):
+        detached = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+        detached.detach().close()
+        with (
+            open(os.devnull, "r", encoding="utf-8") as read_only,
+            patch("integrations.inventory", return_value={}) as inventory,
+        ):
+            for out in (None, closed, read_only, detached):
                 with redirect_stdout(out), redirect_stderr(io.StringIO()) as err:
                     self.assertEqual(scan.main(["--refresh"]), 1)
                 self.assertIn("Redirect stdout to a writable file and retry.", err.getvalue())

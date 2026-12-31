@@ -648,7 +648,11 @@ def main(args):
         )
         return 1
 
-    if sys.stdout is None or getattr(sys.stdout, "closed", False):
+    try:
+        require(sys.stdout is not None and not getattr(sys.stdout, "closed", False))
+        writable = getattr(sys.stdout, "writable", None)
+        require(writable is None or writable())
+    except Exception:
         return write_error()
     try:
         result = json.dumps(inventory(bool(args)), separators=(",", ":"), sort_keys=True)
