@@ -375,7 +375,10 @@ def mappings_for(provider, mappings):
     for mapping in mappings:
         source, _, target = mapping.rpartition("=")
         require_args(source and source.isprintable() and source not in result)
-        require_args(_TARGET.fullmatch(target) and target not in targets)
+        require_args(_TARGET.fullmatch(target))
+        if target in targets:
+            raise Arguments("No observation. Two mappings cannot share a Spool window. "
+                            "Give each window a different name.")
         if allowed is not None and source not in allowed:
             raise Arguments(
                 f"No observation. Unknown {provider} --map source. "

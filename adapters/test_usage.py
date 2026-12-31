@@ -677,6 +677,14 @@ print(json.dumps(%r))
                 self.assertNotIn(PRIVATE.encode(), result.stderr)
                 self.assertEqual(result.stderr.strip(), ARGUMENTS.encode())
 
+    def test_duplicate_map_targets_say_what_happened_and_what_to_do(self):
+        why = ("No observation. Two mappings cannot share a Spool window. "
+               "Give each window a different name.")
+        result = self.invoke({}, "codex", "--map", "primary=short", "--map", "secondary=short")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, b"")
+        self.assertEqual(result.stderr, (why + "\n").encode())
+
     def test_unknown_map_source_lists_the_providers_allowed_sources(self):
         for provider, allowed in (
             ("claude", "five_hour, seven_day, spend_limit"),
