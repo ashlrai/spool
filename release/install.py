@@ -1582,10 +1582,13 @@ class Keeper:
         if self.target in MAC_CPU:
             apps = [self.home / "Applications/Spool.app", APPLICATIONS / "Spool.app"]
         found = {path.resolve(): "desktop" for path in apps if exists(path)}
-        for path in filter(exists, [*tools, *filter(None, [self.running])]):
+        if self.running and self.running not in tools:
+            tools.append(self.running)
+        for path in filter(exists, tools):
             # A link can lead into an app, and that one changes as a whole.
-            app = around(path.resolve())
-            found.setdefault(app or path.resolve(), "desktop" if app else "cli")
+            path = path.resolve()
+            app = around(path)
+            found.setdefault(app or path, "desktop" if app else "cli")
         return sorted(found.items(), key=lambda place: place[1] == "cli")
 
     def place(self, kind):

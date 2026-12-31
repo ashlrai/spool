@@ -1902,6 +1902,20 @@ class UpdateTests(unittest.TestCase):
                         pass
             self.assertFalse(keeper.works())
 
+    def test_places_resolves_each_cli_path_once(self):
+        paths = [self.app().destination, self.home / ".local/bin/spool"]
+        for path in paths:
+            path.parent.mkdir(parents=True)
+            path.touch()
+        other = self.home / "spool"
+        other.touch()
+        for running, expected in ((paths[0], paths), (other, [*paths, other])):
+            keeper = updater.Keeper(self.home, self.target, running)
+            with patch.object(Path, "resolve", autospec=True, side_effect=Path.resolve) as resolved:
+                places = keeper.places()
+            self.assertEqual(resolved.call_count, len(expected))
+            self.assertEqual(places, [(path, "cli") for path in expected])
+
     def test_look_checks_factory_locks_at_most_once_across_places(self):
         for folder in (self.home / ".local/share/spool/bin", self.home / ".local/bin"):
             folder.mkdir(parents=True)
