@@ -1,4 +1,7 @@
-.leader{display:flex;flex-direction:column;min-height:0;overflow:hidden;background:var(--bg)}
+.leader{display:flex;flex-direction:column;min-height:0;overflow:hidden auto;overscroll-behavior:contain;scroll-padding-top:var(--bar);background:var(--bg)}
+/* A short window may scroll to the focused message. Keep Close and Dock in reach. */
+.leader>div:has(>.leaderTitle){position:sticky;top:0;z-index:1;flex:none;background:var(--bg)}
+.leader>.inbox.first{min-height:128px;overflow-y:auto}
 .leader .leaderTitle{padding:0 12px 0 16px;gap:4px}
 .leaderTitle h2{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .leaderTitle>.leaderAvatar{margin-right:4px}
@@ -33,7 +36,11 @@
 .looking{display:flex;align-items:center;gap:8px;min-height:28px}
 .looking span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:550;color:var(--ink)}
 .looking .iconButton{margin-left:auto}
-.suggestions button{justify-content:flex-start;text-align:left;min-height:36px;padding:8px 0;border-radius:0;font-weight:550;color:var(--brand)}
+/* Long prompts scroll before they can push Send out of the window. */
+.suggestions{max-height:25vh;min-height:36px;overflow-y:auto}
+.leaderFloat .composeArea{flex-shrink:1;min-height:0}
+.suggestions button{flex:none;overflow-wrap:anywhere;justify-content:flex-start;text-align:left;min-height:36px;padding:8px 0;border-radius:0;font-weight:550;color:var(--brand)}
+.suggestions button:focus-visible{outline-offset:-2px}
 .suggestions button+button{border-top:1px solid var(--line)}
 .composer{display:flex;flex-direction:column;gap:4px;background:var(--paper);border:1px solid var(--edge);border-radius:18px;padding:4px 8px 8px}
 .composer textarea,.composer textarea:focus{background:transparent;display:block;width:100%;padding:8px 4px 4px;resize:vertical;min-height:67px;max-height:22vh;
@@ -80,9 +87,3 @@ dialog.picker{position:fixed;inset:auto;margin:0;width:min(384px,calc(100vw - 16
 @media(max-width:1139px){.shell .leader{position:fixed;right:0;top:0;bottom:0;width:min(362px,96vw);box-shadow:-12px 0 30px #15192912;z-index:6}
  .shell .panelBackdrop{display:block;position:fixed;inset:0;background:#16223d38;border-radius:0;z-index:5}}
 @media(max-height:690px){.composeArea .suggestions{display:none}}
-
-/* The avatar popup can be shorter than its conversation, suggestions or composer.
- * Focusing the composer may scroll the panel itself. Keep its controls visible
- * without preventing scrolling to the focused content. The docked pane is unchanged. */
-.shell.leaderUndocked .leader{overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;scroll-padding-top:var(--bar)}
-.shell.leaderUndocked .leader>div:has(>.leaderTitle){position:sticky;top:0;z-index:2;flex:none;background:var(--bg)}
