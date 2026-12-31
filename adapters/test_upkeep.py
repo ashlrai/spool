@@ -222,6 +222,11 @@ class UpkeepTests(unittest.TestCase):
         self.assertIn("If --check reports restart_to_update, the Mac app has downloaded an update.", text)
         self.assertIn("When the app is idle, --apply can quit and reopen it without --now.", text)
         self.assertIn(
+            "For used_elsewhere, a program from the app bundle is running separately. "
+            "Wait for that program to finish before retrying.",
+            text,
+        )
+        self.assertIn(
             "For busy_inside, the app or one of its subprocesses started recently. "
             "Retry when all have run for at least 15 minutes.",
             text,

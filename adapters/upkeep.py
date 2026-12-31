@@ -2117,6 +2117,8 @@ def parse(argv):
             "without keyboard or pointer input. "
             "For app_in_front, switch to another app and leave the Mac idle "
             f"for {REST // 60} minutes before retrying. "
+            "For used_elsewhere, a program from the app bundle is running separately. "
+            "Wait for that program to finish before retrying. "
             "For busy_inside, the app or one of its subprocesses started recently. "
             f"Retry when all have run for at least {PROCESS_AGE_MINUTES} minutes. "
             "If upkeep cannot read idle time (idle_unknown) or see the app (desktop_unseen) "
