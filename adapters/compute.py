@@ -305,14 +305,16 @@ def pressure(memory, cpu, load, threads):
 def model_servers(programs):
     # Only names from the list above leave this computer, never a command. One
     # that holds little is not worth a word.
+    @lru_cache(maxsize=64)
+    def server_match(command):
+        return SERVER.match(command)
+
     found = {}
-    match = None
     for memory, seconds, command in programs:
-        if match is None or command != match.string:
-            match = SERVER.match(command)
-            if not match:
-                continue
-            row = found.setdefault(SERVERS[match[match.lastindex].lower()], [0, 0])
+        match = server_match(command)
+        if not match:
+            continue
+        row = found.setdefault(SERVERS[match[match.lastindex].lower()], [0, 0])
         row[0] += memory
         row[1] += seconds * 1000
     return [dict(name=name, memory_bytes=memory, cpu_ms=round(ms))
@@ -337,6 +339,10 @@ def running():
             value += int(days) * 86400
         return value
 
+    @lru_cache(maxsize=64)
+    def server_match(command):
+        return SERVER.match(command)
+
     try:
         with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, env=PROBE_ENV) as ps:
@@ -348,7 +354,7 @@ def running():
                 text = line.decode("utf-8", "replace").rstrip("\r\n")
                 memory, clock, command = (text.split(None, 2) + ["", ""])[:3]
                 if command != last_command:
-                    last_command, match = command, SERVER.match(command)
+                    last_command, match = command, server_match(command)
                 if not match:
                     continue
                 try:
