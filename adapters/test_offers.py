@@ -778,6 +778,27 @@ class OfferReaderTests(unittest.TestCase):
                              first["reset_at"])
         self.assertEqual(calls, 1)
 
+    def test_repeated_parses_reuse_normalized_duet_windows(self):
+        calls = 0
+        original = D["METER"]["normalize"]
+
+        def counted(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return original(*args, **kwargs)
+
+        D["METER"]["normalize"] = counted
+        self.addCleanup(D["METER"].__setitem__, "normalize", original)
+        duet_windows = D.get("_DUET_WINDOWS")
+        if duet_windows is not None:
+            duet_windows.clear()
+        panel = labels()
+        first = D["parse"](panel, START)
+        for step in range(1, 20):
+            self.assertEqual(D["parse"](panel, START + step * 60)["duet"],
+                             first["duet"])
+        self.assertEqual(calls, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

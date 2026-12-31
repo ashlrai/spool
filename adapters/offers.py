@@ -152,6 +152,26 @@ def next_reset(label, zone, now):
     return reset
 
 
+_DUET_WINDOWS = {}
+
+
+def _duet_windows(duet_rows, zone, now):
+    """Reuse normalized Duet windows while time moves toward their resets."""
+    key = (tuple(tuple(row) for row in duet_rows), zone)
+    hit = _DUET_WINDOWS.get(key)
+    if hit is not None:
+        since, earliest, cached = hit
+        if since <= now < earliest:
+            return {name: dict(win) for name, win in cached.items()}
+    windows = ["Claude Duet credit=duet-week", "24-hour limit=duet-day"][:len(duet_rows)]
+    result = METER["normalize"]("claude", duet_rows, zone, now, windows)["windows"]
+    earliest = min(win["reset_at"] for win in result.values())
+    if key not in _DUET_WINDOWS and len(_DUET_WINDOWS) >= 64:
+        del _DUET_WINDOWS[next(iter(_DUET_WINDOWS))]
+    _DUET_WINDOWS[key] = (now, earliest, {name: dict(win) for name, win in result.items()})
+    return result
+
+
 def parse(panel, now):
     require(isinstance(panel, dict))
     require(set(panel) == {"timezone", "rows", "weekly_reset", "boost_until", "claim_by"})
@@ -200,8 +220,7 @@ def parse(panel, now):
         unused = bool(used) and not end and _claude_meter(used) == 10000
         if all(day) or unused:
             duet_rows = [credit] if unused else [credit, day]
-            windows = ["Claude Duet credit=duet-week", "24-hour limit=duet-day"][:len(duet_rows)]
-            duet = METER["normalize"]("claude", duet_rows, zone, now, windows)["windows"]
+            duet = _duet_windows(duet_rows, zone, now)
             if unused:
                 duet["duet-day"] = {"remaining_bps": 10000, "reset_at": now + 900}
     return {"version": 1, "observed_at": now, "remaining_bps": bps, "reset_at": reset,
