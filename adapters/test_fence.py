@@ -171,6 +171,18 @@ class CommandTests(unittest.TestCase):
             fence.end_the_rest("fence", 1)
         kill.assert_called_once_with(7, signal.SIGKILL)
 
+    def test_what_is_left_ends_even_when_its_starter_is_gone(self):
+        """A starter that was reaped already refuses the request to hear of its end."""
+        listings = [Mock(stdout=b" 1\n 7\n"), Mock(stdout=b" 1\n")]
+        with patch("fence.select") as waiting, patch("ctypes.CDLL") as library, \
+                patch("subprocess.run", side_effect=listings), patch("os.kill") as kill:
+            waiting.kqueue.return_value.control.side_effect = ProcessLookupError(3, "No such process")
+            library.return_value.sandbox_check.side_effect = (
+                lambda pid, operation, kind, service: pid == 7 and service.value == b"fence")
+            fence.end_the_rest("fence", 1)
+        waiting.kqueue.return_value.control.assert_called_once()
+        kill.assert_called_once_with(7, signal.SIGKILL)
+
     def test_end_the_rest_encodes_the_fence_names_once(self):
         pids = b"\n".join(str(pid).encode() for pid in range(1, 21))
         listings = [Mock(stdout=pids), Mock(stdout=b"1\n")]
