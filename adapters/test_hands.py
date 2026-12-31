@@ -1067,6 +1067,14 @@ pathlib.Path('new.py').write_text('x')
                                   input="{}", env=dict(HOME=str(self.home), PATH=str(self.bin)), capture_output=True, text=True)
             self.assertEqual((done.returncode, done.stderr), (1, "--shell needs --project with Claude Code or Codex\n"))
 
+    def test_a_custom_agent_needs_the_model_as_a_separate_argument(self):
+        why = "--model needs {model} as a separate argument after --\n"
+        for agent in ("acp", "command"):
+            with self.subTest(agent):
+                done = self.start("pass", agent, options=("--model", "m", "--", "agent", "--model={model}"))
+                self.assertEqual((done.returncode, done.stderr), (1, why))
+                self.assertIsNone(self.seen)
+
     def test_an_empty_argument_keeps_the_option_before_it(self):
         program = ["agent", "--prefix", "", "--model", "{model}", "--effort", "{effort}"]
         self.assertEqual(filled(program, model="m"), ["agent", "--prefix", "", "--model", "m"])

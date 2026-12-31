@@ -2982,7 +2982,7 @@ def options():
     require(args.model or args.provider in CLI, "HTTP workers need --model")
     require((args.provider in ANY) == bool(args.program), "acp and command need the agent after --, others take none")
     require(args.provider not in ANY or args.project, "acp and command need --project")
-    require(args.provider not in ANY or not args.model or "{model}" in program, "this agent takes its model from its own words after --")
+    require(args.provider not in ANY or not args.model or "{model}" in program, "--model needs {model} as a separate argument after --")
     require(args.provider in ANY or not args.keep, "--keep needs acp or command")
     if args.at is None:
         args.at = "HEAD"
