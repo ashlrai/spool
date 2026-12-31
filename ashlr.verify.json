@@ -152,6 +152,7 @@
     "examples/cycle-repair/prepare.py",
     "examples/cycle-repair/test_cycle_repair.py",
     "examples/cycle-repair/writer.py",
+    "examples/discord-support/test_support.py",
     "examples/discover/corpus.py",
     "examples/discover/edges.json",
     "examples/discover/edges.py",
