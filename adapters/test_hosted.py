@@ -619,6 +619,22 @@ class CodexTests(unittest.TestCase):
                 self.assertRaises(TimeoutError):
             hosted.codex_start(args, self.job)
 
+    def test_codex_start_does_not_wait_for_lf_after_cr(self):
+        args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=10)
+
+        class FakeRun:
+            stdin = io.BytesIO()
+            poll = staticmethod(lambda: None)
+
+        def start(argv, stdout, **options):
+            stdout.write(b'{"type": "thread.started", "thread_id": "0199-synthetic"}\r')
+            return FakeRun()
+
+        with patch.object(hosted.subprocess, "Popen", start), \
+                patch.object(hosted.time, "sleep", side_effect=AssertionError("waited after CR")):
+            said = hosted.codex_start(args, self.job)
+        self.assertEqual(said["id"], "0199-synthetic")
+
     def test_codex_start_reads_the_log_after_the_final_wait(self):
         path = hosted.codex_log(self.job)
         args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=1)
