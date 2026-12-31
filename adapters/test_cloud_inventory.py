@@ -1012,6 +1012,14 @@ class InventoryTests(unittest.TestCase):
                 self.assertEqual(cloud.report()["computer_use"],
                                  {"freefall": False, "noca": False, "chatgpt_desktop": True})
 
+    def test_indented_usage_line_is_parsed(self):
+        flags, commands = cloud.help_fields(
+            "  Usage: codex exec [OPTIONS]\n  Options:\n    --cloud\n",
+            "codex exec",
+        )
+        self.assertEqual(flags, {"cloud"})
+        self.assertEqual(commands, set())
+
     def test_nested_usage_accepts_spaces_and_tabs_between_commands(self):
         _, commands = cloud.help_fields(
             "Usage: devin  cloud\tdrs [OPTIONS]\nCommands:\n  blueprint-list  List blueprints",
