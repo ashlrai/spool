@@ -254,7 +254,7 @@ function readDashboard(source, account, labels, offers) {
       el.getAttribute("aria-label") === label && rendered(el));
     if (sections.length !== 1) return null;
     const section = sections[0];
-    if (section.closest(unsafe + ',[aria-busy="true"]') ||
+    if (section.closest([unsafe, anyDialog, busy].join(",")) ||
         section.querySelector([unsafe, anyDialog, '[role="region"]', busy, '[role="progressbar"]'].join(","))) return null;
     const bars = [...section.querySelectorAll('[role="meter"]')].filter(rendered);
     if (bars.length !== 1 || bars[0].getAttribute("aria-label") !== label ||
@@ -285,7 +285,7 @@ function readDashboard(source, account, labels, offers) {
     if (tables.length !== 1) return null;
     const table = tables[0];
     const pageLink = el => (el.getAttribute("rel") || "").split(/\s+/).some(token => /^(?:next|prev)$/i.test(token));
-    if (table.closest('[aria-busy="true"]') ||
+    if (table.closest(anyDialog + "," + busy) ||
         table.querySelector([unsafe, busy, anyDialog, '[role="progressbar"]'].join(",")) ||
         [...document.querySelectorAll('[aria-label*="pagination" i],a[rel]')].some(el =>
           rendered(el) && (el.matches('[aria-label*="pagination" i]') || pageLink(el))) ||

@@ -1158,3 +1158,28 @@ test("a verified grant table with nothing left is an empty reading, not a failur
   // A used-up row with a bad date still fails the whole table.
   assert.equal(run("openai", [button(), table([used.with(3, "soon")])]), null);
 });
+
+test("reject billing grant tables and Grok weekly readings inside dialogs", () => {
+  const label = "Weekly included usage";
+  const reset = "Resets Mar 4, 2031 (UTC)";
+  const region = () => element("div", { role: "region", "aria-label": label }, [
+    element("div", { role: "meter", "aria-label": label, "aria-valuemin": "0",
+      "aria-valuemax": "100", "aria-valuenow": "24", "aria-valuetext": "24% used" }),
+  ], "Weekly\n" + reset);
+  for (const [tag, attrs] of [
+    ["dialog", { open: "" }], ["div", { role: "dialog" }], ["div", { role: "alertdialog" }],
+  ]) {
+    assert.equal(run("openai", [button(), element(tag, attrs, [table()])]), null);
+    assert.equal(run("anthropic", [button(), element(tag, attrs, [table([promo], true)])], { labels: [] }), null);
+    assert.equal(run("grok", [button(), element(tag, attrs, [region()])], { labels: ["weekly"] }), null);
+  }
+  for (const role of ["dialog", "alertdialog"]) {
+    const t = table();
+    t.attrs.role = role;
+    assert.equal(run("openai", [button(), t]), null);
+  }
+  const notice = () => element("dialog", { open: "" }, [], "Notice");
+  assert.deepEqual(run("openai", [button(), notice(), table()]), [credit]);
+  assert.deepEqual(run("grok", [button(), notice(), region()], { labels: ["weekly"] }),
+    [["weekly", "24% used", reset]]);
+});
