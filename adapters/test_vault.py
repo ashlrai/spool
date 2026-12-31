@@ -737,6 +737,22 @@ class VaultTests(unittest.TestCase):
         self.assertNotIn("x-hop", self.service.seen)
         self.assertEqual(self.service.seen["x-kept"], "2")
 
+    def test_a_folded_request_header_is_refused(self):
+        with socket.create_connection(("127.0.0.1", self.door.server_address[1]), 10) as conn:
+            req = (
+                f"GET /{self.host}/v1/x HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{self.door.server_address[1]}\r\n"
+                "X-Long: first\r\n"
+                "\tsecond\r\n"
+                f"Authorization: {TICKET}\r\n\r\n"
+            )
+            conn.sendall(req.encode())
+            conn.shutdown(socket.SHUT_WR)
+            reply = http.client.HTTPResponse(conn)
+            reply.begin()
+            self.assertEqual((reply.status, b"folded" in reply.read()), (400, True))
+        self.assertFalse(self.mark.exists())
+
     def test_an_answer_is_not_asked_for_in_parts_that_could_split_a_key(self):
         reply = self.ask(Range="bytes=0-9", Authorization=TICKET)
         self.assertEqual(reply.status, 200)

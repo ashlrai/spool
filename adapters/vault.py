@@ -389,6 +389,8 @@ class Door(BaseHTTPRequestHandler):
         # In a part of an answer, half a key would pass unseen.
         drop = HOP | {"range"} | {n.strip().lower() for v in self.headers.get_all("Connection", ()) for n in v.split(",")}
         kept = [(n, v) for n, v in self.headers.items() if n.lower() not in drop]
+        if any("\r" in v or "\n" in v for _, v in kept):
+            raise Refused(400, "a request header is folded over more than one line")
         # Some clients send letters outside ASCII as they are.
         path = "/" + re.sub(r"[^\x00-\x7f]", lambda c: f"%{ord(c[0]):02X}", rest)
         transfer = self.headers.get_all("Transfer-Encoding", ())
