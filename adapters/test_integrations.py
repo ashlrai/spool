@@ -1261,6 +1261,16 @@ class Integrations(unittest.TestCase):
         with patch("integrations.LIMIT", 8), self.assertRaises(ValueError):
             scan.claude_plugins(b'[{"id":"github"}]')
 
+    def test_claude_plugins_skip_lookups_beyond_the_longest_alias(self):
+        longest = max(scan.ALIASES, key=len)
+        rows = [dict(id=f"{longest}{i}@{PRIVATE}") for i in range(32)]
+        rows.append(dict(id=longest + "@" + PRIVATE, enabled=True))
+        with patch("integrations.ALIASES", wraps=scan.ALIASES) as aliases:
+            result = scan.claude_plugins(json.dumps(rows).encode())
+        self.assertEqual(aliases.get.call_count, 1)
+        expected = scan.item(scan.ALIASES[longest], enabled=True)
+        self.assertEqual(result, {"state": "ok", "items": [expected], "other": 32})
+
     def test_claude_plugins_do_not_copy_long_names_or_marketplaces(self):
         import tracemalloc
 

@@ -42,7 +42,6 @@ if not globals().get("READY"):
 
 LIMIT = 16 * 1024 * 1024
 MAX_ITEMS = 128
-MAX_LABEL_LENGTH = 128
 MAX_ROWS = 1024
 MAX_PAGES = 16
 LIVE_TIMEOUT = 72
@@ -95,6 +94,8 @@ ALIASES.update(
     if name.startswith(("google-", "microsoft-"))
 )
 NORMALIZE = str.maketrans(" _ABCDEFGHIJKLMNOPQRSTUVWXYZ", "--abcdefghijklmnopqrstuvwxyz")
+# Normalization preserves length, so longer names cannot match any alias.
+MAX_LABEL_LENGTH = min(128, max(map(len, ALIASES)))
 PYTHON = {
     "anthropic": "anthropic",
     "claude_agent_sdk": "claude-agent",
