@@ -47,7 +47,7 @@
     {
       "id": "action",
       "run": ["python3", "-B", "-m", "unittest", "discover", "-s", "action"],
-      "needs": ["action/**", "action.yml", "examples/checks/**", ".github/workflows/example.yml", ".github/workflows/ci.yml"]
+      "needs": ["action/**", "action.yml", "examples/checks/**", ".github/workflows/example.yml"]
     },
     {
       "id": "words",

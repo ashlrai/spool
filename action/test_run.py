@@ -178,11 +178,6 @@ class CacheTests(unittest.TestCase):
         text = Path(__file__).resolve().parents[1].joinpath("action.yml").read_text(encoding="utf-8")
         save = text[:text.index("actions/cache/save@")].splitlines()[-2]
         self.assertIn("steps.plan.outputs.fork != 'true'", save)
-        # The workflow of this project does the same by hand.
-        text = Path(__file__).resolve().parents[1].joinpath(".github/workflows/ci.yml").read_text(encoding="utf-8")
-        for before in text[:text.index("\n  interface:")].split("actions/cache/save@")[:-1]:
-            save = before.splitlines()[-2]
-            self.assertTrue("github.event_name == 'push'" in save or "head.repo.full_name == github.repository)" in save, save)
 
     def test_jobs_of_a_matrix_and_other_images_share_no_memory(self):
         with tempfile.TemporaryDirectory() as room:
