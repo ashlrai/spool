@@ -218,6 +218,12 @@ class UpkeepTests(unittest.TestCase):
         self.assertIn("Native Claude Code release channel (default: latest)", text)
         self.assertNotIn("app launches, or restarts", text)
         self.assertIn("Use --check without --apply to preview updates.", text)
+        self.assertIn(
+            "If --apply reports update_unconfirmed, the update may have succeeded. "
+            "Run --check for the same tool without --apply. Do not retry if current "
+            "matches the requested version.",
+            text,
+        )
         self.assertIn("If --check reports restart_to_update, the Mac app has downloaded an update.", text)
         self.assertIn("When the app is idle, --apply can quit and reopen it without --now.", text)
         self.assertIn(

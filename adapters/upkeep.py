@@ -6,6 +6,9 @@
     python3 -I -S upkeep.py --apply --tool codex --expect-current 0.172.0 --expect-available 0.179.0
 
 No model calls or login. Use --check without --apply to preview updates.
+If --apply reports update_unconfirmed, the update may have succeeded.
+Run --check for the same tool without --apply. Do not retry if current
+matches the requested version.
 If --check reports restart_to_update, the Mac app has downloaded an update.
 When the app is idle, --apply can quit and reopen it without --now. See
 docs/integrations.md for the supported managers and update boundaries.
