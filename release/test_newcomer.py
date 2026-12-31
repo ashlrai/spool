@@ -815,6 +815,41 @@ class PersonTests(unittest.TestCase):
         self.assertEqual((code, out.strip()), (0, "done"))
         self.assertNotIn("It took more than", log)
 
+    def test_stderr_is_not_copied_when_there_is_nothing_to_add(self):
+        copied = 0
+
+        class CountedBytes(bytes):
+            def __add__(self, other):
+                nonlocal copied
+                copied += len(self) + len(other)
+                return super().__add__(other)
+
+        class CountedFile:
+            def __init__(self, file):
+                self.file = file
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                self.file.close()
+
+            def __getattr__(self, name):
+                return getattr(self.file, name)
+
+            def read(self):
+                return CountedBytes(self.file.read())
+
+        real_file = tempfile.TemporaryFile
+
+        def counted_file():
+            return CountedFile(real_file())
+
+        script = "import sys; sys.stderr.write('noted')"
+        with patch.object(tempfile, "TemporaryFile", counted_file), contextlib.redirect_stdout(io.StringIO()):
+            code, _, _ = newcomer.start(sys.executable, "-c", script)
+        self.assertEqual((code, copied), (0, 0))
+
     def test_command_output_cannot_run_github_actions_workflow_commands(self):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
