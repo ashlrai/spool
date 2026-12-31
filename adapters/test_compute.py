@@ -1650,6 +1650,17 @@ class ComputeTests(unittest.TestCase):
                                              "because the output is not writable. "
                                              "Redirect stdout to a writable file or pipe and try again.\n")
 
+    def test_detached_stdout_skips_sampling_and_explains_how_to_retry(self):
+        out = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+        out.detach().close()
+        for argv in ([], ["--disk-only"]):
+            err = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+                    patch.object(m, "collect") as collect:
+                self.assertEqual(m.main(argv), 1)
+            collect.assert_not_called()
+            self.assertIn("Redirect stdout to a writable file or pipe and try again.", err.getvalue())
+
     def test_read_only_stdout_skips_sampling_and_explains_how_to_retry(self):
         out = Mock(closed=False)
         out.writable.return_value = False
