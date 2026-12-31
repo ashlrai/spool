@@ -851,11 +851,12 @@ class PersonTests(unittest.TestCase):
         self.assertEqual((code, copied), (0, 0))
 
     def test_stdout_and_stderr_are_kept_apart_in_the_log(self):
-        script = "import sys; sys.stdout.write('out'); sys.stderr.write('err\\n')"
-        with contextlib.redirect_stdout(io.StringIO()):
-            code, out, log = newcomer.start(sys.executable, "-c", script)
-        self.assertEqual((code, out), (0, "out"))
-        self.assertIn("out\nerr\n", log)
+        for err, expected in ((b"err\n", "out\nerr\n"), (b"\r\nerr\n", "out\r\nerr\n")):
+            script = f"import sys; sys.stdout.buffer.write(b'out'); sys.stderr.buffer.write({err!r})"
+            with self.subTest(err=err), contextlib.redirect_stdout(io.StringIO()):
+                code, out, log = newcomer.start(sys.executable, "-c", script)
+            self.assertEqual((code, out), (0, "out"))
+            self.assertIn(expected, log)
 
     def test_command_output_cannot_run_github_actions_workflow_commands(self):
         out = io.StringIO()

@@ -115,7 +115,7 @@ def start(*argv, **options):
         said.seek(0)
         complained.seek(0)
         out, err = said.read(), complained.read()
-        between = "\n" if out and err and not out.endswith(b"\n") and not err.startswith(b"\n") else ""
+        between = "\n" if out and err and not out.endswith(b"\n") and not err.startswith((b"\n", b"\r\n")) else ""
         if note:
             err += note
     out, err = (text.decode("utf-8", "replace") for text in (out, err))
