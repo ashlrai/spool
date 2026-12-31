@@ -345,7 +345,11 @@ def classify(tool, code, text):
         require(tool == "devin")
         # The macOS profile intentionally prevents writes to local CLI logs.
         lines = re.sub(
-            r"(?im)^warning: could not open log file [^\r\n]+operation not permitted \(os error 1\)\.?(?:\r?\n|\r|$)",
+            r"(?im)^warning: could not open log file "
+            r"(?:(?!\b(?:(?:logged|signed)\s+(?:in|out)|(?:un)?authenticated|invalid|expired|revoked|"
+            r"unauthorized|forbidden|failed|error|denied|not\s+permitted|not\s+allowed|unavailable|"
+            r"timeout|locked|offline|unable)\b|could\s+not|timed\s+out)[^\r\n])+"
+            r"operation not permitted \(os error 1\)\.?(?:\r?\n|\r|$)",
             "", text).splitlines()
         require(lines)
         first, *rest = lines

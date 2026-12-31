@@ -476,6 +476,14 @@ class Readiness(unittest.TestCase):
                 access.classify("devin", 0, "\n".join(lines))
         search.assert_called_once()
 
+    def test_devin_log_warnings_cannot_hide_credential_errors(self):
+        for hidden in ("Failed to read keychain", "Token expired", "keychain locked"):
+            warning = (f"Warning: could not open log file PRIVATE: {hidden}: "
+                       "Operation not permitted (os error 1).")
+            for status in ("Logged in (via Devin).", "Not logged in."):
+                with self.assertRaises(access.Unavailable):
+                    access.classify("devin", 0, status + "\n" + warning)
+
     def test_devin_status_strips_log_warnings_in_one_pass(self):
         lines = ["Warning: could not open log file PRIVATE: Operation not permitted (os error 1).",
                  "Logged in (via Devin).", *[f"  Detail {i}: ok" for i in range(40)]]
