@@ -430,10 +430,16 @@ function windowsShim(directories) {
 
 function blockedBinary(directories) {
   for (const dir of directories) {
+    const candidate = join(dir, "claude");
     try {
-      if (statSync(join(dir, "claude")).isFile()) return true;
+      if (!statSync(candidate).isFile()) continue;
     } catch {
       // Continue to the next directory.
+    }
+    try {
+      accessSync(candidate, constants.X_OK);
+    } catch (error) {
+      if (error.code === "EACCES") return true;
     }
   }
   return false;

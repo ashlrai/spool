@@ -420,9 +420,9 @@ test("a non-executable claude file on PATH says to fix permissions instead of bl
   const root = mkdtempSync(join(tmpdir(), "spool-chmod-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   copyFileSync(new URL("./read.mjs", import.meta.url), join(root, "read.mjs"));
-  const run = (pathEnv) => {
+  const run = (pathEnv, extra = []) => {
     const env = { PATH: pathEnv, HOME: root, TMPDIR: root };
-    const end = spawnSync(process.execPath, [join(root, "read.mjs")], {
+    const end = spawnSync(process.execPath, [...extra, join(root, "read.mjs")], {
       cwd: root, env, timeout: 5000, encoding: "utf8",
     });
     assert.equal(end.status, 1, end.stderr);
@@ -459,6 +459,22 @@ test("a non-executable claude file on PATH says to fix permissions instead of bl
   assert.match(
     run([root, runnable].join(delimiter)).reason,
     /in the folder of your pool: npm ci --prefix \.\/claude-usage /,
+  );
+
+  rmSync(blocked);
+  writeFileSync(blocked, "", { mode: 0o700 });
+  const flaky =
+    "data:text/javascript,import fs from 'node:fs';" +
+    "import {syncBuiltinESMExports} from 'node:module';" +
+    "const stat=fs.statSync;let failed=false;" +
+    "fs.statSync=(...args)=>{" +
+    "if(!failed&&String(args[0]).endsWith('/claude')){" +
+    "failed=true;" +
+    "throw Object.assign(new Error('input/output error'),{code:'EIO'})" +
+    "}return stat(...args)};syncBuiltinESMExports()";
+  assert.match(
+    run(root, ["--import", flaky]).reason,
+    /^Could not start claude\. Check that it is installed/,
   );
 });
 
