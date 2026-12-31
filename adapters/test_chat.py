@@ -455,6 +455,14 @@ class ChatTests(unittest.TestCase):
         both.add_alternative("<p>run</p>", subtype="html")
         self.assertEqual(box.parse(bytes(both))["text"], "jobs")
 
+    def test_html_only_mail_needs_one_body_search(self):
+        box = chat.Email(EMAIL)
+        raw = self.html(box, "<p>status</p>")
+        with patch.object(EmailMessage, "get_body", autospec=True,
+                          side_effect=EmailMessage.get_body) as search:
+            self.assertEqual(box.parse(raw)["text"], "status")
+        self.assertEqual(search.call_count, 1)
+
     def test_html_mail_does_not_read_template_text(self):
         box = chat.Email(EMAIL)
         page = "<p>status</p><template><p>stop</p></template><p>done</p>"

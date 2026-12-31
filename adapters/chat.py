@@ -684,12 +684,12 @@ class Email:
             if sender != [self.me] or self.tagged not in to or "dmarc=fail" in verdict or automatic:
                 return None
             at = int(parsedate_to_datetime(str(m["Date"])).timestamp())
-            part = m.get_body(("plain",))
+            part = m.get_body(("plain", "html"))
+            text = ""
             if part is not None:
                 text = part.get_content()
-            else:
-                part = m.get_body(("html",))
-                text = html_text(part.get_content()) if part is not None else ""
+                if part.get_content_subtype() == "html":
+                    text = html_text(text)
             subject, key = str(m["Subject"] or "Spool"), str(m["Message-ID"] or "")
         except STRANGE + (LookupError, OverflowError, RuntimeError, AssertionError):
             return None
