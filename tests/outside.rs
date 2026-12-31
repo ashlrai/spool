@@ -1137,6 +1137,45 @@ fn only_plain_files_of_the_job_go_in() {
 }
 
 #[test]
+fn what_a_session_left_unfinished_keeps_its_job_for_a_day_and_not_a_week() {
+    let own = "claude/spool-41";
+    // Whose request it is, whether it lacks something, and how many hours it keeps the job.
+    for (branch, lacks, hours) in [(own, true, 24), ("answer", true, 168), (own, false, 168)] {
+        let f = Outside::new(json!({"cloud":["sky"]}));
+        fs::write(f.root().join("sky.start"), STARTED).unwrap();
+        f.write("sky.look", &json!({"version":1,"state":"ended"}));
+        f.pass();
+        f.write("rule", &json!(true));
+        f.hand_in(50, json!({"headRefName":branch}), |project| {
+            good(project);
+            if lacks {
+                fs::write(project.join("whole.py"), "import code_\n").unwrap();
+            }
+        });
+        f.later(400);
+        for _ in 0..2 {
+            f.pass();
+            f.later(400);
+        }
+        assert_eq!(
+            f.away()["status"] != "running",
+            true,
+            "{branch}: {}",
+            f.away()
+        );
+        f.later((hours - 1) * 3600);
+        f.pass();
+        assert_eq!(f.read("closed"), json!([]), "{branch} {lacks}");
+        f.later(3600);
+        let done = f.pass();
+        let why = "A session worked on it, and nothing of that was merged.";
+        assert_eq!(f.read("closed")[0]["comment"], why, "{branch} {lacks}");
+        // The loop has these files again.
+        assert_eq!(done["open"][0]["area"], "mean", "{branch} {lacks}");
+    }
+}
+
+#[test]
 fn a_change_from_a_fork_is_judged_and_shown_and_neither_runs_nor_goes_in() {
     let f = Outside::new(json!({}));
     f.pass();
