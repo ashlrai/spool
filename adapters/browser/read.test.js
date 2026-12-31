@@ -480,6 +480,20 @@ test("Grok reads a single matching weekly meter and ignores plan and API values"
   }
 });
 
+test("Grok weekly ignores reset dates inside dialogs", () => {
+  const label = "Weekly included usage";
+  const reset = "Resets Mar 4, 2031 (UTC)";
+  for (const [tag, attrs] of [
+    ["dialog", { open: "" }], ["div", { role: "dialog" }], ["div", { role: "alertdialog" }],
+  ]) {
+    const detail = element(tag, attrs, [], reset);
+    const bar = element("div", { role: "meter", "aria-label": label, "aria-valuemin": "0",
+      "aria-valuemax": "100", "aria-valuenow": "24", "aria-valuetext": "24% used" });
+    const usage = element("div", { role: "region", "aria-label": label }, [bar, detail], reset);
+    assert.equal(run("grok", [button(), usage], { labels: ["weekly"] }), null);
+  }
+});
+
 test("reject missing, duplicate, obscured or malformed meters", () => {
   assert.equal(run("claude", [panel(), panel()]), null);
   assert.equal(run("claude", [panel()], { account: org }), null);
