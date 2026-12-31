@@ -31,7 +31,7 @@ KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 REFERENCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
 JSON_TOKEN = re.compile(rb'"[^"\\]*(?:\\.[^"\\]*)*"|([\[{])|([\]}])', re.DOTALL)
 # Joined emoji and Persian need the first two, and a soft hyphen says where a word may break.
-JOINERS = re.compile("[\u200c\u200d\u00ad\ufe00-\ufe0f\U000e0100-\U000e01ef]")
+JOINERS = re.compile("[\u200c\u200d\u00ad\u180b-\u180d\u180f\ufe00-\ufe0f\U000e0100-\U000e01ef]")
 # What is no letter counts as a word of one.
 WORD = re.compile(r"[A-Z]?[a-z]+|[A-Z]+|.")
 ASCII_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")

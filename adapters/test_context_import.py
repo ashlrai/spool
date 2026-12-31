@@ -1025,9 +1025,10 @@ class Import(unittest.TestCase):
     def test_variation_selectors_cannot_hide_a_transcript(self):
         args = self.args("markdown", self.note)
         answer = "Assistant: " + ANS
-        self.note.write_text("U\ufe0fser: PRIVATE_QUESTION\n" + answer, encoding="utf-8")
-        with self.assertRaisesRegex(converter.Refused, "select_one_note"):
-            self.convert(*args)
+        for selector in ("\u180b", "\u180c", "\u180d", "\u180f", "\ufe0f"):
+            self.note.write_text("U" + selector + "ser: PRIVATE_QUESTION\n" + answer, encoding="utf-8")
+            with self.subTest(selector=ascii(selector)), self.assertRaisesRegex(converter.Refused, "select_one_note"):
+                self.convert(*args)
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], "select_one_note")
         self.assertEqual(self.write([*args, "--lines", "2-2"])["text"], answer)
 
