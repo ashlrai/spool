@@ -186,6 +186,20 @@ class ScriptTests(unittest.TestCase):
         with patch.dict(os.environ, PATH=plain, SHELL="/usr/bin/fish"):
             self.assertIn(f'Add it to your path: fish_add_path "{self.to}"\n', self.install().stdout)
 
+    @unittest.skipIf(WINDOWS, "uses a Unix shell")
+    def test_when_another_spool_comes_first_the_path_advice_selects_this_one(self):
+        self.release("v9.8.7")
+        self.tool("spool", "exit 1")
+        with patch.dict(os.environ, SHELL="/bin/bash"):
+            done = self.install()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn(f"Another one comes first in your path: {self.tools / 'spool'}", done.stdout)
+        now = re.search("^In this one: (.*)$", done.stdout, re.M)
+        self.assertIsNotNone(now, done.stdout)
+        found = subprocess.check_output(["sh", "-c", f"{now[1]}; command -v spool"],
+                                        env={"PATH": f"{self.tools}:/usr/bin:/bin"}, text=True)
+        self.assertEqual(found.strip(), str(self.program))
+
     @unittest.skipUnless(WINDOWS, "the Windows installer needs python.exe")
     def test_windows_demo_advice_requires_python_on_path(self):
         self.release("v9.8.7")
