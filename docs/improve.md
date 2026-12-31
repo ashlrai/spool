@@ -148,10 +148,10 @@ spool improve idea mean "Skip rows that are empty instead of failing."
 It has room for 2,000 characters. Spool refuses a longer one, so nothing of it gets lost.
 
 It goes out again if its change no longer fits what landed meanwhile, if the shift began
-again with other options, or if an error stopped the job, unless that is the third error in
-a row. To give an idea up, cancel its job. If its area gets another name or is split, the
-idea goes to the one that has most of its files. While none has any, it waits, and `waits`
-in `spool improve status` says so.
+again with other options, or if an error stopped the job or no agent gave an answer that
+could be used, unless that is the third time in a row. To give an idea up, cancel its job. If
+its area gets another name or is split, the idea goes to the one that has most of its files.
+While none has any, it waits, and `waits` in `spool improve status` says so.
 
 Pause new requests. Work already out still finishes, and what was accepted still
 lands and ships:
@@ -310,8 +310,8 @@ to the one that has the files, and waits while none has.
 
 A job that you cancel before an agent had it is no try. It counts as overtaken, and the
 repair or the issue goes out again. One that no longer fits is no try either, and neither is
-one that ended because the shift began again with other options or because of an error,
-unless that is the third error in a row.
+one that ended because the shift began again with other options, because of an error or
+without an answer that could be used, unless that is the third time in a row.
 
 A judge that says nothing about a change is followed by one more, and then by nobody. It
 does not count if its calls ended within five seconds, its limit was used up or nobody is

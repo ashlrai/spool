@@ -585,6 +585,10 @@ impl Factory {
         let answer = json!({"brief": "Count two more.", "edits": edits});
         fs::write(self.root().join("change"), answer.to_string()).unwrap();
     }
+    /// The next agents say nothing that could be used.
+    fn mumbles(&self) {
+        fs::write(self.root().join("change"), r#"{"brief":"","edits":{}}"#).unwrap();
+    }
     /// The next agent takes that back, and the test is as it was.
     fn mends(&self) {
         let edits = json!({"code_.py": CODE, "check.py": TEST});

@@ -569,6 +569,26 @@ fn an_idea_that_nobody_answered_goes_out_again() {
     assert_eq!(f.pass()["waiting"], 0);
 }
 
+#[test]
+fn an_idea_whose_agents_gave_no_usable_answer_goes_out_again() {
+    let f = wanted_skip();
+    let answer = fs::read(f.root().join("change")).unwrap();
+    f.mumbles();
+    f.turns(1);
+    let done = f.pass();
+    let why = &done["recent"][0]["why"];
+    assert_eq!(why, "No agent gave an answer that could be used.", "{done}");
+    assert_eq!(asked_to_skip(&f), 2, "{done}");
+    fs::write(f.root().join("change"), answer).unwrap();
+    assert_eq!(f.round()["recent"][0]["state"], "landed");
+
+    // One that no agent can answer does not go on for ever.
+    let f = wanted_skip();
+    f.mumbles();
+    f.turns(5);
+    assert_eq!(asked_to_skip(&f), 3);
+}
+
 /// 0.1.59 and those before it kept the words of a person only in the job that they made of them.
 #[test]
 fn an_idea_that_an_older_version_gave_out_goes_out_again() {
@@ -1132,6 +1152,22 @@ fn what_broke_the_tests_of_a_part_becomes_its_next_job() {
     let judge = judge.as_str().unwrap();
     assert!(judge.contains("failed before and pass with it"), "{judge}");
     assert!(!judge.contains("its own new test"), "{judge}");
+    let done = f.pass();
+    assert_eq!(done["areas"][0].get("failing"), None, "{done}");
+}
+
+#[test]
+fn a_repair_that_no_agent_answered_is_no_try() {
+    let f = Factory::new();
+    f.fails("Nothing here helps.");
+    f.turns(1);
+    f.breaks();
+    f.mumbles();
+    f.turns(1);
+    // Nobody has said anything about it yet, so it does not wait for a person.
+    f.mends();
+    let done = f.round();
+    assert_eq!(done["recent"][0]["state"], "landed", "{done}");
     let done = f.pass();
     assert_eq!(done["areas"][0].get("failing"), None, "{done}");
 }

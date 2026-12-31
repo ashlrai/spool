@@ -122,8 +122,8 @@ const NO_FAULT: [&str; 4] = [BROKE_OFF, STOPPED, OPTIONS, CANCELLED];
 /// Its agent read the files and left them as they are. That is an answer, and no failure.
 const UNCHANGED: &str = "Its agent changed nothing.";
 const GONE: &str = "The job is gone.";
-/// So many errors in a row say nothing about what was asked. One that comes each time
-/// would go on for ever.
+/// So many errors or useless answers in a row say nothing about what was asked. One that comes
+/// each time would go on for ever.
 const ERRORS: usize = 2;
 /// Why the ideas for an area that the program does not have any more go nowhere.
 const LOST: &str = "No area of the program has its files now, so its ideas wait. Name them in the program and start the loop again.";
@@ -2295,8 +2295,11 @@ impl Round<'_> {
                     // The loop itself gave it up, or it is gone. That is no answer.
                     let unanswered = state == State::Writing && (held.is_some() || job.is_err());
                     let options = held.as_deref() == Some("requires_original_mode");
-                    let again = unanswered && (options || self.errors(&change.area) < ERRORS);
                     let ended = (state == State::Writing).then(|| self.ended(&change.job, held));
+                    // An issue comes back by itself.
+                    let empty = change.issue.is_none()
+                        && matches!(&ended, Some((_, Some(why))) if why == NO_ANSWER);
+                    let again = (unanswered || empty) && (options || self.errors(&change) < ERRORS);
                     let rec = job.as_ref().ok().and_then(|entry| self.q.record(entry));
                     let said = rec.as_ref().and_then(unchanged).map(str::to_owned);
                     if state == State::Writing {
@@ -2339,11 +2342,17 @@ impl Round<'_> {
         Ok(moved)
     }
 
-    /// How many of the last changes to this area an error stopped.
-    fn errors(&self, area: &str) -> usize {
+    /// How many of the last changes to this area an error stopped, or came back with no usable
+    /// answer to the same request.
+    fn errors(&self, change: &Change) -> usize {
         let log = self.progress.log.iter().rev();
-        let ended = log.filter(|c| c.area == area && !c.state.open());
-        let stopped = |c: &&Change| c.why.as_deref() == Some(STOPPED);
+        let ended = log.filter(|c| c.area == change.area && !c.state.open());
+        let same = |c: &Change| (c.idea_at, c.heals) == (change.idea_at, change.heals);
+        let stopped = |c: &&Change| match c.why.as_deref() {
+            Some(STOPPED) => true,
+            Some(NO_ANSWER) => same(c),
+            _ => false,
+        };
         ended.take_while(stopped).count()
     }
 
