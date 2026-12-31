@@ -420,6 +420,42 @@ fn a_stopped_shift_restarts_after_the_clock_moves_back() {
     assert!(!f.working());
 }
 
+/// Whoever stops the queue reads that nothing starts any more. That holds for one that was
+/// about to start, too.
+#[test]
+fn a_stop_also_reaches_what_is_just_being_started_again() {
+    let f = Factory::new();
+    let slow = f.root().join("slow-start");
+    let script = format!("#!/bin/sh\n'{SPOOL}' queue stop > stopped 2>&1\nexec '{SPOOL}' \"$@\"\n");
+    fs::write(&slow, script).unwrap();
+    fs::set_permissions(&slow, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    for (args, name) in [(&SHIFT[..], "queue"), (&LOOP[..], "improve-main")] {
+        let works = || match name {
+            "queue" => f.working(),
+            _ => f.improving(),
+        };
+        let shift = f
+            .command(args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        let mut shift = shift.unwrap();
+        let note = f.root().join(format!(".spool/again/{name}.json"));
+        soon("it works", || works() && note.exists());
+        f.kill(&args[..2].join(" "));
+        let _ = shift.wait();
+        soon("it is gone", || !works());
+        let mut run: Value = serde_json::from_slice(&fs::read(&note).unwrap()).unwrap();
+        run["program"] = json!(slow);
+        fs::write(&note, run.to_string()).unwrap();
+        assert_eq!(f.json(&["queue", "again"])["started"], json!([name]));
+        assert!(f.root().join("stopped").exists());
+        soon("it ends", || !works());
+        assert!(!note.exists(), "it comes back");
+        fs::remove_file(f.root().join("stopped")).unwrap();
+    }
+}
+
 /// Whoever types Ctrl-C ends it for good, also when something else gets what it says.
 #[test]
 fn a_shift_that_is_ended_in_its_terminal_does_not_come_back() {
