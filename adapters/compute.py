@@ -175,6 +175,7 @@ def strongest(*levels):
 
 # Keys and files that name a person or a machine. Never open or keep them.
 PRIVATE = re.compile(
+    r"(?<![\w.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![\w.])|"
     r"(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}|(?:[0-9a-f]{4}\.){2}[0-9a-f]{4}|"
     r"[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|"
     r"\S+@(?:[\w-]+\.)+[a-z]{2,}|[/\\](?:home|users)[/\\]|"

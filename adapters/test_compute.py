@@ -1871,6 +1871,11 @@ class ComputeTests(unittest.TestCase):
             self.assertIsNone(m.label(text), text)
         self.assertEqual(m.label("Example CPU@3.20GHz"), "Example CPU@3.20GHz")
 
+    def test_label_drops_ipv4_addresses(self):
+        for text in ("10.0.0.8", "Model X (10.0.0.8)"):
+            self.assertIsNone(m.label(text), text)
+        self.assertEqual(m.label("Model X 1.2.3"), "Model X 1.2.3")
+
     def test_label_drops_home_directory_paths(self):
         for path in ("/home/alex", "/Users/alex", r"C:\Users\alex", "C:/users/alex"):
             self.assertIsNone(m.label(f"Model X ({path})"), path)
