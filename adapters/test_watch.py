@@ -655,6 +655,24 @@ class WatchTests(unittest.TestCase):
         )
         self.assertNotIn("add ", self.calls.read_text())
 
+    def test_spool_execute_permission_error_is_named(self):
+        def run(*args, **kwargs):
+            raise PermissionError(errno.EACCES, "PRIVATE")
+
+        with patch.object(sys, "argv", self.command("--once")):
+            with patch.object(subprocess, "run", run):
+                with self.assertRaises(watch.Refused) as raised:
+                    watch.main()
+        self.assertEqual(
+            raised.exception.fields,
+            dict(
+                reason="not_executable",
+                component="spool",
+                action="make it executable or point --spool at a spool executable, then restart watch",
+            ),
+        )
+        self.assertFalse(self.calls.exists())
+
     @unittest.skipUnless(os.name == "posix", "POSIX execute permission")
     def test_spool_execute_permission_is_refused_until_restored(self):
         pins = watch.Pins()
@@ -1080,7 +1098,7 @@ class WatchTests(unittest.TestCase):
             (errno.ENOMEM, StopIteration, ["inspect_failed", "queued"]),
             (errno.EMFILE, StopIteration, ["inspect_failed", "duplicate"]),
             (errno.ENFILE, StopIteration, ["inspect_failed", "duplicate"]),
-            (errno.EACCES, OSError, []),
+            (errno.EACCES, watch.Refused, []),
         ):
             with self.subTest(number=number):
                 # Fail only the first inspect.
