@@ -187,7 +187,7 @@ def preview_uid(uid):
 
 
 def eligible(report, uid, preview):
-    if report["plan"] not in INCLUDED_PLANS or not (
+    if not isinstance(report, dict) or report.get("plan") not in INCLUDED_PLANS or not (
         SWE.fullmatch(uid) if preview is None else uid == preview and preview_uid(uid)
     ):
         return False
@@ -196,7 +196,10 @@ def eligible(report, uid, preview):
         family = free.get(uid)
     else:
         family = None
-        for entry in report["families"]:
+        families = report.get("families")
+        if not isinstance(families, list):
+            return False
+        for entry in families:
             tiers = entry.get("tiers") if isinstance(entry, dict) else None
             if not isinstance(tiers, dict):
                 return False

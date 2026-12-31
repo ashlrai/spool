@@ -643,6 +643,17 @@ class DevinCatalogTests(unittest.TestCase):
         self.assertFalse(devin.eligible(mixed, HIGH, None))
         self.assertFalse(devin.eligible(duplicated, HIGH, None))
 
+    def test_eligible_refuses_reports_that_are_not_shaped_like_catalogs(self):
+        for report in (
+            None,
+            [],
+            {},
+            {"families": []},
+            {"plan": "max"},
+            {"plan": "max", "families": None},
+        ):
+            self.assertFalse(devin.eligible(report, HIGH, None), report)
+
     def test_eligible_requires_model_lists_in_plain_dict_reports(self):
         for tiers in (
             {"free": [HIGH], "low": HIGH},
