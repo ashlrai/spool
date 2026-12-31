@@ -506,9 +506,14 @@ pub(crate) fn none(state: &Path) -> bool {
 pub(crate) fn all(state: &Path) -> Result<Value> {
     let gone = gone(state);
     for (name, run) in &gone {
-        let what = if name == SHIFT { "shift" } else { "loop" };
-        let started = again(state, name, run.clone());
-        started.with_context(|| format!("the {what} could not start"))?;
+        // Each of the two looks after the other one as soon as it works, so it can be faster.
+        if !runs(state, name)
+            && let Err(error) = again(state, name, run.clone())
+            && !runs(state, name)
+        {
+            let what = if name == SHIFT { "shift" } else { "loop" };
+            return Err(error.context(format!("the {what} could not start")));
+        }
     }
     let names: Vec<_> = gone.keys().collect();
     let summary = match names.len() {
