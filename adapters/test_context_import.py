@@ -1514,6 +1514,20 @@ class Import(unittest.TestCase):
                 self.assertFalse(os.path.lexists(out))
         self.assertEqual(read.call_count, 0)
 
+    def test_invalid_topic_or_author_names_the_value_to_fix(self):
+        cases = (
+            (self.args("markdown", self.note, "--topic", "PRIVATE_TOPIC"),
+             "invalid_topic_use_lowercase_slug_up_to_32"),
+            (self.args("markdown", self.note, "--author", "PRIVATE/author"),
+             "invalid_author_use_existing_team_id"),
+        )
+        for args, reason in cases:
+            with self.subTest(reason=reason):
+                with self.assertRaisesRegex(converter.Refused, "^" + reason + "$"):
+                    self.convert(*args)
+                self.assertEqual(self.run_adapter(args, ok=False)["reason"], reason)
+        self.assertEqual(self.convert(*self.args("markdown", self.note))["status"], "preview")
+
     def test_project_import_names_chatgpt_only_flags_to_remove(self):
         path = self.root / "AGENTS.md"
         path.write_text(ANS, encoding="utf-8")
