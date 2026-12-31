@@ -1392,6 +1392,35 @@ class DevinCommandTests(unittest.TestCase):
         self.assertNotIn(PRIVATE, str(stopped.exception))
         self.assertEqual(self.args, [])
 
+    def test_temporary_storage_that_cannot_be_removed_keeps_the_report_and_the_message(self):
+        real = devin.tempfile.TemporaryDirectory
+
+        def locked(*args, **options):
+            directory = real(*args, **options)
+            cleanup = directory.cleanup
+
+            def remove():
+                cleanup()
+                raise PermissionError(PRIVATE)
+
+            directory.cleanup = remove
+            return directory
+
+        # Windows refuses to delete a file that a process left open.
+        with patch.object(devin.tempfile, "TemporaryDirectory", side_effect=locked):
+            report, modern = devin.inventory()
+            with (
+                patch("devin_inventory.LIMIT", 8),
+                self.assertRaises(devin.FailedCommand) as stopped,
+            ):
+                devin.inventory()
+        self.assertEqual((report["plan"], modern), ("max", True))
+        self.assertEqual(
+            str(stopped.exception),
+            "`devin --help` produced too much output; check the Devin CLI installation and try again",
+        )
+        self.assertNotIn(PRIVATE, str(stopped.exception))
+
     def test_missing_or_relative_home_is_reported_apart_from_other_failures(self):
         var = "USERPROFILE" if os.name == "nt" else "HOME"
         message = f"{var} must be set to an absolute path; set {var} and try again"

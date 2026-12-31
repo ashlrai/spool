@@ -256,7 +256,8 @@ def inventory(included_only=False):
             ) from err
 
     deadline = time.monotonic() + 20
-    with temporary(tempfile.TemporaryDirectory, prefix="spool-devin-") as tmp:
+
+    def read(tmp):
 
         def call(*args, stderr=False):
             with temporary(tempfile.TemporaryFile, dir=tmp) as f:
@@ -332,6 +333,16 @@ def inventory(included_only=False):
                 "update the Devin CLI and try again"
             ) from err
         return report, modern
+
+    directory = temporary(tempfile.TemporaryDirectory, prefix="spool-devin-")
+    try:
+        return read(directory.name)
+    finally:
+        try:
+            directory.cleanup()
+        except OSError:
+            # A file the CLI left open must not cost the answer already read.
+            shutil.rmtree(directory.name, ignore_errors=True)
 
 
 def newest(report, name):
