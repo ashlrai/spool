@@ -280,6 +280,7 @@ class Mission:
     def sample(self, seen):
         """Only source files can be transiently absent during an editor save."""
         updates = {}
+        self.gone = False
         try:
             for folder in self.dirs:
                 key = ("dir", folder)
@@ -303,8 +304,10 @@ class Mission:
                 remaining -= entry[0][2]
                 require(remaining >= 0)
                 marks.append(entry)
-        except (OSError, ValueError, RuntimeError):
+        except (OSError, ValueError, RuntimeError) as error:
             marks = None
+            # A missing file cannot be sized, so poll need not measure the others.
+            self.gone = isinstance(error, FileNotFoundError)
         if updates:
             if not all(directory(d, False) for d in (self.root, *self.dirs)):
                 return None
@@ -322,6 +325,7 @@ class Mission:
         stable = same_content(current, previous)
         if current is None or (app.once and not stable):
             try:
+                require(not self.gone)
                 require(all(directory(d, False) for d in (self.root, *self.dirs)))
                 marks = [stamp(path) for path in self.sources]
                 large = all(m[5] == 1 for m in marks) and sum(m[2] for m in marks) > MAX

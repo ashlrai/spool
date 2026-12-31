@@ -1078,6 +1078,38 @@ class WatchTests(unittest.TestCase):
             [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["queued"] * 2
         )
 
+    def test_missing_shared_source_does_not_resize_every_file(self):
+        names = ["a b", *(f"f{i}" for i in range(19))]
+        for name in names[1:]:
+            (self.source.parent / name).write_text("ok")
+        spec = json.loads(self.mission.read_text())
+        self.mission.write_text(json.dumps(dict(spec, files=[*names, "gone"])))
+        extra = []
+        for i in range(14):
+            mission = self.root / f"mission-{i}.json"
+            mission.write_bytes(self.mission.read_bytes())
+            extra.extend(["--mission", mission])
+        ticks = iter(range(2))
+
+        def tick(_):
+            next(ticks)
+            stat.reset_mock()
+
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command(*extra)), contextlib.redirect_stdout(output):
+            with patch.object(watch, "time", SimpleNamespace(sleep=tick)), patch.object(
+                watch, "stamp", wraps=watch.stamp
+            ) as stat:
+                with self.assertRaises(StopIteration):
+                    watch.main()
+        # One tick: 20 present files once, then the missing file once per mission.
+        read = [c for c in stat.call_args_list if c.args[0].parent == self.source.parent]
+        self.assertEqual(len(read), 35)
+        self.assertEqual(
+            [json.loads(x)["reason"] for x in output.getvalue().splitlines()],
+            ["input_unstable"] * 15,
+        )
+
     def test_missions_sharing_a_source_stat_it_once_per_tick(self):
         extra = []
         for i in range(14):
