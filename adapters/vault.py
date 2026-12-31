@@ -453,7 +453,7 @@ class Door(BaseHTTPRequestHandler):
                 if not reused and upstream.sock is None:
                     raise
                 if self.command not in ("GET", "HEAD", "OPTIONS", "PUT", "DELETE"):
-                    raise Refused(502, "the service gave no answer, and may still have acted on the request; check whether it acted before trying again") from None
+                    raise Refused(502, f"{host} gave no answer, and may still have acted on the request; check whether it acted before trying again") from None
                 if not reused or not isinstance(error, (ConnectionError, ssl.SSLEOFError)):
                     raise
                 upstream.close()
@@ -490,7 +490,7 @@ class Door(BaseHTTPRequestHandler):
                 raise
             except (OSError, http.client.HTTPException):
                 # It was reached, so asking again could repeat work.
-                raise Refused(502, "the service gave no answer, and may still have acted on the request; check whether it acted before trying again") from None
+                raise Refused(502, f"{host} gave no answer, and may still have acted on the request; check whether it acted before trying again") from None
             # A service may quote any key it knows, not only the one it was sent.
             try:
                 self.back(answer, host, pairs)

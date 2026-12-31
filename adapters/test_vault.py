@@ -1248,6 +1248,7 @@ class VaultTests(unittest.TestCase):
         reply = self.ask(f"/{self.host}/hangup", "POST", b"work", Authorization=TICKET)
         error = json.loads(reply.read())["error"]
         self.assertIn("check whether it acted before trying again", error)
+        self.assertIn(self.host, error)
 
         with socket.create_server(("127.0.0.1", 0)) as silent:
             there = lambda _: http.client.HTTPConnection("127.0.0.1", silent.getsockname()[1], timeout=0.2)
