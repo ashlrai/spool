@@ -321,6 +321,8 @@ class Mission:
         if directory(self.root, False) != self.root_inode or not all(
             directory(d, False) == seen.get(("dir", d)) for d in self.dirs
         ):
+            # poll must not size files in a replacement folder.
+            self.gone = True
             return None
         if updates:
             # Keep verified fingerprints even if a later file was missing.
@@ -347,6 +349,8 @@ class Mission:
                     # A folder may have been replaced while we collected sizes.
                     require(directory(self.root, False) == self.root_inode)
                     require([directory(d, False) for d in self.dirs] == dirs)
+                    # A folder put back since then leaves different files at these paths.
+                    require([stamp(path) for path in self.sources] == marks)
             except (OSError, ValueError):
                 large = False
             return "unstable", 1, "input_too_large" if large else "input_unstable"

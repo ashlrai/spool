@@ -328,6 +328,64 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(result, ("unstable", 1, "input_unstable"))
         self.assertFalse(self.calls.exists())
 
+    def test_nested_folder_replaced_during_sampling_is_not_sized(self):
+        pkg = self.source.parent / "pkg"
+        pkg.mkdir()
+        target = pkg / "a b"
+        target.write_text("ok")
+        replacement = self.root / "replacement"
+        replacement.mkdir()
+        (replacement / "a b").write_bytes(b"a" * (watch.MAX + 1))
+        spec = json.loads(self.mission.read_text())
+        self.mission.write_text(json.dumps(dict(spec, files=["pkg/a b"])))
+        pins = watch.Pins()
+        mission = watch.Mission(self.mission, pins, {})
+        real_stamp = watch.stamp
+        swapped = False
+
+        def swap(path):
+            nonlocal swapped
+            if path == target and not swapped:
+                swapped = True
+                pkg.rename(self.root / "moved")
+                replacement.rename(pkg)
+            return real_stamp(path)
+
+        with patch.object(watch, "stamp", swap):
+            result = mission.poll(SimpleNamespace(once=True), pins, 1, {})
+        self.assertEqual(result, ("unstable", 1, "input_unstable"))
+        self.assertFalse(self.calls.exists())
+
+    def test_source_root_restored_after_size_measurement_is_rejected(self):
+        replacement = self.root / "replacement"
+        replacement.mkdir()
+        (replacement / "a b").write_bytes(b"a" * (watch.MAX + 1))
+        moved = self.root / "moved"
+        pins = watch.Pins()
+        mission = watch.Mission(self.mission, pins, {})
+        real_stamp = watch.stamp
+        swapped = False
+
+        def swap(path):
+            nonlocal swapped
+            if path != self.source or swapped:
+                return real_stamp(path)
+            swapped = True
+            self.source.parent.rename(moved)
+            replacement.rename(self.source.parent)
+            try:
+                return real_stamp(path)
+            finally:
+                self.source.parent.rename(replacement)
+                moved.rename(self.source.parent)
+
+        with patch.object(mission, "sample", return_value=None), patch.object(
+            watch, "stamp", swap
+        ):
+            result = mission.poll(SimpleNamespace(once=True), pins, 1, {})
+        self.assertEqual(result, ("unstable", 1, "input_unstable"))
+        self.assertFalse(self.calls.exists())
+
     def test_once_compares_content_between_samples(self):
         for edit, code, event in (
             (lambda _: os.utime(self.source, (1, 1)), 0, "queued"),
