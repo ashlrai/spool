@@ -357,6 +357,8 @@ def classify(tool, code, text):
     else:
         # Devin can exit successfully even when it reports no login.
         require(tool == "devin")
+        if "\r" in text:
+            text = text.replace("\r\n", "\n").replace("\r", "\n")
         # The macOS profile intentionally prevents writes to local CLI logs.
         conflict = (r"\b(?:(?:logged|signed)\s+(?:in|out)|(?:un)?authenticated|invalid|expired|revoked|"
                     r"unauthorized|forbidden|failed|error|denied|not\s+permitted|not\s+allowed|unavailable|"
@@ -368,7 +370,6 @@ def classify(tool, code, text):
             "", text)
         require(text)
         first, newline, body = text.partition("\n")
-        first = first.rstrip("\r")
         signed_in = first in ("Logged in (via Devin).", "Logged in (via Windsurf).") or bool(
             re.fullmatch(rf"(?:Logged in|Authenticated)(?: as {detail})?\.?", first))
         require((signed_in and code == 0) or first in ("Not logged in.", "Not logged in"))

@@ -476,6 +476,13 @@ class Readiness(unittest.TestCase):
                 access.classify("devin", 0, "\n".join(lines))
         search.assert_called_once()
 
+    def test_devin_status_accepts_bare_carriage_returns(self):
+        text = "Logged in (via Devin).\r Detail: ok"
+        self.assertEqual(access.classify("devin", 0, text), IN)
+        self.assertEqual(access.classify("devin", 1, "Not logged in.\r Detail: ok"), OUT)
+        with self.assertRaises(access.Unavailable):
+            access.classify("devin", 0, text + "\rToken expired")
+
     def test_devin_status_keeps_extra_lines_as_one_string(self):
         details = [f"  Detail {i}: ok" for i in range(40)]
         pieces = []
