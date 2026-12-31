@@ -1074,7 +1074,8 @@ do {
 } catch let error as PanelError {
     precondition(error == .duplicateGrantExpiry)
     let message = panelFailure(flags+["--open","--reload"], error)
-    precondition(message.contains(url) && message.contains("expire at the same time") && message.contains("browser.json") && !message.contains(label))
+    precondition(message.contains(url) && message.contains("expire at the same time") && !message.contains(label))
+    precondition(message.contains("Remove this grant source from `browser.json`") && !message.lowercased().contains("wait"))
 } catch {
     preconditionFailure("Unexpected error")
 }
