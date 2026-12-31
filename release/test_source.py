@@ -291,6 +291,23 @@ class SourceTests(unittest.TestCase):
         self.assertFalse((self.output / "config.toml").exists())
         self.assertFalse((self.output / "cached.tar").exists())
 
+    def test_copy_cache_creates_a_shared_destination_directory_once(self):
+        cached = self.root / "cached.tar"
+        cached.write_bytes(b"cache")
+        making, calls = Path.mkdir, 0
+
+        def count_mkdir(path, *args, **kwargs):
+            nonlocal calls
+            if path == self.output:
+                calls += 1
+            return making(path, *args, **kwargs)
+
+        with patch.object(Path, "mkdir", count_mkdir):
+            Builder.copy_cache(cached, self.output / "one.tar")
+            Builder.copy_cache(cached, self.output / "two.tar")
+        self.assertEqual(calls, 1)
+        self.assertEqual((self.output / "two.tar").read_bytes(), b"cache")
+
     def test_a_failed_cache_cleanup_does_not_hide_a_digest_mismatch(self):
         cached = self.root / "cached.tar"
         cached.write_bytes(b"changed")
