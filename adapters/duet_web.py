@@ -9,12 +9,23 @@ The address of that page never leaves as a credential: only the reply text.
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import sys
+import time
 import urllib.request
 
-PAGE = "claude.ai/duet"
+# The start of the address. Any page can have these words further back in its own.
+PAGE = re.compile(r"https://claude\.ai/duet(?=[/?#]|$)")
 LONG = 4000
+TICK = 0.2
+# So long can the page take to see the new words, and to let them go once Send was pressed.
+READY, GONE = 5, 15
+NO_TAB = "Open Chrome with remote debugging and a signed-in claude.ai/duet tab"
+BEGUN = ("Claude Duet on the web has a message that somebody began to write. Spool leaves it alone. "
+         "Send or delete it, then Spool can write there.")
+NOT_SENT = ("The page of Claude Duet did not take the message, so it was not sent. "
+            "See there whether a limit is reached.")
 
 
 def file_desk(path, action, text):
@@ -26,12 +37,19 @@ def file_desk(path, action, text):
         "log": [],
     }
     if action == "talk":
+        if state.get("field") not in (None, "", text):
+            raise OSError(BEGUN)
+        if state.get("off"):
+            raise OSError(NOT_SENT)
+        if state.get("lost"):
+            return {"ok": True, "sent": None}
         state.setdefault("log", []).append(text)
         state.setdefault("texts", []).append(text)
-        reply = state.get("reply") or "On it."
-        state["texts"].append(reply)
+        reply = state.get("reply", "On it.")
+        if reply:
+            state["texts"].append(reply)
         path.write_text(json.dumps(state))
-        return {"ok": True, "reply": reply, "text": "\n".join(state["texts"])}
+        return {"ok": True, "sent": True, "reply": reply, "text": "\n".join(state["texts"])}
     body = "\n".join(state.get("texts") or [])
     if state.get("needs_input"):
         body = (body + "\nNeeds input").strip()
@@ -39,8 +57,11 @@ def file_desk(path, action, text):
 
 
 def chrome_tabs(port):
-    with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=5) as got:
-        return json.loads(got.read().decode())
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=5) as got:
+            return json.loads(got.read().decode())
+    except (OSError, ValueError):
+        return []  # No Chrome is there, and that is as good as no tab.
 
 
 def ws_connect(url):
@@ -119,52 +140,106 @@ def cdp(sock, n, method, params=None):
 SCRIPT_READ = """
 (() => {
   const text = (document.body && document.body.innerText) || "";
-  return text.slice(0, 4000);
+  // What was said last stands at the end.
+  return text.slice(-4000);
 })()
 """
 
-SCRIPT_TALK = """
-((message) => {
+# One step in the field: what it held before, and whether the step was done. Each looks and acts
+# in one go, so nothing that a person types comes in between.
+SCRIPT_FIELD = """
+((step, text, last) => {
   const fields = [...document.querySelectorAll('[contenteditable="true"],textarea')]
     .filter(el => el.offsetParent !== null);
   const field = fields.find(el => /message|ask|chat|prompt/i.test(
     (el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.innerText || '')
   )) || fields[0];
-  if (!field) return {ok:false, why:'no field'};
-  field.focus();
-  if (field.tagName === 'TEXTAREA') field.value = message;
-  else field.innerText = message;
-  field.dispatchEvent(new Event('input', {bubbles:true}));
-  const send = [...document.querySelectorAll('button')].find(b =>
-    /^send$/i.test((b.innerText || b.getAttribute('aria-label') || '').trim()));
-  if (send) send.click();
-  else field.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', bubbles:true}));
-  return {ok:true};
+  if (!field) return [null, false];
+  const value = field.tagName === 'TEXTAREA' ? 'value' : 'innerText';
+  // A field can change the spaces and lines of what is written there, and hold a letter that nobody sees.
+  const words = text => text.replace(/[\\u200b-\\u200d\\ufeff]/g, '').split(/\\s+/).filter(Boolean).join(' ');
+  const put = text => {
+    field.focus();
+    field[value] = text;
+    field.dispatchEvent(new Event('input', {bubbles:true}));
+    return true;
+  };
+  const press = () => {
+    const send = [...document.querySelectorAll('button')].find(b =>
+      /^send$/i.test((b.innerText || b.getAttribute('aria-label') || '').trim()));
+    const off = send && (send.disabled || send.getAttribute('aria-disabled') === 'true');
+    // Some pages show Send only once they have seen the words, and some have none.
+    if (off || !send && !last) return false;
+    if (send) send.click();
+    else field.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', bubbles:true}));
+    return true;
+  };
+  let held = words(field[value] || '');
+  // Some show their own name while they are empty.
+  if (['aria-label', 'placeholder'].some(name => held === words(field.getAttribute(name) || ''))) held = '';
+  const own = held === words(text);
+  if (step === 'write') return [held, (own || !held) && put(text)];
+  if (step === 'press') return [held, own && !!held && press()];
+  if (step === 'back') return [held, own && put('')];
+  return [held, false];
 })
 """
 
 
+def ticks(seconds):
+    """Wait a little each time, and say when it is the last."""
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        time.sleep(TICK)
+        yield time.monotonic() >= end
+
+
+def talk(page, text):
+    """Write it and press Send. Only a field that is empty again says that it went out. None means
+    that nobody knows."""
+    held, done = page("write", text)
+    if held is None:
+        raise OSError("The page of Claude Duet has no field to write in")
+    if not done:
+        raise OSError(BEGUN)
+    own, pressed = "", False
+    try:
+        for last in ticks(READY):
+            # The page may show the words in its own way.
+            own = own or page("look")[0] or ""
+            pressed = page("press", own, last)[1]
+            if pressed:
+                break
+        for _ in ticks(GONE if pressed else 0):
+            if page("look")[0] == "":
+                return True
+        taken = page("back", own)[1]
+    except (OSError, ValueError):
+        return None
+    if pressed and not taken:
+        return None
+    raise OSError(NOT_SENT)
+
+
 def chrome_desk(action, text):
-    port = os.environ.get("SPOOL_CHROME_DEBUG", "9222")
-    tabs = chrome_tabs(port)
-    tab = next((t for t in tabs if PAGE in (t.get("url") or "")), None)
+    tabs = chrome_tabs(os.environ.get("SPOOL_CHROME_DEBUG", "9222"))
+    tab = next((t for t in tabs if PAGE.match(t.get("url") or "")), None)
     if not tab or not tab.get("webSocketDebuggerUrl"):
-        raise OSError("Open Chrome with remote debugging and a signed-in claude.ai/duet tab")
+        raise OSError(NO_TAB)
     sock = ws_connect(tab["webSocketDebuggerUrl"])
     try:
         cdp(sock, 1, "Runtime.enable")
+
+        def run(script):
+            result = cdp(sock, 2, "Runtime.evaluate", {"expression": script, "returnByValue": True})
+            return (result.get("result") or {}).get("value")
+
         if action == "talk":
-            expr = f"({SCRIPT_TALK})({json.dumps(text)})"
-            result = cdp(sock, 2, "Runtime.evaluate", {
-                "expression": expr, "returnByValue": True, "awaitPromise": False,
-            })
-            said = (result.get("result") or {}).get("value") or {}
-            if not said.get("ok"):
-                raise OSError(said.get("why") or "Duet web had no place to write")
-        result = cdp(sock, 3, "Runtime.evaluate", {
-            "expression": SCRIPT_READ, "returnByValue": True,
-        })
-        body = ((result.get("result") or {}).get("value") or "")[:LONG]
+            def page(step, text="", last=False):
+                return run(f"({SCRIPT_FIELD})({json.dumps(step)},{json.dumps(text)},{json.dumps(last)})") or [None, False]
+
+            return {"ok": True, "sent": talk(page, text)}
+        body = (run(SCRIPT_READ) or "")[:LONG]
         return {"ok": True, "text": body, "reply": body}
     finally:
         sock.close()
@@ -178,7 +253,7 @@ def main():
         fake = os.environ.get("SPOOL_DUET_WEB")
         out = file_desk(fake, action, text) if fake else chrome_desk(action, text)
     except (OSError, ValueError, KeyError, json.JSONDecodeError) as error:
-        out = {"ok": False, "why": type(error).__name__}
+        out = {"ok": False, "why": str(error) or type(error).__name__}
     json.dump(out, sys.stdout)
 
 

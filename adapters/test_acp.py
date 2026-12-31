@@ -111,8 +111,13 @@ class Desk(unittest.TestCase):
         self.repo.mkdir()
         self.program("agent", AGENT)
         self.program("takes-a-task", COMMAND)
+        # The fence takes no bwrap that an agent could have written.
+        self.path = os.environ["PATH"]
         if not FENCE:
-            self.program("bwrap", NO_FENCE)
+            (self.home / "fence").mkdir()
+            (self.home / "fence/bwrap").write_text(NO_FENCE)
+            (self.home / "fence/bwrap").chmod(0o755)
+            self.path = f"{self.home / 'fence'}:{self.path}"
         for args in ("init", "-q"), ("add", "-A"), ("-c", "user.name=a", "-c", "user.email=a@b", "-c", "commit.gpgsign=false", "commit", "-qm", "First"):
             (self.repo / "sum.py").write_text("old\n")
             (self.repo / "tool.py").write_text("helper\n")
@@ -123,7 +128,7 @@ class Desk(unittest.TestCase):
         (self.kept / name).chmod(0o755)
 
     def worker(self, *words, do="", program=("agent",), provider="acp", keep=".agent", apps=None, **request):
-        env = dict(HOME=str(self.home), PATH=f"{self.kept}:{os.environ['PATH']}", LC_SPOOL_TRACE="1", RUSTFLAGS="-g",
+        env = dict(HOME=str(self.home), PATH=f"{self.kept}:{self.path}", LC_SPOOL_TRACE="1", RUSTFLAGS="-g",
                    XAI_API_KEY="paid", GH_TOKEN="paid", DB_PASSWORD="paid", CLIENT_SECRET="paid",
                    **({"SPOOL_APPS": json.dumps(apps)} if apps else {}))
         return subprocess.run(
@@ -163,6 +168,15 @@ update("something_new", more=1)
         self.assertNotIn("paid", self.seen["env"].values())
         self.assertEqual("USER" in self.seen["env"], MAC)  # The keychain there needs it.
         self.assertTrue((self.kept / "saved").exists())
+
+    def test_a_cache_that_was_emptied_is_made_again_and_settings_are_not(self):
+        code, reply = self.work(FIX, words=("--keep", "~/.cache/agent/more"))
+        self.assertEqual((code, reply["edits"]), (0, {"sum.py": "a + b\n"}))
+        self.assertTrue((self.home / ".cache/agent/more").is_dir())
+        done = self.worker("--keep", "~/.config/agent", do=FIX)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("~/.config/agent is not there", done.stdout + done.stderr)
+        self.assertFalse((self.home / ".config").exists())
 
     def test_a_reader_reports_and_the_last_words_count(self):
         code, reply = self.work(FIX + """
@@ -274,9 +288,9 @@ update("token_usage", model="model-3", usage="much")
             "signed out": ("", "the agent is not signed in"),
             "newer": ("", "the agent speaks another version of the protocol"),
             "an error": ('say(id=turn["id"], error=dict(code=-32603, message="PRIVATE"))', "the agent reported an error"),
-            "gave up": ('say(id=turn["id"], result=dict(stopReason="refusal"))', "the agent did not finish"),
+            "gave up": ('say(id=turn["id"], result=dict(stopReason="cancelled"))', "the agent did not finish"),
             "died": ("os._exit(1)", "the agent ended without an answer"),
-            "a broken line": ("print('PRIVATE', flush=True)", "worker failed or returned invalid data"),
+            "a broken line": ("os.write(1, b'{\"jsonrpc\": \"2.0\", \"PRIVATE'); os._exit(1)", "the agent ended without an answer"),
             "silent": ("talk = str", "the agent said nothing"),
             "no answer": ("time.sleep(60)", "worker deadline exceeded"),
         }
@@ -295,8 +309,108 @@ update("token_usage", model="model-3", usage="much")
             jobs.append(({"ending": name}, one))
         together.cases(self, jobs)
 
+    def test_a_line_that_is_no_message_changes_nothing(self):
+        lines = {
+            "a notice": 'print("Loaded cached credentials.", flush=True)',
+            "nothing": 'print(flush=True)',
+            "a log in JSON": 'print(json.dumps(dict(level="warn", msg="retrying")), flush=True)',
+            "no object": 'print("[1]", flush=True)',
+            "not UTF-8": 'os.write(1, b"caf\\xe9\\n")',
+            # A piece of its answer without words is a message, and says nothing.
+            "no words": 'update("agent_message_chunk"); update("agent_message_chunk", content=None); talk(None)',
+        }
+
+        def one(copy, line):
+            copy.assertEqual(copy.work(FIX + line), (0, {"brief": "Fixed the sum.", "edits": {"sum.py": "a + b\n"}}))
+        together.cases(self, [({"line": name}, lambda copy, line=line: one(copy, line)) for name, line in lines.items()])
+        # An agent that says nothing else has given no answer.
+        code, reply = self.work('print("Loaded cached credentials.", flush=True)\nsys.exit()')
+        self.assertEqual((code, reply["stage"]), (68, "transport"))
+
+    def test_an_agent_that_failed_can_still_save_its_sign_in(self):
+        error = 'say(id=turn["id"], error=dict(code=-32603, message="x"))\n'
+        self.assertEqual(self.work(error + 'sys.stdin.read()\ntime.sleep(0.5)\n(home / ".agent/saved").write_text("")\nsys.exit()')[0], 68)
+        self.assertTrue((self.kept / "saved").exists())
+
+    @unittest.skipUnless(FENCE, "needs a fence")
+    def test_an_agent_in_its_fence_has_time_to_save_its_sign_in_at_the_deadline(self):
+        do = """
+import signal
+def save(*_):
+    time.sleep(0.5)
+    (home / ".agent/saved").write_text("")
+    os._exit(0)
+signal.signal(signal.SIGTERM, save)
+leave()
+time.sleep(60)
+"""
+        worker = subprocess.Popen(
+            [sys.executable, "-I", WORKER, "acp", "--allow-remote", "--project", self.repo, "--keep", ".agent", "--timeout", "600", "--", "agent"],
+            env=dict(HOME=str(self.home), PATH=f"{self.kept}:{os.environ['PATH']}"), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, start_new_session=True)
+        self.addCleanup(worker.kill)
+        worker.stdin.write(json.dumps({**BASE, "goal": f"Fix it. DO:{do}END"}).encode())
+        worker.stdin.close()
+        until = time.monotonic() + 60
+        while not (self.kept / "port").exists() or not (self.kept / "port").read_text():
+            self.assertLess(time.monotonic(), until)
+            time.sleep(0.05)
+        began = time.monotonic()
+        worker.send_signal(signal.SIGALRM)  # As its clock does.
+        self.assertEqual(json.loads(worker.stdout.read())["stage"], "deadline")
+        worker.stdout.close()
+        self.assertEqual(worker.wait(), 68)
+        self.assertLess(time.monotonic() - began, 10)  # The 12 seconds are for one that does not listen.
+        self.assertTrue((self.kept / "saved").exists())
+        with self.assertRaises(ConnectionRefusedError):
+            socket.create_connection(("127.0.0.1", int((self.kept / "port").read_text())), 5)
+
     def test_no_change_is_no_proposal(self):
-        self.assertEqual(self.work("pass"), (65, {"version": 1, "status": "edit_rejected"}))
+        looked = 'update("tool_call", toolCallId="1", kind="read", title="sum.py", status="completed")\n'
+        self.assertEqual(self.work(looked), (65, {"version": 1, "status": "edit_rejected"}))
+
+    def test_words_without_a_look_at_the_project_are_no_answer(self):
+        # Cursor says in this way that nobody is signed in or that its plan is used up. Each
+        # waiting job would lose an attempt to that.
+        do = 'talk("Upgrade your plan to continue")\ntalk = str\n'
+        self.assertEqual(self.work(do), (68, {"version": 1, "status": "worker_stopped", "stage": "no_answer"}))
+        code, reply = self.work('talk("Ask the operator: may it be negative?")\ntalk = str\n')
+        self.assertEqual((code, reply["edits"]), (0, {}))
+        self.assertEqual(self.work(do, role="reader", writable=[])[0], 0)
+
+    def test_work_counts_although_the_last_words_are_missing(self):
+        end = 'talk("Half a")\nsay(id=turn["id"], result=dict(stopReason="%s"))\nsys.stdin.read()\nsys.exit()\n'
+        for why, words, receipt in (
+            ("refusal", "Its maker's safeguards stopped it.", {"status": "proposal_rejected", "stage": "refused"}),
+            ("max_tokens", "at the limit of their length.", {"status": "proposal_rejected", "stage": "reply_size"}),
+            ("max_turn_requests", "its own limit of steps", {"status": "worker_stopped", "stage": "transport"}),
+        ):
+            with self.subTest(why=why):
+                code, reply = self.work(FIX + end % why)
+                self.assertEqual((code, reply.get("edits")), (0, {"sum.py": "a + b\n"}), reply)
+                self.assertTrue(reply["brief"].startswith("Half a\n\n") and words in reply["brief"], reply)
+                self.assertEqual(self.work(end % why), (68 if why == "max_turn_requests" else 66, {"version": 1, **receipt}))
+
+    def test_a_limit_that_an_agent_tells_as_an_error_is_heard(self):
+        do = 'say(id=turn["id"], error=dict(code=429, message="PRIVATE"))\nsys.stdin.read()\nsys.exit()\n'
+        self.assertEqual(self.work(do), (75, {"version": 1, "status": "quota_paused"}))
+        event = {"type": "error", "sessionID": "s", "error": {"name": "APIError", "data": {"message": "PRIVATE", "statusCode": 429}}}
+        do = f"print({json.dumps(event)!r})\nsys.exit(1)"
+        self.assertEqual(self.work(do, provider="command", program=("takes-a-task", "-p")), (75, {"version": 1, "status": "quota_paused"}))
+
+    def test_an_agent_that_went_on_after_an_error_of_its_own_has_answered(self):
+        # OpenCode ends with 1 whenever it met an error, also one that it got over.
+        error = {"type": "error", "error": {"name": "ContextOverflowError", "data": {"statusCode": 413}}}
+        end = [{"type": "text", "part": {"text": "Done."}},
+               {"type": "step_finish", "part": {"id": "2", "reason": "stop", "tokens": {"input": 5, "output": 2, "reasoning": 0, "cache": {"read": 0, "write": 0}}}}]
+        for events, code in ([error, *end], 0), (end, 68), ([*end[:1], error], 68):
+            do = FIX + f"print({chr(10).join(map(json.dumps, events))!r})\nsys.exit(1)"
+            with self.subTest(events=events):
+                self.assertEqual(self.work(do, provider="command", program=("takes-a-task", "-p"))[0], code)
+
+    def test_a_change_without_a_word_is_one(self):
+        code, reply = self.work(FIX + "talk = str")
+        self.assertEqual((code, reply.get("edits")), (0, {"sum.py": "a + b\n"}), reply)
 
     @unittest.skipUnless(FENCE, "needs a fence")
     def test_a_killed_worker_leaves_nothing_either(self):
@@ -331,6 +445,21 @@ update("token_usage", model="model-3", usage="much")
                 done = self.worker(program=(*program, "--probe"), keep=keep)
                 self.assertEqual(json.loads(done.stdout), {"version": 1, "state": state[0], "evidence": state[1]})
         self.assertFalse((self.kept / "started").exists())
+
+    def test_a_probe_tells_when_no_job_could_copy_the_project(self):
+        repo, plain, empty = self.repo, self.home / "plain", self.home / "empty"
+        for folder in repo / "web", plain, empty:
+            folder.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=empty, check=True)
+        ready, broken = ("available", "cli_present"), ("unavailable", "project_invalid")
+        for folder, words, state in (
+            (repo, (), ready), (repo / "web", (), broken), (plain, (), broken), (empty, (), broken),
+            (self.home / "gone", (), broken), (repo, ("--at", "nowhere"), broken),
+        ):
+            with self.subTest(folder=folder.name, words=words):
+                self.repo = folder
+                said = json.loads(self.worker(*words, program=("agent", "--probe")).stdout)
+                self.assertEqual((said["state"], said["evidence"]), state)
 
     def test_a_command_gets_the_task_in_its_words_or_its_input(self):
         for program in ("takes-a-task", "--message", "{prompt}"), ("takes-a-task", "-p"):

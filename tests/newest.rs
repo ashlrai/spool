@@ -134,6 +134,8 @@ impl Factory {
             )
             .env("TEST_ROOT", self.root())
             .env("TEST_SPOOL", SPOOL)
+            // Long ago, because a computer that has just started excuses a bad hour.
+            .env("SPOOL_TEST_STARTED", "1")
             .env_remove("DISABLE_UPDATES")
             .env_remove("SPOOL_TEST_UPDATES");
         command
@@ -179,7 +181,10 @@ impl Factory {
     fn save(&self, name: &str, value: Value) {
         let path = self.root().join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, value.to_string()).unwrap();
+        // The loop may read it just now, and takes half a record for none.
+        let whole = path.with_extension("new");
+        fs::write(&whole, value.to_string()).unwrap();
+        fs::rename(whole, path).unwrap();
     }
 
     fn read(&self, name: &str) -> Value {
@@ -208,12 +213,22 @@ impl Factory {
         ])
     }
 
+    /// With nothing to improve the loop ends by itself once its build is over. So this only
+    /// says when to give up, and a busy computer may take its time.
+    fn run_to_its_end(&self) -> Output {
+        self.run("90")
+    }
+
     fn newest(&self) -> Value {
         self.json(&["improve", "status"])["newest"].clone()
     }
 
     fn build(&self) {
         self.config(true);
+        self.run_until_built();
+    }
+
+    fn run_until_built(&self) {
         let mut loop_ = self
             .tool(SPOOL)
             .args([
@@ -221,7 +236,7 @@ impl Factory {
                 "run",
                 "improve.json",
                 "--for-seconds",
-                "30",
+                "90",
                 "--interval-seconds",
                 "1",
             ])
@@ -231,7 +246,7 @@ impl Factory {
             .unwrap();
         let began = Instant::now();
         let record = self.root().join(".spool/newest/record.json");
-        while began.elapsed() < Duration::from_secs(25) && loop_.try_wait().unwrap().is_none() {
+        while began.elapsed() < Duration::from_secs(85) && loop_.try_wait().unwrap().is_none() {
             let result: Value = fs::read(&record)
                 .ok()
                 .and_then(|bytes| serde_json::from_slice(&bytes).ok())
@@ -275,6 +290,17 @@ impl Factory {
 
     fn age(&self) {
         self.change(|row| row["since"] = json!(now() - 5401));
+    }
+
+    /// As if the loop had asked for changes all the time. The factory has it paused, so that
+    /// nobody is asked, and that excuses a bad hour.
+    fn asks(&self) {
+        self.json(&["improve", "continue"]);
+        let name = ".spool/improve/main/progress.json";
+        let mut progress = self.read(name);
+        assert!(progress["idle_at"].as_u64().unwrap() > now() - 60);
+        progress["idle_at"] = json!(0);
+        self.save(name, progress);
     }
 
     fn lock_loop(&self) -> File {
@@ -445,6 +471,7 @@ fn a_bad_hour_brings_the_former_program_back_and_gives_the_loop_an_idea() {
     fs::remove_file(f.root().join(".spool/again/queue.json")).unwrap();
     f.landings(1);
     f.age();
+    f.asks();
     {
         let _loop = f.lock_loop();
         success(f.spool(&["queue", "work"]));
@@ -458,6 +485,8 @@ fn a_bad_hour_brings_the_former_program_back_and_gives_the_loop_an_idea() {
         status.contains("Spool went back to its former version"),
         "{status}"
     );
+    // A paused one keeps the idea and gives it to nobody yet.
+    f.json(&["improve", "pause"]);
     success(f.run("1"));
     let progress = fs::read_to_string(f.root().join(".spool/improve/main/progress.json")).unwrap();
     assert!(
@@ -490,6 +519,7 @@ fn a_new_shift_that_compares_nothing_is_judged_by_the_loop() {
     fs::remove_file(f.root().join(".spool/again/queue.json")).unwrap();
     f.landings(1);
     f.age();
+    f.asks();
     // It is at work and says nothing.
     let shift = File::open(f.root().join(".spool/queue/worker.lock")).unwrap();
     shift.lock().unwrap();
@@ -522,6 +552,89 @@ fn a_paused_queue_explains_a_bad_hour() {
 }
 
 #[test]
+fn an_hour_without_requests_says_nothing_about_a_version() {
+    for (paused, budget) in [(true, 90), (false, 1), (false, 90)] {
+        let f = Factory::new();
+        f.ready();
+        success(f.shift());
+        fs::remove_file(f.root().join(".spool/again/queue.json")).unwrap();
+        f.landings(1);
+        f.age();
+        f.asks();
+        let mut config = f.read("improve.json");
+        config["budget"] = json!(budget);
+        f.save("improve.json", config);
+        if paused {
+            f.json(&["improve", "pause"]);
+        }
+        let shift = File::open(f.root().join(".spool/queue/worker.lock")).unwrap();
+        shift.lock().unwrap();
+        success(f.run("2"));
+        let excused = paused || budget == 1;
+        let record = f.read(".spool/newest/record.json");
+        let told = format!("paused {paused}, budget {budget}: {record}");
+        assert_eq!(record["stage"] == "shift", excused, "{told}");
+        assert_eq!(record["bad"] == json!([]), excused, "{told}");
+        assert_eq!(
+            record["not_before"].as_u64() > Some(now()),
+            excused,
+            "{told}"
+        );
+    }
+}
+
+#[test]
+fn a_computer_that_starts_again_is_no_fault_of_a_new_version() {
+    let f = Factory::new();
+    f.ready();
+    fs::write(f.root().join("ends"), "").unwrap();
+    let kept = |started: u64| {
+        let mut child = f
+            .tool(SPOOL)
+            .args(["--kept", "queue", "work", "--for-seconds", "2"])
+            .env("SPOOL_TEST_STARTED", started.to_string())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let _parent = child.stdin.take().unwrap();
+        child.wait_with_output().unwrap()
+    };
+    // The new version is at work, and the power goes.
+    assert_eq!(kept(1).status.code(), Some(7));
+    fs::remove_file(f.root().join("ends")).unwrap();
+    let note = File::options()
+        .append(true)
+        .open(f.root().join(".spool/again/queue.json"));
+    let long = UNIX_EPOCH + Duration::from_secs(now() - 100);
+    note.unwrap().set_modified(long).unwrap();
+    success(kept(now() - 50));
+    assert_eq!(f.newest()["stage"], "shift");
+    assert_eq!(f.changed(), "queue work\nqueue work\n");
+
+    // What did not land while it was off counts against nobody either.
+    f.landings(1);
+    f.age();
+    f.asks();
+    let _loop = f.lock_loop();
+    let look = |started: u64| {
+        let mut shift = f.tool(SPOOL);
+        shift.args(["queue", "work"]);
+        success(
+            shift
+                .env("SPOOL_TEST_STARTED", started.to_string())
+                .output()
+                .unwrap(),
+        );
+        f.newest()["stage"].clone()
+    };
+    assert_eq!(look(now() - 5000), "shift");
+    f.change(|row| row["not_before"] = json!(0));
+    assert_eq!(look(now() - 6000), "back");
+}
+
+#[test]
 fn without_the_switch_the_loop_says_nothing_about_new_programs() {
     let f = Factory::new();
     f.config(false);
@@ -547,6 +660,150 @@ fn turning_updates_off_prevents_a_staged_switch() {
 }
 
 #[test]
+fn embedded_installer_change_builds_a_new_program() {
+    for script in ["install.py", "source_build.py"] {
+        let f = Factory::new();
+        f.config(true);
+        let mut config = f.read("improve.json");
+        config["budget"] = json!(0);
+        f.save("improve.json", config);
+        f.json(&["improve", "continue"]);
+        f.save(
+            ".spool/newest/record.json",
+            json!({"stage":"kept", "commit":f.git(&["rev-parse", "main"]),
+                "to":fs::canonicalize(SPOOL).unwrap(), "looked":1}),
+        );
+
+        let release = f.root().join("repo/release");
+        fs::create_dir(&release).unwrap();
+        let push = |file: &str| {
+            fs::write(release.join(file), "# Change\n").unwrap();
+            f.git(&["add", "release"]);
+            f.git(&["commit", "-qm", file]);
+            f.git(&["push", "origin", "main"]);
+        };
+        push("README.md");
+        success(f.run_to_its_end());
+        assert!(!f.root().join("built").exists());
+
+        f.change(|row| row["looked"] = json!(1));
+        push(script);
+        f.run_until_built();
+        assert_eq!(f.newest()["stage"], "ready", "{script}");
+    }
+}
+
+#[test]
+fn failed_update_build_looks_for_another_green_commit_sooner() {
+    let f = Factory::new();
+    f.config(true);
+    let mut config = f.read("improve.json");
+    config["budget"] = json!(0);
+    config["ship"]["into"] = json!("updates");
+    config["newest"]["every_hours"] = json!(6);
+    f.save("improve.json", config);
+    f.json(&["improve", "continue"]);
+
+    // The first commit has the build script but no program to copy. A download can break
+    // off once, so it gets a second try.
+    let failed = f.git(&["rev-parse", "main^"]);
+    f.git(&["push", "origin", "main^:refs/heads/updates"]);
+    let mut looked = 0;
+    for bad in [json!([]), json!([failed])] {
+        let began = now();
+        success(f.run_to_its_end());
+        let record = f.read(".spool/newest/record.json");
+        assert_eq!(record["bad"], bad);
+        assert_eq!(
+            record["why"],
+            "its build failed: see newest.log beside the progress of the loop"
+        );
+        looked = record["looked"].as_u64().unwrap();
+        let due = looked + 6 * 3600;
+        assert!(
+            (began + 600..=now() + 600).contains(&due),
+            "next look due in {} seconds",
+            due.saturating_sub(now())
+        );
+        f.change(|row| row["looked"] = json!(looked - 600));
+    }
+
+    f.git(&["push", "origin", "main:updates"]);
+    f.change(|row| row["looked"] = json!(looked - 600));
+    let began = now();
+    success(f.run_to_its_end());
+    let record = f.read(".spool/newest/record.json");
+    assert_eq!(record["stage"], "ready");
+    assert_eq!(record["commit"], f.git(&["rev-parse", "main"]));
+    assert_eq!(record["bad"], json!([failed]));
+    assert!(record["why"].is_null());
+    assert!((began..=now()).contains(&record["looked"].as_u64().unwrap()));
+}
+
+#[test]
+fn a_failed_call_of_gh_is_told_and_puts_off_the_next_look_by_ten_minutes() {
+    let f = Factory::new();
+    f.config(true);
+    let mut config = f.read("improve.json");
+    config["newest"]["every_hours"] = json!(6);
+    f.save("improve.json", config);
+    executable(&f.root().join("bin/gh"), "#!/bin/sh\nexit 1\n");
+    let began = now();
+    success(f.run("2"));
+    let record = f.read(".spool/newest/record.json");
+    assert_eq!(record["trouble"], "`gh api` failed");
+    let due = record["looked"].as_u64().unwrap() + 6 * 3600;
+    assert!((began + 600..=now() + 600).contains(&due), "{record}");
+    let status = f.words(&["improve", "status"]);
+    let status = status.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        status.contains("The last look for a newer commit failed: `gh api` failed."),
+        "{status}"
+    );
+
+    executable(&f.root().join("bin/gh"), GH);
+    f.change(|row| row["looked"] = json!(0));
+    f.run_until_built();
+    let record = f.newest();
+    assert_eq!(
+        (&record["stage"], &record["trouble"]),
+        (&json!("ready"), &Value::Null)
+    );
+}
+
+#[test]
+fn a_shift_that_ends_its_calls_in_a_version_that_was_left_can_still_go_back() {
+    let f = Factory::new();
+    f.ready();
+    success(f.shift());
+    let left = f.candidate();
+    f.change(|row| {
+        row["stage"] = json!("back");
+        row["bad"] = json!([row["commit"]]);
+        row["looked"] = json!(0);
+    });
+    fs::write(f.root().join("repo/src/queue/work.rs"), "// Another one\n").unwrap();
+    f.git(&["commit", "-qam", "Change it again"]);
+    f.git(&["push", "-q", "origin", "main"]);
+    fs::remove_file(f.root().join("built")).unwrap();
+    let shift = File::open(f.root().join(".spool/queue/worker.lock")).unwrap();
+    shift.lock().unwrap();
+    let note = ".spool/again/queue.json";
+    let mut run = f.read(note);
+    run["program"] = json!(left);
+    f.save(note, run);
+    success(f.run("3"));
+    assert!(!f.root().join("built").exists());
+
+    // One in a terminal leaves no note. So the file it runs stays in any case.
+    fs::remove_file(f.root().join(note)).unwrap();
+    f.run_until_built();
+    assert!(left.is_file() && f.candidate().is_file() && left != f.candidate());
+    let former = f.read(".spool/newest/record.json")["former"].to_string();
+    assert!(former.contains(left.to_str().unwrap()), "{former}");
+}
+
+#[test]
 fn a_loop_with_nothing_left_to_improve_finishes_its_build() {
     let f = Factory::new();
     f.config(true);
@@ -554,7 +811,7 @@ fn a_loop_with_nothing_left_to_improve_finishes_its_build() {
     config["budget"] = json!(0);
     f.save("improve.json", config);
     f.json(&["improve", "continue"]);
-    success(f.run("20"));
+    success(f.run_to_its_end());
     assert_eq!(f.newest()["stage"], "ready");
 }
 
@@ -590,6 +847,84 @@ fn status_says_what_runs_and_when_and_what_both_hours_gave() {
         serde_json::from_str::<Value>(&forced).unwrap()["newest"]["commit"],
         commit
     );
+}
+
+#[test]
+fn status_names_each_time_it_went_back_and_the_rule() {
+    let f = Factory::new();
+    f.ready();
+    let flat = || {
+        let words = f.words(&["improve", "status"]);
+        words.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let earlier = "Earlier versions that Spool went back from:";
+    // It never went back.
+    assert_eq!(f.newest()["returns"], json!([]));
+    assert!(!flat().contains(earlier), "{}", flat());
+
+    let _loop = f.lock_loop();
+    // As if this commit had been at work for a good while, with nothing else to blame.
+    let bad_hour = |commit: &str, before: Value| {
+        f.change(|row| {
+            row["stage"] = json!("shift");
+            row["since"] = json!(now() - 5401);
+            row["commit"] = json!(commit);
+            row["before"] = before;
+        });
+        success(f.spool(&["queue", "work"]));
+        assert_eq!(f.newest()["stage"], "back", "{commit}");
+    };
+    f.landings(1);
+    f.asks();
+    bad_hour("a1", json!({"landed":4,"calls":0,"failed":0,"accounts":2}));
+    let first = "1 changes landed in an hour, and 4 before";
+    let returns = f.newest()["returns"].clone();
+    assert_eq!(returns.as_array().unwrap().len(), 1);
+    assert_eq!(
+        returns[0],
+        json!({"at":f.newest()["since"],"commit":"a1","rule":"fewer_landings","why":first})
+    );
+    // The first lines are about this one, so it is not said twice.
+    assert!(!flat().contains(earlier), "{}", flat());
+
+    let calls: Vec<_> = (0..8)
+        .flat_map(|i| {
+            let worker = json!({"workers":[format!("w{i}")]});
+            let end = if i < 5 { "worker_stopped" } else { "reply" };
+            [
+                json!({"seq":i * 2,"run":"broken","at":now() - 60,"event":"dispatch","detail":worker}),
+                json!({"seq":i * 2 + 1,"run":"broken","at":now() - 30,"event":end,
+                    "detail":{"worker":format!("w{i}")}}),
+            ]
+        })
+        .collect();
+    f.save(
+        ".spool/runs/broken/record.json",
+        json!({"id":"broken","input_sha256":"","pool_sha256":"","policy_sha256":"","action":"",
+            "status":"ended","units":1,"replies":{},"events":calls}),
+    );
+    bad_hour("b2", json!({"landed":1,"calls":10,"failed":1,"accounts":2}));
+    let second = "62 % of the calls of an hour broke off, and 10 % before";
+    let returns = f.newest()["returns"].clone();
+    assert_eq!(returns[0]["commit"], "a1");
+    assert_eq!(returns[1]["commit"], "b2");
+    assert_eq!(returns[1]["rule"], "more_failed_calls");
+    assert_eq!(returns[1]["why"], second);
+    let status = flat();
+    assert!(status.contains(&format!("Reason: {second}.")), "{status}");
+    let line = format!("{earlier} Commit a1, less than a minute ago. Fewer landings: {first}.");
+    assert!(status.contains(&line), "{status}");
+    assert!(!status.contains("Commit b2, "), "{status}");
+
+    // Another version is ready, so both of them are earlier ones now.
+    f.change(|row| {
+        row["stage"] = json!("ready");
+        row["why"] = Value::Null;
+    });
+    let status = flat();
+    let line =
+        format!("Commit b2, less than a minute ago. More failed calls: {second}. Commit a1,");
+    assert!(status.contains(&line), "{status}");
 }
 
 #[test]

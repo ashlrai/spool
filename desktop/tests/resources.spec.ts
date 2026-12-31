@@ -414,3 +414,22 @@ test('whatever keeps an agent from work is said beside it in plain words, and on
   await expect.poll(()=>row(page,'reviewer-studio').locator('.rsName').evaluate(e=>e.scrollWidth-e.clientWidth)).toBe(0)
   expect(errors).toEqual([])
 })
+
+test('three agents that are switched off one after the other all go off',async({page})=>{
+  await demo(page)
+  await visit(page,'Everything')
+  // The engine takes a moment for each.
+  await page.evaluate(()=>{
+    const w=window as unknown as {off:string[];__TAURI_INTERNALS__:{invoke:(command:string,frame:{request:Operation})=>Promise<unknown>}},real=w.__TAURI_INTERNALS__.invoke
+    w.off=[]
+    w.__TAURI_INTERNALS__.invoke=async(command,frame)=>{
+      if(frame.request.op!=='switch')return real(command,frame)
+      await new Promise(done=>setTimeout(done,300))
+      w.off.push(frame.request.worker)
+    }
+  })
+  const main=page.getByRole('main'),names=await main.getByRole('switch',{checked:true,disabled:false}).evaluateAll(all=>all.slice(0,3).map(b=>b.getAttribute('aria-label')!))
+  expect(new Set(names).size).toBe(3)
+  for(const name of names)await main.getByRole('switch',{name,exact:true}).first().click()
+  await expect.poll(()=>page.evaluate(()=>new Set((window as unknown as {off:string[]}).off).size)).toBe(3)
+})

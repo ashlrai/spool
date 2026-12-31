@@ -76,6 +76,25 @@ pub fn plain(text: &str) -> String {
     text.replace("\r\n", "\n").replace(hides, "\u{fffd}")
 }
 
+/// The same as part of one line, such as a name that somebody else gave.
+pub fn line(text: &str) -> String {
+    plain(&text.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// The words of a command, for a person to judge. It stays on one line, and what is no plain
+/// word stands in quotes with every break written out.
+pub fn command<'a>(words: impl IntoIterator<Item = &'a str>) -> String {
+    let word = |word: &str| {
+        let bare = |c: char| c.is_ascii_alphanumeric() || "_-./=:,@+%".contains(c);
+        if !word.is_empty() && word.chars().all(bare) {
+            word.to_owned()
+        } else {
+            plain(&serde_json::Value::from(word).to_string())
+        }
+    };
+    words.into_iter().map(word).collect::<Vec<_>>().join(" ")
+}
+
 /// Breaks lines at spaces where the terminal would cut a word. What follows
 /// lines up below the last column.
 pub fn wrap(text: &str) -> String {
@@ -89,21 +108,45 @@ pub fn seen(s: &str) -> usize {
 }
 
 pub fn wrapped(text: &str, width: usize) -> String {
+    broken(text, width, |line| last_column(line, width))
+}
+
+/// Where the last column of a line starts. None for a command to copy, which steps in by two.
+fn last_column(line: &str, width: usize) -> Option<usize> {
+    let start = line.len() - line.trim_start().len();
+    let row = &line.as_bytes()[start..];
+    let starts = |at: &usize| row[at - 2..*at] == *b"  " && row[*at] != b' ';
+    let mut columns = (2..row.len()).filter(starts);
+    let letters = |at: usize| seen(&line[..start + at]);
+    // Words need room, so a step as wide as the window is none.
+    let step = if start < width { start } else { 0 };
+    let Some(first) = columns.next() else {
+        return (start != 2).then_some(step);
+    };
+    // Below a column past the middle few words have room. So one before it counts, if
+    // there is one. People also put two spaces between sentences, and those are no columns.
+    let far = letters(first);
+    if far <= width / 2 {
+        let near = columns.map(letters).take_while(|at| *at <= width / 2);
+        return near.last().or(Some(far));
+    }
+    let before = line[..start + first].trim_end();
+    let sentence = before.ends_with(['.', '?', '!']) && !before.ends_with("...");
+    Some(if sentence || far >= width { step } else { far })
+}
+
+/// Each line goes on where `column` says, and one without that stays in one piece.
+fn broken(text: &str, width: usize, column: impl Fn(&str) -> Option<usize>) -> String {
     let mut out = String::new();
     for line in text.lines().map(str::trim_end) {
-        let start = line.len() - line.trim_start().len();
-        let column = match line[start..].rfind("  ") {
-            // These two are commands to copy.
-            _ if line[start..].starts_with("Next  ") => usize::MAX,
-            _ if line[start..].starts_with("Verify  ") => usize::MAX,
-            None if start == 2 => usize::MAX,
-            Some(gap) => seen(&line[..start + gap + 2]),
-            None => start,
-        };
+        let column = column(line).unwrap_or(usize::MAX);
         let mut used = 0;
         for (at, word) in line.split(' ').enumerate() {
-            if at > 0 && used > column && used + 1 + seen(word) > width {
-                write!(out, "\n{:column$}", "").unwrap();
+            // Between two spaces is no word, and it needs no line.
+            if !word.is_empty() && used > column && used + 1 + seen(word) > width {
+                out.truncate(out.trim_end_matches(' ').len());
+                out.push('\n');
+                out.extend(std::iter::repeat_n(' ', column));
                 used = column;
             } else if at > 0 {
                 out.push(' ');
@@ -236,6 +279,7 @@ fn label(key: &str) -> (String, Option<Unit>) {
         "tokens" => "tokens tokens".into(),
         "micro_usd" => "cost micro usd".into(),
         "time" => "time ms".into(),
+        "week" => "week began at".into(),
         // A rate has its unit in the middle, such as `bytes_per_hour`.
         _ if key.contains("bytes_per_") => key.replace("bytes_", "").replace('_', " ") + " bytes",
         _ => key.replace('_', " "),
@@ -258,6 +302,14 @@ fn label(key: &str) -> (String, Option<Unit>) {
     )
 }
 
+/// The same beside its value. A week is the time at which it began, or what was in it.
+fn labelled(key: &str, value: &Value) -> (String, Option<Unit>) {
+    match key {
+        "week" if value.is_object() => ("Week".into(), None),
+        _ => label(key),
+    }
+}
+
 /// Bookkeeping that programs compare and nobody reads.
 fn hidden(map: &Map<String, Value>, key: &str) -> bool {
     match key {
@@ -266,6 +318,8 @@ fn hidden(map: &Map<String, Value>, key: &str) -> bool {
         "still" => true,
         // A sentence for the app. The other fields of its row say the same.
         "says" => true,
+        // The reason names them.
+        "waiting_for" => map.contains_key("reason"),
         // The app picks a picture with it.
         "mark" if map.contains_key("kind") => true,
         // And `steered` says where a person typed last.
@@ -341,7 +395,30 @@ fn waits(row: &Map<String, Value>, key: &str, value: &Value) -> Option<String> {
     if key != "reason" || !waits.contains(&status) {
         return None;
     }
-    crate::words::waiting(value.as_str()?).map(str::to_owned)
+    waits_for(row).or_else(|| crate::words::waiting(value.as_str()?).map(str::to_owned))
+}
+
+/// Whom a job waits for that has begun. The reason alone would only say that nobody has
+/// room, though its limits may leave room for others.
+fn waits_for(row: &Map<String, Value>) -> Option<String> {
+    let teams = row
+        .get("waiting_for")?
+        .as_array()
+        .filter(|t| !t.is_empty())?;
+    let names = |team: &Value| {
+        let names = team.as_array().into_iter().flatten();
+        names
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(" and ")
+    };
+    let names: Vec<_> = teams.iter().map(names).collect();
+    let told = format!("Waits for {}", names.join(" or "));
+    Some(match told.chars().count() <= CELL {
+        true => told,
+        false if names.len() > 1 => format!("Waits for one of {} agents", names.len()),
+        false => "Waits for its agents".into(),
+    })
 }
 
 /// A value that fits on one line.
@@ -387,8 +464,12 @@ struct Page {
 
 impl Page {
     fn line(&mut self, depth: usize, text: &str) {
+        self.put(depth, |width| wrapped(text, width));
+    }
+
+    fn put(&mut self, depth: usize, text: impl Fn(usize) -> String) {
         let indent = "  ".repeat(depth);
-        for text in wrapped(text, self.width.saturating_sub(indent.len())).lines() {
+        for text in text(self.width.saturating_sub(indent.len())).lines() {
             write!(self.out, "\n{}", format!("{indent}{text}").trim_end()).unwrap();
         }
     }
@@ -407,7 +488,7 @@ impl Page {
         };
         let (mut facts, mut parts) = (vec![], vec![]);
         for (key, value) in fields(map) {
-            let (name, unit) = label(key);
+            let (name, unit) = labelled(key, value);
             let told = waits(map, key, value).or_else(|| typed(key, value));
             match told.or_else(|| short(value, unit)) {
                 Some(value) => facts.push((name, value)),
@@ -415,8 +496,13 @@ impl Page {
             }
         }
         let wide = facts.iter().map(|(name, _)| name.chars().count()).max();
+        let wide = wide.unwrap_or(0);
         for (name, value) in facts {
-            self.line(depth, &format!("{name:0$}  {value}", wide.unwrap_or(0)));
+            // These two are commands to copy. A value can have two spaces of its own.
+            let command = matches!(name.as_str(), "Next" | "Verify");
+            let column = (!command).then_some(wide + 2);
+            let fact = format!("{name:wide$}  {value}");
+            self.put(depth, |width| broken(&fact, width, |_| column));
         }
         let empty = parts.iter().filter(|(_, value)| nothing(value));
         let empty: Vec<_> = empty.map(|(name, _)| name.clone()).collect();
@@ -440,8 +526,8 @@ impl Page {
         }
     }
 
-    /// As many columns as fit, in the order of their names. What a cell cannot
-    /// hold goes below its row.
+    /// As many columns as fit, in the order of their names. The first one says which row
+    /// it is, so it is always there. What a cell cannot hold goes below its row.
     fn table(&mut self, rows: &[(&str, &Map<String, Value>)], depth: usize) {
         let shown = &rows[..rows.len().min(ROWS)];
         let mut keys: Vec<_> = shown.iter().flat_map(|row| fields(row.1)).collect();
@@ -458,8 +544,8 @@ impl Page {
         let names = shown.iter().map(|row| row.0);
         let mut columns: Vec<Vec<String>> =
             vec![[""].into_iter().chain(names).map(String::from).collect()];
-        for (key, _) in keys {
-            let (name, unit) = label(key);
+        for (key, value) in keys {
+            let (name, unit) = labelled(key, value);
             let mut column = vec![name];
             for ((_, row), below) in shown.iter().zip(&mut below) {
                 let value = fields(row).into_iter().find(|(k, _)| *k == key);
@@ -476,11 +562,27 @@ impl Page {
         }
         columns.retain(|column| column[1..].iter().any(|cell| !cell.is_empty()));
         let mut room = self.width.saturating_sub(2 * depth);
+        let widest = |column: &[String]| {
+            let cells = column.iter().map(|cell| cell.chars().count());
+            cells.max().unwrap_or(0)
+        };
+        let most = room.saturating_sub(2);
+        if columns.first().is_some_and(|first| widest(first) > most) {
+            // Cut, it leaves the next one its room if that takes no more than half.
+            let next = columns.get(1).map_or(0, |next| widest(next) + 2);
+            let most = if next <= most / 2 { most - next } else { most };
+            for cell in &mut columns[0] {
+                if cell.chars().count() > most {
+                    let start = cell.chars().take(most.saturating_sub(1));
+                    *cell = start.chain(['…']).collect();
+                }
+            }
+        }
         let all = columns.len();
         let columns: Vec<_> = columns
             .into_iter()
             .filter_map(|column| {
-                let wide = column.iter().map(|cell| cell.chars().count()).max()?;
+                let wide = widest(&column);
                 room = room.checked_sub(wide + 2)?;
                 Some((wide, column))
             })
@@ -548,6 +650,23 @@ mod tests {
     }
 
     #[test]
+    fn a_week_is_a_time_or_what_was_in_it() {
+        let landed = page(
+            &json!({"week":{"landed":5,"share_bps":2000,"undone":1}}),
+            80,
+        );
+        let lines: Vec<_> = landed.split_whitespace().collect();
+        assert_eq!(
+            lines.join(" "),
+            "Week Landed 5 Share 20.00% Undone 1",
+            "{landed}"
+        );
+        let trends = page(&json!([{"week":now() - 90,"tried":3}]), 80);
+        assert!(trends.contains("Week began"), "{trends}");
+        assert!(trends.contains("1m 30s ago"), "{trends}");
+    }
+
+    #[test]
     fn a_unit_in_a_name_goes_to_the_value() {
         let ago = now() - 90;
         let result = json!({
@@ -583,6 +702,16 @@ mod tests {
             "Wait        640 ms",
         ];
         assert_eq!(lines, expected);
+    }
+
+    #[test]
+    fn a_week_says_how_long_ago_it_began() {
+        let began = now() - 3 * 86_400 - 60;
+        let weeks = json!({"weeks": [{"week": began, "kind": "fix", "tried": 2, "passed": 1}]});
+        assert_eq!(
+            page(&weeks, 60),
+            "Weeks\n  Kind  Passed  Tried  Week began\n  fix   1       2      3d 0h ago"
+        );
     }
 
     #[test]
@@ -799,6 +928,78 @@ sentence that is long
     }
 
     #[test]
+    fn two_spaces_after_a_sentence_are_no_column() {
+        let goal = "The report of the week leaves out the last day.  It should end with \
+                    Sunday, and count the hours up to midnight.  Keep every other number.";
+        let shown = page(&json!({"id": "fix", "goal": goal}), 60);
+        let expected = "\
+Id    fix
+Goal  The report of the week leaves out the last day.  It
+      should end with Sunday, and count the hours up to
+      midnight.  Keep every other number.";
+        assert_eq!(shown, expected);
+        // A break right after a sentence leaves no blank at either side of it.
+        assert_eq!(
+            wrapped("One two.  Three four.", 9),
+            "One two.\nThree\nfour.\n"
+        );
+        // The same in a text of several lines, also where the text itself steps in.
+        let lines = json!({"goal": format!("First.\n{goal}\n   {goal}")});
+        for line in page(&lines, 60).lines().skip(2) {
+            let words = line.trim_start();
+            let blanks = line.len() - words.len();
+            assert!(blanks <= 5 && line.len() <= 60, "{line:?}");
+            assert!(words.len() > 25 || words.ends_with("number."), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn a_row_past_the_middle_of_a_narrow_window_keeps_its_column() {
+        let row = "      --peer <ALIAS[@PORT]=MODEL>  Add a named SSH peer";
+        let shown = format!("{}\n{:35}peer\n", &row[..row.len() - 5], "");
+        assert_eq!(wrapped(row, 52), shown);
+        // One before the middle counts, and not what stands far behind it.
+        let row = "  queue  Add a job and see how each one of them ended  so far";
+        let shown = format!("{}\n{:9}so far\n", &row[..row.len() - 8], "");
+        assert_eq!(wrapped(row, 56), shown);
+    }
+
+    #[test]
+    fn a_line_as_long_as_a_goal_may_be_is_shown() {
+        let (word, blanks) = ("x".repeat(70_000), " ".repeat(70_000));
+        for start in ["", "  ", &blanks] {
+            let line = format!("{start}{word}  ab{}", " cd".repeat(500));
+            let shown = wrapped(&line, 80);
+            assert!(shown.split_whitespace().eq(line.split_whitespace()));
+            // What follows does not stand behind as many blanks again, line after line.
+            assert!(shown.len() < 150_000, "{}", shown.len());
+        }
+    }
+
+    #[test]
+    fn a_narrow_window_still_says_which_row_is_which() {
+        let row = |id: &str| json!({"id": id, "status": "queued", "units": 0});
+        let jobs = json!({"jobs": [row("repair-the-clock-in-march"), row("tidy")]});
+        let shown = "
+Jobs
+  Id                Status
+  repair-the-cloc…  queued
+  tidy              queued
+
+1 more column with --json";
+        assert_eq!(page(&jobs, 28), shown.trim_start());
+        // A name that fits stays whole.
+        assert!(page(&jobs, 29).contains("  repair-the-clock-in-march\n"));
+        // No room for more than the name.
+        let shown = page(&jobs, 14);
+        assert!(shown.contains("\n  repair-th…\n  tidy\n"), "{shown}");
+        // The same for things that stand under their names.
+        let agents = json!({"agents": {"a-worker-with-a-long-name": {"state": "ready"}}});
+        let shown = page(&agents, 27);
+        assert!(shown.contains("\n  a-worker-with-a…  ready"), "{shown}");
+    }
+
+    #[test]
     fn the_next_command_stays_on_one_line() {
         let result = json!({"branch": "spool/ready", "next": "git log -p HEAD..spool/ready"});
         let shown = "Branch  spool/ready\nNext    git log -p HEAD..spool/ready";
@@ -866,6 +1067,19 @@ sentence that is long
         assert!(!text.contains("waiting_for_capacity"), "{text}");
         // What no longer waits keeps its code.
         assert!(text.contains("no_new_change"), "{text}");
+        let one = |teams: Value| {
+            let job = json!({"status": "paused", "reason": "waiting_for_capacity",
+                "waiting_for": teams});
+            page(&job, 80)
+        };
+        let named = one(json!([["codex", "review"], ["glm"]]));
+        assert_eq!(
+            named,
+            "Status  paused\nReason  Waits for codex and review or glm"
+        );
+        let long = |i: u8| json!([format!("a-worker-with-a-long-name-{i}")]);
+        let many = one(json!([long(1), long(2), long(3)]));
+        assert!(many.ends_with("Waits for one of 3 agents"), "{many}");
         let one = page(&json!({"status": "held", "reason": "asked"}), 80);
         assert!(one.contains("Its agent asked you something"), "{one}");
     }

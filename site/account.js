@@ -1,6 +1,8 @@
 const $ = id => document.getElementById(id)
 const status = text => { const node = $('account-status'); if (node) node.textContent = text }
 const params = new URLSearchParams(location.search)
+/** Somebody comes back from paying, often a moment before Stripe has told the site. Until then nobody is asked to buy. */
+let confirming = params.get('checkout') === 'success'
 
 async function api(path, options = {}) {
   const response = await fetch(path, { credentials: 'same-origin', cache: 'no-store', ...options })
@@ -10,52 +12,188 @@ async function api(path, options = {}) {
 
 function show(id, on) { const node = $(id); if (node) node.hidden = !on }
 
+/** Who is signed in. `signedOut` tells nobody from an account that cannot be read right now. */
 async function loadAccount() {
   const { response, body } = await api('/api/account')
   if (response.status === 401) {
     show('account-guest', true); show('account-user', false)
     if (params.get('error') === 'csrf') status('Sign-in was refused. Try again.')
     else if (params.get('error')) status('Sign-in did not finish. Try again.')
-    return null
+    return { signedOut: true }
   }
-  if (!response.ok) { status(body.error || 'Account is unavailable.'); return null }
+  if (!response.ok) { status(body.error || 'Account is unavailable.'); return {} }
   show('account-guest', false); show('account-user', true)
+  // A page that only takes a code has no place for the rest.
+  if ($('account-user')) {
+    fill(body)
+    await Promise.all([connections(body.csrf), month(body)])
+  }
+  return { account: body }
+}
+
+/** A button for what cannot be undone. The first press only says what it ends. */
+function ending(label, warning, act) {
+  const button = Object.assign(document.createElement('button'), { className: 'button', type: 'button', textContent: label })
+  let sure = 0
+  button.addEventListener('click', () => {
+    if (Date.now() < sure) return act()
+    sure = Date.now() + 20_000
+    status(`${warning} Press the button again to do it.`)
+  })
+  return button
+}
+
+function item(list, name, button) {
+  const row = node('li', name)
+  row.append(' ', button)
+  list.append(row)
+}
+
+/** Without an answer it did not work either. */
+const ask = (path, options) => api(path, options).catch(() => ({ response: { ok: false }, body: {} }))
+const send = (path, csrf, body) => ask(path, {
+  method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+  body: JSON.stringify({ ...body, csrf }),
+})
+
+/** Do it, and show what is there then. */
+async function end(path, csrf, body, done) {
+  const { response, body: said } = await send(path, csrf, body)
+  if (response.ok) await loadAccount()
+  status(response.ok ? done : REFUSED[said.error] || 'That did not work. Load this page again.')
+}
+
+const node = (kind, textContent) => Object.assign(document.createElement(kind), { textContent })
+const dollars = cents => `$${(cents / 100).toFixed(2)}`
+const count = units => units.toLocaleString('en-US')
+const day = seconds => new Date(seconds * 1000).toLocaleString('en-US', { month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+
+/** What the person has to know or do about paying. The answer has only the kind and the moment. */
+const NOTICES = {
+  payment_failed: at => `Your last payment failed. Your hosted factory stops ${at ? `on ${day(at)}` : 'soon'}, unless you pay. Press Manage billing.`,
+  payment_grace_ended: () => 'Your last payment failed, so your hosted factory has stopped. Press Manage billing to pay.',
+  payment_incomplete: () => 'Your payment is not complete yet. Press Manage billing to finish it.',
+  subscription_ended: () => 'Your subscription has ended. Choose a plan to go on.',
+  period_ending: at => `This billing period ends on ${day(at)}.`,
+}
+
+/** What about paying cannot wait, or else the next step of somebody who is new. */
+function notices(body) {
+  if (confirming) return show('account-notices', false)
+  const all = (body.billing_notices ?? []).flatMap(({ kind, at }) => NOTICES[kind]?.(at) ?? [])
+  if (!all.length && body.onboarding && body.onboarding.next !== 'complete') all.push(body.onboarding.explanation)
+  $('account-notices').replaceChildren(...all.map(text => node('li', text)))
+  show('account-notices', all.length > 0)
+}
+
+const METERS = { hosted_factory_hour: ['Hosted factory', 'hours'], agent_run: ['Agent runs', 'runs'], compute_minute: ['Compute', 'minutes'] }
+
+/** What the month costs so far, and how near the limit is. The server counts, this page only shows it. */
+async function month({ plan, plans }) {
+  show('account-month', false)
+  if (!plans.find(({ id }) => id === plan.id)?.hosted_factory) return
+  const { response, body } = await ask('/api/billing/usage?spend_cap=1')
+  if (!response.ok) return
+  const rows = Object.entries(METERS).map(([meter, [name, unit]]) => {
+    const { used, included, overage_cents } = body.meters[meter]
+    const all = included ? ` of ${count(included)}` : ''
+    return [name, `${count(used)}${all} ${unit}${overage_cents ? `, ${dollars(overage_cents)} on top of the plan` : ''}`]
+  })
+  const { total_cents } = body.invoice_preview
+  if (total_cents !== null) rows.push(['So far', dollars(total_cents)])
+  if (body.projection?.total_cents != null) rows.push(['At this pace', `${dollars(body.projection.total_cents)} for the whole month`])
+  const { cap_cents, remaining_cents, state } = body.spend_cap
+  if (cap_cents !== null) rows.push(['Limit', state === 'reached'
+    ? `${dollars(cap_cents)} on top of the plan are used up, so nothing hosted starts any more this month`
+    : `${dollars(cap_cents)} on top of the plan, ${dollars(remaining_cents)} left`])
+  $('account-usage').replaceChildren(...rows.flatMap(([name, text]) => [node('dt', name), node('dd', text)]))
+  show('account-month', true)
+}
+
+/** The computers and plans that somebody connected. Without an answer the rest of the page stays as it is. */
+async function connections(csrf) {
+  const { response, body } = await ask('/api/cloud/resources')
+  const all = response.ok && body.resources || []
+  show('account-connected', all.length > 0)
+  const list = $('account-connections')
+  list.replaceChildren()
+  for (const { id, name } of all) {
+    item(list, name, ending('Take back', `Spool Cloud forgets the key that you gave it for ${name}.`,
+      () => end('/api/cloud/connect/revoke', csrf, { id }, `${name} is not connected any more.`)))
+  }
+}
+
+function fill(body) {
   $('account-login').textContent = body.user.login
+  notices(body)
   $('account-plan').textContent = body.plan.name ? `${body.plan.name} (${body.plan.status})` : body.plan.status
   const factories = $('account-factories')
   factories.replaceChildren()
-  if (!body.factories.length) factories.append(Object.assign(document.createElement('li'), { textContent: 'None linked yet.' }))
-  for (const factory of body.factories) factories.append(Object.assign(document.createElement('li'), { textContent: factory.name }))
+  if (!body.factories.length) factories.append(node('li', 'None linked yet.'))
+  for (const { id, name } of body.factories) {
+    item(factories, name, ending('Unlink', `This removes ${name} and what it saved from Spool Cloud. Its computer keeps all it has.`,
+      () => end('/api/cloud/unlink', body.csrf, { factory_id: id }, `${name} is not linked any more.`)))
+  }
   const upgrades = $('account-upgrade')
   upgrades.replaceChildren()
-  for (const plan of body.plans.filter(plan => plan.paid && plan.id !== body.plan.id)) {
+  function addButton(label, onClick) {
     const button = document.createElement('button')
     button.className = 'button'
     button.type = 'button'
-    button.textContent = 'Upgrade to ' + plan.name
-    button.addEventListener('click', () => checkout(body.csrf, plan.id))
+    button.textContent = label
+    button.addEventListener('click', onClick)
     upgrades.append(button)
   }
-  if (body.plan.status === 'active' && body.plans.some(plan => plan.paid && plan.id === body.plan.id)) {
-    const manage = document.createElement('button')
-    manage.className = 'button'
-    manage.type = 'button'
-    manage.textContent = 'Manage billing'
-    manage.addEventListener('click', () => portal(body.csrf))
-    upgrades.append(manage)
+  // Whoever has a plan changes it where they pay for it. A second one would bill for both.
+  if (body.plan.subscribed) {
+    addButton('Manage billing', () => portal(body.csrf))
+  } else if (!confirming) {
+    for (const plan of body.plans) {
+      if (!plan.paid) continue
+      const label = 'Upgrade to ' + plan.name
+      addButton(label, () => checkout(body, plan))
+      if (plan.checkout_available?.year === true) {
+        addButton(`${label} yearly (${plan.annual})`, () => checkout(body, plan, 'year'))
+      }
+    }
   }
   $('account-signout').onclick = () => signOut(body.csrf)
-  return body
+  $('account-leave').replaceChildren($('account-signout'), ending('Sign out everywhere',
+    'This signs out every browser and every computer of this account.', () => signOut(body.csrf, true)))
 }
 
-async function checkout(csrf, plan) {
+/** Ask until the plan is there, for two minutes at most. */
+async function confirmPayment() {
+  status('Your payment is being confirmed. That usually takes less than a minute, and you need not pay again.')
+  for (const end = Date.now() + 120_000; Date.now() < end;) {
+    const { response, body } = await ask('/api/account')
+    if (response.ok && body.plan.subscribed) {
+      confirming = false
+      // Whoever loads this address later has not just paid.
+      history.replaceState(null, '', location.pathname)
+      await loadAccount()
+      return status(`Your plan is ${body.plan.name} now.`)
+    }
+    await new Promise(done => setTimeout(done, 3000))
+  }
+  status('Your payment is not confirmed yet. You need not pay again. Some ways to pay take a few days. Load this page again later, and if your plan is still not here then, write to us at spoolsf.com/contact.')
+}
+
+/** What is linked stays, so a plan that has no room for it is not sold. */
+function noRoom({ limit, linked, suggestion }, plan, plans) {
+  const other = plans.find(({ id }) => id === suggestion)
+  return `${plan.name} has room for ${limit} linked factories, and you have ${linked}. Unlink ${linked - limit} under Factories${other ? `, or choose ${other.name}, which has room for all of them` : ''}.`
+}
+
+async function checkout({ csrf, plans }, plan, interval) {
   status('Opening checkout…')
   const { response, body } = await api('/api/billing/checkout', {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
-    body: JSON.stringify({ plan, csrf }),
+    body: JSON.stringify({ plan: plan.id, csrf, interval }),
   })
   if (response.ok && body.url) location.assign(body.url)
-  else status(body.error || 'Checkout is unavailable.')
+  else if (body.error === 'plan_factory_limit') status(noRoom(body, plan, plans))
+  else status(REFUSED[body.error] || body.error || REFUSED['Checkout is unavailable'])
 }
 
 async function portal(csrf) {
@@ -67,12 +205,22 @@ async function portal(csrf) {
   else status(body.error || 'Billing is unavailable.')
 }
 
-async function signOut(csrf) {
-  await api('/api/auth/signout', {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
-    body: JSON.stringify({ csrf }),
-  })
+async function signOut(csrf, everywhere = false) {
+  const { response } = await send('/api/auth/signout', csrf, { everywhere })
+  // Nobody may believe that a lost computer is signed out while it is not.
+  if (everywhere && !response.ok) return status('That did not work, so everything is still signed in. Try again in a minute.')
   location.assign('/account')
+}
+
+const REFUSED = {
+  unknown_code: 'That code is not waiting. It lives for ten minutes. Run spool cloud login again for a new one.',
+  slow_down: 'Too many tries. Wait a minute, then try again.',
+  signed_out: 'You are not signed in any more. Load this page again.',
+  'Sign in required': 'You are not signed in any more. Load this page again.',
+  'Invalid request': 'That did not work. Load this page again.',
+  'Checkout is unavailable': 'Nothing can be bought right now. Try again in a few minutes.',
+  checkout_request_conflict: 'This purchase is being opened already. Wait a moment, then press the button again.',
+  unavailable: 'The accounts are out of reach right now. Try again in a minute.',
 }
 
 async function approve(csrf) {
@@ -82,20 +230,19 @@ async function approve(csrf) {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
     body: JSON.stringify(cloud ? { user_code: code } : { user_code: code.toUpperCase(), csrf }),
   })
-  status(response.ok ? 'The command line can finish signing in.' : (body.error || 'That code is not waiting'))
+  status(response.ok ? 'The command line can finish signing in.' : (REFUSED[body.error] || body.error || 'That code is not waiting'))
 }
 
 if (location.origin === 'https://spoolsf.com') {
-  if ($('account-page')) loadAccount()
+  if ($('account-page')) loadAccount().then(({ account }) => account && confirming && confirmPayment())
   if ($('device-page')) {
-    const code = params.get('user_code')
-    if (code) $('device-code').value = code
-    loadAccount().then(account => {
-      if (!account) {
+    // The command line shows the code, and a person types it from there.
+    loadAccount().then(({ account, signedOut }) => {
+      if (signedOut) {
         $('device-signin').hidden = false
-      $('device-signin').querySelector('a').href = '/api/auth/github?next=' + encodeURIComponent(location.pathname)
-        return
+        $('device-signin').querySelector('a').href = '/api/auth/github?next=' + encodeURIComponent(location.pathname)
       }
+      if (!account) return
       $('device-form').hidden = false
       $('device-form').onsubmit = event => { event.preventDefault(); approve(account.csrf) }
     })

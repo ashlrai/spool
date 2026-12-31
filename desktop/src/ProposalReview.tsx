@@ -11,6 +11,8 @@ export type Row=Target&{
   status:'offered'|'submitted'|'verified'|'failed'|'closed'|'checking'
   source?:'file'|'mcp';submission_sha256?:string
 }
+/** The answer to a check. Only here a failed one says why, with the end of what it printed. */
+export type Checked=Row&{why?:string;output?:string}
 export type Packet=Target&{
   version:1;request_sha256:string;role:'writer';goal:string;files:Record<string,string>;writable:string[]
 }

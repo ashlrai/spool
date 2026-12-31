@@ -49,23 +49,26 @@ _PREAMBLE = r"""
     const focused = () => location.href === EXPECTED_URL && window === top &&
         document.visibilityState === 'visible' && document.hasFocus();
     if (!focused()) return '';
-    const concealed = new Map(), blank = new Map(), invisible = new Map();
+    const concealed = new Map(), invisible = new Set();
     const hidden = el => {
-        if (invisible.get(el)) return true;
+        if (invisible.has(el)) return true;
         let result = false;
         const path = [];
         for (let p = el; p; p = p.parentElement) {
             if (concealed.has(p)) { result = concealed.get(p); break; }
             path.push(p);
             const style = getComputedStyle(p);
-            if (!invisible.has(p)) invisible.set(p, style.visibility !== 'visible');
-            if (p === el && invisible.get(p)) return true;
-            if (Number(style.opacity) === 0 || EXTRA_HIDDEN) { result = true; break; }
+            const mask = style.webkitTextSecurity;
+            if (style.visibility !== 'visible' || (mask && mask !== 'none')) invisible.add(p);
+            if (p === el && invisible.has(p)) return true;
+            if (Number(style.opacity) === 0 || EXTRA_HIDDEN ||
+                /(?:^|\s)opacity\(0%?\)(?:\s|$)/.test(style.filter)) { result = true; break; }
             const fill = style.webkitTextFillColor || style.color;
-            blank.set(p, !!fill && fill.startsWith('rgba(') && fill.endsWith(', 0)')); 
+            if (fill && ((fill.startsWith('rgba(') && fill.endsWith(', 0)')) ||
+                fill.endsWith(' / 0)'))) invisible.add(p);
         }
         for (const p of path) concealed.set(p, result);
-        return invisible.get(el) || result;
+        return result || invisible.has(el);
     };
 """
 
@@ -77,18 +80,21 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
     const range = document.createRange(), excluded = new Map();
     const isExcluded = el => {
         if (!excluded.has(el))
-            excluded.set(el, !!el.closest('form,input,select,textarea,button,[contenteditable],[hidden],[inert],[aria-hidden="true"]'));
+            excluded.set(el, !!el.closest('form,input,select,textarea,button,[role="button"],[contenteditable],[hidden],[inert],[aria-hidden="true"],[aria-busy="true"]'));
         return excluded.get(el);
     };
+    const hit = r => document.elementFromPoint(r.left + r.width/2, r.top + r.height/2);
     let previous = null, count = 0, node;
     while ((node = walker.nextNode())) {
         if (++count > 3000) return '';
-        const el = node.parentElement, line = node.data.trim();
-        if (!el || !line) continue;
+        const el = node.parentElement;
+        if (!el || (!previous && excluded.get(el))) continue;
+        const line = node.data.trim();
+        if (!line) continue;
         const match = /^(?:(.+?)(?:\s*:\s*|\s+))?(\$[0-9,.]+|[0-9.]+%(?: (?:used|remaining))?)$/.exec(line);
-        const label = match ? null : line.replace(/:$/, '');
-        const usable = match ? (match[2].length <= 40 && (match[1] ? namePattern.test(match[1]) : !!previous))
-                             : namePattern.test(label);
+        let name = match ? match[1] : line.replace(/\s*:$/, '');
+        const usable = (!match || match[2].length <= 40) &&
+            (name === undefined ? !!previous : namePattern.test(name));
         const skip = !usable || line.length > 160 || isExcluded(el);
         // With no label waiting, skipped text changes nothing and needs no layout read.
         if (skip && !previous) continue;
@@ -103,22 +109,21 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
         const r = rects[0];
         if (r.width <= 0 || r.height <= 0 || r.left < 0 || r.top < 0 ||
             r.right > innerWidth || r.bottom > innerHeight) continue;
-        if (hidden(el) || blank.get(el)) continue;
-        if (!match) {
-            previous = {text:label, el:el, rect:r};
+        if (hidden(el)) {
+            excluded.set(el, true);
             continue;
         }
-        const hit = document.elementFromPoint(r.left + r.width/2, r.top + r.height/2);
-        if (hit !== el) continue;
-        let name = match[1];
+        if (!match) {
+            previous = {text:name, el:el, rect:r};
+            continue;
+        }
+        if (hit(r) !== el) continue;
         // On a lower line, an amount outside the label's column belongs to another label.
-        if (!name && prior &&
-            r.top >= prior.rect.top - 4 && r.top <= prior.rect.bottom + 32 &&
+        if (!name && r.top >= prior.rect.top - 4 && r.top <= prior.rect.bottom + 32 &&
             (r.top + r.height/2 < prior.rect.bottom ||
              (r.left < prior.rect.right && r.right > prior.rect.left)) &&
-            document.elementFromPoint(prior.rect.left + prior.rect.width/2,
-                prior.rect.top + prior.rect.height/2) === prior.el) name = prior.text;
-        if (name && namePattern.test(name) && match[2].length <= 40) rows.push([name, match[2]]);
+            hit(prior.rect) === prior.el) name = prior.text;
+        if (name) rows.push([name, match[2]]);
         if (rows.length > 32) return '';
     }
     return focused() ? JSON.stringify(rows) : '';
@@ -134,10 +139,10 @@ _PROFILES = {
     "claude": ("https://claude.ai/new https://claude.ai/new#settings/usage"
                " https://claude.ai/settings/usage", 3),
 }
+_DOLLARS = r"\$(?:[0-9]{1,12}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,3})(?:\.[0-9]{2})?"
 _LABELS = ("This week", "Claude Duet credit", "24-hour limit", "Fable", "Claude Fable")
 _DASHBOARD = _PREAMBLE.replace("EXTRA_HIDDEN", "style.display === 'none'") + r"""    function visible(el) {
-        if (!el || el.closest('[hidden],[inert],[aria-hidden="true"],[contenteditable]')) return false;
-        if (hidden(el) || blank.get(el)) return false;
+        if (!el || el.closest('[hidden],[inert],[aria-hidden="true"],[contenteditable]') || hidden(el)) return false;
         const r = el.getBoundingClientRect();
         const left = Math.max(0, r.left), right = Math.min(innerWidth, r.right);
         const top = Math.max(0, r.top), bottom = Math.min(innerHeight, r.bottom);
@@ -157,50 +162,68 @@ _DASHBOARD = _PREAMBLE.replace("EXTRA_HIDDEN", "style.display === 'none'") + r""
 """
 
 _TABLE = r"""
-    const expected = HEADERS, plain = c => c.colSpan === 1 && c.rowSpan === 1 && visible(c);
-    const tables = Array.from(document.querySelectorAll('table')).filter(table => {
-        if (!table.tHead || table.tHead.rows.length !== 1) return false;
-        const headers = Array.from(table.tHead.rows[0].cells);
+    const expected = HEADERS;
+    const inColumn = (el, column) => {
+        const index = el.getAttribute('aria-colindex');
+        return index === null || index === String(column);
+    };
+    const plain = (c, i) => c.colSpan === 1 && c.rowSpan === 1 && inColumn(c, i + 1) && visible(c);
+    const matches = table => {
+        const head = table.tHead, headerRows = head && head.rows;
+        if (!headerRows || headerRows.length !== 1) return false;
+        const headers = Array.from(headerRows[0].cells);
         return headers.length === expected.length && headers.every((cell, i) =>
             (expected[i] === null ? /^Applies to(?:$|\s|…|\.\.\.)/.test(text(cell))
-                                  : text(cell) === expected[i]) && plain(cell)) && visible(table);
-    });
-    if (tables.length !== 1) return '';
-    const table = tables[0];
+                                  : text(cell) === expected[i])) &&
+            inColumn(headerRows[0], 1) && visible(table) && headers.every(plain);
+    };
+    let table;
+    for (const candidate of document.querySelectorAll('table')) {
+        if (!matches(candidate)) continue;
+        if (table) return '';
+        table = candidate;
+    }
+    if (!table) return '';
+    const columns = table.getAttribute('aria-colcount');
+    if (columns !== null && columns !== String(expected.length)) return '';
     if (table.closest('form,[aria-busy="true"]') ||
-        table.querySelector('form,input,textarea,select,[contenteditable],table,iframe,[aria-busy="true"],[role="progressbar"]')) return '';
+        table.querySelector('form,input,textarea,select,[contenteditable],table,iframe,[aria-busy="true"],progress,[role="progressbar"]')) return '';
+    const bodies = Array.from(table.tBodies, body => body.rows);
+    const count = bodies.reduce((n, body) => n + body.length, 0);
+    if (!count || count > 32) return '';
+    const total = table.getAttribute('aria-rowcount');
+    if (total !== null && total !== String(count + 1)) return '';
     var accountControls;
     ACCOUNT_CHECK
     if (accountControls === undefined &&
-        document.querySelectorAll('[aria-label*="pagination" i],a[rel="next"],a[rel="prev"]').length) return '';
-    for (const body of Array.from(table.tBodies)) {
-        for (const tr of Array.from(body.rows)) {
+        document.querySelectorAll('[aria-label*="pagination" i],a[rel~="next" i],a[rel~="prev" i],a[rel~="previous" i]').length) return '';
+    for (const body of bodies) {
+        for (const tr of Array.from(body)) {
             // A partial table cannot prove which grant is first or depleted.
             const index = tr.getAttribute('aria-rowindex');
-            if (!visible(tr) || (index !== null && index !== String(rows.length + 2))) return '';
+            if ((index !== null && index !== String(rows.length + 2)) ||
+                !inColumn(tr, 1) || !visible(tr)) return '';
             const cells = Array.from(tr.cells);
             if (cells.length !== expected.length || !cells.every(plain)) return '';
             rows.push(cells.map(text));
-            if (rows.length > 32) return '';
         }
     }
-    const total = table.getAttribute('aria-rowcount');
-    if (total !== null && total !== String(rows.length + 1)) return '';
 """
 
 _BUTTONS = r"""
-    var accountControls = Array.from(document.querySelectorAll('button,[role="button"],[aria-label*="pagination" i],a[rel="next"],a[rel="prev"]'));
-    if (accountControls.some(control => /pagination/i.test(control.getAttribute('aria-label') || '') ||
-        ((control.tagName || '').toUpperCase() === 'A' &&
-         /^(?:next|prev)$/i.test(control.getAttribute('rel') || '')))) return '';
+    var accountControls = Array.from(document.querySelectorAll('button,[role="button"],[aria-label*="pagination" i],a[rel~="next" i],a[rel~="prev" i],a[rel~="previous" i]'));
     for (const b of accountControls) {
+        const label = b.getAttribute('aria-label') || '';
+        if (/pagination/i.test(label) ||
+            ((b.tagName || '').toUpperCase() === 'A' &&
+             /(?:^|\s)(?:next|prev|previous)(?:\s|$)/i.test(b.getAttribute('rel') || ''))) return '';
         const name = text(b);
-        const paging = [name, (b.getAttribute('aria-label') || '').trim().replace(/\s+/g, ' ')].some(v =>
+        const paging = [name, label.trim().replace(/\s+/g, ' ')].some(v =>
             /^(?:(?:go to )?(?:(?:next|previous|first|last)(?: page)?|page\s+[0-9]+)|(?:show|load) more)$/i.test(v));
         // An open menu offers other accounts. Only a button outside it can name this one.
         const candidate = name && Array.from(name).length <= 128 &&
-            !b.closest('form,table,[role="menu"],[role="listbox"]') &&
-            !b.querySelector('input,textarea,select,[contenteditable]');
+            !b.closest('form,table,[role="menu"],[role="listbox"],[aria-busy="true"]') &&
+            !b.querySelector('input,textarea,select,[contenteditable],[aria-busy="true"]');
         if (!paging && !candidate) continue;
         if (!visible(b)) continue;
         if (paging) return '';
@@ -211,26 +234,33 @@ _BUTTONS = r"""
 
 _METERS = r"""
     const labels = ALLOWED_LABELS;
-    const dialogs = Array.from(document.querySelectorAll('[role="dialog"]')).filter(d =>
+    const dialogSelector = 'dialog,[role="dialog"]';
+    const dialogs = Array.from(document.querySelectorAll(dialogSelector)).filter(d =>
         Array.from(d.querySelectorAll('h1,h2,h3,h4,h5,h6,[role="heading"]'))
-            .some(h => text(h) === 'Usage' && h.closest('[role="dialog"]') === d && visible(h)) && visible(d));
+            .some(h => text(h) === 'Usage' && h.closest(dialogSelector) === d && visible(h)) && visible(d));
     if (dialogs.length !== 1) return '';
     const dialog = dialogs[0];
-    if (dialog.closest('[aria-busy="true"]') || dialog.querySelector('[aria-busy="true"]')) return '';
-    for (const meter of Array.from(dialog.querySelectorAll('div[role="meter"]'))) {
-        if (meter.closest('[role="dialog"]') !== dialog || !visible(meter)) continue;
-        const percent = clean(meter.getAttribute('aria-valuetext') || '');
+    if (dialog.closest('form,[aria-busy="true"]') || dialog.querySelector('[aria-busy="true"]')) return '';
+    const shared = new Set();
+    const meterSelector = 'meter,[role="meter"]';
+    for (const meter of Array.from(dialog.querySelectorAll(meterSelector))) {
+        if (meter.closest('form,' + dialogSelector) !== dialog || !visible(meter)) continue;
         let p = meter;
         for (let depth = 0; depth < 5; depth++) {
             p = p.parentElement;
             // An element around two meters does not say whose name and reset it shows.
-            if (!p || p === dialog || p.querySelectorAll('div[role="meter"]').length !== 1 ||
-                p.querySelector('form,iframe,input,textarea,select,[contenteditable]')) break;
+            if (!p || p === dialog || shared.has(p)) break;
+            if (p.querySelectorAll(meterSelector).length !== 1) {
+                shared.add(p);
+                break;
+            }
+            if (p.querySelector('form,iframe,input,textarea,select,[contenteditable],' + dialogSelector)) break;
             if (!visible(p)) continue;
             const lines = (p.innerText || '').split(/\r?\n/).map(clean);
             const names = lines.filter(line => labels.includes(line));
             const resets = lines.filter(line => /^Resets\s/.test(line));
             if (names.length === 1 && resets.length === 1) {
+                const percent = clean(meter.getAttribute('aria-valuetext') || '');
                 if (!percent) return '';
                 rows.push([names[0], percent, resets[0]]);
                 break;
@@ -243,9 +273,21 @@ _METERS = r"""
 # again after the read to reject a focus change, navigation or switched tab.
 _JXA = r"""
 ObjC.import('AppKit');
+ObjC.import('Foundation');
 function run(argv) {
     const scripts = FIXED_PROGRAMS;
-    const chrome = argv[0] === 'chrome', urls = argv[1].split(' '), label = argv[2];
+    const chrome = argv[0] === 'chrome', urls = argv[1].split(' ');
+    let label;
+    if (argv[2] === 'stdin') {
+        const input = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;
+        const text = $.NSString.alloc.initWithDataEncoding(input, $.NSUTF8StringEncoding);
+        if (!text) return '';
+        try {
+            const extra = JSON.parse(ObjC.unwrap(text));
+            if (!Array.isArray(extra) || extra.length !== 1 || typeof extra[0] !== 'string') return '';
+            label = extra[0];
+        } catch (_) { return ''; }
+    }
     const bundle = chrome ? 'com.google.Chrome' : 'com.apple.Safari';
     function foreground() {
         const front = $.NSWorkspace.sharedWorkspace.frontmostApplication;
@@ -323,6 +365,9 @@ class _ReadFailed(ValueError):
 def _problem(error, target, fallback):
     if isinstance(error, _Problem):
         return str(error)
+    # An empty dashboard reply means no visible match.
+    if isinstance(error, json.JSONDecodeError) and error.doc:
+        return f"The browser returned invalid JSON. Reload the {target} and retry."
     if isinstance(error, _ReadFailed):
         return (f"The browser read failed. Open the {target} in the front tab, allow "
                 "Automation and JavaScript from Apple Events, and retry.")
@@ -348,18 +393,31 @@ def _valid_label(label):
             bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ()/._-]{0,95}", label)))
 
 
-def _read(browser, script, url, limit, *extra):
+def _read(browser, script, url, limit, extra=None):
     if sys.platform != "darwin":
         raise _Problem("Reading the browser directly is only supported on macOS.")
     require(browser in ("chrome", "safari"))
-    argv = ["/usr/bin/osascript", "-l", "JavaScript", "-e", script, "--", browser, url, *extra]
+    argv = ["/usr/bin/osascript", "-l", "JavaScript", "-e", script, "--", browser, url]
+    payload = b""
+    if extra is not None:
+        argv.append("stdin")
+        payload = json.dumps([extra]).encode() + b"\n"
+    missing = False
     try:
-        with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin"}) as process:
+        with subprocess.Popen(argv, stdin=subprocess.PIPE if payload else subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              env={"PATH": "/usr/bin:/bin"}) as process:
+            if payload:
+                try:
+                    process.stdin.write(payload)
+                    process.stdin.close()
+                except OSError:
+                    # Popen waits without a timeout on context exit.
+                    process.kill()
+                    raise
             # Drain the pipe while waiting: a valid result can exceed its capacity.
             # A producer past the bound is terminated by the same deadline as a hung one.
             data = b""
-            errors = []
             stream = process.stdout.fileno()
             utf8_limit = limit * 3 + 1
 
@@ -368,25 +426,36 @@ def _read(browser, script, url, limit, *extra):
                 try:
                     while len(data) <= utf8_limit and (chunk := os.read(stream, utf8_limit + 1 - len(data))):
                         data += chunk
-                except OSError as error:
-                    errors.append(error)
+                except OSError:
+                    data = None
 
             reader = threading.Thread(target=drain, daemon=True)
             reader.start()
+            expired = None
             try:
                 status = process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
+            except subprocess.TimeoutExpired as error:
                 process.kill()
-                raise
+                expired = subprocess.TimeoutExpired(argv[0], error.timeout)
+            # Raise outside the handler to keep the command out of the exception chain.
+            if expired is not None:
+                raise expired
             reader.join()
-            if errors:
-                raise errors[0]
-            if status != 0:
-                raise _ReadFailed()
-    except OSError:
-        raise _ReadFailed() from None
+    except OSError as error:
+        # A failed kill can retain the original timeout and its command.
+        status = None
+        missing = isinstance(error, FileNotFoundError) and error.filename == argv[0]
+    if missing:
+        raise _Problem(f"{argv[0]} was not found. Check your macOS installation and retry.")
+    if status != 0 or data is None:
+        raise _ReadFailed()
     require(len(data) <= utf8_limit and data.endswith(b"\n") and data.count(b"\n") == 1)
-    result = data[:-1].decode("utf-8")
+    try:
+        result = data[:-1].decode("utf-8")
+    except UnicodeDecodeError:
+        result = None
+    # Raise outside the handler to keep the raw bytes out of the exception chain.
+    require(result is not None)
     require(len(result.encode("utf-16-le")) // 2 <= limit)
     return result
 
@@ -397,7 +466,9 @@ def read_visible(browser, url, label):
     if url not in PAGES:
         raise ValueError("Unsupported URL. Use an exact URL from PAGES.")
     if not _valid_label(label):
-        raise ValueError("Invalid label. Pass 1 to 96 characters matching the allowed label format.")
+        raise ValueError("Invalid label. Use 1 to 96 ASCII letters, digits, spaces, "
+                         "parentheses, slashes, dots, underscores or hyphens, start with "
+                         "a letter or digit, and use no leading or trailing whitespace.")
     return _read(browser, _SCRIPT, url, 64, label)
 
 
@@ -414,16 +485,13 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
         raise ValueError(f"Unsupported dashboard source. Use one of: {', '.join(sorted(_PROFILES))}.")
     if (source, account is not None) not in _PROGRAMS:
         raise ValueError(f"Account matching is not supported for {source}. Omit account and retry.")
-    extra = []
-    if account is not None:
-        name = " ".join(account.split()) if isinstance(account, str) else ""
-        if not (0 < len(name) <= 128 and name.isprintable()):
-            raise ValueError("Invalid account name. Pass 1 to 128 printable characters.")
-        extra.append(name)
+    name = " ".join(account.split()) if isinstance(account, str) else None
+    if account is not None and (not name or len(name) > 128 or not account.isprintable()):
+        raise ValueError("Invalid account name. Pass 1 to 128 printable characters.")
     try:
         url, width = _PROFILES[source]
         program = _PROGRAMS[source, account is not None]
-        rows = json.loads(_read(browser, program, url, 8192, *extra))
+        rows = json.loads(_read(browser, program, url, 8192, name))
         require(isinstance(rows, list) and 1 <= len(rows) <= 32)
         for row in rows:
             require(isinstance(row, list) and len(row) == width)
@@ -431,7 +499,12 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
             if source == "claude":
                 require(row[0] in _LABELS and row[2].startswith("Resets "))
                 match = re.fullmatch(r"(0|[1-9][0-9]{0,2})(\.[0-9]{1,9})?%(?: (?:used|remaining))?", row[1])
-                require(match and Fraction(match[1] + (match[2] or "")) <= 100)
+                # The page shows a credit in dollars, such as "$3.48 / $15 USD used".
+                money = re.fullmatch(f"{_DOLLARS} / {_DOLLARS} USD used", row[1])
+                require(money or match and Fraction(match[1] + (match[2] or "")) <= 100)
+            elif not row[2 if source == "openai" else 1].strip():
+                raise _Problem("A grant balance is blank. Wait for the usage dashboard "
+                               "to finish loading and retry.")
         if source == "claude":
             require(len({row[0] for row in rows}) == len(rows))
         return rows
@@ -439,20 +512,26 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
         message = _problem(error, "usage dashboard",
                            "No matching visible usage dashboard. Open the usage dashboard in the "
                            "front tab, check the account, wait for it to finish loading, and retry.")
-        raise ValueError(message) from None
+    # Raise outside the handler to keep JSONDecodeError.doc out of the exception chain.
+    raise ValueError(message)
 
 
 def remaining(value, args):
     if args.limit_cents is not None:
-        match = re.fullmatch(r"\$(0|[1-9][0-9]{0,11}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,3})(?:\.([0-9]{2}))?", value)
+        match = re.fullmatch(r"\$(0|[1-9][0-9]{0,12}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,4})(?:\.([0-9]{2}))?", value)
         require(match)
         cents = int(match[1].replace(",", "")) * 100 + int(match[2] or 0)
-        require(cents <= args.limit_cents)
+        if cents > args.limit_cents:
+            raise _Problem("The visible balance exceeds --limit-cents. Check the account and "
+                           "label, verify the original grant amount in cents, and retry.")
         return cents * 10000 // args.limit_cents
     match = re.fullmatch(r"(0|[1-9][0-9]{0,2})(\.[0-9]{1,9})?%(?: (used|remaining))?", value)
-    require(match and match[3] in (None, "used" if args.percent_used else "remaining"))
+    require(match)
     percent = Fraction(match[1] + (match[2] or ""))
     require(percent <= 100)
+    if match[3] not in (None, "used" if args.percent_used else "remaining"):
+        raise _Problem(f"The visible percentage is marked '{match[3]}'. Check the label and "
+                       f"retry with --percent-{match[3]}.")
     return int((100 - percent if args.percent_used else percent) * 100)
 
 
@@ -471,31 +550,45 @@ def observe(argv):
     parser.add_argument("--url", choices=PAGES, required=True)
     parser.add_argument("--label", required=True)
     parser.add_argument("--window", required=True)
-    parser.add_argument("--reset-at", required=True, type=int)
+    parser.add_argument("--reset-at", required=True)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--limit-cents", type=int)
     mode.add_argument("--percent-used", action="store_true")
     mode.add_argument("--percent-remaining", action="store_true")
     args = parser.parse_args(argv)
-    require_option(re.fullmatch(r"[A-Za-z0-9_-]{1,96}", args.window))
-    require_option(_valid_label(args.label))
-    require_option(args.limit_cents is None or 1 <= args.limit_cents <= 10**14)
+    try:
+        args.reset_at = int(args.reset_at)
+    except ValueError:
+        args.reset_at = None
+    if args.reset_at is None:
+        raise _Problem("Invalid --reset-at. Use a future Unix timestamp in seconds "
+                       "and retry.")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,96}", args.window):
+        raise _Problem("Invalid --window. Use 1 to 96 ASCII letters, digits, hyphens or "
+                       "underscores and retry.")
+    if not _valid_label(args.label):
+        raise _Problem("Invalid --label. Use 1 to 96 ASCII letters, digits, spaces, "
+                       "parentheses, slashes, dots, underscores or hyphens, start with "
+                       "a letter or digit, and use no leading or trailing whitespace.")
+    if args.limit_cents is not None and not 1 <= args.limit_cents <= 10**14:
+        raise _Problem("Invalid --limit-cents. Use the original grant amount in whole cents "
+                       "(1 to 100000000000000) and retry.")
     def check_reset(at):
         if at >= args.reset_at:
             raise _Problem("The reset time has passed. Set --reset-at to a future Unix timestamp "
                            "and retry.")
-    now = int(time.time())
+    now = time.time()
     if args.reset_at > 253402300799:
         raise _Problem("The reset time is out of range. Set --reset-at to a future Unix "
                        "timestamp in seconds and retry.")
     check_reset(now)
     bps = remaining(read_visible(args.browser, args.url, args.label), args)
-    finished = int(time.time())
+    finished = time.time()
     if finished < now:
         raise _Problem("The system clock moved backward during the browser read. "
                        "Check the system clock and retry.")
     check_reset(finished)
-    return {"version": 1, "observed_at": now, "windows": {
+    return {"version": 1, "observed_at": int(now), "windows": {
         args.window: {"remaining_bps": bps, "reset_at": args.reset_at},
     }}
 

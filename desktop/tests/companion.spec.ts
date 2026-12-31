@@ -189,6 +189,23 @@ test('a pull at the edge asks to change the size, and does not open Spool',async
   expect((await wishes(page)).some(w=>w==='resize')).toBe(true)
 })
 
+test('a long press opens Spool also when the page is not told about the pointer',async({page})=>{
+  await open(page,work)
+  await expect(page.getByRole('img')).toBeVisible()
+  await page.mouse.move(120,120)
+  await page.evaluate(()=>{(window as unknown as {pointer:{x:number;y:number;inside:boolean}}).pointer={x:120,y:120,inside:true}})
+  await page.evaluate(()=>{
+    const own=window as unknown as {made:number}
+    own.made=0
+    document.querySelector('canvas')!.addEventListener('pointermove',e=>{if(!e.isTrusted)own.made++})
+  })
+  await page.mouse.down()
+  // The page makes up where the pointer is after 400 ms without a word from the system.
+  await expect.poll(()=>page.evaluate(()=>(window as unknown as {made:number}).made)).toBeGreaterThan(1)
+  await page.mouse.up()
+  expect(await wishes(page)).toEqual(['open'])
+})
+
 test('pointing shows the words even when the page is not told about the pointer',async({page})=>{
   await open(page,work)
   await expect(page.getByRole('img')).toBeVisible()

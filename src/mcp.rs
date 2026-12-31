@@ -6,12 +6,19 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
-use std::{env, path::Path, process::Stdio};
+use std::{path::Path, process::Stdio};
 
 const SCRIPT: &str = concat!(
     "import sys\nif sys.version_info < (3, 9): sys.exit('Spool MCP requires Python 3.9 or later.')\n",
     include_str!("../adapters/team_mcp.py")
 );
+
+/// The adapter without its comments. Windows takes 32,767 letters for a whole command line,
+/// and `adapters/test_team_mcp.py` checks that this leaves enough for the paths.
+fn script() -> String {
+    let code = |line: &&str| !line.trim_start().starts_with('#');
+    SCRIPT.lines().filter(code).collect::<Vec<_>>().join("\n")
+}
 
 #[derive(clap::Args)]
 pub struct Options {
@@ -49,8 +56,8 @@ impl Options {
 }
 
 fn serve(exe: &Path, pool: &Path, scope: &str, opts: &Options) -> Result<Value> {
-    let mut cmd =
-        transport::isolated_python(SCRIPT).context("install Python 3.9+ on PATH for Spool MCP")?;
+    let mut cmd = transport::isolated_python(&script())
+        .context("install Python 3.9+ on PATH for Spool MCP")?;
     // -c contains only the compile-time adapter. The client's stdin and
     // stdout stay untouched, including EOF, notifications and cancellation.
     cmd.arg("--spool")
@@ -103,7 +110,7 @@ pub fn run(path: &Path, opts: Options) -> Result<Value> {
     if let Some(id) = &opts.proposal {
         team::proposal::validate_offer(&pool, &state, &opts.agent, id)?;
     }
-    let exe = env::current_exe()?.canonicalize()?;
+    let exe = crate::upkeep::lasting(crate::upkeep::program()?.canonicalize()?);
     ensure!(
         exe.is_file() && exe.to_str().is_some(),
         "MCP needs a UTF-8 executable path"

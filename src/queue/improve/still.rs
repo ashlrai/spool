@@ -17,6 +17,13 @@ pub(crate) fn any(state: &Path) -> bool {
     folders.flatten().any(|folder| running(&folder.path()))
 }
 
+/// How many open issues with the label of a loop wait for a worker.
+pub(crate) fn waiting_issues(state: &Path) -> usize {
+    let mut loops = Loops::default();
+    let _ = loops.look(state);
+    loops.issues()
+}
+
 /// How many changes landed since then, of all loops here.
 pub(super) fn landed(state: &Path, since: u64) -> usize {
     let folders = fs::read_dir(state.join("improve")).into_iter().flatten();
@@ -26,6 +33,12 @@ pub(super) fn landed(state: &Path, since: u64) -> usize {
     let landed = |c: &Change| c.state == State::Landed && c.at >= since;
     all.map(|progress| progress.log.iter().filter(|c| landed(c)).count())
         .sum()
+}
+
+/// Whether this loop asked for nothing at some time since then.
+pub(super) fn idle(state: &Path, id: &str, since: u64) -> bool {
+    let progress = load(&state.join("improve").join(id));
+    progress.is_ok_and(|progress| progress.idle_at >= since)
 }
 
 /// What each loop saved last. It is read again only when that is new.
@@ -82,7 +95,7 @@ impl Loops {
             rows.push(row((ROUND, round)));
             if let Some((_, progress)) = self.0.get(&dir) {
                 rows.extend(landing(progress).map(|found| row((LANDING, found))));
-                rows.extend(ship::still(&progress.delivery).map(row));
+                rows.extend(ship::still(&progress.delivery).into_iter().map(row));
             }
         }
         rows

@@ -117,13 +117,13 @@ class ScriptTests(unittest.TestCase):
         (self.tools / name).write_text(f"#!/bin/sh\n{says}\n")
         (self.tools / name).chmod(0o755)
 
-    def install(self, part=1.0, path="", app=None, stderr=subprocess.PIPE):
+    def install(self, part=1.0, path="", app=None, stderr=subprocess.PIPE, tools=""):
         script = (SITE / ("install.ps1" if WINDOWS else "install.sh")).read_text(encoding="utf-8")
         script = script[:int(len(script) * part)].replace("=/Applications", "=" + shlex.quote(str(self.everyone)))
         env = dict(os.environ, HOME=str(self.root), SPOOL_RELEASES=self.url, SPOOL_INSTALL_DIR=str(self.to),
                    PATH=os.pathsep.join([str(self.tools), path, os.environ["PATH"]]))
         if WINDOWS:
-            (self.root / "script").write_text(WINDOWS_TOOLS + script, encoding="utf-8")
+            (self.root / "script").write_text(WINDOWS_TOOLS + tools + script, encoding="utf-8")
             if app:
                 env["SPOOL_APP"] = "1"
             argv = ["powershell", "-NoProfile", "-Command", f"Get-Content -Raw '{self.root / 'script'}' | iex"]
@@ -174,6 +174,38 @@ class ScriptTests(unittest.TestCase):
         self.installed("v9.8.7")
         self.assertIn("Install Python 3.9 or newer", done.stdout)
         self.assertNotIn("spool up spool-demo", done.stdout)
+
+    @unittest.skipUnless(WINDOWS, "elsewhere one step replaces the program")
+    def test_a_new_program_that_cannot_be_moved_there_leaves_the_one_before(self):
+        self.release("v9.8.7")
+        self.install()
+        before = self.program.read_bytes()
+        self.release("v9.9.0")
+        # The first move puts the old one aside.
+        done = self.install(tools="""
+$global:moves = 0
+function Move-Item {
+  $global:moves += 1
+  if ($global:moves -eq 2) { throw 'The disk is full' }
+  Microsoft.PowerShell.Management\\Move-Item @args
+}
+""")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("The disk is full", done.stderr)
+        self.assertEqual(self.program.read_bytes(), before)
+        self.assertEqual([p.name for p in self.to.iterdir()], [self.program.name])
+
+    @unittest.skipUnless(WINDOWS, "elsewhere one step replaces the program")
+    def test_an_older_program_that_still_runs_does_not_stop_the_next_update(self):
+        for tag in ("v9.8.7", "v9.9.0"):
+            self.release(tag)
+            self.install()
+        # As with a program that runs, nobody can remove a file that is open like this.
+        with (self.to / "spool.old.exe").open("rb"):
+            self.release("v9.10.0")
+            done = self.install()
+            self.assertEqual(done.returncode, 0, done.stderr)
+        self.installed("v9.10.0")
 
     def test_the_same_line_again_changes_nothing(self):
         self.release("v9.8.7")
@@ -296,6 +328,68 @@ class ScriptTests(unittest.TestCase):
         self.assertIn("This system cannot run the download", done.stderr)
         self.assertFalse(self.program.exists())
 
+    @unittest.skipIf(WINDOWS, "uses a Unix shell stub")
+    def test_a_file_that_only_runs_where_it_will_be_is_installed(self):
+        # Some servers run nothing from the folder for temporary files.
+        self.release("v9.8.7", b'#!/bin/sh\ncase $0 in "$SPOOL_INSTALL_DIR"/*) echo "spool $1" ;; *) exit 126 ;; esac\n')
+        done = self.install()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.installed("v9.8.7")
+        self.assertEqual([p.name for p in self.to.iterdir()], ["spool"])
+
+    @unittest.skipIf(WINDOWS, "uses a Unix shell stub")
+    def test_half_a_file_does_not_stay(self):
+        self.release("v9.8.7")
+        self.tool("cp", 'head -c 9 "$1" > "$2"; exit 1')
+        self.assertIn(f"Cannot write to {self.to}", self.install().stderr)
+        self.assertEqual(list(self.to.iterdir()), [])
+        # Two lines at once do not write to the same file.
+        self.tool("cp", 'echo "$2" >> ~/calls; exec /bin/cp "$@"')
+        for _ in range(2):
+            self.assertEqual(self.install().returncode, 0)
+            self.program.unlink()
+        self.assertEqual(len(set((self.root / "calls").read_text().splitlines())), 2)
+
+    @unittest.skipIf(WINDOWS, "uses a Unix shell stub")
+    def test_a_line_that_somebody_stops_leaves_nothing(self):
+        self.tool("mktemp", "mkdir ~/room && echo ~/room")
+        for name in ("INT", "TERM", "HUP"):
+            with self.subTest(signal=name):
+                self.tool("curl", f"[ -d ~/room ] && touch ~/began; kill -{name} $PPID")
+                self.assertNotEqual(self.install().returncode, 0)
+                self.assertFalse((self.root / "room").exists())
+                (self.root / "began").unlink()
+
+    @unittest.skipIf(WINDOWS, "a folder has another name there")
+    def test_a_folder_where_the_program_goes_is_named(self):
+        self.release("v9.8.7")
+        self.program.mkdir(parents=True)
+        done = self.install()
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn(f"{self.program} is a folder", done.stderr)
+        self.assertEqual((list(self.program.iterdir()), self.requests), ([], []))
+
+    @unittest.skipIf(WINDOWS, "the Windows installer has other words")
+    def test_a_page_in_place_of_the_release_is_not_a_missing_file(self):
+        self.release("v9.8.7")
+        self.files["/latest/download/SHA256SUMS"] = b"<html>Sign in to this network</html>"
+        done = self.install()
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("Something else answered", done.stderr)
+        self.assertNotIn("Build it from source", done.stderr)
+
+    @unittest.skipIf(WINDOWS, "stands in for the tools of a Mac")
+    def test_a_mac_without_developer_tools_is_not_asked_to_install_them(self):
+        self.release("v9.8.7")
+        self.tool("uname", "[ $1 = -s ] && echo Darwin || echo arm64")
+        # The python3 there is only a door to a window of Apple.
+        with patch.dict(os.environ, PATH="/usr/bin:/bin:/usr/sbin:/sbin"):
+            for tools, says in ((0, "See it work" if Path("/usr/bin/python3").exists() else ""), (1, "Install Python 3.9")):
+                self.tool("xcode-select", f"exit {tools}")
+                done = self.install()
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertIn(says, done.stdout)
+
     def app(self):
         """The version of the app that is there."""
         app = self.root / "app"
@@ -361,6 +455,15 @@ class ScriptTests(unittest.TestCase):
             self.assertIn("The app is here", self.install(app="--app").stdout)
 
     @unittest.skipIf(WINDOWS, "stands in for the tools of Debian")
+    def test_the_app_of_somebody_else_does_not_count_as_open(self):
+        self.linux()
+        self.release("v9.8.7")
+        self.tool("pgrep", 'case "$*" in "-u 0 -x spool-desktop") exit 1 ;; esac')
+        done = self.install(app="--app")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.app(), "9.8.7")
+
+    @unittest.skipIf(WINDOWS, "stands in for the tools of Debian")
     def test_the_system_asks_for_the_password_where_somebody_sees_it(self):
         self.linux()
         self.release("v9.8.7")
@@ -410,7 +513,7 @@ class ScriptTests(unittest.TestCase):
     @unittest.skipUnless(MAC, "needs ditto")
     def test_a_mac_app_that_spool_updates_itself_is_left_to_it(self):
         self.release("v9.8.7")
-        keeper = updater.Installer(self.root, "desktop", updater.MAC, "9.8.7")
+        keeper = updater.Installer(self.root, "desktop", HERE, "9.8.7")
         keeper.tree(keeper.base, create=True)
         keeper.save()
         self.assertEqual(self.install(app="--app").returncode, 0)
@@ -421,6 +524,18 @@ class ScriptTests(unittest.TestCase):
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("Spool keeps this app up to date itself", done.stderr)
         self.assertEqual(self.app(), "9.8.7")
+        # A note that came along from a Mac with another chip keeps nothing up to date here.
+        other = updater.Installer(self.root, "desktop", next(cpu for cpu in updater.MAC_CPU if cpu != HERE), "9.8.7")
+        other.save(installed={"tag": "v9.8.7"})
+        self.assertEqual(self.install(app="--app").returncode, 0)
+        self.assertEqual(self.app(), "9.9.0")
+        keeper.save(installed={"tag": "v9.9.0"})
+        self.release("v9.10.0")
+        self.assertNotEqual(self.install(app="--app").returncode, 0)
+        # Whoever turned that off has only this line.
+        (keeper.base.parent / "off").write_text("")
+        self.assertEqual(self.install(app="--app").returncode, 0)
+        self.assertEqual(self.app(), "9.10.0")
 
     @unittest.skipUnless(MAC, "needs ditto")
     def test_a_second_mac_app_is_named(self):

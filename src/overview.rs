@@ -30,6 +30,9 @@ pub struct Options {
     /// Also those that are over and that somebody may have to look at.
     #[arg(skip)]
     asking: bool,
+    /// Also those of this pool that ended last, as many as a phone lists.
+    #[arg(skip)]
+    last: bool,
     /// Show a compact operator view instead of JSON.
     #[arg(long)]
     pub table: bool,
@@ -50,6 +53,14 @@ fn count(queue: &Value, key: &str) -> u64 {
     queue["counts"][key].as_u64().unwrap_or(0)
 }
 
+/// Of the jobs that are held, those that a person has to settle, and those that go on
+/// by themselves or that somebody else takes care of.
+fn held(queue: &Value) -> (u64, u64) {
+    let all = count(queue, "held");
+    let yours = queue["to_settle"].as_u64().unwrap_or(all).min(all);
+    (yours, all - yours)
+}
+
 // Keep actions advisory. No bulk retry or settlement can be inferred from
 // aggregate counts, and a supervisor never starts from the status command.
 fn guidance(
@@ -60,8 +71,10 @@ fn guidance(
     checked: bool,
 ) -> (&'static str, &'static str) {
     // These go on by themselves, after a broken-off call once its agent has ended.
-    let waits = count(q, "paused") + count(q, "uncertain") + count(q, "interrupted");
-    if q["unreadable"] != 0 || count(q, "held") > 0 {
+    let waits = ["paused", "uncertain", "interrupted"].map(|state| count(q, state));
+    let (yours, others) = held(q);
+    let waits = waits.iter().sum::<u64>() + others;
+    if q["unreadable"] != 0 || yours > 0 {
         (
             "review",
             "Something waits for you. See what with spool inbox.",
@@ -90,6 +103,11 @@ fn guidance(
         )
     } else if count(q, "running") > 0 {
         ("working", "Follow active jobs with spool queue status.")
+    } else if q["kept"]["waits"].is_string() && q["consumer_active"] == false {
+        (
+            "other_computer",
+            "Another computer works on this queue now. See why with spool service status.",
+        )
     } else if q["kept"].is_object() && q["consumer_active"] == false {
         (
             "between_shifts",
@@ -138,14 +156,15 @@ fn too_large(state: &Path, job: &Value) -> bool {
         && !job["id"].as_str().is_some_and(|id| split(id).is_file())
 }
 
-/// How much of the time of all places was idle in the last day, and what took most of
-/// that. The same numbers as in `spool analytics`.
+/// How much of the time of all places was idle while the queue ran in the last day, and
+/// what took most of that. The same numbers as in `spool analytics`.
 fn idle(state: &Path) -> Value {
     // A damaged record must not hide the status.
     let report = places::report(state).unwrap_or_default();
     let Some(whole) = report["ms"].as_u64() else {
         return json!({"says":"no record of the last day"});
     };
+    let of = report["of"].as_str().unwrap_or_default();
     let rows = report["places"].as_array().into_iter().flatten();
     let rows: Vec<_> = rows.filter(|row| row["does"] != places::WORKS).collect();
     let ms = rows
@@ -154,11 +173,11 @@ fn idle(state: &Path) -> Value {
         .sum::<u64>();
     // What took most of it is the first.
     let Some(most) = rows.first() else {
-        return json!({"ms":0,"share_bps":0,"says":"none in the last day"});
+        return json!({"ms":0,"share_bps":0,"says":format!("none in {of}")});
     };
     let share = ms * 10_000 / whole;
     let says = format!(
-        "{}% of the last day. Most of it, {}%: {}",
+        "{}% of {of}. Most of it, {}%: {}",
         share / 100,
         most["share_bps"].as_u64().unwrap_or(0) / 100,
         most["what"].as_str().unwrap_or_default()
@@ -190,6 +209,7 @@ impl Options {
             jobs: true,
             since: 0,
             asking: false,
+            last: false,
             table: false,
             refresh: false,
             permissions: Permissions::default(),
@@ -202,6 +222,15 @@ impl Options {
         Self {
             since: u64::MAX,
             asking: true,
+            ..Self::offline()
+        }
+    }
+
+    /// The same with only the jobs that a phone lists.
+    pub(crate) fn phone() -> Self {
+        Self {
+            since: u64::MAX,
+            last: true,
             ..Self::offline()
         }
     }
@@ -257,6 +286,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         &ledger,
         usage["pool_sha256"].as_str().unwrap(),
         opts.jobs.then_some(opts.since),
+        opts.last,
     )?;
     let mut workers = Map::new();
     let mut available = Map::new();
@@ -299,7 +329,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
             .windows
             .iter()
             .chain(&r.windows)
-            .filter(|id| seen.insert(*id))
+            .filter(|id| usage["windows"][*id]["absent"] != true && seen.insert(*id))
             .collect();
         if r.disabled {
             disabled.insert(
@@ -353,13 +383,11 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         }
     }
     let mix = pace::available_mix(pool, &usage, &available, at);
-    let (next, message) = guidance(
-        &queue,
-        actions.len(),
-        ledger.pending.len(),
-        usage["status"] == "blocked",
-        p.all_in && opts.refresh,
-    );
+    // Who looks at limits has nothing from one that the plan does not have.
+    if let Some(windows) = usage["windows"].as_object_mut() {
+        windows.retain(|_, row| row["absent"] != true);
+    }
+    let routes = actions.len();
     let mut snapshot = json!({
         "version":1,"as_of":at,"pool_sha256":usage["pool_sha256"],"status":usage["status"],
         "live":p.live,"all_in":p.all_in,"refreshed":opts.refresh,"dispatched":false,
@@ -367,10 +395,11 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         "windows":usage["windows"],"groups":usage["groups"],
         "leftover":usage["leftover"],
         "pending_reservations":ledger.pending.len(),"workers":workers,"disabled_workers":disabled,
-        "actions":pool.actions,"eligible_actions":actions,"mix":mix,"next":next,"message":message,
+        "actions":pool.actions,"eligible_actions":actions,"mix":mix,
         "updates":upkeep::tools::waiting(state, pool),"teammates":team,
         "again":again::today(state),
         "idle":idle(state),
+        "idle_why":places::told(pool, state, &ledger, p).unwrap_or_default(),
     });
     if let Some(failed) = usage.get("failed") {
         snapshot["failed"] = failed.clone();
@@ -389,6 +418,29 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let large = jobs.iter().filter(|job| too_large(state, job)).count();
     snapshot["queue"]["too_large"] = json!(large);
     snapshot["inbox"] = inbox::list(pool, state, &snapshot);
+    let queue = &snapshot["queue"];
+    let entries = snapshot["inbox"]["entries"]
+        .as_array()
+        .into_iter()
+        .flatten();
+    let asks: Vec<_> = entries.map(|entry| &entry["job"]).collect();
+    let jobs = queue["jobs"].as_array().into_iter().flatten();
+    let held = jobs.filter(|job| job["status"] == "held" && asks.contains(&&job["id"]));
+    snapshot["queue"]["to_settle"] = json!(held.count());
+    let (next, message) = guidance(
+        &snapshot["queue"],
+        routes,
+        ledger.pending.len(),
+        usage["status"] == "blocked",
+        p.all_in && opts.refresh,
+    );
+    snapshot["next"] = json!(next);
+    let passed = queue::passed(&snapshot["queue"]["jobs"], &snapshot["queue"]["counts"]);
+    let passed = passed.filter(|_| matches!(next, "idle" | "listening" | "check_capacity"));
+    snapshot["message"] = json!(match passed {
+        Some(patch) => format!("{message} See the change that passed last with {patch}."),
+        None => message.to_owned(),
+    });
     let jobs = &mut snapshot["queue"]["jobs"];
     if opts.jobs {
         if !opts.asking {
@@ -404,14 +456,12 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
 /// How many jobs are in which state, in words for people.
 pub fn jobs(q: &Value) -> [(u64, &'static str); 6] {
     let waits = ["blocked", "paused", "uncertain", "interrupted"].map(|state| count(q, state));
+    let (yours, others) = held(q);
     [
         (count(q, "running"), "running"),
         (count(q, "queued"), "queued"),
-        (waits.iter().sum(), "waiting"),
-        (
-            count(q, "held") + q["unreadable"].as_u64().unwrap_or(0),
-            "to inspect",
-        ),
+        (waits.iter().sum::<u64>() + others, "waiting"),
+        (yours + q["unreadable"].as_u64().unwrap_or(0), "to inspect"),
         (count(q, "verified"), "verified"),
         (count(q, "failed"), "failed"),
     ]

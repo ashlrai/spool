@@ -3,13 +3,14 @@
 
 use crate::storage::Folder;
 use anyhow::{Context, Result, ensure};
+use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{
-    OnceLock,
+    Mutex, OnceLock, PoisonError,
     atomic::{AtomicBool, Ordering},
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[cfg(unix)]
 mod unix;
@@ -20,7 +21,8 @@ pub(crate) use unix::{end, ended};
 #[cfg(windows)]
 pub(crate) use windows::{end, ended, wait_stdio};
 
-/// While `spool check` runs, Ctrl-C and SIGTERM end every command it started.
+/// While `spool check` runs, Ctrl-C, SIGTERM and a terminal that closes end every
+/// command it started.
 pub(crate) struct Watch;
 
 impl Watch {
@@ -38,6 +40,21 @@ impl Drop for Watch {
     }
 }
 
+/// Run a check of a shift or a single run on this thread. A signal that ends Spool ends
+/// it too, because then nobody waits for its result or knows when its time is up. An
+/// agent hears of that by itself and first saves its sign-in, so no signal ends one. On
+/// Windows both are in a job that ends with Spool, whatever ended it.
+pub(crate) fn ends_with_spool<T>(run: impl FnOnce() -> T) -> T {
+    #[cfg(unix)]
+    {
+        unix::ends_with_spool(run)
+    }
+    #[cfg(windows)]
+    {
+        run()
+    }
+}
+
 pub(crate) fn interrupted() -> bool {
     #[cfg(unix)]
     {
@@ -49,12 +66,24 @@ pub(crate) fn interrupted() -> bool {
     }
 }
 
-/// Leave with the code a shell expects, if a signal asked `spool check` to stop.
+/// Run something that has to take back what it began, such as a comment that others see.
+/// The first signal ends its agent and its check, and it sees that with `interrupted`.
+/// Spool ends once it is done, after a minute, or with a second signal.
+pub(crate) fn takes_back<T>(run: impl FnOnce() -> T) -> T {
+    #[cfg(unix)]
+    {
+        unix::takes_back(run)
+    }
+    #[cfg(windows)]
+    {
+        run()
+    }
+}
+
+/// Leave if a signal asked for it.
 pub(crate) fn leave_if_interrupted() {
     #[cfg(unix)]
-    if let Some(code) = unix::interrupt_code() {
-        std::process::exit(code);
-    }
+    unix::leave_if_interrupted();
 }
 
 // Use the standard local installer name when generating commands. Literal
@@ -90,13 +119,16 @@ pub(crate) fn with_runtime_bytes(script: &[u8]) -> Vec<u8> {
 }
 
 // Do not look in the caller's working directory, honor shell aliases, or
-// resolve an implicit Windows command extension such as .cmd or .bat.
+// resolve an implicit Windows command extension such as .cmd or .bat. Keep the name of
+// a link: it is all by which a version manager knows which of its programs is meant.
 pub(crate) fn program(name: &str) -> Option<std::path::PathBuf> {
     use std::env;
     let name = format!("{name}{}", env::consts::EXE_SUFFIX);
     env::split_paths(&env::var_os("PATH")?)
         .filter(|dir| dir.is_absolute())
-        .filter_map(|dir| dir.join(&name).canonicalize().ok())
+        .map(|dir| dir.join(&name))
+        // Windows puts a link there that only opens its store, and that one leads nowhere.
+        .filter(|file| cfg!(unix) || file.canonicalize().is_ok())
         .find(|file| runs(file))
 }
 
@@ -149,6 +181,24 @@ pub(crate) fn object<T: serde::de::DeserializeOwned>(raw: &[u8]) -> Option<T> {
         return None;
     }
     serde_json::from_slice(raw).ok()
+}
+
+/// What another computer printed, from its answer on. A shell there can greet at every
+/// login, as in the images of a company. A line that begins with `{` is no greeting.
+pub(crate) fn after_greeting(mut said: Vec<u8>) -> Vec<u8> {
+    if !said.trim_ascii_start().starts_with(b"{")
+        && let Some(end) = said.windows(2).position(|two| two == b"\n{")
+    {
+        said.drain(..=end);
+    }
+    said
+}
+
+/// What else can hide the answer of another computer, for a person.
+pub(crate) fn hidden(host: &str) -> String {
+    format!(
+        "Text that {host} prints at login, from its ~/.bashrc or ~/.zshenv, can hide the answer."
+    )
 }
 
 pub struct Output {
@@ -215,6 +265,9 @@ pub(crate) fn lend(variables: Vec<(&'static str, PathBuf)>) {
 
 pub(crate) const SSH_ENV: [&str; 2] = ["HOME", "SSH_AUTH_SOCK"];
 
+/// How Spool calls another computer. A line that died is noticed within about a minute, and
+/// not only when the time of the call is over. A call can use a connection that a person
+/// shares, but never becomes one that others use. They would end with it.
 pub(crate) fn ssh(alias: &str) -> Vec<String> {
     vec![
         "ssh".into(),
@@ -225,6 +278,7 @@ pub(crate) fn ssh(alias: &str) -> Vec<String> {
         "-oForwardAgent=no".into(),
         "-oServerAliveInterval=15".into(),
         "-oServerAliveCountMax=4".into(),
+        "-oControlMaster=no".into(),
         "--".into(),
         alias.into(),
     ]
@@ -291,8 +345,16 @@ pub fn worker(
     if let Some(hands) = hands {
         command.env("SPOOL_APPS", hands);
     }
+    let here = r.computer() == Some(crate::fleet::LOCAL);
+    let answer = |mut out: Output| {
+        if r.host.is_some() {
+            out.stdout = after_greeting(out.stdout);
+        }
+        out
+    };
     let Some(mut ear) = ear else {
-        return watch(command, input, timeout_ms, limit, None, None, None);
+        let end = End { wish: None, here };
+        return watch(command, input, timeout_ms, limit, None, Some(end), None).map(answer);
     };
     let (told, tells) = {
         let _turn = turn();
@@ -301,20 +363,24 @@ pub fn worker(
     command
         .envs(ear.asks().map(|name| (name, "1")))
         .stderr(tells);
-    let here = r.computer() == Some(crate::fleet::LOCAL);
     // Here the group is the agent. Elsewhere it is only this `ssh`.
     let note = Some(ear.path.with_extension(if here { "group" } else { "link" }));
     if let Some(folder) = note.as_ref().and_then(|note| note.parent()) {
         std::fs::create_dir_all(folder)?;
     }
-    let end = ear.wish.take().map(|wish| End { wish, here });
+    let end = End {
+        wish: ear.wish.take(),
+        here,
+    };
     // A disconnected worker elsewhere may still be working.
     let silence = ear
         .silence_ms
         .filter(|ms| here && *ms < timeout_ms)
-        .map(|ms| Silence {
-            after: Duration::from_millis(ms),
-            first: ear.first.clone(),
+        .map(|ms| {
+            Look::Step(Silence {
+                after: Duration::from_millis(ms),
+                first: ear.first.clone(),
+            })
         });
     let all_read = crate::trace::record(told, ear, crate::trace::secrets(r));
     let out = watch(
@@ -323,13 +389,13 @@ pub fn worker(
         timeout_ms,
         limit,
         note.as_deref(),
-        end,
+        Some(end),
         silence,
     );
     // Its last steps may still be in the pipe. A program it left behind can
     // hold the pipe open, so do not wait for long.
     let _ = all_read.recv_timeout(std::time::Duration::from_secs(1));
-    out
+    out.map(answer)
 }
 
 pub fn invoke(
@@ -438,6 +504,76 @@ pub(crate) fn for_git(path: &Path) -> std::path::PathBuf {
     path.to_path_buf()
 }
 
+/// Whether this repository is certainly this person's own, so that Git asks nothing. A
+/// link can lead to somebody else's.
+fn own(repo: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: it only says who runs this.
+        let me = unsafe { libc::geteuid() };
+        let mine = |path: &Path| {
+            let meta = path.symlink_metadata();
+            meta.is_ok_and(|meta| !meta.is_symlink() && meta.uid() == me)
+        };
+        let from = std::path::absolute(repo).unwrap_or_default();
+        let Some(top) = from.ancestors().find(|dir| dir.join(".git").exists()) else {
+            return false;
+        };
+        let git = top.join(".git");
+        // In a linked worktree this is a file that names the folder with its data.
+        let named = std::fs::read_to_string(&git).unwrap_or_default();
+        let named = named.strip_prefix("gitdir: ");
+        mine(top) && mine(&git) && named.is_none_or(|folder| mine(&top.join(folder.trim_end())))
+    }
+    #[cfg(windows)]
+    {
+        let _ = repo;
+        false
+    }
+}
+
+/// Git reads no folder of somebody else unless its reader trusts it. Spool keeps the
+/// person's settings out of Git, so it passes on this one. It asks outside of every
+/// repository, because one must not be able to name itself.
+fn trusted(repo: &Path) -> Vec<String> {
+    if own(repo) {
+        return vec![];
+    }
+    static LAST: Mutex<Option<(Instant, Vec<String>)>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    // Git takes longer to start than to answer. A shift hears of a new folder a minute
+    // later.
+    if let Some((at, flags)) = last.as_ref()
+        && at.elapsed() < Duration::from_secs(60)
+    {
+        return flags.clone();
+    }
+    let ask = ["git", "config", "-z", "--type=path", "--get-all"].map(String::from);
+    let ask = [&ask[..], &["safe.directory".into()]].concat();
+    // These say where a person's own settings and those of the system are.
+    let env = [
+        "HOME",
+        "XDG_CONFIG_HOME",
+        "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_SYSTEM",
+        "GIT_CONFIG_NOSYSTEM",
+    ];
+    let told = command(&ask, &std::env::temp_dir(), &env.map(String::from)).and_then(|mut git| {
+        git.env("GIT_DIR", git_null());
+        run(git, &[], 10_000, 1 << 16)
+    });
+    let told = told.ok().filter(|out| out.success);
+    let told = told.and_then(|out| String::from_utf8(out.stdout).ok());
+    // An empty one takes back those before it, so the order counts.
+    let folders = told.iter().flat_map(|told| told.split_terminator('\0'));
+    let flags: Vec<_> = folders
+        .flat_map(|folder| ["-c".into(), format!("safe.directory={folder}")])
+        .collect();
+    *last = Some((Instant::now(), flags.clone()));
+    flags
+}
+
 /// Flags that keep a repository from starting a program of its own. Command
 /// line `-c` wins over `.git/config`, including settings an include brings in.
 pub(crate) fn git_guard(repo: &Path, isolate: bool) -> Result<Vec<String>> {
@@ -475,8 +611,10 @@ fn git_defaults() -> Vec<String> {
 fn filter_blanks(repo: &Path, isolate: bool) -> Result<Vec<String>> {
     let null = git_null();
     let repo = for_git(repo);
-    let argv = [
-        "git".into(),
+    // One that Git does not trust seems to have no filter.
+    let mut argv = vec!["git".into()];
+    argv.extend(trusted(&repo));
+    argv.extend([
         "-c".into(),
         format!("core.hooksPath={null}"),
         "-c".into(),
@@ -485,7 +623,7 @@ fn filter_blanks(repo: &Path, isolate: bool) -> Result<Vec<String>> {
         "--name-only".into(),
         "--get-regexp".into(),
         r"^filter\.".into(),
-    ];
+    ]);
     let mut cmd = command(&argv, &repo, &[])?;
     cmd.env("GIT_TERMINAL_PROMPT", "0");
     if isolate {
@@ -534,7 +672,8 @@ pub(crate) fn project_command(repo: &Path, args: &[&str]) -> Result<Command> {
         | ["cat-file", "--batch" | "--batch-check"] => git_defaults(),
         _ => git_guard(&repo, true)?,
     };
-    cmd.args(guard)
+    cmd.args(trusted(&repo))
+        .args(guard)
         .args(args)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", null)
@@ -619,8 +758,14 @@ pub(crate) fn command(argv: &[String], cwd: &Path, pass_env: &[String]) -> Resul
         } else {
             value
         };
-        // The operator's pool named it, so a key kept in the vault will do.
-        let value = value.or_else(|| crate::vault::variable(key).map(Into::into));
+        // The operator's pool named it, so a key kept in the vault will do. Without
+        // one, an empty value stays, because to some programs it says something.
+        let value = match value {
+            Some(value) if crate::vault::real(&value) => Some(value),
+            other => crate::vault::variable(key)
+                .map(Into::into)
+                .or(other.filter(|value| value.is_empty())),
+        };
         if let Some(value) = value {
             command.env(key, value);
         }
@@ -642,7 +787,52 @@ pub(crate) fn run(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    supervise(command, input, timeout_ms, limit)
+    supervise(command, input, timeout_ms, limit, None)
+}
+
+/// Like `run`, with the start of what the program said beside its answer. There can be a key in it.
+pub(crate) fn heard(
+    mut command: Command,
+    input: &[u8],
+    timeout_ms: u64,
+    limit: usize,
+) -> Result<(Output, String)> {
+    let mut said = tempfile::tempfile()?;
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(said.try_clone()?);
+    let out = supervise(command, input, timeout_ms, limit, None)?;
+    let mut text = vec![];
+    said.rewind()?;
+    said.take(16 << 10).read_to_end(&mut text)?;
+    Ok((out, String::from_utf8_lossy(&text).into_owned()))
+}
+
+/// Whether it had no answer when its time was up.
+pub(crate) fn late(error: &anyhow::Error) -> bool {
+    error.to_string() == "command timed out"
+}
+
+/// An adapter that comes through its own input, before what belongs there. Windows takes 32 KB
+/// for a whole command line and Linux 128 KB for one argument, and an adapter can be longer.
+pub(crate) struct Script {
+    pub child: Command,
+    text: String,
+}
+
+impl Script {
+    pub fn new(script: &str) -> Result<Self> {
+        let text = with_runtime(script);
+        let load = format!("import sys;exec(sys.stdin.buffer.read({}))", text.len());
+        let child = isolated_python(&load).context("Python 3.9 or later is required")?;
+        Ok(Self { child, text })
+    }
+
+    pub fn run(self, input: &[u8], timeout_ms: u64, limit: usize) -> Result<Output> {
+        let input = [self.text.as_bytes(), input].concat();
+        run(self.child, &input, timeout_ms, limit)
+    }
 }
 
 /// For the operator's own checks, whose output is theirs to read.
@@ -655,16 +845,32 @@ pub(crate) fn run_logged(
         .stdin(Stdio::piped())
         .stdout(log.try_clone()?)
         .stderr(log);
-    Ok(supervise(command, &[], timeout_ms, 0)?.success)
+    Ok(supervise(command, &[], timeout_ms, 0, None)?.success)
 }
 
-fn supervise(mut command: Command, input: &[u8], timeout_ms: u64, limit: usize) -> Result<Output> {
+/// One of `spool check`. It has failed when it prints without end, or its log would fill
+/// the disk before its time is up.
+pub(crate) fn run_check(mut command: Command, timeout_ms: u64, log: std::fs::File) -> Result<bool> {
+    command
+        .stdin(Stdio::piped())
+        .stdout(log.try_clone()?)
+        .stderr(log.try_clone()?);
+    Ok(supervise(command, &[], timeout_ms, 0, Some(Look::Log(log)))?.success)
+}
+
+fn supervise(
+    mut command: Command,
+    input: &[u8],
+    timeout_ms: u64,
+    limit: usize,
+    look: Option<Look>,
+) -> Result<Output> {
     // A disk without room for this folder must not stop what could make room.
     let folder = Folder::new().ok();
     if let Some(folder) = &folder {
         folder.lend(&mut command)?;
     }
-    watch(command, input, timeout_ms, limit, None, None, None)
+    watch(command, input, timeout_ms, limit, None, None, look)
 }
 
 #[derive(Debug)]
@@ -677,6 +883,29 @@ impl std::fmt::Display for Silent {
 }
 
 impl std::error::Error for Silent {}
+
+/// What is looked at while a call works.
+enum Look {
+    /// Whether its agent has begun.
+    Step(Silence),
+    /// How long the log of a check is.
+    Log(std::fs::File),
+}
+
+impl Look {
+    const MOST: u64 = 100_000_000;
+
+    fn check(&self, elapsed: Duration, end: Option<&End>) -> Result<()> {
+        match self {
+            Self::Step(silence) => silence.check(elapsed, end),
+            Self::Log(log) => {
+                let long = log.metadata().is_ok_and(|log| log.len() > Self::MOST);
+                ensure!(!long, "it printed more than 100 MB");
+                Ok(())
+            }
+        }
+    }
+}
 
 struct Silence {
     after: Duration,
@@ -695,7 +924,7 @@ impl Silence {
 /// Somebody can want a call to end before its time.
 struct End {
     /// The file that says so. It can come at any moment.
-    wish: PathBuf,
+    wish: Option<PathBuf>,
     /// Whether the worker itself runs on this computer. Windows ends it either way.
     #[cfg_attr(not(unix), allow(dead_code))]
     here: bool,
@@ -709,7 +938,11 @@ impl End {
     const PATIENCE: Duration = Duration::from_secs(20);
 
     fn wanted(&self) -> bool {
-        self.wish.exists()
+        #[cfg(unix)]
+        if unix::lingers() {
+            return true;
+        }
+        self.wish.as_ref().is_some_and(|wish| wish.exists())
     }
 }
 
@@ -722,21 +955,25 @@ fn watch(
     limit: usize,
     note: Option<&Path>,
     end: Option<End>,
-    silence: Option<Silence>,
+    look: Option<Look>,
 ) -> Result<Output> {
     let started = |id: u32| {
         // Without this note, whoever goes on after a crash only waits longer.
         if let Some(note) = note {
-            let _ = std::fs::write(note, id.to_string());
+            #[cfg(unix)]
+            let id = unix::mark(id);
+            #[cfg(windows)]
+            let id = id.to_string();
+            let _ = std::fs::write(note, id);
         }
     };
     #[cfg(unix)]
     {
-        unix::run(command, input, timeout_ms, limit, started, end, silence)
+        unix::run(command, input, timeout_ms, limit, started, end, look)
     }
     #[cfg(windows)]
     {
-        windows::run(command, input, timeout_ms, limit, started, end, silence)
+        windows::run(command, input, timeout_ms, limit, started, end, look)
     }
 }
 
@@ -759,6 +996,17 @@ mod tests {
             limit,
             &[],
         )
+    }
+
+    #[test]
+    fn a_script_longer_than_an_argument_starts_and_still_gets_its_input() {
+        let long = "# Windows takes 32 KB, and Linux 128 KB.\n".repeat(5_000);
+        let text = format!("{long}import json, sys\nprint(sys.argv[1], json.load(sys.stdin))\n");
+        let mut script = Script::new(&text).unwrap();
+        script.child.arg("--all");
+        let out = script.run("[\"ä\"]".as_bytes(), PATIENT, 1024).unwrap();
+        assert!(out.success);
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), "--all ['ä']\n");
     }
 
     /// Whoever starts a program has to take note of its end. In a container nobody may do so
@@ -791,6 +1039,34 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         first.wait().unwrap();
+        assert!(ended(&note));
+    }
+
+    /// The numbers of programs begin again when a computer or a container starts.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_group_with_the_number_of_an_older_one_is_another_one() {
+        use std::os::unix::process::CommandExt;
+        let dir = tempfile::tempdir().unwrap();
+        let note = dir.path().join("call.group");
+        let mut sleep = Command::new("sleep");
+        let mut sleep = sleep.arg("60").process_group(0).spawn().unwrap();
+        // One that began at another time had this number, or nobody noted when it began.
+        for (mark, gone) in [
+            (format!("{} 1", sleep.id()), true),
+            (sleep.id().to_string(), false),
+        ] {
+            std::fs::write(&note, mark).unwrap();
+            assert_eq!(ended(&note), gone);
+            end(&note);
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(sleep.try_wait().unwrap().is_none(), "it ended another one");
+        }
+
+        std::fs::write(&note, unix::mark(sleep.id())).unwrap();
+        assert!(!ended(&note), "it still works");
+        end(&note);
+        assert!(!sleep.wait().unwrap().success());
         assert!(ended(&note));
     }
 

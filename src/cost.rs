@@ -39,14 +39,29 @@ pub(crate) fn add(pool: &Pool, state: &Path, at: u64, accounts: &mut Value) {
         let whole = whole.filter_map(|l| l["id"].as_str());
         let limit = whole.max_by_key(|id| holdings::length(pool, id));
         let took = limit.and_then(|id| {
-            let times: Vec<_> = jobs.iter().map(|job| (job.at, job.ms)).collect();
-            let (bps, seen) = leftover::took(levels.get(id)?, since, &times);
+            let times: Vec<_> = jobs.iter().map(|job| job.worked()).collect();
+            let (bps, seen) =
+                leftover::took(levels.get(id)?, holdings::length(pool, id), since, &times);
             (seen >= ENOUGH).then(|| (bps / seen / 100.0, seen.round() as u64))
         });
         let share = took.map(|(share, _)| share).filter(|share| *share > 0.0);
         let plan = limit.map_or("this plan".into(), |id| holdings::called(pool, id));
         let kind = account["kind"].as_str().unwrap_or_default();
         let own = matches!(kind, "Local model" | "Computer");
+        let local = if kind == "Local model" { &ids[..] } else { &[] };
+        // What a server held in all says something about a model only if there is no other one.
+        let alone = (local.len() == 1).then(|| machines.held(pool.resources[local[0]].computer()?));
+        let size = |id: &&str| {
+            let model = shelves.behind(id);
+            let memory = model.and_then(|model| model.memory_bytes);
+            let mut size = json!({"disk_bytes":model.map(|model| model.bytes),
+                "memory_bytes":memory.or(alone.flatten())});
+            show::trim(&mut size);
+            size.as_object()
+                .is_some_and(|size| !size.is_empty())
+                .then(|| ((*id).to_owned(), size))
+        };
+        let sizes: serde_json::Map<_, _> = local.iter().filter_map(size).collect();
         let first = ids.first().filter(|_| own);
         let model = first.and_then(|id| shelves.behind(id));
         let disk = model.map(|model| model.bytes);
@@ -66,7 +81,7 @@ pub(crate) fn add(pool: &Pool, state: &Path, at: u64, accounts: &mut Value) {
                     much is not known.";
                 (says.into(), None)
             }
-            ("API key" | "API credit", _) => {
+            ("API key" | "API credit" | "Organization", _) => {
                 let says = match money {
                     Some((money, jobs)) => {
                         format!(
@@ -130,6 +145,9 @@ pub(crate) fn add(pool: &Pool, state: &Path, at: u64, accounts: &mut Value) {
         });
         show::trim(&mut cost);
         account["cost"] = cost;
+        if !sizes.is_empty() {
+            account["sizes"] = Value::Object(sizes);
+        }
     }
 }
 

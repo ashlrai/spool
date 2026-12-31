@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     integrations,
     spec::unique_map,
-    store::{lock, save},
+    store::{lock_within, save},
 };
 use std::{fs, path::PathBuf};
 
@@ -388,12 +388,16 @@ impl Team {
 
 const MAX_STATE: u64 = 16 * 1024 * 1024;
 pub(super) const MAX_MESSAGES: usize = 2048;
+const PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
 
 #[derive(Debug)]
 pub(super) struct MailboxFull;
 impl std::fmt::Display for MailboxFull {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("team storage limit reached (2,048 messages or 16 MiB), no changes saved")
+        f.write_str(
+            "team storage limit reached (2,048 messages or 16 MiB), no changes saved; \
+             run `spool team prune` to see which done messages can go",
+        )
     }
 }
 impl std::error::Error for MailboxFull {}
@@ -433,14 +437,14 @@ pub(super) fn load(pool: &Pool, state: &Path) -> Result<Option<Team>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     };
-    ensure!(
-        meta.is_file() && meta.len() <= MAX_STATE,
-        "invalid team state file"
-    );
-    let team: Team = serde_json::from_slice(&fs::read(file)?)
+    let wrong = || format!("invalid team state in {}", file.display());
+    ensure!(meta.is_file() && meta.len() <= MAX_STATE, wrong());
+    // What stands there is private, so nothing of it is told.
+    let team: Team = serde_json::from_slice(&fs::read(&file)?)
         .ok()
-        .context("invalid team state")?;
-    team.validate(pool)?;
+        .context("it is damaged, or from a newer Spool")
+        .with_context(wrong)?;
+    team.validate(pool).with_context(wrong)?;
     Ok(Some(team))
 }
 
@@ -467,7 +471,9 @@ pub(super) fn edit_checked(
     if let Ok(md) = path.symlink_metadata() {
         ensure!(md.is_file(), "invalid team lock")
     }
-    let _guard = lock(&path)?;
+    // One of the others who write here takes some milliseconds. The end of a paid check or an
+    // answer cannot be told a second time.
+    let _guard = lock_within(&path, PATIENCE)?;
     let mut team = match (load(pool, state)?, init) {
         (None, None) => anyhow::bail!("initialize the team first"),
         (None, Some(share)) => Team::new(pool, share)?,

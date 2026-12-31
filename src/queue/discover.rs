@@ -430,10 +430,14 @@ impl Capacity {
     fn load(q: &Queue, t: &Campaign, id: &str) -> Result<Self> {
         let mut cap = Self::default();
         let (entries, unreadable) = q.entries()?;
-        ensure!(
-            unreadable.is_empty(),
-            "cannot account for unreadable queue entries"
-        );
+        // Only a find has a grant. Whatever else lies there counts for no campaign.
+        if let Some(id) = unreadable.iter().find(|id| reserved(id)) {
+            anyhow::bail!(
+                "cannot read the job {}, so Spool does not know what it may still use. \
+                 Restore this folder or take it away",
+                q.path(id).display()
+            );
+        }
         for e in entries {
             if [&t.pool_sha256, &t.now_sha256].contains(&&e.identity.pool_sha256)
                 && matches!(e.status, Status::Queued | Status::Running)
@@ -453,6 +457,11 @@ impl Capacity {
                 );
                 cap.jobs += 1;
                 cap.granted += u64::from(grant.units);
+                // Nobody could take it yet, so nobody will take one more. That of another
+                // campaign can wait for a person and must not hold this one up.
+                if e.status == Status::Blocked {
+                    cap.backlog += 1;
+                }
             }
             if e.resumable()
                 || (e.status == Status::Held && e.reason.as_deref() != Some("input_changed"))
@@ -567,6 +576,24 @@ impl Scanner<'_> {
         Ok(t)
     }
 
+    /// An editor or a checkout can leave a file missing or cut off for a moment.
+    fn settled(&self, t: &Campaign) -> Result<Campaign> {
+        let since = Instant::now();
+        loop {
+            let result = self.reload();
+            let Err(error) = &result else { return result };
+            let lasting = self.opts.plan
+                || matches!(self.opts.profile, Source::Repair { .. })
+                || feeds::authority_changed(error)
+                || feeds::source_missing(t)
+                || since.elapsed() >= Duration::from_secs(5);
+            if lasting {
+                return result;
+            }
+            thread::sleep(Duration::from_millis(75));
+        }
+    }
+
     fn controls(&self) -> Result<Option<&'static str>> {
         if self.opts.plan {
             return Ok(None);
@@ -669,7 +696,7 @@ impl Scanner<'_> {
             Err(_) => {
                 // An edit during the check is not a checker failure. Caching
                 // it would skip this input after the edit is undone.
-                if self.reload()?.snapshot(index)?.identity != s.identity {
+                if self.settled(t)?.snapshot(index)?.identity != s.identity {
                     return Ok(json!({"state":"unstable"}));
                 }
                 self.check_errors.insert(index, job);
@@ -701,8 +728,14 @@ impl Scanner<'_> {
                 refusal = self
                     .controls()?
                     .or_else(|| cap.blocked(t, target, grant.units));
-                if refusal.is_none() && self.reload()?.snapshot(index)?.identity != identity {
-                    refusal = Some("unstable");
+                if refusal.is_none() {
+                    let same = match self.reload() {
+                        Ok(fresh) => fresh.snapshot(index)?.identity == identity,
+                        // Whether it lasts shows after the lock is given back.
+                        Err(error) if !feeds::authority_changed(&error) => false,
+                        Err(error) => return Err(error),
+                    };
+                    refusal = (!same).then_some("unstable");
                 }
                 if refusal.is_none() {
                     refusal = self.controls()?;
@@ -730,7 +763,7 @@ impl Scanner<'_> {
             let state = item["state"].as_str().context("invalid discovery result")?;
             *counts.entry(state.into()).or_default() += 1;
         }
-        let fresh = self.reload()?;
+        let fresh = self.settled(t)?;
         if self.opts.plan {
             ensure!(
                 fresh

@@ -18,6 +18,9 @@ const GATHER: u64 = 60;
 const PAUSE: u64 = 600;
 const DAY: u64 = 24 * 60;
 pub(crate) const APP: &str = "app";
+/// What somebody settles and what can then come back under its old name. A later
+/// beginning of any other kind can also mean that Spool only looked again.
+const RETURNS: [&str; 5] = [super::HELD, "unclear", "changed", super::MATE, "signin"];
 /// The answers that only let work go on. Nobody has to read the question first.
 const QUICK: [&str; 3] = ["retry", "resume", "yourself"];
 
@@ -45,6 +48,9 @@ pub(crate) struct Choice {
     /// What the app has to show now. It gets that once.
     #[arg(long, hide = true, conflicts_with_all = ["about", "quiet", "app"])]
     next: bool,
+    /// A version of the pool file that waits for a yes, which only the app knows.
+    #[arg(long, hide = true, requires = "next")]
+    pool_waits: Option<String>,
 }
 
 impl Choice {
@@ -71,6 +77,17 @@ struct Place {
     last: u64,
     /// Since when it knows each entry, and whether it was told.
     known: Map<(u64, bool)>,
+}
+
+impl Place {
+    /// What it knows of this entry, unless that was settled and came back since.
+    fn knows(&self, entry: &Value) -> Option<(u64, bool)> {
+        let known = self.known.get(said(entry, "id")).copied();
+        known.filter(|(at, told)| {
+            let back = *told && RETURNS.contains(&said(entry, "kind"));
+            !back || entry["since"].as_u64().is_none_or(|since| since <= *at)
+        })
+    }
 }
 
 fn hours(text: &str) -> Result<Option<(u64, u64)>> {
@@ -107,8 +124,8 @@ impl Tell {
     }
 
     fn due(&self, place: &Place, wanted: &[&Value], at: u64) -> bool {
-        let since = wanted.iter().map(|e| match place.known.get(said(e, "id")) {
-            Some((since, told)) => (!told).then_some(*since),
+        let since = wanted.iter().map(|e| match place.knows(e) {
+            Some((since, told)) => (!told).then_some(since),
             None => Some(at),
         });
         let first = since.flatten().min();
@@ -122,7 +139,7 @@ impl Tell {
         let none = Place::default();
         let place = self.places.get(APP).unwrap_or(&none);
         let wanted = self.wanted(entries);
-        let new = |e: &&Value| !place.known.contains_key(said(e, "id"));
+        let new = |e: &&Value| place.knows(e).is_none();
         self.app && (wanted.iter().any(new) || self.due(place, &wanted, now()))
     }
 
@@ -202,9 +219,11 @@ pub(crate) fn waits(state: &Path, inbox: &Value) -> Result<Value> {
 }
 
 pub(crate) fn choose(state: &Path, inbox: &Value, choice: Choice) -> Result<Value> {
-    let entries = rows(inbox, "entries");
+    let mut entries = rows(inbox, "entries");
     if choice.next {
-        let told = next(state, inbox, &[APP])?;
+        let pool = choice.pool_waits.map(|pool| format!("pool-{pool}"));
+        entries.extend(pool.map(|id| json!({"id":id,"kind":"pool"})));
+        let told = next(state, &json!({"entries":entries}), &[APP])?;
         return Ok(json!({"version":1,"notice":told.map(|(_, notice)| notice)}));
     }
     if !choice.looks() {
@@ -250,8 +269,11 @@ pub(crate) fn next(
                 place.last = at;
             }
             for entry in wanted {
-                let known = place.known.entry(said(entry, "id").into());
-                known.or_insert((at, false)).1 |= told;
+                let known = match place.knows(entry) {
+                    Some((_, false)) | None if told => (at, true),
+                    known => known.unwrap_or((at, false)),
+                };
+                place.known.insert(said(entry, "id").into(), known);
             }
             tell.places.insert((*name).into(), place);
         }
@@ -287,7 +309,7 @@ fn called(kind: &str) -> (&'static str, &'static str) {
             "a project with failing checks",
             "projects with failing checks",
         ),
-        "red" => ("a red main", "red main branches"),
+        "red" => ("a failing pull request", "failing pull requests"),
         "oversized" => ("a job that is too large", "jobs that are too large"),
         "script" => ("a changed script", "changed scripts"),
         "mac" => ("a permission", "permissions"),

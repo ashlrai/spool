@@ -5,6 +5,7 @@
 use crate::{
     again,
     crashes::{self, Crashes},
+    flow::places,
     map::broken::broken,
     queue::{Queue, improve},
     rests,
@@ -20,7 +21,7 @@ use std::{
     fs::{self, File},
     io::Write,
     path::Path,
-    time::{Duration, Instant},
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 
 const FILE: &str = "still.json";
@@ -80,7 +81,7 @@ impl Help {
     }
 }
 
-const KINDS: [Kind; 11] = [
+const KINDS: &[Kind] = &[
     Kind {
         name: NEWEST,
         says: "Spool went back to its former version",
@@ -115,6 +116,18 @@ const KINDS: [Kind; 11] = [
         ],
     },
     Kind {
+        name: KEYS,
+        says: "goes on without",
+        after: 0,
+        // Nobody but a person has the key.
+        fails: u64::MAX,
+        source: None,
+        helps: &[
+            Help::Run(&["vault", "set", KEY]),
+            Help::Say("Or stop it, and start it again where the key is set"),
+        ],
+    },
+    Kind {
         name: QUEUE,
         says: "The queue stood still",
         after: LATE,
@@ -124,6 +137,19 @@ const KINDS: [Kind; 11] = [
             Help::Run(&["queue", "status"]),
             Help::Run(&["queue", "stop", "--checkpoint"]),
             Help::Say("Then start the shift again"),
+        ],
+    },
+    Kind {
+        name: UNREAD,
+        says: "Nobody could read what is left of the accounts",
+        // A reader is asked every minute, and one that is only busy has answered by then.
+        after: 20 * MINUTE,
+        // Whoever leads needs an account as well.
+        fails: u64::MAX,
+        source: None,
+        helps: &[
+            Help::Run(&["usage", "--refresh"]),
+            Help::Run(&["access", "--refresh"]),
         ],
     },
     Kind {
@@ -207,18 +233,31 @@ const KINDS: [Kind; 11] = [
             Help::Say("If it goes on, go back to the version before: spool upkeep self rollback"),
         ],
     },
+    Kind {
+        name: DISK,
+        says: "The disk has been full",
+        after: 0,
+        // Spool cleans up where it may. The rest is somebody's own.
+        fails: u64::MAX,
+        source: None,
+        helps: &[Help::Run(&["storage"])],
+    },
 ];
 pub(crate) const ENDED: &str = "ended";
+pub(crate) const KEYS: &str = "keys";
 pub(crate) const CLOSED: &str = "closed";
 pub(crate) const NEWEST: &str = "newest";
 pub(crate) const CRASH: &str = "crash";
 const QUEUE: &str = "queue";
+/// Jobs wait, and nobody can read what is left of the accounts that could do them.
+pub(crate) const UNREAD: &str = "unread";
 pub(crate) const LANDING: &str = "landing";
 pub(crate) const ROUND: &str = "round";
 pub(crate) const REQUEST: &str = "request";
 pub(crate) const RELEASE: &str = "release";
 const WORKER: &str = "worker";
 const ISSUES: &str = "issues";
+const DISK: &str = "disk";
 
 fn kind(name: &str) -> &'static Kind {
     let found = KINDS.iter().find(|kind| kind.name == name);
@@ -333,7 +372,7 @@ impl Event {
 
     /// Whether it holds up nobody else.
     fn alone(&self) -> bool {
-        [WORKER, CRASH, NEWEST].contains(&self.kind.as_str())
+        [WORKER, CRASH, NEWEST, KEYS].contains(&self.kind.as_str())
     }
 
     /// For whoever leads, only in Spool's own words. That others said something about it
@@ -350,29 +389,43 @@ impl Event {
         format!("{}: {why}. {}", self.what(at), self.does)
     }
 
+    /// Those that it is about, by what it is known by.
+    fn names(&self, of: &str) -> Option<String> {
+        let all = self.evidence.get(of)?.as_array()?;
+        let all: Vec<_> = all.iter().filter_map(Value::as_str).collect();
+        Some(match all[..] {
+            [] => return None,
+            [one] => one.to_owned(),
+            [first, second] => format!("{first} and {second}"),
+            [first, second, ref more @ ..] => {
+                format!("{first}, {second} and {} more", more.len())
+            }
+        })
+    }
+
     fn what(&self, at: u64) -> String {
         let (says, time) = (kind(&self.kind).says, span(at.saturating_sub(self.since)));
         match (self.kind.as_str(), self.key.as_str()) {
             (ENDED, again::SHIFT) => format!("The shift {says} {time} ago"),
             (ENDED, _) => format!("The improvement loop {says} {time} ago"),
+            (KEYS, key) => {
+                let shift = self
+                    .evidence
+                    .get("which")
+                    .is_some_and(|which| which == "shift");
+                let which = if shift { "shift" } else { "improvement loop" };
+                format!("The {which} {says} the key {key} for {time}")
+            }
             (NEWEST, _) => format!("{says} {time} ago"),
             (CRASH, "spool") => format!("A process of Spool {says} {time} ago"),
             (CRASH, name) => format!("{name}, which Spool started, {says} {time} ago"),
             (WORKER, name) => {
-                let agents = self.evidence.get("agents").and_then(Value::as_array);
-                let all: Vec<_> = agents
-                    .into_iter()
-                    .flatten()
-                    .flat_map(Value::as_str)
-                    .collect();
-                let name = match all[..] {
-                    [] | [_] => name.to_owned(),
-                    [first, second] => format!("{first} and {second}"),
-                    [first, second, ref more @ ..] => {
-                        format!("{first}, {second} and {} more", more.len())
-                    }
-                };
+                let name = self.names("agents").unwrap_or_else(|| name.to_owned());
                 format!("{name} {says} for {time}")
+            }
+            (UNREAD, _) => {
+                let names = self.names("accounts").unwrap_or_default();
+                format!("Nobody could read what is left of {names} for {time}, and jobs wait")
             }
             _ => format!("{says} for {time}"),
         }
@@ -393,6 +446,10 @@ fn span(seconds: u64) -> String {
 #[derive(Default, Serialize, Deserialize)]
 struct Look {
     as_of: u64,
+    /// The same moment on a clock that stands still while this computer sleeps. An older
+    /// Spool did not write it down, and not every system has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    awake: Option<u64>,
     /// Since when somebody looks without a gap.
     began: u64,
     /// What stands still, the most expensive first.
@@ -457,12 +514,16 @@ impl Looker {
     ) -> Result<()> {
         let ledger = Ledger::load(state)?;
         let mut found = again::events(state);
+        found.extend(full(state));
         found.extend(self.loops.look(state));
         found.extend(resting(pool, &ledger));
         found.extend(self.crashes.look());
         found.extend(crashes::guard());
         found.extend(improve::newest::event(state));
         let free = idle(&ledger);
+        if free == 0 {
+            found.extend(unread(pool, state, &ledger, at)?);
+        }
         found.extend(waiting(state, self.loops.untouched(), free)?);
         let last = std::mem::take(&mut self.last);
         let began = match last.as_of + LATE > at {
@@ -471,7 +532,9 @@ impl Looker {
         };
         let known = |event: &Event| {
             let mut all = last.events.iter().chain(&last.young);
-            let old = all.find(|old| old.kind == event.kind && old.key == event.key);
+            // Spool can crash in one place and then in another. Those are two.
+            let one = |old: &Event| event.kind != CRASH || old.said == event.said;
+            let old = all.find(|old| old.kind == event.kind && old.key == event.key && one(old));
             old.map(|old| old.since)
         };
         let mut idle = free;
@@ -509,6 +572,7 @@ impl Looker {
         }
         self.last = Look {
             as_of: at,
+            awake: awake(),
             began,
             events,
             young,
@@ -522,7 +586,57 @@ impl Looker {
     }
 }
 
+/// Seconds on a clock that begins anew when the computer starts.
+#[cfg(unix)]
+fn clock(id: libc::clockid_t) -> Option<u64> {
+    // SAFETY: the system fills a struct that lives here.
+    let mut time: libc::timespec = unsafe { std::mem::zeroed() };
+    let known = unsafe { libc::clock_gettime(id, &mut time) } == 0;
+    known.then_some(time.tv_sec as u64)
+}
+
+/// When this computer started last, or 0 where nobody can tell. Its clock counts the sleep too.
+pub(crate) fn started() -> u64 {
+    let test = std::env::var("SPOOL_TEST_STARTED").ok();
+    let test = test.filter(|_| cfg!(debug_assertions));
+    #[cfg(target_os = "linux")]
+    let clock = || clock(libc::CLOCK_BOOTTIME);
+    #[cfg(all(unix, not(target_os = "linux")))]
+    let clock = || clock(libc::CLOCK_MONOTONIC);
+    #[cfg(not(unix))]
+    let clock = || None::<u64>;
+    let since = || clock().map(|seconds| now().saturating_sub(seconds));
+    let known = test.and_then(|at| at.parse().ok()).or_else(since);
+    known.unwrap_or(0)
+}
+
+/// The same without the time in which this computer sleeps.
+#[cfg(unix)]
+fn awake() -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    const AWAKE: libc::clockid_t = libc::CLOCK_UPTIME_RAW;
+    #[cfg(not(target_os = "macos"))]
+    const AWAKE: libc::clockid_t = libc::CLOCK_MONOTONIC;
+    clock(AWAKE)
+}
+
+/// What Windows tells without another library counts the sleep too.
+#[cfg(not(unix))]
+fn awake() -> Option<u64> {
+    None
+}
+
 impl Look {
+    /// How many seconds this computer slept since this look. Whoever wrote it has to run
+    /// still, or the computer can have started again since, with a new clock.
+    fn slept(&self, at: u64, awake: Option<u64>) -> u64 {
+        let worked = awake.zip(self.awake);
+        let worked = worked.and_then(|(now, then)| now.checked_sub(then));
+        worked.map_or(0, |worked| {
+            at.saturating_sub(self.as_of).saturating_sub(worked)
+        })
+    }
+
     /// What goes on although Spool did something about it is a defect of Spool.
     fn hand_over(&mut self, state: &Path, at: u64) -> Result<()> {
         for event in self.events.iter().filter(|event| event.turn) {
@@ -613,6 +727,7 @@ pub(crate) fn ended(state: &Path, since: u64) -> Vec<Value> {
         let lasted = || all.iter().map(|one| one.ended.saturating_sub(one.since));
         let what = match kind.as_str() {
             ENDED => "A shift or a loop ended",
+            KEYS => "A shift or a loop went on without a key",
             WORKER => "An agent gave no answer",
             CRASH => "A process crashed",
             kind => KINDS
@@ -627,17 +742,39 @@ pub(crate) fn ended(state: &Path, since: u64) -> Vec<Value> {
     days.into_iter().map(row).collect()
 }
 
-/// Without the paths of this computer. What is said of it can reach a model or a commit.
+/// Without the paths of this computer, which can have the name of a person in them. What is
+/// said can reach a model, a commit or everybody. The place of a file in a project stays.
 pub(crate) fn plain(text: &str) -> String {
-    let word = |word: &str| {
-        let path = word.contains(['/', '\\']) && !word.starts_with("http");
-        if path {
-            "…".to_owned()
+    // A name can have a space in it.
+    let home = std::env::home_dir().filter(|home| home.components().count() > 1);
+    let home = home.as_ref().and_then(|home| home.to_str());
+    let text = home.map_or_else(|| text.to_owned(), |home| text.replace(home, "…"));
+    let words = text.split_inclusive(char::is_whitespace).map(|word| {
+        let end = word.trim_end().len();
+        let own = if local(&word[..end]) {
+            "…"
         } else {
-            word.to_owned()
-        }
+            &word[..end]
+        };
+        [own, &word[end..]].concat()
+    });
+    words.collect()
+}
+
+/// Whether a word has a path in it that begins at the top of a computer or at a home folder.
+fn local(word: &str) -> bool {
+    let inside = |c: char| c.is_alphanumeric() || "/._-~)]}*".contains(c);
+    let top = |(at, _): (usize, &str)| {
+        let (before, after) = (&word[..at], &word[at + 1..]);
+        let web = before.ends_with("http:") || before.ends_with("https:");
+        // One name alone, as in `GET /debug`, says nothing about a computer.
+        let (first, rest) = after.split_once('/').unwrap_or_default();
+        !web && !before.ends_with(inside) && !first.is_empty() && !rest.is_empty()
     };
-    text.split(' ').map(word).collect::<Vec<_>>().join(" ")
+    ["~/", "../", "file:/", ":\\", "..\\", "\\\\"]
+        .iter()
+        .any(|start| word.contains(start))
+        || word.match_indices('/').any(top)
 }
 
 /// Places stayed free while labeled issues waited and none of them was begun. A person who
@@ -663,13 +800,62 @@ fn waiting(state: &Path, issues: usize, places: u32) -> Result<Vec<Event>> {
     }])
 }
 
+/// Jobs wait, nobody is at work, and what is left of an account that could do them cannot
+/// be read. Without a shift they wait for that one.
+fn unread(pool: &Pool, state: &Path, ledger: &Ledger, at: u64) -> Result<Vec<Event>> {
+    let queue = Queue::new(state);
+    let accounts = places::unread(pool, ledger, at);
+    if accounts.is_empty()
+        || !ledger.pending.is_empty()
+        || queue.paused()?
+        || !queue.consumer_active()?
+    {
+        return Ok(vec![]);
+    }
+    let waits = queue.active_entries()?;
+    let waits = waits.iter().filter(|job| job.waits_for_room()).count();
+    if waits == 0 {
+        return Ok(vec![]);
+    }
+    // What each reader said, and once what several of them said.
+    let mut said = BTreeMap::<&str, Vec<&str>>::new();
+    for (name, reader) in &pool.collectors {
+        let theirs = |group: &&String| pool.groups[*group].windows.iter();
+        if accounts
+            .iter()
+            .flat_map(theirs)
+            .any(|id| reader.windows.contains(id))
+            && let Some((_, Some(why))) = ledger.asked.get(name)
+        {
+            said.entry(why).or_default().push(name);
+        }
+    }
+    let one = said.len() == 1;
+    let said = said.into_iter().map(|(why, names)| match one {
+        true => why.to_owned(),
+        false => format!("{}: {why}", names.join(" and ")),
+    });
+    let said = said.collect::<Vec<_>>().join(" ");
+    let event = Event {
+        kind: UNREAD.into(),
+        key: "accounts".into(),
+        evidence: known([("accounts", json!(accounts)), ("jobs", json!(waits))]),
+        ..Event::new(
+            "their last reading is too old, and no new one came",
+            "Spool asks again every minute, and the jobs go on as soon as an answer comes.",
+        )
+    };
+    let said = (!said.is_empty()).then_some(&*said);
+    Ok(vec![event.said("the readers", said)])
+}
+
 /// Workers that rest because their calls broke off. Those with one reason are one event.
 fn resting(pool: &Pool, ledger: &Ledger) -> Vec<Event> {
     let mut groups = broken(pool, ledger);
     groups.retain(|group| group.changed || group.agents.len() > 1);
     let named = |id: &String| groups.iter().any(|group| group.agents.contains(id));
     let event = |(id, worker): (&String, &crate::spec::Resource)| {
-        let rest = rests::until(ledger, id, now())?;
+        let rest = rests::until(ledger, id, now()).filter(|rest| rest.broken())?;
         let evidence = [
             ("calls", json!(rest.calls)),
             ("family", json!(rest.family)),
@@ -682,8 +868,15 @@ fn resting(pool: &Pool, ledger: &Ledger) -> Vec<Event> {
             since: rest.since,
             places: pool.groups[&worker.group].slots,
             ..Event::new(
-                &format!("its last {} calls broke off", rest.calls),
-                "Others get its jobs, and a short probe checks whether it can work again.",
+                &rest.why(),
+                match worker.probe {
+                    true => {
+                        "Others get its jobs, and a short probe checks whether it can work again."
+                    }
+                    false => {
+                        "Others get its jobs, and after that one call tries whether it can work again."
+                    }
+                },
             )
         })
     };
@@ -744,26 +937,62 @@ pub(crate) fn events(state: &Path) -> Vec<Event> {
         return all;
     };
     last.events
-        .retain(|event| ![ENDED, CLOSED, NEWEST].contains(&event.kind.as_str()));
+        .retain(|event| ![ENDED, KEYS, CLOSED, NEWEST].contains(&event.kind.as_str()));
     let shift = Queue::new(state).consumer_active().unwrap_or(false);
     let late = last.as_of + LATE <= now();
     // Nobody works, so nobody waits. A loop alone can rest longer between two looks.
     if !shift && (late || !improve::still::any(state)) {
         return all;
     }
+    // A shift writes this file when it begins. It can check a lot before its first look, and
+    // until then the last look is that of an earlier one.
+    let file = fs::metadata(state.join("queue/worker.json"));
+    let began = file.and_then(|file| file.modified()).ok();
+    let began = began.and_then(|at| at.duration_since(UNIX_EPOCH).ok());
+    let began = began.map_or(0, |at| at.as_secs());
+    let mut since = last.as_of.max(began);
+    if late && last.as_of < began {
+        last.events.clear();
+    } else if late {
+        // Nothing stood still while the computer slept. What this shift found before that
+        // counts from its next look on.
+        let slept = last.slept(now(), awake());
+        if slept >= LATE {
+            last.events.clear();
+        }
+        since += slept;
+    }
     let mut hangs = Event {
         kind: QUEUE.into(),
-        since: last.as_of,
+        since,
         ..Event::new(
             "it is busy with one thing for that long",
             "It goes on once that ends.",
         )
     };
-    if hangs.counts(last.as_of, now()) {
+    // Whoever looks cannot write down any more what it sees on a disk without any room.
+    let known = last.events.iter().any(|event| event.kind == DISK);
+    if let Some(mut full) = full(state).filter(|_| !known) {
+        full.since = last.as_of;
+        full.counts(0, now());
+        all.push(full);
+    } else if !known && hangs.counts(since, now()) {
         all.push(hangs);
     }
     all.extend(last.events);
     all
+}
+
+/// Nothing more can be written, or soon.
+fn full(state: &Path) -> Option<Event> {
+    crate::storage::full(state).then(|| Event {
+        kind: DISK.into(),
+        key: "local".into(),
+        ..Event::new(
+            "nothing new starts, and what fails for want of room is tried again",
+            "It all goes on once there is room.",
+        )
+    })
 }
 
 /// The same for a report, each with its sentence.
@@ -776,4 +1005,93 @@ pub(crate) fn told(state: &Path) -> Option<Value> {
     });
     let rows: Vec<_> = rows.collect();
     (!rows.is_empty()).then_some(Value::Array(rows))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::SystemTime;
+
+    #[test]
+    fn what_goes_out_names_no_place_on_this_computer() {
+        let home = std::env::home_dir().unwrap();
+        let own = format!("cat {}: gone", home.join("a b.txt").display());
+        assert!(!plain(&own).contains(home.to_str().unwrap()), "{own}");
+        for (said, left) in [
+            ("See /home/ann/app.", "See …"),
+            (
+                "  File \"/tmp/x/check_b.py\", line 3\nAssertionError",
+                "  File … line 3\nAssertionError",
+            ),
+            ("path=/srv/ann/x\tand (/Users/ann)", "…\tand …"),
+            ("in C:\\Users\\ann\\x and \\\\nas\\ann", "in … and …"),
+            ("file:///home/ann/x, ~/x and ../ann/x", "… … and …"),
+        ] {
+            assert_eq!(plain(said), left);
+        }
+        for said in [
+            "src/a.rs:3 and/or tests/b.rs, 1/2, </div>, s/a/b/",
+            "Fix https://github.com/a/b/issues/ 12 and (http://x.dev/a/b)",
+            "GET /debug splits at \\r\\n // and says so",
+        ] {
+            assert_eq!(plain(said), said);
+        }
+    }
+
+    #[test]
+    fn only_what_both_clocks_tell_is_sleep() {
+        let look = |awake| Look {
+            as_of: 100_000,
+            awake,
+            ..Look::default()
+        };
+        let night = 100_000 + 9 * HOUR;
+        assert_eq!(look(Some(5000)).slept(night, Some(5010)), 9 * HOUR - 10);
+        assert_eq!(look(Some(5000)).slept(night, Some(5000 + 9 * HOUR)), 0);
+        // It has started again since, an older Spool wrote it, or this system has no such
+        // clock. Then all of the time counts, as nobody can tell.
+        assert_eq!(look(Some(5000)).slept(night, Some(60)), 0);
+        assert_eq!(look(None).slept(night, Some(5010)), 0);
+        assert_eq!(look(Some(5000)).slept(night, None), 0);
+        // The clock on the wall was set back.
+        assert_eq!(look(Some(5000)).slept(90_000, Some(5010)), 0);
+    }
+
+    #[test]
+    fn a_crash_in_another_place_is_another_one() {
+        let place = tempfile::tempdir().unwrap();
+        let (state, reports) = (place.path().join(".spool"), place.path().join("reports"));
+        fs::create_dir(&state).unwrap();
+        fs::create_dir(&reports).unwrap();
+        let pool = json!({"version":1,"default":"a","groups":{},"resources":{},"actions":{}});
+        let pool: Pool = serde_json::from_value(pool).unwrap();
+        let mut looker = Looker {
+            crashes: Crashes::of(&reports),
+            ..Looker::default()
+        };
+        let at = now();
+        let mut look = |name: &str, symbol: &str, minutes: u64| {
+            let frames = json!([{"symbol":format!("_RNvNtCscHMvH7jFKnv_5spool{symbol}")}]);
+            let data = json!({"procName":"spool", "parentProc":"launchd", "faultingThread":0,
+                "exception":{"signal":"SIGSEGV"}, "threads":[{"frames":frames}]});
+            let path = reports.join(name);
+            fs::write(&path, format!("{}\n{data}", json!({"app_name":"spool"}))).unwrap();
+            let file = fs::File::options().write(true).open(path).unwrap();
+            let time = SystemTime::UNIX_EPOCH + Duration::from_secs(at - minutes * MINUTE);
+            file.set_modified(time).unwrap();
+            looker.see(&pool, &state, |_| 0, at).unwrap();
+            let events = looker.last.events.iter();
+            let mut all: Vec<_> = events.map(|e| (e.id.clone(), at - e.since)).collect();
+            all.sort_by_key(|(_, ago)| Reverse(*ago));
+            all
+        };
+        let first = look("one.ips", "5queue4work", 50);
+        assert_eq!(first[0].1, 50 * MINUTE);
+        // The same again is the same one, so nobody hears of it twice.
+        assert_eq!(look("again.ips", "5queue4work", 30), first);
+        let both = look("two.ips", "5store4save", 1);
+        assert_eq!((both.len(), &both[0]), (2, &first[0]));
+        assert_eq!(both[1].1, MINUTE);
+        assert_ne!(both[1].0, first[0].0);
+    }
 }

@@ -736,7 +736,7 @@ fn canonical_paths_survive_alias_changes_and_updates_but_not_a_file_that_cannot_
     assert_eq!(s.call(1, "brief", json!({}))["result"]["isError"], false);
     // An update puts the next version there while the client stays connected.
     fs::rename(&exe, exe.with_extension("previous")).unwrap();
-    fs::copy(BIN, &exe).unwrap();
+    support::install_cli(&exe);
     assert_eq!(s.call(2, "brief", json!({}))["result"]["isError"], false);
     fs::remove_file(&exe).unwrap();
     fs::write(&exe, "no program").unwrap();

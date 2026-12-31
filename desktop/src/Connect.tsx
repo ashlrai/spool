@@ -1,6 +1,6 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { ArrowUpRight } from 'lucide-react'
-import { hasConsole, said } from './accounts'
+import { creditOf, hasConsole, said } from './accounts'
 import { until } from './model'
 import type { Account, ProviderPage } from './types'
 import { CheckRow, Detail, Modal, Spin } from './ui'
@@ -23,24 +23,26 @@ export function ConnectSheet({app,account,replacement}:Props&{replacement?:strin
   const [name]=useState(replacement??account.needs_key),[kept,setKept]=useState(false),[round,setRound]=useState(0)
   const [key,setKey]=useState(false)
   const a=app.snapshot?.accounts?.find(a=>a.id===account.id)??account,way=ways[a.mark??'']
-  const consoleWorker=hasConsole(app,a),busy=app.pendingOp||app.refreshing
+  const consoleWorker=hasConsole(app,a),busy=app.pendingOp||app.refreshing||app.signingIn,credit=creditOf(a)
+  const here=useRef(false)
+  useEffect(()=>{here.current=true;return()=>{here.current=false}},[])
   const read=a.limits.filter(l=>l.percent_left!=null)
   function signIn(e:FormEvent<HTMLFormElement>){
     e.preventDefault()
     const model=String(new FormData(e.currentTarget).get('model')??'').trim()
-    void app.perform(async()=>{
-      if(!consoleWorker){
-        await app.call({op:'prepareConsole',model})
-        await app.pull()
-        app.close()
-        app.tell('Review the pool change, then open Connect again to sign in.')
-        return
-      }
+    void(consoleWorker?app.signIn(async()=>{
       await app.call({op:'signInConsole'})
       await app.pull()
-      if(!a.limits[0]?.dollars&&a.limits.length)app.open({type:'credit',account:a})
-      else {app.close();app.tell('Signed in to Claude Console.')}
-    })
+      // It can take minutes, and this person may do something else by now.
+      if(here.current&&credit&&!credit.dollars)return app.open({type:'credit',account:a})
+      if(here.current)app.close()
+      app.tell('Signed in to Claude Console.')
+    }):app.perform(async()=>{
+      await app.call({op:'prepareConsole',model})
+      await app.pull()
+      app.close()
+      app.tell('Review the pool change, then open Connect again to sign in.')
+    }))
   }
   function save(e:FormEvent<HTMLFormElement>){
     e.preventDefault()
@@ -57,7 +59,7 @@ export function ConnectSheet({app,account,replacement}:Props&{replacement?:strin
       }
       await app.pull(true)
       // No provider tells a program what is left of a credit. A person reads it once.
-      if(way?.credit&&!a.limits[0]?.dollars)return app.open({type:'credit',account:a})
+      if(credit&&!credit.dollars)return app.open({type:'credit',account:a})
       setKept(true)
     })
   }
@@ -78,8 +80,8 @@ export function ConnectSheet({app,account,replacement}:Props&{replacement?:strin
     </form>
   </Modal>
   return <Modal app={app} title={replacement?'Replace the key of '+a.name:'Connect '+a.name}>
-    {kept&&!busy&&read.length?<><div className="body">
-        <p>It is connected.</p>
+    {kept&&!busy&&(read.length||way?.credit)?<><div className="body">
+        <p>{way?.credit?'Spool keeps the key. The next call shows whether it works.':'It is connected.'}</p>
         {read.map(l=><Detail key={l.id} label={l.name}>{said(l,false)}{l.resets_at&&', resets in '+until(l.resets_at,app.now)}</Detail>)}
       </div><div className="modalActions"><button className="btn primary" onClick={app.close}>Done</button></div></>:
     <form onSubmit={save}>
@@ -99,7 +101,7 @@ export function ConnectSheet({app,account,replacement}:Props&{replacement?:strin
 const day=(at?:number|null)=>at?new Date(at*1000).toISOString().slice(0,10):''
 /** What a person reads on the billing page. Spool counts on from there. */
 export function CreditSheet({app,account:a}:Props){
-  const l=a.limits[0]!,way=ways[a.mark??''],open=l.state==='current'||l.state==='blocked'
+  const l=creditOf(a)??a.limits[0]!,way=ways[a.mark??''],open=l.state==='current'||l.state==='blocked'
   const [monthly,setMonthly]=useState(!!l.monthly),[none,setNone]=useState(false),[blocked,setBlocked]=useState(l.state==='blocked')
   function save(e:FormEvent<HTMLFormElement>){
     e.preventDefault()

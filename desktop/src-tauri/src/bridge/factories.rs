@@ -51,8 +51,8 @@ type Changes = BTreeMap<&'static str, BTreeSet<String>>;
 
 /// What this person allowed for one version of a pool file.
 #[derive(Deserialize, Serialize)]
-struct Allowed {
-    workspace: Workspace,
+pub(super) struct Allowed {
+    pub workspace: Workspace,
     /// What that version said, to tell later what changed. An earlier Spool did
     /// not keep it.
     settings: Option<Settings>,
@@ -138,13 +138,34 @@ impl Bridge {
         self.data.join("access").join(id(file) + ".json")
     }
 
-    fn allowed(&self, file: &Path) -> Option<Allowed> {
+    pub(super) fn allowed(&self, file: &Path) -> Option<Allowed> {
         serde_json::from_slice(&read_limited(&self.access(file)).ok()?).ok()
     }
 
     /// The version of a pool file that this person allowed last.
     pub(super) fn allowed_version(&self, file: &Path) -> Option<String> {
         Some(self.allowed(file)?.workspace.token)
+    }
+
+    /// Whether a new version of its file waits for this person's yes.
+    pub(super) fn waits(&self, ws: &Workspace) -> bool {
+        !ws.access.trusted && self.allowed_version(&ws.file).is_some()
+    }
+
+    /// The open factory, with the new version of its file if that changed. The page looks
+    /// for one too, but only while somebody sees it.
+    pub fn present(&self) -> Result<Option<Workspace>> {
+        self.selected().or_else(|_| {
+            self.handle("", Request::Bootstrap {})?;
+            self.selected()
+        })
+    }
+
+    /// The open factory, if anything goes on in it while nobody looks. One that nobody
+    /// has ever allowed is only there to look at.
+    pub fn watched(&self) -> Option<Workspace> {
+        let open = self.present().ok().flatten();
+        open.filter(|ws| ws.access.trusted || self.waits(ws))
     }
 
     fn allow_version(&self, workspace: &Workspace, settings: Option<Settings>) -> Result<()> {
@@ -160,20 +181,28 @@ impl Bridge {
 
     /// Keep what this person said about a factory. It holds for exactly this
     /// version of its file, so one that they only look at leaves alone what they
-    /// allowed for another.
-    pub(super) fn record(&self, ws: &Workspace) -> Result<()> {
-        // First what has the last word, in case Spool ends in between.
-        if !ws.found {
-            keep(&self.data, CHOICE, ws)?;
-        }
+    /// allowed for another. `taken` says that they took away what it had.
+    pub(super) fn record(&self, ws: &Workspace, taken: bool) -> Result<()> {
         let prior = self.allowed_version(&ws.file);
+        let taken = taken || !ws.access.trusted && prior.as_ref() == Some(&ws.token);
+        // First what has the last word, in case Spool ends in between.
+        if !ws.found
+            && let Err(error) = keep(&self.data, CHOICE, ws)
+        {
+            // Whoever takes access away on a full disk loses only which factory it was.
+            ensure!(taken, error);
+            let choice = self.data.join(CHOICE);
+            if choice.exists() {
+                fs::remove_file(choice)?;
+            }
+        }
         if ws.access.trusted {
             // A phone may do with this version what it could with the one before.
             if let Some(prior) = prior.filter(|prior| *prior != ws.token) {
                 self.phone_follow(&prior, &ws.token);
             }
             self.allow_version(ws, settings(ws))?;
-        } else if prior.as_ref() == Some(&ws.token) {
+        } else if taken && prior.is_some() {
             fs::remove_file(self.access(&ws.file))?;
         }
         Ok(())
@@ -195,7 +224,7 @@ impl Bridge {
                             .json(Some(&ws.file), &["pool", "--trust-policy"], None)
                             .is_ok_and(|reply| reply["auto_trust_safe_updates"] == true);
                 if unchanged_access {
-                    ws.configure(prior.workspace.access)?;
+                    ws.inherit(prior.workspace)?;
                 }
             }
         }
@@ -205,7 +234,8 @@ impl Bridge {
     /// Give a changed pool the access that the version before it had.
     pub(super) fn allow(&self, mut ws: Workspace) -> Result<Value> {
         let prior = self.allowed(&ws.file).context("Review this pool first")?;
-        ws.answer(prior.workspace.access)?;
+        ws.found = false;
+        ws.inherit(prior.workspace)?;
         self.select(ws)
     }
 
@@ -243,7 +273,7 @@ impl Bridge {
                 {
                     let next = self.open(&ws.file)?;
                     if next.token == ws.token && next.access.trusted {
-                        return self.select(Workspace {
+                        return self.show(Workspace {
                             found: ws.found,
                             ..next
                         });
@@ -254,13 +284,13 @@ impl Bridge {
             // Its file changed. The factory stays open for all to see, and what
             // it may do now is another question.
             let found = ws.found;
-            return self.select(Workspace {
+            return self.show(Workspace {
                 found,
                 ..self.open(&ws.file)?
             });
         }
         let nothing = match self.choice() {
-            Ok(Some(ws)) => return self.select(ws),
+            Ok(Some(ws)) => return self.show(ws),
             // It is there, and a person can let Spool in.
             Err(error) if error.is::<Barred>() => return Err(error),
             other => other.map(|_| Value::Null),
@@ -274,7 +304,7 @@ impl Bridge {
         else {
             return nothing;
         };
-        self.select(Workspace {
+        self.show(Workspace {
             found: true,
             ..self.open(pool(row))?
         })
@@ -368,7 +398,7 @@ impl Bridge {
         match request {
             Request::OpenFactory { id } => {
                 let opened = self.open(&find(&id)?);
-                return self.or_barred(opened.and_then(|ws| self.select(ws)));
+                return self.or_barred(opened.and_then(|ws| self.show(ws)));
             }
             Request::NameFactory { id, name } => {
                 let name = format!("--name={name}");

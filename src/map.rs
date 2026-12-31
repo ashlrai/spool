@@ -59,6 +59,27 @@ pub struct Options {
     bytes: usize,
 }
 
+impl Options {
+    /// What narrows a list, in the words of the command.
+    fn filters(&self) -> String {
+        let since = self.since.map(|seconds| format!("{}m", seconds / 60));
+        let limit = self.limit.map(|n| n.to_string());
+        let named = [
+            ("state", &self.state),
+            ("since", &since),
+            ("by", &self.by),
+            ("on", &self.on),
+            ("area", &self.area),
+            ("limit", &limit),
+        ];
+        let named = named.into_iter();
+        let named =
+            named.filter_map(|(name, value)| Some(format!(" --{name} {}", value.as_ref()?)));
+        let failed = self.failed.then(|| " --failed".to_owned());
+        failed.into_iter().chain(named).collect()
+    }
+}
+
 /// A question of a model is one line in the words of the command.
 #[derive(Parser)]
 struct Line {
@@ -94,6 +115,18 @@ struct Found {
     numbers: Option<Value>,
     /// How the first and the last hang together, with the words between them.
     path: Vec<String>,
+    /// The states that there are, where nothing is in the one that was asked for.
+    states: BTreeSet<String>,
+}
+
+fn plain(says: String, things: Vec<Thing>) -> Found {
+    Found {
+        says,
+        things,
+        numbers: None,
+        path: vec![],
+        states: BTreeSet::new(),
+    }
 }
 
 struct Asker<'a> {
@@ -243,6 +276,9 @@ impl<'a> Asker<'a> {
         if !found.path.is_empty() {
             answer["path"] = json!(found.path);
         }
+        if !found.states.is_empty() {
+            answer["states"] = json!(found.states);
+        }
         let mut answer = self.shown(answer);
         let mut left = most.saturating_sub(answer.to_string().len() + 20);
         let limit = options.limit.unwrap_or(LISTED);
@@ -348,12 +384,16 @@ impl<'a> Asker<'a> {
             Some(_) => vec![whole.clone()],
             None => options.names.clone(),
         };
-        let plain = |says: String, things| Found {
-            says,
-            things,
-            numbers: None,
-            path: vec![],
-        };
+        let list = matches!(&names[..], [name] if words::kind(name).is_some());
+        let filters = options.filters();
+        if !list && !filters.is_empty() {
+            let kind = names.iter().find_map(|name| words::kind(name));
+            let kind = kind.map_or("jobs", |kind| kind.many);
+            return Ok(Err(Unknown {
+                error: format!("Only a list, such as {kind}, can be narrowed with{filters}."),
+                nearest: format!("{kind}{filters}"),
+            }));
+        }
         Ok(match &names[..] {
             [] => {
                 let numbers = Some(self.world.numbers("")?);
@@ -376,9 +416,7 @@ impl<'a> Asker<'a> {
                 })
             }
             [name] => match words::kind(name) {
-                Some(kind) => self
-                    .list(kind, options)?
-                    .map(|(says, things)| plain(says, things)),
+                Some(kind) => self.list(kind, options)?,
                 None => match self.resolve(name)? {
                     Some(ids) => {
                         let title = self.title(&ids[0]);
@@ -537,11 +575,7 @@ impl<'a> Asker<'a> {
         }
     }
 
-    fn list(
-        &mut self,
-        kind: &Kind,
-        options: &Options,
-    ) -> Result<Result<(String, Vec<Thing>), Unknown>> {
+    fn list(&mut self, kind: &Kind, options: &Options) -> Result<Result<Found, Unknown>> {
         let mut says = kind.many.to_owned();
         let state = match options.failed {
             true => Some("failed"),
@@ -601,6 +635,15 @@ impl<'a> Asker<'a> {
                 .cloned()
                 .collect(),
         };
+        // Who asks for a state that nothing is in may only have another word for it.
+        let is = |t: &Thing| ["state", "outcome"].map(|fact| t.says(fact).to_owned());
+        let mut states: BTreeSet<_> = match state {
+            Some(state) if !things.iter().any(|t| is(t).iter().any(|s| s == state)) => {
+                things.iter().flat_map(is).collect()
+            }
+            _ => BTreeSet::new(),
+        };
+        states.remove("");
         let since = self
             .world
             .at
@@ -647,7 +690,10 @@ impl<'a> Asker<'a> {
         let says = first
             .next()
             .map(|c| c.to_uppercase().chain(first).collect());
-        Ok(Ok((says.unwrap_or_default(), things)))
+        Ok(Ok(Found {
+            states,
+            ..plain(says.unwrap_or_default(), things)
+        }))
     }
 
     /// These and the agents that belong to them.
@@ -746,11 +792,15 @@ pub fn text(answer: &Value) -> String {
             // Which record says so is worth a look at one thing, not at each of many.
             row.as_object_mut()
                 .map(|row| ["from", "calls"].map(|name| row.remove(name)));
-            let week = &thing["numbers"]["day"];
-            for name in ["jobs", "failed", "cost_micro_usd"] {
-                if !week[name].is_null() {
-                    row[format!("{name}_today").replace("_micro_usd_today", "_today_micro_usd")] =
-                        week[name].clone();
+            // These are the last 24 hours, also just after midnight.
+            let day = &thing["numbers"]["day"];
+            for (name, told) in [
+                ("jobs", "jobs_last_day"),
+                ("failed", "failed_last_day"),
+                ("cost_micro_usd", "cost_last_day_micro_usd"),
+            ] {
+                if !day[name].is_null() {
+                    row[told] = day[name].clone();
                 }
             }
             for word in [
@@ -795,6 +845,10 @@ pub fn text(answer: &Value) -> String {
     if let Some(more) = answer["more"].as_u64() {
         out += &format!("\n\n{more} more with --limit");
     }
+    if let Some(states) = answer["states"].as_array() {
+        let states: Vec<_> = states.iter().filter_map(Value::as_str).collect();
+        out += &format!(" States there are: {}.", states.join(", "));
+    }
     out
 }
 
@@ -828,6 +882,19 @@ mod tests {
         assert!(whole.contains("job:one done by agent:good"), "{whole}");
         assert!(whole.contains("receipt"), "{whole}");
         println!("{list}\n\n{whole}");
+    }
+
+    #[test]
+    fn the_last_24_hours_are_not_called_today() {
+        let agent = |id: &str| {
+            json!({"id":format!("agent:{id}"),"kind":"agent",
+                "numbers":{"hour":{"jobs":0},"day":{"jobs":30,"failed":2,"cost_micro_usd":7_600_000}}})
+        };
+        let list = text(&json!({"says":"Agents","things":[agent("one"), agent("two")]}));
+        for part in ["Jobs last day", "Failed last day", "Cost last day", "$7.60"] {
+            assert!(list.contains(part), "{part} is missing in\n{list}");
+        }
+        assert!(!list.contains("today"), "{list}");
     }
 
     #[test]

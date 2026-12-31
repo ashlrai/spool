@@ -26,6 +26,14 @@ create table if not exists webhook_events (
   received_at bigint not null
 );
 
+-- When the last event happened that was saved for a subscription.
+create table if not exists subscription_events (
+  subscription_id text primary key,
+  created_at bigint not null
+);
+-- Added later. Whether that was its end.
+alter table subscription_events add column if not exists ended boolean not null default false;
+
 create table if not exists rate_limits (
   bucket text not null,
   window_start bigint not null,
@@ -46,3 +54,13 @@ create table if not exists checkpoints (
   body text not null,
   primary key (user_id, factory_id)
 );
+
+-- Only the site reads these. A rule for others, as in schema.sql, would let somebody in.
+alter table oauth_states enable row level security;
+alter table login_codes enable row level security;
+alter table billing_customers enable row level security;
+alter table webhook_events enable row level security;
+alter table subscription_events enable row level security;
+alter table rate_limits enable row level security;
+alter table heartbeats enable row level security;
+alter table checkpoints enable row level security;

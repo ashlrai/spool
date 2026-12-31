@@ -6,7 +6,7 @@
 mod worker;
 
 use serde_json::{Value, json};
-use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
+use std::{collections::BTreeSet, fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
 
 /// Judges what a stranger hands in, and is asked for nothing else here.
 const WORKER: &str = r#"
@@ -85,6 +85,8 @@ elif what == "issue" and verb == "view":
     here = [i for i in issues if i["number"] == int(argv[2]) and not (root / "shut").exists()]
     print(json.dumps(dict(state="OPEN", labels=here[0]["labels"]["nodes"]) if here else dict(state="CLOSED", labels=[])))
 elif what == "issue" and verb == "close":
+    if int(argv[2]) == load("refuse", None):
+        sys.exit(1)
     close(int(argv[2]), after("--reason"), after("--comment") if "--comment" in argv else None)
 elif what == "api" and verb.startswith("repos/"):
     print(json.dumps([["1", "completed"]]))
@@ -106,7 +108,7 @@ elif what == "api" and verb == "graphql" and any("pullRequest(number:" in a or "
     print(json.dumps(dict(data=dict(repository=repo))))
 elif what == "api":
     label = next(a[6:] for a in argv if a.startswith("label="))
-    shown = [i for i in issues if dict(name=label) in i["labels"]["nodes"]]
+    shown = [i for i in issues if label.lower() in [l["name"].lower() for l in i["labels"]["nodes"]]]
     print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="acme/app", issues=dict(nodes=shown))))))
 elif verb == "list":
     asked = after("--json").split(",")
@@ -117,7 +119,8 @@ elif verb == "list":
             continue
         row = {key: p[key] for key in asked if key != "statusCheckRollup"}
         if "statusCheckRollup" in asked:
-            row["statusCheckRollup"] = ci
+            # The real one shows no more of them in a list, only in `view`.
+            row["statusCheckRollup"] = ci[:100]
         rows.append(row)
     print(json.dumps(rows))
 elif verb == "view":
@@ -281,6 +284,7 @@ impl Outside {
                 "PATH",
                 format!("{}:{path}", self.root().join("bin").display()),
             )
+            .env("HOME", self.root())
             .env("XDG_CONFIG_HOME", self.root().join("config"))
             .env("XDG_CACHE_HOME", self.root().join("cache"))
             .args(args)
@@ -425,6 +429,96 @@ fn a_job_for_others_says_all_it_takes_and_the_loop_leaves_its_files_alone() {
     assert_eq!(f.status(41), "Open for others.");
 }
 
+#[test]
+fn one_round_fills_several_free_offers() {
+    // Five parts of the project, each with an idea somebody else may do, and
+    // too little budget for a job of the loop itself.
+    let areas = json!([
+        area("mean", "code_.py", "check.py"),
+        area("top", "top.py", "check_top.py"),
+        area("low", "low.py", "check_low.py"),
+        area("mid", "mid.py", "check_mid.py"),
+        area("big", "big.py", "check_big.py")
+    ]);
+    let fixture = || {
+        let f = Outside::new(json!({"offer":4,"budget":1,"areas":areas.clone()}));
+        for (name, text) in [
+            (
+                "mid.py",
+                "def mid(rows):\n    return sorted(rows)[len(rows) // 2]\n",
+            ),
+            (
+                "check_mid.py",
+                "from mid import mid\nassert mid([1, 3, 5]) == 3\n",
+            ),
+            (
+                "big.py",
+                "def big(rows):\n    return max(rows) - min(rows)\n",
+            ),
+            (
+                "check_big.py",
+                "from big import big\nassert big([1, 3]) == 2\n",
+            ),
+        ] {
+            fs::write(f.root().join("app").join(name), text).unwrap();
+        }
+        f.git("app", &["add", "-A"]);
+        f.git("app", &["commit", "-qm", "More parts"]);
+        f.git("app", &["push", "-q", "origin", "main"]);
+        let track = |text: &str| {
+            json!({"source":"","next":0,"tried":0,"asked_at":0,
+                "ideas":[{"text":text,"judge":true,"public":true,"urgent":false}]})
+        };
+        let name = ".spool/improve/main/progress.json";
+        fs::create_dir_all(f.root().join(".spool/improve/main")).unwrap();
+        f.write(
+            name,
+            &json!({"serial":0,"granted":0,"log":[],"areas":{
+                "mean":track("Say what an empty list gives."),
+                "top":track("Check for ties."),
+                "low":track("Check an empty list."),
+                "mid":track("Check an even count."),
+                "big":track("Check one row.")}}),
+        );
+        f
+    };
+    // One round opens at most three, each in a different part of the project.
+    let f = fixture();
+    f.pass();
+    let issues = f.read("issues");
+    let issues = issues.as_array().unwrap();
+    assert_eq!(issues.len(), 3, "{issues:?}");
+    let areas: BTreeSet<_> = issues
+        .iter()
+        .map(|issue| issue["title"].as_str().unwrap().split(':').next().unwrap())
+        .collect();
+    assert_eq!(areas.len(), 3, "{issues:?}");
+    // The next round fills the fourth place.
+    f.pass();
+    assert_eq!(f.read("issues").as_array().unwrap().len(), 4);
+
+    // A held loop opens none, and a failed opening keeps what came before it
+    // without trying a third in the same round.
+    let f = fixture();
+    f.json(&["improve", "pause"]);
+    f.pass();
+    assert_eq!(f.read("issues"), json!([]));
+    f.json(&["improve", "continue"]);
+    let gh = fs::read_to_string(f.root().join("bin/gh")).unwrap();
+    fs::write(
+        f.root().join("bin/gh"),
+        gh.replace(
+            "    issues.append(",
+            "    if len(issues) == 1:\n        sys.exit(1)\n    issues.append(",
+        ),
+    )
+    .unwrap();
+    f.pass();
+    assert_eq!(f.read("issues").as_array().unwrap().len(), 1);
+    assert_eq!(f.called("issue", "create"), 2);
+    assert_eq!(f.status(41), "Open for others.");
+}
+
 /// A change that came to nothing.
 fn failed(n: u64, area: &str, why: &str) -> Value {
     json!({"job":format!("improve-main-{area}-9{n}"),"area":area,"angle":"defect","at":n,
@@ -452,6 +546,8 @@ fn changes_that_come_to_nothing_twice_for_one_reason_become_one_issue() {
         f.pass();
         let mut issues = f.read("issues").as_array().unwrap().clone();
         issues.retain(|issue| issue["title"].as_str().unwrap().ends_with(FAILS));
+        // The other kind of job went away, so its area is free again.
+        f.write("issues", &json!(issues));
         issues
     };
     let own = "No attempt passed its own test.";
@@ -539,6 +635,83 @@ fn a_job_that_nobody_takes_goes_back_to_the_loop_and_is_never_offered_again() {
     assert_eq!(f.read("closed"), closed);
     assert_eq!(done["open"][0]["angle"], "defect");
     assert_eq!(f.read("issues"), json!([]));
+}
+
+#[test]
+fn one_refused_offer_close_does_not_keep_other_stale_offers_open() {
+    // Leave too little budget for the loop to spend the ideas when they come back.
+    let mut program = json!({"offer":2,"budget":1,"areas":[
+        area("mean", "code_.py", "check.py"), area("top", "top.py", "check_top.py")]});
+    let f = Outside::new(program.clone());
+    let name = ".spool/improve/main/progress.json";
+    fs::create_dir_all(f.root().join(".spool/improve/main")).unwrap();
+    let track = |text: &str| {
+        json!({"source":"","next":0,"tried":0,"asked_at":0,
+            "ideas":[{"text":text,"judge":true,"public":true,"urgent":false}]})
+    };
+    let mean = track("Handle an empty list.");
+    let top = track("Check for ties.");
+    f.write(
+        name,
+        &json!({"serial":0,"granted":0,"log":[],"areas":{"mean":mean,"top":top}}),
+    );
+    f.pass();
+    f.later(6 * DAY);
+    f.pass();
+    assert_eq!(f.read("issues").as_array().unwrap().len(), 2);
+
+    // The first is a week old. While it stays open the second exceeds the new limit.
+    f.later(2 * DAY);
+    program["offer"] = json!(1);
+    f.program(program);
+    f.write("refuse", &json!(41));
+    let done = f.pass();
+    assert_eq!(f.read("closed")[0]["number"], 42);
+    assert_eq!(f.read("issues")[0]["number"], 41);
+    assert_eq!(done["issues"]["why"], "`gh issue` failed");
+    let areas = &f.read(name)["areas"];
+    assert_eq!(areas["mean"]["ideas"], json!([]));
+    assert_eq!(areas["top"]["ideas"], top["ideas"]);
+
+    fs::remove_file(f.root().join("refuse")).unwrap();
+    let done = f.pass();
+    assert_eq!(f.read("closed")[1]["number"], 41);
+    assert_eq!(f.read("issues"), json!([]));
+    assert_eq!(done["issues"]["why"], Value::Null);
+    let areas = &f.read(name)["areas"];
+    assert_eq!(areas["mean"]["ideas"], mean["ideas"]);
+    assert_eq!(areas["top"]["ideas"], top["ideas"]);
+}
+
+#[test]
+fn what_a_judge_noticed_stands_in_public_only_if_that_judge_says_so() {
+    let name = ".spool/improve/main/progress.json";
+    // The last one is from before anybody was asked.
+    for (idea, issues) in [
+        (json!({"public":true}), 1),
+        (json!({"public":false}), 0),
+        (json!({}), 0),
+    ] {
+        let f = Outside::new(json!({}));
+        fs::create_dir_all(f.root().join(".spool/improve/main")).unwrap();
+        let mut idea = idea;
+        idea["text"] = json!("Anybody can read the key, because /debug prints it.");
+        idea["judge"] = json!(true);
+        let track = json!({"source":"","next":0,"tried":0,"asked_at":0,"ideas":[idea]});
+        f.write(
+            name,
+            &json!({"serial":0,"granted":0,"log":[],"areas":{"mean":track}}),
+        );
+        let done = f.pass();
+        assert_eq!(f.read("issues").as_array().unwrap().len(), issues, "{idea}");
+        // The loop has a job of its own from it then.
+        let own = done["open"].as_array().unwrap();
+        assert_eq!(own.len(), 1 - issues, "{done}");
+        assert!(
+            own.iter().all(|change| change["angle"] == "idea"),
+            "{own:?}"
+        );
+    }
 }
 
 #[test]
@@ -659,6 +832,113 @@ fn a_merge_queue_gets_a_request_once_and_may_give_it_back() {
         f.pass();
     }
     assert_eq!(f.read("queue"), json!([50]));
+}
+
+#[test]
+fn while_one_answer_waits_in_the_merge_queue_no_other_one_is_merged() {
+    let f = Outside::new(json!({}));
+    f.write("queue", &json!([]));
+    f.pass();
+    f.hand_in(50, json!({}), good);
+    f.pass();
+    // It took a while until its checks had passed, so it is looked at less often.
+    f.later(1200);
+    f.pass();
+    assert_eq!(f.read("queue"), json!([50]));
+    for number in [49, 51] {
+        f.hand_in(number, json!({}), good);
+    }
+    for _ in 0..3 {
+        f.pass();
+        f.later(60);
+    }
+    assert_eq!(f.read("queue"), json!([50]));
+}
+
+#[test]
+fn a_failed_check_that_the_list_leaves_out_is_seen_before_the_merge() {
+    let f = Outside::new(json!({}));
+    f.pass();
+    let check = |n| json!({"name":format!("Part {n}"),"conclusion":"SUCCESS"});
+    let mut checks: Vec<_> = (1..=100).map(check).collect();
+    checks.push(json!({"name":"Last","conclusion":"FAILURE"}));
+    f.write("ci", &json!(checks));
+    f.hand_in(50, json!({}), good);
+    for _ in 0..3 {
+        f.pass();
+    }
+    assert_eq!(f.called("pr", "merge"), 0);
+    assert!(f.said(50)[0].contains("These checks fail on GitHub: `Last`."));
+}
+
+#[test]
+fn what_one_merge_closes_is_not_merged_for_a_second_time() {
+    let f = two_ready_in_one_look();
+    f.pass();
+    assert_eq!((f.state(50), f.state(51)), ("MERGED".into(), "OPEN".into()));
+    f.pass();
+    assert!(
+        f.said(51)[0].starts_with("Somebody closed #42"),
+        "{:?}",
+        f.said(51)
+    );
+}
+
+#[test]
+fn what_one_request_in_the_merge_queue_closes_is_not_merged_for_a_second_time() {
+    let f = two_ready_in_one_look();
+    f.write("queue", &json!([]));
+    for _ in 0..3 {
+        f.pass();
+        f.later(60);
+    }
+    assert_eq!(f.read("queue"), json!([50]));
+}
+
+/// 50 closes the jobs 41 and 42, and 51 is an answer to 42 too.
+fn two_ready_in_one_look() -> Outside {
+    let f = three(json!({"cloud":[],"offer":2,"backlog":1}));
+    f.pass();
+    f.pass();
+    let issues = f.read("issues");
+    let numbers: Vec<_> = issues.as_array().unwrap().iter().collect();
+    let numbers: Vec<_> = numbers.iter().map(|i| i["number"].as_u64()).collect();
+    assert_eq!(numbers, [Some(41), Some(42)], "{issues}");
+    let closes = |numbers: &[u64]| {
+        let url = "https://github.com/acme/app/issues/";
+        let row = |n: &u64| json!({"number":n,"url":format!("{url}{n}")});
+        json!({"closingIssuesReferences":numbers.iter().map(row).collect::<Vec<_>>()})
+    };
+    f.hand_in(50, closes(&[41, 42]), good);
+    f.hand_in(51, closes(&[42]), |project| {
+        let low = "def low(rows):\n    return min(rows, default=0)\n";
+        fs::write(project.join("low.py"), low).unwrap();
+        let test = "from low import low\nassert low([1, 3]) == 1\nassert low([]) == 0\n";
+        fs::write(project.join("check_low.py"), test).unwrap();
+    });
+    // The test of each is tried alone, and both are ready in the same look.
+    fs::write(f.root().join("rule"), "").unwrap();
+    for _ in 0..3 {
+        f.pass();
+    }
+    fs::remove_file(f.root().join("rule")).unwrap();
+    f
+}
+
+#[test]
+fn a_label_in_other_letters_is_the_same_label() {
+    let f = Outside::new(json!({}));
+    f.pass();
+    let mut issues = f.read("issues");
+    let label = json!({"name":"Agent ready"});
+    issues[0]["labels"]["nodes"] = json!([label]);
+    issues[0]["timelineItems"]["nodes"][0]["label"] = label;
+    f.write("issues", &issues);
+    f.hand_in(50, json!({}), good);
+    for _ in 0..3 {
+        f.pass();
+    }
+    assert_eq!(f.state(50), "MERGED", "{:?}", f.said(50));
 }
 
 #[test]
@@ -850,10 +1130,10 @@ fn a_pull_request_that_github_took_away_holds_up_nobody_for_long() {
     f.hand_in(50, json!({}), good);
     let other = json!([{"number":42,"url":"https://github.com/acme/app/issues/42"}]);
     f.hand_in(51, json!({"closingIssuesReferences":other}), |project| {
-        let code = "def top(rows):\n    return max(rows, default=0)\n";
-        fs::write(project.join("top.py"), code).unwrap();
-        let test = "from top import top\nassert top([1, 3]) == 3\nassert top([]) == 0\n";
-        fs::write(project.join("check_top.py"), test).unwrap();
+        let code = "def low(rows):\n    return min(rows, default=0)\n";
+        fs::write(project.join("low.py"), code).unwrap();
+        let test = "from low import low\nassert low([1, 3]) == 1\nassert low([]) == 0\n";
+        fs::write(project.join("check_low.py"), test).unwrap();
     });
     f.pass();
     let mut pulls = f.read("pulls");
@@ -962,7 +1242,34 @@ fn a_session_gets_one_job_and_a_place_of_its_own() {
     f.pass();
     assert_eq!(f.state(50), "MERGED");
     let next = &f.started()[1];
-    assert_eq!(next["job"], "improve-main-top-3");
+    assert_eq!(next["job"], "improve-main-low-2");
+}
+
+#[test]
+fn a_session_that_a_command_connected_waits_for_the_program_to_name_it() {
+    let f = Outside::new(json!({}));
+    let codex = f.root().join("bin/codex");
+    fs::write(&codex, "#!/bin/sh\ntouch \"$0.asked\"\n").unwrap();
+    fs::set_permissions(&codex, fs::Permissions::from_mode(0o755)).unwrap();
+    let connect = "pool --connect codex-cloud --environment asenvcfg_7 --limit 3";
+    let connect: Vec<_> = connect.split(' ').collect();
+    assert_eq!(f.json(&connect)["can_start"], true);
+    f.pass();
+    f.pass();
+    let trouble = || f.json(&["improve", "status"])["issues"]["why"].take();
+    assert_eq!(f.status(41), "Open for others.");
+    assert_eq!(trouble(), json!(null));
+
+    f.program(json!({"cloud":["codex-cloud"]}));
+    let plan = f.json(&["improve", "run", "improve.json", "--plan"]);
+    assert_eq!(plan["status"], "plan");
+    assert_eq!(trouble(), json!(null));
+    // Now it is asked. A folder stands in for GitHub here, and there no session finds one.
+    f.pass();
+    let why = trouble();
+    let refused = "codex-cloud: The project is not on github.com";
+    assert!(why.as_str().unwrap_or("").contains(refused), "{why}");
+    assert!(!codex.with_extension("asked").exists());
 }
 
 #[test]

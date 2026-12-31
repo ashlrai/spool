@@ -13,7 +13,8 @@ lie on one hunk. The notes become one comment of at most 2,000 bytes with the
 diff's sha256 attached, ordered as the diff is. Without --submit it only
 prints the comment. With --submit --id NEW it gives the comment to
 `spool queue revise` on standard input, so the original job, check and files
-stay as they are.
+stay as they are. Spool itself starts this with --patch when notes come from its
+app or from the input of `spool queue revise`.
 """
 import argparse
 import hashlib
@@ -200,26 +201,39 @@ def notes(argv=None):
     parser.add_argument("--id", dest="new_id", metavar="NEW",
                         help="ID of the new job, needed with --submit")
     parser.add_argument("--spool", default="spool", help="spool binary")
+    parser.add_argument("--patch", type=Path, metavar="FILE",
+                        help="read the diff here and do not ask spool for it")
+    parser.add_argument("--limit", type=int, default=MAX_COMMENT, metavar="BYTES",
+                        help="room for the comment, %(default)s at most")
     args = parser.parse_args(argv)
     if args.submit and not args.new_id:
         parser.error("--submit needs --id NEW")
     if args.new_id and not args.submit:
         parser.error("--id only goes with --submit")
+    if not 0 <= args.limit <= MAX_COMMENT:
+        parser.error(f"--limit is a number up to {MAX_COMMENT}")
 
     data = load_notes(args.notes)
-    result = run(args.spool, ["queue", "patch", args.job])
-    if result.returncode != 0:
-        why = result.stderr.decode("utf-8", "replace").strip().splitlines() or [""]
-        raise Refuse(f"`spool queue patch {args.job}` failed: {why[0]}")
-    if len(result.stdout) > MAX_PATCH or not result.stdout.startswith(b"diff --git "):
+    if args.patch:
+        try:
+            patch = args.patch.read_bytes()
+        except OSError:
+            raise Refuse(f"cannot read {args.patch}") from None
+    else:
+        result = run(args.spool, ["queue", "patch", args.job])
+        if result.returncode != 0:
+            why = result.stderr.decode("utf-8", "replace").strip().splitlines() or [""]
+            raise Refuse(f"`spool queue patch {args.job}` failed: {why[0]}")
+        patch = result.stdout
+    if len(patch) > MAX_PATCH or not patch.startswith(b"diff --git "):
         raise Refuse("`spool queue patch` gave no diff")
 
-    have = hashlib.sha256(result.stdout).hexdigest()
+    have = hashlib.sha256(patch).hexdigest()
     if have != data["sha256"]:
         listed = "\n".join("  " + describe(n) for n in data["notes"])
         raise Refuse("the diff changed since these notes were written "
                      f"(now sha256:{have}). Anchor them again:\n{listed}")
-    files = parse_diff(result.stdout.decode("utf-8", "replace"))
+    files = parse_diff(patch.decode("utf-8", "replace"))
 
     placed = []
     for i, note in enumerate(data["notes"]):
@@ -234,9 +248,9 @@ def notes(argv=None):
     placed.sort(key=lambda row: (row[0], row[1]))
     text = comment(args.job, have, placed)
     size = len(text.encode("utf-8"))
-    if size > MAX_COMMENT:
-        raise Refuse(f"the comment can have {MAX_COMMENT} bytes; these notes "
-                     f"need {size} ({size - MAX_COMMENT} too many)")
+    if size > args.limit:
+        raise Refuse(f"the comment can have {args.limit} bytes; these notes "
+                     f"need {size} ({size - args.limit} too many)")
 
     if not args.submit:
         print(text)

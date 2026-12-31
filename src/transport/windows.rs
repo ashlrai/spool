@@ -1,6 +1,6 @@
 //! Supervise native Windows commands in a private, non-inheritable job.
 
-use super::{End, Output, Silence};
+use super::{End, Look, Output};
 use anyhow::{Context, Result, ensure};
 use std::io::{self, Read, Write};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -157,8 +157,8 @@ pub(crate) fn ended(note: &Path) -> bool {
 }
 
 /// The job is already gone with the Spool that made it.
-pub(crate) fn end(note: &Path) {
-    let _ = note;
+pub(crate) fn end(note: &Path) -> bool {
+    ended(note)
 }
 
 fn read_output(mut stdout: impl Read, limit: usize) -> Result<Vec<u8>> {
@@ -207,7 +207,7 @@ pub(super) fn run(
     limit: usize,
     started: impl FnOnce(u32),
     end: Option<End>,
-    silence: Option<Silence>,
+    look: Option<Look>,
 ) -> Result<Output> {
     let start = Instant::now();
     let timeout = Duration::from_millis(timeout_ms);
@@ -242,8 +242,8 @@ pub(super) fn run(
                 ensure!(!end.as_ref().is_some_and(End::wanted), End::TOLD);
             }
             ensure!(!super::stopped(), "stopped");
-            if let Some(silence) = &silence {
-                silence.check(start.elapsed(), end.as_ref())?;
+            if let Some(look) = &look {
+                look.check(start.elapsed(), end.as_ref())?;
             }
             let delay = Duration::from_millis(10);
             match results.recv_timeout(delay) {

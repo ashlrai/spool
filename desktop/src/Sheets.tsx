@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Check, ChevronRight, Clipboard, Copy, Download, FileDiff, GitFork, Layers3, ListOrdered, ListTodo, MessageSquareText, Play, Plus, RefreshCw, Search, Settings2, Smartphone, type LucideIcon } from 'lucide-react'
 import { Brand } from './brands'
 import { inventory, isCredit, kinds, linksOf, nodeStates, ownLimit, readAt, ties, why } from './inventory'
 import { numbered, placeOf, places } from './layout'
-import { absolute, allWork, assignmentWhy, count, currentJobs, duration, elapsed, formatNum, jobSays, jobsOf, jobTitle, lastUsed, meterName, modelName, otherCapabilities, outdated, percent, plain, pretty, readingValid, recent, runName, running, shortId, staleQueue, targetLabel, targetReady, tones, until, views, waits, workerName, workerState } from './model'
+import { absolute, allWork, assignmentWhy, count, currentJobs, duration, elapsed, formatNum, jobSays, jobsOf, jobTitle, lastUsed, meterName, modelName, otherCapabilities, outdated, percent, pretty, readingValid, recent, runName, running, shortId, staleQueue, targetLabel, targetReady, tones, until, views, waits, workerName, workerState, workName } from './model'
 import { hostIn, hostName, loginOf } from './names'
 import { ConnectSheet, CreditSheet } from './Connect'
 import { OfferSheet } from './Offers'
@@ -12,16 +12,18 @@ import { RowMark } from './Resources'
 import { AddJob, LeaderOrder, NewFactory, Review, Settings, SetupGuide, WorkControls } from './Factory'
 import { SwitchFactory } from './Factories'
 import { leaderPart, whoAnswers } from './Leader'
-import { CheckRow, Detail, Dot, Empty, Host, JobModels, JobName, JobWorkers, Kbd, MeterName, Modal, Spin, State, Status, Switch, WorkerLabel, WorkerMark, WorkerNames, ResourceName, patchTone, placeIcons } from './ui'
+import { CheckRow, Detail, Dot, Empty, Host, JobModels, JobName, JobWorkers, Kbd, MeterName, Modal, Spin, State, Status, Switch, WorkerLabel, WorkerMark, WorkerNames, ResourceName, placeIcons } from './ui'
 import { PhoneAccess } from './Phone'
 import { Alone, want } from './Inbox'
 import { heldQuestion } from './jobResponsibility'
 import { NoteBar, NoteList, ReviseBar, takesNotes, useNotes } from './Notes'
+import { Diff, samePlace, type Place } from './Diff'
+import { TalkSheet } from './Talk'
 import { TraceView } from './Trace'
 import { Markdown } from './Reading'
 import type { App } from './useSpool'
 import { LeftoversForm } from './Leftovers'
-import type { Case, Challenge, Details, Issue, Job, Page, Sheet, TopologyReport } from './types'
+import type { Case, Challenge, Details, Issue, Job, LineNote, Page, Sheet, TopologyReport } from './types'
 import type { Did } from './types'
 import { useReport, type Report } from './useReport'
 
@@ -145,17 +147,14 @@ function AgentDetail({app,id,report}:{app:App;id:string;report?:TopologyReport|n
   </Modal>
 }
 
-function Diff({patch}:{patch:string}){
-  const lines=plain(patch).split('\n')
-  return <div className="diff" role="region" aria-label="Verified Git patch" tabIndex={0}>
-    <pre>{lines.slice(0,4000).map((line,i)=><div key={i} className={patchTone(line)}>{line||' '}</div>)}</pre>
-    {lines.length>4000&&<p className="caption">Showing 4,000 lines. Save the patch for the complete diff.</p>}
-  </div>
-}
 function JobSheet({app,job:j,diff,focus}:{app:App;job:Job;diff:boolean;focus?:string}){
   const [tab,setTab]=useState(diff&&j.status==='verified'?'diff':focus!==undefined?'trace':'details')
   const [details,setDetails]=useState<Details>()
   const [patch,setPatch]=useState<string>()
+  // They stay while you look at another tab.
+  const [lineNotes,setLineNotes]=useState<LineNote[]>([])
+  const [place,setPlace]=useState<Place>()
+  const lines=useRef<HTMLDivElement>(null)
   const [failure,setFailure]=useState('')
   const {notes,failure:noteFailure,setNotes}=useNotes(app,j)
   const loaded=tab==='notes'||tab==='trace'||(tab==='details'?!!details:!!patch)
@@ -183,7 +182,8 @@ function JobSheet({app,job:j,diff,focus}:{app:App;job:Job;diff:boolean;focus?:st
   const community=details?.family==='community-pace'||j.id.startsWith('community-')
   const s=app.snapshot!, question=!outdated(s,j)&&!j.cancels?heldQuestion(s,j,app.now,app.readError):null,
     says=question&&question.state!=='confirmed'?'The job receipt says held; the current question and decision owner are unconfirmed.':jobSays(s,j),
-    why=!waits.includes(j.status)&&assignmentWhy(s,j)
+    why=!waits.includes(j.status)&&assignmentWhy(s,j),asker=question?.state==='confirmed'?question.entry.from:undefined,
+    asked=asker&&(asker===j.writer&&j.uses?workName(asker,j):workerName(asker))
   return <Modal app={app} own title={jobTitle(j.id)} wide>
     <div className="body">
       <div className="jobMeta"><Status state={j.status}/>
@@ -204,7 +204,7 @@ function JobSheet({app,job:j,diff,focus}:{app:App;job:Job;diff:boolean;focus?:st
       {says&&<p className="hint">{says}{j.pending&&(outdated(s,j)||j.status==='uncertain'&&!j.until)&&<> Once its agent has stopped, <code>spool settle {j.run} --workers-stopped</code> gives it up.</>}</p>}
       {question&&<section aria-label="Decision evidence">
         {question.state==='confirmed'?<>
-          <Detail label="Requester">{question.entry.from?<span title={question.entry.from}>{question.entry.from}{workerName(question.entry.from)!==question.entry.from&&` (${workerName(question.entry.from)})`}</span>:'Not recorded'}</Detail>
+          <Detail label="Requester">{asker?<span title={asker}>{asker}{asked!==asker&&` (${asked})`}</span>:'Not recorded'}</Detail>
           <Detail label="Asked">{question.at!==null?<span title={absolute(question.at)}>{elapsed(question.at,app.now)}</span>:'Time not recorded'}</Detail>
           <Detail label="Decision needed">Human answer. Named decision owner not recorded.</Detail>
           <p className="hint">{question.entry.ask}</p>
@@ -217,7 +217,8 @@ function JobSheet({app,job:j,diff,focus}:{app:App;job:Job;diff:boolean;focus?:st
         </>}
       </section>}
       {failure?<div className="errorBox">{failure}</div>:!loaded?<Spin text="Reading the job…"/>:
-      tab==='notes'?<NoteList app={app} job={j} notes={notes} failure={noteFailure}/>:tab==='diff'?<Diff patch={patch!}/>:tab==='trace'?<TraceView app={app} run={j.run} live={j.status==='running'} focus={focus}/>:details&&<>
+      tab==='notes'?<NoteList app={app} job={j} notes={notes} failure={noteFailure}/>:tab==='diff'?<Diff ref={lines} patch={patch!} marked={place?[...lineNotes,place]:lineNotes}
+        pick={community?undefined:p=>setPlace(samePlace(p,place)?undefined:p)}/>:tab==='trace'?<TraceView app={app} run={j.run} live={j.status==='running'} focus={focus}/>:details&&<>
         <div className="statement"><Markdown app={app} text={details.goal} title="Goal"/></div>
         {jobTitle(j.id)!==j.id&&<Detail label="Job ID"><code>{j.id}</code></Detail>}
         {j.revises&&<Detail label="Revises"><code>{j.revises}</code></Detail>}
@@ -231,7 +232,8 @@ function JobSheet({app,job:j,diff,focus}:{app:App;job:Job;diff:boolean;focus?:st
       </>}
     </div>
     {takesNotes(j)&&!community&&<NoteBar app={app} job={j} notes={notes} sent={n=>{setNotes(n);setTab('notes')}}/>}
-    {tab==='diff'&&patch&&!community&&<ReviseBar app={app} job={j}/>}
+    {tab==='diff'&&patch&&!community&&<ReviseBar app={app} job={j} notes={lineNotes} place={place}
+      setNotes={n=>{setLineNotes(n);lines.current?.focus()}} add={n=>{setLineNotes([...lineNotes,n]);setPlace(undefined);lines.current?.focus()}}/>}
     <div className="modalActions">
       {j.status==='verified'&&community&&<button className="btn" onClick={()=>app.perform(async()=>{
         const item=await call<Case>({op:'export',id:j.id});app.open({type:'case',item,job:j.id})
@@ -330,30 +332,35 @@ function CaseDetail({app,item,job}:{app:App;item:Case;job?:string}){
   </Modal>
 }
 
-type Command={name:string;note?:string;also?:string;key:string;icon?:LucideIcon;worker?:string;run:()=>void}
+/** Two can have the same name, and then `of` tells them apart. */
+type Command={of?:string;name:string;note?:string;also?:string;key:string;icon?:LucideIcon;worker?:string;run:()=>void}
 // What these pages were called before, or hold, so older words still find them.
 const before:Partial<Record<Page,string>>={overview:'overview fleet topology map',queue:'work queue jobs',changes:'patches',agents:'agents workers accounts keys',integrations:'integrations sign-ins',memory:'agents team',network:'agents',spend:'costs money tokens prices',community:'challenges'}
 function CommandMenu({app}:{app:App}){
   const [value,setValue]=useState('')
-  const [index,setIndex]=useState(0)
+  const [chosen,setChosen]=useState({of:'',at:0})
   const list=[...(Object.keys(views) as Page[]).map(page=>{
       const place=placeOf(page),at=numbered.indexOf(page)
       return {name:views[page],icon:place?placeIcons[place]:page==='updates'?RefreshCw:GitFork,note:place&&places[place]!==views[page]?places[place]:'',also:before[page],key:at<0?'':String((at+1)%10),run:()=>app.navigate(page)}}),
     {name:'New job',icon:Plus,key:'N',run:()=>{if(app.requireTrust())app.open({type:'add'})}},
     {name:'Settings',icon:Settings2,key:',',run:()=>app.open({type:'access'})},
     {name:'Switch factory',icon:Layers3,key:'',run:()=>app.open({type:'switch'})},
-    {name:'Phone access',icon:Smartphone,key:'',run:()=>{if(app.requireTrust())app.open({type:'phone'})}},
+    {name:'Phone access',icon:Smartphone,key:'',run:()=>{if(app.session?.changed||app.requireTrust())app.open({type:'phone'})}},
     {name:'Leader order',icon:ListOrdered,key:'',run:()=>app.open({type:'route'})},
     {name:'Refresh usage and probes',icon:RefreshCw,key:'R',run:()=>{app.close();void app.pull(true)}},
     {name:'Message the leader',icon:MessageSquareText,key:'L',run:()=>{app.close();leaderPart(app,'leader-message')?.focus()}},
     {name:'Choose who answers',icon:ListOrdered,key:'J',run:()=>{app.close();whoAnswers(app)}},
-    ...Object.keys(app.snapshot?.workers??{}).map(id=>({worker:id,name:workerName(id),note:id,key:'',run:()=>app.open({type:'agent',id})})),
-    ...recent(app.snapshot?allWork(app.snapshot):[]).map(j=>({icon:ListTodo,name:jobTitle(j.id),note:[shortId(j.id),pretty(j.status).toLowerCase()].filter(x=>x!==jobTitle(j.id)).join(', '),key:'',run:()=>{if(app.requireTrust())app.open({type:'job',id:j.id})}}))
+    ...Object.keys(app.snapshot?.workers??{}).map(id=>({of:'agent '+id,worker:id,name:workerName(id),note:id,key:'',run:()=>app.open({type:'agent',id})})),
+    ...recent(app.snapshot?allWork(app.snapshot):[]).map(j=>({of:'job '+j.id,icon:ListTodo,name:jobTitle(j.id),note:[shortId(j.id),pretty(j.status).toLowerCase()].filter(x=>x!==jobTitle(j.id)).join(', '),key:'',run:()=>{if(app.requireTrust())app.open({type:'job',id:j.id})}}))
   ].filter((a:Command)=>{const text=[a.name,a.note,a.also].join(' ').toLowerCase();return value.toLowerCase().split(/\s+/).every(word=>text.includes(word))}).slice(0,60) as Command[]
+  // The chosen line stays the same one when jobs begin and end meanwhile, also the first, before anybody pressed a key.
+  const idOf=({of,name}:Command)=>of??name,setIndex=(at:number)=>setChosen({of:idOf(list[at]),at})
+  const same=list.findIndex(item=>idOf(item)===chosen.of),index=same<0?Math.max(0,Math.min(chosen.at,list.length-1)):same
+  if(same<0&&list.length)setIndex(index)
   return <Modal app={app} title="Search and commands">
     <div className="body">
       <label className="search wideSearch"><Search size={16}/><input type="search" aria-label="Search views, agents and jobs" placeholder="Search views, agents and jobs…" data-focus value={value}
-        role="combobox" aria-expanded={list.length>0} aria-controls="commands" aria-activedescendant={list.length?'option-'+index:undefined} onChange={e=>{setValue(e.target.value);setIndex(0)}}
+        role="combobox" aria-expanded={list.length>0} aria-controls="commands" aria-activedescendant={list.length?'option-'+index:undefined} onChange={e=>{setValue(e.target.value);setChosen({of:'',at:0})}}
         onKeyDown={e=>{
           // The same key press must not reach the button that gets focus back.
           if(e.key==='Enter'){e.preventDefault();list[index]?.run()}
@@ -362,7 +369,7 @@ function CommandMenu({app}:{app:App}){
             document.getElementById('option-'+next)?.scrollIntoView({block:'nearest'})
           }
         }}/></label>
-      <div className="commands" id="commands" role="listbox" aria-label="Results">{list.map(({icon:Icon,...item},i)=><button type="button" role="option" aria-selected={index===i} tabIndex={-1} key={i} id={'option-'+i} className={index===i?'focused':''} onMouseMove={()=>setIndex(i)} onClick={item.run}>
+      <div className="commands" id="commands" role="listbox" aria-label="Results">{list.map(({icon:Icon,...item},i)=><button type="button" role="option" aria-selected={index===i} tabIndex={-1} key={idOf(item)} id={'option-'+i} className={index===i?'focused':''} onMouseMove={()=>setIndex(i)} onClick={item.run}>
         {item.worker?<WorkerMark id={item.worker} of="model" size={20}/>:Icon&&<Icon size={16}/>}<span title={item.name}>{item.name}</span>{item.note&&<small>{item.note}</small>}
         {item.key&&<Kbd command>{item.key}</Kbd>}</button>)}</div>
       {!list.length&&<Empty title="No matches" body="Try a worker name or job ID."/>}
@@ -388,6 +395,7 @@ export function Sheets({app,sheet}:{app:App;sheet:Sheet}){
     case 'alone':return <Alone app={app}/>
     case 'draft':return <Review app={app} draft={sheet.draft}/>
     case 'agent':return <AgentDetail app={app} id={sheet.id} report={sheet.report}/>
+    case 'talk':return <TalkSheet app={app} id={sheet.id}/>
     case 'node':return <NodeDetail key={sheet.id} app={app} id={sheet.id} report={sheet.report}/>
     case 'case':return <CaseDetail app={app} item={sheet.item} job={sheet.job}/>
     case 'challenge':return <ChallengeDetail app={app} challenge={sheet.challenge}/>
@@ -395,7 +403,7 @@ export function Sheets({app,sheet}:{app:App;sheet:Sheet}){
     case 'trace':return <Modal app={app} own title={runName(sheet.run)} wide><div className="body"><TraceView app={app} run={sheet.run} focus={sheet.call}/></div></Modal>
     case 'job':{
       const job=app.snapshot&&allWork(app.snapshot).find(j=>j.id===sheet.id)
-      return job?.away?<SessionSheet app={app} job={job} issue={job.away}/>:job?<JobSheet app={app} job={job} diff={!!sheet.diff} focus={sheet.call}/>:<Modal app={app} title="Missing job"><p className="body">This job is missing from the latest queue receipt.</p></Modal>
+      return job?.away?<SessionSheet app={app} job={job} issue={job.away}/>:job?<JobSheet key={job.id} app={app} job={job} diff={!!sheet.diff} focus={sheet.call}/>:<Modal app={app} title="Missing job"><p className="body">This job is missing from the latest queue receipt.</p></Modal>
     }
   }
 }

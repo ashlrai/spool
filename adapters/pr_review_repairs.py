@@ -6,7 +6,9 @@ is for pull requests that the owner's own factory made. It reads saved GitHub
 review threads, or reads them through `gh` with --fetch, together with the
 current head commit. It keeps unresolved, current threads written by owners,
 members or collaborators, and puts their file, line and text into one draft of
-at most 2,000 bytes for `spool queue revise`. Text is quoted as the reviewer's
+at most 2,000 bytes for `spool queue revise`. What they wrote about the whole
+change when they last asked for changes comes first. Before all of that it names
+the checks that failed on that commit, and nothing that they said. Text is quoted as the reviewer's
 wish. It cannot change the files, the check, the workers or the budget of the
 job. Comments are not replied to or resolved. Comments beyond the limit are
 listed by ID as left over, never cut in the middle without saying so. Outdated
@@ -16,6 +18,9 @@ apart and left out.
 By default it prints the draft and a sha256. Only --submit with that sha256
 hands it in, and it refuses when the head or the comments changed since.
 Nothing is posted to GitHub.
+
+`spool queue revise JOB --id ID --pull NUMBER` runs this with --fetch and hands
+the draft in by itself.
 """
 import argparse
 import hashlib
@@ -32,13 +37,24 @@ LIMIT = 2000
 # What GitHub calls those who work on the project.
 RIGHTS = {"OWNER", "MEMBER", "COLLABORATOR"}
 QUEUE_ID = re.compile(r"[a-z0-9_-]{1,94}")
+# How GitHub says that a check did not pass.
+FAILED = {"FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"}
+CHECKS = "These checks failed on the pull request of this change: "
 LEAD = ("Review comments on the pull request of this change, "
         "quoted as each reviewer wrote them:")
-QUERY = """query($owner: String!, $name: String!, $number: Int!) {
+QUERY = """query($owner: String!, $name: String!, $number: Int!, $threads: String, $checks: String) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       headRefOid
-      reviewThreads(first: 100) {
+      commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100, after: $checks) { pageInfo { hasNextPage endCursor } nodes {
+        ... on CheckRun { name conclusion }
+        ... on StatusContext { context state }
+      } } } } } }
+      latestOpinionatedReviews(first: 100) {
+        nodes { id databaseId state bodyText authorAssociation author { login } }
+      }
+      reviewThreads(first: 100, after: $threads) {
+        pageInfo { hasNextPage endCursor }
         nodes {
           id isResolved isOutdated path line originalLine startLine
           comments(first: 100) { nodes { id databaseId bodyText authorAssociation author { login } } }
@@ -47,6 +63,10 @@ QUERY = """query($owner: String!, $name: String!, $number: Int!) {
     }
   }
 }"""
+
+
+# GitHub gives a hundred of each at a time.
+PAGES = 20
 
 
 class Refused(Exception):
@@ -106,19 +126,20 @@ def comment_of(node):
             "text": clean(str(text or ""))}
 
 
-def thread_of(node):
+def thread_of(node, prefix):
     comments = node.get("comments") or {}
+    path = str(node.get("path") or "")
     nodes = comments.get("nodes") if isinstance(comments, dict) else comments
     line = node.get("line") or node.get("originalLine") or node.get("startLine")
     return {"id": str(node.get("id") or ""),
             "resolved": bool(node.get("isResolved", node.get("resolved"))),
             "outdated": bool(node.get("isOutdated", node.get("outdated"))),
-            "path": str(node.get("path") or ""),
+            "path": path[len(prefix):] if path.startswith(prefix) else "../" + path,
             "line": line if isinstance(line, int) else None,
             "comments": [comment_of(c) for c in nodes or [] if isinstance(c, dict)]}
 
 
-def pull_of(doc):
+def pull_of(doc, prefix):
     """The pull request that a saved file or a `gh` answer describes."""
     require(isinstance(doc, dict), "no_threads")
     data = doc.get("data")
@@ -133,7 +154,65 @@ def pull_of(doc):
     nodes = review.get("nodes") if isinstance(review, dict) else review
     nodes = pull.get("threads") if nodes is None else nodes
     require(isinstance(nodes, list), "no_threads")
-    return {"head": head, "threads": [thread_of(n) for n in nodes if isinstance(n, dict)]}
+    said = {"head": head, "failed": failed_of(pull, head),
+            "threads": [thread_of(n, prefix) for n in nodes if isinstance(n, dict)]}
+    reviews = reviews_of(pull)
+    # Without one the draft keeps the name that it had before Spool read them.
+    return {**said, "reviews": reviews} if reviews else said
+
+
+def reviews_of(pull):
+    """What was written about the whole change by those who still ask for changes."""
+    reviews = pull.get("latestOpinionatedReviews") or {}
+    nodes = reviews.get("nodes") if isinstance(reviews, dict) else reviews
+    asks = [comment_of(n) for n in nodes or []
+            if isinstance(n, dict) and n.get("state") == "CHANGES_REQUESTED"]
+    return [comment for comment in asks if comment["text"]]
+
+
+def failed_of(pull, head):
+    """The names of the checks that failed on the newest commit, each once."""
+    found = []
+    try:
+        for row in pull["commits"]["nodes"]:
+            if row["commit"]["oid"] == head:
+                for check in row["commit"]["statusCheckRollup"]["contexts"]["nodes"]:
+                    name = clean(str(check.get("name") or check.get("context") or ""))
+                    if name and (check.get("conclusion") or check.get("state")) in FAILED:
+                        found.append(name.replace("\n", " ")[:100])
+    except (AttributeError, KeyError, TypeError):
+        # A commit without checks has none of this, and saved threads need not have it.
+        pass
+    return list(dict.fromkeys(found))
+
+
+def lists_of(doc):
+    """The newest commit, and the lists of an answer that can go on in the next one."""
+    pull = ((doc.get("data") or {}).get("repository") or {}).get("pullRequest") or {}
+    commits = (pull.get("commits") or {}).get("nodes") or [{}]
+    checks = (commits[0].get("commit") or {}).get("statusCheckRollup") or {}
+    # A commit without checks has no list of them. `pull_of` says what else is missing.
+    lists = {"threads": pull.get("reviewThreads"), "checks": checks.get("contexts")}
+    return pull.get("headRefOid"), {name: found for name, found in lists.items() if found}
+
+
+def fetch(argv):
+    """What GitHub says about the pull request, with every page of its lists."""
+    whole = json.loads(call(argv))
+    head, lists = lists_of(whole)
+    for _ in range(PAGES):
+        pages = {name: found.get("pageInfo") or {} for name, found in lists.items()}
+        more = {name: page["endCursor"] for name, page in pages.items() if page.get("hasNextPage")}
+        if not more:
+            return whole
+        after = [arg for name, cursor in more.items() for arg in ("-f", f"{name}={cursor}")]
+        now, found = lists_of(json.loads(call([*argv, *after])))
+        require(now == head, "changed_meanwhile")
+        # A list that has ended comes from its start again, and nobody looks at it.
+        for name in more:
+            lists[name]["nodes"] += found[name]["nodes"]
+            lists[name]["pageInfo"] = found[name].get("pageInfo")
+    raise Refused("too_long")
 
 
 def read_threads(args):
@@ -147,21 +226,24 @@ def read_threads(args):
         else:
             # `gh` fills these with the repository of this folder, and only after -F.
             where = ["-F", "owner={owner}", "-F", "name={repo}"]
-        raw = call(["gh", "api", "graphql", "-f", f"query={QUERY}", *where,
-                    "-F", f"number={args.pr}"])
+        read = lambda: fetch(["gh", "api", "graphql", "-f", f"query={QUERY}", *where,
+                              "-F", f"number={args.pr}"])
     else:
-        try:
-            raw = (sys.stdin.buffer.read() if args.threads == "-"
-                   else Path(args.threads).read_bytes())
-        except OSError:
-            raise Refused("threads_missing")
+        read = lambda: json.loads(sys.stdin.buffer.read() if args.threads == "-"
+                                  else Path(args.threads).read_bytes())
     try:
-        return pull_of(json.loads(raw))
+        return pull_of(read(), args.prefix)
+    except OSError:
+        raise Refused("threads_missing")
     except ValueError:
         raise Refused("threads_not_json")
+    except (AttributeError, KeyError, TypeError):
+        raise Refused("no_threads")
 
 
 def writable_of(args):
+    if args.writable:
+        return set(args.writable)
     try:
         shown = json.loads(call([args.spool, "queue", "describe", args.job]))
     except ValueError:
@@ -172,17 +254,38 @@ def writable_of(args):
 
 
 def entry(thread, comment):
-    where = thread["path"]
-    if thread["line"] is not None:
+    where = thread["path"] if thread else "The whole change"
+    if thread and thread["line"] is not None:
         where += f":{thread['line']}"
     quoted = "\n".join(f"  > {line}" for line in comment["text"].splitlines() or [""])
     return f"- {where} @{comment['author']}:\n{quoted}"
 
 
-def draft_of(threads, writable):
+def draft_of(said, writable, limit):
     kept, left_over, resolved, outdated, outside, strangers = [], [], [], [], [], []
-    parts, size = [LEAD], len(LEAD.encode())
-    for thread in threads:
+    failed, first, pieces = said["failed"], [], []
+    if failed:
+        line = CHECKS + ", ".join(failed) + "."
+        fits = len(line.encode()) <= limit
+        first = [line if fits else f"{CHECKS}{len(failed)} of them."]
+    size = sum(len(part.encode()) + 1 for part in first) + len(LEAD.encode())
+
+    def take(comment, thread=None):
+        nonlocal size
+        piece = entry(thread, comment)
+        if size + len(piece.encode()) + 1 > limit:
+            left_over.append(comment["id"])
+        else:
+            pieces.append(piece)
+            size += len(piece.encode()) + 1
+            kept.append(comment["id"])
+
+    for review in said.get("reviews", []):
+        if review["association"] in RIGHTS:
+            take(review)
+        else:
+            strangers.append(review["id"])
+    for thread in said["threads"]:
         if thread["resolved"]:
             resolved.append(thread["id"])
         elif thread["outdated"]:
@@ -199,21 +302,16 @@ def draft_of(threads, writable):
                 elif not comment["text"]:
                     continue
                 else:
-                    piece = entry(thread, comment)
-                    if size + len(piece.encode()) + 1 > LIMIT:
-                        left_over.append(cid)
-                    else:
-                        parts.append(piece)
-                        size += len(piece.encode()) + 1
-                        kept.append(cid)
-    if left_over:
+                    take(comment, thread)
+    parts = first + ([LEAD, *pieces] if kept else [])
+    if parts and left_over:
         # It says so: nothing is cut in the middle.
         tail = f"Left over on the pull request: {', '.join(left_over)}"
-        if size + len(tail.encode()) + 1 <= LIMIT:
+        if size + len(tail.encode()) + 1 <= limit:
             parts.append(tail)
-    lists = dict(kept=kept, left_over=left_over, resolved=resolved,
+    lists = dict(failed=failed, kept=kept, left_over=left_over, resolved=resolved,
                  outdated=outdated, outside=outside, strangers=strangers)
-    return "\n".join(parts) if kept else "", lists
+    return "\n".join(parts), lists
 
 
 def run(args):
@@ -221,17 +319,17 @@ def run(args):
     require(args.id is None or QUEUE_ID.fullmatch(args.id), "id_check_help")
     said = read_threads(args)
     writable = writable_of(args)
-    draft, lists = draft_of(said["threads"], writable)
-    # This names what was seen: head, every comment and what may be written.
-    sha = hashlib.sha256(encode({"head": said["head"], "threads": said["threads"],
-                                 "writable": sorted(writable)})).hexdigest()
+    require(0 < args.limit <= LIMIT, "limit_check_help")
+    draft, lists = draft_of(said, writable, args.limit)
+    # This names what was seen: head, checks, every comment and what may be written.
+    sha = hashlib.sha256(encode({**said, "writable": sorted(writable)})).hexdigest()
     require(args.submit is None or args.submit == sha,
             "changed_since_the_draft_print_it_again")
     rev = args.id or f"rev-{sha[:16]}"
     result = dict(version=1, state="draft", job=args.job, id=rev,
                   head=said["head"], sha256=sha, draft=draft, **lists)
     if args.submit is not None:
-        require(lists["kept"], "nothing_to_send")
+        require(draft, "nothing_to_send")
         call([args.spool, "queue", "revise", args.job, "--id", rev],
              encode({"text": draft}))
         result["state"] = "submitted"
@@ -256,6 +354,12 @@ def parse(argv):
     parser.add_argument("--pr", type=int, help="the pull request --fetch reads")
     parser.add_argument("--repo", metavar="OWNER/NAME",
                         help="the project --fetch reads; without it, the repository of this folder")
+    parser.add_argument("--writable", metavar="PATH", action="append",
+                        help="a file the job may change; without one, the spool program is asked")
+    parser.add_argument("--prefix", default="", metavar="FOLDER/",
+                        help="where the files of the job are in the repository")
+    parser.add_argument("--limit", type=int, default=LIMIT, metavar="BYTES",
+                        help="how long the draft can be")
     parser.add_argument("--spool", default="spool", help="the spool program")
     parser.add_argument("--submit", metavar="SHA256",
                         help="the printed sha256; hands the draft in only if nothing changed")

@@ -15,7 +15,8 @@ use std::{
     io::{BufRead, BufReader, IsTerminal, Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    time::{SystemTime, UNIX_EPOCH},
+    sync::mpsc::channel,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 #[derive(Subcommand)]
@@ -122,8 +123,18 @@ const KNOWN: &[(&str, &str, Base)] = &[
     ("ZAI_CODING_PLAN_KEY", "api.z.ai", None),
 ];
 
+/// Python needs less than a second, and on a full computer a few.
+const STARTS_WITHIN: Duration = Duration::from_secs(30);
+
 /// Left in a cleaned .env file. Values already in the environment win over it.
 const CLEANED: &str = "kept-in-spool-vault";
+
+/// Whether a variable of the environment holds something. An empty value, and the
+/// words that a cleaned .env file has in place of a key, count as not set. Whoever
+/// wants to know whether a key is there has to ask this, or they would not agree.
+pub(crate) fn real(value: &std::ffi::OsStr) -> bool {
+    !value.is_empty() && value != CLEANED
+}
 
 /// The account, if any, and the variable a key is kept under.
 fn split(name: &str) -> Result<(Option<&str>, &str)> {
@@ -307,6 +318,11 @@ impl Vault {
     }
 
     fn put(&mut self, name: &str, value: &str, hosts: Vec<String>) -> Result<()> {
+        // Their files would be one and the same on most Macs.
+        let same = |n: &&String| **n != name && n.eq_ignore_ascii_case(name);
+        if let Some(other) = self.list.keys.keys().find(same) {
+            bail!("there is a key called {other} already, so nothing was kept");
+        }
         // Cut short after the value, the list must not send it to the old hosts.
         let old = self
             .list
@@ -493,15 +509,16 @@ impl Loan {
             .stderr(Stdio::null())
             .spawn()?;
         let mut input = child.stdin.take().context("missing proxy input")?;
-        writeln!(input, "{setup}")?;
+        // A program that ended already does not read this. Below it names no port.
+        let _ = writeln!(input, "{setup}");
         child.stdin = Some(input);
-        let mut port = String::new();
         let output = child.stdout.take().context("missing proxy output")?;
         self.proxy = Some(child);
-        BufReader::new(output).read_line(&mut port)?;
-        port.trim()
-            .parse()
-            .context("the vault's local proxy did not start")
+        // Which Python it was is all that a person needs to look further.
+        port(output, STARTS_WITHIN).with_context(|| {
+            let python = proxy.get_program().display();
+            format!("the vault's local proxy did not start with {python}")
+        })
     }
 
     /// Run the program to its end and leave with its exit code.
@@ -546,6 +563,17 @@ impl Loan {
         let signal = 1;
         std::process::exit(status.code().unwrap_or(128 + signal))
     }
+}
+
+/// The port that the proxy names first. A Python that hangs names none.
+fn port(output: impl Read + Send + 'static, limit: Duration) -> Result<u16> {
+    let (told, line) = channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let read = BufReader::new(output).read_line(&mut line);
+        let _ = told.send(read.map(|_| line));
+    });
+    Ok(line.recv_timeout(limit)??.trim().parse()?)
 }
 
 impl Drop for Loan {
@@ -711,24 +739,25 @@ pub(crate) fn hidden(what: &str) -> Result<String> {
     if std::io::stdin().is_terminal() {
         terminal::hide();
         eprint!("Paste the {what}, then press Return: ");
-        let read = std::io::stdin().read_line(&mut secret);
-        let more = terminal::more();
+        let read = terminal::line();
+        let more = terminal::more(matches!(read, Ok((_, true))));
         terminal::show();
         eprintln!();
-        read?;
+        let (line, _) = read?;
         ensure!(
             !more,
             "that was more than one line, so nothing was kept. Put it in a file and add < FILE to the command"
         );
+        secret = line;
     } else {
         std::io::stdin()
             .take(MOST + 1)
             .read_to_string(&mut secret)?;
-        ensure!(
-            secret.len() as u64 <= MOST,
-            "expected at most 16 KB on stdin"
-        );
     }
+    ensure!(
+        secret.len() as u64 <= MOST,
+        "expected at most 16 KB, so nothing was kept"
+    );
     // The desktop app sends a JSON string. A person pastes the key itself.
     Ok(serde_json::from_str(&secret).unwrap_or_else(|_| secret.trim().to_owned()))
 }
@@ -786,15 +815,19 @@ fn set(options: &Set) -> Result<Value> {
 
 /// A value from one line of a .env file, without quotes or a trailing comment.
 fn dotenv(line: &str) -> Option<(&str, &str)> {
-    let line = line.trim();
+    // Some editors begin a file with this mark.
+    let line = line.trim_start_matches('\u{feff}').trim();
     if line.starts_with('#') {
         return None;
     }
-    let line = line.strip_prefix("export ").unwrap_or(line);
-    let (name, value) = line.split_once('=')?;
-    let quoted = ['"', '\'']
-        .iter()
-        .find_map(|q| Some(value.trim().strip_prefix(*q)?.split_once(*q)?.0));
+    let export = line.strip_prefix("export ");
+    let (name, value) = export.unwrap_or(line).split_once('=')?;
+    // Node's dotenv takes a backtick as a quote. A shell runs what is in there, and a file
+    // with `export` may be for one.
+    let quotes = if export.is_some() { "\"'" } else { "\"'`" };
+    let quoted = quotes
+        .chars()
+        .find_map(|q| Some(value.trim().strip_prefix(q)?.split_once(q)?.0));
     // A tab before a comment ends the value as a space does.
     let value = quoted.unwrap_or_else(|| {
         let value = value.trim();
@@ -805,6 +838,19 @@ fn dotenv(line: &str) -> Option<(&str, &str)> {
         parts.next().unwrap_or_default().trim()
     });
     Some((name.trim(), value))
+}
+
+/// Whether the value stands somewhere else, as with `${KEY}`, `$KEY` or `op://vault/key`. A
+/// password can have a `$` as well, and in single quotes it never means more than itself.
+fn refers(line: &str, value: &str) -> bool {
+    let plain = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let rest = line.split_once('=').map_or("", |(_, rest)| rest.trim());
+    let name = value.strip_prefix('$');
+    value.contains("://")
+        || !rest.starts_with('\'')
+            && (value.contains("${")
+                || value.contains("$(")
+                || name.is_some_and(|name| name.chars().all(plain)))
 }
 
 /// Put the new text in place in one step, so that a write cut short loses
@@ -822,17 +868,41 @@ fn import(file: &Path, clean: bool) -> Result<Value> {
         || fs::read_to_string(file).with_context(|| format!("cannot read {}", file.display()));
     let contents = text()?;
     let (mut different, mut unknown, mut found) = (Vec::new(), Vec::new(), Vec::new());
-    for (name, value) in contents.lines().filter_map(dotenv) {
-        if value.is_empty() || value == CLEANED {
+    for line in contents.lines() {
+        let Some((name, value)) = dotenv(line) else {
+            continue;
+        };
+        if value.is_empty() || value == CLEANED || refers(line, value) {
             continue;
         }
-        let reference = value.contains('$') || value.contains("://");
-        match KNOWN.iter().find(|k| k.0 == name) {
-            // No known key has these. They are in a reference such as ${KEY} or
-            // op://vault/key, and in the first line of a longer value.
-            Some(_) if value.contains(['$', ':', '"', '\'']) => {}
-            Some((_, host, _)) if usable(value, false).is_ok() => found.push((name, value, *host)),
-            None if secretive(name) && !reference && !unknown.contains(&name) => unknown.push(name),
+        if value.contains([';', ' ', '\t', '`']) {
+            // A shell ends a value at these or runs it, and dotenv does not. So only a person
+            // can say what the key is. An earlier line with this name does not count anyway.
+            found.retain(|&(other, _, _): &(&str, _, _)| other != name);
+            // To a shell, another key can follow on the same line.
+            let words = value.split([';', ' ', '\t']);
+            let more = words.filter_map(|word| Some(word.split_once('=')?.0));
+            for name in std::iter::once(name).chain(more) {
+                if secretive(name) && !unknown.contains(&name) {
+                    unknown.push(name);
+                }
+            }
+            continue;
+        }
+        let known = KNOWN.iter().find(|k| k.0 == name);
+        // No known key has these. They are in the first line of a longer value.
+        let odd = value.contains(['$', ':', '"', '\'']);
+        match known {
+            Some((_, host, _)) if !odd && usable(value, false).is_ok() => {
+                found.push((name, value, *host));
+            }
+            // What stays in the file is listed.
+            _ if (known.is_some() && odd || known.is_none() && secretive(name))
+                && !unknown.contains(&name) =>
+            {
+                found.retain(|&(other, _, _)| other != name);
+                unknown.push(name);
+            }
             _ => {}
         }
     }
@@ -885,17 +955,11 @@ fn import(file: &Path, clean: bool) -> Result<Value> {
 /// Whether a variable is named like a credential.
 pub(crate) fn secretive(name: &str) -> bool {
     let name = name.to_ascii_uppercase();
-    [
-        "TOKEN",
-        "KEY",
-        "SECRET",
-        "PASSWORD",
-        "PASSWD",
-        "CREDENTIALS",
-        "PAT",
-    ]
-    .iter()
-    .any(|end| name == *end || name.strip_suffix(end).is_some_and(|n| n.ends_with('_')))
+    // Other words end like these by chance, as MONKEY does. PGPASSWORD does not.
+    ["PASSWORD", "PASSWD"].iter().any(|end| name.ends_with(end))
+        || ["TOKEN", "KEY", "SECRET", "CREDENTIALS", "PAT"]
+            .iter()
+            .any(|end| name == *end || name.strip_suffix(end).is_some_and(|n| n.ends_with('_')))
 }
 
 fn send(name: &str, to: &str) -> Result<Value> {
@@ -964,6 +1028,19 @@ pub fn run(action: Action, pool: &Path) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_proxy_that_names_no_port_is_not_waited_for_without_end() {
+        let soon = Duration::from_millis(50);
+        let (output, proxy) = std::io::pipe().unwrap();
+        assert!(port(output, soon).is_err());
+        drop(proxy);
+        let (output, mut proxy) = std::io::pipe().unwrap();
+        proxy.write_all(b"8124\n").unwrap();
+        assert_eq!(port(output, STARTS_WITHIN).unwrap(), 8124);
+        let (output, _) = std::io::pipe().unwrap();
+        assert!(port(output, STARTS_WITHIN).is_err());
+    }
 
     #[test]
     fn a_key_goes_only_to_a_plain_host() {
@@ -1047,6 +1124,14 @@ mod tests {
         assert_eq!(dotenv(" B='q#1' "), Some(("B", "q#1")));
         assert_eq!(dotenv("C=abc#1 # note"), Some(("C", "abc#1")));
         assert_eq!(dotenv("# D"), None);
+        // A backtick is a quote to Node's dotenv. After `export` it can also run a command.
+        assert_eq!(dotenv("E=`x 'y'` # note"), Some(("E", "x 'y'")));
+        assert_eq!(dotenv("export F=`x`"), Some(("F", "`x`")));
+        assert_eq!(dotenv("G=`x"), Some(("G", "`x")));
+        // A mark at the start of the file is no part of the first name.
+        assert_eq!(dotenv("\u{feff}export H=x"), Some(("H", "x")));
+        assert_eq!(dotenv("\u{feff}# I=x"), None);
         assert!(secretive("DATABASE_PASSWORD") && secretive("X_PAT") && !secretive("MONKEY"));
+        assert!(secretive("PGPASSWORD") && !secretive("SSH_ASKPASS"));
     }
 }

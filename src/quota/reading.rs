@@ -50,6 +50,8 @@ pub(super) struct GrantRollover {
 const APART: u64 = 30;
 /// Ends that are this close are the same. Some tools say only how long it is until then.
 pub(crate) const CLOSE: u64 = 300;
+/// What is this much later than now, in seconds, was written with a wrong clock.
+const LATE: u64 = 120;
 
 /// A reading that says more is left than there can be, or that the limit ends at another
 /// time. One can be wrong. If the next one says the same, the limit has started over
@@ -166,6 +168,34 @@ impl Usage {
         .map(drop)
     }
 
+    /// The plan does not have this limit. A later reading of it counts as the first one.
+    pub(crate) fn apply_absent(&mut self, pool: &Pool, id: &str, observed_at: u64, at: u64) {
+        let observation = Observation {
+            observed_at,
+            // Its period is over, so nothing holds a later reading to this one.
+            reset_at: observed_at,
+            revision: self.revision(id).map_or(1, |last| last.saturating_add(1)),
+            remaining_bps: None,
+            full_since_reset: false,
+            last_charge_at: None,
+            local_units: None,
+            doubt: None,
+            absent: true,
+        };
+        self.0.insert(
+            id.to_owned(),
+            Counter {
+                window: pool.windows[id],
+                last_at: at,
+                used: 0,
+                events: VecDeque::new(),
+                observation: Some(observation),
+                grant: None,
+                credit: None,
+            },
+        );
+    }
+
     /// One reading cannot refund usage in a period, but two that agree can, for a plan.
     /// Then this returns when the period was to end. A different grant can start a
     /// distinct period early only with an exact zero in the same scoped reading.
@@ -239,10 +269,22 @@ impl Usage {
             last_charge_at: None,
             local_units: None,
             doubt: None,
+            absent: false,
         };
         let mut early = None;
         if let Some(counter) = prior {
-            let old = counter.observation.context("missing observation")?;
+            let mut old = counter.observation.context("missing observation")?;
+            if counter.last_at > at {
+                // A call can have started while this one waited for the lock.
+                ensure!(
+                    counter.last_at > at + LATE,
+                    "clock moved backwards for window {id}"
+                );
+                // The clock was ahead then, so this reading is newer than all of it.
+                old.observed_at = old.observed_at.min(observed_at);
+                old.last_charge_at = old.last_charge_at.map(|t| t.min(observed_at));
+                old.doubt = None;
+            }
             observation.revision = old
                 .revision
                 .checked_add(1)
@@ -309,7 +351,10 @@ impl Usage {
                 };
                 let first = old.doubt.filter(|first| first.same(&new)).unwrap_or(new);
                 let doubt = (plan && (moved || more)).then_some(Doubt { used, ..first });
-                if doubt.is_some_and(|first| observed_at >= first.at + APART) {
+                if moved && at >= old.reset_at {
+                    // The period before ended while this was on its way, so it is
+                    // about the next one, and nothing before it counts any more.
+                } else if doubt.is_some_and(|first| observed_at >= first.at + APART) {
                     early = Some(old.reset_at);
                 } else {
                     if moved {

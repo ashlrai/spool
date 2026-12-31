@@ -253,6 +253,30 @@ impl Sample {
 struct Machine {
     scan_failed: bool,
     trend: Vec<Sample>,
+    /// It has a file of its own, see `days`. An older Spool refuses what it does not know in
+    /// this one, and with it all that shows a computer.
+    #[serde(default, skip_serializing)]
+    today: Option<Today>,
+}
+
+/// Where the days of the computers stand that `file` has the samples of.
+fn days(file: &Path) -> PathBuf {
+    file.with_extension("days.json")
+}
+
+/// The samples of a whole day are too many to keep, so this adds them up.
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Today {
+    /// Since 1970, on the clock on the wall.
+    day: u64,
+    idle_seconds: u64,
+    /// How long somebody looked. For the rest of the day nobody can tell.
+    seconds: u64,
+}
+impl Today {
+    /// The day on which summer time ends has 25 hours.
+    const LONGEST: u64 = 25 * 3600;
 }
 impl Machine {
     fn current(&self, at: u64) -> Option<&Sample> {
@@ -297,6 +321,7 @@ impl Machine {
             if seconds == 0 {
                 self.trend.pop();
             }
+            self.count(&sample, seconds);
         } else {
             for server in &mut sample.model_servers {
                 server.idle_since = None;
@@ -330,22 +355,42 @@ impl Machine {
         });
         idle.collect()
     }
-    /// How much of today this computer was idle while it could have taken work.
-    /// Without a sample from today that is unknown, not zero.
+    /// The time since the sample before was as this one is.
+    fn count(&mut self, sample: &Sample, seconds: u64) {
+        let wall = crate::leftover::wall(sample.observed_at);
+        let (day, since_midnight) = (wall / 86_400, wall % 86_400);
+        let before = self.today.filter(|today| today.day == day);
+        let mut today = before.unwrap_or(Today {
+            day,
+            ..Today::default()
+        });
+        // A clock that was set back must not make the day longer than one can be.
+        let left = Today::LONGEST.saturating_sub(today.seconds);
+        let seconds = seconds.min(since_midnight).min(left);
+        today.seconds += seconds;
+        if sample.idle() {
+            today.idle_seconds += seconds;
+        }
+        self.today = Some(today);
+    }
+
+    /// How much of today this computer was idle while it could have taken work, as far as
+    /// Spool saw it. Without a time from today that is unknown, not zero.
     fn idle_today(&self, at: u64) -> Value {
         let day = crate::leftover::wall(at) / 86_400;
-        let today: Vec<_> = self
-            .trend
-            .iter()
-            .filter(|sample| crate::leftover::wall(sample.observed_at) / 86_400 == day)
-            .collect();
-        if today.is_empty() {
+        let today = self.today.filter(|t| t.day == day && t.seconds > 0);
+        let Some(Today {
+            idle_seconds,
+            seconds,
+            ..
+        }) = today
+        else {
             return json!({"says": "unknown"});
-        }
-        let idle = today.iter().filter(|sample| sample.idle()).count();
-        let share = (idle as u64) * 10_000 / today.len() as u64;
-        json!({"share_bps": share, "idle": idle, "samples": today.len(),
-            "says": format!("{}% of today", share / 100)})
+        };
+        let share = idle_seconds * 10_000 / seconds;
+        let seen = crate::report::countdown(seconds);
+        json!({"share_bps": share, "idle_seconds": idle_seconds, "seconds": seconds,
+            "says": format!("{}% of the {seen} that Spool saw today", share / 100)})
     }
 
     /// How fast the disk fills and when it would be full, from the oldest to
@@ -537,10 +582,20 @@ impl History {
         let label = "invalid machine history";
         let parse = "invalid machine history: unreadable or duplicate entries";
         let mut data: Self = load_cache(file, 4 * 1024 * 1024, label, parse)?;
+        // Nothing but a number on a page depends on it.
+        let days: Map<Today> = load_cache(&days(file), 1 << 16, label, parse).unwrap_or_default();
+        for (host, today) in days {
+            if let Some(machine) = data.machines.get_mut(&host) {
+                machine.today = Some(today);
+            }
+        }
         ensure!(
             data.machines.len() <= 65
                 && data.machines.values().all(|m| {
                     m.trend.len() <= HISTORY
+                        && m.today.is_none_or(|t| {
+                            t.idle_seconds <= t.seconds && t.seconds <= Today::LONGEST
+                        })
                         && m.trend.iter().all(Sample::valid)
                         && m.trend
                             .windows(2)
@@ -690,6 +745,13 @@ fn keep(file: &Path, readings: Readings) -> (History, Option<String>) {
         // A computer that stays away changes nothing after its first failure.
         if serde_json::to_vec(&h).ok() != before {
             save(file, &h)?;
+            let machines = h.machines.iter();
+            let seen: Map<Today> = machines
+                .filter_map(|(host, machine)| Some((host.clone(), machine.today?)))
+                .collect();
+            let file = days(file);
+            owned(&file, false, "invalid machine history")?;
+            save(&file, &seen)?;
         }
         if let Some(routing) = Routing::file_for(file) {
             let _ = Routing::save(&routing, &h, at);

@@ -82,6 +82,32 @@ struct Task<'a> {
 }
 
 impl Task<'_> {
+    /// Whether it got further than the manifest, which names it a moment before its plan is
+    /// saved. Until then nobody is asked, and its folder holds nothing but the lock. When
+    /// the folder is gone, only the ledger and the last report can tell.
+    fn began(&self, ledger: &Ledger, report: &Value) -> Result<bool> {
+        let mut told = report["jobs"].as_array().into_iter().flatten();
+        let worked = |v: &Value| v["status"] != "blocked" || v["units"] != 0;
+        let dir = run_dir(self.engine.state, &self.run)?;
+        if ledger.pending.contains_key(&self.run) || told.any(|v| v["run"] == self.run && worked(v))
+        {
+            return Ok(true);
+        }
+        if !dir.try_exists()? {
+            return Ok(false);
+        }
+        for item in fs::read_dir(dir)? {
+            let item = item?;
+            let name = item.file_name();
+            // Or half of its first save.
+            let half = name.as_encoded_bytes().starts_with(b".tmp") && item.path().is_file();
+            if name != "lock" && !half {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn receipt(&self, manifest: &Manifest) -> Result<(Record, Value)> {
         let dir = run_dir(self.engine.state, &self.run)?;
         let record: Record = read(&dir.join("record.json")).with_context(|| {
@@ -433,8 +459,14 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     let mut resuming = BTreeSet::new();
     let mut paused = BTreeSet::new();
     let initial = Ledger::load(state)?;
+    let report = read(&dir.join("report.json")).unwrap_or_default();
     for (i, t) in tasks.iter().enumerate() {
-        if manifest.started.contains_key(&t.run) {
+        let began = if options.resume {
+            t.began(&initial, &report)?
+        } else {
+            run_dir(state, &t.run)?.try_exists()? || initial.pending.contains_key(&t.run)
+        };
+        if began && manifest.started.contains_key(&t.run) {
             let (record, receipt) = t.receipt(&manifest)?;
             if matches!(receipt["status"].as_str(), Some("running" | "paused"))
                 || receipt["status"] == "held" && record.worker_recovered(&initial)
@@ -444,10 +476,11 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             results.push(receipt);
         } else {
             ensure!(
-                !run_dir(state, &t.run)?.try_exists()? && !initial.pending.contains_key(&t.run),
+                !began,
                 "run id {} already exists, inspect it or use another --id",
                 t.run
             );
+            manifest.started.remove(&t.run);
             remaining.insert(i);
             results.push(
                 json!({"run":t.run,"units":0,"status":"blocked","action":batch.jobs[i].action}),

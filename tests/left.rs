@@ -4,7 +4,7 @@
 use serde_json::{Value, json};
 use std::{
     env, fs,
-    os::unix::fs::PermissionsExt,
+    os::unix::{fs::PermissionsExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread,
@@ -30,6 +30,9 @@ if "--probe" in sys.argv:
     print(json.dumps(dict(version=1, state="available", evidence="worker_ready")))
     sys.exit(0)
 json.load(sys.stdin)
+if sys.argv[2] == "here":
+    print(json.dumps(dict(brief="read")))
+    sys.exit(0)
 if os.environ.get("LC_SPOOL_TRACE") == "1":
     step = dict(n=1, kind="waiting", at=0)
     if ends:
@@ -54,6 +57,10 @@ struct Place(tempfile::TempDir);
 
 impl Place {
     fn new(ends: bool) -> Self {
+        Self::with(ends, |_, _| ())
+    }
+
+    fn with(ends: bool, edit: impl FnOnce(&mut Value, &mut Value)) -> Self {
         let place = Self(tempfile::tempdir().unwrap());
         for name in ["bin", "pool"] {
             fs::create_dir(place.path(name)).unwrap();
@@ -62,15 +69,17 @@ impl Place {
         let worker = format!("#!{}\n{}", real_python().display(), WORKER);
         place.write("worker.py", worker);
         fs::set_permissions(place.path("worker.py"), fs::Permissions::from_mode(0o700)).unwrap();
-        let command = json!([
-            "python3",
-            "-I",
-            "-S",
-            place.path("worker.py"),
-            place.path(""),
-            if ends { "ends" } else { "stays" }
-        ]);
-        let pool = json!({
+        let command = |mode: &str| {
+            json!([
+                "python3",
+                "-I",
+                "-S",
+                place.path("worker.py"),
+                place.path(""),
+                mode
+            ])
+        };
+        let mut pool = json!({
             "version": 1,
             "default": "there",
             "groups": {"cpu": {"billing": "local", "slots": 1, "limit": 10}},
@@ -80,13 +89,11 @@ impl Place {
                 "units": 1,
                 "context_bytes": 8192,
                 "probe": true,
-                "command": command
+                "command": command(if ends { "ends" } else { "stays" })
             }},
             "actions": {"there": {"writer": "there"}}
         });
-        place.write("pool/pool.json", pool.to_string());
-        place.write("pool/code", "broken\n");
-        let mission = json!({
+        let mut mission = json!({
             "version": 1,
             "family": "repair",
             "goal": "fix",
@@ -98,6 +105,9 @@ impl Place {
             "timeout_ms": 20000,
             "allow_resources": ["there"]
         });
+        edit(&mut pool, &mut mission);
+        place.write("pool/pool.json", pool.to_string());
+        place.write("pool/code", "broken\n");
         place.write("pool/m.json", mission.to_string());
         place.json(&["queue", "add", "m.json", "--id", "job"]);
         place
@@ -149,9 +159,21 @@ impl Place {
             .unwrap()
     }
 
+    /// Whether the shift has written down the first word of its worker.
+    fn heard(&self) -> bool {
+        let steps = fs::read_dir(self.path("pool/.spool/runs/q-job/steps"));
+        let mut steps = steps.into_iter().flatten().flatten();
+        steps.any(|file| {
+            fs::read_to_string(file.path())
+                .is_ok_and(|text| text.contains("\"waiting\"") && text.ends_with('\n'))
+        })
+    }
+
+    /// Also until the shift has heard of it, because most tests kill it right after this, and
+    /// what the worker said decides what the next one does.
     fn wait_started(&self) {
         let start = Instant::now();
-        while !self.path("started").exists() {
+        while !self.path("started").exists() || !self.heard() {
             assert!(
                 start.elapsed() < Duration::from_secs(15),
                 "the call did not start"
@@ -197,9 +219,24 @@ fn now() -> u64 {
         .as_secs()
 }
 
+/// The number of the group, and when it began.
+fn group(note: &Path) -> (i32, String) {
+    let note = fs::read_to_string(note).unwrap();
+    let (id, began) = note.split_once(' ').unwrap();
+    (id.parse().unwrap(), began.into())
+}
+
 fn group_alive(note: &Path) -> bool {
-    let id: i32 = fs::read_to_string(note).unwrap().trim().parse().unwrap();
-    unsafe { libc::killpg(id, 0) == 0 }
+    unsafe { libc::killpg(group(note).0, 0) == 0 }
+}
+
+/// Nothing of a group is left. That takes a moment after its end.
+fn until_gone(note: &Path) {
+    let start = Instant::now();
+    while group_alive(note) {
+        assert!(start.elapsed() < Duration::from_secs(15), "it stayed alive");
+        thread::sleep(Duration::from_millis(20));
+    }
 }
 
 fn kill_shift(shift: &mut Child) {
@@ -234,15 +271,7 @@ fn a_call_over_ssh_whose_shift_is_gone_frees_its_place_after_a_minute() {
         thread::sleep(Duration::from_millis(20));
     }
     assert!(place.left() <= 60, "{}", place.left());
-    // Termination and the process-group disappearance are asynchronous.
-    let link = place.link();
-    while group_alive(&link) {
-        assert!(
-            start.elapsed() < Duration::from_secs(10),
-            "the leftover process group stayed alive"
-        );
-        thread::sleep(Duration::from_millis(20));
-    }
+    until_gone(&place.link());
     assert_eq!(place.status()["pending"], true);
     kill_shift(&mut next);
 
@@ -250,10 +279,14 @@ fn a_call_over_ssh_whose_shift_is_gone_frees_its_place_after_a_minute() {
     place.ends(now() + 1);
     let mut last = place.work();
     let start = Instant::now();
-    while place.status()["pending"] == true {
+    // If that second is over as soon as this shift begins, the job goes on at once and
+    // takes the place again.
+    let taken = |job: Value| job["pending"] == true && job["units"] == 1;
+    while taken(place.status()) {
         assert!(
             start.elapsed() < Duration::from_secs(15),
-            "the place stayed taken"
+            "the place stayed taken: {}",
+            place.status()
         );
         thread::sleep(Duration::from_millis(50));
     }
@@ -275,4 +308,95 @@ fn a_worker_that_did_not_say_ends_keeps_its_until() {
     assert_eq!(place.until(), before);
     assert!(place.left() > 90, "{}", place.left());
     kill_shift(&mut next);
+}
+
+/// Two agents read first, one here and one on another computer. The one here answers.
+#[test]
+fn a_call_with_one_worker_here_and_one_elsewhere_frees_its_place_too() {
+    let place = Place::with(true, |pool, mission| {
+        let mut here = pool["resources"]["there"].clone();
+        here.as_object_mut().unwrap().remove("host");
+        here["group"] = json!("near");
+        *here["command"].as_array_mut().unwrap().last_mut().unwrap() = json!("here");
+        pool["resources"]["here"] = here;
+        pool["groups"]["near"] = pool["groups"]["cpu"].clone();
+        pool["actions"]["there"]["readers"] = json!(["here", "there"]);
+        mission["budget"] = json!(4);
+        mission["allow_resources"] = json!(["here", "there"]);
+    });
+    let mut shift = place.work();
+    place.wait_started();
+    let link = place.link();
+    let here = fs::read_dir(link.parent().unwrap()).unwrap();
+    let mut here = here.map(|entry| entry.unwrap().path());
+    let here = here
+        .find(|path| path.extension().is_some_and(|ext| ext == "group"))
+        .expect("an agent here");
+    until_gone(&here);
+    kill_shift(&mut shift);
+    assert!(place.left() > 70 && group_alive(&link));
+
+    let mut next = place.work();
+    let start = Instant::now();
+    while place.left() > 60 {
+        assert!(
+            start.elapsed() < Duration::from_secs(15),
+            "until stayed {}",
+            place.left()
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    until_gone(&link);
+    kill_shift(&mut next);
+}
+
+/// An older Spool wrote no note, and a full disk takes none. Then nobody can end the
+/// connection, and as long as it is open the worker behind it goes on.
+#[test]
+fn a_connection_that_nobody_noted_keeps_its_place() {
+    let place = Place::new(true);
+    let mut shift = place.work();
+    place.wait_started();
+    let before = place.until();
+    kill_shift(&mut shift);
+    let link = place.link();
+    let (id, _) = group(&link);
+    fs::remove_file(link).unwrap();
+
+    let look = ["queue", "work", "--allow", "ssh", "--live"];
+    place.json(&[&look[..], &["--for-seconds", "1"]].concat());
+    assert_eq!(place.status()["pending"], true);
+    assert_eq!(place.until(), before);
+    assert_eq!(unsafe { libc::killpg(id, libc::SIGKILL) }, 0);
+}
+
+/// The numbers of programs begin again when a computer starts, so the one that Spool noted
+/// for a connection can be that of any other program by then.
+#[test]
+fn a_program_that_got_the_number_of_an_old_connection_goes_on() {
+    let place = Place::new(true);
+    let mut shift = place.work();
+    place.wait_started();
+    kill_shift(&mut shift);
+    let link = place.link();
+    let (id, began) = group(&link);
+    assert_eq!(unsafe { libc::killpg(id, libc::SIGKILL) }, 0);
+    let mut other = Command::new("sleep");
+    let mut other = other.arg("60").process_group(0).spawn().unwrap();
+    fs::write(&link, format!("{} {began}", other.id())).unwrap();
+
+    let mut next = place.work();
+    let start = Instant::now();
+    while place.left() > 60 {
+        assert!(
+            start.elapsed() < Duration::from_secs(15),
+            "{}",
+            place.left()
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    kill_shift(&mut next);
+    assert!(other.try_wait().unwrap().is_none(), "Spool ended it");
+    other.kill().unwrap();
+    other.wait().unwrap();
 }

@@ -12,7 +12,8 @@ Spool itself, your pool and your project stay on the first computer.
 ## Add them
 
 Use names from `~/.ssh/config`. Each must connect without a question, and its
-host key must be known: try `ssh spool-mini true`. This example has a model on
+host key must be known: try `ssh spool-mini true`. What a shell there prints at
+login does no harm if it ends with a new line. This example has a model on
 this computer, one in Ollama on a second and one in another server on a third:
 
 ```sh
@@ -44,6 +45,17 @@ may still be at work. Check again until the status is `current`. After `changed`
 you built between two releases is `unmanaged` for the next one. Delete it there, and check
 again.
 
+Nothing is written while a path there is `unsafe`. **Why** says in one word what is wrong,
+and **Help** which command to run there:
+
+| Why | What it means |
+| --- | --- |
+| `others_can_write` | Other accounts may write to the home folder, `~/spool-home` or a file of Spool in it. Many Linux systems make folders like that |
+| `not_yours` | It belongs to another account |
+| `link` | The home folder or `~/spool-home` is a link or behind one. The account there needs the real path as its home folder |
+| `no_access` | This account may not read or write there |
+| `other` | Anything else, such as a folder where a file should be |
+
 ## Keep them up to date
 
 They follow by themselves. Once this computer has the
@@ -57,7 +69,7 @@ spool upkeep status
 ```
 
 This has a line for each computer, and so does the page **Updates**. Only a release does
-this, not a build of your own. In the app it takes a factory that you trust, with all-in
+this, also one that Homebrew brought, and not a build of your own. In the app it takes a factory that you trust, with all-in
 access.
 
 - A file that you changed stays, and no computer gets a worker that had none.
@@ -166,14 +178,103 @@ spool queue work --all-in --live
 ```
 
 - What was done stays done, and a job that waited is next.
+- A shift that already waits there begins with it at once.
 - A call that was under way keeps its place until its time is over. Then its job is asked
   for again.
-- A [plan](advance.md) goes on only with the same `pool.json`, and with its files in the
-  same place.
+- A [plan](advance.md) and what a [check of yours](discovery.md) found go on only with the
+  same `pool.json`. A plan also needs its files in the same place.
+- A job whose check needs a file or a program that is only on the laptop waits for the laptop.
+  `spool queue status ID` on the other computer says what is missing there.
 - What the laptop did after the file was written is not in it.
 
-Start only one of the two, or both do the same jobs. While they share the work,
-`spool lease status` says who may write. A blip does not move that lease.
+Back at the laptop, do the same the other way round: end the shift on the other computer, write
+a checkpoint there, and restore it on the laptop. Of each job it takes what changed on the
+other side, and what came to the laptop meanwhile stays. If both did the same job, the one that
+passed stays, and `changed_on_both` names it. The steps of a plan stay together, so all of them
+come from the side that the plan is taken from. Every call counts, wherever it was made, also
+in the [limits](usage.md#limits-of-your-own) of an account. If you pause the queue on one of
+them, or turn an agent off, that travels too, and so does the end of it. You can go on like
+this, back and forth, and also bring a standby up to date again while the laptop still works.
+
+Start only one of the two, or both do the same jobs.
+
+### Let that happen by itself
+
+Two computers can also take turns. Which one works is kept in a lease, in one of two places. Both
+need the same `pool.json`, each with its own sign-ins.
+
+**On the second computer.** For a laptop and a Mac or Linux computer that is always on, and that
+the laptop [reaches over SSH](#add-them) without a question. Install [Spool](releases.md) there
+too. Then on the laptop, with your name for that computer:
+
+```sh
+spool cloud standby ssh:spool-studio
+```
+
+It says what to type on the other one, such as `spool cloud standby --for NAME`. There is no
+account and no token, and nothing listens on a port. Wherever the laptop is to work, it has to
+reach that computer, over a VPN for example. The service starts with the system, so the
+key for SSH has to work there without your terminal. `spool service status` on the laptop says so
+if it does not.
+
+**In the cloud.** The lease is a small [program](cloud.md#always-on-runtime) that you run in your
+own Cloudflare account. The two computers do not have to reach each other. Put its token into
+`SPOOL_LEASE_TOKEN` for one command on the laptop:
+
+```sh
+spool cloud standby https://spool-cloud-lease.YOU.workers.dev
+```
+
+It says what to type on the other computer.
+
+Then keep the queue going on both:
+
+```sh
+spool service start queue work --all-in --live
+```
+
+- The laptop works as long as it is there. Close it, and 25 seconds later the other computer
+  takes over its queue and goes on. What the laptop had under way is asked for again a minute
+  after that.
+- Open it again, and after half a minute the other computer finishes what it began and gives the
+  queue back. Until then the laptop starts no job.
+- `spool service status` and the app say who works now, and why this computer waits.
+- End the work on the laptop with `spool service stop`, and the other computer leaves it alone too.
+  If that one works at the moment, it finishes what it began. Whichever you end, the lease still
+  gets what was done last.
+- A computer that cannot reach the lease starts nothing new after 20 seconds, because the other
+  one may work by then. That holds from the day on which both were there once.
+- One computer is the laptop and one is the standby. A third one that joins, or a new Mac with a
+  copy of your home folder, hears that its place is taken, and does nothing until the one that has
+  it is quiet for 25 seconds. Then it takes over what that one did. A copy of a second computer
+  that keeps the lease does nothing until the laptop speaks to it. If it takes that one's place,
+  end the work on the old one first.
+- Jobs, results and the code they work on go to the lease, in parts as they change, and a hash
+  that tells your computers apart. Keys and sign-ins do not. Whoever has the token, or can sign in
+  there over SSH, can read them.
+- This is about commands that `spool service` keeps going. A shift that you start by hand asks
+  nobody.
+
+`spool cloud standby --off` on both computers ends it. While the standby has the queue it changes
+nothing and says so, because the laptop does not have the results yet.
+
+#### If the second computer is off
+
+With the lease there, a laptop cannot tell whether that computer is off or only out of reach and
+at work. So it starts nothing new, and `spool service status` says so. If you know that it is off,
+let the laptop go on alone:
+
+```sh
+spool cloud standby --off
+```
+
+Once is enough. While `spool service` runs on the laptop, the other computer hears of it within
+seconds once it is back, before it takes over. So start that one only while the laptop is awake, or
+both do the same jobs.
+
+If the laptop is awake and only the way between the two is broken, both can do the same job: one
+that the laptop had under way or began in its last 20 seconds. When they meet again the one that
+passed stays, and every call counts.
 
 ## When a connection breaks
 

@@ -78,9 +78,17 @@
       if ($LASTEXITCODE) { throw "This system cannot run the download. $build" }
 
       New-Item -ItemType Directory -Force $to | Out-Null
-      # A program that runs cannot be replaced, but it can be moved aside.
-      if (Test-Path "$to\spool.exe") { Move-Item -Force "$to\spool.exe" "$to\spool.old.exe" }
-      Move-Item "$room\$name" "$to\spool.exe"
+      # A program that runs cannot be replaced, but it can be moved aside. One that was
+      # moved before and still runs keeps its name.
+      Remove-Item "$to\spool.old*.exe" -ErrorAction SilentlyContinue
+      $old = "$to\spool.old.exe"
+      if (Test-Path $old) { $old = "$to\spool.old-$([Guid]::NewGuid()).exe" }
+      $before = Test-Path "$to\spool.exe"
+      if ($before) { Move-Item "$to\spool.exe" $old }
+      try { Move-Item "$room\$name" "$to\spool.exe" } catch {
+        if ($before) { Move-Item -Force $old "$to\spool.exe" }
+        throw
+      }
       Write-Output "It is here: $to\spool.exe"
     }
 

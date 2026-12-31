@@ -48,6 +48,8 @@ class SourceTests(unittest.TestCase):
                 names.add((base / name).resolve().relative_to(root).as_posix())
         self.assertIn("adapters/worker.py", names)
         self.assertEqual([name for name in sorted(names) if not Builder.allowed(name)], [])
+        # What only the tests of a file embed is not needed for a build.
+        self.assertEqual([name for name in sorted(names) if Builder.TESTS.fullmatch(name)], [])
 
     def test_every_script_the_release_runs_on_the_archive_is_in_it(self):
         root = Path(__file__).resolve().parents[1]
@@ -87,6 +89,28 @@ class SourceTests(unittest.TestCase):
         with patch.object(release, "git_bytes", return_value=records.replace(b"icon.ico", b"ignored.ico")):
             with self.assertRaisesRegex(release.ReleaseError, "Missing tracked build inputs"):
                 release.source_files(SHA)
+
+    def test_the_archive_leaves_out_tests_and_tells_a_release_when_it_is_full(self):
+        def records(files):
+            return b"".join(f"100644 blob {SHA} {size}\t{path}\0".encode() for path, size in files.items())
+        files = {path: len(body) for path, body in self.files.items()}
+        tests = {"adapters/test_worker.py": 9, "src/spec/tests.rs": 9, "desktop/src-tauri/src/bridge/tests.rs": 9}
+        with patch.object(release, "git_bytes", side_effect=[records(files | tests), StopIteration]) as git:
+            with self.assertRaises(StopIteration):
+                release.source_files(SHA)
+            self.assertEqual(git.call_args.args, ("archive", "--format=tar", SHA, "--", *sorted(files)))
+        # Every version that people have reads this much and no more.
+        full = Builder.SENT - sum(files.values())
+        parts = {f"src/part{n}.rs": full // 5 for n in range(5)}
+        for extra, fits in ((0, True), (5, False)):
+            sizes = files | parts | {"src/part0.rs": full // 5 + extra}
+            with patch.object(release, "git_bytes", side_effect=[records(sizes), StopIteration]):
+                with self.assertRaises(StopIteration if fits else release.ReleaseError):
+                    release.source_files(SHA)
+        # This one can read more, so that a later release can send more.
+        more = self.files | {f"src/part{n}.rs": bytes(Builder.SENT // 4) for n in range(5)}
+        self.source.write_bytes(Builder.pack(more, TAG, SHA))
+        self.assertEqual(Builder.unpack(self.source, TAG, SHA), more)
 
     def test_deterministic_archive_and_canonical_manifest(self):
         blob = Builder.pack(self.files, TAG, SHA)
@@ -572,6 +596,33 @@ class SourceTests(unittest.TestCase):
             return opening(file, *args, **kwargs)
 
         with patch.object(source.sys, "platform", "darwin"), patch.object(Path, "open", full_disk), \
+                self.assertRaisesRegex(Stop, "source_build_failed"):
+            Builder.build(self.root, self.source, {"sha": SHA, "tag": TAG}, self.output)
+        self.assertFalse(self.output.exists())
+
+    @unittest.skipIf(sys.version_info < (3, 11), "development builds require Python 3.11")
+    def test_an_unreadable_checked_package_is_reported_as_a_failed_build(self):
+        self.source.write_bytes(Builder.pack(self.files, TAG, SHA))
+        package = b"fixture-local-zip"
+        digest = hashlib.sha256(package).hexdigest()
+
+        def simulate(root, env, argv, reason, timeout):
+            if "tests/desktop_bundle.py" in argv:
+                folder = Path(argv[-1])
+                folder.mkdir()
+                (folder / "Spool.app.zip").write_bytes(package)
+                (folder / "SHA256SUMS").write_text(f"{digest}  Spool.app.zip\n", newline="\n")
+
+        opening = Path.open
+
+        def unreadable(file, *args, **kwargs):
+            if file.name == "Spool.app.zip" and "rb" in args:
+                raise OSError(5, "Input/output error")
+            return opening(file, *args, **kwargs)
+
+        with patch.object(source.sys, "platform", "darwin"), patch.object(Builder, "preflight"), \
+                patch.object(Builder, "run", side_effect=simulate), \
+                patch.object(Path, "open", unreadable), \
                 self.assertRaisesRegex(Stop, "source_build_failed"):
             Builder.build(self.root, self.source, {"sha": SHA, "tag": TAG}, self.output)
         self.assertFalse(self.output.exists())

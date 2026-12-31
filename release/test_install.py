@@ -459,6 +459,8 @@ class UpdateTests(unittest.TestCase):
         target = self.app().destination
         with self.assertRaisesRegex(updater.Stop, "missing_executable_identity"):
             self.app().run("adopt", None)
+        with self.assertRaises(TypeError):
+            self.app().run("adopt", None, running=str(running), checksum=b"0" * 64)
         with self.assertRaisesRegex(updater.Stop, "identity_mismatch"):
             self.app().run("adopt", None, running=str(running), checksum="0" * 64)
         self.assertFalse(self.calls)
@@ -1406,33 +1408,65 @@ class UpdateTests(unittest.TestCase):
         with patch.object(updater, "execute", return_value=(0,b"gh version 2.87.0")):
             with self.assertRaisesRegex(updater.Stop, "gh_upgrade_required"):
                 self.app().run("stage", None)
-        with patch.object(updater, "execute", side_effect=[(0,b"gh version 2.90.1"),updater.Stop("attestation_failed")]):
-            with self.assertRaisesRegex(updater.Stop, "attestation_failed"):
-                self.app().run("stage", None)
-        self.assertIsNone(self.app().run("status", None)["staged"])
+        # Only gh itself can say whether it refused the file or could not look, and it ends with 1 for both.
+        for roots, reason in (((0,b'{"mediaType":"a root"}\n'), "attestation_failed"),
+                              ((1,b"Failed to verify the TUF repository: no such host"), "proof_unreachable")):
+            with patch.object(updater, "execute", side_effect=[
+                    (0,b"gh version 2.90.1"), updater.Stop("attestation_failed"), roots]):
+                with self.assertRaisesRegex(updater.Stop, reason):
+                    self.app().run("stage", None)
+            self.assertIsNone(self.app().run("status", None)["staged"])
 
-    def test_a_trickling_download_stops_at_its_deadline(self):
+    def test_a_program_that_hangs_can_have_a_reason_of_its_own_and_what_it_complains_about_is_read(self):
+        slow, wrong = ([sys.executable, "-I", "-S", "-c", code] for code in (
+            "import time; time.sleep(60)", "import sys; print('said', file=sys.stderr); sys.exit(1)"))
+        with self.assertRaisesRegex(updater.Stop, "^nobody_answered$"):
+            self.run_command(slow, "failed", timeout=0.2, late="nobody_answered")
+        with self.assertRaisesRegex(updater.Stop, "^failed$"):
+            self.run_command(slow, "failed", timeout=0.2)
+        with self.assertRaisesRegex(updater.Stop, "^failed$"):
+            self.run_command(wrong, "failed", late="nobody_answered")
+        self.assertEqual(self.run_command(wrong, "failed", codes=(0, 1)), (1, b""))
+        code, said = self.run_command(wrong, "failed", codes=(0, 1), stderr=subprocess.STDOUT)
+        self.assertEqual((code, said.strip()), (1, b"said"))
+
+    def test_a_download_ends_when_it_stands_still_and_not_when_it_is_slow(self):
         clock = 0
 
-        class Trickle(io.RawIOBase):
+        class Line(io.RawIOBase):
+            left = 17 * updater.MIB  # The Mac app.
+
             def readable(self):
                 return True
 
             def readinto(self, buffer):
                 nonlocal clock
-                clock += 19  # Just under the socket timeout.
-                buffer[:1] = b"x"
-                return 1
+                clock += 9  # Well under the socket timeout.
+                size = min(len(buffer), self.left, self.each)
+                buffer[:size] = b"x" * size
+                self.left -= size
+                return size
 
         class Reply(io.BufferedReader):
             status = 200
 
+        def load(each):
+            nonlocal clock
+            clock = 0
+            line = Line()
+            line.each = each
+            opener.return_value.open.return_value = Reply(line)
+            with tempfile.TemporaryFile() as file:
+                return self.download("https://github.com/example", 17 * updater.MIB, file)
+
         with patch.object(updater, "build_opener") as opener, \
              patch.object(updater.time, "monotonic", side_effect=lambda: clock):
-            opener.return_value.open.return_value = Reply(Trickle())
-            with self.assertRaisesRegex(updater.Stop, "download_limit"):
-                self.download("https://github.com/example", updater.MIB)
-        self.assertLess(clock, 120)
+            with self.assertRaisesRegex(updater.Stop, "network_error"):
+                load(1)
+            self.assertLess(clock, 120)
+            # 128 KiB in 9 seconds, which is far below what the app once needed.
+            self.assertEqual(load(updater.MIB), 17 * updater.MIB)
+            self.assertGreater(clock, 1200)
 
     def test_a_dropped_download_connection_is_a_network_error(self):
         class Dropped:
@@ -1457,6 +1491,22 @@ class UpdateTests(unittest.TestCase):
             opener.return_value.open.return_value = Dropped()
             with self.assertRaisesRegex(updater.Stop, "network_error"):
                 self.download("https://github.com/example", updater.MIB)
+
+    def test_a_file_that_cannot_be_written_is_no_network_error(self):
+        class Reply(io.BytesIO):
+            status = 200
+
+        class Full(io.BytesIO):
+            def write(self, data):
+                raise OSError(self.number, "no")
+
+        for number, reason in ((errno.ENOSPC, "disk_full"), (errno.EDQUOT, "disk_full"), (errno.EFBIG, "disk_full"),
+                               (errno.ECONNRESET, "network_error")):
+            Full.number = number
+            with patch.object(updater, "build_opener") as opener:
+                opener.return_value.open.return_value = Reply(b"a part")
+                with self.assertRaisesRegex(updater.Stop, reason):
+                    self.download("https://github.com/example", updater.MIB, Full())
 
     def test_a_cut_off_api_answer_is_a_network_error(self):
         class Socket:

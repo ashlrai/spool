@@ -1,3 +1,14 @@
+/// Whoever reads the messages may leave, as `2>&1 | head -1` does. The one of the standard
+/// library then panics, which ends the thread that still runs checks or agents while others
+/// wait for it. Tests keep that one, because it keeps their messages apart.
+#[cfg(not(test))]
+macro_rules! eprintln {
+    ($($said:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($said)*);
+    }};
+}
+
 mod access;
 mod accounts;
 mod activity;
@@ -28,6 +39,7 @@ mod hands;
 mod health;
 mod help;
 mod holdings;
+mod hosted;
 mod inbox;
 mod init;
 mod integrations;
@@ -309,9 +321,12 @@ enum Command {
         /// Go back after that, such as 18:00 or 6h.
         #[arg(long, requires = "uses", value_name = "TIME")]
         until: Option<String>,
-        /// Connect one more agent. Repeat for more.
-        #[arg(long, value_delimiter = ',', value_parser = agents::names(), conflicts_with_all = ["off", "on", "uses"])]
+        /// Connect one more agent, or a session in the cloud of its maker. Repeat for more agents.
+        #[arg(long, value_delimiter = ',', value_parser = agents::names_there(), conflicts_with_all = ["off", "on", "uses"])]
         connect: Vec<String>,
+        /// Take a session in the cloud out of the pool again.
+        #[arg(long, value_name = "WORKER", conflicts_with_all = ["off", "on", "uses", "connect", "trust", "trust_policy"])]
+        disconnect: Option<String>,
         /// Git repository it works in, in a copy of it.
         #[arg(long, requires = "connect", value_name = "PATH")]
         project: Option<PathBuf>,
@@ -319,11 +334,13 @@ enum Command {
         #[arg(long, requires = "connect")]
         may_cost_money: bool,
         /// Read what is left of its plan, and give it work only then. Repeat for more.
-        #[arg(long, requires = "connect", value_delimiter = ',', value_parser = ["muse"])]
+        #[arg(long, requires = "connect", value_delimiter = ',', value_parser = ["muse", "codex", "claude-cli", "claude-web", "fable", "grok", "grok-cli", "agy"])]
         track: Vec<String>,
         /// Pin a model for --connect claude-console.
         #[arg(long, requires = "connect", conflicts_with_all = ["project", "track", "may_cost_money"])]
         anthropic_model: Option<String>,
+        #[command(flatten)]
+        cloud: hosted::Settings,
     },
     /// See which workers can take work now, and why others cannot.
     Doctor {
@@ -448,7 +465,7 @@ enum Command {
     /// Runs checks for the Spool on another computer, which starts it over SSH.
     #[command(hide = true)]
     Away,
-    /// Count verified outcomes from the queue ledger. Does not charge.
+    /// Count the pull requests whose checks passed and that stayed. Does not charge.
     #[command(hide = true)]
     Outcome,
     /// Read the log of one run, or see where recent time was spent.
@@ -525,8 +542,14 @@ fn app(cli: Cli) -> Result<Value> {
             return checks::run(options, &cli.pool, person);
         }
         Command::Hands(ref options) if options.computer_only()? => return options.run_computer(),
+        Command::Hands(options) if options.anywhere() => {
+            return hands::run(options, &cli.pool, std::path::Path::new(""));
+        }
         Command::Away => return checks::serve(),
-        Command::Outcome => return outcome::run(),
+        Command::Lease(options) if options.serves().is_some() => {
+            return lease::over_ssh::serve(options.serves().unwrap_or_default());
+        }
+        Command::Outcome => return outcome::run(&cli.pool),
         Command::Vault { action } => return vault::run(action, &cli.pool),
         Command::Account { action } => return accounts::run(action),
         Command::As(options) => return accounts::act(options),
@@ -638,9 +661,10 @@ fn app(cli: Cli) -> Result<Value> {
     }
     let path = cli.pool.canonicalize().with_context(|| {
         let name = cli.pool.display();
+        let make = help::command().unwrap_or("spool init FOLDER".into());
         format!(
-            "cannot open {name}. Make a factory with `spool init FOLDER`, or name yours with \
-             --pool. `spool factories` lists the ones you have"
+            "cannot open {name}. Make a factory with `{make}`, or name yours with --pool. \
+             `spool factories` lists the ones you have"
         )
     })?;
     ensure!(path.is_file(), "expected a pool file");
@@ -781,7 +805,7 @@ fn app(cli: Cli) -> Result<Value> {
             live::watch(state, &path, options.minutes);
         }
         let mut report = activity::run(state, &options)?;
-        report["hands_stopped"] = json!(hands::stopped(&home()?)?);
+        report["hands_stopped"] = json!(hands::stopped(&hands::shared()?)?);
         return Ok(report);
     }
     if let Command::Words { action } = cmd {
@@ -859,7 +883,7 @@ fn app(cli: Cli) -> Result<Value> {
         Command::Providers(options) => return providers::run(&pool, state, options),
         Command::Models => return models::run(&pool, state),
         Command::Offers(options) => return offers::run(&pool, state, options),
-        Command::Cloud(options) => return cloud::run(&pool, options),
+        Command::Cloud(options) => return cloud::run(&pool, state, options),
         Command::Lease(options) => return lease::run(state, options),
         Command::Credit(options) => return credit::run(options, &pool, state),
         Command::Status(options) => return overview::run(&pool, state, options),
@@ -934,10 +958,12 @@ fn app(cli: Cli) -> Result<Value> {
             uses,
             until,
             connect,
+            disconnect,
             project,
             may_cost_money,
             track,
             anthropic_model,
+            cloud,
         } => {
             if trust.is_some() || trust_policy {
                 let file = spec::find(&path)?;
@@ -952,6 +978,14 @@ fn app(cli: Cli) -> Result<Value> {
                 let safe = policy.try_exists()? && read::<bool>(&policy)?;
                 return Ok(json!({"version":1,"auto_trust_safe_updates":safe}));
             }
+            if let Some(id) = disconnect {
+                return hosted::remove(&path, state, &id);
+            }
+            if cloud.mean(&connect) {
+                let local = project.is_some() || may_cost_money || !track.is_empty();
+                let local = local || anthropic_model.is_some();
+                return hosted::add(&path, state, &connect, &cloud, local);
+            }
             if let Some(model) = anthropic_model {
                 ensure!(
                     connect == [init::CONSOLE],
@@ -964,9 +998,15 @@ fn app(cli: Cli) -> Result<Value> {
                 "--connect claude-console needs --anthropic-model MODEL"
             );
             if let Some(project) = project {
-                return agents::add(&path, &connect, &project, &track, may_cost_money);
+                return agents::add(&path, state, &connect, &project, &track, may_cost_money);
             }
-            ensure!(connect.is_empty(), "--connect needs --project REPOSITORY");
+            if !connect.is_empty() {
+                ensure!(
+                    agents::described(&connect).is_empty(),
+                    "--connect needs --project REPOSITORY"
+                );
+                return init::join(&path, &connect, &track);
+            }
             let chose = !uses.is_empty();
             if !off.is_empty() || !on.is_empty() || chose {
                 let until = until.map(|time| share::end(&time, now())).transpose()?;
@@ -975,7 +1015,14 @@ fn app(cli: Cli) -> Result<Value> {
                         .resources
                         .get(id)
                         .with_context(|| format!("unknown worker {id}"))?;
-                    ensure!(!r.disabled, "{id} is disabled in the pool file");
+                    if r.disabled {
+                        let how =
+                            init::later(&pool, id).map(|run| format!(". `{run}` connects it"));
+                        anyhow::bail!(
+                            "{id} is disabled in the pool file{}",
+                            how.unwrap_or_default()
+                        );
+                    }
                     ensure!(
                         !(off.contains(id) && on.contains(id)),
                         "cannot switch {id} both off and on"
@@ -1017,7 +1064,8 @@ fn app(cli: Cli) -> Result<Value> {
             }
             let workers:Map<_>=pool.resources.iter().map(|(id,r)| (id.clone(),
                 json!({"group":r.group,"units":r.units,"context_bytes":r.context_bytes,"host":r.host,
-                    "windows":r.windows,"disabled":r.disabled,"probe":r.probe,"capabilities":r.capabilities}))).collect();
+                    "windows":r.windows,"disabled":r.disabled,"probe":r.probe,"capabilities":r.capabilities,
+                    "cloud":hosted::is(r)}))).collect();
             return Ok(
                 json!({"version":1,"pool_sha256":hash(&pool)?,"groups":pool.groups,"windows":pool.windows,
                 "resources":workers,"actions":pool.actions,"default":pool.default,"may_use":l.for_all(at),"accounts":uses,"ledger":l}),
@@ -1237,6 +1285,7 @@ fn serve() -> std::process::ExitCode {
                 | Command::Run { .. }
                 | Command::Resume { .. }
                 | Command::Batch(_)
+                | Command::Contribute(_)
                 | Command::Experiment { .. }
                 | Command::Cycle { .. }
                 | Command::Queue {
@@ -1265,8 +1314,9 @@ fn serve() -> std::process::ExitCode {
     );
     // A paused improvement pass finished on purpose. It is not a failed job.
     let improve = matches!(cli.command, Some(Command::Improve { .. }));
-    // What an agent reads there has many lines, also when something went wrong.
-    let hands = matches!(cli.command, Some(Command::Hands(_)));
+    // What an agent reads there has many lines, also when something went wrong. Whoever asks
+    // for JSON gets that.
+    let hands = matches!(cli.command, Some(Command::Hands(_))) && !cli.json;
     let person = std::io::IsTerminal::is_terminal(&std::io::stdout()) && !cli.json;
     let text: Option<fn(&Value) -> String> = match &mut cli.command {
         // These two can be asked for in a pipe too.

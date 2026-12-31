@@ -2,7 +2,7 @@
 //! `restart.json` says where that was. The page takes it away once it stands
 //! there again. While the file is there, the engine does not take the new
 //! version for one that works.
-use super::Bridge;
+use super::{Bridge, inbox::Goes};
 use crate::{engine::read_limited, session::keep};
 use anyhow::{Result, ensure};
 use serde_json::Value;
@@ -34,8 +34,11 @@ impl Bridge {
             &self.maintenance,
             &self.compute,
         ];
+        let answers = self.answers.lock().unwrap();
+        let mut answers = answers.values();
         ensure!(
-            turns.iter().all(|turn| turn.try_lock().is_ok()),
+            turns.iter().all(|turn| turn.try_lock().is_ok())
+                && answers.all(|goes| matches!(goes, Goes::Failed(_))),
             "Spool restarts once it has done what it is doing"
         );
         keep(&self.data, NOTE, stands)?;
@@ -87,6 +90,13 @@ mod tests {
         let _shift = app.worker.lock();
         restart()?;
         assert!(app.leaving.load(Ordering::Relaxed));
+        // It holds what somebody has written and not sent.
+        #[cfg(unix)]
+        assert_eq!(
+            std::os::unix::fs::PermissionsExt::mode(&fs::metadata(app.note())?.permissions())
+                & 0o777,
+            0o600
+        );
 
         let next = bridge(root.path());
         assert_eq!(next.stood().unwrap()["page"]["kept"], page["kept"]);
@@ -106,9 +116,9 @@ mod tests {
         let root = tempfile::tempdir()?;
         let app = bridge(root.path());
         let calls = root.path().join("calls");
-        // As the engine does it: a look that failed ends with 1, and says why.
+        // As the engine does it: a look that failed ends with 2, and says why.
         let script = format!(
-            "#!/bin/sh\necho \"$SPOOL_FROM_APP $*\" >> '{}'\ncase \"$*\" in\n*'self update'*) echo '{{\"status\":\"error\"}}'; exit 1;;\n\
+            "#!/bin/sh\necho \"$SPOOL_FROM_APP $*\" >> '{}'\ncase \"$*\" in\n*'self update'*) echo '{{\"status\":\"error\",\"reason\":\"Another update is at work\"}}'; exit 2;;\n\
              *) echo '{{\"spool\":{{\"on\":false}}}}';;\nesac\n",
             calls.display()
         );
@@ -116,7 +126,9 @@ mod tests {
         fs::set_permissions(&app.engine.0, fs::Permissions::from_mode(0o700))?;
         let off = ask(&app, "", json!({"op":"updateItself","on":false}))?;
         assert_eq!(off, json!({"on":false}));
-        ask(&app, "", json!({"op":"updateItself"}))?;
+        let why = "Another update is at work.";
+        let now = ask(&app, "", json!({"op":"updateItself"}))?;
+        assert_eq!(now["answer"], why);
 
         let pool = root.path().join("pool.json");
         fs::write(&pool, "{}")?;
@@ -124,7 +136,7 @@ mod tests {
         ws.access.trusted = true;
         app.select(ws.clone())?;
         let checked = ask(&app, &ws.token, json!({"op":"upkeep","refresh":true}))?;
-        assert_eq!(checked["spool"]["on"], false);
+        assert_eq!(checked["spool"], json!({"on":false,"answer":why}));
         let pool = format!("1 --pool {}", ws.file.display());
         let expected = format!(
             "1 upkeep self off\n1 upkeep status\n1 upkeep self update\n1 upkeep status\n{pool} upkeep self update --unasked\n{pool} upkeep check\n{pool} upkeep status"

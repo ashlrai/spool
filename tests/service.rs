@@ -12,7 +12,7 @@ use std::{
     process::{Command, Output, Stdio},
     sync::mpsc,
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 /// Reads an entry as the real one does, and starts what it says with hardly
@@ -84,6 +84,13 @@ def keep(name, argv, again):
             signal.pause()
         time.sleep(0.5)
 
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
 def unload(name, how=signal.SIGTERM):
     here = jobs / name
     if not here.exists():
@@ -98,6 +105,11 @@ def unload(name, how=signal.SIGTERM):
             os.kill(child, how)
         except ProcessLookupError:
             pass
+        # A process that is killed still ends the write it is in. So nothing
+        # may change its files before it is gone.
+        for pid in (keeper, child):
+            while alive(pid):
+                time.sleep(0.01)
 
 if args[0] == "keep":
     keep(args[1], *json.loads(args[2]))
@@ -375,7 +387,10 @@ impl Place {
         for kept in book["commands"].as_object_mut().unwrap().values_mut() {
             kept["next_at"] = json!(1);
         }
-        fs::write(self.at(".spool/service.json"), book.to_string()).unwrap();
+        // The supervisor reads it at any moment, and half of it says nothing.
+        let (new, file) = (self.at(".spool/new.json"), self.at(".spool/service.json"));
+        fs::write(&new, book.to_string()).unwrap();
+        fs::rename(new, file).unwrap();
     }
     fn record(&self) -> Value {
         serde_json::from_slice(&fs::read(self.at(".spool/service.json")).unwrap()).unwrap()
@@ -383,9 +398,15 @@ impl Place {
 
     /// Another program at the same path, as an update leaves it.
     fn update(&self) {
+        self.update_from(SystemTime::now());
+    }
+    fn update_from(&self, date: SystemTime) {
         let new = self.tools().join("newer");
         fs::write(self.tools().join("kept"), "").unwrap();
         executable(&new, NEWER);
+        let file = File::options().write(true).open(&new).unwrap();
+        file.set_modified(date).unwrap();
+        drop(file);
         fs::rename(new, self.program()).unwrap();
     }
     /// How the newer program was called: process, umask, folder, `PATH` and
@@ -402,6 +423,29 @@ impl Place {
     /// A job that is at work until `hold` is removed.
     fn hold(&self) {
         fs::write(self.at("hold"), "").unwrap();
+        self.json(&["queue", "add", "m.json", "--id", "job"]);
+    }
+    /// A job whose first answer does not pass the check. Each answer waits until the test
+    /// wants it.
+    fn job_in_two_calls(&self) {
+        executable(
+            &self.0.path().join("agents/helper"),
+            &HELPER
+                .replace(
+                    "json.load(sys.stdin)",
+                    "json.load(sys.stdin)\nturn = len(list(root.glob('call-*'))) + 1",
+                )
+                .replace(r#"(root / "started")"#, r#"(root / f"call-{turn}")"#)
+                .replace(
+                    r#"(root / "hold").exists()"#,
+                    r#"not (root / f"go-{turn}").exists()"#,
+                )
+                .replace(r#""fixed\n""#, r#""fixed\n" if turn > 1 else "worse\n""#),
+        );
+        let mission = fs::read(self.at("m.json")).unwrap();
+        let mut mission: Value = serde_json::from_slice(&mission).unwrap();
+        mission["attempts"] = json!(2);
+        fs::write(self.at("m.json"), mission.to_string()).unwrap();
         self.json(&["queue", "add", "m.json", "--id", "job"]);
     }
     fn job(&self) -> String {
@@ -535,20 +579,22 @@ fn a_crash_ends_nothing_for_good() {
     assert_eq!(seconds, 14400, "a round takes four hours if nobody says");
 
     // The one that supervises. What it left behind finishes its job alone, and
-    // the next one waits for that.
-    let old = place.supervisor();
+    // the next one takes the queue.
+    let (old, shift) = (place.supervisor(), place.pid("queue"));
     assert!(kill(old, libc::SIGKILL));
-    let row = place.until_status("queue", "waiting");
-    assert!(says(&row, "error", "busy"));
-    assert_eq!(pause(&row), 60, "another one at work is no failure");
-    assert_ne!(place.supervisor(), old);
-    fs::remove_file(place.at("hold")).unwrap();
-    place.until("end of the shift", || {
-        place.json(&["status", "--jobs"])["queue"]["consumer_active"] == false
+    place.until("the next shift", || {
+        let row = &place.status()["commands"]["queue"];
+        if row["status"] == "waiting" {
+            // It came before the old one had let go. That is no failure.
+            assert!(says(row, "error", "busy"));
+            place.hurry();
+        }
+        place.pid("queue") != shift && row["status"] == "running"
     });
-    assert_eq!(place.job(), "verified");
-    place.hurry();
-    place.until_status("queue", "running");
+    assert_ne!(place.supervisor(), old);
+    assert_eq!(place.job(), "running", "its worker goes on");
+    fs::remove_file(place.at("hold")).unwrap();
+    place.until("end of the job", || place.job() == "verified");
 
     // The one that is kept. What it printed last is not why it ended.
     place.start("remote serve --port 0");
@@ -663,20 +709,22 @@ fn stop_lets_the_work_finish_and_answers_at_once() {
     assert_eq!(answer["finishing"], json!(["queue"]));
     assert_eq!(place.status()["commands"]["queue"]["status"], "stopping");
     place.until("word of it where everyone looks", || {
-        place.json(&["status", "--jobs"])["queue"]["stopping"] == true
+        let queue = place.json(&["status", "--jobs"])["queue"].take();
+        // It lets go of the queue at once. Then its jobs are those that a shift finishes.
+        queue["stopping"] == true || queue["finishing"] == 1
     });
     assert_eq!(place.entries().len(), 1, "the phone is still served");
 
-    // Somebody changes their mind. The old one has to finish first.
-    let again = place.start("queue work --live");
-    assert_eq!(
-        (&again["status"], &again["starts"]),
-        (&json!("waiting"), &json!(0))
-    );
-    assert_eq!(place.events("started").len(), 2);
+    // Somebody changes their mind. The new one begins while the old one finishes its job.
+    let old = place.pid("queue");
+    place.start("queue work --live");
+    place.until("a new one beside it", || {
+        place.pid("queue") != old && place.status()["commands"]["queue"]["status"] == "running"
+    });
+    assert_eq!(place.job(), "running");
+    assert!(kill(old, 0));
     fs::remove_file(place.at("hold")).unwrap();
-    place.until_status("queue", "running");
-    assert_eq!(place.job(), "verified");
+    place.until("end of the job", || place.job() == "verified");
 
     // Somebody else is so quick that the supervisor cannot have seen the stop.
     let old = place.pid("queue");
@@ -736,6 +784,164 @@ fn whoever_stops_the_queue_means_it() {
     place.until_status("queue", "running");
     place.json(&["queue", "stop"]);
     place.until("end of all", || place.entries().is_empty());
+    place.end();
+}
+
+#[test]
+fn what_was_stopped_is_not_started_again_by_anything_else() {
+    let place = Place::new();
+    place.start("queue work --live");
+    // It just fell, and its supervisor waits before the next try.
+    assert!(kill(place.pid("queue"), libc::SIGKILL));
+    place.until_status("queue", "failed");
+    place.json(&["service", "stop", "queue"]);
+    let started = || place.json(&["queue", "again"])["started"].take();
+    assert_eq!(started(), json!([]));
+    place.until("end of the queue", || place.kept().is_empty());
+
+    // It still finishes its job, and falls then.
+    place.hold();
+    place.start("queue work --live");
+    place.until("worker", || place.at("started").exists());
+    place.json(&["service", "stop"]);
+    assert!(kill(place.pid("queue"), libc::SIGKILL));
+    place.until("end of the shift", || {
+        place.json(&["status", "--jobs"])["queue"]["consumer_active"] == false
+    });
+    assert_eq!(started(), json!([]));
+    fs::remove_file(place.at("hold")).unwrap();
+    place.end();
+}
+
+#[test]
+fn a_command_that_waits_for_its_next_try_is_off_once_the_queue_is_stopped() {
+    let place = Place::new();
+    place.start("remote serve --port 0");
+    let out = place.run(&["service", "start", "improve", "run", "missing.json"]);
+    assert_eq!(out.status.code(), Some(1));
+    let waits = place.until_status("improve", "failed");
+    assert!(
+        says(&place.status(), "summary", "starts again in"),
+        "{waits}"
+    );
+    // Its supervisor looks at it again only when the next try is due.
+    let supervisor = place.supervisor();
+    assert!(kill(supervisor, libc::SIGSTOP));
+    let _wake = Wake(supervisor);
+    place.json(&["queue", "stop"]);
+    let now = place.status();
+    assert_eq!(now["commands"]["improve"]["status"], "stopping", "{now}");
+    assert!(says(&now, "summary", "improve  stays off"), "{now}");
+    assert_eq!(now["commands"]["remote"]["status"], "running");
+    assert!(kill(supervisor, libc::SIGCONT));
+    place.end();
+}
+
+#[test]
+fn a_schedule_is_kept_going_beside_the_shift() {
+    let place = Place::new();
+    let mission = place.at("m.json");
+    let sum =
+        "import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())";
+    let out = Command::new("python3")
+        .args(["-c", sum])
+        .arg(mission)
+        .output();
+    let sha = String::from_utf8(out.unwrap().stdout).unwrap();
+    let nights = json!({"version":1,"schedules":[{
+        "name":"tidy","enabled":true,"mission":"m.json","mission_sha256":sha.trim(),
+        "schedule":{"kind":"hourly","minute":0},"daily_limit":24,"precheck":["true"]}]});
+    fs::write(place.at("nights.json"), nights.to_string()).unwrap();
+
+    // It is no shift, so nobody may take it for one.
+    place.start("queue schedule nights.json");
+    assert_eq!(place.kept(), ["schedule"]);
+    assert!(place.kept_queue().is_null());
+    // Nor does the shift take its place.
+    place.start("queue work --live");
+    assert_eq!(place.kept(), ["queue", "schedule"]);
+    assert_eq!(place.kept_queue(), json!({"error":null}));
+    place.until("the mission done by the shift", || {
+        let all = place.json(&["queue", "status", "--all"]);
+        let done = |job: &Value| {
+            job["id"].as_str().unwrap().starts_with("recurring-") && job["status"] == "verified"
+        };
+        all["jobs"].as_array().unwrap().iter().any(done)
+    });
+    place.json(&["queue", "stop"]);
+    place.until("end of both", || place.entries().is_empty());
+    place.end();
+}
+
+#[test]
+fn a_round_ends_after_the_call_that_runs_and_the_next_one_goes_on_with_the_job() {
+    let place = Place::new();
+    place.job_in_two_calls();
+    place.start("queue work --live --for-seconds 5");
+    let starts = || {
+        let row = &place.status()["commands"]["queue"];
+        row["starts"].as_u64().unwrap()
+    };
+    place.until("the first call", || place.at("call-1").exists());
+    let first = starts();
+    // By now the time of that round is over.
+    thread::sleep(Duration::from_secs(6));
+    fs::write(place.at("go-1"), "").unwrap();
+    place.until("the second call", || place.at("call-2").exists());
+    assert!(
+        starts() > first,
+        "all other places waited for the whole job"
+    );
+    let row = &place.status()["commands"]["queue"];
+    assert!(row["failed_at"].is_null(), "{row}");
+    fs::write(place.at("go-2"), "").unwrap();
+    place.until("the job", || place.job() == "verified");
+    assert!(!place.at("call-3").exists(), "it began anew");
+    place.end();
+}
+
+#[test]
+fn the_next_round_begins_although_an_older_shift_still_has_a_job() {
+    let place = Place::new();
+    place.job_in_two_calls();
+    place.start("remote serve --port 0");
+    place.start("queue work --live --for-seconds 10");
+    place.until("the first call", || place.at("call-1").exists());
+    let old = place.pid("queue");
+    // With other options a new shift begins, and the old one keeps its job.
+    place.start("queue work --live --for-seconds 10 --jobs 3");
+    place.until("the new options", || {
+        place.pid("queue") != old && place.status()["commands"]["queue"]["status"] == "running"
+    });
+    let (new, phone) = (place.pid("queue"), place.pid("remote"));
+    // By now the time of that round is over, and only the call is left.
+    place.until("end of the new one", || !kill(new, 0));
+    thread::sleep(Duration::from_secs(2));
+    assert!(kill(old, 0));
+    assert!(kill(phone, 0), "the phone is served as long as it lasts");
+    fs::write(place.at("go-1"), "").unwrap();
+    place.until("the second call", || place.at("call-2").exists());
+    assert!(!kill(old, 0), "the older shift went on with the whole job");
+    assert_ne!(place.pid("queue"), new);
+    fs::write(place.at("go-2"), "").unwrap();
+    place.until("the job", || place.job() == "verified");
+    assert!(!place.at("call-3").exists(), "it began anew");
+    place.end();
+}
+
+#[test]
+fn a_kept_shift_stays_in_sight_whatever_somebody_typed() {
+    let place = Place::new();
+    let queue = place.start("queue work --live --background --wait");
+    assert_eq!(queue["command"], "spool queue work --live");
+    place.until_status("queue", "running");
+    // It would be over by now if it had begun another one and left.
+    thread::sleep(Duration::from_secs(1));
+    assert_eq!(place.until_status("queue", "running")["starts"], 1);
+    place.json(&["service", "stop", "queue"]);
+    place.until("end of the shift", || {
+        place.json(&["status", "--jobs"])["queue"]["consumer_active"] == false
+    });
     place.end();
 }
 
@@ -1078,6 +1284,8 @@ fn a_yes_to_other_projects_is_kept_going_until_it_is_taken_back() {
     let mut pool: Value =
         serde_json::from_slice(&fs::read(place.at("pool.json")).unwrap()).unwrap();
     pool["resources"]["solo"]["command"] = json!(["python3", "worker.py", "claude"]);
+    // No check runs here, and not every computer has a sandbox.
+    pool["check_inside"] = json!(["env"]);
     fs::write(place.at("pool.json"), pool.to_string()).unwrap();
     let yes = place.at(".spool/leftovers.json");
     // Without --accounts, only plans would take part, and there is none.
@@ -1199,6 +1407,39 @@ fn upkeep_does_not_take_flags_from_positional_arguments() {
     place.until("an upkeep", || !place.calls(" upkeep ").is_empty());
     let args = &place.calls(" upkeep ")[0][4];
     assert!(!args.contains("--all-in"), "{args}");
+    place.end();
+}
+
+#[test]
+fn what_homebrew_brought_goes_on_after_its_folder_is_gone() {
+    let place = Place::new();
+    // PREFIX/bin/spool is a link into the folder of this version.
+    let prefix = place.0.path();
+    let version = |name: &str| {
+        let bin = prefix.join("Cellar/spool").join(name).join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        bin.join("spool")
+    };
+    let (old, new) = (version("0.1.1"), version("0.1.2"));
+    fs::rename(place.program(), &old).unwrap();
+    let link = prefix.join("bin/spool");
+    symlink("../Cellar/spool/0.1.1/bin/spool", &link).unwrap();
+    let args = ["service", "start", "usage", "--watch", "60"];
+    let out = place.output(place.command(&link, &args));
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(place.record()["program"], json!(link));
+
+    // brew upgrade
+    let old_run = place.pid("usage");
+    support::install_cli(&new);
+    symlink("../Cellar/spool/0.1.2/bin/spool", prefix.join("bin/next")).unwrap();
+    fs::rename(prefix.join("bin/next"), &link).unwrap();
+    fs::remove_dir_all(prefix.join("Cellar/spool/0.1.1")).unwrap();
+    place.until("usage from the new folder", || {
+        place.pid("usage") != old_run
+    });
+    symlink(&link, place.program()).unwrap();
+    place.until_status("usage", "running");
     place.end();
 }
 
@@ -1540,11 +1781,10 @@ exec "$here/real" "$@"
     executable(&new, noisy);
     fs::rename(new, place.program()).unwrap();
 
-    assert!(kill(place.pid("usage"), libc::SIGKILL));
-    place.until_status("usage", "failed");
-    place.hurry();
-    place.until_status("usage", "running");
-    place.until("json output", || place.tools().join("printed").exists());
+    // The supervisor sees the new program and starts it by itself.
+    place.until("json output", || {
+        place.tools().join("printed").exists() && place.events("started").len() == 2
+    });
 
     assert!(kill(place.pid("usage"), libc::SIGKILL));
     let row = place.until_status("usage", "failed");
@@ -2086,6 +2326,24 @@ fn an_update_hands_kept_commands_over_while_a_job_goes_on() {
 }
 
 #[test]
+fn new_options_begin_at_once_while_a_job_goes_on() {
+    let place = Place::new();
+    place.hold();
+    place.start("queue work --live");
+    place.until("worker", || place.at("started").exists());
+    let old = place.pid("queue");
+    place.start("queue work --live --jobs 3");
+    place.until("the new options", || {
+        let queue = &place.status()["commands"]["queue"];
+        place.pid("queue") != old && queue["status"] == "running"
+    });
+    assert_eq!(place.job(), "running", "its worker goes on");
+    fs::remove_file(place.at("hold")).unwrap();
+    place.until("end of the job", || place.job() == "verified");
+    place.end();
+}
+
+#[test]
 fn each_update_starts_a_kept_command_again_once() {
     let place = Place::new();
     place.start("usage --watch 60");
@@ -2117,6 +2375,12 @@ fn an_update_ends_no_shift_that_somebody_else_started() {
     place.update();
     place.until("usage on the new program", || place.pid("usage") != old);
 
+    // One that is kept waits for it, and that is no failure.
+    place.start("queue work --live");
+    let row = place.until_status("queue", "waiting");
+    assert!(says(&row, "error", "busy"), "{row}");
+    assert_eq!(pause(&row), 60);
+
     let queue = place.json(&["queue", "status"]);
     assert_eq!(
         (&queue["consumer_active"], &queue["stopping"]),
@@ -2134,29 +2398,30 @@ fn an_update_ends_no_shift_that_somebody_else_started() {
 fn status_names_the_older_process_a_kept_command_waits_on() {
     let place = Place::new();
     place.start("usage --watch 60");
-    place.until_status("usage", "running");
     let old = place.pid("usage");
     assert!(kill(old, libc::SIGSTOP));
     let _wake = Wake(old);
-    place.update();
+    // An installer keeps the date of the download.
+    place.update_from(SystemTime::now() - Duration::from_secs(3600));
 
     let mut status = Value::Null;
     place.until("word of the older process", || {
         status = place.status();
-        says(&status, "summary", &old.to_string())
-            && (says(&status, "summary", env!("CARGO_PKG_VERSION"))
-                || says(&status, "summary", "older"))
+        !status["commands"]["usage"]["waiting_on"].is_null()
     });
-    let summary = status["summary"].as_str().unwrap_or_default();
-    assert!(summary.contains(&old.to_string()), "{status}");
-    assert!(
-        summary.contains(env!("CARGO_PKG_VERSION")) || summary.contains("older"),
-        "{status}"
-    );
+    let version = cfg!(target_os = "linux").then_some(env!("CARGO_PKG_VERSION"));
+    let row = &status["commands"]["usage"]["waiting_on"];
+    assert_eq!(row, &json!({"pid":old,"version":version}));
+    let who = version.map_or("an older Spool".into(), |version| {
+        format!("Spool {version}")
+    });
+    let line = format!("waits on {who} (pid {old}), then starts on this version");
+    assert!(says(&status, "summary", &line), "{status}");
 
     assert!(kill(old, libc::SIGCONT));
     place.until("usage on the new program", || {
         !kill(old, 0) && place.pid("usage") != old
     });
+    assert!(place.status()["commands"]["usage"]["waiting_on"].is_null());
     place.end();
 }

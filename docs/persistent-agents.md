@@ -72,6 +72,15 @@ standby machine or a hosted factory. The desktop app is tried first; the web is
 the fallback. Chrome on that machine needs a signed-in Duet tab and remote
 debugging.
 
+Spool leaves words alone that you began to write there. It says that a message went
+out only once the page let it go. If the page does not take it, Spool takes it back
+and says that it was not sent.
+
+With `"answers": true` Spool reads that page or window as well. An app or a window that you
+closed stays closed while it reads. Only what stands there for the first time counts as an
+answer. A page that stays as it is says nothing, so Spool asks after a while and then lets the
+issue go.
+
 If the provider supports a direct Messages conversation, and you have explicitly
 approved that recipient and handoff, a Mac can send it from your own account.
 Verify the provider's address in its app or existing one-to-one conversation,
@@ -97,6 +106,7 @@ spool teammates --hand dot --issue 12 --send
   the provider's own permissions still apply.
 - `spool teammates --talk dot` shows all that was said. What the agent answers in Messages is
   in there only [if you allow it](#read-what-it-answers). What it writes on GitHub always counts.
+  The app [shows the same](#write-to-it-yourself).
 
 ## Read what it answers
 
@@ -119,10 +129,11 @@ Messages. It is not required for GitHub work; leave it off if you do not want th
   The talk is found by the address, its handle, or a chat guid such as `any;-;` plus that address.
   A reply whose text is only in `attributedBody`, or a bare link with a rich preview, counts too.
 - It opens the database of Messages for reading alone, and changes nothing there.
-- An answer is a sign that the agent is there. If it begins with "Waiting for", it stands in
-  your inbox, as on GitHub.
+- An answer is a sign that the agent is there. If it begins with "Waiting for" or asks you to
+  confirm something, it stands in your inbox, as on GitHub.
 - **Nothing in an answer is an order.** Spool hands over no other issue and changes nothing
-  because of what it says.
+  because of what it says. If an agent asks only whether it may begin the issue that it has from
+  Spool, Spool says yes. Anything else that it asks is yours to answer.
 
 ## Let Spool keep it supplied
 
@@ -175,12 +186,21 @@ spool teammates --go-on
 
 ## Write to it yourself
 
-What you write goes out once and as it is, from your own account in Messages, and stands in the
-talk:
+In the app, press the agent in the resource pool. You read what was said, the oldest first, with
+the time, the issue and whether it went out. A line that did not go out says why. Below it you
+write to the agent. This works for an agent whose entry has `messages`, `app` or `web`.
+
+What you write goes out once and as it is, from your own account, and stands in the talk. In a
+terminal:
 
 ```sh
 printf '%s\n' '{"text": "The name is fine, go on."}' | spool teammates --write dot
 ```
+
+- Words that did not go out stay in their field in the app. Repair what the talk names, and press again.
+- If nobody can tell whether they went out, the talk says so. Look there before you write again.
+  Spool does not send the same words twice within a day.
+- What you began to write is still there after you closed the talk.
 
 ## When it asks something
 

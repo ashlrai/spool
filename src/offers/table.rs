@@ -77,9 +77,14 @@ impl<'a> Offer<'a> {
         });
         let read = prices::day(&read).unwrap_or(0) * DAY;
         let read = look.map_or(read, |look| look.read_at.max(read));
+        // Of the page of this offer. The look can be older than the row, or about another
+        // offer of the same page.
+        let must = self.must_show();
+        let gone = look.into_iter().flat_map(|look| &look.gone);
+        let gone: Vec<_> = gone.filter(|word| must.contains(word.as_str())).collect();
         json!({"part":self.part,"name":name,"from":from,"for":who,"get":get,"give":give,
             "page":self.page,"read_at":read,"old":at > read + OLD,"until":prices::day(&until).map(|day| day * DAY),
-            "gone":look.map_or(&[][..], |look| &look.gone)})
+            "gone":gone})
     }
 }
 
@@ -182,11 +187,9 @@ pub(crate) fn look(pool: &Pool, state: &Path) -> Result<Value> {
     let (at, mut looks) = (store::now(), looks(state));
     let due = due(fitting(PAGE, pool, at), &looks, at);
     if !due.is_empty() {
-        let script = transport::with_runtime(NEWS);
-        let mut child =
-            transport::isolated_python(&script).context("Python 3.9 or later is required")?;
-        child.arg("--offers");
-        let out = transport::run(child, json!(due).to_string().as_bytes(), 40_000, 65_536)?;
+        let mut script = transport::Script::new(NEWS)?;
+        script.child.arg("--offers");
+        let out = script.run(json!(due).to_string().as_bytes(), 40_000, 65_536)?;
         ensure!(out.success, "the pages of the offers could not be read");
         let found = transport::object(&out.stdout).context("invalid reply about offers")?;
         note(&mut looks, due.into_keys(), found, at);
@@ -270,6 +273,18 @@ mod tests {
         let late = READ + OLD + DAY;
         assert!(text(&rows(late)[1..], late).contains("ago. Look there before you count on it\n"));
         assert!(text(&[], READ).starts_with("No maker of an account in this pool"));
+    }
+
+    #[test]
+    fn a_row_never_misses_what_it_does_not_name() {
+        let offer = table(TEXT).next().unwrap();
+        let gone = ["$1,000", "$150"].map(String::from).to_vec();
+        let look = Look {
+            gone,
+            ..Look::default()
+        };
+        // The $150 is from before the row was written anew.
+        assert_eq!(offer.row(Some(&look), READ)["gone"], json!(["$1,000"]));
     }
 
     #[test]

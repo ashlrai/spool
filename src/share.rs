@@ -33,12 +33,98 @@ enum Way {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "Saved", into = "Saved")]
 pub struct Choice {
-    #[serde(flatten)]
     way: Way,
     /// From then on it is as if nobody had chosen this.
+    until: Option<u64>,
+    /// What was chosen for good before it, and holds again after that.
+    before: Option<Way>,
+}
+
+/// How the ledger has it. Up to 0.1.59, Spool took what holds until a time for all that was
+/// ever chosen, and used everything after it. So with something chosen for good, such a
+/// version finds the stricter of the two and no time.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+struct Saved {
+    #[serde(flatten)]
+    way: Way,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     until: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    before: Option<Way>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    now: Option<Now>,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+struct Now {
+    #[serde(flatten)]
+    way: Way,
+    until: Option<u64>,
+    before: Way,
+}
+
+impl From<Saved> for Choice {
+    fn from(saved: Saved) -> Self {
+        let Saved {
+            way, until, before, ..
+        } = saved;
+        saved.now.map_or(Self { way, until, before }, |now| Self {
+            way: now.way,
+            until: now.until,
+            before: Some(now.before),
+        })
+    }
+}
+
+impl From<Choice> for Saved {
+    fn from(choice: Choice) -> Self {
+        let Choice { way, until, before } = choice;
+        let Some(before) = before else {
+            return Self {
+                way,
+                until,
+                before: None,
+                now: None,
+            };
+        };
+        Self {
+            way: std::cmp::min_by_key(way, before, Way::most),
+            until: None,
+            before: None,
+            now: Some(Now { way, until, before }),
+        }
+    }
+}
+
+impl Way {
+    /// How much it lets go at most. What nobody would use is the least.
+    fn most(&self) -> u8 {
+        match self {
+            Self::All => 101,
+            Self::Share { percent } => 1 + percent,
+            Self::Leftover => 0,
+        }
+    }
+}
+
+impl Choice {
+    fn for_good(way: Way) -> Self {
+        Self {
+            way,
+            until: None,
+            before: None,
+        }
+    }
+
+    /// What of it holds at this time, if anything.
+    fn at(self, at: u64) -> Option<Self> {
+        match self.until {
+            Some(end) if at >= end => self.before.map(Self::for_good),
+            _ => Some(self),
+        }
+    }
 }
 
 pub type Choices = Map<Choice>;
@@ -93,8 +179,14 @@ pub fn end(text: &str, at: u64) -> Result<u64> {
         let (hour, minute): (u64, u64) = (hour.parse().context(help)?, minute.parse()?);
         ensure!(hour < 24 && minute < 60, help);
         let (day, there) = (24 * 3600, leftover::wall(at));
-        let ahead = (hour * 3600 + minute * 60 + day - there % day) % day;
-        return Ok(at + if ahead == 0 { day } else { ahead });
+        let time = hour * 3600 + minute * 60;
+        let ahead = (time + day - there % day) % day;
+        let then = at + if ahead == 0 { day } else { ahead };
+        // In the night when the clocks change it is an hour more or less until then.
+        let right = (then + there + (then - at)).checked_sub(leftover::wall(then));
+        // A time that the clock leaves out that night stays the one an hour later.
+        let shows = |at: &u64| leftover::wall(*at) % day == time;
+        return Ok(right.filter(shows).unwrap_or(then));
     }
     let unit = match text.chars().last() {
         Some('m') => 60,
@@ -120,10 +212,23 @@ pub fn choose(
             let all: Vec<_> = pool.groups.keys().map(String::as_str).collect();
             bail!("this pool has no account {id}. It has {}", all.join(", "));
         }
+        let old = ledger.uses.get(id).copied();
+        // One that has an end itself takes back what was there before that.
+        let before = old.and_then(|old| old.until.map_or(Some(old.way), |_| old.before));
+        let before = before.filter(|_| until.is_some());
+        let choice = Choice {
+            way: Way::All,
+            until,
+            before,
+        };
         match order.way {
             // It is what holds when nobody chose anything.
-            Some(Way::All) if id == POOL => ledger.uses.remove(id),
-            Some(way) => ledger.uses.insert(id.clone(), Choice { way, until }),
+            Some(Way::All) if id == POOL && before.is_none() => ledger.uses.remove(id),
+            Some(way) => ledger.uses.insert(id.clone(), Choice { way, ..choice }),
+            None if before.is_some() => bail!(
+                "{id} would lose its own choice for good. Give {id}=pool without --until, \
+                 or say what holds for it until then"
+            ),
             None => ledger.uses.remove(id),
         };
     }
@@ -140,17 +245,11 @@ impl Ledger {
         if pool.groups[group].billing == "local" {
             return None;
         }
-        let of = |id| {
-            let choice = self.uses.get(id);
-            choice.filter(|c| c.until.is_none_or(|end| at < end))
-        };
-        let all = Choice {
-            way: Way::All,
-            until: None,
-        };
+        let of = |id| self.uses.get(id)?.at(at);
+        let all = || Choice::for_good(Way::All);
         Some(match of(group) {
-            Some(own) => (*own, true),
-            None => (of(POOL).copied().unwrap_or(all), false),
+            Some(own) => (own, true),
+            None => (of(POOL).unwrap_or_else(all), false),
         })
     }
 
@@ -216,8 +315,10 @@ impl Ledger {
         if let Way::Share { percent } = choice.way
             && pool.groups[&r.group].billing != "api"
         {
+            let mut limits = pool.limits(r).peekable();
             ensure!(
-                pool.limits(r).next().is_some(),
+                limits.peek().is_some()
+                    && limits.all(|id| self.usage.read_since_reset(pool, id, at)),
                 "nobody knows what is left of {}, so {}% of it cannot be kept",
                 r.group,
                 100 - percent
@@ -271,7 +372,7 @@ impl Ledger {
 
     /// The choice for an account as every view shows it. None for a model of one's own.
     pub(crate) fn told(&self, pool: &Pool, group: &str, at: u64) -> Option<Value> {
-        let (Choice { way, until }, own) = self.choice(pool, group, at)?;
+        let (Choice { way, until, before }, own) = self.choice(pool, group, at)?;
         let mut told = json!(way);
         let (mut open, mut says) = (None, String::new());
         match way {
@@ -289,6 +390,12 @@ impl Ledger {
         if let Some(end) = until {
             says += &format!(", until {}", leftover::told(end, at));
         }
+        says += &match before {
+            Some(Way::All) => ", then everything".into(),
+            Some(Way::Share { percent }) => format!(", then up to {percent}%"),
+            Some(Way::Leftover) => ", then only what would be lost".into(),
+            None => String::new(),
+        };
         for (key, value) in [("until", json!(until)), ("lost_until", json!(open))] {
             if !value.is_null() {
                 told[key] = value;
@@ -301,8 +408,7 @@ impl Ledger {
 
     /// The choice for the whole pool.
     pub(crate) fn for_all(&self, at: u64) -> Value {
-        let choice = self.uses.get(POOL);
-        let choice = choice.filter(|c| c.until.is_none_or(|end| at < end));
+        let choice = self.uses.get(POOL).and_then(|choice| choice.at(at));
         choice.map_or_else(|| json!(Way::All), |choice| json!(choice))
     }
 }
