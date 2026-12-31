@@ -2314,6 +2314,10 @@ def project_git():
     return env, [word for folder in folders for word in ("-c", "safe.directory=" + folder)]
 
 
+def valid_project_name(path):
+    return bool(path.parts) and not path.is_absolute() and {"..", ".git"}.isdisjoint(map(str.casefold, path.parts))
+
+
 def project_copy(args, request, room, agent_env):
     """The project at one commit, with the request's own files on top. It reads
     the original's history but cannot change it, and has nowhere to push.
@@ -2367,8 +2371,7 @@ def project_copy(args, request, room, agent_env):
                 at = os.lstat(args.project / name).st_mtime_ns
                 os.utime(room / name, ns=(at, at), follow_symlinks=False)
     for name, text in request["files"].items():
-        part = Path(name)
-        require(part.parts and not part.is_absolute() and {"..", ".git"}.isdisjoint(map(str.casefold, part.parts)), "invalid file name")
+        require(valid_project_name(Path(name)), "invalid file name")
         path = room / name
         require(path.resolve() == path, "the project has a link here")
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -2986,10 +2989,7 @@ def options():
     )
     require(1 <= args.setup_timeout <= 3600, "invalid setup timeout")
     for name in map(Path, args.carry):
-        require(
-            name.parts and not name.is_absolute() and {"..", ".git"}.isdisjoint(map(str.casefold, name.parts)),
-            "--carry needs a name inside the project",
-        )
+        require(valid_project_name(name), "--carry needs a name inside the project")
     args.apps = decode(os.environ.pop("SPOOL_APPS", "null"))
     require(
         not args.apps or args.project,
