@@ -184,8 +184,10 @@ fn launch(adapter: Option<&Path>, setup: &Value) -> Result<Child> {
         Some(path) => fs::read_to_string(path)?,
         None => ADAPTER.to_owned(),
     });
-    let boot =
-        "import sys; exec(compile(sys.stdin.read(int(sys.stdin.readline())), 'chat', 'exec'))";
+    // A line cut inside a character must not stop the reader before the end.
+    // Python only takes this before it reads anything.
+    let boot = "import sys; sys.stdin.reconfigure(errors='replace'); \
+        exec(compile(sys.stdin.read(int(sys.stdin.readline())), 'chat', 'exec'))";
     let mut command =
         transport::isolated_python(boot).context("Python 3 is needed for chat apps")?;
     command
@@ -254,8 +256,10 @@ fn add(add: Add, state: &Path) -> Result<Value> {
     let end = Instant::now() + Duration::from_secs(60);
     let mut open = None;
     let result = loop {
-        let Ok(line) = lines.recv_timeout(end.saturating_duration_since(Instant::now())) else {
-            break Err("offline".to_owned());
+        let line = match lines.recv_timeout(end.saturating_duration_since(Instant::now())) {
+            Ok(line) => line,
+            Err(mpsc::RecvTimeoutError::Timeout) => break Err("offline".to_owned()),
+            Err(mpsc::RecvTimeoutError::Disconnected) => break Err("stopped".to_owned()),
         };
         match serde_json::from_str(&line) {
             Ok(Event::Ready { name, link, .. }) => break Ok((name, link)),
@@ -544,10 +548,12 @@ fn connect(server: &Arc<Server>, settings: &Settings) -> Result<Arc<Line>> {
     let (server, mine) = (Arc::downgrade(server), line.clone());
     thread::spawn(move || {
         let mut strangers = HashSet::new();
+        let mut silent = true;
         for row in BufReader::new(output).lines().map_while(Result::ok) {
             let (Some(server), Ok(event)) = (server.upgrade(), serde_json::from_str(&row)) else {
                 continue;
             };
+            silent = false;
             match event {
                 Event::Ready { name, link, chat } => {
                     server.chat_state(service, "ready");
@@ -575,6 +581,12 @@ fn connect(server: &Arc<Server>, settings: &Settings) -> Result<Arc<Line>> {
                     }
                 }
             }
+        }
+        // Without a word from it, nobody would hear that it cannot start.
+        // An empty input is a line that this server ended itself.
+        let ours = mine.input.lock().expect("chat line").is_none();
+        if let Some(server) = server.upgrade().filter(|_| silent && !ours) {
+            server.chat_state(service, "stopped");
         }
         mine.finish();
     });

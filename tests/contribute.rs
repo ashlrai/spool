@@ -266,9 +266,12 @@ edits = {
     "new-outside": {"../added": "new\n"},
     "new-folder": {"lib/added": "new\n"},
     "new-hook": {"conftest.py": "new\n"},
+    "new-runner": {"pytest.py": "new\n"},
+    "new-module": {"random.py": "new\n"},
+    "new-settings": {"jest.config.mjs": "new\n"},
     "new-named-like-a-folder": {"docs": "new\n"},
     "oversized": {"added": "x" * (2 * 1024 * 1024 + 1)},
-}.get(mode, {"code" if asked == 1 else "other": "new\n"})
+}.get(mode, state.get("change", {"code" if asked == 1 else "other": "new\n"}))
 print(json.dumps(dict(brief="PRIVATE_TASK gh-99 @user /tmp/private PRIVATE_TEST_TOKEN",
                       edits=edits, tokens=123)))
 "#;
@@ -1132,6 +1135,9 @@ fn what_fails_is_not_sent_and_the_issue_is_free_again() {
         ("new-outside", "no_valid_edits", 1),
         ("new-folder", "no_valid_edits", 1),
         ("new-hook", "no_valid_edits", 1),
+        ("new-runner", "no_valid_edits", 1),
+        ("new-module", "no_valid_edits", 1),
+        ("new-settings", "no_valid_edits", 1),
         ("oversized", "agent_failed", 1),
     ] {
         let lab = Lab::new();
@@ -1143,6 +1149,71 @@ fn what_fails_is_not_sent_and_the_issue_is_free_again() {
         assert_eq!(lab.records("checks").len(), checks, "{mode}");
         assert_eq!(lab.released(), 1, "{mode}");
         lab.off();
+    }
+}
+
+#[test]
+fn a_request_names_what_it_changed_of_the_tests_and_of_what_the_check_runs() {
+    let test = "class Own(unittest.TestCase):\n    def test_one(self):\n        one()\n";
+    let more = "\n    def test_two(self):\n        two()\n";
+    let skipped = test.replace("    def", "    @unittest.skip('later')\n    def");
+    let files = [
+        ("package.json", "{\"scripts\":{\"test\":\"node --test\"}}\n"),
+        ("part.py", test),
+        ("test_code.py", test),
+    ];
+    for (name, change, named) in [
+        // What a good change brings needs no word.
+        ("more", vec![("test_code.py", format!("{test}{more}"))], ""),
+        (
+            "less",
+            vec![("test_code.py", test.replace("one()", "pass"))],
+            "`test_code.py`",
+        ),
+        ("skip", vec![("test_code.py", skipped)], "`test_code.py`"),
+        ("beside", vec![("part.py", "ONE = 1\n".into())], "`part.py`"),
+        (
+            "two",
+            vec![
+                ("package.json", "{\"scripts\":{\"test\":\"true\"}}\n".into()),
+                ("test_code.py", more.into()),
+            ],
+            "`package.json`, `test_code.py`",
+        ),
+    ] {
+        let lab = Lab::new();
+        let source = lab.dir().join("source");
+        for (name, text) in files {
+            fs::write(source.join(name), text).unwrap();
+        }
+        git(&source, &["add", "."]);
+        let who = [
+            "-c",
+            "user.email=spool@example.invalid",
+            "-c",
+            "user.name=Spool",
+        ];
+        git(&source, &[&who[..], &["commit", "-qm", "More"]].concat());
+        git(&source, &["push", "-q", "../remote.git", "main"]);
+        let mut edits = json!({"code":"new\n"});
+        for (file, text) in change {
+            edits[file] = json!(text);
+        }
+        let names: Vec<_> = files.iter().map(|(name, _)| name).collect();
+        let scenario = json!({"issues":[1],"manifests":names,"change":edits});
+        let out = lab.run(scenario, &["--yes"], "");
+        assert!(out.status.success(), "{name}: {out:?}");
+        let calls = lab.calls("pr", "create");
+        let says = "passed before the change and with it.";
+        let (_, after) = body(&calls[0]).split_once(says).unwrap();
+        let after = after.split("\n\n").next().unwrap();
+        let wanted = match named {
+            "" => String::new(),
+            named => format!(
+                " It also changes tests that were there or what the check runs, so look there first: {named}."
+            ),
+        };
+        assert_eq!(after, wanted, "{name}");
     }
 }
 
@@ -1353,6 +1424,27 @@ fn a_project_with_many_long_requests_gets_a_change_too() {
 }
 
 #[test]
+fn a_project_with_very_many_files_gets_a_change_too() {
+    let lab = Lab::new();
+    // Their names alone are more than Spool reads of a message.
+    let folder = [".kept"; 100].join("/");
+    let files = (0..4000).map(|n| format!("M 100644 :1 {folder}/{n}\n"));
+    let commit = "commit refs/heads/main\ncommitter A <a@example.invalid> 1700000000 +0000\n";
+    let all = files.collect::<String>();
+    let all =
+        format!("blob\nmark :1\ndata 0\n\n{commit}data 4\nMore\nfrom refs/heads/main^0\n{all}\n");
+    fs::write(lab.dir().join("many"), all).unwrap();
+    let import = "git -C remote.git fast-import --quiet < many";
+    let sh = Command::new("sh")
+        .args(["-c", import])
+        .current_dir(lab.dir())
+        .status();
+    assert!(sh.unwrap().success());
+    let out = lab.run(json!({"issues":[1]}), &["--yes"], "");
+    assert_eq!(report(&out)["opened"][0]["issue"], 1, "{out:?}");
+}
+
+#[test]
 fn a_limit_reached_between_two_jobs_ends_it() {
     let mut lab = Lab::new();
     lab.pool["groups"]["here"]["limit"] = json!(1);
@@ -1420,6 +1512,26 @@ fn a_project_that_wants_no_agents_or_has_enough_requests_is_left_alone() {
     }
     let bot = json!({"headRefName":"updates","author":{"login":"a-bot","is_bot":true}});
     assert_eq!(open(bot), "limit_reached");
+    // The loop of the project itself opened it, and nobody has to answer a stranger there.
+    let repair =
+        json!({"headRefName":"spool/pypi-repair-prs/ab12","author":{"login":"someone-else"}});
+    assert_eq!(open(repair), "limit_reached");
+}
+
+#[test]
+fn the_dependency_repairs_of_your_own_project_leave_room_for_help_there() {
+    let open = |head: &str| {
+        let lab = Lab::new();
+        let own = json!({"headRefName":head,"author":{"login":"operator"}});
+        let out = lab.run(
+            json!({"mode":"may-write","open":[own],"issues":[1]}),
+            &["--yes", "--max-open-prs", "1"],
+            "",
+        );
+        report(&out)["status"].clone()
+    };
+    assert_eq!(open("spool/pypi-repair-prs/ab12"), "limit_reached");
+    assert_eq!(open("spool/issue-9"), "open_pr_limit");
 }
 
 #[test]
@@ -1765,6 +1877,48 @@ impl Lab {
         spool.wait().unwrap();
     }
 
+    /// A shift without a job, for so many seconds or until it is over. Returns how often it
+    /// asked what was said to the request.
+    fn shift(&self, scenario: &Value, seconds: &str, over: impl Fn() -> bool) -> usize {
+        let asked = || self.calls("api", "graphql").len();
+        let before = asked();
+        fs::write(self.dir().join("scenario"), scenario.to_string()).unwrap();
+        let path = std::env::var("PATH").unwrap();
+        let mut spool = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(self.dir())
+            .env("PATH", format!("{}:{path}", self.dir().display()))
+            .env("HOME", self.dir())
+            .env("GH_TOKEN", "PRIVATE_TEST_TOKEN")
+            .args(["--pool", "pool.json", "queue", "work", "--allow-sleep"])
+            .args(["--for-seconds", seconds])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        while spool.try_wait().unwrap().is_none() {
+            if over() {
+                let id = spool.id().to_string();
+                let kill = Command::new("kill").args(["-TERM", &id]).status();
+                assert!(kill.unwrap().success());
+                spool.wait().unwrap();
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        asked() - before
+    }
+
+    /// As if GitHub had been asked an hour earlier.
+    fn hour_later(&self) {
+        let mut kept = self.kept();
+        for done in kept.as_array_mut().unwrap() {
+            let at = done["looked"].as_u64().unwrap_or(0);
+            done["looked"] = json!(at.saturating_sub(3600));
+        }
+        let path = self.dir().join(".spool/contributions.json");
+        fs::write(path, kept.to_string()).unwrap();
+    }
+
     fn inbox(&self) -> Vec<Value> {
         let out = Command::new(env!("CARGO_BIN_EXE_spool"))
             .current_dir(self.dir())
@@ -1990,6 +2144,43 @@ fn what_only_a_person_can_say_is_left_to_them() {
     let mut said = from(json!({"by":"quiet","as":"CONTRIBUTOR"}));
     said["writers"] = json!(["quiet"]);
     assert_eq!(lab.hears(said)["answered"][0]["issue"], 1);
+}
+
+/// The inbox asks nobody, and nobody at GitHub tells Spool that a person was there.
+#[test]
+fn what_a_person_did_on_github_leaves_the_inbox_while_agents_work() {
+    let lab = Lab::open();
+    let asks = json!({"comments":[{"id":"q","body":"Why is it new?"}]});
+    let waits = json!({"became":"OPEN","said":asks});
+    let mut answer = asks.clone();
+    answer["comments"].as_array_mut().unwrap().push(json!(
+        {"id":"a","body":"The old one is wrong.","by":"operator","as":"NONE","at":"2026-12-03T10:00:00Z"}
+    ));
+    let answered = json!({"became":"OPEN","said":answer});
+    let landed = json!({"became":"MERGED","said":asks,"merged":[]});
+    let looked = || lab.kept()[0]["looked"].as_u64();
+    // Somebody looked a moment ago.
+    lab.results(waits.clone());
+    assert_eq!(lab.shift(&answered, "1", || false), 0);
+    assert_eq!(lab.inbox().len(), 1);
+    // An hour later a shift does, and that is enough for the next one.
+    lab.hour_later();
+    let before = looked();
+    assert_eq!(lab.shift(&waits, "20", || looked() > before), 1);
+    assert_eq!(lab.shift(&answered, "1", || false), 0);
+    assert_eq!(lab.inbox().len(), 1);
+    for later in [answered, landed] {
+        lab.results(waits.clone());
+        assert_eq!(lab.inbox().len(), 1, "{later}");
+        lab.hour_later();
+        lab.shift(&later, "20", || lab.inbox().is_empty());
+        assert!(lab.inbox().is_empty(), "{later}");
+    }
+    // Nothing waits any more, so nobody is asked.
+    lab.hour_later();
+    assert_eq!(lab.shift(&waits, "1", || false), 0);
+    assert_eq!(lab.kept()[0]["state"], "landed");
+    lab.silent("a look");
 }
 
 #[test]

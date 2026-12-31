@@ -6,7 +6,7 @@
 //! worktree and branch shares that memory.
 use crate::{
     cores,
-    spec::{Map, command_ok, hash, read, source_path},
+    spec::{self, Map, command_ok, hash, read, source_path},
     storage::{Folder, reopen, wipe},
     store::{cache, held, lock, lock_file, now, save, wait},
     transport,
@@ -38,6 +38,7 @@ const NOTE: &str = ".spool-first";
 /// These can be used in another folder than the one they were installed in. A
 /// Python environment, for one, cannot.
 const PACKAGES: &str = "node_modules";
+const MODULES: &str = "No check gets the files of a submodule, only its commit counts";
 
 #[derive(clap::Args)]
 pub struct Options {
@@ -478,6 +479,17 @@ pub(crate) struct Source<'a> {
     _uses: File,
 }
 
+/// The name that Git LFS has for the contents that a note of it stands for.
+fn noted(text: &[u8]) -> Option<&str> {
+    let text = std::str::from_utf8(text).ok()?;
+    if !text.starts_with("version https://git-lfs.github.com/spec/") {
+        return None;
+    }
+    let name = text.lines().find_map(|l| l.strip_prefix("oid sha256:"))?;
+    let hex = |c: u8| matches!(c, b'0'..=b'9' | b'a'..=b'f');
+    (name.len() == 64 && name.bytes().all(hex)).then_some(name)
+}
+
 /// Where Git keeps something of this worktree.
 fn place(repo: &Path, what: &[&str]) -> Result<PathBuf> {
     let cmd = transport::project_command(repo, &[&["rev-parse"], what].concat())?;
@@ -618,7 +630,9 @@ impl Source<'_> {
             let at = at.to_str().context("expected a UTF-8 path")?;
             set.push(format!("core.excludesFile={at}"));
         }
-        let set: Vec<_> = set.iter().flat_map(|one| ["-c", one]).collect();
+        let inner = transport::guard_inner(&self.repo, &index)?;
+        let set = set.iter().flat_map(|one| ["-c", one]);
+        let set: Vec<_> = set.chain(inner.iter().map(String::as_str)).collect();
         let git = |args: &[&str]| self.git_on(&index, &set, args, &[], 1 << 20);
         // What a build or an editor writes for a moment can be gone before Git reads it.
         let look = || git(&["add", "--all", "--", ":/"]);
@@ -707,10 +721,60 @@ impl Source<'_> {
             }
         }
         let new = self.with(&files, &own)?;
+        self.remember(&files, &new, own);
+        Ok(new)
+    }
+
+    fn remember(&mut self, files: &Files, new: &Files, own: BTreeMap<String, PathBuf>) {
         for path in own.into_keys() {
             let names = (files[&path].0.clone(), new[&path].0.clone());
             self.filtered.insert(path, names);
         }
+    }
+
+    /// The files of a commit, with what Git LFS has here for its notes in them. What it
+    /// has not fetched stays a note, and most checks fail with one.
+    fn fetched_by_lfs(&mut self, files: Files) -> Result<Files> {
+        let lists = files.iter().filter(|(path, _)| {
+            let name = path.rsplit('/').next();
+            name == Some(".gitattributes")
+        });
+        let lists = lists.map(|(_, file)| file.0.as_str()).collect();
+        let marks = |text: &Vec<u8>| String::from_utf8_lossy(text).contains("filter=lfs");
+        if !self.contents(lists)?.values().any(marks) {
+            return Ok(files);
+        }
+        let mut asked: Vec<_> = files.values().filter(|f| f.1 != MODULE).collect();
+        asked.sort();
+        asked.dedup();
+        let asked: String = asked.iter().map(|file| format!("{}\n", file.0)).collect();
+        let said = self.git(&["cat-file", "--batch-check"], asked.as_bytes(), 64 << 20)?;
+        let said = String::from_utf8(said)?;
+        // A note has three lines, and seldom one more for each extension.
+        let short = said.lines().filter_map(|row| {
+            let (id, size) = row.split_once(" blob ")?;
+            (size.parse::<u64>().ok()? <= 1024).then_some(id)
+        });
+        let short = self.contents(short.collect())?;
+        let kept = self.objects.with_file_name("lfs").join("objects");
+        let at = |file: &(String, String)| {
+            let name = noted(short.get(&file.0)?)?;
+            Some(kept.join(&name[..2]).join(&name[2..4]).join(name))
+        };
+        let notes = files
+            .iter()
+            .filter_map(|(path, file)| Some((path.clone(), at(file)?)));
+        let (own, away): (BTreeMap<_, _>, BTreeMap<_, _>) =
+            notes.partition(|(path, at)| source_path(path) && at.is_file());
+        if let Some(first) = away.keys().next() {
+            let all = away.len();
+            eprintln!(
+                "Git LFS has not fetched {all} of the files of this commit, such as {first}. \
+                 The checks get its notes about them. Fetch them with `git lfs fetch`"
+            );
+        }
+        let new = self.with(&files, &own)?;
+        self.remember(&files, &new, own);
         Ok(new)
     }
 
@@ -743,6 +807,15 @@ impl Source<'_> {
             file.or_insert((String::new(), "100644".into())).0 = id.into();
         }
         Ok(all)
+    }
+
+    /// What `checks.json` says in a commit or as it was looked at.
+    fn plan(&self, id: &str) -> Result<Vec<u8>> {
+        let text = self.git(&["cat-file", "blob", id], &[], spec::MAX);
+        text.map_err(|error| match error.to_string().as_str() {
+            "command output exceeds limit" => anyhow::anyhow!(TOO_LONG),
+            _ => error,
+        })
     }
 
     /// Contents on their way to another computer, as Git sends them.
@@ -788,7 +861,7 @@ impl Source<'_> {
 
     /// Make a folder hold exactly these files. Files already right are left
     /// alone, so a build tool sees only what really changed.
-    fn lay(&self, dir: &Path, was: &Files, files: &Files) -> Result<()> {
+    pub(crate) fn lay(&self, dir: &Path, was: &Files, files: &Files) -> Result<()> {
         for path in was.keys().filter(|p| !files.contains_key(*p)) {
             let _ = fs::remove_file(dir.join(path));
             // A file can have the name of its folder now.
@@ -1126,6 +1199,14 @@ fn read_log(log: &Path) -> std::io::Result<String> {
     Ok(String::from_utf8_lossy(&text).into_owned())
 }
 
+/// The last line of a log that says something, or that says what failed.
+pub(crate) fn last_line(log: &Path) -> Result<String> {
+    let text = read_log(log)?;
+    let said = || text.lines().rev().filter(|line| !line.trim().is_empty());
+    let line = said().find(|line| fails(line)).or_else(|| said().next());
+    Ok(line.unwrap_or_default().trim().chars().take(300).collect())
+}
+
 fn tail(log: &Path) -> String {
     reason(&read_log(log).unwrap_or_default(), 30)
 }
@@ -1374,6 +1455,7 @@ impl Room<'_> {
             [&["/bin/sh".into(), "-c".into(), start], argv].concat()
         };
         let mut command = transport::command(argv, dir, env)?;
+        command.envs(transport::own_python(dir));
         for (key, value) in extra {
             command.env(key, value);
         }
@@ -2516,9 +2598,10 @@ pub(crate) fn run_all(
     let memory = &memory.canonicalize()?;
     let mut source = source(repo, memory)?;
     let mut files = source.files(&source.tree(commit)?)?;
-    if commit.is_none() {
-        files = source.as_they_lie(files)?;
-    }
+    files = match commit {
+        None => source.as_they_lie(files)?,
+        Some(_) => source.fetched_by_lfs(files)?,
+    };
     let own;
     let plan = match plan {
         Some(plan) => plan,
@@ -2531,8 +2614,8 @@ pub(crate) fn run_all(
                 .get(FILE)
                 .with_context(|| format!("this repository has no checks.json. {how}"))?
                 .0;
-            own = source.contents(BTreeSet::from([id.as_str()]))?;
-            &own[id]
+            own = source.plan(id)?;
+            &own
         }
     };
     run_on(source, &files, plan, jobs, choice)
@@ -2735,7 +2818,7 @@ fn run_on(
         .map(|(p, _)| p.as_str());
     let modules = Vec::from_iter(modules.collect::<BTreeSet<_>>()).join(", ");
     if !modules.is_empty() && hear.is_none() {
-        eprintln!("No check gets the files of a submodule, only its commit counts: {modules}");
+        eprintln!("{MODULES}: {modules}");
     }
 
     // Longest first, so nothing long is left for the end. New ones count as long.
@@ -3127,10 +3210,22 @@ fn unlend(repo: &Path, plan: &Plan) -> Result<()> {
     Ok(())
 }
 
+/// The plan of a project can be somebody else's. One without an end would take all memory.
+const TOO_LONG: &str = "checks.json is longer than 2 MB";
+
+/// What `checks.json` says in the project's folder now.
+fn written(repo: &Path) -> Result<Vec<u8>> {
+    let file = File::open(repo.join(FILE)).context("this project has no checks.json")?;
+    let mut text = vec![];
+    file.take(spec::MAX as u64 + 1).read_to_end(&mut text)?;
+    ensure!(text.len() <= spec::MAX, TOO_LONG);
+    Ok(text)
+}
+
 /// Run the repairs of some groups in the project itself. One that fails has
 /// repaired nothing, and the check will tell.
 fn repair(repo: &Path, memory: &Path, wanted: impl Fn(&Group) -> bool) -> Result<()> {
-    let plan = Plan::parse(&fs::read(repo.join(FILE)).context("this project has no checks.json")?)?;
+    let plan = Plan::parse(&written(repo)?)?;
     fs::create_dir_all(memory.join("logs"))?;
     unlend(repo, &plan)?;
     let room = Room {
@@ -3180,7 +3275,7 @@ fn repair(repo: &Path, memory: &Path, wanted: impl Fn(&Group) -> bool) -> Result
 
 /// Which of these checks can repair what they find.
 pub(crate) fn mends(repo: &Path, ids: &[String]) -> Result<Vec<String>> {
-    let Ok(plan) = fs::read(repo.join(FILE)) else {
+    let Ok(plan) = written(repo) else {
         return Ok(vec![]);
     };
     let groups = Plan::parse(&plan)?.groups.into_iter();
@@ -3190,7 +3285,7 @@ pub(crate) fn mends(repo: &Path, ids: &[String]) -> Result<Vec<String>> {
 
 /// Which of these `spool check` can run there. GitHub has checks of its own.
 pub(crate) fn known(repo: &Path, ids: &[String]) -> Vec<String> {
-    let plan = fs::read(repo.join(FILE)).ok();
+    let plan = written(repo).ok();
     let plan = plan.and_then(|plan| Plan::parse(&plan).ok());
     let groups = plan.map_or_else(Vec::new, |plan| plan.groups);
     let has = |id: &&String| {
@@ -3200,6 +3295,39 @@ pub(crate) fn known(repo: &Path, ids: &[String]) -> Vec<String> {
         })
     };
     ids.iter().filter(has).cloned().collect()
+}
+
+/// Which checks another list no longer runs on this computer, and which it runs in another way.
+/// `files` are those of the project. A list that cannot be read has no checks.
+pub(crate) fn compared(old: &[u8], new: &[u8], files: &[&str]) -> (Vec<String>, Vec<String>) {
+    let [old, new] = [old, new].map(|plan| Plan::parse(plan).map_or_else(|_| vec![], |p| p.groups));
+    let (mut gone, mut other) = (vec![], vec![]);
+    let runs = |group: &Group| -> BTreeSet<String> {
+        let id = &group.id;
+        match &group.each {
+            Some(each) => {
+                let names = files.iter().filter_map(|file| varying(each, file));
+                names.map(|name| format!("{id}/{name}")).collect()
+            }
+            None => BTreeSet::from([id.clone()]),
+        }
+    };
+    for group in old.iter().filter(|group| group.here()) {
+        let now = new.iter().find(|new| new.id == group.id && new.here());
+        let Some(now) = now else {
+            gone.push(group.id.clone());
+            continue;
+        };
+        gone.extend(runs(group).difference(&runs(now)).cloned());
+        let how = |group: &Group| {
+            let own = (&group.run, &group.first, &group.naming, &group.from);
+            json!([own, &group.needs]).to_string()
+        };
+        if how(group) != how(now) {
+            other.push(group.id.clone());
+        }
+    }
+    (gone, other)
 }
 
 /// The commands of all checks, in which a project names the tests that it runs.
@@ -3308,8 +3436,7 @@ pub(crate) fn committed_plan(source: &Source, files: &Files) -> Result<Option<Pl
     let Some((id, _)) = files.get(FILE) else {
         return Ok(None);
     };
-    let raw = source.contents(BTreeSet::from([id.as_str()]))?;
-    Plan::parse(&raw[id]).map(Some)
+    Plan::parse(&source.plan(id)?).map(Some)
 }
 
 /// One memory per repository, shared by all of its worktrees.
@@ -3386,10 +3513,7 @@ fn run_now(opts: Options, pool: &Path) -> Result<Value> {
         cores::own(jobs.into());
     }
     let jobs = cores::jobs();
-    if let Some(plan) = fs::read(repo.join(FILE))
-        .ok()
-        .and_then(|p| Plan::parse(&p).ok())
-    {
+    if let Some(plan) = written(&repo).ok().and_then(|p| Plan::parse(&p).ok()) {
         unlend(&repo, &plan)?;
     }
     if opts.write {

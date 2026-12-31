@@ -88,8 +88,10 @@ about all plans together, and each limit has its own sentence below the table.
   that is less. If the last hours lead somewhere else, it says so.
 - Hours before a reset that nobody read belong to that day too, and say nothing. So after a
   pause of some days it does not go on as last week did.
-- It needs an hour, or a twentieth of the time that is still ahead if that is more. Until
-  then it says that it is too early.
+- It needs an hour, or a twentieth of the time that is still ahead if that is more, but no
+  more than two days. Until then it says that it is too early.
+- A plan that is used up before its reset lasts longer with `--all-in`, because then its
+  [last tenth is kept](#more-at-once-before-it-is-lost). The forecast says when that begins.
 - The first reading tells how fast it went since the limit started over. The forecast is
   not sure before it saw the last hours. It stays for an hour if a reader fails.
 - Where one limit is part of another, as five hours are of a week, you see which one
@@ -125,9 +127,15 @@ use](all-in.md#how-much-it-may-use).
 
 `slots` in the pool says how many calls an account takes at once. With `--all-in`, a queue
 gives a plan or a credit one place more while something of it would be lost and jobs wait.
-The next place follows only after a call ended well while all were taken. If a call is
+It counts how much an hour of a call takes of the plan, and stops at as many places as use
+it up by its end. They stay until then, whatever the forecast says meanwhile, and one goes
+only when fewer are enough. The next place follows only after a call ended well while all
+were taken, and at the earliest a quarter of an hour after the last. If a call is
 refused although something is left, there is one place fewer than before, never none, and
 no more for an hour. A limit that is used up is not such a refusal.
+
+A queue that works only at night gets more places than one that never pauses, because it
+has less time. What others use of the same plan counts too.
 
 Nothing new is started this way while the computer that runs the queue is busy, and
 `--jobs` stays the most for all together. API keys and models of your own keep their

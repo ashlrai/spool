@@ -1930,6 +1930,13 @@ impl Question {
     }
 }
 
+/// What the agent of this job asked, while nobody has answered.
+pub(crate) fn asks(state: &Path, job: &str) -> Option<String> {
+    let questions = Book::load(state).ok()?.questions.into_values();
+    let mut open = questions.filter(|q| q.answer.is_none() && q.job.as_deref() == Some(job));
+    Some(fit(&open.next()?.text, 300))
+}
+
 /// What was asked with this ID.
 pub(crate) fn asked(state: &Path, id: &str) -> Option<String> {
     let question = Book::load(state).ok()?.questions.remove(id)?;

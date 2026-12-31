@@ -41,6 +41,17 @@ A workspace in the cloud may only be available in its own app.
 #### Orca
 
 [Orca](https://github.com/stablyai/orca) organizes parallel agent worktrees with chat and terminal views.
+Its [worktree guide](https://orca.dev/docs/model/worktrees) describes keeping tasks on
+separate branches and reviewing changes before shipping. Use Orca when you want to
+interactively steer and compare those sessions.
+
+To continue a reviewed change in Spool, commit it in Orca and select that accessible
+Git workspace as a [Spool project](start.md#4-take-a-project). Connect a
+[supported worker](providers.md#use-any-other-agent) separately. Spool can queue
+bounded changes across connected resources and verify their results against your
+declared checks; Orca remains responsible for its own sessions, settings, approvals
+and accounts. Hand off the committed revision, not the session, and avoid simultaneous
+writers in one checkout. This is a Git handoff, not automatic Orca integration.
 
 #### Jean
 

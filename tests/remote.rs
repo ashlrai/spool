@@ -1832,6 +1832,9 @@ struct Chat<'a>(&'a Factory);
 
 impl Chat<'_> {
     fn add(&self, service: &str) -> std::process::Output {
+        self.add_with(service, &format!("{}\n", self.0.root().display()))
+    }
+    fn add_with(&self, service: &str, secret: &str) -> std::process::Output {
         let mut child = self
             .0
             .command(&[
@@ -1848,8 +1851,9 @@ impl Chat<'_> {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        let secret = self.0.root().to_str().unwrap();
-        writeln!(child.stdin.take().unwrap(), "{secret}").unwrap();
+        let mut input = child.stdin.take().unwrap();
+        input.write_all(secret.as_bytes()).unwrap();
+        drop(input);
         child.wait_with_output().unwrap()
     }
     fn now() -> u64 {
@@ -1890,6 +1894,72 @@ impl Chat<'_> {
         self.0.until(text, || self.replies().len() > before);
         self.replies()[before].1.clone()
     }
+}
+
+/// Telegram over the files of `CHAT`, for the adapter that Spool ships.
+const TELEGRAM: &str = r#"
+assert sys.stdin.errors == "replace"
+
+def call(_host, _method, path, _headers, body=None, timeout=20):
+    from pathlib import Path
+    root, what = Path("ROOT"), path.rsplit("/", 1)[1]
+    result = dict(username="my_bot")
+    if what == "getUpdates":
+        rows = [json.loads(row) for row in (root / "in").read_text().splitlines()] if (root / "in").exists() else []
+        result = [dict(update_id=n, message={"from": dict(id=int(row["sender"])), "date": row["at"], "text": row["text"],
+                  "chat": dict(id=int(row["sender"]), type="private")}) for n, row in enumerate(rows) if n >= body["offset"]]
+        time.sleep(0.02)
+    elif what == "sendMessage":
+        with (root / "out").open("a") as log: print(json.dumps(dict(chat=str(body["chat_id"]), text=body["text"])), file=log)
+    return 200, dict(ok=True, result=result)
+
+if __name__ == "__main__":"#;
+
+#[test]
+fn the_adapter_that_spool_ships_starts_links_and_answers() {
+    let mut factory = Factory::new(&[]);
+    let mut server = factory.server.take().unwrap();
+    drop(server.stdin.take());
+    server.wait().unwrap();
+    let root = factory.root().to_str().unwrap().replace('\\', "/");
+    let shipped = include_str!("../adapters/chat.py");
+    let adapter = shipped.replace(
+        "if __name__ == \"__main__\":",
+        &TELEGRAM.replace("ROOT", &root),
+    );
+    assert_ne!(adapter, shipped);
+    fs::write(factory.root().join("chat.py"), adapter).unwrap();
+    let token = format!("123456:{}\n", "a".repeat(35));
+    let added = Chat(&factory).add_with("telegram", &token);
+    assert!(
+        added.status.success(),
+        "{}",
+        String::from_utf8_lossy(&added.stderr)
+    );
+    let added: Value = serde_json::from_slice(&added.stdout).unwrap();
+    factory.serve(&["--chat-adapter", "chat.py"]);
+    let chat = Chat(&factory);
+    assert!(
+        chat.ask(added["code"].as_str().unwrap())
+            .contains("linked to")
+    );
+    assert!(chat.ask("pause").contains("Paused"));
+
+    // One that ends without a word is not "starting" for good.
+    fs::write(factory.root().join("chat.py"), "").unwrap();
+    let failed = Chat(&factory).add_with("telegram", &token);
+    let said = String::from_utf8_lossy(&failed.stderr).into_owned();
+    assert!(said.contains("The adapter stopped"), "{said}");
+    let mut server = factory.server.take().unwrap();
+    drop(server.stdin.take());
+    server.wait().unwrap();
+    factory.serve(&["--chat-adapter", "chat.py"]);
+    factory.until("problem", || {
+        let listed = factory.json(&["remote", "chat", "list"]);
+        let row = &listed["services"][0];
+        (row["state"].as_str(), row["problem"].as_str())
+            == (Some("stopped"), Some("The adapter stopped"))
+    });
 }
 
 #[test]

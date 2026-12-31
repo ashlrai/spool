@@ -1,7 +1,7 @@
 # Programs beside Spool
 
 In the [source](https://github.com/ashlrai/spool), `adapters/` holds small programs beside
-Spool. They need only Python. Some turn requests from GitHub, Linear, Jira or Slack
+Spool. They need only Python. Some turn requests from GitHub, Linear, Jira, Slack or mail
 into jobs, some repair a pull request, and some answer one question about a plan.
 None of those on this page starts an agent, answers anybody or merges anything.
 
@@ -73,6 +73,24 @@ SPOOL_SLACK_TOKEN=... python3 $A/slack_requests.py --fetch --workspace T0123 --c
   --person U0123 --templates templates --drafts slack-drafts
 ```
 
+**Mail.** From people you name, if your mail server says that it really comes from them. The
+subject is the name of one of your `templates`. `server` is the first word of the header
+`Authentication-Results` in mail that you received:
+
+```sh
+mkdir -p mail-drafts
+cat > mail.json <<'JSON'
+{"version": 1, "senders": ["you@example.com"], "server": "mx.example.com",
+ "templates": {"docs": "../my-project/mission.json"},
+ "imap": {"host": "imap.example.com", "user": "you@example.com",
+          "folder": "Spool", "password_env": "SPOOL_MAIL_PASSWORD"}}
+JSON
+python3 $A/mail_requests.py mail.json --drafts mail-drafts --fetch
+```
+
+It reads what is unread in that folder and leaves it unread. Without `--fetch` it takes mail
+that you saved as `.eml` files.
+
 **The calendar.** Spool does this itself. `spool queue schedule` adds
 [missions at set times](queue.md#add-missions-at-set-times).
 
@@ -98,6 +116,7 @@ request the program stops and says so.
 
 | You want to | Command |
 | --- | --- |
+| Do [a big task as jobs that depend on each other](advance.md#a-big-task-as-jobs-that-depend-on-each-other), several at once | `python3 $A/plan_graph.py plan.json --limits limits.json --id big --out runs --step --submit` |
 | Get a working copy with the project's own setup | `spool queue add mission.json --id try --workspace ../try` |
 | See what a pack of missions from somebody else would run and write | `spool init factory --pack ../pack` |
 | Know whether one change over several repositories can land, and in which order | `spool queue add --group change.json` |
