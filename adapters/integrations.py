@@ -257,7 +257,8 @@ def claude_plugins(raw):
         return plugin(name[:end] if end >= 0 else name, row)
 
     rows = decode(raw)
-    require(isinstance(rows, list) and all(isinstance(row, dict) for row in rows))
+    require(isinstance(rows, list) and len(rows) <= MAX_ROWS)
+    require(all(isinstance(row, dict) for row in rows))
     # A Claude Code without any plugin lists its own parts too.
     own = [row for row in rows if not str(row.get("id")).endswith("@builtin")]
     return collect(own, project)
