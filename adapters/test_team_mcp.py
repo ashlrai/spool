@@ -772,6 +772,16 @@ print(json.dumps(packet))
                                 call(4, "send", id="answer", to="bob", reply_to=relay, text="hi"))
         self.assertEqual([p["result"]["isError"] for p in allowed], [False] * 2)
 
+    def test_saved_text_rejects_a_carriage_return_without_a_line_feed(self):
+        row = {"id": "one", "from": "bob", "to": "alice", "at": 1, "text": "a\rb"}
+        with self.assertRaises(ValueError):
+            m.message(row, "alice")
+        note = dict(id="n", author="bob", source="local", revision=1, updated_at=1, text="a\rb",
+                    sha256=hashlib.sha256("a\rb".encode()).hexdigest())
+        with self.assertRaises(ValueError):
+            m.note(note, 1)
+        self.assertTrue(m.plain("a\r\nb", False))
+
     def test_a_mark_for_the_direction_of_a_text_does_not_close_its_page(self):
         # Marks as Hebrew and Arabic text has them, and an override from before Spool refused those.
         text = "\u200fshalom\u200e \u061c \u202eolleh"
