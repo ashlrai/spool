@@ -1088,9 +1088,11 @@ class WatchTests(unittest.TestCase):
         with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(output):
             with patch.object(watch, "time", clock), patch.object(
                 watch.hashlib, "sha256", wraps=watch.hashlib.sha256
-            ) as digest:
+            ) as digest, patch.object(watch, "same_content", wraps=watch.same_content) as compare:
                 with self.assertRaises(StopIteration):
                     watch.main()
+        # Only the first tick compares content before and after inspection.
+        self.assertEqual(compare.call_count, 2)
         # 5 startup fingerprints + 1 content hash + 1 job id; idle ticks add none.
         self.assertEqual(digest.call_count, 7)
         self.assertEqual(

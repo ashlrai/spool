@@ -316,6 +316,8 @@ class Mission:
     def poll(self, app, pins, index, seen):
         current = self.sample(seen)
         previous, self.previous = self.previous, current
+        if current is not None and current == self.settled:
+            return None, 0, None
         stable = same_content(current, previous)
         if current is None or (app.once and not stable):
             try:
@@ -328,7 +330,7 @@ class Mission:
             except (OSError, ValueError):
                 large = False
             return "unstable", 1, "input_too_large" if large else "input_unstable"
-        if not stable or current == self.settled:
+        if not stable:
             return None, 0, None
         contents = hashlib.sha256(b"".join(digest for _, digest in current)).digest()
         if contents in self.sent:
