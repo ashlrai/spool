@@ -643,11 +643,12 @@ class Storage:
                 yield Row("checks", cache.path, stays=True, apart=apart)
 
     def builds(self, cache, quiet=0, ascii_only=False):
+        wanted = lambda name: bool(ASIDE.fullmatch(name)) or name.isdigit() and (not ascii_only or name.isascii())
         for group in folders(os.path.join(cache, "built")):
-            for build in folders(group.path):
+            for build in folders(group.path, wanted):
                 if ASIDE.fullmatch(build.name):
                     yield Row("checks", build.path, dead=True)
-                elif build.name.isdigit() and (not ascii_only or build.name.isascii()):
+                else:
                     # Several were in use at once. The first is enough again.
                     dead = bool(quiet) or build.name != "0" and laid(build.path) < time.time() - 2 * HOUR
                     yield Row("checks", build.path, quiet=quiet, build=True, dead=dead)
