@@ -977,9 +977,21 @@ class PacketTests(unittest.TestCase):
         cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
                "a" * 64, "--id", "task", "--target", "instinct", "submit", "--expect",
                "b" * 64, "--confirm", "instinct"]
+        class Unusable:
+            closed = False
+
+            def write(self, text):
+                raise ValueError("closed")
+
+            def flush(self):
+                pass
+
+            def close(self):
+                raise ValueError("closed")
+
         closed = io.StringIO()
         closed.close()
-        for stream in (None, closed):
+        for stream in (None, closed, Unusable()):
             def submit(args, stream=stream):
                 bus.sys.stdout = stream
                 return 0, {"state": "submitted", "text": "PRIVATE"}

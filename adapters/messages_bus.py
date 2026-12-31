@@ -287,10 +287,10 @@ def main(argv=None):
                 return code
             print("Output closed before the result was written (state: %s). Check the local receipt."
                   % result["state"], file=stream, flush=True)
-        except OSError:
+        except (OSError, ValueError):
             try:
                 stream.close()  # Otherwise exit flushes the broken pipe again.
-            except OSError:
+            except (OSError, ValueError):
                 pass
     return 2
 
