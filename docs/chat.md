@@ -30,7 +30,7 @@ spool remote serve --start --leader codex,claude --live --all-in
 ```
 
 Without `--live --all-in` nobody who works on a plan or on another computer begins or answers
-anything. Choose the [spending limits](all-in.md) on the computer.
+anything. In the app that is **All-in mode** in **Factory settings**. Choose the [spending limits](all-in.md) on the computer.
 
 In a second terminal in the same folder, add your Telegram bot.
 
