@@ -292,8 +292,12 @@ def shown(text, file):
 
 def mailable(text):
     # What local mail can hold: shown signs, tabs or newlines, and within the byte limit.
-    return (isinstance(text, str) and text.strip() and all(c.isprintable() or c in "\n\t" for c in text)
-            and len(text.encode("utf8")) <= LONGEST)
+    if not isinstance(text, str) or len(text) > LONGEST:
+        return False
+    if not (text.strip() and all(c.isprintable() or c in "\n\t" for c in text)):
+        return False
+    return (len(text) <= LONGEST // 4 or text.isascii()
+            or len(text.encode("utf8")) <= LONGEST)
 
 
 def proof(packet, row, reply=False, senders=None, escaped=None):

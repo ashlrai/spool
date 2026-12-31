@@ -59,6 +59,25 @@ class SlackTests(unittest.TestCase):
         self.assertEqual(labels, {"channel_name": "développement_42"})
 
 
+    def test_clear_mail_lengths_do_not_copy_text_to_count_utf8_bytes(self):
+        calls = []
+
+        class Counted(str):
+            def encode(self, encoding="utf8", errors="strict"):
+                calls.append(len(self))
+                return super().encode(encoding, errors)
+
+        cases = [(Counted("answer"), True),
+                 (Counted("π" * (bus.LONGEST // 4)), True),
+                 (Counted("x" * (bus.LONGEST + 1)), False)]
+        for text, expected in cases:
+            with self.subTest(length=len(text)):
+                self.assertIs(bus.mailable(text), expected)
+        self.assertEqual(calls, [])
+        exact = Counted("π" * (bus.LONGEST // 2))
+        self.assertTrue(bus.mailable(exact))
+        self.assertEqual(calls, [bus.LONGEST // 2])
+
     def test_clock_mismatch_names_missing_time_or_skew_and_the_next_step(self):
         channel = dict(id=ROUTE["target"], is_member=True, is_archived=False, is_ext_shared=False)
         cases = [(None, {"cause": "missing_service_time", "next": "retry"}),
