@@ -423,7 +423,11 @@ on this computer is left to GitHub.
 9. A request that has failed for so long gets a job of its own, which may
    change any file. If you repair `main` before an agent begins that job, your repair goes
    out and the job is cancelled. What was on `main` before the job goes out like this only
-   if nobody has begun it for an hour.
+   if nobody has begun it for an hour. While no request is open, Spool looks at the checks
+   of `main` itself every five minutes. Once they have failed for ten, and nobody's newer
+   commit is still being checked, it asks for the same job. `delivery.theirs` in
+   `spool improve status` says how that goes, and your inbox if the agent could not do it.
+   Name a check that no change of yours can repair in `ignore`.
 
 10. What somebody takes out of `main` by force does not come back. Spool keeps where that
    branch was. If it was rewritten, and Spool's branch still has a commit of somebody else

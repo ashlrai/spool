@@ -1785,6 +1785,48 @@ impl Lab {
         spool.wait().unwrap();
     }
 
+    /// A shift without a job, for so many seconds or until it is over. Returns how often it
+    /// asked what was said to the request.
+    fn shift(&self, scenario: &Value, seconds: &str, over: impl Fn() -> bool) -> usize {
+        let asked = || self.calls("api", "graphql").len();
+        let before = asked();
+        fs::write(self.dir().join("scenario"), scenario.to_string()).unwrap();
+        let path = std::env::var("PATH").unwrap();
+        let mut spool = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(self.dir())
+            .env("PATH", format!("{}:{path}", self.dir().display()))
+            .env("HOME", self.dir())
+            .env("GH_TOKEN", "PRIVATE_TEST_TOKEN")
+            .args(["--pool", "pool.json", "queue", "work", "--allow-sleep"])
+            .args(["--for-seconds", seconds])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        while spool.try_wait().unwrap().is_none() {
+            if over() {
+                let id = spool.id().to_string();
+                let kill = Command::new("kill").args(["-TERM", &id]).status();
+                assert!(kill.unwrap().success());
+                spool.wait().unwrap();
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        asked() - before
+    }
+
+    /// As if GitHub had been asked an hour earlier.
+    fn hour_later(&self) {
+        let mut kept = self.kept();
+        for done in kept.as_array_mut().unwrap() {
+            let at = done["looked"].as_u64().unwrap_or(0);
+            done["looked"] = json!(at.saturating_sub(3600));
+        }
+        let path = self.dir().join(".spool/contributions.json");
+        fs::write(path, kept.to_string()).unwrap();
+    }
+
     fn inbox(&self) -> Vec<Value> {
         let out = Command::new(env!("CARGO_BIN_EXE_spool"))
             .current_dir(self.dir())
@@ -2010,6 +2052,43 @@ fn what_only_a_person_can_say_is_left_to_them() {
     let mut said = from(json!({"by":"quiet","as":"CONTRIBUTOR"}));
     said["writers"] = json!(["quiet"]);
     assert_eq!(lab.hears(said)["answered"][0]["issue"], 1);
+}
+
+/// The inbox asks nobody, and nobody at GitHub tells Spool that a person was there.
+#[test]
+fn what_a_person_did_on_github_leaves_the_inbox_while_agents_work() {
+    let lab = Lab::open();
+    let asks = json!({"comments":[{"id":"q","body":"Why is it new?"}]});
+    let waits = json!({"became":"OPEN","said":asks});
+    let mut answer = asks.clone();
+    answer["comments"].as_array_mut().unwrap().push(json!(
+        {"id":"a","body":"The old one is wrong.","by":"operator","as":"NONE","at":"2026-12-03T10:00:00Z"}
+    ));
+    let answered = json!({"became":"OPEN","said":answer});
+    let landed = json!({"became":"MERGED","said":asks,"merged":[]});
+    let looked = || lab.kept()[0]["looked"].as_u64();
+    // Somebody looked a moment ago.
+    lab.results(waits.clone());
+    assert_eq!(lab.shift(&answered, "1", || false), 0);
+    assert_eq!(lab.inbox().len(), 1);
+    // An hour later a shift does, and that is enough for the next one.
+    lab.hour_later();
+    let before = looked();
+    assert_eq!(lab.shift(&waits, "20", || looked() > before), 1);
+    assert_eq!(lab.shift(&answered, "1", || false), 0);
+    assert_eq!(lab.inbox().len(), 1);
+    for later in [answered, landed] {
+        lab.results(waits.clone());
+        assert_eq!(lab.inbox().len(), 1, "{later}");
+        lab.hour_later();
+        lab.shift(&later, "20", || lab.inbox().is_empty());
+        assert!(lab.inbox().is_empty(), "{later}");
+    }
+    // Nothing waits any more, so nobody is asked.
+    lab.hour_later();
+    assert_eq!(lab.shift(&waits, "1", || false), 0);
+    assert_eq!(lab.kept()[0]["state"], "landed");
+    lab.silent("a look");
 }
 
 #[test]

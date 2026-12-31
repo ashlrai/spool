@@ -18,6 +18,7 @@ fn every_waiting_reason_has_its_phrase() {
         ("no_agent_allowed", "No agent that is on may do it"),
         ("no_eligible_route", "No route fits this job"),
         ("other_computer", "It waits for the other computer"),
+        ("plan_unreadable", "Its plan cannot be read now"),
         ("pool_changed", "The pool changed since approval"),
         ("requires_original_mode", "It needs its first options"),
         ("run_conflict", "A saved run does not match it"),
@@ -96,6 +97,7 @@ fn a_reason_in_the_queue_without_a_phrase_fails() {
         include_str!("../src/queue.rs"),
         include_str!("../src/queue/work.rs"),
         include_str!("../src/queue/split.rs"),
+        include_str!("../src/queue/advance/inbox.rs"),
     ];
     let mut found = std::collections::BTreeSet::new();
     for source in sources {
