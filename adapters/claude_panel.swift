@@ -839,7 +839,13 @@ func refreshed<Element: Equatable>(
     read: (String) throws -> RenderedUsage<Element>?,
     pause: () -> Bool
 ) throws -> Data {
-    let tab = try selected()
+    let first = try selected()
+    var tab = first
+    for _ in 0..<40 where tab.loading {
+        try check(pause())
+        tab = try selected()
+        try check(first.matches(tab))
+    }
     try check(!tab.loading)
     let previous = try prior(tab.url)
     try check(try selected() == tab)
@@ -930,7 +936,6 @@ func reloadUsage(focusIfNeeded: Bool = false, behind: Bool = false, site: UsageS
             RunLoop.current.run(until:Date(timeIntervalSinceNow:0.3))
         })
     }
-    try check(!target.loading)
     if focusIfNeeded, try !areas(site).contains(where: { address($0) == target.url }) {
         try rememberApp()
         try chrome.bringForward(target)
