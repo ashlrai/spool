@@ -290,6 +290,7 @@ class Mission:
         """Only source files can be transiently absent during an editor save."""
         updates = {}
         self.gone = False
+        self.unreadable = False
         try:
             for folder in self.dirs:
                 key = ("dir", folder)
@@ -314,6 +315,9 @@ class Mission:
                 remaining -= entry[0][2]
                 require(remaining >= 0)
                 marks.append(entry)
+        except PermissionError:
+            marks = None
+            self.unreadable = True
         except (OSError, ValueError, RuntimeError) as error:
             marks = None
             # A missing file cannot be sized, so poll need not measure the others.
@@ -338,6 +342,8 @@ class Mission:
             return None, 0, None
         stable = same_content(current, previous)
         if current is None or (app.once and not stable):
+            if self.unreadable and not self.gone:
+                return "unstable", 1, "input_unreadable"
             try:
                 require(not self.gone)
                 require(directory(self.root, False) == self.root_inode)
@@ -493,6 +499,12 @@ def main():
                         else "shrink the listed files to at most 2 MiB in total; watch retries on the next tick"
                     )
                     if reason == "input_too_large"
+                    else (
+                        "make the listed files readable, then run watch again"
+                        if app.once
+                        else "make the listed files readable; watch retries on the next tick"
+                    )
+                    if reason == "input_unreadable"
                     else "run watch again" if app.once else "watch retries on the next tick",
                 )
             mission.last_error = (name, code, reason)

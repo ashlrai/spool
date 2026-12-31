@@ -203,6 +203,26 @@ class WatchTests(unittest.TestCase):
             ),
         )
 
+    def test_unreadable_source_says_how_to_fix_it(self):
+        mode = self.source.stat().st_mode & 0o777
+        self.source.chmod(0o000)
+        try:
+            (failure,) = self.once(code=1)
+        finally:
+            self.source.chmod(mode)
+        self.assertEqual(
+            failure,
+            dict(
+                version=1,
+                event="unstable",
+                mission=1,
+                code=1,
+                reason="input_unreadable",
+                action="make the listed files readable, then run watch again",
+            ),
+        )
+        self.assertFalse(self.calls.exists())
+
     def test_oversized_sources_are_not_reported_as_unstable(self):
         self.source.write_bytes(b"a" * (watch.MAX + 1))
         (failure,) = self.once(code=1)
