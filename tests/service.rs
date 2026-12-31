@@ -650,6 +650,35 @@ fn it_goes_on_after_a_restart_and_the_next_sign_in() {
     place.end();
 }
 
+/// The folder of a factory was copied, and the first one was stopped for good.
+#[test]
+fn a_copy_of_a_factory_starts_nothing_in_the_first_one() {
+    let place = Place::new();
+    place.start("usage --watch 60");
+    place.system("power-off");
+    let record = place.at(".spool/service.json");
+    let mut book: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    let first = tempfile::tempdir().unwrap();
+    fs::copy(place.at("pool.json"), first.path().join("pool.json")).unwrap();
+    let order = &mut book["commands"]["usage"];
+    order["folder"] = json!(first.path());
+    order["pool"] = json!(first.path().join("pool.json"));
+    fs::write(&record, book.to_string()).unwrap();
+    place.system("sign-in");
+    let says = || place.status()["commands"]["usage"]["error"].clone();
+    place.until("the reason", || says().is_string());
+    let why = format!(
+        "it is of the factory in {}. To keep it going in this one too: \
+         spool service start usage --watch 60",
+        first.path().display()
+    );
+    assert_eq!(says(), json!(why));
+    assert!(!first.path().join(".spool").exists());
+    place.start("usage --watch 60");
+    place.until_status("usage", "running");
+    place.end();
+}
+
 #[test]
 fn a_command_that_cannot_do_its_work_waits_longer_each_time() {
     let place = Place::new();

@@ -86,6 +86,15 @@ pub(crate) fn leave_if_interrupted() {
     unix::leave_if_interrupted();
 }
 
+/// End this program and all calls that it started, as a request from the system does.
+pub(crate) fn leave() {
+    #[cfg(unix)]
+    // SAFETY: it only sends this process a signal.
+    unsafe {
+        libc::raise(libc::SIGTERM);
+    }
+}
+
 // Use the standard local installer name when generating commands. Literal
 // commands supplied by operators, including SSH argv, are never rewritten.
 pub const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };

@@ -268,6 +268,39 @@ impl Run {
         })
     }
 
+    /// Start where the factory is now. Its folder can have another name since then, or this one is
+    /// a copy.
+    fn follow(&mut self, state: &Path) {
+        const POOL: &str = "--pool";
+        let Some(here) = state.parent() else { return };
+        // Its value is a word of its own, or stands in the same one.
+        let at = self.args.iter().position(|arg| arg.starts_with(POOL));
+        let joined = at.is_some_and(|at| self.args[at] != POOL);
+        let at = at.map(|at| if joined { at } else { at + 1 });
+        let named = at.and_then(|at| self.args.get(at));
+        let named = named.map_or("pool.json", |arg| arg.trim_start_matches("--pool="));
+        let pool = self.folder.join(named);
+        let (Some(home), Some(name)) = (pool.parent(), pool.file_name()) else {
+            return;
+        };
+        let real = |path: &Path| path.canonicalize().ok();
+        let was = real(home);
+        if was.is_some() && was == real(here) {
+            return;
+        }
+        let pool = here.join(name).to_string_lossy().into_owned();
+        if !self.folder.is_dir() || real(&self.folder) == was {
+            self.folder = here.to_owned();
+        }
+        if let Some(arg) = at.and_then(|at| self.args.get_mut(at)) {
+            *arg = if joined {
+                format!("--pool={pool}")
+            } else {
+                pool
+            };
+        }
+    }
+
     /// When it ended, or the last time that it was seen, if it left no word.
     fn end(&self, note: &Path) -> Option<u64> {
         let last = || note.metadata().and_then(|note| note.modified()).ok();
@@ -409,6 +442,39 @@ fn clock(state: &Path) {
     }
 }
 
+/// End once the folder of this factory has another name or is gone. What is written after that
+/// would begin a new one under the old name, and nobody would find it.
+pub(crate) fn ends_without(state: &Path) {
+    #[cfg(unix)]
+    {
+        use std::{collections::BTreeMap, os::unix::fs::MetadataExt, sync::Mutex};
+        static SEEN: Mutex<BTreeMap<PathBuf, (u64, u64)>> = Mutex::new(BTreeMap::new());
+        let known = {
+            let Ok(mut seen) = SEEN.lock() else { return };
+            match fs::metadata(state) {
+                Ok(now) => {
+                    let now = (now.dev(), now.ino());
+                    *seen.entry(state.to_owned()).or_insert(now) == now
+                }
+                // Without rights or with a disk that does not answer nobody can tell.
+                Err(error) => {
+                    error.kind() != std::io::ErrorKind::NotFound || !seen.contains_key(state)
+                }
+            }
+        };
+        if !known {
+            eprintln!(
+                "{} is gone, so this ended and its calls with it. If the folder has another name \
+                 now, start it there with spool queue again",
+                state.display()
+            );
+            crate::transport::leave();
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = state;
+}
+
 /// Every ten seconds, in a shift and in a loop.
 pub(crate) fn look(state: &Path) {
     alive();
@@ -440,6 +506,7 @@ fn again(state: &Path, name: &str, mut run: Run) -> Result<Child> {
     if !run.program.exists() {
         run.program = crate::upkeep::lasting(crate::upkeep::program()?);
     }
+    run.follow(state);
     run.tries = run.vain() + 1;
     run.tried = now();
     let seconds = run.ends.saturating_sub(now()).max(1);
