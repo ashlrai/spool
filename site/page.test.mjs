@@ -377,6 +377,23 @@ describe('site pages', { concurrency: 6 }, () => {
     }))
   }
 
+  for (const width of [320, 1440]) test(`The phone and vault follow the loop before the tool catalog at ${width}px`, () => withPage({
+    viewport: { width, height: 844 }, javaScriptEnabled: false,
+  }, async page => {
+    const sections = await page.locator('#story, .pair, #app, #get, #change, .pool, #tools').evaluateAll(nodes => nodes.map(node => {
+      const { top, bottom } = node.getBoundingClientRect()
+      return { name: node.id || node.classList[0], top, bottom }
+    }))
+    assert.deepEqual(sections.map(section => section.name), ['story', 'pair', 'app', 'get', 'change', 'pool', 'tools'])
+    for (const [i, section] of sections.entries()) if (i) assert.ok(section.top >= sections[i - 1].bottom, section.name)
+    const tab = browser.browserType().name() === 'webkit' ? 'Alt+Tab' : 'Tab'
+    await page.locator('#story summary').last().focus()
+    for (const guide of ['inbox', 'phone', 'vault']) {
+      await page.keyboard.press(tab)
+      await expect(page.locator(`.pair a[href="/docs/${guide}"]`)).toBeFocused()
+    }
+  }))
+
   for (const [width, colorScheme] of [[320, 'light'], [390, 'dark'], [1280, 'light']]) test(`The whole paired phone screen fits at ${width}px in ${colorScheme}`, () => withPage({ viewport: { width, height: 844 }, colorScheme, javaScriptEnabled: false }, async page => {
     const frame = page.locator('.phone-device'), image = frame.locator('img')
     await frame.scrollIntoViewIfNeeded()
