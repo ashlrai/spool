@@ -322,10 +322,10 @@
         <p class="lede">See who works on what, each step and <a href="/docs/analytics#see-what-it-costs">what it costs</a>. Leave a note, stop a job, or ask <a href="/docs/lead">the leader</a> how things stand.</p>
         {{factory illustration}}
       </div>
-      <div class="views">
-        <input type="radio" name="view" id="live" checked><label for="live">Live</label>
-        <input type="radio" name="view" id="changes"><label for="changes">Changes</label>
-        <figure class="live">
+      <div class="views" role="group" aria-label="Desktop app previews">
+        <input type="radio" name="view" id="live" aria-controls="live-preview" checked><label for="live">Live</label>
+        <input type="radio" name="view" id="changes" aria-controls="changes-preview"><label for="changes">Changes</label>
+        <figure class="live" id="live-preview">
           <picture>
             <source srcset="/images/workshop/live-narrow-dark.webp" media="(max-width: 900px) and (prefers-color-scheme: dark)" width="384" height="891">
             <source srcset="/images/workshop/live-narrow.webp" media="(max-width: 900px)" width="384" height="891">
@@ -336,7 +336,7 @@
           </picture>
           <figcaption>Live shows the last hour of calls in the example factory.</figcaption>
         </figure>
-        <figure class="changes">
+        <figure class="changes" id="changes-preview">
           <picture>
             <source srcset="/images/workshop/changes-narrow-dark.webp" media="(max-width: 900px) and (prefers-color-scheme: dark)" width="410" height="740">
             <source srcset="/images/workshop/changes-narrow.webp" media="(max-width: 900px)" width="410" height="740">

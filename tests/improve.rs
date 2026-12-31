@@ -170,8 +170,10 @@ fn a_loop_whose_program_was_replaced_goes_on_with_the_new_one() {
     soon("the queue has it", &|| mission.is_file());
     let mission = fs::read(mission).unwrap();
     let mission: Value = serde_json::from_slice(&mission).unwrap();
+    // The new file, under whichever name: a Mac also reaches `/private/tmp` as `/tmp`.
     let program = bin.canonicalize().unwrap().join("spool");
-    assert_eq!(mission["verify"][0], json!(program));
+    let named = mission["verify"][0].as_str().unwrap();
+    assert_eq!(fs::canonicalize(named).unwrap(), program);
     f.json(&["queue", "work", "--live"]);
     assert_eq!(f.json(&["queue", "status", &job])["status"], "verified");
     let _ = looping.kill();

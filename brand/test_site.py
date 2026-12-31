@@ -274,6 +274,16 @@ class Site(unittest.TestCase):
         self.assertIn("not a hosted factory", guide)
         self.assertIn("remote server running and reachable", guide)
 
+    def test_desktop_preview_controls_name_the_group_and_figures(self):
+        preview, = [attrs for attrs in HOME.all("div") if attrs.get("class") == "views"]
+        self.assertEqual((preview.get("role"), preview.get("aria-label")), ("group", "Desktop app previews"))
+        choices = [attrs for attrs in HOME.all("input") if attrs.get("name") == "view"]
+        self.assertEqual([(a.get("type"), a.get("id"), a.get("aria-controls"), "checked" in a) for a in choices],
+                         [("radio", "live", "live-preview", True), ("radio", "changes", "changes-preview", False)])
+        self.assertEqual({a.get("for") for a in HOME.all("label")} & {"live", "changes"}, {"live", "changes"})
+        figures = {a.get("id"): a.get("class") for a in HOME.all("figure")}
+        self.assertEqual([figures.get(a["aria-controls"]) for a in choices], ["live", "changes"])
+
     def test_game_development_is_a_guide_not_an_engine_integration(self):
         address = "/docs/game-development"
         guide = LISTED[address]
