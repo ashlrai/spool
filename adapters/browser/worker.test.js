@@ -201,6 +201,24 @@ test("waits for complete and requires consecutive matching readings across dynam
   assert.deepEqual(w.closed, [1]);
 });
 
+test("a tab that finishes loading while its ID is saved stays owned", async () => {
+  const w = worker({
+    open: (tab, { chrome }) => {
+      tab.status = "loading";
+      const { set } = chrome.storage.session;
+      chrome.storage.session.set = async values => {
+        await set(values);
+        tab.status = "complete";
+        chrome.tabs.onUpdated.fire(tab.id, { status: "complete" }, { ...tab });
+      };
+    },
+  });
+  await w.click();
+  assert.deepEqual(w.sent[0].payload.rows, rows);
+  assert.deepEqual(w.closed, [1]);
+  assert.deepEqual(w.session, {});
+});
+
 test("a loading tab waits for Chrome events instead of ownership polling", async () => {
   const w = worker({
     open: (tab, { chrome, wait }) => {
