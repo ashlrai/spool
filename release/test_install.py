@@ -1226,6 +1226,22 @@ class UpdateTests(unittest.TestCase):
         saved = json.loads(keeper.record.read_bytes())
         self.assertEqual((saved["reason"], saved["held"]), ("unsupported_platform", "1.1.0"))
 
+    def test_keeper_rejects_linked_update_records(self):
+        keeper = updater.Keeper(self.home, self.target)
+        updater.tree(self.home, keeper.base, create=True)
+        other = self.home / "other.json"
+        other.write_bytes(b'{"private":"other job"}')
+        links = (os.link,) if os.name == "nt" else (os.link, os.symlink)
+        for link in links:
+            link(other, keeper.record)
+            with self.subTest(link=link.__name__), patch.dict(os.environ, {"DISABLE_UPDATES": "0"}):
+                with self.assertRaisesRegex(updater.Stop, "unsafe_file"):
+                    keeper.run("due")
+                self.assertTrue(keeper.record.samefile(other))
+                self.assertNotIn("private", keeper.data)
+            keeper.record.unlink()
+        self.assertFalse(self.calls)
+
     def test_keeper_preserves_a_rollback_hold_when_it_cannot_read_auto_json(self):
         path = Path(self.install("v1.0.0")["path"])
         before = path.read_bytes()

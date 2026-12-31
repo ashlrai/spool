@@ -1536,6 +1536,7 @@ class Keeper:
     def load(self):
         # Another version may have written it. An I/O error could hide a rollback hold.
         with contextlib.suppress(FileNotFoundError, ValueError):
+            require(regular(self.record).st_nlink == 1, "unsafe_file")
             data = json.loads(self.record.read_bytes())
             self.data = data if isinstance(data, dict) else {}
         if not isinstance(self.data.get("places"), dict):
