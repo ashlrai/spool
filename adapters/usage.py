@@ -686,10 +686,8 @@ def fetch(provider, timeout, *, want_models=True):
         env["HOME"] = env["HOME"] or os.environ.get("USERPROFILE")
         env.update(SYSTEMROOT=os.environ.get("SYSTEMROOT"), USERPROFILE=env["HOME"])
     if not env["HOME"]:
-        if WINDOWS:
-            raise Reason("HOME or USERPROFILE is not set. Set HOME or USERPROFILE so the CLI "
-                         "can find your sign-in.")
-        raise Reason("HOME is not set. Set HOME so the CLI can find your sign-in.")
+        setting = "HOME or USERPROFILE" if WINDOWS else "HOME"
+        raise Reason(f"{setting} is not set. Set {setting} so the CLI can find your sign-in.")
     if WINDOWS and not env["SYSTEMROOT"]:
         raise Reason("SYSTEMROOT is not set. Set SYSTEMROOT so Windows can start the CLI.")
     with tempfile.TemporaryDirectory(prefix="spool-usage-") as cwd:
