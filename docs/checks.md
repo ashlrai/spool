@@ -19,7 +19,8 @@ It looks for what the project runs as a check already: in the workflows in
 `.github`, in the `Makefile` and in the scripts of `package.json`. Where none of
 these runs the tests of a Cargo project, a Go module, pytest or Python's own `unittest`,
 it adds the usual command. For Python that is pytest where its settings, a `conftest.py`,
-the requirements or a test ask for it. Then it tries each one:
+the requirements or a test ask for it. Where nothing at the top runs tests of Node, it
+looks at the `test` scripts of the packages below it. Then it tries each one:
 
 1. It runs with every file, in a folder of its own. The disk notes which files it
    reads and which folders it lists.
@@ -107,11 +108,16 @@ where a sparse checkout left it out. What you ignore in every project, as with
 `core.excludesFile`, stays out. A file that you told Git to take as unchanged counts as Git
 has it. Spool never writes to the index of your project.
 
+What Git keeps in another form, as with Git LFS or git-crypt, a check gets as it lies in your
+folder, also [on another computer](#use-another-computer). With `--commit` it gets what Git
+has. The files of a submodule are not there, and Spool says so. Only its commit counts, so
+each check that could read them runs again with a new one.
+
 **`needs` decides what it is worth.** With too many files, everything runs every
 time. With too few, it can be wrong: a command that looks for its own files, like
 most test runners, does not miss what it cannot see, and passes. So the first list
 starts from every file, `**`, and only takes away. What is new counts by itself. Where
-`needs` fits no file at all, `spool check` stops and names the group.
+`needs` fits no file at all, the check fails and says so. The others run.
 Take away more where you are sure. If a check then fails and names a file of the
 project that it does not get, the last line of what it said tells you.
 
@@ -131,6 +137,10 @@ and passed alone is reported as unsteady and has to pass again.
 
 Nothing else counts, so tell Spool where something else decides:
 
+- **A version that your folder chooses**, as with `rustup override`, a `.nvmrc` or a
+  `.python-version`. A check runs in another folder, and `tools` are asked in one like it.
+  So name the file that chooses in `needs`. If a tool says something else in your own
+  folder, Spool tells you.
 - **A package of Python, or a program that a test starts.** Name a command in `tools` that
   lists it, such as `["python3", "-m", "pip", "freeze"]`.
 - **What lies behind a path in a variable**, such as `JAVA_HOME`. The path is another one on
@@ -172,8 +182,10 @@ The first list has one check for each command. Only you know what your tests loo
 for by themselves, so splitting them is up to you.
 
 - **One file at a time.** With `each`, a check first gets only the files that its own
-  file leads to: those it names or imports, and what they name in turn. If it fails
-  with these, it gets all of `needs`. So a change to one module does not run every
+  file leads to: those it names or imports, and what they name in turn. Settings that only
+  the program behind the tests reads, such as `pyproject.toml`, reach each of them if
+  `needs` names the file in full and no other file there does. If it fails with these, it
+  gets all of `needs`. So a change to one module does not run every
   test. It goes by the names of files, so all that are called `types.ts` count as
   one. A pattern such as `glob("cases/*.json")` leads to every file with that ending.
   Keep tests that look for files in another way, as with `os.listdir("cases")`, in a
@@ -187,7 +199,8 @@ for by themselves, so splitting them is up to you.
 - **One build for all.** For tests that need a build, name it in `first` and the
   folder it fills in `keep`. A change to one test then runs that one, and a change
   to anything else in `needs` runs them all. Groups with the same `first`, `keep`
-  and `needs` share one build. A group that only uses what another one built names
+  and `needs` share one build and take turns in it. What one leaves outside of `keep`
+  is gone before the next one starts. A group that only uses what another one built names
   that one in `from`, and lists in `needs` what it reads itself.
 - **The slow build only where it is used.** If only some of the tests start your server,
   they mostly name one helper that does it. Make two groups with the same `each`: one with
@@ -207,13 +220,16 @@ for by themselves, so splitting them is up to you.
   each other. The check finds the number in `SPOOL_CORES`. Outside of a terminal and
   of CI, it also waits for the checks of [other Spool programs](queue.md#keep-room-for-yourself).
 
+When a file that a build got before is gone from the project, `keep` starts from nothing,
+because what was made from that file would still be there. Cargo's `target` and
+`node_modules` stay, and so does all that comes from `first_needs`.
 A build over 3 GB that has grown to three times its first size starts again from
-nothing, and one that nobody used for two days is removed. Of several builds that
+nothing too, and one that nobody used for two days is removed. Of several builds that
 were in use at once, all but the first go after two hours. A check that takes a
 minute more than ten times its usual time is stopped. So is any after five minutes,
 unless `seconds` allows more. A busy computer can be the reason, so it then runs
 once more by itself, for up to ten minutes or twice as long as `seconds`. Only after
-that it counts as failed.
+that it counts as failed. A check that prints more than 100 MB is stopped too, and has failed.
 
 ## Use another computer
 
@@ -238,8 +254,9 @@ them, also when there is room here.
 
 A factory with this pool also lets them [prove its changes](improve.md#checks) while this
 computer is full, unless its checks run [in a sandbox](sandbox.md). Once the same tests have
-passed there, a change that fails them there has failed, and its agent hears why. Before that,
-after five failures in a row and when the time was up, it is proven here again.
+passed there with the same versions of `tools`, a change that fails them there has failed, and
+its agent hears why. Before that, after five failures in a row and when the time was up, it is
+proven here again.
 
 - **What it needs there.** The same system and kind of processor, Python, Git and an SSH
   connection that asks for nothing. Spool sends itself and the files that the checks use,
@@ -254,7 +271,8 @@ after five failures in a row and when the time was up, it is proven here again.
   free](queue.md#keep-room-for-yourself) as you say there. One that finds no room stays here.
 - **When it is slow or gone.** After 12 seconds of silence, the check runs here. So does one
   that takes much longer than it did before. While nobody knows yet how long a check takes
-  there, it keeps its place in the line here.
+  there, it keeps its place in the line here. A computer that says nothing for three seconds,
+  such as one that sleeps, keeps no other waiting. For an hour it is asked after the others.
 - **What stays there.** Everything is in `~/spool-home/checks`: the files, what was built, and
   a home folder for the programs that the checks start, with the packages they download. The
   checks end with the connection. To take all of it back, delete that folder.
@@ -303,11 +321,16 @@ by hand.
 A pull request does not have to run what it cannot change. With `--since` and the commit
 that it begins at, `spool check` leaves out each check that finds all of its files as they
 are there, and `same` says how many that are. Then a red `main` turns no other request red.
+A check that ran only with other versions of `tools` so far runs too, so a request that
+brings another version is checked with it. With an empty memory Spool cannot know that.
 Run everything on `main` after each merge, because only that run looks at them.
 
 ```sh
 spool check --since origin/main
 ```
+
+That commit has to be there. A checkout in CI often has only the newest one, so set
+`fetch-depth: 0` for `actions/checkout`, or fetch the one that you name.
 
 CI is the place for what your computer cannot do: other systems, and everything
 again now and then with `--all`. What needs a secret, publishes or releases is no

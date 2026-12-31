@@ -30,13 +30,20 @@ pub struct Options {
 
 impl Options {
     /// Why there is no patch, or why nobody but the queue goes on with a plan.
-    fn not_yet(&self) -> String {
+    fn not_yet(&self, producer: &Producer) -> String {
+        let id = &self.id;
+        if self.patch && inbox::passed(producer) {
+            return format!(
+                "{id} passed, and its plan, its files, its checks or the pool changed since. If \
+                 you applied its patch, nothing is left to do. Otherwise put them back as they were"
+            );
+        }
         let why = if self.patch {
             "has no result yet"
         } else {
             "was given to the queue, which goes on with it by itself"
         };
-        format!("{} {why}. `spool queue status` says how far it is", self.id)
+        format!("{id} {why}. `spool queue status` says how far it is")
     }
 }
 
@@ -63,6 +70,17 @@ struct Suite {
 }
 
 type Passing = BTreeSet<usize>;
+
+/// Why a plan cannot go on now, although nothing of it has changed: half of a file was
+/// there, or a check did not end in time.
+#[derive(Debug)]
+struct Later(String);
+
+impl std::fmt::Display for Later {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
 
 impl Suite {
     fn load(path: &Path, pool: &Pool) -> Result<Self> {
@@ -142,7 +160,7 @@ impl Suite {
         candidate: Option<(usize, &Passing)>,
         proceed: impl Fn() -> Result<bool>,
     ) -> Result<Option<Passing>> {
-        crate::sandbox::prove(pool)?;
+        crate::sandbox::prove(pool).context(Later("the checks need their sandbox".into()))?;
         let count = self.missions.len();
         let (order, required): (Vec<usize>, Passing) = match candidate {
             Some((target, prior)) => (
@@ -171,7 +189,7 @@ impl Suite {
             };
             let passed = engine
                 .check(files)
-                .with_context(|| format!("check {} failed to run", index + 1))?;
+                .with_context(|| Later(format!("check {} failed to run", index + 1)))?;
             ensure!(
                 passed || !required.contains(&index),
                 "candidate failed its target or regressed a passing check"
@@ -257,7 +275,7 @@ impl History {
 fn candidate(queue: &Queue, e: &Entry, job: &Snapshot) -> Result<Map<String>> {
     queue.check_verified(e)?;
     ensure!(
-        e.identity == job.identity && e.units <= u64::from(job.mission.budget),
+        e.identity == job.identity && e.counted() <= u64::from(job.mission.budget),
         "job or cost changed"
     );
     let (before, after) =
@@ -335,7 +353,9 @@ impl Producer<'_> {
     }
 
     fn unchanged(&self) -> Result<()> {
-        let current = Suite::load(&self.opts.plan, &read::<Pool>(self.pool_path)?)?;
+        let current = read::<Pool>(self.pool_path)
+            .and_then(|pool| Suite::load(&self.opts.plan, &pool))
+            .context(Later("the plan or a file of it cannot be read".into()))?;
         ensure!(
             self.suite.fingerprint == current.fingerprint,
             "plan, source, verifier or pool changed"
@@ -371,7 +391,7 @@ impl Producer<'_> {
 
     fn advance(&self, deadline: Option<Instant>) -> Result<Value> {
         let _lock = lock(&self.checkpoint.with_extension("lock"))?;
-        ensure!(inbox::authorized(self)?, "{}", self.opts.not_yet());
+        ensure!(inbox::authorized(self)?, "{}", self.opts.not_yet(self));
         let suite = &self.suite;
         let queue = self.queue;
         let opts = self.opts;
@@ -388,7 +408,7 @@ impl Producer<'_> {
         let mut history: History = if let Some(history) = self.recorded()? {
             history
         } else {
-            ensure!(!opts.patch, "{}", opts.not_yet());
+            ensure!(!opts.patch, "{}", opts.not_yet(self));
             let Some(baseline) = classify(&suite.files, None)? else {
                 return Ok(deferred());
             };
@@ -418,7 +438,7 @@ impl Producer<'_> {
             }
         }
         if let Some(id) = &history.pending {
-            ensure!(!opts.patch, "{}", opts.not_yet());
+            ensure!(!opts.patch, "{}", opts.not_yet(self));
             ensure!(
                 *id == key(&opts.id, history.promotions.len()),
                 "pending ID changed"
@@ -614,7 +634,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: Options) -
     if opts.enqueue {
         return inbox::register(&producer);
     }
-    ensure!(inbox::authorized(&producer)?, "{}", opts.not_yet());
+    ensure!(inbox::authorized(&producer)?, "{}", opts.not_yet(&producer));
     let end = Instant::now() + Duration::from_secs(opts.wait_seconds);
     loop {
         let result = producer.advance((opts.wait_seconds != 0).then_some(end))?;

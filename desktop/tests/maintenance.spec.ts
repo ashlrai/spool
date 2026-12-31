@@ -51,7 +51,10 @@ function factory(){
   const ofOwn=[{...resting,name:'qwen:35b',keeper:'Ollama',bytes:34*gb,memory_bytes:21*gb,used_at:now-7200,used_by:['qwen'],removal:'ollama rm qwen:35b'},
     {...resting,name:'maker/coder-30b-instruct-4bit',keeper:'Hugging Face',bytes:15*gb,removal:'hf cache rm model/maker/coder-30b-instruct-4bit'},
     {...resting,name:'Earlier prompts',keeper:'oMLX',bytes:16*gb,removal:'delete the SSD cache in the dashboard of oMLX'}]
-  const stores={local:{...kept(),models:ofOwn},studio:kept(),offline:{leftovers:false,look:null}}
+  const here=kept()
+  // Only this computer has the jobs and runs of the factory.
+  Object.assign(here.look.kinds,{kept:{items:19_754,bytes:1.5*gb,removable:0,freed:0}})
+  const stores={local:{...here,models:ofOwn},studio:kept(),offline:{leftovers:false,look:null}}
   const compute={...header,machines:{local:machine,studio:{...machine,sample:sample(130),trend:[sample(130)],workers:[],fresh:false}} as Record<string,object>,
     spool:{cores_in_use:5,cores_allowed:6,cores_left:2,work_waits:true}}
   const calls:Operation[]=[]
@@ -425,8 +428,8 @@ test('the page Updates begins with the answer, one list of software, and the sel
   await expect(page.getByRole('table').getByRole('row').filter({hasText:'Worker 0.1.0'})).toContainText('An agent works there')
   await expect(button(itself,'Restart now')).toBeVisible()
   await shot(page,'desk-updates-ready')
-  // A version that did not start is not tried again without a click.
-  const failed='0.2.0 did not start as the app. 0.1.0 stays until the next version. The new one could not take its place'
+  // A version that failed is not tried again without a click.
+  const failed='0.2.0 could not be installed as the app. 0.1.0 stays until the next version. The new one could not take its place'
   fixture.spool={...fixture.spool,ready:null,failed,answer:failed+'.'}
   await tell(page,fixture.spool)
   await button(itself,'Try again').click()
@@ -918,6 +921,10 @@ test('storage tells what takes the space and frees it on one computer when asked
   const studio=page.getByRole('table',{name:'Storage of studio'}),builds=studio.getByRole('row',{name:/^Builds kept/})
   await expect(builds).toHaveText('Builds kept by spool check23 GiB20 GiB+3 GiB')
   await expect(studio.getByRole('row',{name:/^What others left/})).toContainText('210 GiB')
+  const work=page.getByRole('row',{name:/^Jobs and runs of this factory/})
+  await expect(work).toHaveCount(1)
+  await expect(work).toHaveText('Jobs and runs of this factory1.5 GiB0 B')
+  await expect(page.getByText('Spool keeps the 19,754 jobs and runs of this factory in .spool on purpose, and nothing removes them.')).toBeVisible()
   await expect(page.getByText('Not searched: ~/old is not there.')).toHaveCount(2)
   await expect(page.getByText('"storage": {"studio": {"leftovers": true}}')).toBeVisible()
   const models=page.getByRole('table',{name:/^Local models of/})
@@ -987,20 +994,21 @@ test('each state of a job says what it means and what to do',async({page,fixture
     submitted_ns:0,updated_at:s.as_of,pending:false,binding:null,candidate_sha256:null,evidence_recorded:false,learned:false,reason:null,pool_sha256:pool,...more})
   queue.jobs=[job('next','queued',{pool_sha256:'9'.repeat(64)}),job('later','queued',{why:'studio gets this job, and it should have room in about 4 minutes.'}),
     job('no-room','paused',{reason:'waiting_for_capacity'}),job('nobody','blocked',{reason:'no_eligible_route',why:'Nobody can take this job now.\n  local: no free slots'}),job('no-space','blocked',{reason:'disk_full'}),
-    job('no-sign-in','blocked',{reason:'signed_out'}),
+    job('no-sign-in','blocked',{reason:'signed_out'}),job('used-up','blocked',{reason:'waiting_for_capacity',why:'Nobody can take this job now.\n  local: quota exhausted in window week'}),job('not-here','blocked',{reason:'other_computer'}),
     job('odd-check','held',{reason:'execution_error'}),job('cut-off','interrupted'),job('no-luck','failed'),job('done','verified',{why:'Only local can start this job now.'}),
     job('left','queued',{pool_sha256:'9'.repeat(64),plan:'steps'}),job('old','verified',{pool_sha256:'9'.repeat(64)})]
-  queue.counts={queued:2,paused:1,blocked:3,held:1,interrupted:1,failed:1,verified:1}
+  queue.counts={queued:2,paused:1,blocked:4,held:1,interrupted:1,failed:1,verified:1}
   queue.other_pool_pending=1
   await page.goto('/')
   await visit(page,'Work queue')
   const rows=page.locator('table.jobs tbody tr'), row=(id:string)=>rows.filter({has:page.getByRole('button',{name:id,exact:true})})
-  await expect(page.locator('.intro p')).toHaveText(['The queue is not running','2 queued jobs. 3 blocked jobs, 1 paused job, 1 interrupted job, 1 held job.'])
+  await expect(page.locator('.intro p')).toHaveText(['The queue is not running','2 queued jobs. 4 blocked jobs, 1 paused job, 1 interrupted job, 1 held job.'])
   for(const [id,why] of [['odd-check','The check itself broke. Repair it, then try again.'],['left','It was approved for the pool as it was, so nobody takes it.']])await expect(row(id)).toContainText(why)
   // Those that wait stand under what they wait for, and all of it is a word away.
-  for(const [id,on,why] of [['next','until the queue runs','It starts when you run the queue.'],['later','until the queue runs','It starts when you run the queue.'],['no-room','for room on an account','No account has room for it now.'],
+  for(const [id,on,why] of [['next','until the queue runs','It starts when you run the queue.'],['later','until the queue runs','It starts when you run the queue.'],['no-room','for room on an account','No account has room for it now.'],['used-up','for room on an account','No account has room for it now.'],
     ['nobody','because no route qualified','No route qualified for this job.'],['no-space','for space on a computer','The computers that could take it have no space left.'],
     ['no-sign-in','for you to sign in','An agent that could take it is signed out.'],
+    ['not-here','for the other computer','What its check needs is only on the other computer, so it goes on there.'],
     ['cut-off','since the queue stopped in the middle','The queue stopped in the middle.']]){
     await expect(page.getByRole('table',{name:'Waiting '+on,exact:true}).getByRole('row').filter({hasText:id})).toHaveAttribute('title',new RegExp('^'+why))
   }

@@ -5,12 +5,13 @@
 #![cfg(unix)]
 use serde_json::{Value, json};
 use std::{
-    env, fs,
+    env,
+    fs::{self, File},
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 const GIB: u64 = 1 << 30;
@@ -334,6 +335,78 @@ fn what_others_left_is_always_told_and_goes_only_when_the_pool_says_so() {
     assert_eq!(place.sweeps(), sweeps);
 }
 
+/// The agent is right, and something else fills the disk while it works.
+#[test]
+fn a_check_that_has_no_room_says_nothing_about_the_answer() {
+    let place = Place::new();
+    place.stand_ins();
+    place.disk("local", 500, 0);
+    let fills = WORKER.replace(
+        r#"Path(sys.argv[1], "called").touch()"#,
+        r#"root = Path(sys.argv[1])
+with open(root / "calls", "a") as log:
+    print("call", file=log)
+if not (root / "roomy").exists():
+    (root / "left").write_text("400000")"#,
+    );
+    place.write("worker.py", fills);
+    let calls = || {
+        let text = fs::read_to_string(place.path("calls")).unwrap_or_default();
+        text.lines().count()
+    };
+    // It needs room, and cannot tell why it failed.
+    let left = place.path("left").display().to_string();
+    let check = format!("! grep -q 400000 '{left}' && grep -qx fixed code");
+    place.write("pool/code", "broken\n");
+    place.write("left", "9999999999");
+    let mission = json!({"version":1,"family":"repair","goal":"fix","root":".","files":["code"],
+        "writable":["code"],"verify":["sh","-c",check],"budget":4,"attempts":3,
+        "timeout_ms":30000,"allow_resources":["here"]});
+    place.write("pool/m.json", mission.to_string());
+    let work = || {
+        let mut shift = place.shift(&[]);
+        let out = shift.env("SPOOL_TEST_DISK_LEFT", &left).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{err}");
+    };
+    let waits = (json!("paused"), json!("disk_full"));
+
+    place.json("pool", &["queue", "add", "m.json", "--id", "one"]);
+    work();
+    assert_eq!((place.job("one"), calls()), (waits.clone(), 1));
+    let told = place.command("pool", &["queue", "status", "one"]).output();
+    let told = String::from_utf8(told.unwrap().stdout).unwrap();
+    assert!(told.contains("disk_full"), "{told}");
+    // The disk is still full, so nothing is tried and nothing more is said.
+    let record = place.path("pool/.spool/runs/q-one/record.json");
+    let before = fs::read(&record).unwrap();
+    work();
+    assert_eq!((place.job("one"), calls()), (waits.clone(), 1));
+    assert!(fs::read(&record).unwrap() == before);
+    // The answer was kept, and now it passes.
+    place.write("left", "9999999999");
+    work();
+    assert_eq!((place.job("one").0, calls()), (json!("verified"), 1));
+
+    // A check that fills the disk by itself is not tried for ever.
+    fs::remove_file(place.path("calls")).unwrap();
+    place.write("roomy", "");
+    let fills = format!("echo 400000 > '{left}'; exit 1");
+    let mut mission = mission.clone();
+    mission["verify"] = json!(["sh", "-c", fills]);
+    mission["attempts"] = json!(1);
+    place.write("pool/m.json", mission.to_string());
+    place.json("pool", &["queue", "add", "m.json", "--id", "two"]);
+    for _ in 0..3 {
+        place.write("left", "9999999999");
+        work();
+        assert_eq!((place.job("two"), calls()), (waits.clone(), 1));
+    }
+    place.write("left", "9999999999");
+    work();
+    assert_eq!((place.job("two").0, calls()), (json!("failed"), 1));
+}
+
 #[test]
 fn what_others_left_names_the_command_that_frees_it_once_the_pool_allows_it() {
     let place = Place::new();
@@ -347,6 +420,89 @@ fn what_others_left_names_the_command_that_frees_it_once_the_pool_allows_it() {
         let named = text.contains("Free it now: spool storage --free");
         assert_eq!(named, allowed, "{text}");
     }
+}
+
+/// Spool never removes a job or a run. After months they are the most that it has on a disk,
+/// and hundreds of thousands of files, so no look may open each of them again.
+#[test]
+fn what_a_factory_keeps_of_its_work_is_told_stays_and_is_measured_once() {
+    let place = Place::new();
+    place.stand_ins();
+    for host in ["local", "studio"] {
+        place.disk(host, 500, 0);
+    }
+    let state = place.path("pool/.spool");
+    let hour_ago = SystemTime::now() - Duration::from_secs(3600);
+    let folders = [
+        "queue/jobs/one",
+        "queue/jobs/two",
+        "runs/q-one",
+        "runs/turn",
+    ];
+    for name in folders {
+        let dir = state.join(name);
+        fs::create_dir_all(dir.join("steps")).unwrap();
+        for file in 0..20 {
+            fs::write(dir.join("steps").join(file.to_string()), [b'x'; 20_000]).unwrap();
+        }
+        File::open(dir).unwrap().set_modified(hour_ago).unwrap();
+    }
+    let look = |args: &[&str]| {
+        let counts = place.path("counts.json");
+        let mut command = place.command("pool", &[&["storage"], args].concat());
+        let out = command.env("SPOOL_IO_COUNTS_FILE", &counts).output();
+        let told: Value = serde_json::from_slice(&out.unwrap().stdout).unwrap();
+        let counts: Value = serde_json::from_slice(&fs::read(counts).unwrap()).unwrap();
+        (told, counts["dir_entries_read"].as_u64().unwrap())
+    };
+    let kept = |told: &Value| told["machines"]["local"]["look"]["kinds"]["kept"].clone();
+
+    let (first, read) = look(&[]);
+    let row = kept(&first);
+    let bytes = row["bytes"].as_u64().unwrap();
+    assert!((1_600_000..2_000_000).contains(&bytes), "{row}");
+    assert_eq!(
+        (&row["items"], &row["removable"], &row["freed"]),
+        (&json!(4), &json!(0), &json!(0))
+    );
+    let text = first["summary"].as_str().unwrap();
+    for part in [
+        "Jobs and runs of this factory",
+        "Spool keeps the 4 jobs and runs of this factory in .spool on purpose, and nothing removes them",
+    ] {
+        assert!(text.contains(part), "{part} is not in:\n{text}");
+    }
+    // Each folder, what is in it, and what is in that.
+    assert_eq!(read, 4 + 4 + 80);
+
+    // From then on only the folders, however much is in them.
+    let (again, read) = look(&[]);
+    assert_eq!((kept(&again), read), (row.clone(), 4));
+    assert_eq!(again["machines"]["local"]["grew"]["kept"], 0);
+
+    // One that went on is measured again, and no other.
+    fs::write(state.join("runs/turn/record.json"), [b'x'; 40_000]).unwrap();
+    let (more, read) = look(&[]);
+    let grown = kept(&more)["bytes"].as_u64().unwrap();
+    assert!((40_000..50_000).contains(&(grown - bytes)), "{grown}");
+    assert_eq!(read, 4 + 22);
+
+    let (freed, _) = look(&["--free"]);
+    assert_eq!(kept(&freed)["freed"], 0);
+    assert_eq!(kept(&freed)["bytes"], grown);
+    assert!(
+        folders
+            .iter()
+            .all(|name| state.join(name).join("steps/19").exists())
+    );
+    // The factory is on this computer alone.
+    let (peer, read) = look(&["--host", "studio"]);
+    let kinds = &peer["machines"]["studio"]["look"]["kinds"];
+    assert!(
+        kinds["checks"].is_object() && kinds["kept"].is_null(),
+        "{peer}"
+    );
+    assert_eq!(read, 0);
 }
 
 #[test]
@@ -823,6 +979,31 @@ fn a_full_disk_with_nothing_to_remove_asks_a_person_to_make_room() {
          wait there until it has 10.7 GB. Spool found nothing large to remove. Move or delete \
          files there yourself."
     );
+}
+
+#[test]
+fn a_home_that_takes_no_file_is_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let (project, home) = (dir.path().join("project"), dir.path().join("file/home"));
+    fs::create_dir(&project).unwrap();
+    // Nobody can make a folder in there, not even root.
+    fs::write(dir.path().join("file"), "").unwrap();
+    let checks = json!({"version":1,"groups":[{"id":"all","run":["true"],"needs":["*.py"]}]});
+    fs::write(project.join("checks.json"), checks.to_string()).unwrap();
+    let git = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&project)
+        .status();
+    assert!(git.unwrap().success());
+    let mut spool = Command::new(env!("CARGO_BIN_EXE_spool"));
+    spool.arg("check").current_dir(&project).env("HOME", &home);
+    spool
+        .env_remove("XDG_CACHE_HOME")
+        .env_remove("XDG_CONFIG_HOME");
+    let out = spool.output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    let says = format!("cannot write to {}", home.display());
+    assert!(!out.status.success() && said.contains(&says), "{said}");
 }
 
 #[test]

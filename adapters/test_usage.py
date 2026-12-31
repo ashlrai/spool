@@ -4,6 +4,7 @@ import contextlib
 from datetime import datetime, timezone
 import io
 import json
+from os import pathsep
 from pathlib import Path
 import shlex
 import subprocess
@@ -225,9 +226,13 @@ if asked:
         self.fake_cli("codex", answer % (report, {"id": 3, "error": {"message": PRIVATE}}))
         self.env["SPOOL_MODELS"] = "1"
         self.check(*args, short=4500)
-        # Unsafe model or effort names are dropped without leaking earlier rows.
+        # Invalid model data drops the list without losing the limits.
         valid = row("gpt-6.3-astra", True)
         for bad in (
+            row("gpt-6.2-sol", "true"),
+            dict(row("gpt-6.2-sol", True), defaultReasoningEffort="persistent",
+                 supportedReasoningEfforts=[{"reasoningEffort": "persistent"}]),
+            dict(valid, isDefault=False, defaultServiceTier=None),
             dict(valid, model="--config=" + PRIVATE),
             dict(valid, defaultReasoningEffort="medium\n" + PRIVATE),
             dict(valid, supportedReasoningEfforts=[{"reasoningEffort": "--flag"}]),
@@ -275,12 +280,22 @@ print(json.dumps({"jsonrpc":"2.0","id":2,**%r}), flush=True)
         expired = {"usedPercent": 37, "resetsAtMs": 1_700_000_060_000}
         for bad in (
             {"observedAtMs": 1_700_000_000_000, "window": expired},
-            {"observedAtMs": (int(time.time()) + 10) * 1000, "window": fresh},
+            {"observedAtMs": (int(time.time()) + 60) * 1000, "window": fresh},
             {"observedAtMs": 0, "window": fresh},
             {"observedAtMs": 999, "window": fresh},
             {"observedAtMs": -1000, "window": {"usedPercent": 37, "resetsAtMs": 0}},
         ):
             self.reject({"usage": bad}, *args)
+
+    def test_a_clock_that_is_a_few_seconds_off_costs_muse_no_reading(self):
+        for off in (-20, 20):
+            used = {"observedAtMs": (int(time.time()) + off) * 1000,
+                    "window": {"usedPercent": 37, "resetsAtMs": RESET * 1000}}
+            began = int(time.time())
+            said = json.loads(self.invoke({"usage": used}, "muse", "--map", "window=short").stdout)
+            # Whoever asked takes no reading from before that.
+            self.assertGreaterEqual(said["observed_at"], began)
+            self.assertLessEqual(said["observed_at"], int(time.time()))
 
     def test_error_snapshots_never_authorize_work(self):
         self.reject(
@@ -294,6 +309,25 @@ print(json.dumps({"jsonrpc":"2.0","id":2,**%r}), flush=True)
         muse = {"observedAtMs": int(time.time()) * 1000, "window": {"usedPercent": 0, "resetsAtMs": RESET * 1000}}
         self.reject({"error": PRIVATE, "usage": muse}, "muse", "--map", "window=short")
         self.reject({"usage": dict(muse, error=PRIVATE)}, "muse", "--map", "window=short")
+
+    def test_errors_beside_mapped_windows_never_authorize_work(self):
+        five_hour = {"used_percentage": 0, "resets_at": RESET}
+        self.reject({"rate_limits": {"error": PRIVATE, "five_hour": five_hour}}, *CLAUDE)
+        bucket = {"remaining_fraction": 1, "reset_time": STAMP}
+        self.reject({"quota": {"error": PRIVATE, "bucket": bucket}}, *GOOGLE)
+
+    def test_errors_in_mapped_windows_never_authorize_work(self):
+        five_hour = {"used_percentage": 0, "resets_at": RESET, "error": PRIVATE}
+        self.reject({"rate_limits": {"five_hour": five_hour}}, *CLAUDE)
+        window = {"usedPercent": 0, "resetsAtMs": RESET * 1000, "error": PRIVATE}
+        muse = {"observedAtMs": int(time.time()) * 1000, "window": window}
+        self.reject({"usage": muse}, "muse", "--map", "window=short")
+        data = agy()
+        week = data["command"]["data"]["groups"][-1]["buckets"][0]
+        week["error"] = PRIVATE
+        self.reject({"quota": {"bucket": week}}, *GOOGLE)
+        self.check(data, *AGY, short=9876)
+        self.reject(data, *AGY, "--map", "weekly=week")
 
     def test_fetch_agy_fixed_argv_and_empty_stdin(self):
         home = self.fake_cli(
@@ -316,6 +350,8 @@ if sys.argv[1:] == ["models"]:
     print(%r)
     sys.exit()
 assert sys.argv[1:] == ["usage", "--json"]
+# fake_cli checks for an empty working directory before each command.
+Path("from-usage").touch()
 print(json.dumps(%r))
 """ % ("\n".join(rows), agy()))
         args = (PRIVATE, *AGY, "--fetch")
@@ -335,6 +371,28 @@ print(json.dumps(%r))
 """ % ("\n".join(rows), agy()))
         self.env["SPOOL_MODELS"] = "1"
         self.check(*args, short=9876)
+
+    def test_agy_models_at_the_row_limit_skip_encoding(self):
+        models = {
+            f"gemini-{i}": {"model": f"gemini-{i}", "place": i}
+            for i in range(usage._MODEL_ROWS)
+        }
+        data = usage.decode(json.dumps(agy()).encode())
+        encoded = []
+
+        def dumps(report, **options):
+            encoded.append(len(report.get("models", {}).get("agy", {})))
+            return json.dumps(report, **options)
+
+        emit = Mock()
+        with _DIRECT, patch.object(sys, "argv", [str(FILTER), *AGY, "--fetch"]), patch.multiple(
+            usage, fetch=Mock(return_value=(data, models)), json=Mock(dumps=dumps), emit=emit
+        ):
+            usage.main()
+        self.assertEqual(encoded, [0])
+        report = json.loads(emit.call_args[0][0])
+        self.assertNotIn("models", report)
+        self.assertEqual(report["windows"], {"short": {"remaining_bps": 9876, "reset_at": RESET}})
 
     def test_oversized_model_list_is_dropped_without_losing_limits(self):
         rows = [f"gemini-model-{i:04d}-{'a' * 40}\tLabel" for i in range(1000)]
@@ -369,6 +427,16 @@ print(json.dumps(%r))
         with _DIRECT, patch.object(usage, "Timer", soon):
             with tempfile.TemporaryDirectory() as cwd, self.assertRaises(ValueError):
                 usage.agy_models(str(home / "agy"), cwd, {"HOME": str(home), "PATH": str(home)})
+
+    def test_agy_models_rejects_a_timeout_even_when_the_cli_exits_cleanly(self):
+        child = Mock(pid=1234, wait=Mock(return_value=0))
+        child.stdout.read.return_value = b"gemini-4-neon-low\tGemini Neon (Low)\n"
+        with _DIRECT, patch.multiple(
+            usage, WINDOWS=False, os=Mock(), signal=Mock(),
+            spawn=Mock(return_value=child), stop=Mock(),
+            Timer=lambda seconds, expire: Mock(start=expire),
+        ), self.assertRaises(ValueError):
+            usage.agy_models("agy", ".", {})
 
     def test_agy_models_ends_a_descendant_holding_stdout_open(self):
         # The descendant inherits stdout, so ending only the CLI leaves the read open.
@@ -419,7 +487,9 @@ print(json.dumps(%r))
             seen.append(timeout)
             return {}
 
-        for elapsed, expected in ((2.5, [2.5]), (5.0, [])):
+        for elapsed, want_models, expected in (
+            (2.5, True, [2.5]), (5.0, True, []), (5.5, False, [])
+        ):
             seen.clear()
             times = iter([100.0, 100.0 + elapsed, 100.0 + elapsed])
             with self.subTest(elapsed=elapsed), _DIRECT, patch.multiple(
@@ -433,7 +503,11 @@ print(json.dumps(%r))
                 agy_models=fake_models,
                 time=Mock(monotonic=lambda: next(times)),
             ):
-                usage.fetch("agy", 5)
+                if elapsed >= 5:
+                    with self.assertRaises(TimeoutError):
+                        usage.fetch("agy", 5, want_models=want_models)
+                else:
+                    usage.fetch("agy", 5, want_models=want_models)
             self.assertEqual(seen, expected)
 
     def test_model_list_ended_at_the_deadline_is_late_before_the_alarm_fires(self):
@@ -484,18 +558,50 @@ print(json.dumps(%r))
                 self.assertNotIn(PRIVATE.encode(), result.stderr)
                 self.assertEqual(result.stderr.strip(), ARGUMENTS.encode())
 
+    def test_blank_check_does_not_copy_a_snapshot_with_a_final_newline(self):
+        copied = []
+
+        class Snapshot(bytes):
+            def strip(self):
+                trimmed = super().strip()
+                copied.append(len(trimmed))
+                return trimmed
+
+        data = {"rate_limits": {"five_hour": {"used_percentage": 0, "resets_at": RESET}}}
+        # Pad inside the object so stripping the newline would copy all 64 KiB.
+        raw = Snapshot(json.dumps(data).encode()[:-1].ljust(65535) + b"}\n")
+        stdin = Mock()
+        stdin.buffer.read.return_value = raw
+        decode = Mock(return_value=data)
+        with _DIRECT, patch.multiple(sys, argv=[str(FILTER), *CLAUDE], stdin=stdin), patch.multiple(
+            usage, decode=decode, emit=Mock()
+        ):
+            usage.main()
+        decode.assert_called_once_with(raw)
+        self.assertEqual(sum(copied), 0)
+
     def test_empty_standard_input_says_what_happened_and_what_to_do(self):
         why = ("No snapshot arrived on standard input. Pipe a fresh provider snapshot into "
                "this command.")
         for raw in (b"", b" "):
             with self.subTest(raw=raw):
                 self.assertEqual(self.reject(raw, *CLAUDE, why=why), 1)
+        with _DIRECT, patch.multiple(sys, argv=[str(FILTER), *CLAUDE], stdin=None):
+            with self.assertRaises(usage.Reason) as stopped:
+                usage.main()
+        self.assertEqual(str(stopped.exception), why)
 
     def test_fetching_claude_or_antigravity_says_to_pipe_a_snapshot(self):
         why = ("--fetch works only with codex, agy or muse. Feed this provider's snapshot "
                "on standard input without --fetch.")
         for args in (CLAUDE, GOOGLE):
             self.assertEqual(self.reject(PRIVATE, *args, "--fetch", why=why), 1)
+
+    def test_fetch_passes_only_absolute_path_entries_to_the_cli(self):
+        # The fake CLI checks that PATH contains only its own directory.
+        home = self.fake_cli("agy", f"print(json.dumps({agy()!r}))")
+        self.env["PATH"] = pathsep.join((str(home), "", ".", "bin"))
+        self.check(PRIVATE, *AGY, "--fetch", short=9876)
 
     def test_posix_fetch_never_launches_a_cli_from_a_relative_path(self):
         env = dict(HOME="home", PATH=".")
@@ -528,6 +634,29 @@ print(json.dumps(%r))
                 with self.assertRaises(error):
                     usage.fetch("codex", 1)
                 self.assertEqual(launch.called, found == installed)
+
+    def test_failed_initialization_stops_before_the_usage_request(self):
+        for read in (usage.read_codex, usage.read_muse):
+            send = Mock()
+            ask = Mock(return_value={"error": PRIVATE})
+            with self.subTest(read=read), _DIRECT, patch.object(
+                usage, "rpc_client", return_value=(send, ask)
+            ):
+                with self.assertRaises(ValueError):
+                    read(Mock())
+                ask.assert_called_once()
+                send.assert_not_called()
+
+    def test_codex_usage_error_stops_before_the_model_request(self):
+        ask = Mock(side_effect=[{}, {"error": PRIVATE}, {"data": []}])
+        with _DIRECT, patch.dict(usage.os.environ, {"SPOOL_MODELS": "1"}), patch.object(
+            usage, "rpc_client", return_value=(Mock(), ask)
+        ):
+            with self.assertRaises(ValueError):
+                usage.read_codex(Mock())
+        self.assertEqual(
+            [call[0][0] for call in ask.call_args_list], ["initialize", "account/rateLimits/read"]
+        )
 
     def test_invalid_replies_fail_without_logging(self):
         for frame in (
@@ -631,6 +760,17 @@ Path(os.environ["HOME"], "helper").write_text(str(child.pid))
                 usage.stop(child)
             child.stdout.close.assert_called_once_with()
             child.wait.assert_called_once_with(timeout=0.5)
+
+    def test_stop_on_posix_bounds_the_wait_after_sigkill(self):
+        child = Mock(pid=1234)
+        child.wait.side_effect = subprocess.TimeoutExpired("cli", 1)
+        killpg = Mock()
+        # Both grace periods pass with the group still present.
+        clock = Mock(monotonic=Mock(side_effect=range(4)))
+        with _DIRECT, patch.multiple(usage, WINDOWS=False, os=Mock(killpg=killpg), time=clock):
+            usage.stop(child)
+        killpg.assert_any_call(child.pid, usage.signal.SIGKILL)
+        child.wait.assert_called_with(timeout=1)
 
     def test_stop_on_windows_tolerates_exited_kill_and_stuck_wait(self):
         child = Mock(pid=1234)
@@ -766,6 +906,16 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
                     usage.fetch("codex", 1)
             self.assertEqual(str(stopped.exception), message)
 
+    def test_whole_decimals_skip_fraction_conversion(self):
+        values = [usage.Decimal(f"{i}.0") for i in range(64)]
+        values.append(usage.Decimal("32.000000000000000000000000000001"))
+        with _DIRECT, patch.object(usage, "Fraction", wraps=usage.Fraction) as convert:
+            balances = [usage.remaining_bps(value) for value in values]
+        self.assertEqual(convert.call_count, 1)
+        self.assertEqual(balances, [10000 - i * 100 for i in range(64)] + [6799])
+        with self.assertRaises(ValueError):
+            usage.remaining_bps(usage.Decimal("0e-129"))
+
     def test_claude_only_selected_fields_and_exact_rounding(self):
         data = {
             "transcript_path": "/" + PRIVATE,
@@ -792,6 +942,15 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         raw = json.dumps(data).replace("32.001", "32.000000000000000000000000000001")
         self.check(raw.encode(), *CLAUDE, short=6799)
         self.check(json.dumps(data).replace("32.001", "32.01").encode(), *CLAUDE, short=6799)
+
+    def test_codex_without_a_default_says_how_to_select_a_bucket(self):
+        bucket = {"primary": {"usedPercent": 5, "resetsAt": RESET}}
+        data = {"rateLimitsByLimitId": {PRIVATE: bucket}}
+        why = ("Codex reported no default bucket. Use --limit-id with a bucket ID "
+               "from rateLimitsByLimitId.")
+        self.assertEqual(self.reject(data, *CODEX, why=why), 1)
+        self.check(data, *CODEX, "--limit-id", PRIVATE, short=9500)
+        self.reject({"rateLimitsByLimitId": {}}, *CODEX)
 
     def test_codex_single_and_rpc_with_explicit_bucket(self):
         default = {"limitId": "codex", "primary": {"usedPercent": 5, "resetsAt": RESET}}
@@ -869,6 +1028,22 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
                 self.assertEqual(reading["windows"], {there: {"remaining_bps": 8500, "reset_at": RESET}})
                 self.assertEqual(reading["absent_windows"], [absent])
 
+    def test_codex_reads_a_single_limit_once_for_two_mappings(self):
+        primary = {"usedPercent": 15, "resetsAt": RESET, "windowDurationMins": 300}
+        named = {"primary": {"usedPercent": 25, "resetsAt": RESET + 1}}
+        data = {
+            "rateLimits": {"limitId": "codex", "primary": primary},
+            "rateLimitsByLimitId": {"codex": named},
+        }
+        mappings = {"primary": "short", "secondary": "week"}
+        with _DIRECT, patch.object(usage, "codex_reading", wraps=usage.codex_reading) as reading:
+            result = usage.normalize(
+                data, "codex", mappings, "codex", None, RESET - 60, require_complete=True
+            )
+        self.assertEqual(reading.call_count, 1)
+        self.assertEqual(result["windows"], {"short": {"remaining_bps": 7500, "reset_at": RESET}})
+        self.assertEqual(result["absent_windows"], ["week"])
+
     def test_codex_inventory_and_admission_agree_on_dual_limits(self):
         primary = {"usedPercent": 50, "resetsAt": RESET}
         week = {"usedPercent": 100, "resetsAt": RESET + 1, "windowDurationMins": 10080}
@@ -888,6 +1063,7 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         for bad in (
             {"primary": primary}, dict(named, secondary=None),
             dict(named, secondary=dict(week, disabled=True)),
+            dict(named, secondary=dict(week, ordinaryUsageAllowed="no")),
             dict(named, secondary=dict(week, resetsAt=1)),
             dict(named, secondary=dict(week, windowDurationMins=60)),
             dict(named, spendControlReached=True),
@@ -926,6 +1102,16 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
             data = {"rateLimits": default, "rateLimitsByLimitId": {"codex": dual}}
             self.check(data, *CODEX, "--limit-id", "codex", "--map", "secondary=week",
                        short=8500, week=0)
+
+    def test_codex_wrapped_limits_respect_outer_access_flags(self):
+        primary = {"usedPercent": 0, "resetsAt": RESET}
+        result = {"rateLimits": {"limitId": "codex", "primary": primary}}
+        for block in ({"spendControlReached": True}, {"ordinaryUsageAllowed": False}):
+            data = {"result": result, **block}
+            self.reject(data, *CODEX)
+            self.reject(data, *CODEX_INVENTORY)
+        primary["usedPercent"] = 100
+        self.check({"result": result, "ordinaryUsageAllowed": False}, *CODEX, short=0)
 
     def test_codex_block_overrides_positive_weekly_balance(self):
         primary = {"windowDurationMins": 10080, "usedPercent": 1, "resetsAt": RESET}
@@ -1017,6 +1203,8 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         healthy = {"limitId": "codex", "primary": primary}
         for change in (
             {"ordinaryUsageAllowed": False},
+            {"error": PRIVATE},
+            {"primary": dict(primary, error=PRIVATE)},
             {"primary": dict(primary, spendControlReached=True)},
             {"primary": dict(primary, resetsAt=0)},
             {"primary": dict(primary, resetsAt=RESET * 1000)},
@@ -1041,6 +1229,22 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         self.check({"rateLimits": selected, "rateLimitsByLimitId": {"codex": healthy}},
                    *CODEX, "--limit-id", "codex", short=10000)
 
+    def test_antigravity_reads_each_mapped_fraction_once(self):
+        reads = []
+
+        class Bucket(dict):
+            def __getitem__(self, key):
+                reads.append(key)
+                return super().__getitem__(key)
+
+        mappings = {f"bucket{i}": f"w{i}" for i in range(64)}
+        quota = {name: Bucket(remaining_fraction=1, reset_time=STAMP) for name in mappings}
+        result = usage.normalize({"quota": quota}, "antigravity", mappings, None, None, RESET - 60)
+        self.assertEqual(reads.count("remaining_fraction"), len(mappings))
+        self.assertEqual(result["windows"], {
+            target: {"remaining_bps": 10000, "reset_at": RESET} for target in mappings.values()
+        })
+
     def test_google_status_line_and_utc_offsets(self):
         bucket = {"remaining_fraction": 0.023499, "reset_time": STAMP, "disabled": False}
         data = {"quota": {"bucket": bucket}, "transcript_path": PRIVATE}
@@ -1052,6 +1256,14 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         self.check(data, *GOOGLE, short=10000)
         bucket["remaining_fraction"] = 0
         self.check(data, *GOOGLE, short=0)
+
+    def test_rfc3339_resets_accept_more_than_nine_fractional_digits(self):
+        data = agy()
+        _, short = data["command"]["data"]["groups"][-1]["buckets"]
+        short["reset_time"] = STAMP[:-1] + ".9999999999Z"
+        self.check(data, *AGY, short=9876)
+        self.check({"quota": {"bucket": short}}, *GOOGLE, short=9876)
+        self.assertEqual(self.inventory(data)[1]["5h"]["reset_at"], RESET)
 
     def test_rfc3339_lowercase_designator_keeps_the_utc_instant(self):
         bucket = {"remaining_fraction": 1, "reset_time": STAMP[:-1].lower() + "z"}
@@ -1097,19 +1309,62 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         data["command"]["name"] = "chat"
         self.reject(data, *AGY)
 
+    def test_agy_help_says_how_to_find_an_enabled_group(self):
+        result = self.invoke({}, *AGY, "--fetch", "--help")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        help_text = b" ".join(result.stdout.split())
+        self.assertIn(b"agy --map requires the exact name of an enabled group", help_text)
+        self.assertIn(b"Use --inventory instead of --group and --map", help_text)
+
     def test_an_absent_agy_group_says_how_to_list_exact_names(self):
         self.reject(
             agy(), "agy", "--group", "No Such Group", "--map", "5h=short", why=NO_GROUP
         )
+
+    def test_a_disabled_agy_group_says_how_to_find_an_enabled_one(self):
+        data = agy()
+        group = data["command"]["data"]["groups"][-1]
+        group["disabled"] = True
+        why = ("The configured agy group is disabled. Use --inventory instead of "
+               "--group and --map to find an enabled group.")
+        self.assertEqual(self.reject(data, *AGY, why=why), 1)
+        for flag in (0, 1):
+            group["disabled"] = flag
+            self.reject(data, *AGY)
+
+    def test_agy_group_error_invalidates_only_its_own_balances(self):
+        data = agy()
+        data["command"]["data"]["groups"][-1]["error"] = PRIVATE
+        self.reject(data, *AGY)
+        self.check(data, "agy", "--group", "Other", "--map", "5h=short", short=10000)
+        other, failed = self.inventory(data)
+        self.assertEqual(other["5h"]["remaining_bps"], 10000)
+        for period in ("5h", "weekly"):
+            self.assertEqual(failed[period], {"state": "unknown"})
+
+    def test_agy_inventory_allows_only_failed_groups_to_omit_buckets(self):
+        data = agy()
+        group = data["command"]["data"]["groups"][-1]
+        del group["buckets"]
+        self.reject(data, *INVENTORY)
+        group["error"] = PRIVATE
+        self.reject(data, *AGY)
+        other, failed = self.inventory(data)
+        self.assertEqual(other["5h"]["remaining_bps"], 10000)
+        unknown = {"state": "unknown"}
+        self.assertEqual(failed, {"name": group["name"], "5h": unknown, "weekly": unknown})
 
     def test_agy_inventory_and_collector_reject_conflicting_evidence(self):
         data = agy()
         collision = agy()
         groups = collision["command"]["data"]["groups"]
         groups.append(dict(groups[-1], name="gemini MODELS", disabled=True))
+        failed = agy()
+        failed["command"]["data"]["error"] = PRIVATE
         for bad in (
             dict(data, error={"message": PRIVATE}),
             dict(data, command=dict(data["command"], error=PRIVATE)),
+            failed,
             collision,
         ):
             self.reject(bad, *AGY)
@@ -1148,6 +1403,10 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         data = agy()
         rows = Rows(data["command"]["data"]["groups"])
         data["command"]["data"]["groups"] = rows
+        rows.extend(dict(rows[0], name=f"Group {i}") for i in range(len(rows), 33))
+        with self.assertRaises(ValueError):
+            usage.agy_inventory(data, RESET - 60)
+        self.assertEqual(scans, [])
         self.assertIn("5h", usage.agy_limits(data, "Gemini Models"))
         self.assertEqual(scans, [1])
 
@@ -1156,6 +1415,28 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         data["command"]["data"]["groups"] = data["command"]["data"]["groups"][-1:]
         with self.assertRaises(ValueError):
             usage.agy_limits(data, None)
+
+    def test_agy_inventory_skips_missing_fractions(self):
+        data = agy()
+        week, short = data["command"]["data"]["groups"][-1]["buckets"]
+        del week["remaining_fraction"]
+        short["remaining_fraction"] = 0
+        with _DIRECT, patch.object(usage, "remaining_bps", wraps=usage.remaining_bps) as convert:
+            rows = usage.agy_inventory(data, RESET - 60)["groups"]
+        self.assertEqual(convert.call_count, 2)
+        self.assertEqual([row["weekly"] for row in rows], [{"state": "unknown"}] * 2)
+        self.assertEqual([row["5h"]["state"] for row in rows], ["reported", "exhausted"])
+
+    def test_agy_inventory_converts_only_decimal_balances_to_fractions(self):
+        data = agy()
+        groups = data["command"]["data"]["groups"]
+        groups.extend(dict(groups[0], name=f"Group {i}") for i in range(30))
+        data = usage.decode(json.dumps(data).encode())
+        with _DIRECT, patch.object(usage, "Fraction", wraps=usage.Fraction) as convert:
+            rows = usage.agy_inventory(data, RESET - 60)["groups"]
+        self.assertEqual(convert.call_count, 2)
+        self.assertEqual([row["5h"]["remaining_bps"] for row in rows], [10000, 9876] + [10000] * 30)
+        self.assertEqual(rows[1]["weekly"]["remaining_bps"], 100)
 
     def test_agy_inventory_reuses_compiled_group_pattern(self):
         data = agy()
@@ -1304,6 +1585,8 @@ print(json.dumps(%r))
         week["remaining_amount"] = 11
         self.assertEqual(self.inventory(data)[1]["weekly"], {"state": "unknown"})
         for change in (
+            {"error": PRIVATE},
+            {"error": PRIVATE, "remaining_fraction": 0},
             {"remaining_fraction": True},
             {"remaining_fraction": 2},
             {"disabled": 0},
@@ -1372,6 +1655,21 @@ print(json.dumps(%r))
         buckets[-1]["disabled"] = True
         self.reject(data, *AGY)
 
+    def test_help_shows_how_to_map_both_codex_limits(self):
+        result = self.invoke({}, "codex", "--fetch", "--help")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"--map primary=short --map secondary=week", b" ".join(result.stdout.split()))
+
+    def test_help_says_how_to_check_reset_times(self):
+        result = self.invoke({}, *CODEX, "--fetch", "--help")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        help_text = b" ".join(result.stdout.split())
+        self.assertIn(b"Reset times must be in the future", help_text)
+        self.assertIn(b"Claude Code (resets_at) and Codex (resetsAt) use Unix seconds", help_text)
+        self.assertIn(b"Muse Code (resetsAtMs) uses Unix milliseconds", help_text)
+        self.assertIn(b"Antigravity and agy (reset_time) use RFC 3339 with Z or a UTC offset", help_text)
+        self.assertIn(b"signed-in Codex, agy or Muse Code", help_text)
+
     def test_unknown_cannot_become_available(self):
         for invalid in (True, None, "0", -0.1, 100.1, float("inf"), float("nan")):
             self.reject(
@@ -1424,6 +1722,53 @@ print(json.dumps(%r))
             b" " * (2 * 1024 * 1024) + json.dumps(data).encode(),
         ):
             self.reject(bad, *CLAUDE)
+
+    def test_map_arguments_do_not_copy_earlier_entries(self):
+        copied = 0
+
+        class Args(usage.argparse.Namespace):
+            def __setattr__(self, name, value):
+                nonlocal copied
+                if name == "map" and getattr(self, name, None) and self.map is not value:
+                    copied += len(self.map)
+                super().__setattr__(name, value)
+
+        class Parser(usage.Parser):
+            def parse_args(self):
+                return super().parse_args(argv, namespace=Args())
+
+        argv = ["antigravity"]
+        quota = {}
+        for i in range(64):
+            argv.extend(("--map", f"b{i}=w{i}"))
+            quota[f"b{i}"] = {"remaining_fraction": i % 2, "reset_time": STAMP}
+        stdin = Mock(buffer=io.BytesIO(json.dumps({"quota": quota}).encode()))
+        emit = Mock()
+        with _DIRECT, patch.multiple(usage, Parser=Parser, emit=emit), patch.object(
+            sys, "stdin", stdin
+        ):
+            usage.main()
+        self.assertEqual(copied, 0)
+        self.assertEqual(json.loads(emit.call_args[0][0])["windows"], {
+            f"w{i}": {"remaining_bps": (i % 2) * 10000, "reset_at": RESET} for i in range(64)
+        })
+
+    def test_a_reused_parser_starts_with_a_fresh_mapping_list(self):
+        parsers = []
+
+        class Parser(usage.Parser):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                parsers.append(self)
+
+        data = {"quota": {"a": {"remaining_fraction": 1, "reset_time": STAMP}}}
+        stdin = Mock(buffer=io.BytesIO(json.dumps(data).encode()))
+        with _DIRECT, patch.multiple(usage, Parser=Parser, emit=Mock()), patch.multiple(
+            sys, argv=[str(FILTER), "antigravity", "--map", "a=x"], stdin=stdin
+        ):
+            usage.main()
+        args = parsers[0].parse_args(["antigravity", "--map", "b=y"])
+        self.assertEqual(args.map, ["b=y"])
 
     def test_mappings_for_checks_duplicate_targets_without_scanning(self):
         checks = 0
@@ -1507,6 +1852,55 @@ print(json.dumps(%r))
             _, models = usage.read_codex(Mock())
         self.assertEqual(models["gpt-6.0-sol"]["efforts"], ["medium", "low"])
         self.assertLessEqual(len(hashes), 5 * len(rows))
+
+    def test_read_codex_keeps_fast_models_without_service_tier_ids(self):
+        for tier in ("fast", "priority"):
+            row = {
+                "model": "gpt-6.3-astra",
+                "isDefault": True,
+                "defaultReasoningEffort": "medium",
+                "supportedReasoningEfforts": [{"reasoningEffort": "medium"}],
+                "defaultServiceTier": tier,
+                "serviceTiers": [{}],
+            }
+            ask = Mock(side_effect=[{}, {}, {"data": [row]}])
+            with self.subTest(tier=tier), _DIRECT, patch.dict(
+                usage.os.environ, {"SPOOL_MODELS": "1"}
+            ), patch.object(usage, "rpc_client", return_value=(Mock(), ask)):
+                _, models = usage.read_codex(Mock())
+                self.assertTrue(models["gpt-6.3-astra"]["fast"])
+                self.assertFalse(models["gpt-6.3-astra"]["faster"])
+
+    def test_read_codex_scans_each_service_tier_once_per_model(self):
+        scans = []
+
+        class Tiers(list):
+            def __iter__(self):
+                for tier in super().__iter__():
+                    scans.append(tier["id"])
+                    yield tier
+
+        rows = [
+            {
+                "model": f"gpt-6.{i}-sol",
+                "isDefault": i == 0,
+                "defaultReasoningEffort": "medium",
+                "supportedReasoningEfforts": [{"reasoningEffort": "medium"}],
+                "serviceTiers": Tiers([{"id": "standard"}, {"id": "priority"}]),
+            }
+            for i in range(8)
+        ]
+
+        def ask(method, request_id, params):
+            return {"data": rows} if method == "model/list" else {}
+
+        with _DIRECT, patch.dict(usage.os.environ, {"SPOOL_MODELS": "1"}), patch.object(
+            usage, "rpc_client", return_value=(lambda *_: None, ask)
+        ):
+            _, models = usage.read_codex(Mock())
+        self.assertEqual(len(models), 9)
+        self.assertTrue(models["gpt-6.0-sol"]["faster"])
+        self.assertEqual(len(scans), 2 * len(rows))
 
     def test_read_codex_validates_a_repeated_effort_once_per_model(self):
         rows = [
@@ -1599,6 +1993,25 @@ print(json.dumps(%r))
             },
         )
 
+    def test_agy_models_scans_all_rows_with_one_pattern_call(self):
+        names = [f"gemini-model-{i}" for i in range(60)]
+        payload = (
+            b"Fetching available models...\n"
+            b"other gemini-embedded\tLabel\n"
+            b"gemini-empty\t\n"
+            b"gemini-space\t\xc2\xa0Label\n"
+            + "".join(f"  {name}\tLabel\n" for name in names).encode()
+            + b"gemini-trailing\t"
+        )
+        child = Mock(stdout=Mock(read=Mock(return_value=payload)), wait=Mock(return_value=0))
+        pattern = Mock(wraps=usage._AGY_MODEL)
+        with _DIRECT, patch.multiple(
+            usage, spawn=Mock(return_value=child), stop=Mock(), Timer=Mock(), _AGY_MODEL=pattern
+        ):
+            models = usage.agy_models("agy", ".", {})
+        self.assertEqual(list(models), names)
+        self.assertEqual(len(pattern.method_calls), 1)
+
     def test_agy_models_reuses_compiled_model_pattern(self):
         payload = b"gemini-4-neon-low\tGemini Neon (Low)\ngemini-helium-high\tGemini Helium (High)\n"
         child = Mock(stdout=Mock(read=Mock(return_value=payload)), wait=Mock(return_value=0))
@@ -1625,8 +2038,9 @@ print(json.dumps(%r))
         self.assertEqual(len(models), 2000)
 
     def test_agy_models_decodes_only_rows_up_to_the_wire_limit(self):
+        labels = ("Label", "\u00c9tiquette")
         rows = "".join(
-            f"gemini-4-neon-{i:05d}\tLabel\n" for i in range(20000)
+            f"gemini-4-neon-{i:05d}\t{labels[i % 2]}\n" for i in range(20000)
         ).encode()
         decoded = []
 
@@ -1647,6 +2061,7 @@ print(json.dumps(%r))
         ):
             models = usage.agy_models("agy", ".", {})
         self.assertEqual(len(models), 2000)
+        self.assertEqual(len(decoded), 1000)
         self.assertLess(sum(decoded), len(rows) // 2)
 
     def test_agy_models_joins_timer_before_reaping_child(self):
@@ -1694,6 +2109,32 @@ print(json.dumps(%r))
             _, models = usage.read_codex(Mock())
         self.assertEqual(models, {})
         self.assertLessEqual(checked, 800)
+
+    def test_read_codex_keeps_limits_when_the_model_list_reports_an_error(self):
+        limits = {"rateLimits": {"primary": {"usedPercent": 55, "resetsAt": RESET}}}
+        valid = {
+            "model": "gpt-6.3-astra",
+            "isDefault": True,
+            "defaultReasoningEffort": "medium",
+            "supportedReasoningEfforts": [{"reasoningEffort": "medium"}],
+        }
+        failed = dict(valid, model="gpt-6.2-sol", isDefault=False, error=PRIVATE)
+        bad = dict(valid, supportedReasoningEfforts=[{"reasoningEffort": "max", "error": PRIVATE}])
+        tiers = [{"id": "priority"}, {"id": "fast", "error": PRIVATE}]
+        for listing in (
+            {"data": [valid], "error": PRIVATE},
+            {"data": [valid, failed]},
+            {"data": [bad]},
+            {"data": [dict(bad, defaultReasoningEffort="ultra")]},
+            {"data": [dict(valid, serviceTiers=[{"id": "priority", "error": PRIVATE}])]},
+            {"data": [dict(valid, serviceTiers=tiers)]},
+            {"data": [dict(valid, serviceTiers=tiers, defaultServiceTier="priority")]}, 
+        ):
+            ask = Mock(side_effect=[{}, limits, listing])
+            with _DIRECT, patch.dict(usage.os.environ, {"SPOOL_MODELS": "1"}), patch.object(
+                usage, "rpc_client", return_value=(Mock(), ask)
+            ):
+                self.assertEqual(usage.read_codex(Mock()), (limits, {}))
 
     def test_read_codex_rejects_more_than_one_default_model(self):
         valid = {
@@ -1789,7 +2230,32 @@ print(json.dumps(%r))
                 usage.os.environ, {"SPOOL_MODELS": "1"}
             ), patch.object(usage, "rpc_client", return_value=(lambda *_: None, ask)):
                 _, models = usage.read_codex(Mock())
+                # A skipped row must not hide a duplicate in either order.
+                rows[1]["model"] = valid["model"]
+                _, skipped_last = usage.read_codex(Mock())
+                rows.reverse()
+                _, skipped_first = usage.read_codex(Mock())
             self.assertEqual(list(models), ["gpt-6.3-astra", "default"])
+            self.assertEqual(skipped_last, {})
+            self.assertEqual(skipped_first, {})
+
+    def test_missing_stdout_is_an_error_for_a_valid_reading(self):
+        data = {"rate_limits": {"five_hour": {"used_percentage": 0, "resets_at": RESET}}}
+        code = """
+import runpy, sys
+sys.stdout = None
+sys.argv.pop(0)
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", "-S", "-c", code, FILTER, *CLAUDE],
+            input=json.dumps(data).encode(),
+            env=self.env,
+            capture_output=True,
+            timeout=5,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr.strip(), b"No observation. Writing to standard output failed.")
 
     def test_closed_stdout_is_an_error_without_shutdown_noise(self):
         data = {"rate_limits": {"five_hour": {"used_percentage": 0, "resets_at": RESET}}}

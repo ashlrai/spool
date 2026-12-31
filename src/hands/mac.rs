@@ -862,7 +862,7 @@ impl Desk for Mac {
         let mut command = Command::new("/usr/sbin/screencapture");
         command.args(["-x", "-o", &format!("-l{window}")]).arg(to);
         ensure!(
-            command.status()?.success() && to.is_file(),
+            command.status()?.success() && to.metadata().is_ok_and(|m| m.len() > 0),
             "macOS took no picture of this window."
         );
         // A build can leave a file panel out of what it tells about its windows.

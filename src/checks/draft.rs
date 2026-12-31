@@ -420,7 +420,10 @@ impl Script {
 
 impl<'a> Project<'a> {
     fn new(files: &'a Files, text: BTreeMap<&'a str, String>) -> Self {
-        let json = |text: &String| serde_json::from_str::<Value>(text).unwrap_or_default();
+        // npm passes over the mark that programs of Windows put in front.
+        let json = |text: &String| {
+            serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')).unwrap_or_default()
+        };
         let mut scripts = vec![];
         for (path, body) in &text {
             let all = if path.ends_with("package.json") {
@@ -465,11 +468,16 @@ impl<'a> Project<'a> {
         self.text.get(path).is_some_and(|t| t.contains(what))
     }
     fn manager(&self) -> &'static str {
+        self.locks("").unwrap_or("npm")
+    }
+    /// The package manager whose lock file lies in this folder, which ends with a slash.
+    fn locks(&self, folder: &str) -> Option<&'static str> {
+        let has = |name: &str| self.has(&format!("{folder}{name}"));
         match () {
-            () if self.has("pnpm-lock.yaml") => "pnpm",
-            () if self.has("yarn.lock") => "yarn",
-            () if self.has("bun.lock") || self.has("bun.lockb") => "bun",
-            () => "npm",
+            () if has("pnpm-lock.yaml") => Some("pnpm"),
+            () if has("yarn.lock") => Some("yarn"),
+            () if has("bun.lock") || has("bun.lockb") => Some("bun"),
+            () => None,
         }
     }
 
@@ -523,18 +531,22 @@ impl<'a> Project<'a> {
             own.any(|s| s.name == name)
         };
         match run.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-            ["make", name] => self.named("make", name),
-            ["npm" | "pnpm" | "yarn" | "bun", "run", name] => self.named(self.manager(), name),
-            ["npm" | "pnpm" | "yarn", name] if script(name) => self.named(self.manager(), name),
+            ["make", name] => self.named("make", name, ""),
+            ["npm" | "pnpm" | "yarn" | "bun", "run", name] => self.named(self.manager(), name, ""),
+            ["npm" | "pnpm" | "yarn", name] if script(name) => self.named(self.manager(), name, ""),
             _ => tool(run),
         }
     }
 
-    /// A script or target, judged by its name and by all that it starts.
-    fn named(&self, program: &str, name: &str) -> Result<Group, String> {
+    /// A script or target, judged by its name and by all that it starts. The folder is that of a
+    /// package below the top.
+    fn named(&self, program: &str, name: &str, folder: &str) -> Result<Group, String> {
         let make = program == "make";
-        let top = |s: &&Script| !s.from.contains('/') && make != (s.from == "package.json");
-        let own = || self.scripts.iter().filter(top);
+        let here = |s: &&Script| match folder {
+            "" => !s.from.contains('/') && make != (s.from == "package.json"),
+            _ => s.from.strip_prefix(folder) == Some("/package.json"),
+        };
+        let own = || self.scripts.iter().filter(here);
         if !own().any(|s| s.name == name) {
             return Err("There is none of this name at the top of the project".into());
         } else if !is_named_a_check(name) {
@@ -569,12 +581,18 @@ impl<'a> Project<'a> {
         {
             return Err("It only starts other checks".into());
         }
-        let run = if make {
-            vec![program, name]
-        } else {
-            vec![program, "run", name]
+        let at = match program {
+            "npm" => "--prefix",
+            "pnpm" => "--dir",
+            _ => "--cwd",
         };
-        let title = format!("{program} {name}");
+        let run = match folder {
+            _ if make => vec![program, name],
+            "" => vec![program, "run", name],
+            _ => vec![program, at, folder, "run", name],
+        };
+        let last = folder.rsplit('/').next().unwrap_or_default();
+        let title = format!("{program} {last} {name}");
         Ok(group(
             &title,
             run.into_iter().map(str::to_owned).collect(),
@@ -629,8 +647,9 @@ impl<'a> Project<'a> {
             let node = from == "package.json";
             let program = if node { self.manager() } else { "make" };
             let line = format!("{program} {}{name}", if node { "run " } else { "" });
-            self.take(self.named(program, &name), &line, &from);
+            self.take(self.named(program, &name, ""), &line, &from);
         }
+        self.packages();
         // What is usual, where nothing of its own runs the tests.
         let all = if self.says("Cargo.toml", "[workspace") {
             " --workspace"
@@ -672,6 +691,28 @@ impl<'a> Project<'a> {
             let new = new.iter().filter(|d| python(d));
             let lines: Vec<_> = new.map(|d| d.group.run.join(" ")).collect();
             self.unseen(&lines);
+        }
+    }
+
+    /// The tests of the packages below the top, where nothing at the top runs any of them.
+    fn packages(&mut self) {
+        let node =
+            |d: &Draft| manifest(&d.group.run[0]) == "package.json" && d.group.id.contains("test");
+        if self.found.iter().any(node) {
+            return;
+        }
+        let below = self.scripts.iter().filter_map(|script| {
+            let folder = script.from.strip_suffix("/package.json")?;
+            // One in such a folder is there to be installed or tried by a test.
+            let aside = |part| one_of(part, "node_modules fixtures fixture examples example");
+            (one_of("test", &script.name.replace(':', " ")) && !folder.split('/').any(aside))
+                .then(|| (folder.to_owned(), script.name.clone(), script.from.clone()))
+        });
+        for (folder, name, from) in below.collect::<Vec<_>>() {
+            let program = self.locks(&format!("{folder}/"));
+            let program = program.unwrap_or_else(|| self.manager());
+            let line = format!("{program} run {name} in {folder}");
+            self.take(self.named(program, &name, &folder), &line, &from);
         }
     }
 
@@ -846,7 +887,7 @@ impl<'a> Project<'a> {
         }
         let mut kept = Kept::take(room.memory, &group.id, &[])?;
         // From nothing, or what an earlier try built would not be opened again.
-        Kept::clear(&kept.dir, Path::new(""), &Files::new(), &[])?;
+        Kept::clear(&kept.dir, Path::new(""), &[], &mut |_| false)?;
         kept.was = Files::new();
         kept.lay(&room.source, files)?;
         let [reads, lists] = notes(&kept.dir)?;
@@ -966,8 +1007,7 @@ impl<'a> Project<'a> {
 }
 
 fn rejection(room: &Room, id: &str, otherwise: impl FnOnce() -> String) -> Result<Rejection> {
-    let log = fs::read(room.log(id))?;
-    let said = String::from_utf8_lossy(&log);
+    let said = read_log(&room.log(id))?;
     let why = if said.to_lowercase().contains("not a git repository") {
         "It asks for Git, and a check runs in a plain folder".into()
     } else {
@@ -1132,6 +1172,9 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
         tools: vec![],
     };
     let files = room.source.files(&room.source.tree(None)?)?;
+    let mut files = room.source.as_they_lie(files)?;
+    let ways_out = ways_out(&room.source, &files)?;
+    files.retain(|path, _| !ways_out.contains(path));
     let known = |p: &str, mode: &str| {
         let any = |ends: &str| ends.split(' ').any(|end| p.ends_with(end));
         let program = mode == "100755" && !p.rsplit('/').next().is_some_and(|n| n.contains('.'));
@@ -1170,8 +1213,10 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
     }
 
     let mut works = vec![];
-    for tool in tools(&files, &found) {
-        if let Some(said) = version(&tool, repo) {
+    let all = tools(&files, &found);
+    let asked = outside(&room.source, &all, &[&argv(ALL)], &files)?;
+    for (tool, said) in all.into_iter().zip(asked) {
+        if let Some(said) = said {
             room.tools.push((tool[0].clone(), said));
             works.push(tool);
         }
@@ -1184,7 +1229,8 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
     loop {
         let mut staged = vec![];
         for mut draft in batch(&mut found, jobs) {
-            let probe = project.stage(&room, &mut draft)?;
+            let probe = project.stage(&room, &mut draft);
+            let probe = probe.unwrap_or_else(|why| Err((format!("{why:#}"), String::new())));
             staged.push((draft, probe));
         }
         if staged.is_empty() {
@@ -1251,6 +1297,11 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
     plan.tools.retain(|tool| works.contains(tool));
     while !drafts.is_empty() {
         plan.groups = drafts.iter().map(|d| d.group.clone()).collect();
+        for group in &mut plan.groups {
+            // Such a link stops every check that gets it.
+            let links = ways_out.iter().map(|path| format!("!{path}"));
+            group.needs.extend(links);
+        }
         let raw = serde_json::to_vec(&plan)?;
         let said = run_all(repo, None, Some(&raw), memory, jobs, Choice::default())?;
         out["unsteady"] = said["unsteady"].clone();
@@ -1390,6 +1441,32 @@ mod tests {
         assert_eq!(read, want.map(|(s, apart)| (s.to_owned(), apart)));
         let all = format!("defaults:\n  run:\n    working-directory: web\n{text}");
         assert!(steps(&all).iter().all(|(_, apart)| *apart));
+    }
+
+    #[test]
+    fn the_tests_of_packages_below_the_top_are_found_where_the_top_has_none() {
+        let web = r#"{"scripts":{"test":"node --test","test:fix":"a","build":"b"}}"#;
+        let ship = r#"{"scripts":{"test":"npm publish"}}"#;
+        let below = [
+            ("packages/web/package.json", web),
+            ("packages/api/package.json", web),
+            ("packages/api/pnpm-lock.yaml", ""),
+            ("packages/ship/package.json", ship),
+            ("packages/web/fixtures/a/package.json", web),
+        ];
+        let (found, left) = look(&below);
+        assert_eq!(
+            found,
+            [
+                "pnpm-api-test: pnpm --dir packages/api run test, ",
+                "npm-web-test: npm --prefix packages/web run test, "
+            ]
+        );
+        assert!(left.contains("npm run test in packages/ship"), "{left}");
+        // Its own may start all of them, so nothing runs twice.
+        let top = [("package.json", r#"{"scripts":{"test":"node --test"}}"#)];
+        let (found, _) = look(&[&top[..], &below].concat());
+        assert_eq!(found, ["npm-test: npm run test, "]);
     }
 
     #[test]

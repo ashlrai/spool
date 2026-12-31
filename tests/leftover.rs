@@ -386,6 +386,26 @@ fn what_would_be_lost_goes_before_what_is_used_up_early_anyway() {
     assert_eq!(first(GONE, Some((3000, 200, 4))).0, "opus");
 }
 
+#[test]
+fn a_week_that_has_not_begun_does_not_go_first_because_somebody_looked_twice() {
+    let plan = two_plans(LASTS, Some(UNTOUCHED));
+    let path = plan.0.path().join(".spool/usage.jsonl");
+    let kept = fs::read_to_string(&path).unwrap();
+    let mut lines: Vec<_> = kept.lines().filter(|l| !l.contains("grok-week")).collect();
+    // A refresh, and then the shift that reads again.
+    let looks = [3, 0].map(|ago| {
+        let at = now() - ago;
+        json!({"window":"grok-week","at":at,"left_bps":10_000,"ends_at":at + 300}).to_string()
+    });
+    lines.extend(looks.iter().map(String::as_str));
+    fs::write(&path, lines.join("\n") + "\n").unwrap();
+    let choice = plan.cli(&["plan", "mission.json", "--all-in"]);
+    assert_eq!(choice["action"], "opus", "{}", choice["why"]);
+    let usage = plan.cli(&["usage"]);
+    assert_eq!(usage["windows"]["grok-week"]["forecast"], Value::Null);
+    assert!(!usage["leftover"].to_string().contains("grok-week"));
+}
+
 /// Two hours from now the clocks go forward, or back, in a place that is made up.
 #[cfg(unix)]
 #[test]
@@ -643,7 +663,9 @@ fn a_plan_that_would_lose_something_gets_one_place_after_the_other() {
     assert!(account["places"].as_u64() >= Some(3), "{account}");
     let why = account["places_why"].as_str().unwrap();
     assert!(
-        why.contains(" at once instead of 1, because some of its plan would expire "),
+        why.contains(
+            " at once instead of 1, because a shift saw that some of its plan would expire "
+        ),
         "{why}"
     );
 }
@@ -825,4 +847,39 @@ fn a_plan_says_what_is_likely_left_and_how_many_usual_jobs_that_is() {
         assert!(unknown[key].is_null(), "{key}: {unknown}");
     }
     assert!(unknown["reset_at"].is_u64(), "{unknown}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_job_that_waits_says_on_which_day_its_account_goes_on() {
+    // The first day of 1970 was a Thursday. This place is five hours ahead of UTC.
+    let week = ["Thurs", "Fri", "Satur", "Sun", "Mon", "Tues", "Wednes"];
+    for hours in [23, 47] {
+        let plan = Plan::new();
+        let path = plan.0.path().join("mission.json");
+        let mut mission: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        mission["allow_resources"] = json!(["opus"]);
+        fs::write(&path, mission.to_string()).unwrap();
+        let until = (now() + hours * HOUR) / HOUR * HOUR;
+        fs::create_dir(plan.0.path().join(".spool")).unwrap();
+        let ledger = json!({"spent":{},"pending":{},"cooldowns":{"claude":until}});
+        plan.write(".spool/capacity.json", &ledger.to_string());
+        plan.cli(&["queue", "add", "mission.json", "--id", "one"]);
+        plan.text(&["queue", "work", "--all-in"], "EAST-5", true);
+        let job = plan.cli(&["queue", "status", "one"]);
+        let there = until + 5 * HOUR;
+        let time = match there / HOUR % 24 {
+            0 => "12 AM".into(),
+            12 => "noon".into(),
+            hour @ ..12 => format!("{hour} AM"),
+            hour => format!("{} PM", hour - 12),
+        };
+        let day = week[(there / DAY % 7) as usize];
+        let said = format!("group claude paused until {day}day at {time}");
+        let why = job["why"].as_str().unwrap();
+        assert!(
+            why.lines().any(|line| line.ends_with(&said)),
+            "{said}: {why}"
+        );
+    }
 }

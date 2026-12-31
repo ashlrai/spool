@@ -197,10 +197,40 @@ class GitHubRequestsTests(unittest.TestCase):
                         comment(14, "maintainer", "MEMBER", "spool later", AT.format(n=9), 14)])
         self.assertEqual(self.poll(later)["drafts"], ["mention-14-14.json"])
 
+    def test_older_ones_can_still_be_taken_later_and_each_only_once(self):
+        old = [comment(n, "maintainer", "MEMBER", "spool do it", AT.format(n=n), n) for n in (1, 2, 3)]
+        self.assertEqual(self.poll(stream(old))["drafts"], [])
+        # Before, --since said nothing and did nothing after the first run.
+        self.assertEqual(self.poll(stream(old), since=AT.format(n=2))["drafts"],
+                         ["mention-2-2.json", "mention-3-3.json"])
+        # Somebody took one away. It is no new one, also for a script that always says --since.
+        (self.root / "drafts/mention-2-2.json").unlink()
+        self.assertEqual(self.poll(stream(old), since=AT.format(n=2))["drafts"], [])
+        # The cursor stays where it was, so what comes next is not missed or made twice.
+        new = [*old, comment(4, "maintainer", "MEMBER", "spool later", AT.format(n=4), 4)]
+        self.assertEqual(self.poll(stream(new))["drafts"], ["mention-4-4.json"])
+
     def test_a_mention_on_a_pull_request_comment_counts(self):
         raw = stream([comment(13, "teammate", "COLLABORATOR", "@spool please", AT.format(n=1), 11,
                               on_pr=True)])
         self.assertEqual(self.poll(raw, since="2026-12-30")["drafts"], ["mention-13-11.json"])
+
+    def test_a_sentence_can_end_with_the_name(self):
+        for body in ("Can you repair the export, @spool.", "Thanks, spool.\nIt forgets the last row.",
+                     "It forgets the last row, @Spool!", "@spool: the last row", "(@spool)"):
+            self.assertTrue(github_requests.mentioned(body, "spool"), body)
+        for body in ("See spool.yml", "@spool-bot do it", "spooler", "@spool.io", "me@spool"):
+            self.assertFalse(github_requests.mentioned(body, "spool"), body)
+
+    def test_what_spool_answered_itself_and_what_is_quoted_ask_for_nothing(self):
+        answer = ("These checks fail: `build`. Push a repair, and Spool looks at it again.\n\n"
+                  "This is an automatic answer from Spool.")
+        quoted = "\n".join("> " + line for line in answer.splitlines())
+        self.assertFalse(github_requests.mentioned(answer, "spool"))
+        self.assertFalse(github_requests.mentioned("Taking this. Spool", "spool"))
+        self.assertFalse(github_requests.mentioned(answer + "\r\n", "spool"))
+        self.assertFalse(github_requests.mentioned(quoted + "\n\nI will look at it tonight.", "spool"))
+        self.assertTrue(github_requests.mentioned(quoted + "\n\n@spool repair that build.", "spool"))
 
     def test_other_actions_and_unchosen_kinds_give_nothing(self):
         raw = stream([opened(13, "teammate", AT.format(n=1), 11, action="closed"),

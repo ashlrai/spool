@@ -198,8 +198,13 @@ impl Profile {
                         && !meter::collected(pool, id),
                     "unsupported label or duplicate window source"
                 );
+                let window = pool.windows.get(id);
                 ensure!(
-                    matches!(pool.windows.get(id), Some(Window::Observed{max_age_seconds,..})
+                    window.is_some(),
+                    "{source} names window {id}, which is not in the pool"
+                );
+                ensure!(
+                    matches!(window, Some(Window::Observed{max_age_seconds,..})
                     if *max_age_seconds > u64::from(p.interval)*60),
                     "set an observed window lifetime longer than the poll interval for {id}"
                 );
@@ -279,7 +284,7 @@ fn prepare(profile: &Path, out: &Path, pool: &Path) -> Result<Value> {
     // Refuse a bad mapping before starting Python.
     profile.checked(&selected)?;
     let binding = Binding {
-        binary: std::env::current_exe()?,
+        binary: crate::upkeep::program()?,
         pool_sha256: hash(&selected)?,
         python: python(&profile.timezone)?,
         pool,
@@ -420,7 +425,7 @@ fn link(opts: Link, register: bool) -> Result<Value> {
         let files = binding.files(&pool)?;
         verify_reader_files(&dir, files)?;
         ensure!(
-            binding.binary == std::env::current_exe()?
+            binding.binary == crate::upkeep::program()?
                 && binding.python.is_absolute()
                 && binding.python.is_file(),
             "prepare with the installed Spool and Python executables"
@@ -602,7 +607,7 @@ fn inspect(browser: &str, pool: &Path, report: &mut Value) -> Result<()> {
     report["registered"] = json!(true);
     report["state"] = json!("invalid_reader");
     let binding = load_binding(dir)?;
-    ensure!(binding.python.is_absolute() && binding.binary == std::env::current_exe()?);
+    ensure!(binding.python.is_absolute() && binding.binary == crate::upkeep::program()?);
     ensure!(
         inspect_file(host, Some(0o700), 32 * 1024)? == launcher(&binding, dir, origin)?.as_bytes()
     );
@@ -610,7 +615,7 @@ fn inspect(browser: &str, pool: &Path, report: &mut Value) -> Result<()> {
     // Read only the operator-selected pool, never a location from the binding.
     report["state"] = json!("pool_unavailable");
     let selected = pool.canonicalize()?;
-    let selected_pool: Pool = serde_json::from_slice(&inspect_file(&selected, None, MAX as u64)?)?;
+    let selected_pool: Pool = parse(&selected, &inspect_file(&selected, None, MAX as u64)?)?;
     if selected != binding.pool || hash(&selected_pool)? != binding.pool_sha256 {
         report["state"] = json!("pool_mismatch");
         report["pool_matches"] = json!(false);

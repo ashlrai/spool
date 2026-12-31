@@ -97,7 +97,7 @@ class OneList(Base):
     def test_two_factories_one_timeout_one_unreadable_in_one_list(self):
         fake = FakeSSH({
             "mini": Out(json.dumps(GOOD)),
-            "studio": Out(json.dumps(OTHER)),
+            "studio": Out("Welcome\n\n* Ask us first.\n" + json.dumps(OTHER, indent=2)),  # As its shell greets.
             "slow": subprocess.TimeoutExpired("ssh", 15),
             "weird": Out("this is not a report"),
         })
@@ -148,6 +148,12 @@ class OneList(Base):
         self.assertIsNone(row["counts"])
         self.assertIsNone(row["read_at"])
 
+    def test_only_a_computer_that_ssh_did_not_reach_is_unreachable(self):
+        self.write_config([{"host": "mini", "pool": "/home/mini/factory"}])
+        for code, reason in ((255, "unreachable"), (127, "no_spool"), (1, "refused"), (126, "refused")):
+            (row,) = self.rows(FakeSSH({"mini": Out("", code)}))
+            self.assertEqual((row["state"], row["reason"]), ("unknown", reason), code)
+
     def test_a_good_reading_is_kept_for_the_next_call(self):
         self.write_config([{"host": "mini", "pool": "/home/mini/factory"}])
         (row,) = self.rows(FakeSSH({"mini": Out(json.dumps(GOOD))}))
@@ -178,6 +184,7 @@ class NothingButFixedReads(Base):
         argv = fake.calls[0]
         self.assertEqual(argv[:len(rf.SSH)], rf.SSH)
         self.assertIn("-oBatchMode=yes", argv)
+        self.assertIn("-oControlMaster=no", argv)
         self.assertEqual(argv[-2], "good")
         self.assertEqual(argv[-1],
                          rf.remote_command("/home/good/pool"))

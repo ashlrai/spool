@@ -17,6 +17,10 @@ enum State {
     Invalid,
 }
 
+/// How long a plan waits after a check or a file that could not be read, in seconds. The
+/// last one holds for all that come after it.
+const PAUSES: [u64; 3] = [60, 600, 3600];
+
 #[derive(Serialize, Deserialize, Default)]
 struct Progress {
     status: State,
@@ -25,6 +29,9 @@ struct Progress {
     units: u64,
     promoted_units: Option<u64>,
     job: Option<String>,
+    /// How often in a row it could not go on, and when it is tried again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    failed: Option<(usize, u64)>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -91,14 +98,30 @@ impl Ticket {
 
     fn report(&self) -> Value {
         let p = &self.progress;
-        json!({
+        let mut report = json!({
             "version":1,"id":self.id,"plan_sha256":self.plan_sha256,
             "checks":self.checks,"budget":self.budget,"status":p.status,
             "passed":p.passed,"promotions":p.promotions,"units":p.units,"job":p.job,
-        })
+        });
+        if let Some((failed, again_at)) = p.failed.filter(|_| !self.closed()) {
+            report["failed"] = json!(failed);
+            report["again_at"] = json!(again_at);
+        }
+        report
     }
+
+    /// It could not go on now. That says nothing about the plan, so it is tried again.
+    fn postpone(&mut self) {
+        let failed = self.progress.failed.map_or(0, |(failed, _)| failed);
+        let pause = PAUSES[failed.min(PAUSES.len() - 1)];
+        self.progress.failed = Some((failed + 1, now() + pause));
+    }
+
     fn ready(&self, q: &Queue) -> bool {
         let p = &self.progress;
+        if p.failed.is_some_and(|(_, again_at)| again_at > now()) {
+            return false;
+        }
         match p.status {
             State::Queued => true,
             State::Waiting | State::Stopped => {
@@ -136,6 +159,11 @@ pub(super) fn authorized(p: &Producer) -> Result<bool> {
         } else {
             p.opts.patch && t.progress.status == State::Verified
         }))
+}
+
+/// Whether the queue brought this plan to its end, with whatever files it had then.
+pub(super) fn passed(p: &Producer) -> bool {
+    ticket(p.queue, &p.opts.id).is_ok_and(|t| t.progress.status == State::Verified)
 }
 
 pub(super) fn register(p: &Producer) -> Result<Value> {
@@ -514,7 +542,8 @@ pub(in crate::queue) fn step(
     };
     let generation = q.stop_generation()?;
     let advance = || -> Result<Option<Progress>> {
-        let suite = Suite::load(&t.plan, pool)?;
+        let suite = Suite::load(&t.plan, pool);
+        let suite = suite.context(Later("the plan or a file of it cannot be read".into()))?;
         ensure!(suite.fingerprint == t.plan_sha256, "plan changed");
         let p = Producer {
             queue: q,
@@ -540,6 +569,7 @@ pub(in crate::queue) fn step(
     match advance() {
         Ok(Some(progress)) => t.progress = progress,
         Ok(None) => return Ok(()),
+        Err(e) if e.is::<Later>() => t.postpone(),
         Err(_) => t.progress.status = State::Invalid,
     }
     let _edit = q.edit()?;
@@ -588,7 +618,11 @@ pub(in crate::queue) fn claimable(q: &Queue, e: &Entry, pool: &Pool) -> Result<b
     {
         return Ok(false);
     }
-    if !Suite::load(&t.plan, pool).is_ok_and(|s| s.fingerprint == t.plan_sha256) {
+    let Ok(suite) = Suite::load(&t.plan, pool) else {
+        // Half of a file can be there. Nobody gets the job before all of it is.
+        return Ok(false);
+    };
+    if suite.fingerprint != t.plan_sha256 {
         t.progress.status = State::Invalid;
         save(&path(q, id)?, &t)?;
         if cancel_child(q, e)? {

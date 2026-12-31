@@ -16,6 +16,7 @@ use crate::{
     },
     rests, sandbox, sign_ins,
     spec::*,
+    storage::{self, NO_ROOM},
     store::*,
     trace::{long, many},
     transport::{invoke, worker},
@@ -35,22 +36,22 @@ use std::{
 /// What a worker says when it has no answer, and where it got stuck.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Receipt {
+pub(crate) struct Receipt {
     version: u8,
     status: String,
     #[serde(default)]
-    stage: Option<String>,
+    pub(crate) stage: Option<String>,
     /// When the limit that stopped it starts over.
     #[serde(default)]
-    resets_at: Option<u64>,
+    pub(crate) resets_at: Option<u64>,
     /// Whether only its model is at that limit, and not its account.
     #[serde(default)]
-    of: Option<Of>,
+    pub(crate) of: Option<Of>,
 }
 
 #[derive(Clone, Copy, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Of {
+pub(crate) enum Of {
     Model,
 }
 
@@ -109,6 +110,14 @@ impl Attempt<'_> {
             .and_then(|run| queue.wish(run))
             .is_some_and(|w| w.exists());
         Ok(dropped || queue.checkpoint_requested()?)
+    }
+
+    /// Before an agent is asked. Outside of a shift nothing else counts how many are.
+    fn take_turn(&self, run: &str) -> Result<()> {
+        match self.queue {
+            Some(queue) => queue.take_turn(run, || self.checkpoint_requested()),
+            None => Ok(()),
+        }
     }
 
     /// How long to wait for a writer that has no place just now. Another job
@@ -212,6 +221,8 @@ fn goal<'a>(mission: &'a Mission, last_time: &str, extra: Extra) -> Cow<'a, str>
 }
 
 const NO_PROPOSAL: &str = "The worker did not return a usable proposal.";
+const CUT: &str = "The answer was cut off, because it was longer than --max-tokens allows.";
+const REFUSED: &str = "The model refused to answer.";
 
 enum Outcome {
     /// What it did, and maybe a question with what it wrote before that.
@@ -264,7 +275,7 @@ impl Outcome {
     }
 }
 
-fn confirmed_pause(code: Option<i32>, raw: &[u8]) -> Option<Receipt> {
+pub(crate) fn confirmed_pause(code: Option<i32>, raw: &[u8]) -> Option<Receipt> {
     receipt(raw, "quota_paused").filter(|_| code == Some(75))
 }
 
@@ -282,7 +293,7 @@ fn accepts_decline(worker: &Resource, account: &Group) -> bool {
             .all(|flag| worker.command.iter().any(|arg| arg == flag))
 }
 
-fn receipt(raw: &[u8], status: &str) -> Option<Receipt> {
+pub(crate) fn receipt(raw: &[u8], status: &str) -> Option<Receipt> {
     let said: Receipt = crate::transport::object(raw).filter(|_| raw.len() <= 256)?;
     let known = said.stage.as_deref().is_none_or(valid_stage);
     let paused = status == "quota_paused";
@@ -299,6 +310,9 @@ pub(crate) struct Verdict {
     pub crash: Option<&'static str>,
     /// The other computer that proved it.
     pub computer: Option<String>,
+    /// What the check printed when it failed, for the person whose check it is. When a guard
+    /// failed there is nothing here.
+    pub said: Option<Vec<u8>>,
 }
 
 /// How one command of a check went, and what a `Verdict` says about it.
@@ -315,6 +329,7 @@ impl Verdict {
             hints: vec![],
             crash,
             computer: None,
+            said: None,
         }
     }
 }
@@ -397,6 +412,8 @@ pub struct Choice {
     /// Who does best at this kind of job alone. Each try after a failed check goes
     /// there first. Kept with the plan, so that a resume decides the same.
     pub best: Option<String>,
+    /// And who comes next in that, for a job at which the best one failed.
+    pub second: Option<String>,
     /// Nobody did this kind of job well yet, so such a try goes to who had none.
     pub unproven: bool,
     pub next_reset: Option<u64>,
@@ -560,13 +577,14 @@ pub(crate) fn compact_input_size(why: &str) -> Option<String> {
 
 fn nobody(
     pool: &Pool,
+    ledger: &Ledger,
     m: &Mission,
     files: &Map<String>,
     excluded: Map<String>,
     sizes: &Map<InputTooLarge>,
 ) -> String {
-    let switch = "To switch one on, name it with spool init --connect in a new folder, or take \
-                  \"disabled\" from it in pool.json.";
+    let switch = "To switch one on, name it with spool pool --connect, or take \"disabled\" from \
+                  it in pool.json.";
     if pool.resources.values().all(|r| r.disabled) {
         return format!("Every worker in the pool is switched off. {switch}");
     }
@@ -585,19 +603,18 @@ fn nobody(
     }
     for (id, why) in &on {
         // The app knows them by these names.
-        let why = if let Some(window) = why.strip_prefix("collector unavailable for ") {
-            format!("how much is left of {window} could not be read")
-        } else if let Some(window) = why.strip_prefix("missing observation for ") {
-            format!("nobody has read yet how much is left of {window}")
-        } else {
-            why.clone()
-        };
+        let why = crate::meter::plain(pool, ledger, why);
         text += &format!("\n  {id}: {why}");
     }
     if text.contains("resource disabled") {
         text += &format!("\n{switch}");
     }
-    if text.contains("observation for") || text.contains("how much is left of") {
+    // A reason that is known follows right behind.
+    if text.contains("observation for")
+        || text
+            .lines()
+            .any(|why| why.contains("nobody has read yet") || why.ends_with("could not be read"))
+    {
         text += "\nspool usage --refresh says why a reading is missing.";
     }
     text
@@ -986,18 +1003,19 @@ impl Engine<'_> {
         }
     }
 
-    /// Who needs the least time for each good result of this kind of job, alone. It
-    /// is no paid API and no model that is spare.
-    pub(crate) fn best(&self, costs: &Costs) -> Option<String> {
+    /// Who needs the least time for each good result of this kind of job, alone, and who
+    /// comes after that. Neither is a paid API or a model that is spare.
+    pub(crate) fn best(&self, costs: &Costs) -> [Option<String>; 2] {
         let solo = self.pool.actions.iter().filter(|(id, a)| {
             a.readers.is_empty()
                 && self.plan(a)
                 && costs.delivers(id)
                 && self.allowed(&a.writer).is_ok()
         });
-        solo.map(|(id, _)| (costs.ms[id], id))
-            .min()
-            .map(|(_, id)| id.clone())
+        let mut solo: Vec<_> = solo.map(|(id, _)| (costs.ms[id], id)).collect();
+        solo.sort_unstable();
+        let mut solo = solo.into_iter().map(|(_, id)| id.clone());
+        [solo.next(), solo.next()]
     }
 
     /// An action that lately needed more than twice as long as the best for
@@ -1309,7 +1327,15 @@ impl Engine<'_> {
                 if let Some(size) = err.downcast_ref::<InputTooLarge>() {
                     input_rejections.insert(name.clone(), size.clone());
                 }
-                excluded.insert(name.clone(), err.to_string());
+                let mut why = err.to_string();
+                // Where nobody is signed in, nobody reads the limits either. Only a sign-in helps.
+                if why.contains("observation for ") {
+                    let out = crate::sign_ins::needed(pool, ledger);
+                    if let Some(id) = workers(&pool.actions[name]).find(|id| out.contains(*id)) {
+                        why = format!("nobody is signed in for {id}");
+                    }
+                }
+                excluded.insert(name.clone(), why);
             } else if !recover
                 && let Some(key) = workers(&pool.actions[name])
                     .find(|id| rests::needs_probe(self.pool, ledger, id))
@@ -1414,6 +1440,7 @@ impl Engine<'_> {
             ensure!(pin.is_none(), "{name} cannot take this job now: {reason}");
             bail!(NoEligibleAction(nobody(
                 pool,
+                ledger,
                 self.mission,
                 &self.files,
                 excluded,
@@ -1429,6 +1456,7 @@ impl Engine<'_> {
             placement: None,
             learning: None,
             best: None,
+            second: None,
             unproven: false,
             next_reset: self.deadline(&pool.actions[&name], ledger, at),
             pace: self
@@ -1515,8 +1543,13 @@ impl Engine<'_> {
         if let Some(kind) = rejection
             && let Some(said) = receipt(&out.stdout, kind)
         {
-            let stage = said.stage.map(|stage| ("stage", stage));
-            return Ok(Outcome::Rejected(kind, stage));
+            let how = said.stage.map(|stage| match (kind, stage.as_str()) {
+                // The next attempt hears it too, see `proposal_rejections`.
+                ("proposal_rejected", "reply_size") => ("why", CUT.to_owned()),
+                ("proposal_rejected", "refused") => ("why", REFUSED.to_owned()),
+                _ => ("stage", stage),
+            });
+            return Ok(Outcome::Rejected(kind, how));
         }
         if out.code == Some(70) {
             let stage = receipt(&out.stdout, "uncertain").and_then(|said| said.stage);
@@ -1533,7 +1566,11 @@ impl Engine<'_> {
             Ok(Outcome::Rejected("proposal_rejected", why))
         };
         let Some(mut reply) = crate::transport::object::<Reply>(&out.stdout) else {
-            return unusable("The answer is not in the format of a reply.");
+            let mut why = "The answer is not in the format of a reply.".to_owned();
+            if let Some(host) = &r.host {
+                why += &format!(" {}", crate::transport::hidden(host));
+            }
+            return unusable(&why);
         };
         let found = Question::find(id, &reply.brief);
         let question = found.map(|(question, before)| (question, compact(before.into())));
@@ -2054,12 +2091,14 @@ impl Engine<'_> {
                 return Ok(Verdict {
                     hints: self.mission.verify_hints.keys().cloned().collect(),
                     computer,
+                    said: Some(out.stdout),
                     ..Verdict::new(false, crash)
                 });
             }
             return Ok(Verdict {
                 hints: feedback::select(&self.mission.verify_hints, &out.stdout),
                 computer,
+                said: Some(out.stdout),
                 ..Verdict::new(false, crash)
             });
         }
@@ -2118,7 +2157,7 @@ impl Engine<'_> {
 
     /// Whether this is Spool's own command, and whether it proves a change.
     fn proves(&self, files: &Map<String>, command: &[String]) -> (bool, bool) {
-        let own = std::env::current_exe().is_ok_and(|spool| Path::new(&command[0]) == spool);
+        let own = crate::upkeep::ours(&command[0]);
         let proof = command.get(1).is_some_and(|name| name == "prove") && *files != self.files;
         (own, own && proof)
     }
@@ -2288,6 +2327,9 @@ impl Engine<'_> {
         if let Some(best) = c.best {
             plan["best"] = json!(best);
         }
+        if let Some(second) = c.second {
+            plan["second"] = json!(second);
+        }
         if c.unproven {
             plan["unproven"] = json!(true);
         }
@@ -2372,6 +2414,8 @@ impl Engine<'_> {
         if fresh {
             unused()?;
             fs::create_dir_all(&dir)?;
+        } else {
+            ensure!(dir.is_dir(), "there is no run called {id}");
         }
         let _guard = lock_run(&dir)?;
         if fresh {
@@ -2499,6 +2543,7 @@ impl Engine<'_> {
                 queue,
                 authorize,
             };
+            attempt.take_turn(&rec.id)?;
             let Some(reply) = self.attempt(attempt, &mut rec)? else {
                 if over(&rec, step) {
                     continue;
@@ -2518,7 +2563,7 @@ impl Engine<'_> {
             // The change that was sent back passes the checks. It is still not
             // what the operator asked for, whichever agent makes it again.
             let revision = self.mission.revision.as_ref();
-            let same = revision.is_some_and(|r| r.candidate_sha256 == sha);
+            let same = revision.is_some_and(|r| r.candidate_sha256 == sha && !r.answers());
             let changed = files != self.files && !same;
             let broke = rec
                 .events
@@ -2527,13 +2572,33 @@ impl Engine<'_> {
                 .find(|e| e["event"] == "check_broke" && e["detail"]["step"] == step);
             let broke = broke.and_then(|e| e["detail"]["why"].as_str());
             let check = || self.judge(&files, broke);
+            // While a disk is full, a check that fails says nothing about the answer. That
+            // stays, and is judged once there is room. After three such waits a failure counts,
+            // since the check may fill the disk by itself.
+            let full = || storage::full(self.state);
+            let no_room =
+                |e: &&serde_json::Value| e["event"] == "paused" && e["detail"]["reason"] == NO_ROOM;
+            let waited = rec.events.iter().filter(no_room);
+            let waited = waited.filter(|e| e["detail"]["step"] == step).count();
+            if changed && rec.events.last().is_some_and(|e| no_room(&e)) && full() {
+                rec.status = "paused".into();
+                save(&dir.join("record.json"), &rec)?;
+                return Ok(rec);
+            }
             let Verdict {
                 passed,
                 hints,
                 crash,
                 computer,
+                ..
             } = if changed {
                 let said = queue.map_or_else(check, |queue| queue.between_calls(&rec.id, check));
+                let failed = said.as_ref().map_or(true, |verdict| !verdict.passed);
+                if failed && waited < 3 && full() {
+                    rec.status = "paused".into();
+                    rec.event(dir, "paused", json!({"step":step,"reason":NO_ROOM}))?;
+                    return Ok(rec);
+                }
                 if let Err(why) = &said {
                     let detail = json!({"step":step,"why":format!("{why:#}")});
                     rec.event(dir, "check_broke", detail)?;
@@ -2788,6 +2853,7 @@ mod tests {
             "proposal_json",
             "proposal_shape",
             "reply_size",
+            "refused",
         ] {
             let raw = serde_json::to_vec(&json!({"version":1,"status":"uncertain","stage":stage}))
                 .unwrap();

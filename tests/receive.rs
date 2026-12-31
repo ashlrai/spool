@@ -34,10 +34,11 @@ def landed(number):
 if args == ["api", "repos/owner/project"]:
     print(json.dumps(dict(clone_url=str(root / "remote.git"), owner=dict(login="owner"),
                           default_branch="main", permissions=dict(push=not state.get("guest")))))
-elif args[:2] == ["pr", "list"]:
-    assert args[args.index("--state") + 1] == "open", args
+elif args[:2] == ["pr", "list"] and "open" in args:
+    # Of 500 requests they would be longer than Spool reads of one answer.
+    assert "body" not in args[-1].split(","), args
     print(json.dumps([
-        dict(number=p["number"], title=p.get("title", "Say it better"), body=p.get("body", "A better word."),
+        dict(number=p["number"], title=p.get("title", "Say it better"),
              url=f"https://github.example/owner/project/pull/{p['number']}",
              author=dict(login=p.get("by", "stranger"), is_bot=p.get("bot", False)),
              headRefOid=p.get("old") or head(p["number"]), baseRefName=p.get("base", "main"),
@@ -45,20 +46,29 @@ elif args[:2] == ["pr", "list"]:
         for p in state["pulls"] if not landed(p["number"]) and not p.get("closed")]))
 elif args[:2] == ["pr", "view"] and args[-1] == "state":
     print(json.dumps(dict(state="MERGED" if landed(args[2]) else "CLOSED")))
+elif args[:2] == ["pr", "view"] and args[-1] == "body":
+    pull = next(p for p in state["pulls"] if str(p["number"]) == args[2])
+    print(json.dumps(dict(body=pull.get("body", "A better word."))))
 elif args[:2] == ["pr", "view"]:
     print(json.dumps(dict(headRefOid=head(args[2]), statusCheckRollup=state.get("checks", []))))
 elif args[:2] == ["pr", "comment"]:
-    pass
+    if state.get("silent"):
+        sys.exit("GitHub is not there")
 elif args[:2] == ["pr", "merge"]:
     number, sure = args[2], args[args.index("--match-head-commit") + 1]
     if head(number) != sure:
         sys.exit("the head commit is another one")
+    if state.get("rule"):
+        sys.exit(state["rule"])
     tree = git("merge-tree", "--write-tree", "main", sure)
     env = ["-c", "user.name=GitHub", "-c", "user.email=github@example.invalid"]
     git("update-ref", "refs/heads/main", git(*env, "commit-tree", tree, "-p", "main", "-p", sure, "-m", "Merge"))
     with merged.open("a") as log:
         print(number, file=log)
-elif args[:2] == ["api", "graphql"] or "contributors" in args[-1] or "merged" in args:
+elif args[:2] == ["pr", "list"]:
+    assert "merged" in args, args
+    print(json.dumps(state.get("merged", [])))
+elif args[:2] == ["api", "graphql"] or "contributors" in args[-1]:
     print("[]")
 elif args[0] == "api" and "/actions/runs?" in args[1]:
     runs = state.get("runs", [dict(id=1, status="completed", conclusion="success")])
@@ -260,7 +270,9 @@ impl Lab {
         let path = self.dir().join(".spool/received.json");
         let mut book: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         for sent in book.as_object_mut().unwrap().values_mut() {
-            sent["at"] = json!(sent["at"].as_u64().unwrap() - seconds);
+            for at in ["at", "failed"] {
+                sent[at] = json!(sent[at].as_u64().unwrap().saturating_sub(seconds));
+            }
             for at in sent["reads"].as_array_mut().unwrap() {
                 *at = json!(at.as_u64().unwrap() - seconds);
             }
@@ -621,6 +633,99 @@ fn changes_of_one_person_are_judged_together() {
 }
 
 #[test]
+fn the_files_of_one_person_count_over_two_weeks_as_well() {
+    let lab = Lab::new();
+    let page = |n: usize| (format!("docs/p{n}.md"), format!("Page {n} is short.\n"));
+    let send = |number, pages: &[(String, String)]| {
+        let pages: Vec<_> = pages
+            .iter()
+            .map(|(name, text)| (&**name, &**text))
+            .collect();
+        lab.send(number, &pages);
+    };
+    let first: Vec<_> = (0..6).map(page).collect();
+    send(1, &first);
+    lab.one(&green(1));
+    lab.one(&green(1));
+    // Two more are eight, and the same file once more is no other one.
+    let mut more: Vec<_> = (6..8).map(page).collect();
+    more.push((first[0].0.clone(), "Page 0 is still short.\n".into()));
+    send(2, &more);
+    let rows = lab.round(&green(2));
+    assert_eq!(rows[1]["stage"], "lands", "{rows:?}");
+    lab.round(&green(2));
+    send(3, &[page(8)]);
+    let rows = lab.round(&green(3));
+    assert_eq!(rows[2]["stage"], "asks", "{rows:?}");
+    assert_eq!(
+        rows[2]["why"],
+        "With what this person landed in the last 14 days it is 9 files."
+    );
+}
+
+#[test]
+fn several_at_once_of_one_person_count_together() {
+    let lab = Lab::new();
+    let many = |name: &str| {
+        let lines = (0..160).map(|n| format!("{name} {n} is a word of its own.\n"));
+        lines.collect::<String>()
+    };
+    lab.send(1, &[("docs/notes.md", &better())]);
+    lab.send(2, &[("docs/two.md", &many("Two"))]);
+    lab.send(3, &[("docs/three.md", &many("Three"))]);
+    let mut all = green(1);
+    all["pulls"] = json!([{"number":1},{"number":2},{"number":3}]);
+    let rows = lab.round(&all);
+    let stages: Vec<_> = rows.iter().map(|row| row["stage"].clone()).collect();
+    assert_eq!(stages, ["lands", "lands", "asks"], "{rows:?}");
+    assert!(rows[2]["why"].as_str().unwrap().contains("322 lines"));
+    // Whoever read the second one saw the first, though GitHub had not said that it landed.
+    let earlier = lab.lines("read")[2]["files"]["earlier.diff"].clone();
+    assert!(
+        earlier
+            .as_str()
+            .unwrap()
+            .contains("+Each of them is short.")
+    );
+}
+
+#[test]
+fn what_spool_cannot_finish_comes_to_a_person() {
+    let lab = Lab::new();
+    lab.send(1, &[("docs/notes.md", &better())]);
+    let mut stuck = green(1);
+    stuck["rule"] = json!("a review is required");
+    assert_eq!(lab.one(&stuck)["stage"], "waits");
+    // The network can be gone for a while, so the first times say nothing.
+    lab.earlier(3000);
+    assert_eq!(lab.one(&stuck)["stage"], "waits");
+    assert!(lab.waiting().is_empty() && lab.said().is_empty());
+    lab.earlier(700);
+    assert_eq!(lab.one(&stuck)["stage"], "asks");
+    let asks = lab.waiting()[0].to_string();
+    assert!(
+        asks.contains("GitHub does not let Spool merge it"),
+        "{asks}"
+    );
+    let said = lab.said();
+    assert_eq!(said.len(), 1);
+    assert!(said[0].contains("or not merge it"), "{said:?}");
+    let merges = lab.merges();
+    lab.one(&stuck);
+    assert_eq!(lab.merges(), merges);
+
+    // A picture is larger than what Spool reads of Git, and nobody has to wait for that.
+    let lab = Lab::new();
+    lab.send(1, &[("docs/large.md", &"\0A word.".repeat(300_000))]);
+    let row = lab.one(&green(1));
+    assert_eq!(row["stage"], "asks", "{row}");
+    assert!(
+        row["why"].as_str().unwrap().contains("too long to read"),
+        "{row}"
+    );
+}
+
+#[test]
 fn whoever_read_something_else_reads_again() {
     // The second maker has no room at first. Before it has, another change lands.
     let lab = Lab::new();
@@ -648,6 +753,67 @@ fn whoever_read_something_else_reads_again() {
             last["files"]["earlier.diff"],
             "+Something that landed meanwhile."
         );
+    }
+}
+
+#[test]
+fn readers_who_agreed_are_not_said_to_have_said_nothing() {
+    let lab = Lab::new();
+    lab.send(1, &[("docs/notes.md", &better())]);
+    let mut scenario = green(1);
+    scenario["rule"] = json!("the base branch policy prohibits the merge");
+    lab.one(&scenario);
+    // The project changes the same page meanwhile, twice.
+    let source = lab.dir().join("source");
+    for title in ["# My notes", "# All my notes"] {
+        put(&source, "docs/notes.md", &PAGE.replace("# Notes", title));
+        commit(&source);
+        git(&source, &["push", "../remote.git", "HEAD:main"]);
+        let row = lab.one(&scenario);
+        assert_eq!(row["stage"], "waits", "{row}");
+        assert_eq!(row["readers"].as_array().unwrap().len(), 2, "{row}");
+    }
+    assert_eq!(lab.readers().len(), 6);
+}
+
+#[test]
+fn an_author_hears_later_what_could_not_be_said_at_once() {
+    let lab = Lab::new();
+    let more = better() + "\nMore is at https://elsewhere.example/notes.\n";
+    lab.send(1, &[("docs/notes.md", &more)]);
+    let mut scenario = green(1);
+    scenario["silent"] = json!(true);
+    assert_eq!(lab.one(&scenario)["stage"], "asks");
+    assert_eq!(lab.said().len(), 1);
+    lab.one(&green(1));
+    lab.one(&green(1));
+    // Once more, and then no more.
+    assert_eq!(lab.said().len(), 2);
+    assert_eq!(lab.said()[0], lab.said()[1]);
+}
+
+#[test]
+fn only_a_first_change_is_welcomed_and_with_its_own_place() {
+    let row = |number: u64, login: &str, day: u8| {
+        json!({"author":{"login":login},"mergedAt":format!("2026-12-{day:02}T08:00:00Z"),
+            "url":format!("https://github.example/owner/project/pull/{number}")})
+    };
+    for (earlier, expected) in [("first", Some("the 2nd person")), ("stranger", None)] {
+        let lab = Lab::new();
+        lab.send(1, &[("docs/notes.md", &better())]);
+        let mut scenario = green(1);
+        scenario["merged"] = json!([
+            row(9, "later", 9),
+            row(1, "stranger", 5),
+            row(8, earlier, 2)
+        ]);
+        assert_eq!(lab.one(&scenario)["stage"], "lands");
+        assert_eq!(lab.one(&scenario)["stage"], "landed");
+        let said = lab.said();
+        match expected {
+            Some(place) => assert!(said[0].contains(place), "{said:?}"),
+            None => assert!(said.is_empty(), "{said:?}"),
+        }
     }
 }
 

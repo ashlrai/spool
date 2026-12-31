@@ -5,9 +5,10 @@ pub(super) use changes::decision_id;
 
 use super::{broken::broken, words::Relation};
 use crate::{
-    Permissions, activity, compute, fleet, health, holdings, integrations, leftover, meter,
+    Permissions, activity, analytics, compute, fleet, health, holdings, integrations, leftover,
+    meter,
     models::{name, pick},
-    queue::{self, Entry, improve},
+    queue::{self, Entry, Status, improve},
     sign_ins,
     spec::{Map, Pool},
     store::{Ledger, Record, now, record_head, run_dir, spread},
@@ -121,6 +122,26 @@ pub struct World<'a> {
     decisions_read: bool,
     /// By the ID of a thing. All jobs together have none.
     numbers: Option<Map<[Sum; 4]>>,
+}
+
+/// The limit of an account that runs out first. That is not always the one with the least
+/// left, which can start over long before. A limit of one model says nothing about the rest.
+fn first_out(limits: &[Value]) -> Option<&Value> {
+    let tightest = limits.iter().find(|l| l["tightest"] == true);
+    let gone = |l: &&Value| {
+        ["used_up", "blocked"]
+            .iter()
+            .any(|state| l["state"] == *state)
+    };
+    let ends = |l: &&Value| l["only_for"].is_null() && l["runs_out_at"].is_u64();
+    let soonest = limits.iter().filter(ends);
+    let soonest = soonest.min_by_key(|l| l["runs_out_at"].as_u64());
+    tightest.filter(gone).or(soonest).or(tightest)
+}
+
+/// A percentage with no more digits than anybody reads.
+fn share(percent: &Value) -> Option<f64> {
+    percent.as_f64().map(|n| (n * 100.0).round() / 100.0)
 }
 
 fn slug(name: &str) -> String {
@@ -314,7 +335,7 @@ impl<'a> World<'a> {
         let id = row["id"].as_str().unwrap_or_default();
         let own = format!("account:{id}");
         let limits = || row["limits"].as_array().into_iter().flatten();
-        let tightest = limits().find(|l| l["tightest"] == true);
+        let tightest = first_out(row["limits"].as_array().map_or(&[], Vec::as_slice));
         let of = |fact: &str| tightest.map_or(Value::Null, |l| l[fact].clone());
         // What Spool counts itself is from now, and the rest from the last reading.
         let now = json!(self.at);
@@ -328,7 +349,7 @@ impl<'a> World<'a> {
             id,
             json!({
                 "name":row["name"],"state":row["state"],"type":row["kind"],
-                "percent_left":of("percent_left"),"resets_at":of("resets_at"),
+                "percent_left":share(&of("percent_left")),"resets_at":of("resets_at"),
                 "runs_out_at":of("runs_out_at"),"paused_until":row["paused_until"],
                 "note":row["note"],"at":at,"from":from,
             }),
@@ -355,7 +376,7 @@ impl<'a> World<'a> {
                 &name,
                 json!({
                     "name":limit["name"],"state":limit["state"],"at":at,"from":from,
-                    "percent_left":limit["percent_left"],"units_left":limit["units_left"],
+                    "percent_left":share(&limit["percent_left"]),"units_left":limit["units_left"],
                     "resets_at":limit["resets_at"],"ends_at":limit["ends_at"],
                     "runs_out_at":limit["runs_out_at"],"lasts_until_reset":limit["lasts_until_reset"],
                     "note":limit["note"],
@@ -490,13 +511,8 @@ impl<'a> World<'a> {
         }
         let dir = run_dir(self.state, name)?;
         let rec: Record = record_head(&dir.join("record.json"), MOST)?;
-        let last = rec.events.last().map(|e| e["at"].clone());
-        let facts =
-            json!({"state":rec.state(activity::alive(&dir)),"at":last,"from":"record of its run"});
-        Ok(Thing {
-            run: Some(dir),
-            ..Thing::new("job", name, facts)
-        })
+        let (e, state) = Entry::alone(&rec, activity::alive(&dir));
+        Ok(self.entry(&e, &state))
     }
 
     /// Every job, the open ones first and then what ended last.
@@ -504,7 +520,11 @@ impl<'a> World<'a> {
         self.read_jobs()?;
         let jobs = self.jobs.take().unwrap_or_default();
         let mut order: Vec<_> = jobs.iter().collect();
-        order.sort_by_key(|(e, _)| (e.status.finished(), std::cmp::Reverse(e.updated_at)));
+        order.sort_by_key(|(e, state)| {
+            // No shift goes on with a run that broke off, so it is as good as over.
+            let over = e.status.finished() || e.id == e.run && state != "running";
+            (over, std::cmp::Reverse(e.updated_at))
+        });
         let things = order.into_iter().map(|(e, state)| self.entry(e, state));
         let things = things.collect();
         self.jobs = Some(jobs);
@@ -513,16 +533,41 @@ impl<'a> World<'a> {
 
     fn read_jobs(&mut self) -> Result<()> {
         if self.jobs.is_none() {
-            self.jobs = Some(queue::jobs(self.state, &self.ledger, None)?);
+            let mut jobs = queue::jobs(self.state, &self.ledger, None)?;
+            jobs.extend(self.alone()?);
+            self.jobs = Some(jobs);
         }
         Ok(())
+    }
+
+    /// The jobs that no queue gave out. A turn of the leader is none.
+    fn alone(&self) -> Result<Vec<(Entry, String)>> {
+        let mut dirs = activity::run_dirs(self.state)?;
+        dirs.retain(|dir| {
+            let name = dir.file_name().and_then(|name| name.to_str());
+            name.is_some_and(|name| !name.starts_with("q-"))
+        });
+        let read = spread(&dirs, |dir| {
+            let rec: Record = record_head(&dir.join("record.json"), MOST).ok()?;
+            let family = rec
+                .events
+                .iter()
+                .find_map(|e| e["detail"]["family"].as_str());
+            let leads = analytics::leads(dir, &rec.id, family).unwrap_or(false);
+            (!leads).then(|| Entry::alone(&rec, activity::alive(dir)))
+        });
+        Ok(read.into_iter().flatten().collect())
     }
 
     fn entry(&mut self, e: &Entry, state: &str) -> Thing {
         let loops = self.loops.get_or_insert_with(|| improve::loops(self.state));
         let area = improve::origin(loops, &e.id).map(|(_, area)| area);
+        let from = match e.id == e.run {
+            true => "record of its run",
+            false => "receipt of the job",
+        };
         let mut facts = json!({
-            "state":state,"at":e.updated_at,"from":"receipt of the job","area":area,
+            "state":state,"at":e.updated_at,"from":from,"area":area,
             "why":e.why,"reason":e.reason,"added_at":e.submitted_ns / 1_000_000_000,
             "handoffs":(e.handoffs > 0).then_some(e.handoffs),"again_from":e.identity.revises,
         });
@@ -541,9 +586,12 @@ impl<'a> World<'a> {
         }
     }
 
-    /// Who takes the credit or the blame: who answered, or else who was asked.
+    /// Who takes the credit or the blame: who answered, or else who was asked. Nobody was
+    /// where the check passed before.
     fn who<'b>(&'b self, e: &'b Entry) -> Option<&'b str> {
-        let asked = || Some(self.pool.actions.get(e.action.as_ref()?)?.writer.as_str());
+        let action = e.action.as_ref();
+        let action = action.filter(|_| e.status != Status::AlreadyPassing);
+        let asked = || Some(self.pool.actions.get(action?)?.writer.as_str());
         e.writer.as_deref().or_else(asked)
     }
 
@@ -621,7 +669,10 @@ impl<'a> World<'a> {
         }
         let mut all = Map::<[Sum; 4]>::new();
         for (e, state) in &jobs {
-            let ended = matches!(state.as_str(), "verified" | "already_passing" | "failed");
+            let ended = matches!(
+                state.as_str(),
+                "verified" | "already_passing" | "failed" | "unanswered"
+            );
             let age = self.at.saturating_sub(e.updated_at);
             if !ended || age >= 7 * DAY {
                 continue;
@@ -647,7 +698,7 @@ impl<'a> World<'a> {
                     return;
                 }
                 sum.jobs += 1;
-                sum.good += u64::from(state != "failed");
+                sum.good += u64::from(state == "verified");
                 sum.failed += u64::from(state == "failed");
             });
             for (way, spent) in &e.spent {
@@ -724,5 +775,44 @@ fn cause(rec: &Record, calls: &[activity::Call]) -> Option<String> {
         "lost" => "nobody knows how its call ended",
         _ => "nothing says why it was not enough",
     });
-    Some(format!("{}: {why}.", last.worker))
+    Some(format!("{}: {}.", last.worker, why.trim_end_matches('.')))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_account_names_the_limit_that_runs_out_first() -> Result<()> {
+        let pool = serde_json::from_value(json!({"version":1,"default":"a","groups":{},
+            "resources":{},"actions":{}}))?;
+        let state = tempfile::tempdir()?;
+        let told = |limits: Value| -> Result<_> {
+            let mut world = World::new(&pool, state.path())?;
+            world.account(&json!({"id":"claude","name":"Claude","limits":limits}));
+            let account = world.find("account:claude").expect("account");
+            Ok(["percent_left", "resets_at", "runs_out_at"].map(|fact| account.number(fact)))
+        };
+        let short = json!({"id":"short","state":"current","percent_left":60.0,"resets_at":2000,
+            "lasts_until_reset":true,"tightest":true});
+        let week = json!({"id":"week","state":"current","percent_left":86.0,"resets_at":9000,
+            "lasts_until_reset":false,"runs_out_at":7000});
+        let all = Some;
+        assert_eq!(
+            told(json!([short, week]))?,
+            [all(86.0), all(9000.0), all(7000.0)]
+        );
+        // Nobody can use what is left of the week before the short one starts over.
+        let mut empty = short.clone();
+        (empty["state"], empty["percent_left"]) = (json!("used_up"), json!(0.0));
+        assert_eq!(told(json!([empty, week]))?, [all(0.0), all(2000.0), None]);
+        // One model alone can run out sooner than the account.
+        let mut model = week.clone();
+        model["only_for"] = json!(["opus"]);
+        assert_eq!(told(json!([short, model]))?, [all(60.0), all(2000.0), None]);
+        // Ten of twelve calls of a limit that Spool counts itself.
+        let own = json!({"id":"own","state":"current","percent_left":250.0 / 3.0,"tightest":true});
+        assert_eq!(told(json!([own]))?, [all(83.33), None, None]);
+        Ok(())
+    }
 }

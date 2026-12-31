@@ -78,13 +78,15 @@ fn parse<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     // requires named fields and must not echo arbitrary payloads on error.
     ensure!(
         bytes.trim_ascii_start().starts_with(b"{"),
-        "invalid observation"
+        "invalid observation: it is not in JSON, check the program that sends it"
     );
     let invalid = |error: serde_json::Error| {
-        anyhow::Error::msg(if error.is_eof() {
-            "invalid observation: input ended early, check the program that sends it"
-        } else {
-            "invalid observation"
+        anyhow::Error::msg(match no_number(bytes) {
+            _ if error.is_eof() => {
+                "invalid observation: input ended early, check the program that sends it"
+            }
+            Some(why) => why,
+            None => "invalid observation",
         })
     };
     let sample = serde_json::from_slice(bytes).map_err(invalid)?;
@@ -102,6 +104,41 @@ fn parse<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
         }
     }
     Ok(sample)
+}
+
+/// The number that somebody sent in another form. This names only the field, never what
+/// stands there.
+fn no_number(bytes: &[u8]) -> Option<&'static str> {
+    let wire: Value = serde_json::from_slice(bytes).ok()?;
+    let windows = wire["windows"].as_object();
+    let any = |key: &str, most: u64| {
+        let rows = windows.into_iter().flat_map(|windows| windows.values());
+        let mut said = rows.chain([&wire]).filter_map(|row| row.get(key));
+        said.any(|n| n.as_u64().is_none_or(|n| n > most))
+    };
+    if any("remaining_bps", 10_000) {
+        Some("invalid observation: remaining_bps must be a whole number from 0 to 10000")
+    } else if any("reset_at", u64::MAX) || any("observed_at", u64::MAX) {
+        Some("invalid observation: reset_at and observed_at must be whole seconds")
+    } else {
+        None
+    }
+}
+
+/// Why a worker gets no job, for a person. The ledger names only the limit that nobody could
+/// read, and knows what its source said about that.
+pub(crate) fn plain(pool: &Pool, ledger: &Ledger, why: &str) -> String {
+    if let Some(window) = why.strip_prefix("missing observation for ") {
+        return format!("nobody has read yet how much is left of {window}");
+    }
+    let Some(window) = why.strip_prefix("collector unavailable for ") else {
+        return why.to_owned();
+    };
+    let mut sources = pool.collectors.iter();
+    let source = sources.find(|(_, c)| c.windows.iter().any(|id| id == window));
+    let said = source.and_then(|(name, _)| ledger.asked.get(name)?.1.as_deref());
+    let said = said.map_or(String::new(), |said| format!(". {said}"));
+    format!("how much is left of {window} could not be read{said}")
 }
 
 pub(crate) fn collected_windows(pool: &Pool) -> impl Iterator<Item = &String> {
@@ -125,7 +162,7 @@ pub(crate) fn is_observed(pool: &Pool, id: &str) -> bool {
 pub fn validate(pool: &Pool) -> Result<()> {
     let mut assigned = BTreeSet::new();
     for (id, c) in &pool.collectors {
-        identifier(id)?;
+        named("collector", id)?;
         ensure!(
             c.command.first().is_some_and(|s| !s.trim().is_empty())
                 && c.command.iter().all(|s| !s.contains('\0'))
@@ -133,7 +170,7 @@ pub fn validate(pool: &Pool) -> Result<()> {
             "invalid collector {id}"
         );
         for name in &c.env {
-            identifier(name)?;
+            crate::spec::variable(format_args!("collector {id}"), name)?;
         }
         for name in &c.windows {
             ensure!(
@@ -143,6 +180,45 @@ pub fn validate(pool: &Pool) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Sources that are asked less often than their readings count, for a person. A pool with one
+/// goes on, but the account rests for a part of each round and nothing else says why.
+pub(crate) fn slow_sources(pool: &Pool) -> Option<Vec<String>> {
+    let mut slow = vec![];
+    for (name, c) in &pool.collectors {
+        let Some(every) = c.every_seconds else {
+            continue;
+        };
+        let short = c
+            .windows
+            .iter()
+            .filter_map(|id| match pool.windows.get(id) {
+                // With an estimate, work goes on without a reading.
+                Some(Window::Observed {
+                    max_age_seconds,
+                    estimate: false,
+                    ..
+                }) if every >= *max_age_seconds && quota::users(pool, id).next().is_some() => {
+                    Some((*max_age_seconds, id.as_str()))
+                }
+                _ => None,
+            });
+        let short: Vec<_> = short.collect();
+        let Some((age, _)) = short.iter().min() else {
+            continue;
+        };
+        let ids: Vec<_> = short.iter().map(|(_, id)| *id).collect();
+        slow.push(format!(
+            "Source {name} is asked every {every} seconds, but its readings of {} count for {age}. \
+             Then its account gets no work until the next one. In the pool file, write \
+             \"every_seconds\": {} for {name}, or give it a new window with \"max_age_seconds\": {}.",
+            ids.join(", "),
+            age / 2,
+            every.saturating_mul(3)
+        ));
+    }
+    (!slow.is_empty()).then_some(slow)
 }
 
 fn window_unchanged(before: &Ledger, ledger: &Ledger, id: &str) -> bool {
@@ -462,9 +538,11 @@ fn poll(
                 .map_err(|e| format!("{e:#}")),
             Err(missed) => Err(missed.why),
         };
-        if collector.every_seconds.is_some() {
+        if collector.every_seconds.is_some() || polled.is_err() {
             let last = (at, polled.as_ref().err().cloned());
             ledger.asked.insert(name.to_owned(), last);
+        } else {
+            ledger.asked.remove(name);
         }
         if polled.is_err() {
             for key in &collector.windows {
@@ -736,6 +814,9 @@ pub(crate) fn snapshot(
     }
     if !failed.is_empty() {
         report["failed"] = json!(failed);
+    }
+    if let Some(slow) = slow_sources(pool) {
+        report["slow_sources"] = json!(slow);
     }
     Ok(report)
 }

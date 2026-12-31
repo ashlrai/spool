@@ -284,6 +284,7 @@ impl Outside {
                 "PATH",
                 format!("{}:{path}", self.root().join("bin").display()),
             )
+            .env("HOME", self.root())
             .env("XDG_CONFIG_HOME", self.root().join("config"))
             .env("XDG_CACHE_HOME", self.root().join("cache"))
             .args(args)
@@ -466,7 +467,7 @@ fn one_round_fills_several_free_offers() {
         f.git("app", &["push", "-q", "origin", "main"]);
         let track = |text: &str| {
             json!({"source":"","next":0,"tried":0,"asked_at":0,
-                "ideas":[{"text":text,"judge":true,"urgent":false}]})
+                "ideas":[{"text":text,"judge":true,"public":true,"urgent":false}]})
         };
         let name = ".spool/improve/main/progress.json";
         fs::create_dir_all(f.root().join(".spool/improve/main")).unwrap();
@@ -646,7 +647,7 @@ fn one_refused_offer_close_does_not_keep_other_stale_offers_open() {
     fs::create_dir_all(f.root().join(".spool/improve/main")).unwrap();
     let track = |text: &str| {
         json!({"source":"","next":0,"tried":0,"asked_at":0,
-            "ideas":[{"text":text,"judge":true,"urgent":false}]})
+            "ideas":[{"text":text,"judge":true,"public":true,"urgent":false}]})
     };
     let mean = track("Handle an empty list.");
     let top = track("Check for ties.");
@@ -680,6 +681,37 @@ fn one_refused_offer_close_does_not_keep_other_stale_offers_open() {
     let areas = &f.read(name)["areas"];
     assert_eq!(areas["mean"]["ideas"], mean["ideas"]);
     assert_eq!(areas["top"]["ideas"], top["ideas"]);
+}
+
+#[test]
+fn what_a_judge_noticed_stands_in_public_only_if_that_judge_says_so() {
+    let name = ".spool/improve/main/progress.json";
+    // The last one is from before anybody was asked.
+    for (idea, issues) in [
+        (json!({"public":true}), 1),
+        (json!({"public":false}), 0),
+        (json!({}), 0),
+    ] {
+        let f = Outside::new(json!({}));
+        fs::create_dir_all(f.root().join(".spool/improve/main")).unwrap();
+        let mut idea = idea;
+        idea["text"] = json!("Anybody can read the key, because /debug prints it.");
+        idea["judge"] = json!(true);
+        let track = json!({"source":"","next":0,"tried":0,"asked_at":0,"ideas":[idea]});
+        f.write(
+            name,
+            &json!({"serial":0,"granted":0,"log":[],"areas":{"mean":track}}),
+        );
+        let done = f.pass();
+        assert_eq!(f.read("issues").as_array().unwrap().len(), issues, "{idea}");
+        // The loop has a job of its own from it then.
+        let own = done["open"].as_array().unwrap();
+        assert_eq!(own.len(), 1 - issues, "{done}");
+        assert!(
+            own.iter().all(|change| change["angle"] == "idea"),
+            "{own:?}"
+        );
+    }
 }
 
 #[test]
@@ -1211,6 +1243,33 @@ fn a_session_gets_one_job_and_a_place_of_its_own() {
     assert_eq!(f.state(50), "MERGED");
     let next = &f.started()[1];
     assert_eq!(next["job"], "improve-main-low-2");
+}
+
+#[test]
+fn a_session_that_a_command_connected_waits_for_the_program_to_name_it() {
+    let f = Outside::new(json!({}));
+    let codex = f.root().join("bin/codex");
+    fs::write(&codex, "#!/bin/sh\ntouch \"$0.asked\"\n").unwrap();
+    fs::set_permissions(&codex, fs::Permissions::from_mode(0o755)).unwrap();
+    let connect = "pool --connect codex-cloud --environment asenvcfg_7 --limit 3";
+    let connect: Vec<_> = connect.split(' ').collect();
+    assert_eq!(f.json(&connect)["can_start"], true);
+    f.pass();
+    f.pass();
+    let trouble = || f.json(&["improve", "status"])["issues"]["why"].take();
+    assert_eq!(f.status(41), "Open for others.");
+    assert_eq!(trouble(), json!(null));
+
+    f.program(json!({"cloud":["codex-cloud"]}));
+    let plan = f.json(&["improve", "run", "improve.json", "--plan"]);
+    assert_eq!(plan["status"], "plan");
+    assert_eq!(trouble(), json!(null));
+    // Now it is asked. A folder stands in for GitHub here, and there no session finds one.
+    f.pass();
+    let why = trouble();
+    let refused = "codex-cloud: The project is not on github.com";
+    assert!(why.as_str().unwrap_or("").contains(refused), "{why}");
+    assert!(!codex.with_extension("asked").exists());
 }
 
 #[test]

@@ -4,7 +4,8 @@ import { helpFor } from './accounts'
 import { Brand, brandKey } from './brands'
 import { differences } from './Factories'
 import { LeaderAvatar, LeaderIdentity, leaderName, type Profile } from './LeaderProfile'
-import { absolute, count, duration, elapsed, named, workerName } from './model'
+import { draftsOf, late } from './lasting'
+import { absolute, count, duration, elapsed, named, workerName, workName, workOf } from './model'
 import { Slide } from './motion'
 import { nameOf, services } from './names'
 import { CheckRow, JobName, Kbd, Mark, Modal, useMore, WorkerMark } from './ui'
@@ -16,29 +17,32 @@ import './inbox.css'
 export function asks({session,snapshot}:App):Entry[]{
   const pool=(ask:string,why:string,label:string):Entry[]=>[{id:'pool',kind:'pool',ask,why,waiting:0,answers:[{id:'open',label,open:'pool',away:false}]}]
   return [...!session||session.access.trusted?[]:session.changed?
-    pool('Allow the new version of your pool file?','It changed since you allowed it, so you can only look for now. '+differences(session.changed),'Allow this version'):
+    pool('Allow the new version of your pool file?','It changed since you allowed it, so for now you can only look, pause and stop. '+differences(session.changed),'Allow this version'):
     pool('Do you trust the pool file of this factory?','Until then you can only look, and no agent runs.','Review access'),
   ...snapshot?.inbox?.entries??[]]
 }
 /** The question, and what else an agent said with it. Everybody else's words are Spool's own. */
 function parts({snapshot}:App,{kind,ask}:Entry):[string,string?]{
   const own=/^(question|message)$/.test(kind)&&(kind==='question'?/^[^?]{1,200}\?/:/^.{1,200}?[.!?](?=\s|$)/).exec(ask)?.[0]
-  return own?[own,ask.slice(own.length).trim()]:[snapshot&&kind!=='question'&&kind!=='message'?named(ask,snapshot):ask]
+  // What a step of the leader says stands in quotes, and goes out word for word.
+  const quote=kind==='step'?ask.indexOf('“'):-1,end=quote<0?ask.length:quote
+  return own?[own,ask.slice(own.length).trim()]:[snapshot&&kind!=='question'&&kind!=='message'?named(ask.slice(0,end),snapshot)+ask.slice(end):ask]
 }
 /** Whom it is about: who asks, the account or tool that it needs, or whose job it is. */
 function about({snapshot}:App,{from,provider,account,job}:Entry,size:number,profile:Profile):[ReactNode,string?]{
-  const id=from??(provider?null:snapshot?.queue.jobs.find(j=>j.id===job)?.writer)
+  const asks=snapshot?.queue.jobs.find(j=>j.id===job),id=from??(provider?null:asks?.writer),work=asks&&id?workOf(asks,id):undefined
   if(id==='leader')return [<LeaderAvatar size={size} profile={profile}/>,leaderName(profile)]
   // Who did not say more is "agent".
-  if(id)return [<WorkerMark id={id} of="model" size={size}/>,id==='agent'?'An agent':workerName(id)]
+  if(id)return [<WorkerMark id={id} of="model" size={size} work={work}/>,id==='agent'?'An agent':work?workName(id,work):workerName(id)]
   const tool=services.find(x=>x.id===provider)
   const of=account?snapshot?.accounts?.find(a=>a.id===account):undefined
   const mark=of?.mark??(account&&brandKey(account)?account:undefined)??tool?.mark??provider
   return mark?[<Brand id={mark} size={size}/>,account?nameOf(account):tool?.label]:[null]
 }
 const brief=(seconds:number)=>duration(seconds).split(' ')[0]
-/** Whether one answer can be for both. The engine says so for all that have a question in common. */
-const alike=(a:Entry,b:Entry)=>a.kind===b.kind&&(a.all?.ask??a.ask)===(b.all?.ask??b.ask)&&a.answers.map(x=>x.label).join()===b.answers.map(x=>x.label).join()
+/** Whether one answer can be for both. The engine says so for all that have a question in common. Two
+ * steps of the leader can begin with the same words and go on with others. */
+const alike=(a:Entry,b:Entry)=>a.kind===b.kind&&(a.kind!=='step'||a.why===b.why)&&(a.all?.ask??a.ask)===(b.all?.ask??b.ask)&&a.answers.map(x=>x.label).join()===b.answers.map(x=>x.label).join()
 
 /** Where a person does what Spool cannot. */
 function go(app:App,{job,account,key,provider,host}:Entry,to:string){
@@ -56,7 +60,7 @@ function go(app:App,{job,account,key,provider,host}:Entry,to:string){
     }
     case 'credit':{
       const of=snapshot!.accounts?.find(a=>a.id===account)
-      return of?open({type:'credit',account:of}):navigate('usage')
+      return of?.limits.length?open({type:'credit',account:of}):navigate('usage')
     }
     case 'key':{
       const of=snapshot!.accounts?.find(a=>a.id===account)
@@ -79,10 +83,15 @@ const Way=({then,children}:{then?:string;children:ReactNode})=><div className="i
 /** One question, with everything that answers it. */
 function Ask({app,entry,same,tried,give,small,draft,each}:{app:App;entry:Entry;same:Entry[];tried?:Try;give:(all:Entry[],said:Said,says?:string)=>void;small:boolean;draft:Record<string,string>;each:()=>void}){
   const {profile}=useContext(LeaderIdentity)
-  // A question about several has only the answers that can be for all of them.
-  const all=same.length>1?entry.all:undefined,e:Entry=all?{...entry,...all,text:undefined,answers:entry.answers.map((a,i)=>({...a,...all.answers[i]})).filter(a=>!a.open)}:entry
+  const alike=same.length>1?entry.all:undefined
   // Where words are the real answer, there is room for them from the start.
-  const [typing,setTyping]=useState<boolean|'now'>(!!e.text&&e.answers.length<2||!!draft[e.id]),[text,setText]=useState(draft[e.id]??'')
+  const [typing,setTyping]=useState<boolean|'now'>(!alike&&!!entry.text&&entry.answers.length<2||!!draft[entry.id]),[text,setText]=useState(draft[entry.id]??'')
+  // A question about several has only the answers that can be for all of them. Whoever writes
+  // about one of them goes on with that one when more of its kind come.
+  const all=typing?undefined:alike,e:Entry=all?{...entry,...all,text:undefined,answers:entry.answers.map((a,i)=>({...a,...all.answers[i]})).filter(a=>!a.open)}:entry
+  const words=typing?e.text:undefined
+  // The question also stands beside other pages, so what was begun here goes on there.
+  useEffect(()=>{const begun=draft[entry.id]??'';setText(begun);if(begun)setTyping(true)},[app.page,draft,entry.id])
   const [question,rest]=parts(app,e),[mark,name]=about(app,e,20,profile),H=small?'h3':'h1',s=app.snapshot
   const doing=tried?.says??e.doing?.says,failed=tried?.failed??e.failed,busy=!!tried&&tried.failed===undefined
   const duetRead=e.kind==='page'&&e.account==='claude-duet',duetAt=duetRead?s?.windows['duet-week']?.observed_at:null
@@ -101,12 +110,12 @@ function Ask({app,entry,same,tried,give,small,draft,each}:{app:App;entry:Entry;s
     {failure&&<p className="bad" role="alert">That did not work: {failure}</p>}
     {duetRead&&<p>{typeof duetAt==='number'&&Number.isSafeInteger(duetAt)&&duetAt>0&&s&&duetAt<=s.as_of?<span title={absolute(duetAt)}>Last recorded Duet weekly reading: {elapsed(duetAt,app.now)}. This is not a new reading.</span>:'No recorded Duet weekly reading is available in this ledger.'}</p>}
     {doing?<p className="ibDoing" role="status"><LoaderCircle size={16} className="spin"/>{doing}</p>:<>
-      {typing&&<textarea aria-label={e.text!.label} placeholder={e.text!.label} rows={small?2:3} value={text} autoFocus={typing==='now'} disabled={busy}
+      {words&&<textarea aria-label={words.label} placeholder={words.label} rows={small?2:3} value={text} autoFocus={typing==='now'} disabled={busy}
         onChange={x=>{setText(x.target.value);draft[e.id]=x.target.value}} onKeyDown={x=>{if(x.key==='Enter'&&!x.shiftKey&&!x.nativeEvent.isComposing){x.preventDefault();send()}}}/>}
       <div className="ibAnswers">
-        {typing&&<Way then={e.text!.then}><button className={best} disabled={busy||!text.trim()} onClick={send}>Send</button></Way>}
-        {e.answers.map((a,i)=><Way key={a.id} then={[a.then,!i&&e.best].filter(Boolean).join(' ')}><button className={!i&&!typing?best:a.id==='cancel'?'btn apart':'btn'} disabled={busy}
-          onClick={()=>a.open?go(app,e,a.open):give(all?same:[e],{answer:a.id},a.doing)}>{a.open?.startsWith('https://')?'Copy its link':label(a.label)}{!i&&!typing&&!small&&<span aria-hidden><Kbd>Y</Kbd></span>}</button></Way>)}
+        {words&&<Way then={words.then}><button className={best} disabled={busy||!text.trim()} onClick={send}>Send</button></Way>}
+        {e.answers.map((a,i)=><Way key={a.id} then={[a.then,!i&&e.best].filter(Boolean).join(' ')}><button className={!i&&!words?best:a.id==='cancel'?'btn apart':'btn'} disabled={busy}
+          onClick={()=>a.open?go(app,e,a.open):give(all?same:[e],{answer:a.id},a.doing)}>{a.open?.startsWith('https://')?'Copy its link':label(a.label)}{!i&&!words&&!small&&<span aria-hidden><Kbd>Y</Kbd></span>}</button></Way>)}
         {e.text&&!typing&&<Way then={e.text.then}><button className="btn" disabled={busy} onClick={()=>setTyping('now')}>{e.text.label}</button></Way>}
       </div>
       {e.nothing&&<p>{e.nothing}</p>}
@@ -172,12 +181,11 @@ export function Tell({app}:{app:App}){
 }
 /** What an answer brought about some minutes ago. */
 function News({app}:{app:App}){
-  const undo=(id:string)=>{
-    if(!app.requireTrust())return
-    void app.call({op:'answer',ids:id,answer:'undo'}).then(()=>app.pull())
-  }
+  const undo=(id:string)=>void app.perform(async()=>{
+    if(app.requireTrust()){await app.call({op:'answer',ids:id,answer:'undo'});await app.pull()}
+  })
   return <>{app.snapshot?.inbox?.done.map(n=><p key={n.id} className="ibNews"><Check size={15}/>{n.says}
-    {n.undo&&<button className="link" onClick={()=>undo(n.id)}>Undo</button>}</p>)}</>
+    {n.undo&&<button className="link" disabled={app.pendingOp} onClick={()=>undo(n.id)}>Undo</button>}</p>)}</>
 }
 /** What the leader decided, from the list Home reads alone. Undo asks the question again. */
 function Decided({app}:{app:App}){
@@ -208,9 +216,9 @@ export function want(id:string){wanted=id;window.dispatchEvent(new Event('spool-
  * On its page `children` stand beside the question, and the rest are lines below. With `first` it is only
  * the question and how many more there are, for a narrow place such as above a conversation. */
 export function Inbox({app,first=false,compact=false,children}:{app:App;first?:boolean;compact?:boolean;children?:ReactNode}){
-  const {profile}=useContext(LeaderIdentity)
+  const {profile}=useContext(LeaderIdentity),draft=draftsOf(app.session?.file)
   const [at,setAt]=useState(''),[tries,setTries]=useState<Record<string,Try|undefined>>({}),[fresh,setFresh]=useState(false),[apart,setApart]=useState<string[]>([]),[shown,more]=useMore(6,30)
-  const section=useRef<HTMLElement>(null),draft=useRef<Record<string,string>>({}),before=useRef<string[]>([]),mine=useRef(false)
+  const section=useRef<HTMLElement>(null),before=useRef<string[]>([]),mine=useRef(false)
   const groups:Entry[][]=[]
   for(const e of asks(app)){const like=apart.includes(e.kind)?undefined:groups.find(([x])=>alike(x,e));if(like)like.push(e);else groups.push([e])}
   const order=groups.flat(),find=(id:string)=>order.find(e=>e.id===id)
@@ -224,7 +232,10 @@ export function Inbox({app,first=false,compact=false,children}:{app:App;first?:b
     mine.current=!!section.current?.contains(document.activeElement)
     note({says})
     let failed
-    try{await app.call({op:'answer',ids:all.map(e=>e.id).join(),...said})}catch(e){failed=e instanceof Error?e.message:String(e)}
+    try{
+      const answered=await app.call<{pending?:boolean}|null>({op:'answer',ids:all.map(e=>e.id).join(),...said})
+      for(const e of all)if(answered?.pending)late.set(e.id,draft);else delete draft[e.id]
+    }catch(e){failed=e instanceof Error?e.message:String(e)}
     await app.pull();note(failed===undefined?undefined:{failed})
   }
   const pick=(id:string)=>{setAt(id);section.current?.focus()}
@@ -258,7 +269,7 @@ export function Inbox({app,first=false,compact=false,children}:{app:App;first?:b
   const rest=groups.filter(g=>!g.includes(e)),left=order.length-1,condensed=compact&&order.length===1
   const ask=<section className={'inbox'+(first||condensed?' first':'')+(fresh?' fresh':'')} aria-label="Needs you" ref={section} tabIndex={-1}><News app={app}/>
     {!first&&app.readError&&<p className="caption warn" role="status">Last Inbox reading. Current requests are unknown.</p>}
-    <Ask key={e.id} app={app} entry={e} same={groups.find(g=>g.includes(e))!} tried={tries[e.id]} give={give} small={first||condensed} draft={draft.current} each={()=>setApart([...apart,e.kind])}/>
+    <Ask key={e.id} app={app} entry={e} same={groups.find(g=>g.includes(e))!} tried={tries[e.id]} give={give} small={first||condensed} draft={draft} each={()=>setApart([...apart,e.kind])}/>
     {first&&left>0&&<button className="link ibLeft" onClick={()=>app.navigate('overview')}>{left} more</button>}</section>
   // Keep the status outside the duplicate question panel, which Home hides at wide widths.
   if(first)return <>{app.readError&&<p className="caption warn ibReadWarning" role="status">Last Inbox reading. Current requests are unknown.</p>}{ask}</>

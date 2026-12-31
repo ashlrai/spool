@@ -7,7 +7,8 @@ use std::{
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::Path,
     process::Command,
-    time::{SystemTime, UNIX_EPOCH},
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const WORKER: &str = r#"
@@ -294,6 +295,21 @@ fn a_call_that_ended_without_a_cause_asks_the_tool_and_waits_for_the_sign_in() {
 }
 
 #[test]
+fn whoever_is_signed_out_reads_that_and_not_that_its_limits_are_unread() {
+    let mut place = Place::new();
+    place.pool["windows"]["week"] = json!({"kind":"observed","limit":100,"max_age_seconds":300});
+    place.pool["groups"]["grok"]["windows"] = json!(["week"]);
+    let why = |place: &mut Place| place.run("grok").to_string();
+    let before = why(&mut place);
+    assert!(before.contains("how much is left of week"), "{before}");
+    place.cli(&["access", "--refresh"]);
+    assert_eq!(place.ledger()["signed_out"]["local"]["grok"]["told"], true);
+    let after = why(&mut place);
+    assert!(after.contains("nobody is signed in for grok"), "{after}");
+    assert!(!after.contains("left of week"), "{after}");
+}
+
+#[test]
 fn a_call_that_ended_for_another_reason_changes_nothing() {
     let mut place = Place::new();
     fs::write(place.root().join("signed-in"), "").unwrap();
@@ -417,6 +433,117 @@ fn a_waiting_job_says_that_somebody_has_to_sign_in() {
     place.says("grok", ANSWER);
     place.cli(&["access", "--refresh"]);
     queue(&place, &work);
+    assert_eq!(job(&place).0, "verified");
+}
+
+/// The program of `spare` is none that Spool knows by name.
+#[test]
+fn a_sign_in_that_ends_in_a_call_costs_the_job_nothing() {
+    for worker in ["openai", "spare"] {
+        let mut place = Place::new();
+        // Nobody is asked about the other tools.
+        fs::write(place.root().join("signed-in"), "").unwrap();
+        // It writes the mission. The job may make one call and has one attempt.
+        place.run(worker);
+        place.says(worker, REFUSED);
+        let queue = |args: &[&str]| place.cli(&[&["queue"], args].concat());
+        queue(&["add", "mission.json", "--id", "waits"]);
+        let work = || {
+            queue(&["work", "--live", "--all-in"]);
+            let job = queue(&["status", "waits"]);
+            (job["status"].clone(), job["reason"].clone())
+        };
+        let asks = || {
+            let entries = place.cli(&["inbox"])["entries"].take();
+            let entries = entries.as_array().unwrap().clone();
+            let ours = entries.into_iter().filter(|e| e["kind"] == "signin");
+            ours.collect::<Vec<_>>()
+        };
+        let waits = (json!("paused"), json!("signed_out"));
+        let before = place.calls();
+        assert_eq!(work(), waits, "{worker}");
+        // It can pass, so nobody is asked yet. And nobody else tries it at once.
+        assert_eq!(work(), waits);
+        assert_eq!((place.calls() - before, asks().len()), (1, 0));
+        // Later it finds out by itself, and then a person hears of it once.
+        for calls in 2..5 {
+            place.later();
+            assert_eq!(work(), waits);
+            assert_eq!(work(), waits);
+            assert_eq!((place.calls() - before, asks().len()), (calls, 1));
+        }
+        let ask = asks().remove(0);
+        assert_eq!(ask["waiting"], 1, "{ask}");
+        // Somebody signs in and says so.
+        place.says(worker, ANSWER);
+        let id = ask["id"].as_str().unwrap();
+        place.cli(&["inbox", "answer", id, "done"]);
+        assert_eq!(work().0, "verified");
+        assert_eq!((place.calls() - before, asks().len()), (5, 0));
+    }
+}
+
+#[test]
+fn a_shift_goes_on_as_soon_as_somebody_has_signed_in() {
+    for worker in ["openai", "spare"] {
+        let mut place = Place::new();
+        place.run(worker);
+        place.says(worker, REFUSED);
+        let before = place.calls();
+        place.cli(&["queue", "add", "mission.json", "--id", "waits"]);
+        let shift = ["queue", "work", "--live", "--all-in", "--background"];
+        place.cli(&[&shift[..], &["--for-seconds", "120"]].concat());
+        let until = |status: &str| {
+            let end = Instant::now() + Duration::from_secs(20);
+            while place.cli(&["queue", "status", "waits"])["status"] != status {
+                assert!(Instant::now() < end, "never {status}");
+                thread::sleep(Duration::from_millis(50));
+            }
+        };
+        until("paused");
+        // A shift looks at its jobs all the time, and asks nobody again for that.
+        thread::sleep(Duration::from_secs(2));
+        assert_eq!(place.calls() - before, 1, "{worker}");
+        place.says(worker, ANSWER);
+        place.cli(&["access", "--refresh"]);
+        until("verified");
+        place.cli(&["queue", "stop"]);
+        assert_eq!(place.calls() - before, 2);
+    }
+}
+
+#[test]
+fn the_job_that_finds_nobody_signed_in_goes_on_after_the_sign_in() {
+    let mut place = Place::new();
+    // Its mission has one unit. The refused call takes none of it.
+    place.run("grok");
+    place.says("grok", REFUSED);
+    let work = ["queue", "work", "--live", "--all-in"];
+    place.cli(&["queue", "add", "mission.json", "--id", "first"]);
+    place.cli(&work);
+    let job = |place: &Place| {
+        let job = place.cli(&["queue", "status", "first"]);
+        (job["status"].clone(), job["reason"].clone())
+    };
+    assert_eq!(job(&place), (json!("paused"), json!("signed_out")));
+
+    // The tool says so too. One more call may find out whether it is right, but the doctor
+    // counts on nobody who is not signed in.
+    place.later();
+    place.cli(&["access", "--refresh"]);
+    let doctor = |place: &Place| {
+        let seen = place.cli(&["doctor", "--live", "--all-in"]);
+        seen["resources"]["grok"]["blocked"].clone()
+    };
+    let said = doctor(&place);
+    let said = said.as_str().unwrap();
+    assert!(said.contains("`spool access --sign-in grok`"), "{said}");
+
+    fs::write(place.root().join("signed-in"), "").unwrap();
+    place.says("grok", ANSWER);
+    place.cli(&["access", "--refresh"]);
+    assert_eq!(doctor(&place), Value::Null);
+    place.cli(&work);
     assert_eq!(job(&place).0, "verified");
 }
 

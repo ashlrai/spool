@@ -49,6 +49,13 @@ profiles `grok`, with [a reader for the usage page](browser.md), and `devin-max`
 read [what all-in may spend](all-in.md) first. Without both, workers for plans and
 keys stay off, and each account is limited to five calls until you edit the pool.
 
+A factory can get one more of `claude`, `opus`, `fable`, `codex`, `grok` or `agy` later, as if
+you had made it with it. What you changed in its pool stays:
+
+```sh
+spool pool --connect codex --track codex
+```
+
 To give one worker no new jobs for a while, and to let it go on later:
 
 ```sh
@@ -57,6 +64,9 @@ spool pool --on codex
 ```
 
 A call that already runs finishes. The [leader](lead.md#who-answers) may still ask it.
+
+A session on the computers of Claude, Codex, Devin or Grok is [connected with one command
+too](hosted.md#sessions-in-the-cloud).
 
 ## See who is signed in
 
@@ -401,8 +411,9 @@ uses, and the folder with the models:
 ```
 
 When nothing answers on that port, the worker starts Ollama there, with room for 65,536
-tokens in each request. It ends about eight minutes after the last answer. Between jobs
-the model then takes space on the disk only. A server that somebody else started is used
+tokens in each request. It ends about eight minutes after the last answer, also when the
+job that started it ran out of time. Between jobs the model then takes space on the disk
+only. A server that somebody else started is used
 and never ended. On Windows the server ends with each call, so every job loads the model
 again.
 
@@ -429,12 +440,16 @@ agent changed other files too, its summary names them.
 - The agent's own sandbox keeps its writes inside the copy and `/tmp`. It can still
   **read** what your account can read, and its provider sees what it reads. Use an
   account or a computer that holds only what it may see.
+- On Linux the sandbox of Claude Code needs bubblewrap and socat. Without them it would run
+  its commands outside of one, so Spool gives it no job until they are there.
 - MCP servers of Claude Code, Codex and Grok stay off, because they act outside
   the copy. Only Spool's own are there: for the [Mac apps](hands.md) that a worker may
   use, and for [a shell that starts a browser](#let-it-test-in-a-browser). Codex skips
   your `config.toml` for the same reason, so name its model with `--model`.
 - Variables that end in `KEY`, `TOKEN`, `SECRET` or `PASSWORD` are not passed on,
   so an agent on a plan stays on the plan.
+- What the agent started and forgot, such as a server, ends with its call. On a Mac, one that
+  it set apart from itself can go on.
 - Give its jobs at least ten minutes in [`timeout_ms`](protocol.md#the-mission).
 - `--replace` and `--quota-events` do not go with it.
 
@@ -533,7 +548,7 @@ command for each.
 | [Kiro](https://kiro.dev/docs/cli) | `kiro` |  |
 | [Kimi Code](https://moonshotai.github.io/kimi-code/) | `kimi` |  |
 | [Qwen Code](https://qwenlm.github.io/qwen-code-docs/) | `qwen-code` | Yes, 0.31.0 |
-| [Mistral Vibe](https://docs.mistral.ai/vibe/code/overview) | `vibe` | Yes, 3.2.8 |
+| [Mistral Vibe](https://docs.mistral.ai/vibe/code/overview) | `vibe` |  |
 | [Droid](https://docs.factory.ai/cli/getting-started/quickstart) | `droid` |  |
 | [Auggie](https://docs.augmentcode.com/cli/overview) | `auggie` |  |
 | [Junie](https://junie.jetbrains.com/docs/junie-cli.html) | `junie` |  |
@@ -611,22 +626,29 @@ folder. Write `command` in place of `acp`. It gets the task on standard input, o
 of its arguments says `{prompt}`. The worker's `--model` and `--effort` go where they say
 `{model}` and `{effort}`. Without them, the argument before goes too. Spool reads the answer, the model and the tokens from the
 events of Claude Code, Codex, OpenCode, Pi and Muse Code. From any other it takes the last
-lines as its answer.
+lines as its answer. A line among the events or messages that is none, such as a notice,
+changes nothing.
+
+If the trace of its first job says that it stopped before it was done, start what follows `--`
+yourself in the project. Spool does not keep what the agent wrote about its error, because
+that can hold keys.
 
 Both work in [a copy of your project](#let-an-agent-use-its-own-tools), on macOS and Linux.
 Spool puts [a fence](../adapters/fence.py) of its own around them:
 
 - The agent writes only in the copy, in a scratch folder and in what `--keep` names. Name
-  the folders with its sign-in and sessions, and no more. They have to exist. A setting that
-  it changes there also counts when you start it yourself.
+  the folders with its sign-in and sessions, and no more. They have to exist, but for one in
+  `~/.cache`, which Spool makes again when you emptied that. A setting that it changes there
+  also counts when you start it yourself.
 - It can still **read** what your account can read, ask its keychain and use the network.
   That includes servers on this computer, and every computer that lets you in over SSH
   without a question.
 - The fence needs `sandbox-exec`, which every Mac has, or
   [bubblewrap](https://github.com/containers/bubblewrap) on Linux. Without it the agent does
   not start, and [`--probe`](#check-one-worker) says `unavailable`.
-- On Linux, `/tmp`, `/run/user`, `~/.docker/desktop` and `~/.docker/run` are empty for it,
-  because other programs keep their sockets there.
+- On Linux, `/tmp`, `/run/user`, `~/.docker/desktop`, `~/.docker/run` and the folders where
+  LXD, Incus, libvirt and Podman listen are empty for it, because other programs keep their
+  sockets there.
 - macOS starts no sandbox inside another. If the agent uses one, turn it off, such as with
   `cursor-agent --sandbox disabled`.
 - Spool gives it no connectors and says no when it asks to use one. What you set up in the
@@ -702,7 +724,7 @@ begins, or the job fails if that was its last one. These go into the worker's `c
 | `--quota-events` | Claude Code, Z.ai | Checks every line that the tool writes before its answer counts. When the plan refuses a call, the account rests, and with `--all-in` the job passes on. Claude Code tells that without this too. `spool init --all-in` adds it |
 | `--timeout 300` | all | Gives an answer at most 300 seconds, also when the job allows more |
 | `--replace` | all | Asks for exact replacements instead of whole files. Saves output on long files |
-| `--max-tokens 8000` | API and local servers | Limits an answer. 4096 without it |
+| `--max-tokens 8000` | API and local servers | Limits an answer. 4096 without it. An answer that is cut off there is a used attempt |
 
 Every worker that leaves the computer needs `--allow-remote`. After an edit of the
 pool, start a running `spool queue work` again. It skips jobs that you added before

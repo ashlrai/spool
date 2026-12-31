@@ -1,5 +1,6 @@
 """Offline worker contract tests. Fake CLI PATH, mock HTTPS and real loopback HTTP."""
 
+from contextlib import suppress
 import errno
 import io
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -327,6 +328,25 @@ class AdapterTests(unittest.TestCase):
                     self.invoke(name, "--allow-remote", "--model", "test", "--replace", *more)
                 )
 
+    @unittest.skipIf(worker.WINDOWS, "fake CLIs are scripts")
+    def test_a_second_account_in_a_folder_that_the_pool_names_is_used(self):
+        folders = dict(codex="CODEX_HOME", claude="CLAUDE_CONFIG_DIR", grok="GROK_HOME")
+        self.env.update({name: f"/accounts/{tool}" for tool, name in folders.items()}, ZAI_CODING_PLAN_KEY="KEY_STUB")
+        for name in (*folders, "glm"):
+            with self.subTest(name):
+                self.fake_cli("claude" if name == "glm" else name, f"""
+import json, os, pathlib
+seen = {{name: os.environ.get(name) for name in {[*folders.values()]!r}}}
+pathlib.Path(os.environ["HOME"], "folders").write_text(json.dumps(seen))
+""" + FAKE_CLI)
+                self.expect_ok(self.invoke(name, "--allow-remote", "--model", "test"))
+                seen = json.loads((self.home / "folders").read_text())
+                if name == "glm":  # It has a plan of its own, and settings that nobody else uses.
+                    self.assertNotEqual(seen.pop("CLAUDE_CONFIG_DIR"), "/accounts/claude")
+                self.assertEqual({k: v for k, v in seen.items() if v}, {folders[name]: f"/accounts/{name}"} if name in folders else {})
+        self.fake_cli("grok", 'import os\nprint("You are logged in." if os.environ.get("GROK_HOME") == "/accounts/grok" else "You are not authenticated.")')
+        self.observe("subscription", "available", "cli_present", "grok", "--allow-remote")
+
     def test_a_call_can_ask_for_an_effort_and_codex_for_its_fast_mode(self):
         for name, extra, passed in [
             ("claude", ["--effort", "max"], ["--effort", "max"]),
@@ -429,7 +449,7 @@ else:
             ANTHROPIC_BASE_URL="https://example.invalid",
             ZAI_CODING_PLAN_KEY="glm-stub",
         )
-        args = SimpleNamespace(provider="claude", model=None, effort=None, fast=False, timeout=2, quota_events=False, replace=False, console=None, release=None, steps=worker.Steps(), reading=worker.Reading())
+        args = SimpleNamespace(provider="claude", model=None, effort=None, fast=False, timeout=2, quota_events=False, replace=False, console=None, release=None, project=None, steps=worker.Steps(), reading=worker.Reading())
         with (
             patch.dict(os.environ, self.env, clear=True),
             patch.object(sys, "platform", "darwin"),
@@ -437,6 +457,7 @@ else:
             patch("pwd.getpwuid") as lookup,
             patch("subprocess.run") as run,
         ):
+            run.return_value.returncode = 0
             lookup.return_value.pw_name = "fixture-user"
             worker.cli_request(args, "task", "writer", self.home)
             lookup.assert_called_once_with(1234)
@@ -545,12 +566,13 @@ Path.home().joinpath("asked").write_text(sys.argv[sys.argv.index("--model") + 1]
         # Its total leaves out what came from the cache.
         usage = dict(input_tokens=100, output_tokens=23, cache_read_tokens=877, total_tokens=123)
         self.assertEqual(parse([user, done, dict(event="result", result=dict(data, usage=usage))])[1], 1000)
-        display = dict(event="PRIVATE_KIND")
+        display, thought = dict(event="PRIVATE_KIND"), step("PRIVATE_KIND")
         self.assertEqual(parse([display, user, display, done, display, final]), (data["response"], 123))
+        self.assertEqual(parse([user, thought, done, final]), (data["response"], 123))
         for bad in (
             [user, done], [user, final], [done, final], [user, user, done, final],
             [user, done, final, final], [user, done, final, done],
-            [user, step("tool"), done, final], [user, step("agent_response", tool_info={}), final],
+            [user, step("tool"), done, final], [user, step("thinking", tool_name="x"), done, final], [user, step("agent_response", tool_info={}), final],
             [user, step("agent_response", subagent_info={}), final],
             [user, dict(event="error"), done, final],
         ):
@@ -642,6 +664,37 @@ print(json.dumps(dict(event="result", result=dict(
             self.assertEqual(result["edits"], {})
             self.assertTrue(result["brief"].endswith("☃\n\n" + ask), result["brief"][-60:])
             self.assertLessEqual(len(result["brief"].encode()), 4096)
+
+    def test_an_agent_that_needs_nothing_asks_nothing(self):
+        def asks(text):
+            reply = dict(brief="Done.\n\n**Ask the operator:** " + text, edits={})
+            return worker.proposal(REQUEST, json.dumps(reply), None)["brief"]
+
+        # The same lines are in `src/inbox.rs`.
+        for text in (
+            "None", "none.", "N/A", "n/a.", "Nothing", "no", "No.", "-", "...", "None at this time.", "None at the moment",
+            "None needed.", "No questions", "No questions at this time.", "No further input needed from the operator.",
+            "No need to ask.", "Not applicable.", "**None.**", '"None."', "(none)", "`N/A`", "None, thanks!",
+            "**None.** The change is complete.", "None. I would merge it as it is.", "N/A - the fix is complete",
+            "Nothing — all tests pass.", "No questions: the names are clear.",
+        ):
+            with self.subTest(text), self.assertRaises(worker.Refusal):  # It changed nothing and asks nothing.
+                asks(text)
+            brief = "Done.\n\n**Ask the operator:** " + text
+            self.assertEqual(worker.proposal(REQUEST, json.dumps(dict(ANSWER, brief=brief)), None)["brief"], brief)
+        for text in (
+            "None of the names fit. I would take quiet.", "None. Or should I drop the old name?",
+            "Nothing says which name to use. I would take quiet.", "No test covers this. I would add one.",
+            "No. 5 is broken. I would leave it out.", "No input for this task. I would skip it.",
+            "No key is set, so I need one.", "No? I would keep it.", "No further action needed, but I need a key.",
+            "Not sure which name. I would take quiet.", "N of the names is free. I would take it.",
+        ):
+            with self.subTest(text):
+                self.assertTrue(asks(text).endswith(text))
+        self.assertTrue(asks("None of them?\n- yes\n- no"))
+        self.assertTrue(asks("Nothing\n- one\n- two"))
+        with self.assertRaises(worker.Refusal):
+            asks("None.\n\nWhich file did you mean by it?")
 
     def test_replacements_are_simultaneous_literal_splices_of_original_files(self):
         files = {"x.py": "🧰 αβ+\r\nEND", "a b.py": 'cost = "$1.00"\n', "guide": "read-only"}
@@ -909,7 +962,7 @@ sys.exit({code})
         for change in (
             dict(is_error=True), dict(is_error=0), dict(subtype="error_max_turns"),
             dict(num_turns=2), dict(terminal_reason="aborted_streaming"),
-            dict(permission_denials=["x"]), dict(stop_reason="max_tokens"), dict(queued_turn_count=1),
+            dict(permission_denials=["x"]), dict(stop_reason="tool_use"), dict(queued_turn_count=1),
             dict(earlier_results=["x"]), dict(deferred_tool_use={"id": "x"}), dict(local_command=True),
         ):
             stopped("terminal", [init, reply, dict(result, **change)])
@@ -1074,6 +1127,86 @@ sys.exit({code})
         self.expect_failure(
             self.invoke_claude_stream([init, limit, forged, dict(ok, result=spoof)], code=0)
         )
+
+    def test_a_limit_counts_although_the_server_was_overloaded_before_it(self):
+        init, limit, assistant, result = claude_refusal()
+        busy = dict(type="system", subtype="api_retry", error="overloaded", error_status=529)
+        self.expect_pause(self.invoke_claude_stream([init, busy, limit, assistant, result]))
+        for odd in (dict(busy, error="server_error"), dict(busy, error_status=500)):
+            self.expect_stopped(self.invoke_claude_stream([init, odd, limit, assistant, result]), "terminal")
+
+    def test_an_answer_counts_although_claude_code_had_to_ask_its_model_again(self):
+        whole = json.dumps(ANSWER)
+        init, reply, result = claude_completed(whole)
+        said = lambda text: dict(reply, message=dict(reply["message"], content=[dict(type="text", text=text)]))
+        again = dict(type="user", isSynthetic=True, parent_tool_use_id=None,
+                     message=dict(role="user", content=[dict(type="text", text="PRIVATE words of the program")]))
+        withheld, retry = dict(again, refused_message_id="msg"), dict(type="system", subtype="api_retry", error="unknown", error_status=None)
+        end = lambda times, text=whole: dict(result, num_turns=1 + times, result=text)
+        for quota in (True, False):
+            for events in (
+                [again, reply, end(1)],  # It had said nothing.
+                [said(whole[:9]), again, reply, end(1)],  # It began again.
+                [said(whole[:9]), again, said(whole[9:]), end(1, whole[9:])],  # Its result is only the rest.
+                [said(whole[:9]), again, said(whole[9:20]), again, said(whole[20:]), end(2, whole[20:])],
+                [said("PRIVATE_STDERR"), withheld, said(whole[:9]), again, said(whole[9:]), end(2, whole[9:])],
+                [said(whole[:9]), again, retry, said(whole[9:]), end(1, whole[9:])],
+            ):
+                with self.subTest(quota=quota, events=events):
+                    self.expect_ok(self.invoke_claude_stream([init, *events], code=0, quota=quota), tokens=21)
+        # A line that a person or a tool could have written is still none of these.
+        for stage, events in (
+            ("terminal", [again, reply, end(0)]), ("terminal", [reply, end(1)]),
+            ("event_kind", [dict(again, isSynthetic=None), reply, end(0)]),
+            ("event_block_kind", [dict(again, message=dict(content=[dict(type="tool_result")])), reply, end(1)]),
+            ("event_parent", [dict(again, parent_tool_use_id="x"), reply, end(1)]),
+            ("event_retry", [reply, retry, end(0)]),
+        ):
+            with self.subTest(events=events):
+                self.expect_stopped(self.invoke_claude_stream([init, *events], code=0), stage)
+
+    def test_a_refusal_and_an_answer_that_is_too_long_are_used_attempts_in_claude_code(self):
+        init, reply, result = claude_completed("PRIVATE_STDERR")
+        told = lambda error, **more: dict(reply, error=error, message=dict(reply["message"], **more))
+        bad = dict(result, is_error=True, terminal_reason="api_error", api_error_status=None)
+        for quota in (True, False):
+            for stage, events in (
+                ("refused", [reply, told("invalid_request", stop_reason="refusal"), dict(bad, stop_reason="refusal")]),
+                ("reply_size", [reply, told("max_output_tokens"), dict(bad, stop_reason="stop_sequence")]),
+            ):
+                with self.subTest(stage=stage, quota=quota):
+                    self.expect_end(self.invoke_claude_stream([init, *events], quota=quota), 66,
+                                    b'{"version":1,"status":"proposal_rejected","stage":"%s"}' % stage.encode())
+
+    def test_a_block_of_code_around_an_answer_does_not_count(self):
+        whole = json.dumps(ANSWER)
+        for text in (f"```json\n{whole}\n```", f"Here is the change.\n\n```\n{whole}\n```\n\nIt is short.",
+                     "```json\n" + json.dumps(ANSWER, indent=2) + "\n```\n"):
+            self.expect_ok(self.invoke_claude_stream(claude_completed(text), code=0), tokens=21)
+        # Nobody can tell which of two is meant.
+        for text in (f"```json\n{whole}\n```\n```json\n{whole}\n```", f"```json\n{whole}"):
+            self.expect_no_proposal(self.invoke_claude_stream(claude_completed(text), code=0))
+
+    def test_a_tool_that_says_in_its_own_error_that_its_plan_is_used_up_is_heard(self):
+        def ends(name, *events):
+            lines = "\n".join(map(json.dumps, events))
+            self.fake_cli(name, f"import sys\nif sys.argv[1:] != ['models']: print({lines!r}); sys.exit(1)")
+            return self.invoke(name, "--allow-remote")
+
+        began, full = dict(type="thread.started"), "You've hit your usage limit. Upgrade to get more, or try again at "
+        later = time.localtime(time.time() + 3 * 86400)
+        day = {1: "st", 2: "nd", 3: "rd", 21: "st", 22: "nd", 23: "rd", 31: "st"}.get(later.tm_mday, "th")
+        clock = time.strftime("%b ", later) + f"{later.tm_mday}{day}, " + time.strftime("%Y %I:%M %p", later).replace(" 0", " ")
+        until = int(time.mktime(later)) // 60 * 60 + 60
+        for said, told in ((full + clock + ".", until), (full + "some time.", None), ("Quota exceeded. Check your plan.", None)):
+            with self.subTest(said=said):
+                self.expect_pause(ends("codex", began, dict(type="error", message=said), dict(type="turn.failed", error=dict(message=said))), told)
+        self.expect_pause(ends("grok", dict(type="error", message="You've used all of this week's usage.")))
+        # What the model wrote, and every other error, stays what it was.
+        spoken = dict(type="item.completed", item=dict(type="agent_message", text=full))
+        for events in ([began, spoken], [began, dict(type="error", message="PRIVATE " + full)], [began, dict(type="turn.failed", error=full)]):
+            with self.subTest(events=events):
+                self.expect_stopped(ends("codex", *events), "terminal")
 
     def test_why_claude_code_failed_is_told_where_only_a_person_or_time_helps(self):
         init, limit, assistant, result = claude_refusal()
@@ -1459,6 +1592,7 @@ for event in {events!r}:
             with self.subTest(stage=stage, code=code, events=events):
                 self.expect_stopped(stream(*events, code=code), stage)
         self.expect_ok(stream(began, answer, done))
+        self.expect_ok(stream("Update available", began, "", answer, "A notice", done))
         self.expect_stopped(stream(began, dict(type="turn.failed", error=dict(kind="authRequired")), code=1),
                             "signed_out")
         self.expect_pause(stream(began, dict(type="turn.failed", error=dict(quota=dict(resetsAtMs=1234000))), code=1),
@@ -1875,6 +2009,54 @@ HTTPServer((host, int(port)), Handler).serve_forever()
                 break
             time.sleep(0.01)
         self.assertFalse(worker.answers(port))
+
+    @unittest.skipIf(worker.WINDOWS, "a job object ends all of a call there")
+    def test_ollama_outlives_the_call_that_started_it_and_ran_out_of_time(self):
+        self.fake_cli("ollama", f"""
+import json, os, pathlib, socket, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+socket.getfqdn = str  # A real lookup takes seconds on some Macs.
+home = pathlib.Path(os.environ["HOME"])
+class Handler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        if b"SLOW" in self.rfile.read(int(self.headers["Content-Length"])):
+            (home / "asked").touch()
+            time.sleep(60)
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(json.dumps(dict(done=True, message=dict(content={json.dumps(ANSWER)!r}))).encode())
+    def log_message(self, *_): pass
+with open(home / "started", "a") as log:
+    print(os.getppid(), file=log)
+host, port = os.environ["OLLAMA_HOST"].split(":")
+ThreadingHTTPServer((host, int(port)), Handler).serve_forever()
+""")
+        port, args = self.models()
+        self.env["TMPDIR"] = str(self.home)
+
+        def keepers():
+            return [int(pid) for pid in (self.home / "started").read_text().split()]
+
+        def end():
+            for pid in keepers():
+                with suppress(OSError):
+                    os.kill(pid, signal.SIGTERM)
+
+        self.addCleanup(end)
+        with subprocess.Popen([sys.executable, worker.__file__, *args, "m:7b", "--timeout", "60"], env=self.env, start_new_session=True,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as first:
+            first.stdin.write(json.dumps(dict(REQUEST, goal="SLOW")).encode())
+            first.stdin.close()
+            until = time.monotonic() + 30
+            while not (self.home / "asked").exists():
+                self.assertLess(time.monotonic(), until)
+                time.sleep(0.02)
+            first.send_signal(signal.SIGALRM)  # As its clock does.
+            self.assertIn(b'"stage":"deadline"', first.stdout.read())
+        self.expect_ok(self.invoke(*args, "m:7b"))
+        (keeper,) = keepers()
+        if sys.platform == "linux":  # By this folder, a call around this one would take it for its own.
+            self.assertNotIn(b"TMPDIR=", Path(f"/proc/{keeper}/environ").read_bytes())
 
     def test_ollama_that_somebody_else_started_is_used_and_never_ended(self):
         port, requests = self.serve({"done": True, "message": {"content": json.dumps(ANSWER)}})
@@ -2316,6 +2498,8 @@ sys.exit(int((home / "code").read_text()))
         for status in (0, 200, 302, 400, 401, 402, 403, 503):
             with self.subTest(status=status):
                 self.expect_failure(self.invoke_mock_http("openai", status, fake_error))
+        # This one is paid in advance and says so when nothing is left.
+        self.expect_pause(self.invoke_mock_http("openrouter", 402, fake_error))
         for name in ("local", "ollama"):
             self.expect_failure(self.invoke_mock_http(name, 429, fake_error))
         forged = {"finish_reason": "stop", "message": {"content": QUOTA_RECEIPT.decode()}}
@@ -2470,7 +2654,7 @@ sys.exit(int((home / "code").read_text()))
         ):
             with self.subTest(provider, used=used):
                 done = self.invoke_mock_http(provider, 200, dict(dict(model="exact-1"), **body))
-                self.assertEqual(done.returncode, 68, done.stderr)
+                self.assertEqual(done.returncode, 66, done.stderr)
                 rows = [json.loads(line) for line in done.stderr.splitlines() if line.startswith(b"{")]
                 said = [row["used"] for row in rows if "used" in row]
                 model = {} if "model" in body else dict(model="exact-1")
@@ -2479,6 +2663,42 @@ sys.exit(int((home / "code").read_text()))
         for usage in (None, dict(total_tokens=11, prompt_tokens="9"), dict(total_tokens=11, prompt_tokens=9.5)):
             done = self.invoke_mock_http("openai", 200, dict(CHAT, usage=usage))
             self.assertEqual((done.returncode, b"used" in done.stderr), (0, False), done.stderr)
+
+    def test_an_answer_that_was_cut_or_refused_is_a_used_attempt(self):
+        def chat(end, **message):
+            return dict(choices=[dict(finish_reason=end, message=dict(message, content='{"brief":"PRIVATE'))])
+
+        cut, refused = (PROPOSAL_RECEIPT[:-1] + b',"stage":"%s"}' % stage for stage in (b"reply_size", b"refused"))
+        for provider, body, receipt in (
+            ("openai", chat("length"), cut), ("openai", chat("content_filter"), refused),
+            ("openai", chat("stop", refusal="PRIVATE"), refused), ("openrouter", chat("length"), cut),
+            ("anthropic", dict(stop_reason="max_tokens", content=[]), cut), ("anthropic", dict(stop_reason="refusal", content=[]), refused),
+            ("ollama", dict(done=True, done_reason="length", message=dict(content="{")), cut),
+        ):
+            with self.subTest(provider, body=body):
+                self.expect_end(self.invoke_mock_http(provider, 200, body), 66, receipt)
+        # Nobody knows how these ended, or whether the count of a gateway is right.
+        for provider, body in (
+            ("openai", chat("tool_calls")), ("openai", chat(None)), ("anthropic", dict(stop_reason="pause_turn", content=[])),
+            ("ollama", dict(done=False, done_reason="length", message=dict(content="{"))), ("ollama", dict(done=True, done_reason="load")),
+            ("openrouter", dict(chat("length"), usage=dict(total_tokens=-1))), ("openrouter", dict(choices=[dict(chat("length")["choices"][0], error="x")])),
+        ):
+            with self.subTest(provider, body=body):
+                self.expect_stopped(self.invoke_mock_http(provider, 200, body), "transport")
+        init, reply, result = claude_completed('{"brief":"PRIVATE')
+        for end, receipt in ("max_tokens", cut), ("refusal", refused):
+            with self.subTest("claude", end=end):
+                self.expect_end(self.invoke_claude_stream([init, reply, dict(result, stop_reason=end)], code=0), 66, receipt)
+
+    def test_half_a_letter_in_the_report_costs_no_work(self):
+        def said(text, edits):
+            return json.dumps(dict(CHAT, choices=[dict(finish_reason="stop", message=dict(content=json.dumps(dict(brief=text, edits=edits))))]))
+
+        for text, shown in ("Done \ud83d", "Done \ufffd"), ("Done \ud83d\ude00", "Done \U0001f600"):
+            result = self.invoke_mock_http("openai", 200, json.loads(said(text, ANSWER["edits"])))
+            self.assertEqual((result.returncode, json.loads(result.stdout)), (0, dict(ANSWER, brief=shown, tokens=11)), result.stderr)
+        # A file with one would not be the file that it meant.
+        self.expect_no_proposal(self.invoke_mock_http("openai", 200, json.loads(said("Done", {"x.py": "\ud83d"}))))
 
     def test_anthropic_cache_tokens_count_toward_usage(self):
         usage = dict(
@@ -2657,6 +2877,7 @@ def load_tests(loader, tests, pattern):
             "test_ollama_generation_flags_are_provider_specific",
             # Another test could get the port that this one found free.
             "test_ollama_is_started_when_nothing_answers_and_serves_the_next_call_too",
+            "test_ollama_outlives_the_call_that_started_it_and_ran_out_of_time",
             "test_a_server_ends_after_three_looks_without_a_model",
             "test_a_server_of_its_own_needs_ollama_and_another_port",
             "test_mock_org_apis",

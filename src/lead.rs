@@ -27,7 +27,7 @@ use std::{
     collections::BTreeSet,
     fs,
     io::Read,
-    path::Path,
+    path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -222,16 +222,36 @@ struct Answer {
     action: String,
     /// What it wants to know first.
     #[serde(default)]
-    ask: Vec<String>,
+    ask: Option<Vec<String>>,
     /// What it does after that.
-    #[serde(default, rename = "do")]
-    steps: Vec<acts::Step>,
+    #[serde(default, rename = "do", deserialize_with = "each")]
+    steps: Vec<Option<acts::Step>>,
     /// What came of steps of earlier turns.
-    #[serde(default)]
-    came: Vec<acts::Seen>,
+    #[serde(default, deserialize_with = "each")]
+    came: Vec<Option<acts::Seen>>,
     /// Questions that only a person can decide, in the leader's own words.
-    #[serde(default)]
-    pass: Vec<Pass>,
+    #[serde(default, deserialize_with = "each")]
+    pass: Vec<Option<Pass>>,
+}
+
+/// One of these that has another form must not take the answer with it, which is paid.
+fn each<'de, D, T>(from: D) -> Result<Vec<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Said<T> {
+        Fits(T),
+        Odd(serde::de::IgnoredAny),
+    }
+    let all = Option::<Vec<Said<T>>>::deserialize(from)?.unwrap_or_default();
+    let one = |said| match said {
+        Said::Fits(one) => Some(one),
+        Said::Odd(_) => None,
+    };
+    Ok(all.into_iter().map(one).collect())
 }
 
 #[derive(Deserialize)]
@@ -258,17 +278,24 @@ impl Pass {
 }
 
 fn answer(bytes: &[u8]) -> Option<Answer> {
-    object::<Answer>(bytes)
-        .filter(|a| valid_text(&a.answer) && ACTIONS.contains(&a.action.as_str()))
-        .filter(|a| a.steps.iter().all(acts::Step::fits))
-        .filter(|a| a.came.iter().all(acts::Seen::fits))
-        .filter(|a| a.pass.iter().all(Pass::fits))
+    let mut said = object::<Answer>(bytes)
+        .filter(|a| valid_text(&a.answer) && ACTIONS.contains(&a.action.as_str()))?;
+    for step in &mut said.steps {
+        step.take_if(|step| !step.fits());
+    }
+    for seen in &mut said.came {
+        seen.take_if(|seen| !seen.fits());
+    }
+    for pass in &mut said.pass {
+        pass.take_if(|pass| !pass.fits());
+    }
+    Some(said)
 }
 
 /// What a leader asks the map instead of answering.
 pub(crate) fn asks(reply: &Reply) -> Option<Vec<String>> {
     let said: Answer = object(reply.edits.get("answer.json")?.as_bytes())?;
-    let mut ask = said.ask;
+    let mut ask = said.ask?;
     ask.truncate(QUESTIONS);
     let fits = |q: &String| q.len() <= 300 && !q.chars().any(char::is_control);
     (!ask.is_empty() && ask.iter().all(fits)).then_some(ask)
@@ -451,17 +478,19 @@ pub fn check() -> Result<Value> {
 }
 
 /// How the operator pays for what runs on an account. Nothing works for nothing.
-fn paid(kind: &str) -> &'static str {
+fn paid(kind: &str, billing: &Value) -> &'static str {
     match kind {
         "Subscription" => {
             "a paid plan at a fixed price: a job adds nothing to the bill, and what is left when a limit starts over is lost"
         }
         "Persistent agent" => "a credit or a plan of its maker",
-        "API credit" => "money paid in advance, which each call spends",
-        "API key" => "money for each call",
-        _ => {
+        "Local model" | "Computer" => {
             "a computer of the operator: no bill, but it takes its memory, disk and power, and slows it down"
         }
+        "API key" => "money for each call",
+        _ if billing == "api" => "money for each call",
+        // Whatever comes new costs money, until somebody says here that it does not.
+        _ => "money paid in advance, which each call spends",
     }
 }
 
@@ -485,8 +514,10 @@ fn fleet(data: &Value) -> Value {
         });
         // A computer is called by its address.
         let own = matches!(kind, "Local model" | "Computer");
+        let group = a["groups"][0].as_str().unwrap_or_default();
+        let billing = &data["groups"][group]["billing"];
         accounts.push(json!({
-            "id":a["id"], "name":(!own).then_some(&a["name"]), "kind":kind, "paid":paid(kind),
+            "id":a["id"], "name":(!own).then_some(&a["name"]), "kind":kind, "paid":paid(kind, billing),
             "about":a["about"], "cost":a["cost"]["says"], "state":a["state"],
             "limits":limits.collect::<Vec<_>>(),
         }));
@@ -572,9 +603,25 @@ struct Snapshot {
     /// Whether nobody asked, and something stands still.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     spoke: bool,
+    /// Where Spool was when it began, if that is known. Its check is bound to that.
+    #[serde(skip)]
+    program: Option<PathBuf>,
 }
 
+/// The file beside a turn that says where Spool was. An older Spool leaves it alone.
+const PROGRAM: &str = "program";
+
 impl Snapshot {
+    /// One that was saved, with the program that it began with.
+    fn saved(path: &Path) -> Result<Self> {
+        let turn: Self = history::checkpoint(path)?;
+        let program = fs::read_to_string(path.with_file_name(PROGRAM)).ok();
+        Ok(Self {
+            program: program.map(PathBuf::from),
+            ..turn
+        })
+    }
+
     fn new(pool: &Pool, state: &Path, opts: &Options, from: From<'_>) -> Result<Self> {
         let (assignment, still) = match from {
             From::Person => (None, None),
@@ -622,6 +669,7 @@ impl Snapshot {
             fleet: Value::Null,
             resources: ids.clone(),
             pool_sha256: Some(hash(pool)?),
+            program: None,
             grants: opts.permissions.allow.iter().cloned().collect(),
             budget: 0,
             focused: None,
@@ -894,7 +942,10 @@ impl Snapshot {
             inbox::MARK,
             ACTIONS.join(", ")
         );
-        let exe = std::env::current_exe()?;
+        let exe = match &self.program {
+            Some(program) => program.clone(),
+            None => crate::upkeep::spool()?,
+        };
         Ok(Mission {
             version: 1,
             family: if self.spoke { SPEAKS } else { LEADER }.into(),
@@ -1019,8 +1070,17 @@ fn unanswered(record: &Record) -> &'static str {
     match reply {
         None => "No agent gave an answer.",
         Some(reply) if asks(reply).is_some() => {
-            "It still wanted to look something up, and may not ask any more. With a larger --budget \
-             it can ask up to three times."
+            let looked = record.events.iter().filter(|e| e["event"] == "looked");
+            match looked.count() >= ROUNDS.into() {
+                true => {
+                    "It still wanted to look something up after three times, and that is all it \
+                     may. A narrower question can help."
+                }
+                false => {
+                    "It still wanted to look something up, and may not ask any more. With a \
+                     larger --budget, and agents with enough room, it can ask up to three times."
+                }
+            }
         }
         Some(_) => "Its answer did not have the form that Spool needs.",
     }
@@ -1030,6 +1090,7 @@ fn receipt(record: &Record, dir: &Path, mut files: Map<String>) -> Result<Value>
     let result = if record.status == "verified" {
         record.check_candidate(dir)?;
         let body = fs::read_to_string(dir.join("candidate/answer.json"))?;
+        crate::io_counts::read(body.len());
         let value = answer(body.as_bytes()).context("invalid verified answer")?;
         let (writer, _) = record.route();
         let step = &record.events.last().context("missing leader check")?["detail"]["step"];
@@ -1167,6 +1228,16 @@ pub(crate) fn respond(pool: &Pool, state: &Path, job: Assignment) -> Result<Valu
     )
 }
 
+/// What a person says about one step of a turn, from wherever they are: do it, or take it back.
+pub(crate) fn step(
+    place: (&Pool, &Path, &Path),
+    turn: &str,
+    n: usize,
+    undo: bool,
+) -> Result<Value> {
+    acts::press(place, turn, n, undo)
+}
+
 pub fn run(pool: &Pool, state: &Path, path: &Path, opts: Options) -> Result<Value> {
     if let Some(n) = opts.step.or(opts.undo) {
         ensure!(
@@ -1176,6 +1247,11 @@ pub fn run(pool: &Pool, state: &Path, path: &Path, opts: Options) -> Result<Valu
         let turn = opts.id.as_deref().context("leader turn ID required")?;
         return acts::press((pool, state, path), turn, n, opts.undo.is_some());
     }
+    // Its steps can answer a question for a person, too.
+    ensure!(
+        !opts.act || std::env::var_os(inbox::WORKER).is_none(),
+        "an agent cannot let the leader act. Without --act it offers its steps to a person"
+    );
     execute((pool, state, path), opts, From::Person)
 }
 
@@ -1253,7 +1329,7 @@ pub(crate) fn repeats(pool: &Pool, state: &Path, facts: &Facts, job: &Mission) -
         ),
         ("facts.json".into(), facts_text),
     ]);
-    let exe = std::env::current_exe()?;
+    let exe = crate::upkeep::spool()?;
     let units: u32 = resources
         .iter()
         .map(|id| pool.resources[id].units)
@@ -1310,7 +1386,7 @@ pub(crate) fn repeats(pool: &Pool, state: &Path, facts: &Facts, job: &Mission) -
     let record = engine.execute(&id, Some(choice))?;
     let mut result = json!({
         "version":1, "status":record.status, "id":id, "writer":record.route().0,
-        "units":record.units
+        "units":record.counted()
     });
     if record.status == "verified" {
         let dir = run_dir(state, &id)?;
@@ -1495,7 +1571,7 @@ fn ask((pool, state, path): Place<'_>, open: Vec<(String, inbox::Question)>) -> 
             serde_json::to_string(&json!({"questions": questions}))?,
         ),
     ]);
-    let exe = std::env::current_exe()?;
+    let exe = crate::upkeep::spool()?;
     let units: u32 = resources
         .iter()
         .map(|id| pool.resources[id].units)
@@ -1568,7 +1644,13 @@ fn ask((pool, state, path): Place<'_>, open: Vec<(String, inbox::Question)>) -> 
         };
         acts::take((pool, state, path), &id, by, value.steps, may)?;
         let mut wrong = None;
-        for mut passed in value.pass {
+        for passed in value.pass {
+            let Some(mut passed) = passed else {
+                wrong.get_or_insert(anyhow::anyhow!(
+                    "Spool could not read a question that the leader passed on"
+                ));
+                continue;
+            };
             // An agent can name the job, which stands beside the ID.
             let mut of_job = open
                 .iter()
@@ -1663,7 +1745,7 @@ fn execute(place: Place<'_>, opts: Options, from: From<'_>) -> Result<Value> {
             snapshot_path.try_exists()?,
             "leader run {id} has no saved request, start again under a new --id"
         );
-        let s: Snapshot = history::checkpoint(&snapshot_path)?;
+        let s = Snapshot::saved(&snapshot_path)?;
         ensure!(
             assignment.is_none_or(|msg| msg == s.request.message
                 && s.request.history.is_empty()
@@ -1764,6 +1846,7 @@ fn execute(place: Place<'_>, opts: Options, from: From<'_>) -> Result<Value> {
             if let Some(check) = check {
                 check()?;
             }
+            fs::write(dir.join(PROGRAM), &m.verify[0])?;
             return save(&snapshot_path, &snapshot);
         }
         let saved: Record = history::checkpoint(&dir.join("record.json"))?;
@@ -1773,7 +1856,7 @@ fn execute(place: Place<'_>, opts: Options, from: From<'_>) -> Result<Value> {
                 && saved.batch_sha256.as_ref() == Some(&binding)
                 && saved.pool_sha256 == hash(pool)?
                 && saved.input_sha256 == e.input_hash()?,
-            "leader snapshot, pool or permissions changed"
+            "leader snapshot, pool or permissions changed, or this turn began with a spool in another folder; start again under a new --id"
         );
         let open = saved.open();
         if open
@@ -1787,7 +1870,7 @@ fn execute(place: Place<'_>, opts: Options, from: From<'_>) -> Result<Value> {
             && saved.replies.is_empty()
             && !Ledger::load(state)?.pending.contains_key(id)
         {
-            snapshot.refresh(pool, state, &opts, saved.units)?;
+            snapshot.refresh(pool, state, &opts, saved.counted())?;
         }
         Ok(())
     })?;
@@ -1812,7 +1895,8 @@ fn execute(place: Place<'_>, opts: Options, from: From<'_>) -> Result<Value> {
         result["steps"] = json!(acts::of(&acts::rows(state), id));
     }
     if snapshot.acts.is_some() && result["came"].is_array() {
-        let seen = serde_json::from_value(result["came"].take())?;
+        let seen: Vec<Option<_>> = serde_json::from_value(result["came"].take())?;
+        let seen = seen.into_iter().flatten().collect();
         acts::came(state, &snapshot.fleet[STEPS], seen, quotes)?;
     }
     let own = result.as_object_mut().context("leader receipt")?;
@@ -1859,7 +1943,7 @@ pub(crate) fn settled_answer(
             && r.live
             && r.status == "verified"
             && r.units > 0
-            && r.units <= s.budget.into()
+            && r.counted() <= s.budget.into()
             && r.batch_sha256 == Some(s.binding(id, r.all_in(), r.live)?)
             && r.route()
                 .0

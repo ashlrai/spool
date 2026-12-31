@@ -150,7 +150,7 @@ fn why(kind: &str, detail: &Value) -> Option<String> {
         (Some("silent"), _) => "it showed no step",
         (Some("setup"), _) => "its setup command failed",
         (Some("signed_out"), _) => "nobody is signed in to it",
-        (Some("no_answer"), _) => "its model ended without a word",
+        (Some("no_answer"), _) => "its model gave no answer",
         (Some("transport"), _) => "it stopped before it was done",
         (Some(_), _) => "its answer broke off or contradicts itself",
     };
@@ -297,6 +297,23 @@ pub(crate) fn spent(calls: &[Call]) -> Map<Spent> {
     all
 }
 
+/// When an agent of this run last told what it did.
+fn stepped(dir: &Path) -> Option<SystemTime> {
+    let steps = fs::read_dir(dir.join("steps")).ok()?.flatten();
+    steps
+        .filter_map(|e| e.metadata().ok()?.modified().ok())
+        .max()
+}
+
+/// The last sign of a call that nobody ended. It counts as ended at its start,
+/// and would be out of sight although it broke off just now.
+fn last_sign(call: &Call, dir: &Path) -> u64 {
+    let path = trace::path(dir, call.event, &call.worker);
+    let told = path.metadata().and_then(|m| m.modified()).ok();
+    told.and_then(|at| at.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .map_or(call.start, |at| at.as_secs().max(call.start))
+}
+
 /// Read the runs that changed since then, newest first and within fixed
 /// limits. Returns what was made of them, how many could not be read, and
 /// whether a limit left some out.
@@ -343,7 +360,13 @@ fn record_paths(
         let modified = meta.modified().ok()?;
         // Nothing is written while an agent works, so ask who still does.
         let older = modified < floor;
-        if older && (selection == Selection::Recent || modified + hour < floor || !alive(dir)) {
+        // One that broke off meanwhile left at least its steps.
+        let broke = || selection == Selection::LiveFirst && stepped(dir) >= Some(floor);
+        if older
+            && (selection == Selection::Recent
+                || modified + hour < floor
+                || !alive(dir) && !broke())
+        {
             return None;
         }
         let first = selection == Selection::LiveFirst && (older || alive(dir));
@@ -430,12 +453,49 @@ fn scan_records<T: Send>(
     (rows, unreadable, truncated)
 }
 
+/// Each try of the agents who wrote in one run, the first one first, and whether its check
+/// passed. Nobody knows that where a call brought no change to check, or where the check still
+/// `runs` or `broke`.
+pub(crate) fn tries(dir: &Path) -> Vec<Value> {
+    let read = |dir: &Path, record: Record, live: bool| tries_of(&record, dir, live);
+    let (rows, ..) = scan_dirs(&[dir.to_owned()], 0, 1, read);
+    rows.into_iter().flatten().collect()
+}
+
+fn tries_of(record: &Record, dir: &Path, live: bool) -> Vec<Value> {
+    let (calls, marks) = calls(record, dir, live);
+    let writers: Vec<_> = calls.iter().filter(|call| call.role == "writer").collect();
+    let row = |call: &&Call| {
+        // Who asked something is called again in the same step. The check is of the last reply.
+        let replied = |c: &&&Call| c.step == call.step && c.outcome == "replied";
+        let last = writers.iter().rfind(replied);
+        let last = last.is_some_and(|last| last.event == call.event);
+        let checked =
+            |mark: &&Mark| mark.step == call.step && ["passed", "failed"].contains(&mark.kind);
+        let checked = marks.iter().rfind(checked).filter(|_| last);
+        let broke = |e: &Value| e["event"] == "check_broke" && e["detail"]["step"] == call.step;
+        let check = if !last || checked.is_some() {
+            None
+        } else if record.events.iter().any(broke) {
+            Some("broke")
+        } else {
+            (live && record.status == "running").then_some("runs")
+        };
+        json!({"worker":call.worker, "at":call.end.unwrap_or(call.start), "outcome":call.outcome,
+            "passed":checked.map(|mark| mark.kind == "passed"), "check":check, "why":call.why})
+    };
+    writers.iter().map(row).collect()
+}
+
 pub fn run(state: &Path, options: &Options) -> Result<Value> {
     let as_of = now();
     let since = as_of.saturating_sub(u64::from(options.minutes) * 60);
     let read = |dir: &Path, record: Record, live: bool| {
         let (mut calls, mut marks) = calls(&record, dir, live);
-        calls.retain(|c| c.end.is_none_or(|end| end >= since));
+        calls.retain(|c| {
+            c.end.is_none_or(|end| end >= since)
+                || c.outcome == "lost" && last_sign(c, dir) >= since
+        });
         marks.retain(|m| m.at >= since);
         let status = match record.status.as_str() {
             "running" if !live => "interrupted",
@@ -612,6 +672,47 @@ mod tests {
         assert_eq!(uses["g"]["words"], "Gemini 4 Neon low");
         assert_eq!(uses["h"]["words"], "Gemini 4 Neon high");
         assert_eq!(uses.as_object().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_try_says_whether_its_check_passed_still_runs_or_broke() {
+        let call = |step: u64, at: u64, event: &str| {
+            [
+                json!({"event":"dispatch","at":at,"detail":{"step":step,"role":"writer","workers":["a"]}}),
+                json!({"event":event,"at":at + 1,"detail":{"step":step,"worker":"a"}}),
+            ]
+        };
+        let tries = |more: Vec<Value>, live| {
+            // It asked something, and went on with the same step after the answer.
+            let events = call(1, 10, "asked").into_iter().chain(call(1, 20, "reply"));
+            let record = record(events.chain(more).collect());
+            let rows = tries_of(&record, Path::new("none"), live).into_iter();
+            let rows = rows.map(|row| (row["passed"].clone(), row["check"].clone()));
+            rows.collect::<Vec<_>>()
+        };
+        let none = (Value::Null, Value::Null);
+        assert_eq!(
+            tries(vec![], true),
+            [none.clone(), (Value::Null, json!("runs"))]
+        );
+        assert_eq!(tries(vec![], false), [none.clone(), none.clone()]);
+        let broke = json!({"event":"check_broke","at":22,"detail":{"step":1,"why":"no room"}});
+        assert_eq!(
+            tries(vec![broke.clone()], false)[1],
+            (Value::Null, json!("broke"))
+        );
+        // Then it ran after all, and the next step begins.
+        let failed = json!({"event":"check","at":23,"detail":{"step":1,"passed":false}});
+        let mut more = vec![broke, failed];
+        more.extend(call(2, 30, "reply"));
+        assert_eq!(
+            tries(more, true),
+            [
+                none,
+                (json!(false), Value::Null),
+                (Value::Null, json!("runs"))
+            ]
+        );
     }
 
     #[test]
@@ -839,7 +940,7 @@ mod tests {
         }
         for (stage, words) in [
             ("signed_out", "nobody is signed in to it"),
-            ("no_answer", "its model ended without a word"),
+            ("no_answer", "its model gave no answer"),
             ("silent", "it showed no step"),
         ] {
             let detail = json!({"step":1,"worker":"a","elapsed_ms":9500,"stage":stage});
@@ -881,6 +982,14 @@ mod tests {
         // A program that starts in another test can still have a copy of it.
         lock.unlock().unwrap();
         assert_eq!(shown(), json!([]));
+        // Its agent told a step since then, so it broke off after that.
+        let steps = state.path().join("runs/long/steps");
+        fs::create_dir(&steps).unwrap();
+        fs::write(steps.join("0-b.jsonl"), "").unwrap();
+        assert_eq!(shown()[0]["calls"], json!([]));
+        fs::write(steps.join("0-a.jsonl"), "").unwrap();
+        assert_eq!(shown()[0]["calls"][0]["outcome"], "lost");
+        assert_eq!(shown()[0]["status"], "interrupted");
     }
 
     #[test]
