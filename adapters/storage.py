@@ -417,7 +417,7 @@ class Models:
 
     def lm_studio(self, base):
         root = told(os.path.join(base, "settings.json")).get("downloadsFolder")
-        root = root if isinstance(root, str) and root else os.path.join(base, "models")
+        root = full(self.home, root) if isinstance(root, str) and root else os.path.join(base, "models")
         for maker in folders(os.path.realpath(root)):
             for model in folders(maker.path):
                 self.add(model.path, model.name, "LM Studio", weigh(model.path), "LM Studio")
