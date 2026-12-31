@@ -817,7 +817,23 @@ pub(crate) fn project_git(
     if let Some(index) = index {
         cmd.env("GIT_INDEX_FILE", for_git(index));
     }
-    run(cmd, input, 120_000, crate::spec::MAX)
+    // A list of files or commits is as long as the project is large or old.
+    let most = match args.first() {
+        Some(&("ls-files" | "ls-tree" | "rev-list")) => 256 << 20,
+        _ => crate::spec::MAX,
+    };
+    run(cmd, input, 120_000, most).map_err(|error| match too_long(&error) {
+        true => error.context(format!(
+            "`git {}` says more than Spool reads",
+            args[..args.len().min(3)].join(" ")
+        )),
+        false => error,
+    })
+}
+
+/// Whether a command said more than its caller reads.
+pub(crate) fn too_long(error: &anyhow::Error) -> bool {
+    error.root_cause().to_string() == "command output exceeds limit"
 }
 
 pub(crate) fn command(argv: &[String], cwd: &Path, pass_env: &[String]) -> Result<Command> {

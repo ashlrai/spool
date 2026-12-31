@@ -672,8 +672,10 @@ fn checks_changed(tree: &Tree, base: &str) -> Result<Option<Value>> {
 fn landed(tree: &Tree, range: &str) -> Result<Vec<(String, String, String)>> {
     let who = "--format=%H %(trailers:key=Spool-Job,valueonly,separator=%x2C) \
                %(trailers:key=Spool-Change,valueonly,separator=%x2C)";
-    let log = tree.text(&["log", "--reverse", "--grep=^Spool-Job: ", who, range])?;
-    let rows = log.lines().filter_map(|row| {
+    // Not `log`, whose answer Spool reads only up to the size of a message.
+    let log = tree.text(&["rev-list", "--reverse", "--grep=^Spool-Job: ", who, range])?;
+    let rows = log.lines().filter(|row| !row.starts_with("commit "));
+    let rows = rows.filter_map(|row| {
         let (commit, rest) = row.split_once(' ')?;
         let (id, mark) = rest.split_once(' ').unwrap_or((rest, ""));
         Some((commit.to_owned(), id.to_owned(), mark.to_owned()))

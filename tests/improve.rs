@@ -839,27 +839,6 @@ fn a_loop_whose_files_have_all_moved_names_them_until_the_program_does() {
     }
 }
 
-/// Give the project more history, without any of its files on the disk.
-fn history(f: &Factory, commits: &str) {
-    let mut git = Command::new("git")
-        .current_dir(f.root().join("app"))
-        .args(["fast-import", "--quiet", "--force"])
-        .stdin(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut said = git.stdin.take().unwrap();
-    said.write_all(commits.as_bytes()).unwrap();
-    drop(said);
-    assert!(git.wait().unwrap().success());
-    f.git(&["reset", "-q", "--hard"]);
-}
-
-/// One commit for it. The first of a branch begins at `main`.
-fn commit(branch: &str, first: &str, files: &str) -> String {
-    let by = "committer Op <op@localhost> 1700000000 +0000";
-    format!("commit refs/heads/{branch}\n{by}\ndata 4\nMore\n{first}{files}\n")
-}
-
 #[test]
 fn a_deleted_file_leaves_its_area_whatever_its_name_and_wherever_it_went() {
     let f = Factory::new();

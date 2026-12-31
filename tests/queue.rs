@@ -787,6 +787,41 @@ fn jobs_land_in_order_and_what_does_not_go_with_the_others_is_left_out() {
 }
 
 #[test]
+fn a_job_lands_on_a_branch_that_has_very_many() {
+    let p = Project::new();
+    let edits = [("sums.py", "max(rows)", "max(rows, default=None)")];
+    p.job(
+        "top",
+        "app",
+        &edits,
+        "from sums import top; assert top([]) is None",
+    );
+    p.0.json(&["work"]);
+    let mut import = Command::new("git")
+        .current_dir(p.0.root().join("app"))
+        .args(["fast-import", "--quiet"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (mut all, from) = (String::new(), "from refs/heads/main^0\n");
+    for n in 0..2500 {
+        let said = format!("Change\n\nSpool-Job: {n}{}\n", "-long".repeat(200));
+        all += "commit refs/heads/main\ncommitter A <a@localhost> 1700000000 +0000\n";
+        all += &format!(
+            "data {}\n{said}{}\n",
+            said.len(),
+            if n == 0 { from } else { "" }
+        );
+    }
+    let mut to = import.stdin.take().unwrap();
+    to.write_all(all.as_bytes()).unwrap();
+    drop(to);
+    assert!(import.wait().unwrap().success());
+    assert_eq!(p.land(&["top"])["landed"][0]["id"], "top");
+    assert_eq!(p.land(&["top"])["already_there"], json!(["top"]));
+}
+
+#[test]
 fn another_order_can_land_another_set() {
     let p = Project::new();
     p.four();

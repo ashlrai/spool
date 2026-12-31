@@ -428,6 +428,27 @@ fn a_good_change_lands_once_its_checks_passed_and_two_makers_agree() {
 }
 
 #[test]
+fn a_change_lands_in_a_project_with_very_many_files_too() {
+    let lab = Lab::new();
+    // Their names alone are more than Spool reads of a message.
+    let folder = ["kept"; 120].join("/");
+    let files = (0..4000).map(|n| format!("M 100644 :1 {folder}/{n}\n"));
+    let commit = "commit refs/heads/main\ncommitter A <a@example.invalid> 1700000000 +0000\n";
+    let all = files.collect::<String>();
+    let all =
+        format!("blob\nmark :1\ndata 0\n\n{commit}data 4\nMore\nfrom refs/heads/main^0\n{all}\n");
+    lab.send(1, &[("docs/notes.md", &better())]);
+    fs::write(lab.dir().join("many"), all).unwrap();
+    let import = format!(
+        "cd {:?}; git -C remote.git fast-import --quiet < many",
+        lab.dir()
+    );
+    assert!(sh(&import).status.success());
+    let row = lab.one(&green(1));
+    assert_eq!(row["stage"], "lands", "{row}");
+}
+
+#[test]
 fn code_lands_with_a_test_that_is_new() {
     let lab = Lab::new();
     let code = SORT.replace("all.sort();", "all.sort();\n    all.dedup();");

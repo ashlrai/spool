@@ -312,7 +312,7 @@ fn without_durations(line: &str) -> String {
 /// are still useful diagnostic evidence. Do not treat a different Git failure
 /// as an oversized diff or use this summary as a patch.
 fn over_limit(error: &anyhow::Error) -> bool {
-    error.to_string() == "command output exceeds limit"
+    transport::too_long(error)
 }
 
 fn delivery_diff(tree: &Tree, range: &str, logs: &str, cap: usize) -> Result<String> {
@@ -1149,7 +1149,7 @@ mod tests {
         let head = tree.text(&["rev-parse", "HEAD"])?;
         let range = format!("{base}...{head}");
         let raw = tree.text(&["diff", "--no-ext-diff", "--no-textconv", &range, "--"]);
-        assert_eq!(raw.unwrap_err().to_string(), "command output exceeds limit");
+        assert!(over_limit(&raw.unwrap_err()));
         let summary = delivery_diff(&tree, &range, "small.txt large.txt", 32 << 10)?;
         assert!(summary.contains("not a full patch"));
         assert!(summary.contains("large.txt") && summary.contains("small.txt"));

@@ -1424,6 +1424,27 @@ fn a_project_with_many_long_requests_gets_a_change_too() {
 }
 
 #[test]
+fn a_project_with_very_many_files_gets_a_change_too() {
+    let lab = Lab::new();
+    // Their names alone are more than Spool reads of a message.
+    let folder = [".kept"; 100].join("/");
+    let files = (0..4000).map(|n| format!("M 100644 :1 {folder}/{n}\n"));
+    let commit = "commit refs/heads/main\ncommitter A <a@example.invalid> 1700000000 +0000\n";
+    let all = files.collect::<String>();
+    let all =
+        format!("blob\nmark :1\ndata 0\n\n{commit}data 4\nMore\nfrom refs/heads/main^0\n{all}\n");
+    fs::write(lab.dir().join("many"), all).unwrap();
+    let import = "git -C remote.git fast-import --quiet < many";
+    let sh = Command::new("sh")
+        .args(["-c", import])
+        .current_dir(lab.dir())
+        .status();
+    assert!(sh.unwrap().success());
+    let out = lab.run(json!({"issues":[1]}), &["--yes"], "");
+    assert_eq!(report(&out)["opened"][0]["issue"], 1, "{out:?}");
+}
+
+#[test]
 fn a_limit_reached_between_two_jobs_ends_it() {
     let mut lab = Lab::new();
     lab.pool["groups"]["here"]["limit"] = json!(1);
