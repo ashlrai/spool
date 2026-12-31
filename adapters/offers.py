@@ -162,6 +162,7 @@ def _duet_windows(duet_rows, zone, now):
     if hit is not None:
         since, earliest, cached = hit
         if since <= now < earliest:
+            _DUET_WINDOWS[key] = (now, earliest, cached)
             return {name: dict(win) for name, win in cached.items()}
     windows = ["Claude Duet credit=duet-week", "24-hour limit=duet-day"][:len(duet_rows)]
     result = METER["normalize"]("claude", duet_rows, zone, now, windows)["windows"]

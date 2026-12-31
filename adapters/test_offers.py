@@ -817,6 +817,8 @@ class OfferReaderTests(unittest.TestCase):
             self.assertEqual(D["parse"](panel, START + step * 60)["duet"],
                              first["duet"])
         self.assertEqual(calls, 1)
+        self.assertEqual(D["parse"](panel, START + 60)["duet"], first["duet"])
+        self.assertEqual(calls, 2)
 
 
 if __name__ == "__main__":
