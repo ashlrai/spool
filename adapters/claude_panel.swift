@@ -833,13 +833,26 @@ func refreshed<Element: Equatable>(
 ) throws -> Data {
     let first = try selected()
     var tab = first
-    for _ in 0..<40 where tab.loading {
-        try check(pause())
-        tab = try selected()
-        try check(first.matches(tab))
+    var previous: RenderedUsage<Element>?
+    var failure: PanelError?
+    for attempt in 0...40 {
+        if attempt > 0 {
+            try check(pause(), failure ?? .unavailable)
+            tab = try selected()
+            try check(first.matches(tab))
+        }
+        failure = nil
+        if !tab.loading {
+            do {
+                previous = try prior(tab.url)
+                break
+            }
+            catch PanelError.chromeNotRunning { throw PanelError.chromeNotRunning }
+            catch let error as PanelError { failure = error }
+            catch {}
+        }
     }
-    try check(!tab.loading)
-    let previous = try prior(tab.url)
+    guard let previous else { throw failure ?? PanelError.unavailable }
     try check(try selected() == tab)
     try check(try reload(tab))
     return try stableUsage(

@@ -128,6 +128,58 @@ for changed in others {
 simulate([tab,tab] + Array(repeating:busy,count:64) + [tab,tab])
 // A tab that loads again between a read and its check is polled again.
 simulate([tab,tab,tab,busy,tab,tab,tab,tab],[fresh,fresh,fresh],expected:fresh)
+// A tab that just finished loading can still be hydrating before its first reading.
+let preTimeline = [busy,tab,tab,tab,tab,tab,tab,tab,tab]
+var preIndex = 0, prePriors = 0, preReloads = 0
+let hydratedPrior = try refreshed(selected: {
+    defer { preIndex += 1 }
+    return preTimeline[preIndex]
+}, prior: { url in
+    precondition(url == route)
+    prePriors += 1
+    if prePriors == 1 { throw PanelError.unavailable }
+    if prePriors == 2 { throw PanelError.accountMismatch }
+    return old
+}, reload: { target in
+    precondition(target == tab)
+    preReloads += 1
+    return true
+}, read: { _ in fresh }, pause: { preIndex < preTimeline.count })
+precondition(hydratedPrior == fresh.data && prePriors == 3 && preReloads == 1)
+var preMismatchPauses = 0
+do {
+    _ = try refreshed(selected: { tab }, prior: { _ in throw PanelError.accountMismatch },
+                      reload: { _ in preconditionFailure("Unexpected reload") },
+                      read: { _ in fresh }, pause: { preMismatchPauses += 1; return preMismatchPauses < 3 })
+    preconditionFailure("Expected account mismatch before reload")
+} catch let error as PanelError {
+    precondition(error == .accountMismatch && preMismatchPauses == 3)
+} catch {
+    preconditionFailure("Unexpected error")
+}
+var preQuitPauses = 0
+do {
+    _ = try refreshed(selected: { tab }, prior: { _ in throw PanelError.chromeNotRunning },
+                      reload: { _ in preconditionFailure("Unexpected reload") },
+                      read: { _ in fresh }, pause: { preQuitPauses += 1; return true })
+    preconditionFailure("Expected chromeNotRunning before reload")
+} catch let error as PanelError {
+    precondition(error == .chromeNotRunning && preQuitPauses == 0)
+} catch {
+    preconditionFailure("Unexpected error")
+}
+var preSwitch = 0
+do {
+    _ = try refreshed(selected: { preSwitch += 1; return preSwitch == 1 ? tab : others[0] },
+                      prior: { _ in throw PanelError.unavailable },
+                      reload: { _ in preconditionFailure("Unexpected reload") },
+                      read: { _ in fresh }, pause: { true })
+    preconditionFailure("Expected unavailable after tab change before reload")
+} catch let error as PanelError {
+    precondition(error == .unavailable && preSwitch == 2)
+} catch {
+    preconditionFailure("Unexpected error")
+}
 
 // A lookup can fail once after a read without ending the refresh.
 var lookups = 0
