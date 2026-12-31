@@ -1127,6 +1127,16 @@ sys.stdin.read()"""
         self.assertEqual(len(scanned), 0)
         self.assertTrue((folder / "report.txt").exists())
 
+    def test_a_failed_lsof_is_not_trusted_even_when_it_lists_this_program(self):
+        disk, inode = storage.key(os.stat("."))
+        output = f"p{os.getpid()}\nD{disk:x}\ni{inode}\n".encode()
+        run = subprocess.CompletedProcess([], 0, stdout=output)
+        with patch.object(storage, "WINDOWS", False), patch.object(storage, "MAC", True), \
+                patch.object(storage.subprocess, "run", return_value=run):
+            self.assertEqual(self.opened(), set())
+            run.returncode = 1
+            self.assertIsNone(self.opened())
+
     def test_malformed_lsof_output_is_treated_as_unknown(self):
         for output in (b"\n", b"p1\nDnothex\ni2\n"):
             run = storage.subprocess.CompletedProcess([], 0, stdout=output)
