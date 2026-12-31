@@ -73,6 +73,22 @@ fn in_the_way(repo: &Path, full: &str) -> Option<String> {
     Some(found.next()?.strip_prefix("refs/heads/")?.into())
 }
 
+/// Why Git did not make this branch or a worktree for it.
+fn refused(repo: &Path, branch: &str) -> String {
+    let full = format!("refs/heads/{branch}");
+    if let Some(other) = elsewhere(repo, &full) {
+        return format!(
+            "`{branch}` is in use in {other}, such as by another factory. Go on there, or name another `branch` in improve.json"
+        );
+    }
+    match in_the_way(repo, &full) {
+        Some(other) => format!(
+            "Git cannot have `{branch}` beside your branch `{other}`. Rename yours, or name another branch for Spool"
+        ),
+        None => format!("cannot create `{branch}`. Commit your project first"),
+    }
+}
+
 impl Tree {
     pub(super) fn git(&self, args: &[&str], input: &[u8]) -> Result<transport::Output> {
         transport::project_git(&self.dir, args, input, None)
@@ -150,6 +166,9 @@ impl Tree {
 
     /// A worktree of Spool's own, on its own branch. Everything in it is a
     /// commit, so an interrupted round is undone by returning to the last one.
+    /// What a person lands by hand is not `strict`. That worktree is on no branch, and only
+    /// `advance` moves the one it is for. So the person can have it at any time, also if this
+    /// was cut off.
     pub(super) fn open(
         dir: PathBuf,
         repo: &Path,
@@ -174,6 +193,16 @@ impl Tree {
             elsewhere: false,
             hosts: vec![],
         };
+        let apart = !strict;
+        let how = if apart { "--detach" } else { "--checkout" };
+        if apart {
+            tree.alone(repo)?;
+            let has = ["rev-parse", "--verify", "--quiet", &tree.own()];
+            if !transport::project_git(repo, &has, &[], None)?.success {
+                let made = transport::project_git(repo, &["branch", branch, base], &[], None)?;
+                ensure!(made.success, refused(repo, branch));
+            }
+        }
         if !tree.dir.join(".git").exists() {
             let full = format!("refs/heads/{branch}");
             let known = transport::project_git(
@@ -184,23 +213,12 @@ impl Tree {
             )?;
             let dir = tree.dir.to_str().context("expected a UTF-8 path")?;
             let args = if known.success {
-                vec!["worktree", "add", dir, branch]
+                vec!["worktree", "add", how, dir, branch]
             } else {
                 vec!["worktree", "add", "-b", branch, dir, base]
             };
-            if !transport::project_git(repo, &args, &[], None)?.success {
-                match elsewhere(repo, &full) {
-                    Some(other) => bail!(
-                        "`{branch}` is in use in {other}, such as by another factory. Go on there, or name another `branch` in improve.json"
-                    ),
-                    None => match in_the_way(repo, &full) {
-                        Some(other) => bail!(
-                            "Git cannot have `{branch}` beside your branch `{other}`. Rename yours, or name another branch for Spool"
-                        ),
-                        None => bail!("cannot create `{branch}`. Commit your project first"),
-                    },
-                }
-            }
+            let made = transport::project_git(repo, &args, &[], None)?;
+            ensure!(made.success, refused(repo, branch));
         }
         tree.belongs(repo)?;
         let on = tree.git(&["symbolic-ref", "-q", "--short", "HEAD"], &[])?;
@@ -218,12 +236,34 @@ impl Tree {
         };
         // Only a person can have done this, so what is there may be theirs.
         ensure!(
-            on == branch,
+            on == branch || apart && on == "no branch",
             "Spool's own worktree is on {on}, not on `{branch}`. Save what you need from {}, delete that folder and run this again",
             tree.dir.display()
         );
         tree.clear("HEAD")?;
+        if apart {
+            tree.text(&["checkout", "--quiet", "--detach", &tree.own()])?;
+        }
         Ok(tree)
+    }
+
+    /// The branch, by its whole name.
+    fn own(&self) -> String {
+        format!("refs/heads/{}", self.branch)
+    }
+
+    /// What is on the branch must not change under somebody who has it checked out.
+    fn alone(&self, repo: &Path) -> Result<()> {
+        let at = |dir: &Path| dir.canonicalize().ok();
+        if let Some(other) = elsewhere(repo, &self.own())
+            && at(Path::new(&other)).is_some_and(|other| Some(other) != at(&self.dir))
+        {
+            bail!(
+                "`{}` is checked out in {other}. Switch to another branch there, or choose one for Spool alone",
+                self.branch
+            );
+        }
+        Ok(())
     }
 
     /// Only what this commit has, also after an interruption.
@@ -1378,9 +1418,11 @@ impl Tree {
 
     /// Move the branch to a commit that passed, from where it was then.
     pub(super) fn advance(&self, from: &str, to: &str) -> Result<()> {
-        let name = format!("refs/heads/{}", self.branch);
-        self.text(&["update-ref", &name, to, from])?;
-        self.text(&["reset", "--hard", "HEAD"])?;
+        if !self.strict {
+            self.alone(&self.dir)?;
+        }
+        self.text(&["update-ref", &self.own(), to, from])?;
+        self.text(&["reset", "--hard", to])?;
         Ok(())
     }
 

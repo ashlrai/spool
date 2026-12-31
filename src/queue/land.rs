@@ -25,6 +25,8 @@ pub struct Options {
     plan: bool,
 }
 
+const BUSY: &str = "jobs are landing on this branch already";
+
 /// A verified change, with its files named from the top of the repository.
 #[derive(Clone)]
 struct Job {
@@ -357,11 +359,13 @@ pub(super) fn run(queue: &Queue, pool: &Pool, opts: Options) -> Result<Value> {
     let dir = queue.state.join("land").join(&place[..16]);
     fs::create_dir_all(&dir)?;
     let dir = dir.canonicalize()?;
-    let _guard = lock(&dir.join("lock")).context("jobs are landing on this branch already")?;
+    let _guard = lock(&dir.join("lock")).context(BUSY)?;
+    // Git does not keep two factories apart, because neither is on the branch.
+    let place = first.home.join(format!("land-{}.lock", &place[..16]));
+    let _only = lock(&place).context(BUSY)?;
     let mut tree = Tree::open(dir.join("tree"), repo, &opts.branch, &base, false)?;
     tree.hosts = crate::fleet::checkers(pool);
     let answer = land(queue, pool, &tree, &base, &jobs, left_out);
-    // Git keeps you from a branch that another worktree has checked out.
     let dir = tree.dir.to_str().context("expected a UTF-8 path")?;
     let args = ["worktree", "remove", "--force", dir];
     transport::project_git(repo, &args, &[], None)?;
@@ -411,7 +415,10 @@ fn land(
     jobs: &[Job],
     mut left_out: Vec<Value>,
 ) -> Result<Value> {
+    let head = tree.head()?;
     let lost = tree.take(base)?;
+    // That moved the worktree alone.
+    tree.advance(&head, &tree.head()?)?;
     let gone = tree.left_out("HEAD")?;
     let known = landed(tree, "HEAD")?.into_iter();
     let mut known: BTreeMap<_, _> = known
