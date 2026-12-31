@@ -162,6 +162,8 @@ class Pins:
             self.files[path] = (target, *fingerprint(target, contents), kind)
         except PermissionError:
             raise Refused("unreadable", kind) from None
+        except (OSError, ValueError):
+            raise Refused("trusted_input_changed", kind) from None
         if contents is not None:
             self.contents[path] = bytes(contents)
         return target

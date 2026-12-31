@@ -2115,6 +2115,30 @@ class WatchTests(unittest.TestCase):
             ),
         )
 
+    def test_mission_rewrite_during_pinning_is_named(self):
+        real_stamp = watch.stamp
+        rewritten = False
+
+        def rewrite(path):
+            nonlocal rewritten
+            mark = real_stamp(path)
+            if path == self.mission and not rewritten:
+                rewritten = True
+                self.mission.write_text("changed")
+            return mark
+
+        with patch.object(watch, "stamp", rewrite):
+            with self.assertRaises(watch.Refused) as raised:
+                watch.Mission(self.mission, watch.Pins(), {})
+        self.assertEqual(
+            raised.exception.fields,
+            dict(
+                reason="trusted_input_changed",
+                component="mission",
+                action="review or revert the change, then restart watch",
+            ),
+        )
+
     def test_mission_swap_after_pinning_cannot_read_another_file(self):
         outside = self.root / "outside.json"
         outside.write_bytes(self.mission.read_bytes())
