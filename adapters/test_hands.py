@@ -452,6 +452,26 @@ exec {shutil.which("git")} "$@"
         report(0, input_tokens=2, speed="fast")
         self.assertEqual(steps.used(), [dict(model="m", input=99), dict(model="m", input=2, fast=True)])
 
+    def test_the_trace_does_not_copy_the_reply_so_far_for_each_chunk(self):
+        class Chunk(str):
+            copied = 0
+
+            def __radd__(self, earlier):
+                Chunk.copied += len(earlier)
+                return earlier + str(self)
+
+        with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
+            steps = Steps()
+        lines = []
+        steps.on, steps.talks, steps.write = True, True, lines.append
+        for _ in range(100):
+            steps.say("text", Chunk("ab"))
+        steps.say("thought", "wait")
+        steps.say("text", "done")
+        steps.flush()
+        self.assertEqual(Chunk.copied, 0)
+        self.assertEqual(lines, [dict(text="ab" * 80), dict(text="ab" * 20), dict(thought="wait"), dict(text="done")])
+
     def test_a_streamed_reply_only_adds_up_new_token_counts(self):
         with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
             steps = Steps()

@@ -455,7 +455,8 @@ class Steps:
                 step["n"] = self.count
             self.write({k: v for k, v in step.items() if v is not None and v is not False})
         words, self.words = self.words, []
-        for kind, text in words:
+        for kind, parts in words:
+            text = "".join(parts)
             for at in range(0, len(text), 160):  # Even 6 bytes for each letter fit in a line.
                 self.write({kind: text[at:at + 160]})
 
@@ -467,8 +468,8 @@ class Steps:
         """A part of the "thought" or the "text" of the model, in order."""
         if self.talks and isinstance(text, str) and text:
             if not self.words or self.words[-1][0] != kind:
-                self.words.append([kind, ""])
-            self.words[-1][1] += text
+                self.words.append((kind, []))
+            self.words[-1][1].append(text)
 
     def tell(self, source="tool", **said):
         """What the agent works with: its model, its effort, and whether it is fast."""
