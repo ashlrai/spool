@@ -430,8 +430,7 @@ class Models:
                 # Half written, locked or not to be opened. The models are still listed, only not when each was last used.
                 with contextlib.suppress(sqlite3.Error):
                     with contextlib.closing(sqlite3.connect(f"file:{quote(usage)}?mode=ro", uri=True, timeout=5)) as db:
-                        times = db.execute("select model_id, max(timestamp_hour) from model_usage_hourly group by 1")
-                        last = {model: at for model, at in times if isinstance(at, (int, float))}
+                        last = dict(db.execute("select model_id, max(timestamp_hour) from model_usage_hourly where typeof(timestamp_hour) in ('integer', 'real') group by 1"))
         prefixes, keys, links = {}, None, []
         model = settings.get("model")
         dirs = model.get("model_dirs") if isinstance(model, dict) else None

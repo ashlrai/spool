@@ -1743,11 +1743,11 @@ sys.stdin.read()"""
         self.file(base / "models/second/model.safetensors")
         with contextlib.closing(sqlite3.connect(base / "usage.sqlite3")) as db:
             db.execute("create table model_usage_hourly (timestamp_hour integer, model_id text)")
-            db.execute("insert into model_usage_hourly values ('not-a-time', 'first')")
+            db.executemany("insert into model_usage_hourly values (?, ?)", [(3600, "first"), ("not-a-time", "first"), (7200, "first")])
             db.commit()
         report = self.sweep("--free", 0)
         self.assertEqual([row["name"] for row in report["models"]], ["first", "second"])
-        self.assertIsNone(next(row["used_at"] for row in report["models"] if row["name"] == "first"))
+        self.assertEqual(next(row["used_at"] for row in report["models"] if row["name"] == "first"), 7200)
         self.assertEqual(report["refused"], {})
 
     @unittest.skipUnless(POSIX, "links")
