@@ -267,7 +267,14 @@ def shown(text, file):
     return raw[:LONGEST - len(REST)].decode("utf8", "ignore") + REST
 
 
-def proof(packet, row, reply=False, senders=None, escaped=None):
+def words(text):
+    """What of a text is no emoji. Slack gives one back as its name, such as :tada:."""
+    text = re.sub(r":[a-z0-9_+'-]+:|[0-9#*]\ufe0f?\u20e3", "", text)
+    return "".join(sign for sign in text if sign.isascii() or sign.isspace()
+                   or sign.isalnum() and sign != "\u2139")
+
+
+def proof(packet, row, reply=False, senders=None):
     # Only our own post must stay unedited. Another author may edit a reply too.
     check(isinstance(row, dict) and (reply or not row.get("edited"))
           and row.get("team", packet["workspace"]) == packet["workspace"]
@@ -286,8 +293,9 @@ def proof(packet, row, reply=False, senders=None, escaped=None):
         message = "" if message is None else message
         check(isinstance(message, str))
         message = shown(message, bool(row.get("files")))
-    # Slack returns &, < and > as entities. Only our own exact text is restored.
-    if not reply and message == (escaped if escaped is not None else html.escape(packet["text"], quote=False)):
+    # Slack returns &, < and > as entities. Only our own text is restored.
+    elif (isinstance(message, str) and message != packet["text"]
+          and words(message) == words(html.escape(packet["text"], quote=False))):
         message = packet["text"]
     check(isinstance(message, str) and message.strip()
           and all(sign.isprintable() or sign in "\n\t" for sign in message)
@@ -345,7 +353,8 @@ def publish(local, token, msg, digest, sender):
         sent = response.get("message")
         check(response.get("channel") == packet["target"] and isinstance(sent, dict)
               and sent.get("ts") == response.get("ts") and sent.get("user") == user)
-        return local.call("deliver", msg, digest, proof(packet, sent, escaped=text))
+        # Slack took it. How the text looks there now proves nothing more.
+        return local.call("deliver", msg, digest, proof(packet, dict(sent, text=packet["text"])))
     except Hold as err:
         err.details["next"] = "reconcile"
         raise

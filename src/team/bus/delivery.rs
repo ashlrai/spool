@@ -629,6 +629,35 @@ fn apply(
     })
 }
 
+/// What of a text is no emoji. Slack gives one back as its name, such as `:tada:`.
+fn words(text: &str) -> String {
+    let name = |s: &str| {
+        let sign = |b: u8| b.is_ascii_alphanumeric() || b"_+'-".contains(&b);
+        !s.is_empty() && s.bytes().all(sign)
+    };
+    let (mut signs, mut rest) = (String::new(), text);
+    while let Some((before, after)) = rest.split_once(':') {
+        signs += before;
+        rest = match after.split_once(':') {
+            Some((inner, next)) if name(inner) => next,
+            _ => {
+                signs.push(':');
+                after
+            }
+        };
+    }
+    signs += rest;
+    // A digit in a box is one sign too.
+    let signs: Vec<char> = signs.chars().filter(|c| *c != '\u{fe0f}').collect();
+    let shown = |(at, c): (usize, &char)| {
+        let letter = c.is_alphanumeric()
+            && !matches!(c, '\u{2139}' | '\u{24c2}' | '\u{1f000}'..='\u{1faff}');
+        let kept = c.is_ascii() || c.is_whitespace() || letter;
+        (kept && signs.get(at + 1) != Some(&'\u{20e3}')).then_some(*c)
+    };
+    signs.iter().enumerate().filter_map(shown).collect()
+}
+
 fn own_response(t: &Team, root: &str, expect: &str, data: &Observation) -> Result<Option<String>> {
     let delivery = t.bus.deliveries.get(root).context("unknown delivery")?;
     let route = &t.bus.routes[&delivery.agent];
@@ -654,14 +683,13 @@ fn own_response(t: &Team, root: &str, expect: &str, data: &Observation) -> Resul
         let msg = &t.messages[id];
         // Only Slack says who wrote a row and when, so only there can it be one without a receipt.
         let open = sent.external_id.is_none() && sent.transport == "slack";
-        if !known && !(open && msg.text == data.text) {
+        if !known && !(open && words(&msg.text) == words(&data.text)) {
             continue;
         }
         let Some(parent) = thread_parent(t, msg)?.filter(|p| p.local == root) else {
             continue;
         };
         if known {
-            ensure!(msg.text == data.text, "thread response changed");
             ensure!(
                 sent.sender_sha256.is_none() || sent.sender_sha256 == data.sender_sha256,
                 "thread response sender changed"

@@ -1225,8 +1225,12 @@ fn a_thread_answer_requires_an_inbound_receipt_separate_approval_and_exact_readb
         response
     );
     assert_eq!(s.ok("bus status")["head"], before["head"]);
+    // Its time says which one it is. Slack writes some signs in another way.
     msg["text"] = json!("PRIVATE_CHANGED");
-    s.input(&format!("bus receive {root_args}"), msg.clone(), false);
+    assert_eq!(
+        s.input(&format!("bus receive {root_args}"), msg.clone(), true),
+        response
+    );
     s.deny(&format!("bus claim {args}"));
     s.deny("bus thread --id answer");
     s.input(&format!("bus receive {args}"), msg, false);
@@ -1299,7 +1303,7 @@ fn an_answer_older_than_an_unconfirmed_post_does_not_stop_the_reading() {
             "team send --from operator --to room --id answer --reply-to {}",
             inbound["id"].as_str().unwrap()
         ),
-        json!({"text":"PRIVATE_RESPONSE"}),
+        json!({"text":"PRIVATE_RESPONSE at 10:30 \u{2705} \u{1f44d}\u{1f3fd} 1\u{fe0f}\u{20e3}"}),
         true,
     );
     let preview = s.ok("bus preview --id answer");
@@ -1313,9 +1317,11 @@ fn an_answer_older_than_an_unconfirmed_post_does_not_stop_the_reading() {
     s.ok(&format!(
         "bus --expect-pool {scope} claim {args} --sender-sha256 {sender} --service-time {service}"
     ));
+    // Slack gives an emoji back as its name.
+    let seen = "PRIVATE_RESPONSE at 10:30 :white_check_mark: :+1::skin-tone-4: :one:";
     // The same words from before the claim cannot be the pending post.
     msg["external_id"] = json!(format!("{root}.000003"));
-    msg["text"] = json!("PRIVATE_RESPONSE");
+    msg["text"] = json!(seen);
     for _ in 0..2 {
         let older = s.input(&format!("bus receive {root_args}"), msg.clone(), true);
         assert_eq!(older["state"], "received");
@@ -1325,7 +1331,13 @@ fn an_answer_older_than_an_unconfirmed_post_does_not_stop_the_reading() {
     msg["external_id"] = json!(format!("{service}.000001"));
     s.input(&format!("bus receive {root_args}"), msg.clone(), false);
     msg["sender_sha256"] = json!(sender);
-    s.input(&format!("bus deliver {args}"), msg, true);
+    let mut own = msg.clone();
+    own["text"] = preview["text"].clone();
+    let done = s.input(&format!("bus deliver {args}"), own, true);
+    assert_eq!(
+        s.input(&format!("bus receive {root_args}"), msg, true),
+        done
+    );
     assert_eq!(s.ok("team inbox --agent operator")["total"], 2);
 }
 

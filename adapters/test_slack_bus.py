@@ -538,17 +538,37 @@ class SlackTests(unittest.TestCase):
         self.assertEqual(receipt["text"], text)
         self.assertEqual(escape.call_count, 1)
 
-    def test_unencodable_post_text_is_an_invalid_receipt_that_must_reconcile(self):
-        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64)
+    def test_a_post_is_confirmed_by_the_answer_of_slack_however_its_text_looks_there(self):
+        body = "The release is out \U0001f389 1\ufe0f\u20e3 & more"
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=body, expect="2" * 64,
+                      thread=None, submitted=1700000000)
         local = SimpleNamespace(call=lambda action, msg, digest=None, data=None, **kw:
                                 data if action == "deliver" else packet)
-        sent = dict(user=USER, ts="1700000000.000001", text="answer" + chr(0xD800))
-        response = dict(message=sent, channel=ROUTE["target"], ts=sent["ts"])
-        with patch.object(bus, "connected", return_value=(USER, 1700000000)):
-            with patch.object(bus, "api", return_value=response):
+        # Slack gives an emoji back as its name.
+        seen = "The release is out :tada: :one: &amp; more"
+        for text in (seen, "answer" + chr(0xD800)):
+            sent = dict(user=USER, ts="1700000000.000001", text=text)
+            answer = dict(message=sent, channel=ROUTE["target"], ts=sent["ts"])
+            with patch.object(bus, "connected", return_value=(USER, 1700000000)), \
+                    patch.object(bus, "api", return_value=answer):
+                receipt = bus.publish(local, TOKEN, "issue", packet["expect"], USER)
+            self.assertEqual((receipt["external_id"], receipt["text"]), (sent["ts"], body))
+            with patch.object(bus, "connected", return_value=(USER, 1700000000)), \
+                    patch.object(bus, "api", return_value=dict(answer, channel="C9999999999")):
                 with self.assertRaisesRegex(bus.Hold, "invalid_receipt") as held:
                     bus.publish(local, TOKEN, "issue", packet["expect"], USER)
-        self.assertEqual(held.exception.details, {"next": "reconcile"})
+            self.assertEqual(held.exception.details, {"next": "reconcile"})
+        # A post that is looked up later is known by its words.
+        for text, state in ((seen, None), (seen.replace("out", "late"), "changed_body")):
+            row = dict(user=USER, ts="1700000000.000001", text=text)
+            with patch.object(bus, "pending_sender", return_value=USER), \
+                    patch.object(bus, "api", return_value={"messages": [row]}):
+                find = lambda: bus.reconcile(local, TOKEN, "issue", packet["expect"], row["ts"], USER)
+                if state is None:
+                    self.assertEqual(find()["text"], body)
+                    continue
+                with self.assertRaisesRegex(bus.Hold, state):
+                    find()
 
     def test_a_failure_after_the_claim_says_to_reconcile(self):
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64)
