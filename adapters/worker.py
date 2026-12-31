@@ -354,7 +354,8 @@ class Steps:
         self.start, self.room = time.monotonic(), os.sep
         self.count, self.open, self.changed, self.edits, self.calls, self.model = 0, {}, [], set(), {}, None
         # The first line also says that this worker ends once nobody waits, see watch().
-        self.begin("model", "waiting", ends=not WINDOWS)
+        # What a busy computer takes from here to there belongs to the first wait too.
+        self.begin("model", "waiting", at=0, ends=not WINDOWS)
         self.flush()
 
     def begin(self, key, kind, target=None, **more):

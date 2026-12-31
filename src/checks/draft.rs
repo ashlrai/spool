@@ -956,7 +956,7 @@ impl<'a> Project<'a> {
         for _ in 0..tries {
             if !passed && draft.seconds < 600.0 {
                 let began = Instant::now();
-                passed = room.command(
+                (passed, _) = room.command(
                     &name,
                     &group.run,
                     &group.env,

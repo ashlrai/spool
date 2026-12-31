@@ -387,18 +387,33 @@ fn recurring_repairs_open_one_tested_pr_per_new_advisory_within_the_hour() {
     }
     f.json(&["improve", "run", "improve.json", "--plan"]);
     assert!(!root.join("npm.queries").exists());
-    fs::write(root.join("stop-after-repeat"), env!("CARGO_BIN_EXE_spool")).unwrap();
-    let report = f.json(&[
-        "improve",
-        "run",
-        "improve.json",
-        "--for-seconds",
-        "180",
-        "--interval-seconds",
-        "1",
-    ]);
-    assert_ne!(report["repairs"]["status"], "error", "{report}");
-    assert_eq!(report["status"], "stopped", "{report}");
+    // The loop does its own work five times as long as a pass took before it begins the next. One
+    // run looks before the advisories are there and once more after that. Whether it leaves the
+    // open requests alone is up to the next run, which begins with a pass. In one run the busy
+    // computer of a check waited for minutes here.
+    let until = |stop: &str, delivery: &str| {
+        fs::write(root.join(stop), env!("CARGO_BIN_EXE_spool")).unwrap();
+        let report = f.json(&[
+            "improve",
+            "run",
+            "improve.json",
+            "--for-seconds",
+            "180",
+            "--interval-seconds",
+            "1",
+        ]);
+        assert_ne!(report["repairs"]["status"], "error", "{report}");
+        assert_eq!(report["status"], "stopped", "{report}");
+        for (ecosystem, ..) in cases {
+            assert_eq!(
+                report["repairs"]["ecosystems"][ecosystem]["proposals"][0]["delivery"]["status"],
+                delivery,
+                "{report}"
+            );
+        }
+    };
+    until("stop-after-opened", "opened");
+    until("stop-after-repeat", "already_opened");
     let published: u64 = fs::read_to_string(root.join("published"))
         .expect("the loop never made its initial advisory scan")
         .parse()
@@ -408,11 +423,6 @@ fn recurring_repairs_open_one_tested_pr_per_new_advisory_within_the_hour() {
         f.git(&[&[git_dir.as_str()][..], args].concat())
     };
     for (ecosystem, files, _) in cases {
-        assert_eq!(
-            report["repairs"]["ecosystems"][ecosystem]["proposals"][0]["delivery"]["status"],
-            "already_opened",
-            "{report}"
-        );
         let queries = fs::read_to_string(root.join(format!("{ecosystem}.queries"))).unwrap();
         assert!(queries.starts_with("0\n"), "{ecosystem}: {queries:?}");
         assert!(

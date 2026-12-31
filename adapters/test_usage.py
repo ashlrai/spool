@@ -4,7 +4,7 @@ import contextlib
 from datetime import datetime, timezone
 import io
 import json
-from os import pathsep
+from os import defpath, pathsep
 from pathlib import Path
 import shlex
 import subprocess
@@ -684,8 +684,10 @@ Path(os.environ["HOME"], "helper").write_text(str(child.pid))
         )
         self.reject({}, *AGY, "--fetch", "--timeout", "1", why=LATE)
         ps = ["ps", "-o", "stat=", "-p", (home / "helper").read_text()]
+        # Tests beside this one change the environment of the process while `ps` begins with it.
+        env = {"PATH": defpath}
         end = time.monotonic() + 5
-        while (state := subprocess.run(ps, capture_output=True, text=True).stdout.strip()[:1]) not in ("", "Z"):
+        while (state := subprocess.run(ps, env=env, capture_output=True, text=True).stdout.strip()[:1]) not in ("", "Z"):
             self.assertLess(time.monotonic(), end, state)
 
     def test_stop_accepts_a_group_that_ends_just_before_the_signal(self):
@@ -2275,7 +2277,9 @@ runpy.run_path(sys.argv[0], run_name="__main__")
             if process.poll() is None:
                 process.kill()
                 process.wait()
-        stderr = process.stderr.read()
+        # One that nobody closes is a warning in what a test beside this one reads.
+        with process.stderr as said:
+            stderr = said.read()
         self.assertNotEqual(code, 0)
         self.assertEqual(
             stderr.strip(), b"No observation. Writing to standard output failed."
@@ -2298,7 +2302,8 @@ runpy.run_path(sys.argv[0], run_name="__main__")
             if process.poll() is None:
                 process.kill()
                 process.wait()
-        stderr = process.stderr.read()
+        with process.stderr as said:
+            stderr = said.read()
         self.assertEqual(code, 1)
         self.assertEqual(
             stderr.strip(), b"No observation. Writing to standard output failed."
@@ -2320,7 +2325,8 @@ runpy.run_path(sys.argv[0], run_name="__main__")
             if process.poll() is None:
                 process.kill()
                 process.wait()
-        stderr = process.stderr.read()
+        with process.stderr as said:
+            stderr = said.read()
         self.assertEqual(code, 75)
         self.assertEqual(
             stderr.strip(), b"No observation. Writing to standard output failed."
