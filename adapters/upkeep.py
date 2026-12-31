@@ -363,7 +363,11 @@ def mac_app(tool):
             folder = prefix / "Caskroom" / token
             if folder.is_dir():
                 require(folder.resolve(strict=True) == folder, "manager_version_mismatch")
-                markers = (p for p in folder.iterdir() if not p.name.startswith(".") and p.is_dir())
+                # Let cask_receipt reject links even when their targets are gone.
+                markers = (
+                    p for p in folder.iterdir()
+                    if not p.name.startswith(".") and (p.is_symlink() or p.is_dir())
+                )
                 receipt = cask_receipt(tool, markers, current)
                 if receipt:
                     return Install(tool, current, "homebrew-cask", path, prefix, receipt)

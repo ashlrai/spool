@@ -1050,6 +1050,20 @@ class UpkeepTests(unittest.TestCase):
             folder.unlink()
             outside.rename(folder)
 
+    @unittest.skipIf(os.name == "nt", "POSIX symlinks")
+    def test_mac_app_refuses_a_dangling_link_beside_a_matching_cask_receipt(self):
+        self.bundle(u.MAC_APPS / "Claude Duet.app", "claude-duet", "1.261214")
+        cask = self.brew / "Caskroom/claude-duet"
+        (cask / "1.261214,123").mkdir(parents=True)
+        link = cask / "1.261210,122"
+        link.symlink_to(self.root / "PRIVATE")
+        with (
+            patch.object(Path, "is_dir", autospec=True, side_effect=Path.is_dir) as check,
+            self.assertRaisesRegex(u.Refusal, "manager_version_mismatch"),
+        ):
+            u.mac_app("claude-duet")
+        self.assertNotIn(link, [call.args[0] for call in check.call_args_list])
+
     def test_mac_app_skips_directory_checks_for_hidden_cask_entries(self):
         self.bundle(u.MAC_APPS / "Claude Duet.app", "claude-duet", "1.261214")
         cask = self.brew / "Caskroom/claude-duet"
