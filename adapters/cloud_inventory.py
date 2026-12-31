@@ -449,13 +449,15 @@ def check_stdout():
 
 def stdout_terminal():
     try:
-        return os.isatty(sys.stdout.fileno())
-    except (AttributeError, OSError, ValueError):
+        return not WINDOWS and os.isatty(sys.stdout.fileno())
+    except (AttributeError, OSError, TypeError, ValueError):
         return False
 
 
-def write_report(data):
+def write_report(data, *, was_terminal=None):
     check_stdout()
+    if was_terminal is None:
+        was_terminal = stdout_terminal()
     message = STDOUT_ERROR
     try:
         print(json.dumps(data, separators=(",", ":")))
@@ -473,7 +475,7 @@ def write_report(data):
         # Windows can report a closed pipe as an invalid argument on flush.
         elif (not isinstance(error, ConnectionError) and error.errno != errno.EBADF
                 and not (WINDOWS and error.errno == errno.EINVAL)
-                and not (not WINDOWS and error.errno == errno.EIO and stdout_terminal())):
+                and not (was_terminal and error.errno == errno.EIO)):
             raise
         with suppress(AttributeError, OSError, ValueError):
             fd = sys.stdout.fileno()
@@ -490,4 +492,6 @@ if __name__ == "__main__":
     if len(sys.argv) != 1:
         sys.exit("cloud inventory takes no arguments; run it again without any")
     check_stdout()
-    write_report(report())
+    # On Linux, isatty() returns False once the terminal hangs up.
+    was_terminal = stdout_terminal()
+    write_report(report(), was_terminal=was_terminal)

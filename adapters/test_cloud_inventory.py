@@ -899,11 +899,27 @@ class InventoryTests(unittest.TestCase):
         stdout.flush.side_effect = OSError(errno.EIO, "Input/output error")
         stdout.fileno.return_value = 1
         with patch.object(cloud, "WINDOWS", False), patch.object(sys, "stdout", stdout), \
-                patch.object(os, "isatty", return_value=True), \
+                patch.object(os, "isatty", lambda fd: not stdout.write.called), \
                 patch.object(os, "open", return_value=3), patch.object(os, "dup2") as redirect, \
                 patch.object(os, "close"):
             with self.assertRaisesRegex(SystemExit, "open stdout"):
                 cloud.write_report({})
+        redirect.assert_called_once_with(3, 1)
+
+    def test_posix_terminal_hangup_during_probes_reports_closed_stdout(self):
+        background = Mock()
+        background.return_value.result.return_value = {}
+        runtime = {"READY": True, "WINDOWS": False, "background": background}
+        stdout = Mock()
+        stdout.write.side_effect = OSError(errno.EIO, "Input/output error")
+        stdout.fileno.return_value = 1
+        with patch.object(sys, "argv", [cloud.__file__]), patch.object(sys, "stdout", stdout), \
+                patch.object(os, "isatty", lambda fd: not background.called), \
+                patch.object(os, "open", return_value=3), patch.object(os, "dup2") as redirect, \
+                patch.object(os, "close"):
+            with self.assertRaises(SystemExit) as error:
+                runpy.run_path(cloud.__file__, init_globals=runtime, run_name="__main__")
+        self.assertEqual(error.exception.code, cloud.STDOUT_ERROR)
         redirect.assert_called_once_with(3, 1)
 
     def test_posix_regular_file_eio_is_not_reported_as_closed_stdout(self):
