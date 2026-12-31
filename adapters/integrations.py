@@ -629,7 +629,8 @@ def main(args):
     def fail(status, message):
         # print(file=None) would send diagnostics to stdout.
         if sys.stderr is not None:
-            print(message, file=sys.stderr)
+            with suppress(OSError, ValueError):
+                print(message, file=sys.stderr)
         return status
 
     if args not in ([], ["--refresh"]):

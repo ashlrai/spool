@@ -788,9 +788,11 @@ def npm_broken(install, cwd):
     """What npm put here does not start. A slow start, or no Node.js to try it with, proves nothing."""
     try:
         node, _ = npm_programs(install.prefix)
-        return npm_answers(install.tool, node, install.prefix, cwd) is None
+        observed = npm_answers(install.tool, node, install.prefix, cwd)
     except (OSError, Refusal, FutureTimeout, subprocess.TimeoutExpired):
         return False
+    require(observed in (None, install.current))
+    return observed is None
 
 
 def npm_install(tool, root, launcher):
@@ -1531,9 +1533,12 @@ def cursor_links(install):
     links = [local / "bin" / name for name in ("cursor-agent", "agent")]
     require(install.path == links[0] and versions.stat().st_dev == links[0].parent.stat().st_dev)
     for link in links:
-        info = link.lstat()
-        require(stat.S_ISLNK(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.getuid())
-        require(link.resolve(strict=True) == active / "cursor-agent", "launcher_mismatch")
+        try:
+            info = link.lstat()
+            require(stat.S_ISLNK(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.getuid())
+            require(link.resolve(strict=True) == active / "cursor-agent", "launcher_mismatch")
+        except FileNotFoundError as exc:
+            raise Refusal("launcher_mismatch") from exc
     return links
 
 

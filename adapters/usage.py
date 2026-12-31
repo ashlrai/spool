@@ -795,7 +795,7 @@ def main():
     emit(wire)
 
 
-if __name__ == "__main__":
+def cli():
     try:
         main()
     except Reason as why:
@@ -809,3 +809,7 @@ if __name__ == "__main__":
     except Exception:
         # One generic error, including for malformed JSON and missing windows.
         sys.exit("No observation. Check the snapshot, mappings and reset times with --help.")
+
+
+if __name__ == "__main__":
+    cli()

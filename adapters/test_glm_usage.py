@@ -302,6 +302,14 @@ class GlmTests(unittest.TestCase):
         self.invoke(data, "--summary", reason="Try again later")
         self.invoke(data, "--fetch", *MAPS, reason="Try again later")
 
+    def test_invalid_success_flag_explains_the_expected_values(self):
+        reason = "success flag in the quota response. Check for true or false without quotes."
+        for flag in (None, 0, 1, "true", PRIVATE):
+            with self.subTest(flag=flag):
+                data = dict(envelope(SHORT), success=flag)
+                self.invoke(data, "--summary", reason=reason)
+                self.invoke(data, "--fetch", *MAPS, reason=reason)
+
     def test_error_without_code_or_success_says_to_retry(self):
         data = {"error": PRIVATE}
         reason = "service reported an error. Try again later."
@@ -971,6 +979,17 @@ class GlmTests(unittest.TestCase):
         self.assertEqual(
             err.getvalue(), "Could not write the quota result to standard output.\n"
         )
+
+    def test_missing_stdout_does_not_consume_stdin_or_fetch(self):
+        raw = json.dumps(envelope(SHORT)).encode()
+        self.stdin.buffer = io.BytesIO(raw)
+        self.response.read.return_value = raw
+        with redirect_stdout(None), redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(glm_usage.main([]), 1)
+            self.assertEqual(glm_usage.main(["--fetch"]), 1)
+        self.assertEqual(self.stdin.buffer.tell(), 0)
+        self.https.assert_not_called()
+        self.assertEqual(err.getvalue().count("standard output"), 2)
 
     def test_missing_stdout_does_not_report_success(self):
         self.stdin.buffer.read.return_value = json.dumps(envelope(SHORT)).encode()

@@ -1219,6 +1219,10 @@ class Integrations(unittest.TestCase):
         ):
             self.assertEqual(scan.main([PRIVATE]), 2)
             self.assertEqual(out.getvalue(), "")
+            broken = io.StringIO()
+            broken.close()
+            with redirect_stderr(broken):
+                self.assertEqual(scan.main([PRIVATE]), 2)
             self.assertEqual(scan.main(["--refresh"]), 0)
             with patch.object(out, "write", side_effect=OSError(PRIVATE)):
                 self.assertEqual(scan.main([]), 1)
