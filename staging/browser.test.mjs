@@ -2,7 +2,7 @@ import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { fixture, first, origin, start, callback, signout } from './fixture.mjs'
+import { fixture, simulatedEmail, first, origin, start, callback, signout } from './fixture.mjs'
 
 const { chromium, webkit } = createRequire(new URL('../desktop/package.json', import.meta.url))('playwright')
 const executablePath = process.env.SPOOL_TEST_CHROME
@@ -10,8 +10,8 @@ const engine = executablePath || process.platform !== 'darwin' ? chromium : webk
 const browser = await engine.launch({ executablePath })
 after(() => browser.close())
 
-async function preview(t, options = {}) {
-  const f = fixture(), errors = [], paths = []
+async function preview(t, options = {}, f = fixture()) {
+  const errors = [], paths = []
   const context = await browser.newContext({ baseURL: origin, serviceWorkers: 'block', offline: true, ...options })
   t.after(async () => {
     await context.close()
@@ -193,4 +193,62 @@ test('a sign-in email keeps one selectable code and no remote content on a narro
   assert.equal(await page.locator('a, img, form, script, iframe').count(), 0)
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320)
   assert.deepEqual(requests, [])
+})
+
+test('the offline email trial links explicitly and completes both checks without a Spool session', async t => {
+  const provider = simulatedEmail()
+  const { page, leave, enter, f, context } = await preview(t, {
+    viewport: { width: 320, height: 568 }, colorScheme: 'dark',
+  }, fixture(provider))
+  const trial = '/api/auth/email'
+  const title = text => page.getByRole('heading', { name: text, exact: true }).waitFor()
+  const press = name => page.getByRole('button', { name, exact: true }).click()
+  async function verify() {
+    await press('Request test code')
+    for (const [label, code] of [['Email code', '012345'], ['Authenticator code', '065432']]) {
+      const input = page.getByLabel(label, { exact: true })
+      await input.waitFor()
+      await page.waitForFunction(() => document.activeElement?.id === 'code')
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320)
+      assert.ok((await input.boundingBox()).height >= 44)
+      assert.equal(await input.getAttribute('autocomplete'), 'one-time-code')
+      assert.equal(await input.evaluate(el => el === document.activeElement), true)
+      await input.fill(code)
+      await input.press('Enter')
+    }
+  }
+
+  await enter.click()
+  await leave.waitFor()
+  await page.goto(trial)
+  await title('Link a test email')
+  assert.match(await page.innerText('body'), /Offline simulation.*No email is sent/s)
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320)
+  await verify()
+  await title('Confirm the link')
+  await press('Link test email')
+  await title('Test email linked')
+  await page.getByRole('link', { name: 'Back to account' }).click()
+  await leave.click()
+  await enter.waitFor()
+  f.events.length = 0
+  await page.goto(trial)
+  await title('Sign in with email')
+  await verify()
+  await title('Test sign-in complete')
+  assert.equal(f.events.includes('createSession'), false)
+  const cookies = await context.cookies()
+  assert.equal(cookies.length, 1)
+  assert.equal(cookies[0].name, '__Host-spool_email_trial')
+  assert.ok(cookies[0].secure && cookies[0].httpOnly)
+  assert.deepEqual(await page.evaluate(() => [document.cookie, localStorage.length, sessionStorage.length]), ['', 0, 0])
+  assert.doesNotMatch(await page.content(), /012345|065432|test-subject|test-identity|test-session|test-factor|challenge-/)
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320)
+  const headers = { cookie: cookies[0].name + '=' + cookies[0].value }
+  assert.equal((await f.ask('/api/account', { headers })).status, 401)
+  await press('End simulation')
+  await title('Simulation ended')
+  assert.deepEqual(await context.cookies(), [])
+  assert.equal(provider.calls.filter(name => name === 'out-local').length, 2)
+  assert.equal(provider.attempt, 2)
 })
