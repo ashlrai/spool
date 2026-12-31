@@ -305,7 +305,7 @@ class Mission:
         except (OSError, ValueError, RuntimeError):
             marks = None
         if updates:
-            if not all(directory(d, False) for d in self.dirs):
+            if not all(directory(d, False) for d in (self.root, *self.dirs)):
                 return None
             # Keep verified fingerprints even if a later file was missing.
             self.cache.update(updates)
