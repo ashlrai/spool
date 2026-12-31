@@ -1247,6 +1247,27 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(len(result["windows"]), 20)
         self.assertEqual(hashes, 40)
 
+    def test_claude_normalize_reads_each_mapped_meter_once(self):
+        hashes = 0
+
+        class Key(str):
+            def __hash__(self):
+                nonlocal hashes
+                hashes += 1
+                return super().__hash__()
+
+        rows = [
+            [f"Meter {i}", "0% used", "Resets Thursday 6:00 PM"]
+            for i in range(20)
+        ]
+        mapped = {Key(f"Meter {i}"): f"win_{i}" for i in range(20)}
+        hashes = 0
+        result = D["normalize"](
+            "claude", rows, ZONE, NOW, [], mapped=mapped
+        )
+        self.assertEqual(len(result["windows"]), 20)
+        self.assertEqual(hashes, 20)
+
     def test_claude_normalize_resolves_a_shared_reset_once(self):
         class CountedZone(datetime.tzinfo):
             def __init__(self, inner):

@@ -526,9 +526,10 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None, *, ma
     for key, dest in mapped.items():
         evidence = None
         if source in ("claude", "grok"):
-            if key not in by_label:
-                raise MeterMissing(key)
-            _, value, reset = by_label[key]
+            try:
+                _, value, reset = by_label[key]
+            except KeyError:
+                raise MeterMissing(key) from None
             if source == "claude":
                 bps = meter_bps(value)
                 end = resets.get(reset)
