@@ -1174,6 +1174,19 @@ describe('site pages', { concurrency: 6 }, () => {
     assert.ok(size(loaded) < 170, `${size(loaded)} KB: ${loaded.join(', ')}`)
   })
 
+  test('The open night table keeps its commit links above the next picture', () => withPage({
+    viewport: { width: 320, height: 568 }, javaScriptEnabled: false,
+  }, async page => {
+    const night = page.locator('details[aria-label="Spool graph"]')
+    const summary = night.locator('summary')
+    await summary.scrollIntoViewIfNeeded()
+    await summary.press('Enter')
+    assert.ok(await night.locator('tbody a').nth(1).evaluate(link => {
+      const { x, y, width, height } = link.getClientRects()[0]
+      return link.contains(document.elementFromPoint(x + width / 2, y + height / 2))
+    }), 'the next picture must not cover a commit link')
+  }))
+
   test('The night opens as a table over the page', () => withPage({ viewport: { width: 390, height: 780 } }, async page => {
     const night = page.locator('details', { hasText: 'The night as a table' })
     await expect(page.locator('.hole.live')).toHaveCount(4)
