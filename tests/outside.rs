@@ -284,6 +284,7 @@ impl Outside {
                 "PATH",
                 format!("{}:{path}", self.root().join("bin").display()),
             )
+            .env("HOME", self.root())
             .env("XDG_CONFIG_HOME", self.root().join("config"))
             .env("XDG_CACHE_HOME", self.root().join("cache"))
             .args(args)

@@ -404,7 +404,7 @@ pub struct Ledger {
     /// Tools and keys that nobody can work with until somebody signs in again.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub signed_out: crate::sign_ins::AllEnded,
-    /// When a slow source was read last, and why that failed.
+    /// When a slow source was read last, and why that failed. Of the others only that.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub asked: Map<(u64, Option<String>)>,
     /// Which version of a tool did a made-up job last, and who did not understand it.
@@ -623,24 +623,26 @@ fn left(state: &Path, ledger: &mut Ledger) {
         let Some(call) = rec.open_end() else {
             continue;
         };
-        let ids: Vec<&str> = workers(&rec.events[call]).collect();
-        if ids.is_empty() {
-            continue;
-        }
         let steps = |id: &str| crate::trace::path(&dir, call, id);
         // A `.group` file is the agent on this computer. Elsewhere the agent is
-        // not that group, and a missing `.group` is how a remote call is known.
-        if ids
-            .iter()
-            .any(|id| steps(id).with_extension("group").exists())
+        // not that group, and a missing `.group` is how a remote worker is known.
+        let (here, there): (Vec<_>, Vec<_>) = workers(&rec.events[call])
+            .map(steps)
+            .partition(|steps| steps.with_extension("group").exists());
+        // With all of them here, their groups say it all. One that somebody waited for in
+        // vain keeps its time.
+        let vain = || rec.events[call..].iter().any(|e| e["event"] == "unknown");
+        let stopped = |steps: &PathBuf| crate::transport::ended(&steps.with_extension("group"));
+        if there.is_empty()
+            || !here.is_empty() && (vain() || !here.iter().all(stopped))
+            || !there.iter().all(|steps| crate::trace::ends(steps))
         {
             continue;
         }
-        if !ids.iter().all(|id| crate::trace::ends(&steps(id))) {
+        // While one may still be open, the worker behind it goes on.
+        let open = |steps: &&PathBuf| !crate::transport::end(&steps.with_extension("link"));
+        if there.iter().filter(open).count() > 0 {
             continue;
-        }
-        for id in &ids {
-            crate::transport::end(&steps(id).with_extension("link"));
         }
         if let Some(pending) = ledger.pending.get_mut(&run) {
             pending.until = pending.until.map(|until| until.min(now() + LAST_WORDS));
@@ -1094,7 +1096,7 @@ impl Staging {
     }
 }
 
-const LEDGER: &str = "capacity.json";
+pub(crate) const LEDGER: &str = "capacity.json";
 
 /// Put into `new` what stands in `all` and not in `known`, which is as much of it as
 /// this version understands. True if that is more than an empty field.
@@ -1345,7 +1347,10 @@ impl Record {
             let detail = &e["detail"];
             match e["event"].as_str() {
                 Some("dispatch") => call = Some(&detail["worker_units"]),
-                Some("quota_paused") => {
+                Some(event)
+                    if event == "quota_paused"
+                        || event == "worker_stopped" && detail["stage"] == "signed_out" =>
+                {
                     let each = call.zip(detail["worker"].as_str());
                     units += each.and_then(|(each, id)| each[id].as_u64()).unwrap_or(0);
                 }

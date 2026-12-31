@@ -68,9 +68,12 @@ pub(super) fn watch(server: &Arc<Server>) {
 }
 
 impl Server {
+    /// What waits, without all else that a page shows. It is asked for day and night.
     pub(super) fn inbox(&self) -> Result<Value> {
-        let state: Value = serde_json::from_slice(&self.snapshot()?)?;
-        Ok(state["inbox"].clone())
+        let pool: Pool = spec::read(&self.pool)?;
+        pool.validate()?;
+        let report = overview::run(&pool, &self.state, overview::Options::waiting())?;
+        Ok(self.away(&report))
     }
 
     /// All of them in one look, because each place that it does not name is forgotten.
@@ -152,6 +155,9 @@ impl Server {
     pub(super) fn told(&self, device: &Device) -> Result<Value> {
         let mut told = tell::chosen(&self.state)?;
         told["on"] = json!(device.push.is_some());
+        // The hours go by this clock, and the phone can be in another place.
+        let minute = crate::leftover::wall(super::now()) / 60 % 1440;
+        told["clock"] = json!(format!("{:02}:{:02}", minute / 60, minute % 60));
         told["key"] = self.wake(&BTreeMap::new())?["key"].take();
         Ok(told)
     }

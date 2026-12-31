@@ -505,6 +505,21 @@ fn a_slow_source_is_asked_once_in_a_while_and_work_goes_on_without_it() {
 }
 
 #[test]
+fn the_doctor_gives_the_reason_of_a_source_that_was_not_read() {
+    let f = Fixture::new();
+    f.mode("signed-out");
+    f.cli(&["usage", "--refresh"], "", 1);
+    let why = "how much is left of account could not be read. Signed out. Run provider login.";
+    let seen = f.cli(&["doctor", "--all-in"], "", 0);
+    assert_eq!(seen["resources"]["remote"]["why"], why, "{seen}");
+    // Once it was read, that is no reason any more.
+    f.mode("ok");
+    f.cli(&["usage", "--refresh"], "", 0);
+    let seen = f.cli(&["doctor", "--all-in"], "", 0);
+    assert_eq!(seen["resources"]["remote"]["why"], Value::Null, "{seen}");
+}
+
+#[test]
 fn a_slow_source_that_failed_is_asked_again_at_once_by_its_name() {
     let mut f = Fixture::new();
     f.pool["collectors"]["provider"]["every_seconds"] = json!(600);

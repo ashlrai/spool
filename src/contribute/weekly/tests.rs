@@ -25,6 +25,20 @@ fn an_account_gives_no_more_in_seven_days_than_its_person_allows() {
     note(state, job(0, Some(2.5))).unwrap();
     assert!(!within(state, "claude", 5));
     assert!(within(state, "claude", 6) && within(state, "codex", 5));
+    // An answer to an old request counts when it was made, for the account that made it.
+    let round = |days_ago: u64, percent| Round {
+        at: now() - days_ago * DAY,
+        account: "codex".into(),
+        percent: Some(percent),
+        ..Round::default()
+    };
+    let old = Done {
+        rounds: vec![round(9, 80.0), round(2, 4.0)],
+        ..job(20, Some(70.0))
+    };
+    note(state, old).unwrap();
+    assert!(within(state, "claude", 6) && within(state, "codex", 5));
+    assert!(!within(state, "codex", 4));
     // What cannot be read could be anything.
     std::fs::write(state.join(DONE), "{").unwrap();
     assert!(!within(state, "codex", 5));

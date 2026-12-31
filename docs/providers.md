@@ -49,6 +49,13 @@ profiles `grok`, with [a reader for the usage page](browser.md), and `devin-max`
 read [what all-in may spend](all-in.md) first. Without both, workers for plans and
 keys stay off, and each account is limited to five calls until you edit the pool.
 
+A factory can get one more of `claude`, `opus`, `fable`, `codex`, `grok` or `agy` later, as if
+you had made it with it. What you changed in its pool stays:
+
+```sh
+spool pool --connect codex --track codex
+```
+
 To give one worker no new jobs for a while, and to let it go on later:
 
 ```sh

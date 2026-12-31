@@ -97,6 +97,23 @@ pub(crate) fn bring(dir: &Path, names: &[&str]) -> Result<()> {
     put(dir, &new, read(&dir.join(NOTES)).unwrap_or_default())
 }
 
+/// Write one that this folder went without until now.
+pub(crate) fn add(dir: &Path, name: &str) -> Result<()> {
+    let script = SCRIPTS.into_iter().filter(|(id, _)| *id == name);
+    let notes = read(&dir.join(NOTES)).unwrap_or_default();
+    put(dir, &script.collect::<Vec<_>>(), notes)
+}
+
+/// How the workers of this computer are started: Python and the script in the kit.
+pub(crate) fn worker(pool: &crate::spec::Pool) -> Result<[String; 2]> {
+    let commands = pool.resources.values().map(|r| &r.command);
+    commands
+        .filter(|words| words.len() > 2 && words[2].ends_with("worker.py"))
+        .map(|words| [words[0].clone(), words[2].clone()])
+        .find(|[_, script]| Path::new(script).is_absolute())
+        .context("the pool has no worker.py of this computer")
+}
+
 /// Bring them up to date and tell a person who sees it. A program expects
 /// nothing here but its answer or one error.
 pub fn renew(dir: &Path, state: &Path) {

@@ -495,6 +495,17 @@ fn the_list_has_all_that_goes_on_and_the_latest_that_ended() {
 }
 
 #[test]
+fn the_first_change_that_passed_comes_with_the_command_that_shows_it() {
+    let q = Queue::new();
+    q.define("first", &["a"]);
+    q.json(&["add", "first/m.json", "--id", "first"]);
+    let show = "spool queue patch first";
+    assert_ne!(q.json(&["status"])["more"], show);
+    assert_eq!(q.json(&["work", "--live"])["more"], show);
+    assert_eq!(q.json(&["status"])["more"], show);
+}
+
+#[test]
 fn idempotent_add_and_patch_use_the_frozen_inputs() {
     let q = Queue::new();
     q.define("repair", &["a"]);
@@ -4198,10 +4209,24 @@ fn a_smaller_job_neither_lands_nor_counts_without_the_whole() {
     shift_ends(&q);
     q.status("wide-s1", "verified", 1);
     q.status("wide-s2", "verified", 1);
-    let landed = q.json(&["land", "wide-s1,wide-s2"]);
-    assert_eq!(landed["landed"], json!([]), "{landed}");
-    let why = landed["left_out"][0]["reason"].as_str().unwrap();
-    assert!(why.ends_with("Land wide"), "{why}");
+    let refused = || {
+        let landed = q.json(&["land", "wide-s1,wide-s2"]);
+        assert_eq!(landed["landed"], json!([]), "{landed}");
+        let why = landed["left_out"][0]["reason"].as_str().unwrap();
+        assert!(why.ends_with("Land wide"), "{why}");
+    };
+    refused();
+    // An older Spool did not write beside a smaller job what it is a piece of.
+    let receipt = q.root().join(".spool/queue/jobs/wide-s1/receipt.json");
+    let kept = fs::read(&receipt).unwrap();
+    let mut old: Value = serde_json::from_slice(&kept).unwrap();
+    let piece = old.as_object_mut().unwrap().remove("piece");
+    assert_eq!(piece.unwrap()["of"], "wide");
+    fs::write(&receipt, old.to_string()).unwrap();
+    refused();
+    let back = q.revise("wide-s1", "more", "Write more.", 2).to_string();
+    assert!(back.contains("Send wide back"), "{back}");
+    fs::write(&receipt, kept).unwrap();
     let map = || {
         let out = Command::new(env!("CARGO_BIN_EXE_spool"))
             .current_dir(q.root())
