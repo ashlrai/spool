@@ -194,6 +194,16 @@ pub fn note(detail: &mut Value, r: &Resource, said: &[Said], ledger: &Ledger) {
     }
 }
 
+/// The same for a call that is still open, by what its worker said in it so far. Before its first
+/// word that is what it said last.
+pub fn open(id: &str, r: &Resource, said: &[Said], ledger: &Ledger) -> Value {
+    let last = ledger.models.get(id).filter(|last| last.asked == asked(r));
+    let last = last.filter(|_| said.is_empty()).map(|last| &last.said[..]);
+    let mut used = json!({});
+    note(&mut used, r, last.unwrap_or(said), ledger);
+    used
+}
+
 /// One name for a worker together with what it works with, such as `opus
 /// claude-opus-5-6 high fast`. By it a result counts for the same in the chat, in the
 /// queue and in what was learned. What nobody knows is left out.
@@ -255,10 +265,12 @@ pub fn in_words(used: &Use) -> Option<Value> {
     Some(row)
 }
 
-/// What an agent was sent off with: what somebody picked for this call, or the model
-/// that its worker followed then.
+/// What an agent works with in a call that it was sent off to. An older record has only what
+/// somebody picked for the call, or the model that its worker followed then.
 pub fn sent(call: &Value, id: &str) -> Option<Value> {
-    noted(&call["picked"][id]).or_else(|| noted(&json!({"model":call["models"][id]})))
+    noted(&call["uses"][id])
+        .or_else(|| noted(&call["picked"][id]))
+        .or_else(|| noted(&json!({"model":call["models"][id]})))
 }
 
 /// The best of what is known about each part, in words for people and with the
