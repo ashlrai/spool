@@ -361,6 +361,14 @@ class NoEligibleGrant(DashboardError):
     )
 
 
+class GrantBalanceTooSmall(DashboardError):
+    """A positive grant balance rounds down to zero basis points."""
+    message = (
+        "The earliest expiring grant with a positive balance has less than 0.01% left. "
+        "Wait for it to expire or select another account or grant."
+    )
+
+
 class ObservationUnwritten(DashboardError):
     """The completed observation could not be written to standard output."""
     message = (
@@ -454,7 +462,8 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
     # A single unscoped meter can report zero *usable* basis points.
     # A sub-unit balance never proves depletion for rollover, and cannot
     # be skipped to select a different grant.
-    require(bps > 0 or evidence is None and len(issued) == 1)
+    if bps == 0 and (evidence is not None or len(issued) != 1):
+        raise GrantBalanceTooSmall()
     if evidence is not None:
         def identity(end):
             _, start, total, scopes = issued[end]

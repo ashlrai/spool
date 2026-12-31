@@ -748,6 +748,7 @@ class Dashboard(unittest.TestCase):
         path = str(Path(__file__).with_name("dashboard.py"))
         for row, message in (
             (closed, "every matching grant is spent, inactive or expired"),
+            (["Dec 1, 2029", "Active", "$0.01 / $120", "Jan 5, 2030"], "less than 0.01%"),
             (["?", *closed[1:]], "Check the focused page"),
             (["Dec 1, 2029, 2:23 PM GMT+24", *closed[1:]], "rows do not match"),
             (["Dec 1, 2029, 2:23 PM UTC-3:60", *closed[1:]], "rows do not match"),
