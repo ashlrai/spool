@@ -562,6 +562,9 @@ class SourceTests(unittest.TestCase):
                 return data
 
         def count_sums(file, mode="r", *args, **kwargs):
+            if file.name == "Spool.app.zip" and mode == "rb":
+                self.assertTrue(file.with_name("SHA256SUMS").is_file(),
+                                "read the package without a checksum file")
             if file.name == "SHA256SUMS" and mode == "rb":
                 return CountedSums(io.FileIO(file, mode))
             return opening(file, mode, *args, **kwargs)

@@ -459,10 +459,10 @@ class SourceBuild:
             try:
                 cls.check(not checked.is_symlink() and package.is_file() and not package.is_symlink()
                           and 0 < package.stat().st_size <= 192 * 1024 * 1024, "invalid_app")
-                with package.open("rb") as stream:
-                    checksum = hashlib.file_digest(stream, "sha256").hexdigest()
                 sums = checked / "SHA256SUMS"
                 cls.check(sums.is_file() and not sums.is_symlink(), "digest_mismatch")
+                with package.open("rb") as stream:
+                    checksum = hashlib.file_digest(stream, "sha256").hexdigest()
                 expected = f"{checksum}  Spool.app.zip\n".encode("ascii")
                 with sums.open("rb") as stream:
                     # One extra byte catches trailing data without reading the rest.
