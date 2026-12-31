@@ -1047,6 +1047,12 @@ class PeerSetupTests(unittest.TestCase):
             with patch.object(peer, "FENCE", bad):
                 self.call("unsafe", sha=BEFORE)
 
+    def test_a_non_string_fence_payload_is_unsafe_during_check(self):
+        self.prior()
+        for bad in (None, 1, b""):
+            with patch.object(peer, "FENCE", (AFTER, (), bad)):
+                self.call("unsafe", sha=BEFORE)
+
     def test_upgrade_scans_folder_once_to_prune_stale_files(self):
         self.prior()
         stage = self.folder / f".worker-stage-{'0' * 32}"

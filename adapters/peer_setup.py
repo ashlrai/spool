@@ -225,7 +225,8 @@ def setup(worker_sha256, expected, payload_hex):
     sha256, older, fence_hex = (None, (), "") if FENCE is None else FENCE
     require(FENCE is None or (isinstance(sha256, str) and DIGEST.fullmatch(sha256)
             and isinstance(older, (list, tuple))
-            and all(isinstance(item, str) and DIGEST.fullmatch(item) for item in older)))
+            and all(isinstance(item, str) and DIGEST.fullmatch(item) for item in older)
+            and isinstance(fence_hex, str)))
     if install:
         require(expected == "absent" or (isinstance(expected, str) and DIGEST.fullmatch(expected)))
         require(payload_hex is not None or (sha256 and expected == worker_sha256))
