@@ -1370,6 +1370,15 @@ sys.stdin.read()"""
             "Chat-4bit": ([["LM Studio", "Chat-4bit"], ["oMLX", "fast"]], 7200, False),
             "own": ([["oMLX", "own"]], None, False), "Earlier prompts": ([], None, True)})
 
+    @unittest.skipUnless(POSIX, "links")
+    def test_an_omlx_link_to_an_unknown_folder_is_not_followed(self):
+        base = self.home / ".omlx"
+        (base / "models").mkdir(parents=True)
+        kept = self.file(self.root / "elsewhere/model.safetensors")
+        (base / "models/fast").symlink_to(self.root / "elsewhere", target_is_directory=True)
+        self.assertEqual(self.models(), {})
+        self.assertTrue(kept.exists())
+
     def test_hugging_face_checks_ownership_only_for_model_folders(self):
         hub = self.root / "cache/huggingface/hub"
         self.file(hub / "models--org--name/snapshots/1/model.safetensors")

@@ -446,7 +446,7 @@ class Models:
                 row = hit[1] if hit else None
                 if row:  # A link to what another keeps.
                     row["ids"].append(("oMLX", name))
-                elif os.path.isdir(path):
+                elif not os.path.islink(os.path.join(root, name)) and os.path.isdir(path):
                     at = bisect.bisect_left(keys, path)
                     if at == len(keys) or not keys[at].startswith(path):
                         row = self.add(path[:-1], name, "oMLX", weigh(path), "oMLX")
