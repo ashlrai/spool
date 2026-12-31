@@ -914,6 +914,12 @@ class PersonTests(unittest.TestCase):
             self.assertEqual(self.tried(), {})
         self.assertEqual(steers.read_text(), "")
 
+    def test_what_is_installed_is_not_told_where_the_runner_keeps_its_files(self):
+        self.installer = '[ -z "$RUNNER_TEMP$RUNNER_WORKSPACE" ] || echo told >> ~/told; ' + self.installer
+        with patch.dict(os.environ, RUNNER_TEMP=str(self.root), RUNNER_WORKSPACE=str(self.root)):
+            self.assertEqual(self.tried(), {})
+        self.assertFalse((self.root / "told").exists())
+
     def test_an_older_version_is_named_with_the_newest(self):
         self.program = PROGRAM.replace("9.8.7", "9.8.6")
         failed = self.tried()

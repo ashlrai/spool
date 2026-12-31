@@ -144,10 +144,12 @@ class Person:
         self.inside = []
         self.container = None
         # They have no account, so the token stays with `gh`, and so do the files
-        # that steer later steps of the job, like GITHUB_ENV. PowerShell 7 starts
-        # this program and would lead an older one to the wrong modules.
+        # that steer later steps of the job, like GITHUB_ENV, and the runner's
+        # folders that lead to them. PowerShell 7 starts this program and would
+        # lead an older one to the wrong modules.
         env = {k: v for k, v in os.environ.items()
-               if not k.upper().startswith(("GH_", "GITHUB_", "ACTIONS_", "PSMODULEPATH"))}
+               if not k.upper().startswith(("GH_", "GITHUB_", "ACTIONS_", "RUNNER_TEMP", "RUNNER_WORKSPACE",
+                                            "PSMODULEPATH"))}
         self.at = {"cwd": tempfile.mkdtemp(), "env": env}
         if image:
             # Nothing stops it. GitHub throws the whole computer away.
