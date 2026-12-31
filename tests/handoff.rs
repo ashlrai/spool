@@ -52,6 +52,14 @@ if mode.startswith('each '):
 if key == 'primary' and (root/'drop-review').exists():
     (root/'review.offline').touch()
     (root/'probes').touch()
+if key == 'primary' and (root/'takes-an-hour').exists():
+    # Every reading is as old when this call ends.
+    books = root/'.spool/capacity.json'
+    ledger = json.loads(books.read_text())
+    for limit in ledger['usage'].values():
+        if limit.get('observation'):
+            limit['observation']['observed_at'] -= 3600
+    books.write_text(json.dumps(ledger))
 if key == 'primary' and (root/'drop-cash').exists():
     (root/'cash.offline').touch()
 if mode == 'wrong-then-stop':
@@ -276,6 +284,41 @@ fn two_identical_failed_edits_prefer_another_solo_writer_for_the_next_attempt() 
     assert_eq!(f.resume(0), out);
     assert_eq!(f.calls(), "primary\nprimary\nbackup\n");
     assert_eq!(f.cli(&["usage"], 0)["spent"], json!({"first":2,"second":1}));
+}
+
+#[test]
+fn an_account_whose_reading_got_too_old_during_an_attempt_is_read_for_the_next_one() {
+    // Nothing else waits, so nobody but the job itself has that account read again. One
+    // reading that still counts is enough, and a source that just failed is left alone.
+    for (long, works, polls) in [(true, true, 2), (false, true, 1), (false, false, 1)] {
+        let mut f = Fixture::repeated_solo();
+        let log = f.dir.path().join("polls");
+        // What ends sooner goes first.
+        f.pool["windows"] = json!({
+            "grant":{"kind":"observed","limit":10,"max_age_seconds":300},
+            "sooner":{"kind":"expires","limit":10,"expires_at":4_102_444_000_u64},
+        });
+        f.pool["groups"]["first"]["windows"] = json!(["sooner"]);
+        f.pool["groups"]["second"]["windows"] = json!(["grant"]);
+        f.pool["collectors"] = json!({"page":{"windows":["grant"],
+            "command":["python3","-I","-S","-c",r#"import json, sys, time
+with open(sys.argv[1], "a") as log:
+    print("poll", file=log)
+if sys.argv[2] == "false": sys.exit(1)
+print(json.dumps(dict(version=1,observed_at=int(time.time()),windows=dict(grant=dict(remaining_bps=10000,reset_at=4102444800)))))
+"#,log,works.to_string()]}});
+        if long {
+            fs::write(f.dir.path().join("takes-an-hour"), "").unwrap();
+        }
+        f.cli(&["queue", "add", "mission.json", "--id", "again"], 0);
+        f.cli(&["queue", "work", "--all-in", "--live", "--learn"], 0);
+        let calls = f.calls();
+        let calls: Vec<_> = calls.lines().take(2).collect();
+        let second = if works { "backup" } else { "primary" };
+        assert_eq!(calls, ["primary", second], "{long}");
+        let read = fs::read_to_string(&log).unwrap().lines().count();
+        assert_eq!(read, polls, "{long} {works}");
+    }
 }
 
 #[test]

@@ -87,8 +87,9 @@ ${stripe}
   const credits = creditLine(config)
   return `<main id="content" class="pricing">
 <h1>Spool Cloud pricing</h1>
-<p>Local stays free. Paid plans keep a factory running when the laptop is closed. A year is ${safe(config.annual_months_charged)} months of the monthly price.</p>
-<p>Bring your own compute is not billed. Outcome charging is off.</p>
+<p>Local stays free and needs no account. Signing in alone does not start a hosted factory. <a href="/contact?topic=spool-cloud">Ask about the private beta</a>.</p>
+<p>A year is ${safe(config.annual_months_charged)} months of the monthly price.</p>
+<p>Bring your own compute is not billed. Each attempt a hosted factory starts counts as an agent run even on your own computer. Outcome charging is off.</p>
 ${plans}${usage}${credits ? `\n<p>${safe(credits)}</p>` : ''}
 </main>`
 }
@@ -106,9 +107,11 @@ ${priceLine(plan)}. ${included(plan)} Hosted factory: ${yesNo(plan.hosted_factor
   const credits = creditLine(config)
   return `# Spool Cloud pricing
 
-Local stays free. Paid plans keep a factory running when the laptop is closed. A year is ${config.annual_months_charged} months of the monthly price.
+Local stays free and needs no account. Signing in alone does not start a hosted factory. [Ask about the private beta](https://spoolsf.com/contact?topic=spool-cloud).
 
-Bring your own compute is not billed. Outcome charging is off.
+A year is ${config.annual_months_charged} months of the monthly price.
+
+Bring your own compute is not billed. Each attempt a hosted factory starts counts as an agent run even on your own computer. Outcome charging is off.
 
 ${plans}${usage}${credits ? `\n\n${credits}` : ''}
 `
