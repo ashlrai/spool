@@ -1330,7 +1330,7 @@ impl<'a> See<'a> {
         let (id, from, text) = (said(row, "id"), said(row, "from"), said(row, "text"));
         let found = Question::find(from, text);
         // What answers the operator is only told, unless it asks for more.
-        if row["at"].as_u64()? + WEEK < self.at || row["reply"] == true && found.is_none() {
+        if row["reply"] == true && found.is_none() {
             return None;
         }
         let key = &digest(id.as_bytes())[..12];

@@ -256,7 +256,7 @@ pub(super) const WORDS: &[Words] = &[
             way("text", "", "It gets your words.", ANSWERED),
         ],
         best: "",
-        nothing: "If you do nothing, the message goes from here after a week." },
+        nothing: "If you do nothing, it waits." },
 
     // Nobody works on what waits.
     Words { of: "paused", several: "",

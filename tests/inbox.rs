@@ -1778,6 +1778,27 @@ fn a_teammate_asks_by_a_message_and_gets_the_answer_as_one() {
 }
 
 #[test]
+fn what_a_teammate_wrote_waits_until_it_is_answered() {
+    let f = Factory::new(&["a"]);
+    team(&f);
+    for (id, text) in [("ask", QUESTION), ("note", "The nightly build fails.")] {
+        let to = ["--from", "builder", "--to", "operator", "--id", id];
+        f.say(&[&["team", "send"][..], &to].concat(), text);
+    }
+    let pool = f.json(&["team", "status"])["pool_sha256"].take();
+    let path = format!(".spool/team/{}/state.json", pool.as_str().unwrap());
+    let mut state = f.read(&path);
+    for m in state["messages"].as_object_mut().unwrap().values_mut() {
+        m["at"] = json!(now() - 30 * 86_400);
+    }
+    f.write(&path, &state);
+    assert_eq!(f.waiting(), ["message", "question"]);
+    f.answer(&f.entry("question"), "quiet");
+    f.answer(&f.entry("message"), "done");
+    assert_eq!(f.waiting(), [""; 0]);
+}
+
+#[test]
 fn what_leaves_this_computer_or_comes_from_outside_is_read_first() {
     let f = Factory::new(&["a"]);
     team(&f);
