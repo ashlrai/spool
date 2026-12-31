@@ -1021,6 +1021,22 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(app.destination.read_bytes(), b"operator modified")
         self.assertFalse(self.app().run("status", None)["managed"])
 
+    def test_install_reports_a_full_disk_and_can_retry_without_staging_again(self):
+        self.install("v1.0.0")
+        app = self.app("1.0.0")
+        before = app.destination.read_bytes()
+        self.release("v1.1.0")
+        app.run("stage", self.tag)
+        args = ["install.py", "install", "--kind", "cli", "--current", app.current, "--tag", self.tag]
+        with patch.object(sys, "argv", args), patch.object(Path, "home", return_value=self.home), \
+             patch.object(updater, "host", return_value=self.target), \
+             patch.object(updater.os, "fsync", side_effect=OSError(errno.ENOSPC, "no space")):
+            reply = updater.main()
+        self.assertEqual((reply["status"], reply["reason"]), ("error", "disk_full"))
+        self.assertEqual(app.destination.read_bytes(), before)
+        app.run("install", self.tag)
+        self.assertEqual(app.destination.read_bytes(), self.files[self.asset])
+
     def test_steady_cli_path_and_explicit_rollback(self):
         first = self.install("v1.0.0")
         second = self.install("v1.1.0")
