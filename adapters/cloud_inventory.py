@@ -194,7 +194,7 @@ def environment(folder):
     return clean
 
 
-def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
+def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4, decode=True):
     until = min(deadline, time.monotonic() + wait)
     if until <= time.monotonic():
         raise TimeoutError()
@@ -238,7 +238,7 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
         if child.wait(timeout=max(0, until - time.monotonic())):
             raise OSError()
         require(body)
-        return body.decode("utf8")
+        return body.decode("utf8") if decode else body
     except Exception:
         if child.returncode is None:
             with suppress(OSError, subprocess.TimeoutExpired):
@@ -308,7 +308,9 @@ def help_fields(text, usage):
 
 
 def active_count(body):
-    rows = decode_object(body.encode("utf-8"), 256 * 1024, lambda: require(False), object_only=False)
+    if isinstance(body, str):
+        body = body.encode("utf-8")
+    rows = decode_object(body, 256 * 1024, lambda: require(False), object_only=False)
     require(isinstance(rows, list) and len(rows) <= MAX_SESSIONS)
     seen = set()
     for row in rows:
@@ -381,7 +383,7 @@ def inspect(tool, exe, folder, deadline):
                 profile = user_home() / ".claude"
                 if local_path(profile) and stat.S_ISDIR(profile.lstat().st_mode):
                     body = run(exe, ["agents", "--json", "--setting-sources", ""], folder, deadline,
-                               limit=256 * 1024, profile=profile)
+                               limit=256 * 1024, profile=profile, decode=False)
                     active = active_count(body)
     elif tool == "devin":
         local = record("print" in flags, "devin_print")
