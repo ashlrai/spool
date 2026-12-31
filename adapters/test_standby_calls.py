@@ -6,9 +6,31 @@ import os
 import signal
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 
 from test_standby import PACE, SPOOL
 from test_standby_ssh import OverSsh
+
+
+class Beside(unittest.TestSuite):
+    """Each test mostly waits, and has two factories of its own. So some run at the same time."""
+
+    def run(self, result, debug=False):
+        def alone(test):
+            said = unittest.TestResult()
+            test.run(said)
+            return said
+
+        with ThreadPoolExecutor(4) as pool:
+            for said in pool.map(alone, self):
+                result.testsRun += said.testsRun
+                for kind in ("failures", "errors", "skipped"):
+                    getattr(result, kind).extend(getattr(said, kind))
+        return result
+
+
+def load_tests(loader, _tests, _pattern):
+    return Beside(loader.loadTestsFromTestCase(CallsTests))
 
 
 @unittest.skipUnless(SPOOL and os.name == "posix", "needs an engine in SPOOL_BIN and signals")
