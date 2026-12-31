@@ -327,6 +327,12 @@ def inventory(usage):
             info.update(cli="ok", cli_version=version[1].decode("ascii"))
             if not usage:
                 return info
+            homes = (os.environ.get("USERPROFILE") if WINDOWS else None, os.environ.get("HOME"))
+            absolute = (path for path in homes if path and os.path.isabs(path))
+            home = next(filter(os.path.isdir, absolute), None)
+            if not home:
+                info["usage"] = "missing_home"
+                return info
             # Never pass a session/turn id or treat generic token statistics
             # as the user's subscription balance.
             for args, scan in (
@@ -336,12 +342,6 @@ def inventory(usage):
                 if not local_scan(binary, args, cwd, env, deadline, scan()):
                     info["usage"] = "unsupported"
                     return info
-            homes = (os.environ.get("USERPROFILE") if WINDOWS else None, os.environ.get("HOME"))
-            absolute = (path for path in homes if path and os.path.isabs(path))
-            home = next(filter(os.path.isdir, absolute), None)
-            if not home:
-                info["usage"] = "missing_home"
-                return info
             env["HOME"] = home
             if WINDOWS:
                 env["USERPROFILE"] = home
