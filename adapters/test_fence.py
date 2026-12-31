@@ -565,6 +565,18 @@ class CommandTests(unittest.TestCase):
                 answer = json.loads(said.getvalue())
                 self.assertEqual((answer["id"], answer["error"]["code"]), (None, -32700))
 
+    def test_a_request_that_is_too_long_gives_the_byte_limit(self):
+        ping = b'{"id":1,"method":"ping"}'
+        for end in [b" \n"], [b" ", b"\n"]:
+            with self.subTest(end), patch("fence.LONGEST_LINE", len(ping)), \
+                    patch("select.select", return_value=([0], [], [])), \
+                    patch("os.read", side_effect=[ping, *end, ping + b"\n", b""]), redirect_stdout(io.StringIO()) as said:
+                fence.serve({}, 0)
+                failed, pong = map(json.loads, said.getvalue().splitlines())
+                self.assertEqual((failed["id"], failed["error"]["code"]), (None, -32700))
+                self.assertIn(f"Send at most {len(ping)} bytes before the newline", failed["error"]["message"])
+                self.assertEqual((pong["id"], pong["result"]), (1, {}))
+
     def test_a_line_that_grows_without_end_is_a_parse_error(self):
         line = b" " * (fence.LONGEST_LINE + 1)
         said = io.StringIO()

@@ -372,6 +372,7 @@ def serve(folders, room):
     calls, by_id, rest, rest_size, cancelled = set(), {}, [], 0, object()
     deadlines = []
     overlong = False
+    size_error = {"code": -32700, "message": f"Request too long. Send at most {LONGEST_LINE} bytes before the newline."}
 
     def finite_float(value):
         number = float(value)
@@ -478,19 +479,21 @@ def serve(folders, room):
                         continue
                     try:
                         if rest_size + len(line) > LONGEST_LINE:
-                            raise ValueError(line)
+                            say(None, error=size_error)
+                            continue
                         if rest:
                             rest.append(line)
                             line = b"".join(rest)
                         take(json.loads(line, parse_constant=finite_float, parse_float=finite_float))
                     except (AttributeError, RecursionError, ValueError):  # Not JSON, or no object where one belongs.
                         say(None, error={"code": -32700, "message": "Parse error"})
-                    rest.clear()
-                    rest_size = 0
+                    finally:
+                        rest.clear()
+                        rest_size = 0
                 if tail and not overlong:
                     rest_size += len(tail)
                     if rest_size > LONGEST_LINE:
-                        say(None, error={"code": -32700, "message": "Parse error"})
+                        say(None, error=size_error)
                         rest.clear()
                         rest_size, overlong = 0, True
                     else:
