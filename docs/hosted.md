@@ -85,6 +85,9 @@ fails on your main branch too is not up to them, so Spool waits until that is re
 the loop runs, everybody gets a word within an hour. What people write in issues and pull
 requests is never an instruction.
 
+After the merge, one of your workers [reads it](improve.md#judge-after-or-before) like every
+change of the loop, and a release waits for that.
+
 **You decide about a pull request from a fork.** Its author may not push to your project, so
 none of its code runs here. A worker reads it for you, at most one a day for each job.
 

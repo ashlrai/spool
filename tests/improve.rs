@@ -2575,7 +2575,7 @@ fn a_judge_reads_the_largest_changes_first_and_only_what_fits() {
     changes.extend([("defect", "less", 1); 23]);
     changes.push(("tenfold", "leap", 5000));
     landed(&f, &changes, 1);
-    f.turns(3);
+    f.turns(6);
     let calls = f.requests("faults");
     let words = |call: &Value| {
         let diffs = diffs(call);
@@ -2585,10 +2585,10 @@ fn a_judge_reads_the_largest_changes_first_and_only_what_fits() {
         };
         [of("leap"), of("much"), of("less")]
     };
-    // The leap is too long even alone, so its end is left out. What does not
-    // fit beside it goes first the next time.
+    // The leap is too long even alone, so it comes in parts. What does not
+    // fit beside its first one goes with the last.
     let all: Vec<_> = calls.iter().map(words).collect();
-    assert_eq!(all, [[1, 0, 18], [0, 1, 5]]);
+    assert_eq!(all, [[1, 0, 18], [1, 0, 0], [1, 0, 0], [1, 1, 5]]);
     let leap = diffs(&calls[0]);
     let leap = leap.iter().find(|text| text.starts_with("Add leap"));
     assert!(leap.unwrap().ends_with("\n[The rest is left out here.]"));

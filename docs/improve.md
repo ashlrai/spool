@@ -320,6 +320,13 @@ that is [shared](providers.md#an-account-that-shares-its-traffic) judges only wh
 everybody can read, and one whose calls cost more than two units judges nothing. If there
 is no other, nobody does.
 
+It gets every line, also of a file that the project tells Git to take for no text. A change
+that is too long for one call goes to the judge with the most room, and if that is not
+enough, up to six read it one after the other, tests first. It counts as judged after the
+last of them. What nobody was shown, such as a picture or a part after that, is named in
+`unseen` of its row, and `in_part` counts such changes. If a change takes out lines that
+another job landed this week, the judge hears which job that was and why it was made.
+
 In `spool improve status`, `unread` counts the landed changes that nobody has judged yet,
 and `since` is when the first of them landed. `unheard` of them had a judge that did not
 count. `given_up` counts those that nobody will judge any more. `faults` says how many
