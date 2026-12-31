@@ -463,16 +463,19 @@ fn forecast<'a>(
     }
     const AN_HOUR: f64 = HOUR as f64;
     let ahead = (now.ends_at - now.at) as f64;
-    // As far back as the end is ahead, but at most a day, which has its night too.
-    let span = ahead.clamp(AN_HOUR, DAY as f64);
+    // What was seen in an hour does not carry for a week. More than two days say nothing new.
+    let least = (ahead / 20.0).clamp(AN_HOUR, 2.0 * DAY as f64);
+    // As far back as the end is ahead, but at most a day, which has its night too. The end of
+    // a month needs a little more.
+    let span = ahead.clamp(AN_HOUR, DAY as f64).max(least);
     // It was full when it started, also if nobody looked.
     let start = length.and_then(|length| first.ends_at.checked_sub(length));
     let start = start.filter(|at| *at < first.at);
     let start = start.map(|at| Level::new(at, FULL, first.ends_at));
     let all: Vec<_> = start.iter().chain(levels).cloned().collect();
     let (much, time) = used(&all, length, span);
-    // What was seen in an hour does not carry for a week.
-    if time < (ahead / 20.0).max(AN_HOUR) {
+    // Both can come from the same sum, which rounds.
+    if time + 1.0 < least {
         return None;
     }
     let hours = (span / 8.0 / AN_HOUR).round().max(1.0);
@@ -985,11 +988,27 @@ fn report(pool: &Pool, all: History, data: &mut Value, wall: fn(u64) -> u64) {
             text.push(match f.used_up_at {
                 Some(then) if then == read_at => format!("{limit} is used up. It {over} {ends}."),
                 // To the full hour it could be after that.
-                Some(then) => format!(
-                    "At this pace {limit} is used up {}, {} before it {over}.",
-                    say(then, end - then >= HOUR),
-                    span(end - then)
-                ),
+                Some(then) => {
+                    // Ordinary jobs stop at the last tenth, and then it goes more slowly.
+                    let tenth =
+                        then.saturating_sub((FULL as f64 / 10.0 / f.per_hour * HOUR as f64) as u64);
+                    let kept = "for judges and urgent jobs, so it lasts longer.";
+                    let kept = match decides && f.sure() {
+                        false => String::new(),
+                        true if tenth <= read_at => {
+                            format!(" With `--all-in` what is left is kept {kept}")
+                        }
+                        true => format!(
+                            " It is down to its last tenth {}. With `--all-in` that is kept {kept}",
+                            say(tenth, true)
+                        ),
+                    };
+                    format!(
+                        "At this pace {limit} is used up {}, {} before it {over}.{kept}",
+                        say(then, end - then >= HOUR),
+                        span(end - then)
+                    )
+                }
                 None => format!("At this pace {} of {limit} is left {ends}.", share(f.left)),
             });
             if let Some(lately) = f.lately.filter(|_| !f.sure()) {

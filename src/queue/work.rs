@@ -929,6 +929,8 @@ struct Checks {
     // Positive observations are shared only within one placement snapshot.
     live: Map<health::Observation>,
     blocked: Map<Blocked>,
+    /// The accounts that gave their share for today, and those whose last tenth is kept.
+    kept: (BTreeSet<String>, BTreeSet<String>),
     history: outcomes::History,
     desk: Desk,
 }
@@ -1497,6 +1499,7 @@ fn look(
         reserve_projection(queue, &mut ledger, pool, &slot.entry, now());
     }
     ledger.full = disks.full();
+    (ledger.given, ledger.last) = cache.kept.clone();
     let mut waiting = queue.active_entries()?;
     waiting.retain(|e| {
         matches!(e.status, Status::Queued | Status::Blocked | Status::Paused)
@@ -1513,7 +1516,7 @@ fn look(
                 Some(group) => Some(vec![group.clone()]),
                 None => blocked.map(|b| b.groups.keys().cloned().collect()),
             },
-            on_purpose: blocked.is_some_and(|b| b.waits.is_some()),
+            on_purpose: blocked.and_then(|b| b.waits.as_ref()).map(|w| w.idle),
         }
     });
     let used = pool.actions.values().flat_map(workers);
@@ -2074,6 +2077,7 @@ fn consume(
                     if opts.jobs.is_none() {
                         most_now.set(extra::all(&observed, pool, now()));
                     }
+                    cache.kept = (standing.given.clone(), standing.last.clone());
                     // Work that runs keeps its place, and nothing new comes on top.
                     let no_more = crate::cores::crowded();
                     let crowded = compute::History::all_crowded(queue.state, pool, now());
