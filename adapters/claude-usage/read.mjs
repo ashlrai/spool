@@ -494,7 +494,7 @@ async function main() {
   try {
     const temp = realpathSync.native(tmpdir());
     cwd = mkdtempSync(join(temp, "spool-claude-"));
-    Object.assign(env, windows ? { TEMP: temp, TMP: temp } : { TMPDIR: temp });
+    Object.assign(env, windows ? { TEMP: cwd, TMP: cwd } : { TMPDIR: cwd });
   } catch {
     const name = windows ? "TEMP or TMP" : "TMPDIR";
     throw told(

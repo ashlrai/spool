@@ -250,8 +250,8 @@ test("pass the resolved temporary folder to Claude Code in its environment", (t)
     export function query({prompt, options}) {
       const want = ${JSON.stringify(realpathSync.native(scratch))};
       const got = process.platform === "win32"
-        ? options.env.TEMP === want && options.env.TMP === want
-        : options.env.TMPDIR === want;
+        ? options.env.TEMP === options.cwd && options.env.TMP === options.cwd
+        : options.env.TMPDIR === options.cwd;
       if (!got || dirname(options.cwd) !== want) throw new Error("missing temp");
       return {
         async supportedCommands() { return ${JSON.stringify([builtin])} },
