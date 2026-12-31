@@ -419,6 +419,24 @@ class Readiness(unittest.TestCase):
             self.assertEqual(access.classify("grok", 0, text), OUT)
         self.assertEqual(len(scans), 1)
 
+    def test_grok_stops_scanning_when_the_status_is_ambiguous(self):
+        status, error = "You are not authenticated.", "Keychain locked"
+        matches = []
+        real = access.re.finditer
+
+        def finditer(pattern, string, flags=0):
+            for found in real(pattern, string, flags=flags):
+                matches.append(found)
+                yield found
+
+        for first, second in ((status, status), (status, error), (error, status)):
+            matches.clear()
+            text = "\n".join([first, second] + [error] * 40)
+            with patch.object(access.re, "finditer", side_effect=finditer):
+                with self.assertRaises(access.Unavailable):
+                    access.classify("grok", 0, text)
+            self.assertEqual(len(matches), 2)
+
     def test_grok_status_accepts_crlf_line_endings(self):
         for text, expected in [
             ("You are logged in with PRIVATE.\r\n\r\nDefault model: PRIVATE\r\n", IN),

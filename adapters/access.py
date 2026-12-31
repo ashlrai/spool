@@ -326,19 +326,20 @@ def classify(tool, code, text):
         require(re.fullmatch(warnings + (rf"Logged in using {detail}" if signed_in else r"Not logged in") + r"\r?\n?", text))
     elif tool == "grok":
         require(code == 0)
-        said, error = [], False
+        signed_in, error = None, False
         for found in re.finditer(
                 rf"(?m)^You are (not authenticated|using XAI_API_KEY|logged in with {detail})\.\r?$"
                 r"|(?i:\b(?:error|failed|denied|not\s+permitted|not\s+allowed|locked|unavailable|timeout|"
                 r"could\s+not|unable\s+to|timed\s+out)\b)", text):
-            if found.group(1):
-                said.append(found.group(1))
+            said = found.group(1)
+            if said:
+                require(signed_in is None)
+                signed_in = said != "not authenticated"
             else:
                 error = True
-        require(len(said) == 1)
-        signed_in = said != ["not authenticated"]
-        # An error can be why it found no sign-in.
-        require(signed_in or not error)
+            # An error can be why it found no sign-in.
+            require(not error or signed_in is not False)
+        require(signed_in is not None)
     else:
         # Devin can exit successfully even when it reports no login.
         require(tool == "devin")
