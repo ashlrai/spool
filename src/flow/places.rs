@@ -36,8 +36,11 @@ const RAN: &str = "ran";
 /// Why a shift gives out no more jobs.
 pub(crate) const NEW_VERSION: &str = "new_version";
 pub(crate) const SHIFT_ENDS: &str = "shift_ends";
+/// Why a job that could start leaves a free place empty.
+pub(crate) const WAITS_FOR_QUICKER: &str = "waits_for_quicker";
+pub(crate) const STANDS_BACK: &str = "stands_back";
 /// What a place does, by the word in the file.
-const DOES: [(&str, &str); 17] = [
+const DOES: [(&str, &str); 20] = [
     (WORKS, "at work"),
     ("starts", "held for a job that runs its first check"),
     ("lost", "held by a call that nobody heard from again"),
@@ -59,7 +62,16 @@ const DOES: [(&str, &str); 17] = [
         "too_many_jobs",
         "as many jobs ran as the queue may run at once",
     ),
-    ("waits_for_quicker", "the job waited for a quicker agent"),
+    (WAITS_FOR_QUICKER, "the job waited for a quicker agent"),
+    (
+        STANDS_BACK,
+        "a model of your own left the job to a plan that was only busy",
+    ),
+    ("gave_share", "the credit gave its share for the day"),
+    (
+        "kept",
+        "the last tenth of the plan is kept for judges and urgent jobs",
+    ),
     (
         NEW_VERSION,
         "the shift let its calls end for a new version of Spool",
@@ -108,11 +120,11 @@ const BEYOND: [(&str, &str, &str); 7] = [
 /// how long a shift looked.
 type Hours = BTreeMap<u64, Map<Map<u64>>>;
 
-/// A job that waits: which accounts may do it, if that is known, and whether it
-/// could start and waits on purpose.
+/// A job that waits: which accounts may do it, if that is known, and why it does not start
+/// although it could.
 pub(crate) struct Waiting {
     pub(crate) groups: Option<Vec<String>>,
-    pub(crate) on_purpose: bool,
+    pub(crate) on_purpose: Option<&'static str>,
 }
 
 pub(crate) struct Places {
@@ -323,8 +335,14 @@ pub(crate) fn now_do(look: Look) -> Vec<(String, &'static str, u64)> {
                 _ if look.silent.contains(id) => "unreachable",
                 _ if look.full => "too_many_jobs",
                 _ if let Some(why) = look.over => why,
-                (Some(job), _) if job.on_purpose => "waits_for_quicker",
-                _ => "other",
+                // The job may go on waiting for another reason, but this place keeps itself.
+                _ if ledger.given.contains(id) => "gave_share",
+                _ if ledger.last.contains(id) => "kept",
+                (Some(job), _) => match job.on_purpose {
+                    // It is the model that stands back, and no other place.
+                    Some(STANDS_BACK) if !pool.stands_in(id) => "other",
+                    why => why.unwrap_or("other"),
+                },
             };
             *all.entry((id.clone(), why)).or_default() += 1;
         }
@@ -343,6 +361,12 @@ pub(crate) fn told(
     permissions: &crate::Permissions,
 ) -> Result<Map<String>> {
     let queue = Queue::new(state);
+    let mut ledger = ledger.clone();
+    if permissions.all_in {
+        let standing = crate::leftover::standing(pool, state, &ledger, now());
+        (ledger.given, ledger.last) = (standing.given, standing.last);
+    }
+    let ledger = &ledger;
     let entries = queue.active_entries().unwrap_or_default();
     let waiting = entries.iter().filter(|e| {
         matches!(e.status, Status::Queued | Status::Blocked | Status::Paused)
@@ -354,7 +378,7 @@ pub(crate) fn told(
             team.and_then(|id| Some(&pool.resources.get(&pool.actions.get(id)?.writer)?.group));
         Waiting {
             groups: own.map(|group| vec![group.clone()]),
-            on_purpose: false,
+            on_purpose: None,
         }
     });
     let used: Vec<_> = pool
@@ -534,7 +558,7 @@ mod tests {
         let groups = groups.iter().map(|g| (*g).to_owned()).collect();
         Waiting {
             groups: Some(groups),
-            on_purpose,
+            on_purpose: on_purpose.then_some(WAITS_FOR_QUICKER),
         }
     }
 
@@ -598,6 +622,43 @@ mod tests {
             see(&ledger, one(), true)[3..],
             ["b 1 no_job", "b 1 too_many_jobs", "c 1 no_job"]
         );
+    }
+
+    #[test]
+    fn a_place_that_is_kept_or_stands_back_does_not_wait_for_a_quicker_agent() {
+        let mut pool = pool();
+        for id in ["a", "b"] {
+            pool.groups.get_mut(id).unwrap().billing = "subscription".into();
+        }
+        let see = |ledger: &Ledger, why| {
+            let job = |id: &str| Waiting {
+                groups: Some(vec![id.into()]),
+                on_purpose: Some(why),
+            };
+            let all = now_do(Look {
+                pool: &pool,
+                ledger,
+                accounts: pool.groups.keys().collect(),
+                silent: BTreeSet::new(),
+                running: BTreeSet::new(),
+                waiting: ["a", "b", "c"].map(job).into(),
+                issues: 0,
+                paused: false,
+                over: None,
+                full: false,
+            });
+            let all = all.into_iter().filter(|(_, what, _)| *what != NO_JOB);
+            all.map(|(_, what, _)| what).collect::<Vec<_>>()
+        };
+        let mut ledger = Ledger::default();
+        assert_eq!(see(&ledger, WAITS_FOR_QUICKER), [WAITS_FOR_QUICKER; 3]);
+        // The jobs wait for a plan. Only the model of one's own leaves them to it.
+        assert_eq!(see(&ledger, STANDS_BACK), ["other", "other", STANDS_BACK]);
+        ledger.given.insert("a".into());
+        ledger.last.insert("b".into());
+        for why in [WAITS_FOR_QUICKER, STANDS_BACK] {
+            assert_eq!(see(&ledger, why), ["gave_share", "kept", why]);
+        }
     }
 
     #[test]

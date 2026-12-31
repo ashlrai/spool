@@ -714,6 +714,13 @@ fn the_last_tenth_of_a_plan_that_runs_out_is_for_judges_and_what_a_person_puts_f
         why.contains("the last tenth of the plan of claude is for judges and second tries"),
         "{why}"
     );
+    // While it waits, its place says the same, and not that a quicker agent is busy.
+    plan.cli(&["queue", "work", "--all-in", "--for-seconds", "2"]);
+    let idle = fs::read(plan.0.path().join(".spool/queue/places.json")).unwrap();
+    let idle: Value = serde_json::from_slice(&idle).unwrap();
+    let kept = |hour: &Value| hour["claude"]["kept"].as_u64();
+    let kept: u64 = idle.as_object().unwrap().values().filter_map(kept).sum();
+    assert!(kept > 500, "{idle}");
     // Another plan takes it at once.
     pool["resources"]["local"]["disabled"] = json!(false);
     plan.write("pool.json", &pool.to_string());

@@ -176,7 +176,9 @@ fn a_forecast_says_what_is_left_or_when_it_is_used_up() {
     assert_eq!(google["held_by"], "google-week");
     assert_eq!(
         summary(&data, "google-week"),
-        "At this pace Antigravity's week is used up tomorrow at about 1 AM, 45 hours before it starts over."
+        "At this pace Antigravity's week is used up tomorrow at about 1 AM, 45 hours before it starts over. \
+         It is down to its last tenth today at about 8 PM. With `--all-in` that is kept for judges \
+         and urgent jobs, so it lasts longer."
     );
     // The sum says what is lost, the next one first, and what it knows nothing of.
     assert_eq!(
@@ -446,7 +448,9 @@ fn limits_are_called_what_people_call_them() {
     let data = told(&pool, history(vec![("openai-grant", grant)]));
     assert_eq!(
         summary(&data, "openai-grant"),
-        "At this pace OpenAI's credit is used up tomorrow at about 1 AM, 45 hours before it ends."
+        "At this pace OpenAI's credit is used up tomorrow at about 1 AM, 45 hours before it ends. \
+         It is down to its last tenth today at about 8 PM. With `--all-in` that is kept for judges \
+         and urgent jobs, so it lasts longer."
     );
     let grant = steady(30, 200, 0, NOW + 60 * HOUR);
     let data = told(&pool, history(vec![("openai-grant", grant)]));
@@ -1126,7 +1130,8 @@ fn only_what_counts_now_has_a_forecast() {
     let data = told(&pool, history(vec![("claude-week", levels)]));
     assert_eq!(
         summary(&data, "claude-week"),
-        "At this pace Claude's week is used up today at about 10 AM, 40 hours before it starts over."
+        "At this pace Claude's week is used up today at about 10 AM, 40 hours before it starts over. \
+         With `--all-in` what is left is kept for judges and urgent jobs, so it lasts longer."
     );
     // The ledger has only the reading before a reset that it refused in the same second.
     let mut levels = vec![Level::new(NOW, 4500, end)];
@@ -1237,6 +1242,24 @@ fn what_jobs_took_begins_where_all_of_them_are_known() {
     let jobs = [(NOW, 600_000), (NOW - HOUR, 600_000)];
     assert_eq!(took(&levels, None, 0, &jobs), (200.0, 2.0));
     assert_eq!(took(&levels, None, NOW - HOUR, &jobs), (100.0, 1.0));
+}
+
+#[test]
+fn what_lasts_a_month_or_longer_has_a_forecast_after_two_days_at_most() {
+    let pool = pool();
+    let says = |hours: u64, days: u64| {
+        let levels = steady(hours, 36, 6000, NOW + days * DAY);
+        let data = told(&pool, history(vec![("claude-week", levels)]));
+        let forecast = &data["windows"]["claude-week"]["forecast"];
+        assert_eq!(forecast.is_object(), forecast["sure"] == true, "{forecast}");
+        forecast["used_up_at"].as_u64().map(|at| (at - NOW) / DAY)
+    };
+    // 36 hundredths of a percent an hour take 60 percent in a week.
+    for (days, least) in [(19, 23), (21, 26), (25, 30), (30, 36), (90, 48), (365, 48)] {
+        assert_eq!(says(120, days), Some(6), "{days}");
+        assert_eq!(says(least, days), Some(6), "{days}");
+        assert_eq!(says(least - 1, days), None, "{days}");
+    }
 }
 
 #[test]

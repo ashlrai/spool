@@ -83,8 +83,10 @@ about all plans together, and each limit has its own sentence below the table.
   that is less. If the last hours lead somewhere else, it says so.
 - Hours before a reset that nobody read belong to that day too, and say nothing. So after a
   pause of some days it does not go on as last week did.
-- It needs an hour, or a twentieth of the time that is still ahead if that is more. Until
-  then it says that it is too early.
+- It needs an hour, or a twentieth of the time that is still ahead if that is more, but no
+  more than two days. Until then it says that it is too early.
+- A plan that is used up before its reset lasts longer with `--all-in`, because then its
+  [last tenth is kept](#more-at-once-before-it-is-lost). The forecast says when that begins.
 - The first reading tells how fast it went since the limit started over. The forecast is
   not sure before it saw the last hours. It stays for an hour if a reader fails.
 - Where one limit is part of another, as five hours are of a week, you see which one

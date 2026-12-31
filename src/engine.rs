@@ -2,7 +2,9 @@ mod handoff;
 mod refresh;
 
 use crate::{
-    cores, credit, feedback, hands, health,
+    cores, credit, feedback,
+    flow::places::{STANDS_BACK, WAITS_FOR_QUICKER},
+    hands, health,
     inbox::Question,
     models::{
         name,
@@ -403,12 +405,13 @@ pub(crate) struct Desk {
 type Order = ((u8, bool, u64, bool), bool, u64, u64);
 
 /// A job that waits for this account: the milliseconds of work it adds to it,
-/// when to decide again at the latest, and why.
+/// when to decide again at the latest, and why. And what that is for a place that stays empty.
 pub(crate) struct Waits {
     pub(crate) group: String,
     pub(crate) work: u64,
     pub(crate) until: u64,
     pub(crate) why: String,
+    pub(crate) idle: &'static str,
 }
 
 pub struct Choice {
@@ -1137,6 +1140,7 @@ impl Engine<'_> {
             group: group.clone(),
             work: costs.ms[id],
             until: at + still.div_ceil(1000),
+            idle: WAITS_FOR_QUICKER,
             why: format!(
                 "Waits for {}, which is busy but should deliver in about {}, sooner than {}, which has room: {good} such jobs succeeded at about {slow} each.",
                 called(self.pool, id, ledger),
@@ -1168,6 +1172,7 @@ impl Engine<'_> {
                 work,
                 until: at + 30,
                 why,
+                idle: STANDS_BACK,
             }))
         };
         let sizes = InputSizes::minimum(self.mission, &self.files)?;
