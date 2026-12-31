@@ -72,7 +72,7 @@ Whoever looks after the project can ask for a change, or one of their checks can
 new issue, `spool contribute` goes on with the requests that it opened in the projects you name.
 `spool contribute --results` shows which of them wait, for whom and why, and sends nothing.
 
-An agent gets a review that asks for changes, a comment on a line, or the end of what the failed
+An agent gets a review that says what to change, a comment on a line, or the end of what the failed
 check printed. It gets that to read, not as an order to itself, and it may change only files
 that the request changes already or that they name. The project's check runs without the new
 change and with it. Then one more commit goes to the same branch, with one short comment. If

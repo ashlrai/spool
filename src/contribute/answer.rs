@@ -348,6 +348,7 @@ impl Pull {
                 id: word.id.clone(),
                 by: word.by().into(),
                 wants,
+                unclear: false,
                 again: !text.is_empty() && sent().any(|round| round.words.contains(&same(&text))),
                 at: word.published_at.as_deref().and_then(moment),
                 file: None,
@@ -357,11 +358,19 @@ impl Pull {
         };
         let mut asks = vec![];
         for word in self.reviews.nodes.iter().filter(open) {
-            let wants = word.state == "CHANGES_REQUESTED"
+            let changes = word.state == "CHANGES_REQUESTED"
                 && self.stand(word).is_some_and(|w| w.state == word.state);
+            let ask = ask(word, changes);
             // One that somebody took back asks for nothing any more.
-            if wants || word.state == "COMMENTED" && !word.body.trim().is_empty() {
-                asks.push(ask(word, wants));
+            if changes || word.state == "COMMENTED" && !ask.text.is_empty() {
+                let clear = ask.text.is_empty() || person::asks(&ask.text);
+                let (wants, unclear) = (changes && clear, changes && !clear);
+                let ask = Ask {
+                    wants,
+                    unclear,
+                    ..ask
+                };
+                asks.push(ask);
             }
         }
         for word in self.comments.nodes.iter().filter(open) {
@@ -398,8 +407,11 @@ impl Pull {
 struct Ask {
     id: String,
     by: String,
-    /// A review that asks for changes, or a comment on a line. The rest is only said.
+    /// A review that asks for changes and says which, or a comment on a line. The rest is
+    /// only said.
     wants: bool,
+    /// A review that asks for changes in words of which nobody but a person is sure.
+    unclear: bool,
     /// Spool has answered the same before.
     again: bool,
     at: Option<u64>,
@@ -523,7 +535,8 @@ fn stand(done: &Done, pull: &Pull) -> Stand {
         red.clear();
     }
     let wants = said.iter().any(|ask| ask.wants);
-    let kept = red.iter().any(|red| red.job.is_some());
+    // Whoever turns it down does not want its checks repaired either.
+    let kept = red.iter().any(|red| red.job.is_some()) && !said.iter().any(|ask| ask.unclear);
     if said.is_empty() && red.is_empty() && sign.is_empty() {
         return Stand::Quiet;
     }
@@ -572,8 +585,9 @@ fn alone(done: &Done, pull: &Pull, said: &[Ask], sign: &[Red], red: &[Red]) -> O
         let name = code(&red.name);
         return Some(format!("The check {name} failed again after an answer."));
     }
-    if let Some(ask) = said.iter().find(|ask| ask.wants)
-        && said.iter().all(|ask| ask.text.is_empty())
+    let mut wants = said.iter().filter(|ask| ask.wants);
+    if let Some(ask) = wants.clone().next()
+        && wants.all(|ask| ask.text.is_empty())
     {
         let by = &ask.by;
         return Some(format!("{by} asks for changes and does not say which."));
