@@ -319,7 +319,7 @@ export async function collect(query, options, config) {
             none(event.mcp_servers) &&
             Array.isArray(event.plugins) &&
             event.plugins.every(
-              (p) => allowed.delete(p.name) && p.source === p.name + "@builtin",
+              ({ name, source }) => allowed.delete(name) && source === name + "@builtin",
             ),
         );
         session = id;

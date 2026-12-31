@@ -872,6 +872,26 @@ test("2.1.354 adds two built-ins, both still require an exact builtin source", a
   await assert.rejects(collect(mock([builtin], data, {}), { fable: true }, {}));
 });
 
+test("read each plugin name once when checking its source", async () => {
+  const [init, usage, result] = events();
+  let reads = 0;
+  const shifting = {
+    get name() {
+      reads++;
+      return reads === 1 ? "cc-plugin-verbs" : "cc-plugin-other";
+    },
+    source: "cc-plugin-other@builtin",
+  };
+  init.plugins.push(shifting);
+  const state = {};
+  await assert.rejects(
+    collect(mock([builtin], [init, usage, result], state), {}, {}),
+    (err) => err.constructor === Error,
+  );
+  assert.equal(reads, 1);
+  assert.deepEqual(state, { sent: "/usage", closed: true });
+});
+
 test("lines for a display never hide a report, not even before the first event", async () => {
   const [init, usage, result] = events();
   // Claude Code 2.1.355 writes the first one before "init".
