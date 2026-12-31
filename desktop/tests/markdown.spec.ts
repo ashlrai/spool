@@ -156,7 +156,7 @@ test('a long reply opens in a reading view with an outline',async({page,native,c
   expect(await copied(page)).toBe(review)
 
   // Shortcuts for the app behind it wait, and focus returns to where it was.
-  await page.keyboard.press('Control+k')
+  await page.keyboard.press('ControlOrMeta+k')
   await expect(page.getByRole('dialog')).toHaveCount(1)
   await page.keyboard.press('Escape')
   await expect(view).toHaveCount(0)

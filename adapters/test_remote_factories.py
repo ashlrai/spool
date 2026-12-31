@@ -2,6 +2,7 @@
 nothing outside a temporary folder: a stand-in answers in place of SSH."""
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -13,9 +14,9 @@ import remote_factories as rf
 
 
 GOOD = {"counts": {"queued": 2, "running": 1}, "units": 3,
-        "paused": False, "consumer_active": True, "unreadable": 0}
+        "paused": False, "consumer_active": True, "unreadable": []}
 OTHER = {"counts": {"queued": 5}, "units": 5,
-         "paused": True, "consumer_active": False, "unreadable": 1}
+         "paused": True, "consumer_active": False, "unreadable": ["job-7"]}
 OLD = {"counts": {"queued": 7, "held": 1}, "units": 8,
        "paused": False, "consumer_active": True, "unreadable": 0,
        "read_at": "2026-01-01T00:00:00+00:00"}
@@ -77,10 +78,26 @@ class OneList(Base):
         ]
         self.write_config(self.factories)
 
+    @unittest.skipUnless(os.environ.get("SPOOL_BIN"), "set SPOOL_BIN for the real queue")
+    def test_every_field_of_the_real_answer_is_read(self):
+        spool = Path(os.environ["SPOOL_BIN"]).resolve(strict=True)
+        with tempfile.TemporaryDirectory() as home:
+            pool = Path(home) / "pool.json"
+            pool.write_text(json.dumps({
+                "version": 1, "default": "solo", "groups": {"offline": {"billing": "local", "slots": 1}},
+                "resources": {"worker": {"group": "offline", "command": ["never-run"], "units": 1, "context_bytes": 8192}},
+                "actions": {"solo": {"writer": "worker"}}}))
+            # The remote command, without the PATH of the other computer.
+            words = rf.remote_command(home).partition("exec spool ")[2].split()
+            done = subprocess.run([spool, *words], capture_output=True, encoding="utf-8", timeout=30, env={**os.environ, "HOME": home})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(rf.read_counts(done.stdout),
+                         {"counts": {}, "units": 0, "unreadable": 0, "paused": False, "consumer_active": False})
+
     def test_two_factories_one_timeout_one_unreadable_in_one_list(self):
         fake = FakeSSH({
             "mini": Out(json.dumps(GOOD)),
-            "studio": Out(json.dumps(OTHER)),
+            "studio": Out("Welcome\n\n* Ask us first.\n" + json.dumps(OTHER, indent=2)),  # As its shell greets.
             "slow": subprocess.TimeoutExpired("ssh", 15),
             "weird": Out("this is not a report"),
         })
@@ -98,7 +115,7 @@ class OneList(Base):
         self.assertEqual(mini["units"], 3)
         self.assertIs(mini["paused"], False)
         self.assertIs(studio["paused"], True)
-        self.assertIs(studio["unreadable"], 1)
+        self.assertEqual((mini["unreadable"], studio["unreadable"]), (0, 1))
         self.assertTrue(mini["read_at"])
 
         self.assertEqual(slow["state"], "unknown")
@@ -131,6 +148,12 @@ class OneList(Base):
         self.assertIsNone(row["counts"])
         self.assertIsNone(row["read_at"])
 
+    def test_only_a_computer_that_ssh_did_not_reach_is_unreachable(self):
+        self.write_config([{"host": "mini", "pool": "/home/mini/factory"}])
+        for code, reason in ((255, "unreachable"), (127, "no_spool"), (1, "refused"), (126, "refused")):
+            (row,) = self.rows(FakeSSH({"mini": Out("", code)}))
+            self.assertEqual((row["state"], row["reason"]), ("unknown", reason), code)
+
     def test_a_good_reading_is_kept_for_the_next_call(self):
         self.write_config([{"host": "mini", "pool": "/home/mini/factory"}])
         (row,) = self.rows(FakeSSH({"mini": Out(json.dumps(GOOD))}))
@@ -161,6 +184,7 @@ class NothingButFixedReads(Base):
         argv = fake.calls[0]
         self.assertEqual(argv[:len(rf.SSH)], rf.SSH)
         self.assertIn("-oBatchMode=yes", argv)
+        self.assertIn("-oControlMaster=no", argv)
         self.assertEqual(argv[-2], "good")
         self.assertEqual(argv[-1],
                          rf.remote_command("/home/good/pool"))

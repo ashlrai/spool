@@ -1,4 +1,6 @@
 //! End-to-end starter checks without a real Devin account or network.
+mod support;
+
 use serde_json::{Value, json};
 use std::{fs, path::Path, process::Command};
 
@@ -11,6 +13,8 @@ fn invoke(dir: &Path, args: &[&str], expected: i32) -> Value {
             .env("HOME", home)
             .env("PATH", home.join(".local/bin"));
     }
+    #[cfg(unix)]
+    support::like_anyone(&mut cmd);
     let out = cmd.current_dir(dir).args(args).output().unwrap();
     assert_eq!(out.status.code(), Some(expected), "{args:?}: {out:?}");
     if expected == 2 {
@@ -479,7 +483,7 @@ fn connect_without_matching_track_names_the_account_and_profile() {
                 "--connect",
                 "opus",
             ],
-            "--connect opus requires --track claude-cli or claude-cli-dual",
+            "--connect opus requires --track claude-cli",
         ),
         (
             vec![
@@ -491,7 +495,7 @@ fn connect_without_matching_track_names_the_account_and_profile() {
                 "--connect",
                 "fable",
             ],
-            "--connect fable requires --track claude-cli or claude-cli-dual with fable",
+            "--connect fable requires --track claude-cli,fable",
         ),
     ] {
         let err = invoke(root, &args, 2);
@@ -772,6 +776,39 @@ fn a_first_job_without_an_answer_waits_and_frees_the_account() {
     let run = ["run", "mission.json", "--live", "--all-in", "--id", "first"];
     assert_eq!(invoke(&kit, &run, 1)["status"], "held");
     assert_eq!(invoke(&kit, &["usage"], 0)["pending"], json!({}));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_limit_of_your_own_holds_for_the_included_models_too() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let empty = home.join("trusted empty");
+    fs::create_dir(&empty).unwrap();
+    let words = "init kit --all-in --limit devin=1/1d --connect devin --devin-workspace";
+    let words: Vec<_> = words.split(' ').chain(empty.to_str()).collect();
+    let steps = invoke(home, &words, 0)["steps"].clone();
+    let steps: Vec<_> = steps.as_array().unwrap().iter().map(|s| &s["id"]).collect();
+    // Nothing reads this account, so there is no reading to show.
+    assert_eq!(steps, ["usage", "forecast"]);
+    install_devin_double(home);
+    let run = |id, code| {
+        let run = ["run", "mission.json", "--live", "--all-in", "--id", id];
+        invoke(&home.join("kit"), &run, code)
+    };
+    assert_eq!(run("first", 0)["status"], "verified");
+    let said = run("second", 2);
+    assert!(
+        said.as_str().unwrap().contains("window devin-your-limit"),
+        "{said}"
+    );
+    assert_eq!(
+        fs::read_to_string(home.join("calls"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
 }
 
 #[cfg(unix)]
@@ -1164,11 +1201,11 @@ fn opus_and_fable_without_track_also_name_all_in() {
     for (worker, expected) in [
         (
             "opus",
-            "--connect opus requires --track claude-cli or claude-cli-dual and --all-in",
+            "--connect opus requires --track claude-cli and --all-in",
         ),
         (
             "fable",
-            "--connect fable requires --track claude-cli or claude-cli-dual with fable and --all-in",
+            "--connect fable requires --track claude-cli,fable and --all-in",
         ),
     ] {
         let err = invoke(root, &["init", "kit", "--connect", worker], 2);

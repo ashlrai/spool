@@ -94,13 +94,20 @@ pub fn run(opts: Options) -> Result<Value> {
     match opts.action.as_str() {
         "on" => keep::turn(true),
         "off" => keep::turn(false),
-        action => call(
-            action,
-            opts.kind.as_deref().unwrap_or("cli"),
-            opts.tag.as_deref(),
-            opts.source,
-            opts.expect_installed.as_deref(),
-        ),
+        action => {
+            let mut done = call(
+                action,
+                opts.kind.as_deref().unwrap_or("cli"),
+                opts.tag.as_deref(),
+                opts.source,
+                opts.expect_installed.as_deref(),
+            )?;
+            // Scripts go by the one word, and a person by these.
+            if let Some(reason) = done["reason"].as_str() {
+                done["why"] = json!(keep::why(reason));
+            }
+            Ok(done)
+        }
     }
 }
 
@@ -122,13 +129,14 @@ fn call(
         argv.extend(["--expect-installed".into(), pin.to_owned()]);
     }
     if matches!(action, "status" | "rollback" | "recover") {
-        // These are about the one a person uses, wherever it is.
-        let program = keep::program()?.canonicalize()?;
+        // These are about the one a person uses, wherever it is. The installer knows
+        // each place on Windows by its plain path.
+        let program = transport::for_git(&keep::program()?.canonicalize()?);
         let program = program.to_str().context("non-UTF8 executable path")?;
         argv.extend(["--running-cli".into(), program.to_owned()]);
     }
     if matches!(action, "adopt" | "replace-local") {
-        let exe = env::current_exe()?.canonicalize()?;
+        let exe = transport::for_git(&env::current_exe()?.canonicalize()?);
         let path = exe.to_str().context("non-UTF8 executable path")?;
         let identity = |path: &std::path::Path| -> Result<String> {
             if action == "replace-local" {
@@ -154,8 +162,9 @@ fn call(
         }
     }
     let timeout = match action {
-        "build" => 3_600_000,
-        "stage" | "install" | "rollback" | "replace-local" => 420_000,
+        // A slow line takes its time.
+        "build" | "stage" => 3_600_000,
+        "install" | "rollback" | "replace-local" => 420_000,
         _ => 180_000,
     };
     let argv: Vec<_> = argv.iter().map(String::as_str).collect();

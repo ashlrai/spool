@@ -257,7 +257,8 @@ test('a long answer is read from its start, and who scrolls away stays there',as
   say({text:lines(40)})
   await expect(thread).toContainText('Line 39.')
   expect(await top()).toBe(16)
-  await thread.evaluate(e=>e.scrollTo(0,300))
+  // The page hears of it with its next frame. Until then it follows what comes.
+  await thread.evaluate(e=>new Promise<void>(done=>{e.scrollTo(0,300);requestAnimationFrame(()=>done())}))
   say({text:'The end.'})
   await expect(thread).toContainText('The end.')
   expect(await at()).toBe(300)
@@ -289,12 +290,12 @@ test('a mouse finds each effort too, and older models wait behind one line',asyn
   await expect(list(page)).toHaveCount(0)
   await who(page).click()
   await row(page,'Sonnet 5.6').click()
-  await expect(who(page)).toHaveAccessibleName('Who answers: Sonnet 5.6')
+  await expect(who(page)).toHaveAccessibleName('Who answers: Sonnet 5.6, medium')
   // A click beside it leaves all as it was.
   await who(page).click()
   await page.mouse.click(300,300)
   await expect(list(page)).toHaveCount(0)
-  await expect(who(page)).toHaveAccessibleName('Who answers: Sonnet 5.6')
+  await expect(who(page)).toHaveAccessibleName('Who answers: Sonnet 5.6, medium')
 })
 
 test('a model that its tool has no more gives way to its successor, and a new one is there at once',async({page,native})=>{
@@ -433,6 +434,26 @@ test('who cannot answer says why and when, and leads to what helps',async({page,
   await page.keyboard.press('Escape')
   await panel(page).getByRole('button',{name:'Let Spool pick'}).click()
   await expect(who(page)).toHaveAccessibleName('Who answers: Auto')
+})
+
+test('what the leader says at night or to a phone appears without a press',async({page})=>{
+  const turns:Turn[]=[]
+  const turn=(message:string,status:string,answer:string|null):Turn=>({
+    id:'turn-'+message,message,answer,at:1_790_000_000,action:null,writer:'opus',units:1,handoffs:0,status,resume:null})
+  await demo(page,{...calm,get history(){return {turns:[...turns],unreadable:0}}})
+  await expect(panel(page)).toContainText('Ask about your fleet')
+  const looks=()=>page.evaluate(()=>void document.dispatchEvent(new Event('visibilitychange')))
+  turns.unshift(turn('What waits?','running',null))
+  await page.clock.setFixedTime(await page.evaluate(()=>Date.now()+61_000))
+  await looks()
+  const shown=panel(page).locator('.turn')
+  await expect(shown).toContainText('What waits?')
+  await expect(shown.getByRole('status')).toHaveText('It answers now')
+  // It has not ended, so nobody waits another minute for its answer.
+  turns[0]=turn('What waits?','verified','Two jobs wait for you.')
+  await looks()
+  await expect(shown).toContainText('Two jobs wait for you.')
+  await expect(shown).not.toContainText('It answers now')
 })
 
 test('the next preference and recorded answers are separate facts',async({page,native})=>{
@@ -760,6 +781,35 @@ test('a question that waits stays in its factory when the pool file changes, and
   await expect(message).toBeEditable()
   await expect(message,'what was refused goes to no other factory').toHaveValue('')
   await expect(rail).toBeFocused()
+})
+
+test('the order of the leaders outlasts a new version of the pool file, also one that an older Spool kept',async({page})=>{
+  // An older version kept it for this content of the file alone.
+  await page.addInitScript(key=>localStorage.setItem(key,JSON.stringify(['opus','codex'])),'route:'+'a'.repeat(64))
+  const {changes}=await slow(page),dialog=page.getByRole('dialog',{name:'Leader order'}),listed=dialog.getByRole('button',{name:/^Remove /})
+  const shown=async()=>{await visit(page,'Leader order');await expect(dialog).toBeVisible();return listed.evaluateAll(all=>all.map(b=>b.getAttribute('aria-label')))}
+  const two=await shown()
+  expect(two).toHaveLength(2)
+  await page.keyboard.press('Escape')
+  await changes()
+  expect(await shown()).toEqual(two)
+  await listed.last().click()
+  await dialog.getByRole('button',{name:'Save order'}).click()
+  await expect(dialog).toHaveCount(0)
+  await changes()
+  expect(await shown()).toEqual(two.slice(0,1))
+})
+
+test('an answer that comes after the pool file changed is there, and nothing says that it failed',async({page})=>{
+  const {calls,message,asks,changes}=await slow(page)
+  await message.fill('Is anything stuck?')
+  await message.press('Enter')
+  await asks(1)
+  await changes()
+  calls[0].answers()
+  await expect(message).toBeEditable()
+  await expect(panel(page)).toContainText('Nothing is stuck.')
+  await expect(page.getByRole('alert')).toHaveCount(0)
 })
 
 for(const [stays,where] of [[true,'in the message field'],[false,'where the person went']] as const)test('a draft and a refused question outlast a new version of the pool file, with the focus '+where,async({page})=>{

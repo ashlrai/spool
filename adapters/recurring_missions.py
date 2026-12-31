@@ -16,12 +16,19 @@ The owner keeps a JSON file of schedules, each off until "enabled" is true:
 
 "kind" is "hourly" with "minute", "daily" or "weekdays" with "at", or "weekly"
 with "weekday" and "at"; "offset" is a fixed UTC offset like "+02:00", or "Z".
+A job counts for the day of its due time, also when it is added after midnight.
 Each run looks for the latest due time. Inside "grace_seconds" it runs the
 precheck without a shell; only exit 0 goes on to `spool queue inspect` and
 `spool queue add`, so the mission's own check still decides whether there is
 work. Prechecks run with the schedules file's folder as working directory.
 Due times and the last job live in a state file, so restarts, long sleeps and
 repeated missed times still give at most one job at a time.
+
+`spool queue schedule FILE` runs this, and `spool service start` keeps that going.
+
+Events go to standard output and name no text of your files. If the queue
+refuses a mission, what it says about it goes to standard error, and so does
+which schedule is not right.
 """
 
 import argparse
@@ -53,6 +60,13 @@ WEEKDAYS = dict(
 WEEKDAYS.update((name[:3], day) for name, day in list(WEEKDAYS.items()))
 KINDS = ("hourly", "daily", "weekdays", "weekly")
 EX_TEMPFAIL = getattr(os, "EX_TEMPFAIL", 75)
+# The queue has no such job: it never got there, or somebody removed it.
+GONE = "gone"
+
+
+def crowded(error):
+    """Whether this computer has too much to do just now. That passes."""
+    return isinstance(error, BlockingIOError) or error.errno in (errno.ENOMEM, errno.EMFILE, errno.ENFILE)
 
 
 def require(ok):
@@ -117,11 +131,27 @@ def at_seconds(text):
     return int(found[1]) * 3600 + int(found[2]) * 60
 
 
-def schedule(data, folder):
+class Asked(dict):
+    """Knows what was looked at last, so that a mistake can be named."""
+
+    last = None
+
+    def __getitem__(self, key):
+        self.last = key
+        return super().__getitem__(key)
+
+    def get(self, key, default=None):
+        self.last = key
+        return super().get(key, default)
+
+
+def schedule(data, folder, number):
     try:
         require(type(data) is dict)
-        name, mission = data["name"], data["mission"]
+        data = Asked(data)
+        name = data["name"]
         require(type(name) is str and NAME.fullmatch(name))
+        mission = data["mission"]
         require(type(mission) is str and mission and "\x00" not in mission)
         sha = data["mission_sha256"]
         require(type(sha) is str and SHA.fullmatch(sha))
@@ -139,6 +169,8 @@ def schedule(data, folder):
         when = data["schedule"]
         require(type(when) is dict)
         kind = when["kind"]
+        off = when.get("offset", "Z")
+        require(type(off) is str)
         out = SimpleNamespace(
             name=name,
             mission=str(folder / mission),
@@ -151,7 +183,7 @@ def schedule(data, folder):
             kind=kind,
             minute=None,
             at=None,
-            offset=0,
+            offset=offset_seconds(off),
             weekday=None,
         )
         if kind == "hourly":
@@ -161,14 +193,14 @@ def schedule(data, folder):
             return out
         require(kind in KINDS and type(when["at"]) is str)
         out.at = at_seconds(when["at"])
-        off = when.get("offset", "Z")
-        require(type(off) is str)
-        out.offset = offset_seconds(off)
         if kind == "weekly":
             require(type(when["weekday"]) is str)
             out.weekday = WEEKDAYS[when["weekday"].lower()]
         return out
     except (ValueError, KeyError, TypeError):
+        about = getattr(data, "last", None)
+        about = f'"{about}" is missing or wrong' if about else "it is no object"
+        print(f"schedule {number}: {about}", file=sys.stderr, flush=True)
         raise Refused("invalid", "schedule") from None
 
 
@@ -183,7 +215,7 @@ def load(path):
         require(len(raw) <= MAX)
         items = decode(raw)["schedules"]
         require(type(items) is list and len(items) <= 256)
-        schedules = [schedule(item, path.parent) for item in items]
+        schedules = [schedule(item, path.parent, at) for at, item in enumerate(items, 1)]
         require(len({item.name for item in schedules}) == len(schedules))
         return schedules
     except Refused:
@@ -195,7 +227,8 @@ def load(path):
 def latest_due(item, now):
     """The latest due time of the schedule at or before now, in seconds."""
     if item.kind == "hourly":
-        due = now - now % 3600 + item.minute * 60
+        # Some clocks are half an hour away from the full hours of UTC.
+        due = now - (now + item.offset) % 3600 + item.minute * 60
         return due - 3600 if due > now else due
     zone = timezone(timedelta(seconds=item.offset))
     today = datetime.fromtimestamp(now, zone).date()
@@ -250,20 +283,31 @@ def mission_sha(path):
         return None
 
 
+def said(raw):
+    """What the queue says is wrong, if it says so."""
+    try:
+        why = json.loads(raw)["error"]
+        require(type(why) is str)
+    except (ValueError, KeyError, TypeError):
+        return None
+    return why
+
+
+def shell():
+    """What the queue needs of ours: its programs, and where a person is signed in to them."""
+    path = os.environ.get("PATH", os.defpath).split(os.pathsep)
+    kept = {key: os.environ[key] for key in ("HOME", "USERPROFILE", "SystemRoot") if key in os.environ}
+    return dict(kept, PATH=os.pathsep.join(filter(os.path.isabs, path)))
+
+
 def call(app, *args):
     try:
         result = subprocess.run(
             [app.spool, "queue", *args, "--pool", app.pool],
-            env={
-                "PATH": os.pathsep.join(
-                    entry
-                    for entry in os.defpath.split(os.pathsep)
-                    if os.path.isabs(entry)
-                )
-            },
+            env=shell(),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
             timeout=10,
         )
     except subprocess.TimeoutExpired:
@@ -272,13 +316,16 @@ def call(app, *args):
         if error.errno in (errno.ENOEXEC, errno.ENOENT):
             raise Refused("not_executable", "spool") from None
         # Process, memory and descriptor limits are transient. The next tick can retry.
-        limits = (errno.ENOMEM, errno.EMFILE, errno.ENFILE)
-        if not isinstance(error, BlockingIOError) and error.errno not in limits:
+        if not crowded(error):
             raise
         return None, EX_TEMPFAIL, "resource_limit"
     if result.returncode:
+        why = said(result.stderr)
+        # A job that the queue does not have is no mistake of anybody.
+        if why and args[0] != "status":
+            print(why, file=sys.stderr, flush=True)
         return (
-            None,
+            why,
             result.returncode if result.returncode > 0 else 128 - result.returncode,
             "spool_exit",
         )
@@ -290,18 +337,23 @@ def call(app, *args):
 
 
 def job_status(app, job):
-    """The last submission's status, or None while nobody can say."""
+    """The last submission's status, GONE without one, or None while nobody can say."""
     data, code, _ = call(app, "status", job)
-    if code or type(data.get("status")) is not str:
-        return None
-    return data["status"]
+    if code:
+        return GONE if data == f"there is no job called {job}" else None
+    return data["status"] if type(data.get("status")) is str else None
 
 
 def submit(app, item, job):
-    """(receipt, code, reason, landed): landed when add may have reached the queue."""
+    """The receipt, the exit code and why there is none. Without a reason, the mission is
+    no longer the approved one."""
     data, code, reason = call(app, "inspect", item.mission)
     if code:
-        return None, code, reason, False
+        return None, code, reason
+    # A precheck can take an hour. What `inspect` read just now is all that `add` accepts,
+    # so this look is late enough.
+    if not approved(app, item):
+        return None, 1, None
     try:
         require(all(SHA.fullmatch(data[k]) for k in FIELDS))
     except (ValueError, KeyError, TypeError):
@@ -320,30 +372,55 @@ def submit(app, item, job):
         data["definition_sha256"],
     )
     if code:
-        return None, code, reason, reason == "spool_timeout"
+        return None, code, reason
     try:
         require(receipt["id"] == job and all(receipt[k] == data[k] for k in FIELDS))
         require(receipt["accepted"] is True and type(receipt["duplicate"]) is bool)
     except (ValueError, KeyError, TypeError):
         raise Refused("invalid_reply", "spool") from None
-    return receipt, 0, None, True
+    return receipt, 0, None
 
 
-def say(app, item, reason, code=0):
+def say(app, item, reason, code=0, **more):
     """Record why a run was skipped, once per reason."""
     if app.said.get(item.name) == (reason, code):
         return
     app.said[item.name] = (reason, code)
-    fields = dict(schedule=item.name, reason=reason)
+    fields = dict(schedule=item.name, reason=reason, **more)
     if code:
         fields["code"] = code
     event("skipped", **fields)
+
+
+def approved(app, item):
+    """Whether the mission is still the one that the owner approved. If not, say so."""
+    sha = mission_sha(item.mission)
+    if sha is None:
+        say(app, item, "mission_unreadable")
+    elif sha != item.sha:
+        say(app, item, "mission_changed", mission_sha256=sha)
+    return sha == item.sha
+
+
+def added(app, item, entry, due, job, name):
+    """The queue has it, so this time is done."""
+    day = local_day(item, due)
+    if entry.get("day") != day:
+        entry["day"], entry["runs"] = day, 0
+    entry.update(due=due, job=job, runs=entry["runs"] + 1)
+    app.said[item.name] = None
+    event(name, schedule=item.name, id=job)
+    return True
 
 
 def process(app, item, entry, now):
     """One schedule's newest due time, or nothing when it is not due."""
     if not item.enabled:
         say(app, item, "disabled")
+        return False
+    # The mission the owner approved is gone. Stop until it is approved again,
+    # and say so before its time, when they may still be there to do that.
+    if not approved(app, item):
         return False
     due = latest_due(item, now)
     if due is None or entry.get("due", 0) >= due:
@@ -353,20 +430,23 @@ def process(app, item, entry, now):
         entry["due"] = due
         say(app, item, "missed")
         return True
-    if (sha := mission_sha(item.mission)) != item.sha:
-        # The mission the owner approved is gone. Stop until it is approved again.
-        say(app, item, "mission_unreadable" if sha is None else "mission_changed")
-        return False
-    day = local_day(item, now)
-    if entry.get("day") == day and entry.get("runs", 0) >= item.limit:
+    # One that is added late, after midnight, still belongs to the day before.
+    if entry.get("day") == local_day(item, due) and entry.get("runs", 0) >= item.limit:
         say(app, item, "daily_limit")
         return False
+    # Two files can have schedules of one name.
+    job = "recurring-" + hashlib.sha256(
+        json.dumps([str(app.schedules), item.name, due], separators=(",", ":")).encode()
+    ).hexdigest()
     if entry.get("job"):
         status = job_status(app, entry["job"])
         if status is None:
             say(app, item, "uncertain")
             return False
-        if status not in FINISHED:
+        if status != GONE and entry["job"] == job:
+            # The queue took it after all. Only its answer came too late.
+            return added(app, item, entry, due, job, "queued")
+        if status != GONE and status not in FINISHED:
             say(app, item, "in_flight")
             return False
         del entry["job"]
@@ -384,37 +464,29 @@ def process(app, item, entry, now):
         say(app, item, "precheck_timeout", 124)
         return True
     except OSError as error:
-        entry["due"] = due
         say(app, item, "precheck_error", error.errno or 1)
+        if crowded(error):
+            return False
+        entry["due"] = due
         return True
     if result.returncode:
         entry["due"] = due
         code = result.returncode if result.returncode > 0 else 128 - result.returncode
         say(app, item, "precheck_failed", code)
         return True
-    job = "recurring-" + hashlib.sha256(
-        json.dumps([item.name, int(due)], separators=(",", ":")).encode()
-    ).hexdigest()
-    receipt, code, reason, landed = submit(app, item, job)
+    receipt, code, reason = submit(app, item, job)
+    if code and reason is None:
+        return False
     if code:
-        entry["due"] = due
-        if landed:
-            # The job may be in the queue already. Never submit it twice.
-            entry["job"] = job
         say(app, item, "submission_failed", code)
+        if reason == "spool_exit":
+            entry["due"] = due
+        else:
+            # It can work with the next look. The job may be in the queue already, and
+            # that look finds it there, because one time has one ID.
+            entry["job"] = job
         return True
-    entry["due"] = due
-    entry["job"] = job
-    if entry.get("day") != day:
-        entry["day"], entry["runs"] = day, 0
-    entry["runs"] += 1
-    app.said[item.name] = None
-    event(
-        "duplicate" if receipt["duplicate"] else "queued",
-        schedule=item.name,
-        id=job,
-    )
-    return True
+    return added(app, item, entry, due, job, "duplicate" if receipt["duplicate"] else "queued")
 
 
 def tick(app, now):

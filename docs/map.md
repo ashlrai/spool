@@ -51,6 +51,8 @@ spool map jobs --failed --since 1h --by codex
 | `--area AREA` | jobs and changes in this area |
 | `--limit N` | the first so many, instead of 20 |
 
+If nothing is in the state that you name, the answer lists the states that there are.
+
 A failed job says why it failed: the check that its change did not pass, or what
 stopped the call.
 
@@ -84,8 +86,9 @@ commit ID. These questions use a change from the `usage` area as an example:
 
 The recent changes come from the progress log of each improvement loop. For what
 landed the map also reads the newest 1,000 commits of the project: changes that the
-log has forgotten, and what others merged, such as `change:pull-12`. It knows nobody
-who wrote those. `back_to` in the answer is the time where that ends, if there is
+log has forgotten, and what others merged, such as `change:pull-12`, also as one commit.
+If a second project has a pull request of that number, its change has the name of the
+loop too, as in `change:pull-12-site`. The map knows nobody who wrote those. `back_to` in the answer is the time where that ends, if there is
 more. It keeps the recorded state even after a repair: a repaired
 change is still `landed`. The separate outcome is `faulty`, `repaired` or
 `taken_back`. A repair or reversal counts only after it lands; with
@@ -151,9 +154,10 @@ known is left out, and never guessed.
 
 The cost is what the tokens cost at API prices, whoever paid. A call without a known
 price counts in `unpriced_calls`, so a sum with such calls is too low. The numbers of a
-week count jobs that ended in it. Jobs of version 0.1.11 or older did not note what they
-took. Spool reads the records of the newest 500 of them, and `uncounted_jobs` says how
-many are missing in the sums.
+week count jobs that ended in it, also those that `spool run` or `spool batch` did without
+a queue. A question to the leader is no job. Jobs of version 0.1.11 or older did not note
+what they took. Spool reads the records of the newest 500 of them, and `uncounted_jobs`
+says how many are missing in the sums.
 
 ## What a model gets to see
 

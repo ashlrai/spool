@@ -202,7 +202,8 @@ function Companion(){
       const edge=pulling.current||edgeAt(e.clientX,e.clientY,innerWidth,innerHeight)
       e.currentTarget.style.cursor=cursorOf(pulling.current||edge)
       if(pulling.current){void wish('resize',{edge:pulling.current});return}
-      const at=pressed.current
+      // One that the page made up above says nothing about where on the screen it is.
+      const at=e.isTrusted&&pressed.current
       if(at&&Math.hypot(e.screenX-at[0],e.screenY-at[1])>3){pressed.current=null;void wish('drag')}
     }}
     onPointerUp={()=>{

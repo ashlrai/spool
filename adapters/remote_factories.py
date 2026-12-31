@@ -9,8 +9,10 @@ each. This reads every one with the fixed read-only command
 
 over noninteractive SSH, all at once, and prints one list: computer, factory,
 the number of jobs in each state, and when it was read. A computer that does
-not answer is `unknown` and keeps its last good reading, never a zero. It
-starts, stops and moves nothing. Standard library only.
+not answer is `unknown` and keeps its last good reading, never a zero. The
+reason says whether nobody reached it (`unreachable`, `timeout`), it has no Spool
+(`no_spool`), or Spool there said no, as for a folder without a pool (`refused`).
+It starts, stops and moves nothing. Standard library only.
 """
 
 import argparse
@@ -40,7 +42,7 @@ FOLDER = re.compile(r"(?:/|~/)[A-Za-z0-9._~/-]+")
 
 SSH = ["ssh", "-T", "-oBatchMode=yes", "-oForwardAgent=no",
        "-oClearAllForwardings=yes", "-oPermitLocalCommand=no",
-       "-oStrictHostKeyChecking=yes", "-oConnectTimeout=8", "--"]
+       "-oStrictHostKeyChecking=yes", "-oConnectTimeout=8", "-oControlMaster=no", "--"]
 
 # The remote command is always this one. Only the folder changes, and it is
 # checked by FOLDER before it is allowed in.
@@ -117,10 +119,11 @@ def read_counts(text):
                 and not isinstance(number, bool) and number >= 0:
             counts[state] = number
     out = {"counts": counts}
-    for key in ("units", "unreadable"):
-        number = answer.get(key)
-        out[key] = number if isinstance(number, int) \
-            and not isinstance(number, bool) and number >= 0 else None
+    units, unreadable = answer.get("units"), answer.get("unreadable")
+    out["units"] = units if isinstance(units, int) \
+        and not isinstance(units, bool) and units >= 0 else None
+    # The status command lists these jobs, and here their number is enough.
+    out["unreadable"] = len(unreadable) if isinstance(unreadable, list) else None
     for key in ("paused", "consumer_active"):
         flag = answer.get(key)
         out[key] = flag if isinstance(flag, bool) else None
@@ -137,10 +140,12 @@ def ask(one):
     except OSError:
         raise Missed("unreachable")
     if out.returncode != 0:
-        raise Missed("unreachable")
+        # Only 255 is of ssh itself. With any other, the computer has answered.
+        raise Missed({255: "unreachable", 127: "no_spool"}.get(out.returncode, "refused"))
     if len(out.stdout) > MAX_ANSWER:
         raise Missed("unreadable")
-    return read_counts(out.stdout)
+    # The shell there can greet at every login, before the answer.
+    return read_counts(re.sub(r"\A[^{].*?\n(?={)", "", out.stdout, flags=re.S))
 
 
 def load_readings(path):

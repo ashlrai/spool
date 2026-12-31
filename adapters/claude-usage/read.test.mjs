@@ -1038,7 +1038,8 @@ test("a person reads why their plan has no reading and what to do", async () => 
   // Signed out, with a token and with an API key the answer is only text.
   const none = await why((e) => delete e.usage_report);
   const steps = ["claude auth login", "no token or key from your terminal", "claude update"];
-  for (const step of [...steps, "docs/usage.md#limits-of-your-own"]) {
+  const own = "--limit claude=CALLS/TIME in place of its --track, or change pool.json";
+  for (const step of [...steps, own, "docs/usage.md#limits-of-your-own"]) {
     assert.ok(none.includes(step), none);
   }
   assert.equal(await why((e) => (e.usage_report.rate_limits = null)), none);
@@ -1048,8 +1049,7 @@ test("a person reads why their plan has no reading and what to do", async () => 
     /extra usage is switched on/,
   );
   const plan = (...limits) => (e) => (e.usage_report.rate_limits.limits = limits);
-  assert.match(await why(plan(week, short)), /with claude-cli-dual in place of claude-cli\./);
-  assert.match(await why(plan(week), { dual: true }), /with claude-cli in place of claude-cli-dual\./);
+  assert.match(await why(plan(week, short)), /Start over in a new folder with spool init\./);
   assert.match(await why(plan(week), { fable: true }), /without fable\./);
 });
 
@@ -1078,19 +1078,23 @@ test("check the result before blaming a missing plan on an answer without a repo
   }
 });
 
-test("an unexpected session window blocks the weekly profile, dual requires both", () => {
-  assert.deepEqual(Object.keys(observation(report(), {}, 1).windows), ["claude-week"]);
+test("a pool that knows both limits takes a plan with only one, an older pool not the other way", () => {
   const two = report([week, short]);
   assert.throws(() => observation(two, {}, 1));
-  assert.throws(() => observation(report(), { dual: true }, 1));
   assert.throws(() => observation(two, { dual: true, fable: true }, 1));
-  assert.equal(observation(two, { dual: true }, 1).windows["claude-short"].remaining_bps, 0);
+  const both = observation(two, { dual: true }, 1);
+  assert.equal(both.windows["claude-short"].remaining_bps, 0);
+  assert.equal(both.absent_windows, undefined);
+  const one = observation(report(), { dual: true }, 1);
+  assert.deepEqual(Object.keys(one.windows), ["claude-week"]);
+  assert.deepEqual(one.absent_windows, ["claude-short"]);
+  assert.equal(observation(report(), {}, 1).absent_windows, undefined);
 });
 
-test("validate all limits before advising a switch to claude-cli-dual", () => {
+test("validate all limits before advising a new pool", () => {
   assert.throws(
     () => observation(report([short, week]), {}, 1),
-    (err) => err.constructor.name === "Told" && /claude-cli-dual/.test(err.message),
+    (err) => err.constructor.name === "Told" && /spool init/.test(err.message),
   );
   for (const limits of [
     [short],

@@ -541,6 +541,45 @@ fn complete_missions_keep_exact_argv_and_export_a_single_multi_file_patch() {
 }
 
 #[test]
+fn taking_one_result_leaves_the_next_one_that_reads_the_same_file() {
+    let d = suite(&[(&["a"], 1), (&["b"], 1)], 2, 2);
+    let git = |args: &[&str]| {
+        let mut git = Command::new("git");
+        git.args(["-c", "user.name=me", "-c", "user.email=me@localhost"]);
+        let done = git.current_dir(d.root()).args(args).output().unwrap();
+        assert!(done.status.success(), "{done:?}");
+        String::from_utf8(done.stdout).unwrap()
+    };
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["commit", "-qm", "begin"]);
+    let found = d.run(SUITE);
+    let job = |i: usize| found["added"][i].as_str().unwrap();
+    assert_eq!(d.run(&["work"])["counts"], json!({"verified":2}));
+    let patches = [0, 1].map(|i| d.invoke(&["patch", job(i)], 0));
+    // Both read this file. Its change says nothing about what was checked.
+    d.write("private.txt", "PRIVATE_LATER");
+    for name in ["a", "b"] {
+        d.write(name, "fixed\n");
+    }
+    assert_eq!([0, 1].map(|i| d.invoke(&["patch", job(i)], 0)), patches);
+    let mut land = Command::new(env!("CARGO_BIN_EXE_spool"));
+    // It keeps a worktree there.
+    let home = tempfile::tempdir().unwrap();
+    land.env("HOME", home.path()).env_remove("XDG_CACHE_HOME");
+    land.current_dir(d.root()).args(["queue", "land"]);
+    let landed = land.args([job(0), job(1)]).output().unwrap();
+    assert!(landed.status.success(), "{landed:?}");
+    let ready = git(&["show", "spool/ready:a", "spool/ready:b"]);
+    assert_eq!(ready, "fixed\nfixed\n", "{landed:?}");
+    fs::remove_file(d.root().join("a")).unwrap();
+    assert_eq!(d.invoke(&["patch", job(0)], 0), patches[0]);
+    // What the check itself is made of still has to be the same.
+    d.prepend("whole.py", "pass");
+    d.invoke(&["patch", job(1)], 2);
+}
+
+#[test]
 fn preview_checks_every_mission_but_submission_skips_blocked_checks_and_funds_cheaper_work() {
     let d = suite(&[(&["a"], 2), (&["b"], 2), (&["c"], 1)], 3, 1);
     let first = d.run(SUITE);
@@ -641,6 +680,31 @@ fn combined_shift_validates_authority_before_draining_other_jobs() {
     assert_eq!(idle["consumer_active"], false);
     assert_eq!(idle["counts"], json!({"queued":1}));
     assert_eq!(idle["units"], 0);
+}
+
+#[test]
+fn only_a_find_that_cannot_be_read_stops_a_campaign_and_it_is_named() {
+    let d = suite(&[(&["a"], 1), (&["b"], 1)], 3, 2);
+    let jobs = d.root().join(".spool/queue/jobs");
+    fs::create_dir_all(jobs.join("old")).unwrap();
+    fs::write(jobs.join("notes"), "mine").unwrap();
+    let report = d.run(COMBINED);
+    assert_eq!(report["counts"], json!({"verified":2}), "{report}");
+    assert_eq!(report["discovery"]["granted_units"], 2);
+
+    // What this one was granted is part of the budget.
+    let find = report["jobs"][0]["id"].as_str().unwrap();
+    fs::write(jobs.join(find).join("receipt.json"), "{").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(d.root())
+        .arg("queue")
+        .args(COMBINED)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    let named = PathBuf::from("queue/jobs").join(find);
+    assert!(stderr.contains(named.to_str().unwrap()), "{stderr}");
 }
 
 #[test]

@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -180,6 +181,28 @@ class DiffNotesTests(unittest.TestCase):
         code, out, err = self.invoke()
         self.assertEqual(code, 0, err)
         self.assertEqual(out, HEADER + "src/a.py new 10-11: wide note\n")
+
+    def test_a_note_finds_every_name_that_git_writes_in_its_own_way(self):
+        root = Path(self.tmp.name)
+        names = ["my notes.py", "naïve.py", "naïve notes.py", 'a "b"\t\\101.py']
+        for folder, text in ("a", "one\n"), ("b", "two\n"):
+            (root / folder).mkdir()
+            for name in names:
+                (root / folder / name).write_text(text)
+        # As `spool queue patch` makes the diff.
+        git = subprocess.run(
+            ["git", "--git-dir=/dev/null", "diff", "--no-index", "--no-prefix",
+             "--no-color", "--full-index", "--", "a", "b"],
+            cwd=root, capture_output=True, check=False)
+        self.assertEqual(git.returncode, 1, git.stderr)
+        self.patch_file.write_bytes(git.stdout)
+        sha = hashlib.sha256(git.stdout).hexdigest()
+        for name in names:
+            with self.subTest(name):
+                self.write_notes([note(file=name, side="new", first=1, last=1)], sha)
+                code, out, err = self.invoke()
+                self.assertEqual(code, 0, err)
+                self.assertTrue(out.endswith(f"\n{name} new 1: note\n"), out)
 
     def test_revise_refusal_is_reported(self):
         self.env["DIFF_NOTES_RC"] = "1"

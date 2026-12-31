@@ -155,6 +155,7 @@ impl Project {
         let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
         let out = command
             .current_dir(self.path())
+            .env("HOME", self.path())
             .env("XDG_CONFIG_HOME", self.path().join("config"))
             .args(args)
             .output()
@@ -256,6 +257,7 @@ fn a_disabled_worker_may_not_use_apps() {
     let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
     let mut server = command
         .current_dir(project.path())
+        .env("HOME", project.path())
         .env("XDG_CONFIG_HOME", project.path().join("config"))
         .args(["hands", "--worker", "maker", "serve"])
         .stdin(Stdio::piped())
@@ -404,6 +406,11 @@ cat "$HOME/receipt"
         json!({"version":1,"host":"desk.invalid","stopped":true,"macos":"ready",
             "workers":{"peer":["/Applications/Preview.app"]}})
     );
+    // Its shell can greet before that.
+    let receipt = fs::read_to_string(root.join("receipt")).unwrap();
+    fs::write(root.join("receipt"), format!("Welcome\n{receipt}")).unwrap();
+    let greeted = run(&["hands", "status", "--host", "desk.invalid"]);
+    assert_eq!(greeted.stdout, out.stdout, "{greeted:?}");
     let args = fs::read_to_string(root.join("args")).unwrap();
     let args: Vec<_> = args.lines().collect();
     for flag in [
@@ -605,12 +612,68 @@ exec env -i "HOME=$PWD" "PATH=$PATH" /bin/sh -c "$1"
     denied(&stop, "Could not confirm that Hands stopped");
 }
 
+/// The service of the system does not know what a terminal has as its XDG_CONFIG_HOME.
+#[test]
+fn a_stop_holds_for_every_program_of_the_person_and_needs_no_factory() {
+    let project = Project::new();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let spool = |config: Option<&str>, factory: bool, args: &[&str]| {
+        let mut spool = Command::new(env!("CARGO_BIN_EXE_spool"));
+        spool.env("HOME", project.path()).args(args);
+        match config {
+            Some(name) => spool.env("XDG_CONFIG_HOME", project.path().join(name)),
+            None => spool.env_remove("XDG_CONFIG_HOME"),
+        };
+        spool.current_dir(if factory {
+            project.path()
+        } else {
+            elsewhere.path()
+        });
+        let out = spool.output().unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let places = [None, Some("mine")];
+    let stopped = || {
+        places.map(|config| {
+            let own = spool(config, true, &["hands", "status"])["stopped"] == true;
+            let shown = spool(config, true, &["activity"])["hands_stopped"] == true;
+            assert_eq!(own, shown);
+            own
+        })
+    };
+    assert_eq!(stopped(), [false, false]);
+    for from in places {
+        for back in places {
+            assert_eq!(spool(from, false, &["hands", "stop"])["stopped"], true);
+            assert_eq!(stopped(), [true, true], "from {from:?}");
+            assert_eq!(spool(back, false, &["hands", "resume"])["stopped"], false);
+            assert_eq!(stopped(), [false, false], "from {from:?} back {back:?}");
+        }
+    }
+
+    // An older Spool left its stop where this terminal keeps its settings.
+    let old = project.path().join("mine/spool/hands.stop");
+    let mine = places[1];
+    // One that still runs, or that somebody went back to, looks only there.
+    spool(mine, false, &["hands", "stop"]);
+    assert!(old.is_file());
+    spool(mine, false, &["hands", "resume"]);
+    assert!(!old.exists());
+    fs::create_dir_all(old.parent().unwrap()).unwrap();
+    fs::write(&old, "").unwrap();
+    assert_eq!(stopped(), [false, true]);
+    assert_eq!(spool(mine, false, &["hands", "resume"])["stopped"], false);
+    assert!(!old.exists());
+}
+
 #[test]
 fn a_request_that_is_too_long_gets_one_answer() {
     let project = Project::new();
     let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
     let mut server = command
         .current_dir(project.path())
+        .env("HOME", project.path())
         .env("XDG_CONFIG_HOME", project.path().join("config"))
         .args(["hands", "--worker", "maker", "serve"])
         .stdin(Stdio::piped())
@@ -643,6 +706,7 @@ fn tools_list_reports_a_pool_that_became_unreadable() {
     let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
     let mut server = command
         .current_dir(project.path())
+        .env("HOME", project.path())
         .env("XDG_CONFIG_HOME", project.path().join("config"))
         .args(["hands", "--worker", "maker", "serve"])
         .stdin(Stdio::piped())
@@ -682,6 +746,7 @@ fn the_newest_supported_protocol_version_is_accepted() {
     let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
     let mut server = command
         .current_dir(project.path())
+        .env("HOME", project.path())
         .env("XDG_CONFIG_HOME", project.path().join("config"))
         .args(["hands", "--worker", "maker", "serve"])
         .stdin(Stdio::piped())
@@ -706,6 +771,7 @@ fn an_older_protocol_version_that_was_negotiated_is_accepted() {
     let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
     let mut server = command
         .current_dir(project.path())
+        .env("HOME", project.path())
         .env("XDG_CONFIG_HOME", project.path().join("config"))
         .args(["hands", "--worker", "maker", "serve"])
         .stdin(Stdio::piped())
@@ -761,6 +827,7 @@ fn long_app_lists_are_named_on_demand_not_repeated_in_every_schema() {
     let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
     let mut server = command
         .current_dir(project.path())
+        .env("HOME", project.path())
         .env("XDG_CONFIG_HOME", project.path().join("config"))
         .args(["hands", "--worker", "maker", "serve"])
         .stdin(Stdio::piped())
@@ -806,6 +873,7 @@ fn a_mistyped_app_does_not_repeat_a_long_list() {
     let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
     let mut server = command
         .current_dir(project.path())
+        .env("HOME", project.path())
         .env("XDG_CONFIG_HOME", project.path().join("config"))
         .args(["hands", "--worker", "maker", "serve"])
         .stdin(Stdio::piped())
@@ -847,6 +915,7 @@ fn a_request_that_was_cancelled_before_its_turn_costs_nothing() {
     let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
     let mut server = command
         .current_dir(project.path())
+        .env("HOME", project.path())
         .env("XDG_CONFIG_HOME", project.path().join("config"))
         .args(["hands", "--worker", "maker", "serve"])
         .stdin(Stdio::piped())
@@ -1186,6 +1255,32 @@ fn text_is_found_as_it_is_on_screen_and_not_as_it_is_printed() {
         assert!(!view.matching(text).is_empty(), "{text}");
     }
     assert!(view.matching("Absent").is_empty());
+}
+
+#[test]
+fn a_text_to_find_does_not_match_inside_a_reference() {
+    let button = view::Part {
+        role: "Button".into(),
+        name: "Add".into(),
+        does: vec!["Press".into()],
+        ..Default::default()
+    };
+    let window = view::Part {
+        role: "Window".into(),
+        name: "Shop".into(),
+        kids: vec![button],
+        ..Default::default()
+    };
+    let look = view::Look {
+        windows: vec![window],
+        ..Default::default()
+    };
+    let view = view::View::new(look, 200);
+    let line = view.target("Add").unwrap().expect("button");
+    let code = line.reference.strip_prefix('@').expect("reference");
+    assert!(view.matching(code).is_empty(), "{code}");
+    assert_eq!(view.matching(&line.reference).len(), 2);
+    assert_eq!(view.matching("add").len(), 2);
 }
 
 #[test]

@@ -81,7 +81,12 @@ impl Home {
 
     fn command(&self, args: &[&str]) -> Command {
         let mut spool = Command::new(env!("CARGO_BIN_EXE_spool"));
-        for name in ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "GROK_HOME"] {
+        for name in [
+            "CLAUDE_CONFIG_DIR",
+            "CODEX_HOME",
+            "GROK_HOME",
+            "XDG_DATA_HOME",
+        ] {
             spool.env_remove(name);
         }
         for name in ["HOME", "USERPROFILE"] {
@@ -437,6 +442,33 @@ fn grok_and_antigravity_are_found_too() {
 }
 
 #[test]
+fn a_long_turn_does_not_hide_when_the_person_typed_last() {
+    let home = Home::new();
+    // Ten minutes ago in Claude Code, a minute ago in Codex. That has read much since.
+    home.claude(ID, json!({"promptedAt":(now() - 10 * MINUTE) * 1000}));
+    let event = |kind: &str, at: u64| json!({"timestamp":stamp(at),"type":"event_msg","payload":{"type":kind}});
+    let read = |text: &str| {
+        json!({"timestamp":stamp(now()),"type":"response_item",
+        "payload":{"type":"function_call_output","output":text}})
+    };
+    let mut lines = vec![
+        json!({"type":"session_meta","payload":{"id":"c","timestamp":stamp(now() - HOUR),
+            "cwd":"/work/site","originator":"codex_cli_rs","source":"cli"}}),
+        event("user_message", now() - 40 * MINUTE),
+        event("task_started", now() - MINUTE),
+        event("user_message", now() - MINUTE),
+    ];
+    // What it read can hold these words too, and one line can be longer than one look.
+    lines.extend((0..300).map(|_| read(&r#"PRIVATE "type":"user_message" "#.repeat(40))));
+    lines.push(read(&"PRIVATE".repeat(300_000)));
+    home.put(".codex/sessions/2026/12/01/rollout-c.jsonl", &lines, 0);
+    let all = home.sessions();
+    let codex = all.iter().find(|s| s["mark"] == "codex").unwrap();
+    near(&codex["asked"], now() - MINUTE);
+    assert_eq!(codex["steered"], true, "{all:?}");
+}
+
+#[test]
 fn a_huge_transcript_is_not_read_and_no_word_of_a_chat_comes_out() {
     let home = Home::new();
     home.claude(ID, json!({}));
@@ -509,6 +541,49 @@ mod brief {
     fn called(home: &Home) -> Vec<String> {
         let text = fs::read_to_string(home.path("called")).unwrap();
         text.lines().map(str::to_owned).collect()
+    }
+
+    /// It is the only tool with a list of sessions of its own, in a database.
+    #[test]
+    fn a_session_of_devin_is_not_summed_up_by_another_tool() {
+        let home = Home::outside_temp();
+        home.put("work/shop/a", &[json!("x")], 0);
+        let at = home.path(".local/share/devin/cli");
+        fs::create_dir_all(&at).unwrap();
+        let folder = home.path("work/shop");
+        let script = format!(
+            "import sqlite3\ndb = sqlite3.connect('sessions.db')\n\
+             db.execute('create table sessions(id text, working_directory text, created_at int, last_activity_at int, title text)')\n\
+             db.execute('insert into sessions values(?,?,?,?,?)', ('devin-abc-1', {:?}, {}, {}, 'Fix the cart'))\n\
+             db.commit()",
+            folder.display().to_string(),
+            now() - 15 * MINUTE,
+            now() - 20,
+        );
+        let mut python = Command::new("python3");
+        assert!(
+            python
+                .current_dir(&at)
+                .args(["-c", &script])
+                .status()
+                .unwrap()
+                .success()
+        );
+        tool(
+            &home,
+            "grok",
+            r#"printf '%s' '{"text":"We talked about something else."}'"#,
+        );
+        let (good, said) = brief(&home, "devin-abc-1");
+        assert!(!good, "{said}");
+        assert!(
+            said["error"]
+                .as_str()
+                .unwrap()
+                .contains("Spool cannot ask Devin"),
+            "{said}"
+        );
+        assert!(!home.path("called").exists());
     }
 
     #[test]
@@ -606,4 +681,59 @@ mod brief {
             "{said}"
         );
     }
+}
+
+#[test]
+fn a_devin_session_of_the_person_is_found_and_one_of_spool_is_not() {
+    let home = Home::outside_temp();
+    let shop = home.path("shop");
+    fs::create_dir_all(&shop).unwrap();
+    fs::write(shop.join("index.html"), "").unwrap();
+    // Devin wants a folder that it trusts, so all calls of Spool are in this empty one.
+    let place = home.path("place");
+    fs::create_dir_all(&place).unwrap();
+    let spool = home.path("spool-call");
+    fs::create_dir_all(&spool).unwrap();
+    let db = home.path(".local/share/devin/cli/sessions.db");
+    fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let script = r#"
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute("CREATE TABLE sessions (id TEXT, working_directory TEXT, created_at INTEGER, last_activity_at INTEGER, title TEXT, hidden INTEGER)")
+db.execute("CREATE TABLE message_nodes (session_id TEXT, chat_message TEXT)")
+now = int(sys.argv[2])
+db.execute("INSERT INTO sessions VALUES (?,?,?,?,?,0)", ("fix-shop", sys.argv[3], now - 60, now - 10, "Fix the shop"))
+db.execute("INSERT INTO sessions VALUES (?,?,?,?,?,0)", ("from-spool", sys.argv[4], now - 60, now - 10, "A job of Spool"))
+db.execute("INSERT INTO sessions VALUES (?,?,?,?,?,0)", ("also-spool", sys.argv[5], now - 60, now - 10, "A job of Spool"))
+db.execute("INSERT INTO message_nodes VALUES (?,?)", ("fix-shop", "PRIVATE words of a person"))
+db.commit()
+"#;
+    let out = Command::new("python3")
+        .args([
+            "-B",
+            "-c",
+            script,
+            db.to_str().unwrap(),
+            &now().to_string(),
+            shop.to_str().unwrap(),
+            spool.to_str().unwrap(),
+            place.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let all = home.sessions();
+    assert_eq!(all.len(), 1, "{all:?}");
+    let s = &all[0];
+    assert_eq!(
+        (&s["tool"], &s["id"], &s["title"], &s["folder"]),
+        (
+            &json!("Devin"),
+            &json!("fix-shop"),
+            &json!("Fix the shop"),
+            &json!("shop")
+        )
+    );
+    let raw = serde_json::to_string(&home.cli(&[])).unwrap();
+    assert!(!raw.contains("PRIVATE"), "{raw}");
 }

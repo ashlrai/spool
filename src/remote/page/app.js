@@ -118,8 +118,17 @@ function since(at) {
 }
 const count = (n, what) => n + ' ' + what + (n === 1 ? '' : 's')
 const time = at => new Date(at * 1000).toLocaleTimeString([], { timeStyle: 'short' })
+/** The time, and the day if it is another one than today. */
+const moment = at => new Date(at * 1000).toDateString() === new Date(now() * 1000).toDateString() ? time(at) :
+  new Date(at * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
 
 let device = localStorage.getItem('spool.device')
+// Another factory can answer at the same address later. Each has its own key.
+const passes = () => JSON.parse(localStorage.getItem('spool.keys') ?? '{}')
+const mine = () => Object.entries(passes()).find(([, key]) => key === device)?.[0]
+function keep(factory) {
+  if (device && passes()[factory] !== device) localStorage.setItem('spool.keys', JSON.stringify({ ...passes(), [factory]: device }))
+}
 let data = null, tab = 'now', problem = '', skew = 0
 // After so many seconds without an answer, what is shown is old and time stands still.
 const LATE = 15
@@ -129,25 +138,45 @@ const now = () => data.as_of + Math.min(LATE, late())
 class Refused extends Error {}
 const trouble = err => err instanceof Refused ? err.message : 'Can’t reach your computer'
 async function api(path, body) {
+  const key = device
   const response = await fetch('/api/' + path, {
     method: body && 'POST', cache: 'no-store',
     // A dead line hangs for minutes. Only the leader may take so long.
     signal: body?.message ? null : AbortSignal.timeout?.(LATE * 1000),
-    headers: { ...(device && { authorization: 'Bearer ' + device }), ...(body && { 'content-type': 'application/json' }) },
+    headers: { ...(key && { authorization: 'Bearer ' + key }), ...(body && { 'content-type': 'application/json' }) },
     body: body && JSON.stringify(body),
   })
   // A reply that breaks off counts as none.
   const result = await response.json()
-  if (response.status === 401 && device) {
-    device = data = talk = null
-    problem = sending = ''
-    localStorage.clear()
-    globalThis.caches?.delete('spool')
-    document.querySelector('dialog')?.remove()
-    pairing('', 'This phone is no longer paired.')
-  }
+  // Two can be on their way at once. After the first refusal the phone may have another key.
+  if (response.status === 401 && key && key === device) shut(result.factory)
   if (!response.ok) throw new Refused(result.error)
   return result
+}
+
+/** The key does not open what answers there. */
+function shut(there) {
+  const own = mine(), all = passes(), other = there && own && there !== own, was = data?.name
+  device = data = talk = null
+  problem = sending = ''
+  document.querySelector('dialog')?.remove()
+  if (other && all[there]) {
+    // This phone is paired with that one as well.
+    use(all[there])
+    return start()
+  }
+  if (!other) {
+    delete all[own]
+    localStorage.clear()
+    if (Object.keys(all).length) localStorage.setItem('spool.keys', JSON.stringify(all))
+    globalThis.caches?.delete('spool')
+  }
+  pairing('', other ? 'Another factory answers here now. This phone keeps its key to ' + (was ?? 'the first one') + ', so you can open this page again once that one is back.' : 'This phone is no longer paired.')
+}
+function use(key) {
+  localStorage.setItem('spool.device', device = key)
+  // What is told here belongs to the new key from now on.
+  if (localStorage.getItem('spool.told')) localStorage.setItem('spool.told', 'again')
 }
 
 // A screen reader says what is added to a log, but all of a `status` again.
@@ -171,6 +200,8 @@ function pairing(code = '', message = '') {
   const name = h('input', { id: 'name', value: /iPhone|iPad|Android/.exec(navigator.userAgent)?.[0] ?? 'Phone', maxlength: 40, required: '' })
   const error = h('p.error.bad', { role: 'alert' }, message)
   const button = h('button.primary.wide', 'Pair this phone')
+  // A reply can get lost. With this the computer knows that the same phone asks again.
+  const attempt = [...crypto.getRandomValues(new Uint8Array(16))].map(n => n.toString(16).padStart(2, '0')).join('')
   app.replaceChildren(h('main.pair',
     h('img', { src: '/spool.svg', width: 64, height: 64, alt: '' }),
     h('h1', 'Pair with Spool'),
@@ -181,10 +212,9 @@ function pairing(code = '', message = '') {
         if (button.ariaDisabled) return
         button.ariaDisabled = 'true'; error.textContent = ''
         try {
-          device = (await api('pair', { code: input.value, name: name.value })).token
-          localStorage.setItem('spool.device', device)
-          // What is told here belongs to the new key from now on.
-          if (localStorage.getItem('spool.told')) localStorage.setItem('spool.told', 'again')
+          const { token, factory } = await api('pair', { code: input.value, name: name.value, attempt })
+          use(token)
+          keep(factory)
           start()
         } catch (err) { error.textContent = trouble(err) } finally { button.ariaDisabled = null }
       },
@@ -231,6 +261,7 @@ async function look() {
     // Only the last look counts, whatever comes in after it.
     if (mine !== latest) return
     data = next; problem = ''
+    keep(data.factory)
     // Elapsed times follow the computer's clock, which may differ from this one.
     skew = next.as_of - Date.now() / 1000
     if (before) news(before)
@@ -322,7 +353,8 @@ const twice = (name, label, words, kind, go) => h('button', { key: name, class: 
 let asked, order = [], turned = 0
 /** The kinds that somebody wants to see one by one. */
 const apart = new Set()
-const alike = (a, b) => a.kind === b.kind && (a.all?.ask ?? a.ask) === (b.all?.ask ?? b.ask) && a.answers.map(x => x.label).join() === b.answers.map(x => x.label).join()
+/** Whether one answer can be for both. Two steps of the leader can begin with the same words and go on with others. */
+const alike = (a, b) => a.kind === b.kind && (a.kind !== 'step' || a.why === b.why) && (a.all?.ask ?? a.ask) === (b.all?.ask ?? b.ask) && a.answers.map(x => x.label).join() === b.answers.map(x => x.label).join()
 /** The question, and what else an agent said with it. Everybody else's words are Spool's own. */
 function parts({ kind, ask }) {
   const own = { question: /^[^?]{1,200}\?/, message: /^.{1,200}?[.!?](?=\s|$)/ }[kind]
@@ -379,7 +411,7 @@ function question(one, same, own) {
     a.id === 'cancel' ? twice(e.id + a.id, a.label, many ? 'Tap again to cancel all ' + same.length : 'Tap again to cancel this job', kind, give(ids, a.id, 'Canceled')) :
     h('button', { key: e.id + a.id, class: kind, onclick: a.open === 'job' ? tap => job(tap, e.job) : a.open ? shift : give(ids, a.id, a.doing) }, a.label)
   const can = e.answers.filter(a => here(a) && a.id !== 'cancel'), first = can.find(a => !a.open), cancel = e.answers.find(a => a.id === 'cancel' && a.away)
-  const far = e.answers.filter(a => !here(a)).map(a => '“' + a.label + '”').join(' or ')
+  const far = [...new Set(e.answers.filter(a => !here(a)).map(a => '“' + a.label + '”'))].join(' or ')
   // Where words are the real answer, they come first.
   const words = e.text && can.length < 2 && e.kind === 'question'
   const facts = many ? [...same.slice(0, 3).map(x => x.job && h('b', { key: x.id }, jobName(x.job))),
@@ -456,7 +488,7 @@ async function subscribe(key) {
 async function tellMe(e) {
   const list = h('div.job'), dialog = sheet(e, 'When something waits', list)
   if (!pushes) return put(list, h('p', 'An iPhone or iPad tells you only from the Home Screen. Tap Share in Safari, then “Add to Home Screen”. Open Spool from there and pair it once more.'))
-  let told, why
+  let told, why, far
   const change = async (tap, body, done) => {
     const button = tap.currentTarget
     if (button.ariaDisabled) return
@@ -479,11 +511,17 @@ async function tellMe(e) {
         change(tap, async () => ({ ...await tellHere(await subscribe(told.key)), on: true }), 'You are told here')),
       told.on && [check('stops', told.about === 'stops', 'Only what a job waits for', tap => set(tap, { about: told.about === 'stops' ? 'everything' : 'stops' })),
         check('quiet', !!told.quiet, 'Quiet hours', tap => set(tap, { quiet: told.quiet ? 'none' : '22:00-07:00' })),
-        told.quiet && h('p.hours', { key: 'hours' }, hour('from', 'From ', from), hour('to', 'to ', to))],
+        told.quiet && [h('p.hours', { key: 'hours' }, hour('from', 'From ', from), hour('to', 'to ', to)), far && h('p.soft', { key: 'far' }, far)]],
       h('p.soft', 'One notification for all of it, at most every ten minutes. It says how much waits and of what kind, never what is asked. Hours and choice are the same everywhere.')])
   }
   paint()
-  try { told = await api('tell') } catch (err) { why = trouble(err) + '.' }
+  try {
+    told = await api('tell')
+    // The hours go by the clock of the computer, which can be in another place.
+    const [hour, minute] = told.clock.split(':'), there = new Date(), here = new Date()
+    there.setHours(hour, minute)
+    if (Math.abs(there - here) > 120_000 && Math.abs(there - here) < 86_280_000) far = 'By the clock of your computer. It is ' + time(there / 1000) + ' there now.'
+  } catch (err) { why = trouble(err) + '.' }
   if (dialog.isConnected) paint()
 }
 
@@ -618,8 +656,9 @@ function drawNow() {
   const waiting = sum('Waiting'), done = q.counts.verified, stale = late() > LATE, work = homeWork(live), others = mates(), own = others.filter(m => m.on && !live.some(({ call }) => m.workers.includes(call.worker)))
   reports = others.filter(m => m.on).length
   const title = stale ? 'Last observed work' : work.agents ? count(work.agents, 'agent') + ' working' : own.length ? 'Local activity' : q.consumer_active ? 'Listening for work' : q.paused ? 'Paused' : 'No work observed'
-  const facts = [done && count(done, 'verified change'), waiting && waiting + ' waiting'].filter(Boolean).join(', ') ||
-    (live.length || data.jobs.length ? 'No verified changes yet' : 'Add a job from your computer to begin')
+  // Verdicts and changes that the loop refused passed their checks as well.
+  const facts = [done && count(done, 'verified job'), waiting && waiting + ' waiting'].filter(Boolean).join(', ') ||
+    (live.length || data.jobs.length ? 'No verified jobs yet' : 'Add a job from your computer to begin')
   // Once Spool cannot help itself, it is in the inbox.
   const disks = !data.inbox.entries.some(e => e.kind === 'disk') && Object.values(q.storage ?? {}).map(hold => hold.words).join(' ')
   return [
@@ -663,14 +702,16 @@ function shift(e) {
 function shipping() {
   const loop = data.improve
   if (!loop) return
-  const { last, waits, paused } = loop, url = webLink(loop.url ?? '')
+  // Without GitHub it keeps its changes on a branch of its own.
+  const { last, waits = [], landed, paused } = loop, url = webLink(loop.url ?? '')
   const part = (title, note, all) => h('div', { key: title }, h('h3', title + ' ', h('span', note)),
     h('ul', all.slice(0, 3).map(text => h('li', text))), all.length > 3 && h('p', 'And ' + (all.length - 3) + ' more'))
   const bad = loop.stage === 'failing' ? 'A check failed on GitHub. ' + (paused ? 'The fix waits until you continue.' : 'The next change has to fix it.') :
     loop.stage === 'closed' ? 'The pull request was closed. The next change opens a new one.' :
     loop.trouble && (loop.releasing ? 'The release' : 'The last step') + ' failed. Run spool improve status on your computer to see why.'
   const doing = !loop.running ? 'The loop is not running. Start it on your computer.' : paused ? 'Paused. What was accepted still goes out.' :
-    loop.releasing ? 'The release is running.' : loop.stage === 'checking' ? 'Checks are running on GitHub.' : !waits.length && 'Nothing waits to go out.'
+    landed != null ? count(landed, 'change') + ' so far, on a branch of its own.' :
+    loop.releasing ? 'The release is running.' : loop.queued ? 'It waits in GitHub’s merge queue.' : loop.stage === 'checking' ? 'Checks are running on GitHub.' : !waits.length && 'Nothing waits to go out.'
   return h('section', { key: 'ship' }, h('h2', 'Improving'), h('div.panel.ship',
     last && part(last.released ? 'Released last' : 'Merged last', ago(last.at), last.titles),
     waits.length > 0 && part('Waiting', waits.length, waits),
@@ -747,9 +788,9 @@ function composer(id, name, label, hint) {
   const draft = 'spool.draft.' + id
   const button = h('button.round.primary', { 'aria-label': name }, icon('send'))
   const box = h('textarea', { rows: 1, placeholder: hint, 'aria-label': label, oninput: () => write(box.value) })
-  function write(text, keep = text) {
+  function write(text) {
     if (box.value !== text) box.value = text
-    if (keep) localStorage.setItem(draft, keep)
+    if (text) localStorage.setItem(draft, text)
     else localStorage.removeItem(draft)
     button.ariaDisabled = text.trim() ? null : 'true'
     // Safari only learned `field-sizing` in version 26. Measuring from the start
@@ -761,6 +802,10 @@ function composer(id, name, label, hint) {
   write(localStorage.getItem(draft) ?? '')
   return { box, button, write, node: h('div.compose', box, button) }
 }
+// Each try at a job, and what its check said.
+const tried = t => t.passed ? 'Its check passed' : t.passed === false ? 'Its check failed' : t.outcome === 'working' ? 'At work' :
+  t.check === 'runs' ? 'Its check runs' : t.check === 'broke' ? 'Its check broke' :
+  t.outcome === 'replied' ? 'It gave no change to check' : 'It gave no answer' + (t.why ? ': ' + t.why.replace(/\.$/, '') : '')
 const noteState = { waiting: 'Waiting for the next agent call', too_large: 'Too large for this agent', unread: 'The job ended before any agent read it' }
 function job(e, id) {
   const about = h('div.job'), more = h('div.job'), note = composer(id, 'Send note', 'Note to this job’s agents', 'Tell the agents something…')
@@ -777,6 +822,7 @@ function job(e, id) {
       row?.cancels && h('p.soft', 'It is canceled once its agent has ended.'),
       leftOff && !row.cancels && h('p.soft', leftOff + (data.queue.consumer_active ? '. The queue goes on' : '. Start work to go on') + ' with this job' + (row.until > now() ? ' in ' + duration(row.until - now()) + ' at the latest.' : '.')),
       found ? [h('p.goal', found.goal), h('p.soft', count(found.files, 'file') + ' in scope')] : h('p.soft', words),
+      found?.tries?.length > 0 && h('ul.notes', { 'aria-label': 'Tries' }, found.tries.map(t => h('li', h('p', tried(t) + '.'), h('small', workerName(t.worker) + ', ' + ago(t.at))))),
       notes.length > 0 && h('ul.notes', notes.map(n => h('li', h('p', n.text),
         h('small', n.state === 'sent' ? 'Read by ' + [...new Set(n.recipients.map(r => workerName(r.worker)))].join(', ') : noteState[n.state])))))
     put(more,
@@ -856,14 +902,15 @@ function computer([id, c]) {
     why: [c.failed && 'The last check failed.', c.observed_at ? 'Read ' + ago(c.observed_at) + '.' : !c.failed && 'Not checked yet. Open Compute on your computer to look.'].filter(Boolean).join(' '),
   }
 }
-// The computer adds it up from the runs of a day, so it is read once each time the page opens.
+// The computer adds it up from the runs of a day, so it is read only once a minute.
 let cost
 function costView() {
-  cost = null
+  let next = 0
+  cost = ''
   read = async () => {
-    if (cost != null) return
-    cost = ''
-    try { cost = (await api('cost')).words } catch { cost = null }
+    if (Date.now() < next) return
+    next = Date.now() + 60_000
+    try { cost = (await api('cost')).words } catch { next = 0 }
     draw()
   }
   read()
@@ -920,8 +967,29 @@ function block(b) {
     }
   }
 }
+/** What the leader offers to do in this turn, or did, as in the app. */
+function steps({ id, steps: all }, after) {
+  const go = (step, undo, done) => e => act(e, 'step', { turn: id, step, undo }, done, after)
+  const how = { done: 'Done.', undone: 'You took this back.', began: 'Nobody knows yet how it ended.' }
+  return all?.length > 0 && h('ul.steps', all.map(s => h('li', { key: s.id },
+    h('div.flow', h('b', s.says || 'Something it cannot do'), s.text && h('q', s.text), h('small', [s.why, s.state === 'offered' && s.asks, how[s.state]].filter(Boolean).join(' ')),
+      s.failed && h('small.bad', 'That did not work: ' + s.failed)),
+    s.state === 'offered' ? s.away === false ? h('small', 'Only at your computer.') : h('button', { 'aria-label': 'Do it: ' + s.says, onclick: go(s.n, false, 'Your computer does it') }, 'Do it') :
+      s.undo && h('button', { 'aria-label': 'Undo: ' + s.says, onclick: go(s.n, true, 'Taken back') }, 'Undo'))))
+}
 // The conversation as it was read last, and the message that is on its way.
-let talk, sending = '', lost, earlier
+let talk, sending = '', received, lost = '', earlier
+// The page can close before the answer is there. What was sent is no draft any more.
+function sent(text) {
+  sending = text
+  if (text) localStorage.setItem('spool.sent', JSON.stringify([text, earlier]))
+  else localStorage.removeItem('spool.sent')
+}
+function resend() {
+  if (sending || !localStorage.getItem('spool.sent')) return
+  ;[sending, earlier] = JSON.parse(localStorage.getItem('spool.sent'))
+  lost = 'The page closed before it arrived'
+}
 function leaderView() {
   const log = h('div.chat'), ask = composer('', 'Send', 'Message the leader', 'Message the leader…')
   const inbox = h('div.leader-inbox')
@@ -941,9 +1009,10 @@ function leaderView() {
     const asking = talk?.asking, asked = asking?.message ?? sending
     const turns = talk?.turns.filter(t => t.message && t.id !== asking?.id).reverse() ?? []
     put(log, turns.map(t => [h('p.mine', { key: t.message }, t.message),
-      h('div.reply', { key: t.id }, h('p.owner', t.writer && mark(t.writer, 20), h('b', t.status === 'map' ? 'Spool (from the map)' : t.writer ? workerName(t.writer) : 'Leader'), time(t.at)),
+      h('div.reply', { key: t.id }, h('p.owner', t.writer && mark(t.writer, 20), h('b', t.status === 'map' ? 'Spool (from the map)' : t.writer ? workerName(t.writer) : 'Leader'), moment(t.at)),
         t.status === 'map' ? h('div.prose', { style: 'white-space:pre-wrap' }, t.answer)
-          : t.answer ? h('div.prose', parse(t.answer).map(block)) : h('p.notice', 'No answer. The turn ended as ' + t.status + '.'))]),
+          : t.answer ? h('div.prose', parse(t.answer).map(block)) : h('p.notice', 'No answer. The turn ended as ' + t.status + '.'),
+        steps(t, refresh))]),
       asked && [h('p.mine', { key: asked }, asked), h('p.soft.thinking', { key: 'wait' }, asking || !lost ? 'Thinking…' : 'Waiting for your computer…')],
       !asked && !turns.length && h('p.empty', hint))
     // A long answer is read from its start.
@@ -952,14 +1021,17 @@ function leaderView() {
   }
   async function refresh() {
     try {
-      talk = await api('leader')
+      const next = await api('leader')
+      // Whoever opened this view anew has another box, and that one takes a message back.
+      if (!log.isConnected && tab === 'leader') return
+      talk = next
       hint = 'Ask what to run next, what is blocked, or how the fleet is doing.'
-      const there = talk.asking?.message === sending || talk.turns.some(t => t.message === sending && !earlier?.includes(t.id))
+      const there = received || [talk.asking, talk.asked, ...talk.turns].some(t => t?.message === sending && !earlier?.includes(t.id))
       // A line can break after the message arrived. Only one that did not comes back.
       if (sending && (there || lost)) {
         if (!there) tell('Not sent. ' + lost, 'bad')
         ask.write([!there && sending, ask.box.value].filter(Boolean).join('\n'))
-        sending = ''
+        sent('')
       }
     } catch (err) { hint = trouble(err) + '.' }
     redraw()
@@ -967,13 +1039,15 @@ function leaderView() {
   ask.button.onclick = async () => {
     if (!ask.box.value.trim()) return
     if (sending || talk?.asking) return tell('The leader is still answering', 'bad')
-    sending = ask.box.value; lost = ''; earlier = talk?.turns.map(t => t.id)
-    ask.write('', sending)
+    received = false; lost = ''; earlier = talk?.turns.map(t => t.id)
+    sent(ask.box.value)
+    ask.write('')
     tell('Thinking…', 'heard')
     redraw()
-    try { await api('leader', { message: sending }) } catch (err) { lost = trouble(err) }
+    try { await api('leader', { message: sending }); received = true } catch (err) { lost = trouble(err) }
     refresh()
   }
+  resend()
   view.append(inbox, log); dock.append(ask.node)
   ask.write(ask.box.value)
   redraw()

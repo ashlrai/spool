@@ -12,7 +12,7 @@ mod state;
 mod work;
 use crate::{
     spec::{Map, Pool, digest, hash},
-    store::now,
+    store::{now, run_dir},
     topology::Graph,
 };
 use anyhow::{Context, Result, ensure};
@@ -117,6 +117,16 @@ enum Action {
         #[arg(long)]
         expect: String,
     },
+    /// Make room in a full mailbox. Shows which done messages can go, and removes them with
+    /// the team revision that you have seen. Open ones stay, and what a channel, a job or a
+    /// later answer needs.
+    Prune {
+        /// Only what has been done for so many days.
+        #[arg(long, default_value_t = 7, value_parser = clap::value_parser!(u64).range(..=3650))]
+        days: u64,
+        #[arg(long)]
+        revision: Option<u64>,
+    },
     /// Read one operator-selected memory or local handoff.
     Read {
         #[arg(long,value_parser=["message","memory"])]
@@ -179,9 +189,10 @@ fn message() -> Result<String> {
 }
 fn plain_instructions(root: &Path) -> Result<()> {
     for name in ["AGENTS.md", "CLAUDE.md", "GEMINI.md"] {
-        if let Ok(metadata) = fs::symlink_metadata(root.join(name)) {
+        let path = root.join(name);
+        if let Ok(metadata) = fs::symlink_metadata(&path) {
             ensure!(
-                metadata.is_file(),
+                metadata.is_file() || sources::beside(root, &path),
                 "expected plain project instruction files"
             );
         }
@@ -199,6 +210,13 @@ fn no_grok_bot_imports(path: &Path) -> Result<()> {
         "team exports cannot create Grok Bot members"
     );
     Ok(())
+}
+/// Whether a request of this name ever began. What says so outlives its message, because
+/// nothing that was paid may begin twice. A second one of that name would never be answered.
+fn began_before(pool: &Pool, state: &Path, id: &str) -> Result<bool> {
+    let (run, _) = respond::names(&hash(pool)?, id)?;
+    let claim = respond::claimed(&state::directory(state, pool, false)?, &run);
+    Ok(respond::exists(&claim)? || respond::turn_exists(&run_dir(state, &run)?)?)
 }
 fn get(pool: &Pool, state: &Path) -> Result<Team> {
     load(pool, state)?.context("initialize the team first with `spool team init`")
@@ -329,6 +347,34 @@ pub fn run(pool: &Pool, state: &Path, opts: Options, path: &Path) -> Result<Valu
             team.memories.remove(&id);
             Ok(true)
         }),
+        Action::Prune { days, revision } => {
+            let before = now().saturating_sub(days * 24 * 60 * 60);
+            let team = get(pool, state)?;
+            let Some(revision) = revision else {
+                let done = team.done(before)?;
+                return Ok(
+                    json!({"version":1,"pool_sha256":scope,"revision":team.revision,
+                    "messages":team.messages.len(),"limit":state::MAX_MESSAGES,"can_go":done.len(),"ids":done}),
+                );
+            };
+            let mut gone = 0;
+            edit(pool, state, None, |team| {
+                ensure!(
+                    team.revision == revision.saturating_add(1),
+                    "team changed (now {}); run `spool team prune` again",
+                    team.revision - 1
+                );
+                let done = team.done(before)?;
+                team.messages.retain(|id, _| !done.contains(id));
+                gone = done.len();
+                Ok(gone > 0)
+            })?;
+            let team = get(pool, state)?;
+            Ok(
+                json!({"version":1,"pool_sha256":scope,"revision":team.revision,
+                "messages":team.messages.len(),"limit":state::MAX_MESSAGES,"removed":gone}),
+            )
+        }
         Action::Read { kind, id } => {
             let team = get(pool, state)?;
             let (text, relay) = if kind == "memory" {
@@ -355,7 +401,14 @@ pub fn run(pool: &Pool, state: &Path, opts: Options, path: &Path) -> Result<Valu
         } => {
             let text = message()?;
             edit(pool, state, None, |team| {
-                team.send(id, from, to, reply_to, text, now())
+                let asks = from == OPERATOR;
+                let new = team.send(id.clone(), from, to, reply_to, text, now())?;
+                ensure!(
+                    !new || !asks || !began_before(pool, state, &id)?,
+                    "a request with this ID began before its message was removed, and none \
+                     begins twice; choose another ID"
+                );
+                Ok(new)
             })
         }
         Action::Inbox {

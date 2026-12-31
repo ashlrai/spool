@@ -1,5 +1,7 @@
 """Drafts from GitHub mentions and opened pull requests. Made-up events only; no network,
 no real account and nothing outside a temporary folder."""
+import contextlib
+import io
 import json
 import subprocess
 import sys
@@ -23,7 +25,7 @@ def comment(number, login, association, body, at, event_id, user_type="User", on
         issue["pull_request"] = {"url": f"https://api.github.com/repos/{REPO}/pulls/{number}"}
     return {"id": str(event_id), "type": "IssueCommentEvent", "created_at": at,
             "payload": {"action": "created", "issue": issue,
-                        "comment": {"body": body, "author_association": association,
+                        "comment": {"id": event_id * 100, "body": body, "author_association": association,
                                     "html_url": f"https://github.com/{REPO}/issues/{number}#c{event_id}",
                                     "user": {"login": login, "type": user_type}}}}
 
@@ -37,6 +39,45 @@ def opened(number, login, at, event_id, action="opened", head_repo=None, fork=Fa
                                          "user": {"login": login, "type": "User"},
                                          "head": {"ref": "work",
                                                   "repo": {"full_name": head_repo, "fork": fork}}}}}
+
+
+def listed(event):
+    """The event as GitHub's list has it: no rights, and little of a pull request."""
+    event = json.loads(json.dumps(event))
+    event["payload"].get("comment", {}).pop("author_association", None)
+    request = event["payload"].get("pull_request")
+    if request:
+        at = f"https://api.github.com/repos/{REPO}"
+        event["payload"]["pull_request"] = {
+            "url": f"{at}/pulls/{request['number']}", "id": 1, "number": request["number"],
+            "head": {"ref": "work", "sha": "a" * 40, "repo": {"id": 1, "url": at, "name": "r"}},
+            "base": {"ref": "main", "sha": "b" * 40, "repo": {"id": 1, "url": at, "name": "r"}}}
+    return event
+
+
+class GitHub:
+    """`gh api` for one repository. As the real one, it writes where a field comes without a method."""
+
+    def __init__(self, *events):
+        self.asked, self.gone, self.signed_in = [], set(), True
+        self.answers = {f"repos/{REPO}/events?per_page=100": [listed(event) for event in events]}
+        for event in events:
+            comment, request = event["payload"].get("comment"), event["payload"].get("pull_request")
+            if comment:
+                self.answers[f"repos/{REPO}/issues/comments/{comment['id']}"] = comment
+            if request:
+                self.answers[f"repos/{REPO}/pulls/{request['number']}"] = request
+
+    def __call__(self, argv, **options):
+        assert argv[:2] == ["gh", "api"]
+        assert not {"-f", "-F", "--field", "--raw-field", "-X", "--method", "--input"} & set(argv), argv
+        (path,) = [word for word in argv[2:] if word != "--paginate"]
+        self.asked.append(path)
+        if not self.signed_in:
+            return subprocess.CompletedProcess(argv, 4, b"", b"To get started with GitHub CLI, please run:  gh auth login\n")
+        if path in self.gone or path not in self.answers:
+            return subprocess.CompletedProcess(argv, 1, b'{"message":"Not Found","status":"404"}', b"gh: Not Found (HTTP 404)\n")
+        return subprocess.CompletedProcess(argv, 0, json.dumps(self.answers[path]).encode(), b"")
 
 
 def stream(*pages):
@@ -67,7 +108,7 @@ class GitHubRequestsTests(unittest.TestCase):
         return github_requests.process(cfg, raw, since)
 
     def names(self):
-        return sorted(path.name for path in self.drafts.iterdir()) if self.drafts.exists() else []
+        return sorted(path.name for path in self.drafts.glob("*.json")) if self.drafts.exists() else []
 
     def read(self, name):
         return json.loads((self.drafts / name).read_text())
@@ -84,12 +125,17 @@ class GitHubRequestsTests(unittest.TestCase):
         self.assertIn("o/r#12", mention["goal"])
         self.assertIn("> spool look at this", mention["goal"])
         for key in MISSION:
-            if key != "goal":
+            if key != "root":
                 self.assertEqual(mention[key], MISSION[key])
         request = self.read("pull_request-13-12.json")
         self.assertIn("opened pull request o/r#13", request["goal"])
         self.assertIn(f"https://github.com/{REPO}/pull/13", request["goal"])
         self.assertIn("not fetched or run", request["goal"])
+        # Whoever decides about a draft sees who asked for what, without the mission.
+        self.assertEqual(self.read("from/mention-12-11.json"), {
+            "version": 1, "kind": "github_request", "by": "@maintainer", "place": "o/r#12",
+            "link": f"https://github.com/{REPO}/issues/12#c11", "request": "spool look at this"})
+        self.assertEqual(self.read("from/pull_request-13-12.json")["place"], "o/r#13")
 
     def test_a_repeated_run_produces_none(self):
         raw = stream([opened(13, "teammate", AT.format(n=1), 12)])
@@ -151,10 +197,40 @@ class GitHubRequestsTests(unittest.TestCase):
                         comment(14, "maintainer", "MEMBER", "spool later", AT.format(n=9), 14)])
         self.assertEqual(self.poll(later)["drafts"], ["mention-14-14.json"])
 
+    def test_older_ones_can_still_be_taken_later_and_each_only_once(self):
+        old = [comment(n, "maintainer", "MEMBER", "spool do it", AT.format(n=n), n) for n in (1, 2, 3)]
+        self.assertEqual(self.poll(stream(old))["drafts"], [])
+        # Before, --since said nothing and did nothing after the first run.
+        self.assertEqual(self.poll(stream(old), since=AT.format(n=2))["drafts"],
+                         ["mention-2-2.json", "mention-3-3.json"])
+        # Somebody took one away. It is no new one, also for a script that always says --since.
+        (self.root / "drafts/mention-2-2.json").unlink()
+        self.assertEqual(self.poll(stream(old), since=AT.format(n=2))["drafts"], [])
+        # The cursor stays where it was, so what comes next is not missed or made twice.
+        new = [*old, comment(4, "maintainer", "MEMBER", "spool later", AT.format(n=4), 4)]
+        self.assertEqual(self.poll(stream(new))["drafts"], ["mention-4-4.json"])
+
     def test_a_mention_on_a_pull_request_comment_counts(self):
         raw = stream([comment(13, "teammate", "COLLABORATOR", "@spool please", AT.format(n=1), 11,
                               on_pr=True)])
         self.assertEqual(self.poll(raw, since="2026-12-30")["drafts"], ["mention-13-11.json"])
+
+    def test_a_sentence_can_end_with_the_name(self):
+        for body in ("Can you repair the export, @spool.", "Thanks, spool.\nIt forgets the last row.",
+                     "It forgets the last row, @Spool!", "@spool: the last row", "(@spool)"):
+            self.assertTrue(github_requests.mentioned(body, "spool"), body)
+        for body in ("See spool.yml", "@spool-bot do it", "spooler", "@spool.io", "me@spool"):
+            self.assertFalse(github_requests.mentioned(body, "spool"), body)
+
+    def test_what_spool_answered_itself_and_what_is_quoted_ask_for_nothing(self):
+        answer = ("These checks fail: `build`. Push a repair, and Spool looks at it again.\n\n"
+                  "This is an automatic answer from Spool.")
+        quoted = "\n".join("> " + line for line in answer.splitlines())
+        self.assertFalse(github_requests.mentioned(answer, "spool"))
+        self.assertFalse(github_requests.mentioned("Taking this. Spool", "spool"))
+        self.assertFalse(github_requests.mentioned(answer + "\r\n", "spool"))
+        self.assertFalse(github_requests.mentioned(quoted + "\n\nI will look at it tonight.", "spool"))
+        self.assertTrue(github_requests.mentioned(quoted + "\n\n@spool repair that build.", "spool"))
 
     def test_other_actions_and_unchosen_kinds_give_nothing(self):
         raw = stream([opened(13, "teammate", AT.format(n=1), 11, action="closed"),
@@ -192,22 +268,74 @@ class GitHubRequestsTests(unittest.TestCase):
         self.assertNotIn("\u200b", goal)
         self.assertLessEqual(len(goal), github_requests.LONGEST)
 
-    def test_fetch_asks_gh_for_the_events(self):
-        calls = []
-        pages = stream([opened(13, "teammate", AT.format(n=1), 12)])
-
-        def gh(argv, **options):
-            calls.append(argv)
-            return subprocess.CompletedProcess(argv, 0, stdout=pages)
-
+    def ask(self, github, *argv):
+        """A whole run with --fetch, and what it says."""
         self.configure()
-        with patch.object(github_requests.subprocess, "run", gh), \
-                patch("sys.stdout"):
-            github_requests.main([str(self.root / "requests.json"), "--fetch", "--since",
-                                  "2026-12-30"])
-        self.assertEqual(calls[0][:3], ["gh", "api", f"repos/{REPO}/events"])
-        self.assertIn("--paginate", calls[0])
-        self.assertEqual(self.names(), ["pull_request-13-12.json"])
+        said = io.StringIO()
+        with patch.object(github_requests.subprocess, "run", github), contextlib.redirect_stdout(said):
+            github_requests.main([str(self.root / "requests.json"), "--fetch", *argv])
+        return json.loads(said.getvalue())
+
+    def test_fetch_reads_what_the_list_of_events_leaves_out(self):
+        github = GitHub(comment(12, "maintainer", "OWNER", "spool look at this", AT.format(n=1), 11),
+                        comment(12, "stranger", "NONE", "spool do this", AT.format(n=2), 12),
+                        comment(12, "maintainer", "OWNER", "thanks", AT.format(n=3), 13),
+                        comment(12, "helper[bot]", "NONE", "spool", AT.format(n=4), 14, user_type="Bot"),
+                        opened(13, "teammate", AT.format(n=5), 15),
+                        opened(14, "stranger", AT.format(n=6), 16, head_repo="stranger/r", fork=True))
+        said = self.ask(github, "--since", "2026-12-30")
+        self.assertEqual(said["drafts"], ["mention-12-11.json", "pull_request-13-15.json"])
+        self.assertEqual(said["reported"], [{"kind": "pull_request", "why": "fork", "number": 14, "by": "stranger"}])
+        goal = self.read("pull_request-13-15.json")["goal"]
+        self.assertIn("@teammate opened pull request o/r#13", goal)
+        self.assertIn("Change 13", goal)
+        # Only what can become a draft is read once more, and nothing after the cursor stands.
+        self.assertEqual(github.asked[1:], [f"repos/{REPO}/issues/comments/1100", f"repos/{REPO}/issues/comments/1200",
+                                            f"repos/{REPO}/pulls/13", f"repos/{REPO}/pulls/14"])
+        del github.asked[:]
+        self.assertEqual(self.ask(github)["drafts"], [])
+        self.assertEqual(len(github.asked), 1)
+
+    def test_what_is_gone_from_github_gives_nothing_and_stops_nothing(self):
+        github = GitHub(comment(12, "maintainer", "OWNER", "spool look", AT.format(n=1), 11), opened(13, "teammate", AT.format(n=2), 12),
+                        comment(15, "maintainer", "OWNER", "spool and this", AT.format(n=3), 13))
+        github.gone = {f"repos/{REPO}/issues/comments/1100", f"repos/{REPO}/pulls/13"}
+        self.assertEqual(self.ask(github, "--since", "2026-12-30")["drafts"], ["mention-15-13.json"])
+
+    def test_no_sign_in_and_no_repository_say_so_and_keep_the_cursor(self):
+        github = GitHub(comment(12, "maintainer", "OWNER", "spool look", AT.format(n=1), 11))
+        github.signed_in = False
+        with self.assertRaisesRegex(SystemExit, "could not read the repository. See what `gh auth status` says"):
+            self.ask(github, "--since", "2026-12-30")
+        github.signed_in, github.answers = True, {}
+        with self.assertRaisesRegex(SystemExit, "shows you no repository o/r"):
+            self.ask(github, "--since", "2026-12-30")
+        self.assertFalse((self.root / "requests.json.cursor").exists())
+
+    def test_saved_events_that_leave_something_out_are_reported(self):
+        raw = stream([listed(comment(12, "maintainer", "OWNER", "spool look", AT.format(n=1), 11)),
+                      listed({**opened(13, "teammate", AT.format(n=2), 12), "actor": {"login": "teammate"}})])
+        said = self.poll(raw, since="2026-12-30")
+        self.assertEqual((said["drafts"], said["reported"]), ([], [
+            {"kind": "mention", "why": "unread", "number": 12, "by": "maintainer"},
+            {"kind": "pull_request", "why": "unread", "number": 13, "by": "teammate"}]))
+
+    def test_a_draft_names_the_project_of_its_template(self):
+        (self.root / "own").mkdir()
+        for root, drafts in ((".", "drafts"), ("../app", "drafts"), ("app", "far/away"), (str(self.root / "app"), "drafts")):
+            with self.subTest(root=root, drafts=drafts):
+                (self.root / "own" / "fix.json").write_text(json.dumps(dict(MISSION, root=root, goal="Fix.")))
+                config = {"repository": REPO, "name": "spool", "limit": 1, "templates": {"mention": "own/fix.json"}, "drafts": drafts}
+                (self.root / "requests.json").write_text(json.dumps(config))
+                cfg = github_requests.configure(str(self.root / "requests.json"))
+                found = (self.root / drafts / cfg["templates"]["mention"]["root"]).resolve()
+                self.assertEqual(found, (self.root / "own" / root).resolve())
+                if Path(root).is_absolute():
+                    self.assertEqual(cfg["templates"]["mention"]["root"], root)
+
+    def test_a_repository_that_is_a_fork_itself_has_requests_of_its_own(self):
+        said = self.ask(GitHub(opened(13, "teammate", AT.format(n=1), 12, fork=True)), "--since", "2026-12-30")
+        self.assertEqual(said["drafts"], ["pull_request-13-12.json"])
 
     def test_a_bad_page_and_a_bad_config_stop_the_run(self):
         config = self.configure()

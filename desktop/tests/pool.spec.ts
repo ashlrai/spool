@@ -2,6 +2,7 @@ import { type Locator, type Page } from '@playwright/test'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test } from './app'
+import { modelHere, modelsOf } from '../src/accounts'
 import type { Account, Activity, Limit, Operation, Snapshot, Uses, Worker, Teammate } from '../src/types'
 
 // Synthetic accounts only. No engine, account or provider is contacted.
@@ -62,8 +63,8 @@ const runs:Record<string,Partial<Worker>>={claude:{uses:uses('Opus 5.6','high'),
 const worker=(id:string,peer:string|null=null)=>({state:'eligible',peer,blocked:null,probe:true,model:null,capabilities:[],context_bytes:4096,slot_limit:1,units:1,observation:null,billing:'subscription',
   funding:{free_slots:1,funded:1,paused:false,spend_by:null,next_hour:null,limiting_groups:[],limiting_windows:[]},
   provider:id.split('-')[0],group:id.split('-')[0],windows:[]}) as unknown as Worker
-type Options={accounts?:Account[]|null;layout?:object;workers?:Record<string,Partial<Worker>>;busy?:string|string[];compute?:unknown;consoleError?:string}
-async function open(page:Page,{accounts=all,layout,workers={},busy,compute,consoleError}:Options={}){
+type Options={accounts?:Account[]|null;layout?:object;workers?:Record<string,Partial<Worker>>;busy?:string|string[];compute?:unknown;consoleError?:string;signIn?:Promise<void>}
+async function open(page:Page,{accounts=all,layout,workers={},busy,compute,consoleError,signIn}:Options={}){
   const token='a'.repeat(64),pool_sha256='b'.repeat(64),errors:string[]=[]
   const ids=[...new Set((accounts??[]).flatMap(a=>a.workers))],works=[busy??[]].flat().map((id,i)=>({id,job:'parser-'+(42+i)}))
   const snapshot={
@@ -82,6 +83,7 @@ async function open(page:Page,{accounts=all,layout,workers={},busy,compute,conso
   await page.clock.setFixedTime(now*1000)
   await page.exposeFunction('poolFixture',({request:r}:{request:Operation})=>{
     if(consoleError&&r.op==='signInConsole'){calls.push(r);throw Error(consoleError)}
+    if(signIn&&r.op==='signInConsole'){calls.push(r);return signIn.then(()=>null)}
     return r.op==='bootstrap'?{name:'Demo factory',file:'/test/pool.json',token,access:{trusted:true,allIn:true,autoRefresh:false}}:
       r.op==='catalog'?{open:0,covered:0,challenges:[]}:r.op==='outside'?{on:false,sessions:[]}:r.op==='history'?{turns:[],unreadable:0}:r.op==='snapshot'?snapshot:r.op==='activity'?activity:r.op==='keys'?{keys:[],accounts:[]}:r.op==='compute'?(compute??{version:1,as_of:now,pool_sha256,machines:{}}):(calls.push(r),null)
   })
@@ -151,7 +153,7 @@ for(const width of [1280,1920])test('every account has one row under the places,
   expect(mine.y-last.y-last.height).toBeLessThan(24)
   // The groups say what an account is. The columns are named once, and again where they mean something else.
   await expect(headings(pool)).toHaveText(['Subscriptionsleftresets','Persistent agentsleft','Organizationsleftends','Local models'])
-  await expect(pool.locator('.account')).toHaveText(['Claude54%3d','Codex31%4d','Grok1 busyConnect','Devin78%5d','Antigravity1.8%4d','GLM LiteConnect','Duet74%, 21h old','DotConnect∞','OpenAIConnect','Anthropic62%12d','This computerready'])
+  await expect(pool.locator('.account')).toHaveText(['Claude54%3d','Codex31%4d','Grok1 busyConnect','Devin78%5d','Antigravity1.8%4d','GLM LiteConnect','Duet74%, 21h old','DotConnect∞','OpenAIConnect','Anthropic62%12d','Model "fast"ready'])
   // The row has little room, but who cannot see it hears all of it.
   await expect(account('Codex subscription')).toHaveAccessibleName('Codex subscription, Weekly 31% left, resets in 4d 0h, out in 28h')
   await expect(account('Grok subscription')).toHaveAccessibleName('Grok subscription, Weekly not read. Connect its usage page')
@@ -357,7 +359,7 @@ test('a count of the sidebar has its word, and in a narrow one stands alone',asy
   await page.evaluate(()=>document.querySelector<HTMLElement>('.shell')!.style.setProperty('--rail','150px'))
   expect(await seen()).toEqual([true,false])
   // Folded, the number stays at its mark.
-  await page.keyboard.press('Control+b')
+  await page.keyboard.press('Meta+b')
   await expect.poll(()=>badge.evaluate(b=>(b as HTMLElement).innerText)).toMatch(/^\d+$/)
 })
 
@@ -471,6 +473,64 @@ test('the keyboard and a finger open the same tooltip',async({page})=>{
   await touch('pointerup');await account('Devin').dispatchEvent('click')
   await expect(page.getByRole('heading',{name:'Fleet map'})).toBeVisible()
   await expect(tip).toBeVisible()
+})
+
+/** A local worker and its model, as the engine names it. */
+const local=(id:string,name:string,more='',off=false):Record<string,Partial<Worker>>=>({[id]:{kind:'local_api',provider:'ollama',billing:'local',off,uses:{...uses(name,more,'command'),mark:'qwen'}}})
+const gib=2**30
+
+test('this computer is one with the models of its workers that are on',()=>{
+  const at=(workers:Record<string,Partial<Worker>>,more:Partial<Account>={})=>{
+    const a={...here,workers:Object.keys(workers),...more},models=modelsOf({workers} as unknown as Snapshot,a)
+    return [modelHere(a,models),models.map(m=>[m.words,m.disk,m.memory])]
+  }
+  const one=local('qwen','Qwen 4 35B'),two={...one,...local('gemma','Gemma 12B')}
+  const sizes={qwen:{disk_bytes:37e9,memory_bytes:41e9},gemma:{disk_bytes:5e9}}
+  expect(at(one,{sizes})).toEqual([{name:'Qwen 4 35B',word:'here'},[['Qwen 4 35B',37e9,41e9]]])
+  // Only the job decides between two, so the row names none. The tooltip has both.
+  expect(at(two,{sizes})).toEqual([{name:'This computer',word:'2 models'},[['Qwen 4 35B',37e9,41e9],['Gemma 12B',5e9,undefined]]])
+  // One that is off gets no job, and two places for one model are one model.
+  expect(at({...one,...local('gemma','Gemma 12B','',true)})[0]).toEqual({name:'Qwen 4 35B',word:'here'})
+  expect(at({...one,again:one.qwen})[0]).toEqual({name:'Qwen 4 35B',word:'here'})
+  // Nobody knows a model, or it is another computer: the row keeps its name.
+  expect(at(local('qwen','Qwen 4 35B','',true))).toEqual([undefined,[]])
+  expect(at({qwen:{uses:runs.grok.uses}})).toEqual([undefined,[]])
+  expect(at(one,{name:'studio'})).toEqual([undefined,[['Qwen 4 35B',undefined,undefined]]])
+  expect(at(one,{kind:'Subscription'})).toEqual([undefined,[]])
+})
+
+test('this computer names the model that it would use, and its tooltip says what that takes',async({page})=>{
+  await page.setViewportSize({width:1372,height:877})
+  const mine:Account={...here,state:'unchecked',workers:['local-qwen'],groups:['local'],sizes:{'local-qwen':{disk_bytes:37*gib,memory_bytes:41.5*gib}},
+    cost:{says:'A job keeps the computer busy for about 15 min, from 13 jobs. Its model server held 44.6 GB of memory. The model takes 39.7 GB on disk.',jobs:13,seconds_per_job:900}}
+  const {pool,account,tip,snapshot,look,errors}=await open(page,{accounts:[claude,mine],workers:local('local-qwen','Qwen 4 35B')})
+  const row=account('This computer')
+  await expect(row).toHaveText('Qwen 4 35Bhere')
+  await expect(row).toHaveAccessibleName('This computer, not checked yet, uses Qwen 4 35B')
+  expect(await cutOff(pool.locator('.account>:not(.threads,:first-child)'))).toEqual([])
+  await row.hover()
+  await expect(tip).toContainText('This computerLocal model')
+  await expect(tip.getByRole('heading')).toHaveText('Qwen 4 35B37 GiB on the disk')
+  await expect(tip).toContainText('41.5 GiB of memory while it runs.')
+  await expect(tip).toContainText('A job keeps it busy for about 15m, from 13 jobs.')
+  // Its sizes stand there once.
+  await expect(tip).not.toContainText('44.6 GB')
+  await shot(page,'this-computer')
+  // Before a shift looked, and before it ran a job.
+  Object.assign(mine,{sizes:undefined,cost:{says:'How long a job keeps the computer busy is not known yet. How much memory and disk its model takes is not known.'}})
+  snapshot.accounts=[claude,{...mine}]
+  await look()
+  await expect(tip).toContainText('What it takes on the disk and in memory is not known. A shift looks for that.')
+  await expect(tip.getByRole('heading')).toHaveText('Qwen 4 35B')
+  await expect(tip).not.toContainText('busy')
+  // With several, the job decides.
+  Object.assign(snapshot.workers,{'local-gemma':{...snapshot.workers['local-qwen'],...local('local-gemma','Gemma 12B')['local-gemma']}})
+  snapshot.accounts=[claude,{...mine,workers:['local-gemma','local-qwen'],sizes:{'local-gemma':{disk_bytes:5*gib}}}]
+  await look()
+  await expect(row).toHaveText('This computer2 models')
+  await expect(tip.getByRole('heading')).toHaveText(['Gemma 12B5 GiB on the disk','Qwen 4 35B'])
+  await expect(tip).toContainText('How much memory it takes is not known.')
+  expect(errors).toEqual([])
 })
 
 test('a dot has no limit to show, and says what counts against a limit and what does not',async({page})=>{
@@ -605,6 +665,41 @@ test('a failed Console sign-in stays in Connect and does not ask for credit',asy
   await expect(dialog.getByRole('button',{name:'Sign in',exact:true})).toBeEnabled()
   await expect(page.getByRole('dialog',{name:'Credit of Anthropic organization'})).toHaveCount(0)
   expect(calls).toEqual([{op:'signInConsole'}])
+})
+
+test('while a sign-in waits in its terminal, everything else can go on',async({page})=>{
+  let done=()=>{}
+  const {account,calls,rail}=await open(page,{accounts:[consoleAccount],workers:consoleWorkers,signIn:new Promise<void>(ok=>{done=ok})})
+  await account(consoleAccount.name).click()
+  const dialog=page.getByRole('dialog')
+  await dialog.getByRole('button',{name:'Sign in',exact:true}).click()
+  await expect(dialog.getByRole('status')).toHaveText('Signing in')
+  await expect(dialog.locator('button.primary')).toBeDisabled()
+  await page.keyboard.press('Escape')
+  await rail.getByRole('button',{name:'Work',exact:true}).click()
+  await page.getByRole('button',{name:'Pause new work'}).click()
+  await expect(page.getByText('New work is paused. Jobs at work go on.')).toBeVisible()
+  expect(calls).toEqual([{op:'signInConsole'},{op:'control',action:'pause'}])
+  // Whoever went on elsewhere is told, and nothing opens in front of them.
+  done()
+  await expect(page.getByText('Signed in to Claude Console.')).toBeVisible()
+  await expect(dialog).toHaveCount(0)
+})
+
+test('the key of an organization that pays by use asks for no credit',async({page})=>{
+  const own:Limit={id:'own',name:'Your limit for Spool',state:'current',percent_left:100,units:50,units_left:50,counted_by_spool:true,tightest:true}
+  for(const limits of [[],[own]]){
+    const {account,calls,errors}=await open(await page.context().newPage(),{accounts:[claude,{...openai,state:'needs_key',needs_key:'OPENAI_API_KEY',fix:'key',limits}]})
+    const row=account('OpenAI organization'),dialog=row.page().getByRole('dialog',{name:'Connect OpenAI organization'})
+    await row.click()
+    await dialog.getByLabel('Paste it here').fill('made-up-value')
+    await dialog.getByLabel('Paste it here').press('Enter')
+    await expect(dialog).toContainText('Spool keeps the key. The next call shows whether it works.')
+    await dialog.getByRole('button',{name:'Done'}).click()
+    await expect(row.page().getByRole('dialog')).toHaveCount(0)
+    expect(calls.map(call=>call.op)).toEqual(['keyAdd'])
+    expect(errors).toEqual([])
+  }
 })
 
 test('a credit with nothing left asks for the next one and for no end',async({page})=>{
@@ -846,7 +941,7 @@ test('each group closes on its own and says what matters in it',async({page})=>{
   const {pool,account}=await open(page,{accounts:full}),group=(name:string)=>pool.getByRole('button',{name,exact:true})
   await group('Subscriptions').click();await group('Persistent agents').click();await group('Organizations').click()
   await expect(headings(pool)).toHaveText(['Subscriptionsout in 2h','Persistent agentsasks you','Organizations2','Local models'])
-  await expect(pool.locator('.account')).toHaveText(['This computerready'])
+  await expect(pool.locator('.account')).toHaveText(['Model "fast"ready'])
   await shot(page,'groups-closed')
   await page.reload()
   await expect(group('Subscriptions')).toHaveAttribute('aria-expanded','false')

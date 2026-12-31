@@ -65,8 +65,9 @@ cargo build --locked
 This runs every check in [`checks.json`](checks.json) that your change can
 affect, several at once, and remembers what passed. The first run takes all of
 them. `--list` shows what would run and `--only ID` runs one. A pull request
-runs the same checks on Linux and compiles for Windows. What needs a Mac, and
-[`tests/windows.py`](tests/windows.py) on Windows, runs after the merge. If that
+runs those that its change can affect on Linux and compiles for Windows. `main` runs
+all of them after the merge, with what needs a Mac and
+[`tests/windows.py`](tests/windows.py) on Windows. If that
 fails, an issue says so until `main` is repaired, and nothing is released before.
 
 If a change touches paths, processes, files that are open or line ends, try it on
@@ -93,7 +94,8 @@ python3 -B tests/ci_prove.py target/debug/spool ../prove-memory "$(git merge-bas
 ```
 
 Tests use no network, no real account and nothing outside a temporary folder. If a
-new check is not covered by a group in `checks.json`, add one. List new tests and fixtures in
+new check is not covered by a group in `checks.json`, add one. If the engine contains a
+new script from `adapters/`, name it in `needs` there. List new tests and fixtures in
 `authorityFiles` in [`ashlr.verify.json`](ashlr.verify.json) as well. These are
 the files that decide whether a change is right.
 

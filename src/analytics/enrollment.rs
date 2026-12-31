@@ -283,7 +283,7 @@ mod local {
         if !same_file(&before, &pool_meta) {
             return Err(refused());
         }
-        let Ok(pool) = serde_json::from_slice::<Pool>(&raw) else {
+        let Ok(pool) = crate::spec::parse::<Pool>(&path, &raw) else {
             return Ok(DraftRead::InvalidPool);
         };
         if pool.validate().is_err() {

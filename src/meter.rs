@@ -78,13 +78,15 @@ fn parse<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     // requires named fields and must not echo arbitrary payloads on error.
     ensure!(
         bytes.trim_ascii_start().starts_with(b"{"),
-        "invalid observation"
+        "invalid observation: it is not in JSON, check the program that sends it"
     );
     let invalid = |error: serde_json::Error| {
-        anyhow::Error::msg(if error.is_eof() {
-            "invalid observation: input ended early, check the program that sends it"
-        } else {
-            "invalid observation"
+        anyhow::Error::msg(match no_number(bytes) {
+            _ if error.is_eof() => {
+                "invalid observation: input ended early, check the program that sends it"
+            }
+            Some(why) => why,
+            None => "invalid observation",
         })
     };
     let sample = serde_json::from_slice(bytes).map_err(invalid)?;
@@ -102,6 +104,41 @@ fn parse<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
         }
     }
     Ok(sample)
+}
+
+/// The number that somebody sent in another form. This names only the field, never what
+/// stands there.
+fn no_number(bytes: &[u8]) -> Option<&'static str> {
+    let wire: Value = serde_json::from_slice(bytes).ok()?;
+    let windows = wire["windows"].as_object();
+    let any = |key: &str, most: u64| {
+        let rows = windows.into_iter().flat_map(|windows| windows.values());
+        let mut said = rows.chain([&wire]).filter_map(|row| row.get(key));
+        said.any(|n| n.as_u64().is_none_or(|n| n > most))
+    };
+    if any("remaining_bps", 10_000) {
+        Some("invalid observation: remaining_bps must be a whole number from 0 to 10000")
+    } else if any("reset_at", u64::MAX) || any("observed_at", u64::MAX) {
+        Some("invalid observation: reset_at and observed_at must be whole seconds")
+    } else {
+        None
+    }
+}
+
+/// Why a worker gets no job, for a person. The ledger names only the limit that nobody could
+/// read, and knows what its source said about that.
+pub(crate) fn plain(pool: &Pool, ledger: &Ledger, why: &str) -> String {
+    if let Some(window) = why.strip_prefix("missing observation for ") {
+        return format!("nobody has read yet how much is left of {window}");
+    }
+    let Some(window) = why.strip_prefix("collector unavailable for ") else {
+        return why.to_owned();
+    };
+    let mut sources = pool.collectors.iter();
+    let source = sources.find(|(_, c)| c.windows.iter().any(|id| id == window));
+    let said = source.and_then(|(name, _)| ledger.asked.get(name)?.1.as_deref());
+    let said = said.map_or(String::new(), |said| format!(". {said}"));
+    format!("how much is left of {window} could not be read{said}")
 }
 
 pub(crate) fn collected_windows(pool: &Pool) -> impl Iterator<Item = &String> {
@@ -125,7 +162,7 @@ pub(crate) fn is_observed(pool: &Pool, id: &str) -> bool {
 pub fn validate(pool: &Pool) -> Result<()> {
     let mut assigned = BTreeSet::new();
     for (id, c) in &pool.collectors {
-        identifier(id)?;
+        named("collector", id)?;
         ensure!(
             c.command.first().is_some_and(|s| !s.trim().is_empty())
                 && c.command.iter().all(|s| !s.contains('\0'))
@@ -133,7 +170,7 @@ pub fn validate(pool: &Pool) -> Result<()> {
             "invalid collector {id}"
         );
         for name in &c.env {
-            identifier(name)?;
+            crate::spec::variable(format_args!("collector {id}"), name)?;
         }
         for name in &c.windows {
             ensure!(
@@ -143,6 +180,45 @@ pub fn validate(pool: &Pool) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Sources that are asked less often than their readings count, for a person. A pool with one
+/// goes on, but the account rests for a part of each round and nothing else says why.
+pub(crate) fn slow_sources(pool: &Pool) -> Option<Vec<String>> {
+    let mut slow = vec![];
+    for (name, c) in &pool.collectors {
+        let Some(every) = c.every_seconds else {
+            continue;
+        };
+        let short = c
+            .windows
+            .iter()
+            .filter_map(|id| match pool.windows.get(id) {
+                // With an estimate, work goes on without a reading.
+                Some(Window::Observed {
+                    max_age_seconds,
+                    estimate: false,
+                    ..
+                }) if every >= *max_age_seconds && quota::users(pool, id).next().is_some() => {
+                    Some((*max_age_seconds, id.as_str()))
+                }
+                _ => None,
+            });
+        let short: Vec<_> = short.collect();
+        let Some((age, _)) = short.iter().min() else {
+            continue;
+        };
+        let ids: Vec<_> = short.iter().map(|(_, id)| *id).collect();
+        slow.push(format!(
+            "Source {name} is asked every {every} seconds, but its readings of {} count for {age}. \
+             Then its account gets no work until the next one. In the pool file, write \
+             \"every_seconds\": {} for {name}, or give it a new window with \"max_age_seconds\": {}.",
+            ids.join(", "),
+            age / 2,
+            every.saturating_mul(3)
+        ));
+    }
+    (!slow.is_empty()).then_some(slow)
 }
 
 fn window_unchanged(before: &Ledger, ledger: &Ledger, id: &str) -> bool {
@@ -182,7 +258,7 @@ impl Sample {
             && poll.is_none_or(|before| before.pending.is_empty() && before.spent == ledger.spent);
         let mut early = vec![];
         for (id, value) in &self.windows {
-            if let Some(failure) = ledger.failures.get(id) {
+            if let Some(failure) = ledger.failure(id, at) {
                 // Only a new poll started after a failed poll can prove
                 // ordering within one second. Passive input has no such proof.
                 let retry = !failure.passive
@@ -281,7 +357,7 @@ impl Unavailable {
                     .usage
                     .observed_at(id)
                     .is_none_or(|t| t <= self.observed_at)
-                    && ledger.failures.get(id).is_none_or(
+                    && ledger.failure(id, at).is_none_or(
                         |f| f.at < self.observed_at || (f.at == self.observed_at && !f.passive)
                     ),
                 "out-of-order failure"
@@ -331,6 +407,9 @@ struct Collected {
     windows: Map<Reading>,
     #[serde(default)]
     disabled_windows: Vec<String>,
+    /// Limits that the plan does not have, so they hold nothing back.
+    #[serde(default)]
+    absent_windows: Vec<String>,
     /// What the models of a tool are called, for each tool and alias.
     #[serde(default)]
     models: Map<Map<name::Offer>>,
@@ -338,13 +417,16 @@ struct Collected {
 
 impl Collected {
     fn validate(&self, c: &Collector, start: u64) -> Result<()> {
-        let all: BTreeSet<_> = self.windows.keys().chain(&self.disabled_windows).collect();
+        let without = self.disabled_windows.iter().chain(&self.absent_windows);
+        let count = self.windows.len() + without.clone().count();
+        let all: BTreeSet<_> = self.windows.keys().chain(without).collect();
         ensure!(
             self.version == 1
                 && self.observed_at >= start
                 // A call during the poll must not excuse an impossible reading as late.
                 && self.windows.values().all(|r| r.remaining_bps <= 10_000)
-                && self.windows.len() + self.disabled_windows.len() == c.windows.len()
+                && !self.windows.is_empty()
+                && count == c.windows.len()
                 && c.windows.iter().all(|id| all.contains(id))
                 && (self.disabled_windows.is_empty()
                     || self.windows.values().any(|r| r.remaining_bps == 0)),
@@ -355,17 +437,17 @@ impl Collected {
     }
 
     fn apply(self, pool: &Pool, ledger: &mut Ledger, at: u64, before: &Ledger) -> Result<()> {
-        for id in &self.disabled_windows {
+        for id in self.disabled_windows.iter().chain(&self.absent_windows) {
             ensure!(
                 window_unchanged(before, ledger, id)
                     && ledger
                         .usage
                         .observed_at(id)
                         .is_none_or(|t| t <= self.observed_at)
-                    && ledger.failures.get(id).is_none_or(
+                    && ledger.failure(id, at).is_none_or(
                         |f| f.at < self.observed_at || (f.at == self.observed_at && !f.passive)
                     ),
-                "disabled window changed during collection"
+                "a window without a reading changed during collection"
             );
         }
         Sample {
@@ -388,6 +470,11 @@ impl Collected {
             let (at, models) = (self.observed_at, models.collect());
             ledger.listed.insert(tool, name::Listed { at, models });
         }
+        for id in self.absent_windows {
+            let usage = &mut ledger.usage;
+            usage.apply_absent(pool, &id, self.observed_at, at);
+            ledger.clear_window(&id);
+        }
         for id in self.disabled_windows {
             ledger.block_window(
                 &id,
@@ -407,13 +494,29 @@ type Polled = Result<u64, String>;
 
 // Snapshot just before launching this command. Commit as soon as it finishes
 // so a slow peer cannot keep a failed window spendable or age out a reading.
-fn poll(pool: &Pool, state: &Path, name: &str, collector: &Collector) -> Result<Polled> {
+fn poll(
+    pool: &Pool,
+    state: &Path,
+    name: &str,
+    collector: &Collector,
+    named: bool,
+) -> Result<Polled> {
     let before = Ledger::load(state)?;
     let last = before.asked.get(name).zip(collector.every_seconds);
     if let Some(((at, why), every)) = last
-        && now() < at.saturating_add(every)
+        && (*at..at.saturating_add(every)).contains(&now())
     {
-        return Ok(why.clone().map_or(Ok(*at), Err));
+        match why {
+            None => return Ok(Ok(*at)),
+            // Who asks for this one by name may have just repaired what it said, as by
+            // signing in.
+            Some(_) if named => {}
+            Some(why) => {
+                return Ok(Err(format!(
+                    "{why} (Its last answer. --collector {name} asks again.)"
+                )));
+            }
+        }
     }
     let answer = std::panic::catch_unwind(|| fetch(collector, LIMIT))
         .unwrap_or_else(|_| Err(anyhow::anyhow!("reading it broke off").into()));
@@ -435,9 +538,11 @@ fn poll(pool: &Pool, state: &Path, name: &str, collector: &Collector) -> Result<
                 .map_err(|e| format!("{e:#}")),
             Err(missed) => Err(missed.why),
         };
-        if collector.every_seconds.is_some() {
+        if collector.every_seconds.is_some() || polled.is_err() {
             let last = (at, polled.as_ref().err().cloned());
             ledger.asked.insert(name.to_owned(), last);
+        } else {
+            ledger.asked.remove(name);
         }
         if polled.is_err() {
             for key in &collector.windows {
@@ -452,7 +557,7 @@ fn poll(pool: &Pool, state: &Path, name: &str, collector: &Collector) -> Result<
                 // Worker reservations do not advance the observation revision.
                 // After a late one, the last reading counts until it is too old.
                 if window_unchanged(&before, ledger, key)
-                    && ledger.failures.get(key).is_none_or(|f| f.at < at)
+                    && ledger.failure(key, at).is_none_or(|f| f.at < at)
                     && !(late && (disabled || ledger.usage.remaining(pool, key, at).is_ok()))
                 {
                     ledger.block_window(
@@ -487,7 +592,7 @@ pub(crate) fn claude(pool: &Pool, state: &Path) -> Result<bool> {
     else {
         return Ok(false);
     };
-    Ok(poll(pool, state, "claude", c)?.is_ok())
+    Ok(poll(pool, state, "claude", c, false)?.is_ok())
 }
 
 pub(crate) struct GrantReview<'a> {
@@ -609,7 +714,7 @@ fn refresh_with(pool: &Pool, state: &Path, selected: &[String]) -> Result<Map<Po
             })
             .collect::<Result<Vec<_>>>()?
     };
-    collect(pool, state, sources)
+    collect(pool, state, sources, !selected.is_empty())
 }
 
 fn join<T>(reader: thread::ScopedJoinHandle<'_, Result<T>>) -> Result<T> {
@@ -617,7 +722,12 @@ fn join<T>(reader: thread::ScopedJoinHandle<'_, Result<T>>) -> Result<T> {
     result.map_err(|_| anyhow::anyhow!("collector panicked"))?
 }
 
-fn collect(pool: &Pool, state: &Path, sources: Vec<(&String, &Collector)>) -> Result<Map<Polled>> {
+fn collect(
+    pool: &Pool,
+    state: &Path,
+    sources: Vec<(&String, &Collector)>,
+    named: bool,
+) -> Result<Map<Polled>> {
     let mut outcomes = Map::new();
     if sources.is_empty() {
         return Ok(outcomes);
@@ -627,7 +737,7 @@ fn collect(pool: &Pool, state: &Path, sources: Vec<(&String, &Collector)>) -> Re
         thread::scope(|scope| -> Result<()> {
             let threads: Vec<_> = chunk
                 .iter()
-                .map(|&(id, c)| (id, scope.spawn(move || poll(pool, state, id, c))))
+                .map(|&(id, c)| (id, scope.spawn(move || poll(pool, state, id, c, named))))
                 .collect();
             for (id, reader) in threads {
                 outcomes.insert(id.clone(), join(reader)?);
@@ -704,6 +814,9 @@ pub(crate) fn snapshot(
     }
     if !failed.is_empty() {
         report["failed"] = json!(failed);
+    }
+    if let Some(slow) = slow_sources(pool) {
+        report["slow_sources"] = json!(slow);
     }
     Ok(report)
 }

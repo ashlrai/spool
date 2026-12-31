@@ -25,6 +25,9 @@ button>svg.lucide{transition:rotate var(--slow) var(--land),translate var(--slow
 /* One more at work. */
 .bead{animation:beadIn var(--slow) var(--land)}
 @keyframes beadIn{from{scale:0}}
+/* A job that ended: the bead shrinks, then it is gone. */
+.bead.leaving{animation:beadOut var(--fast) ease-in forwards;pointer-events:none}
+@keyframes beadOut{to{scale:0}}
 
 /* What is chosen in a row of choices goes from one to the next, see motion.ts. */
 .segmented{isolation:isolate}

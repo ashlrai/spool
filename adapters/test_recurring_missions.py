@@ -2,9 +2,11 @@
 
 import contextlib
 from datetime import datetime, timezone
+import errno
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -32,11 +34,14 @@ pool = Path(options.pop("--pool"))
 if action == "status":
     record = root / "jobs" / first
     if not record.exists():
-        print(json.dumps({"version": 1, "error": "no such job"}), file=sys.stderr)
+        print(json.dumps({"version": 1, "error": f"there is no job called {first}"}), file=sys.stderr)
         sys.exit(2)
     print(json.dumps({"version": 1, "status": json.loads(record.read_text())["status"]}))
     sys.exit(0)
 mission = Path(first)
+if "budget" not in json.loads(mission.read_text()):
+    print(json.dumps({"docs": "x", "error": f"parse {mission}: missing field `budget`"}), file=sys.stderr)
+    sys.exit(2)
 with (root / "calls").open("a") as log:
     print(action, mission.name, file=log)
 reply = dict(version=1, input_sha256=digest(mission), pool_sha256=digest(pool),
@@ -73,7 +78,7 @@ class RecurringTests(unittest.TestCase):
         self.pool = self.root / "pool.json"
         self.pool.write_text('{"version":1}')
         self.mission = self.root / "mission.json"
-        self.mission.write_text('{"version":1,"goal":"PRIVATE"}')
+        self.mission.write_text('{"version":1,"goal":"PRIVATE","budget":1}')
         self.check = self.root / "check.py"
         self.check.write_text(
             "import sys\n"
@@ -198,11 +203,123 @@ class RecurringTests(unittest.TestCase):
     def test_unknown_job_status_blocks_the_next_due(self):
         self.write_schedules()
         self.tick(epoch(hour=9, minute=20))
-        for job in self.root.joinpath("jobs").iterdir():
-            job.unlink()
+        (job,) = self.root.joinpath("jobs").iterdir()
+        job.write_text("half of a rec")
         (event,) = self.tick(epoch(hour=10, minute=20))
         self.assertEqual((event["event"], event["reason"]), ("skipped", "uncertain"))
         self.assertEqual(self.adds(), 1)
+        # But one that the queue does not have cannot run any more.
+        job.unlink()
+        (event,) = self.tick(epoch(hour=10, minute=21))
+        self.assertEqual(event["event"], "queued")
+
+    def slow(self, action, times=1):
+        """The next calls of this kind end without an answer, `add` after it did its work."""
+        real, left = subprocess.run, [times]
+
+        def run(argv, **more):
+            if argv[1:3] != ["queue", action] or not left[0]:
+                return real(argv, **more)
+            left[0] -= 1
+            if action == "add" and times == 1:
+                real(argv, **more)
+            raise subprocess.TimeoutExpired(argv, 10)
+
+        return patch.object(recurring_missions.subprocess, "run", run)
+
+    def test_a_slow_queue_costs_no_run(self):
+        self.write_schedules(daily_limit=1)
+        with self.slow("inspect"):
+            (event,) = self.tick(epoch(hour=9, minute=20))
+            self.assertEqual((event["reason"], event["code"]), ("submission_failed", 124))
+            # The next look is still in time for the same run.
+            (event,) = self.tick(epoch(hour=9, minute=21))
+        self.assertEqual(event["event"], "queued")
+        self.assertEqual(self.tick(epoch(hour=9, minute=22)), [])
+        self.assertEqual(self.adds(), 1)
+
+    def test_a_job_whose_receipt_came_too_late_is_found(self):
+        self.write_schedules()
+        with self.slow("add"):
+            self.tick(epoch(hour=9, minute=20))
+            (event,) = self.tick(epoch(hour=9, minute=21))
+        self.assertEqual(event["event"], "queued")
+        self.assertEqual((self.adds(), self.prechecks()), (1, 1))
+        # One that never got there does not keep the later ones away.
+        self.finish()
+        with self.slow("add", times=2):
+            self.tick(epoch(hour=10, minute=20))
+            self.tick(epoch(hour=10, minute=21))
+        (event,) = self.tick(epoch(hour=11, minute=20))
+        self.assertEqual(event["event"], "queued")
+        self.assertEqual(self.adds(), 2)
+
+    def test_a_computer_with_too_much_to_do_is_asked_again(self):
+        self.write_schedules()
+        real = subprocess.run
+        with patch.object(recurring_missions.subprocess, "run", side_effect=OSError(errno.EMFILE, "full")):
+            (event,) = self.tick(epoch(hour=9, minute=20))
+        self.assertEqual(event["reason"], "precheck_error")
+        self.assertIs(subprocess.run, real)
+        (event,) = self.tick(epoch(hour=9, minute=21))
+        self.assertEqual(event["event"], "queued")
+
+    def test_a_mission_that_changes_during_the_precheck_is_not_added(self):
+        self.write_schedules()
+        other = '{"version":1,"goal":"PRIVATE edit","budget":1}'
+        self.check.write_text(f"from pathlib import Path\nPath({str(self.mission)!r}).write_text({other!r})\n")
+        (event,) = self.tick(epoch(hour=9, minute=20))
+        self.assertEqual((event["reason"], event["mission_sha256"]), ("mission_changed", hashlib.sha256(other.encode()).hexdigest()))
+        self.assertEqual(self.adds(), 0)
+        # Once it is approved, the same run goes on.
+        self.check.write_text("")
+        self.write_schedules()
+        (event,) = self.tick(epoch(hour=9, minute=30))
+        self.assertEqual(event["event"], "queued")
+
+    def test_a_late_start_after_midnight_counts_for_the_day_before(self):
+        self.write_schedules(schedule=dict(kind="daily", at="23:10", offset="Z"), daily_limit=1)
+        (event,) = self.tick(epoch(day=30, hour=0, minute=5))
+        self.assertEqual(event["event"], "queued")
+        self.finish()
+        (event,) = self.tick(epoch(day=30, hour=23, minute=11))
+        self.assertEqual(event["event"], "queued")
+
+    def test_two_files_can_name_the_same_schedule(self):
+        ids = set()
+        for name in ("one", "two"):
+            self.schedules, self.state = self.root / f"{name}.json", self.root / f"{name}.state.json"
+            self.write_schedules()
+            (event,) = self.tick(epoch(hour=9, minute=20))
+            self.assertEqual(event["event"], "queued")
+            ids.add(event["id"])
+        self.assertEqual(len(ids), 2)
+
+    def test_the_minute_of_an_hour_is_on_the_clock_of_the_offset(self):
+        self.write_schedules(schedule=dict(kind="hourly", minute=0, offset="+05:30"), grace_seconds=60)
+        self.assertEqual(self.tick(epoch(hour=9, minute=0))[0]["reason"], "missed")
+        (event,) = self.tick(epoch(hour=9, minute=30))
+        self.assertEqual(event["event"], "queued")
+        self.write_schedules(schedule=dict(kind="hourly", minute=0, offset="half past"))
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(recurring_missions.Refused):
+            self.tick(epoch(hour=9, minute=40))
+
+    def test_the_queue_finds_the_programs_and_the_home_of_the_person(self):
+        self.write_schedules()
+        real, seen = subprocess.run, []
+
+        def run(argv, **more):
+            seen.append(more.get("env"))
+            return real(argv, **more)
+
+        path = os.pathsep.join(["relative", "", str(self.root), os.environ["PATH"]])
+        with patch.dict(os.environ, {"PATH": path, "HOME": str(self.root), "MADE_UP_KEY": "PRIVATE"}):
+            with patch.object(recurring_missions.subprocess, "run", run):
+                self.tick(epoch(hour=9, minute=20))
+        for env in filter(None, seen):
+            self.assertEqual(env["HOME"], str(self.root))
+            self.assertEqual(env["PATH"].split(os.pathsep)[0], str(self.root))
+            self.assertNotIn("MADE_UP_KEY", env)
 
     def test_no_job_twice_after_a_restart(self):
         self.write_schedules()
@@ -211,17 +328,45 @@ class RecurringTests(unittest.TestCase):
         self.assertEqual(self.tick(epoch(hour=9, minute=30)), [])
         self.assertEqual(self.adds(), 1)
 
+    def test_a_mission_that_the_queue_refuses_says_why_on_standard_error(self):
+        self.mission.write_text('{"version":1,"goal":"PRIVATE"}')
+        self.write_schedules()
+        with contextlib.redirect_stderr(io.StringIO()) as error:
+            (event,) = self.tick(epoch(hour=9, minute=20))
+        self.assertEqual((event["event"], event["reason"], event["code"]), ("skipped", "submission_failed", 2))
+        self.assertNotIn("PRIVATE", json.dumps(event))
+        self.assertEqual(error.getvalue(), f"parse {self.mission}: missing field `budget`\n")
+
     def test_changed_mission_adds_nothing(self):
         self.write_schedules()
-        self.mission.write_text('{"version":1,"goal":"PRIVATE edit"}')
+        self.mission.write_text('{"version":1,"goal":"PRIVATE edit","budget":1}')
         (event,) = self.tick(epoch(hour=9, minute=20))
         self.assertEqual((event["event"], event["reason"]), ("skipped", "mission_changed"))
+        # What the file would have to say for this mission.
+        self.assertEqual(
+            event["mission_sha256"], hashlib.sha256(self.mission.read_bytes()).hexdigest()
+        )
         self.assertEqual(self.adds(), 0)
         # Approving the changed file again starts the schedule again.
         self.write_schedules()
         (event,) = self.tick(epoch(hour=9, minute=30))
         self.assertEqual(event["event"], "queued")
         self.assertEqual(self.adds(), 1)
+
+    def test_a_mission_nobody_approved_is_named_before_its_time(self):
+        self.write_schedules(schedule=dict(kind="daily", at="02:30", offset="Z"), mission_sha256="0" * 64)
+        (event,) = self.tick(epoch(hour=20, minute=0))
+        self.assertEqual((event["event"], event["reason"]), ("skipped", "mission_changed"))
+        self.write_schedules(schedule=dict(kind="daily", at="02:30", offset="Z"))
+        (event,) = self.tick(epoch(day=31, hour=2, minute=40))
+        self.assertEqual(event["event"], "queued")
+
+    def test_a_wrong_field_is_named_on_standard_error(self):
+        self.write_schedules(daily_limit=0)
+        with contextlib.redirect_stderr(io.StringIO()) as error:
+            with self.assertRaises(recurring_missions.Refused):
+                self.tick(epoch(hour=9, minute=20))
+        self.assertEqual(error.getvalue(), 'schedule 1: "daily_limit" is missing or wrong\n')
 
     def test_used_up_daily_limit_adds_nothing(self):
         self.write_schedules(daily_limit=1)
@@ -246,7 +391,7 @@ class RecurringTests(unittest.TestCase):
                 daily_limit=1,
                 precheck=["/bin/true"],
             )
-            return recurring_missions.schedule(data, self.root)
+            return recurring_missions.schedule(data, self.root, 1)
 
         # Daily 09:30 at +02:00 is 07:30 UTC.
         daily = item(dict(kind="daily", at="09:30", offset="+02:00"))

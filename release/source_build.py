@@ -61,7 +61,13 @@ class SourceBuild:
         r"desktop/src-tauri/icons/(?:[^/]+\.png|Spool\.icon/Assets/[^/]+\.svg)|"
         r"desktop/src-tauri/(?:src|examples)/.*\.rs)"
     )
-    MAX = 32 * 1024 * 1024
+    # What this version reads. Those before v0.1.60 read half as much, so a release may only grow
+    # beyond SENT once nobody has one of them any more.
+    MAX = 64 * 1024 * 1024
+    FILES = 4096
+    SENT = 16 * 1024 * 1024
+    # Nothing that is built needs these, and they were a fifth of an archive that was nearly full.
+    TESTS = re.compile(r"adapters/test_[^/]+\.py|(?:src|desktop/src-tauri/src)/(?:.*/)?tests\.rs")
 
     @staticmethod
     def check(ok, reason="invalid_source"):
@@ -78,10 +84,15 @@ class SourceBuild:
                 and bool(path in cls.REQUIRED or cls.ALLOWED.fullmatch(path)))
 
     @classmethod
+    def sends(cls, path):
+        """Whether a release takes this file along."""
+        return cls.allowed(path) and not cls.TESTS.fullmatch(path)
+
+    @classmethod
     def tar(cls, files, tag, sha):
         cls.check(re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag) and len(tag) <= 64
                   and re.fullmatch("[0-9a-f]{40}", sha))
-        cls.check(cls.REQUIRED <= files.keys() and len(files) <= 2048
+        cls.check(cls.REQUIRED <= files.keys() and len(files) <= cls.FILES
                   and len({p.casefold() for p in files}) == len(files)
                   and all(cls.allowed(p) and len(b) <= cls.MAX // 8 for p, b in files.items())
                   and sum(map(len, files.values())) <= cls.MAX // 2)
@@ -116,7 +127,7 @@ class SourceBuild:
                     name = entry.name.removeprefix(prefix)
                     cls.check(entry.name.startswith(prefix) and entry.type == tarfile.REGTYPE
                               and not entry.pax_headers and not entry.sparse and not entry.linkname
-                              and 0 <= entry.size <= cls.MAX // 8 and len(files) <= 2048
+                              and 0 <= entry.size <= cls.MAX // 8 and len(files) <= cls.FILES
                               and name not in files and (name == "SOURCE.json" or cls.allowed(name)))
                     files[name] = archive.extractfile(entry).read()
             cls.check(files.pop("SOURCE.json", None) and data == cls.tar(files, tag, sha))
@@ -423,14 +434,17 @@ class SourceBuild:
                 cls.run(root, env, [*python, "tests/platform_smoke.py", engine],
                         "source_smoke_failed", 300)
             package = checked / "Spool.app.zip"
-            cls.check(not checked.is_symlink() and package.is_file() and not package.is_symlink()
-                      and package.stat().st_size <= 192 * 1024 * 1024, "invalid_app")
-            with package.open("rb") as stream:
-                checksum = hashlib.file_digest(stream, "sha256").hexdigest()
-            sums = checked / "SHA256SUMS"
-            cls.check(sums.is_file() and not sums.is_symlink()
-                      and sums.read_bytes() == f"{checksum}  Spool.app.zip\n".encode("ascii"),
-                      "digest_mismatch")
+            try:
+                cls.check(not checked.is_symlink() and package.is_file() and not package.is_symlink()
+                          and package.stat().st_size <= 192 * 1024 * 1024, "invalid_app")
+                with package.open("rb") as stream:
+                    checksum = hashlib.file_digest(stream, "sha256").hexdigest()
+                sums = checked / "SHA256SUMS"
+                cls.check(sums.is_file() and not sums.is_symlink()
+                          and sums.read_bytes() == f"{checksum}  Spool.app.zip\n".encode("ascii"),
+                          "digest_mismatch")
+            except OSError as error:
+                raise SourceError("source_build_failed") from error
             staged = destination.with_name(destination.name + "." + secrets.token_hex(16) + ".tmp")
             try:
                 shutil.copyfile(package, staged)

@@ -6,15 +6,17 @@ templates. Messages arrive as JSON on standard input, or this adapter reads
 the channel itself with --fetch through Slack's read-only history and replies
 methods. A message that starts with a mention of Spool's member, then the
 name of a template, then a short request becomes one draft in the drafts
-folder: the template whose goal gained the quoted request, next to the
-channel, thread and message time it came from.
+folder: the template whose goal gained the quoted request. The channel, thread
+and message time it came from are in a file of the same name in the folder
+"from" beside it.
 
 Messages from bots, edits, other people and other channels give nothing, an
-unknown template is reported, and reading a message again gives the same
+unknown template and a request without words are reported, and reading a message again gives the same
 draft, never a second one. This adapter sends no Slack message and adds
-nothing to the queue: the owner reviews every draft and submits it.
+nothing to the queue: `spool requests slack` asks the owner about each draft.
 """
 import argparse
+import contextlib
 import http.client
 import json
 import os
@@ -22,6 +24,7 @@ from pathlib import Path
 import re
 import ssl
 import sys
+import time
 from urllib.parse import urlencode
 
 
@@ -32,15 +35,20 @@ if not globals().get("READY"):
 
 ORIGIN = "slack.com"
 LIMIT = 512 * 1024
+# A page of a hundred long posts, each with all that Slack knows about it.
+ANSWER_LIMIT = 16 * 1024 * 1024
 STAMP = r"[0-9]{10,12}\.[0-9]{6}"
 NAME = r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}"
 MEMBER = r"[UW][A-Z0-9]{7,23}"
 TARGET = r"[CG][A-Z0-9]{7,23}"
 TEAM = r"T[A-Z0-9]{7,23}"
-REQUEST_LIMIT = 1024
-MESSAGE_LIMIT = 4096
+# Slack takes no longer message than 40,000 characters, and a goal holds 65,536.
+REQUEST_LIMIT = 40_000
+FILE = "(A file came with this. It is only in Slack.)"
 SEEN_LIMIT = 8192
 THREAD_LIMIT = 64
+# Slack can ask for a pause in the middle of a look. All of them together take no longer.
+PATIENCE = 240
 # Read-only. No method that writes to Slack exists in this adapter.
 METHODS = ("auth.test", "conversations.info", "conversations.history", "conversations.replies")
 
@@ -73,9 +81,9 @@ def check(ok, why="invalid_input"):
         raise Hold(why)
 
 
-def decode(raw, object_only=True):
+def decode(raw, object_only=True, limit=LIMIT):
     try:
-        return decode_object(raw, LIMIT, lambda: check(False), empty=True,
+        return decode_object(raw, limit, lambda: check(False), empty=True,
                              parse_constant=False, object_only=object_only)
     except (UnicodeDecodeError, ValueError):
         raise Hold("invalid_input")
@@ -123,7 +131,7 @@ def api(token, method, params):
         if response.status == 429:
             raise Hold("rate_limited", **_retry_details(response))
         check(response.status == 200, "service_unavailable")
-        data = decode(response.read(LIMIT + 1))
+        data = decode(response.read(ANSWER_LIMIT + 1), limit=ANSWER_LIMIT)
         if data.get("ok") is not True:
             code = data.get("error")
             # Each of these needs a new token, so name the credential as the cause.
@@ -176,15 +184,36 @@ def stamp(value):
     return int(seconds), int(micros)
 
 
-def pages(token, method, params):
-    """Every page of one read method, following each next_cursor at most once."""
+def timed(rows):
+    check(all(isinstance(row.get("ts"), str) and re.fullmatch(STAMP, row["ts"]) for row in rows))
+    return rows
+
+
+def patient(end, token, method, params):
+    """Ask again after the pause that Slack names, instead of throwing the whole look away."""
+    while True:
+        try:
+            return api(token, method, params)
+        except Hold as err:
+            pause = err.details.get("retry_after_seconds")
+            if str(err) != "rate_limited" or pause is None or time.monotonic() + pause > end:
+                raise
+            time.sleep(max(pause, 1))
+
+
+def pages(ask, method, params, most=None):
+    """Every page of one read method, following each next_cursor at most once.
+
+    With `most` it is enough once that many are there. Without it, more than
+    4096 are refused.
+    """
     rows, seen, cursor = [], set(), ""
     while cursor not in seen:
         seen.add(cursor)
         call = dict(params)
         if cursor:
             call["cursor"] = cursor
-        data = api(token, method, call)
+        data = ask(method, call)
         found = data.get("messages")
         check(isinstance(found, list) and len(found) <= 100
               and all(isinstance(row, dict) for row in found))
@@ -194,7 +223,7 @@ def pages(token, method, params):
         nxt = (meta or {}).get("next_cursor")
         check((nxt in (None, "") or isinstance(nxt, str))
               and data.get("has_more") in (None, True, False))
-        if data.get("has_more") is not True:
+        if data.get("has_more") is not True or most and len(rows) >= most:
             break
         check(nxt and nxt not in seen and len(rows) <= 4096, "too_many_messages")
         cursor = nxt
@@ -202,37 +231,61 @@ def pages(token, method, params):
     return rows
 
 
-def fetch(token, workspace, channel, state):
-    """The channel's new messages and the new replies of every thread it knows."""
+def fetch(token, workspace, channel, state, held=None):
+    """The channel's new messages, the new replies of every thread it knows, and
+    from where to go on. If Slack stops answering among the threads, `held` gets the
+    reason, and the next look begins where this one did."""
     user = connect(token, workspace, channel)
+    end = time.monotonic() + PATIENCE
+
+    def ask(method, params):
+        return patient(end, token, method, params)
+
     cursor = state["cursor"]
     call = {"channel": channel, "limit": 100}
-    if cursor is not None:
+    new = lambda ts: cursor is None or stamp(ts) > stamp(cursor)
+    # Slack gives the newest first. The first look begins there. Later ones read these again,
+    # because only they say in which thread somebody wrote.
+    newest = timed(pages(ask, "conversations.history", call, 100))
+    rows = [row for row in newest if new(row["ts"])]
+    if cursor is not None and rows and len(rows) == len(newest):
+        # One after a long pause ends somewhere, or a busy channel could never be read at all.
         call.update(oldest=cursor, inclusive="false")
-    rows = pages(token, "conversations.history", call)
-    threads = set(state["threads"])
-    for row in rows:
-        ts = row.get("ts")
-        check(isinstance(ts, str) and re.fullmatch(STAMP, ts))
-        root = row.get("thread_ts")
+        rows = timed(pages(ask, "conversations.history", call, 4000))
+    threads, quiet = set(state["threads"]), set()
+    for row in newest + rows:
+        ts, root, latest = row["ts"], row.get("thread_ts"), row.get("latest_reply")
         check(root is None or isinstance(root, str) and re.fullmatch(STAMP, root))
-        if root in (None, ts) and isinstance(row.get("reply_count"), int) and row["reply_count"] > 0:
+        if root not in (None, ts):
+            continue
+        if isinstance(row.get("reply_count"), int) and row["reply_count"] > 0:
             threads.add(ts)
+            if not (isinstance(latest, str) and re.fullmatch(STAMP, latest)) or new(latest):
+                continue
+        quiet.add(ts)
     found = list(rows)
-    # A mention in a reply does not move its thread on the channel's timeline,
-    # so every remembered thread is asked again for what came after the cursor.
-    for root in sorted(threads, key=stamp, reverse=True)[:THREAD_LIMIT * 2]:
+    # A mention in a reply does not move its thread on the channel's timeline, so every
+    # thread is asked for what came after the cursor, unless it says that nothing did.
+    for root in sorted(threads - quiet, key=stamp, reverse=True)[:THREAD_LIMIT * 2]:
         call = {"channel": channel, "ts": root, "limit": 100}
         if cursor is not None:
             call.update(oldest=cursor, inclusive="false")
-        for reply in pages(token, "conversations.replies", call):
-            ts = reply.get("ts")
-            check(isinstance(ts, str) and re.fullmatch(STAMP, ts))
-            if ts != root:
-                found.append(reply)
+        try:
+            replies = timed(pages(ask, "conversations.replies", call))
+        except Hold as err:
+            if held is None or str(err) not in ("rate_limited", "service_unavailable"):
+                raise
+            held.append(err)
+            break
+        found.extend(reply for reply in replies if reply["ts"] != root)
     for row in found:
         row["channel"] = channel
-    return user, found, threads
+    if held:
+        return user, found, threads, cursor
+    # Not from the newest reply: whoever wrote in the channel while the threads were
+    # read is older than that one. A reply that is read twice gives one draft.
+    latest = max([row["ts"] for row in rows] + [cursor or "0.0"], key=stamp)
+    return user, found, threads, latest if latest != "0.0" else None
 
 
 ESCAPED = {"&lt;": "<", "&gt;": ">", "&amp;": "&"}
@@ -245,47 +298,66 @@ def unescape(text):
 
 def mention(text, bot):
     """The template name and request of a leading mention of Spool, or None."""
-    match = re.match(rf"<@{bot}(?:\|[A-Za-z0-9._-]{{1,80}})?>[,:]?\s+({NAME})(?:\s+([\s\S]+))?$", text)
+    match = re.match(rf"<@{bot}(?:\|[A-Za-z0-9._-]{{1,80}})?>[,:]?\s+({NAME})[,:]?(?:\s+([\s\S]+))?$", text)
     if match is None:
         return None
     name, request = match.groups()
-    if request is None:
-        return name, None
-    request = unescape(request.replace("\r\n", "\n").replace("\r", "\n")).strip()
-    if not request or len(request) > REQUEST_LIMIT \
-            or not all(sign.isprintable() or sign in "\n\t" for sign in request):
-        return name, None
-    return name, request
+    request = (request or "").replace("\r\n", "\n").replace("\r", "\n")
+    return name, legible(unescape(request)).strip()
 
 
 def draft_name(channel, ts):
     return channel + "-" + ts.replace(".", "-") + ".json"
 
 
-def draft(name, template, channel, row, request):
+def draft(template, request):
     """The template's mission with the quoted request added to its goal alone."""
-    thread = row.get("thread_ts")
     mission = dict(template)
     mission["goal"] = mission["goal"].rstrip() + '\n\n"' + request + '"'
-    check(len(mission["goal"]) <= 65536, "request_too_long")
+    return mission
+
+
+def origin(name, channel, row, request):
+    """Where a draft came from. The queue refuses a mission that holds this itself."""
     return {"version": 1, "kind": "slack_request", "template": name,
-            "channel": channel, "thread": thread or row["ts"], "ts": row["ts"],
-            "sender": row["user"], "request": request, "mission": mission}
+            "channel": channel, "thread": row.get("thread_ts") or row["ts"], "ts": row["ts"],
+            "sender": row["user"], "request": request}
 
 
-def write_draft(path, item):
-    raw = json.dumps(item, ensure_ascii=False, sort_keys=True, indent=2).encode() + b"\n"
+def replace(path, raw):
+    """All of it or nothing, also when the disk is full or the computer stops."""
+    part = path.with_name(f".{path.name}.part")
+    part.unlink(missing_ok=True)
     try:
-        write_once(path, raw)
-    except FileExistsError:
-        # The same message gives the same draft; an existing file is that draft.
-        return False
+        write_once(part, raw)
+        os.replace(part, path)
+    finally:
+        with contextlib.suppress(OSError):
+            part.unlink()
     sync_directory(path.parent)
+
+
+def write_new(path, item):
+    check(not path.is_symlink(), "invalid_drafts")
+    # The same message gives the same draft; an existing file is that draft. An empty one is
+    # what an older version left on a full disk.
+    if path.exists() and path.stat().st_size:
+        return False
+    replace(path, json.dumps(item, ensure_ascii=False, sort_keys=True, indent=2).encode() + b"\n")
     return True
 
 
+def write_draft(folder, file, mission, source):
+    sources = folder / "from"
+    check(not sources.is_symlink(), "invalid_drafts")
+    sources.mkdir(exist_ok=True)
+    # The draft comes last, so none is ever there without its origin.
+    write_new(sources / file, source)
+    return write_new(folder / file, mission)
+
+
 def process(rows, cfg, state, folder):
-    report = {"drafts": [], "known": 0, "ignored": 0, "unknown_templates": []}
+    report = {"drafts": [], "known": 0, "ignored": 0, "unknown_templates": [], "refused": []}
     ordered = sorted((row for row in rows if isinstance(row, dict)),
                      key=lambda row: row["ts"] if isinstance(row.get("ts"), str) else "")
     report["ignored"] = len(rows) - len(ordered)
@@ -295,7 +367,8 @@ def process(rows, cfg, state, folder):
         user = row.get("user")
         thread = row.get("thread_ts")
         if channel != cfg.channel or not (isinstance(ts, str) and re.fullmatch(STAMP, ts)) \
-                or row.get("type") not in (None, "message") or row.get("subtype") is not None \
+                or row.get("type") not in (None, "message") \
+                or row.get("subtype") not in (None, "thread_broadcast", "file_share") \
                 or row.get("edited") is not None or row.get("bot_id") is not None \
                 or not (isinstance(user, str) and user in cfg.people) \
                 or cfg.workspace is not None and row.get("team", cfg.workspace) != cfg.workspace \
@@ -308,24 +381,30 @@ def process(rows, cfg, state, folder):
             report["known"] += 1
             continue
         text = row.get("text")
-        if not isinstance(text, str) or not text.strip() or len(text) > MESSAGE_LIMIT:
-            report["ignored"] += 1
-            continue
-        asked = mention(text.strip(), cfg.bot)
+        asked = mention(text.strip(), cfg.bot) if isinstance(text, str) else None
         if asked is None:
             report["ignored"] += 1
             continue
         name, request = asked
-        if request is None:
-            report["ignored"] += 1
-            continue
+        # A phone begins a sentence with a capital letter.
+        same = [each for each in cfg.templates if each.casefold() == name.casefold()]
+        name = name if name in cfg.templates or len(same) != 1 else same[0]
         # Whatever the mention asked for, do not read it again.
         if name not in cfg.templates:
             state["seen"][key] = True
             report["unknown_templates"].append({"template": name, "ts": ts, "sender": user})
             continue
+        if row.get("files"):
+            request = f"{request}\n\n{FILE}".strip()
+        mission = draft(cfg.templates[name], request)
+        why = "no_request" if not request else "too_long" \
+            if len(request) > REQUEST_LIMIT or len(mission["goal"]) > 65536 else None
+        if why:
+            state["seen"][key] = True
+            report["refused"].append({"why": why, "ts": ts, "sender": user})
+            continue
         file = draft_name(channel, ts)
-        if write_draft(folder / file, draft(name, cfg.templates[name], channel, row, request)):
+        if write_draft(folder, file, mission, origin(name, channel, row, request)):
             report["drafts"].append(file)
         else:
             report["known"] += 1
@@ -335,7 +414,19 @@ def process(rows, cfg, state, folder):
     return report
 
 
-def load_templates(folder):
+def root_from(template, here, drafts):
+    """The template's project as its drafts name it, because a root begins at its own file."""
+    root = template.get("root", ".")
+    if not isinstance(root, str) or Path(root).is_absolute():
+        return root
+    project = (here / root).resolve()
+    try:
+        return Path(os.path.relpath(project, drafts.resolve())).as_posix()
+    except ValueError:  # Another drive on Windows.
+        return project.as_posix()
+
+
+def load_templates(folder, drafts):
     check(folder.is_dir() and not folder.is_symlink(), "invalid_templates")
     found = {}
     for path in sorted(folder.glob("*.json")):
@@ -344,14 +435,15 @@ def load_templates(folder):
         item = decode(path.read_bytes())
         check(item.get("version") == 1 and isinstance(item.get("goal"), str) and item["goal"].strip(),
               "invalid_template")
-        found[path.stem] = item
+        found[path.stem] = dict(item, root=root_from(item, folder, drafts))
     check(found, "invalid_templates")
     return found
 
 
 def load_state(path):
     check(not path.is_symlink() and path.parent.is_dir(), "invalid_state")
-    if not path.exists():
+    # An older version left an empty one when it was stopped while it wrote.
+    if not path.exists() or not path.stat().st_size:
         return {"version": 1, "seen": {}, "cursor": None, "threads": []}
     item = decode(path.read_bytes())
     seen, threads, cursor = item.get("seen"), item.get("threads"), item.get("cursor")
@@ -366,13 +458,7 @@ def load_state(path):
 
 
 def save_state(path, state):
-    raw = (json.dumps(state, sort_keys=True, separators=(",", ":")) + "\n").encode()
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o600)
-    with os.fdopen(fd, "wb") as stream:
-        stream.write(raw)
-        stream.flush()
-        os.fsync(stream.fileno())
-    sync_directory(path.parent)
+    replace(path, (json.dumps(state, sort_keys=True, separators=(",", ":")) + "\n").encode())
 
 
 def stdin_rows():
@@ -403,7 +489,7 @@ def configure(args):
     state = args.state if args.state is not None else drafts / ".slack-requests.json"
     return argparse.Namespace(channel=args.channel, people=people, bot=args.bot,
                               workspace=args.workspace, drafts=drafts, state=state.resolve(),
-                              templates=load_templates(args.templates.resolve()))
+                              templates=load_templates(args.templates.resolve(), drafts))
 
 
 def main(argv=None):
@@ -419,23 +505,23 @@ def main(argv=None):
     args = p.parse_args(argv)
     try:
         cfg = configure(args)
-        state = load_state(cfg.state)
+        state, held = load_state(cfg.state), []
         if args.fetch:
             token = os.getenv("SPOOL_SLACK_TOKEN")
-            user, rows, threads = fetch(token, cfg.workspace, cfg.channel, state)
+            user, rows, threads, state["cursor"] = fetch(
+                token, cfg.workspace, cfg.channel, state, held)
             if cfg.bot is None:
                 cfg.bot = user
             else:
                 check(cfg.bot == user, "different_sender")
             state["threads"] = sorted(threads, key=stamp, reverse=True)[:THREAD_LIMIT]
-            latest = max((row["ts"] for row in rows), key=stamp, default=None)
-            if latest is not None and (state["cursor"] is None
-                                       or stamp(latest) > stamp(state["cursor"])):
-                state["cursor"] = latest
         else:
             rows = stdin_rows()
         report = process(rows, cfg, state, cfg.drafts)
         save_state(cfg.state, state)
+        if held:
+            # What was read is kept. The next look asks for the rest.
+            raise held[0]
         print(json.dumps({"version": 1, "state": "recorded",
                           "cursor": state["cursor"], **report}))
         return 0

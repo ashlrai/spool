@@ -980,7 +980,7 @@ test('the page says once what agents finished, what needs the person and that th
   await nextSecond()
   await paired(page,server.address,native)
   await tab(page,'Home')
-  await expect(page.locator('.hero')).toContainText('1 verified change, 6 waiting')
+  await expect(page.locator('.hero')).toContainText('1 verified job, 6 waiting')
   const said=await listen(page)
   // One look takes long. All of this happens before the next one, and then the old one comes in.
   let arrive=()=>{}
@@ -997,7 +997,7 @@ test('the page says once what agents finished, what needs the person and that th
   add('new-job')
   native.cli('queue','work','--live')
   await page.evaluate(()=>dispatchEvent(new Event('online')))
-  await expect(page.locator('.hero')).toContainText('3 verified changes, 4 waiting')
+  await expect(page.locator('.hero')).toContainText('3 verified jobs, 4 waiting')
   arrive()
   const news=await said()
   expect(news).toHaveLength(1)
@@ -1187,16 +1187,139 @@ test('what somebody typed is kept until it has arrived',async({browser,native})=
   await broke
   await soon(page,expect=>expect(page.locator('.thinking')).toHaveText('Thinking…'))
   await expect(ask).toHaveValue('')
+  // It is no draft any more, whatever the person looks at meanwhile.
+  await tab(page,'Home')
+  await tab(page,'Leader')
+  await expect(page.locator('.mine')).toHaveText('What is next?')
+  await expect(ask).toHaveValue('')
   rmSync(join(native.root,'hold'))
   await soon(page,expect=>expect(page.locator('.reply')).toContainText('The local worker can take the next job.'))
   await expect(page.locator('.mine')).toHaveText('What is next?')
   await expect(ask).toHaveValue('')
+  // The leader gets a name as the project writes it, and it is still the same message,
+  // whether its answer arrives or the line breaks just then. A look at the talk can still be on
+  // its way through the stand-in above, and ends first.
+  await page.unrouteAll({behavior:'wait'})
+  native.cli('words','add','Postgres','--heard','post gress')
+  for(const breaks of [false,true]){
+    if(breaks)await page.route(talk,async route=>{
+      if(!asks(route))return route.continue()
+      await route.fetch()
+      await route.abort()
+    })
+    await ask.fill('Is post gress ready?')
+    await send.click()
+    await expect(page.locator('.mine')).toHaveText(['What is next?','Is Postgres ready?',...breaks?['Is Postgres ready?']:[]])
+    await expect(page.locator('.thinking')).toHaveCount(0)
+    await expect(ask).toHaveValue('')
+    await expect(page.locator('.toasts .bad')).toHaveCount(0)
+  }
+  await page.unroute(talk)
 
   // Nothing of it stays on a phone that is removed.
   await ask.fill('And then?')
   native.cli('remote','revoke','--all')
   await soon(page,expect=>expect(page.getByRole('heading',{name:'Pair with Spool'})).toBeVisible())
   expect(await page.evaluate(()=>localStorage.length)).toBe(0)
+  await close();await server.stop()
+})
+
+test('what the leader offers has a button on the phone, and an old answer its day',async({browser,native})=>{
+  createFleet(native.root)
+  const server=await serve(native.root,'--leader','local')
+  const {page,close}=await phone(browser)
+  await paired(page,server.address,native)
+  const step=(n:number,says:string,more:object)=>({id:'lead-1.'+n,n,do:'pause',why:'The tests fail.',says,state:'offered',...more})
+  const pressed:unknown[]=[]
+  let first:object={}
+  await page.route('**/api/leader',route=>route.fulfill({json:{asking:null,asked:null,turns:[{id:'lead-1',message:'Stop everything.',answer:'I can pause it.',
+    at:200*86_400,status:'verified',writer:'local',steps:[step(1,'Pause the queue',first),step(2,'Start again what ended by itself',{away:false})]}]}}))
+  await page.route('**/api/step',route=>{
+    pressed.push(route.request().postDataJSON())
+    first=pressed.length>1?{state:'undone'}:{state:'done',undo:true}
+    return route.fulfill({json:{done:true}})
+  })
+  await tab(page,'Leader')
+  const steps=page.locator('.steps li')
+  await expect(steps).toHaveCount(2)
+  await expect(page.locator('.reply .owner')).toContainText('1970')
+  await expect(steps.nth(1)).toContainText('Only at your computer.')
+  await expect(steps.nth(1).getByRole('button')).toHaveCount(0)
+  await page.getByRole('button',{name:'Do it: Pause the queue'}).click()
+  await expect(steps.first()).toContainText('Done.')
+  await page.getByRole('button',{name:'Undo: Pause the queue'}).click()
+  await expect(steps.first()).toContainText('You took this back.')
+  expect(pressed).toEqual([{turn:'lead-1',step:1,undo:false},{turn:'lead-1',step:1,undo:true}])
+  await close();await server.stop()
+})
+
+test('another factory at the same address costs the phone neither its key nor its drafts',async({browser,native})=>{
+  createFleet(native.root)
+  const server=await serve(native.root,'--leader','local')
+  const {page,close}=await phone(browser)
+  await paired(page,server.address,native)
+  await tab(page,'Leader')
+  await page.getByLabel('Message the leader').fill('What is next?')
+  const state='**/api/state'
+  await page.route(state,route=>route.fulfill({status:401,json:{error:'Pair this phone again',factory:'0123456789abcdef'}}))
+  await soon(page,expect=>expect(page.getByRole('alert')).toContainText('Another factory answers here now. This phone keeps its key to '))
+  await page.unroute(state)
+  await page.reload()
+  await expect(page.getByRole('main',{name:'Home'})).toBeVisible()
+  await tab(page,'Leader')
+  await expect(page.getByLabel('Message the leader')).toHaveValue('What is next?')
+  await close();await server.stop()
+})
+test('a refusal that comes late takes no key away from a phone that went on with another one',async({browser,native})=>{
+  createFleet(native.root)
+  const server=await serve(native.root)
+  const {page,close}=await phone(browser)
+  await paired(page,server.address,native)
+  const held=()=>page.evaluate(()=>localStorage.getItem('spool.device')),key=await held()
+  await page.evaluate(()=>{
+    const keys=JSON.parse(localStorage.getItem('spool.keys')??'{}')
+    localStorage.setItem('spool.keys',JSON.stringify({...keys,'0123456789abcdef':'old'}))
+    localStorage.setItem('spool.device','old')
+  })
+  const answer:(()=>void)[]=[]
+  await page.route('**/api/state',async route=>{
+    if(route.request().headers().authorization==='Bearer old')await new Promise<void>(done=>answer.push(done))
+    await route.continue()
+  })
+  await page.reload()
+  await page.evaluate(()=>{window.dispatchEvent(new Event('online'))})
+  await expect.poll(()=>answer.length).toBe(2)
+  answer[0]()
+  await expect.poll(held).toBe(key)
+  const late=page.waitForResponse(r=>r.status()===401)
+  answer[1]()
+  await (await late).finished()
+  await soon(page,expect=>expect(page.getByRole('main',{name:'Home'})).toBeVisible())
+  await expect(page.getByRole('heading',{name:'Pair with Spool'})).toHaveCount(0)
+  expect(await held()).toBe(key)
+  await close();await server.stop()
+})
+test('a message that fails while somebody looks elsewhere comes back into the box that is there',async({browser,native})=>{
+  createFleet(native.root)
+  const server=await serve(native.root,'--leader','local')
+  const {page,close}=await phone(browser)
+  await paired(page,server.address,native)
+  const ask=page.getByLabel('Message the leader'),talk='**/api/leader'
+  await tab(page,'Leader')
+  let cut=()=>{}
+  await page.route(talk,async route=>{
+    if(route.request().method()!=='POST')return route.continue()
+    await new Promise<void>(done=>{cut=done})
+    await route.abort()
+  })
+  await ask.fill('And then?')
+  await page.getByRole('button',{name:'Send',exact:true}).click()
+  await tab(page,'Home')
+  await tab(page,'Leader')
+  await expect(page.locator('.mine')).toHaveText('And then?')
+  cut()
+  await soon(page,expect=>expect(ask).toHaveValue('And then?'))
+  await expect(page.locator('.mine')).toHaveCount(0)
   await close();await server.stop()
 })
 
@@ -1332,6 +1455,9 @@ test('usage lists every plan and computer by maker, and says why a reading is mi
     await seen
   }
   expect(asked).toBe(1)
+  // Whoever leaves the page open sees a newer one after a minute.
+  await page.clock.fastForward(61_000)
+  await soon(page,()=>expect.poll(()=>asked).toBe(2))
 
   // The reel of the app: as thick as the reading, pale when it is old, bare without one.
   const thread=row('Claude weekly').locator('.thread rect').first()
@@ -1376,7 +1502,7 @@ spool queue add mission.json --id a-job-with-a-name-that-is-wider-than-the-phone
   await page.getByRole('button',{name:'Send',exact:true}).click()
   // An answer is work too, even where no job was ever added.
   await tab(page,'Home')
-  await soon(page,expect=>expect(page.locator('.hero')).toContainText('1 agent workingNo verified changes yet'))
+  await soon(page,expect=>expect(page.locator('.hero')).toContainText('1 agent workingNo verified jobs yet'))
   await expect(page.getByLabel('Working now')).toContainText('Writing a leader reply')
   rmSync(join(native.root,'hold'))
   await tab(page,'Leader')
@@ -1447,14 +1573,18 @@ test('a session in the cloud is at work like an agent on a computer',async({brow
   createFleet(native.root)
   const home=join(native.root,'.spool','improve','main'),at=Math.floor(Date.now()/1000)-60
   mkdirSync(home,{recursive:true})
-  writeFileSync(join(home,'progress.json'),JSON.stringify({serial:2,granted:4,areas:{},log:[],tracker:{issues:{},offers:{before:[],resting:{},jobs:{
-    41:{job:'improve-main-mean-1',area:'mean',angle:'defect',source:'',at,title:'mean: Find one real defect',heard:0,pulls:{},withdrawn:false,judged:0,
-      session:{worker:'claude',units:1,at,looked:at,id:'session_1',waits:false,over:false}}}}}}))
+  // Its maker said that the first one works. The second start was only accepted, which is no work yet.
+  const session=(id:string)=>({worker:'claude',units:1,at,looked:at,id,waits:false,over:false})
+  const offer={area:'mean',angle:'defect',source:'',at,title:'mean: Find one real defect',heard:0,pulls:{},withdrawn:false,judged:0}
+  writeFileSync(join(home,'progress.json'),JSON.stringify({serial:3,granted:4,areas:{},log:[],tracker:{issues:{},offers:{before:[],resting:{},jobs:{
+    41:{...offer,job:'improve-main-mean-1',session:{...session('session_1'),worked:true}},
+    42:{...offer,job:'improve-main-mean-2',session:session('session_2')}}}}}))
   const server=await serve(native.root)
   const {page,close}=await phone(browser)
   await paired(page,server.address,native)
   await expect(page.getByRole('heading',{name:'1 agent working'})).toBeVisible()
   await expect(page.getByLabel('Working now')).toContainText('ClaudeWriting improve-main-mean-1')
+  await expect(page.getByLabel('Working now')).not.toContainText('improve-main-mean-2')
   await close();await server.stop()
 })
 
@@ -1491,6 +1621,9 @@ test('every page fits a small and a large phone in light and dark, whatever it h
       await page.evaluate(()=>localStorage.clear())
       await paired(page,some.address,full)
       await tab(page,'Inbox')
+      // Nobody works on the queue, which stops everything. The question with the long name comes after it.
+      await expect(asks(page)).toHaveText('Start the agents?')
+      await page.getByRole('main',{name:'Inbox'}).getByRole('button',{name:/Put back a file/}).click()
       await expect(asks(page)).toHaveText(/^Put back a file that “.+” needs\.$/)
       await fits(page,'inbox',scheme)
       await tab(page,'Home')

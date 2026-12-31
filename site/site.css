@@ -109,6 +109,7 @@ td:nth-child(n + 2){min-width:130px;color:var(--soft)}
   .top{padding-top:12px}
   .top nav{gap:18px}
   .top nav a:nth-child(-n + 3):not(.star-nav){display:none}
+  .top nav a[href="/account"]{display:none}
   .top .star-nav span{display:none}
   h1{font-size:clamp(48px,16.5vw,104px)}
   .track{display:none}

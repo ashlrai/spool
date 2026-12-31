@@ -2,32 +2,35 @@
 //! as it was when the label was set. Anybody can have written that text, so it
 //! tells a worker what is wanted and decides nothing else.
 use super::{
-    Idea, Progress, Round, State, line,
+    Change, Flight, Idea, Progress, Round, State, Status, line,
     offer::{self, DAY},
     ship::Hub,
     solo,
 };
 use crate::{
+    accounts::Whose,
     show,
     spec::{Map, digest, read},
-    store::now,
+    store::{Record, now},
     teammates, transport,
 };
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
-    fs, io,
+    fs,
     path::Path,
     time::{Duration, Instant},
 };
 
 const EVERY: Duration = Duration::from_secs(600);
+const EMPTY: Duration = Duration::from_secs(60);
+const RETRY: Duration = Duration::from_secs(30);
 /// The words of a request end at 64 KB, and quoting can double a text.
 const LONGEST: usize = 16 << 10;
 /// What GitHub calls those who work on the project.
-const RIGHTS: [&str; 3] = ["OWNER", "MEMBER", "COLLABORATOR"];
+pub(crate) const RIGHTS: [&str; 3] = ["OWNER", "MEMBER", "COLLABORATOR"];
 /// A worker is given the areas, and fills in the one an issue belongs to.
 pub const AREAS: &str = "areas.json";
 const AREA: &str = "area.json";
@@ -64,6 +67,7 @@ const QUERY: &str = "query($owner: String!, $name: String!, $label: String!, $en
 /// How the status of an issue begins that a worker could have now.
 const SORTS: &str = "A worker has to find its area first.";
 const LINES_UP: &str = "In line for ";
+pub const WITHDRAWN: &str = "Its issue was closed or lost its label.";
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Tracker {
@@ -108,6 +112,20 @@ impl Tracker {
         }
     }
 
+    /// That job ended before anybody answered, so its issue is as ready as before.
+    pub fn again(&mut self, issue: Option<u64>, job: &str) {
+        let issue = issue.and_then(|n| self.issues.get_mut(&n));
+        if let Some(issue) = issue.filter(|i| i.change.as_deref() == Some(job)) {
+            (issue.change, issue.state) = (None, None);
+        }
+    }
+
+    /// Whether a worker of the loop has one of them now.
+    pub fn begun(&self) -> bool {
+        let works = |i: &Issue| i.state.is_some_and(|state| state.open());
+        self.sorting() || self.issues.values().any(works)
+    }
+
     /// How many open issues have the label and wait for a worker.
     pub fn waiting(&self) -> usize {
         let waits = |s: &&String| *s == SORTS || s.starts_with(LINES_UP);
@@ -134,6 +152,7 @@ impl Tracker {
 #[derive(Default)]
 pub struct Watch {
     pub next: Option<Instant>,
+    failures: u32,
     pub found: BTreeMap<u64, Found>,
     pub teammates: BTreeMap<u64, String>,
     /// When GitHub gave all of them, or zero.
@@ -356,7 +375,8 @@ pub fn seen(text: &str) -> String {
 
 /// GitHub closes every issue that a merged text says it fixes. A worker does
 /// not decide that, so the numbers in its words lose their link. Nor does it
-/// call a person or a bot in the operator's name, so an `@` loses its own.
+/// call a person or a bot in the operator's name, so an `@` loses its own. And
+/// all of this can be read by everybody, so the paths of this computer go too.
 pub fn unlinked(text: &str) -> String {
     let mut out = String::new();
     for c in text.chars() {
@@ -378,13 +398,17 @@ pub fn unlinked(text: &str) -> String {
         }
         out.push(c);
     }
-    out
+    crate::still::plain(&out)
 }
 
 /// Ask GitHub, as the operator. `-f` takes a value as it is, whatever it starts
 /// with, and `gh` puts the names of this project in the braces.
 fn ask(dir: &Path, label: &str) -> Result<BTreeMap<u64, Found>> {
-    let raw = asked(dir, ["-F", "owner={owner}", "-F", "name={repo}"], label)?;
+    let raw = asked(
+        dir.into(),
+        ["-F", "owner={owner}", "-F", "name={repo}"],
+        label,
+    )?;
     listed(&raw, label).context(ODD)
 }
 
@@ -395,18 +419,50 @@ fn lined(found: &BTreeMap<u64, Found>) -> Vec<u64> {
     numbers
 }
 
+fn recent(time: &Value, age: u64) -> bool {
+    teammates::seconds(time).is_some_and(|at| at + age > now())
+}
+
+/// Work the loop can start or is already doing.
+fn available(found: &Found, tracked: Option<&Issue>) -> bool {
+    if found.doubt.is_some() {
+        return false;
+    }
+    if let Some(issue) = tracked {
+        if let Some(state) = issue.state
+            && state != State::Overtaken
+            && issue.text == digest(found.text.as_bytes())
+        {
+            return state.open();
+        }
+        // The loop's own claim survives an edit, as in line_up.
+        if issue.taken == Some((0, None)) {
+            return true;
+        }
+    }
+    !found
+        .taking
+        .as_ref()
+        .is_some_and(|t| recent(&json!(t.at), DAY))
+}
+
 /// The issues of any project that somebody can begin with now. Repair main
 /// comes first, then the oldest.
-pub fn ready(dir: &Path, project: &str, label: &str) -> Result<Vec<u64>> {
+pub fn ready(project: &str, label: &str) -> Result<Vec<u64>> {
+    Ok(ready_issues(project, label)?
+        .into_iter()
+        .map(|(number, _)| number)
+        .collect())
+}
+
+/// The same issues, each with the text that names its files.
+pub fn ready_issues(project: &str, label: &str) -> Result<Vec<(u64, String)>> {
     let (owner, name) = project.split_once('/').context("project")?;
     let (owner, name) = (format!("owner={owner}"), format!("name={name}"));
-    let raw = asked(dir, ["-f", &owner, "-f", &name], label)?;
+    let whose = Whose::Project(project);
+    let raw = asked(whose, ["-f", &owner, "-f", &name], label)?;
     let mut found = listed(&raw, label).context(ODD)?;
-    let since = |at: &Value, age| teammates::seconds(at).is_some_and(|at| at + age > now());
-    found.retain(|_, f| {
-        let taken = f.taking.as_ref().is_some_and(|t| since(&json!(t.at), DAY));
-        f.doubt.is_none() && !taken
-    });
+    found.retain(|_, f| available(f, None));
     // Not every agent may comment. A branch says the same.
     let page = serde_json::Deserializer::from_slice(&raw)
         .into_iter::<Value>()
@@ -415,35 +471,30 @@ pub fn ready(dir: &Path, project: &str, label: &str) -> Result<Vec<u64>> {
     let refs = &page["data"]["repository"]["refs"]["nodes"];
     for row in refs.as_array().context(ODD)? {
         if let Some((number, _)) = row["name"].as_str().and_then(branch)
-            && since(&row["target"]["committedDate"], 7 * DAY)
+            && recent(&row["target"]["committedDate"], 7 * DAY)
         {
             found.remove(&number);
         }
     }
-    Ok(lined(&found))
+    Ok(lined(&found)
+        .into_iter()
+        .map(|number| (number, found[&number].text.clone()))
+        .collect())
 }
 
-fn asked(dir: &Path, project: [&str; 4], label: &str) -> Result<Vec<u8>> {
+fn asked(whose: Whose, project: [&str; 4], label: &str) -> Result<Vec<u8>> {
     let (with, query) = (format!("label={label}"), format!("query={QUERY}"));
     let argv = [
         &["gh", "api", "graphql", "--paginate"][..],
         &project,
         &["-f", &with, "-f", &query],
     ];
-    let out = Hub::call(dir, &argv.concat(), &[]).map_err(|error| {
-        let cause = error.root_cause().downcast_ref::<io::Error>();
-        match cause.map(io::Error::kind) {
-            Some(io::ErrorKind::NotFound) => anyhow!(
-                "`gh` is missing, so no issue can be read. Get it from https://cli.github.com and run `gh auth login`."
-            ),
-            _ => anyhow!(FAILED),
-        }
-    })?;
+    let out = Hub::gh(whose, &argv.concat(), FAILED)?;
     ensure!(out.success, FAILED);
     Ok(out.stdout)
 }
 
-/// See which issues are open and have the label, every ten minutes.
+/// Look for open issues with the label. Ask sooner if none are available or the call failed.
 fn look(
     tracker: &mut Tracker,
     watch: &mut Watch,
@@ -452,26 +503,93 @@ fn look(
     if watch.next.is_some_and(|t| Instant::now() < t) {
         return;
     }
-    watch.next = Some(Instant::now() + EVERY);
     let at = now();
-    match ask() {
+    let delay = match ask() {
         Ok(found) => {
             tracker.why = None;
             tracker.issues.values_mut().for_each(|i| i.status = None);
             (watch.found, watch.at) = (found, at);
+            watch.failures = 0;
+            if watch
+                .found
+                .iter()
+                .any(|(n, f)| available(f, tracker.issues.get(n)))
+            {
+                EVERY
+            } else {
+                EMPTY
+            }
         }
         Err(error) => {
             // Nobody can say whether the labels are still there.
             watch.found.clear();
             watch.at = 0;
             note(&mut tracker.why, &error);
+            let delay = RETRY * 2u32.saturating_pow(watch.failures);
+            watch.failures = watch.failures.saturating_add(1);
+            delay.min(EVERY)
+        }
+    };
+    watch.next = Some(Instant::now() + delay);
+}
+
+/// Whoever takes the label away or closes the issue takes the approval back. What is being
+/// made for it stops, and what has landed but not gone out closes it no more.
+fn withdraw(p: &mut Round, watch: &Watch) -> Result<()> {
+    let gone = |c: &Change| c.issue.filter(|issue| !watch.found.contains_key(issue));
+    let landed = |c: &Change| c.state == State::Landed && gone(c).is_some();
+    if let Some(ship) = &p.program.ship
+        && p.progress.log.iter().any(landed)
+    {
+        let there = Hub::new(ship, &p.tree, &p.dir).there();
+        let here = p.tree.text(&["rev-list", &format!("{there}..HEAD")])?;
+        let here: Vec<_> = here.lines().collect();
+        for change in p.progress.log.iter_mut().filter(|c| landed(c)) {
+            if change.commit.as_deref().is_some_and(|c| here.contains(&c)) {
+                change.issue = None;
+            }
         }
     }
+    for index in 0..p.progress.log.len() {
+        let change = p.progress.log[index].clone();
+        // What is in a landing now is there before anybody can stop it.
+        let lands = |flight: &Flight| flight.changes.iter().any(|(job, _)| *job == change.job);
+        let Some(issue) = gone(&change).filter(|_| change.state.open()) else {
+            continue;
+        };
+        if p.flight.as_ref().is_some_and(lands) {
+            continue;
+        }
+        // The same words can be approved again.
+        if let Some(issue) = p.progress.tracker.issues.get_mut(&issue) {
+            (issue.change, issue.state) = (None, None);
+        }
+        let job = match change.state {
+            State::Writing => Some(&change.job),
+            State::Judging => change.judge.as_ref(),
+            _ => None,
+        };
+        // It fails for one that has just ended, and then there is nothing to stop.
+        let stopped = job.is_some_and(|job| p.q.control(job, false).is_ok());
+        let change = &mut p.progress.log[index];
+        change.why = Some(WITHDRAWN.into());
+        // Its agent can need a moment. `collect` waits for the end of the job.
+        if change.state != State::Writing || !stopped {
+            let job = change.job.clone();
+            change.turn(State::Overtaken);
+            p.drop_room(&job);
+        }
+    }
+    p.save()
 }
 
 /// Make an idea of each issue that is ready, and note how all of them stand.
 /// Returns the first one without an area.
 pub fn line_up(p: &mut Round, watch: &mut Watch) -> Result<Option<u64>> {
+    // Unlimited teammates take free work before a metered worker does.
+    if p.pool.teammates.values().any(|of| of.unlimited()) {
+        let _ = teammates::feed(p.pool, p.q.state);
+    }
     watch.teammates = match watch.found.values().find_map(|f| f.project.as_deref()) {
         Some(project) => teammates::claims(p.pool, p.q.state, project)?,
         None => BTreeMap::new(),
@@ -523,7 +641,10 @@ pub fn line_up(p: &mut Round, watch: &mut Watch) -> Result<Option<u64>> {
             issue.taken = taking.map(|t| (now(), t.by.clone()));
         }
         if let Some(change) = log.iter().find(|c| Some(&c.job) == issue.change.as_ref()) {
-            issue.state = Some(change.state);
+            issue.state = Some(match log.iter().any(|c| c.takes_back(&change.job)) {
+                true => State::Nothing,
+                false => change.state,
+            });
         }
         let label = |id: &&String| found.labels.iter().any(|l| l.eq_ignore_ascii_case(id));
         let area = p.program.areas.iter().map(|a| &a.id).find(label);
@@ -627,25 +748,47 @@ pub fn answered() -> Result<bool> {
     Ok(area.is_some_and(|a| a == NONE || areas.contains_key(&a)))
 }
 
-/// Take in its answer. A job that gave none is not repeated either.
+/// Whether an agent gave any answer in this run, also one that was refused.
+fn spoken(run: Record) -> bool {
+    const KINDS: [&str; 4] = ["reply", "asked", "edit_rejected", "proposal_rejected"];
+    run.events
+        .iter()
+        .any(|e| KINDS.iter().any(|kind| e["event"] == *kind))
+}
+
+/// Take in its answer. A job that gave none is not repeated either. One whose call broke
+/// off goes on by itself.
 fn hear(p: &mut Round) -> Result<bool> {
     let mut issues = p.progress.tracker.issues.iter();
     let out = issues.find_map(|(n, i)| Some((*n, i.sorting.clone()?)));
     let Some((number, job)) = out else {
         return Ok(false);
     };
-    let Some(ended) = p.over(&job, false)? else {
+    let Some(ended) = p.over(&job, true)? else {
         return Ok(false);
     };
-    let area = match ended {
-        Ok(entry) => named(p.q.verified(&entry)?.1[AREA].as_bytes()),
+    let made = match &ended {
+        Ok(entry) => p.q.verified(entry).ok(),
         Err(_) => None,
+    };
+    let area = made
+        .as_ref()
+        .and_then(|(_, after, _)| named(after[AREA].as_bytes()));
+    // Nobody has looked at the issue if somebody took the job back, if it began with other
+    // options or if all its calls broke off. Then another one asks again.
+    let unseen = match ended {
+        Ok(_) => made.is_none(),
+        Err(Some(why)) => why == "requires_original_mode",
+        Err(None) => !p.q.get(&job).is_ok_and(|e| {
+            e.status != Status::Cancelled && (e.units == 0 || p.q.record(&e).is_some_and(spoken))
+        }),
     };
     let issue = p.progress.tracker.issues.entry(number).or_default();
     issue.sorting = None;
-    issue
-        .sorted
-        .insert(issue.text.clone(), area.unwrap_or_else(|| NONE.into()));
+    if !unseen {
+        let area = area.unwrap_or_else(|| NONE.into());
+        issue.sorted.insert(issue.text.clone(), area);
+    }
     Ok(true)
 }
 
@@ -653,6 +796,7 @@ fn hear(p: &mut Round) -> Result<bool> {
 /// the loop. Returns true when something moved.
 pub fn step(p: &mut Round, watch: &mut Watch, held: bool) -> Result<bool> {
     let mut moved = hear(p)?;
+    let last = watch.at;
     look(&mut p.progress.tracker, watch, || match &p.program.issues {
         Some(label) => {
             let mut found = ask(&p.tree.dir, label)?;
@@ -663,6 +807,9 @@ pub fn step(p: &mut Round, watch: &mut Watch, held: bool) -> Result<bool> {
         }
         None => Ok(BTreeMap::new()),
     });
+    if watch.at > last && p.program.issues.is_some() {
+        withdraw(p, watch)?;
+    }
     let unsorted = line_up(p, watch)?;
     if p.program.offer > 0 {
         take(p);
@@ -831,7 +978,9 @@ mod tests {
         assert_eq!(watch.found.len(), 1);
 
         watch.next = None;
-        look(&mut tracker, &mut watch, || Err(anyhow!("No answer.")));
+        look(&mut tracker, &mut watch, || {
+            Err(anyhow::anyhow!("No answer."))
+        });
         assert!(watch.found.is_empty());
         let row = json!({"id":12,"status":"In line for mean.","title":"","by":null});
         assert_eq!(
@@ -842,6 +991,89 @@ mod tests {
         watch.next = None;
         look(&mut tracker, &mut watch, || Ok(BTreeMap::new()));
         assert_eq!(tracker.view(), None);
+    }
+
+    fn check_poll(
+        tracker: &mut Tracker,
+        watch: &mut Watch,
+        answer: Result<BTreeMap<u64, Found>>,
+        seconds: u64,
+    ) -> usize {
+        watch.next = None;
+        let delay = Duration::from_secs(seconds);
+        let before = Instant::now();
+        look(tracker, watch, || answer);
+        let after = Instant::now();
+        let next = watch.next.unwrap();
+        assert!(
+            (before + delay..=after + delay).contains(&next),
+            "expected {delay:?}, got {:?}",
+            next - before
+        );
+        watch.found.len()
+    }
+
+    #[test]
+    fn failed_or_empty_issue_polls_look_again_sooner() {
+        let (mut tracker, mut watch) = (Tracker::default(), Watch::default());
+        let mut poll = |answer, seconds| check_poll(&mut tracker, &mut watch, answer, seconds);
+        let failed = || Err(anyhow::anyhow!("No answer."));
+        for seconds in [30, 60, 120, 240, 480, 600, 600] {
+            poll(failed(), seconds);
+        }
+
+        // Either kind of success starts the next run of failures at 30 seconds.
+        poll(Ok(BTreeMap::new()), 60);
+        poll(failed(), 30);
+        let found = listed(page().to_string().as_bytes(), "agent ready");
+        assert_eq!(poll(found, 600), 1);
+        assert_eq!(poll(failed(), 30), 0);
+    }
+
+    #[test]
+    fn unavailable_issue_lists_look_again_sooner() {
+        let mut tracker = Tracker::default();
+        let poll = |tracker: &mut Tracker, nodes: Value, seconds| {
+            let page = json!({"data":{"repository":{"issues":{"nodes":nodes}}}});
+            let found = listed(page.to_string().as_bytes(), "agent ready").unwrap();
+            let count = found.len();
+            let mut watch = Watch::default();
+            assert_eq!(check_poll(tracker, &mut watch, Ok(found), seconds), count);
+            watch.found
+        };
+        let mut doubtful = listed_issue(11, "Round the sums");
+        doubtful["timelineItems"]["nodes"] = json!([]);
+        poll(&mut tracker, json!([doubtful]), 60);
+
+        let mut issue = listed_issue(12, "An empty list fails");
+        let approved = poll(&mut tracker, json!([issue]), 600);
+        tracker.issues.entry(12).or_default().text = digest(approved[&12].text.as_bytes());
+        for (state, seconds) in [
+            (State::Overtaken, 600),
+            (State::Refused, 60),
+            (State::Landed, 60),
+        ] {
+            tracker.issues.entry(12).or_default().state = Some(state);
+            poll(&mut tracker, json!([issue]), seconds);
+        }
+        poll(&mut tracker, json!([doubtful, issue]), 60);
+        let mut edited = issue.clone();
+        edited["bodyText"] = json!("Another case.");
+        poll(&mut tracker, json!([edited]), 600);
+        poll(&mut tracker, json!([doubtful, edited]), 600);
+
+        issue["comments"]["nodes"] = json!([{"createdAt":"2099-01-01T00:00:00Z",
+            "bodyText":"Taking this."}]);
+        tracker.issues.entry(12).or_default().state = Some(State::Writing);
+        poll(&mut tracker, json!([issue]), 600);
+        issue["bodyText"] = json!("Another case.");
+        poll(&mut tracker, json!([issue]), 60);
+        tracker.issues.entry(12).or_default().taken = Some((0, None));
+        poll(&mut tracker, json!([issue]), 600);
+        tracker.issues.clear();
+        poll(&mut tracker, json!([issue]), 60);
+        issue["comments"]["nodes"][0]["createdAt"] = json!("2024-01-01T00:00:00Z");
+        poll(&mut tracker, json!([issue]), 600);
     }
 
     #[test]

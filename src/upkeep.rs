@@ -23,7 +23,9 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 #[cfg(windows)]
 pub(crate) use keep::ORIGINAL;
-pub(crate) use keep::{asks, begin, go_on, off, pause, program, text};
+pub(crate) use keep::{
+    asks, begin, go_on, lasting, off, ours, pause, program, renewed, spool, text,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -32,7 +34,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
-pub(crate) use tools::{stalled, stuck};
+pub(crate) use tools::{broken, seen, stalled, stuck};
 
 #[derive(clap::Subcommand)]
 pub enum Action {
@@ -684,16 +686,16 @@ fn maintain(
             for (id, from, to, row) in rows {
                 let left = |status: &str| json!({"status":status,"tool":id,"host":host});
                 let result = if busy {
-                    left("deferred")
+                    Ok(left("deferred"))
                 } else {
                     tools::apply(state, pool, host, id, [from, to], Some(row), false)
-                        .unwrap_or_else(|_| left("held"))
                 };
-                let stop = matches!(
-                    result["status"].as_str(),
-                    Some("held" | "failed" | "unknown")
-                );
-                actions.push(result);
+                // What went wrong just now can go wrong for the next one too. One that is held
+                // since an earlier pass was not touched, and would stop the others for good.
+                let stop = result.as_ref().map_or(true, |done| {
+                    matches!(done["status"].as_str(), Some("failed" | "unknown"))
+                });
+                actions.push(result.unwrap_or_else(|_| left("held")));
                 if stop {
                     break;
                 }
@@ -791,7 +793,9 @@ pub fn standalone(action: Action, path: &Path) -> Result<Value> {
         _ => unreachable!(),
     };
     let mut out = json!({"version":1,"spool":keep::report(known)});
-    if done["status"] == "error" {
+    // One that could not look has ended as it should, but whoever asked has no answer.
+    let blind = done["status"] == "complete" && done["reason"].is_string();
+    if blind || done["status"] == "error" {
         out["status"] = json!("error");
         out["reason"] = json!(keep::why(done["reason"].as_str().unwrap_or("nothing said")));
     }

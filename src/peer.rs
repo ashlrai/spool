@@ -1,6 +1,7 @@
 //! Provision one fixed, public adapter over an existing trusted SSH route.
 //! The peer never receives pool data, provider settings or sign-in material.
-mod checkpoint;
+pub(crate) mod checkpoint;
+mod common;
 
 use crate::{
     fleet,
@@ -20,6 +21,31 @@ const SETUP: &str = include_str!("../adapters/peer_setup.py");
 const WORKER: &[u8] = include_bytes!("../adapters/worker.py");
 const FENCE: &[u8] = include_bytes!("../adapters/fence.py");
 const PATH: &str = "spool-home/worker.py";
+
+/// What can be wrong with a path there, in a word that a script can compare, and what helps.
+const REPAIRS: [(&str, &str); 5] = [
+    (
+        "others_can_write",
+        "Others can write to {path}. Run there: chmod go-w {path}",
+    ),
+    (
+        "not_yours",
+        "{path} belongs to another account. Run there: sudo chown \"$(id -un)\" {path}",
+    ),
+    (
+        "no_access",
+        "This account cannot read and write {path}. Run there: chmod u+rwx {path}",
+    ),
+    (
+        "link",
+        "{path} is a link or behind one, and Spool follows none. What it leads to has to be in \
+         its place. To see that, run there: readlink -f {path}",
+    ),
+    (
+        "other",
+        "Spool cannot use {path} as it is. To look at it, run there: ls -la {path}",
+    ),
+];
 
 // Only versions published in this repository are eligible for replacement.
 // release/publish.py adds the worker and the fence of each release, so a change
@@ -105,8 +131,14 @@ const PREVIOUS_FENCES: &[&str] = &[
 
 #[derive(clap::Args, Default)]
 pub struct Options {
-    /// One enabled SSH alias. By default only list local route metadata.
-    #[arg(long, default_value = "", required_unless_present = "checkpoint")]
+    /// One enabled SSH alias of the pool. Alone, it shows what the pool says about that
+    /// computer and connects to nothing.
+    #[arg(
+        long,
+        default_value = "",
+        hide_default_value = true,
+        required_unless_present = "checkpoint"
+    )]
     host: String,
     /// Inspect the standard worker on the peer without running it.
     #[arg(long, conflicts_with = "install")]
@@ -127,8 +159,11 @@ pub struct Options {
     )]
     checkpoint: bool,
     /// Parse a checkpoint file and reject unknown versions or fields.
-    #[arg(long, requires = "checkpoint")]
+    #[arg(long, requires = "checkpoint", conflicts_with = "restore")]
     read_checkpoint: Option<PathBuf>,
+    /// Go on with the jobs of a checkpoint file here, or take back what another computer did.
+    #[arg(long, requires = "checkpoint", value_name = "FILE")]
+    restore: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -138,6 +173,24 @@ struct Receipt {
     status: String,
     installed_sha256: Option<String>,
     backup_sha256: Option<String>,
+    /// With `unsafe`, one word for what is wrong, and the path.
+    #[serde(default)]
+    why: Option<String>,
+    #[serde(default)]
+    at: Option<String>,
+}
+
+impl Receipt {
+    /// What is wrong, and what helps. Only words and paths that are known here are passed on.
+    fn repair(&self) -> (&'static str, String) {
+        let known = ["~", "~/spool-home/worker.py", "~/spool-home/fence.py"];
+        let at = known.iter().find(|at| self.at.as_deref() == Some(at));
+        let row = REPAIRS
+            .iter()
+            .find(|(why, _)| self.why.as_deref() == Some(why));
+        let (why, help) = row.unwrap_or(&REPAIRS[4]);
+        (why, help.replace("{path}", at.unwrap_or(&"~/spool-home")))
+    }
 }
 
 #[derive(Serialize)]
@@ -151,6 +204,11 @@ struct Report<'a> {
     installed_sha256: Option<String>,
     review_sha256: Option<String>,
     backup_sha256: Option<String>,
+    /// Why the status is `unsafe`, and the command that helps.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    why: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    help: Option<String>,
 }
 
 /// Whether this repository once had a worker with this digest.
@@ -241,6 +299,8 @@ impl<'a> Report<'a> {
             installed_sha256: None,
             review_sha256: None,
             backup_sha256: None,
+            why: None,
+            help: None,
         })
     }
 
@@ -249,6 +309,12 @@ impl<'a> Report<'a> {
         self.review_sha256 = None;
         self.installed_sha256 = None;
         self.backup_sha256 = None;
+    }
+
+    fn refused(&mut self, row: &Receipt) {
+        self.held("unsafe");
+        let (why, help) = row.repair();
+        (self.why, self.help) = (Some(why), Some(help));
     }
 
     fn review(&self) -> Result<String> {
@@ -288,7 +354,10 @@ impl<'a> Report<'a> {
         }
         self.status = match (row.status.as_str(), row.installed_sha256.as_deref()) {
             ("missing", None) => "missing",
-            ("unsafe", None) => "unsafe",
+            ("unsafe", None) => {
+                self.refused(&row);
+                return Ok(());
+            }
             ("current", Some(s)) if s == self.worker_sha256 => "current",
             ("fence", Some(s)) if s == self.worker_sha256 => "update",
             ("different", Some(s)) if valid(s) && s != self.worker_sha256 => {
@@ -404,7 +473,7 @@ fn process(
             receipt.backup_sha256.as_deref(),
         ) {
             ("changed", None, None) => report.held("changed"),
-            ("unsafe", None, None) => report.held("unsafe"),
+            ("unsafe", None, None) => report.refused(&receipt),
             ("busy", None, None) => report.held("busy"),
             (op, Some(sha), backup)
                 if op == success && sha == report.worker_sha256 && backup == old.as_deref() =>
@@ -429,6 +498,9 @@ pub fn run(pool: &Pool, path: &Path, state: &Path, opts: Options) -> Result<Valu
     if opts.checkpoint {
         if let Some(file) = opts.read_checkpoint.as_deref() {
             return checkpoint::read_file(file);
+        }
+        if let Some(file) = opts.restore.as_deref() {
+            return checkpoint::restore(state, path, file);
         }
         return checkpoint::export(state);
     }

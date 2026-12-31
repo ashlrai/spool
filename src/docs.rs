@@ -25,9 +25,9 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Where to read about the commands that have no page of their name.
 const ELSEWHERE: [(&str, &str); 18] = [
-    ("start", "up init access factories"),
+    ("start", "up init access factories cloud"),
     ("releases", "changelog"),
-    ("three-macs", "compute peer"),
+    ("three-macs", "compute peer lease"),
     ("providers", "pool models"),
     ("usage", "offers observe"),
     ("integrations", "topology upkeep"),
@@ -646,7 +646,7 @@ fn releases() -> Vec<Release> {
 }
 
 /// Versions in their order, which is not that of their letters.
-fn number(version: &str) -> Option<Vec<u32>> {
+pub(crate) fn number(version: &str) -> Option<Vec<u32>> {
     let numbers = version.strip_prefix('v').unwrap_or(version).split('.');
     numbers
         .map(|number| {

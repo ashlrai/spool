@@ -21,6 +21,10 @@ ring as long as what is left of its limit.
 - **The timeline** has a row for each agent and reaches back up to a day. A solid bar
   passed its check, a hatched one failed it, a pale one ended without a change. A line
   between two bars means that another agent took over.
+- An agent can do one job with one model and the next with another. So each bar and each
+  result names the model of that very call, with how hard it thought, and the row has what
+  those names share. A call from before Spool wrote that down has only the family, such as
+  "Gemini 4 Neon".
 - A call that is still open has its job and a timer beside its bar. The button next to
   them opens the job, where you can send it a [note](queue.md#steer-a-job-with-a-note).
   Home lists the six longest of these calls.
@@ -135,12 +139,17 @@ The list has every call that is still open and every one that ended in that time
 | `declined`, `stopped` | The worker turned the task down, or ended without a change |
 | `lost` | Spool lost contact, so the end is not known |
 
+A [session in the cloud](hosted.md#sessions-in-the-cloud) is a call too, once its maker says
+that it works or its pull request is there. Until then it stands apart: `started` means that
+its maker accepted the start, and `unknown` that nobody can tell whether it began.
+
 A program or a pipe gets JSON: each run with its `calls`, and for each of these the
 worker, role, start, end, `outcome` and, where Spool knows it, `why` there was no answer.
 `older` counts the calls that were left out, and `marks` says whether the check `passed`
 or `failed`. There are never goals, code or replies in it, so a dashboard or another agent
 may read it. `tokens` and `micro_usd`, millionths of a dollar at the makers' prices, are
-there where they are known, and `billing` says who pays. `hands` names the last Mac app
+there where they are known, and `billing` says who pays. `session` marks a run on a maker's
+own computers and has its `provider`, start, end and outcome. `hands` names the last Mac app
 that a run used, and `hands_stopped` is true while you allow none. The steps of a job's
 calls are in its log:
 

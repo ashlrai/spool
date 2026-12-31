@@ -90,8 +90,9 @@ test('Home and Work show one reason for ten different jobs and open the exact re
   await waiting.getByRole('button',{name:'import-1',exact:true}).click()
   await expect(sheet).toContainText('Writer minimum request 196,901 bytes')
   await expect(sheet).not.toContainText(/280,644|private/)
+  // The page reads the queue by itself every few seconds. The button goes with the job, so
+  // whoever presses it now can come too late.
   snapshot.queue.jobs=jobs.slice(1)
-  await sheet.getByRole('button',{name:'Refresh job status'}).click()
   await expect(sheet).toContainText('missing from the latest queue receipt')
 })
 

@@ -11,11 +11,11 @@ mod mates;
 mod push;
 
 use crate::{
-    Permissions, activity, compute, factories, fleet, inbox, overview,
+    Permissions, activity, compute, factories, fleet, inbox, lead, overview,
     queue::{self, improve},
     show::{self, pick},
     spec::{self, Pool, identifier},
-    store::{held, lock, now, save},
+    store::{Ledger, held, lock, now, run_dir, save},
     transport,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{BufRead, BufReader, ErrorKind, IsTerminal, Read, Write},
     net::{Ipv4Addr, TcpListener},
@@ -46,6 +46,8 @@ const PAIR_SECONDS: u64 = 600;
 const PAIR_ATTEMPTS: u8 = 5;
 // No 0, 1, I, L, O or U. A code may be typed from a screen.
 const ALPHABET: &[u8; 30] = b"23456789ABCDEFGHJKMNPQRSTVWXYZ";
+/// So many jobs a phone lists at most.
+const LISTED: usize = queue::LAST;
 const FRESH: Duration = Duration::from_millis(900);
 /// The improvement loop the app shows, and `spool improve` runs by default.
 const LOOP: &str = "main";
@@ -107,7 +109,8 @@ pub struct Serve {
     /// and stop when stdin closes.
     #[arg(long, hide = true)]
     attached: bool,
-    /// For the app. A shift from away uses only the pool that a person allowed in there.
+    /// For the app. Only the pool that a person allowed in there is acted on from away. While
+    /// another version waits for their yes, a phone can watch, write notes and pause.
     #[arg(long, hide = true, value_name = "FILE")]
     allowed_pool: Option<PathBuf>,
     /// Stand-in for the chat adapter, for tests.
@@ -581,23 +584,38 @@ struct Question {
     id: String,
     message: String,
     at: u64,
+    /// It has its answer.
+    over: bool,
 }
 
 struct Server {
     options: Serve,
     state: PathBuf,
     pool: PathBuf,
-    /// The pool as the parent reviewed it. In a terminal nobody has to.
+    /// The pool as a parent reviewed it that keeps no answers. In a terminal nobody has to.
     reviewed: Option<String>,
     cache: Mutex<Option<(Instant, Vec<u8>)>>,
     /// Whoever starts one now.
     shift: Mutex<()>,
+    /// The last message to the leader that came from away.
     asking: Mutex<Option<Question>>,
     /// The chat services that are connected now.
     lines: chat::Lines,
     /// What a number means in each chat, by the device.
-    numbers: Mutex<BTreeMap<String, Vec<Value>>>,
+    numbers: Mutex<chat::Numbers>,
     open: AtomicUsize,
+    /// The name that a page tells this factory from another one by, which the same address
+    /// can lead to later.
+    factory: String,
+    /// The phone that came last. If the reply gets lost, it asks once more with the same words.
+    joined: Mutex<Option<Joined>>,
+}
+
+struct Joined {
+    /// The code, and what only that page knows.
+    asked: String,
+    at: Instant,
+    reply: Value,
 }
 
 struct Slot(Arc<Server>);
@@ -617,10 +635,26 @@ fn workers(pool: &Pool) -> String {
     }
 }
 
+/// Drawn once. It says nothing about the factory, because everybody who can reach it reads it.
+fn named(state: &Path) -> Result<String> {
+    let path = state.join("remote-name");
+    let known = fs::read_to_string(&path).unwrap_or_default();
+    if known.len() == 16 && known.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Ok(known);
+    }
+    let new = secret()?[..16].to_owned();
+    fs::write(&path, &new)?;
+    Ok(new)
+}
+
 fn serve(options: Serve, state: &Path, pool: &Path) -> Result<Value> {
-    let config: Pool = spec::read(pool)?;
+    let raw = fs::read(pool).with_context(|| format!("read {}", pool.display()))?;
+    let config: Pool = spec::parse(pool, &raw)?;
     config.validate()?;
-    for id in &options.leader {
+    let answer = options.allowed_pool.as_deref();
+    let allowed = answer.is_none_or(|answer| queue::app_allows(answer, pool, &raw).is_ok());
+    // The version that somebody chose the leader in can have had other workers.
+    for id in options.leader.iter().filter(|_| allowed) {
         ensure!(
             config.resources.contains_key(id),
             "--leader names {id}, which is not a worker in this pool. {}",
@@ -643,17 +677,20 @@ fn serve(options: Serve, state: &Path, pool: &Path) -> Result<Value> {
     })?;
     let port = listener.local_addr()?.port();
     let attached = options.attached;
+    let pinned = attached && options.allowed_pool.is_none();
     let server = Arc::new(Server {
         options: Serve { port, ..options },
         state: state.to_owned(),
         pool: pool.canonicalize()?,
-        reviewed: attached.then(|| spec::hash(&config)).transpose()?,
+        reviewed: pinned.then(|| spec::hash(&config)).transpose()?,
         cache: Mutex::new(None),
         shift: Mutex::new(()),
         asking: Mutex::new(None),
         lines: Default::default(),
-        numbers: Default::default(),
+        numbers: Mutex::new(chat::numbers(state)),
         open: AtomicUsize::new(0),
+        factory: named(state)?,
+        joined: Mutex::new(None),
     });
     println!(
         "{}",
@@ -668,6 +705,7 @@ fn serve(options: Serve, state: &Path, pool: &Path) -> Result<Value> {
             let _ = std::io::stdin().read_to_end(&mut rest);
             // Every write is atomic, so there is nothing to finish. A shift
             // started here is its own process and ends on its own schedule.
+            let _ = crate::io_counts::finish();
             std::process::exit(0);
         });
     }
@@ -714,6 +752,7 @@ fn good(value: &Value) -> Reply {
 struct PairBody {
     code: String,
     name: String,
+    attempt: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -756,9 +795,33 @@ struct StartBody {
 struct LeaderBody {
     message: String,
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StepBody {
+    turn: String,
+    step: usize,
+    #[serde(default)]
+    undo: bool,
+}
 
 fn body<T: serde::de::DeserializeOwned>(request: &Request) -> Result<T> {
     transport::object(&request.body).context("Invalid request")
+}
+
+/// Only Spool's own words. Those of a check can name private files.
+fn stills(events: &Value) -> Vec<Value> {
+    let row = |event: &Value| {
+        let mut row = pick(event, &["id", "kind", "since", "what"]);
+        let says = |key: &str| event[key].as_str().unwrap_or_default();
+        row["says"] = json!(format!(
+            "{}: {}. {}",
+            says("what"),
+            says("why"),
+            says("does")
+        ));
+        row
+    };
+    events.as_array().into_iter().flatten().map(row).collect()
 }
 
 impl Server {
@@ -782,7 +845,11 @@ impl Server {
             };
         }
         let Some(device) = known(request, &book) else {
-            return fail(401, "Pair this phone again");
+            let why = json!({"error":"Pair this phone again", "factory":self.factory});
+            return Reply {
+                body: why.to_string().into_bytes(),
+                ..fail(401, "")
+            };
         };
         let _ = self.seen(&device);
         let result = match (request.post, request.path.as_str()) {
@@ -827,6 +894,8 @@ impl Server {
             }
             (true, "/api/leader") => body(request)
                 .and_then(|LeaderBody { message }| Ok(json!({"id":self.ask(message, &device)?}))),
+            (true, "/api/step") => body(request)
+                .and_then(|StepBody { turn, step, undo }| self.step(&turn, step, undo, &device)),
             (true, "/api/leave") => edit(&self.state, |book| {
                 book.devices.retain(|d| d.id != device.id);
                 Ok(json!({"left":true}))
@@ -870,14 +939,34 @@ impl Server {
     }
 
     fn join(&self, request: &Request) -> Result<Value> {
-        let PairBody { code, name } = body(request)?;
+        let PairBody {
+            code,
+            name,
+            attempt,
+        } = body(request)?;
         let name = name.trim();
         ensure!(
-            !name.is_empty() && name.len() <= 60 && !name.chars().any(char::is_control),
+            !name.is_empty() && name.chars().count() <= 40 && !name.chars().any(char::is_control),
             "Give this phone a short name"
         );
+        // One at a time, so that a page which asks twice at once gets the same answer.
+        let mut last = self.joined.lock().expect("remote pairing");
+        let asked = attempt.filter(|own| (32..=64).contains(&own.len()));
+        let asked = asked.map(|own| digest(&format!("{} {own}", tidy(&code))));
+        let again = |last: &&Joined| {
+            Some(&last.asked) == asked.as_ref() && last.at.elapsed() < Duration::from_secs(600)
+        };
+        if let Some(last) = last.as_ref().filter(again) {
+            return Ok(last.reply.clone());
+        }
         let (token, device) = self.accept(&code, name, request.login.clone(), None)?;
-        Ok(json!({"token":token, "id":device.id}))
+        let reply = json!({"token":token, "id":device.id, "factory":self.factory});
+        *last = asked.map(|asked| Joined {
+            asked,
+            at: Instant::now(),
+            reply: reply.clone(),
+        });
+        Ok(reply)
     }
 
     /// Trade a code for lasting access. The only way in, for phones and chats.
@@ -987,6 +1076,12 @@ impl Server {
         queue::Queue::new(&self.state).consumer_active()
     }
 
+    /// What waits, as a phone or a chat may see it.
+    fn away(&self, report: &Value) -> Value {
+        let reviewed = self.reviewed().is_ok();
+        inbox::away(&self.state, &report["inbox"], reviewed)
+    }
+
     /// Chosen field by field, so a new private field cannot reach the phone
     /// just because the engine started reporting it.
     fn collect(&self) -> Result<Value> {
@@ -999,10 +1094,8 @@ impl Server {
         };
         // The calls first. So the job of each one that works already names it.
         let live = activity::run(&self.state, &hour)?;
-        let report = overview::run(&pool, &self.state, overview::Options::offline())?;
+        let report = overview::run(&pool, &self.state, overview::Options::phone())?;
         let queue = &report["queue"];
-        let known = self.reviewed.as_deref();
-        let reviewed = known.is_none_or(|known| report["pool_sha256"] == known);
         let rows = |key: &str, keys: &[&str]| -> serde_json::Map<_, _> {
             let all = report[key].as_object().into_iter().flatten();
             all.map(|(id, row)| (id.clone(), pick(row, keys))).collect()
@@ -1011,7 +1104,8 @@ impl Server {
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|j| j["pool_sha256"] == report["pool_sha256"])
+            // An edit of the pool undoes nothing that ended before it.
+            .filter(|j| queue::finished(j) || queue::of_pool(j, &report["pool_sha256"]))
             .map(|j| {
                 pick(
                     j,
@@ -1032,13 +1126,23 @@ impl Server {
                 )
             })
             .collect();
+        // What somebody may have to look at must not drop out behind what is newer.
+        let place = |j: &Value| match j["status"].as_str() {
+            Some("running") => 0,
+            Some("queued") => 2,
+            _ if queue::finished(j) => 3,
+            _ => 1,
+        };
+        // Those that wait stay in the order in which they begin.
         jobs.sort_by_key(|j| {
-            (
-                j["status"] != "running",
-                std::cmp::Reverse(j["updated_at"].as_u64()),
-            )
+            let at = (place(j) != 2).then(|| j["updated_at"].as_u64());
+            (place(j), std::cmp::Reverse(at))
         });
-        jobs.truncate(60);
+        // A long queue leaves room for the latest results.
+        let open = jobs.partition_point(|j| !queue::finished(j));
+        let results = (jobs.len() - open).min(LISTED / 3);
+        jobs.drain(open.min(LISTED - results)..open);
+        jobs.truncate(LISTED);
         let mut allowances = rows(
             "windows",
             &[
@@ -1076,45 +1180,54 @@ impl Server {
             row["failed"] = json!(machine["scan_failed"] == true);
             (host, row)
         });
-        // A damaged record of the loop is missing too. Without `waits` it
-        // keeps its changes to itself.
+        // A damaged record of the loop is missing too. Without `waits` it keeps its
+        // changes to itself, and then only one that runs or pauses has news.
         let status = improve::Action::Status {
             id: LOOP.into(),
             all: true,
         };
         let all = improve::run(&pool, &self.state, status).unwrap_or_default();
         let ship = &all["delivery"];
-        let shipping = ship["waits"].is_array().then(|| {
-            let mut row = pick(ship, &["stage", "number", "url", "waits", "last"]);
-            row["paused"] = all["paused"].clone();
-            row["running"] = all["running"].clone();
-            row["releasing"] = json!(ship["then"].is_string());
-            // The reason can name private paths. A phone hears that there is one.
-            row["trouble"] = json!(ship["why"].is_string());
-            row
-        });
-        // Only Spool's own words. Those of a check can name private files.
-        let still = report["still"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|event| {
-                let mut row = pick(event, &["id", "kind", "since", "what"]);
-                let says = |key: &str| event[key].as_str().unwrap_or_default();
-                row["says"] = json!(format!(
-                    "{}: {}. {}",
-                    says("what"),
-                    says("why"),
-                    says("does")
-                ));
+        let ships = ship["waits"].is_array();
+        let shipping =
+            (ships || [&all["running"], &all["paused"]].contains(&&json!(true))).then(|| {
+                let mut row = match ships {
+                    true => pick(ship, &["stage", "number", "url", "waits", "last", "queued"]),
+                    false => pick(&all, &["landed"]),
+                };
+                row["paused"] = all["paused"].clone();
+                row["running"] = all["running"].clone();
+                row["releasing"] = json!(ship["then"].is_string());
+                // The reason can name private paths. A phone hears that there is one.
+                // What it only waits for is none. A loop that sends nothing any more keeps the
+                // record of its last step.
+                row["trouble"] = json!(ships && ship["stuck"] == true || ship["fails"] == true);
                 row
             });
-        let still: Vec<_> = still.collect();
         let (name, elsewhere) = factories::beside(&self.pool);
+        let mut totals = pick(
+            queue,
+            &[
+                "counts",
+                "all_counts",
+                "units",
+                "paused",
+                "stopping",
+                "consumer_active",
+                "awake",
+                "storage",
+                "hold",
+            ],
+        );
+        // An edit of the pool undoes no change.
+        if let Some(verified) = queue["all_counts"].get("verified") {
+            totals["counts"]["verified"] = verified.clone();
+        }
         Ok(json!({
             "version":1, "as_of":report["as_of"], "name":name, "elsewhere":elsewhere,
-            "queue":pick(queue, &["counts","units","paused","stopping","consumer_active","awake","storage","hold"]),
-            "still":still, "inbox":inbox::away(&self.state, &report["inbox"], reviewed),
+            "factory":self.factory,
+            "queue":totals,
+            "still":stills(&report["still"]), "inbox":self.away(&report),
             "jobs":jobs, "allowances":allowances, "runs":live["runs"],
             "workers":rows("workers", &["group","billing","kind","provider","windows","peer","signed_out"]),
             "groups":rows("groups", &["limit","remaining","expires_at","paused_until"]),
@@ -1139,7 +1252,8 @@ impl Server {
             }
         }
         let files = about["files"].as_array().map_or(0, Vec::len);
-        Ok(json!({"id":id, "goal":about["goal"], "files":files, "notes":notes}))
+        let tries = activity::tries(&run_dir(&self.state, &format!("q-{id}"))?);
+        Ok(json!({"id":id, "goal":about["goal"], "files":files, "notes":notes, "tries":tries}))
     }
 
     fn note(&self, id: String, text: String, device: &Device) -> Result<Value> {
@@ -1203,7 +1317,11 @@ impl Server {
 
     /// The pool, unless it is another one than somebody reviewed.
     fn reviewed(&self) -> Result<Pool> {
-        let pool: Pool = spec::read(&self.pool)?;
+        let raw = fs::read(&self.pool)?;
+        let pool: Pool = spec::parse(&self.pool, &raw)?;
+        if let Some(answer) = &self.options.allowed_pool {
+            queue::app_allows(answer, &self.pool, &raw)?;
+        }
         if let Some(reviewed) = &self.reviewed {
             ensure!(
                 spec::hash(&pool)? == *reviewed,
@@ -1260,6 +1378,40 @@ impl Server {
         }
     }
 
+    /// Which of these agents do nothing, because this server was started with fewer
+    /// permissions than they need. Nothing if all of them may work.
+    fn left_out(&self, ids: &[String]) -> String {
+        let Ok(pool) = spec::read::<Pool>(&self.pool) else {
+            return String::new();
+        };
+        let all = Permissions {
+            all_in: true,
+            live: true,
+            ..Default::default()
+        };
+        let may = |id: &&String, p| {
+            pool.resources.contains_key(*id) && crate::health::authorize(&pool, p, id).is_ok()
+        };
+        let out = |id: &&String| may(id, &all) && !may(id, &self.options.permissions);
+        let out: Vec<_> = match ids.is_empty() {
+            true => pool.resources.keys().filter(out).collect(),
+            false => ids.iter().filter(out).collect(),
+        };
+        let names: Vec<_> = out.iter().take(3).map(|id| id.as_str()).collect();
+        let names = match (&names[..], out.len()) {
+            ([], _) => return String::new(),
+            ([one], _) => (*one).to_owned(),
+            ([.., last], n) if n <= 3 => {
+                format!("{} and {last}", names[..names.len() - 1].join(", "))
+            }
+            (_, n) => format!("{} and {} more", names.join(", "), n - names.len()),
+        };
+        format!(
+            "\n\nWithout {names}. For that, add --all-in --live to `spool remote serve` on your \
+             computer."
+        )
+    }
+
     fn start(&self, hours: u8, device: &Device) -> Result<Value> {
         ensure!(
             self.options.start,
@@ -1268,6 +1420,11 @@ impl Server {
         ensure!(hours <= self.options.max_hours, "That shift is too long");
         let _one = self.shift.lock().expect("remote shift");
         ensure!(!self.working()?, "The queue is already running");
+        let paused = queue::Queue::new(&self.state).paused()?;
+        ensure!(
+            !paused,
+            "The queue is paused. Resume it, and then start work"
+        );
         let seconds = |hours: u8| (u32::from(hours) * 3600).to_string();
         let mut command = self.spool(&[
             "queue",
@@ -1288,6 +1445,7 @@ impl Server {
         }
         self.permit(&mut command);
         self.log(&device.id, "start", None);
+        let before = self.waiting()?;
         // It says so if it cannot run.
         let out = command.stdin(Stdio::null()).output()?;
         if !out.status.success() {
@@ -1295,7 +1453,62 @@ impl Server {
             let line = said.lines().find(|l| !l.trim().is_empty());
             bail!("{}", line.unwrap_or("The shift could not start"));
         }
+        // Without hours it soon ends if nothing can start, and that has a reason. One that works
+        // has a job in hand by then. Before that it can read what the plans have left. The page
+        // gives up after 15 seconds.
+        let began = Instant::now();
+        let wait = Duration::from_secs(8);
+        while hours == 0
+            && began.elapsed() < wait
+            && self.working()?
+            && Ledger::load(&self.state)?.pending.is_empty()
+        {
+            thread::sleep(Duration::from_millis(50) + began.elapsed() / 20);
+        }
+        if hours == 0 && !self.working()? {
+            let after = self.waiting()?;
+            ensure!(
+                !(before.is_empty() && after.is_empty()),
+                "Nothing waits for an agent. Add a job on your computer"
+            );
+            let left: BTreeSet<_> = after.iter().map(|(id, _)| id).collect();
+            let done = before.iter().any(|(id, _)| !left.contains(id));
+            if let (false, Some((_, why))) = (done, after.first()) {
+                let jobs = match after.len() {
+                    1 => "the job that waits".to_owned(),
+                    n => format!("any of the {n} jobs that wait"),
+                };
+                bail!("Nobody can take {jobs}: {why}{}", self.left_out(&[]));
+            }
+        }
         Ok(json!({"started":true}))
+    }
+
+    /// Each open job and why it waits, in words that fit on a line. The one that changed last
+    /// comes first.
+    fn waiting(&self) -> Result<Vec<(String, &'static str)>> {
+        let pool = json!(spec::hash(&spec::read::<Pool>(&self.pool)?)?);
+        let ledger = Ledger::load(&self.state)?;
+        let (mut queue, _) = queue::activity(
+            &self.state,
+            &ledger,
+            pool.as_str().unwrap(),
+            Some(now()),
+            false,
+        )?;
+        let jobs = queue["jobs"].as_array_mut().map(std::mem::take);
+        let mut open = jobs.unwrap_or_default();
+        open.retain(|job| !queue::finished(job));
+        open.sort_by_key(|job| std::cmp::Reverse(job["updated_at"].as_u64()));
+        let why = |job: Value| {
+            let said = match queue::of_pool(&job, &pool) {
+                true => job["reason"].as_str().and_then(crate::words::waiting),
+                false => Some("It was approved for the pool as it was before an edit"),
+            };
+            let id = job["id"].as_str().unwrap_or_default().to_owned();
+            (id, said.unwrap_or("No agent has room for it"))
+        };
+        Ok(open.into_iter().map(why).collect())
     }
 
     fn turns(&self) -> Result<Value> {
@@ -1310,13 +1523,59 @@ impl Server {
             !self.options.leader.is_empty(),
             "Messaging the leader from away is turned off on your computer"
         );
-        let asking = self
-            .asking
-            .lock()
-            .expect("remote leader")
-            .as_ref()
-            .map(|q| json!({"id":q.id, "message":q.message, "at":q.at}));
-        Ok(json!({"turns":self.turns()?, "asking":asking}))
+        let last = |over: bool| {
+            let last = self.asking.lock().expect("remote leader");
+            let last = last.as_ref().filter(|q| q.over == over);
+            last.map(|q| json!({"id":q.id, "message":q.message, "at":q.at}))
+        };
+        let asking = last(false);
+        let mut turns = self.turns()?;
+        // What begins work needs the same yes from the computer as "Start work".
+        if !self.options.start {
+            for turn in turns.as_array_mut().into_iter().flatten() {
+                for step in turn["steps"].as_array_mut().into_iter().flatten() {
+                    step["away"] = json!(!begins(step));
+                }
+            }
+        }
+        // A turn has the names as the project writes them. A phone whose line broke
+        // finds its message by the words that it sent.
+        Ok(json!({"turns":turns, "asking":asking, "asked":last(true)}))
+    }
+
+    /// Do what the leader offered, or take it back, as the buttons on the computer do. What takes
+    /// longer than a phone waits goes on without it, and the conversation says how it ended.
+    fn step(&self, turn: &str, n: usize, undo: bool, device: &Device) -> Result<Value> {
+        ensure!(
+            !self.options.leader.is_empty(),
+            "Messaging the leader from away is turned off on your computer"
+        );
+        identifier(turn)?;
+        let pool = self.reviewed()?;
+        if !self.options.start {
+            let turns = self.turns()?;
+            let mut turns = turns.as_array().into_iter().flatten();
+            let of = turns.find(|t| t["id"] == turn);
+            let mut steps = of.and_then(|t| t["steps"].as_array()).into_iter().flatten();
+            let known = steps
+                .find(|step| step["n"] == n)
+                .context("there is no such step")?;
+            ensure!(
+                !begins(known),
+                "Starting work from away is turned off on your computer"
+            );
+        }
+        self.log(&device.id, if undo { "undo" } else { "step" }, None);
+        let (state, path, turn) = (self.state.clone(), self.pool.clone(), turn.to_owned());
+        let (done, answered) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = done.send(lead::step((&pool, &state, &path), &turn, n, undo));
+        });
+        let answered = answered.recv_timeout(Duration::from_secs(5));
+        answered.map_or_else(
+            |_| Ok(json!({"goes_on":true})),
+            |done| done.map(|_| json!({"done":true})),
+        )
     }
 
     fn ask(&self, message: String, device: &Device) -> Result<String> {
@@ -1332,42 +1591,30 @@ impl Server {
         let id = format!("lead-{}", &secret()?[..24]);
         {
             let mut asking = self.asking.lock().expect("remote leader");
-            ensure!(asking.is_none(), "The leader is still answering");
+            let free = asking.as_ref().is_none_or(|q| q.over);
+            ensure!(free, "The leader is still answering");
             *asking = Some(Question {
                 id: id.clone(),
                 message: message.clone(),
                 at: now(),
+                over: false,
             });
         }
         self.log(&device.id, "leader", None);
         let result = self.answer(&id, &message, &earlier);
-        *self.asking.lock().expect("remote leader") = None;
+        let mut asking = self.asking.lock().expect("remote leader");
+        // One that failed is not there. It comes back to who wrote it.
+        *asking = asking.take().filter(|_| result.is_ok());
+        if let Some(asking) = &mut *asking {
+            asking.over = true;
+        }
+        drop(asking);
         result?;
         Ok(id)
     }
 
     fn answer(&self, id: &str, message: &str, earlier: &Value) -> Result<()> {
-        // The last few checked answers give a follow-up its meaning.
-        let mut history = Vec::new();
-        let mut size = 0;
-        for turn in earlier.as_array().into_iter().flatten() {
-            let (Some(asked), Some(answer)) = (turn["message"].as_str(), turn["answer"].as_str())
-            else {
-                continue;
-            };
-            // A focused answer may quote a message meant only for that turn.
-            if turn["status"] != "verified" || !turn["focus"].is_null() {
-                continue;
-            }
-            size += asked.len() + answer.len();
-            if history.len() == 8 || size > 40_000 {
-                break;
-            }
-            history.push(json!({"role":"assistant", "text":answer}));
-            history.push(json!({"role":"user", "text":asked}));
-        }
-        history.reverse();
-        let input = json!({"version":1, "message":message, "history":history}).to_string();
+        let input = json!({"version":1, "message":message, "history":follows(earlier)}).to_string();
         let workers = self.options.leader.join(",");
         let mut command = self.spool(&["lead", "--id", id, "--resource", &workers])?;
         self.permit(&mut command);
@@ -1376,6 +1623,37 @@ impl Server {
         ensure!(out.success, "The leader could not answer");
         Ok(())
     }
+}
+
+/// Whether this step of the leader starts agents.
+fn begins(step: &Value) -> bool {
+    step["do"] == "again"
+}
+
+/// The last few checked answers, which give a follow-up its meaning.
+fn follows(earlier: &Value) -> Vec<Value> {
+    let mut history = Vec::new();
+    let mut size = 0;
+    for turn in earlier.as_array().into_iter().flatten() {
+        let (Some(asked), Some(answer)) = (turn["message"].as_str(), turn["answer"].as_str())
+        else {
+            continue;
+        };
+        // A focused answer may quote a message meant only for that turn. And nobody asked
+        // for what the leader said by itself.
+        if turn["status"] != "verified" || !turn["focus"].is_null() || asked.is_empty() {
+            continue;
+        }
+        size += asked.len() + answer.len();
+        if history.len() == 8 || size > 40_000 {
+            break;
+        }
+        // What was made from the words of others is no reason for a step, later neither.
+        history.push(json!({"role":"assistant", "text":answer, "quoted":turn["quoted"] == true}));
+        history.push(json!({"role":"user", "text":asked}));
+    }
+    history.reverse();
+    history
 }
 
 /// How long a finished job stays on the companion, in seconds.
@@ -1573,5 +1851,37 @@ mod view {
             serde_json::json!([job("job", "verified", 1_005)]),
         ));
         assert_eq!(gone["threads"], serde_json::json!([]));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_follow_up_from_away_knows_only_what_somebody_asked_and_who_wrote_it() {
+        let turn = |message: &str, answer: &str, quoted: bool| {
+            let mut turn =
+                json!({"message":message,"answer":answer,"status":"verified","focus":null});
+            if quoted {
+                turn["quoted"] = json!(true);
+            }
+            turn
+        };
+        // The newest comes first. The leader said one of them by itself.
+        let earlier = json!([
+            turn("", "The loop ended.", false),
+            turn("What is new?", "A changelog says so.", true),
+            turn("What is next?", "Two jobs.", false),
+        ]);
+        assert_eq!(
+            json!(follows(&earlier)),
+            json!([
+                {"role":"user","text":"What is next?"},
+                {"role":"assistant","text":"Two jobs.","quoted":false},
+                {"role":"user","text":"What is new?"},
+                {"role":"assistant","text":"A changelog says so.","quoted":true},
+            ])
+        );
     }
 }

@@ -4,7 +4,7 @@
 use crate::{
     spec::{Map, Pool, digest, hash, read},
     store::{lock, now, save},
-    transport::{PYTHON, invoke, object},
+    transport::{PYTHON, after_greeting, hidden, invoke, object},
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Serialize, de::DeserializeOwned};
@@ -174,6 +174,10 @@ pub fn deliver<T: DeserializeOwned>(
                 "-oPermitLocalCommand=no".into(),
                 "-oStrictHostKeyChecking=yes".into(),
                 "-oConnectTimeout=8".into(),
+                // These for the same reasons as in `transport::ssh`.
+                "-oServerAliveInterval=15".into(),
+                "-oServerAliveCountMax=4".into(),
+                "-oControlMaster=no".into(),
                 "--".into(),
                 host.to_owned(),
                 cmd,
@@ -204,7 +208,11 @@ pub fn deliver<T: DeserializeOwned>(
             )
         }
     );
-    object(&out.stdout).context("invalid inventory response")
+    if host == LOCAL {
+        return object(&out.stdout).context("invalid inventory response");
+    }
+    object(&after_greeting(out.stdout))
+        .with_context(|| format!("invalid inventory response. {}", hidden(host)))
 }
 
 fn path_kind(meta: &fs::Metadata) -> &'static str {

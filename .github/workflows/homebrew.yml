@@ -1,8 +1,11 @@
 name: Homebrew
 on:
+  # It installs the last release, so only the formula decides whether it passes.
   push:
     branches: [main]
+    paths: &paths [Formula/**, .github/workflows/homebrew.yml]
   pull_request:
+    paths: *paths
 permissions:
   contents: read
 concurrency:

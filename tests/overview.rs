@@ -263,13 +263,22 @@ fn status_says_how_much_of_the_last_day_places_were_idle_and_why() {
     assert_eq!(idle["share_bps"], 5555);
     assert_eq!(idle["most"]["does"], "no_job");
     assert_eq!(idle["most"]["share_bps"], 3333);
-    let says = "55% of the last day. Most of it, 33%: no job was waiting";
+    // An older version did not write down how long the queue ran.
+    let says =
+        "55% of the time that the queue ran in the last day. Most of it, 33%: no job was waiting";
     assert_eq!(idle["says"], says);
     shows(&format!("Idle places  {says}"));
 
-    day(json!({"desktop":{"works":3_600_000}}), old.clone());
+    let ran = |ms: u64| json!({"":{"ran":ms},"desktop":{"works":3 * ms,"off":ms}});
+    day(ran(12_000), old.clone());
+    shows(
+        "Idle places  25% of the 12s that the queue ran in the last day. Most of it, 25%: turned off",
+    );
+    let mut works = ran(9 * 3_600_000 + 720_000);
+    works["desktop"].as_object_mut().unwrap().remove("off");
+    day(works, old.clone());
     assert_eq!(f.cli(&["status"])["idle"]["share_bps"], 0);
-    shows("Idle places  none in the last day");
+    shows("Idle places  none in the 9h 12m that the queue ran in the last day");
 
     // Only older hours, and a file that nobody can read.
     day(json!({}), old);
@@ -1237,6 +1246,13 @@ fn live_status_overlaps_forty_probes_in_one_round() {
         }
         assert!(attempt < 3, "forty probes never overlapped: {view}");
     }
+}
+
+#[test]
+fn status_does_not_print_widen() {
+    let f = Fleet::new();
+    let view = f.cli(&["status"]);
+    assert!(view["queue"].get("widen").is_none(), "{}", view["queue"]);
 }
 
 #[test]

@@ -188,12 +188,8 @@ fn no_report_starts_another_program() {
     }
 }
 
-/// In a large pool, receipts of finished jobs are opened once. After that one
-/// file has them all, and it can be lost or damaged without anyone noticing.
-#[test]
-fn a_large_pool_opens_the_receipt_of_a_finished_job_only_once() {
-    let dir = tempfile::tempdir().unwrap();
-    let factory = factory(dir.path(), "300");
+fn large_pool(dir: &Path) -> (PathBuf, PathBuf) {
+    let factory = factory(dir, "300");
     let copies = factory.join(".spool/queue/receipts.copy");
     // A receipt saved in the last two seconds is left out of the copies. The six
     // jobs this factory ran itself are that new, and filling it may already have
@@ -216,6 +212,71 @@ fn a_large_pool_opens_the_receipt_of_a_finished_job_only_once() {
         }
     }
     let _ = fs::remove_file(&copies);
+    (factory, copies)
+}
+
+#[cfg(unix)]
+fn assert_private(copies: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = copies.metadata().unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600, "receipts are private");
+}
+
+#[test]
+fn large_queue_caches_a_single_newly_finished_receipt() {
+    fn rows(text: &str) -> Vec<&str> {
+        let mut rows: Vec<_> = text.lines().filter(|line| !line.is_empty()).collect();
+        rows.sort_unstable();
+        rows
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let (factory, copies) = large_pool(dir.path());
+    let list = || report(&factory, "queue status --all")["jobs"].take();
+    let first = list();
+    assert_eq!(first.as_array().unwrap().len(), 300);
+    let good = fs::read_to_string(&copies).unwrap();
+    let all = rows(&good);
+    assert_eq!(all.len(), 300);
+    let missing = all[0];
+    let rest = good.replacen(&format!("{missing}\n"), "", 1);
+    fs::write(&copies, &rest).unwrap();
+    assert!(list() == first);
+    let after = fs::read_to_string(&copies).unwrap();
+    let added = after.strip_prefix(&rest).expect("keep the existing copies");
+    assert!(added.trim() == missing, "append the one missing receipt");
+
+    // Only a reader that reopens this receipt will see nine units.
+    swap(
+        &factory.join(".spool/queue/jobs/job-00042/receipt.json"),
+        |text| text.replace("\"units\": 1,", "\"units\": 9,"),
+    );
+    // Compact with one new receipt and again with none.
+    let obsolete = "gone 0-0 {}\n".repeat(601);
+    for current in [&rest, &good] {
+        fs::write(&copies, format!("{obsolete}{current}")).unwrap();
+        assert!(list() == first);
+        let compacted = fs::read_to_string(&copies).unwrap();
+        assert!(rows(&compacted) == all, "keep one copy of each receipt");
+        #[cfg(unix)]
+        assert_private(&copies);
+    }
+
+    assert!(list() == first, "use the compacted copies");
+    fs::write(&copies, b"\xff{").unwrap();
+    let now = list();
+    let jobs = now.as_array().unwrap();
+    assert_eq!(jobs.len(), 300);
+    let job = jobs.iter().find(|job| job["id"] == "job-00042").unwrap();
+    assert_eq!(job["units"], 9, "fall back to the original receipts");
+}
+
+/// In a large pool, receipts of finished jobs are opened once. After that one
+/// file has them all, and it can be lost or damaged without anyone noticing.
+#[test]
+fn a_large_pool_opens_the_receipt_of_a_finished_job_only_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (factory, copies) = large_pool(dir.path());
     let receipt = |n: usize| factory.join(format!(".spool/queue/jobs/job-{n:05}/receipt.json"));
     let list = || report(&factory, "queue status --all")["jobs"].take();
     let first = list();
@@ -232,11 +293,7 @@ fn a_large_pool_opens_the_receipt_of_a_finished_job_only_once() {
     };
     let good = fs::read(&copies).unwrap();
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = copies.metadata().unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600, "receipts are private");
-    }
+    assert_private(&copies);
 
     // Whatever became of the copies, the answer is the same.
     let strange = [b"\xff\0{ no copy".as_slice(), &good[good.len() / 3..]].concat();

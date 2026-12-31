@@ -72,7 +72,7 @@ impl Entry {
         let known = self.known();
         let same = fs::read(&self.file).is_ok_and(|old| old.as_slice() == text.as_bytes());
         let current = same && known;
-        if !MAC && !(current && alive) {
+        if !(MAC || current && alive) {
             tool("systemctl", &["--user", "show", "--property", "Version"]).context(
                 "nothing was changed, because this needs systemd, and it does not run for you here",
             )?;

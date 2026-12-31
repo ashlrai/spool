@@ -28,6 +28,10 @@ ORIGIN = "slack.com"
 LIMIT = 512 * 1024
 STAMP = r"[0-9]{10,12}\.[0-9]{6}"
 SCOPE = r"[0-9a-f]{64}"
+FILE = "(A file came with this. It is only in Slack.)"
+EMPTY = "(This has no text that can be shown here. It is only in Slack.)"
+REST = "\n(The rest is only in Slack.)"
+LONGEST = 4096
 NAME = r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}"
 
 
@@ -248,6 +252,21 @@ class Local:
         return item
 
 
+def shown(text, file):
+    """An answer as local mail can hold it. It stands in Slack as it was, and one that cannot
+    be taken would hold up everything after it."""
+    # Slack writes only these three as entities, and the ampersand last.
+    text = legible(text.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&"))
+    if file:
+        text = "\n".join(part for part in (text, FILE) if part.strip())
+    if not text.strip():
+        return EMPTY
+    raw = text.encode("utf8", "replace")
+    if len(raw) <= LONGEST:
+        return raw.decode("utf8")
+    return raw[:LONGEST - len(REST)].decode("utf8", "ignore") + REST
+
+
 def proof(packet, row, reply=False, senders=None, escaped=None):
     # Only our own post must stay unedited. Another author may edit a reply too.
     check(isinstance(row, dict) and (reply or not row.get("edited"))
@@ -255,16 +274,24 @@ def proof(packet, row, reply=False, senders=None, escaped=None):
           and row.get("channel", packet["target"]) == packet["target"]
           and row.get("type") in (None, "message")
           # A reply also sent to the channel is still a reply in this thread.
+          # and one of an app or of Slack itself, about a message that is gone, is none less.
           and (row.get("subtype") in (None, "bot_message")
-               or reply and row.get("subtype") == "thread_broadcast")
-          and not row.get("files") and not row.get("attachments"))
+               or reply and isinstance(row.get("subtype"), str))
+          # Slack adds a preview to any reply with a link. Its words are not the
+          # sender's, so they stay out, but they must not hold up the thread.
+          and (reply or not row.get("files") and not row.get("attachments")))
     message = row.get("text")
+    if reply:
+        # An app can post blocks alone, without any text.
+        message = "" if message is None else message
+        check(isinstance(message, str))
+        message = shown(message, bool(row.get("files")))
     # Slack returns &, < and > as entities. Only our own exact text is restored.
     if not reply and message == (escaped if escaped is not None else html.escape(packet["text"], quote=False)):
         message = packet["text"]
     check(isinstance(message, str) and message.strip()
           and all(sign.isprintable() or sign in "\n\t" for sign in message)
-          and len(message.encode("utf8")) <= 4096)
+          and len(message.encode("utf8")) <= LONGEST)
     stamp = row.get("ts")
     check(isinstance(stamp, str) and re.fullmatch(STAMP, stamp))
     thread = packet.get("thread")

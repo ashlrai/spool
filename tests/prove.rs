@@ -44,6 +44,93 @@ fn a_nonzero_test_gets_one_more_try_in_the_same_folder() {
     }
 }
 
+#[test]
+fn an_unsteady_test_proves_nothing_by_failing_once_without_the_change() {
+    for (test, runs, result) in [
+        ("grep -q new code || test $(cat ../log) = xx", "xx", false),
+        ("grep -q new code", "xx", true),
+        ("exit 0", "x", false),
+    ] {
+        // From its files alone, inside a project, and there with both runs side by side.
+        for way in 0..3 {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            git_repo(&root.join("app"));
+            for (side, code) in [("original", "old\n"), ("changed", "new\n")] {
+                fs::create_dir(root.join(side)).unwrap();
+                fs::write(root.join(side).join("code"), code).unwrap();
+            }
+            let log = root.join("log").to_str().unwrap().to_owned();
+            let test = test.replace("../log", &log);
+            let test = format!("grep -q new code || printf x >> {log}; {test}");
+            fs::write(root.join("changed/check"), test).unwrap();
+            let mut args = vec!["--original", "../original", "--test-file", "check"];
+            if way > 0 {
+                args.extend([
+                    "--project",
+                    "../app",
+                    "--at",
+                    "main",
+                    "--memory",
+                    "../memory",
+                ]);
+            }
+            if way > 1 {
+                args.extend(["--parallel", "--seconds", "60"]);
+            }
+            args.extend(["--", "sh", "check"]);
+            let out = spool()
+                .current_dir(root.join("changed"))
+                .env("XDG_CACHE_HOME", root.join("cache"))
+                .env("SPOOL_CORES", "2")
+                .arg("prove")
+                .args(&args)
+                .output()
+                .unwrap();
+            let expected = if result {
+                json!({"version":1,"status":"proven"})
+            } else {
+                json!({"version":1,"failed":["test-proves-nothing"]})
+            };
+            assert_eq!(said(&out), expected, "{args:?}: {out:?}");
+            assert_eq!(fs::read_to_string(&log).unwrap(), runs, "{args:?}");
+        }
+    }
+}
+
+#[test]
+fn what_looks_like_a_comment_elsewhere_is_code_in_c() {
+    let dir = tempfile::tempdir().unwrap();
+    let [original, changed] = ["original", "changed"].map(|name| dir.path().join(name));
+    let one = "int one(void) { return 1; }\n";
+    let few = "void f(int *p) {\n  p[0] = 1;\n  g(p);\n  h(p);\n}\n";
+    for (before, after, shorter) in [
+        // What nobody uses any more is gone.
+        (format!("#include <a.h>\n#define OLD 1\n{one}"), one, true),
+        (format!("// It is one.\n{one}"), one, false),
+        (
+            few.to_owned(),
+            "void f(int *p) {\n  *p = 0;\n  *p += 1;\n  *p += 1;\n  *p -= 1;\n  g(p); h(p);\n}\n",
+            false,
+        ),
+    ] {
+        for (folder, text) in [(&original, &before[..]), (&changed, after)] {
+            fs::create_dir_all(folder).unwrap();
+            fs::write(folder.join("a.c"), text).unwrap();
+        }
+        let original = original.to_str().unwrap();
+        let out = prove(
+            &changed,
+            &["--original", original, "--shorter", "--", "true"],
+        );
+        let result = said(&out);
+        assert_eq!(out.status.success(), shorter, "{before}{after}{result}");
+        if !shorter {
+            assert_eq!(result["failed"], json!(["not-shorter"]), "{result}");
+        }
+    }
+}
+
 fn spool() -> Command {
     Command::new(env!("CARGO_BIN_EXE_spool"))
 }
@@ -341,7 +428,7 @@ fn a_held_proof_keeps_only_a_recognized_stage_in_the_receipt() {
         untrusted.dir.path(),
         "#!/bin/sh\nprintf '%s\\n' '{\"version\":1,\"status\":\"held\",\"stage\":\"source\"}'\nexit 2\n",
     );
-    untrusted.verify(json!(["sh", "check"]));
+    untrusted.verify(json!(["sh", untrusted.dir.path().join("check")]));
     held_receipt(&untrusted.finish(), None);
 
     let malformed = Job::new(json!(["true"]), shorter);
@@ -349,7 +436,7 @@ fn a_held_proof_keeps_only_a_recognized_stage_in_the_receipt() {
         malformed.dir.path(),
         "#!/bin/sh\nprintf '%s\\n' '{\"version\":1,\"status\":\"held\",\"stage\":\"source\",\"error\":\"secret-token\"}'\nexit 2\n",
     );
-    malformed.verify(json!(["sh", "check"]));
+    malformed.verify(json!(["sh", malformed.dir.path().join("check")]));
     let malformed = malformed.finish();
     held_receipt(&malformed, None);
     assert!(
@@ -365,10 +452,248 @@ fn held_receipt(job: &Value, stage: Option<&str>) {
     match stage {
         Some(stage) => assert_eq!(
             why,
-            format!("verifier infrastructure failure: Some(2) {stage}"),
+            format!(
+                "the check ended with code 2, and only 0 and 1 are answers. What broke is its {stage}"
+            ),
             "{job}"
         ),
-        None => assert_eq!(why, "verifier infrastructure failure: Some(2)", "{job}"),
+        None => assert_eq!(
+            why,
+            "the check ended with code 2, and only 0 and 1 are answers. Run it yourself to see what it says",
+            "{job}"
+        ),
     }
     assert!(!why.contains('/'), "{why}");
+}
+
+#[test]
+fn a_program_in_the_files_can_run_without_the_change_too() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let [original, changed] = ["original", "changed"].map(|name| dir.path().join(name));
+    for (folder, says) in [(&original, "old"), (&changed, "new")] {
+        fs::create_dir_all(folder.join("bin")).unwrap();
+        let tool = folder.join("bin/tool");
+        fs::write(&tool, format!("#!/bin/sh\necho {says}\n")).unwrap();
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(folder.join("check"), "bin/tool > said || exit 1\n").unwrap();
+    }
+    let old = "bin/tool > said || exit 1\n";
+    for (new, result) in [
+        // It says nothing about the change, and the older part runs the program.
+        (
+            "true\n",
+            json!({"version":1,"failed":["test-proves-nothing"]}),
+        ),
+        ("grep -q new said\n", json!({"version":1,"status":"proven"})),
+    ] {
+        fs::write(changed.join("check"), format!("{old}{new}")).unwrap();
+        let args = ["--original", original.to_str().unwrap()];
+        let args = [&args[..], &["--test-file", "check", "--", "sh", "check"]].concat();
+        assert_eq!(said(&prove(&changed, &args)), result, "{new}");
+    }
+}
+
+fn put(root: &std::path::Path, files: &[(&str, &str)]) {
+    for (name, text) in files {
+        let at = root.join(name);
+        fs::create_dir_all(at.parent().unwrap()).unwrap();
+        fs::write(at, text).unwrap();
+    }
+}
+
+#[test]
+fn a_test_that_fails_for_want_of_packages_before_the_change_proves_nothing() {
+    const NOTHING: &str = "test-proves-nothing";
+    const HELD: &str = "held";
+    let tool = ("node_modules/tool", "tool");
+    for (name, original, changed, check, expected) in [
+        // Nobody installed anything in the fresh checkout, and the test needs no change.
+        ("fresh", vec![], vec![tool], "cat node_modules/tool", HELD),
+        // A change that works, but nothing shows yet that the test needs it.
+        (
+            "both",
+            vec![],
+            vec![tool, ("code", "new")],
+            "cat node_modules/tool && grep -q new code",
+            HELD,
+        ),
+        // The packages are there and the test never asks for them.
+        (
+            "unused",
+            vec![],
+            vec![tool, ("code", "new"), ("lib/more", "more")],
+            "cat lib/more && grep -q new code",
+            "proven",
+        ),
+        // Once they are installed there, the same tests say what they are worth.
+        (
+            "installed",
+            vec![tool],
+            vec![tool],
+            "cat node_modules/tool",
+            NOTHING,
+        ),
+        (
+            "real",
+            vec![tool],
+            vec![tool, ("code", "new")],
+            "cat node_modules/tool && grep -q new code",
+            "proven",
+        ),
+        // A change can bring a package of its own.
+        (
+            "another",
+            vec![tool],
+            vec![tool, ("node_modules/other", "other"), ("code", "new")],
+            "cat node_modules/other && grep -q new code",
+            "proven",
+        ),
+        // Tools make their caches again, so nobody misses them.
+        (
+            "cache",
+            vec![],
+            vec![("__pycache__/a.pyc", "a"), ("code", "new")],
+            "grep -q new code",
+            "proven",
+        ),
+        // What Git leaves out is missed as well, whatever its name.
+        (
+            "ignored",
+            vec![(".gitignore", "/settings\n")],
+            vec![(".gitignore", "/settings\n"), ("settings", "mine")],
+            "cat settings",
+            HELD,
+        ),
+        // What the change took away is no reason either.
+        (
+            "gone",
+            vec![("old", "old"), ("code", "old")],
+            vec![tool, ("code", "new")],
+            "! test -e old && grep -q new code",
+            "proven",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git_repo(&root.join("changed"));
+        put(&root.join("original"), &[("code", "old")]);
+        put(&root.join("original"), &original);
+        put(&root.join("changed"), &changed);
+        put(&root.join("changed"), &[("check", check)]);
+        let args = ["--original", "../original", "--test-file", "check"];
+        let out = prove(
+            &root.join("changed"),
+            &[&args[..], &["--", "sh", "check"]].concat(),
+        );
+        match expected {
+            "proven" => assert_eq!(said(&out)["status"], "proven", "{name}: {out:?}"),
+            HELD => {
+                held(&out, "prerequisites", "node_modules");
+                let why = String::from_utf8_lossy(&out.stderr);
+                assert!(why.contains("before the change cannot run"), "{why}");
+                let lacks = if name == "ignored" {
+                    "settings"
+                } else {
+                    "node_modules"
+                };
+                assert!(why.contains(lacks), "{why}");
+            }
+            _ => assert_eq!(said(&out)["failed"], json!([expected]), "{name}: {out:?}"),
+        }
+        // Nobody writes into the folders of a person.
+        assert!(!root.join("original/check").exists());
+    }
+}
+
+#[test]
+fn a_project_with_links_is_proven_like_any_other() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    put(
+        &root,
+        &[("shared/tool", "tool"), ("shared/tests/check", "mine")],
+    );
+    for side in ["original", "changed"] {
+        let top = root.join(side);
+        put(
+            &top,
+            &[("code", side), ("lib/data", "data"), ("bin/x", "x")],
+        );
+        fs::create_dir_all(top.join(".venv/bin")).unwrap();
+        // Within the folder, out of it, by its whole name, and to nowhere.
+        symlink("../lib/data", top.join("bin/near")).unwrap();
+        symlink("../../../shared/tool", top.join(".venv/bin/tool")).unwrap();
+        symlink(top.join("code"), top.join("bin/whole")).unwrap();
+        symlink("/nowhere/at/all", top.join("bin/gone")).unwrap();
+        symlink("lib", top.join("also")).unwrap();
+    }
+    let changed = root.join("changed");
+    for (check, expected) in [
+        (
+            "cat bin/near also/data .venv/bin/tool bin/whole && grep -q changed code",
+            json!({"version":1,"status":"proven"}),
+        ),
+        (
+            "cat bin/near also/data .venv/bin/tool bin/whole; test -h bin/gone",
+            json!({"version":1,"failed":["test-proves-nothing"]}),
+        ),
+        // The link leads to the file of the copy and not back to the project.
+        (
+            "grep -q changed bin/whole",
+            json!({"version":1,"status":"proven"}),
+        ),
+    ] {
+        put(&changed, &[("check", check)]);
+        let args = ["--original", "../original", "--test-file", "check"];
+        let out = prove(&changed, &[&args[..], &["--", "sh", "check"]].concat());
+        assert_eq!(said(&out), expected, "{check}: {out:?}");
+    }
+    // A test behind a link that leads out of the folder is somebody else's file.
+    for side in ["original", "changed"] {
+        symlink("../shared/tests", root.join(side).join("tests")).unwrap();
+    }
+    fs::write(root.join("shared/tests/check"), "grep -q changed code").unwrap();
+    symlink("../shared/tool", root.join("original/check2")).unwrap();
+    put(&changed, &[("check2", "grep -q changed code")]);
+    for test in ["tests/check", "check2"] {
+        let args = ["--original", "../original", "--test-file", test];
+        prove(&changed, &[&args[..], &["--", "sh", test]].concat());
+    }
+    let read = |name: &str| fs::read_to_string(root.join(name)).unwrap();
+    assert_eq!(read("shared/tool"), "tool");
+    assert_eq!(read("shared/tests/check"), "grep -q changed code");
+}
+
+#[test]
+fn what_tools_and_git_put_beside_the_code_makes_it_no_longer() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let long = "let a = 1;\nlet b = 2;\n";
+    git_repo(&root.join("changed"));
+    put(&root.join("original"), &[("code", long)]);
+    put(
+        &root.join("changed"),
+        &[
+            ("code", "let a = 3;\n"),
+            ("__pycache__/a.pyc", long),
+            ("node_modules/tool/index.js", long),
+            ("env/pyvenv.cfg", long),
+            ("env/lib/tool.py", long),
+            (
+                "target/CACHEDIR.TAG",
+                "Signature: 8a477f597d28d172789f06886806bc55\n",
+            ),
+            ("target/made.rs", long),
+        ],
+    );
+    std::os::unix::fs::symlink("code", root.join("changed/also")).unwrap();
+    let args = ["--original", "../original", "--shorter", "--", "true"];
+    let out = prove(&root.join("changed"), &args);
+    assert_eq!(said(&out)["status"], "proven", "{out:?}");
+    // The project's own files count wherever they are.
+    put(&root.join("changed"), &[("build/own", long)]);
+    let out = prove(&root.join("changed"), &args);
+    assert_eq!(said(&out)["failed"], json!(["not-shorter"]), "{out:?}");
 }

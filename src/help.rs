@@ -19,7 +19,10 @@ use std::{
 /// first. Clap has one heading for all commands.
 const GROUPS: [(&str, &str); 9] = [
     ("Start", "up init docs access doctor"),
-    ("Work", "queue service run plan patch batch resume settle"),
+    (
+        "Work",
+        "queue requests service run plan patch batch resume settle",
+    ),
     (
         "Watch",
         "status map inbox activity outside factories trace analytics numbers remote",
@@ -33,8 +36,8 @@ const GROUPS: [(&str, &str); 9] = [
         "Improve",
         "improve check prove news upkeep changelog experiment cycle community contribute receive",
     ),
-    ("Keys and accounts", "vault account as"),
-    ("Computers", "compute storage peer"),
+    ("Keys and accounts", "vault account as cloud"),
+    ("Computers", "compute storage peer lease"),
     ("For programs", "schema mcp observe bus"),
 ];
 
@@ -164,9 +167,27 @@ pub fn after_error() -> Option<String> {
     page(&typed(&env::args_os().collect::<Vec<_>>()))
 }
 
+/// First words of many people, where the closest name or description is about something else.
+const SAID: [(&str, &str); 9] = [
+    ("connect", "spool pool --connect"),
+    ("login", "spool access --sign-in"),
+    ("signin", "spool access --sign-in"),
+    ("auth", "spool access --sign-in"),
+    ("version", "spool --version"),
+    ("update", "spool upkeep self update"),
+    ("upgrade", "spool upkeep self update"),
+    ("work", "spool queue work"),
+    ("add", "spool queue add"),
+];
+
 /// The command a word stands for although none is called that: one that is
 /// about it, or one of that name further down.
 fn meant(cmd: &Command, path: &str, typed: &str) -> Option<String> {
+    let said = typed.to_lowercase().replace('-', "");
+    let known = SAID.iter().find(|(word, _)| *word == said);
+    if let Some((_, near)) = known.filter(|_| path == "spool") {
+        return Some((*near).to_owned());
+    }
     let one = |word: &str| word.to_lowercase().trim_end_matches('s').to_owned();
     // A shorter word is in too many descriptions to say anything.
     let is = |word: &str| typed.len() > 2 && one(word) == one(typed);
@@ -218,7 +239,14 @@ fn mistake(err: &clap::Error, args: &[OsString]) -> Value {
         });
         (format!("there is no command {typed}"), near)
     } else {
-        let near = said(ContextKind::SuggestedArg).or(said(ContextKind::SuggestedValue));
+        // Clap also offers those that only Spool itself uses, which can end a shift at once.
+        let hidden = |near: &String| {
+            let mut all = root.get_arguments().chain(cmd.get_arguments());
+            let name = near.trim_start_matches('-').split(['=', ' ']).next();
+            all.any(|arg| arg.is_hide_set() && arg.get_long() == name)
+        };
+        let near = said(ContextKind::SuggestedArg).filter(|near| !hidden(near));
+        let near = near.or(said(ContextKind::SuggestedValue));
         let below = said(ContextKind::Suggested).and_then(|tip| {
             let below = tip.strip_suffix("' exists")?.trim_start_matches('\'');
             Some(format!("{path} {below}"))
@@ -308,23 +336,60 @@ fn answer(wrong: &Value) -> String {
     text + &said("docs").map_or(String::new(), |page| format!(" and {page}"))
 }
 
+/// Which of these are installed on this computer.
+fn here(programs: &mut dyn Iterator<Item = (&'static str, &'static str)>) -> String {
+    let found = programs.filter(|(_, program)| crate::transport::program(program).is_some());
+    found.map(|(id, _)| id).collect::<Vec<_>>().join(",")
+}
+
+/// The agents of this computer whose plans Spool can read, with what reads them.
+pub(crate) fn planned() -> Option<String> {
+    let mut agents = ["claude", "codex", "agy", "grok"].map(|name| (name, name));
+    let found = here(&mut agents.iter_mut().map(|agent| *agent));
+    (!found.is_empty()).then(|| tracked(&found.split(',').collect::<Vec<_>>()))
+}
+
+/// The command that makes a factory with what is installed on this computer.
+pub(crate) fn command() -> Option<String> {
+    if let Some(agents) = planned() {
+        return Some(format!("spool init factory --all-in {agents}"));
+    }
+    let agents = here(&mut crate::agents::programs().filter(|(id, _)| {
+        let agent = crate::agents::get(id);
+        agent.is_some_and(|agent| agent.kind.is_some() && !agent.persistent())
+    }));
+    (!agents.is_empty()).then(|| format!("spool init factory --connect {agents} --project PATH"))
+}
+
 /// How to make a factory with what is installed on this computer.
 pub fn make() -> String {
-    let mut agents = vec!["claude", "codex", "agy", "grok"];
-    agents.retain(|name| crate::transport::program(name).is_some());
-    if agents.is_empty() {
-        return "Spool found no claude, codex, agy or grok on your PATH.\n\
-                Install one and run spool again, or use a local model:\n  \
-                spool init factory --model qwen3:4b"
-            .into();
+    match command() {
+        Some(run) if run.ends_with("PATH") => format!(
+            "Make a factory with the agents you have, and name the folder of your project:\n  {run}"
+        ),
+        Some(run) => format!("Make a factory with the agents you have:\n  {run}"),
+        None if crate::transport::program("devin").is_some() => {
+            "Spool found Devin. How to make a factory with it:\n  spool docs providers#devin".into()
+        }
+        None => "Spool found no claude, codex, agy or grok on your PATH, and none of the others \
+                 that it knows.\n\
+                 Install one and run spool again, or use a local model:\n  \
+                 spool init factory --model qwen3:4b"
+            .into(),
     }
+}
+
+fn tracked(agents: &[&str]) -> String {
     let connect = agents.join(",");
-    // Only tracking the plan of claude is called something else.
-    let track = connect.replace("claude", "claude-cli");
-    format!(
-        "Make a factory with the agents you have:\n  \
-         spool init factory --all-in --track {track} --connect {connect}"
-    )
+    // These two say themselves what is left. Without it, an agent gets no work until
+    // Chrome shows a page. Grok shows it in a terminal, which Windows has no way to read.
+    let own = |name: &&str| match *name {
+        "claude" => "claude-cli".into(),
+        "grok" if cfg!(unix) => "grok-cli".into(),
+        name => name.to_owned(),
+    };
+    let track = agents.iter().map(own).collect::<Vec<_>>().join(",");
+    format!("--track {track} --connect {connect}")
 }
 
 /// What `spool` alone says: what it is, and what to do next in this folder.
@@ -382,16 +447,21 @@ pub fn hello(path: &Path) -> Result<Value> {
 const EXAMPLES: &str = r#"spool up
 spool up trial --model qwen3:4b
 spool init factory --all-in --track claude-cli,codex --connect claude,codex
+spool init factory --all-in --connect claude --limit claude=12/5h
 spool init factory --model qwen3:4b
 spool init factory --connect opencode --project /absolute/path/to/repository
+spool init factory --pack ../pack
 spool docs
 spool docs queue
 spool docs --find "use two accounts"
 spool access
 spool access --refresh --fleet
+spool access --sign-in codex
 spool doctor --all-in
 spool doctor --all-in --live
 spool queue add mission.json --id first
+spool queue add mission.json --id first --workspace ../try
+spool queue add --group change.json
 spool queue work --all-in --live
 spool queue status
 spool queue status first
@@ -404,6 +474,8 @@ spool queue work --all-in --live --for-seconds 28800
 spool queue inspect mission.json
 spool queue advance plan.json --id bounds --enqueue
 spool queue discover profile.json --id checks --plan
+spool queue schedule schedules.json
+spool queue schedule schedules.json --for-seconds 28800
 spool queue repair --write app.py --pin test.py --resource codex --goal "Fix it" --budget 2 --failure-line FAILED -- python3 test.py
 spool queue describe first
 spool queue pause
@@ -450,6 +522,7 @@ spool activity --minutes 60
 spool activity --still
 spool factories
 spool factories --name "Night shift"
+spool factories --everywhere
 spool trace first
 spool trace --summary --days 7
 spool analytics
@@ -477,6 +550,7 @@ spool team recover
 spool team brief --agent codex --query "offline tests"
 echo '{"text":"Run the tests offline."}' | spool team remember --agent operator --id tests
 spool team forget --id tests --expect DIGEST
+spool team prune --days 30
 spool team read --kind memory --id tests
 spool team project ../app
 spool team import members.json
@@ -514,7 +588,11 @@ spool pool --off codex
 spool pool --on codex
 spool pool --use 80%
 spool pool --use claude=leftover
+spool pool --connect codex --track codex
 spool pool --connect opencode --project /absolute/path/to/repository
+spool pool --connect claude-cloud --routine trig_ID
+spool pool --connect devin-cloud --organization org-ID --most-acus 5 --limit 20
+spool pool --disconnect claude-cloud
 spool providers
 spool providers --refresh --fleet
 spool models
@@ -522,6 +600,21 @@ spool integrations
 spool integrations --refresh --fleet
 spool offers
 spool offers --refresh
+spool cloud login
+spool cloud link
+spool cloud unlink
+spool cloud logout
+spool cloud standby ssh:desk
+spool cloud standby --for NAME
+spool cloud standby https://spool-cloud-lease.YOU.workers.dev
+spool cloud standby --off
+spool cloud status
+spool lease status
+spool lease beat --host laptop
+spool lease claim --host standby
+spool lease dispatch --host laptop --epoch 1 --job one
+spool lease checkpoint
+spool lease handback --host laptop
 spool topology
 spool topology --refresh --fleet
 spool browser status
@@ -553,6 +646,7 @@ spool improve idea parser "Read each file once"
 spool improve run improve.json --for-seconds 21600
 spool improve pause
 spool improve continue
+spool improve anew
 spool check
 spool check --write
 spool check --write --list
@@ -595,6 +689,11 @@ spool community export first --out replay.json
 spool contribute OWNER/REPO -- python3 -m unittest
 spool receive OWNER/REPO
 spool receive OWNER/REPO --list
+spool requests github OWNER/REPO --mention fix.json
+spool requests linear --team ENG --label spool --mission fix.json
+spool requests slack --workspace T0123 --channel C0123 --person U0123 --missions missions
+spool requests jira --site example.atlassian.net --project APP --email you@example.com --label spool --mission fix.json
+spool requests github OWNER/REPO --pull-request review.json
 spool numbers
 spool numbers --publish
 spool numbers --check "build and test"
@@ -645,6 +744,15 @@ spool bus --expect-pool=DIGEST slack --id=ask reconcile --sender SENDER --expect
 mod tests {
     use super::*;
     use clap::{ArgAction, Parser};
+
+    #[test]
+    fn the_first_command_connects_what_can_work_at_once() {
+        let says = tracked(&["claude", "agy", "grok"]);
+        // On Windows nobody can read what Grok shows in a terminal.
+        let grok = if cfg!(unix) { "grok-cli" } else { "grok" };
+        let track = format!("--track claude-cli,agy,{grok} --connect claude,agy,grok");
+        assert!(says.ends_with(&track), "{says}");
+    }
 
     #[test]
     fn every_command_has_a_group_a_short_description_and_an_example() {

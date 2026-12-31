@@ -1,0 +1,29 @@
+<main id="content" class="account">
+<section id="account-page">
+<h1>Account</h1>
+<p class="lede">Sign in with GitHub to use Spool Cloud.</p>
+<p id="account-status" role="status" aria-live="polite"></p>
+<div id="account-guest">
+<p><a class="button" href="/api/auth/github">Sign in with GitHub</a></p>
+</div>
+<div id="account-user" hidden>
+<dl>
+<dt>Signed in</dt><dd id="account-login"></dd>
+<dt>Plan</dt><dd id="account-plan"></dd>
+</dl>
+<ul id="account-notices" hidden></ul>
+<div id="account-month" hidden>
+<h2>This month</h2>
+<dl id="account-usage"></dl>
+</div>
+<h2>Factories</h2>
+<ul id="account-factories"></ul>
+<div id="account-connected" hidden>
+<h2>Connected</h2>
+<ul id="account-connections"></ul>
+</div>
+<div class="actions" id="account-upgrade"></div>
+<div class="actions" id="account-leave"><button class="button" type="button" id="account-signout">Sign out</button></div>
+</div>
+</section>
+</main>

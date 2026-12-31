@@ -16,7 +16,6 @@ from pathlib import Path
 
 API = "https://api.github.com"
 REPO = "/repos/ashlrai/spool"
-WEB = "https://github.com/ashlrai/spool"
 HOUR = dt.timedelta(hours=1)
 DAY = dt.timedelta(days=1)
 OUTSIDE = {"NONE", "FIRST_TIMER", "FIRST_TIME_CONTRIBUTOR"}

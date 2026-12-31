@@ -437,6 +437,57 @@ fn a_rejected_candidate_never_creates_a_verified_patch_or_a_second_attempt() {
 }
 
 #[test]
+fn a_failed_check_says_whether_the_change_or_the_check_is_to_blame() {
+    let check = |quiet: bool, other: &str| {
+        let mut args = vec!["git", "diff", "--no-index"];
+        args.extend(quiet.then_some("--quiet"));
+        args.extend(["--", "slot.txt", other]);
+        json!(args)
+    };
+    let tried = |change: &str, verify: Value, guard: Option<Value>| {
+        let t = Lab::new();
+        let path = t.path("mission.json");
+        let mut mission: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        mission["verify"] = verify;
+        if let Some(guard) = guard {
+            mission["guards"][0]["verify"] = guard;
+        }
+        t.write("mission.json", mission.to_string());
+        let review = t.stage(change);
+        let said = t.with_pin("verify", review["review_sha256"].as_str().unwrap(), 1);
+        assert_eq!(said["status"], "failed");
+        // What the check printed is only for whoever ran it.
+        for kept in [t.get(&["list"]), t.cmd(&["bus", "status"], None, 0)] {
+            assert!(!kept.to_string().contains("CASE_"), "{kept}");
+        }
+        t.clean();
+        said
+    };
+    let right = "CASE_CORRECT\n";
+    let proves_nothing = tried(right, json!(["git", "--version"]), None);
+    assert_eq!(proves_nothing["reason"], "passed_before");
+    let why = proves_nothing["why"].as_str().unwrap();
+    assert!(why.contains("passes on the old files too"), "{why}");
+    assert_eq!(proves_nothing["output"], Value::Null);
+
+    let wrong = format!("{}CASE_WRONG\n", "CASE_LINE\n".repeat(2000));
+    let wrong = tried(&wrong, check(false, "expected.txt"), None);
+    assert_eq!(wrong["reason"], "check_failed");
+    let output = wrong["output"].as_str().unwrap();
+    assert!(
+        output.starts_with('…') && output.contains("CASE_WRONG"),
+        "{output}"
+    );
+    assert!(output.chars().count() <= 2001, "{}", output.len());
+
+    // A guard is no part of the goal. That it failed is all that is said.
+    let guard = check(true, "hidden.txt");
+    let guarded = tried(right, check(true, "expected.txt"), Some(guard));
+    assert_eq!(guarded["reason"], "guard_failed");
+    assert_eq!(guarded["output"], Value::Null);
+}
+
+#[test]
 fn relabeling_a_message_or_an_agent_cannot_change_the_approved_files() {
     let t = Lab::new();
     let preview = t.get(OFFER);

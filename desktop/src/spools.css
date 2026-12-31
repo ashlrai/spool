@@ -24,8 +24,9 @@
 .shelf li small {font-size:12px;line-height:1.45;color:var(--soft);white-space:nowrap}
 .shelf li small.rackConstraint{grid-column:2;white-space:normal}
 .shelf li small.rackDollars{display:block;font-weight:430;white-space:normal}
-.shelf h3 {margin:8px 8px 0;font-weight:550;color:var(--text)}
-.shelf .rackOwnerNote {margin:4px 8px 0;font-size:12px;font-weight:430;color:var(--soft)}
+/* In the middle, so that the name of an account with several spools stands below all of them and not below the first. */
+.shelf h3 {margin:8px 8px 0;font-weight:550;color:var(--text);text-align:center}
+.shelf .rackOwnerNote {margin:4px 8px 0;text-align:center;font-size:12px;font-weight:430;color:var(--soft)}
 
 .view .mixList>div {grid-template-columns:minmax(150px,30%) 1fr 132px}
 .mixList .rowButton {display:flex;justify-content:flex-start}
@@ -60,6 +61,11 @@
 .percent label {display:flex;align-items:center;gap:8px;white-space:nowrap}
 .percent input {width:48px;padding:4px 8px;text-align:right}
 .leftovers>p {margin-bottom:12px}
+.leftovers>.caption {margin:0 0 8px}
+.leftAtReset {list-style:none;margin:0 0 16px;padding:0}
+.leftAtReset li {display:grid;grid-template-columns:20px minmax(0,1fr) minmax(0,1.4fr);align-items:center;gap:4px 12px;min-height:32px;padding:8px 0;border-top:1px solid var(--line)}
+.leftAtReset b {font-weight:550;overflow-wrap:anywhere}
+.leftAtReset span {color:var(--soft);font-variant-numeric:tabular-nums;text-align:right}
 .given {list-style:none;margin:16px 0 0;padding:0}
 .given li {display:grid;grid-template-columns:72px minmax(0,1fr);gap:12px;padding:8px 0;border-top:1px solid var(--line)}
 .given b {font-weight:550}

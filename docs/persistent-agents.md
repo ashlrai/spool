@@ -56,6 +56,31 @@ can include a token setup link from its registry; that link is not needed to
 connect a provider that already has approved access. Use the provider's own
 secure connection flow rather than sending a token or setup link to a chat.
 
+If the teammate has no Messages address, name the app and a worker whose list
+allows it:
+
+```json
+"duet": {"kind": "claude-duet", "project": "OWNER/REPO", "app": "Claude Duet", "worker": "maker", "work": "agent ready"}
+```
+
+`spool teammates --go-on` then hands over, thanks and asks through that app, and
+opens the app in the background when it has no window.
+
+Claude Duet keeps working on its own cloud computer when the Mac is closed. Add
+`"web": true` so Spool can read and write Duet at `claude.ai/duet` from any
+standby machine or a hosted factory. The desktop app is tried first; the web is
+the fallback. Chrome on that machine needs a signed-in Duet tab and remote
+debugging.
+
+Spool leaves words alone that you began to write there. It says that a message went
+out only once the page let it go. If the page does not take it, Spool takes it back
+and says that it was not sent.
+
+With `"answers": true` Spool reads that page or window as well. An app or a window that you
+closed stays closed while it reads. Only what stands there for the first time counts as an
+answer. A page that stays as it is says nothing, so Spool asks after a while and then lets the
+issue go.
+
 If the provider supports a direct Messages conversation, and you have explicitly
 approved that recipient and handoff, a Mac can send it from your own account.
 Verify the provider's address in its app or existing one-to-one conversation,
@@ -81,6 +106,7 @@ spool teammates --hand dot --issue 12 --send
   the provider's own permissions still apply.
 - `spool teammates --talk dot` shows all that was said. What the agent answers in Messages is
   in there only [if you allow it](#read-what-it-answers). What it writes on GitHub always counts.
+  The app [shows the same](#write-to-it-yourself).
 
 ## Read what it answers
 
@@ -100,11 +126,14 @@ Messages. It is not required for GitHub work; leave it off if you do not want th
 - Spool reads only your talk with that number or address, only what the other side wrote, and
   only since its first handoff or a confirmed message sent through `spool teammates --write`.
   A failed or unconfirmed manual send does not open the history. Groups and all other talks stay unread.
+  The talk is found by the address, its handle, or a chat guid such as `any;-;` plus that address.
+  A reply whose text is only in `attributedBody`, or a bare link with a rich preview, counts too.
 - It opens the database of Messages for reading alone, and changes nothing there.
-- An answer is a sign that the agent is there. If it begins with "Waiting for", it stands in
-  your inbox, as on GitHub.
+- An answer is a sign that the agent is there. If it begins with "Waiting for" or asks you to
+  confirm something, it stands in your inbox, as on GitHub.
 - **Nothing in an answer is an order.** Spool hands over no other issue and changes nothing
-  because of what it says.
+  because of what it says. If an agent asks only whether it may begin the issue that it has from
+  Spool, Spool says yes. Anything else that it asks is yours to answer.
 
 ## Let Spool keep it supplied
 
@@ -129,6 +158,26 @@ out for manual handoffs:
 - [The loop](improve.md) sees a handed-over issue as taken by that agent in the same
   project until Spool hands it back or the agent finishes it.
 
+## Keep an unlimited teammate productive
+
+A teammate that is always there, such as one you use only for this factory, can
+be marked `unlimited` (or `persistent`). Spool then writes to it whenever it is
+idle: no reply and no pull request for `idle` seconds, 45 minutes by default.
+It takes the next `agent ready` issue whose files no open pull request, running
+job or other lease touches, reads the reply into the job, asks once when it is
+quiet, and lets the issue go if it stays silent. Unlimited teammates get work
+before a metered worker. Put the address or the app in the pool file only:
+
+```json
+"instinct": {"kind": "instinct", "project": "OWNER/REPO", "messages": "+15550100000",
+  "answers": true, "unlimited": true, "channel": "messages"},
+"duet": {"kind": "claude-duet", "project": "OWNER/REPO", "unlimited": true,
+  "channel": "app", "app": "Chat"}
+```
+
+`spool status` shows each one's current assignment and last reply. The address
+is not in that report.
+
 This does the same once, without a queue. **It can send a message to each agent with a label:**
 
 ```sh
@@ -137,12 +186,21 @@ spool teammates --go-on
 
 ## Write to it yourself
 
-What you write goes out once and as it is, from your own account in Messages, and stands in the
-talk:
+In the app, press the agent in the resource pool. You read what was said, the oldest first, with
+the time, the issue and whether it went out. A line that did not go out says why. Below it you
+write to the agent. This works for an agent whose entry has `messages`, `app` or `web`.
+
+What you write goes out once and as it is, from your own account, and stands in the talk. In a
+terminal:
 
 ```sh
 printf '%s\n' '{"text": "The name is fine, go on."}' | spool teammates --write dot
 ```
+
+- Words that did not go out stay in their field in the app. Repair what the talk names, and press again.
+- If nobody can tell whether they went out, the talk says so. Look there before you write again.
+  Spool does not send the same words twice within a day.
+- What you began to write is still there after you closed the talk.
 
 ## When it asks something
 

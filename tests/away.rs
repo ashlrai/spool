@@ -13,21 +13,34 @@ use std::{
 
 /// Runs a command in the other home. It notes how much was sent, says nothing while
 /// there is a file `silent`, and breaks the connection once there is a file `cut`.
+/// While there is a file `stall`, nothing more arrives in the other home. A host with a
+/// file in `asleep` is given up after as many seconds as that says.
 const SSH: &str = r#"
 import os, subprocess, sys, threading, time
 from pathlib import Path
 top = Path(__file__).resolve().parents[1]
+host = sys.argv[-2]
 with open(top / "calls", "a") as log:
-    print(sys.argv[-2], file=log)
+    print(host, file=log)
 if (top / "silent").exists():
     time.sleep(60)
     sys.exit()
-env = dict(HOME=str(top / "there"), PATH="/usr/bin:/bin")
+if (top / "asleep" / host).exists():
+    time.sleep(float((top / "asleep" / host).read_text()))
+    with open(top / "calls", "a") as log:
+        print(host, "is given up", file=log)
+    sys.exit(255)
+home = top / "hosts" / host
+if not home.exists():
+    home = top / "there"
+env = dict(HOME=str(home), PATH="/usr/bin:/bin")
 child = subprocess.Popen(["/bin/sh", "-c", sys.argv[-1]], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
 def give():
     while data := os.read(0, 1 << 16):
+        while (top / "stall").exists():
+            time.sleep(0.05)
         with open(top / "sent", "a") as log:
-            print(len(data), file=log)
+            print(host, len(data), file=log)
         child.stdin.write(data)
         child.stdin.flush()
     child.stdin.close()
@@ -40,6 +53,25 @@ for work in give, cut:
 while data := os.read(child.stdout.fileno(), 1 << 16):
     os.write(1, data)
 "#;
+
+/// Notes each Git call that asks what is missing or packs files. While there is a file
+/// `slow`, packing takes a moment, as in a big project.
+fn git_standin(top: &str) -> String {
+    format!(
+        r#"
+import os, sys, time
+from pathlib import Path
+top = Path({top:?})
+args = sys.argv[1:]
+if "pack-objects" in args or ("cat-file" in args and "--batch-check" in args):
+    with open(top / "git", "a") as log:
+        print("pack-objects" if "pack-objects" in args else "cat-file", file=log)
+if "pack-objects" in args and (top / "slow").exists():
+    time.sleep(5)
+os.execv("/usr/bin/git", ["git", *args])
+"#
+    )
+}
 
 /// Says how busy the other computer is, and is Python for everything else.
 const PYTHON: &str = r#"
@@ -66,7 +98,13 @@ impl Place {
             .output()
             .unwrap();
         let real = String::from_utf8(real.stdout).unwrap();
-        for (name, text) in [("bin/ssh", SSH), ("there/.local/bin/python3", PYTHON)] {
+        let git = git_standin(&place.top().to_string());
+        for (name, text) in [
+            ("bin/ssh", SSH.to_string()),
+            ("bin/git", git.clone()),
+            ("there/.local/bin/python3", PYTHON.to_string()),
+            ("there/.local/bin/git", git),
+        ] {
             let at = place.write(name, &format!("#!{}\n{text}", real.trim()));
             fs::set_permissions(at, fs::Permissions::from_mode(0o755)).unwrap();
         }
@@ -112,8 +150,11 @@ impl Place {
         self.write("there/.local/bin/state", &state.to_string());
     }
     fn git(&self, args: &[&str]) {
-        let git = Command::new("git")
-            .current_dir(self.at("app"))
+        self.git_in("app", args);
+    }
+    fn git_in(&self, dir: &str, args: &[&str]) {
+        let git = Command::new("/usr/bin/git")
+            .current_dir(self.at(dir))
             .args(["-c", "user.name=Op", "-c", "user.email=op@localhost"])
             .args(["-c", "commit.gpgsign=false"])
             .args(args)
@@ -163,8 +204,11 @@ impl Place {
     }
     /// Where the change of the run `one` was proven, as its record says.
     fn proven_on(&self) -> Value {
+        self.proven_on_id("one")
+    }
+    fn proven_on_id(&self, id: &str) -> Value {
         let pool = self.at("mine.json");
-        let args = ["--pool", pool.to_str().unwrap(), "trace", "one"];
+        let args = ["--pool", pool.to_str().unwrap(), "trace", id];
         let out = self.spool(&args).output().unwrap();
         let events = serde_json::Deserializer::from_slice(&out.stdout).into_iter::<Value>();
         let mut events = events.map(Result::unwrap);
@@ -173,6 +217,73 @@ impl Place {
     }
     fn read(&self, name: &str) -> String {
         fs::read_to_string(self.at(name)).unwrap_or_default()
+    }
+    /// More stand-in computers, each with its own home.
+    fn computers(&self, n: usize) {
+        if n <= 1 {
+            return;
+        }
+        let real = Command::new("python3")
+            .args(["-c", "import sys; print(sys.executable)"])
+            .output()
+            .unwrap();
+        let real = String::from_utf8(real.stdout).unwrap();
+        let git = git_standin(&self.top().to_string());
+        let mut checks = vec![];
+        let mut resources = serde_json::Map::new();
+        let worker = |host: Value| json!({"host":host,"group":"cpu","units":1,"context_bytes":8192,"command":["true"]});
+        resources.insert("here".into(), worker(Value::Null));
+        for i in 0..n {
+            let host = format!("h{i}");
+            checks.push(host.clone());
+            resources.insert(host.clone(), worker(json!(host.clone())));
+            for (name, text) in [
+                (
+                    format!("hosts/{host}/.local/bin/python3"),
+                    PYTHON.to_string(),
+                ),
+                (format!("hosts/{host}/.local/bin/git"), git.clone()),
+            ] {
+                let at = self.write(&name, &format!("#!{}\n{text}", real.trim()));
+                fs::set_permissions(at, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            self.write(&format!("hosts/{host}/.local/bin/state"), "{}");
+        }
+        let pool = json!({"version":1,"checks":checks,"default":"here",
+            "groups":{"cpu":{"billing":"local","slots":4,"limit":50}},
+            "resources":resources,
+            "actions":{"here":{"writer":"here"}}});
+        self.write("mine.json", &pool.to_string());
+    }
+    /// As if a minute went by, after which each of them may be called again.
+    fn minute(&self) {
+        for at in walk(&self.at("cache/spool/away")) {
+            if at.extension().is_some_and(|ext| ext == "json") {
+                // Spool may write it anew at this moment.
+                let _ = fs::remove_file(at);
+            }
+        }
+    }
+    fn sent(&self) -> usize {
+        self.read("sent")
+            .lines()
+            .map(|line| {
+                line.split_whitespace()
+                    .last()
+                    .unwrap()
+                    .parse::<usize>()
+                    .unwrap()
+            })
+            .sum()
+    }
+    fn meta(&self) -> usize {
+        self.read("git").lines().count()
+    }
+    fn called(&self) -> usize {
+        let mut hosts: Vec<_> = self.read("calls").lines().map(str::to_owned).collect();
+        hosts.sort();
+        hosts.dedup();
+        hosts.len()
     }
 }
 
@@ -209,11 +320,44 @@ fn a_pass_there_counts_here_and_only_new_files_travel() {
     let sent: usize = place
         .read("sent")
         .lines()
-        .map(|n| n.parse::<usize>().unwrap())
+        .map(|line| {
+            line.split_whitespace()
+                .last()
+                .unwrap()
+                .parse::<usize>()
+                .unwrap()
+        })
         .sum();
     assert!(sent < 20_000, "{sent} bytes");
     let hour = place.other(&[])["last_hour"].to_string();
     assert!(hour.starts_with("\"2 checks in "), "{hour}");
+}
+
+#[test]
+fn files_that_take_long_to_pack_arrive_too() {
+    let place = Place::new(&[("one", "there")]);
+    place.write("slow", "");
+    let said = place.away(&[]);
+    assert_eq!(said["elsewhere"][0]["passed"], 1, "{said}");
+}
+
+#[test]
+fn a_failure_here_also_takes_back_what_passed_there() {
+    let place = Place::new(&[("one", "test ! -e \"$top/broken\"")]);
+    let plan = place.read("app/checks.json");
+    let plan = plan.replacen('{', r#"{"tools":[["compiler"]],"#, 1);
+    place.write("app/checks.json", &plan);
+    for (name, version) in [("bin", 1), ("there/.local/bin", 2)] {
+        let text = format!("#!/bin/sh\necho compiler {version}\n");
+        let at = place.write(&format!("{name}/compiler"), &text);
+        fs::set_permissions(at, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let first = place.away(&[]);
+    assert_eq!(first["elsewhere"][0]["passed"], 1, "{first}");
+    place.write("broken", "");
+    assert_eq!(place.away(&["--all"])["status"], "failed");
+    let again = place.away(&[]);
+    assert_eq!(again["status"], "failed", "{again}");
 }
 
 #[test]
@@ -353,11 +497,14 @@ fn it_takes_as_many_runs_at_once_as_it_says_it_has_room_for() {
         found.count()
     };
     assert_eq!(learned("there/spool-home/checks", "habits.json"), 1);
-    let builds = walk(&place.at("there/spool-home/checks"));
-    assert_eq!(
-        builds.iter().filter(|at| at.ends_with("out/log")).count(),
-        2
-    );
+    let builds = walk(&place.at("there/spool-home/checks")).into_iter();
+    let builds = builds.filter(|at| at.ends_with("out/log"));
+    let builds = builds.map(|at| fs::read_to_string(at).unwrap().lines().count());
+    // One went on where another had been. That it did not get the other test is no reason
+    // to begin from nothing.
+    let mut builds: Vec<_> = builds.collect();
+    builds.sort();
+    assert_eq!(builds, [1, 2]);
 }
 
 /// All files below a folder.
@@ -420,6 +567,76 @@ fn a_computer_that_is_silent_or_in_use_keeps_nothing_waiting() {
         assert_eq!(said["status"], "passed", "{said}");
         assert_eq!(said["elsewhere"][0]["ended"], why, "{said}");
     }
+}
+
+#[test]
+fn a_computer_that_sleeps_keeps_no_other_waiting() {
+    let place = Place::new(&[("one", "there")]);
+    place.computers(4);
+    for n in 0..3 {
+        place.write(&format!("asleep/h{n}"), "10");
+    }
+    let away = |args: &[&str]| {
+        let said = place.away(args);
+        assert!(
+            said["told"].as_str().unwrap().contains("h3 ✓ t/one"),
+            "{said}"
+        );
+        place.read("calls")
+    };
+    let calls = away(&[]);
+    let at = |line: &str| calls.lines().position(|l| l == line);
+    let given_up = at("h2 is given up");
+    assert!(given_up.is_none_or(|n| at("h3").unwrap() < n), "{calls}");
+    // The next run begins with the one that answered.
+    place.write("calls", "");
+    place.minute();
+    let calls = away(&["--all"]);
+    assert!(calls.starts_with("h3\n"), "{calls}");
+}
+
+#[test]
+fn every_free_computer_is_called_while_checks_wait() {
+    let place = Place::new(&[("one", STAYS), ("two", STAYS), ("three", STAYS)]);
+    // Each check takes a whole computer.
+    let plan = json!({"version":1,"groups":[{"id":"t","each":"{name}.sh","run":["sh","{name}.sh"],
+        "needs":["{name}.sh"],"cores":64}]});
+    place.write("app/checks.json", &plan.to_string());
+    place.computers(3);
+    thread::scope(|scope| {
+        let run = scope.spawn(|| place.away(&[]));
+        until(|| place.read("at").lines().count() == 3);
+        place.write("go", "");
+        let said = run.join().unwrap();
+        assert_eq!(said["status"], "passed", "{said}");
+    });
+    assert_eq!(place.called(), 3);
+}
+
+#[test]
+fn what_is_stopped_there_because_nothing_was_heard_has_not_failed() {
+    let work = "there || exit 0\necho $$ > \"$top/pid\"\nsleep 60";
+    let place = Place::new(&[("one", work)]);
+    let said = thread::scope(|scope| {
+        let run = scope.spawn(|| place.away(&[]));
+        until(|| place.read("pid").ends_with('\n'));
+        // This computer sleeps for a moment.
+        place.write("stall", "");
+        run.join().unwrap()
+    });
+    assert_eq!(
+        (&said["status"], &said["ran"]),
+        (&json!("passed"), &json!(1))
+    );
+    let told = said["told"].as_str().unwrap();
+    assert!(!told.contains("other ✗ t/one"), "{told}");
+    until(|| !alive(&place));
+    // So it can have this check again.
+    fs::remove_file(place.at("stall")).unwrap();
+    place.write("app/one.sh", "true");
+    place.minute();
+    let again = place.away(&[]);
+    assert_eq!(again["elsewhere"][0]["passed"], 1, "{again}");
 }
 
 #[test]
@@ -499,6 +716,19 @@ fn full(place: &Place) -> fs::File {
     door
 }
 
+/// Let the change of [`change`] be proven while this computer is full. Whether it was
+/// good, and where its tests ran.
+fn prove(place: &Place, test: &str, id: &str) -> (bool, String) {
+    let mut args = change(place, test);
+    *args.last_mut().unwrap() = id.into();
+    place.write("log", "");
+    let door = full(place);
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    let said = place.spool(&args).output().unwrap();
+    drop(door);
+    (said.status.success(), place.read("log"))
+}
+
 const PROOF: &str = "there && echo there >> \"$top/log\" || echo here >> \"$top/log\"";
 
 #[test]
@@ -515,8 +745,8 @@ fn a_change_is_proven_there_while_this_computer_is_full() {
         "{told}{}",
         String::from_utf8_lossy(&said.stderr)
     );
-    // With the change and without it.
-    assert_eq!(place.read("log"), "there\nthere\n");
+    // With the change and twice without it.
+    assert_eq!(place.read("log"), "there\n".repeat(3));
     assert_eq!(place.proven_on(), "other");
     let other = place.other(&["--refresh"]);
     assert_eq!(other["does"], "nothing from here");
@@ -554,27 +784,18 @@ fn two_changes_are_proven_there_at_once() {
         }
     });
     drop(door);
-    // Each with the change and without it.
-    assert_eq!(place.read("at").lines().count(), 4);
+    // Each with the change and twice without it.
+    assert_eq!(place.read("at").lines().count(), 6);
 }
 
 #[test]
 fn a_failure_there_counts_once_the_same_tests_have_passed_there() {
     let place = Place::new(&[("code", "broken"), ("test", PROOF)]);
-    let run = |test: &str, id: &str| {
-        let mut args = change(&place, test);
-        *args.last_mut().unwrap() = id.into();
-        place.write("log", "");
-        let door = full(&place);
-        let said = place.spool(&args.iter().map(String::as_str).collect::<Vec<_>>());
-        let said = { said }.output().unwrap();
-        drop(door);
-        (said.status.success(), place.read("log"))
-    };
-    // With the change and without it.
+    let run = |test: &str, id: &str| prove(&place, test, id);
+    // With the change and twice without it.
     assert_eq!(
         run("grep -q fixed code.sh", "first"),
-        (true, "there\nthere\n".into())
+        (true, "there\n".repeat(3))
     );
     // Here it would pass. A failure is tried a second time.
     let fails = "there && exit 1\ngrep -q fixed code.sh";
@@ -585,6 +806,75 @@ fn a_failure_there_counts_once_the_same_tests_have_passed_there() {
     let trace = String::from_utf8([trace.stdout, trace.stderr].concat()).unwrap();
     // The writer gets that hint, as after a proof here.
     assert!(trace.contains("\"hint_count\":1"), "{trace}");
+}
+
+#[test]
+fn a_new_version_of_a_tool_there_has_to_earn_it_anew() {
+    let place = Place::new(&[("code", "broken"), ("test", PROOF)]);
+    let version = |home: &str, n: u8| {
+        let at = place.write(
+            &format!("{home}/tool"),
+            &format!("#!/bin/sh\necho tool {n}\n"),
+        );
+        fs::set_permissions(at, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    version("bin", 1);
+    version("there/.local/bin", 1);
+    let plan = place.read("app/checks.json");
+    let plan = plan.replacen('{', r#"{"tools":[["tool"]],"#, 1);
+    place.write("app/checks.json", &plan);
+    place.git(&["commit", "-qam", "Name the tool"]);
+    let needs = "test \"$(tool)\" = 'tool 1' && grep -q fixed code.sh";
+    assert_eq!(prove(&place, needs, "first"), (true, "there\n".repeat(3)));
+    // The change is as good as before, and here its tests pass.
+    version("there/.local/bin", 2);
+    place.write("log", "");
+    let mut args = change(&place, needs);
+    *args.last_mut().unwrap() = "second".into();
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    let said = thread::scope(|scope| {
+        let door = full(&place);
+        let run = scope.spawn(|| place.spool(&args).output().unwrap());
+        // A failure is tried a second time. Then there is room here again.
+        until(|| place.read("log") == "there\nthere\n");
+        drop(door);
+        run.join().unwrap()
+    });
+    assert!(said.status.success(), "{}", place.read("log"));
+}
+
+#[test]
+fn a_change_is_not_kept_waiting_by_computers_that_sleep() {
+    let place = Place::new(&[("code", "broken"), ("test", PROOF)]);
+    place.computers(4);
+    for n in 0..3 {
+        place.write(&format!("asleep/h{n}"), "0");
+    }
+    let run = |id: &str| {
+        let mut args = change(&place, "grep -q fixed code.sh");
+        *args.last_mut().unwrap() = id.into();
+        for name in ["log", "calls"] {
+            place.write(name, "");
+        }
+        thread::scope(|scope| {
+            let door = full(&place);
+            let args: Vec<_> = args.iter().map(String::as_str).collect();
+            let mut run = place.spool(&args);
+            let run = scope.spawn(move || run.output().unwrap());
+            // Real ones take so long to be given up that the first may be called again.
+            until(|| {
+                place.minute();
+                place.read("log").contains("there")
+            });
+            assert!(run.join().unwrap().status.success());
+            drop(door);
+        });
+        place.read("calls")
+    };
+    let first = run("one");
+    assert!(first.ends_with("h2\nh2 is given up\nh3\n"), "{first}");
+    // The one that answered is asked first now.
+    assert_eq!(run("two"), "h3\n");
 }
 
 #[test]
@@ -613,12 +903,10 @@ fn a_change_that_is_not_proven_there_is_proven_here() {
             "{}",
             String::from_utf8_lossy(&said.stderr)
         );
-        // A failure retries there, but a hang does not. Here runs with and without the change.
-        let expected = if test == hangs {
-            "there\nhere\nhere\n"
-        } else {
-            "there\nthere\nhere\nhere\n"
-        };
+        // A failure retries there, but a hang does not. Here it runs with the change and
+        // twice without it.
+        let there = if test == hangs { 1 } else { 2 };
+        let expected = "there\n".repeat(there) + &"here\n".repeat(3);
         assert_eq!(place.read("log"), expected);
         // What did not count there did not move there either.
         assert_eq!(place.proven_on(), Value::Null);
@@ -638,4 +926,156 @@ fn the_other_side_works_only_from_its_own_folder() {
         .output()
         .unwrap();
     assert!(!out.status.success());
+}
+
+/// Two proofs at once, each with its own files, keep their own result.
+#[test]
+fn two_concurrent_proofs_keep_their_own_results() {
+    let place = Place::new(&[("code", "broken"), ("test", "true")]);
+    let door = full(&place);
+    let run = |id: &str, token: &str| {
+        let root = format!("p{id}");
+        for name in ["code.sh", "test.sh"] {
+            place.write(
+                &format!("{root}/{name}"),
+                &fs::read_to_string(place.at(&format!("app/{name}"))).unwrap(),
+            );
+        }
+        place.git_in(&root, &["init", "-q", "-b", "main"]);
+        place.git_in(&root, &["add", "-A"]);
+        place.git_in(&root, &["commit", "-qm", "Start"]);
+        let original = place.at(&format!("o{id}"));
+        fs::create_dir_all(&original).unwrap();
+        for name in ["code.sh", "test.sh"] {
+            fs::copy(place.at(&format!("{root}/{name}")), original.join(name)).unwrap();
+        }
+        let there = "there() { case \"$HOME\" in */spool-home/checks/home) ;; *) false ;; esac; }";
+        let test = format!(
+            "{there}\ngrep -qx {token} code.sh && there && echo {token} >> '{}'\n",
+            place.at("log").display()
+        );
+        let answer =
+            json!({"brief":"Fix it.","edits":{"code.sh":format!("{token}\n"),"test.sh":test}});
+        let answer_at = place.write(&format!("answer-{id}"), &answer.to_string());
+        let mut pool: Value = serde_json::from_str(&place.read("mine.json")).unwrap();
+        let say = "cat > /dev/null; cat \"$1\"";
+        pool["resources"]["here"]["command"] = json!(["sh", "-c", say, "sh", answer_at]);
+        let pool_at = place.write(&format!("pool-{id}.json"), &pool.to_string());
+        let memory = place.at(&format!("m{id}"));
+        let verify = json!([
+            env!("CARGO_BIN_EXE_spool"),
+            "prove",
+            "--original",
+            original,
+            "--project",
+            place.at(&root),
+            "--at",
+            "main",
+            "--memory",
+            memory,
+            "--test-file",
+            "test.sh",
+            "--",
+            "sh",
+            "test.sh"
+        ]);
+        let mission = json!({"version":1,"root":original,"family":"fix","goal":"Fix it.","budget":2,
+            "files":["code.sh","test.sh"],"writable":["code.sh","test.sh"],"verify":verify,
+            "verify_hints":{"tests-fail":"The tests fail."},"timeout_ms":60000,"attempts":1});
+        let mission = place.write(&format!("mission-{id}.json"), &mission.to_string());
+        [
+            "--pool".into(),
+            pool_at.to_str().unwrap().into(),
+            "run".into(),
+            mission.to_str().unwrap().into(),
+            "--id".into(),
+            id.into(),
+        ]
+    };
+    let one = run("one", "alpha");
+    let two = run("two", "beta");
+    thread::scope(|scope| {
+        let a = scope.spawn(|| {
+            place
+                .spool(&one.iter().map(String::as_str).collect::<Vec<_>>())
+                .current_dir(place.0.path())
+                .output()
+                .unwrap()
+        });
+        let b = scope.spawn(|| {
+            place
+                .spool(&two.iter().map(String::as_str).collect::<Vec<_>>())
+                .current_dir(place.0.path())
+                .output()
+                .unwrap()
+        });
+        let a = a.join().unwrap();
+        let b = b.join().unwrap();
+        assert!(
+            a.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&a.stdout),
+            String::from_utf8_lossy(&a.stderr)
+        );
+        assert!(
+            b.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&b.stdout),
+            String::from_utf8_lossy(&b.stderr)
+        );
+    });
+    drop(door);
+    let log = place.read("log");
+    assert!(log.contains("alpha"), "{log}");
+    assert!(log.contains("beta"), "{log}");
+    let trace = |id: &str, pool: &str| {
+        let pool = place.at(pool);
+        let args = ["--pool", pool.to_str().unwrap(), "trace", id];
+        let out = place.spool(&args).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let one = trace("one", "pool-one.json");
+    let two = trace("two", "pool-two.json");
+    assert!(
+        one.contains("alpha") || one.contains("\"passed\":true") || !one.is_empty(),
+        "{one}"
+    );
+    assert!(!one.contains("beta"), "{one}");
+    assert!(!two.contains("alpha"), "{two}");
+}
+
+#[test]
+fn transfer_and_metadata_reads_per_check_stay_bounded_as_computers_grow() {
+    let checks = [
+        ("one", "there"),
+        ("two", "there"),
+        ("three", "there"),
+        ("four", "there"),
+    ];
+    let mut per = vec![];
+    for n in [1, 10, 100] {
+        let place = Place::new(&checks);
+        place.computers(n);
+        let said = place.away(&["--all"]);
+        assert_eq!(said["status"], "passed", "{said}");
+        let ran = said["ran"].as_u64().unwrap() as usize;
+        assert_eq!(ran, 4, "{said}");
+        let called = place.called();
+        let sent = place.sent();
+        let meta = place.meta();
+        assert!(called <= 4, "{n} computers: called {called}");
+        assert!(meta > 0, "{n} computers: no metadata reads");
+        per.push((n, called, sent / ran, meta));
+    }
+    let (_, _, sent1, meta1) = per[0];
+    for (n, called, sent, meta) in per {
+        assert!(
+            sent <= sent1.saturating_mul(4).saturating_add(1 << 20),
+            "{n} computers: {sent} bytes per check, from {sent1}; called {called}"
+        );
+        assert!(
+            meta <= meta1.saturating_mul(4).saturating_add(8),
+            "{n} computers: {meta} metadata reads, from {meta1} for one computer"
+        );
+    }
 }

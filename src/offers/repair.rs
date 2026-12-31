@@ -35,11 +35,9 @@ struct Page {
 }
 
 fn read(url: &str) -> Result<Page> {
-    let script = transport::with_runtime(table::NEWS);
-    let mut child =
-        transport::isolated_python(&script).context("Python 3.9 or later is required")?;
-    child.args(["--offer-page", url]);
-    let out = transport::run(child, b"", 40_000, 256 * 1024)?;
+    let mut script = transport::Script::new(table::NEWS)?;
+    script.child.args(["--offer-page", url]);
+    let out = script.run(b"", 40_000, 256 * 1024)?;
     ensure!(out.success, "the page of an offer could not be read");
     transport::object(&out.stdout).context("invalid reply about an offer")
 }
@@ -56,7 +54,7 @@ fn order_with(
     with: &Path,
     read: impl Fn(&str) -> Result<Page>,
 ) -> Result<Option<String>> {
-    let approved: Mission = serde_json::from_slice(&fs::read(with)?)?;
+    let approved: Mission = crate::spec::read(with)?;
     let project = with.parent().context("missing parent")?;
     let home = project.join(&approved.root);
     let Ok(list) = fs::read_to_string(home.join(LIST)) else {
@@ -99,7 +97,7 @@ fn order_with(
     let row = offer.line.to_owned();
     let asked = serde_json::to_vec(&Asked { row, day, text })?;
     fs::write(dir.join(PAGE), asked)?;
-    let exe = std::env::current_exe()?;
+    let exe = crate::upkeep::spool()?;
     let words = |path: &Path| Ok::<_, anyhow::Error>(path.to_str().context("UTF-8")?.to_owned());
     let mission = Mission {
         family: FAMILY.into(),
@@ -325,13 +323,11 @@ mod tests {
             "resources":{"one":{"group":"work","units":1,"context_bytes":50_000,"command":["agent"]}},
             "actions":{"one":{"writer":"one"}}}))?;
         let mission = project.join("mission.json");
-        fs::write(
-            &mission,
-            json!({"version":1,"family":"news","goal":"Improve.","root":".",
+        let approved = json!({"version":1,"family":"news","goal":"Improve.","root":".",
             "files":["a.py"],"writable":["a.py"],"verify":["true"],"budget":7,"timeout_ms":9000,
-            "allow_resources":["one"]})
-            .to_string(),
-        )?;
+            "allow_resources":["one"]});
+        // As Windows PowerShell writes a file, with a mark in front.
+        fs::write(&mission, format!("\u{feff}{approved}"))?;
         let look = |gone: Value| {
             let looks = json!({"https://a.example/plan":{"looked_at":9,"gone":gone}});
             fs::write(state.join("offer-pages.json"), looks.to_string())
