@@ -1016,6 +1016,46 @@ sys.exit({code})
             stopped(stage, [init, reply, result], code)
         together.cases(self, jobs)
 
+    def test_only_a_live_trace_flushes_each_line(self):
+        class Output(io.BytesIO):
+            writes = 0
+
+            def write(self, data):
+                self.writes += 1
+                return super().write(data)
+
+        chunk = dict(sessionUpdate="agent_message_chunk", content=dict(text="x"))
+        messages = [
+            dict(id=0, result=dict(protocolVersion=1)),
+            dict(id=1, result=dict(sessionId="one")),
+            *[dict(method="session/update", params=dict(update=chunk))] * 100,
+            dict(id=2, result=dict(stopReason="end_turn")),
+        ]
+        acp = "".join(json.dumps(dict(jsonrpc="2.0", **m)) + "\n" for m in messages).encode()
+        plain = b"working\n" * 100
+        for provider, data, answer, writes in (
+            ("command", plain, plain.decode(), 1), ("acp", acp, "x" * 100, 0),
+        ):
+            for on in (False, True):
+                args = SimpleNamespace(provider=provider, program=["agent"], steps=worker.Steps())
+                args.steps.on = on
+                raw = Output()
+                files = [io.BytesIO(), io.BufferedRandom(raw, buffer_size=8192)]
+                with (
+                    self.subTest(provider=provider, on=on),
+                    patch.object(worker, "fenced", return_value=[]),
+                    patch.object(worker, "signal") as timer,
+                    patch.object(args.steps, "follow"),
+                    patch("tempfile.TemporaryFile", side_effect=files),
+                    patch("subprocess.Popen") as start,
+                ):
+                    timer.setitimer.return_value = (0, 0)
+                    start.return_value.stdout = io.BytesIO(data)
+                    start.return_value.wait.return_value = 0
+                    result = worker.run_any(args, "task", self.home, {"TMPDIR": str(self.home)}, self.home)
+                    self.assertEqual(result, (answer, 0, None))
+                    self.assertEqual(raw.writes, data.count(b"\n") if on else writes)
+
     def test_a_reply_totals_tokens_once_across_models(self):
         init, reply, result = claude_completed("done")
         result["modelUsage"] = {f"model-{n}": dict(inputTokens=3, outputTokens=4) for n in range(100)}
@@ -2944,6 +2984,7 @@ def load_tests(loader, tests, pattern):
         alone=(
             "test_what_cannot_be_ended_holds_a_call_for_seconds_only",
             "test_a_second_message_to_devin_gets_only_the_time_that_is_left",
+            "test_only_a_live_trace_flushes_each_line",
             "test_a_reply_totals_tokens_once_across_models",
             "test_only_macos_claude_uses_the_effective_os_username",
             "test_invalid_macos_username_is_private_and_stops_before_dispatch",
