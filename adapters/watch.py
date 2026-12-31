@@ -232,9 +232,8 @@ class Mission:
             require(len(raw) <= MAX)
             spec = decode(raw)
             files, checks = spec["files"], spec.get("verify_files", [])
-            require(isinstance(spec["root"], str) and "\x00" not in spec["root"] and isinstance(files, list))
-            require(isinstance(checks, list) and 1 <= len(files) <= 512)
-            require(all(isinstance(p, str) and "\x00" not in p for p in files + checks))
+            require(isinstance(files, list) and isinstance(checks, list) and 1 <= len(files) <= 512)
+            require(all(isinstance(p, str) and "\x00" not in p for p in [spec["root"], *files, *checks]))
         except (ValueError, KeyError, TypeError):
             raise Refused("invalid", "mission") from None
         root, self.root = contained(self.path.parent, spec["root"], "source_root", pins.contained)
