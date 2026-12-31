@@ -154,8 +154,8 @@ class PublishTests(unittest.TestCase):
             if argv[1] == "diff":
                 return "" if self.tags.get(argv[3]) == self.head else self.since
             if argv[1] == "ls-remote":
-                tag = argv[3].rsplit("/", 1)[1]
-                return f"{self.tags[tag]}\trefs/tags/{tag}" if tag in self.tags else ""
+                return "\n".join(f"{sha}\trefs/tags/{tag}" for tag, sha in self.tags.items()
+                                 if Path(f"refs/tags/{tag}").match(argv[3]))
             if argv[:3] == ("gh", "workflow", "run"):
                 tag, sha = (arg.split("=")[1] for arg in argv[-3::2])
                 self.assertEqual(sha, self.head)
@@ -437,6 +437,20 @@ class PublishTests(unittest.TestCase):
         done = self.run_all()
         self.assertEqual(done[3], f"v{publish.successor(self.now)}")
         self.assertTrue(any(d.startswith("git push --quiet origin HEAD:main") for d in self.did))
+
+    def test_many_tags_without_listed_releases_are_looked_up_together(self):
+        last = f"v{self.now}"
+        self.tags = {last: OLD}
+        new = self.now
+        for _ in range(100):
+            new = publish.successor(new)
+            self.tags[f"v{new}"] = OLD
+        taken = publish.successor(new)
+        free = publish.successor(taken)
+        self.rows = [self.draft(f"v{taken}"), self.draft(last, False)]
+        self.tags[f"v{publish.successor(free)}"] = OLD
+        self.assertEqual(self.run_all(given="New.")[3], f"v{free}")
+        self.assertLessEqual(sum(d.startswith("git ls-remote ") for d in self.did), 5)
 
     def test_a_draft_without_a_tag_is_not_used_for_the_next_version(self):
         tag = f"v{self.now}"

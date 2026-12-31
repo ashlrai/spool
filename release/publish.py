@@ -588,7 +588,13 @@ def publish(given, every=0, at_once=False):
     elif (release and not (ready or active)) or (at and at != head):
         # That version is taken. A tag never moves to other source.
         new = successor(version(ROOT))
-        while "v" + new in known or tagged("v" + new):
+        taken = set(known)
+        while "v" + new in taken or tagged("v" + new):
+            if "v" + new not in taken:
+                # Other tags may be missing from the list of releases too.
+                pattern = f"refs/tags/v{new.rsplit('.', 1)[0]}.*"
+                refs = run("git", "ls-remote", "origin", pattern)
+                taken.update(line.split()[1].removeprefix("refs/tags/") for line in refs.splitlines())
             new = successor(new)
         tag, release, at, begun, active = "v" + new, None, None, None, False
     if not ready:
