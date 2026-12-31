@@ -1217,6 +1217,22 @@ class Readiness(unittest.TestCase):
             self.assertEqual(access.run(self.root, "codex", ("login", "status"), self.root, time.monotonic()+2),
                              (1, "Not logged in"))
 
+    def test_version_probes_read_only_bounded_version_lines(self):
+        for tool in ("codex", "claude", "devin", "agy"):
+            reads = []
+
+            class Output(io.BytesIO):
+                def read(self, size=-1):
+                    reads.append(size)
+                    return super().read(size)
+
+            fake = Mock(returncode=0, stdout=Output(VERSIONS[tool].encode()))
+            fake.wait.return_value = 0
+            with patch.object(access.subprocess, "Popen", return_value=fake):
+                self.assertEqual(access.run(self.root, tool, ("--version",), self.root, time.monotonic()+2),
+                                 (0, VERSIONS[tool]))
+            self.assertEqual(reads, [257])
+
     def test_probe_does_not_start_if_environment_setup_exhausts_the_deadline(self):
         def slow_environment(folder, status):
             clock.return_value = 2.0
