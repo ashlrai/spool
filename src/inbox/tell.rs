@@ -335,16 +335,17 @@ fn name(id: &str) -> String {
 
 /// All of it in a few words, without any that somebody wrote.
 fn notice(wanted: &[&Value]) -> Value {
-    let mut kinds: Vec<(&str, usize)> = vec![];
-    for kind in wanted.iter().map(|e| said(e, "kind")) {
+    // Several kinds can have the same words.
+    let mut kinds: Vec<((&str, &str), usize)> = vec![];
+    for kind in wanted.iter().map(|e| called(said(e, "kind"))) {
         match kinds.iter_mut().find(|(known, _)| *known == kind) {
             Some((_, count)) => *count += 1,
             None => kinds.push((kind, 1)),
         }
     }
-    let parts = kinds.iter().map(|(kind, count)| match called(kind) {
-        (one, _) if *count == 1 => one.to_owned(),
-        (_, many) => format!("{count} {many}"),
+    let parts = kinds.iter().map(|((one, many), count)| match count {
+        1 => (*one).to_owned(),
+        _ => format!("{count} {many}"),
     });
     let mut parts: Vec<_> = parts.collect();
     let last = parts.pop().unwrap_or_default();
@@ -460,6 +461,14 @@ mod tests {
                 vec![held(0), ask("leader", 0), ask("leader", 0), sign_in],
                 "4 things need you | A job that broke off, 2 questions and a sign-in. \
                  Jobs wait for that. | none",
+            ),
+            // Two kinds with the same words are one.
+            (
+                vec![
+                    entry("start", Value::Null, 1, &[]),
+                    entry("nobody", Value::Null, 0, &[]),
+                ],
+                "2 things need you | 2 kinds of work that no agent does. Jobs wait for that. | none",
             ),
             // Nobody reviewed this version of the pool.
             (
