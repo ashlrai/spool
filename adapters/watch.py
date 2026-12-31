@@ -460,7 +460,11 @@ def main():
                     mission=index,
                     code=code,
                     reason=reason,
-                    action="shrink the listed files to at most 2 MiB in total, then restart watch"
+                    action=(
+                        "shrink the listed files to at most 2 MiB in total, then restart watch"
+                        if app.once
+                        else "shrink the listed files to at most 2 MiB in total; watch retries on the next tick"
+                    )
                     if reason == "input_too_large"
                     else "run watch again" if app.once else "watch retries on the next tick",
                 )

@@ -219,6 +219,33 @@ class WatchTests(unittest.TestCase):
         )
         self.assertFalse(self.calls.exists())
 
+    def test_continuous_oversized_sources_do_not_ask_to_restart_watch(self):
+        self.source.write_bytes(b"a" * (watch.MAX + 1))
+        ticks = iter(range(1, 4))
+
+        def shrink(_):
+            if next(ticks) == 2:
+                self.source.write_text("small")
+
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(output):
+            with patch.object(watch, "time", SimpleNamespace(sleep=shrink)):
+                with self.assertRaises(StopIteration):
+                    watch.main()
+        first, second = [json.loads(line) for line in output.getvalue().splitlines()]
+        self.assertEqual(
+            first,
+            dict(
+                version=1,
+                event="unstable",
+                mission=1,
+                code=1,
+                reason="input_too_large",
+                action="shrink the listed files to at most 2 MiB in total; watch retries on the next tick",
+            ),
+        )
+        self.assertEqual(second["event"], "queued")
+
     def test_oversized_check_does_not_follow_symlinked_dir_or_hardlink(self):
         outside = self.root / "outside"
         outside.mkdir()
