@@ -230,9 +230,7 @@ def app(row):
 
 def mcp(row):
     require(isinstance(row, dict))
-    name = row["name"]
-    require(isinstance(name, str))
-    key = label(name)
+    key = label(row.get("name"))
     if key is None:
         return None
     tools_error = row.get("toolsError")

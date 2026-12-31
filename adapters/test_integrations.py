@@ -903,7 +903,8 @@ class Integrations(unittest.TestCase):
         child = wire(
             response(2, apps=[]),
             response(3, marketplaces=[]),
-            page(4, dict(SERVER, name=PRIVATE, tools=[]), SERVER),
+            page(4, dict(SERVER, name=PRIVATE, tools=[]), SERVER, cursor=PRIVATE),
+            page(5, {}, dict(name=None), dict(name=1)),
         )
         found = {}
         scan.server(child, found)
@@ -913,7 +914,7 @@ class Integrations(unittest.TestCase):
             {
                 "state": "ok",
                 "items": [scan.item("slack", reachable=True, tools=1)],
-                "other": 1,
+                "other": 4,
             },
         )
 
