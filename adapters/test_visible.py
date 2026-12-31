@@ -1200,6 +1200,23 @@ if (project(week()) !== "") process.exit(5);
 """
         self.node(harness, visible._METERS)
 
+    def test_usage_dialogs_stop_at_the_second_visible_match(self):
+        harness = r"""
+let scans = 0;
+function project() {
+    const dialogs = Array.from({length:20}, () => ({
+        querySelectorAll() { scans++; return [{closest:() => this}]; }
+    }));
+    const text = () => "Usage", visible = e => e !== dialogs[0];
+    const document = {querySelectorAll:() => dialogs};
+    BODY
+}
+if (project() !== "") process.exit(1);
+// The first dialog is hidden. The next two rule out a unique match.
+if (scans !== 3) process.exit(2);
+"""
+        self.node(harness, visible._METERS)
+
     def test_non_matching_dialogs_skip_visibility_checks(self):
         harness = r"""
 function project() {
