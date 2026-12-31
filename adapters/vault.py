@@ -512,8 +512,18 @@ class Door(BaseHTTPRequestHandler):
 
     def back(self, answer, host, extra=()):
         empty = self.command == "HEAD" or answer.status in (204, 304)
-        lengths = [v.strip(" \t") for v in answer.headers.get_all("Content-Length", ())]
-        codings = [v.strip().lower() for v in answer.headers.get_all("Transfer-Encoding", ())]
+        fields = answer.getheaders()
+        watched = ("content-length", "transfer-encoding", "content-encoding", "content-range", "connection")
+        found = {name: [] for name in watched}
+        for name, value in fields:
+            lower = name.lower()
+            if lower in found:
+                found[lower].append(value)
+        lengths = [v.strip(" \t") for v in found["content-length"]]
+        codings = [v.strip().lower() for v in found["transfer-encoding"]]
+        encoding = ", ".join(found["content-encoding"]) if found["content-encoding"] else None
+        content_range = ", ".join(found["content-range"]) if found["content-range"] else None
+        connection = ", ".join(found["connection"])
         if (
             len(set(lengths)) > 1
             or any(not re.fullmatch(r"[0-9]+", v) for v in lengths)
@@ -528,16 +538,16 @@ class Door(BaseHTTPRequestHandler):
         if 100 <= answer.status < 200:
             raise Refused(502, "the service sent an unexpected interim answer")
         # Some services compress without being asked, and a key would pass unseen.
-        if not empty and (answer.getheader("Content-Encoding") or "identity").strip().lower() != "identity":
+        if not empty and (encoding or "identity").strip().lower() != "identity":
             raise Refused(502, "the service sent a compressed answer, where a key could not be seen")
         # A part of an answer can start in the middle of a key.
-        if not empty and (answer.status == 206 or answer.getheader("Content-Range")):
+        if not empty and (answer.status == 206 or content_range):
             raise Refused(502, "the service sent a part of an answer, where a key could not be seen")
         scrub = Scrub(self.keys, extra) if extra else Scrub(self.keys)
         stream = not empty and self.request_version != "HTTP/1.0"
-        drop = HOP | {n.strip().lower() for n in answer.getheader("Connection", "").split(",")}
+        drop = HOP | {n.strip().lower() for n in connection.split(",")}
         kept = [answer.reason or ""]
-        for name, value in answer.getheaders():
+        for name, value in fields:
             if name.lower() in drop:
                 continue
             if name.lower() in ("link", "location"):

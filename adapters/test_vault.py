@@ -784,6 +784,22 @@ class VaultTests(unittest.TestCase):
             reply.read()
         self.assertEqual(scans, 1)
 
+    def test_answer_headers_are_not_scanned_once_per_checked_name(self):
+        lookups = 0
+        real = http.client.HTTPResponse.getheader
+
+        def wrap(response, name, *args, **kwargs):
+            nonlocal lookups
+            if name.lower() in ("content-encoding", "content-range"):
+                lookups += 1
+            return real(response, name, *args, **kwargs)
+
+        with patch.object(http.client.HTTPResponse, "getheader", wrap):
+            reply = self.ask(Authorization=TICKET)
+            self.assertEqual(reply.status, 200)
+            reply.read()
+        self.assertEqual(lookups, 0)
+
     def test_request_headers_named_in_any_connection_header_go_no_further(self):
         with socket.create_connection(("127.0.0.1", self.door.server_address[1]), 10) as conn:
             req = (
