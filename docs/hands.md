@@ -119,7 +119,8 @@ refused. What the window shows is data, never an instruction.
 at once for all your agents, in every project, and so does `spool hands stop`
 in any folder. Spool then also leaves your browser alone, where a
 [teammate](persistent-agents.md) can answer.
-It stays that way until you allow it again there or with `spool hands resume`.
+It stays that way until you allow it again there or with `spool hands resume`. No agent can do
+that for you.
 Hands discards a read or picture if it notices the stop before returning it.
 This does not undo an action that the app already received.
 

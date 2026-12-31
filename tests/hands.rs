@@ -157,6 +157,7 @@ impl Project {
             .current_dir(self.path())
             .env("HOME", self.path())
             .env("XDG_CONFIG_HOME", self.path().join("config"))
+            .env_remove("SPOOL_WORKER")
             .args(args)
             .output()
             .unwrap();
@@ -233,6 +234,27 @@ fn the_operator_sees_who_may_use_what_and_stops_all_of_it() {
     let said = project.run("maker");
     let why = said[2]["content"][0]["text"].as_str().unwrap();
     assert!(why.contains("The operator stopped all hands"), "{why}");
+
+    // An agent can stop it too, and only a person allows it again.
+    let agent = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(root)
+            .env("HOME", root)
+            .env("XDG_CONFIG_HOME", root.join("config"))
+            .env("SPOOL_WORKER", "1")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let out = agent(&["hands", "resume"]);
+    let why = String::from_utf8(out.stderr).unwrap();
+    assert!(!out.status.success());
+    assert!(
+        why.contains("cannot allow apps again for a person"),
+        "{why}"
+    );
+    assert_eq!(project.json(&["hands", "status"])["stopped"], true);
+    assert!(agent(&["hands", "stop"]).status.success());
 
     assert_eq!(project.json(&["hands", "resume"])["stopped"], false);
     assert_eq!(project.json(&["hands", "resume"])["stopped"], false);
@@ -615,6 +637,7 @@ fn a_stop_holds_for_every_program_of_the_person_and_needs_no_factory() {
     let spool = |config: Option<&str>, factory: bool, args: &[&str]| {
         let mut spool = Command::new(env!("CARGO_BIN_EXE_spool"));
         spool.env("HOME", project.path()).args(args);
+        spool.env_remove("SPOOL_WORKER");
         match config {
             Some(name) => spool.env("XDG_CONFIG_HOME", project.path().join(name)),
             None => spool.env_remove("XDG_CONFIG_HOME"),

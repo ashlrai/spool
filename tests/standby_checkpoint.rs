@@ -163,6 +163,7 @@ fn invoke(root: &Path, args: &[&str]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_spool"))
         .current_dir(root)
         .args(args)
+        .env_remove("SPOOL_WORKER")
         .env("HOME", root.join("home"))
         .env("XDG_CONFIG_HOME", root.join("config"))
         .output()

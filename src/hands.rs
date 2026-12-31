@@ -1359,6 +1359,7 @@ pub fn run(options: Options, pool: &Path, state: &Path) -> Result<Value> {
             Ok(json!(readiness(&shared)?))
         }
         (Command::Resume, None) => {
+            crate::inbox::by_a_person("allow apps again")?;
             for stop in stops(&shared) {
                 if stop.try_exists()? {
                     fs::remove_file(stop)?;

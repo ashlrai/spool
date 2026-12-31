@@ -959,6 +959,7 @@ fn app(cli: Cli) -> Result<Value> {
                 let dir = home()?.join("pool-trust");
                 let policy = dir.join(spec::digest(file.as_os_str().as_encoded_bytes()));
                 if let Some(trust) = trust {
+                    inbox::by_a_person("trust updates")?;
                     let safe = trust == "safe";
                     std::fs::create_dir_all(dir)?;
                     store::save(&policy, &safe)?;
@@ -966,6 +967,10 @@ fn app(cli: Cli) -> Result<Value> {
                 }
                 let safe = policy.try_exists()? && read::<bool>(&policy)?;
                 return Ok(json!({"version":1,"auto_trust_safe_updates":safe}));
+            }
+            // Switching one off stops something, and that anybody can do.
+            if !connect.is_empty() || !on.is_empty() || !uses.is_empty() {
+                inbox::by_a_person("choose the workers")?;
             }
             if let Some(model) = anthropic_model {
                 ensure!(
