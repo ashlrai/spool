@@ -456,6 +456,8 @@ def write_report(data):
             message = stdout_failed("the disk is full. Free space or redirect stdout to another disk")
         elif hasattr(errno, "EDQUOT") and error.errno == errno.EDQUOT:
             message = stdout_failed("the disk quota was exceeded. Free space or redirect stdout to another disk")
+        elif error.errno == errno.EROFS:
+            message = stdout_failed("the file system is read-only. Redirect stdout to a writable disk")
         elif error.errno == errno.EFBIG:
             message = stdout_failed("the file size limit was reached. Raise the limit or redirect stdout to a new file")
         elif isinstance(error, BlockingIOError):
