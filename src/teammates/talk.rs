@@ -980,11 +980,14 @@ fn hear_devin(pool: &Pool, state: &Path, heard: &mut Heard) -> Result<()> {
 }
 
 /// What stands on a page for the first time. A page is read whole, with all that was said before
-/// and with what Spool wrote there itself. Digits do not count, as in "2 minutes ago".
+/// and with what Spool wrote there itself. A time or an age such as "2 minutes ago" goes on by
+/// itself, so its digits do not count.
 fn news(lines: &[Line], page: &str) -> String {
     let plain = |text: &str| -> String {
-        let text: String = text.chars().filter(|c| !c.is_ascii_digit()).collect();
-        text.split_whitespace().collect::<Vec<_>>().join(" ")
+        let words: Vec<_> = text.split_whitespace().collect();
+        let (said, time) = words.split_at(words.len() - hands::when(&words));
+        let time = time.join(" ").replace(|c: char| c.is_ascii_digit(), "");
+        [said.join(" "), time].join(" ").trim().to_owned()
     };
     let mut known = Map::<usize>::new();
     let kept = lines.iter().filter(|l| l.guid.is_none());
@@ -1726,6 +1729,31 @@ mod tests {
         ] {
             assert!(asks_leave(ask) && !only_begins(ask, 12), "{ask}");
             assert!(needs(ask).is_some(), "{ask}");
+        }
+    }
+
+    #[test]
+    fn a_new_number_is_an_answer_and_a_later_time_is_none() {
+        let said = |text: &str| {
+            vec![Line {
+                by: "dot".into(),
+                ..Line::new(text.into(), "", 0, Step::Done)
+            }]
+        };
+        for (before, page) in [
+            ("It is pull request 1200.", "It is pull request 1201."),
+            ("Which of the two?", "14"),
+            ("12 or 13?", "13"),
+        ] {
+            assert_eq!(news(&said(before), page), page);
+        }
+        for (before, page) in [
+            ("Seen 2 minutes ago", "Seen 14 minutes ago"),
+            ("Merged #1200 1m ago", "Merged #1200 2m ago"),
+            ("9:58 AM", "10:03 AM"),
+            ("1m 23s", "2m 4s"),
+        ] {
+            assert_eq!(news(&said(before), page), "");
         }
     }
 

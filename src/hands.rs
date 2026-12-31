@@ -1428,7 +1428,7 @@ pub fn talk_to(
     teammates::talk(&mut hands, pool, state, teammate, app, message)
 }
 
-pub(crate) use teammates::went_out;
+pub(crate) use teammates::{went_out, when};
 
 /// What stands in this chat of an app that runs, but for what somebody writes there. An app
 /// or a window that the person closed stays closed, and what another chat says is not read.
