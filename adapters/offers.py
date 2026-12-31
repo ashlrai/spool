@@ -43,7 +43,10 @@ def plain_spaces(text):
 
 @lru_cache(maxsize=64)
 def _claude_meter(text):
-    return METER["claude_meter"](text)
+    try:
+        return METER["claude_meter"](text)
+    except ValueError:
+        return None  # Cache partial amounts too. lru_cache does not keep exceptions.
 
 
 @lru_cache(maxsize=64)
@@ -137,6 +140,7 @@ def parse(panel, now):
     weekly = keys["This week"]
     require(weekly[1].endswith("% used"))
     bps = _claude_meter(weekly[1])
+    require(bps is not None)
     # Its time starts with the first use, as with Duet's day below.
     reset = METER["next_reset"](weekly[2], zone, now) if weekly[2] or bps != 10000 else now + 900
     require(all(type(panel[k]) is str for k in ["weekly_reset", "boost_until", "claim_by"]))
@@ -157,10 +161,7 @@ def parse(panel, now):
         _, used, end = day
         # The 24 hours start with the first use. Until then the page shows no end
         # for them, and this reading only stands in until the next one.
-        try:
-            unused = bool(used) and not end and _claude_meter(used) == 10000
-        except ValueError:
-            unused = False  # A partial amount cannot establish that the day is unused.
+        unused = bool(used) and not end and _claude_meter(used) == 10000
         if all(day) or unused:
             duet_rows = [credit] if unused else [credit, day]
             windows = ["Claude Duet credit=duet-week", "24-hour limit=duet-day"][:len(duet_rows)]

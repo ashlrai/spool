@@ -282,6 +282,20 @@ class OfferReaderTests(unittest.TestCase):
         weekly = dict(panel, rows=panel["rows"][:1])
         self.assertEqual(D["parse"](panel, START), D["parse"](weekly, START))
 
+    def test_repeated_parses_check_a_partial_amount_once(self):
+        panel = labels()
+        panel["rows"][2] = ["24-hour limit", "% used", ""]
+        D["_claude_meter"].cache_clear()
+        for step in range(20):
+            result = D["parse"](panel, START + step * 60)
+            self.assertEqual(result["remaining_bps"], 3000)
+            self.assertEqual(result["duet"], {})
+        # The same partial amount must still fail on the weekly row.
+        panel["rows"][0][1] = "% used"
+        with self.assertRaises(ValueError):
+            D["parse"](panel, START)
+        self.assertEqual(D["_claude_meter"].cache_info().misses, 2)
+
     def test_an_unused_day_of_duet_does_not_hide_its_weekly_credit(self):
         week = D["parse"](labels(), START)["duet"]["duet-week"]
         for used in ("$0 / $20 USD used", "0% used"):
