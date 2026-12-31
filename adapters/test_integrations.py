@@ -1149,6 +1149,7 @@ class Integrations(unittest.TestCase):
             b"{}",
             b"\xff",
             json.dumps([{"id": "github"}] * (scan.MAX_ROWS + 1)).encode(),
+            json.dumps([{"id": "agents@builtin"}] * (scan.MAX_ROWS + 1)).encode(),
         ]:
             with self.assertRaises(ValueError):
                 scan.claude_plugins(raw)
