@@ -476,6 +476,33 @@ class Readiness(unittest.TestCase):
                 access.classify("devin", 0, "\n".join(lines))
         search.assert_called_once()
 
+    def test_devin_status_keeps_extra_lines_as_one_string(self):
+        details = [f"  Detail {i}: ok" for i in range(40)]
+        pieces = []
+
+        class Text(str):
+            def splitlines(self):
+                lines = super().splitlines()
+                pieces.extend(lines[1:])
+                return lines
+
+            def partition(self, separator):
+                parts = super().partition(separator)
+                if separator == "\n" and parts[1]:
+                    pieces.append(parts[2])
+                return parts
+
+        real = access.re.sub
+
+        def substitute(pattern, repl, string, count=0, flags=0):
+            return Text(real(pattern, repl, string, count=count, flags=flags))
+
+        text = "\n".join(["Logged in (via Devin).", *details])
+        with patch.object(access.re, "sub", side_effect=substitute):
+            self.assertEqual(access.classify("devin", 0, text), IN)
+        self.assertEqual(len(pieces), 1)
+        self.assertEqual(pieces[0], "\n".join(details))
+
     def test_devin_log_warnings_cannot_hide_credential_errors(self):
         for hidden in ("Failed to read keychain", "Token expired", "keychain locked"):
             warning = (f"Warning: could not open log file PRIVATE: {hidden}: "

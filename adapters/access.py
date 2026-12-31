@@ -347,18 +347,18 @@ def classify(tool, code, text):
         conflict = (r"\b(?:(?:logged|signed)\s+(?:in|out)|(?:un)?authenticated|invalid|expired|revoked|"
                     r"unauthorized|forbidden|failed|error|denied|not\s+permitted|not\s+allowed|unavailable|"
                     r"timeout|locked|offline|unable)\b|could\s+not|timed\s+out")
-        lines = re.sub(
+        text = re.sub(
             r"(?im)^warning: could not open log file "
             rf"(?:(?!{conflict})[^\r\n])+"
             r"operation not permitted \(os error 1\)\.?(?:\r?\n|\r|$)",
-            "", text).splitlines()
-        require(lines)
-        first, *rest = lines
+            "", text)
+        require(text)
+        first, newline, body = text.partition("\n")
+        first = first.rstrip("\r")
         signed_in = first in ("Logged in (via Devin).", "Logged in (via Windsurf).") or bool(
             re.fullmatch(rf"(?:Logged in|Authenticated)(?: as {detail})?\.?", first))
         require((signed_in and code == 0) or first in ("Not logged in.", "Not logged in"))
-        if rest:
-            body = "\n".join(rest)
+        if newline:
             # A local login is independent of Devin's optional server lookup.
             # With network disabled the CLI still identifies its login method.
             if signed_in:
