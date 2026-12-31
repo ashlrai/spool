@@ -201,7 +201,7 @@ test('a limit that nobody began has no reset yet, however soon the end that stan
   })
   const said=(thread:string)=>rack.locator(`.shelf[data-thread=${thread}]>ul>li`)
   await expect(said('claude')).toHaveText(/5 hoursHas not started\. Its time begins with the first request$/)
-  await expect(said('google')).toHaveText(/5 hoursIts time begins with the first requestRead 3h 0m ago$/)
+  await expect(said('gemini')).toHaveText(/5 hoursIts time begins with the first requestRead 3h 0m ago$/)
   // An older engine does not tell.
   await expect(said('codex')).toHaveText(/Resets in 4m$/)
   expect(errors).toEqual([])

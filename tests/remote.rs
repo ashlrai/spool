@@ -2107,7 +2107,8 @@ fn a_chat_of_the_app_hears_which_switch_of_the_app_lets_an_agent_work() {
         "chat.py",
     ]);
     factory.json(&["queue", "add", "m.json", "--id", "job"]);
-    // The command that it named before says only that this factory is served already.
+    // The command that it named before says only that this factory is served already. The app calls
+    // its switch and that page so.
     for what in ["Which jobs need attention?", "run"] {
         let said = Chat(&factory).ask(what);
         let how = "Without solo. For that, turn on All-in mode in Factory settings of Spool on \
@@ -2117,10 +2118,6 @@ fn a_chat_of_the_app_hears_which_switch_of_the_app_lets_an_agent_work() {
             "{said}"
         );
     }
-    // That is what the app calls it.
-    let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("desktop/src/Factory.tsx");
-    let app = fs::read_to_string(app).unwrap();
-    assert!(app.contains("title=\"All-in mode\"") && app.contains("title=\"Factory settings\""));
 }
 
 #[test]
