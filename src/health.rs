@@ -156,6 +156,7 @@ impl Observation {
                     | "settings_missing"
                     | "workspace_invalid"
                     | "project_invalid"
+                    | "sandbox_missing"
                     | "placeholder"
             ) | ("unknown", "inventory_unknown")
         );
@@ -236,6 +237,10 @@ impl Observation {
             "model_missing" => ". Load its model, for Ollama with ollama pull.",
             "cli_missing" => ". Install its program, or put it on PATH.",
             "signed_out" => ". Sign in to its program.",
+            "sandbox_missing" => {
+                ". Its sandbox needs bubblewrap and socat. On Debian and Ubuntu: \
+                 sudo apt-get install bubblewrap socat"
+            }
             "placeholder" => ". Fill in what its command in pool.json leaves open.",
             "workspace_invalid" => ". Its workspace has to be an empty folder.",
             "project_invalid" => {
