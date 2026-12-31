@@ -269,6 +269,14 @@ def metadata():
     )
 
 
+def without_trailing_slash(path):
+    trimmed = path.rstrip(os.sep)
+    drive = os.path.splitdrive(path)[0]
+    if not trimmed or trimmed == drive:
+        return drive + os.sep
+    return trimmed
+
+
 def inventory(usage):
     info = dict(
         metadata(),
@@ -291,7 +299,7 @@ def inventory(usage):
             dict.fromkeys(
                 os.path.normpath(entry)
                 for entry in os.environ.get("PATH", "").split(os.pathsep)
-                if os.path.isabs(entry) and os.path.normpath(entry) in (entry, entry.rstrip(os.sep))
+                if os.path.isabs(entry) and os.path.normpath(entry) in (entry, without_trailing_slash(entry))
             )
         )
         name = "grok.exe" if WINDOWS else "grok"

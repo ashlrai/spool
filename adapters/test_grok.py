@@ -151,6 +151,15 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual(result["cli"], "ok")
         self.assertEqual(run.call_args.args[3]["PATH"], str(self.root))
 
+    def test_extra_slashes_in_a_root_path_entry_are_not_dropped(self):
+        root = os.path.abspath(os.sep)
+        os.environ["PATH"] = root + os.sep * 2
+        name = "grok.exe" if grok.WINDOWS else "grok"
+        with patch("grok.shutil.which", return_value=None) as which:
+            result = self.invoke(["inventory"])
+        self.assertEqual(result["cli"], "missing")
+        which.assert_called_once_with(os.path.join(root, name))
+
     def test_a_slash_at_the_end_of_a_path_entry_hides_no_grok(self):
         exe = self.root / ("grok.exe" if grok.WINDOWS else "grok")
         exe.write_text("")
