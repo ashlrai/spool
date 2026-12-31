@@ -134,6 +134,11 @@
       "needs": ["examples/cycle-repair/**"]
     },
     {
+      "id": "discord-support",
+      "run": ["python3", "-B", "-m", "unittest", "discover", "-s", "examples/discord-support"],
+      "needs": ["examples/discord-support/**"]
+    },
+    {
       "id": "brands",
       "run": ["node", "--experimental-strip-types", "--test", "desktop/src/brands/catalog.test.mjs"],
       "needs": ["desktop/src/brands/**", "desktop/src/Spools.tsx", "desktop/src/spools.css", "desktop/public/**", "brand/**", "src/remote.rs", "src/remote/page/app.css", "adapters/agents.json"]
