@@ -1503,13 +1503,25 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         self.assertEqual(fullmatch.call_count, 0)
 
     def test_reset_seconds_reuses_timestamp_conversion(self):
-        clear = getattr(usage.reset_seconds, "cache_clear", None)
+        stamp = datetime.fromtimestamp(RESET + 4801, timezone.utc).strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
+        )
         parse = Mock(side_effect=usage.datetime.fromisoformat)
         with _DIRECT, patch.object(usage, "datetime", Mock(fromisoformat=parse)):
-            if clear:
-                clear()
-            readings = [usage.reset_seconds(STAMP) for _ in range(64)]
-        self.assertEqual(readings, [RESET] * 64)
+            readings = [usage.reset_seconds(stamp) for _ in range(64)]
+        self.assertEqual(readings, [RESET + 4801] * 64)
+        self.assertEqual(parse.call_count, 1)
+
+    def test_reset_seconds_reuses_a_whole_second_with_any_fraction(self):
+        stamp = datetime.fromtimestamp(RESET + 4800, timezone.utc).strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
+        )
+        parse = Mock(side_effect=usage.datetime.fromisoformat)
+        with _DIRECT, patch.object(usage, "datetime", Mock(fromisoformat=parse)):
+            readings = [
+                usage.reset_seconds(stamp[:-1] + f".{i:09d}Z") for i in range(64)
+            ]
+        self.assertEqual(readings, [RESET + 4800] * 64)
         self.assertEqual(parse.call_count, 1)
 
     def test_agy_exact_named_group_and_window(self):

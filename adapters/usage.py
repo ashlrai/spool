@@ -127,6 +127,11 @@ _STAMP = re.compile(
 
 
 @lru_cache(maxsize=64)
+def _reset_instant(stamp):
+    return int(datetime.fromisoformat(stamp).timestamp())
+
+
+@lru_cache(maxsize=64)
 def reset_seconds(text):
     # Absolute RFC 3339 timestamps only. A countdown in an old snapshot
     # would incorrectly extend the window if added to the current time.
@@ -135,7 +140,7 @@ def reset_seconds(text):
     date, clock, offset = match.groups()
     if offset[0] in "Zz":
         offset = "+00:00"
-    return int(datetime.fromisoformat(date + "T" + clock + offset).timestamp())
+    return _reset_instant(date + "T" + clock + offset)
 
 
 def checked_record(record):
