@@ -92,7 +92,7 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
         const line = node.data.trim();
         if (!line) continue;
         const match = /^(?:(.+?)(?:\s*:\s*|\s+))?(\$[0-9,.]+|[0-9.]+%(?: (?:used|remaining))?)$/.exec(line);
-        let name = match ? match[1] : line.replace(/\s*:$/, '');
+        let name = match ? match[1] : (line.endsWith(':') ? line.replace(/\s*:$/, '') : line);
         const usable = (!match || match[2].length <= 40) &&
             (name === undefined ? !!previous : namePattern.test(name));
         const skip = !usable || line.length > 160 || isExcluded(el);
