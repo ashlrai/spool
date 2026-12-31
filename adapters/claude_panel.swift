@@ -1038,7 +1038,7 @@ func redeem(_ view: View, deadline: Int, remaining: Int) throws {
         // A charge can be named by the dialog, a picture or a group, not only in prose.
         let labels=([modal]+items).flatMap{nameParts($0)}
             .joined(separator:" ").lowercased()
-        try check(!matches(labels,#"\p{Sc}"#) && !["buy","upgrade","charge","pay","purchase","billing","subscribe","add credits","enable","cost","fee","price","dollar"].contains(where:{labels.contains($0)}))
+        try check(!matches(labels,#"\p{Sc}"#) && !["buy","upgrade","charge","pay","purchase","billing","subscribe","add credits","enable","cost","fee","price","dollar","usd"].contains(where:{labels.contains($0)}))
         let controls=items.filter{role($0)=="AXButton"}
         try check(controls.allSatisfy{named($0,"Reset for free") || named($0,"Cancel") || named($0,"Close")})
         let confirm=try only(controls.filter{named($0,"Reset for free")})

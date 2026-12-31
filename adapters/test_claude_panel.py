@@ -1420,6 +1420,7 @@ precondition(!confirms([node("AXStaticText",["AXValue":"This reset costs €5"])
 for wording in ["This reset costs 5 dollars","A fee applies to this reset","The price is 5 dollars"] {
     precondition(!confirms([node("AXStaticText",["AXValue":wording])]))
 }
+precondition(!confirms([node("AXStaticText",["AXValue":"This reset requires 5 USD"])]))
 for kind in ["AXImage","AXGroup"] {
     precondition(!confirms([node(kind,["AXDescription":"You will be charged $5"])]))
 }
