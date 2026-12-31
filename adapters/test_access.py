@@ -1066,13 +1066,27 @@ class Readiness(unittest.TestCase):
 
     def test_windows_cached_shims_ignore_program_name_case(self):
         (self.root / "codex.cmd").touch()
+        strasse = self.root / "strasse.exe"
+        strasse.touch()
+        strasse.chmod(0o700)
         entries = access.path_listings()
-        self.assertEqual(entries(self.root), {"codex.cmd"})
+        self.assertEqual(entries(self.root), {"codex.cmd", "strasse.exe"})
+        folds = []
+
+        class Name(str):
+            def casefold(self):
+                folds.append(self)
+                return super().casefold()
+
         with patch.object(access, "WINDOWS", True), \
                 patch.object(access.PATH_LISTINGS, "current", entries, create=True), \
                 patch.object(os.path, "isfile", wraps=os.path.isfile) as is_file:
             with self.assertRaises(access.Unavailable):
-                access.executable("Codex")
+                access.executable(Name("Codex"))
+            self.assertIsNone(access.executable(Name("c")))
+            self.assertEqual(folds, ["Codex"])
+            with self.assertRaises(access.Unavailable):
+                access.executable("straße")
         is_file.assert_called_once_with(self.root / "codex.cmd")
 
     def test_windows_checks_native_executables_only(self):

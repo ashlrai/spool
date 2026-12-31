@@ -2530,7 +2530,7 @@ def hands_request(args, request, tmp):
         try:
             text, _, tokens = run_cli(args, argv, given, room, env, tmp)
         except Unfinished as end:
-            text, tokens, cut = end.said, end.tokens, end
+            text, tokens, cut = end.said, end.tokens or total(args.steps.used()), end
     text = whole(text).strip()
     edits, writable = {}, request["writable"] if request["role"] == "writer" else ()
     for name in writable:

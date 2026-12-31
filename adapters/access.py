@@ -131,8 +131,10 @@ join_search_path = cached(lambda search: os.pathsep.join(map(str, search)))
 def executable(name):
     entries = getattr(PATH_LISTINGS, "current", None)
     # No relative paths, command interpreters or Windows script shims.
-    if WINDOWS and isinstance(name, str) and name.casefold() != name:
-        name = name.casefold()
+    if WINDOWS and isinstance(name, str) and name.isascii() and not name.islower():
+        folded = name.casefold()
+        if re.fullmatch(NAME, folded):
+            name = folded
     require(isinstance(name, str) and re.fullmatch(NAME, name))
     aliases = ("agy", "antigravity") if name == "agy" else (name,)
     suffix = ".exe" if WINDOWS else ""

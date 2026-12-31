@@ -30,7 +30,15 @@ import time
 
 if not globals().get("READY"):
     import runpy
-    _runtime = runpy.run_path(str(Path(__file__).resolve().with_name("runtime.py")))
+    _runtime_path = str(Path(__file__).resolve().with_name("runtime.py"))
+    try:
+        _runtime = runpy.run_path(_runtime_path)
+    except FileNotFoundError as error:
+        if error.filename != _runtime_path:
+            raise
+        raise SystemExit(
+            "Shared runtime missing. Restore runtime.py beside integrations.py and retry."
+        ) from None
     globals().update((key, _runtime[key]) for key in _runtime if not key.startswith("_"))
 
 LIMIT = 16 * 1024 * 1024

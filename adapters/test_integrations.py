@@ -1987,6 +1987,24 @@ class Integrations(unittest.TestCase):
             ):
                 self.assertEqual(scan.node_sdks(), scan.sdks(()))
 
+    def test_missing_runtime_is_reported_without_a_traceback(self):
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp) / "integrations.py"
+            target.write_bytes((ROOT / "integrations.py").read_bytes())
+            result = subprocess.run(
+                [sys.executable, "-I", "-S", str(target)],
+                capture_output=True,
+                cwd=temp,
+                timeout=12,
+            )
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, b"")
+        self.assertEqual(
+            result.stderr.replace(b"\r\n", b"\n"),
+            b"Shared runtime missing. Restore runtime.py beside integrations.py "
+            b"and retry.\n",
+        )
+
 
 FAKE = (
     "#!"

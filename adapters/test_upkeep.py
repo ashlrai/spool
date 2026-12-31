@@ -219,6 +219,11 @@ class UpkeepTests(unittest.TestCase):
         self.assertIn("(default: the one in its settings, or else latest)", text)
         self.assertNotIn("app launches, or restarts", text)
         self.assertIn("Use --check without --apply to preview updates.", text)
+        self.assertIn(
+            "If --apply reports update_unconfirmed, the new version may already be installed. "
+            "Run --check without --apply and compare current with the requested version before retrying.",
+            text,
+        )
         self.assertIn("If --check reports restart_to_update, the Mac app has downloaded an update.", text)
         self.assertIn("When the app is idle, --apply can quit and reopen it without --now.", text)
         self.assertIn(
@@ -2925,6 +2930,20 @@ time.sleep(60)"""
                 else:
                     with self.assertRaisesRegex(u.Refusal, "unsupported_package"):
                         u.validate_zip(archive, "Claude.app")
+
+    def test_validate_zip_normalizes_simple_link_targets_once(self):
+        import posixpath
+        import zipfile
+
+        archive = self.root / "payload"
+        with zipfile.ZipFile(archive, "w") as z:
+            for i in range(50):
+                link = zipfile.ZipInfo(f"Claude.app/Contents/Frameworks/F{i}.framework/Resources")
+                link.external_attr = 0o120777 << 16
+                z.writestr(link, "Versions/Current/Resources")
+        with patch.object(posixpath, "normpath", wraps=posixpath.normpath) as normalize:
+            u.validate_zip(archive, "Claude.app")
+        self.assertEqual(normalize.call_count, 50)
 
     def test_validate_zip_checks_link_ancestors_without_building_paths(self):
         import zipfile

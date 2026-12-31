@@ -1930,7 +1930,9 @@ print(json.dumps(%r))
             (PRIVATE, "priority"),
             ([PRIVATE], "priority"),
             ([{"id": 1}], None),
+            ([{}], None),
             (False, None),
+            (0, None),
         )):
             row = dict(base, serviceTiers=tiers)
             if tier is not None:

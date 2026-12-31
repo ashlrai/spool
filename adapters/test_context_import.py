@@ -543,6 +543,19 @@ class Import(unittest.TestCase):
         with self.assertRaisesRegex(converter.Refused, "unsupported_format"):
             converter.section(lines + ["    <!--"], "Summary")
 
+    def test_heading_scan_skips_trimming_plain_lines(self):
+        class Text(str):
+            strips = 0
+
+            def lstrip(self, chars=None):
+                Text.strips += 1
+                return str.lstrip(self, chars)
+
+        lines = [Text("# Summary"), Text(ANS)]
+        lines += [Text("Plain body line.") for _ in range(200)] + [Text("# Other"), Text("PRIVATE_OTHER")]
+        self.assertEqual(converter.section(lines, "Summary"), lines[:-2])
+        self.assertEqual(Text.strips, 0)
+
     def test_heading_scan_skips_regexes_on_plain_lines(self):
         lines = ["# Summary", ANS, *("Plain body line." for _ in range(200)), "# Other", "PRIVATE_OTHER"]
         with mock.patch.object(converter.re, "match", wraps=converter.re.match) as match, \
