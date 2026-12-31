@@ -321,10 +321,15 @@ class Import(unittest.TestCase):
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_archive")
 
     def test_empty_member_flag_is_refused_for_regular_file(self):
-        args = self.args("markdown", self.note, "--member", "")
-        with self.assertRaisesRegex(converter.Refused, "select_one_member"):
-            self.convert(*args)
-        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "select_one_member")
+        args = self.args("markdown", self.note, "--lines", "2-2")
+        reason = "non_zip_input_omit_member"
+        for member in ("", self.note.name):
+            flagged = [*args, "--member", member]
+            with self.subTest(member=member):
+                with self.assertRaisesRegex(converter.Refused, reason):
+                    self.convert(*flagged)
+                self.assertEqual(self.run_adapter(flagged, ok=False)["reason"], reason)
+        self.assertEqual(self.write(args)["text"], ANS)
 
     def test_truncated_archive_reports_unsupported_format(self):
         bundle = self.root / "export.zip"
@@ -556,7 +561,7 @@ class Import(unittest.TestCase):
         for member in ("dup.md", "../bad.md", "long.md", "missing.md", "/bad.md", "link.md", "x\\y.md"):
             with self.subTest(member=member), self.assertRaises(converter.Refused):
                 self.convert(*self.args("claude-memory", bundle, "--member", member))
-        with self.assertRaises(converter.Refused):
+        with self.assertRaisesRegex(converter.Refused, "select_one_member"):
             self.convert(*self.args("claude-memory", bundle))
         self.assertFalse((self.root / "bad.md").exists())
 
