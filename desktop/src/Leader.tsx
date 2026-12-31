@@ -163,7 +163,7 @@ function Reply({app,turn}:{app:App;turn:Turn}){
 
 type LeaderProps={app:App;state:LayoutState;close:()=>void;dock:()=>void;carry:{map:string;says:string}|null;drop:()=>void}
 /** Where somebody was in the message field, under which version of the pool file. */
-type Wrote={token:string;from:number;to:number}|null
+type Wrote={token:string;focused:boolean;top:number;range:Parameters<HTMLTextAreaElement['setSelectionRange']>|null}|null
 /** A draft belongs to the current factory, not whether its panel is open or which version its pool file has. */
 export function Leader(props:LeaderProps){
   const {token,file}=props.app.session!,[input,change]=useDraft(file,'leader.text'),wrote=useRef<Wrote>(null)
@@ -182,18 +182,30 @@ function LeaderPanel({app,state,close,dock,carry,drop,input,setInput,wrote}:Lead
   const tag=seen&&dropped!==seen.map?seen:null
   useEffect(()=>{if(!seen)setDropped(null)},[seen?.map])
   const {token,access:{trusted}}=app.session!,ready=trusted&&(!!app.leaders.length||!!who)
-  // A new version of the pool file draws the panel again. Who was in the message field gets back to the same place there.
+  function restoreSelection(){
+    const field=box.current,saved=wrote.current
+    if(field&&saved?.range){
+      field.setSelectionRange(...saved.range)
+      field.scrollTop=saved.top
+    }
+    wrote.current=null
+  }
   useLayoutEffect(()=>{
-    if(wrote.current?.token===token)wrote.current=null
-    if(wrote.current)aside.current?.focus()
-    return()=>{const field=box.current;wrote.current=field&&document.activeElement===field?{token,from:field.selectionStart,to:field.selectionEnd}:null}
+    // Hide moves focus to the button first. Only a new pool version needs to move it back.
+    if(wrote.current?.token===token)restoreSelection()
+    else if(wrote.current?.focused)aside.current?.focus()
+    else wrote.current=null
+    return()=>{
+      const field=box.current
+      wrote.current=field?{token,focused:document.activeElement===field,top:field.scrollTop,
+        range:field.value?[field.selectionStart,field.selectionEnd,field.selectionDirection]:null}:null
+    }
   },[token,wrote])
   // Only hand off focus from the panel itself after a deliberate open before its reading.
   useLayoutEffect(()=>{
     if(!app.panel||!ready||document.activeElement!==aside.current)return
     box.current?.focus()
-    if(wrote.current)box.current?.setSelectionRange(wrote.current.from,wrote.current.to)
-    wrote.current=null
+    restoreSelection()
   },[app.panel,ready,wrote])
   const {next,passed,back}=who||!app.snapshot?{next:who?[who.m.name]:[],passed:[],back:''}:order(app.snapshot,app.leaders,app.now),held=who&&obstacle(app.snapshot!,who,app.now)
   const prompts=state.layout.prompts.filter(x=>x.trim())
