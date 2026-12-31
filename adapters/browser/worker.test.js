@@ -1142,7 +1142,8 @@ test("a worker killed during a read leaves a mark that names its tab, which clos
   await wake.chrome.tabs.create({ url: start, active: false });
   await wake.chrome.alarms.onAlarm.fire({ name: "spool-usage" });
   assert.equal(wake.opened.length, 1);
-  assert.match(wake.titles.at(-1), /claude: paused/);
+  assert.match(wake.titles.at(-1),
+    /claude: paused\. The last read left a dashboard tab open\. Close it to resume on the next poll\./);
   // Closing the leftover tab is enough. Nobody has to toggle the extension.
   await wake.chrome.tabs.remove(1);
   await wake.chrome.alarms.onAlarm.fire({ name: "spool-usage" });

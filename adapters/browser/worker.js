@@ -225,7 +225,10 @@ async function sample(profile, ticket) {
   const key = marker(profile.source);
   const tabExists = id => chrome.tabs.get(id).then(() => true, () => false);
   const prior = (await chrome.storage.session.get(key))[key];
-  if (prior === true || (Number.isInteger(prior) && await tabExists(prior))) return paused;
+  if (prior === true) return paused;
+  if (Number.isInteger(prior) && await tabExists(prior)) {
+    return "paused. The last read left a dashboard tab open. Close it to resume on the next poll.";
+  }
   if (generation !== ticket) return "off";
   await chrome.storage.session.set({ [key]: true });
   const lease = {};
