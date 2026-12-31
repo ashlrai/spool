@@ -976,6 +976,10 @@ class PublishTests(unittest.TestCase):
         with patch.object(publish, "run", return_value=answer):
             self.assertIsNone(publish.written("v0.1.0", []))
 
+    def test_a_spool_call_that_times_out_does_not_stop_the_release_notes(self):
+        with patch.object(publish, "run", side_effect=subprocess.TimeoutExpired("spool", 60)):
+            self.assertIsNone(publish.written("v0.1.0", []))
+
     def test_the_docs_are_not_read_whole_for_their_titles(self):
         root = self.root / "notes"
         (root / "docs").mkdir(parents=True)
