@@ -74,7 +74,7 @@ One job, with everything needed to do it and to judge it:
 | `verify` | The command that decides. It runs in a fresh copy of the files and can start those that are programs. 0 is a pass, 1 a wrong answer, anything else an error that [stops the job](queue.md#when-a-job-does-not-get-done) |
 | `verify_files` | Absolute paths of other files the check reads. If one changes, the job stops |
 | `timeout_ms` | The most one agent call or one check may take, up to an hour. Ten minutes without it. A bundled worker stops its agent a little earlier, to say how it went |
-| `budget` | Units this job may spend in all. A call costs one unless the pool says more. One that the provider refused with 75 does not count |
+| `budget` | Units this job may spend in all. A call costs one unless the pool says more. One that the provider refused with 75 at once does not count |
 | `attempts` | How often to try, 1 to 8. One without it. An attempt in which nobody gave a usable answer counts too |
 | `allow_resources` | Only these workers may do it |
 | `public` | With `true`, an account that [shares its traffic](providers.md#an-account-that-shares-its-traffic) may see the files. GitHub has to say too that everybody can read the repository |
@@ -220,15 +220,15 @@ agent answers again, or after ten minutes, and each further wait is twice as lon
 hours. `until` in its status is that moment. A job in the queue does so by itself, sooner with
 `spool queue retry ID`. While somebody else could be back sooner, it is `paused` instead, and
 goes on with whoever comes first. Continue a single run with `spool resume MISSION --id RUN`
-from then on. The units of each call stay spent. Only a call that ended with 75 takes nothing of the
-`budget` of its job.
+from then on. The units of each call stay spent. Only a call that ended with 75 before its agent
+had used anything takes nothing of the `budget` of its job.
 
 - `stage` is optional and tells people where it got stuck: `deadline`, `setup`,
   `transport`, `session`, `usage`, `reply_size`, `signed_out`, when somebody has to sign in
-  again or change the key, or `no_answer`, when a model ended its turn without a word.
-  With 66 it says why there is no proposal: `reply_size`, when the answer was cut off at
-  the limit of `--max-tokens`, or `refused`, when the model did not want to answer. The next
-  attempt is told so.
+  again or change the key, or `no_answer`, when a model ended its turn without a word, or
+  without a look at the project that it was to work on. With 66 it says why there is no
+  proposal: `reply_size`, when the answer was cut off at the limit of its length, or
+  `refused`, when the model did not want to answer. The next attempt is told so.
 - With 75, `resets_at` may say in Unix seconds when the limit starts over. The account then
   rests until that moment, and without it for five minutes. With `"of":"model"` only the model
   of this worker has reached a limit. Then only this worker rests.
@@ -343,7 +343,7 @@ work every 30 seconds.
 | `state` | `evidence` |
 | --- | --- |
 | `available` | `worker_ready`, `model_listed`, `cli_present`, `settings_present` |
-| `unavailable` | `worker_unavailable`, `model_missing`, `server_unreachable`, `cli_missing`, `signed_out`, `settings_missing`, `workspace_invalid`, `project_invalid`, `placeholder` |
+| `unavailable` | `worker_unavailable`, `model_missing`, `server_unreachable`, `cli_missing`, `signed_out`, `settings_missing`, `workspace_invalid`, `project_invalid`, `sandbox_missing`, `placeholder` |
 | `unknown` | `inventory_unknown` |
 
 Only the first gets work. `spool doctor --all-in --live` asks every worker that is

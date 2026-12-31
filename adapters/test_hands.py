@@ -1,5 +1,4 @@
 """An agent works in a copy with its own tools. Only a proposal comes out."""
-import io
 import json
 import os
 from pathlib import Path
@@ -15,7 +14,7 @@ from unittest.mock import patch
 import storage
 from test_fence import FENCE, LOCAL, MAC, NO_FENCE
 import together
-from worker import COUNTS, QuotaPaused, Refusal, Steps, claude_result, filled, shows_only, stream_reply, total
+from worker import COUNTS, QuotaPaused, Refusal, Steps, claude_result, filled, shows_only
 
 WORKER = Path(__file__).with_name("worker.py")
 
@@ -54,8 +53,8 @@ class HandsTests(unittest.TestCase):
         self.repo.mkdir()
         self.bin = self.home / "bin"
         self.bin.mkdir()
-        for name in ("claude", "codex", "grok", *["bwrap"] * (not LOCAL)):
-            (self.bin / name).write_text(NO_FENCE if name == "bwrap" else AGENT.replace("PYTHON", sys.executable))
+        for name in ("claude", "codex", "grok", "socat", *["bwrap"] * (not LOCAL)):
+            (self.bin / name).write_text(NO_FENCE if name in ("bwrap", "socat") else AGENT.replace("PYTHON", sys.executable))
             (self.bin / name).chmod(0o755)
         self.git("init", "-q")
         (self.repo / "sum.py").write_text("old\n")
@@ -71,7 +70,7 @@ class HandsTests(unittest.TestCase):
     def start(self, do, agent="grok", role="writer", options=(), env={}, apps=None, worker=WORKER, **more):
         request = dict(version=1, role=role, goal=f"Fix it. DO:{do}END", files={"sum.py": "a - b\n", "new.py": ""},
                        briefs=[], writable=["sum.py", "new.py"], **{"feedback": "", **more})
-        env = dict(HOME=str(self.home), PATH=f"{self.bin}:{os.environ['PATH']}", XAI_API_KEY="paid", RUSTFLAGS="-g", **env)
+        env = dict(HOME=str(self.home), PATH=f"{self.bin}:{os.environ['PATH']}", XAI_API_KEY="paid", RUSTFLAGS="-g") | env
         if apps:
             env["SPOOL_APPS"] = json.dumps(apps)
         seen = self.home / "seen.json"
@@ -157,7 +156,7 @@ exec {shutil.which("git")} "$@"
     def test_every_agent_stays_in_its_sandbox_without_connectors(self):
         wanted = {
             "grok": ["--sandbox workspace", "--deny MCPTool(*)"],
-            "claude": ['"enabled": true', '"allowUnsandboxedCommands": false', "--strict-mcp-config"],
+            "claude": ['"enabled": true', '"failIfUnavailable": true', '"allowUnsandboxedCommands": false', "--strict-mcp-config"],
             "codex": ["--sandbox workspace-write", "--ignore-user-config", "mcp_servers={}", 'forced_login_method="chatgpt"'],
         }
         for agent, parts in wanted.items():
@@ -317,28 +316,6 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         steps.tool("undo", "Edit", dict(file_path="sum.py", old_string="", new_string="a - b"))
         steps.close()
         self.assertEqual([line["target"] for line in lines if line.get("undone")], ["sum.py"])
-
-    def test_a_long_reply_is_not_an_unfinished_turn(self):
-        def reply(text, failed=False):
-            event = dict(type="result", subtype="success", is_error=failed, result=text)
-            return stream_reply("claude", io.BytesIO(json.dumps(event).encode()))
-
-        with patch.dict(os.environ, LC_SPOOL_TRACE="0"), patch("worker.LIMIT", 4):
-            self.assertEqual(reply("Done"), ("Done", None))
-            with self.assertRaises(Refusal) as stopped:
-                reply("café")
-            self.assertEqual(str(stopped.exception), "the agent's reply exceeded 4 bytes. Ask for a shorter reply")
-            with self.assertRaisesRegex(Refusal, "the agent did not finish"):
-                reply("café", failed=True)
-
-    def test_a_stream_reply_needs_only_one_token_total(self):
-        usage = dict(input_tokens=1, cache_creation_input_tokens=1, cache_read_input_tokens=3, output_tokens=2)
-        models = {f"m{n}": usage for n in range(100)}
-        event = dict(type="result", subtype="success", is_error=False, result="Done", modelUsage=models)
-        with patch.dict(os.environ, LC_SPOOL_TRACE="0"), patch("worker.total", wraps=total) as sums:
-            reply = stream_reply("claude", io.BytesIO(json.dumps(event).encode()))
-        self.assertEqual(sums.call_count, 1)
-        self.assertEqual(reply, ("Done", 700))
 
     def test_a_bad_usage_row_does_not_hide_tokens_from_another_model(self):
         with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
@@ -667,6 +644,69 @@ sys.exit()
         code, reply = self.work(do)
         self.assertEqual((code, reply["edits"]), (0, {"sum.py": "x"}))
         self.assertEqual(reply["brief"], "I looked.\n\nAlso changed, but not kept: tool.py\n\n" + ask)
+
+    def events(self, *rows):
+        """Lets the agent print these in place of its usual end."""
+        rows = [row if isinstance(row, dict) else
+                dict(type="result", subtype="success", is_error=False, result=row, usage=dict(input_tokens=5, output_tokens=2)) for row in rows]
+        return f"print({chr(10).join(map(json.dumps, rows))!r}, flush=True)\n"
+
+    def test_finished_work_counts_although_a_server_still_runs(self):
+        # Claude Code waits for a command that it left in the background, long after its answer.
+        do = "pathlib.Path('sum.py').write_text('a + b\\n')\n"
+        wait = "import time; print('{\"type\": \"sys', end='', flush=True); time.sleep(60)\n"
+        began = time.monotonic()
+        code, reply = self.work(do + self.events("Fixed it.") + wait, "claude", options=("--timeout", "3"))
+        self.assertEqual((code, reply), (0, dict(brief="Fixed it.", edits={"sum.py": "a + b\n"}, tokens=7)))
+        self.assertLess(time.monotonic() - began, 30)
+        # Without an answer nobody knows whether it is finished.
+        code, reply = self.work(do + wait, "claude", options=("--timeout", "3"))
+        self.assertEqual((code, reply["stage"]), (68, "deadline"))
+
+    def test_what_claude_code_said_before_one_more_turn_is_not_lost(self):
+        limit = dict(type="assistant", error="rate_limit", message=dict(content=[dict(type="text", text="PRIVATE")])), \
+            dict(type="result", subtype="success", is_error=True, result="PRIVATE", api_error_status=429)
+        ask = "I looked.\n\nAsk the operator: metres or feet?"
+        for rows, code, brief in (
+            (("Fixed it.", "The build is done."), 0, "Fixed it.\n\nThe build is done."),
+            ((ask, "The build is done."), 0, "The build is done.\n\n" + ask),
+            (("Fixed it.", *limit), 1, "Fixed it."),
+        ):
+            with self.subTest(brief=brief):
+                do = "pathlib.Path('sum.py').write_text('x')\n" + self.events(*rows) + f"sys.exit({code})"
+                self.assertEqual(self.work(do, "claude"), (0, dict(brief=brief, edits={"sum.py": "x"}, tokens=7)))
+        self.assertEqual(self.work(self.events(*limit) + "sys.exit(1)", "claude")[0], 75)
+
+    def test_work_counts_although_the_last_words_were_refused_or_cut_off(self):
+        words = dict(type="assistant", message=dict(content=[dict(type="text", text="Half a")]))
+        for error, stop, said, stage in (
+            ("invalid_request", "refusal", "Its maker's safeguards stopped it.", "refused"),
+            ("max_output_tokens", "stop_sequence", "at the limit of their length.", "reply_size"),
+        ):
+            end = self.events(words, dict(words, error=error), dict(type="result", subtype="success", is_error=True, result="PRIVATE", stop_reason=stop))
+            with self.subTest(stage=stage):
+                code, reply = self.work("pathlib.Path('sum.py').write_text('x')\n" + end + "sys.exit(1)", "claude")
+                self.assertEqual((code, reply["edits"]), (0, {"sum.py": "x"}))
+                self.assertTrue(reply["brief"].startswith("Half a\n\n") and said in reply["brief"], reply)
+                receipt = {"version": 1, "status": "proposal_rejected", "stage": stage}
+                self.assertEqual(self.work(end + "sys.exit(1)", "claude"), (66, receipt))
+
+    @unittest.skipUnless(sys.platform == "linux", "a Mac has its sandbox")
+    def test_claude_code_gets_no_job_where_its_sandbox_cannot_start(self):
+        def found(agent="claude"):
+            # Only the programs here, or a real one of this computer could answer.
+            return json.loads(self.start("pass", agent, options=("--probe",), env=dict(PATH=str(self.bin))).stdout)["evidence"]
+
+        for name in ("git", "true"):
+            (self.bin / name).symlink_to(shutil.which(name))
+        bwrap = self.bin / "bwrap"
+        for text, evidence in (NO_FENCE, "cli_present"), ("#!/bin/sh\nexit 1\n", "sandbox_missing"):  # As Ubuntu lets it fail.
+            bwrap.write_text(text)
+            bwrap.chmod(0o755)
+            self.assertEqual((found(), found("codex")), (evidence, "cli_present"))
+        bwrap.write_text(NO_FENCE)
+        (self.bin / "socat").unlink()
+        self.assertEqual((found(), found("codex")), ("sandbox_missing", "cli_present"))
 
     @unittest.skipUnless(sys.platform == "linux", "macOS does not tell whose a program is once its parent is gone")
     def test_what_an_agent_forgot_ends_with_its_call(self):

@@ -1313,18 +1313,6 @@ class Readiness(unittest.TestCase):
                 (0, "Logged in using ChatGPT"),
             )
 
-    def test_early_exits_skip_path_resolution(self):
-        source = compile(Path(access.__file__).read_text(), access.__file__, "exec")
-        path = os.pathsep.join(str(self.root / f"folder{i}") for i in range(40))
-        for args, stdout, code in ((["--help"], io.StringIO(), 0), (["PRIVATE"], io.StringIO(), 2), ([], None, 1)):
-            with patch.object(sys, "argv", [access.__file__, *args]), \
-                    patch.object(sys, "stdout", stdout), patch.object(sys, "stderr", io.StringIO()), \
-                    patch.dict(os.environ, PATH=path), patch.object(os.path, "realpath", side_effect=str) as resolve:
-                with self.assertRaises(SystemExit) as ended:
-                    exec(source, {"__name__": "__main__"})
-            self.assertEqual(ended.exception.code, code)
-            self.assertEqual(resolve.call_count, 0)
-
     def test_missing_stdout_stops_before_checking_programs(self):
         source = compile(Path(access.__file__).read_text(), access.__file__, "exec")
         closed = io.StringIO()

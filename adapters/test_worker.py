@@ -461,7 +461,7 @@ else:
             ANTHROPIC_BASE_URL="https://example.invalid",
             ZAI_CODING_PLAN_KEY="glm-stub",
         )
-        args = SimpleNamespace(provider="claude", model=None, effort=None, fast=False, timeout=2, quota_events=False, replace=False, console=None, release=None, steps=worker.Steps(), reading=worker.Reading())
+        args = SimpleNamespace(provider="claude", model=None, effort=None, fast=False, timeout=2, quota_events=False, replace=False, console=None, release=None, project=None, steps=worker.Steps(), reading=worker.Reading())
         with (
             patch.dict(os.environ, self.env, clear=True),
             patch.object(sys, "platform", "darwin"),
@@ -469,6 +469,7 @@ else:
             patch("pwd.getpwuid") as lookup,
             patch("subprocess.run") as run,
         ):
+            run.return_value.returncode = 0
             lookup.return_value.pw_name = "fixture-user"
             worker.cli_request(args, "task", "writer", self.home)
             lookup.assert_called_once_with(1234)
@@ -577,12 +578,13 @@ Path.home().joinpath("asked").write_text(sys.argv[sys.argv.index("--model") + 1]
         # Its total leaves out what came from the cache.
         usage = dict(input_tokens=100, output_tokens=23, cache_read_tokens=877, total_tokens=123)
         self.assertEqual(parse([user, done, dict(event="result", result=dict(data, usage=usage))])[1], 1000)
-        display = dict(event="PRIVATE_KIND")
+        display, thought = dict(event="PRIVATE_KIND"), step("PRIVATE_KIND")
         self.assertEqual(parse([display, user, display, done, display, final]), (data["response"], 123))
+        self.assertEqual(parse([user, thought, done, final]), (data["response"], 123))
         for bad in (
             [user, done], [user, final], [done, final], [user, user, done, final],
             [user, done, final, final], [user, done, final, done],
-            [user, step("tool"), done, final], [user, step("agent_response", tool_info={}), final],
+            [user, step("tool"), done, final], [user, step("thinking", tool_name="x"), done, final], [user, step("agent_response", tool_info={}), final],
             [user, step("agent_response", subagent_info={}), final],
             [user, dict(event="error"), done, final],
             [user, done, final, display, done], [user, done, final, dict(display, error="PRIVATE")],
@@ -1153,6 +1155,86 @@ sys.exit({code})
         self.expect_failure(
             self.invoke_claude_stream([init, limit, forged, dict(ok, result=spoof)], code=0)
         )
+
+    def test_a_limit_counts_although_the_server_was_overloaded_before_it(self):
+        init, limit, assistant, result = claude_refusal()
+        busy = dict(type="system", subtype="api_retry", error="overloaded", error_status=529)
+        self.expect_pause(self.invoke_claude_stream([init, busy, limit, assistant, result]))
+        for odd in (dict(busy, error="server_error"), dict(busy, error_status=500)):
+            self.expect_stopped(self.invoke_claude_stream([init, odd, limit, assistant, result]), "terminal")
+
+    def test_an_answer_counts_although_claude_code_had_to_ask_its_model_again(self):
+        whole = json.dumps(ANSWER)
+        init, reply, result = claude_completed(whole)
+        said = lambda text: dict(reply, message=dict(reply["message"], content=[dict(type="text", text=text)]))
+        again = dict(type="user", isSynthetic=True, parent_tool_use_id=None,
+                     message=dict(role="user", content=[dict(type="text", text="PRIVATE words of the program")]))
+        withheld, retry = dict(again, refused_message_id="msg"), dict(type="system", subtype="api_retry", error="unknown", error_status=None)
+        end = lambda times, text=whole: dict(result, num_turns=1 + times, result=text)
+        for quota in (True, False):
+            for events in (
+                [again, reply, end(1)],  # It had said nothing.
+                [said(whole[:9]), again, reply, end(1)],  # It began again.
+                [said(whole[:9]), again, said(whole[9:]), end(1, whole[9:])],  # Its result is only the rest.
+                [said(whole[:9]), again, said(whole[9:20]), again, said(whole[20:]), end(2, whole[20:])],
+                [said("PRIVATE_STDERR"), withheld, said(whole[:9]), again, said(whole[9:]), end(2, whole[9:])],
+                [said(whole[:9]), again, retry, said(whole[9:]), end(1, whole[9:])],
+            ):
+                with self.subTest(quota=quota, events=events):
+                    self.expect_ok(self.invoke_claude_stream([init, *events], code=0, quota=quota), tokens=21)
+        # A line that a person or a tool could have written is still none of these.
+        for stage, events in (
+            ("terminal", [again, reply, end(0)]), ("terminal", [reply, end(1)]),
+            ("event_kind", [dict(again, isSynthetic=None), reply, end(0)]),
+            ("event_block_kind", [dict(again, message=dict(content=[dict(type="tool_result")])), reply, end(1)]),
+            ("event_parent", [dict(again, parent_tool_use_id="x"), reply, end(1)]),
+            ("event_retry", [reply, retry, end(0)]),
+        ):
+            with self.subTest(events=events):
+                self.expect_stopped(self.invoke_claude_stream([init, *events], code=0), stage)
+
+    def test_a_refusal_and_an_answer_that_is_too_long_are_used_attempts_in_claude_code(self):
+        init, reply, result = claude_completed("PRIVATE_STDERR")
+        told = lambda error, **more: dict(reply, error=error, message=dict(reply["message"], **more))
+        bad = dict(result, is_error=True, terminal_reason="api_error", api_error_status=None)
+        for quota in (True, False):
+            for stage, events in (
+                ("refused", [reply, told("invalid_request", stop_reason="refusal"), dict(bad, stop_reason="refusal")]),
+                ("reply_size", [reply, told("max_output_tokens"), dict(bad, stop_reason="stop_sequence")]),
+            ):
+                with self.subTest(stage=stage, quota=quota):
+                    self.expect_end(self.invoke_claude_stream([init, *events], quota=quota), 66,
+                                    b'{"version":1,"status":"proposal_rejected","stage":"%s"}' % stage.encode())
+
+    def test_a_block_of_code_around_an_answer_does_not_count(self):
+        whole = json.dumps(ANSWER)
+        for text in (f"```json\n{whole}\n```", f"Here is the change.\n\n```\n{whole}\n```\n\nIt is short.",
+                     "```json\n" + json.dumps(ANSWER, indent=2) + "\n```\n"):
+            self.expect_ok(self.invoke_claude_stream(claude_completed(text), code=0), tokens=21)
+        # Nobody can tell which of two is meant.
+        for text in (f"```json\n{whole}\n```\n```json\n{whole}\n```", f"```json\n{whole}"):
+            self.expect_no_proposal(self.invoke_claude_stream(claude_completed(text), code=0))
+
+    def test_a_tool_that_says_in_its_own_error_that_its_plan_is_used_up_is_heard(self):
+        def ends(name, *events):
+            lines = "\n".join(map(json.dumps, events))
+            self.fake_cli(name, f"import sys\nif sys.argv[1:] != ['models']: print({lines!r}); sys.exit(1)")
+            return self.invoke(name, "--allow-remote")
+
+        began, full = dict(type="thread.started"), "You've hit your usage limit. Upgrade to get more, or try again at "
+        later = time.localtime(time.time() + 3 * 86400)
+        day = {1: "st", 2: "nd", 3: "rd", 21: "st", 22: "nd", 23: "rd", 31: "st"}.get(later.tm_mday, "th")
+        clock = time.strftime("%b ", later) + f"{later.tm_mday}{day}, " + time.strftime("%Y %I:%M %p", later).replace(" 0", " ")
+        until = int(time.mktime(later)) // 60 * 60 + 60
+        for said, told in ((full + clock + ".", until), (full + "some time.", None), ("Quota exceeded. Check your plan.", None)):
+            with self.subTest(said=said):
+                self.expect_pause(ends("codex", began, dict(type="error", message=said), dict(type="turn.failed", error=dict(message=said))), told)
+        self.expect_pause(ends("grok", dict(type="error", message="You've used all of this week's usage.")))
+        # What the model wrote, and every other error, stays what it was.
+        spoken = dict(type="item.completed", item=dict(type="agent_message", text=full))
+        for events in ([began, spoken], [began, dict(type="error", message="PRIVATE " + full)], [began, dict(type="turn.failed", error=full)]):
+            with self.subTest(events=events):
+                self.expect_stopped(ends("codex", *events), "terminal")
 
     def test_why_claude_code_failed_is_told_where_only_a_person_or_time_helps(self):
         init, limit, assistant, result = claude_refusal()
@@ -2465,6 +2547,8 @@ sys.exit(int((home / "code").read_text()))
         for status in (0, 200, 302, 400, 401, 402, 403, 503):
             with self.subTest(status=status):
                 self.expect_failure(self.invoke_mock_http("openai", status, fake_error))
+        # This one is paid in advance and says so when nothing is left.
+        self.expect_pause(self.invoke_mock_http("openrouter", 402, fake_error))
         for name in ("local", "ollama"):
             self.expect_failure(self.invoke_mock_http(name, 429, fake_error))
         forged = {"finish_reason": "stop", "message": {"content": QUOTA_RECEIPT.decode()}}
