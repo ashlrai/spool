@@ -24,6 +24,9 @@ mode = state.get("mode", "")
 repo = "https://github.example/owner/project"
 stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
+if mode == "goes-away" and (root / "workers").exists():
+    sys.exit("HTTP 502")
+
 def comment(name, number, id, when=stamp):
     return dict(author=dict(login=name), body="Taking this. (agent)", createdAt=when,
                 url=f"{repo}/issues/{number}#issuecomment-{id}")
@@ -2376,4 +2379,41 @@ fn an_issue_goes_only_to_an_agent_with_room_for_the_files_that_it_names() {
     let result = report(&lab.run(long, &["--yes"], ""));
     assert_eq!(result["opened"][0]["issue"], 1, "{result}");
     assert_eq!(lab.records("workers").len(), 1);
+}
+
+#[test]
+fn what_broke_off_leaves_no_claim_behind_and_is_tried_once_more() {
+    // GitHub does not answer any more once the agent is done, also not for the claim.
+    let lab = Lab::new();
+    lab.run(json!({"mode":"goes-away","issues":[1]}), &["--yes"], "");
+    assert!(lab.published().is_empty());
+    let result = report(&lab.run(json!({"issues":[1]}), &["--yes"], ""));
+    assert_eq!(result["opened"][0]["issue"], 1, "{result}");
+    // One try in vain, and one that worked.
+    assert_eq!(lab.released(), 2);
+    lab.run(json!({"issues":[]}), &["--yes"], "");
+    assert_eq!(lab.released(), 2);
+
+    // The computer loses its power while the agent works.
+    let lab = Lab::new();
+    let begins = || {
+        lab.ends(json!({"mode":"hangs","issues":[1]}), "pid", "-KILL");
+        let pid = &lab.records("pid")[0];
+        _ = Command::new("kill").args(["-KILL", pid]).status();
+        fs::remove_file(lab.dir().join("pid")).unwrap();
+        // The call that is on the books ends by itself after a while.
+        fs::remove_file(lab.dir().join(".spool/capacity.json")).unwrap();
+    };
+    begins();
+    assert_eq!(
+        (lab.released(), lab.kept()[0]["state"].clone()),
+        (0, json!("working"))
+    );
+    begins();
+    assert_eq!((lab.released(), lab.records("workers").len()), (1, 2));
+    // Not again and again, because each try asks an agent.
+    let result = report(&lab.run(json!({"issues":[1]}), &["--yes"], ""));
+    assert_eq!(reasons(&result["skipped"]), ["tried_before"], "{result}");
+    assert_eq!((lab.released(), lab.records("workers").len()), (2, 2));
+    assert_eq!(lab.kept()[1]["state"], "broke_off");
 }

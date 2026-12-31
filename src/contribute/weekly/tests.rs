@@ -19,10 +19,10 @@ fn an_account_gives_no_more_in_seven_days_than_its_person_allows() {
     };
     assert!(within(state, "claude", 5));
     for done in [job(8, Some(90.0)), job(3, Some(3.0)), job(1, None)] {
-        note(state, done).unwrap();
+        note(state, &done).unwrap();
     }
     assert!(within(state, "claude", 5));
-    note(state, job(0, Some(2.5))).unwrap();
+    note(state, &job(0, Some(2.5))).unwrap();
     assert!(!within(state, "claude", 5));
     assert!(within(state, "claude", 6) && within(state, "codex", 5));
     // An answer to an old request counts when it was made, for the account that made it.
@@ -36,7 +36,7 @@ fn an_account_gives_no_more_in_seven_days_than_its_person_allows() {
         rounds: vec![round(9, 80.0), round(2, 4.0)],
         ..job(20, Some(70.0))
     };
-    note(state, old).unwrap();
+    note(state, &old).unwrap();
     assert!(within(state, "claude", 6) && within(state, "codex", 5));
     assert!(!within(state, "codex", 4));
     // What cannot be read could be anything.

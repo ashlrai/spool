@@ -49,7 +49,8 @@ program listens, up to two folders deep in your home folder. If neither works, i
 A comment, `Taking this.`, under the issue, and a pull request in your name, from a fork if you
 cannot write to the project. It says that nobody has read the change yet. Read it yourself,
 because your name is on it. If nothing comes of a job, the comment goes away again, also when
-you end it with Ctrl-C.
+you end it with Ctrl-C. If GitHub does not answer then, or the computer loses its power, the next
+run takes it back first and gives that issue one more try.
 
 Below that stand the agent, its model and effort, the minutes, the tokens, the tries and the
 check. They help everybody to pick the right agent for a job. There is no path, no command and

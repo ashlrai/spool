@@ -281,8 +281,8 @@ impl<'a> GitHub<'a> {
         )
     }
 
-    /// Tell the others. None if somebody else was faster.
-    fn claim(&self, number: u64, login: &str) -> Result<Option<u64>> {
+    /// Tell the others. Returns the number of the comment that says it.
+    fn claim(&self, number: u64) -> Result<u64> {
         let number = number.to_string();
         let link = self.gh(
             &[
@@ -290,30 +290,34 @@ impl<'a> GitHub<'a> {
             ],
             "could not take the issue",
         )?;
-        let id = claim_id(std::str::from_utf8(&link)?.trim())
-            .context("GitHub did not say which comment it wrote")?;
-        let view = self.json::<Comments>(
+        claim_id(std::str::from_utf8(&link)?.trim())
+            .context("GitHub did not say which comment it wrote")
+    }
+
+    /// Whether nobody took it before this comment did.
+    fn first(&self, number: u64, claim: u64, login: &str) -> Result<bool> {
+        let number = number.to_string();
+        let view: Comments = self.json(
             &[
                 "issue", "view", &number, "--repo", self.repo, "--json", "comments",
             ],
             "could not check who took the issue first",
-        );
-        let first = view.map(|view| {
-            let claims = view.comments.iter().filter(|c| c.takes(now()));
-            claims
-                .min_by_key(|c| (&c.created_at, claim_id(&c.url)))
-                .is_some_and(|c| claim_id(&c.url) == Some(id) && c.author.is(login))
-        });
-        if !matches!(first, Ok(true)) {
-            self.release(id);
-        }
-        Ok(first?.then_some(id))
+        )?;
+        let claims = view.comments.iter().filter(|c| c.takes(now()));
+        let first = claims.min_by_key(|c| (&c.created_at, claim_id(&c.url)));
+        Ok(first.is_some_and(|c| claim_id(&c.url) == Some(claim) && c.author.is(login)))
     }
 
-    /// Nothing came of it, so the next one need not wait for a day.
-    fn release(&self, claim: u64) {
+    /// Nothing came of it, so the next one need not wait for a day. If GitHub does not take
+    /// that, the number stays and the next round tries it again.
+    fn release(&self, done: &mut weekly::Done) {
+        let Some(claim) = done.claim else { return };
         let path = format!("repos/{}/issues/comments/{claim}", self.repo);
-        let _ = self.gh(&["api", "--method", "DELETE", &path], "the claim stays");
+        let gone = self.gh(&["api", "--method", "DELETE", &path], "the claim stays");
+        // After a day it no longer counts for anybody.
+        if gone.is_ok() || done.at + DAY < now() {
+            done.claim = None;
+        }
     }
 
     /// Send the branch to the project if this person may write there, and otherwise to
@@ -1485,6 +1489,7 @@ pub fn run(
     let (mut left, mut all) = (options.limit, vec![]);
     let mut helpers = Helpers::new(helpers);
     let told = transport::takes_back(|| {
+        weekly::sweep(state)?;
         weekly::refresh(state);
         let told = answer::go_on(
             options,
@@ -1657,28 +1662,49 @@ fn visit<'a>(
             );
         }
         sound = true;
-        let Some(claim) = gh.claim(number, login)? else {
+        // As long as somebody has this, no other round takes a comment of theirs back.
+        let work = store::lock_file(&state.join(weekly::WORK))?;
+        work.lock_shared()?;
+        let mut kept = weekly::Done {
+            at: now(),
+            repo: repo.into(),
+            issue: number,
+            title: title(&issue.title),
+            account: pool.resources[first.0].group.clone(),
+            state: weekly::WORKING.into(),
+            claim: Some(gh.claim(number)?),
+            ..weekly::Done::default()
+        };
+        let ours = weekly::note(state, &kept);
+        let ours = ours.and_then(|()| gh.first(number, kept.claim.unwrap_or(0), login));
+        if !matches!(ours, Ok(true)) {
+            kept.state = "somebody_else_was_faster".into();
+            gh.release(&mut kept);
+            weekly::note(state, &kept)?;
+            ours?;
             report.skipped.push(skip("somebody_else_was_faster"));
             continue;
-        };
+        }
         report.attempted += 1;
-        // Something else than the issue can go wrong once. The second time it is over too,
-        // because each try asks an agent.
+        // Something else than the issue can go wrong once, or the computer goes away. The
+        // second time it is over too, because each try asks an agent.
         let again = format!("again {text}");
         let last = before.as_ref() == Some(&again);
         let (done, worker, before) = job.site.tries(helpers, first, fits, |worker, end| {
-            keep_tried(state, &key, Some(text.clone()))?;
+            let now = if last { &text } else { &again };
+            keep_tried(state, &key, Some(now.clone()))?;
             job.work(&issue, worker, end)
         });
         let account = &pool.resources[worker].group;
-        if !matches!(done, Ok(Ok(_))) {
-            gh.release(claim);
+        match &done {
+            Ok(Ok(_)) => kept.claim = None,
+            _ => gh.release(&mut kept),
         }
-        // This says nothing about the issue, so it can have another try.
         let _ = match &done {
+            // This says nothing about the issue, so it can have another try.
             Ok(Err(miss)) if !miss.tried => keep_tried(state, &key, None),
-            Err(_) if !last => keep_tried(state, &key, Some(again)),
-            _ => Ok(()),
+            Err(_) => Ok(()),
+            _ => keep_tried(state, &key, Some(text)),
         };
         // What it took shows only once the plan is read again.
         let read = look(pool, state);
@@ -1688,28 +1714,22 @@ fn visit<'a>(
             Ok(Ok(opened)) => opened[what].as_str().map(Into::into),
             _ => None,
         };
-        weekly::note(
-            state,
-            weekly::Done {
-                at: now(),
-                repo: repo.into(),
-                issue: number,
-                title: title(&issue.title),
-                account: account.clone(),
-                agent,
-                model,
-                percent: before.zip(after).map(|(was, is)| (was - is).max(0.0)),
-                url: sent("url"),
-                commit: sent("commit"),
-                state: match &done {
-                    Ok(Ok(_)) => "open",
-                    Ok(Err(miss)) => miss.reason,
-                    Err(_) => "failed",
-                }
-                .into(),
-                ..weekly::Done::default()
-            },
-        )?;
+        let kept = weekly::Done {
+            account: account.clone(),
+            agent,
+            model,
+            percent: before.zip(after).map(|(was, is)| (was - is).max(0.0)),
+            url: sent("url"),
+            commit: sent("commit"),
+            state: match &done {
+                Ok(Ok(_)) => "open",
+                Ok(Err(miss)) => miss.reason,
+                Err(_) => "failed",
+            }
+            .into(),
+            ..kept
+        };
+        weekly::note(state, &kept)?;
         match done {
             Ok(Ok(opened)) => report.opened.push(opened),
             Ok(Err(miss)) => match miss.reason {

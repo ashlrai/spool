@@ -29,6 +29,9 @@ const YES: &str = "leftovers.json";
 const DONE: &str = "contributions.json";
 /// Projects that turned Spool away, and what the person said to that.
 const NO: &str = "contribute-no.json";
+/// Whoever works on an issue holds this together with all others that do.
+pub(super) const WORK: &str = "contribute-work.lock";
+pub(super) const WORKING: &str = "working";
 /// What `spool service` calls it.
 const NAME: &str = "contribute";
 /// After so many seconds the next round begins, with the pool as it is then.
@@ -76,8 +79,11 @@ pub(super) struct Done {
     pub percent: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
-    /// Why nothing was sent, or `open`, `landed` or `closed`.
+    /// Why nothing was sent, or `working`, `open`, `landed` or `closed`.
     pub state: String,
+    /// The number of its "Taking this.", as long as that stands there without a request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub claim: Option<u64>,
     /// When Spool heard that it landed or was closed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ended: Option<u64>,
@@ -199,12 +205,43 @@ pub(super) fn on(state: &Path) -> bool {
     matches!(load::<Yes>(state, YES), Ok(Some(_)))
 }
 
-pub(super) fn note(state: &Path, done: Done) -> Result<()> {
+/// Keep a job, or what is new about it.
+pub(super) fn note(state: &Path, done: &Done) -> Result<()> {
     let _turn = turn(state)?;
     let mut all: Vec<Done> = load(state, DONE)?.unwrap_or_default();
-    all.push(done);
+    let name = |done: &Done| (done.at, done.repo.clone(), done.issue);
+    match all.iter_mut().find(|old| name(old) == name(done)) {
+        Some(old) => *old = done.clone(),
+        None => all.push(done.clone()),
+    }
     all.drain(..all.len().saturating_sub(KEPT));
     save(&state.join(DONE), &all)
+}
+
+/// End what broke off, because the computer went away or GitHub did: take back what still
+/// says under an issue that somebody works on it.
+pub(super) fn sweep(state: &Path) -> Result<()> {
+    let left = || -> Result<Vec<Done>> {
+        let mut all: Vec<Done> = load(state, DONE)?.unwrap_or_default();
+        all.retain(|done| done.claim.is_some());
+        Ok(all)
+    };
+    if left()?.is_empty() {
+        return Ok(());
+    }
+    // Somebody else is at work, and one of these can be theirs.
+    let Ok(_alone) = store::lock(&state.join(WORK)) else {
+        return Ok(());
+    };
+    for mut done in left()? {
+        let (folder, repo) = (tempfile::tempdir()?, done.repo.clone());
+        GitHub::new(folder.path(), &repo).release(&mut done);
+        if done.state == WORKING {
+            done.state = "broke_off".into();
+        }
+        note(state, &done)?;
+    }
+    Ok(())
 }
 
 /// The open requests in these projects that Spool sent, the oldest first.
@@ -362,6 +399,7 @@ pub(super) fn pass(pool: &Pool, state: &Path, seconds: u64) -> Result<Value> {
             || transport::interrupted()
     };
     let mut last = json!({"version":1,"status":"stopped","why":"Nobody has said yes to this, or it was taken back."});
+    sweep(state)?;
     refresh(state);
     let Some(Yes { projects, .. }) = load(state, YES)? else {
         return Ok(last);
