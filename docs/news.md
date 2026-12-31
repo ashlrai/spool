@@ -373,6 +373,9 @@ folder:
 spool prove --original ../before --test-file test_app.py -- python3 -m unittest
 ```
 
+In Rust, tests often stand in the source file. Name that file. Of what is in it, only the
+items under `#[cfg(test)]` stay, and its code is put back as it was.
+
 The folder before the change needs its packages too. If it lacks some that the changed one
 has, and the tests fail there even with the change in it, Spool says so and calls nothing
 proven. `--failing` is for tests that fail before the change already: it needs no new one
