@@ -1532,7 +1532,7 @@ def agy_result(stream, session, *, strict=False, steps=None):
         if item.get("event") not in AGY_EVENTS:
             continue
         require(result is None)
-        if steps:
+        if steps and steps.on:
             with suppress(Exception):
                 steps.feed(item)
             steps.flush()

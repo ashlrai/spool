@@ -567,14 +567,21 @@ Path.home().joinpath("asked").write_text(sys.argv[sys.argv.index("--model") + 1]
         def step(kind, **extra):
             return dict(event="step_update", step_update=dict(
                 state="DONE", step_type=kind, conversation_id="c", **extra))
-        def parse(events):
+        def parse(events, steps=None):
             stream = io.BytesIO(b"".join((json.dumps(e) + "\n").encode() for e in events))
-            return worker.agy_result(stream, "c")
+            return worker.agy_result(stream, "c", steps=steps)
         user, done = step("user_input"), step("agent_response")
         data = dict(status="SUCCESS", conversation_id="c", num_turns=1,
                     response=json.dumps(ANSWER), usage=dict(total_tokens=123))
         final = dict(event="result", result=data)
         self.assertEqual(parse([user, done, final]), (data["response"], 123))
+        events = [user, *[step("thinking")] * 100, done, final]
+        for on, calls in ((False, 0), (True, len(events))):
+            with self.subTest(on=on):
+                steps = Mock(on=on)
+                self.assertEqual(parse(events, steps), (data["response"], 123))
+                self.assertEqual(steps.feed.call_count, calls)
+                self.assertEqual(steps.flush.call_count, calls)
         # Its total leaves out what came from the cache.
         usage = dict(input_tokens=100, output_tokens=23, cache_read_tokens=877, total_tokens=123)
         self.assertEqual(parse([user, done, dict(event="result", result=dict(data, usage=usage))])[1], 1000)
