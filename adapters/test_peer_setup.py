@@ -1089,6 +1089,22 @@ class PeerSetupTests(unittest.TestCase):
         backups = [path.name for path in self.folder.iterdir() if path.name.endswith(".bak")]
         self.assertEqual(backups, [f".worker-{previous}.bak"])
 
+    def test_a_replaced_stale_backup_is_not_pruned(self):
+        self.prior()
+        stale = self.folder / f".worker-{'0' * 64}.bak"
+        stale.write_bytes(b"stale")
+        original = peer.move
+
+        def race(fd, src, dest, exchange):
+            original(fd, src, dest, exchange)
+            if dest == "worker.py":
+                stale.unlink()
+                stale.write_bytes(b"outside")
+
+        with patch.object(peer, "move", race):
+            self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        self.assertEqual(stale.read_bytes(), b"outside")
+
     def test_unremovable_old_backup_does_not_fail_a_completed_upgrade(self):
         self.prior()
         old_backup = self.folder / f".worker-{'0' * 64}.bak"

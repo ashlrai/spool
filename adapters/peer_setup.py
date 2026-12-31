@@ -367,16 +367,19 @@ def setup(worker_sha256, expected, payload_hex):
                             and name.startswith(".worker-") and name.endswith(".bak")
                             and DIGEST.fullmatch(name[8:-4]))):
                     with suppress(OSError):
-                        if entry.is_file(follow_symlinks=False):
+                        info = entry.stat(follow_symlinks=False)
+                        if stat.S_ISREG(info.st_mode):
                             if stage:
                                 os.unlink(name, dir_fd=folder)
                             else:
-                                outdated.append(name)
+                                outdated.append((name, stamp(info), info.st_ctime_ns))
 
         def prune():
-            for name in outdated:
+            for name, seen, ctime in outdated:
                 with suppress(OSError):
-                    os.unlink(name, dir_fd=folder)
+                    current = os.stat(name, dir_fd=folder, follow_symlinks=False)
+                    if stamp(current) == seen and current.st_ctime_ns == ctime:
+                        os.unlink(name, dir_fd=folder)
         if not previous:
             # A crash must not lose a new folder, even one left by an earlier attempt.
             os.fsync(root)
