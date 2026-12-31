@@ -194,6 +194,20 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(sent["text"], "&lt;!channel&gt; &amp; &lt;b&gt;")
         self.assertIs(sent["mrkdwn"], False)
 
+    def test_slack_reuses_a_successful_identity_lookup_while_opening_the_chat(self):
+        busy = (429, {})
+        wire, on = through(busy, (200, dict(ok=True, team_id="T1", user="spool")),
+                           busy, busy, (200, dict(ok=True, channel=dict(id="D1"))))
+        bot = chat.Slack(SLACK)
+        with on:
+            for _ in range(3):
+                self.trouble("slow_down", bot.open)
+            self.assertEqual([row[2] for row in wire.sent],
+                             ["/api/auth.test"] * 2 + ["/api/conversations.open"] * 2)
+            about = bot.open()
+        self.assertEqual(about["name"], "spool")
+        self.assertEqual(about["link"], "https://slack.com/app_redirect?team=T1&channel=D1")
+
     def test_slack_reads_file_captions_and_thread_broadcasts(self):
         rows = [dict(ts="1002.000001", user=SLACK["person"],
                      subtype="thread_broadcast", text="pause"),
