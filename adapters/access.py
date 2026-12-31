@@ -319,7 +319,8 @@ def classify(tool, code, text):
         # Read-only installations can warn when PATH setup is skipped.
         # The reason it gives can be an error. One before it hides the status.
         errors = (r"(?:(?:(?!could not create PATH )[^\r\n])*\b(?i:error|failed|denied|not\s+permitted|locked|"
-                  r"unauthorized|expired|revoked|invalid|unable\s+to|timed\s+out)\b)")
+                  r"unauthorized|expired|revoked|invalid|unavailable|timeout|unable\s+to|timed\s+out|"
+                  r"(?!could not create PATH )could\s+not)\b)")
         warnings = rf"(?:WARNING: (?!{errors})[^\r\n]+could not create PATH [^\r\n]+(?:\r?\n|\r))*"
         require(re.fullmatch(warnings + (rf"Logged in using {detail}" if signed_in else r"Not logged in") + r"\r?\n?", text))
     elif tool == "grok":
