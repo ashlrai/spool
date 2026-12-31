@@ -2021,8 +2021,8 @@ def stream_reply(provider, output, reading=None, code=0):
         cut = cut_short(last, error)
         if cut:
             raise Unfinished("the last answer was cut off or refused", cut, said or "", total(steps.used()))
-    require(not code or finished and failed, "the agent failed")
     require(finished and len((said or "").encode(errors="replace")) <= LIMIT, "the agent did not finish")
+    require(not code or failed, "the agent failed")
     return said or "", total(steps.used())
 
 
@@ -2136,6 +2136,21 @@ def own_settings(args, room, env):
     return {}
 
 
+def to_its_end(args, argv, prompt, how):
+    """How an agent ended, or None if its time was up. It can wait for a server that it left
+    running, so this comes a moment before the alarm, while there is time to read its answer."""
+    left = signal.getitimer(signal.ITIMER_REAL)[0] or args.timeout
+    with subprocess.Popen(argv, stdin=subprocess.PIPE, **how) as agent:
+        try:
+            agent.communicate(prompt, timeout=max(0.1, left - min(3, args.timeout / 10)))
+            return agent.returncode
+        except subprocess.TimeoutExpired:
+            end_children(args)
+            return None
+        finally:
+            agent.kill()
+
+
 def run_cli(args, argv, prompt, cwd, env, tmp, errors=subprocess.DEVNULL):
     with suppress(Exception):  # Only people read it. The call goes on without.
         args.steps.tell("settings", **own_settings(args, Path(cwd), env))
@@ -2148,23 +2163,16 @@ def run_cli(args, argv, prompt, cwd, env, tmp, errors=subprocess.DEVNULL):
         # The installer clears old ones away. Then the one of today has to do.
         old = Path(key("HOME"), ".local/share/claude/versions", args.release)
         argv = [str(old), *argv[1:]] if os.access(old, os.X_OK) else argv
-    # The alarm has to come first. It also ends what the agent started.
-    code, wait = 0, args.timeout if WINDOWS else 2 * args.timeout
-    if args.project:  # An agent can wait for a server that it left running. See below.
-        left = signal.getitimer(signal.ITIMER_REAL)[0] or args.timeout
-        wait = max(0.1, left - min(3, args.timeout / 10))
     # Stay in Spool's process group so the supervisor can terminate descendants.
     with tempfile.TemporaryFile(dir=tmp) as output:
+        how = dict(stdout=output, stderr=errors, cwd=cwd, env=env)
         with args.steps.follow(output, cwd):
-            with subprocess.Popen(cli_argv(argv), stdin=subprocess.PIPE, stdout=output, stderr=errors, cwd=cwd, env=env) as agent:
-                try:
-                    agent.communicate(prompt, timeout=wait)
-                    code = agent.returncode
-                except subprocess.TimeoutExpired:
-                    end_children(args)
-                    code = None
-                finally:
-                    agent.kill()
+            if args.project:
+                code = to_its_end(args, cli_argv(argv), prompt, how)
+            else:
+                # The alarm has to come first. It also ends what the agent started.
+                wait = args.timeout if WINDOWS else 2 * args.timeout
+                code = subprocess.run(cli_argv(argv), input=prompt, timeout=wait, check=False, **how).returncode
         # A stream repeats the assistant reply in the final result.
         limit = 3 * LIMIT if args.quota_events else LIMIT
         output.seek(0)

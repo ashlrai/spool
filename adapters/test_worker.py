@@ -455,9 +455,9 @@ else:
             patch.object(sys, "platform", "darwin"),
             patch.object(os, "geteuid", return_value=1234),
             patch("pwd.getpwuid") as lookup,
-            patch("subprocess.Popen") as run,
+            patch("subprocess.run") as run,
         ):
-            run.return_value.__enter__.return_value.returncode = 0
+            run.return_value.returncode = 0
             lookup.return_value.pw_name = "fixture-user"
             worker.cli_request(args, "task", "writer", self.home)
             lookup.assert_called_once_with(1234)
