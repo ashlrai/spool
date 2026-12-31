@@ -147,6 +147,8 @@ it is [`spool check`](checks.md). Elsewhere it is `cargo test --locked`, `go tes
 project has first, or what you write after `--`. It has
 no network and 30 minutes.
 
+An issue that is closed, without its label or says something else by then gets no request.
+
 `status` says how it ended and `why` says it in a sentence. A project that says in `AGENTS.md`
 or `CONTRIBUTING.md` that it wants no agents gets nothing. An issue that was tried waits until
 its text changes, and a project without jobs is looked at again after an hour. One that Spool

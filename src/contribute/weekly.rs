@@ -3,7 +3,7 @@
 //! `spool service` starts a pass again and again, so one that finds nothing to do ends.
 use super::{
     AWAY, DAY, GitHub, Helpers, NO_ROOM, OPEN_PR_LIMIT, Options, SPOOL, STOPPED, answer, consent,
-    helpers, keep_tried, person, tried, tried_enough, turn, visit,
+    helpers, keep_tried, person, tried, tried_text, turn, visit,
 };
 use crate::{
     holdings::{self, called},
@@ -51,7 +51,7 @@ pub(super) struct Yes {
     version: u8,
     /// The first that offers a job gets it.
     projects: Vec<String>,
-    label: String,
+    pub label: String,
     accounts: Vec<String>,
     /// So many percent of each of these accounts in a week.
     most: u8,
@@ -279,12 +279,17 @@ pub(super) fn sending(state: &Path, repo: &str) -> Result<Option<u64>> {
 /// else, take back what says under an issue that somebody works on it. Returns what was opened.
 pub(super) fn sweep(state: &Path, asked: Option<&Options>) -> Result<Vec<Value>> {
     let mut opened = vec![];
-    // Whether with its numbers.
+    // Whether with its numbers, and the label that its issue has to have.
     let may = |done: &Done| {
         let has = |repo: &String| repo.eq_ignore_ascii_case(&done.repo);
         let asked = asked.filter(|asked| asked.repos.iter().any(has));
-        let lasting = || Some(!yes_to(state, &done.repo, &done.account)?.no_numbers);
-        asked.map(|asked| !asked.no_numbers).or_else(lasting)
+        let lasting = || {
+            let yes = yes_to(state, &done.repo, &done.account)?;
+            Some((!yes.no_numbers, yes.label))
+        };
+        asked
+            .map(|asked| (!asked.no_numbers, asked.label.clone()))
+            .or_else(lasting)
     };
     let left = || -> Result<Vec<Done>> {
         let mut all: Vec<Done> = load(state, DONE)?.unwrap_or_default();
@@ -303,8 +308,9 @@ pub(super) fn sweep(state: &Path, asked: Option<&Options>) -> Result<Vec<Value>>
         let gh = GitHub::new(folder.path(), &repo);
         let key = format!("{}#{}", repo.to_ascii_lowercase(), done.issue);
         let may = may(&done).filter(|_| away(state, &repo).is_none());
+        let text = tried_text(state, &key)?.unwrap_or_default();
         // If GitHub does not take it for a day, it does not want it.
-        if let Some(numbers) = may
+        if let Some((numbers, label)) = may
             && done.state == SENDING
             && done.at + DAY > now()
         {
@@ -312,12 +318,12 @@ pub(super) fn sweep(state: &Path, asked: Option<&Options>) -> Result<Vec<Value>>
                 let end = text.find(super::NUMBERS).unwrap_or(text.len());
                 text.truncate(end);
             }
-            match gh.finish(&mut done) {
+            match gh.finish(&mut done, &label, &text) {
                 Ok(true) => {
                     (done.state, done.claim) = ("open".into(), None);
                     (done.branch, done.text) = (None, None);
                     opened.push(done.opened());
-                    tried_enough(state, &key)?;
+                    keep_tried(state, &key, Some(text))?;
                     note(state, &done)?;
                     continue;
                 }
@@ -326,7 +332,7 @@ pub(super) fn sweep(state: &Path, asked: Option<&Options>) -> Result<Vec<Value>>
                 Err(_) => continue,
             }
         } else if done.state == SENDING {
-            tried_enough(state, &key)?;
+            keep_tried(state, &key, Some(text))?;
         }
         gh.release(&mut done);
         match &*done.state {

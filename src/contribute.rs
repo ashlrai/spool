@@ -47,6 +47,7 @@ const REFUSED: &str = "agent_refused";
 const STOPPED: &str = "stopped";
 /// Issues that an agent of this person tried, and until when a project rests, and why.
 const TRIED: &str = "contribute.json";
+const CHANGED: &str = "it_changed_meanwhile";
 const CANNOT_COPY: &str = "cannot_copy";
 const NO_AGENTS: &str = "agents_not_allowed";
 const OPEN_PR_LIMIT: &str = "open_pr_limit";
@@ -296,6 +297,31 @@ impl<'a> GitHub<'a> {
             .context("GitHub did not say which comment it wrote")
     }
 
+    /// Whether an issue is still open with this label, and says what it said.
+    fn still(&self, number: u64, label: &str, text: &str) -> Result<bool> {
+        #[derive(Deserialize)]
+        struct Now {
+            state: String,
+            title: String,
+            body: String,
+            labels: Vec<Label>,
+        }
+        #[derive(Deserialize)]
+        struct Label {
+            name: String,
+        }
+        let number = number.to_string();
+        let fields = "state,title,body,labels";
+        let args = [
+            "issue", "view", &number, "--repo", self.repo, "--json", fields,
+        ];
+        let now: Now = self.json(&args, "could not read the issue again")?;
+        let named = |one: &Label| one.name.to_lowercase() == label.to_lowercase();
+        Ok(now.state == "OPEN"
+            && now.labels.iter().any(named)
+            && hash(&(&now.title, &now.body))? == text)
+    }
+
     /// Whether nobody took it before this comment did.
     fn first(&self, number: u64, claim: u64, login: &str) -> Result<bool> {
         let number = number.to_string();
@@ -429,14 +455,14 @@ impl<'a> GitHub<'a> {
     }
 
     /// Go on with a change that was on its way when something broke. False if it did not
-    /// arrive, because then it is gone.
-    fn finish(&self, done: &mut weekly::Done) -> Result<bool> {
+    /// arrive, because then it is gone, or if the issue does not ask for it any more.
+    fn finish(&self, done: &mut weekly::Done, label: &str, text: &str) -> Result<bool> {
         done.url = self.sent(done)?;
         if done.url.is_none() {
             let head = done.branch.clone().context("no branch")?;
             let (_, name) = head.rsplit_once(':').unwrap_or(("", &head));
             let there = self.branches(self.cwd, &self.target()?.0.clone_url, name)?;
-            if there.get(name) != done.commit.as_ref() {
+            if there.get(name) != done.commit.as_ref() || !self.still(done.issue, label, text)? {
                 return Ok(false);
             }
             done.url = Some(self.open(done)?);
@@ -536,6 +562,11 @@ struct Issue {
 }
 
 impl Issue {
+    /// What it says, in short. Another try makes sense once that is something else.
+    fn text(&self) -> Result<String> {
+        hash(&(&self.title, &self.body))
+    }
+
     fn branch(&self) -> String {
         format!("spool/issue-{}", self.number)
     }
@@ -1495,11 +1526,12 @@ impl Job<'_> {
         // The person can have said something else meanwhile. What holds now counts.
         let account = &pool.resources[worker].group;
         let (mut most, mut no_numbers) = (site.options.max_open_prs, site.options.no_numbers);
+        let mut label = site.options.label.clone();
         if site.options.standing {
             let Some(yes) = weekly::yes_to(site.state, self.gh.repo, account) else {
                 return stopped();
             };
-            (most, no_numbers) = (yes.open, yes.no_numbers);
+            (most, no_numbers, label) = (yes.open, yes.no_numbers, yes.label);
         }
         if weekly::away(site.state, self.gh.repo).is_some() {
             return stopped();
@@ -1509,6 +1541,10 @@ impl Job<'_> {
         }
         if pulls.iter().any(|pull| pull.answers(self.gh.repo, issue)) {
             return Ok(Err("somebody_else_was_faster".into()));
+        }
+        let still = || self.gh.still(issue.number, &label, &issue.text()?);
+        if !again(&SOON, still)? {
+            return Ok(Err(Miss::but(CHANGED)));
         }
         let label = site.check.label;
         let mut body = format!(
@@ -1643,11 +1679,10 @@ fn keep_tried(state: &Path, key: &str, now: Option<String>) -> Result<()> {
     store::save(&state.join(TRIED), &all)
 }
 
-/// An issue is over that broke off once and could have had another try.
-fn tried_enough(state: &Path, key: &str) -> Result<()> {
+/// What an issue said when an agent last tried it.
+fn tried_text(state: &Path, key: &str) -> Result<Option<String>> {
     let text = tried(state)?.remove(key);
-    let text = text.map(|text| text.trim_start_matches("again ").to_owned());
-    keep_tried(state, key, text)
+    Ok(text.map(|text| text.trim_start_matches("again ").to_owned()))
 }
 
 /// Held while a file of the contributions is read and written.
@@ -1725,9 +1760,8 @@ fn visit<'a>(
                 return report.end(AWAY, &why);
             }
         }
-        // Another try makes sense once the issue says something else.
         let key = format!("{}#{number}", repo.to_ascii_lowercase());
-        let text = hash(&(&issue.title, &issue.body))?;
+        let text = issue.text()?;
         let before = tried(state)?.remove(&key);
         if before.as_ref() == Some(&text) {
             report.skipped.push(skip("tried_before"));
@@ -1777,6 +1811,11 @@ fn visit<'a>(
             );
         }
         sound = true;
+        // The list can be from before the job before this one.
+        if !gh.still(number, &options.label, &text)? {
+            report.skipped.push(skip(CHANGED));
+            continue;
+        }
         // As long as somebody has this, no other round takes a comment of theirs back.
         let work = store::lock_file(&state.join(weekly::WORK))?;
         work.lock_shared()?;

@@ -133,6 +133,13 @@ elif args[:2] == ["issue", "list"]:
         for n in issues]))
 elif args[:2] == ["issue", "comment"]:
     print(comment("operator", int(args[2]), 70)["url"])
+elif args[:2] == ["issue", "view"] and args[-1] != "comments":
+    now = dict(state="OPEN", title="A\u200b title @not-a-person", body=state.get("body", "PRIVATE_TASK #999"),
+               labels=[dict(name="help"), dict(name="Agent ready")])
+    # What a maintainer did there while an agent worked.
+    if (root / "workers").exists() and int(args[2]) in state.get("touched", []):
+        now.update(state["now"])
+    print(json.dumps(now))
 elif args[:2] == ["issue", "view"]:
     number = int(args[2])
     comments = [comment("operator", number, 70)]
@@ -2596,4 +2603,38 @@ fn no_job_begins_before_somebody_read_what_the_last_one_took() {
         .map(|done| done["percent"].clone())
         .collect();
     assert_eq!(percent, [4.0, 4.0, 4.0]);
+}
+
+#[test]
+fn an_issue_that_changed_while_the_agent_worked_gets_no_request() {
+    for now in [
+        json!({"state":"CLOSED"}),
+        json!({"labels":[{"name":"help"}]}),
+        json!({"title":"Another title"}),
+        json!({"body":"Do NOT touch `code`."}),
+    ] {
+        let lab = Lab::new();
+        let scenario = json!({"issues":[1],"touched":[1],"now":now});
+        let result = report(&lab.run(scenario, &["--yes"], ""));
+        let reason = &result["failed"][0]["reason"];
+        assert_eq!(reason, "it_changed_meanwhile", "{now}: {result}");
+        assert_eq!(lab.released(), 1, "{now}");
+        lab.off();
+    }
+    // The second one was closed while an agent worked on the first one. Nobody takes it.
+    let lab = Lab::new();
+    let scenario = json!({"issues":[1, 2],"touched":[2],"now":{"state":"CLOSED"}});
+    let result = report(&lab.run(scenario, &["--yes", "--limit", "2"], ""));
+    assert_eq!(result["opened"][0]["issue"], 1, "{result}");
+    assert_eq!(reasons(&result["skipped"]), ["it_changed_meanwhile"]);
+    assert_eq!(lab.records("workers").len(), 1);
+    assert_eq!(lab.calls("issue", "comment").len(), 1);
+
+    // GitHub did not take the request of the first one, and then its issue was closed.
+    let lab = Lab::new();
+    lab.run(json!({"mode":"refused","issues":[1]}), &["--yes"], "");
+    let tries = lab.published().len();
+    let scenario = json!({"issues":[],"touched":[1],"now":{"state":"CLOSED"}});
+    lab.run(scenario, &["--yes"], "");
+    assert_eq!((lab.published().len(), lab.released()), (tries, 1));
 }

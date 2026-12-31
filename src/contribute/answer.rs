@@ -2,8 +2,8 @@
 //! change, or a check of theirs fails. An agent gets their words as material, and one more
 //! commit and one short comment go out. Where a person has to speak, nothing goes out.
 use super::{
-    AUTOMATIC, GitHub, Helpers, Miss, Options, PAGE, STOPPED, Sent, Site, bounds, git, head,
-    material, moment, person,
+    AUTOMATIC, CHANGED, GitHub, Helpers, Miss, Options, PAGE, STOPPED, Sent, Site, bounds, git,
+    head, material, moment, person,
     weekly::{self, Done, No, Round, Waits},
 };
 use crate::{
@@ -919,7 +919,7 @@ impl Desk<'_> {
         let now = Pull::read(self.gh, self.url)?;
         let same = matches!(stand(self.done, &now), Stand::Asks(now) if now.said == asks.said);
         if !same || now.head_ref_oid != self.pull.head_ref_oid {
-            return Ok(Err(Miss::but("it_changed_meanwhile")));
+            return Ok(Err(Miss::but(CHANGED)));
         }
         // From here on it goes to the end, so that nothing is left half done.
         let repo = self.gh.repo;
