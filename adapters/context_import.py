@@ -53,11 +53,11 @@ SENSITIVE = re.compile(
     re.IGNORECASE,
 )
 SPEAKER = re.compile(
-    r"^(?:[ \t>]|(?:[-+*]|[0-9]{1,9}[.)])[ \t])*(?P<heading>#{1,6}[ \t]+)?[*_`]{0,3}"
+    r"^(?:[ \t>]|(?:[-+*]|[0-9]{1,9}[.)])[ \t])*(?P<heading>#{1,6}[ \t]+)?[*_`]*"
     r"(?:user|assistant|system|developer|human|tool|"
-    r"chatgpt|claude(?:[ \t]+code)?|codex|devin|gemini|grok|instinct|you(?=[*_`]{0,3}[ \t]+said))"
-    r"(?:[*_`]{0,3}[ \t]+said)?"
-    r"(?:[*_`]{1,3})?(?:[ \t]*:|(?(heading)(?:[ \t]+#+)?)[ \t]*$)", re.IGNORECASE | re.MULTILINE,
+    r"chatgpt|claude(?:[ \t]+code)?|codex|devin|gemini|grok|instinct|you(?=[*_`]*[ \t]+said))"
+    r"(?:[*_`]*[ \t]+said)?"
+    r"(?:[*_`]+)?(?:[ \t]*:|(?(heading)(?:[ \t]+#+)?)[ \t]*$)", re.IGNORECASE | re.MULTILINE,
 )
 
 
