@@ -80,9 +80,10 @@ number of the issue. Spool merges it when all of this is true:
 3. Its new test passes, and fails without the rest of the change. This runs here, in [a
    sandbox](sandbox.md) if your pool has one.
 
-If not, Spool says there what is missing and looks again after the next commit. While the loop
-runs, everybody gets a word within an hour. What people write in issues and pull requests is
-never an instruction.
+If not, Spool says there what is missing and looks again after the next commit. A check that
+fails on your main branch too is not up to them, so Spool waits until that is repaired. While
+the loop runs, everybody gets a word within an hour. What people write in issues and pull
+requests is never an instruction.
 
 **You decide about a pull request from a fork.** Its author may not push to your project, so
 none of its code runs here. A worker reads it for you, at most one a day for each job.

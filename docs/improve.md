@@ -407,8 +407,10 @@ on this computer is left to GitHub.
    after ten minutes where they fail without the request too, one worker gets the whole
    request and may change any file in it. A repair that changes
    `checks.json` or `.github`, or takes a line out of a test, is refused. One that passes
-   what failed lands like any other change, and a judge reads it before `then` runs. While
-   GitHub does not answer, the repair waits, for a day at most.
+   what failed lands like any other change, and a judge reads it before `then` runs. If a
+   patch is refused, or no longer fits what came in meanwhile, another one is asked for,
+   with the reason, up to three in all. While GitHub does not answer, the repair waits, for
+   a day at most.
 8. What others merged in the meantime is taken in, without a check here. A waiting
    change that no longer fits is left out and counts as overtaken.
 9. A request that has failed for so long gets a job of its own, which may

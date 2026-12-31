@@ -796,6 +796,10 @@ impl Factory {
         assert_eq!(self.repairs(), [json!("queued")]);
         told
     }
+    /// As if two patches had been refused before the one that comes.
+    fn last_try(&self, what: &str) {
+        self.remember(|old| old["delivery"][what]["repair"]["refused"] = json!(2));
+    }
     /// How far each repair of a whole delivery is.
     fn repairs(&self) -> Vec<Value> {
         let jobs = fs::read_dir(self.root().join(".spool/queue/jobs")).unwrap();
@@ -925,7 +929,7 @@ fn a_repair_of_main_lands_beside_what_came_in_while_an_agent_wrote_it() {
 
 #[cfg(unix)]
 #[test]
-fn a_repair_of_main_that_comes_too_late_is_asked_for_again() {
+fn another_patch_is_asked_for_twice_when_one_is_refused() {
     let f = broken_outside();
     let slow = fs::read_to_string(f.root().join("app/slow.py")).unwrap();
     f.theirs_waits();
@@ -939,12 +943,15 @@ fn a_repair_of_main_that_comes_too_late_is_asked_for_again() {
     let mut before = f.repairs();
     before.sort_by_key(Value::to_string);
     assert_eq!(before, [json!("queued"), json!("verified")]);
-    let asked = |n: usize| f.requests("delivery-repair")[n]["goal"].to_string();
 
     // It repairs that, and something else breaks the same check.
     let ready = "@@ -1 +1 @@\n-READY = 0\n+READY = True\n";
     repairs_all(&f, &[("outside.py", ready)]);
-    assert_ne!(asked(0), asked(1));
+    let asked = f.requests("delivery-repair");
+    let [first, second] = [0, 1].map(|n| asked[n]["goal"].as_str().unwrap());
+    assert!(!first.contains("An earlier patch"), "{first}");
+    let refused = "An earlier patch was not taken: the repair patch no longer fits";
+    assert!(second.contains(refused), "{second}");
     fs::write(f.root().join("app/more.py"), "MORE = False\n").unwrap();
     f.merges("slow.py", &format!("import more\nassert more.MORE\n{slow}"));
     assert!(f.theirs().ends_with("waiting to be queued"));
@@ -956,7 +963,7 @@ fn a_repair_of_main_that_comes_too_late_is_asked_for_again() {
     repairs_all(&f, &[("more.py", more), ("outside.py", ready)]);
     f.merges("more.py", "MORE = 0\n");
     let told = f.theirs();
-    assert!(told.ends_with("the repair patch no longer fits"), "{told}");
+    assert!(told.contains("the repair patch no longer fits"), "{told}");
     assert_eq!(f.repairs().len(), 3);
 }
 
@@ -971,6 +978,7 @@ fn a_repair_that_did_not_help_main_is_put_to_a_person() {
     ] {
         let f = broken_outside();
         f.theirs_waits();
+        f.last_try("theirs");
         let asks = || {
             let all = f.json(&["inbox"])["entries"].clone();
             let all = all.as_array().unwrap().clone().into_iter();
@@ -1135,6 +1143,7 @@ fn a_repair_with_a_fault_that_belongs_to_no_area_is_taken_back() {
 #[test]
 fn a_repair_cannot_make_a_check_pass_by_taking_it_apart() {
     let f = pending_delivery_repair();
+    f.last_try("red");
     let lines = "@@ -2,2 +2 @@\n import outside\n-assert outside.READY\n";
     repairs_with(&f, "slow.py", lines);
     let why = f.pass()["delivery"]["why"].clone();
