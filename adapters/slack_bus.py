@@ -490,9 +490,11 @@ def receive(local, token, msg, after=None, replay=False):
     imported = result.get("imported")
     check(result.get("state") == "recorded" and result.get("id") == msg
           and type(imported) is int and 0 <= imported <= len(receipts))
+    # Said only when somebody corrected an answer that was read before.
+    anew = {key: result[key] for key in ("corrected", "too_late") if result.get(key)}
     return {"state": "checked", "matched": len(receipts), "more": more,
             "imported": imported, "replay": replay,
-            "after": receipts[-1]["external_id"] if receipts else after}
+            "after": receipts[-1]["external_id"] if receipts else after, **anew}
 
 
 def main():

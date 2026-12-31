@@ -945,6 +945,43 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(receipt["state"], "delivered")
         self.assertEqual(self.posts, [BODY])
 
+    def test_a_corrected_answer_comes_back_unless_it_was_used(self):
+        bus.publish(self.local, TOKEN, "issue", self.digest, USER)
+        rows = {}
+        text = lambda n, words: rows.update({n: dict(
+            thread_ts=self.sent["ts"], ts=f"{self.sent['ts'][:-6]}20000{n}", user="U9999999999", text=words)})
+        service = lambda token, method, args: (
+            {"messages": [self.sent, *rows.values()]} if method == "conversations.replies"
+            else self.provider(token, method, args))
+        read = lambda **more: bus.receive(self.local, TOKEN, "issue", **more)
+        inbox = lambda: {row["id"]: row for row in self.run_spool("team inbox --agent operator")["messages"]}
+        for n in (1, 2, 3):
+            text(n, "Yes, delete them")
+        with patch.object(bus, "api", side_effect=service):
+            self.assertEqual(read()["imported"], 3)
+            open_, answered, relayed = inbox()
+            self.run_spool("team ack --agent operator --id " + open_)
+            self.run_spool("team send --from operator --to room --id fine --reply-to " + answered, {"text": "Fine"})
+            team = self.run_spool("team status")
+            self.run_spool(f"team add-client --id qa --revision {team['revision']}")
+            relay = f"bus --expect-pool {team['pool_sha256']} relay --agent qa --source {relayed}"
+            self.run_spool(f"{relay} --expect {self.run_spool(relay)['expect']}")
+            head = self.run_spool("bus status")["head"]
+            self.assertFalse({"corrected", "too_late"} & read(replay=True).keys())
+            for n in (1, 2, 3):
+                text(n, "No, do not delete them!")
+            for corrected in (1, None):
+                got = read(replay=True)
+                self.assertEqual((got["matched"], got["imported"], got.get("corrected")), (3, 0, corrected))
+                self.assertEqual(sorted(got["too_late"]), sorted([answered, relayed]))
+            events = self.run_spool(f"bus events --after {head}")["events"]
+            self.assertEqual([(row["kind"], row["id"]) for row in events], [("received", open_)])
+            mail = inbox()
+            self.assertEqual(mail[open_]["text"], "No, do not delete them!")
+            self.assertGreater(mail[open_]["corrected_at"], 0)
+            self.assertEqual(mail[answered]["text"], "Yes, delete them")
+            self.assertNotIn("corrected_at", mail[answered])
+
     def test_page_boundary_uses_exact_ts_and_only_the_original_thread(self):
         bus.publish(self.local, TOKEN, "issue", self.digest, USER)
         root = self.sent["ts"]
@@ -1077,7 +1114,6 @@ class BridgeTests(unittest.TestCase):
         for p, page, extra, hold in [
             (packet, [row(18)], {}, "page_changed"),
             (latest, [row(18)], dict(after=None), "page_changed"),
-            (latest, [row(1), row(2, "changed")], dict(replay=True, after=None), "local_hold"),
             (latest, [row(17), dict(row(18), target="C1111111111")], {}, "local_hold"),
             (latest, [row(17), dict(row(18), thread=row(1)["external_id"])], {}, "local_hold"),
             (latest, [row(17), row(17)], {}, "local_hold"),
@@ -1090,7 +1126,8 @@ class BridgeTests(unittest.TestCase):
                 record(p, page, **extra)
             self.assertEqual(state.read_bytes(), committed)
         # Filling a historical gap cannot move the incremental read position.
-        self.assertEqual(record(latest, [row(1)], replay=True, after=None)["imported"], 1)
+        filled = record(latest, [row(1), row(2, "changed")], replay=True, after=None)
+        self.assertEqual((filled["imported"], filled["corrected"]), (1, 1))
         self.assertEqual(self.local.call("thread", "issue"), latest)
         self.assertEqual(self.run_spool("team inbox --agent operator")["messages"][0]["text"], "row-1")
 

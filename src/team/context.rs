@@ -1,5 +1,8 @@
 use super::*;
-use std::{cmp::Reverse, collections::BTreeSet};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet},
+};
 
 pub(super) enum Audience {
     Worker,
@@ -191,6 +194,7 @@ impl Team {
     pub fn inbox(&self, actor: &str, offset: usize) -> Result<Value> {
         self.agent(actor)?;
         let pending = self.pending(actor);
+        let corrected: BTreeMap<_, _> = self.bus.corrected().collect();
         let messages: Vec<_> = pending
             .iter()
             .skip(offset)
@@ -198,6 +202,9 @@ impl Team {
             .map(|(id, m)| {
                 let mut msg = m.metadata(id);
                 msg["text"] = json!(m.text);
+                if let Some(at) = corrected.get(id) {
+                    msg["corrected_at"] = json!(at);
+                }
                 msg
             })
             .collect();

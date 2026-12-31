@@ -26,6 +26,7 @@ pub(in crate::team) struct Before {
     agents: Map<String>,
     memories: Map<u64>,
     messages: Map<bool>,
+    corrected: Map<u64>,
     roster: Option<u64>,
     routes: BTreeSet<String>,
     deliveries: Map<bool>,
@@ -52,6 +53,9 @@ impl Before {
             },
             memories: snapshot(&team.memories, |n| n.revision),
             messages: snapshot(&team.messages, |m| m.acknowledged_at.is_some()),
+            corrected: (team.bus.corrected())
+                .map(|(id, at)| (id.clone(), *at))
+                .collect(),
             roster: team.roster.as_ref().map(|r| r.observed_at),
             routes: team.bus.routes.keys().cloned().collect(),
             deliveries: snapshot(&team.bus.deliveries, |d| d.delivered.is_some()),
@@ -67,6 +71,11 @@ impl Before {
     pub(in crate::team) fn record(self, team: &mut Team) -> Result<()> {
         let at = now();
         let messages = team.bus.ordered(&team.messages);
+        // An answer that was corrected came in once more.
+        let again: BTreeSet<String> = (team.bus.corrected())
+            .filter(|(id, at)| self.corrected.get(*id) != Some(at))
+            .map(|(id, _)| id.clone())
+            .collect();
         let bus = &mut team.bus;
         let mut emit =
             |kind: &str, from: Option<&str>, to: Option<&str>, id: Option<&str>| -> Result<()> {
@@ -133,7 +142,7 @@ impl Before {
             emit("memory_forgotten", Some(OPERATOR), None, Some(id))?;
         }
         for (id, m) in messages {
-            if !self.messages.contains_key(id) {
+            if !self.messages.contains_key(id) || again.contains(id) {
                 let kind = if m.receipt.is_some() {
                     "reply_verified"
                 } else if id.starts_with("inbound-") {

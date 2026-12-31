@@ -608,7 +608,8 @@ def api(auth, method, params):
     if 'oldest' in params:
         assert params['oldest']==reply and params['inclusive']=='false'
         return dict(messages=[])
-    return dict(messages=[dict(ts=stamp),dict(ts=reply,thread_ts=stamp,text='HANDOFF_REPLY')],has_more=True)
+    words = mode if mode.startswith('CORRECTED') else 'HANDOFF_REPLY'
+    return dict(messages=[dict(ts=stamp),dict(ts=reply,thread_ts=stamp,text=words)],has_more=True)
 fixture['api'] = api
 if mode == 'withheld':
     sys.stdout = open(os.devnull, 'w')
@@ -795,6 +796,35 @@ sys.exit(code)
         assert_eq!(f.call(&reconcile, "ok", 0)["state"], "delivered");
         assert_eq!(f.get("bus status")["deliveries"][0]["state"], "delivered");
         assert_eq!(f.attempts(), 1);
+    }
+
+    /// The whole page was refused, with "Spool has no such message left to send".
+    #[test]
+    fn a_replay_says_which_answer_somebody_corrected() {
+        let f = Fixture::simulated();
+        f.call(&f.post(), "ok", 0);
+        assert!(f.call("replies", "ok", 0).get("says").is_none());
+        let taken = f.call("replies --replay", "CORRECTED", 0);
+        assert_eq!(
+            (&taken["imported"], &taken["corrected"]),
+            (&json!(0), &json!(1))
+        );
+        let says = taken["says"].as_str().unwrap();
+        assert!(says.contains("in your inbox again"), "{says}");
+        let mail = f.get("team inbox --agent operator")["messages"][0].clone();
+        assert_eq!(mail["text"], "CORRECTED");
+        let source = mail["id"].as_str().unwrap();
+        f.write(
+            &format!("team send --from operator --to room --id next --reply-to {source}"),
+            json!({"text":"FOLLOWUP_BODY"}),
+        );
+        let late = f.call("replies --replay", "CORRECTED twice", 0);
+        assert_eq!(late["too_late"], json!([source]));
+        assert!(
+            late["says"].as_str().unwrap().contains("in Slack"),
+            "{late}"
+        );
+        assert_eq!(f.get("team inbox --agent operator")["messages"][0], mail);
     }
 
     /// It said "Nobody could confirm it." after a check that had found nothing.

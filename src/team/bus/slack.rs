@@ -232,6 +232,11 @@ enum Receipt {
         replay: bool,
         more: bool,
         after: Value,
+        // Answers that somebody wrote anew in Slack, and those among them that had gone further.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        corrected: Option<u8>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        too_late: Vec<String>,
     },
 }
 
@@ -356,6 +361,8 @@ fn accepted(
                 replay,
                 after,
                 more,
+                corrected,
+                too_late,
             },
         ) => {
             // A normal scan saves its position. Another scan may already have
@@ -367,7 +374,18 @@ fn accepted(
                         || (order(t["after"].as_str()) >= next
                             && (next.is_some() || t["after"].is_null()))
                 });
-            if !committed || imported > matched || *replay != (*requested || prior.is_some()) {
+            let team = load(pool, state).ok().flatten();
+            let here = |id: &String| {
+                let source = |t| delivery::confirmed_inbound(t, id).ok();
+                (team.as_ref().and_then(source)).is_some_and(|(_, thread)| thread.local == opts.id)
+            };
+            let seen =
+                usize::from(*imported) + usize::from(corrected.unwrap_or(0)) + too_late.len();
+            if !committed
+                || seen > usize::from(*matched)
+                || !too_late.iter().all(here)
+                || *replay != (*requested || prior.is_some())
+            {
                 false
             } else if *matched == 0 {
                 !more
@@ -381,7 +399,17 @@ fn accepted(
         }
         _ => false,
     };
-    let receipt = json!(receipt);
+    let mut receipt = json!(receipt);
+    let mut says = vec![];
+    if receipt["corrected"].is_u64() {
+        says.push("Somebody corrected an answer. It waits in your inbox again, with its new text.");
+    }
+    if receipt["too_late"].is_array() {
+        says.push("Somebody corrected an answer that you had already answered or passed on. Your team keeps the old text, so read the new one in Slack.");
+    }
+    if !says.is_empty() {
+        receipt["says"] = json!(says.join(" "));
+    }
     (valid && !receipt.to_string().contains(token)).then_some(receipt)
 }
 

@@ -84,8 +84,9 @@ spool team inbox --agent operator
 ```
 
 Each call reads up to 15 new answers in the thread. Repeat it while **More** says yes.
-Spool remembers where it was. `--replay` reads the first page again. An answer
-that could be your own unconfirmed post stops the reading with `reconcile_required`.
+Spool remembers where it was. `--replay` reads the first page again. If somebody corrected
+an answer since, it is back in your inbox with the new text. One that you had answered or
+passed on stays as it was, and Spool says so. An answer that could be your own unconfirmed post stops the reading with `reconcile_required`.
 Confirm that post first.
 
 What people write there is not checked by anybody. It lands in your inbox and does

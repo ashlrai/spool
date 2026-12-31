@@ -33,6 +33,13 @@ pub(super) struct Delivery {
     external_id: Option<String>,
     #[serde(default, deserialize_with = "unique_map")]
     received: Map<String>,
+    // When an answer that was read before came back with another text.
+    #[serde(
+        default,
+        deserialize_with = "unique_map",
+        skip_serializing_if = "Map::is_empty"
+    )]
+    corrected: Map<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     scan: Option<pages::Scan>,
 }
@@ -244,6 +251,10 @@ fn inbound_id(digest: &str, remote: &str) -> Result<String> {
 }
 
 impl Bus {
+    pub(in crate::team) fn corrected(&self) -> impl Iterator<Item = (&String, &u64)> {
+        self.deliveries.values().flat_map(|d| &d.corrected)
+    }
+
     // A profile may speak on several channels. Attribute each inbound
     // message to its actual pinned receipt without exposing service IDs.
     pub(in crate::team) fn received_via(&self) -> std::collections::BTreeMap<&str, &str> {
@@ -418,6 +429,7 @@ pub(super) fn claim(
             delivered: None,
             external_id: None,
             received: Map::new(),
+            corrected: Map::new(),
             scan: None,
         };
         team.bus.deliveries.insert(id, row);
@@ -457,7 +469,7 @@ pub(super) fn observe(
 ) -> Result<Value> {
     let mut out = Value::Null;
     edit(pool, state, None, |t| {
-        let applied = apply(t, &id, &expect, data, inbound, now())?;
+        let applied = apply(t, &id, &expect, data, inbound, false, now())?;
         out = json!({"version":1,"pool_sha256":t.pool_sha256,"id":applied.id,
             "state":if applied.incoming {"received"} else {"delivered"}});
         Ok(applied.changed)
@@ -477,6 +489,8 @@ struct Applied {
     id: String,
     incoming: bool,
     changed: bool,
+    // The other side wrote this answer anew after it was read.
+    corrected: bool,
 }
 
 #[derive(Debug)]
@@ -500,6 +514,7 @@ fn apply(
     expect: &str,
     data: Observation,
     inbound: bool,
+    correct: bool,
     at: u64,
 ) -> Result<Applied> {
     ensure!(
@@ -525,6 +540,7 @@ fn apply(
                 id: sent,
                 incoming: false,
                 changed: false,
+                corrected: false,
             });
         }
     }
@@ -587,14 +603,24 @@ fn apply(
                 text.replace("&amp;", "&")
             };
             let kept = &t.messages[old].text;
-            ensure!(
-                *kept == data.text || plain(kept) == data.text,
-                "reply changed"
-            );
+            let same = *kept == data.text || plain(kept) == data.text;
+            ensure!(same || correct, "reply changed");
+            // What went on from the old text, an answer or a copy, stays true to it.
+            let uses = |m: &Message| {
+                m.reply_to.as_ref() == Some(old) || m.relay.as_ref().is_some_and(|r| r.of(old))
+            };
+            let fresh = !same && !t.messages.values().any(uses);
+            if fresh {
+                let msg = t.messages.get_mut(old).context("missing reply")?;
+                msg.text = data.text;
+                msg.acknowledged_at = None;
+                d.corrected.insert(old.clone(), at);
+            }
             return Ok(Applied {
                 id: old.clone(),
                 incoming: true,
-                changed: false,
+                changed: fresh,
+                corrected: !same,
             });
         }
         // Everybody shares one mailbox. Text from outside must not take the
@@ -635,6 +661,7 @@ fn apply(
                 id: id.to_owned(),
                 incoming: false,
                 changed: false,
+                corrected: false,
             });
         }
         local_id = id.to_owned();
@@ -647,6 +674,7 @@ fn apply(
         id: local_id,
         incoming: inbound,
         changed: true,
+        corrected: false,
     })
 }
 

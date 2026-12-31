@@ -58,6 +58,10 @@ fn approval(
 }
 
 impl Relay {
+    pub(super) fn of(&self, source: &str) -> bool {
+        self.source == source
+    }
+
     pub(in crate::team) fn metadata(&self) -> Value {
         json!({"transport":"slack","source":self.source,"root":self.root,"untrusted":true})
     }
