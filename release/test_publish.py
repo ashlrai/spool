@@ -1135,6 +1135,8 @@ class PublishTests(unittest.TestCase):
         here = str(publish.ROOT)
         self.assertEqual(written({}, "verified", factories=[(name, "working") for name in ("/one", here, "/two")]), "Better.")
         self.assertEqual({argv[2] for argv in asked[1:]}, {f"{here}/pool.json"})
+        self.assertEqual(written({}, "verified", factories=[(around, "working"), (here, "working")]), "Better.")
+        self.assertEqual({argv[2] for argv in asked[1:]}, {f"{here}/pool.json"})
 
     def test_a_lost_answer_does_not_end_the_wait_but_many_in_a_row_do(self):
         row = dict(status="completed", conclusion="success", html_url="u")
