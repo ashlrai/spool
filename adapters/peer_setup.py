@@ -310,14 +310,15 @@ def setup(worker_sha256, expected, payload_hex):
             beside = digest(fence[1]) if fence else None
             # One that a person changed stays as it is.
             stale = beside != sha256 and (beside is None or beside in older)
+        backup_name = f".worker-{old}.bak" if old and old != worker_sha256 else None
         if not install:
             status = "missing" if not old else "current" if old == worker_sha256 else "different"
             if status == "current" and stale:
                 status = "fence"
             # Never offer a write that the folder would refuse.
             require(status == "current" or os.access(".", os.W_OK, dir_fd=folder), "no_access")
-            if status == "different":
-                saved = read(folder, f".worker-{old}.bak")
+            if backup_name:
+                saved = read(folder, backup_name)
                 # Never offer a write that would collide with another backup.
                 require(saved is None or saved[1] == previous[1])
             return status, old, None
@@ -325,12 +326,9 @@ def setup(worker_sha256, expected, payload_hex):
         unchanged(expected == (old or "absent") and (stale or old != worker_sha256))
         if works():
             return "busy", None, None
-        backup_name = None
-        if previous and old != worker_sha256:
-            backup_name = f".worker-{old}.bak"
-            # An interrupted upgrade leaves a valid backup. Reuse only an exact copy.
-            saved = read(folder, backup_name)
-            unchanged(saved is None or saved[1] == previous[1])
+        # An interrupted upgrade leaves a valid backup. Reuse only an exact copy.
+        saved = read(folder, backup_name) if backup_name else None
+        unchanged(saved is None or saved[1] == previous[1])
         # A killed install leaves its stage file, and earlier upgrades leave old backups.
         # Stage files go before anything is written, so they cannot pile up and fill
         # the disk. Old backups go only once the upgrade holds.
