@@ -140,7 +140,11 @@ def decode(raw, *, allow_empty_error=False):
 
 
 def bounded(path):
-    require(not path.is_symlink() and path.is_file())
+    try:
+        mode = path.lstat().st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        raise Refusal("identity_mismatch") from None
+    require(stat.S_ISREG(mode))
     with path.open("rb") as file:
         require(os.fstat(file.fileno()).st_size <= LIMIT)
         data = file.read(LIMIT + 1)

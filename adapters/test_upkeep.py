@@ -455,6 +455,21 @@ class UpkeepTests(unittest.TestCase):
         ):
             u.probed("claude", self.claude.path, self.root)
 
+    def test_bounded_checks_each_metadata_file_once_before_opening(self):
+        paths = [self.root / f"package-{i}.json" for i in range(30)]
+        for path in paths:
+            path.write_bytes(b"{}")
+        with (
+            patch.object(Path, "lstat", autospec=True, side_effect=Path.lstat) as check,
+            patch.object(Path, "is_file", autospec=True, side_effect=Path.is_file) as regular,
+        ):
+            for path in paths:
+                self.assertEqual(u.bounded(path), b"{}")
+        self.assertEqual([call.args[0] for call in check.call_args_list], paths)
+        regular.assert_not_called()
+        with self.assertRaisesRegex(u.Refusal, "identity_mismatch"):
+            u.bounded(self.root / "missing.json")
+
     def test_bounded_skips_oversized_local_metadata(self):
         path = self.root / "package.json"
         data = b"x" * u.LIMIT
