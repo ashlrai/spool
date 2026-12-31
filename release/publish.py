@@ -157,9 +157,10 @@ def red():
     return last["html_url"] if last and last["conclusion"] != "success" else None
 
 
-def newest_main():
-    """Fetch main and go to its newest commit."""
-    run("git", "fetch", "--quiet", "--tags", "origin", "main", timeout=300)
+def newest_main(tag=None):
+    """Fetch main and go to its newest commit. A public tag is made to match GitHub."""
+    refs = () if tag is None else (f"+refs/tags/{tag}:refs/tags/{tag}",)
+    run("git", "fetch", "--quiet", "--no-tags", "origin", "main", *refs, timeout=300)
     head = run("git", "rev-parse", "origin/main")
     here = run("git", "rev-parse", "HEAD")
     if here != head:
@@ -567,11 +568,11 @@ To update the app, put the new one in the place of the old one, or [let Spool do
 
 def publish(given, every=0, at_once=False):
     require(not run("git", "status", "--porcelain", "--untracked-files=no"), "Commit or undo your changes first.")
-    head = newest_main()
     rows = releases()
     known = {r["tag_name"]: r for r in rows}
     before = next((r["tag_name"] for r in rows if not r["draft"] and not r["prerelease"]), None)
     require(before is None or re.fullmatch(r"v\d+\.\d+\.\d+", before), f"Unexpected release tag: {before}.")
+    head = newest_main(before)
     if before:
         # The run that published it may have been cut off before this.
         head = website(known[before]) or head
@@ -638,7 +639,7 @@ def publish(given, every=0, at_once=False):
         # The message keeps what each point rests on. What came in while an agent wrote is left to the next entry.
         head = commit(f"Spool {tag}\n\n{text}\n\nChanges-Until: {head}", (*VERSIONED, WORKERS, CHANGELOG), lambda: state(tag, text))
     if not release and not active:
-        run("git", "fetch", "--quiet", "origin", "main", timeout=300)
+        run("git", "fetch", "--quiet", "--no-tags", "origin", "main", timeout=300)
         if run("git", "rev-parse", "origin/main") != head:
             # GitHub builds the newest commit there. Take along what came in.
             return publish(given, every, at_once)

@@ -138,6 +138,10 @@ class PublishTests(unittest.TestCase):
                 for tag in self.local_tags.keys() & self.tags.keys():
                     if self.local_tags[tag] != self.tags[tag]:
                         raise publish.ReleaseError(f"fetch rejected {tag} (would clobber existing tag)")
+            if argv[1] == "fetch" and argv[-1].startswith("+refs/tags/"):
+                tag = argv[-1].removeprefix("+refs/tags/").split(":", 1)[0]
+                if tag in self.tags:
+                    self.local_tags[tag] = self.tags[tag]
             if argv[1] == "commit" and self.stop:
                 raise self.stop
             if argv[1] == "push" and self.refused:
@@ -716,8 +720,8 @@ class PublishTests(unittest.TestCase):
                          {target: f"https://example.com/v{new}/{publish.app_name(f'v{new}', target)}"
                           for target in publish.PLATFORMS})
         # Last of all, on the newest main, and under a name that the list of changes leaves out.
-        self.assertEqual([d for d in self.did if d.startswith(("git fetch --quiet --tags", "git commit", "git push"))][-5:],
-                         ["git fetch --quiet --tags origin main",
+        self.assertEqual([d for d in self.did if d.startswith(("git fetch --quiet --no-tags", "git commit", "git push"))][-5:],
+                         ["git fetch --quiet --no-tags origin main",
                           f"git commit --quiet -m Spool v{new} on the website -- {publish.SITE}",
                           "git push --quiet origin HEAD:main",
                           f"git commit --quiet -m Spool v{new} in Homebrew -- {publish.FORMULA}",
@@ -806,6 +810,13 @@ class PublishTests(unittest.TestCase):
             self.run_all()
         self.assertIn("Apple notarized its Mac apps", self.page)
         self.assertFalse(self.site()["notarized"])
+
+    def test_a_stale_local_copy_of_a_public_tag_is_corrected_by_the_fetch(self):
+        last = f"v{self.now}"
+        self.rows, self.tags = [self.draft(last, False)], {last: OLD}
+        self.local_tags[last] = NEW
+        self.assertEqual(self.run_all()[3], f"v{publish.successor(self.now)}")
+        self.assertEqual(self.local_tags[last], OLD)
 
     def test_a_local_tag_left_by_an_old_publisher_does_not_block_publication(self):
         self.local_tags[f"v{self.now}"] = NEW
