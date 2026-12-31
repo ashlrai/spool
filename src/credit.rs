@@ -376,7 +376,9 @@ pub fn run(options: Options, pool: &Pool, state: &Path) -> Result<Value> {
             .context("no next one is known")?;
         let over = last.is_some_and(|last| last.left == 0) || comes <= at;
         ensure!(over, "the last one is not used up. Enter what is left");
-        (next, Some(next), Some(comes + 30 * DAY), true)
+        // Nobody may have said it for some months.
+        let months = at.saturating_sub(comes) / (30 * DAY) + 1;
+        (next, Some(next), Some(comes + months * 30 * DAY), true)
     } else {
         (left.context("--left is missing")?, of, ends, monthly)
     };

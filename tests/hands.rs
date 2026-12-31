@@ -649,10 +649,15 @@ fn a_stop_holds_for_every_program_of_the_person_and_needs_no_factory() {
 
     // An older Spool left its stop where this terminal keeps its settings.
     let old = project.path().join("mine/spool/hands.stop");
+    let mine = places[1];
+    // One that still runs, or that somebody went back to, looks only there.
+    spool(mine, false, &["hands", "stop"]);
+    assert!(old.is_file());
+    spool(mine, false, &["hands", "resume"]);
+    assert!(!old.exists());
     fs::create_dir_all(old.parent().unwrap()).unwrap();
     fs::write(&old, "").unwrap();
     assert_eq!(stopped(), [false, true]);
-    let mine = places[1];
     assert_eq!(spool(mine, false, &["hands", "resume"])["stopped"], false);
     assert!(!old.exists());
 }

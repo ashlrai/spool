@@ -3,8 +3,8 @@
 .noteBar .composer textarea,.noteBar .composer textarea:focus{min-height:30px;max-height:132px;padding:8px 2px;resize:none;field-sizing:content;font-size:13px;line-height:18px}
 .noteBar+.modalActions{border-top-color:transparent;background:var(--paper);padding-top:4px}
 .notes{list-style:none;padding:0;margin:16px 0 0}
-.notes>li{border-bottom:1px solid var(--rule);padding:12px 0;display:grid;gap:4px}
-.notes>li:first-child{border-top:1px solid var(--rule)}
+.notes>*{border-bottom:1px solid var(--rule);padding:12px 0;display:grid;gap:4px}
+.notes>:first-child{border-top:1px solid var(--rule)}
 .noteText{white-space:pre-wrap;color:var(--ink);overflow-wrap:anywhere}
 .notes .between{align-items:flex-start;font-size:12px;color:var(--soft)}
 .notes time{flex-shrink:0;margin-left:auto}
@@ -19,3 +19,5 @@
 .diff [role=option]{cursor:pointer}
 .diff [role=option]:hover,.diff .marked,.diff:focus-visible .at{box-shadow:inset 3px 0 var(--brand)}
 @media(max-width:600px){.noteBar,.lineNotes{padding-inline:16px}}
+/* It fills its dialog from side to side, so the ring goes inside. */
+.modalContent .body:focus-visible{outline-offset:-2px}

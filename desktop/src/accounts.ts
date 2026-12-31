@@ -1,5 +1,6 @@
 import { arrange, owners, type Layout, type LayoutState } from './layout'
 import { about, lastUsed, meterName, percent, readingValid, until } from './model'
+import { talks } from './talkWords'
 import type { Account, Limit, Reading, Snapshot } from './types'
 import type { App } from './useSpool'
 
@@ -44,7 +45,7 @@ const fixes:Record<NonNullable<Account['fix']>,[string,string,(app:App,a:Account
   program:['Connect','See what it needs',app=>app.navigate('usage')],
   agent:['Connect','Copy the link to what it needs',app=>app.copy('https://spoolsf.com/docs/persistent-agents')],
 }
-export const helpFor=(a:Account)=>a.fix&&fixes[a.fix]
+export const helpFor=(a:Account)=>talks(a)?undefined:a.fix&&fixes[a.fix]
 /** The same for its row. A credit that somebody entered says more than the key that a job would need. */
 export const lacks=(a:Account)=>tightest(a)?.dollars_left==null?helpFor(a):undefined
 

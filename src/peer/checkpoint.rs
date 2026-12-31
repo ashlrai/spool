@@ -9,8 +9,8 @@
 //! that took an earlier one, only what changed on the other side since.
 use super::common::{self, Common};
 use crate::{
-    queue::Queue,
-    spec::digest,
+    queue::{ELSEWHERE, Queue},
+    spec::{Pool, digest, hash},
     store::{self, Ledger},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -48,6 +48,8 @@ const RUN_SKIP: &[&str] = &["lock", "steps", "hands.jsonl", "hands.png"];
 const PLAN_LISTS: &[&str] = &["open", "open-v2", "open-v2.next"];
 /// Where `spool queue discover` keeps what each of its campaigns may do.
 pub(super) const CAMPAIGNS: &str = "discovery";
+/// And the pool that each of them began with. One goes on after an edit that allows no more.
+const POOLS: &str = "discovery-pools";
 /// Where a factory keeps what it took from another one last.
 const COMMON: &str = "common.json";
 #[derive(Debug, Serialize, Deserialize)]
@@ -70,6 +72,9 @@ pub struct Checkpoint {
     /// What the jobs of each `spool queue discover` were approved for, as a fingerprint.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub campaigns: Vec<Named>,
+    /// The pool of each, with the fingerprints of its commands in place of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pools: Vec<Named>,
     pub runs: Vec<Run>,
 }
 
@@ -96,13 +101,47 @@ pub struct Named {
 
 impl Checkpoint {
     /// Each folder of the queue whose files are taken as they are.
-    pub fn named(&self) -> [(&'static str, &Vec<Named>); 3] {
+    pub fn named(&self) -> [(&'static str, &Vec<Named>); 4] {
         [
             ("plans", &self.plans),
             ("registered", &self.registered),
             (CAMPAIGNS, &self.campaigns),
+            (POOLS, &self.pools),
         ]
     }
+}
+
+/// Every command in a pool. A person writes it, so it can hold anything, also a key.
+fn commands(pool: &mut Value) -> Vec<&mut Value> {
+    let mut found = Vec::new();
+    for (key, part) in pool.as_object_mut().into_iter().flatten() {
+        match key.as_str() {
+            "planner" | "check_inside" => found.push(part),
+            "resources" | "collectors" => {
+                let all = part.as_object_mut().into_iter().flatten();
+                found.extend(all.filter_map(|(_, one)| one.get_mut("command")));
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// A pool from the other computer, with the commands from the one here. Nothing if it has another
+/// one there.
+fn with_commands(mut pool: Value, here: &Path) -> Result<Option<Value>> {
+    let mut own = serde_json::to_value(crate::spec::read::<Pool>(here)?)?;
+    let mut known = BTreeMap::new();
+    for command in commands(&mut own) {
+        known.insert(hash(command)?, command.take());
+    }
+    for command in commands(&mut pool) {
+        match command.as_str().and_then(|print| known.get(print)) {
+            Some(own) => *command = own.clone(),
+            None => return Ok(None),
+        }
+    }
+    Ok(Some(pool))
 }
 
 pub fn export(state: &Path) -> Result<Value> {
@@ -235,16 +274,16 @@ pub fn read_file(path: &Path) -> Result<Value> {
 
 /// Put a checkpoint into a factory that has no jobs, or bring two together that went on
 /// from the same one. After an error the same checkpoint can be tried again.
-pub fn restore(state: &Path, file: &Path) -> Result<Value> {
+pub fn restore(state: &Path, pool: &Path, file: &Path) -> Result<Value> {
     let bytes = fs::read(file).with_context(|| format!("read {}", file.display()))?;
-    take(state, &bytes, None)
+    take(state, pool, &bytes, None)
 }
 
 /// The same for a checkpoint that is not in a file. With `over`, the calls that the other
 /// computer had open are over in so many seconds, and not only when their time is.
-pub(crate) fn take(state: &Path, bytes: &[u8], over: Option<u64>) -> Result<Value> {
+pub(crate) fn take(state: &Path, pool: &Path, bytes: &[u8], over: Option<u64>) -> Result<Value> {
     let checkpoint = parse(bytes)?;
-    let marks = Common::of(&checkpoint)?;
+    let mut marks = Common::of(&checkpoint)?;
     let spent: Option<Ledger> = checkpoint
         .capacity
         .clone()
@@ -268,7 +307,16 @@ pub(crate) fn take(state: &Path, bytes: &[u8], over: Option<u64>) -> Result<Valu
     let ours = collect(&root)?;
     let alone = ours.jobs.is_empty();
     let before = common_of(&root)?;
-    let known: Vec<&Common> = checkpoint.common.iter().chain(&before).collect();
+    let mut known: Vec<&Common> = checkpoint.common.iter().chain(&before).collect();
+    // Of two that never met, one can still be a copy that somebody made by hand. Then some jobs
+    // are the same to the letter, and what the accounts used until then is counted on both.
+    let mut copied = Common::of(&ours)?;
+    copied
+        .marks
+        .retain(|key, mark| key.starts_with("jobs/") && marks.marks.get(key) == Some(mark));
+    if known.is_empty() && !copied.marks.is_empty() {
+        known.push(&copied);
+    }
     if let Some(before) = &before {
         ensure!(
             before.made_at <= checkpoint.made_at,
@@ -290,9 +338,18 @@ pub(crate) fn take(state: &Path, bytes: &[u8], over: Option<u64>) -> Result<Valu
             "a shift works here and could be at the same jobs. End it with `spool queue stop`"
         );
     }
-    let choice = common::choose(&ours, &checkpoint, &known)?;
+    let elsewhere = dir.join(ELSEWHERE);
+    let mut guests: BTreeSet<String> = match inspect(&root, &elsewhere)? {
+        Some(_) => serde_json::from_value(read_json(&root, &elsewhere)?)?,
+        None => BTreeSet::new(),
+    };
+    let choice = common::choose(&ours, &checkpoint, &known, &guests)?;
+    marks.follow(&known);
     let taken = |job: &&Job| choice.taken.contains(&format!("jobs/{}", job.id));
-    let mine = |id: &str| ours.jobs.iter().any(|job| job.id == id);
+    let own: BTreeSet<&str> = ours.jobs.iter().map(|job| &*job.id).collect();
+    let mine = |id: &str| own.contains(id);
+    let new = checkpoint.jobs.iter().filter(|job| !mine(&job.id));
+    guests.extend(new.map(|job| job.id.clone()));
 
     let stage = tempfile::tempdir_in(&dir)?;
     let staged = stage.path().join("jobs");
@@ -322,8 +379,13 @@ pub(crate) fn take(state: &Path, bytes: &[u8], over: Option<u64>) -> Result<Valu
         for plan in plans {
             if choice.taken.contains(&format!("{folder}/{}", plan.id)) {
                 let path = dir.join(folder).join(format!("{}.json", plan.id));
-                let text = serde_json::to_string_pretty(&plan.body)?;
-                beside.insert(path, (text, true));
+                let body = match folder {
+                    POOLS => with_commands(plan.body.clone(), pool)?,
+                    _ => Some(plan.body.clone()),
+                };
+                if let Some(body) = body {
+                    beside.insert(path, (serde_json::to_string_pretty(&body)?, true));
+                }
             }
         }
     }
@@ -348,17 +410,17 @@ pub(crate) fn take(state: &Path, bytes: &[u8], over: Option<u64>) -> Result<Valu
             }
         }
         store::change(&root, |here| {
+            here.off = choice.off.clone();
             if alone {
                 // What a person chose on this computer stays.
-                spent.off.extend(here.off.iter().cloned());
+                spent.off = choice.off.clone();
                 spent.uses.append(&mut here.uses.clone());
-                ensure!(
-                    here.spent.is_empty() && here.pending.is_empty()
-                        || serde_json::to_value(&*here)? == serde_json::to_value(&spent)?,
-                    "this factory has already counted calls of its own"
-                );
-                *here = spent;
-                return Ok(());
+                let unused = here.spent.is_empty() && here.pending.is_empty();
+                if unused || json!(&*here) == json!(spent) {
+                    *here = spent;
+                    return Ok(());
+                }
+                here.uses = spent.uses.clone();
             }
             // Who is signed in here and what is out of order here says nothing about the
             // other computer. What an account used does, wherever that was.
@@ -378,14 +440,23 @@ pub(crate) fn take(state: &Path, bytes: &[u8], over: Option<u64>) -> Result<Valu
             Ok(())
         })?;
     }
+    let paused = dir.join("paused");
+    if choice.paused {
+        place(&paused, "")?;
+    } else {
+        gone(fs::remove_file(paused))?;
+    }
     // From here on the same checkpoint counts nothing twice. What was in common before still
     // tells which jobs to take, until all of them are here.
+    let mut before = before.unwrap_or_default().marks;
+    before.extend(marks.switches());
     let halfway = Common {
         made_at: marks.made_at,
-        marks: before.unwrap_or_default().marks,
+        marks: before,
         spent: marks.spent.clone(),
         usage: marks.usage.clone(),
     };
+    store::save(&elsewhere, &guests)?;
     store::save(&dir.join(COMMON), &halfway)?;
     // A shift that waits here looks only at the lists of what is open. Whatever stands there
     // and has no job or plan yet keeps it waiting until this ends. The lists in the checkpoint
@@ -411,9 +482,6 @@ pub(crate) fn take(state: &Path, bytes: &[u8], over: Option<u64>) -> Result<Valu
     }
     // A plan that has not begun relies on this folder, and has nothing in it yet.
     fs::create_dir_all(dir.join("plans"))?;
-    if checkpoint.paused {
-        place(&dir.join("paused"), "")?;
-    }
     if alone {
         gone(fs::remove_dir(&jobs))?;
         store::sync_directory(&staged)?;
@@ -435,7 +503,7 @@ pub(crate) fn take(state: &Path, bytes: &[u8], over: Option<u64>) -> Result<Valu
         "jobs": checkpoint.jobs.iter().filter(taken).count(),
         "runs": runs.len(),
         "changed_on_both": choice.both,
-        "paused": checkpoint.paused,
+        "paused": choice.paused,
     }))
 }
 
@@ -498,7 +566,7 @@ fn read_job(root: &Path, id: &str) -> Result<(Job, Option<Run>)> {
         run_id(&id)?;
         let dir = root.join("runs").join(&id);
         if exists_dir(root, &dir)? {
-            let files = run_files(root, &dir)?;
+            let files = run_files(root, &dir, &mission_files(&files))?;
             run = Some(Run { id, files });
         }
     }
@@ -520,6 +588,10 @@ fn rest(root: &Path) -> Result<Checkpoint> {
         active.sort();
     }
 
+    let mut pools = named_json(root, &root.join("queue").join(POOLS))?;
+    for command in pools.iter_mut().flat_map(|pool| commands(&mut pool.body)) {
+        *command = json!(hash(command)?);
+    }
     Ok(Checkpoint {
         version: VERSION,
         made_at: store::now(),
@@ -531,6 +603,7 @@ fn rest(root: &Path) -> Result<Checkpoint> {
         plans: named_json(root, &root.join("queue").join("plans"))?,
         registered: named_json(root, &root.join("queue").join("registered"))?,
         campaigns: named_json(root, &root.join("queue").join(CAMPAIGNS))?,
+        pools,
         runs: Vec::new(),
     })
 }
@@ -551,11 +624,12 @@ fn check(checkpoint: &Checkpoint) -> Result<()> {
     for id in &checkpoint.active {
         job_id(id)?;
     }
-    for plan in checkpoint.plans.iter().chain(&checkpoint.registered) {
-        job_id(&plan.id)?;
+    for (_, named) in checkpoint.named() {
+        for one in named {
+            job_id(&one.id)?;
+        }
     }
     for campaign in &checkpoint.campaigns {
-        job_id(&campaign.id)?;
         let print = campaign.body.as_str().unwrap_or_default();
         let hex = print.bytes().all(|b| b.is_ascii_hexdigit());
         ensure!(print.len() == 64 && hex, "invalid campaign");
@@ -610,22 +684,33 @@ fn job_files(root: &Path, dir: &Path) -> Result<BTreeMap<String, String>> {
         let path = dir.join(&name);
         if JOB_FILES.contains(&name.as_str()) {
             files.insert(name, read_text(root, &path)?);
-        } else if name == "source" {
-            ensure!(is_dir(root, &path)?, "job source is not a directory");
-            collect_tree(root, &path, "source", &mut files)?;
         } else {
-            bail!("unrecognized job file {name}");
+            ensure!(name == "source", "unrecognized job file {name}");
+            ensure!(is_dir(root, &path)?, "job source is not a directory");
         }
     }
     ensure!(whole(&files), "job is missing mission or receipt");
+    let named = mission_files(&files);
+    collect_named(root, dir, "source", &named, &mut files)?;
     Ok(files)
+}
+
+/// The files that a job works on. Its result has the same ones.
+fn mission_files(job: &BTreeMap<String, String>) -> Vec<String> {
+    let mission = job
+        .get("mission.json")
+        .map(|text| serde_json::from_str(text));
+    let files = mission.and_then(|mission: serde_json::Result<Value>| {
+        serde_json::from_value(mission.ok()?["files"].take()).ok()
+    });
+    files.unwrap_or_default()
 }
 
 fn whole(job: &BTreeMap<String, String>) -> bool {
     job.contains_key("mission.json") && job.contains_key("receipt.json")
 }
 
-fn run_files(root: &Path, dir: &Path) -> Result<BTreeMap<String, String>> {
+fn run_files(root: &Path, dir: &Path, named: &[String]) -> Result<BTreeMap<String, String>> {
     let mut files = BTreeMap::new();
     for name in finished(root, dir)? {
         let path = dir.join(&name);
@@ -638,13 +723,12 @@ fn run_files(root: &Path, dir: &Path) -> Result<BTreeMap<String, String>> {
         }
         if RUN_FILES.contains(&name.as_str()) {
             files.insert(name, read_text(root, &path)?);
-        } else if name == "candidate" {
-            ensure!(is_dir(root, &path)?, "candidate is not a directory");
-            collect_tree(root, &path, "candidate", &mut files)?;
         } else {
-            bail!("unrecognized run file {name}");
+            ensure!(name == "candidate", "unrecognized run file {name}");
+            ensure!(is_dir(root, &path)?, "candidate is not a directory");
         }
     }
+    collect_named(root, dir, "candidate", named, &mut files)?;
     ensure!(
         files.contains_key("record.json"),
         "run is missing record.json"
@@ -652,20 +736,21 @@ fn run_files(root: &Path, dir: &Path) -> Result<BTreeMap<String, String>> {
     Ok(files)
 }
 
-fn collect_tree(
+/// These files in a folder that people look into as well. What else lies there is not of the job,
+/// such as what the Finder leaves behind.
+fn collect_named(
     root: &Path,
     dir: &Path,
-    prefix: &str,
+    folder: &str,
+    named: &[String],
     files: &mut BTreeMap<String, String>,
 ) -> Result<()> {
-    for name in names(root, dir)? {
+    for name in named {
+        let name = format!("{folder}/{name}");
+        safe_rel(&name)?;
         let path = dir.join(&name);
-        let rel = format!("{prefix}/{name}");
-        safe_rel(&rel)?;
-        if is_dir(root, &path)? {
-            collect_tree(root, &path, &rel, files)?;
-        } else {
-            files.insert(rel, read_text(root, &path)?);
+        if inspect(root, &path)?.is_some() {
+            files.insert(name, read_text(root, &path)?);
         }
     }
     Ok(())
@@ -697,12 +782,6 @@ fn named_json(root: &Path, dir: &Path) -> Result<Vec<Named>> {
 /// The names in a folder that only Spool writes to. Only a file that is not finished yet begins
 /// with a dot there, and what the Finder leaves beside them.
 fn finished(root: &Path, dir: &Path) -> Result<Vec<String>> {
-    let mut names = names(root, dir)?;
-    names.retain(|name| !name.starts_with('.'));
-    Ok(names)
-}
-
-fn names(root: &Path, dir: &Path) -> Result<Vec<String>> {
     ensure!(is_dir(root, dir)?, "{} is not a directory", dir.display());
     let mut names = Vec::new();
     for item in fs::read_dir(dir)? {
@@ -712,7 +791,9 @@ fn names(root: &Path, dir: &Path) -> Result<Vec<String>> {
             .into_string()
             .map_err(|_| anyhow::anyhow!("non-utf8 name in state"))?;
         safe_name(&name)?;
-        names.push(name);
+        if !name.starts_with('.') {
+            names.push(name);
+        }
     }
     names.sort();
     Ok(names)

@@ -35,6 +35,14 @@ function intervalOf(object, fallback) {
   return given.find(interval => interval === 'year' || interval === 'month') ?? ''
 }
 
+/** The account that an event is about, and what is saved of it. Its customer names it, and so does what was bought. */
+async function accountOf(store, object) {
+  const known = typeof object.customer === 'string' ? await store.entitlementByCustomer(object.customer) : null
+  const userId = known?.user_id || object.client_reference_id || object.metadata?.user_id
+  if (typeof userId !== 'string' || !await store.userById(userId)) return null
+  return { userId, row: known ?? await store.entitlement(userId) }
+}
+
 export function handler(options = {}) {
   return async function POST(request) {
     const ctx = runtime(options)
@@ -57,43 +65,43 @@ export function handler(options = {}) {
     try {
       if (await ctx.store.hasEvent(event.id)) return json({ received: true, duplicate: true })
       if (checkoutActivatesPlan(event.type, object)) {
-        const userId = object.client_reference_id || object.metadata?.user_id
-        if (typeof userId === 'string' && await ctx.store.userById(userId)) {
-          const planId = object.metadata?.plan_id || pricing?.defaultPlan
-          if (planId) {
-            const row = await ctx.store.entitlement(userId)
-            await ctx.store.saveEntitlement({
-              user_id: userId, plan: planId, status: 'active', at,
-              interval: intervalOf(object, row?.interval),
-              until_at: untilOf(object, row?.until_at),
-              seats: row?.seats,
-              stripe_customer_id: typeof object.customer === 'string' ? object.customer : null,
-              stripe_subscription_id: typeof object.subscription === 'string' ? object.subscription : null,
-            })
-          }
+        const account = await accountOf(ctx.store, object)
+        const planId = object.metadata?.plan_id || pricing?.defaultPlan
+        if (account && planId) {
+          const { userId, row } = account
+          await ctx.store.saveEntitlement({
+            user_id: userId, plan: planId, status: 'active', at,
+            interval: intervalOf(object, row?.interval),
+            until_at: untilOf(object, row?.until_at),
+            seats: row?.seats,
+            stripe_customer_id: typeof object.customer === 'string' ? object.customer : null,
+            stripe_subscription_id: typeof object.subscription === 'string' ? object.subscription : null,
+          })
         }
       }
       // A new one says more than its checkout, as how many seats it has. One that waits for its first
       // payment says nothing yet: it could come after the word that the payment is there.
-      const begun = event.type === 'customer.subscription.created' && ['active', 'trialing'].includes(object.status)
+      const begun = ['active', 'trialing'].includes(object.status)
+        && (event.type === 'customer.subscription.created' || event.data?.previous_attributes?.status === 'incomplete')
       if (begun || event.type === 'customer.subscription.updated' || event.type === 'customer.subscription.deleted') {
         const customer = typeof object.customer === 'string' ? object.customer : null
-        const row = customer ? await ctx.store.entitlementByCustomer(customer) : null
-        const userId = row?.user_id || object.metadata?.user_id
-        // The end of an earlier subscription says nothing about the one that came after it.
-        const other = subscribed(row?.stripe_subscription_id, row?.status) && row.stripe_subscription_id !== object.id
-        if (!other && typeof userId === 'string' && await ctx.store.userById(userId)) {
+        const { userId, row } = await accountOf(ctx.store, object) ?? {}
+        // Whatever happens to an earlier subscription says nothing about the one that came after it.
+        const other = !begun && subscribed(row?.stripe_subscription_id, row?.status) && row.stripe_subscription_id !== object.id
+        if (!other && userId) {
           const priceId = object.items?.data?.[0]?.price?.id
-          const planId = event.type === 'customer.subscription.deleted'
+          // One that nobody ever paid for ends with a status, and with no event of its own.
+          const ended = event.type === 'customer.subscription.deleted' || ['canceled', 'incomplete_expired'].includes(object.status)
+          const planId = ended
             ? pricing?.defaultPlan
             : planFrom(pricing, priceId, object.metadata?.plan_id || row?.plan)
           if (planId) {
             await ctx.store.saveEntitlement({
-              user_id: userId, plan: planId, at,
-              status: event.type === 'customer.subscription.deleted' ? 'canceled' : (object.status || 'active'),
-              interval: event.type === 'customer.subscription.deleted' ? '' : intervalOf(object, row?.interval),
-              until_at: event.type === 'customer.subscription.deleted' ? 0 : untilNow(object, row, at ?? Math.floor(ctx.now() / 1000)),
-              seats: event.type === 'customer.subscription.deleted' ? 0 : object.items?.data?.[0]?.quantity ?? row?.seats,
+              user_id: userId, plan: planId, at, ended,
+              status: ended ? 'canceled' : (object.status || 'active'),
+              interval: ended ? '' : intervalOf(object, row?.interval),
+              until_at: ended ? 0 : untilNow(object, row, at ?? Math.floor(ctx.now() / 1000)),
+              seats: ended ? 0 : object.items?.data?.[0]?.quantity ?? row?.seats,
               stripe_customer_id: customer, stripe_subscription_id: typeof object.id === 'string' ? object.id : row?.stripe_subscription_id ?? null,
             })
           }
