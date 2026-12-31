@@ -2,9 +2,10 @@
 //! over. That part is lost, so people and agents should know of it in time. The
 //! ledger has only the last reading. This keeps the ones before it.
 use crate::{
+    flow::places::Worked,
     holdings::{self, called, parts},
     quota::Window,
-    spec::{Map, Pool},
+    spec::{Group, Map, Pool},
     store::{Ledger, now, replace},
 };
 use anyhow::Result;
@@ -417,6 +418,30 @@ pub(crate) fn took(
         }
     }
     (much, seen)
+}
+
+/// How much of a limit an hour of a call takes, from the last tenth of it that was used, and
+/// whether as much was seen. Many providers tell only full percents, so it can be one more.
+/// That makes few calls look dear, and nobody gets many places before it is known what they
+/// take.
+fn per_call(
+    levels: &[Level],
+    length: Option<u64>,
+    worked: impl Fn(u64, u64) -> f64,
+) -> (f64, bool) {
+    const TENTH: f64 = FULL as f64 / 10.0;
+    let (mut much, mut hours) = (0.0, 0.0);
+    for (from, seconds, _, used) in steps(levels, length) {
+        let work = worked(from, from + seconds as u64);
+        if work > 0.0 {
+            much += used;
+            hours += work;
+        }
+        if much >= TENTH {
+            break;
+        }
+    }
+    ((much.max(0.0) + LITTLE as f64) / hours, much >= TENTH)
 }
 
 struct Forecast<'a> {
@@ -873,6 +898,47 @@ impl<'a> View<'a> {
             .filter_map(|(id, group)| Some((id.clone(), end(group.windows.first()?)?)))
             .collect()
     }
+
+    /// How many calls at once use up each plan just before it starts over, and when that is.
+    /// The forecast cannot tell, because every place more changes the pace that it goes by.
+    /// It only says that one more would help while too little is known of what a call takes.
+    ///
+    /// If others take from the same plan too, a call looks dearer than it is. With more of
+    /// them that is a smaller part of each, so it comes right by itself.
+    fn needed(&self, worked: &Worked, ledger: &Ledger) -> BTreeMap<String, (f64, u64)> {
+        let lost = self.unused();
+        // What a person keeps of a limit is not for calls.
+        let kept = |limit: &str| {
+            let all = self.pool.windows[limit].limit().max(1);
+            let kept = u128::from(ledger.kept(self.pool, limit, self.at));
+            (kept * u128::from(FULL) / u128::from(all)) as u64
+        };
+        let needs = |(id, group): (&String, &Group)| {
+            let calls = |limit: &&str| {
+                let last = self.all[*limit].last();
+                let last = last.filter(|_| self.now.contains(*limit))?;
+                let length = holdings::length(self.pool, limit);
+                let (each, known) = per_call(&self.all[*limit], length, |from, to| {
+                    worked.hours(id, from, to)
+                });
+                let ahead = last.ends_at.saturating_sub(self.at).max(1) as f64 / HOUR as f64;
+                let left = last.left_bps.saturating_sub(LITTLE + kept(limit)) as f64;
+                Some((left / (each * ahead * worked.ran), known))
+            };
+            let chain = self.chain(group.windows.first()?);
+            let (longest, shorter) = chain.split_first()?;
+            let (most, known) = calls(longest).unzip();
+            // More than a shorter limit lets through would only empty that one sooner.
+            let shorter = shorter.iter().filter_map(calls).map(|(calls, _)| calls);
+            let least = most.map(|most| shorter.fold(most, f64::min));
+            let more = known != Some(true) && kept(longest) == 0 && lost.contains_key(id);
+            let more = more.then(|| f64::from(group.slots) + 1.0);
+            let calls = least.into_iter().chain(more);
+            let end = self.all[*longest].last()?.ends_at;
+            Some((id.clone(), (calls.reduce(f64::max)?, end)))
+        };
+        self.pool.groups.iter().filter_map(needs).collect()
+    }
 }
 
 /// The accounts whose plan is used up before it starts over, if it goes on like this.
@@ -889,7 +955,8 @@ pub(crate) struct Standing {
     /// of it divided by the days until it ends. Nothing else keeps one busy hour from
     /// taking all.
     pub(crate) given: BTreeSet<String>,
-    pub(crate) unused: BTreeMap<String, u64>,
+    /// How many calls at once use up each plan by its end, and when that is.
+    pub(crate) needed: BTreeMap<String, (f64, u64)>,
     /// Those of `early` that have less than a tenth left.
     pub(crate) last: BTreeSet<String>,
     /// Limits whose time begins with the first request, and there was none yet.
@@ -915,7 +982,7 @@ pub(crate) fn standing(pool: &Pool, state: &Path, ledger: &Ledger, at: u64) -> S
             .collect(),
         early,
         given: view.given(),
-        unused: view.unused(),
+        needed: view.needed(&Worked::load(state, at), ledger),
         unbegun: pool
             .windows
             .keys()
