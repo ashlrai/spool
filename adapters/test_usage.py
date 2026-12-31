@@ -99,8 +99,8 @@ class UsageTests(unittest.TestCase):
                     usage.main()
                 except usage.Reason as why:
                     code = usage.refuse(why)
-                except usage.Arguments:
-                    print(ARGUMENTS, file=sys.stderr)
+                except usage.Arguments as why:
+                    print(usage.arguments_message(why), file=sys.stderr)
                     code = 1
                 except Exception:
                     print(OBSERVATION, file=sys.stderr)
@@ -580,6 +580,15 @@ print(json.dumps(%r))
                 self.assertEqual(result.stdout, b"")
                 self.assertNotIn(PRIVATE.encode(), result.stderr)
                 self.assertEqual(result.stderr.strip(), ARGUMENTS.encode())
+
+    def test_a_duplicate_mapping_target_says_what_happened_and_what_to_do(self):
+        result = self.invoke(PRIVATE, *CLAUDE, "--map", "seven_day=short")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, b"")
+        self.assertEqual(
+            result.stderr.strip(),
+            b"No observation. Two mappings use the same window. Give each window a different name.",
+        )
 
     def test_blank_check_does_not_copy_a_snapshot_with_a_final_newline(self):
         copied = []

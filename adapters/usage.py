@@ -77,9 +77,14 @@ def require(condition):
         raise ValueError()
 
 
-def require_args(condition):
+def require_args(condition, message=""):
     if not condition:
-        raise Arguments()
+        raise Arguments(message)
+
+
+def arguments_message(why):
+    detail = str(why) or "The command line is invalid. Check it with --help."
+    return "No observation. " + detail
 
 
 def unique(pairs):
@@ -357,7 +362,9 @@ def mappings_for(provider, mappings):
     for mapping in mappings:
         source, _, target = mapping.rpartition("=")
         require_args(source and source.isprintable() and source not in result)
-        require_args(_TARGET.fullmatch(target) and target not in targets)
+        require_args(_TARGET.fullmatch(target))
+        require_args(target not in targets,
+                     "Two mappings use the same window. Give each window a different name.")
         require_args(allowed is None or source in allowed)
         result[source] = target
         targets.add(target)
@@ -819,8 +826,8 @@ if __name__ == "__main__":
         main()
     except Reason as why:
         sys.exit(refuse(why))
-    except Arguments:
-        sys.exit("No observation. The command line is invalid. Check it with --help.")
+    except Arguments as why:
+        sys.exit(arguments_message(why))
     except TimeoutError:
         # With 75 Spool goes on with the last reading until that is too old.
         sys.exit(refuse("The CLI did not answer before the deadline. Check that it is "
