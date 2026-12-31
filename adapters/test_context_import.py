@@ -955,7 +955,7 @@ class Import(unittest.TestCase):
             converter.safe_text("\u200d \u00ad")
 
     def test_a_joiner_does_not_hide_a_secret(self):
-        for c in ("\u200c", "\u200d", "\u00ad"):
+        for c in ("\u200c", "\u200d", "\u00ad", "\u034f"): 
             for secret in ("sk-proj-PRI%sVATE_abcdefghj01234", "pass%sword: PRIVATE", "%ssk-proj-PRIVATE_abcdefghj01234",
                            "x%ssk-proj-PRIVATE_abcdefghj01234", "A1b2C3d4E5f6G7h8%sI9j0K1l2M3n4O5p6Q7r8"):
                 with self.subTest(c=ascii(c), secret=secret), \
