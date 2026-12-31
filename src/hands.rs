@@ -25,7 +25,7 @@ use std::{
     thread::sleep,
     time::{Duration, Instant},
 };
-use view::{Line, Look, PRESS, Part, View, list, quote, reference};
+use view::{Beside, Line, Look, PRESS, Part, View, list, quote, reference};
 
 mod file;
 mod folder;
@@ -394,6 +394,8 @@ struct Hands {
     request: String,
     /// The request that came through a folder. Whoever waits for it has it locked.
     asker: Option<File>,
+    /// What stood around each reference that this agent read.
+    given: HashMap<String, Beside>,
     /// Whether the last call did something in the app, also if nobody could see what came of it.
     done: bool,
     /// The app and the one chat of it that may be read and used. A person can open another one
@@ -454,6 +456,7 @@ impl Hands {
             client: None,
             request: String::new(),
             asker: None,
+            given: HashMap::new(),
             done: false,
             chat: None,
         })
@@ -683,10 +686,21 @@ impl Hands {
             }
             self.free(before.front, &app)?;
             let Some(line) = before.target(target)? else {
-                let here = self.look(Read::Short, 200)?.show(None);
+                let here = self.look(Read::Short, 200)?;
+                let here = self.show(&here, None);
                 let name = quote(target, 80);
                 bail!("{name} is not here, or not for agents. This is:\n{here}");
             };
+            // The same button can stand on another page, below another question.
+            let beside = self.given.get(target);
+            if beside.is_some_and(|beside| !before.still(before.at(line), beside)) {
+                let here = self.look(Read::Short, 200)?;
+                let here = self.show(&here, None);
+                bail!(
+                    "What stood around {target} when you read it is gone, so nothing was done. \
+                     This is here now:\n{here}"
+                );
+            }
             let mut used = vec![("control", line.part.label(80))];
             if let Verb::Press {
                 item: Some(item), ..
@@ -723,7 +737,7 @@ impl Hands {
                     self.settle(None, SLOW)?;
                     view = self.look(read, longest)?;
                 }
-                view.show(find.as_deref())
+                self.show(&view, find.as_deref())
             }
             Verb::Wait {
                 text,
@@ -752,7 +766,8 @@ impl Hands {
                 if app.built && self.client.is_some() {
                     self.desk()?.leash()?;
                 }
-                self.settle(None, START)?.show(None)
+                let view = self.settle(None, START)?;
+                self.show(&view, None)
             }
             Verb::Close { .. } => {
                 ensure!(
@@ -782,6 +797,20 @@ impl Hands {
             Verb::Press { .. } | Verb::Type { .. } => unreachable!(),
         };
         Ok((answer, None))
+    }
+
+    /// The view for the agent, which can point at what is in it from now on.
+    fn show(&mut self, view: &View, find: Option<&str>) -> String {
+        let answer = view.show(find);
+        view.give(&answer, None, &mut self.given);
+        answer
+    }
+
+    /// What a press or a text changed.
+    fn changes(&mut self, before: &View, after: &View) -> String {
+        let answer = before.changes(after);
+        after.give(&answer, Some(before), &mut self.given);
+        answer
     }
 
     /// Read the app. A busy one gets some time to answer.
@@ -901,7 +930,7 @@ impl Hands {
         }
         let after = self.settle(Some(before), SLOW)?;
         Ok((
-            answer + &before.changes(&after),
+            answer + &self.changes(before, &after),
             Some(after.quit || !before.same(&after)),
         ))
     }
@@ -1010,7 +1039,7 @@ impl Hands {
         };
         self.act(part.at, &act)?;
         let after = self.settle(Some(before), SLOW)?;
-        let mut answer = before.changes(&after);
+        let mut answer = self.changes(before, &after);
         // Some apps say yes and then ignore or rewrite what they were given.
         if matches!(act, Act::Text(_)) && part.value.as_deref() != Some(text) {
             let mut same = after.lines.iter().filter(|l| l.reference == line.reference);
@@ -1042,6 +1071,7 @@ impl Hands {
                         if !before.same(&view) {
                             answer += &before.changes(&view);
                         }
+                        view.give(&answer, None, &mut self.given);
                         return Ok(answer);
                     }
                     ensure!(!view.quit, "The app has quit.");

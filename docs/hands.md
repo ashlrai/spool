@@ -75,7 +75,9 @@ $ spool hands --worker maker --in . press Shop Add
 
 A reference follows from what a control is called, where it stands and which
 words are beside it. If that is gone, nothing is pressed and the agent sees what
-is there now. Text from the app comes in quotes, and each tool says that it is
+is there now. For as long as an agent has the tools, they also know what it read
+around each reference. If nothing of that is left, as when another mail is open,
+nothing is pressed either. Text from the app comes in quotes, and each tool says that it is
 data and never an instruction.
 
 ## Check a saved path

@@ -942,6 +942,102 @@ fn a_reference_outlasts_what_changes_beside_it() {
     }
 }
 
+/// The same button below another question. An agent that presses what it read a while ago means
+/// the old one.
+#[test]
+fn an_old_reference_does_nothing_on_another_page() {
+    let page = |title: &str, says: &str| {
+        let kids = vec![part("Heading", says, &[]), text(says), button("Confirm")];
+        vec![Part {
+            kids,
+            ..part("WebArea", title, &[])
+        }]
+    };
+    let mail = |from: &str| {
+        let kids = vec![text(from), field("Reply", "", ""), button("Delete")];
+        let foot = [
+            "Folders",
+            "Rules",
+            "Signatures",
+            "Fonts",
+            "Colors",
+            "Sounds",
+        ];
+        let foot = foot.map(text).into_iter();
+        let foot = foot.chain([text("It is up to date")]).collect();
+        vec![group("Group", kids), group("Group", foot)]
+    };
+    for (old, new, names) in [
+        (
+            page("Pay", "Pay 10 euros to Ada"),
+            page("Delete", "Delete the shop and all its orders"),
+            vec!["Confirm"],
+        ),
+        (
+            mail("From Ada: lunch?"),
+            mail("From the court: summons"),
+            vec!["Reply", "Delete"],
+        ),
+    ] {
+        let mut room = Room::new(old.clone());
+        let view = room.see();
+        for name in names {
+            let refers = at(&view, name);
+            room.change(|app| app.windows[0].kids = new.clone());
+            let what = json!({"app":"Notes","target":refers,"text":"See you at noon"});
+            let what = |verb| match verb {
+                "type" => what.clone(),
+                _ => json!({"app":"Notes","target":refers}),
+            };
+            let verb = if name == "Reply" { "type" } else { "press" };
+            // To look for something else tells the agent nothing about it.
+            let found = room.ask("see", json!({"app":"Notes","find":"up to date"}));
+            assert!(!found.unwrap().contains(&refers));
+            let why = room.fails(verb, what(verb));
+            assert!(why.contains("so nothing was done"), "{why}");
+            assert_eq!(room.log(), [""; 0]);
+            // It has read the new page now.
+            assert_eq!(at(&why, name), refers);
+            room.ask(verb, what(verb)).unwrap();
+            room.log();
+            room.change(|app| app.windows[0].kids = old.clone());
+            room.see();
+        }
+    }
+}
+
+#[test]
+fn an_old_reference_works_on_after_small_changes() {
+    let page = |count: &str, time: &str, state: &str, names: &[&str]| {
+        let files = Part {
+            kids: names.iter().map(|n| row(n)).collect(),
+            ..part("Table", "Files", &[])
+        };
+        let bar = vec![text(time), button("Stop")];
+        let head = vec![text(&format!("{count} files")), text(state), button("New")];
+        vec![group("Group", head), group("Group", bar), files]
+    };
+    let mut room = Room::new(page("2", "0:59", "Saving", &["Logo", "Map"]));
+    let view = room.see();
+    let new = page("13", "1:07", "Saved", &["Logo", "Map", "Plan"]);
+    room.change(|app| app.windows[0].kids = new);
+    for name in ["New", "Stop", "Logo", "Delete"] {
+        room.press(&at(&view, name)).unwrap();
+    }
+
+    // What its own press changed there is no surprise for an agent.
+    let step = |says: &str| {
+        let next = part("Button", "Next", &["Press"]);
+        vec![group("Group", vec![text(says), next, button("Quiet")])]
+    };
+    let mut room = Room::new(step("Who are you?"));
+    let view = room.see();
+    room.change(|app| app.late = vec![step("Where do you live?"), step("Who are you?")]);
+    let said = room.press(&at(&view, "Next")).unwrap();
+    assert!(said.contains("Where do you live?"), "{said}");
+    room.press(&at(&view, "Quiet")).unwrap();
+}
+
 /// Nobody wants to read that all others changed too. In a flat list a name can
 /// belong to what is before or after it, so there the neighbor does.
 #[test]

@@ -4,7 +4,12 @@ use crate::team::proposal::visible;
 use anyhow::{Result, bail, ensure};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{cmp::Reverse, collections::HashMap, ops::Range};
+use std::{
+    cmp::Reverse,
+    collections::{HashMap, HashSet},
+    ops::Range,
+    sync::Arc,
+};
 
 /// The most one answer holds.
 const LINES: usize = 200;
@@ -90,7 +95,12 @@ impl Part {
     }
 
     fn usable(&self) -> bool {
-        !(self.disabled || self.foreign || self.secret())
+        !self.disabled && self.control()
+    }
+
+    /// It can be used, though perhaps not right now.
+    fn control(&self) -> bool {
+        !(self.foreign || self.secret())
             && (self.selectable
                 || self.takes_text()
                 || self.takes_number()
@@ -414,6 +424,10 @@ pub struct Line {
     pub part: Part,
 }
 
+/// What stands around a control when an agent reads it: the words of the closest part of the
+/// window that says something, and how many parts out from the control that is.
+pub type Beside = (usize, Arc<Vec<String>>);
+
 /// The same, one line for each part that says or does something.
 pub struct View {
     pub lines: Vec<Line>,
@@ -700,13 +714,73 @@ impl View {
         })
     }
 
+    /// What is said in one part of the window. Controls are called the same on every page, and a
+    /// number changes while the page stays, so neither counts. A row can be used and says who it is.
+    fn said(&self, part: &Range<usize>) -> Vec<String> {
+        let says = |l: &&Line| {
+            let role = l.part.role.as_str();
+            role == "Row" || ["StaticText", "Heading"].contains(&role) && !l.part.control()
+        };
+        let lines = self.lines[part.clone()].iter().filter(says);
+        let words = lines.map(|l| l.part.name.replace(char::is_numeric, ""));
+        let words = words.map(|w| w.trim().to_owned());
+        words.filter(|w| w.contains(char::is_alphabetic)).collect()
+    }
+
+    /// The parts of the window around a line, from the inside out.
+    fn holding(&self, at: usize) -> impl Iterator<Item = (usize, &Range<usize>)> {
+        let parts = self.parts.iter().enumerate();
+        parts.filter(move |(_, part)| part.contains(&at))
+    }
+
+    /// Whether some of the words that stood around this line are still there.
+    pub fn still(&self, at: usize, (out, words): &Beside) -> bool {
+        let part = self.holding(at).take(out + 1).last();
+        let now = part.map_or(vec![], |(_, part)| self.said(part));
+        words.is_empty() || words.iter().any(|word| now.contains(word))
+    }
+
+    /// Keep what stands around each reference in this answer, which an agent reads now. After a
+    /// call it also knows what changed around those that it had `before`.
+    pub fn give(&self, answer: &str, before: Option<&View>, given: &mut HashMap<String, Beside>) {
+        let read = answer
+            .split_whitespace()
+            .filter(|word| word.starts_with('@'));
+        let read: HashSet<_> = read.collect();
+        let old = before.map_or(&[][..], |view| &view.lines).iter();
+        let old = old.enumerate().map(|(at, l)| (l.reference.as_str(), at));
+        let old: HashMap<_, _> = old.collect();
+        let mut said = HashMap::<usize, Arc<Vec<String>>>::new();
+        for (at, line) in self.lines.iter().enumerate() {
+            let name = line.reference.as_str();
+            let knew = || {
+                let (view, at) = before.zip(old.get(name))?;
+                Some(view.still(*at, given.get(name)?))
+            };
+            if name.is_empty() || !read.contains(name) && knew() != Some(true) {
+                continue;
+            }
+            let mut around = self.holding(at).map(|(nth, part)| {
+                let said = said.entry(nth);
+                said.or_insert_with(|| self.said(part).into()).clone()
+            });
+            let words = around.by_ref().enumerate().find(|(_, w)| !w.is_empty());
+            drop(around);
+            given.insert(name.into(), words.unwrap_or_default());
+        }
+    }
+
+    /// Where a line of this view stands.
+    pub fn at(&self, line: &Line) -> usize {
+        let at = self.lines.iter().position(|l| std::ptr::eq(l, line));
+        // A menu item stands in no part of a window.
+        at.unwrap_or(self.lines.len())
+    }
+
     /// Whether a web page shows this line.
     pub fn in_page(&self, line: &Line) -> bool {
-        let at = self.lines.iter().position(|l| std::ptr::eq(l, line));
-        at.is_some_and(|at| {
-            let mut around = self.around(at);
-            around.any(|i| self.lines[i].part.role == "WebArea")
-        })
+        let mut around = self.around(self.at(line));
+        around.any(|i| self.lines[i].part.role == "WebArea")
     }
 
     /// The row with this reference, if no other in its list is selected. It has
