@@ -396,6 +396,15 @@ class VaultTests(unittest.TestCase):
         ])
         self.assertEqual(scrub.feed(b"abcdefghij", True), b"ab[LONG]")
 
+    def test_a_single_match_needs_no_record_of_used_bytes(self):
+        scrub = vault.Scrub([{"name": "KEY", "secret": SECRET}])
+        prefix = b"." * (vault.CHUNK - len(SECRET) - 1)
+        chunk = prefix + SECRET.encode() + b"\n"
+        with patch.object(vault, "bytearray", wraps=bytearray, create=True) as used:
+            for _ in range(10):
+                self.assertEqual(scrub.feed(chunk), prefix + b"[KEY]\n")
+        self.assertEqual(used.call_count, 0)
+
     def test_only_the_chosen_matches_are_sorted(self):
         scrub = vault.Scrub([
             {"name": "A", "secret": "ab"},

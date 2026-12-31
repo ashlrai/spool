@@ -109,6 +109,9 @@ class Whole:
             spans = self.spans(data)
         if not spans:
             return data
+        if len(spans) == 1:
+            _, start, end, form = spans[0]
+            return b"".join((data[:start], replace(form), data[end:]))
         used = bytearray(len(data))
         chosen = []
         pending = list(spans)
