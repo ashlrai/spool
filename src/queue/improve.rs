@@ -161,6 +161,11 @@ pub enum Action {
         #[arg(long, default_value = "main")]
         id: String,
     },
+    /// Begin its branch anew after somebody rewrote the one that it goes to.
+    Anew {
+        #[arg(long, default_value = "main")]
+        id: String,
+    },
 }
 
 #[derive(clap::Args)]
@@ -173,7 +178,7 @@ pub struct Run {
     #[arg(long)]
     plan: bool,
     /// Keep going this long. Zero makes a single pass.
-    #[arg(long, default_value_t = 0, overrides_with = "for_seconds")]
+    #[arg(long, default_value_t = 0, overrides_with = "for_seconds", value_parser = clap::value_parser!(u64).range(0..=604800))]
     for_seconds: u64,
     #[arg(long, default_value_t = 15, value_parser = clap::value_parser!(u64).range(1..=3600))]
     interval_seconds: u64,
@@ -1275,16 +1280,8 @@ impl Round<'_> {
         }
     }
 
-    /// A worktree of its own for one writer, so two jobs never share files.
-    fn room(&self, job: &str) -> Result<Tree> {
-        if self.program.at_once.is_none() {
-            return Ok(self.tree.clone());
-        }
-        let at = self.tree.head()?;
-        self.tree.beside(&format!("work-{job}"), &at)
-    }
-
-    /// Also if `at_once` was taken out while it worked there.
+    /// An older version made a worktree for each job of a program with `at_once`. What one
+    /// left behind goes when its job ends.
     fn drop_room(&self, job: &str) {
         let dir = self.tree.dir.with_file_name(format!("work-{job}"));
         if let Some(path) = dir.to_str().filter(|_| dir.exists()) {
@@ -1784,9 +1781,7 @@ impl Round<'_> {
         let heals = self.red(&area) && next.idea.as_ref().is_some_and(Idea::heals);
         let job = self.id("improve", &area);
         let (goal, lot, history) = self.goal(&next, Some(&job));
-        let (mut mission, tests) = self.mission(&next, goal);
-        let room = self.room(&job)?;
-        mission.root = room.dir.clone();
+        let (mission, tests) = self.mission(&next, goal);
         let path = self.dir.join("mission.json");
         save(&path, &mission)?;
         // Recorded before it is queued, so no crash can lose track of a job.
@@ -1821,7 +1816,7 @@ impl Round<'_> {
         self.save()?;
         let at = self.tree.head()?;
         let memory = checks::home(&self.tree.dir)?;
-        let project = [room.dir.as_path(), Path::new(&at), &memory];
+        let project = [self.tree.dir.as_path(), Path::new(&at), &memory];
         let parallel = self.program.areas[next.index].parallel_proof_seconds;
         self.q.improve(
             &job,
@@ -2370,13 +2365,7 @@ impl Round<'_> {
         self.recall()?;
         let (mut changes, mut patches, mut spoiled) = (vec![], vec![], vec![]);
         let waiting = self.progress.log.iter();
-        let mut landing: Vec<_> = waiting.filter(|c| c.state == State::Landing).collect();
-        // With `at_once`, each change lands on its own, after a rebase onto what
-        // landed before it. A patch that no longer fits is left for another try.
-        if self.program.at_once.is_some() {
-            landing.truncate(1);
-        }
-        for change in landing {
+        for change in waiting.filter(|c| c.state == State::Landing) {
             let title = change.title.as_deref().filter(|t| !t.is_empty());
             let mut said = unlinked(title.unwrap_or("Improve this area"));
             let why = unlinked(change.why.as_deref().unwrap_or_default());
@@ -3347,7 +3336,8 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         | Action::Status { id, .. }
         | Action::Idea { id, .. }
         | Action::Pause { id }
-        | Action::Continue { id } => id,
+        | Action::Continue { id }
+        | Action::Anew { id } => id,
     };
     validate_id(id)?;
     ensure!(id.len() <= 24, "choose a shorter ID");
@@ -3381,6 +3371,15 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
                 crate::store::sync_directory(&dir)?;
             }
             return Ok(json!({"version":1, "paused":false}));
+        }
+        Action::Anew { .. } => {
+            ensure!(
+                load(&dir)?.delivery.held(),
+                "nothing was taken out of the branch that this loop goes to, so its own can stay"
+            );
+            // The runner owns the branch, so it does this between two landings.
+            save(&dir.join(ship::ANEW), &true)?;
+            return Ok(json!({"version":1, "anew":true, "running":running(&dir)}));
         }
         Action::Idea { area, text, .. } => {
             fs::create_dir_all(&dir)?;
@@ -3497,7 +3496,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let mut next_repair = repairs::enabled(&p.program).then(Instant::now);
     let mut repair_report = None;
     let end = Instant::now() + Duration::from_secs(opts.for_seconds);
-    crate::store::patient(opts.for_seconds);
+    crate::store::patient(state, opts.for_seconds);
     let stops = queue.stop_generation()?;
     let generation = opts.stops_before.unwrap_or(stops);
     crate::again::begin((state, pool), &name, opts.for_seconds, None, generation);
@@ -3665,7 +3664,12 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         }
         let time_is_up = Instant::now() >= end;
         let switching = !time_is_up && newest::aim(state, false).is_some();
-        moved |= p.land(time_is_up, !switching)?;
+        // What is on its way to the branch would bring the old one back.
+        let anew = p.dir.join(ship::ANEW).exists();
+        moved |= p.land(time_is_up, !switching && !anew)?;
+        if p.flight.is_none() {
+            moved |= ship::anew(&p.tree, &p.dir, &mut p.progress, &mut watch)?;
+        }
         moved |= look::ask(&mut p)?;
         // It can move the branch. Where GitHub does not check what comes of
         // that, it goes between two landings.

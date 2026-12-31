@@ -1133,7 +1133,11 @@ impl Server {
             _ if queue::finished(j) => 3,
             _ => 1,
         };
-        jobs.sort_by_key(|j| (place(j), std::cmp::Reverse(j["updated_at"].as_u64())));
+        // Those that wait stay in the order in which they begin.
+        jobs.sort_by_key(|j| {
+            let at = (place(j) != 2).then(|| j["updated_at"].as_u64());
+            (place(j), std::cmp::Reverse(at))
+        });
         // A long queue leaves room for the latest results.
         let open = jobs.partition_point(|j| !queue::finished(j));
         let results = (jobs.len() - open).min(LISTED / 3);

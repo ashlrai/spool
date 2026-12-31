@@ -18,7 +18,7 @@ use crate::{
     report::countdown,
     sign_ins,
     still::Looker,
-    storage::Keeper,
+    storage::{Keeper, NO_ROOM},
     teammates, upkeep,
 };
 use edited::Source;
@@ -216,6 +216,8 @@ struct Task {
     verifier: Map<String>,
     entry: Entry,
     staged: Option<tempfile::TempDir>,
+    /// It broke off before because a disk was full.
+    again: bool,
 }
 
 impl Task {
@@ -248,6 +250,7 @@ impl Task {
             mission,
             files,
             verifier,
+            again: entry.reason.as_deref() == Some(NO_ROOM),
             entry,
             staged: None,
         })
@@ -338,6 +341,7 @@ impl Task {
             verifier,
             mut entry,
             staged: _,
+            again,
         } = self;
         // The improvement loop puts what was measured in its own goals, and a
         // reviewer judges only the change.
@@ -367,6 +371,15 @@ impl Task {
         }
         if reconcile(&mut entry, &engine, options, completed.is_ok()).is_err() {
             entry.set(Status::Held, Some("checkpoint_mismatch"));
+        }
+        // What failed for want of room is tried once more when there is some. One that fills
+        // the disk by itself would otherwise never end.
+        if completed.is_err()
+            && !again
+            && entry.reason.as_deref() == Some("execution_error")
+            && crate::storage::full(queue.state)
+        {
+            entry.set(Status::Paused, Some(NO_ROOM));
         }
         // Nobody can repair what they are not told. Who got the job says less now.
         if let (Err(error), Some("execution_error")) = (completed, entry.reason.as_deref()) {
@@ -417,6 +430,7 @@ fn reconcile(e: &mut Entry, engine: &Engine, options: &Options, ok: bool) -> Res
         _ => Status::Held,
     };
     let reason = match status {
+        Status::Paused if stopped == NO_ROOM => Some(NO_ROOM),
         Status::Held if stopped == "asked" => Some("asked"),
         Status::Held if rec.status == "held" => Some("lost_calls"),
         Status::Held => Some("execution_error"),
@@ -725,7 +739,7 @@ fn prepare(
                 let may = |id: &String| !ledger.off.contains(id) && engine.allowed(id).is_ok();
                 let mut teams = pool.actions.values();
                 let reason = if !ledger.full.is_empty() && choose(&roomy).is_ok() {
-                    "disk_full"
+                    NO_ROOM
                 } else if signed_out(&engine, ledger) {
                     "signed_out"
                 } else if teams
@@ -1186,7 +1200,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
     // Whoever runs a newer Spool beside this one can write what it wants.
     let speaks = queue.dir.join("worker.json");
     save(&speaks, &json!({"version":env!("CARGO_PKG_VERSION")}))?;
-    crate::store::patient(opts.for_seconds);
+    crate::store::patient(queue.state, opts.for_seconds);
     // One look at calls whose shift is gone, so a place elsewhere can come back.
     change(queue.state, |_| Ok(()))?;
     let (seconds, most) = (opts.for_seconds, opts.at_most);
@@ -1325,7 +1339,12 @@ fn admit(
         let edit = queue.edit()?;
         queue.forget_dead_shifts();
         queue.known_finishing()?;
-        return Ok(Some((edit, lock(&worker)?)));
+        // Another one that starts at this moment ends the same way.
+        let own = lock(&worker).context(
+            "a shift works on this queue already. See it with `spool queue status`, and end it \
+             with `spool queue stop`",
+        )?;
+        return Ok(Some((edit, own)));
     }
     let mut waiting = false;
     loop {
@@ -2148,7 +2167,13 @@ fn consume(
                             passed.push(e);
                             continue;
                         }
-                        if e.status == Status::Paused
+                        // It waits for room, and no account has any to give.
+                        let disk = e.reason.as_deref() == Some(NO_ROOM);
+                        if e.status == Status::Paused && disk {
+                            if crate::storage::full(queue.state) {
+                                continue;
+                            }
+                        } else if e.status == Status::Paused
                             && checked.get(&e.id).is_some_and(|wait| {
                                 wait.ledger == actual
                                     && at < wait.until

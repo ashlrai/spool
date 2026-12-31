@@ -239,6 +239,7 @@ export function jobSays(s:Snapshot,j:Job){
   if(j.away)return j.away.status
   if(j.cancels)return 'It is cancelled once its agent has ended.'
   if(outdated(s,j))return 'It was approved for the pool as it was, so nobody takes it.'+(j.pending?'':' Cancel it, and approve it again if you still want it.')
+  if(j.status==='paused'&&j.reason==='disk_full')return 'The disk was full when its check failed. Its answer is kept, and is checked again once there is room.'
   const {paused,hold}=s.queue,on=running(s)
   const again=paused?'It goes on when you allow new work.':on?'It goes on by itself.':'It goes on when you run the queue.'
   switch(j.status){
@@ -270,6 +271,7 @@ export function jobSays(s:Snapshot,j:Job){
 export type Wait={says:string;worker?:string;first?:{seconds:number;text:string};jobs:Job[];route?:boolean;sizes?:InputSize[]}
 function waitsFor(s:Snapshot,j:Job):Omit<Wait,'jobs'>{
   if(j.cancels)return {says:'for cancellation'}
+  if(j.status==='paused'&&j.reason==='disk_full')return {says:'for space on a computer'}
   switch(j.status){
     case 'paused':return {says:j.reason==='checkpoint_requested'?'since you stopped the queue':j.reason==='signed_out'?'for you to sign in':'for room on an account'}
     case 'blocked':{

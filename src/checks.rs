@@ -8,7 +8,7 @@ use crate::{
     cores,
     spec::{Map, command_ok, hash, read, source_path},
     storage::{Folder, reopen, wipe},
-    store::{cache, held, lock, now, save, wait},
+    store::{cache, held, lock, lock_file, now, save, wait},
     transport,
 };
 use anyhow::{Context, Result, ensure};
@@ -413,6 +413,7 @@ impl Plan {
         })
     }
     fn parse(raw: &[u8]) -> Result<Self> {
+        let raw = crate::spec::unmarked(raw).context("invalid checks.json")?;
         let plan: Self = serde_json::from_slice(raw).context("invalid checks.json")?;
         let ids: BTreeSet<_> = plan.groups.iter().map(|g| &g.id).collect();
         ensure!(
@@ -457,6 +458,12 @@ impl Plan {
     }
 }
 
+/// A file of a check with what it holds and its mode.
+type Laid<'a> = (&'a String, &'a (String, String));
+
+/// How many bytes of files are in memory at once. A project can have more than fit.
+const PART: u64 = 64 << 20;
+
 /// One repository, read through Git and never written to. What Git has to
 /// store about files not committed yet goes to the memory folder.
 pub(crate) struct Source<'a> {
@@ -467,6 +474,8 @@ pub(crate) struct Source<'a> {
     /// Files that Git keeps in another form: its name for that, and the one for what lies
     /// in the folder.
     filtered: Files,
+    /// While it is held, nobody takes away what is stored there.
+    _uses: File,
 }
 
 /// Where Git keeps something of this worktree.
@@ -481,6 +490,17 @@ fn place(repo: &Path, what: &[&str]) -> Result<PathBuf> {
 pub(crate) fn objects(repo: &Path) -> Result<PathBuf> {
     let dir = place(repo, &["--git-common-dir"])?;
     Ok(dir.canonicalize()?.join("objects"))
+}
+
+/// This text, with `\xe9` for a byte that is no letter in UTF-8. No check takes a file with
+/// a backslash in its name, so such a name stands in the way only of those that need it.
+fn legible(raw: &[u8]) -> String {
+    let mut text = String::new();
+    for part in raw.utf8_chunks() {
+        text.push_str(part.valid());
+        text.extend(part.invalid().iter().map(|byte| format!("\\x{byte:02x}")));
+    }
+    text
 }
 
 /// The file with what this person ignores in every project. Only this one of their own
@@ -629,11 +649,7 @@ impl Source<'_> {
         )?;
         let (mut files, mut modules) = (Files::new(), Files::new());
         for row in raw.split(|b| *b == 0).filter(|r| !r.is_empty()) {
-            let row = std::str::from_utf8(row).with_context(|| {
-                let name = String::from_utf8_lossy(row);
-                let name = name.split('\t').next_back().unwrap_or_default();
-                format!("the name of the file {name} is not UTF-8")
-            })?;
+            let row = legible(row);
             let (about, path) = row.split_once('\t').context("unexpected Git output")?;
             let mut about = about.split(' ');
             let (mode, kind, id) = (about.next(), about.next(), about.next());
@@ -787,8 +803,46 @@ impl Source<'_> {
             .iter()
             .filter(|(path, id)| was.get(*path) != Some(id) && id.1 != MODULE)
             .collect();
-        let bodies = self.contents(changed.iter().map(|(_, id)| id.0.as_str()).collect())?;
-        for (path, (id, mode)) in changed {
+        for part in self.parts(changed, PART)? {
+            self.lay_part(dir, part)?;
+        }
+        Ok(())
+    }
+
+    /// These files in parts, each with about as many bytes as may be in memory at once.
+    fn parts<'f>(&self, files: Vec<Laid<'f>>, most: u64) -> Result<Vec<Vec<Laid<'f>>>> {
+        if files.is_empty() {
+            return Ok(vec![]);
+        }
+        let ids: BTreeSet<_> = files.iter().map(|(_, id)| id.0.as_str()).collect();
+        let asked = Vec::from_iter(ids).join("\n") + "\n";
+        let said = self.git(&["cat-file", "--batch-check"], asked.as_bytes(), 256 << 20)?;
+        let said = String::from_utf8(said)?;
+        let sizes = said.lines().filter_map(|row| {
+            let (id, about) = row.split_once(' ')?;
+            Some((id, about.rsplit(' ').next()?.parse::<u64>().ok()?))
+        });
+        let sizes: BTreeMap<_, _> = sizes.collect();
+        let (mut parts, mut bytes) = (vec![vec![]], 0);
+        for file in files {
+            let size = sizes.get(file.1.0.as_str()).copied().unwrap_or_default();
+            // One that is too large by itself is alone, so that a failure names it.
+            if bytes + size > most && !parts[parts.len() - 1].is_empty() {
+                parts.push(vec![]);
+                bytes = 0;
+            }
+            bytes += size;
+            parts.last_mut().expect("a part").push(file);
+        }
+        Ok(parts)
+    }
+
+    fn lay_part(&self, dir: &Path, files: Vec<Laid>) -> Result<()> {
+        let ids = files.iter().map(|(_, id)| id.0.as_str()).collect();
+        let first = files.first().map_or("", |(path, _)| path);
+        let bodies = self.contents(ids);
+        let bodies = bodies.with_context(|| format!("cannot copy {first} for a check"))?;
+        for (path, (id, mode)) in files {
             ensure!(source_path(path), "unsupported file name: {path}");
             let to = dir.join(path);
             let parent = to.parent().context("missing parent")?;
@@ -3181,14 +3235,57 @@ pub(crate) fn tidy(repo: &Path, changed: &Files) -> Result<()> {
 /// A source for one commit of a repository, for callers with a memory of
 /// their own to lay files from.
 pub(crate) fn source<'a>(repo: &Path, memory: &'a Path) -> Result<Source<'a>> {
-    fs::create_dir_all(memory.join("objects"))?;
+    let stored = memory.join("objects");
+    fs::create_dir_all(&stored)?;
     let repo = repo.canonicalize()?;
+    let objects = objects(&repo)?;
+    let uses = memory.join("objects.lock");
+    // Git stores each state of a file that no commit has, and nobody needs an earlier one.
+    // Whoever named another folder may keep something else in it.
+    let own = fs::read_to_string(memory.join("repository"));
+    if own.is_ok_and(|own| Path::new(&own) == objects) {
+        let old = unused(&stored, away::CONTENTS);
+        if !old.is_empty()
+            && let Ok(_alone) = lock(&uses)
+        {
+            for file in old {
+                let _ = fs::remove_file(file);
+            }
+        }
+    }
+    let uses = lock_file(&uses)?;
+    uses.lock_shared()?;
+    // A cleaning can have taken it just now.
+    fs::create_dir_all(stored)?;
     Ok(Source {
-        objects: objects(&repo)?,
+        objects,
         repo,
         memory,
         filtered: Files::new(),
+        _uses: uses,
     })
+}
+
+/// The files of a folder that nobody wrote or needed for a day, or all of them if they
+/// take more than this. Git sets the time of what it would store again.
+fn unused(dir: &Path, most: u64) -> Vec<PathBuf> {
+    let real = dir.symlink_metadata().is_ok_and(|about| about.is_dir());
+    let mut folders = Vec::from_iter(real.then(|| dir.to_owned()));
+    let (mut all, mut bytes) = (vec![], 0);
+    while let Some(folder) = folders.pop() {
+        for item in fs::read_dir(folder).into_iter().flatten().flatten() {
+            let Ok(about) = item.metadata() else { continue };
+            if about.is_dir() {
+                folders.push(item.path());
+                continue;
+            }
+            bytes += about.len();
+            let age = about.modified().ok().and_then(|at| at.elapsed().ok());
+            all.push((item.path(), age.is_some_and(|age| age.as_secs() > DAY)));
+        }
+    }
+    all.retain(|(_, old)| *old || bytes > most);
+    all.into_iter().map(|(path, _)| path).collect()
 }
 
 pub(crate) fn committed_plan(source: &Source, files: &Files) -> Result<Option<Plan>> {
@@ -3315,6 +3412,66 @@ fn run_now(opts: Options, pool: &Path) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_are_copied_in_parts_that_fit_in_memory() {
+        let room = tempfile::tempdir().unwrap();
+        let (repo, memory, to) = (
+            room.path().join("app"),
+            room.path().join("kept"),
+            room.path().join("to"),
+        );
+        let git = |args: &[&str]| {
+            let done = transport::project_git(&repo, args, &[], None).unwrap();
+            assert!(done.success, "{args:?}");
+        };
+        fs::create_dir(&repo).unwrap();
+        for (name, size) in [
+            ("a", 0),
+            ("b", 200),
+            ("c", 30),
+            ("d", 30),
+            ("e", 30),
+            ("f", 7),
+        ] {
+            fs::write(repo.join(name), name.repeat(size)).unwrap();
+        }
+        git(&["init", "-q"]);
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "Start"]);
+        let source = source(&repo, &memory).unwrap();
+        let files = source.files("HEAD").unwrap();
+        let parts = source.parts(files.iter().collect(), 64).unwrap();
+        let names = parts
+            .iter()
+            .map(|part| part.iter().map(|(name, _)| &***name));
+        let names: Vec<_> = names.map(Vec::from_iter).collect();
+        assert_eq!(
+            names,
+            [vec!["a"], vec!["b"], vec!["c", "d"], vec!["e", "f"]]
+        );
+        source.lay(&to, &Files::new(), &files).unwrap();
+        for name in ["a", "b", "c", "d", "e", "f"] {
+            let read = |dir: &Path| fs::read(dir.join(name)).unwrap();
+            assert_eq!(read(&to), read(&repo), "{name}");
+        }
+    }
+
+    #[test]
+    fn what_was_stored_goes_after_a_day_or_when_it_is_too_much() {
+        let room = tempfile::tempdir().unwrap();
+        fs::create_dir(room.path().join("ab")).unwrap();
+        let (new, old) = (room.path().join("ab/new"), room.path().join("ab/old"));
+        for path in [&new, &old] {
+            fs::write(path, "0123456789").unwrap();
+        }
+        let yesterday = SystemTime::now() - std::time::Duration::from_secs(DAY + 60);
+        let file = File::options().write(true).open(&old).unwrap();
+        file.set_modified(yesterday).unwrap();
+        assert_eq!(unused(room.path(), 20), std::slice::from_ref(&old));
+        let all: BTreeSet<_> = unused(room.path(), 19).into_iter().collect();
+        assert_eq!(all, BTreeSet::from([new, old]));
+    }
 
     #[test]
     #[cfg(target_os = "linux")]

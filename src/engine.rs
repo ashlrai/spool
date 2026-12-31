@@ -16,6 +16,7 @@ use crate::{
     },
     rests, sandbox, sign_ins,
     spec::*,
+    storage::{self, NO_ROOM},
     store::*,
     trace::{long, many},
     transport::{invoke, worker},
@@ -1569,7 +1570,11 @@ impl Engine<'_> {
             Ok(Outcome::Rejected("proposal_rejected", why))
         };
         let Some(mut reply) = crate::transport::object::<Reply>(&out.stdout) else {
-            return unusable("The answer is not in the format of a reply.");
+            let mut why = "The answer is not in the format of a reply.".to_owned();
+            if let Some(host) = &r.host {
+                why += &format!(" {}", crate::transport::hidden(host));
+            }
+            return unusable(&why);
         };
         let found = Question::find(id, &reply.brief);
         let question = found.map(|(question, before)| (question, compact(before.into())));
@@ -2576,6 +2581,19 @@ impl Engine<'_> {
                 .find(|e| e["event"] == "check_broke" && e["detail"]["step"] == step);
             let broke = broke.and_then(|e| e["detail"]["why"].as_str());
             let check = || self.judge(&files, broke);
+            // While a disk is full, a check that fails says nothing about the answer. That
+            // stays, and is judged once there is room. After three such waits a failure counts,
+            // since the check may fill the disk by itself.
+            let full = || storage::full(self.state);
+            let no_room =
+                |e: &&serde_json::Value| e["event"] == "paused" && e["detail"]["reason"] == NO_ROOM;
+            let waited = rec.events.iter().filter(no_room);
+            let waited = waited.filter(|e| e["detail"]["step"] == step).count();
+            if changed && rec.events.last().is_some_and(|e| no_room(&e)) && full() {
+                rec.status = "paused".into();
+                save(&dir.join("record.json"), &rec)?;
+                return Ok(rec);
+            }
             let Verdict {
                 passed,
                 hints,
@@ -2584,6 +2602,12 @@ impl Engine<'_> {
                 ..
             } = if changed {
                 let said = queue.map_or_else(check, |queue| queue.between_calls(&rec.id, check));
+                let failed = said.as_ref().map_or(true, |verdict| !verdict.passed);
+                if failed && waited < 3 && full() {
+                    rec.status = "paused".into();
+                    rec.event(dir, "paused", json!({"step":step,"reason":NO_ROOM}))?;
+                    return Ok(rec);
+                }
                 if let Err(why) = &said {
                     let detail = json!({"step":step,"why":format!("{why:#}")});
                     rec.event(dir, "check_broke", detail)?;
