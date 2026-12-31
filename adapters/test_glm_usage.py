@@ -1012,7 +1012,9 @@ class GlmTests(unittest.TestCase):
             with self.subTest(prefix=bad[:8]):
                 with self.assertRaises((UnicodeDecodeError, json.JSONDecodeError)):
                     glm_usage.limits(bad)
-                self.invoke(bad)
+                reason = "one UTF-8 JSON object without a byte order mark"
+                self.invoke(bad, reason=reason)
+                self.invoke(bad, "--fetch", *MAPS, reason=reason)
 
     def test_isolated_cli_stdin_display(self):
         snapshot = envelope(dict(SHORT, nextResetTime=None))
