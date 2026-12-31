@@ -1264,6 +1264,14 @@ class VaultTests(unittest.TestCase):
         self.assertIn("KEY", error)
         self.assertIn(self.host, error)
 
+    def test_a_stand_in_only_in_the_body_gets_a_hint_to_use_a_header(self):
+        reply = self.ask(method="POST", body=TICKET)
+        self.assertEqual(reply.status, 401)
+        error = json.loads(reply.read())["error"]
+        self.assertIn("no stand-in found in the request headers", error)
+        self.assertIn("Read the stand-in for KEY from the environment and put it in the header", error)
+        self.assertFalse(self.mark.exists())
+
     def test_a_missing_stand_in_names_the_keys_for_that_host(self):
         reply = self.ask()
         error = json.loads(reply.read())["error"]

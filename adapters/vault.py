@@ -280,10 +280,10 @@ def unlock(keys, host, headers, prepared=None, used_keys=None):
         out.append((name, value))
     if not used:
         names = ", ".join(sorted({k["name"] for k in keys if host in k["hosts"]}))
+        standin = f"the stand-in for {names}" if names else "the stand-in"
         why = (
-            f"send the stand-in for {names} from the environment where the key belongs"
-            if names
-            else "send the stand-in from the environment where the key belongs"
+            "no stand-in found in the request headers. "
+            f"Read {standin} from the environment and put it in the header where the key belongs"
         )
         raise Refused(401, why)
     if used_keys is not None:
