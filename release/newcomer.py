@@ -115,13 +115,14 @@ def start(*argv, **options):
         said.seek(0)
         complained.seek(0)
         out, err = said.read(), complained.read()
+        between = "\n" if out and err and not out.endswith(b"\n") and not err.startswith(b"\n") else ""
         if note:
             err += note
     out, err = (text.decode("utf-8", "replace") for text in (out, err))
     if code and not note:
         prefix = "" if not (out or err) or (out + err).endswith("\n") else "\n"
         err += f"{prefix}It exited {code}.\n"
-    log = f"$ {' '.join(argv)}\n{out}{err}\n"
+    log = f"$ {' '.join(argv)}\n{out}{between}{err}\n"
     show(log)
     return code, out, log
 
