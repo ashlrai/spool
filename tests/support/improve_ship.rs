@@ -816,6 +816,14 @@ impl Factory {
         let file = self.root().join(format!("runs-{commit}"));
         fs::write(file, runs.to_string()).unwrap();
     }
+    /// The last request went out just now, and the next one waits for a day.
+    fn goes_out_tomorrow(&self) {
+        edit(&self.root().join("improve.json"), |p| {
+            p["ship"]["every_minutes"] = json!(1440);
+        });
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+        self.recall("at", json!(now));
+    }
     /// A part changed this, and it waits to go out.
     fn part(&self, file: &str, text: &str) {
         let tree = self.root().join(".spool/improve/main/tree");
@@ -874,12 +882,8 @@ fn nobody_repairs_a_main_that_somebody_else_repaired_meanwhile() {
         let running = json!([{"name":"Linux","status":"IN_PROGRESS","conclusion":""}]);
         f.checks(running);
         if !open {
-            // It goes out in hours. That is no reason not to look.
-            edit(&f.root().join("improve.json"), |p| {
-                p["ship"]["every_minutes"] = json!(1440);
-            });
-            let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
-            f.recall("at", json!(now));
+            // That is no reason not to look.
+            f.goes_out_tomorrow();
         }
         if open {
             assert!(!f.theirs().is_empty());
@@ -937,6 +941,26 @@ fn a_repair_of_main_lands_beside_what_came_in_while_an_agent_wrote_it() {
     let outside = f.git(&["show", "spool/improve:outside.py"]);
     assert_eq!(outside, "READY = True");
     assert_eq!(f.repairs().len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_same_repair_by_somebody_else_counts_as_one_try() {
+    let f = broken_outside();
+    // Nothing in it is a check that this computer knows.
+    fs::write(f.root().join("said22"), "It is not ready.").unwrap();
+    f.theirs();
+    f.goes_out_tomorrow();
+    f.part("part.py", "PART = 1\n");
+    f.theirs_waits();
+    repairs_all(&f, &[("outside.py", READY)]);
+    f.merges("outside.py", "READY = True\n");
+    f.json(&["improve", "continue"]);
+    f.until("merged", json!(1));
+    // Both are there now, and GitHub still says no.
+    let told = f.theirs();
+    assert!(told.ends_with("is there and did not help"), "{told}");
+    assert_eq!(f.repairs(), [json!("verified")]);
 }
 
 #[cfg(unix)]
@@ -1007,12 +1031,7 @@ fn whoever_writes_the_next_patch_reads_what_the_checks_said_with_the_last_one() 
 fn nobody_is_asked_for_what_a_part_repaired_and_that_goes_out_at_once() {
     let f = broken_outside();
     f.theirs();
-    // Else it goes out in a day.
-    edit(&f.root().join("improve.json"), |p| {
-        p["ship"]["every_minutes"] = json!(1440);
-    });
-    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
-    f.recall("at", json!(now));
+    f.goes_out_tomorrow();
     f.part("outside.py", "READY = True\n");
     let told = f.theirs();
     assert!(told.ends_with(": Linux"), "{told}");
@@ -1030,11 +1049,7 @@ fn nobody_is_asked_for_what_a_part_repaired_and_that_goes_out_at_once() {
 fn a_repair_of_main_is_asked_for_beside_what_waits_to_go_out() {
     let f = broken_outside();
     f.theirs();
-    edit(&f.root().join("improve.json"), |p| {
-        p["ship"]["every_minutes"] = json!(1440);
-    });
-    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
-    f.recall("at", json!(now));
+    f.goes_out_tomorrow();
     f.part("part.py", "PART = 1\n");
     f.theirs_waits();
     repairs_all(&f, &[("outside.py", READY)]);
@@ -1067,10 +1082,20 @@ fn a_repair_that_nobody_can_begin_waits_for_a_day_at_most() {
     f.json(&["improve", "continue"]);
     f.theirs_after(700);
     assert!(f.theirs().ends_with("waiting to be queued"));
-    f.remember(|old| {
-        let since = &mut old["delivery"]["theirs"]["repair"]["waits_since"];
-        *since = json!(since.as_u64().unwrap() - 86_400);
-    });
+    let a_day_later = || {
+        f.remember(|old| {
+            let since = &mut old["delivery"]["theirs"]["repair"]["waits_since"];
+            *since = json!(since.as_u64().unwrap() - 86_400);
+        });
+    };
+    // A pause does not count.
+    a_day_later();
+    f.json(&["improve", "pause"]);
+    f.pass();
+    f.json(&["improve", "continue"]);
+    f.pass();
+    assert!(f.theirs().ends_with("waiting to be queued"));
+    a_day_later();
     f.theirs();
     let told = f.theirs();
     assert!(told.contains("nobody could begin it for a day"), "{told}");

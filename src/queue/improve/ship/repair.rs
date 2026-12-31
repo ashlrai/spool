@@ -689,6 +689,11 @@ fn advance(p: &mut Round<'_>, held: bool, theirs: bool) -> Result<bool> {
         return Ok(moved);
     }
     if held {
+        // A pause is not the time that it waits.
+        if request.waits_since.take().is_some() {
+            p.progress.delivery = d;
+            p.save()?;
+        }
         return Ok(false);
     }
     if !p.affords(u64::from(budget)) {
@@ -796,6 +801,7 @@ fn advance(p: &mut Round<'_>, held: bool, theirs: bool) -> Result<bool> {
     };
     let job = p.id("repair", "delivery");
     request.job = Some(job.clone());
+    request.waits_since = None;
     request.reserved = Some(budget);
     request.submission = Some(submission.clone());
     p.progress.delivery = d;
@@ -842,14 +848,14 @@ fn adopt(
             return Ok(Adopted::Passes);
         }
         let head = hub.rest(d)?;
-        if hub.repaired(&head, &hub.there(), ids)? {
-            return Ok(Adopted::There(head));
-        }
-        let Some(fixed) = patched(hub.tree, &asked.head, &head, patch, ids, tests)? else {
-            return Ok(Adopted::There(head));
+        let fixed = match hub.repaired(&head, &hub.there(), ids)? {
+            true => None,
+            false => patched(hub.tree, &asked.head, &head, patch, ids, tests)?,
         };
-        hub.tree.advance(&hub.tree.head()?, &fixed)?;
-        return Ok(Adopted::Commit(fixed));
+        // It is over once what they have there holds this commit, so our branch gets it too.
+        let old = hub.tree.head()?;
+        hub.tree.advance(&old, fixed.as_ref().unwrap_or(&head))?;
+        return Ok(fixed.map_or(Adopted::There(head), Adopted::Commit));
     }
     let expected = asked.sent.as_str();
     ensure!(

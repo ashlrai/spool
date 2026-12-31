@@ -2341,10 +2341,11 @@ impl<'a> Hub<'a> {
             // What waits here to go out may have repaired it, or a part of it.
             made = self.rest(d).and_then(|here| {
                 let repair = repair::Request::there(&here, &base, &bad);
-                red.repair = Some(match self.repaired(&here, &self.there(), &red.ids)? {
-                    true => repair.unneeded(here),
-                    false => repair,
-                });
+                red.repair = Some(repair);
+                if self.repaired(&here, &self.there(), &red.ids)? {
+                    self.tree.advance(&self.tree.head()?, &here)?;
+                    red.repair = red.repair.take().map(|repair| repair.unneeded(here));
+                }
                 Ok(())
             });
         }
@@ -2928,6 +2929,16 @@ pub fn anew(
     Ok(true)
 }
 
+/// Look again right when an agent is due for it, and not up to five minutes later.
+fn sooner(next: &mut Option<Instant>, red: Option<&Red>) {
+    let red = red.filter(|red| red.repair.is_none());
+    let left = red.map(|red| (red.since + STUCK_THERE_TOO + 1).saturating_sub(store::now()));
+    if let Some(left) = left.filter(|left| *left > 0) {
+        let due = Instant::now() + Duration::from_secs(left);
+        *next = next.map(|next| next.min(due));
+    }
+}
+
 /// Move the delivery one step on. A failure here never stops the improving.
 /// Returns true when something changed.
 pub fn step(
@@ -3072,6 +3083,8 @@ pub fn step(
             }
         }
     }
+    sooner(&mut watch.next, d.red.as_ref());
+    sooner(&mut watch.there, d.theirs.as_ref());
     if !d.due.is_empty() {
         // The newest one has all that the others have.
         let sound = |commit: &String| hub.sound(commit).unwrap_or(false);
@@ -3139,6 +3152,27 @@ mod tests {
             ["engine/a"]
         );
         assert!(failed_across_jobs([String::new(), "no check here".into()]).is_empty());
+    }
+
+    #[test]
+    fn a_failure_is_looked_at_again_right_when_an_agent_is_due_for_it() {
+        let next = |ago: u64, asked: bool| {
+            let mut next = Some(Instant::now() + RETRY);
+            let red = Red {
+                since: store::now() - ago,
+                repair: asked.then(|| repair::Request::there("", "", &[])),
+                ..Red::default()
+            };
+            sooner(&mut next, Some(&red));
+            let next = next.unwrap().saturating_duration_since(Instant::now());
+            next.as_secs()
+        };
+        assert!(next(590, false) <= 11);
+        assert!(next(400, false) >= 199);
+        // It is too early, over already, or somebody is asked.
+        for (ago, asked) in [(10, false), (700, false), (590, true)] {
+            assert!(next(ago, asked) >= RETRY.as_secs() - 1);
+        }
     }
 
     #[test]
