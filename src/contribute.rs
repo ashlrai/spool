@@ -46,6 +46,7 @@ const NO_AGENTS: &str = "agents_not_allowed";
 const OPEN_PR_LIMIT: &str = "open_pr_limit";
 const AWAY: &str = "turned_away";
 const NO_ROOM: &str = "no_room";
+const NO_COMMENT: &str = "cannot_comment";
 const TOO_MANY_PRS: &str = "The project has enough open pull requests from you or from Spool. --max-open-prs says how many.";
 const GITHUB_MS: u64 = 300_000;
 /// The open requests of a big project with all they say.
@@ -1751,7 +1752,9 @@ fn visit<'a>(
         if transport::interrupted() {
             return report.end(STOPPED, "You stopped it.");
         }
-        if report.attempted >= limit {
+        // It would say no under each of a hundred.
+        let mute = report.skipped.iter().filter(|e| e.reason == NO_COMMENT);
+        if report.attempted >= limit || mute.count() >= 3 {
             break;
         }
         // The one before took minutes, and somebody can have said no meanwhile.
@@ -1820,6 +1823,11 @@ fn visit<'a>(
         // As long as somebody has this, no other round takes a comment of theirs back.
         let work = store::lock_file(&state.join(weekly::WORK))?;
         work.lock_shared()?;
+        // The issue can be locked, or the project lets only people comment that it knows.
+        let Ok(claim) = gh.claim(number) else {
+            report.skipped.push(skip(NO_COMMENT));
+            continue;
+        };
         let mut kept = weekly::Done {
             at: now(),
             repo: repo.into(),
@@ -1827,11 +1835,11 @@ fn visit<'a>(
             title: title(&issue.title),
             account: pool.resources[first.0].group.clone(),
             state: weekly::WORKING.into(),
-            claim: Some(gh.claim(number)?),
+            claim: Some(claim),
             ..weekly::Done::default()
         };
         let ours = weekly::begin(state, &mut kept);
-        let ours = ours.and_then(|()| gh.first(number, kept.claim.unwrap_or(0), login));
+        let ours = ours.and_then(|()| gh.first(number, claim, login));
         if !matches!(ours, Ok(true)) {
             kept.state = "somebody_else_was_faster".into();
             gh.release(&mut kept);
@@ -1903,6 +1911,15 @@ fn visit<'a>(
         report.end("limit_reached", "That was as many jobs as you allowed.")
     } else if report.attempted > 0 {
         report.end("done", "No other job is open.")
+    } else if report
+        .skipped
+        .iter()
+        .any(|entry| entry.reason == NO_COMMENT)
+    {
+        report.end(
+            NO_COMMENT,
+            "GitHub takes no comment from you under the open jobs there, so none of them can be taken. `skipped` says which jobs these are.",
+        )
     } else if report.skipped.iter().any(|entry| entry.reason == NO_ROOM) {
         report.end(
             NO_ROOM,

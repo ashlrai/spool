@@ -152,7 +152,8 @@ An issue that is closed, without its label or says something else by then gets n
 `status` says how it ended and `why` says it in a sentence. A project that says in `AGENTS.md`
 or `CONTRIBUTING`, whatever its ending, that it wants no agents gets nothing. An issue that was
 tried waits until its text changes, and a project without jobs is looked at again after an hour.
-One that Spool cannot copy is looked at once a day, and `--results` says so.
+One that Spool cannot copy is looked at once a day, and one where something broke after an hour.
+`--results` says so, with the reason.
 
 An issue goes only to an agent with room for the project's rules and for each file that the
 issue names. Without one it is left alone, that is no try, and `skipped` says `no_room`.

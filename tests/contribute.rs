@@ -131,6 +131,8 @@ elif args[:2] == ["issue", "list"]:
         dict(number=n, title="A\u200b title @not-a-person", body=state.get("body", "PRIVATE_TASK #999"),
              comments=state.get("comments", {}).get(str(n), []))
         for n in issues]))
+elif args[:2] == ["issue", "comment"] and int(args[2]) in state.get("locked", []):
+    sys.exit("GraphQL: Unable to create comment because issue is locked. (addComment)")
 elif args[:2] == ["issue", "comment"]:
     print(comment("operator", int(args[2]), 70)["url"])
 elif args[:2] == ["issue", "view"] and args[-1] != "comments":
@@ -2415,11 +2417,26 @@ fn a_yes_that_lasts_answers_only_if_it_said_so_and_before_a_new_issue() {
     without["check"] = json!([]);
     fs::write(&path, without.to_string()).unwrap();
     let copies = lab.calls("repo", "clone").len();
-    lab.round(scenario.clone());
-    assert_eq!(lab.calls("repo", "clone").len(), copies + 1);
+    // To copy it again at once would end the same way.
+    for _ in 0..2 {
+        lab.round(scenario.clone());
+        assert_eq!(lab.calls("repo", "clone").len(), copies + 1);
+    }
     assert_eq!(lab.told().len(), 1);
+    let shown = lab.results(scenario.clone())["summary"].clone();
+    let shown = shown.as_str().unwrap();
+    assert!(
+        shown.contains("because this broke: nothing here says"),
+        "{shown}"
+    );
     // The project has no new issue for an hour, and somebody who waits does not wait for that.
     fs::write(&path, yes.to_string()).unwrap();
+    let kept = lab.dir().join(".spool/contribute.json");
+    let mut rests: Value = serde_json::from_slice(&fs::read(&kept).unwrap()).unwrap();
+    assert!(rests["owner/project"].is_string());
+    let broke = rests.as_object_mut().unwrap();
+    assert!(broke.remove("owner/project#1 answer").is_some());
+    fs::write(kept, rests.to_string()).unwrap();
     lab.round(scenario);
     assert_eq!(lab.history(), ["new", "answer 2"]);
     assert_eq!(lab.comments().len(), 1);
@@ -2672,4 +2689,67 @@ fn an_issue_that_changed_while_the_agent_worked_gets_no_request() {
     let scenario = json!({"issues":[],"touched":[1],"now":{"state":"CLOSED"}});
     lab.run(scenario, &["--yes"], "");
     assert_eq!((lab.published().len(), lab.released()), (tries, 1));
+}
+
+#[test]
+fn a_round_that_broke_rests_for_an_hour_and_says_why() {
+    let lab = Lab::new();
+    lab.yes(&["owner/project"]);
+    let path = lab.dir().join(".spool/leftovers.json");
+    let mut yes: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    yes["check"] = json!([]);
+    fs::write(&path, yes.to_string()).unwrap();
+    let round = || {
+        lab.invoke(
+            json!({"issues":[1]}),
+            &[],
+            &["--for-seconds", "300"],
+            "",
+            false,
+        )
+    };
+    assert!(!round().status.success());
+    for _ in 0..2 {
+        assert!(round().status.success());
+    }
+    assert_eq!(lab.calls("repo", "clone").len(), 1);
+    let shown = lab.results(json!({}))["summary"].clone();
+    let shown = shown.as_str().unwrap();
+    assert!(
+        shown.contains("owner/project gets nothing until "),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("nothing here says how this project is checked"),
+        "{shown}"
+    );
+    lab.later();
+    round();
+    assert_eq!(lab.calls("repo", "clone").len(), 2);
+}
+
+#[test]
+fn an_issue_that_takes_no_comment_holds_up_no_other() {
+    let lab = Lab::new();
+    lab.yes(&["owner/project"]);
+    lab.round(json!({"issues":[1, 2],"locked":[1]}));
+    assert!(body(&lab.published()[0]).contains("Closes #2."));
+
+    // Where nobody may comment, it does not try each of them, and it rests.
+    let lab = Lab::new();
+    lab.yes(&["owner/project"]);
+    let all = json!({"issues":[1, 2, 3, 4, 5],"locked":[1, 2, 3, 4, 5]});
+    assert_eq!(lab.round(all.clone())["status"], "cannot_comment");
+    lab.round(all);
+    assert_eq!(lab.calls("issue", "comment").len(), 3);
+    assert_eq!(lab.records("checks").len(), 1);
+    assert!(lab.records("workers").is_empty());
+    let shown = lab.results(json!({}))["summary"].clone();
+    assert!(
+        shown
+            .as_str()
+            .unwrap()
+            .contains("GitHub takes no comment from you"),
+        "{shown}"
+    );
 }

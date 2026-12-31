@@ -2,8 +2,8 @@
 //! until the person takes it back. What came of it is kept here and asked of GitHub.
 //! `spool service` starts a pass again and again, so one that finds nothing to do ends.
 use super::{
-    AWAY, DAY, GitHub, Helpers, NO_ROOM, OPEN_PR_LIMIT, Options, SPOOL, STOPPED, answer, consent,
-    helpers, keep_tried, person, tried, tried_text, turn, visit,
+    AWAY, DAY, GitHub, Helpers, NO_COMMENT, NO_ROOM, OPEN_PR_LIMIT, Options, SPOOL, STOPPED,
+    answer, consent, helpers, keep_tried, person, tried, tried_text, turn, visit,
 };
 use crate::{
     holdings::{self, called},
@@ -114,6 +114,11 @@ pub(super) struct Done {
 impl Done {
     pub(super) fn headline(&self) -> String {
         format!("{} (#{})", self.title, self.issue)
+    }
+
+    /// Under this name an answer rests that broke off.
+    pub(super) fn answer_key(&self) -> String {
+        format!("{}#{} answer", self.repo.to_ascii_lowercase(), self.issue)
     }
 
     /// For the report of a run.
@@ -588,10 +593,7 @@ pub(super) fn pass(pool: &Pool, state: &Path, seconds: u64) -> Result<Value> {
     }
     for project in projects {
         let key = project.to_ascii_lowercase();
-        if tried(state)?
-            .get(&key)
-            .is_some_and(|text| rest(text).0 > now())
-        {
+        if rests(state, &key)? {
             continue;
         }
         while !over() {
@@ -609,7 +611,7 @@ pub(super) fn pass(pool: &Pool, state: &Path, seconds: u64) -> Result<Value> {
                     let (rest, why) = match out["status"].as_str() {
                         Some("limit_reached" | STOPPED | AWAY | SENDING) => (0, None),
                         Some("no_jobs" | OPEN_PR_LIMIT) => (3600, None),
-                        Some(NO_ROOM) => (3600, out["why"].as_str()),
+                        Some(NO_ROOM | NO_COMMENT) => (3600, out["why"].as_str()),
                         _ => (DAY, out["why"].as_str()),
                     };
                     let mut text = (now() + rest).to_string();
@@ -625,6 +627,7 @@ pub(super) fn pass(pool: &Pool, state: &Path, seconds: u64) -> Result<Value> {
                 }
                 // The next project can do without this one.
                 Err(error) => {
+                    rest_after(state, &key, &error)?;
                     failed = failed.or(Some(error.context(project.clone())));
                     break;
                 }
@@ -672,7 +675,22 @@ fn allowed(pool: &Pool, state: &Path, projects: &[String]) -> Result<Result<Opti
     }))
 }
 
-/// Until when a project rests, and why, if that is no matter of an hour.
+/// What broke has cost time, such as a copy and a whole check, and would break again now.
+pub(super) fn rest_after(state: &Path, key: &str, error: &anyhow::Error) -> Result<()> {
+    if transport::interrupted() {
+        return Ok(());
+    }
+    let text = format!("{} {error:#}", now() + 3600);
+    keep_tried(state, key, Some(text))
+}
+
+/// Until when a project rests, and why, if a person has to know that.
+pub(super) fn rests(state: &Path, key: &str) -> Result<bool> {
+    Ok(tried(state)?
+        .get(key)
+        .is_some_and(|text| rest(text).0 > now()))
+}
+
 fn rest(text: &str) -> (u64, Option<&str>) {
     let (until, why) = match text.split_once(' ') {
         Some((until, why)) => (until, Some(why)),
@@ -896,6 +914,7 @@ pub(super) fn results(pool: &Pool, state: &Path, ask: bool) -> Result<Value> {
         );
     };
     let mut lines = vec![];
+    let known = tried(state)?;
     if let Some(yes) = load::<Yes>(state, YES)? {
         lines.push(format!(
             "What your plans would lose goes to {}, at most {}% of each in a week.",
@@ -906,7 +925,6 @@ pub(super) fn results(pool: &Pool, state: &Path, ask: bool) -> Result<Value> {
             lines
                 .push("Nothing keeps it going now. Say it again: spool contribute --weekly".into());
         }
-        let known = tried(state)?;
         for project in &yes.projects {
             let text = known.get(&project.to_ascii_lowercase());
             if let Some((until, Some(why))) = text.map(|text| rest(text))
@@ -970,6 +988,13 @@ pub(super) fn results(pool: &Pool, state: &Path, ask: bool) -> Result<Value> {
                 "an agent"
             };
             lines.push(format!("  It waits for {on}. {}", waits.why));
+            let rested = known.get(&done.answer_key()).map(|text| rest(text));
+            if let Some((until, Some(why))) = rested.filter(|(until, _)| *until > now()) {
+                let until = leftover::told(until, now());
+                lines.push(format!(
+                    "  It is tried again {until}, because this broke: {why}"
+                ));
+            }
         }
     }
     told["version"] = json!(1);

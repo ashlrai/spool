@@ -776,7 +776,11 @@ pub(super) fn go_on(
                 Ok(()) => told.answered.push(row("commit", &commit)),
                 Err(error) => told.missed.push(row("reason", &format!("{error:#}"))),
             },
-            Stand::Asks(asks) if told.attempted < limit && !before.contains(url) => {
+            Stand::Asks(asks)
+                if told.attempted < limit
+                    && !before.contains(url)
+                    && !(options.standing && weekly::rests(state, &done.answer_key())?) =>
+            {
                 before.insert(url.into());
                 let answered = desk.answer(&asks, helpers, &mut told.attempted)?;
                 // What it took shows only once the plan is read again.
@@ -872,6 +876,9 @@ impl Desk<'_> {
                 // If no agent was asked, what broke can work the next time.
                 let tried = !took.account.is_empty() && !transport::interrupted();
                 self.note(asks, FAILED, tried, took)?;
+                if !tried {
+                    weekly::rest_after(self.state, &self.done.answer_key(), &error)?;
+                }
                 Err(error)
             }
         };
