@@ -1016,7 +1016,7 @@ print(commands[tuple(sys.argv[2:])])
             patch("grok.local_command", return_value=b"grok 1.0.0"),
             patch("grok.subprocess.Popen") as spawn,
         ):
-            for error in (FileNotFoundError(), NotADirectoryError()):
+            for error in (FileNotFoundError(), IsADirectoryError(), NotADirectoryError()):
                 spawn.side_effect = error
                 result = self.invoke(["inventory", "--usage"])
                 self.assertEqual(

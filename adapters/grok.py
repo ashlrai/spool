@@ -214,7 +214,7 @@ def local_process(binary, args, cwd, env, deadline, consume):
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
         )
-    except (FileNotFoundError, NotADirectoryError, PermissionError):
+    except (FileNotFoundError, IsADirectoryError, NotADirectoryError, PermissionError):
         raise Problem("missing") from None
     except OSError as exc:
         if exc.errno == errno.ENOEXEC:
