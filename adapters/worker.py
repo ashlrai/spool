@@ -2120,17 +2120,12 @@ def ignores_user_effort(model):
 
 
 def claude_file_effort(data, model, user_file):
-    saved = None
-    rows = data.get("modelSettings")
-    if isinstance(rows, dict) and model:
-        for key, row in rows.items():
+    top = None if user_file and ignores_user_effort(model) else effort_word(data.get("effortLevel"))
+    if model:
+        for key, row in table(data.get("modelSettings")).items():
             if isinstance(row, dict) and same_model(key, model):
-                saved = effort_word(row.get("effortLevel"))
-                break
-    top = effort_word(data.get("effortLevel"))
-    if user_file and ignores_user_effort(model):
-        top = None
-    return saved or top
+                return effort_word(row.get("effortLevel")) or top
+    return top
 
 
 def claude_settings(args, room, env):
