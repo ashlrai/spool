@@ -247,11 +247,12 @@ class Telegram:
             high = update
             m = row.get("message") or {}
             who, chat = m.get("from") or {}, m.get("chat") or {}
+            text = m.get("text") or m.get("caption")
             # A group has other readers. Only a private chat is one person.
-            if chat.get("type") == "private" and not who.get("is_bot") and m.get("text"):
+            if chat.get("type") == "private" and not who.get("is_bot") and text:
                 found.append(dict(
                     id=str(row["update_id"]), sender=str(who["id"]), chat=str(chat["id"]),
-                    at=m["date"], text=m["text"], cursor=str(update)))
+                    at=m["date"], text=text, cursor=str(update)))
         if high == offset:
             return
         self.pending = high

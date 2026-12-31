@@ -139,6 +139,20 @@ class ChatTests(unittest.TestCase):
             self.assertEqual([(m["id"], m["cursor"]) for m in bot.read()],
                              [("9", "10"), ("10", "11")])
 
+    def test_telegram_reads_a_caption_on_a_private_message(self):
+        rows = [
+            dict(update_id=5, message={
+                "from": dict(id=7, is_bot=False), "chat": dict(id=70, type="private"),
+                "date": 1000, "caption": "status"}),
+            dict(update_id=6, message={
+                "from": dict(id=7, is_bot=False), "chat": dict(id=70, type="supergroup"),
+                "date": 1000, "caption": "stop"}),
+        ]
+        bot = chat.Telegram(TELEGRAM)
+        with patch.object(bot, "api", return_value=rows):
+            self.assertEqual([(m["text"], m["cursor"]) for m in bot.read()],
+                             [("status", "7")])
+
     def test_telegram_converts_each_update_once(self):
         def update(n, text=None):
             row = dict(update_id=n)
