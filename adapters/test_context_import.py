@@ -1641,6 +1641,21 @@ class Import(unittest.TestCase):
                     self.convert(*self.args("claude-memory", bundle, "--member", member))
         self.assertEqual(read.call_count, 0)
 
+    def test_oversized_archive_member_is_refused_without_splitting(self):
+        class Member(str):
+            splits = 0
+
+            def split(self, sep=None, maxsplit=-1):
+                Member.splits += 1
+                return str.split(self, sep, maxsplit)
+
+        bundle = self.root / "export.zip"
+        args = converter.parse(self.args("chatgpt", bundle, *SCOPE, "--member", "a/b"))
+        args.member = Member("/" * 10000)
+        with self.assertRaisesRegex(converter.Refused, "invalid_member"):
+            converter.read_source(args)
+        self.assertEqual(Member.splits, 0)
+
     def test_missing_or_file_output_parent_reports_output_path(self):
         args = self.args("markdown", self.note, "--lines", "2-2")
         key = self.convert(*args)["preview_sha256"]

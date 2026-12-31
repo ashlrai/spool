@@ -290,8 +290,9 @@ def read_source(args):
     if archive:
         require(args.source in ("chatgpt", "claude-memory"), "unsupported_archive")
         require(args.member, "select_one_member")
+        require(len(args.member) <= 512, "invalid_member")
         parts = args.member.split("/")
-        require(len(args.member) <= 512 and all(p not in ("", ".", "..") for p in parts)
+        require(all(p not in ("", ".", "..") for p in parts)
                 and "\\" not in args.member and ":" not in args.member and args.member.isprintable(), "invalid_member")
         name = parts[-1]
     else:
