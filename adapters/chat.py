@@ -651,8 +651,8 @@ class Email:
             raise Trouble("offline") from None
         if status != "OK":
             raise Trouble("offline")
-        found = {}
-        for part in parts or ():
+        found, items = {}, list(parts or ())
+        for i, part in enumerate(items):
             if not isinstance(part, tuple) or len(part) <= 1:
                 continue
             head = part[0]
@@ -660,7 +660,13 @@ class Email:
                 head = head.encode()
             if not isinstance(head, bytes):
                 raise Trouble("offline")
-            match = re.search(rb"\bUID ([0-9]+)\b", head)
+            match = re.search(rb"\bUID ([0-9]+)\b", head, re.IGNORECASE)
+            if match is None and i + 1 < len(items):
+                tail = items[i + 1]
+                if isinstance(tail, str):
+                    tail = tail.encode()
+                if isinstance(tail, bytes):
+                    match = re.search(rb"\bUID ([0-9]+)\b", tail, re.IGNORECASE)
             if match is None:
                 raise Trouble("offline")
             found[int(match.group(1))] = part[1]
