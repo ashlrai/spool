@@ -600,6 +600,13 @@ sys.exit()
             with self.subTest(prefix):
                 self.assertEqual(self.work(prefix + do, role="reader"), (0, dict(brief="Last", edits={})))
 
+    def test_a_message_list_without_an_answer_does_not_repeat_the_prompt(self):
+        do = "print(json.dumps([dict(role='user', content=said), dict(role='assistant', content=[])])); sys.exit()"
+        reply = dict(brief="The agent said nothing about its changes.", edits={"new.py": "x"})
+        self.assertEqual(self.work("pathlib.Path('new.py').write_text('x'); " + do), (0, reply))
+        done = self.start(do, role="reader")
+        self.assertEqual((done.returncode, done.stderr), (68, "the agent said nothing\n"))
+
     def test_codex_can_finish_without_a_text_field(self):
         do = """
 pathlib.Path('new.py').write_text('x')

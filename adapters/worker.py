@@ -1979,6 +1979,8 @@ def messages_reply(output):
                     content = "".join(part["text"] for part in content or () if part.get("type") == "text")
                 if content.strip():
                     return content
+        if any("role" in table(message) for message in messages):
+            return ""  # The conversation itself is no answer.
     output.seek(0)
     return None
 
