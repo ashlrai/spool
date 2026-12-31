@@ -270,6 +270,18 @@ class InventoryTests(unittest.TestCase):
             self.assertNotIn(ACTIVE, self.calls)
             self.assertNotIn(home / ".claude", touched)
 
+    def test_claude_counts_sessions_through_a_symlinked_profile(self):
+        target = self.root / "claude-profile"
+        target.mkdir()
+        (self.root / ".claude").rmdir()
+        (self.root / ".claude").symlink_to(target, target_is_directory=True)
+        row = self.inspect("claude", "Commands:\n  agents [options]", {
+            ("agents", "--help"): "Usage: claude agents\n  --json\n  --setting-sources <list>",
+            ACTIVE: json.dumps([AGENT]),
+        })
+        self.assertEqual(row["active_local"], 1)
+        self.assertIn(ACTIVE, self.calls)
+
     def test_each_claude_scan_reads_the_profile_once(self):
         reads = []
         profile = self.root / ".claude"
