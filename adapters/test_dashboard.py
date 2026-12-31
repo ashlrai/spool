@@ -1496,6 +1496,13 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(result["windows"]["main"]["remaining_bps"], 10000)
         self.assertLess(peak - before, 10000)
 
+    def test_claude_meter_labels_may_contain_equals_signs(self):
+        rows = [["input=output", "0% used", "Resets Thursday 6:00 PM"]]
+        result = D["normalize"](
+            "claude", rows, ZONE, NOW, ["input=output=main"]
+        )
+        self.assertEqual(result["windows"]["main"]["remaining_bps"], 10000)
+
     def test_destinations_malformed_mappings_raise_value_error(self):
         for mappings in (123, "This week=main", [None], ["This week=main", 1]):
             with self.subTest(mappings=mappings), self.assertRaises(ValueError):
