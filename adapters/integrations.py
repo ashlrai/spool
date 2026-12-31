@@ -295,9 +295,9 @@ def real_entry(path, check):
         # Windows reparse points can still have directory or regular file mode.
         if getattr(info, "st_reparse_tag", 0):
             return False
-        return check(info.st_mode)
     except (FileNotFoundError, NotADirectoryError):
         return False
+    return check(info.st_mode)
 
 
 def real_directory(path):
@@ -347,10 +347,15 @@ def python_sdks():
                     ):
                         yield sdk
 
+    def site_directory(mode):
+        if stat.S_ISREG(mode):
+            raise NotADirectoryError()
+        return stat.S_ISDIR(mode)
+
     return sdks(
         label
         for root in roots
-        if (real_directory(root) if WINDOWS else not os.path.islink(root))
+        if (real_entry(root, site_directory) if WINDOWS else not os.path.islink(root))
         for label in scan(root)
     )
 

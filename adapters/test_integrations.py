@@ -274,16 +274,19 @@ class Integrations(unittest.TestCase):
                     raise NotADirectoryError()
                 return real_scandir(path)
 
-            for failing in (marker, marker.parent.parent / "missing"):
+            for failing in (marker, marker.parent / "missing"):
+                expected = scan.source("failed" if failing == marker else "ok")
                 with (
+                    patch("integrations.executable", return_value=None),
                     patch("integrations.sysconfig.get_path", return_value=os.fspath(failing)),
                     patch("integrations.site.getusersitepackages", return_value=os.fspath(failing)),
                     patch("integrations.site.getsitepackages", return_value=[]),
                     patch("integrations.os.scandir", side_effect=scan_paths if failing == marker else real_scandir),
                 ):
-                    result = scan.inventory(False)
-                expected = "failed" if failing == marker else "ok"
-                self.assertEqual(result["sources"]["python_sdks"]["state"], expected)
+                    for windows in (False, True):
+                        with patch("integrations.WINDOWS", windows):
+                            result = scan.inventory(False)
+                        self.assertEqual(result["sources"]["python_sdks"], expected)
 
     def test_python_sdks_with_no_global_site_locations(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -352,13 +355,13 @@ class Integrations(unittest.TestCase):
             patch("integrations.executable", return_value=binary),
             patch("integrations.os.path.realpath", return_value=binary),
             patch.dict(os.environ, APPDATA=r"\AppData"),
-            patch("integrations.real_directory", return_value=False) as check,
+            patch("integrations.os.stat", side_effect=FileNotFoundError) as check,
         ):
             self.assertEqual(scan.python_sdks(), scan.sdks(()))
-            check.assert_called_once_with(site_dir)
+            check.assert_called_once_with(site_dir, follow_symlinks=False)
             check.reset_mock()
             self.assertEqual(scan.node_sdks(), scan.sdks(()))
-            check.assert_called_once_with(PureWindowsPath(binary).parent)
+            check.assert_called_once_with(PureWindowsPath(binary).parent, follow_symlinks=False)
 
     def test_python_sdks_skip_windows_junctions_at_sites_and_markers(self):
         tag = 0xA0000003
