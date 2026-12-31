@@ -25,16 +25,13 @@ function readDashboard(source, account, labels, offers) {
     let p = el;
     for (; p && !visible.has(p); p = p.parentElement) path.push(p);
     let ok = !p || visible.get(p);
-    for (let i = path.length - 1; i >= 0; i--) {
-      const node = path[i];
+    while (path.length) {
+      const node = path.pop();
+      ok = ok && !node.matches(hidden);
       if (ok) {
-        if (node.matches(hidden)) {
-          ok = false;
-        } else {
-          const css = getComputedStyle(node);
-          ok = css.visibility === "visible" && css.display !== "none" &&
-            css.contentVisibility !== "hidden" && Number(css.opacity) !== 0;
-        }
+        const css = getComputedStyle(node);
+        ok = css.visibility === "visible" && css.display !== "none" &&
+          css.contentVisibility !== "hidden" && Number(css.opacity) !== 0;
       }
       visible.set(node, ok);
     }
