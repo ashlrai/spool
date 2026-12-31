@@ -831,6 +831,7 @@ pathlib.Path('new.py').write_text('x')
     def test_setup_gets_no_keys_and_the_agent_no_more_than_before(self):
         given = {"NPM_TOKEN": "hunter2", "npm_config_password": "hunter2", "MYSQL_PWD": "hunter2",
                  "RABBITMQ_DEFAULT_PASS": "hunter2", "db_pass": "hunter2",
+                 "AZURE_DEVOPS_EXT_PAT": "hunter2", "github_pat": "hunter2",
                  "REDISCLI_AUTH": "hunter2", "npm_config__auth": "hunter2", "SPOOL_KEYS": "2"}
         given["SSLKEYLOGFILE"] = str(self.home / "keys")
         given["SPOOL_PROJECT"] = str(self.home / "other")

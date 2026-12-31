@@ -551,6 +551,20 @@ class InventoryTests(unittest.TestCase):
             self.assertEqual(entries, {"codex.exe", "claude.cmd"})
             self.assertEqual(cloud.folder_entries(self.root, False), set(names))
 
+    def test_windows_path_folds_only_the_suffix_of_unrelated_files(self):
+        names = ["Codex.EXE", "Claude.CmD"] + [f"{i:064x}.dll" for i in range(30)]
+        folded = 0
+
+        def casefold(name):
+            nonlocal folded
+            folded += len(name)
+            return name.casefold()
+
+        with patch.object(os, "listdir", return_value=names), \
+                patch.object(cloud, "str", Mock(casefold=casefold), create=True):
+            self.assertEqual(cloud.folder_entries(self.root, True), {"codex.exe", "claude.cmd"})
+        self.assertEqual(folded, 4 * len(names) + sum(map(len, names[:2])))
+
     def test_windows_path_search_builds_each_filename_once(self):
         suffixes = []
 

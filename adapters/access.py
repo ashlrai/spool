@@ -153,6 +153,7 @@ def executable(name):
                     # Keep the first antigravity and look only for agy.
                     fallback = candidate
                     aliases = (name,)
+                    break
             shims = (alias + ".cmd", alias + ".bat") if WINDOWS else ()
             if any((listed is None or shim in listed)
                    and os.path.isfile(parent / shim) for shim in shims):
