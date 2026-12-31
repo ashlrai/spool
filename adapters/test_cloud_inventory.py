@@ -980,6 +980,17 @@ class InventoryTests(unittest.TestCase):
         self.assertNotIn("lost", message)
         redirect.assert_called_once_with(3, 1)
 
+    def test_binary_stdout_reports_the_interrupted_write(self):
+        stdout = Mock()
+        stdout.write.side_effect = TypeError("write() argument must be str, not bytes")
+        stdout.fileno.return_value = 1
+        with patch.object(sys, "stdout", stdout), \
+                patch.object(os, "open", return_value=3), patch.object(os, "dup2") as redirect, \
+                patch.object(os, "close"):
+            with self.assertRaisesRegex(SystemExit, "does not accept text.*terminal or a file.*run it again"):
+                cloud.write_report({})
+        redirect.assert_called_once_with(3, 1)
+
     def test_other_stdout_errors_are_not_reported_as_a_broken_pipe(self):
         for windows, code in [(False, errno.EINVAL), (True, errno.EIO)]:
             with self.subTest(windows=windows, code=code):

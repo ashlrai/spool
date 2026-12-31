@@ -482,10 +482,12 @@ def write_report(data):
     try:
         print(output)
         sys.stdout.flush()
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, TypeError) as error:
         reason = None
         if isinstance(error, ValueError):
             pass
+        elif isinstance(error, TypeError):
+            reason = "stdout does not accept text. Redirect stdout to a terminal or a file"
         elif error.errno == errno.ENOSPC:
             reason = "the disk is full. Free space or redirect stdout to another disk"
         elif hasattr(errno, "EDQUOT") and error.errno == errno.EDQUOT:
