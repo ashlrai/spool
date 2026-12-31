@@ -27,7 +27,8 @@ spool contribute --results
 
 - The projects get their jobs in this order. Your own can come first.
 - `--most` is how many percent of each plan it takes in seven days, 50 if you do not say. It
-  begins no job beyond that.
+  begins no job beyond that, and none before somebody read what the last one took. For some plans
+  that is every ten minutes.
 - `--accounts` names who takes part. Without it that is every plan. A credit takes part only
   if you name it. An account that is paid for each use never does.
 - While three of your pull requests are open in a project, it gets no other.

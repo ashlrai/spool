@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     holdings::{self, called},
-    leftover,
+    leftover, meter,
     queue::{self, Queue},
     service,
     spec::{self, Map, Pool},
@@ -18,6 +18,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    cmp::Reverse,
     collections::BTreeSet,
     fs,
     path::Path,
@@ -80,6 +81,8 @@ pub(super) struct Done {
     /// meanwhile is in there too, so it is never too little.
     pub percent: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub share: Option<Share>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     /// Why nothing was sent, or `working`, `sending`, `open`, `landed` or `closed`.
     pub state: String,
@@ -119,6 +122,15 @@ impl Done {
     }
 }
 
+/// What a job took of a plan is not known before the plan is read again.
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct Share {
+    /// Percent left when it began.
+    before: f64,
+    /// When it ended.
+    pub since: u64,
+}
+
 /// One answer to an open request, or a try.
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -129,6 +141,8 @@ pub(super) struct Round {
     pub state: String,
     pub account: String,
     pub percent: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub share: Option<Share>,
     /// What it was about, by the names that GitHub has for it, and the hashes of the words.
     pub asked: Vec<String>,
     pub words: Vec<String>,
@@ -317,6 +331,8 @@ pub(super) fn sweep(state: &Path, asked: Option<&Options>) -> Result<Vec<Value>>
             SENDING => done.state = "failed".into(),
             _ => {}
         }
+        // It ended at some point before this.
+        done.share.iter_mut().for_each(|share| share.since = now());
         note(state, &done)?;
     }
     Ok(opened)
@@ -372,12 +388,59 @@ pub(super) fn answers(state: &Path) -> bool {
     matches!(load::<Yes>(state, YES), Ok(Some(yes)) if yes.answers)
 }
 
-/// Percent left of the longest limit of an account, which is its plan.
-pub(super) fn left(pool: &Pool, state: &Path, account: &str) -> Option<f64> {
-    let windows = pool.groups[account].windows.iter();
+/// Percent left of the longest limit of an account, which is its plan, and when somebody
+/// read that. What Spool counts by itself is always read.
+fn left(pool: &Pool, ledger: &Ledger, account: &str) -> Option<(f64, u64)> {
+    let windows = pool.groups.get(account)?.windows.iter();
     let id = windows.max_by_key(|id| holdings::length(pool, id))?;
-    let left = Ledger::load(state).ok()?.usage.remaining(pool, id, now());
-    Some(100.0 * left.ok()? as f64 / pool.windows[id].limit() as f64)
+    let left = ledger.usage.remaining(pool, id, now()).ok()?;
+    let read = match meter::is_observed(pool, id) {
+        true => ledger.usage.observed_at(id)?,
+        false => u64::MAX,
+    };
+    Some((100.0 * left as f64 / pool.windows[id].limit() as f64, read))
+}
+
+/// The share of a job that begins now.
+pub(super) fn share(pool: &Pool, state: &Path, account: &str) -> Option<Share> {
+    let (before, _) = left(pool, &Ledger::load(state).ok()?, account)?;
+    let since = now();
+    Some(Share { before, since })
+}
+
+/// Write down what jobs took of each plan that was read since.
+pub(super) fn settle(pool: &Pool, state: &Path) -> Result<()> {
+    let _turn = turn(state)?;
+    let mut all: Vec<Done> = load(state, DONE)?.unwrap_or_default();
+    let mut open: Vec<_> = all
+        .iter_mut()
+        .filter(|done| done.state != WORKING)
+        .flat_map(|done| {
+            let later = done.rounds.iter_mut();
+            let later = later.map(|r| (&r.account, &mut r.percent, &mut r.share));
+            later.chain([(&done.account, &mut done.percent, &mut done.share)])
+        })
+        .filter(|(.., share)| share.is_some())
+        .collect();
+    if open.is_empty() {
+        return Ok(());
+    }
+    // The newest first. What was left before it is what was left after the one before.
+    open.sort_by_key(|(.., share)| Reverse(share.as_ref().map(|share| share.since)));
+    let (ledger, mut after) = (Ledger::load(state)?, Map::new());
+    for (account, percent, share) in open {
+        let (Some(Share { before, since }), Some((left, read))) =
+            (share.clone(), left(pool, &ledger, account))
+        else {
+            continue;
+        };
+        let end = after.insert(account.clone(), before).unwrap_or(left);
+        if read >= since {
+            *percent = Some((before - end).max(0.0));
+            *share = None;
+        }
+    }
+    save(&state.join(DONE), &all)
 }
 
 /// What the last seven days took of each account.
@@ -393,14 +456,24 @@ fn took(all: &[Done], at: u64) -> Map<f64> {
     took
 }
 
-/// Whether an account has given less in the last seven days than its person allows.
+/// Whether an account has given less in the last seven days than its person allows. As long
+/// as nobody knows what its last job took, it gives nothing more.
 pub(super) fn within(state: &Path, account: &str, most: u8) -> bool {
     let all: Result<Option<Vec<Done>>> = load(state, DONE);
     // If nobody knows, it could have given all of it.
     all.is_ok_and(|all| {
-        let took = took(&all.unwrap_or_default(), now());
-        took.get(account).copied().unwrap_or(0.0) < most.into()
+        let all = all.unwrap_or_default();
+        let took = took(&all, now());
+        !unread(&all, account) && took.get(account).copied().unwrap_or(0.0) < most.into()
     })
+}
+
+fn unread(all: &[Done], account: &str) -> bool {
+    let rounds = all.iter().flat_map(|done| &done.rounds);
+    let rounds = rounds.map(|round| (&round.account, &round.share));
+    let jobs = all.iter().map(|done| (&done.account, &done.share));
+    let mut all = jobs.chain(rounds);
+    all.any(|(of, share)| of == account && share.is_some())
 }
 
 /// Take the yes and begin.
@@ -835,6 +908,7 @@ pub(super) fn results(pool: &Pool, state: &Path, ask: bool) -> Result<Value> {
     }
     let no: Map<No> = load(state, NO)?.unwrap_or_default();
     lines.extend(no.keys().filter_map(|repo| away(state, repo)));
+    let all: Vec<Done> = load(state, DONE)?.unwrap_or_default();
     lines.push(format!(
         "\n{} of {} jobs landed, {} still open.",
         told["landed"], told["tried"], told["open"]
@@ -844,13 +918,17 @@ pub(super) fn results(pool: &Pool, state: &Path, ask: bool) -> Result<Value> {
         let longest = longest.max_by_key(|id| holdings::length(pool, id));
         let name = longest.map_or_else(|| id.clone(), |id| called(pool, id));
         let percent = percent.as_f64().unwrap_or(0.0);
+        let open = if unread(&all, id) {
+            " What the last one took is not read yet, so no other one begins there."
+        } else {
+            ""
+        };
         lines.push(format!(
-            "In the last seven days they took {percent:.1}% of {name}."
+            "In the last seven days they took {percent:.1}% of {name}.{open}"
         ));
     }
     lines.extend(told["welcome"].as_str().map(|text| format!("\n{text}")));
     lines.push(String::new());
-    let all: Vec<Done> = load(state, DONE)?.unwrap_or_default();
     let agent = all.iter().find(|done| {
         let waits = done.waits.as_ref();
         waits.is_some_and(|waits| waits.on != answer::YOU)

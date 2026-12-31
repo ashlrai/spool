@@ -764,7 +764,10 @@ pub(super) fn go_on(
             },
             Stand::Asks(asks) if told.attempted < limit && !before.contains(url) => {
                 before.insert(url.into());
-                match desk.answer(&asks, helpers, &mut told.attempted)? {
+                let answered = desk.answer(&asks, helpers, &mut told.attempted)?;
+                // What it took shows only once the plan is read again.
+                _ = super::look(pool, state);
+                match answered {
                     // No agent has room, so it waits as before.
                     None => {}
                     Some(Ok(commit)) => {
@@ -798,7 +801,7 @@ struct Desk<'a> {
 #[derive(Default)]
 struct Took {
     account: String,
-    percent: Option<f64>,
+    share: Option<weekly::Share>,
 }
 
 impl Desk<'_> {
@@ -816,14 +819,14 @@ impl Desk<'_> {
     /// Keep that nothing went out. If that says nothing about what was asked for, it can be
     /// tried again, and only what it took is kept.
     fn note(&self, asks: &Asks, reason: &str, tried: bool, took: Took) -> Result<()> {
-        if !tried && took.percent.is_none_or(|percent| percent == 0.0) {
+        if !tried && took.share.is_none() {
             return Ok(());
         }
         let round = Round {
             at: now(),
             state: reason.into(),
             account: took.account,
-            percent: took.percent,
+            share: took.share,
             asked: if tried { asks.ids() } else { vec![] },
             ..Round::default()
         };
@@ -889,7 +892,7 @@ impl Desk<'_> {
         let room = (PRINTED / asks.red.len().max(1)).max(1);
         let red = asks.red.iter().map(|red| self.printed(red, room));
         let red: Vec<_> = red.collect();
-        let (made, worker, before) = site.tries(
+        let (made, worker, share) = site.tries(
             helpers,
             first,
             |_| true,
@@ -901,11 +904,7 @@ impl Desk<'_> {
                 site.change(worker, end, &request, &writable)
             },
         );
-        // What it took shows only once the plan is read again.
-        _ = super::look(pool, state);
-        took.account = pool.resources[worker].group.clone();
-        let after = weekly::left(pool, state, &took.account);
-        took.percent = before.zip(after).map(|(was, is)| (was - is).max(0.0));
+        (took.account, took.share) = (pool.resources[worker].group.clone(), share);
         if let Err(miss) = made? {
             return Ok(Err(miss));
         }
@@ -1023,11 +1022,12 @@ impl Desk<'_> {
             at: now(),
             state: SENDING.into(),
             account: took.account,
-            percent: took.percent,
+            share: took.share,
             asked: asks.ids(),
             words: said.collect(),
             commit: commit.into(),
             text: text.clone(),
+            ..Round::default()
         };
         // Known before it is there. Whoever comes after a stop sees by it what is missing.
         weekly::change(self.state, self.url, |done| {

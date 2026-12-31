@@ -2490,3 +2490,66 @@ fn what_broke_off_leaves_no_claim_behind_and_is_tried_once_more() {
     assert_eq!((lab.released(), lab.records("workers").len()), (2, 2));
     assert_eq!(lab.kept()[1]["state"], "broke_off");
 }
+
+#[test]
+fn no_job_begins_before_somebody_read_what_the_last_one_took() {
+    let mut lab = Lab::new();
+    let dir = lab.dir().to_path_buf();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let ends = now + 5000;
+    let left = |bps: u64| fs::write(dir.join("left"), bps.to_string()).unwrap();
+    left(9500);
+    let reader = format!(
+        "import json, time\nfrom pathlib import Path\nleft = int((Path(__file__).parent / 'left').read_text())\n\
+         print(json.dumps(dict(version=1, observed_at=int(time.time()), windows={{'grok-cli-week': dict(remaining_bps=left, reset_at={ends})}})))\n"
+    );
+    fs::write(dir.join("read.py"), reader).unwrap();
+    // As `spool init` sets up a plan whose page is read every ten minutes.
+    lab.pool["windows"] = json!({"grok-cli-week":{"kind":"observed","limit":100,"max_age_seconds":1800,"estimate":true}});
+    lab.pool["collectors"] = json!({"grok":{"command":["python3","-I",dir.join("read.py")],
+        "windows":["grok-cli-week"],"every_seconds":600}});
+    lab.pool["groups"]["here"] =
+        json!({"billing":"subscription","slots":1,"windows":["grok-cli-week"]});
+    lab.yes(&["owner/project"]);
+    let yes = dir.join(".spool/leftovers.json");
+    let mut ten: Value = serde_json::from_slice(&fs::read(&yes).unwrap()).unwrap();
+    ten["most"] = json!(10);
+    fs::write(yes, ten.to_string()).unwrap();
+    let history = (1..=24).rev().map(|ago| {
+        json!({"window":"grok-cli-week","at":now - ago * 3600,"left_bps":9500 + ago,"ends_at":ends})
+            .to_string()
+    });
+    let history: Vec<_> = history.collect();
+    fs::write(dir.join(".spool/usage.jsonl"), history.join("\n") + "\n").unwrap();
+
+    // Each job takes four percent, and ten are allowed.
+    for (round, jobs) in [1, 2, 3, 3].into_iter().enumerate() {
+        let scenario = json!({"became":"MERGED","issues":[round + 1]});
+        lab.round(scenario.clone());
+        assert_eq!(lab.records("workers").len(), jobs, "{round}");
+        left(9500 - 400 * jobs as u64);
+        // Nobody knows what it took, so nothing else begins.
+        lab.later();
+        let out = lab.round(json!({"became":"MERGED","issues":[round + 1, round + 20]}));
+        assert_eq!(out["status"], "limit_reached", "{round}: {out}");
+        assert_eq!(lab.records("workers").len(), jobs, "{round}");
+        // Ten minutes later the page is read again.
+        let books = dir.join(".spool/capacity.json");
+        let mut kept: Value = serde_json::from_slice(&fs::read(&books).unwrap()).unwrap();
+        let asked = &mut kept["asked"]["grok"][0];
+        *asked = json!(asked.as_u64().unwrap() - 700);
+        fs::write(books, kept.to_string()).unwrap();
+        lab.later();
+    }
+    let percent: Vec<_> = lab
+        .kept()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|done| done["percent"].clone())
+        .collect();
+    assert_eq!(percent, [4.0, 4.0, 4.0]);
+}

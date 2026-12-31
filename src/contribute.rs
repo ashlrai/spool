@@ -649,12 +649,12 @@ fn helpers<'a>(pool: &'a Pool, options: &Options) -> Result<Vec<&'a String>> {
     Ok(all)
 }
 
-/// Read again what is left of each plan.
+/// Read again what is left of each plan, and with that what the last jobs took.
 fn look(pool: &Pool, state: &Path) -> Result<()> {
     if !pool.collectors.is_empty() {
         meter::refresh(pool, state)?;
     }
-    Ok(())
+    weekly::settle(pool, state)
 }
 
 fn git(dir: &Path, args: &[&str], failed: &'static str) -> Result<Vec<u8>> {
@@ -1412,20 +1412,21 @@ impl<'a> Site<'a> {
     }
 
     /// Let one agent after the other try that `fits`, until one has taken the call. Returns
-    /// what came of it, by whom, and what was left of its plan before.
+    /// what came of it, by whom, and its share of a plan, which is not read yet.
     fn tries<'h, T>(
         &self,
         helpers: &mut Helpers<'h>,
         (mut worker, mut end): (&'h String, u64),
         fits: impl Fn(&String) -> bool,
         mut work: impl FnMut(&'h String, u64) -> Result<Result<T, Miss>>,
-    ) -> (Result<Result<T, Miss>>, &'h String, Option<f64>) {
+    ) -> (Result<Result<T, Miss>>, &'h String, Option<weekly::Share>) {
         let (pool, state) = (self.pool, self.state);
         loop {
-            let before = weekly::left(pool, state, &pool.resources[worker].group);
+            let mut share = weekly::share(pool, state, &pool.resources[worker].group);
             let done = work(worker, end);
+            share.iter_mut().for_each(|share| share.since = now());
             let Ok(Err(miss)) = &done else {
-                return (done, worker, before);
+                return (done, worker, share);
             };
             if miss.away {
                 helpers.leaves(worker);
@@ -1438,7 +1439,9 @@ impl<'a> Site<'a> {
                     .flatten()
             });
             let Some(next) = next.flatten() else {
-                return (done, worker, before);
+                // A call that nobody took costs nothing.
+                let share = share.filter(|_| miss.reason != REFUSED);
+                return (done, worker, share);
             };
             (worker, end) = next;
         }
@@ -1794,12 +1797,14 @@ fn visit<'a>(
         // second time it is over too, because each try asks an agent.
         let again = format!("again {text}");
         let last = before.as_ref() == Some(&again);
-        let (done, worker, before) = job.site.tries(helpers, first, fits, |worker, end| {
+        let (done, worker, share) = job.site.tries(helpers, first, fits, |worker, end| {
             let now = if last { &text } else { &again };
             keep_tried(state, &key, Some(now.clone()))?;
+            kept.account = pool.resources[worker].group.clone();
+            kept.share = weekly::share(pool, state, &kept.account);
+            weekly::note(state, &kept)?;
             job.work(&issue, worker, end, &mut kept)
         });
-        let account = &pool.resources[worker].group;
         match &done {
             Ok(Ok(())) => kept.claim = None,
             // The next round sends it, so nobody else has to do it.
@@ -1812,15 +1817,12 @@ fn visit<'a>(
             Err(_) => Ok(()),
             _ => keep_tried(state, &key, Some(text)),
         };
-        // What it took shows only once the plan is read again.
-        let read = look(pool, state);
-        let after = weekly::left(pool, state, account);
         let [agent, model, _] = words(pool, &Ledger::load(state)?, worker);
         let kept = weekly::Done {
-            account: account.clone(),
+            account: pool.resources[worker].group.clone(),
             agent,
             model,
-            percent: before.zip(after).map(|(was, is)| (was - is).max(0.0)),
+            share,
             state: match &done {
                 Ok(Ok(())) => "open",
                 Ok(Err(miss)) => miss.reason,
@@ -1831,6 +1833,7 @@ fn visit<'a>(
             ..kept
         };
         weekly::note(state, &kept)?;
+        let read = look(pool, state);
         match done {
             Ok(Ok(())) => report.opened.push(kept.opened()),
             Ok(Err(miss)) => match miss.reason {

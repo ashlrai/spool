@@ -67,7 +67,7 @@ impl<'a> Helpers<'a> {
         };
         Ok(match free(pool, state, &there, &all)? {
             Some(_) if options.standing => {
-                "No agent has room for a job. Of a plan this takes only what the forecast in `spool usage` expects to expire unused, and no more than you allowed in a week."
+                "No agent has room for a job. Of a plan this takes only what the forecast in `spool usage` expects to expire unused, and no more than you allowed in a week. After a job it waits until the plan is read again."
             }
             Some(_) => {
                 "No agent has room for a job. Of a plan this takes only what the forecast in `spool usage` expects to expire unused, unless you add --use-plan."
