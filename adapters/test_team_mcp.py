@@ -985,6 +985,17 @@ print(json.dumps(packet))
             with self.assertRaises(ValueError):
                 m.project(bad, "inbox", "alice", SCOPE, 0)
 
+    def test_project_rejects_non_object_team_rows(self):
+        base = dict(version=1, pool_sha256=SCOPE, revision=1, agent="alice", total=1, next_offset=None)
+        agent = dict(id="alice", role="agent", channel="local", provider="custom")
+        for bad in ([], None, "ok", 1):
+            with self.assertRaises(ValueError):
+                m.project(dict(base, messages=[bad]), "inbox", "alice", SCOPE, 0)
+            with self.assertRaises(ValueError):
+                m.project(dict(base, total=0, agents=[bad], memories=[]), "brief", "alice", SCOPE, 0)
+            with self.assertRaises(ValueError):
+                m.project(dict(base, agents=[agent], memories=[bad]), "brief", "alice", SCOPE, 0)
+
     def test_note_projection_omits_null_expires_at_and_checks_values(self):
         text = "shared note"
         entry = dict(id="n", author="alice", source="agent", revision=1, updated_at=1, text=text,

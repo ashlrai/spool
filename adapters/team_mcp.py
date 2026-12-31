@@ -224,7 +224,7 @@ def pick(row, keys):
 
 
 def profile(row):
-    require(matches(row["id"], KEY) and matches(row["provider"], r"[a-z0-9][a-z0-9_.-]{0,126}")
+    require(isinstance(row, dict) and matches(row["id"], KEY) and matches(row["provider"], r"[a-z0-9][a-z0-9_.-]{0,126}")
             and matches(row["channel"], KEY) and matches(row["role"], KEY))
     require(row.get("reporting") is None or row["reporting"] in ("root", "unknown", "configured"))
     require(row.get("pending") is None or number(row["pending"], 0, 2048))
@@ -234,7 +234,7 @@ def profile(row):
 
 
 def note(row, revision):
-    require(all(matches(row[key], KEY) for key in ("id", "author", "source"))
+    require(isinstance(row, dict) and all(matches(row[key], KEY) for key in ("id", "author", "source"))
             and number(row["revision"], 1, revision) and number(row["updated_at"], 1)
             and plain(row["text"], False) and row["sha256"] == hashlib.sha256(row["text"].encode()).hexdigest())
     require(row.get("expires_at") is None or number(row["expires_at"], row["updated_at"] + 1))
@@ -242,7 +242,7 @@ def note(row, revision):
 
 
 def message(row, actor):
-    require(matches(row["id"], KEY) and matches(row["from"], KEY)
+    require(isinstance(row, dict) and matches(row["id"], KEY) and matches(row["from"], KEY)
             and row["to"] == actor and row["from"] != actor
             and row.get("acknowledged_at") is None and number(row["at"], 1) and plain(row["text"], False))
     require(row.get("reply_to") is None or matches(row["reply_to"], KEY) and row["reply_to"] != row["id"])
