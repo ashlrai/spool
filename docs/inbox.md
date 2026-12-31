@@ -238,7 +238,8 @@ spool ask "Which name should the option get? I would take quiet." --choice quiet
 ```
 
 It does not wait. The same command again prints the answer once there is one. One asker
-can have three open questions, each with up to four choices.
+can have three open questions, each with up to four choices. Of what a teammate wrote you
+see the three oldest that are open, and how many more wait after them.
 
 ## Who can answer
 
