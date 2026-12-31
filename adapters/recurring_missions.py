@@ -423,6 +423,10 @@ def process(app, item, entry, now):
     if not approved(app, item):
         return False
     due = latest_due(item, now)
+    # A time that has not come was written while the clock was ahead. It would hold back
+    # each run until then.
+    if entry.get("due", 0) > now:
+        del entry["due"]
     if due is None or entry.get("due", 0) >= due:
         return False
     due = int(due)

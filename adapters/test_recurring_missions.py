@@ -148,6 +148,19 @@ class RecurringTests(unittest.TestCase):
         self.assertEqual(self.adds(), 1)
         self.assertEqual(self.prechecks(), 1)
 
+    def test_a_look_with_a_clock_that_was_ahead_holds_back_no_run(self):
+        self.write_schedules()
+        app = self.app()
+        a_year = 365 * 24 * 3600
+        self.tick(epoch(hour=9, minute=20) + a_year, app)
+        self.finish()
+        (event,) = self.tick(epoch(hour=9, minute=20), app)
+        self.assertEqual(event["event"], "queued")
+        self.assertEqual(self.tick(epoch(hour=9, minute=30), app), [])
+        self.finish()
+        (event,) = self.tick(epoch(hour=10, minute=20), app)
+        self.assertEqual((event["event"], self.adds()), ("queued", 3))
+
     def test_disabled_schedule_adds_nothing(self):
         self.write_schedules(enabled=False)
         (event,) = self.tick(epoch(hour=9, minute=20))

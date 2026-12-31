@@ -3,7 +3,7 @@
 //! four in the last hour when there may be no time to wait for calls to finish.
 use crate::{
     spec::{Map, Pool},
-    store::{Ledger, change, now},
+    store::{Ledger, change, now, went_by},
 };
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -46,7 +46,11 @@ pub(crate) fn all(ledger: &Ledger, pool: &Pool, at: u64) -> usize {
 /// others. `lost` says when what is left of an account expires.
 fn plan(all: &Map<Extra>, pool: &Pool, lost: &BTreeMap<String, u64>, at: u64) -> Map<Extra> {
     let mut next = all.clone();
-    let quiet = |extra: &Extra| extra.refused_at.is_some_and(|then| !went_by(then, HOUR, at));
+    let quiet = |extra: &Extra| {
+        extra
+            .refused_at
+            .is_some_and(|then| !went_by(then, HOUR, at))
+    };
     for (id, extra) in &mut next {
         if !lost.contains_key(id) {
             extra.until = 0;

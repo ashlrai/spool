@@ -1390,6 +1390,29 @@ fn a_job_whose_only_agent_broke_off_goes_on_when_asked_and_after_a_while() {
     assert!(trace.contains("retry"), "{trace}");
 }
 
+/// The clock was a month ahead when the call broke off. Nobody waits for that day.
+#[test]
+fn a_job_that_was_held_by_another_clock_goes_on_with_the_next_shift() {
+    let mut f = Fixture::repeated_solo();
+    f.mission["allow_resources"] = json!(["primary"]);
+    f.mission["attempts"] = json!(1);
+    f.mission["budget"] = json!(8);
+    let agent = f.dir.path().join("primary");
+    fs::write(&agent, STOPPED).unwrap();
+    f.cli(&["queue", "add", "mission.json", "--id", "one"], 0);
+    f.cli(&["queue", "work", "--all-in"], 0);
+    assert_eq!(f.cli(&["queue", "status", "one"], 0)["status"], "held");
+    let path = f.dir.path().join(".spool/runs/q-one/record.json");
+    let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for event in record["events"].as_array_mut().unwrap() {
+        event["at"] = json!(event["at"].as_u64().unwrap() + 30 * 86_400);
+    }
+    fs::write(path, record.to_string()).unwrap();
+    fs::write(&agent, "solo").unwrap();
+    f.cli(&["queue", "work", "--all-in"], 0);
+    assert_eq!(f.cli(&["queue", "status", "one"], 0)["status"], "verified");
+}
+
 /// Ends the wait of a job after its calls broke off, as if an hour had gone by.
 fn an_hour_later(f: &Fixture, run: &str) {
     let path = f.dir.path().join(format!(".spool/runs/{run}/record.json"));

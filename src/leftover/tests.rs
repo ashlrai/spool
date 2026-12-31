@@ -1368,3 +1368,22 @@ fn a_kept_sentence_names_the_day_on_which_something_ends() {
         assert_eq!(date(crate::prices::day(text).unwrap()), said);
     }
 }
+
+/// One that was read while the clock was ahead for a minute.
+#[test]
+fn a_reading_from_the_future_holds_back_none_that_follows() {
+    let ends_at = NOW + 2 * DAY;
+    let mut levels = steady(24, 100, 5000, ends_at);
+    let right = levels.clone();
+    // It also ended the period, as the limit was to start over before that.
+    note(
+        &mut levels,
+        Level::new(ends_at + HOUR, 10_000, ends_at + 7 * DAY),
+    );
+    assert!(levels.iter().any(|l| l.ended_at.is_some()));
+    past(&mut levels, NOW + 10 * MINUTE);
+    assert_eq!(levels, right);
+    let next = Level::new(NOW + 10 * MINUTE, 1200, ends_at);
+    note(&mut levels, next.clone());
+    assert_eq!(levels.last(), Some(&next));
+}

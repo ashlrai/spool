@@ -550,7 +550,8 @@ pub(super) fn step(p: &Round, watch: &mut Watch) -> Result<()> {
     let every = if stuck { SOON } else { every };
     // On Windows no shift makes a pause.
     let off = cfg!(windows) || upkeep::off();
-    if watch.0.is_some() || !(open || stuck) || off || !went_by(record.looked, every, now()) {
+    if watch.0.is_some() || !(open || stuck) || off || !store::went_by(record.looked, every, now())
+    {
         return Ok(());
     }
     // The shift still ends its calls in the version that Spool went back from. It goes back

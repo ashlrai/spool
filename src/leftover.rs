@@ -169,9 +169,10 @@ pub(crate) fn keep(state: &Path, ledger: &Ledger) -> Result<()> {
     let mut all = load(state);
     let before = all.clone();
     let at = now();
-    all.values_mut().for_each(|levels| past(levels, at));
-    for (window, level) in heard.into_iter().filter(|(_, level)| level.at <= at) {
-        note(all.entry(window).or_default(), level);
+    for (window, level) in heard {
+        let levels = all.entry(window).or_default();
+        past(levels, at);
+        note(levels, level);
     }
     if all == before {
         return Ok(());
@@ -604,7 +605,7 @@ fn on_a_day(then: u64, now: u64) -> String {
 }
 
 /// The month and day of so many days after 1970 began, such as `March 31`.
-fn date(day: u64) -> String {
+pub(crate) fn date(day: u64) -> String {
     const MONTHS: [&str; 12] = [
         "March",
         "April",

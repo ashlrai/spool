@@ -1043,7 +1043,7 @@ impl<'a> See<'a> {
                 ],
                 ..Entry::new(
                     "credit",
-                    &format!("{id}-{}", self.at / (24 * HOUR)),
+                    &format!("{id}-{}", crate::leftover::wall(self.at) / (24 * HOUR)),
                     format!("Is {} there again?", holdings::called(self.pool, id)),
                     "The last one is over, so its agents rest. The billing page says it.",
                 )

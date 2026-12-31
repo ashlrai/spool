@@ -87,9 +87,9 @@ def intervals(computer, tz, start_day, days):
             end_local = datetime(end_day.year, end_day.month, end_day.day, eh, em)
             start = to_utc(tz, start_local)
             end = to_utc(tz, end_local)
-            if end <= start:
-                end += 24 * 3600
-            found.append((start, end))
+            # When the clocks go forward, a short window can lie in the hour that is left out.
+            if end > start:
+                found.append((start, end))
     return found
 
 

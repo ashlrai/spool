@@ -2036,6 +2036,26 @@ fn unchanged_evidence_keeps_rejected_duet_history_without_accepting_the_reading(
     }
 }
 
+/// The last day of an offer lasts until midnight here, and that comes later in America.
+#[test]
+fn an_offer_is_there_until_its_last_day_is_over_here() {
+    let day = 86_400;
+    let last = 20_000 * day;
+    let rows = [json!({"part":"You have a plan","name":"More","until":last,"read_at":last - day})];
+    let west: fn(u64) -> u64 = |at| at - 8 * 3600;
+    // Five in the afternoon there is one at night in UTC.
+    for (at, ends) in [
+        (last + 3600, "in 1 day"),
+        (last + 20 * 3600, "today"),
+        (last + day + 3600, "today"),
+    ] {
+        let text = table::text(&rows, at, west);
+        assert!(text.contains(&format!("Ends  {ends}\n")), "{text}");
+        assert_eq!(ending_soon(&rows, west(at)).len(), 1);
+    }
+    assert!(ending_soon(&rows, west(last + day + 8 * 3600)).is_empty());
+}
+
 #[test]
 fn offers_that_end_soon_and_are_unused_are_listed_with_their_end() {
     let day = 86_400;

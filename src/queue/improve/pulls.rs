@@ -16,7 +16,7 @@ use crate::{
     prove, sandbox,
     spec::{Map, materialize},
     storage::Folder,
-    store::now,
+    store::{now, went_by},
 };
 use anyhow::{Context, Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};

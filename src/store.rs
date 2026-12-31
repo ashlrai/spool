@@ -2310,6 +2310,24 @@ mod tests {
         Ok(())
     }
 
+    /// The clock was a month ahead for one refused call.
+    #[test]
+    fn a_pause_from_a_clock_that_was_ahead_is_over() -> Result<()> {
+        let p = two_window_pool();
+        let (at, ahead) = (1_000_000, 4_000_000);
+        let mut l = Ledger::default();
+        l.pause_group(&p, "alias", Some(ahead + 9000), ahead);
+        assert_eq!(l.paused_until("account", ahead + 1), Some(ahead + 9000));
+        let mut l: Ledger = serde_json::from_slice(&serde_json::to_vec(&l)?)?;
+        assert_eq!(l.paused_until("account", at), None);
+        // The next one counts by the clock of now, and a shorter one does not end it.
+        l.pause_group(&p, "alias", Some(at + 900), at);
+        assert_eq!(l.paused_until("account", at), Some(at + 900));
+        l.pause_group(&p, "alias", Some(at + 600), at + 1);
+        assert_eq!(l.paused_until("account", at + 1), Some(at + 900));
+        Ok(())
+    }
+
     #[test]
     fn a_limit_of_one_model_leaves_the_others_of_its_account() -> Result<()> {
         let p = pool();

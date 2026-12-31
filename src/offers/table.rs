@@ -2,7 +2,9 @@
 //! small company. The table in docs/offers.md is the only one. Somebody read each page on
 //! the day it names. The page of an offer must still show what stands under "You get" as an
 //! amount or in bold.
-use crate::{docs, holdings, prices, spec::Map, spec::Pool, store, trace::many, transport};
+use crate::{
+    docs, holdings, leftover::wall, prices, spec::Map, spec::Pool, store, trace::many, transport,
+};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -88,12 +90,13 @@ impl<'a> Offer<'a> {
     }
 }
 
-/// Only the offers of makers whose plan or API is in this pool, and only until they end.
-fn fitting<'a>(text: &'a str, pool: &Pool, at: u64) -> impl Iterator<Item = Offer<'a>> {
+/// Only the offers of makers whose plan or API is in this pool, and only until they end. Their
+/// last day is over when it is midnight here.
+fn fitting<'a>(text: &'a str, pool: &Pool, here: u64) -> impl Iterator<Item = Offer<'a>> {
     let mine = holdings::makers(pool);
     table(text).filter(move |offer| {
         let of = |plan| mine.contains(&(offer.cells[1], plan));
-        let ended = prices::day(offer.cells[6]).is_some_and(|day| at >= (day + 1) * DAY);
+        let ended = prices::day(offer.cells[6]).is_some_and(|day| here >= (day + 1) * DAY);
         let fits = match offer.part {
             "You have a plan" => of(true),
             "You pay for an API" => of(false),
@@ -112,13 +115,13 @@ pub(super) fn looks(state: &Path) -> Map<Look> {
 
 pub(super) fn rows(pool: &Pool, state: &Path, at: u64) -> Vec<Value> {
     let looks = looks(state);
-    fitting(PAGE, pool, at)
+    fitting(PAGE, pool, wall(at))
         .map(|offer| offer.row(looks.get(offer.page), at))
         .collect()
 }
 
 /// The offers for a person to read, each with all it says.
-pub(super) fn text(rows: &[Value], at: u64) -> String {
+pub(super) fn text(rows: &[Value], at: u64, wall: fn(u64) -> u64) -> String {
     let mut out = String::new();
     let mut part = "";
     for row in rows {
@@ -136,10 +139,14 @@ pub(super) fn text(rows: &[Value], at: u64) -> String {
         ] {
             writeln!(out, "    {title:4}  {}", word(key)).unwrap();
         }
-        let day = |key: &str| row[key].as_u64().unwrap_or(0) / DAY;
+        // A day is written as the midnight of UTC, and a moment is on some day here.
+        let day = |key: &str| match row[key].as_u64().unwrap_or(0) {
+            at if at % DAY == 0 => at / DAY,
+            at => wall(at) / DAY,
+        };
         let gone = row["gone"].as_array().into_iter().flatten();
         let gone: Vec<_> = gone.filter_map(Value::as_str).collect();
-        let today = at / DAY;
+        let today = wall(at) / DAY;
         let mut read: String = match today.saturating_sub(day("read_at")) {
             0 => "today".into(),
             days => format!("{} ago", many(days, "day")),
@@ -173,7 +180,7 @@ fn due<'a>(
     let seen = |page| {
         looks
             .get(page)
-            .is_some_and(|look| !went_by(look.looked_at, DAY, at))
+            .is_some_and(|look| !store::went_by(look.looked_at, DAY, at))
     };
     offers
         .filter(|offer| !seen(offer.page))
@@ -185,7 +192,7 @@ fn due<'a>(
 /// accounts they fit.
 pub(crate) fn look(pool: &Pool, state: &Path) -> Result<Value> {
     let (at, mut looks) = (store::now(), looks(state));
-    let due = due(fitting(PAGE, pool, at), &looks, at);
+    let due = due(fitting(PAGE, pool, wall(at)), &looks, at);
     if !due.is_empty() {
         let mut script = transport::Script::new(NEWS)?;
         script.child.arg("--offers");
@@ -257,7 +264,7 @@ mod tests {
                 offers[3].row(None, at),
             ]
         };
-        let page = text(&rows(READ + 2 * DAY), READ + 2 * DAY);
+        let page = text(&rows(READ + 2 * DAY), READ + 2 * DAY, |at| at);
         assert_eq!(
             page,
             "You have a plan\n\n  Credits, from Anthropic\n    For   Max\n    \
@@ -271,8 +278,11 @@ mod tests {
              All offers: spool docs offers"
         );
         let late = READ + OLD + DAY;
-        assert!(text(&rows(late)[1..], late).contains("ago. Look there before you count on it\n"));
-        assert!(text(&[], READ).starts_with("No maker of an account in this pool"));
+        assert!(
+            text(&rows(late)[1..], late, |at| at)
+                .contains("ago. Look there before you count on it\n")
+        );
+        assert!(text(&[], READ, |at| at).starts_with("No maker of an account in this pool"));
     }
 
     #[test]

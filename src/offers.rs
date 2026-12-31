@@ -2,7 +2,7 @@
 //! multiplier nor a button ever authorizes one more dispatch. Only an
 //! independently collected balance can do that.
 use crate::{
-    meter, show,
+    leftover, meter, show,
     spec::{Map, Pool, hash, unique_map},
     store::{self, Ledger, lock, now, save},
     transport::{self, PYTHON},
@@ -847,13 +847,13 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
     Ok(
         json!({"version":1,"as_of":at,"pool_sha256":key,"supported":supported,
         "native":cfg!(target_os="macos"),"state":evidence.as_ref().map_or("unknown",|e|e.state(at)),
-        "offer":evidence,"ending_soon":ending_soon(&more, at),"more":more}),
+        "offer":evidence,"ending_soon":ending_soon(&more, leftover::wall(at)),"more":more}),
     )
 }
 
 /// Offers that end within three days and have not been used. One has the day it lasts
 /// until, and ends with that day. Nothing is claimed.
-fn ending_soon(rows: &[Value], at: u64) -> Vec<Value> {
+fn ending_soon(rows: &[Value], here: u64) -> Vec<Value> {
     const DAY: u64 = 86_400;
     const SOON: u64 = 3 * DAY;
     rows.iter()
@@ -861,7 +861,7 @@ fn ending_soon(rows: &[Value], at: u64) -> Vec<Value> {
             let end = row["until"].as_u64()? + DAY;
             let used =
                 row["used"] == true || row["gone"].as_array().is_some_and(|gone| !gone.is_empty());
-            (end > at && end - at <= SOON && !used)
+            (end > here && end - here <= SOON && !used)
                 .then(|| json!({"name": row["name"], "ends": end}))
         })
         .collect()
@@ -870,7 +870,11 @@ fn ending_soon(rows: &[Value], at: u64) -> Vec<Value> {
 /// The report for a person. The reset that Claude can offer comes first, if there is one.
 pub(crate) fn text(report: &Value) -> String {
     let rows = report["more"].as_array().map_or(&[][..], Vec::as_slice);
-    let more = show::plain(&table::text(rows, report["as_of"].as_u64().unwrap_or(0)));
+    let more = show::plain(&table::text(
+        rows,
+        report["as_of"].as_u64().unwrap_or(0),
+        leftover::wall,
+    ));
     let more = show::wrap(&more);
     if report["offer"].is_null() {
         return more.trim_end().into();

@@ -86,6 +86,16 @@ impl Fixture {
         (out.status.success(), serde_json::from_slice(said).unwrap())
     }
 
+    /// The inbox asks for the next credit, with the clock on the wall of that place.
+    fn asked(&self, zone: &str) -> Option<Value> {
+        let mut inbox = Command::new(env!("CARGO_BIN_EXE_spool"));
+        let inbox = inbox.current_dir(self.0.path()).env("TZ", zone);
+        let out = inbox.arg("inbox").output().unwrap();
+        let all: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let mut all = all["entries"].as_array().unwrap().iter();
+        all.find(|entry| entry["kind"] == "credit").cloned()
+    }
+
     fn enter(&self, left: &str, ends: u64, more: &[&str]) -> Value {
         let ends = ends.to_string();
         let mut args = vec![
@@ -383,7 +393,7 @@ fn what_cannot_be_a_credit_is_refused() {
     assert_eq!(said["credit"]["next_micro_usd"], 4_000_000);
     let text = said["summary"].as_str().unwrap();
     assert!(
-        text.contains("$0 of $2.00 left. The next one is $4.00 and comes in "),
+        text.contains("$0 of $2.00 left. The next one is $4.00 and comes on "),
         "{text}"
     );
     let (fine, said) = f.cli(&["credit", "anthropic", "--left", "1", "--of", "2"]);
@@ -561,6 +571,17 @@ fn the_next_monthly_credit_is_asked_for_once_it_should_be_there() {
     let mut ledger: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     ledger["usage"]["anthropic-grant"]["credit"]["ends_at"] = json!(ended);
     fs::write(&path, ledger.to_string()).unwrap();
+    // Once a day, and a day ends at midnight here. It is another day in one of these.
+    let zones = [("WEST12", -12), ("EAST-14", 14)];
+    // Windows has its own way to say where it is.
+    for (zone, hours) in zones.into_iter().filter(|_| cfg!(unix)) {
+        let day = now().saturating_add_signed(hours * 3600) / DAY;
+        let id = f.asked(zone).unwrap()["id"].clone();
+        assert!(
+            id.as_str().unwrap().ends_with(&format!("-{day}")),
+            "{id} {day}"
+        );
+    }
     let asks = entry().unwrap();
     assert_eq!(asks["ask"], "Is Anthropic's credit there again?");
     assert_eq!(asks["answers"][0]["label"], "Yes, $4.00");
@@ -574,7 +595,8 @@ fn the_next_monthly_credit_is_asked_for_once_it_should_be_there() {
         (&credit["left"], &credit["of"]),
         (&json!(4_000_000), &json!(4_000_000))
     );
-    assert_eq!(credit["ends_at"], ended + 30 * DAY);
+    let later = |credit: &Value| (credit["ends_at"].as_u64().unwrap() - ended) / DAY;
+    assert!((28..=31).contains(&later(credit)), "{credit}");
     assert_eq!(f.ended().0, json!([[0, 0]]), "others used up the last one");
     // Nobody said anything for three months. It came each month, and the last one is there.
     let mut ledger = ledger;
@@ -587,7 +609,8 @@ fn the_next_monthly_credit_is_asked_for_once_it_should_be_there() {
     assert_eq!(entry(), None);
     let ledger: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     let credit = &ledger["usage"]["anthropic-grant"]["credit"];
-    assert_eq!(credit["ends_at"], ended + 120 * DAY);
+    let later = (credit["ends_at"].as_u64().unwrap() - ended) / DAY;
+    assert!((120..=123).contains(&later), "{credit}");
     // There is something left, so nothing came in its place.
     let (fine, said) = f.cli(&came);
     assert!(!fine);

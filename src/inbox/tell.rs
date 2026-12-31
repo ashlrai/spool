@@ -5,7 +5,11 @@
 //! A place is what shows it: the app, or a phone or chat by its ID. Each hears of
 //! an entry once.
 use super::{Book, QUESTION, rows, said};
-use crate::{agents, leftover, spec::Map, store::now};
+use crate::{
+    agents, leftover,
+    spec::Map,
+    store::{now, went_by},
+};
 use anyhow::{Context, Result, ensure};
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
@@ -479,6 +483,23 @@ mod tests {
         ];
         assert_eq!(notice["answers"], json!(answers));
         assert_eq!(notice["answer"], Value::Null);
+    }
+
+    #[test]
+    fn a_notice_from_a_clock_that_was_ahead_holds_back_none_that_follows() {
+        let at = 1_800_000_000;
+        let new = json!({"id":"new","waiting":1});
+        let due = |last: u64, since: u64| {
+            let known = [("new".to_owned(), (since, false))].into();
+            let place = Place { last, known };
+            Tell::default().due(&place, &[&new], at)
+        };
+        assert!(due(at - PAUSE, at - GATHER));
+        assert!(!due(at - PAUSE + 1, at - GATHER));
+        assert!(!due(at - PAUSE, at - GATHER + 1));
+        let ahead = at + 14 * 86_400;
+        assert!(due(ahead, at - GATHER));
+        assert!(due(at - PAUSE, ahead));
     }
 
     #[test]

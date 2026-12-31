@@ -62,7 +62,7 @@ use crate::{
     report, show,
     spec::{Map, Mission, Pool, digest, read},
     still,
-    store::{Record, now, run_dir, save, wait},
+    store::{Record, now, run_dir, save, wait, went_by},
     teammates, transport,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -1339,7 +1339,9 @@ fn answer_asks(pool: &Pool, state: &Path, path: &Path) -> Result<()> {
     let book = Book::load(state)?;
     let due = |id: &String| {
         let (count, last) = book.tried(id);
-        PAUSES.get(count).is_none_or(|pause| went_by(last, *pause, now()))
+        PAUSES
+            .get(count)
+            .is_none_or(|pause| went_by(last, *pause, now()))
     };
     open.retain(|(id, _)| due(id));
     let tries = |id: &String| book.tried(id).0;

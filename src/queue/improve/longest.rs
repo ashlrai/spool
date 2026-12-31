@@ -2,7 +2,11 @@
 //! A day after that change landed it says whether the part got shorter. What
 //! three changes did not shorten is for a person.
 use super::{Change, Idea, NO_FAULT, Program, Progress, Round, State};
-use crate::{flow, store::now, trace::long};
+use crate::{
+    flow,
+    store::{now, went_by},
+    trace::long,
+};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};

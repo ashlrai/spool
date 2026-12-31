@@ -165,7 +165,9 @@ pub fn ask(p: &mut Round) -> Result<bool> {
         let log = &p.progress.log;
         let out = pile.iter().any(|index| log[*index].judge.is_some());
         let first = pile.iter().map(|index| log[*index].at).min();
-        let due = idle || pile.len() >= MANY || first.is_some_and(|at| went_by(at, WAIT, now()));
+        let due = idle
+            || pile.len() >= MANY
+            || first.is_some_and(|at| crate::store::went_by(at, WAIT, now()));
         // GitHub is asked only when somebody could begin.
         if out || !due || !p.affords(0) || p.awake(&judges).is_empty() {
             continue;

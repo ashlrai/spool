@@ -314,7 +314,7 @@ spool credit anthropic --left 180 --of 200 --ends 2030-01-20 --monthly \
 - `--monthly` says that a new one comes when this one ends, or with the next month if no end
   is known. `--next` is how much it is, if it differs. From that day on your
   [inbox](inbox.md) asks once a day whether it is there. **Yes** is the same as
-  `spool credit anthropic --came`: Spool counts on that amount for another 30 days. Enter
+  `spool credit anthropic --came`: Spool counts on that amount for another month. Enter
   what the page says if it is something else.
 - `--blocked-until` is for a page that says you reached a limit of the organization. Until
   then no call goes there, also if there is credit.

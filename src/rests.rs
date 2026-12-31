@@ -313,6 +313,19 @@ mod tests {
     }
 
     #[test]
+    fn a_rest_from_a_clock_that_was_ahead_is_over() {
+        let mut ledger = Ledger::default();
+        let (at, ahead) = (1_000_000, 9_000_000);
+        limited(&mut ledger, "a", ahead + 300, ahead);
+        assert!(until(&ledger, "a", ahead + 299).is_some());
+        assert!(until(&ledger, "a", at).is_none());
+        // The next one counts by the clock of now.
+        limited(&mut ledger, "a", at + 300, at);
+        assert_eq!(until(&ledger, "a", at + 299).unwrap().until, at + 300);
+        assert!(until(&ledger, "a", at + 300).is_none());
+    }
+
+    #[test]
     fn a_rest_without_a_probe_ends_with_an_answer_and_grows_with_one_more_failure() {
         let mut ledger = Ledger::default();
         let call = |ledger: &mut Ledger, answered: bool| {
