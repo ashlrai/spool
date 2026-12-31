@@ -1705,6 +1705,26 @@ fn what_was_left_out_stays_out_when_somebody_closes_the_request() {
 
 #[cfg(unix)]
 #[test]
+fn two_changes_that_fail_the_same_check_are_both_found() {
+    let log = "12:00:00.1Z ✗ slow 1.0 s\n12:00:00.2Z ✓ whole 0.1 s\nKeyError: 'nt'";
+    let f = four_are_ready("c.py", "return 1", log);
+    f.slow("import b, c\nassert b.value() == 0\nassert c.value() == 0\n");
+    let link = "https://github.com/acme/app/actions/runs/1/job/22";
+    f.checks(json!([
+        {"name":"Linux","with":["b.py","return 1"],"detailsUrl":link},
+        {"name":"Windows","with":["c.py","return 1"],"detailsUrl":link}
+    ]));
+    let done = f.until("merged", json!(1));
+    for name in ["a", "b", "c", "d"] {
+        let code = f.git(&["show", &format!("origin/main:{name}.py")]);
+        let wrong = ["b", "c"].contains(&name);
+        assert_eq!(code.contains("return 1"), !wrong, "{name}: {done}");
+    }
+    assert_eq!((&done["landed"], &done["broke"]), (&json!(2), &json!(2)));
+}
+
+#[cfg(unix)]
+#[test]
 fn what_fails_on_github_and_here_too_is_found_here() {
     // It says which check failed. That one did not run here before the landing.
     let log = "12:00:00.1Z ✗ slow 1.0 s\n12:00:00.2Z ✓ whole 0.1 s\nKeyError: 'nt'";

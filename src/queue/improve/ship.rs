@@ -1551,6 +1551,25 @@ impl<'a> Hub<'a> {
                 }
             }
             if d.out.len() == n {
+                // One wrong change hides the next one that fails the same check, and here no log
+                // points at it.
+                let mut hidden = None;
+                for (id, said) in failing.iter().filter(|_| n > 0) {
+                    if let Some(change) = self.culprit(&base, &head, id)? {
+                        hidden = Some((id, said, change));
+                        break;
+                    }
+                }
+                if let Some((id, said, change)) = hidden {
+                    d.exclude(Out {
+                        change,
+                        why: format!("{id} fails here with it and not without it: {said}"),
+                        guess: false,
+                        check: Some(id.clone()),
+                    });
+                }
+            }
+            if d.out.len() == n {
                 let last = d.red.as_ref().and_then(|red| red.repair.as_ref());
                 d.why = last.and_then(|repair| repair.why.clone()).or_else(|| {
                     Some(format!(
