@@ -179,6 +179,7 @@ main() {
     path
   elif ! [ "$first" -ef "$to/spool" ]; then
     echo "Another one comes first in your path: $first"
+    path
   fi
 
   if [ -n "$app" ]; then
