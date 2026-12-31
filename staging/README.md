@@ -87,13 +87,13 @@ Only GitHub works in this handler. The help on `/account` explains which account
 use and where to recover it. The files below are source for a separate trial. Neither
 file is served or imported by the handler. They have no transport or credentials.
 
-- [delivery.mjs](delivery.mjs) asks an injected
+- `staging/delivery.mjs` asks an injected
   [Supabase Auth client](https://supabase.com/docs/reference/javascript/auth-signinwithotp)
   for one email or SMS code with account creation off. A `code` step only tells the
   page what to show. It proves neither delivery nor ownership. Check the invitation,
   origin, CAPTCHA, resend limits and spending allowance on the server before a send.
   Never log an address, number, token, provider reply or code.
-- [email-code.html](email-code.html) is the
+- `staging/email-code.html` is the
   [email template](https://supabase.com/docs/guides/auth/auth-email-passwordless)
   for a sign-in code. Use a separate authenticated sender and
   [SMTP credentials](https://supabase.com/docs/guides/auth/auth-smtp).
