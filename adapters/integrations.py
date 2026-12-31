@@ -566,33 +566,37 @@ def scan(cli, binary, keys, deadline, path=None):
         if WINDOWS:
             env.update(USERPROFILE=home, SYSTEMROOT=os.environ["SYSTEMROOT"])
             require(Path(env["SYSTEMROOT"]).is_absolute())
-        with tempfile.TemporaryDirectory(prefix="spool-integrations-") as cwd:
-            # Scratch files must not land in the shared system temp directory.
-            cwd = os.path.abspath(cwd)
-            env.update(TMPDIR=cwd, TEMP=cwd, TMP=cwd)
-            # Older CLIs can mistake an unknown subcommand for a prompt.
-            help_text = run_cli([binary, "--help"], cwd, env, deadline)
-            command = rb"app-server" if rpc else rb"plugin(?:\|plugins)?"
-            if not re.search(rb"(?m)^[ \t]+" + command + rb"(?=\s|$)", help_text):
-                raise Unsupported()
-            if rpc:
-                run_cli([binary, "app-server"], cwd, env, deadline, found)
-            else:
-                cmd = [binary, "plugin", "list"]
-                try:
-                    raw = run_cli([*cmd, "--json"], cwd, env, deadline)
-                except (OSError, FutureTimeout):
-                    raise
-                except Exception:
-                    # Only a failure needs the option list, to tell a CLI without
-                    # --json from a broken one. Each start of the CLI is the slow step.
-                    help_text = run_cli([*cmd, "--help"], cwd, env, deadline)
-                    if not re.search(
-                        rb"(?m)^[ \t]+(?:-[a-zA-Z][, \t]+)?--json(?:[ \t,]|\r?$)", help_text
-                    ):
-                        raise Unsupported()
-                    raise
-                found[keys[0]] = claude_plugins(raw)
+
+        def run(command, **extra):
+            # Files left by one command must not affect the next.
+            with tempfile.TemporaryDirectory(prefix="spool-integrations-") as cwd:
+                cwd = os.path.abspath(cwd)
+                child_env = dict(env, TMPDIR=cwd, TEMP=cwd, TMP=cwd)
+                return run_cli(command, cwd, child_env, deadline, **extra)
+
+        # Older CLIs can mistake an unknown subcommand for a prompt.
+        help_text = run([binary, "--help"])
+        command = rb"app-server" if rpc else rb"plugin(?:\|plugins)?"
+        if not re.search(rb"(?m)^[ \t]+" + command + rb"(?=\s|$)", help_text):
+            raise Unsupported()
+        if rpc:
+            run([binary, "app-server"], found=found)
+        else:
+            cmd = [binary, "plugin", "list"]
+            try:
+                raw = run([*cmd, "--json"])
+            except (OSError, FutureTimeout):
+                raise
+            except Exception:
+                # Only a failure needs the option list, to tell a CLI without
+                # --json from a broken one. Each start of the CLI is the slow step.
+                help_text = run([*cmd, "--help"])
+                if not re.search(
+                    rb"(?m)^[ \t]+(?:-[a-zA-Z][, \t]+)?--json(?:[ \t,]|\r?$)", help_text
+                ):
+                    raise Unsupported()
+                raise
+            found[keys[0]] = claude_plugins(raw)
     except Unsupported:
         fallback = "unsupported"
     except FileNotFoundError:

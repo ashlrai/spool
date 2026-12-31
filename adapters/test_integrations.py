@@ -1594,6 +1594,21 @@ class Integrations(unittest.TestCase):
         for key in ("TMPDIR", "TEMP", "TMP"):
             self.assertEqual(env[key], cwd)
 
+    @patch.dict(os.environ, {"HOME": os.path.abspath(os.sep)})
+    def test_cli_commands_do_not_share_scratch_files(self):
+        def fake_run(command, cwd, env, deadline, found=None):
+            (Path(cwd) / PRIVATE).touch(exist_ok=False)
+            return b"  plugin\n" if command[1:] == ["--help"] else b"[]"
+
+        with patch("integrations.run_cli", side_effect=fake_run) as cli:
+            result = scan.scan("claude", "/binary", ["claude_plugins"], 1)
+        self.assertEqual(result["claude_plugins"], scan.source("ok"))
+        self.assertEqual(cli.call_count, 2)
+        for call in cli.call_args_list:
+            _, cwd, env, _ = call.args
+            for key in ("TMPDIR", "TEMP", "TMP"):
+                self.assertEqual(env[key], cwd)
+
     def test_cli_scratch_files_stay_in_the_private_directory(self):
         captured = {}
 
