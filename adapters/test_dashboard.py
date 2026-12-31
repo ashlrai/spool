@@ -1495,7 +1495,7 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(buffers, [])
 
     def test_discard_output_drops_text_buffered_in_the_original_streams(self):
-        for fd, name in ((1, "__stdout__"), (2, "__stderr__")):
+        for fd, name in ((1, "__stdout__"), (2, "__stderr__"), (1, "stdout"), (2, "stderr")):
             saved = os.dup(fd)
             try:
                 with self.subTest(name=name), tempfile.TemporaryFile() as target:
@@ -1504,6 +1504,7 @@ class Dashboard(unittest.TestCase):
                             mock.patch.object(D["sys"], name, stream):
                         with D["discard_output"]():
                             D["sys"].__dict__[name].write("page secret")
+                            stream.write("saved stream secret")
                     target.seek(0)
                     self.assertEqual(target.read(), b"")
             finally:

@@ -198,7 +198,8 @@ def fingerprint(data):
 
 @contextlib.contextmanager
 def discard_output():
-    for stream in (sys.stdout, sys.stderr, sys.__stdout__, sys.__stderr__):
+    streams = (sys.stdout, sys.stderr, sys.__stdout__, sys.__stderr__)
+    for stream in streams:
         with contextlib.suppress(AttributeError, OSError, ValueError):
             stream.flush()
     copies = {}
@@ -224,7 +225,7 @@ def discard_output():
             os.close(null)
     finally:
         # Text still buffered here would otherwise follow the restored descriptors.
-        for stream in (sys.__stdout__, sys.__stderr__):
+        for stream in streams:
             with contextlib.suppress(AttributeError, OSError, ValueError):
                 stream.flush()
         for fd, copy in copies.items():
