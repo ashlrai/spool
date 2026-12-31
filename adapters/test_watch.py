@@ -267,9 +267,38 @@ class WatchTests(unittest.TestCase):
         # Simulate pkg becoming a symlink just after poll checks the folder.
         pins = watch.Pins()
         mission = watch.Mission(self.mission, pins, {})
-        checks = [watch.directory(outside), watch.directory(pkg, False)]
+        checks = [
+            watch.directory(self.source.parent, False),
+            watch.directory(outside),
+            watch.directory(self.source.parent, False),
+            watch.directory(pkg, False),
+        ]
         with patch.object(mission, "sample", return_value=None), patch.object(
             watch, "directory", side_effect=checks
+        ):
+            result = mission.poll(SimpleNamespace(once=True), pins, 1, {})
+        self.assertEqual(result, ("unstable", 1, "input_unstable"))
+        self.assertFalse(self.calls.exists())
+
+    def test_source_root_symlink_race_during_size_check_is_rejected(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "a b").write_bytes(b"a" * (watch.MAX + 1))
+        pins = watch.Pins()
+        mission = watch.Mission(self.mission, pins, {})
+        real_stamp = watch.stamp
+        swapped = False
+
+        def swap(path):
+            nonlocal swapped
+            if path == self.source and not swapped:
+                swapped = True
+                self.source.parent.rename(self.root / "moved")
+                self.source.parent.symlink_to(outside)
+            return real_stamp(path)
+
+        with patch.object(mission, "sample", return_value=None), patch.object(
+            watch, "stamp", swap
         ):
             result = mission.poll(SimpleNamespace(once=True), pins, 1, {})
         self.assertEqual(result, ("unstable", 1, "input_unstable"))
