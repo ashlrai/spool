@@ -375,9 +375,9 @@ class Native:
                 output.append(raw if child.wait() == 0 else None)
 
         thread = threading.Thread(target=exchange, daemon=True)
-        end = time.monotonic() + TIMEOUT
         try:
             child = subprocess.Popen(argv, cwd=spool.parent, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=said)
+            end = time.monotonic() + TIMEOUT
             thread.start()
             while thread.is_alive() and not cancelled.is_set():
                 if time.monotonic() >= end:

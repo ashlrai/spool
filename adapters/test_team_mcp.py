@@ -657,6 +657,28 @@ print(json.dumps(packet))
         self.assertEqual(len(opened), 1)
         self.assertTrue(opened[0].closed)
 
+    def test_native_timeout_starts_after_spool_starts(self):
+        self.native = m.Native(SimpleNamespace(actor="alice", expect_pool=SCOPE, contribute=False,
+                                               spool=sys.executable, pool=str(Path(__file__).resolve())))
+        events = []
+
+        def clock():
+            events.append("clock")
+            return 0.0
+
+        def start(*args, **kwargs):
+            events.append("start")
+            return child
+
+        clocked = SimpleNamespace(monotonic=clock)
+        with patch.object(m, "time", clocked), patch.object(subprocess, "Popen") as run:
+            child = run.return_value
+            child.stdout.read.return_value = b"docs"
+            child.wait.return_value = child.poll.return_value = 0
+            run.side_effect = start
+            self.assertEqual(self.native.call("spool_docs", {}, threading.Event()), "docs")
+        self.assertEqual(events[:2], ["start", "clock"])
+
     def test_a_program_that_cannot_start_does_not_mean_a_missing_page(self):
         self.native = m.Native(SimpleNamespace(actor="alice", expect_pool=SCOPE, contribute=False,
                                                spool=sys.executable, pool=str(Path(__file__).resolve())))
