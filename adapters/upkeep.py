@@ -671,7 +671,10 @@ def quiet(install, cwd, now):
         return not days and not hours and minutes < PROCESS_AGE_MINUTES
 
     for line in command(["/bin/ps", "-ww", "-axo", "pid=,ppid=,etime=,comm="], cwd).splitlines():
-        pid, parent, age, image = line.decode("utf-8", "replace").split(None, 3)
+        fields = line.decode("utf-8", "replace").split(None, 3)
+        require(len(fields) == 4, "process_state_unavailable")
+        pid, parent, age, image = fields
+        require(pid.isdecimal() and parent.isdecimal(), "process_state_unavailable")
         young, own = is_young(age), in_app(image)
         pid_num, parent_num = int(pid), int(parent)
         require(pid_num not in rows, "process_state_unavailable")
