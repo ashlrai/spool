@@ -96,11 +96,18 @@ function jobDayBar(d:Sum){
     says:[count(d.verified,'recorded pass','recorded passes'),count(d.writer_runs-d.verified,'other writer-job day')]}
 }
 const incomplete=({coverage}:AnalyticsReport)=>coverage.truncated||coverage.unreadable>0
+function tokenCoverage(r:AnalyticsReport){
+  const {calls,token_samples:samples,tokens}=r.workload
+  const recorded=count(calls,'recorded job call')
+  const known=samples?count(tokens,'token')+' reported by '+formatNum(samples)+' of '+recorded+'.':'No token counts for '+recorded+'.'
+  return known+(samples===calls&&!incomplete(r)?'':' The period total is unknown.')
+}
 function Answer({report:r}:{report:AnalyticsReport}){
   const w=r.workload
   const empty=!w.calls&&incomplete(r)?'Job activity is unknown':'No job was worked on'
   return <><p className="lead">{!w.writer_runs?empty:w.verified?share(rate(w))+' of the jobs passed':'No job passed yet'}</p>
-    <p title={absolute(r.as_of)}>The work of {range(r)}, updated {updated.format(r.as_of*1000)} UTC. {w.writer_runs>0&&rateChange(r)}</p></>
+    <p title={absolute(r.as_of)}>The work of {range(r)}, updated {updated.format(r.as_of*1000)} UTC. {w.writer_runs>0&&rateChange(r)}</p>
+    {w.calls>0&&<p>{tokenCoverage(r)}</p>}</>
 }
 /** What came out and what it took. A chart needs two days, or it repeats the number above it. */
 function Results({report:r}:{report:AnalyticsReport}){
