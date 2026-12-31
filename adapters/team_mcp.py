@@ -189,15 +189,13 @@ def arguments(name, fields, actor, proposal=None):
         require(len(body) <= FRAME_LIMIT)
         return argv + ["--mcp"], body
     for key, value in fields.items():
-        if key in ("offset", "revision") and isinstance(value, float) and value.is_integer():
-            # JSON Schema counts 16.0 as an integer. The CLI needs plain digits.
-            fields[key] = value = int(value)
-        if key in ("text", "find"):
+        if key in ("offset", "revision"):
+            if isinstance(value, float) and value.is_integer():
+                # JSON Schema counts 16.0 as an integer. The CLI needs plain digits.
+                fields[key] = value = int(value)
+            require(number(value, 0, 2048 if op == "inbox" else 512) if key == "offset" else number(value, 1))
+        elif key in ("text", "find"):
             require(plain(value))
-        elif key == "offset":
-            require(number(value, 0, 2048 if op == "inbox" else 512))
-        elif key == "revision":
-            require(number(value, 1))
         else:
             require(matches(value, FIELDS[key]["pattern"]))
         if "maxLength" in FIELDS[key]:
