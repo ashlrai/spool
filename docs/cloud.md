@@ -235,8 +235,9 @@ neither. Support is community on Local, email on Pay as you go, Pro and
 Team, and a named contact on Enterprise. Enterprise adds SSO, SCIM, audit
 export and a dedicated machine class when the contract says so.
 
-Included factory hours of 730 cover a 31-day month of one always-on
-computer. Hours the laptop is primary and the standby is idle-stopped do
+730 factory hours are one always-on computer in a month of 30 days and 10
+hours, the length of an average one. A month of 31 days has 744, so the last 14
+count as overage. Hours the laptop is primary and the standby is idle-stopped do
 not count. Agent runs are orchestration attempts the hosted brain
 dispatched, including those that ran on the person's own computers and
 plans. Compute minutes are only Spool-provided worker-minutes.
@@ -359,6 +360,11 @@ never printed again.
    factory stays with the account that linked it first, and the API answers
    `taken` to every other one. Each folder with a `pool.json` is a factory
    with an id of its own, so say `spool cloud link` in each that you want there.
+   While a [kept command](queue.md#keep-it-running) runs in a linked one, the
+   lease gets what the [other computer](#heartbeat-lease-handoff) needs: the jobs
+   with their source files, their runs and the answers of agents. Of a factory
+   that you did not link the site hears nothing. `spool cloud unlink` deletes all
+   of it there.
 5. Status reports the user, the entitlement, whether this factory is linked,
    who holds the lease, and the last heartbeat.
 

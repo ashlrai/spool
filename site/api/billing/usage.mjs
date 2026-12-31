@@ -107,18 +107,25 @@ function summary(pricing, plan, entitlement, totals, now, month, format, withCap
   const lines = [{ kind: 'plan', amount_cents: fee }]
   const rates = plan.id === 'payg' ? pricing.payg_usd : pricing.overage_usd
   const usage = {}, alerts = []
-  let overage = 0
+  const start = Date.UTC(now.getUTCFullYear(), now.getUTCMonth())
+  const end = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1)
+  // What a plan includes is used up once. So the use goes on at its pace, and not what goes beyond
+  // the plan. The first hours say too little about a whole month.
+  const pace = (end - start) / Math.max(now - start, 24 * 3600 * 1000)
+  let overage = 0, ahead = 0
   for (const meter of meters) {
     const used = totals[meter] ?? 0
     const allowance = meter === 'verified_outcome' ? null : plan.included?.[meter + 's']
     if (!count(used) || (allowance !== null && !count(allowance))) return unavailable()
     const included = allowance === null ? null : allowance * seats
     const extra = included === null ? 0 : Math.max(0, used - included)
-    const rate = extra && plan.billing?.usage !== false ? rates?.[meter] : 0
+    const each = included === null || plan.billing?.usage === false ? 0 : rates?.[meter]
+    const rate = extra ? each : 0
     if (!amount(rate)) return unavailable()
     // Pay as you go can cost a fraction of a cent per minute.
     const cents = extra * rate * 100
     overage += cents
+    if (amount(each)) ahead += Math.max(0, used * pace - included) * each * 100
     usage[meter] = { used, included, extra, overage_cents: Math.round(cents) }
     if (meter !== 'verified_outcome') lines.push({ kind: 'overage', meter, amount_cents: usage[meter].overage_cents })
     for (const percent of pricing.alert_percents ?? [50, 80, 100]) {
@@ -134,10 +141,7 @@ function summary(pricing, plan, entitlement, totals, now, month, format, withCap
   const overageCents = Math.round(overage)
   let projection = null
   if (!month.past) {
-    const year = now.getUTCFullYear(), index = now.getUTCMonth()
-    const start = Date.UTC(year, index), end = Date.UTC(year, index + 1)
-    const elapsed = now - start
-    const projected = elapsed ? Math.round(overage * (end - start) / elapsed) : 0
+    const projected = Math.round(ahead)
     projection = { is_projection: true, overage_cents: projected, total_cents: total(projected) }
   }
   return json({

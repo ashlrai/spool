@@ -50,7 +50,8 @@ test('a retry counts once, and only the signed-in customer sees this month’s u
   assert.equal(usage.overage_cents, 600)
   assert.deepEqual(usage.alerts, [50, 80, 100].map(percent => ({ kind: 'included', meter: 'agent_run', percent })))
   assert.equal(usage.projection.is_projection, true)
-  assert.equal(usage.projection.total_cents, 2900 + 1200)
+  // Half the month brought 250 runs. The other half brings as many, and nothing of the plan is left then.
+  assert.equal(usage.projection.total_cents, 2900 + (500 - 200) * 12)
 
   const separate = await (await get(other, '?user_id=u1')).json()
   assert.ok(Object.values(separate.meters).every(meter => meter.used === 0))
@@ -117,7 +118,7 @@ test('Team uses its minimum seats and reports outcomes without pricing them', as
   assert.equal(meters.verified_outcome.used, 30)
   assert.equal(meters.verified_outcome.overage_cents, 0)
   assert.equal(overage_cents, 8)
-  assert.equal(projection.total_cents, 3900 * 2 + 16)
+  assert.equal(projection.total_cents, 3900 * 2 + (2 * 1461 - 1460) * 8 + (2 * 640 - 800) * 12)
 })
 
 test('pay as you go keeps fractional cents until totaling and unlimited usage has no extra units', async () => {
@@ -146,7 +147,8 @@ test('usage follows file and inline pricing overrides, including at the start of
   await post([record])
   const fromFile = await (await get()).json()
   assert.equal(fromFile.overage_cents, 50)
-  assert.equal(fromFile.projection.total_cents, 300)
+  // A month that has just begun counts as a day old: 100 runs on each of its 29 days.
+  assert.equal(fromFile.projection.total_cents, 300 + (29 * 100 - 90) * 5)
   options.env.SPOOL_PRICING = JSON.stringify({ plans, overage_usd: { agent_run: 0.02 } })
   assert.equal((await (await get()).json()).overage_cents, 20)
   options.env.SPOOL_PRICING = '{'
@@ -170,4 +172,15 @@ test('the database retries only rows still missing after a competing insert', as
   assert.deepEqual(await store.recordUsage([record, next]), { inserted: 1, duplicates: 1 })
   assert.deepEqual(await store.recordUsage([{ ...record, units: 99 }]), { error: 'conflict' })
   assert.deepEqual(inserts, [[record, next], [next]])
+})
+
+test('the use goes on at its pace, also before the plan is used up and after it', async () => {
+  // 25 runs a day in a month of 29 days are 725, and the plan includes 200.
+  for (const day of [1, 4, 8, 9, 14]) {
+    const { post, get, options } = await setup()
+    options.now = () => Date.UTC(2028, 1, 1 + day)
+    await post([{ ...record, units: 25 * day }])
+    const { projection } = await (await get()).json()
+    assert.equal(projection.total_cents, 2900 + (725 - 200) * 12, `after ${day} days`)
+  }
 })

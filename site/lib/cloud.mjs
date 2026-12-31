@@ -75,6 +75,12 @@ export function open(secret, token) {
     return JSON.parse(Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString('utf8'))
   } catch { return null }
 }
+/** The sign-ins that this browser began and that have not come back, the newest first. */
+export function signIns(secret, sealed) {
+  const saved = sealed ? open(secret, sealed) : null
+  const all = [saved, ...(Array.isArray(saved?.earlier) ? saved.earlier : [])]
+  return all.filter(one => typeof one?.state === 'string').map(({ state, verifier }) => ({ state, verifier }))
+}
 export function clientIp(request) {
   const raw = request.headers.get('x-vercel-forwarded-for')
   if (!raw || raw !== raw.trim() || !isIP(raw)) return null

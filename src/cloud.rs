@@ -35,7 +35,7 @@ pub struct Options {
 enum Action {
     /// Sign in with a device code and keep the token.
     Login,
-    /// Link this factory to the signed-in account.
+    /// Link this factory to the signed-in account, which then keeps its jobs with their files.
     Link,
     /// Take this factory out of the account, with all that it saved there.
     Unlink,
@@ -118,6 +118,10 @@ fn saved_path() -> Result<PathBuf> {
 }
 
 const FIRST: &str = "sign in with `spool cloud login` first";
+const NOT_LINKED: &str = "This factory is not linked.";
+const LINKED: &str = "This factory is linked. While a kept command runs here, Spool Cloud gets its \
+    jobs with their source files, their runs and what agents answered, so that another computer can \
+    go on. spool cloud unlink deletes all of it there.";
 
 /// What is kept here. After a logout that is only an ID.
 fn kept() -> Result<Saved> {
@@ -167,6 +171,17 @@ fn ids() -> Result<Ids> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Ids::new()),
         Err(err) => Err(err.into()),
     }
+}
+
+/// The ID under which somebody linked this factory here. Of one that nobody linked the site
+/// hears nothing.
+fn linked_id(state: &Path) -> Result<Option<String>> {
+    let (ids, saved) = (ids()?, kept()?);
+    let before = !saved.factory_id.is_empty() && ids.values().all(|id| *id != saved.factory_id);
+    if before || ids.contains_key(&folder(state)) {
+        return factory_id(state).map(Some);
+    }
+    Ok(None)
 }
 
 /// Two projects on one computer have a queue each. cloud.json has room for one ID, and an older
@@ -394,13 +409,21 @@ fn link(pool: &Pool, state: &Path) -> Result<Value> {
         let body = json!({"factory_id": factory_id(state)?, "pool_sha256": pool});
         call("POST", "/api/cloud/link", Some(&saved.token), Some(&body))
     };
+    let mut known = linked_id(state)?.is_some();
     let mut answer = ask()?;
     if answer["error"] == "taken" {
         // Somebody linked it on this computer with another account, which keeps it.
         forget_id(state)?;
+        known = false;
         answer = ask()?;
     }
-    Ok(without_token(granted(answer)?))
+    if !known && !answer["error"].is_null() {
+        // An ID stands for a link, and there is none.
+        forget_id(state)?;
+    }
+    let mut linked = without_token(granted(answer)?);
+    linked["summary"] = json!(LINKED);
+    Ok(linked)
 }
 
 /// Without the lease this computer works on its own. While the other one works on the same
@@ -427,7 +450,9 @@ fn alone(lease: &Lease) -> Result<()> {
 
 fn unlink(state: &Path) -> Result<Value> {
     let saved = load()?;
-    let id = factory_id(state)?;
+    let Some(id) = linked_id(state)? else {
+        return Ok(json!({"version": 1, "linked": false, "summary": NOT_LINKED}));
+    };
     alone(&Lease::at_site(state, &saved.token, id.clone()))?;
     let body = json!({"factory_id": id});
     let answer = call("POST", "/api/cloud/unlink", Some(&saved.token), Some(&body))?;
@@ -440,7 +465,7 @@ fn unlink(state: &Path) -> Result<Value> {
     Ok(json!({"version": 1, "linked": false, "summary": if linked {
         "Spool Cloud has nothing of this factory any more. This computer keeps all of it and works on."
     } else {
-        "This factory is not linked."
+        NOT_LINKED
     }}))
 }
 
@@ -474,10 +499,12 @@ fn logout(state: &Path) -> Result<Value> {
 
 fn status(state: &Path) -> Result<Value> {
     let saved = load()?;
-    let id = factory_id(state)?;
     let ask = |path: &str| call("GET", path, Some(&saved.token), None);
     // Without a name the service answers about any factory of this person.
-    let mut answer = ask(&format!("/api/cloud/status?factory_id={id}"))?;
+    let mut answer = match linked_id(state)? {
+        Some(id) => ask(&format!("/api/cloud/status?factory_id={id}"))?,
+        None => json!({"error": "unlinked"}),
+    };
     if answer["error"] == "unlinked" {
         let any = granted(ask("/api/cloud/status")?)?;
         // The rest is about another computer.
@@ -568,8 +595,8 @@ fn standby(state: &Path, url: Option<String>, name: Option<String>) -> Result<Va
 }
 
 impl Lease {
-    /// What the variables say, or what was kept for this factory. Without either, an account
-    /// that is signed in has a lease at the site.
+    /// What the variables say, or what was kept for this factory. Without either, one that is
+    /// linked to an account has a lease at the site.
     pub(crate) fn load(state: &Path) -> Result<Option<Self>> {
         let url = env::var("SPOOL_LEASE_URL").unwrap_or_default();
         let direct = !url.is_empty();
@@ -580,7 +607,14 @@ impl Lease {
             Err(_) if !direct => return Ok(None),
             saved => saved?,
         };
-        let mut lease = Self::at_site(state, &saved.token, factory_id(state)?);
+        let id = match direct {
+            true => factory_id(state)?,
+            false => match linked_id(state)? {
+                Some(id) => id,
+                None => return Ok(None),
+            },
+        };
+        let mut lease = Self::at_site(state, &saved.token, id);
         if direct {
             lease.token = env::var("SPOOL_LEASE_TOKEN")
                 .context("SPOOL_LEASE_TOKEN is needed to reach the cloud lease")?;
