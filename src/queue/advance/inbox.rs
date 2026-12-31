@@ -179,15 +179,20 @@ impl Ticket {
     }
 }
 
-/// Beside the history of a plan, what it was approved with.
+/// Folders of their own, since what stands beside the history of a plan goes to a standby. That
+/// can go on without these.
+const INPUTS: &str = "plan-inputs";
+const CHANGED: &str = "plan-changed";
+
+/// What a plan was approved with.
 fn inputs_path(q: &Queue, id: &str) -> PathBuf {
-    q.dir.join("plans").join(format!("{id}.inputs"))
+    q.dir.join(INPUTS).join(id)
 }
 
 /// The names of what is different now, for a plan that waits until it is as it was. A plan that
 /// is over for another reason has none.
 fn changed_path(q: &Queue, id: &str) -> PathBuf {
-    q.dir.join("plans/changed").join(id)
+    q.dir.join(CHANGED).join(id)
 }
 
 fn keep_changed(q: &Queue, t: &Ticket, suite: Result<Suite>) -> Result<()> {
@@ -378,6 +383,7 @@ pub(super) fn register(p: &Producer) -> Result<Value> {
         ensure!(meta.is_file(), "plan registration changed");
     }
     fs::write(&marker, b"")?;
+    fs::create_dir_all(q.dir.join(INPUTS))?;
     save(&inputs_path(q, id), &inputs)?;
     save(&dest, &item)?;
     reply(&item, false)
@@ -649,7 +655,7 @@ impl Inbox {
             return;
         }
         self.look = Some(Instant::now() + Duration::from_secs(5));
-        let Ok(waits) = fs::read_dir(q.dir.join("plans/changed")) else {
+        let Ok(waits) = fs::read_dir(q.dir.join(CHANGED)) else {
             return;
         };
         for item in waits.flatten() {
