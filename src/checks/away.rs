@@ -1165,6 +1165,7 @@ fn program() -> String {
         include_str!("../cores.rs"),
         include_str!("../crashes.rs"),
         include_str!("../prove.rs"),
+        include_str!("../show.rs"),
         include_str!("../spec.rs"),
         include_str!("../spec/names.rs"),
         include_str!("../storage/folder.rs"),

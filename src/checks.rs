@@ -5,7 +5,7 @@
 //! and can be remembered for as long as they stay the same. Every agent,
 //! worktree and branch shares that memory.
 use crate::{
-    cores,
+    cores, show,
     spec::{Map, command_ok, hash, read, source_path},
     storage::{Folder, reopen, wipe},
     store::{cache, held, lock, lock_file, now, save, wait},
@@ -1387,7 +1387,9 @@ impl Room<'_> {
         } else {
             "✗"
         };
-        eprintln!("{mark} {id} {:.1} s", began.elapsed().as_secs_f64());
+        // It can be the name of a file that somebody else sent.
+        let (id, seconds) = (show::plain(id), began.elapsed().as_secs_f64());
+        eprintln!("{mark} {id} {seconds:.1} s");
         if let Err(error) = &out {
             let mut file = File::options().append(true).open(log)?;
             writeln!(file, "\nspool: {error}")?;
@@ -1514,7 +1516,7 @@ impl Room<'_> {
     /// was not brought to its end.
     fn broke(&self, id: String, why: &anyhow::Error, second: bool, began: Instant) -> Outcome {
         let (log, seconds) = (self.log(&id), began.elapsed().as_secs_f64());
-        eprintln!("✗ {id} {seconds:.1} s");
+        eprintln!("✗ {} {seconds:.1} s", show::plain(&id));
         // Before a second try, it has what the first one said.
         let file = File::options()
             .create(true)
@@ -2735,6 +2737,7 @@ fn run_on(
         .map(|(p, _)| p.as_str());
     let modules = Vec::from_iter(modules.collect::<BTreeSet<_>>()).join(", ");
     if !modules.is_empty() && hear.is_none() {
+        let modules = show::plain(&modules);
         eprintln!("No check gets the files of a submodule, only its commit counts: {modules}");
     }
 
