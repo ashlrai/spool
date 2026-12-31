@@ -597,6 +597,7 @@ class OfferReaderTests(unittest.TestCase):
             (whole[:-1], b"empty or cut short"),
             (b'{"timezone": "\xc3', b"empty or cut short"),
             (b'{"timezone": "\\u00', b"empty or cut short"),
+            (b'{"timezone": "\\u0041', b"empty or cut short"),
             (whole.replace(b"New_York", b"New_York\xff"), b"not valid UTF-8"),
             (b"PRIVATE", b"not valid JSON"),
             (b'{"timezone": "\\u00"}', b"not valid JSON"),
