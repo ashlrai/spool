@@ -454,7 +454,13 @@ def cloud():
             require(isinstance(model, str))
             if len(model) > MAX_MODEL_LENGTH:
                 continue
-            if model.startswith(("grok-", "composer-")) and model not in seen:
+            if model.startswith("grok-"):
+                version = model[5:6]
+            elif model.startswith("composer-"):
+                version = model[9:10]
+            else:
+                continue
+            if "1" <= version <= "9" and model not in seen:
                 seen.add(model)
                 if re.fullmatch(MODEL, model):
                     found.add(model)
