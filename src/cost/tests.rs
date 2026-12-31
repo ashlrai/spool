@@ -254,11 +254,7 @@ fn each_model_of_a_computer_says_its_own_size() {
         model("small", 5_000_000_000, None),
         model("unused", 9_000_000_000, None),
     ];
-    let name = format!(
-        "inventory/models-{}-{}.json",
-        hash(&desk.pool).unwrap(),
-        digest(b"local")
-    );
+    let name = format!("inventory/models-{}.json", digest(b"local"));
     let shelf = json!({"version":1,"observed_at":NOW,"models":models});
     desk.write(&name, [shelf].into_iter());
     // What the server held in all says nothing about one of several.
