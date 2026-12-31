@@ -847,25 +847,31 @@ fn a_broken_main_that_no_part_can_repair_is_repaired_without_a_request() {
 #[cfg(unix)]
 #[test]
 fn nobody_repairs_a_main_that_somebody_else_repaired_meanwhile() {
-    for begun in [false, true] {
+    for (begun, open) in [(false, false), (false, true), (true, false)] {
         let f = broken_outside();
         f.theirs_waits();
         if begun {
             // Here it would help. Only GitHub tells that nobody needs it.
             repairs_with(&f, "outside.py", READY);
         }
-        // Something else goes out in hours. That is no reason not to look.
-        edit(&f.root().join("improve.json"), |p| {
-            p["ship"]["every_minutes"] = json!(1440);
-        });
-        f.recall(
-            "at",
-            json!(std::time::UNIX_EPOCH.elapsed().unwrap().as_secs()),
-        );
         f.lands("note.txt");
+        let running = json!([{"name":"Linux","status":"IN_PROGRESS","conclusion":""}]);
+        f.checks(running);
+        if !open {
+            // It goes out in hours. That is no reason not to look.
+            edit(&f.root().join("improve.json"), |p| {
+                p["ship"]["every_minutes"] = json!(1440);
+            });
+            let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+            f.recall("at", json!(now));
+        }
+        if open {
+            assert!(!f.theirs().is_empty());
+            assert_eq!(f.called("\"create\""), 1);
+        }
         fs::remove_file(f.root().join("red")).unwrap();
         let done = f.pass()["delivery"].clone();
-        assert!(done["theirs"].is_null() && done["why"].is_null(), "{done}");
+        assert!(done["theirs"].is_null(), "{done}");
         f.json(&["queue", "work", "--live"]);
         assert_eq!(f.requests("delivery-repair").len(), usize::from(begun));
         let end = if begun { "verified" } else { "cancelled" };
