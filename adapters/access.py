@@ -319,7 +319,7 @@ def classify(tool, code, text):
         # Read-only installations can warn when PATH setup is skipped.
         # The reason it gives can be an error. One before it hides the status.
         errors = (r"(?:(?:(?!could not create PATH )[^\r\n])*\b(?i:error|failed|denied|not\s+permitted|locked|"
-                  r"unauthorized|expired|revoked|invalid|unavailable|timeout|unable\s+to|timed\s+out|"
+                  r"unauthorized|expired|revoked|invalid|unavailable|timeout|not\s+allowed|unable\s+to|timed\s+out|"
                   r"(?!could not create PATH )could\s+not)\b)")
         warnings = rf"(?:WARNING: (?!{errors})[^\r\n]+could not create PATH [^\r\n]+(?:\r?\n|\r))*"
         require(re.fullmatch(warnings + (rf"Logged in using {detail}" if signed_in else r"Not logged in") + r"\r?\n?", text))
@@ -328,7 +328,7 @@ def classify(tool, code, text):
         said, error = [], False
         for found in re.finditer(
                 rf"(?m)^You are (not authenticated|using XAI_API_KEY|logged in with {detail})\.\r?$"
-                r"|(?i:\b(?:error|failed|denied|not\s+permitted|locked|unavailable|timeout|"
+                r"|(?i:\b(?:error|failed|denied|not\s+permitted|not\s+allowed|locked|unavailable|timeout|"
                 r"could\s+not|unable\s+to|timed\s+out)\b)", text):
             if found.group(1):
                 said.append(found.group(1))
@@ -358,7 +358,7 @@ def classify(tool, code, text):
                 body = re.sub(r"(?im)^[^\S\n]*failed to fetch from server: connection failed[^\S\n]*$", "", body)
             require(not re.search(r"\b(?:(?:logged|signed)\s+(?:in|out)|(?:un)?authenticated|invalid|"
                                   r"expired|revoked|unauthorized|forbidden|failed|error|denied|not\s+permitted|"
-                                  r"unavailable|timeout|locked|offline|unable)\b"
+                                  r"not\s+allowed|unavailable|timeout|locked|offline|unable)\b"
                                   r"|could\s+not|timed\s+out", body, re.I))
     out = result("signed_in" if signed_in else "signed_out", "status")
     if tool == "claude" and signed_in:
