@@ -939,18 +939,15 @@ def main(argv=()):
         print(payload, flush=True)
     except (OSError, ValueError) as error:
         if isinstance(error, BrokenPipeError):
-            reason = ("the reader closed the pipe. "
-                      "Redirect stdout to a writable file and try again")
+            reason, target = "the reader closed the pipe", "a writable file"
         elif getattr(error, "errno", None) == errno.ENOSPC:
-            reason = ("the output device is full. "
-                      "Redirect stdout to a volume with free space and try again")
+            reason, target = "the output device is full", "a volume with free space"
         elif hasattr(errno, "EDQUOT") and getattr(error, "errno", None) == errno.EDQUOT:
-            reason = ("the disk quota is exhausted. "
-                      "Redirect stdout to another volume or a pipe and try again")
+            reason, target = "the disk quota is exhausted", "another volume or a pipe"
         else:
-            reason = ("the output is not writable. "
-                      "Redirect stdout to a writable file or pipe and try again")
-        explain(f"Compute sampling could not write its report because {reason}.")
+            reason, target = "the output is not writable", "a writable file or pipe"
+        explain(f"Compute sampling could not write its report because {reason}. "
+                f"Redirect stdout to {target} and try again.")
         optional(lambda: sys.stdout.close())
         return 1
     return status
