@@ -2145,6 +2145,8 @@ def main():
         reason = str(error)
     except PermissionError:
         reason = denied()
+    except OSError as error:
+        reason = because(error)
     except Exception:
         # OS diagnostics, provider URLs and malformed public input stay local.
         reason = "invalid_or_unavailable"
