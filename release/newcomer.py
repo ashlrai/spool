@@ -79,7 +79,7 @@ STEPS = {
     "install": "The line that installs it fails.",
     "version": "`spool --version` fails or gives unexpected output.",
     "origin": "We could not verify the file with `gh attestation verify`.",
-    "again": "The same line, run again, changes the file.",
+    "again": "The same line, run again, fails or changes the file.",
     "demo": "`spool up spool-demo` does not end with a proven change.",
     "app": "The line that also installs the app fails, or changes it when it runs again.",
     "result": "It ended without a result. The run may say why.",

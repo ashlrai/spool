@@ -956,6 +956,14 @@ class PersonTests(unittest.TestCase):
         self.installer = 'mkdir -p ~/.local/bin; cp "$PROGRAM" ~/new; mv ~/new ~/.local/bin/spool'
         self.assertEqual(list(self.tried()), ["again"])
 
+    def test_a_repeat_install_that_only_fails_is_not_called_just_a_change(self):
+        self.installer = '[ -e ~/.local/bin/spool ] && exit 1; mkdir -p ~/.local/bin; cp "$PROGRAM" ~/.local/bin/spool'
+        failed = self.tried(FEDORA)
+        self.assertEqual(list(failed), ["again"])
+        self.assertIn("It exited 1.", failed["again"])
+        issue = newcomer.describe({FEDORA: failed}, LINK)
+        self.assertIn("The same line, run again, fails or changes the file.", issue)
+
     def test_a_demo_without_a_proven_change_is_named(self):
         for old, new in (("true", "false"), ("verified", "failed"), ("echo '{", "echo 'x{"), ("}'", "}'; exit 1")):
             with self.subTest(new=new):
