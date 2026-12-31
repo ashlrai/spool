@@ -470,6 +470,12 @@ def write_packet(path, packet):
             target.write(encode(packet) + b"\n")
             target.flush()
             os.fsync(target.fileno())
+        if os.name != "nt":
+            directory = os.open(path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
     except BaseException:
         try:
             os.unlink(path)

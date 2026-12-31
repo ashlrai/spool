@@ -1375,6 +1375,15 @@ class Import(unittest.TestCase):
         self.run_adapter(args, ok=False)
         self.assertFalse(self.output.exists())
 
+    @unittest.skipIf(os.name == "nt", "Windows does not open directories with os.open")
+    def test_written_packet_flushes_the_directory_entry(self):
+        args = self.args("markdown", self.note, "--lines", "2-2")
+        key = self.convert(*args)["preview_sha256"]
+        save = [*args, "--expect", key, "--out", str(self.output)]
+        with mock.patch.object(converter.os, "fsync", wraps=converter.os.fsync) as sync:
+            self.assertEqual(self.convert(*save)["status"], "written")
+        self.assertEqual(sync.call_count, 2)
+
     def test_failed_packet_write_removes_incomplete_output(self):
         args = self.args("markdown", self.note, "--lines", "2-2")
         key = self.convert(*args)["preview_sha256"]
