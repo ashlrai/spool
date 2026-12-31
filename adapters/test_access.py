@@ -473,7 +473,10 @@ class Readiness(unittest.TestCase):
         for warning in ("WARNING: Failed to read keychain, could not create PATH entries",
                         "WARNING: Token expired; could not create PATH entries",
                         "WARNING: keychain locked, could not create PATH entries",
-                        "WARNING: unable to verify credentials, could not create PATH entries"):
+                        "WARNING: could not read keychain, could not create PATH entries",
+                        "WARNING: keychain unavailable, could not create PATH entries",
+                        "WARNING: keychain lookup timeout, could not create PATH entries",
+                        "WARNING: unable to verify credentials, could not create PATH entries"): 
             for code, status in ((1, "Not logged in"), (0, "Logged in using ChatGPT")):
                 with self.assertRaises(access.Unavailable):
                     access.classify("codex", code, f"{warning}\n{status}")
