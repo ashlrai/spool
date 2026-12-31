@@ -407,6 +407,11 @@ def require_option(ok):
                        "with --help, correct them, and retry.")
 
 
+_LABEL_FORMAT = ("Use 1 to 96 ASCII letters, digits, spaces, parentheses, slashes, dots, "
+                 "underscores or hyphens, start with a letter or digit, and use no leading "
+                 "or trailing whitespace.")
+
+
 def _valid_label(label):
     return (isinstance(label, str) and label == label.strip() and
             bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ()/._-]{0,95}", label)))
@@ -485,9 +490,7 @@ def read_visible(browser, url, label):
     if url not in PAGES:
         raise ValueError("Unsupported URL. Use an exact URL from PAGES.")
     if not _valid_label(label):
-        raise ValueError("Invalid label. Use 1 to 96 ASCII letters, digits, spaces, "
-                         "parentheses, slashes, dots, underscores or hyphens, start with "
-                         "a letter or digit, and use no leading or trailing whitespace.")
+        raise ValueError(f"Invalid label. {_LABEL_FORMAT}")
     return _read(browser, _SCRIPT, url, 64, label)
 
 
@@ -593,9 +596,7 @@ def observe(argv):
         raise _Problem("Invalid --window. Use 1 to 96 ASCII letters, digits, hyphens or "
                        "underscores and retry.")
     if not _valid_label(args.label):
-        raise _Problem("Invalid --label. Use 1 to 96 ASCII letters, digits, spaces, "
-                       "parentheses, slashes, dots, underscores or hyphens, start with "
-                       "a letter or digit, and use no leading or trailing whitespace.")
+        raise _Problem(f"Invalid --label. {_LABEL_FORMAT}")
     if args.limit_cents is not None:
         try:
             args.limit_cents = int(args.limit_cents)
