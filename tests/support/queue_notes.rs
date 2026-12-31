@@ -290,3 +290,43 @@ fn notes_are_refused_when_no_agent_could_use_them() {
             .contains("fixed public request")
     );
 }
+
+/// The agents of its parts have had that note already, before one of them asked.
+#[test]
+fn a_split_job_that_is_put_first_answers_no_question_of_its_parts() {
+    let q = oversized_queue(393_216);
+    let asks = r#"if req["writable"] == ["b"] and "Take the short one." not in req["goal"]:
+    print(json.dumps(dict(brief="Ask the operator: Which name?", edits={})))
+    sys.exit(0)
+edits = {}"#;
+    let worker = SPLIT_WORKER.replace("edits = {}", asks);
+    fs::write(q.root().join("split-worker.py"), worker).unwrap();
+    add_job_within(&q, "wide", [220_000, 220_000], BOTH_OK, (12, 2));
+    q.note("wide", "Keep the names.", 0);
+    q.json(&["work"]);
+    let part = || {
+        let part = q.json(&["status", "wide-s2"]);
+        (part["status"].clone(), part["reason"].clone())
+    };
+    let calls = || q.calls().matches("Make both files ok.").count();
+    let waits = (json!("held"), json!("asked"));
+    assert_eq!((part(), calls()), (waits.clone(), 2));
+
+    q.invoke(&["first", "wide"], 0);
+    q.invoke(&["first", "wide", "--back"], 0);
+    assert_eq!(part(), waits);
+    let heard = q.notes("wide-s2");
+    assert_eq!(heard["notes"].as_array().unwrap().len(), 1, "{heard}");
+    q.json(&["work"]);
+    assert_eq!(calls(), 2, "nobody is paid to ask the same again");
+
+    // Whoever says it once more now, or something else, has answered.
+    assert_eq!(q.note("wide", "Keep the names.", 0)["duplicate"], true);
+    assert_eq!(part().0, "queued");
+    q.json(&["work"]);
+    assert_eq!((part(), calls()), (waits, 3));
+    q.note("wide", "Take the short one.", 0);
+    q.json(&["work"]);
+    assert_eq!(calls(), 4);
+    assert_eq!(q.json(&["status", "wide"])["status"], "verified");
+}

@@ -64,7 +64,7 @@ pub(crate) mod receive;
 mod unwanted;
 mod weekly;
 use ask::{Answer, Helpers, ask, call};
-pub(crate) use weekly::{told, waiting};
+pub(crate) use weekly::{follow, told, waiting};
 
 #[derive(clap::Args, Default)]
 pub struct Options {
