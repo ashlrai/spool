@@ -79,7 +79,7 @@ for kind in ["AXDialog", "AXSystemDialog"] {
     let dialog = Node("AXWindow", [Node("AXWebArea", [Node("AXGroup", sub: "AXLandmarkComplementary")])], sub: kind)
     precondition((try! walker.sidebars(dialog)).isEmpty)
 }
-let crowded = Node("AXButton", (1...512).map { _ in Node("AXStaticText") },
+let crowded = Node("AXButton", (1...32).map { _ in Node("AXStaticText") },
                    css: "sand-agent-item", h: 92)
 for pinned in [false, true] {
     var result = Roster()
@@ -161,12 +161,15 @@ let bounded = read()!
 precondition(list.items.dropLast().allSatisfy { $0.roleReads == 1 })
 precondition(list.items.last!.roleReads == 0)
 precondition(bounded.ids.count == 256 && bounded.clipped && bounded.state == "partial")
-let images = (1...512).map { _ in Node("AXImage") }
+let images = (1...32).map { _ in Node("AXImage") }
 let busy = Node("AXButton", images, css: "sand-agent-item")
 list.items = [busy]
 precondition(read()!.incomplete)
-list.items = Array(repeating: busy, count: 4)
+list.items = Array(repeating: busy, count: 60)
 precondition(read() == nil)
+let flood = (1...512).map { _ in Node("AXImage") }
+list.items = Array(repeating: Node("AXButton", flood, css: "sand-agent-item"), count: 4)
+precondition(read()?.incomplete == true && flood.allSatisfy { $0.roleReads == 0 })
 print("ok")
 """
 
