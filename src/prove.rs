@@ -273,9 +273,9 @@ fn tests(command: &[String], dir: &Path, share: Option<usize>) -> Command {
     run
 }
 
-/// Whether they pass in so many seconds, or nothing when their time was up.
-fn within(run: Command, seconds: u64, log: fs::File) -> Result<Option<bool>> {
-    match transport::run_check(run, seconds.saturating_mul(1000), log) {
+/// Whether they passed, or nothing when their time was up.
+fn in_time(done: Result<bool>) -> Result<Option<bool>> {
+    match done {
         Ok(success) => Ok(Some(success)),
         Err(err)
             if err
@@ -306,7 +306,11 @@ fn passes(
     if let Some(seconds) = seconds {
         let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
         let log = tagged("setup", fs::File::options().write(true).open(null))?;
-        return within(run, seconds, log);
+        return in_time(transport::run_logged(
+            run,
+            seconds.saturating_mul(1000),
+            log,
+        ));
     }
     // Without --seconds the test stays in the group of whoever began the proof,
     // so a job that ends takes a hanging test with it. The first proof of a
@@ -880,9 +884,10 @@ pub(crate) fn on_base(
 ) -> Result<Option<String>> {
     // Do not wait for the cores door. The loop holds it while the computer is
     // full, and pick() still has to decide where the next job goes.
-    let seconds = (timeout_ms / 1000).clamp(1, 3600);
+    let limit = timeout_ms.clamp(1000, 3_600_000);
     let log = tempfile::NamedTempFile::new()?;
-    let once = || match within(tests(command, dir, None), seconds, log.reopen()?) {
+    let run = |log| transport::run_check(tests(command, dir, None), limit, log);
+    let once = || match in_time(run(log.reopen()?)) {
         Err(error) if format!("{error:#}").contains(transport::ENDLESS) => Ok(Some(false)),
         said => said,
     };
