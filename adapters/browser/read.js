@@ -189,7 +189,7 @@ function readDashboard(source, account, labels, offers) {
     const wanted = typeof account === "string" ? clean(account) : "";
     if (!valid(wanted) || wanted.length > 128) return false;
     const button = 'button,[role="button"]';
-    const controls = document.querySelectorAll(tableButtons ? button + ",a[href]" : button);
+    const controls = document.querySelectorAll(tableButtons ? button + ',a[href],[role="link"]' : button);
     if (controls.length > 64) return false;
     let count = 0;
     const owners = new Map();

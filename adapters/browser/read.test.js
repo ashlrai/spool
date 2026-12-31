@@ -521,6 +521,13 @@ test("reject grant tables paginated by a form button or padded aria-label", () =
   assert.equal(run("openai", [button(), rowTable]), null);
 });
 
+test("billing rejects visible ARIA pagination links and ignores hidden ones", () => {
+  const next = element("span", { role: "link", "aria-label": "Next page" }, [], ">");
+  assert.equal(run("openai", [button(), table(), next]), null);
+  next.attrs.hidden = "";
+  assert.deepEqual(run("openai", [button(), table(), next]), [credit]);
+});
+
 test("reject grant tables paginated by a plain link", () => {
   for (const extra of [
     element("a", { href: "#next" }, [], "Next page"),
