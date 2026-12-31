@@ -1531,9 +1531,12 @@ def cursor_links(install):
     links = [local / "bin" / name for name in ("cursor-agent", "agent")]
     require(install.path == links[0] and versions.stat().st_dev == links[0].parent.stat().st_dev)
     for link in links:
-        info = link.lstat()
-        require(stat.S_ISLNK(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.getuid())
-        require(link.resolve(strict=True) == active / "cursor-agent", "launcher_mismatch")
+        try:
+            info = link.lstat()
+            require(stat.S_ISLNK(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.getuid())
+            require(link.resolve(strict=True) == active / "cursor-agent", "launcher_mismatch")
+        except FileNotFoundError as exc:
+            raise Refusal("launcher_mismatch") from exc
     return links
 
 

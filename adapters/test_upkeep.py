@@ -3086,13 +3086,19 @@ time.sleep(60)"""
             with self.assertRaisesRegex(u.Refusal, "managed_installation"):
                 u.mac_policy(install, self.root)
         alias = self.bin / "agent"
-        alias.unlink()
-        alias.symlink_to(self.root)
         with self.package_fixture(fetch), patch.object(u, "fetch_package") as download:
-            result = u.apply(install, target)
+            for dest in (None, self.root / "PRIVATE", self.root):
+                with self.subTest(dest=dest):
+                    alias.unlink(missing_ok=True)
+                    if dest is not None:
+                        alias.symlink_to(dest)
+                    result = u.apply(install, target)
+                    self.assertEqual((result["state"], result["detail"]), ("blocked", "launcher_mismatch"))
+                    if dest is None:
+                        self.assertFalse(os.path.lexists(alias))
+                    else:
+                        self.assertEqual(alias.readlink(), dest)
             download.assert_not_called()
-        self.assertEqual(result["detail"], "launcher_mismatch")
-        self.assertEqual(alias.resolve(), self.root)
         self.assertEqual(install.path.resolve().parent.name, install.current)
 
     @unittest.skipIf(os.name == "nt", "macOS app layouts")
