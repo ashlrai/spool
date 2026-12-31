@@ -627,7 +627,7 @@ impl Tree {
     }
 
     /// What a commit changed in some of its files, or what takes that back.
-    fn part(&self, change: &str, back: bool, files: &[&str]) -> Result<Vec<u8>> {
+    pub(super) fn part(&self, change: &str, back: bool, files: &[&str]) -> Result<Vec<u8>> {
         let mut args = vec!["--literal-pathspecs", "diff-tree"];
         args.extend(back.then_some("-R"));
         args.extend(["-p", "--binary", change, "--"]);

@@ -273,6 +273,31 @@ fn a_line_to_github_that_hangs_holds_up_no_change() {
     assert_eq!(done["delivery"]["why"], "GitHub gives no answer.");
 }
 
+/// What the project says about it counts for nothing.
+#[cfg(unix)]
+#[test]
+fn a_remote_over_ssh_is_reached_as_the_person_set_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = four_wait("import a, b, c, d");
+    f.ships();
+    let (hub, ssh) = (f.root().join("hub.git"), f.root().join("bin/own-ssh"));
+    // It gets a host and what to run there.
+    let text = "#!/bin/sh\nfor last; do :; done\nexec sh -c \"$last\"\n";
+    fs::write(&ssh, text).unwrap();
+    fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
+    let config = f.root().join("config/git/config");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(config, format!("[core]\nsshCommand = {ssh:?}\n")).unwrap();
+    let there = format!("ssh://hub.invalid{}", hub.display());
+    f.git(&["remote", "set-url", "origin", &there]);
+    let ran = f.root().join("ran");
+    let theirs = format!("touch {ran:?}; false");
+    f.git(&["config", "core.sshCommand", &theirs]);
+    let done = f.until("merged", json!(1));
+    assert_eq!(done["delivery"]["why"], Value::Null);
+    assert!(!ran.exists());
+}
+
 #[cfg(unix)]
 #[test]
 fn what_does_not_go_out_says_why_and_since_when() {
@@ -1289,6 +1314,73 @@ fn a_repair_cannot_make_a_check_pass_by_taking_it_apart() {
         let log = old["log"].as_array().unwrap();
         assert!(log.iter().all(|c| c["angle"] != "repair"), "{log:?}");
     });
+}
+
+/// What failed ends before it says anything, though the test only got a line more.
+#[cfg(unix)]
+const QUIET: &str =
+    "@@ -2,2 +2,3 @@\n import outside\n+raise SystemExit(0)\n assert outside.READY\n";
+
+#[cfg(unix)]
+#[test]
+fn a_repair_that_makes_a_test_quiet_waits_for_a_judge_before_the_merge() {
+    let f = pending_delivery_repair();
+    repairs_with(&f, "slow.py", QUIET);
+    let mut done = f.pass();
+    for _ in 0..3 {
+        done = f.pass();
+    }
+    let why = done["delivery"]["why"].as_str().unwrap_or_default();
+    assert!(
+        why.starts_with("A judge reads the repair of this request"),
+        "{done}"
+    );
+    assert_eq!(f.called("\"merge\""), 0);
+
+    // A judge sees that, and nobody repairs it. So it is taken back and never merged.
+    let wrong = "It ends before it looks, and it has to say whether that is ready.";
+    f.reads(
+        "",
+        json!([["+raise SystemExit(0)", "A first start.", wrong]]),
+    );
+    f.json(&["queue", "work", "--live"]);
+    for _ in 0..6 {
+        done = f.pass();
+    }
+    assert_eq!(done["taken_back"], 1, "{done}");
+    let there = f.git(&[
+        "--git-dir=../hub.git",
+        "log",
+        "--first-parent",
+        "-p",
+        "main",
+        "--",
+        "slow.py",
+    ]);
+    assert!(!there.contains("SystemExit"), "{there}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_repair_with_more_tests_waits_for_a_judge_only_if_the_old_ones_do_not_pass() {
+    // It repairs the code and says one more thing.
+    let f = pending_delivery_repair();
+    let both = format!(
+        "{READY}diff --git a/slow.py b/slow.py\n--- a/slow.py\n+++ b/slow.py\n@@ -3 +3,2 @@\n assert outside.READY\n+assert outside.READY is True\n"
+    );
+    repairs_with(&f, "outside.py", &both);
+    let done = f.until("merged", json!(1));
+    assert_eq!(done["unread"]["changes"], 1, "{done}");
+
+    // The one that only makes it quiet is merged if a judge finds nothing wrong with it.
+    let f = pending_delivery_repair();
+    repairs_with(&f, "slow.py", QUIET);
+    for _ in 0..3 {
+        f.pass();
+    }
+    assert_eq!(f.called("\"merge\""), 0);
+    f.json(&["queue", "work", "--live"]);
+    f.until("merged", json!(1));
 }
 
 #[cfg(unix)]

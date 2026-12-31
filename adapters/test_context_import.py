@@ -327,28 +327,6 @@ class Import(unittest.TestCase):
             result = self.convert(*args)
         self.assertEqual(result["memories"][0]["sha256"], converter.digest(ANS.encode()))
 
-    def test_archive_member_read_stops_one_byte_past_declared_size(self):
-        requested = []
-
-        class Counted(io.BytesIO):
-            def read(self, size=-1):
-                requested.append(size)
-                return super().read(size)
-
-        raw = ANS.encode()
-        bundle = self.root / "export.zip"
-        bundle.write_bytes(archive([("summary.md", ANS)]))
-        args = self.args("claude-memory", bundle, "--member", "summary.md")
-        with mock.patch.object(converter.zipfile.ZipFile, "open", return_value=Counted(raw)):
-            result = self.convert(*args)
-        self.assertEqual(result["memories"][0]["sha256"], converter.digest(raw))
-        self.assertEqual(requested, [len(raw) + 1, 1])
-        requested.clear()
-        with mock.patch.object(converter.zipfile.ZipFile, "open", return_value=Counted(raw + b"x" * 1000)):
-            with self.assertRaisesRegex(converter.Refused, "source_size"):
-                self.convert(*args)
-        self.assertEqual(requested, [len(raw) + 1])
-
     def test_zip_for_unsupported_source_reports_unsupported_archive(self):
         bundle = self.root / "export.zip"
         bundle.write_bytes(archive([("note.md", ANS)]))

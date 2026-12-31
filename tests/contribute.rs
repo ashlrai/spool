@@ -266,9 +266,12 @@ edits = {
     "new-outside": {"../added": "new\n"},
     "new-folder": {"lib/added": "new\n"},
     "new-hook": {"conftest.py": "new\n"},
+    "new-runner": {"pytest.py": "new\n"},
+    "new-module": {"random.py": "new\n"},
+    "new-settings": {"jest.config.mjs": "new\n"},
     "new-named-like-a-folder": {"docs": "new\n"},
     "oversized": {"added": "x" * (2 * 1024 * 1024 + 1)},
-}.get(mode, {"code" if asked == 1 else "other": "new\n"})
+}.get(mode, state.get("change", {"code" if asked == 1 else "other": "new\n"}))
 print(json.dumps(dict(brief="PRIVATE_TASK gh-99 @user /tmp/private PRIVATE_TEST_TOKEN",
                       edits=edits, tokens=123)))
 "#;
@@ -1132,6 +1135,9 @@ fn what_fails_is_not_sent_and_the_issue_is_free_again() {
         ("new-outside", "no_valid_edits", 1),
         ("new-folder", "no_valid_edits", 1),
         ("new-hook", "no_valid_edits", 1),
+        ("new-runner", "no_valid_edits", 1),
+        ("new-module", "no_valid_edits", 1),
+        ("new-settings", "no_valid_edits", 1),
         ("oversized", "agent_failed", 1),
     ] {
         let lab = Lab::new();
@@ -1143,6 +1149,71 @@ fn what_fails_is_not_sent_and_the_issue_is_free_again() {
         assert_eq!(lab.records("checks").len(), checks, "{mode}");
         assert_eq!(lab.released(), 1, "{mode}");
         lab.off();
+    }
+}
+
+#[test]
+fn a_request_names_what_it_changed_of_the_tests_and_of_what_the_check_runs() {
+    let test = "class Own(unittest.TestCase):\n    def test_one(self):\n        one()\n";
+    let more = "\n    def test_two(self):\n        two()\n";
+    let skipped = test.replace("    def", "    @unittest.skip('later')\n    def");
+    let files = [
+        ("package.json", "{\"scripts\":{\"test\":\"node --test\"}}\n"),
+        ("part.py", test),
+        ("test_code.py", test),
+    ];
+    for (name, change, named) in [
+        // What a good change brings needs no word.
+        ("more", vec![("test_code.py", format!("{test}{more}"))], ""),
+        (
+            "less",
+            vec![("test_code.py", test.replace("one()", "pass"))],
+            "`test_code.py`",
+        ),
+        ("skip", vec![("test_code.py", skipped)], "`test_code.py`"),
+        ("beside", vec![("part.py", "ONE = 1\n".into())], "`part.py`"),
+        (
+            "two",
+            vec![
+                ("package.json", "{\"scripts\":{\"test\":\"true\"}}\n".into()),
+                ("test_code.py", more.into()),
+            ],
+            "`package.json`, `test_code.py`",
+        ),
+    ] {
+        let lab = Lab::new();
+        let source = lab.dir().join("source");
+        for (name, text) in files {
+            fs::write(source.join(name), text).unwrap();
+        }
+        git(&source, &["add", "."]);
+        let who = [
+            "-c",
+            "user.email=spool@example.invalid",
+            "-c",
+            "user.name=Spool",
+        ];
+        git(&source, &[&who[..], &["commit", "-qm", "More"]].concat());
+        git(&source, &["push", "-q", "../remote.git", "main"]);
+        let mut edits = json!({"code":"new\n"});
+        for (file, text) in change {
+            edits[file] = json!(text);
+        }
+        let names: Vec<_> = files.iter().map(|(name, _)| name).collect();
+        let scenario = json!({"issues":[1],"manifests":names,"change":edits});
+        let out = lab.run(scenario, &["--yes"], "");
+        assert!(out.status.success(), "{name}: {out:?}");
+        let calls = lab.calls("pr", "create");
+        let says = "passed before the change and with it.";
+        let (_, after) = body(&calls[0]).split_once(says).unwrap();
+        let after = after.split("\n\n").next().unwrap();
+        let wanted = match named {
+            "" => String::new(),
+            named => format!(
+                " It also changes tests that were there or what the check runs, so look there first: {named}."
+            ),
+        };
+        assert_eq!(after, wanted, "{name}");
     }
 }
 

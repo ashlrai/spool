@@ -2300,7 +2300,8 @@ def prepare(args, request, room, env):
 
 def project_git():
     """Git settings for checking a project and making its copy."""
-    env = {"PATH": key("PATH"), "HOME": key("HOME"), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+    env = {"PATH": key("PATH"), "HOME": key("HOME"), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+           "SPOOL_GIT_NOTHING": ""}
     # Git reads no folder of somebody else unless its reader trusts it. So this one of
     # the person's own settings counts. It is asked outside of every repository, because
     # one must not be able to name itself.
@@ -2330,20 +2331,18 @@ def project_copy(args, request, room, agent_env):
         # stay off, including a filter an include would bring in.
         flags = [*trusted, "-c", "core.hooksPath=" + os.devnull, "-c", "core.fsmonitor=false",
                  "-c", "core.sshCommand=ssh", "-c", "core.pager=cat", "-c", "protocol.ext.allow=never"]
-        command = ["git", "-C", str(where)]
-        quiet = dict(env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        listed = subprocess.run([*command, *flags, "config", "--name-only", "--get-regexp", r"^filter\."], **quiet)
+        listed = subprocess.run(
+            ["git", "-C", str(where), *flags, "config", "-z", "--name-only", "--get-regexp",
+             r"^filter\..*\.(clean|smudge|process|required)$"],
+            env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         if listed.returncode == 0:
-            drivers = set()
-            for line in listed.stdout.splitlines():
-                name = line.decode()
-                if name.startswith("filter.") and name.count(".") >= 2:
-                    drivers.add(name[len("filter."):].rsplit(".", 1)[0])
-            for driver in drivers:
-                for key in ("clean", "smudge", "process"):
-                    flags += ["-c", f"filter.{driver}.{key}="]
-                flags += ["-c", f"filter.{driver}.required=false"]
-        done = subprocess.run([*command, *flags, *words], check=True, **quiet)
+            for name in {os.fsdecode(name) for name in listed.stdout.split(b"\0") if name}:
+                # With -c the first "=" ends the name, and a repository may put one into it.
+                # A Git before 2.31 does not know the other flag and stops.
+                flags += [f"--config-env={name}=SPOOL_GIT_NOTHING"] if "=" in name else ["-c", name + "="]
+        done = subprocess.run(
+            ["git", "-C", str(where), *flags, *words],
+            env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True)
         return os.fsdecode(done.stdout)  # On Linux a name can be any bytes.
 
     try:

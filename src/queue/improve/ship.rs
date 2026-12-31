@@ -8,7 +8,7 @@ use crate::queue::tree::{Landing, Line, ORDER, mentions};
 use crate::{accounts::Whose, checks, flow::Sent, report::countdown, store, transport};
 use anyhow::{Context, Result, bail, ensure};
 pub(super) use repair::advance_repair;
-pub(crate) use repair::verify;
+pub(crate) use repair::{called_test, verify};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{
@@ -1033,6 +1033,7 @@ impl<'a> Hub<'a> {
         }
         let mut command = transport::command(&full, dir, &keep.map(str::to_owned))?;
         command
+            .envs(transport::GUARD_ENV)
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GH_PROMPT_DISABLED", "1")
             .env("NO_COLOR", "1")
@@ -2677,6 +2678,9 @@ impl<'a> Hub<'a> {
             }
             return Ok(None);
         }
+        if self.doubted(d, head)? {
+            return Ok(None);
+        }
         // Somebody can have rewritten the branch there since this went out.
         self.fetch_target()?;
         if self.held(d)? {
@@ -2706,6 +2710,44 @@ impl<'a> Hub<'a> {
         // Mostly it is merged by now. If not, the next look will tell.
         _ = view().and_then(|now| self.merged(d, &now));
         Ok(None)
+    }
+
+    /// Whether a repair in this request can have made a test quiet, and still waits for a judge
+    /// or for what repairs or takes back that.
+    fn doubted(&self, d: &mut Delivery, head: &str) -> Result<bool> {
+        for change in self.log.iter().filter(|c| c.read_first) {
+            let Some(commit) = change.commit.as_deref() else {
+                continue;
+            };
+            if !self.tree.within(commit, head)? {
+                continue;
+            }
+            let better =
+                |c: &&Change| c.state == State::Landed && c.repairs.as_ref() == Some(&change.job);
+            let better = self
+                .log
+                .iter()
+                .rfind(better)
+                .and_then(|c| c.commit.as_deref());
+            let why = if change.unread() {
+                "A judge reads the repair of this request before it is merged, because it changes what a test says."
+            } else if change.judged_by.is_none() {
+                "Nobody could judge the repair of this request, and it changes what a test says. Read it, and then merge the request or close it."
+            } else if change.fault.is_none() {
+                continue;
+            } else if let Some(better) = better {
+                if self.tree.within(better, head)? {
+                    continue;
+                }
+                self.send(d)?;
+                return Ok(true);
+            } else {
+                "A judge found a fault in the repair of this request, so that is repaired or taken back first."
+            };
+            d.why = Some(why.into());
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     /// Whether a judge has read every change in this commit, and what was wrong

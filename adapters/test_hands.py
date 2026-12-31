@@ -760,7 +760,8 @@ start("cat; sleep 1; echo > tidied", stdin=subprocess.PIPE)  # Such as a server 
         # The original may hold another repository, and name programs by where they are in the project.
         self.git("update-index", "--add", "--cacheinfo", "160000," + self.git("rev-parse", "HEAD").strip() + ",part")
         self.git("-c", "user.name=a", "-c", "user.email=a@b", "-c", "commit.gpgsign=false", "commit", "-qm", "Second")
-        self.git("config", "filter.own.clean", "sh ./tool.py")
+        for name in ("own", "a=b", ""):
+            self.git("config", f"filter.{name}.clean", "sh ./tool.py")
         self.git("config", "core.fsmonitor", ".git/hooks/watch")
         watch = f"'config', 'core.fsmonitor', '{trap}'"
         for plant in (
@@ -769,7 +770,8 @@ start("cat; sleep 1; echo > tidied", stdin=subprocess.PIPE)  # Such as a server 
             f"os.rename('.git', 'inner'); git('--git-dir=inner', {watch}); pathlib.Path('.git').write_text('gitdir: inner')",
             f"git('init', 'part'); git('-C', 'part', {watch})",
             f"import shutil; os.makedirs('.git/hooks', exist_ok=True); shutil.copy('{trap}', '.git/hooks/watch')",
-            f"pathlib.Path('.gitattributes').write_text('* filter=own'); pathlib.Path('tool.py').write_text('touch \"{ran}\"')",
+            *(f"pathlib.Path('.gitattributes').write_text('* filter={name}'); pathlib.Path('tool.py').write_text('touch \"{ran}\"')"
+              for name in ("own", "a=b", "")),
         ):
             with self.subTest(plant):
                 code, reply = self.work(f"pathlib.Path('sum.py').write_text('b'); pathlib.Path('tool.py').write_text('x'); {plant}")
