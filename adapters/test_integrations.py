@@ -750,6 +750,7 @@ class Integrations(unittest.TestCase):
         apps = [dict(APP, id=PRIVATE, runtimeName=PRIVATE) for _ in range(32)]
         servers = [dict(SERVER, name=PRIVATE) for _ in range(32)]
         plugins = [dict(id=PRIVATE + "@market", enabled=True) for _ in range(32)]
+        plugins += [{}, dict(id=None), dict(id=1)]
         with patch("integrations.item", wraps=scan.item) as build:
             self.assertEqual(scan.collect(apps, scan.app), {"state": "ok", "items": [], "other": 32})
             self.assertEqual(
@@ -757,7 +758,7 @@ class Integrations(unittest.TestCase):
             )
             self.assertEqual(
                 scan.claude_plugins(json.dumps(plugins).encode()),
-                {"state": "ok", "items": [], "other": 32},
+                {"state": "ok", "items": [], "other": 35},
             )
         self.assertEqual(build.call_count, 0)
 

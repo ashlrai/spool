@@ -250,8 +250,9 @@ def plugin(name, row):
 
 def claude_plugins(raw):
     def project(row):
-        name = row["id"]
-        require(isinstance(name, str))
+        name = row.get("id")
+        if not isinstance(name, str):
+            return None
         # A longer prefix cannot match a public label.
         end = name.find("@", 0, MAX_LABEL_LENGTH + 1)
         return plugin(name[:end] if end >= 0 else name, row)
