@@ -86,9 +86,10 @@ Spool remembers where it was. `--replay` reads the first page again. An answer
 that could be your own unconfirmed post stops the reading with `reconcile_required`.
 Confirm that post first.
 
-What people write there is not checked by anybody. It lands in your inbox and does
-nothing by itself. Spool takes only the words of an answer. Where a file came with it, a
-line says so, and what Slack shows of a link stays there.
+What people write there is not checked by anybody. It lands in the inbox of the team, which
+the second command prints and `spool inbox` does not, and does nothing by itself. Spool
+takes only the words of an answer. Where a file came with it, a line says so, and what
+Slack shows of a link stays there.
 
 ### Pass one answer on, and answer it
 
