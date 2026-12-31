@@ -1562,6 +1562,17 @@ sys.stdin.read()"""
         self.assertEqual([row["name"] for row in report["models"]], ["own", "Earlier prompts"])
         self.assertEqual(report["refused"], {})
 
+    def test_an_omlx_prompt_cache_under_tilde_is_listed_and_kept(self):
+        prompt_dir = self.home / "cache/kvcache"
+        kept = self.file(prompt_dir / "1")
+        self.file(prompt_dir / storage.TAG, SIGNED)
+        self.file(self.home / ".omlx/settings.json", b'{"cache": {"ssd_cache_dir": "~/cache/kvcache"}}')
+        self.given["CACHES"] = [str(self.home / "cache")]
+        report = self.sweep("--free", "all")
+        self.assertEqual([row["name"] for row in report["models"]], ["Earlier prompts"])
+        self.assertTrue(kept.exists())
+        self.assertNotIn("caches", report["kinds"])
+
     def test_missing_sqlite3_hides_no_omlx_models(self):
         self.file(self.home / ".omlx/models/own/model.safetensors")
         self.file(self.home / ".omlx/usage.sqlite3", b"")
