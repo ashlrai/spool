@@ -706,7 +706,7 @@ fn fails_for(f: &Factory, seconds: u64) -> bool {
     let since = now.unwrap().as_secs() - seconds;
     f.remember(|old| old["delivery"]["red"]["since"] = json!(since));
     let why = f.pass()["delivery"]["why"].clone();
-    why.as_str().unwrap().contains("waiting")
+    why.as_str().is_some_and(|why| why.contains("waiting"))
 }
 
 #[cfg(unix)]
@@ -752,6 +752,42 @@ fn pending_delivery_repair_and_release() -> Factory {
         plan["ship"]["then"] = json!(["sh", "-c", then]);
     });
     f
+}
+
+#[cfg(unix)]
+#[test]
+fn a_broken_main_that_no_part_can_repair_is_repaired_without_a_request() {
+    let f = four_parts("import a, b, c, d");
+    fs::write(f.root().join("app/outside.py"), "READY = False\n").unwrap();
+    f.commit("A file outside any area");
+    f.ships();
+    f.slow("import outside\nassert outside.READY\n");
+    let nothing = json!({"brief":"All of it is right.","edits":{}});
+    fs::write(f.root().join("change"), nothing.to_string()).unwrap();
+    assert!(f.pass()["delivery"]["red"].is_null());
+
+    fs::write(
+        f.root().join("said22"),
+        "✗ slow 0.1 s\nAn assertion failed.",
+    )
+    .unwrap();
+    fs::write(f.root().join("red"), "Linux\n").unwrap();
+    let told = f.pass()["delivery"]["red"].to_string();
+    assert!(told.contains("The branch it goes to has failed"), "{told}");
+    // Until then a part may have the file, or somebody is at it.
+    assert!(!fails_for(&f, 500));
+    assert!(fails_for(&f, 700));
+
+    repairs_with(&f, "outside.py", READY);
+    let request = f.requests("delivery-repair")[0].clone();
+    let goal = request["goal"].as_str().unwrap();
+    assert!(goal.contains("its main branch keeps failing"), "{goal}");
+    let logs = request["files"]["checks.txt"].as_str().unwrap();
+    assert!(logs.contains("An assertion failed."), "{logs}");
+    fs::remove_file(f.root().join("red")).unwrap();
+    let done = f.until("merged", json!(1));
+    assert_eq!(f.git(&["show", "origin/main:outside.py"]), "READY = True");
+    assert!(done["delivery"]["red"].is_null(), "{done}");
 }
 
 #[cfg(unix)]

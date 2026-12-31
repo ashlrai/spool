@@ -329,6 +329,10 @@ def result(check, head):
     return check
 if argv[0] == "repo" and "visibility" in argv:
     print((root / "visibility").read_text())
+elif argv[0] == "api" and "/check-runs" in verb and "details_url" in argv[-1]:
+    link = "https://github.com/acme/app/actions/runs/1/job/22"
+    for name in lines("red") or [None]:
+        print(json.dumps(dict(name=name or "Linux", conclusion="failure" if name else "success", detailsUrl=link)))
 elif argv[0] == "api" and "/check-runs" in verb:
     print("\n".join(lines("red")))
 elif argv[0] == "api" and verb.startswith("repos/"):
