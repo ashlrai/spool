@@ -962,6 +962,23 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(flags, {"json"})
         self.assertEqual(commands, {"list"})
 
+    def test_help_parsing_does_not_copy_text_after_the_matching_usage(self):
+        copies = []
+        real_split = cloud.re.split
+
+        def split(pattern, text, *args, **kw):
+            parts = real_split(pattern, text, *args, **kw)
+            copies.extend(map(len, parts))
+            return parts
+
+        text = ("Usage: codex [OPTIONS]\nCommands:\n  exec   Run\n"
+                "\nUsage: codex exec [OPTIONS]\n" + "  --cloud\n" * 2000)
+        with patch.object(cloud.re, "split", split):
+            flags, commands = cloud.help_fields(text, "codex")
+        self.assertEqual(flags, set())
+        self.assertEqual(commands, {"exec"})
+        self.assertEqual(sum(copies), 0)
+
     def test_plain_help_output_skips_ansi_stripping(self):
         calls = []
         real_sub = cloud.re.sub

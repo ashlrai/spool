@@ -35,6 +35,7 @@ PROBE_ERRORS = (OSError, ValueError, RuntimeError, FutureTimeout, subprocess.Sub
 STDOUT_ERROR = "cloud inventory could not write its report; run it again with an open stdout"
 WINDOWS_SUFFIXES = (".exe", ".cmd")
 VERSION = r"([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})"
+NEXT_USAGE = re.compile(r"\n[ \t]*usage:", re.I)
 IDENTITIES = {
     "codex": rf"codex-cli {VERSION}",
     "claude": rf"{VERSION} \(Claude Code\)",
@@ -274,7 +275,9 @@ def help_fields(text, usage):
     tail = "".join(r"[ \t]+" + re.escape(command) for command in rest)
     match = re.search(r"(?im)^[ \t]*usage:\s*" + head + tail + r"(?:[ \t]|$)", plain)
     require(match)
-    plain = re.split(r"(?i)\n[ \t]*usage:", plain[match.start():], maxsplit=1)[0]
+    following = NEXT_USAGE.search(plain, match.end())
+    end = following.start() if following else len(plain)
+    plain = plain[match.start():end]
     flags = set()
     if "--" in plain:
         skip_indent = None
