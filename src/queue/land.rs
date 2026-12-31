@@ -382,7 +382,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, opts: Options) -> Result<Value> {
 }
 
 /// The jobs that this one was made instead of, the last one first.
-fn replaced<'a>(queue: &'a Queue, entry: &Entry) -> impl Iterator<Item = Entry> + 'a {
+pub(super) fn replaced<'a>(queue: &'a Queue, entry: &Entry) -> impl Iterator<Item = Entry> + 'a {
     let before = |entry: &Entry| queue.get(entry.identity.revises.as_deref()?).ok();
     // A damaged queue must not go round in a circle.
     std::iter::successors(before(entry), before).take(100)

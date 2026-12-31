@@ -2032,6 +2032,11 @@ pub(crate) fn busy_files(state: &Path) -> BTreeSet<String> {
     files
 }
 
+/// What the inbox says of plans. One that cannot be read says nothing there.
+pub(crate) fn stopped_plans(state: &Path) -> Map<Value> {
+    advance::inbox::stopped(&Queue::new(state)).unwrap_or_default()
+}
+
 pub(crate) fn activity(
     state: &Path,
     ledger: &Ledger,
