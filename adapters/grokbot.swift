@@ -110,7 +110,8 @@ struct Reader {
         try check()
         guard depth <= 10 else { throw Unavailable.layout }
         let name = role(node)
-        if name == "AXList" && marker(node, "sand-agents-list__list") { return [(node, false)] }
+        if name == "AXList", marker(node, "sand-agents-list__list"),
+           subrole(node) != "AXLandmarkMain" { return [(node, false)] }
         guard ["AXGroup", "AXScrollArea", "AXSplitGroup"].contains(name),
               ["", "AXLandmarkComplementary", "AXLandmarkRegion", "AXApplicationGroup"].contains(subrole(node))
         else { return [] }

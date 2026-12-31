@@ -142,8 +142,12 @@ second.items[0].text = "synthetic one"
 precondition(read()!.ids.count == 2 && read()!.state == "partial")
 second.items[0].text = "Synthetic Two"
 list.selector = "other"
-precondition(read()!.ids.count == 2)
+let pinnedOnly = read()!
+precondition(pinnedOnly.ids.count == 2)
 list.selector = "sand-agents-list__list"
+list.semantic = "AXLandmarkMain"
+precondition(read() == pinnedOnly)
+list.semantic = "AXContentList"
 body.items.append(sidebar)
 precondition(read() == nil)
 body.items = [main]
