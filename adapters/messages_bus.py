@@ -179,8 +179,9 @@ def bridge(args):
         return 2, {"state": "claim_uncertain", "check_local_receipt": True,
                    "next": ("The engine did not return the reviewed claim packet, so nothing was "
                             "sent but the claim may have been written. Check the local receipt "
-                            "before retrying; if no claim was written, submit again, otherwise "
-                            "do not retry the same message.")}
+                            "in the deliveries listed by SPOOL --pool POOL bus status. Use the "
+                            "same --spool and --pool paths. Submit again only if you can confirm "
+                            "that no claim was written. Otherwise, do not retry the same message.")}
 
     result = {"state": "submitted", "id": args.id, "shortcut": "uncertain"}
     outcome = ("the Shortcut did not confirm completion, "
