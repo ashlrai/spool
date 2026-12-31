@@ -609,8 +609,6 @@ class Email:
     def generation(box, name):
         _kind, data = box.response(name)
         for item in reversed(data or []):
-            if item is None:
-                continue
             try:
                 return int(item.split()[0] if isinstance(item, (bytes, str)) else item)
             except (IndexError, TypeError, ValueError):
@@ -691,16 +689,15 @@ class Email:
             to = [a.lower() for _, a in getaddresses([str(v) for v in m.get_all("To", [])])]
             sender = [a.lower() for _, a in getaddresses([str(v) for v in m.get_all("From", [])])]
             # The provider writes the first one. Later ones came with the mail.
-            verdict = str(next(iter(m.get_all("Authentication-Results", [])), "")).lower()
+            verdict = str(m.get("Authentication-Results", "")).lower()
             automatic = any(
                 str(v or "no").lower() != "no" for v in m.get_all("Auto-Submitted", [])
             ) or bool(m.get_all("X-Spool"))
             if sender != [self.me] or self.tagged not in to or "dmarc=fail" in verdict or automatic:
                 return None
             at = int(parsedate_to_datetime(str(m["Date"])).timestamp())
-            part = m.get_body(("plain", "html"))
             text = ""
-            if part is not None:
+            if (part := m.get_body(("plain", "html"))) is not None:
                 text = part.get_content()
                 if part.get_content_subtype() == "html":
                     text = html_text(text)
