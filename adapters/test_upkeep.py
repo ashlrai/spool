@@ -1717,7 +1717,7 @@ class UpkeepTests(unittest.TestCase):
             if name == "ioreg":
                 if idle["ns"] is None:
                     u.require(False, "command_failed")
-                return f'    "HIDIdleTime" = {idle["ns"]}\n'.encode()
+                return f'    "HIDIdleTime" = {idle["ns"]}\n    "Other" = 0\n'.encode()
             if name == "ps":
                 return table.encode()
             if name == "osascript":
@@ -1755,9 +1755,10 @@ class UpkeepTests(unittest.TestCase):
             idle["ns"] = 10 * 1_000_000_000
             self.assertEqual(go(), ("available", "person_at_work"))
             self.assertEqual(calls, ["ioreg"])
-            idle["ns"] = None
-            self.assertEqual(go(), ("available", "idle_unknown"))
-            self.assertEqual(calls, ["ioreg"])
+            for value in (None, "400000000000PRIVATE", "\n400000000000"):
+                idle["ns"] = value
+                self.assertEqual(go(), ("available", "idle_unknown"), value)
+                self.assertEqual(calls, ["ioreg"])
             idle["ns"] = 400 * 1_000_000_000
             look = "app_in_front"
             self.assertEqual(go(), ("available", "app_in_front"))

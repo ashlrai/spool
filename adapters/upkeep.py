@@ -615,7 +615,7 @@ def hid_idle(cwd):
     """
     try:
         raw = command(["/usr/sbin/ioreg", "-c", "IOHIDSystem", "-d", "4"], cwd)
-        found = re.search(rb'"?HIDIdleTime"?\s*=\s*(\d+)', raw)
+        found = re.search(rb'"?HIDIdleTime"?[ \t]*=[ \t]*(\d+)[ \t]*$', raw, re.MULTILINE)
         require(found, "idle_unknown")
         return int(found.group(1)) / 1_000_000_000
     except Exception:
