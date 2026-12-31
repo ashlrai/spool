@@ -288,6 +288,24 @@ class WatchTests(unittest.TestCase):
                         self.assertEqual(watch.main(), code)
                 self.assertEqual(json.loads(output.getvalue())["event"], event)
 
+    def test_edit_during_inspection_queues_on_next_stable_tick(self):
+        self.mock_spool(
+            after="if action == 'inspect' and source.read_text() != 'edit':\n"
+            "    source.write_text('edit')"
+        )
+        ticks = iter(range(2))
+        clock = SimpleNamespace(sleep=lambda _: next(ticks))
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(output):
+            with patch.object(watch, "time", clock):
+                with self.assertRaises(StopIteration):
+                    watch.main()
+        self.assertEqual(self.calls.read_text().count("inspect"), 2)
+        self.assertEqual(
+            [json.loads(x)["event"] for x in output.getvalue().splitlines()],
+            ["unstable", "queued"],
+        )
+
     def test_touch_during_inspection_still_submits(self):
         self.mock_spool(after="if action == 'inspect': source.touch()")
         (first,) = self.once()

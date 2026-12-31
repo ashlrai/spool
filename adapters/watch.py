@@ -386,10 +386,9 @@ class Mission:
         pins.pool_hash, self.definition = pool, definition
         # Rust hashed content, so a touch during inspection is not a change.
         after = current if cached else self.sample({})
-        if not same_content(after, current):
-            self.previous = None
-            return "unstable", 1, "input_unstable"
         self.previous = after
+        if not same_content(after, current):
+            return "unstable", 1, "input_unstable"
         self.pending = (contents, data)
         # Rust owns the content hashes and checks all three again at publication.
         identity = json.dumps([str(self.path), source, pool, definition]).encode()
