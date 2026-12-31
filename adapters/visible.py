@@ -59,13 +59,13 @@ _PREAMBLE = r"""
             path.push(p);
             const style = getComputedStyle(p);
             const mask = style.webkitTextSecurity;
-            if (style.visibility !== 'visible' || (mask && mask !== 'none')) invisible.add(p);
+            const fill = style.webkitTextFillColor || style.color;
+            if (style.visibility !== 'visible' || (mask && mask !== 'none') ||
+                (fill && ((fill.startsWith('rgba(') && fill.endsWith(', 0)')) ||
+                fill.endsWith(' / 0)')))) invisible.add(p);
             if (p === el && invisible.has(p)) return true;
             if (Number(style.opacity) === 0 || EXTRA_HIDDEN ||
                 /(?:^|\s)opacity\(0%?\)(?:\s|$)/.test(style.filter)) { result = true; break; }
-            const fill = style.webkitTextFillColor || style.color;
-            if (fill && ((fill.startsWith('rgba(') && fill.endsWith(', 0)')) ||
-                fill.endsWith(' / 0)'))) invisible.add(p);
         }
         for (const p of path) concealed.set(p, result);
         return result || invisible.has(el);
