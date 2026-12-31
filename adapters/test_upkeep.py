@@ -2437,6 +2437,9 @@ put(target)
             with patch.object(u.os, "access", lambda path, mode: path != theirs and allowed(path, mode)):
                 self.assertEqual(look(), ("manual", "not_writable"), theirs)
         meta = json.loads((npm / "package.json").read_text())
+        del meta["version"]
+        (npm / "package.json").write_text(json.dumps(meta))
+        self.assertEqual(look(), ("blocked", "invalid_version"))
         (npm / "package.json").write_text(json.dumps(dict(meta, version="10.9.9")))
         self.assertEqual(look(), ("manual", "npm_too_old"))
         (prefix / "bin/npm").unlink()

@@ -1250,7 +1250,7 @@ def npm_ready(install):
     require(meta.get("name") == "npm" and meta.get("bin", {}).get("npm") == "bin/npm-cli.js")
     # Since npm 11 the plan includes absolute paths for every change. A summary
     # containing just counters cannot establish that global siblings survive.
-    require(number(version("npm", meta["version"]))[0] >= 11, "npm_too_old")
+    require(number(version("npm", meta.get("version")))[0] >= 11, "npm_too_old")
     # npm moves the old version aside, and writes the new one and its launcher in its place.
     base = npm_modules(install.prefix) / package
     folders = (base, base.parent, install.path.parent)
