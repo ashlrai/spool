@@ -439,7 +439,11 @@ def stdout_failed(reason):
 
 
 def check_stdout():
-    if sys.stdout is None or getattr(sys.stdout, "closed", False) is True:
+    try:
+        closed = sys.stdout is None or getattr(sys.stdout, "closed", False) is True
+    except ValueError:  # A detached text stream has no buffer to check.
+        closed = True
+    if closed:
         sys.exit(STDOUT_ERROR)
     writable = getattr(sys.stdout, "writable", None)
     if callable(writable) and not writable():

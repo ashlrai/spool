@@ -734,7 +734,10 @@ class InventoryTests(unittest.TestCase):
         runtime = {"READY": True, "WINDOWS": cloud.WINDOWS, "background": background}
         read_only = open(os.devnull, "r")
         self.addCleanup(read_only.close)
+        detached = open(os.devnull, "w")
+        detached.detach().close()
         for stdout, message in ((None, "open stdout"), (Mock(closed=True), "open stdout"),
+                                (detached, "open stdout"),
                                 (read_only, "stdout is read-only.*Redirect stdout.*run it again")):
             with patch.object(sys, "argv", [cloud.__file__]), patch.object(sys, "stdout", stdout):
                 with self.assertRaisesRegex(SystemExit, message):
