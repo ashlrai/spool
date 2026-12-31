@@ -508,6 +508,12 @@ class ChatTests(unittest.TestCase):
             page = f"<div {mark}><p>stop</p></div><p>status</p>"
             self.assertEqual(box.parse(self.html(box, page))["text"], "status", mark)
 
+    def test_html_mail_skips_text_styled_out_of_sight(self):
+        box = chat.Email(EMAIL)
+        for style in ("display:none", "color: red; DISPLAY : None !important"):
+            page = f'<div style="{style}"><p>stop</p></div><p><input style="{style}">status</p>'
+            self.assertEqual(box.parse(self.html(box, page))["text"], "status", style)
+
     def test_html_mail_does_not_read_template_text(self):
         box = chat.Email(EMAIL)
         page = "<p>status</p><template><p>stop</p></template><p>done</p>"
