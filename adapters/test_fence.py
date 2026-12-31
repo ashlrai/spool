@@ -882,6 +882,15 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(text.partition("\n")[2], "界cdef7890\n")
         combining.assert_called_once_with("界")
 
+    def test_repeated_characters_are_measured_once_when_folding_output(self):
+        said = ("界" * 100 + "\rx\n").encode()
+        call = Mock(output=10, pid=20, size=len(said), ends=time.monotonic(), kept=[(said, 0)])
+        with patch("os.close"), patch("os.waitpid", return_value=(20, 0)), \
+                patch("fence.unicodedata.combining", wraps=fence.unicodedata.combining) as combining:
+            text = fence.Call.result(call)["content"][0]["text"]
+        self.assertEqual(text.partition("\n")[2], "x " + "界" * 99 + "\n")
+        combining.assert_called_once_with("界")
+
     def test_carriage_return_folding_skips_overwritten_segments(self):
         said = (b"a" * 20 + b"\r") * 100 + b"b" * 40 + b"\n"
         call = Mock(output=10, pid=20, size=len(said), ends=time.monotonic(), kept=[(said, 0)])

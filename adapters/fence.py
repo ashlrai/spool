@@ -321,10 +321,14 @@ class Call:
             text += " Write long output to a file and read that file in parts."
         kept = b"".join(part if at == 0 else part[at:] for part, at in self.kept).decode(errors="replace")
         # A carriage return moves to the start of the line and overwrites only as far as the new text reaches.
+        widths = {}
         def width(ch):
-            if unicodedata.combining(ch) or unicodedata.category(ch) in ("Mn", "Me", "Cf"):
-                return 0
-            return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+            if ch not in widths:
+                if unicodedata.combining(ch) or unicodedata.category(ch) in ("Mn", "Me", "Cf"):
+                    widths[ch] = 0
+                else:
+                    widths[ch] = 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+            return widths[ch]
 
         shown = []
         for line in kept.split("\n"):
