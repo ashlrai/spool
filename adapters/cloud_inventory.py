@@ -235,7 +235,7 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
         if child.wait(timeout=max(0, until - time.monotonic())):
             raise OSError()
         require(body)
-        return body.decode("utf8")
+        return body if profile is not None else body.decode("utf8")
     except Exception:
         if child.returncode is None:
             with suppress(OSError, subprocess.TimeoutExpired):
@@ -299,7 +299,9 @@ def help_fields(text, usage):
 
 
 def active_count(body):
-    rows = decode_object(body.encode("utf-8"), 256 * 1024, lambda: require(False), object_only=False)
+    if isinstance(body, str):
+        body = body.encode("utf-8")
+    rows = decode_object(body, 256 * 1024, lambda: require(False), object_only=False)
     require(isinstance(rows, list) and len(rows) <= MAX_SESSIONS)
     seen = set()
     for row in rows:

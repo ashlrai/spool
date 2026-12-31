@@ -908,6 +908,12 @@ class InventoryTests(unittest.TestCase):
         link_home = self.root / "link"
         link_home.symlink_to(real_home, target_is_directory=True)
         seen = {}
+        decodes = []
+
+        class Output(bytes):
+            def decode(self, encoding):
+                decodes.append(len(self))
+                return super().decode(encoding)
 
         class FakeStream:
             def __enter__(self):
@@ -917,7 +923,7 @@ class InventoryTests(unittest.TestCase):
                 return False
 
             def read(self, n):
-                return b"[]"
+                return Output(b"[]")
 
         class FakeChild:
             pid = 42
@@ -937,8 +943,10 @@ class InventoryTests(unittest.TestCase):
                 patch.object(os, "killpg", create=True), \
                 patch.object(cloud.signal, "SIGKILL", 9, create=True), \
                 patch.object(subprocess, "Popen", side_effect=popen):
-            self.assertEqual(cloud.run(self.root / "claude", list(ACTIVE), self.root,
-                                       time.monotonic() + 5, profile=link_home / ".claude"), "[]")
+            body = cloud.run(self.root / "claude", list(ACTIVE), self.root,
+                             time.monotonic() + 5, profile=link_home / ".claude")
+            self.assertEqual(decodes, [])
+            self.assertEqual(cloud.active_count(bytes(body)), 0)
         resolved = str(real_home / ".claude")
         self.assertIn("PROFILE=" + resolved, seen["argv"])
         self.assertEqual(seen["env"]["CLAUDE_CONFIG_DIR"], resolved)
