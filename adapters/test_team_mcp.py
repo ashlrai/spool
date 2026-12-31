@@ -389,6 +389,29 @@ print(json.dumps(packet))
             self.assertTrue(failed["result"]["isError"])
             self.assertNotIn("structuredContent", failed["result"])
 
+    def test_native_finishes_writing_proposal_input_after_short_writes(self):
+        self.native = m.Native(SimpleNamespace(actor="alice", proposal="repair", expect_pool=SCOPE, contribute=True,
+                                               spool=sys.executable, pool=str(Path(__file__).resolve())))
+        fields = dict(request_sha256=SCOPE, edits={"src/a": "new"})
+        body = m.encode(dict(version=1, **fields))
+        receipt = dict(version=1, id="repair", agent="alice", request_sha256=SCOPE,
+                       submission_sha256="b" * 64, status="submitted", replayed=False)
+        written = []
+
+        def short_write(data):
+            part = bytes(data[:7])
+            written.append(part)
+            return len(part)
+
+        with patch.object(subprocess, "Popen") as run:
+            child = run.return_value
+            child.stdin.write.side_effect = short_write
+            child.stdout.read.return_value = m.encode(receipt)
+            child.wait.return_value = child.poll.return_value = 0
+            view = self.native.call("spool_proposal_submit", fields, threading.Event())
+        self.assertEqual(view, receipt)
+        self.assertEqual(b"".join(written), body)
+
     def test_each_submission_scans_its_edits_once(self):
         self.native = m.Native(SimpleNamespace(actor="alice", proposal="repair", expect_pool=SCOPE, contribute=True,
                                                spool=sys.executable, pool=str(Path(__file__).resolve())))

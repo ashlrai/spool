@@ -119,6 +119,14 @@ def number(n, low=0, high=2**63 - 1):
     return type(n) is int and low <= n <= high
 
 
+def write_all(stream, data):
+    raw = memoryview(data)
+    while raw:
+        n = stream.write(raw)
+        require(number(n, 1, len(raw)))
+        raw = raw[n:]
+
+
 def plain(text, new=True):
     # Hebrew has marks for its direction. One in a saved note must not close the whole page.
     return (isinstance(text, str) and 0 < len(text if text.isascii() else text.encode("utf8")) <= 4096
@@ -357,8 +365,8 @@ class Native:
         def exchange():
             try:
                 with child.stdin:
-                    child.stdin.write(body)
-            except OSError:
+                    write_all(child.stdin, body)
+            except (OSError, ValueError):
                 # Spool can refuse before it reads this. How it ended says so.
                 pass
             with child.stdout:
@@ -444,11 +452,7 @@ class Server:
 
     def write(self, packet):
         try:
-            raw = memoryview(encode(packet) + b"\n")
-            while raw:
-                n = self.stream.write(raw)
-                require(number(n, 1, len(raw)))
-                raw = raw[n:]
+            write_all(self.stream, encode(packet) + b"\n")
             self.stream.flush()
         except (OSError, ValueError):
             self.disconnected = True
