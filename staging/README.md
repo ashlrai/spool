@@ -114,6 +114,35 @@ Keep the trial disconnected until all of the following are proven.
    Prove backup access, recovery and local and global sign-out before enrollment.
    A delivery code must never remove a factor.
 
+## Offline email and authenticator trial
+
+Only `fixture({ emailAuth })` in the test harness handles `/api/auth/email` on the
+reserved test origin. Both the ordinary fixture and the preview handler return 404.
+The injected factory must supply a fresh, isolated Auth client for each attempt.
+The tests use canned replies, one synthetic address and an already enrolled test
+authenticator. They make no delivery requests and accept no credentials from the
+environment. Never connect this fixture to a hosted project.
+
+1. Start with the invited GitHub browser at `/account`. In the same browser, open
+   the test path. Request the test code, then submit it to
+   [verifyOtp](https://supabase.com/docs/reference/javascript/auth-verifyotp).
+   This trial has no link in the email and no callback URL.
+2. Check [the returned claims](https://supabase.com/docs/reference/javascript/auth-getclaims)
+   and the provider's user record. Require exactly one confirmed email identity and one
+   verified authenticator. Challenge that factor. Check the same subject, identity,
+   session and factor again with fresh email and authenticator evidence at `aal2`.
+3. Confirm the link while still signed in to the same GitHub account. End the
+   provider session before saving the association in the fixture's memory.
+4. Sign out of GitHub and open the test path again. Both codes must pass again
+   for the linked identity. The result is a short-lived simulation cookie that
+   cannot authorize any Spool request. End the simulation to clear it. Discard
+   the fixture to forget the link.
+
+This exercises one browser at a time. It cannot prove production reauthentication,
+revocation, uniqueness across users, hosted identity isolation or recovery.
+A provider session can reach `aal2` without an identity record. Reject it.
+Keep the separate deployment and account requirements above in force.
+
 ## Local checks
 
 Run with Node 22.13 or newer and the repository's existing desktop Playwright installation.
