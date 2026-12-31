@@ -1333,7 +1333,9 @@ class Installer:
             return self.result("ready", self.state["installed"])
         if action != "recover":
             require(self.state["pending"] is None, "recovery_required")
-        if action in ("stage", "check", "build"):
+        if action == "install":
+            require(tag is not None, "tag_required")
+        elif action in ("stage", "check", "build"):
             self.newest = published(self.kind, self.target, source=action == "build")
             if self.newest is None:
                 return self.result("no_release")
@@ -1371,7 +1373,6 @@ class Installer:
                     keeper.hold(self.destination, left, *before)
                     raise
             if action == "install":
-                require(tag is not None, "tag_required")
                 row = self.state["staged"]
                 require(row and row["tag"] == tag, "not_staged")
                 require(source == row.get("source", False), "source_mode_mismatch")

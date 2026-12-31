@@ -1454,6 +1454,17 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(self.app().run("adopt", None, **identity)["status"], "adopted")
         self.assertEqual(len(list(app.base.glob("cache-*"))), 1)
 
+    def test_install_without_a_tag_reports_tag_required(self):
+        app = self.app()
+        with self.assertRaisesRegex(updater.Stop, "tag_required"):
+            app.run("install", None)
+        with self.assertRaisesRegex(updater.Stop, "not_staged"):
+            app.run("install", self.tag)
+        app.run("stage", self.tag)
+        with updater.exclusive(app.base / "lock"), self.assertRaisesRegex(updater.Stop, "tag_required"):
+            app.run("install", None)
+        self.assertFalse(app.destination.exists())
+
     def test_duplicate_activation_is_serialized(self):
         app = self.app()
         app.run("stage", None)
