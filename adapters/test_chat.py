@@ -542,6 +542,12 @@ class ChatTests(unittest.TestCase):
             page = f'<div style="{style}"><p>stop</p></div><p><input style="{style}">status</p>'
             self.assertEqual(box.parse(self.html(box, page))["text"], "status", style)
 
+    def test_html_mail_skips_visibility_hidden_text(self):
+        box = chat.Email(EMAIL)
+        for style in ("visibility:hidden", "color: red; VISIBILITY : Hidden !important"):
+            page = f'<div style="{style}"><p>stop</p></div><p><input style="{style}">status</p>'
+            self.assertEqual(box.parse(self.html(box, page))["text"], "status", style)
+
     def test_html_mail_does_not_read_template_text(self):
         box = chat.Email(EMAIL)
         page = "<p>status</p><template><p>stop</p></template><p>done</p>"

@@ -492,7 +492,7 @@ def html_text(raw):
             if any(key.lower() == "hidden" for key, _ in attrs):
                 return True
             style = "".join(value or "" for key, value in attrs if key.lower() == "style")
-            if re.search(r"(^|;)display:none($|;|!)", "".join(style.split()).lower()):
+            if re.search(r"(^|;)(display:none|visibility:hidden)($|;|!)", "".join(style.split()).lower()):
                 return True
             blob = " ".join(
                 value or "" for key, value in attrs if key.lower() in ("class", "id")
