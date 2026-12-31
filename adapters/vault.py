@@ -70,10 +70,14 @@ def forms(secret):
     pct = lambda fmt: "".join(chr(b) if bytes((b,)).isalnum() or chr(b) in "-_.~" else fmt % b for b in secret).encode()
     encoded = base64.b64encode(secret)
     urlsafe = encoded.replace(b"+", b"-").replace(b"/", b"_")
+    text = secret.decode()
     found = {secret, secret.hex().encode(), secret.hex().upper().encode(),
-             json.dumps(secret.decode())[1:-1].encode(),
+             json.dumps(text)[1:-1].encode(),
              encoded, encoded.rstrip(b"="), urlsafe, urlsafe.rstrip(b"="),
              pct("%%%02X"), pct("%%%02x")}
+    # http.client sends header values as Latin-1.
+    if not text.isascii() and all(ord(c) < 256 for c in text):
+        found.add(text.encode("latin-1"))
     return [form for form in found if form]
 
 

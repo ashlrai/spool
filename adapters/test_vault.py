@@ -325,6 +325,14 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(reply.headers["X-Echo"], "Basic [KEY]")
         self.assertNotIn(pair(SECRET), reply.read().decode())
 
+    def test_a_key_echoed_in_a_latin_1_header_is_scrubbed(self):
+        secret = "sk-r\u00e9al-0123456789"
+        with patch.dict(self.door.RequestHandlerClass.keys[0], secret=secret):
+            reply = self.ask(Authorization=TICKET)
+            self.assertEqual(self.service.seen["authorization"], secret)
+            self.assertEqual(reply.headers["X-Echo"], "[KEY]")
+            self.assertEqual(json.loads(reply.read())["authorization"], "[KEY]")
+
     def test_a_key_with_quotes_is_scrubbed_in_a_json_answer(self):
         secret = 'sk-"real"-0123456789'
         with patch.dict(self.door.RequestHandlerClass.keys[0], secret=secret):
