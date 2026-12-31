@@ -754,7 +754,10 @@ def main():
     require_args(not args.limit_id or (args.provider == "codex" and len(args.limit_id) == 1))
     require_args(not args.inventory or args.provider in ("codex", "agy"))
     require_args(not args.inventory or args.limit_id in (None, ["codex"]))
-    require_args((args.group is not None) == (args.provider == "agy" and not args.inventory))
+    require_args(args.group is None or (args.provider == "agy" and not args.inventory))
+    if args.provider == "agy" and not args.inventory and args.group is None:
+        raise Arguments("No observation. agy --map requires --group with the exact name "
+                        "of an enabled group. List the exact group names with --inventory.")
     require_args(not args.group or len(args.group) == 1)
     require_args(args.timeout is None or (args.fetch and 1 <= args.timeout <= 30))
     selected = args.limit_id[0] if args.limit_id else None
@@ -793,8 +796,8 @@ if __name__ == "__main__":
         main()
     except Reason as why:
         sys.exit(refuse(why))
-    except Arguments:
-        sys.exit("No observation. The command line is invalid. Check it with --help.")
+    except Arguments as why:
+        sys.exit(str(why) or "No observation. The command line is invalid. Check it with --help.")
     except TimeoutError:
         # With 75 Spool goes on with the last reading until that is too old.
         sys.exit(refuse("The CLI did not answer before the deadline. Check that it is "
