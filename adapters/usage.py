@@ -517,8 +517,10 @@ def read_codex(child, *, want_models=True):
                         require("error" not in item)
                         levels.append(item["reasoningEffort"])
                     if "max" not in levels:
-                        for tier in row.get("serviceTiers") or ():
-                            require("error" not in tier)
+                        tiers = row.get("serviceTiers")
+                        require(tiers is None or isinstance(tiers, list))
+                        for tier in tiers or ():
+                            checked_record(tier)
                         require(not default)  # Skipping it could hide a second default.
                         continue
                     effort = "max"
@@ -539,8 +541,10 @@ def read_codex(child, *, want_models=True):
                             require(_EFFORT.fullmatch(level))
                 uses["efforts"] = efforts
                 faster = False
-                for tier in row.get("serviceTiers") or ():
-                    require("error" not in tier)
+                tiers = row.get("serviceTiers")
+                require(tiers is None or isinstance(tiers, list))
+                for tier in tiers or ():
+                    checked_record(tier)
                     if not fast and not faster:
                         faster = tier["id"] == "priority"
                 uses["faster"] = faster
