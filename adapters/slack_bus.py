@@ -267,7 +267,7 @@ class Local:
             check(item.get("id") == msg and item.get("transport") == "slack"
                   and all(isinstance(item.get(key), str) and re.fullmatch(pattern, item[key])
                           for key, pattern in (("workspace", r"T[A-Z0-9]{7,23}"),
-                                               ("target", r"[CG][A-Z0-9]{7,23}"),
+                                               ("target", r"[CDG][A-Z0-9]{7,23}"),
                                                ("expect", SCOPE))))
         return item
 

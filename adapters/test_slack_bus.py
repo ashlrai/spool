@@ -117,6 +117,34 @@ class SlackTests(unittest.TestCase):
         self.assertEqual(held.exception.details, details)
 
 
+    def test_a_direct_message_id_reaches_the_channel_approval_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            pool = root / "pool.json"
+            spool = root / "spool"
+            pool.write_text("{}")
+            spool.write_text("")
+            local = bus.Local(SimpleNamespace(expect_pool="0" * 64, pool=pool, spool=spool))
+            target = "D0000000000"
+            packet = dict(ROUTE, version=1, pool_sha256="0" * 64, id="issue",
+                          target=target, text=BODY, expect="2" * 64)
+            completed = SimpleNamespace(returncode=0, stdout=json.dumps(packet).encode("utf8"))
+            channel = {"id": target, "is_im": True}
+            responses = {"auth.test": {"team_id": ROUTE["workspace"], "user_id": USER},
+                         "conversations.info": {"channel": channel}}
+
+            def service(token, method, params):
+                return responses[method]
+
+            with patch.object(bus.subprocess, "run", return_value=completed), \
+                    patch.object(bus, "api", side_effect=service) as api:
+                with self.assertRaisesRegex(bus.Hold, "channel_not_approved") as held:
+                    bus.publish(local, TOKEN, "issue", packet["expect"], USER)
+            self.assertEqual(held.exception.details,
+                             {"cause": "direct_message", "next": "rebind_channel"})
+            self.assertEqual([call.args[1] for call in api.call_args_list],
+                             ["auth.test", "conversations.info"])
+
     def test_receive_parses_the_root_and_saved_cursor_once_each(self):
         root, after = (f"1700000000.00000{n}" for n in "12")
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
