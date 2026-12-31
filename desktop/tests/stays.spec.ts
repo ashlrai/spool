@@ -60,10 +60,13 @@ test('comments on a patch stay until it is sent back',async({page})=>{
 
 test('what was written to the leader waits in its own factory',async({page})=>{
   const at=(name:string,c:string)=>({name,file:'/work/'+name+'/pool.json',token:c.repeat(64),access:{trusted:true,allIn:false,autoRefresh:false}})
-  const says:Record<string,unknown>={...calm,openFactory:at('website','c')}
+  const says:Record<string,unknown>={...calm}
   await demo(page,says)
   const box=page.getByLabel('Message the leader'),rail=page.getByRole('navigation',{name:'Factory'}).getByRole('button',{name:'Switch factory'})
   const go=async(name:string)=>{
+    // Which one is open is not known here, so a press on either opens it.
+    says.openFactory=at(name,name==='website'?'c':'d')
+    says.factories=['workshop','website'].map((name,i)=>({id:'f'+i,name,pool:'/work/'+name+'/pool.json',open:false,state:'resting',running:0,waiting:0,finished_at:null}))
     await rail.click()
     await page.getByRole('dialog',{name:'Switch factory'}).getByRole('button',{name:new RegExp('^'+name)}).click()
     await expect(rail).toContainText(name)
@@ -71,7 +74,6 @@ test('what was written to the leader waits in its own factory',async({page})=>{
   await box.fill('Move the release to Friday.')
   await go('website')
   await expect(box).toHaveValue('')
-  says.openFactory=at('workshop','d')
   await go('workshop')
   await expect(box).toHaveValue('Move the release to Friday.')
 })
@@ -91,15 +93,16 @@ test('Home counts changes and no verdicts, and what it counts is in the list tha
 })
 
 test('an account in the sidebar opens its own view of Usage, also from there',async({page})=>{
-  const accounts=structuredClone(s.accounts!),grok=accounts.find(a=>a.id==='xai')!
-  Object.assign(grok,{state:'unread',fix:'page',limits:[{id:'grok-week',name:'Weekly',state:'unread',tightest:true}]})
+  // The view for Grok is only there on a Mac.
+  const accounts=structuredClone(s.accounts!),duet=accounts.find(a=>a.id==='claude-duet')!
+  Object.assign(duet,{state:'unread',fix:'offers',limits:[{id:'duet-week',name:'Weekly credit',state:'unread',tightest:true}]})
   await demo(page,{...calm,snapshot:{...s,accounts}})
-  const views=page.getByRole('group',{name:'Usage views'}),row=page.getByRole('button',{name:/^Grok subscription, Weekly not read/})
+  const views=page.getByRole('group',{name:'Usage views'}),row=page.getByRole('button',{name:/^Claude Duet, Weekly credit not read/})
   await visit(page,'Usage')
   for(let again=0;again<2;again++){
     await expect(views.getByRole('button',{name:'Allowances'})).toHaveAttribute('aria-pressed','true')
     await row.click()
-    await expect(views.getByRole('button',{name:'Grok'})).toHaveAttribute('aria-pressed','true')
+    await expect(views.getByRole('button',{name:'Offers'})).toHaveAttribute('aria-pressed','true')
     await views.getByRole('button',{name:'Allowances'}).click()
   }
 })

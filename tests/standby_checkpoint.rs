@@ -1206,6 +1206,52 @@ fn a_job_that_only_the_other_computer_can_check_waits_for_it() {
     assert_eq!(work(standby)["counts"], json!({"verified":3,"held":2}));
 }
 
+/// After a move to a new computer nobody goes on with it anywhere else.
+#[cfg(unix)]
+#[test]
+fn a_job_that_came_along_to_a_new_computer_is_held_like_any_other() {
+    let (old, new) = (working(), working());
+    let (old, new) = (old.path(), new.path());
+    let tools = needy(old, ["file", "program"]);
+    hand_over(old, new);
+    let job = |id: &str| {
+        let out = queue(new, &["--json", "status", id]).output().unwrap();
+        let row: Value = serde_json::from_slice(&out.stdout).unwrap();
+        (row["status"].clone(), row["reason"].clone())
+    };
+    let held = |why: &str| (json!("held"), json!(why));
+    // The file is here, and somebody edited it since.
+    let check = tools.join("check.py");
+    let script = fs::read_to_string(&check).unwrap();
+    fs::write(&check, format!("{script}# A comment.\n")).unwrap();
+    let away = old.join("away");
+    fs::rename(tools.join("mycheck"), &away).unwrap();
+    work(new);
+    assert_eq!(job("file"), held("input_changed"));
+    let waits = (json!("blocked"), json!("other_computer"));
+    assert_eq!(job("program"), waits);
+    // Whoever goes back to the old one after all finds both there as they were.
+    assert_eq!(hand_over(new, old)["jobs"], 0);
+    fs::write(&check, script).unwrap();
+    assert!(control(new, &["retry", "file"]));
+
+    // What is missing here stays missing, and only a person knows that the old one is gone.
+    fs::rename(&check, old.join("check")).unwrap();
+    work(new);
+    assert_eq!((job("file"), job("program")), (waits.clone(), waits));
+    let out = invoke(new, &["--pool", "pool.json", "cloud", "standby", "--off"]);
+    assert!(out.status.success());
+    work(new);
+    assert_eq!(job("file"), held("input_changed"));
+    assert_eq!(job("program"), held("execution_error"));
+    fs::rename(old.join("check"), check).unwrap();
+    fs::rename(away, tools.join("mycheck")).unwrap();
+    for id in ["file", "program"] {
+        assert!(control(new, &["retry", id]));
+    }
+    assert_eq!(work(new)["counts"], json!({"verified":2}));
+}
+
 /// An older program holds such a job, and nobody at the laptop has to try it again for that.
 #[test]
 fn a_job_that_was_only_held_there_goes_on_here() {
