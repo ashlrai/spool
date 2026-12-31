@@ -279,6 +279,8 @@ def outside(before, head):
     Without an answer from GitHub nothing goes out, because nobody could say whether something has to wait."""
     if not before:
         return []
+    for rev in (before, head):
+        require(re.fullmatch(r"[a-f0-9]{7,40}|v\d+\.\d+\.\d+", rev), f"Unexpected revision: {rev}.")
     inside = set(run("git", "log", "--format=%H", f"{before}..{head}").split())
     began = datetime.fromisoformat(run("git", "log", "-1", "--format=%cI", before))
     found = {}

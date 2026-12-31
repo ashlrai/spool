@@ -1191,6 +1191,12 @@ class PublishTests(unittest.TestCase):
             self.run_all()
         self.assertFalse([d for d in self.did if d.startswith("git diff")])
 
+    def test_a_malformed_revision_cannot_reach_git_from_outside(self):
+        with patch.object(publish, "run", side_effect=AssertionError("ran git")):
+            for before, head in (("--output=/tmp/outside", NEW), ("v0.1.0", "--output=/tmp/outside")):
+                with self.assertRaisesRegex(publish.ReleaseError, "Unexpected revision"):
+                    publish.outside(before, head)
+
     def test_a_malformed_cutoff_trailer_cannot_reach_git_as_an_option(self):
         repo, git_calls = self.root / "repo", []
         repo.mkdir()
