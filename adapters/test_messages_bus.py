@@ -903,6 +903,32 @@ class PacketTests(unittest.TestCase):
                 self.assertIn("remove write permission for the group and others", result["next"])
                 runner.assert_not_called()
 
+    def test_setuid_or_setgid_trusted_files_are_held_before_the_engine_runs(self):
+        with tempfile.TemporaryDirectory() as root:
+            engine = Path(root) / "spool"
+            pool = Path(root) / "pool.json"
+            engine.touch(mode=0o700)
+            pool.touch()
+            real_lstat = os.lstat
+            cmd = ["--spool", str(engine), "--pool", str(pool), "--expect-pool", "a" * 64,
+                   "--id", "task", "--target", "instinct", "preview"]
+            for target in (engine, pool):
+                for bit in (bus.stat.S_ISUID, bus.stat.S_ISGID):
+                    def elevated_mode(path, target=target, bit=bit):
+                        fields = list(real_lstat(path))
+                        if Path(path) == target:
+                            fields[0] |= bit
+                        return os.stat_result(fields)
+
+                    stdout = io.StringIO()
+                    with patch.object(bus.os, "lstat", side_effect=elevated_mode), \
+                            patch.object(bus.subprocess, "run") as runner, redirect_stdout(stdout):
+                        self.assertEqual(bus.main(cmd), 2)
+                    result = json.loads(stdout.getvalue())
+                    self.assertEqual(result["reason"], "invalid_paths")
+                    self.assertIn("wrote no claim and sent nothing", result["next"])
+                    runner.assert_not_called()
+
     def test_invalid_engine_says_nothing_was_sent_and_how_to_fix_it(self):
         with tempfile.TemporaryDirectory() as root:
             engine = Path(root) / "not-spool"
