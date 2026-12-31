@@ -101,6 +101,8 @@ class SlackTests(unittest.TestCase):
             ({"is_ext_shared": True}, {"cause": "shared_channel", "next": "rebind_channel"}),
             # Nobody can be invited to an archived channel, so that cause comes first.
             ({"is_member": False, "is_archived": True}, {"cause": "channel_archived", "next": "rebind_channel"}),
+            # A shared channel must be rebound, not joined, so that cause comes first.
+            ({"is_member": False, "is_ext_shared": True}, {"cause": "shared_channel", "next": "rebind_channel"}),
         ]
         for override, details in cases:
             with self.subTest(override=override), \

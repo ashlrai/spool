@@ -187,8 +187,7 @@ def connected(token, workspace, target, labels=None, *, posting=False, expected=
     # An archived channel cannot be invited to, so name it before is_member.
     if info.get("is_archived") is not False:
         raise Hold("channel_not_approved", cause="channel_archived", next="rebind_channel")
-    if info.get("is_member") is not True:
-        raise Hold("channel_not_approved", cause="not_in_channel", next="invite_sender")
+    # A shared channel must be rebound, not joined, so name it before is_member.
     if (info.get("is_ext_shared") is not False
             or any(info.get(key) is not None and info.get(key) is not False
                    for key in ("is_shared", "is_org_shared", "is_pending_ext_shared"))
@@ -197,6 +196,8 @@ def connected(token, workspace, target, labels=None, *, posting=False, expected=
                                "connected_team_ids", "connected_limited_team_ids",
                                "shared_team_ids"))):
         raise Hold("channel_not_approved", cause="shared_channel", next="rebind_channel")
+    if info.get("is_member") is not True:
+        raise Hold("channel_not_approved", cause="not_in_channel", next="invite_sender")
     _label(labels, "channel_name", info.get("name"))
     if posting:
         # Bind the sender and a recent lower bound from Slack's clock in
