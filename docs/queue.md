@@ -346,7 +346,8 @@ spool queue land empty-mean none-mean empty-total
 `--plan` names the files that several of these jobs change, and changes nothing. Without it,
 each job becomes one commit on the branch `spool/ready`, in the order you give. **Next** in
 the answer is the command that shows them. Your checkout and your own branch stay as they
-are.
+are. You can stop it at any time, and the branch has what landed until then. While you have
+the branch checked out yourself, nothing lands on it.
 
 The branch starts at your newest commit, so first commit what the jobs started from. Before
 the branch takes a change, Spool runs the [checks](checks.md) it can affect, on that
@@ -387,11 +388,13 @@ What only you can change is also in [your inbox](inbox.md), with a button for ea
 | `blocked` with `waiting_for_capacity` | Every plan that could take it is used up | `spool usage` says when one starts over. Then it is the same as for `paused` |
 | `blocked` with `disk_full` | The computers that could take it have no space left | [See what takes the space](storage.md). It goes on by itself once there is room |
 | `blocked` with `signed_out` | An agent that could take it is signed out | Sign in to it there, then run `spool access --refresh`. A running queue also finds out by itself, after about ten minutes |
-| `blocked` with `other_computer` | What its check needs is only on [the computer that it came from](three-macs.md#go-on-while-the-laptop-is-away) | Nothing. It goes on there. Or put what is missing here in its place, and the next shift tries it again |
+| `blocked` with `other_computer` | What its check needs is only on [the computer that it came from](three-macs.md#go-on-while-the-laptop-is-away) | Nothing. It goes on there. Or put what is missing here in its place, and the next shift tries it again. If that computer is gone for good, say `spool cloud standby --off` |
+| `blocked` with `plan_unreadable` | A file of [its plan](advance.md) is gone or damaged | `spool queue status ID` names it. Put it back as it was, and the next shift goes on. One that runs does so by itself |
 | `paused` with `signed_out` | It found out that its agent is signed out. The refused call takes nothing from its budget | The same |
-| `paused` | It waits for capacity | With `--for-seconds` it goes on by itself. Otherwise start `queue work` again later |
+| `paused` | It waits for capacity. `waiting_for` names whose, and `until` when that should be back, if a clock can tell | With `--for-seconds` it goes on by itself. Otherwise start `queue work` again later |
 | `paused` with `requires_original_mode` | It began in a shift that had other permissions | Start `queue work` with those. `spool queue status ID` names them. `--learn` makes no difference |
 | `failed` | No attempt passed the check, or the budget is used up | Read `spool trace q-ID`. [Say what should change](#send-a-patch-back), or add it again with a larger budget |
+| `paused` with `disk_full` | The disk was full when its check failed, so nobody knows yet whether the answer is right | [See what takes the space](storage.md#when-a-disk-stays-full). The answer is kept, and is checked again once there is room |
 | `unanswered` | No agent gave an answer that could be used to a job of the family `review`, `changelog` or `news`, which Spool adds for itself | Nothing. It asks you nothing and changed no file. `spool trace q-ID` says what came |
 | `held` | The check itself broke, or a file changed | `spool queue status ID` says what broke, and `spool queue describe ID` which file changed. Repair that, then `spool queue retry ID`. An answer with which the check breaks again, and without which it works, has not passed |
 | `held` with `asked` | Its agent has a question | [Answer it](inbox.md) |
@@ -436,9 +439,11 @@ aside and goes on with the others.
 | A pull request of the loop | 90 minutes | 4 hours |
 | The command that follows a merge | 30 minutes | 30 minutes |
 | An agent whose calls only break off | 20 minutes | 4 hours |
+| The disk of this computer is full | at once | never |
 | The shift | 3 minutes | 15 minutes |
 | A shift or a loop that ended without being told to | at once | 10 minutes |
 | One that goes on without a key of its former terminal | at once | never |
+| Jobs wait, nobody is at work, and what is left of an account that could do them cannot be read | 20 minutes | never |
 
 A shift is told to end by its time, by `spool queue stop`, by `spool service stop` if that
 kept it, and by whoever works in its terminal. Ctrl-C there ends it for good, also when
@@ -467,6 +472,10 @@ minute more. What runs already goes on.
 Home in the app and the first page on your phone begin with it too. If it lasts longer
 than 30 minutes, a [linked chat](chat.md) gets one message. The phone and the chat get
 only Spool's own words, because those of a check can name private files.
+
+A loop that tests [dependency repairs](improve.md#propose-tested-npm-repairs) counts only
+after 75 minutes, and what Spool did about it has failed after 150. The same goes for changes
+and issues that wait for a loop whose last pass of repairs took more than ten minutes.
 
 A loop that usually lands less often gets three times as long as usual. Nothing counts
 while this computer sleeps, or from before the shift began. When all goes on, you see

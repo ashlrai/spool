@@ -117,9 +117,15 @@ impl Ticket {
         self.progress.failed = Some((failed + 1, now() + pause));
     }
 
+    /// Whether it could not go on a moment ago, and is not tried again yet.
+    fn rests(&self) -> bool {
+        let again_at = self.progress.failed.map(|(_, again_at)| again_at);
+        again_at.is_some_and(|at| at > now())
+    }
+
     fn ready(&self, q: &Queue) -> bool {
         let p = &self.progress;
-        if p.failed.is_some_and(|(_, again_at)| again_at > now()) {
+        if self.rests() {
             return false;
         }
         match p.status {
@@ -618,9 +624,25 @@ pub(in crate::queue) fn claimable(q: &Queue, e: &Entry, pool: &Pool) -> Result<b
     {
         return Ok(false);
     }
-    let Ok(suite) = Suite::load(&t.plan, pool) else {
-        // Half of a file can be there. Nobody gets the job before all of it is.
-        return Ok(false);
+    let suite = match Suite::load(&t.plan, pool) {
+        Ok(suite) => suite,
+        Err(error) => {
+            // Half of a file can be there, or none of it. Nobody gets the job before all of it
+            // is, and the job says which file that is. Each round looks, so it goes on as soon
+            // as the file is back, but a round that comes a moment later is no other try.
+            if !t.rests() {
+                t.postpone();
+                save(&path(q, id)?, &t)?;
+            }
+            let mut next = e.clone();
+            next.set(Status::Blocked, Some("plan_unreadable"));
+            let why = format!("It goes on once its plan can be read again. {error:#}");
+            next.why = Some(improve::line(&why, 600));
+            if (e.status, &e.reason, &e.why) != (next.status, &next.reason, &next.why) {
+                q.save_receipt(e, &next)?;
+            }
+            return Ok(false);
+        }
     };
     if suite.fingerprint != t.plan_sha256 {
         t.progress.status = State::Invalid;
@@ -629,6 +651,9 @@ pub(in crate::queue) fn claimable(q: &Queue, e: &Entry, pool: &Pool) -> Result<b
             close_open(q, id)?;
         }
         return Ok(false);
+    }
+    if t.progress.failed.take().is_some() {
+        save(&path(q, id)?, &t)?;
     }
     Ok(true)
 }

@@ -62,7 +62,7 @@ use crate::{
     report, show,
     spec::{Map, Mission, Pool, digest, read},
     still,
-    store::{Record, now, run_dir, save},
+    store::{Record, now, run_dir, save, wait},
     teammates, transport,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -634,11 +634,18 @@ enum Back {
 impl Book {
     fn load(state: &Path) -> Result<Self> {
         let path = state.join("inbox.json");
-        Ok(if path.try_exists()? {
+        let mut book: Self = if path.try_exists()? {
             read(&path)?
         } else {
             Self::default()
-        })
+        };
+        // A crash can come after its job has the answer and before it is in here.
+        for question in book.questions.values_mut() {
+            if question.answer.is_none() {
+                question.answer = question.noted(state);
+            }
+        }
+        Ok(book)
     }
 
     fn edit<T>(state: &Path, change: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
@@ -674,6 +681,28 @@ impl Book {
             Some((State::Doing, says, at)) if now() < at + PATIENCE => Some((says, *at)),
             _ => None,
         }
+    }
+
+    /// Whether this question has just this answer already. One that has another is settled.
+    fn settled(&self, id: &str, text: Option<&str>) -> Result<bool> {
+        let answer = self.questions.get(id).and_then(|q| q.answer.as_ref());
+        let same = match answer {
+            Some((_, given)) => text == Some(given),
+            None if self.gone.contains_key(id) => text.is_none(),
+            None => return Ok(false),
+        };
+        ensure!(same, "this is settled already");
+        Ok(true)
+    }
+
+    /// The name of this answer, if it is the one that this got already.
+    fn given(&self, id: &str, said: &Said) -> Option<String> {
+        let Some(question) = self.questions.get(id) else {
+            let go = matches!(said, Said::Answer(name) if name == "go");
+            return (go && self.gone.contains_key(id)).then(|| "go".into());
+        };
+        let (sent, text) = question.means(said)?;
+        self.settled(id, Some(&text)).ok()?.then_some(sent)
     }
 
     /// Whether Spool answers this kind by itself.
@@ -839,6 +868,15 @@ pub(crate) fn answer(
     wanted.retain(|e| ids.contains(&e.id.as_str()) && !book.gone.contains_key(&e.id));
     // One of several can be settled another way meanwhile.
     if wanted.is_empty() {
+        // The same button a second time is no other answer.
+        let given = ids.iter().map(|id| book.given(id, said));
+        if let Some(sent) = given.collect::<Option<Vec<_>>>() {
+            let says = match book.runs.get(ids[0]) {
+                Some((State::Done, says, _)) if ids.len() == 1 => Some(says),
+                _ => None,
+            };
+            return Ok(json!({"version":1,"answered":ids,"sent":sent.first(),"says":says}));
+        }
         let known = |id: &&str| {
             book.gone.contains_key(*id)
                 || book.runs.contains_key(*id)
@@ -1002,6 +1040,11 @@ fn can_undo(state: &Path, book: &Book, id: &str) -> bool {
     whole(state, book, id).is_ok()
 }
 
+/// Whether a person said that GitHub is enough where Messages cannot be read.
+pub(crate) fn enough(state: &Path) -> bool {
+    Book::load(state).is_ok_and(|book| book.gone.contains_key("mate-answers"))
+}
+
 /// All that one press answered, if each of it can still come back.
 fn whole<'a>(state: &Path, book: &'a Book, id: &str) -> Result<Vec<(&'a String, &'a Taken)>> {
     let none = || format!("{id} cannot be undone");
@@ -1082,6 +1125,17 @@ pub(crate) fn says(state: &Path, id: &str, what: &str) -> Result<()> {
     })
 }
 
+/// Somebody else can answer the same question at this moment. Whoever comes second waits
+/// here, and then sees that it has an answer.
+fn one_answer(state: &Path) -> Result<File> {
+    wait(&state.join("answers.lock"))
+}
+
+/// How a note begins that brings the answer to this.
+fn opening(ask: &str) -> String {
+    format!("{ASKED}{ask}\nThe operator answers: ")
+}
+
 /// Do what an answer says. Its command gets the words on stdin.
 fn act(state: &Path, path: &Path, entry: &Entry, run: &[String], text: Option<&str>) -> Result<()> {
     let question = entry.kind == QUESTION || entry.kind == DECISION;
@@ -1093,13 +1147,17 @@ fn act(state: &Path, path: &Path, entry: &Entry, run: &[String], text: Option<&s
             text.len()
         );
     }
+    let _one = question.then(|| one_answer(state)).transpose()?;
+    if question && Book::load(state)?.settled(&entry.id, text)? {
+        return Ok(());
+    }
     if !run.is_empty() {
         let asked = Book::load(state)?.questions.remove(&entry.id);
         let mate = asked.filter(|q| q.mate.is_some());
         let text = text.map(|text| match (&mate, question && entry.job.is_some()) {
             (Some(asked), _) => asked.told(text),
             // Every call starts without memory, so the answer brings the question.
-            (_, true) => format!("{ASKED}{}\nThe operator answers: {text}", entry.ask),
+            (_, true) => opening(&entry.ask) + text,
             _ => text.into(),
         });
         spool(path, run, text)?;
@@ -1142,6 +1200,18 @@ pub(crate) fn spool(path: &Path, run: &[String], text: Option<String>) -> Result
 /// again, so a factory goes on without anybody.
 pub(crate) fn by_itself(pool: &Pool, state: &Path, path: &Path) -> Result<()> {
     let book = Book::load(state)?;
+    let of = |job, answered| {
+        let mut all = book.questions.values();
+        all.any(|q| q.job.as_ref() == Some(job) && q.answer.is_some() == answered)
+    };
+    let waited = book.questions.values().filter(|q| q.waits);
+    let waited: BTreeSet<_> = waited.filter_map(|q| q.job.as_ref()).collect();
+    for job in waited
+        .into_iter()
+        .filter(|job| of(job, true) && !of(job, false))
+    {
+        let _ = queue::answered(state, job);
+    }
     if !book.all_in && book.always.is_empty() {
         return Ok(());
     }
@@ -1449,12 +1519,15 @@ pub(crate) fn answered(state: &Path, path: &Path, id: &str, text: &str) -> Resul
         "an answer can have {MAX_ANSWER} bytes, this one has {}",
         text.len()
     );
+    let _one = one_answer(state)?;
     let book = Book::load(state)?;
     let question = book
         .questions
         .get(id)
         .with_context(|| format!("there is no question {id}"))?;
-    ensure!(question.answer.is_none(), "this is settled already");
+    if book.settled(id, Some(text))? {
+        return Ok(());
+    }
     let yourself = Answer::yourself(&Field {
         label: "",
         then: "",
@@ -1466,7 +1539,7 @@ pub(crate) fn answered(state: &Path, path: &Path, id: &str, text: &str) -> Resul
     if person_only(question.text()).is_some() && !question.person && !yourself {
         bail!("only a person decides this");
     }
-    let note = format!("{ASKED}{}\nThe operator answers: {text}", question.text);
+    let note = opening(&question.text) + text;
     if let Some(job) = &question.job {
         let next = improve::origin(&improve::loops(state), job);
         let run = match next.filter(|_| !notes::heard(state, job)) {
@@ -1516,6 +1589,7 @@ pub(crate) fn pass_on(state: &Path, id: &str, passed: Passed) -> Result<()> {
 
 /// Undo of an answer: the person is asked, and the job hears that it no longer holds.
 pub(crate) fn reopen(state: &Path, path: &Path, id: &str) -> Result<()> {
+    let _one = one_answer(state)?;
     let book = Book::load(state)?;
     let question = book
         .questions
@@ -1707,6 +1781,46 @@ impl Question {
 
     pub(crate) fn choices(&self) -> &[String] {
         &self.choices
+    }
+
+    /// The label of an answer to this and what it says, also once it has one.
+    fn means(&self, said: &Said) -> Option<(String, String)> {
+        let name = match said {
+            Said::Words(text) => return Some((text.trim().into(), text.trim().into())),
+            Said::Answer(name) => name,
+        };
+        let mut read = self.clone();
+        if let Some(passed) = &self.passed {
+            (read.text, read.choices) = (passed.ask.clone(), passed.choices.clone());
+        }
+        let field = Field {
+            label: "",
+            then: "",
+            run: vec![],
+        };
+        let entry = Entry {
+            answers: read.answers(&field, Answer::yourself(&field)),
+            text: Some(field),
+            ..Entry::new(QUESTION, "", read.text, "")
+        };
+        let answer = entry.answer(name)?;
+        Some((answer.label.clone(), answer.says.clone()?))
+    }
+
+    /// The answer that its job has as a note, since it asked this and since the last Undo.
+    fn noted(&self, state: &Path) -> Option<(u64, String)> {
+        let notes = notes::said(state, self.job.as_deref()?, self.at);
+        let passed = self.passed.as_ref().map(|passed| &passed.ask);
+        let asks = [Some(&self.text), passed].into_iter().flatten();
+        // A note has the names as this project writes them.
+        let asks: Vec<_> = asks
+            .filter(|_| !notes.is_empty())
+            .map(|ask| crate::words::heard(&opening(ask), state))
+            .collect();
+        notes.into_iter().find_map(|note| {
+            let answer = asks.iter().find_map(|ask| note.text.strip_prefix(ask))?;
+            Some((note.at, answer.into()))
+        })
     }
 
     /// The question in what an agent wrote, and the text before it. It starts in a

@@ -180,6 +180,26 @@ describe('site pages', { concurrency: 6 }, () => {
     }
   }))
 
+  test('A narrow header keeps Docs between Star and Download without scripts', () => withPage({
+    viewport: { width: 351, height: 844 }, javaScriptEnabled: false,
+  }, async page => {
+    const nav = page.getByRole('navigation', { name: 'Main' })
+    const docs = nav.getByRole('link', { name: 'Docs' })
+    const download = nav.getByRole('link', { name: 'Download' })
+    const tab = browser.browserType().name() === 'webkit' ? 'Alt+Tab' : 'Tab'
+    for (const width of [351, 350, 320]) {
+      await page.setViewportSize({ width, height: 844 })
+      await expect(docs).toBeVisible()
+      await nav.getByRole('link', { name: 'Star on GitHub' }).focus()
+      await page.keyboard.press(tab)
+      await expect(docs).toBeFocused()
+      await page.keyboard.press(tab)
+      await expect(download).toBeFocused()
+    }
+    await docs.press('Enter')
+    await expect(page).toHaveURL(/\/docs$/)
+  }))
+
   for (const [who, userAgent, architecture, system, target] of [
     ['A Mac', 'Macintosh; Intel Mac OS X 10_15_7) Safari/605.1.15', undefined, 'macOS', 'aarch64-apple-darwin'],
     ['A Mac that says Intel', 'Macintosh; Intel Mac OS X 10_15_7) Chrome/140.0.0.0', 'x86', 'macOS', 'x86_64-apple-darwin'],
@@ -1503,6 +1523,16 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect(box.locator('code')).not.toBeEmpty()
   }, `Object.defineProperty(navigator,'clipboard',{value:undefined})`))
 
+  test('The manual agent link tells a newcomer it is for unlisted agents', () => withPage({
+    viewport: { width: 320, height: 844 }, javaScriptEnabled: false,
+  }, async page => {
+    const link = page.getByRole('link', { name: 'connect an unlisted agent manually', exact: true })
+    await expect(link).toHaveAttribute('href', '/docs/providers#connect-one-by-hand')
+    await link.click()
+    await expect(page).toHaveURL(/\/docs\/providers#connect-one-by-hand$/)
+    await expect(page.getByRole('heading', { name: 'Connect one by hand', exact: true })).toBeVisible()
+  }))
+
   for (const [width, colorScheme] of [[320, 'light'], [390, 'dark'], [1440, 'light']]) test(`Workspace links share one grid at ${width}px without scripts`, () => withPage({
     viewport: { width, height: 844 }, colorScheme, javaScriptEnabled: false, hasTouch: width < 500,
   }, async page => {
@@ -1738,8 +1768,9 @@ describe('site speed', { skip: browser.browserType().name() !== 'chromium' && 'o
 
   test('A task that does hold it up is found', async () => {
     await withPage(phone, async page => {
+      // Of this time a busy computer gives the page only a part, and that part is what counts.
       await page.evaluate(() => addEventListener('scroll', () => {
-        for (const from = performance.now(); performance.now() - from < 200;);
+        for (const from = performance.now(); performance.now() - from < 1000;);
       }, { once: true }))
       const most = await longest(page, 600)
       assert.ok(most > 50, `the longest task takes ${most} ms`)

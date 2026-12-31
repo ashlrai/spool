@@ -44,7 +44,7 @@ class WindowsAdapters(unittest.TestCase):
         with (
             patch.dict(os.environ, self.env, clear=True),
             patch("shutil.which", return_value=self.binary) as which,
-            patch("subprocess.run") as execute,
+            patch("subprocess.run", return_value=SimpleNamespace(returncode=0)) as execute,
         ):
             self.assertEqual(worker.prerequisites(args), ("available", "cli_present"))
             worker.cli_request(args, "task", "writer", self.root)

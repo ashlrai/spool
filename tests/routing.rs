@@ -996,6 +996,39 @@ impl Fleet {
     }
 }
 
+/// The first job waits until its probe gives up. No job after it does.
+#[cfg(unix)]
+#[test]
+fn a_computer_that_sleeps_keeps_no_agent_here_waiting() {
+    let f = Fleet::new(&["here", "far"]);
+    let ssh = f.root().join("ssh");
+    fs::write(&ssh, "#!/bin/sh\nexec sleep 60\n").unwrap();
+    fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    f.change("pool.json", |pool| {
+        pool["resources"]["here"]["probe"] = json!(true);
+        pool["resources"]["far"]["probe"] = json!(true);
+        pool["resources"]["far"]["host"] = json!("mini");
+        pool["resources"]["far"]["command"] = json!(["worker"]);
+    });
+    for id in ["one", "two", "three", "four"] {
+        f.add(id);
+    }
+    let path = format!("{}:{}", f.root().display(), std::env::var("PATH").unwrap());
+    let mut work = f.command(&["queue", "work", "--live", "--allow", "subscription,ssh"]);
+    let mut work = work
+        .env("PATH", path)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    f.wait("calls");
+    let first = Instant::now();
+    assert!(work.wait().unwrap().success());
+    // A probe of a computer that says nothing takes five seconds, and three jobs were left.
+    let took = first.elapsed();
+    assert!(took < Duration::from_secs(10), "{took:?}");
+    assert_eq!(f.calls().matches(" here").count(), 4, "{}", f.calls());
+}
+
 #[test]
 fn an_agent_works_on_the_next_job_while_its_answer_is_checked() {
     let f = Fleet::new(&["only"]);
@@ -1092,9 +1125,16 @@ fn another_try_goes_back_to_its_agent_once_that_has_a_place() {
                 job["calling"]["workers"][0] == "mine"
             });
         }
+        // This answer takes a while too, because "two" waits no longer than that for its next
+        // one while "one" has the agent. But "one" has to wait only for the end of it, much
+        // less long than its own first answer took, also on a busy computer.
+        let end = Instant::now() + Duration::from_secs(10);
+        while f.calls().lines().count() < 2 {
+            assert!(Instant::now() < end, "{how} {}", f.calls());
+            thread::sleep(Duration::from_millis(20));
+        }
+        thread::sleep(Duration::from_millis(1500));
         fs::remove_file(f.root().join("hold-wrong")).unwrap();
-        // This answer takes a while too, but much less long than "one" waits for it,
-        // also on a busy computer.
         thread::sleep(Duration::from_millis(500));
         assert_eq!(f.calls(), "one mine\ntwo mine\n", "{how}");
         // While it is checked, a new job may have its agent. So keep that agent

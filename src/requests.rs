@@ -37,7 +37,7 @@ pub struct Options {
     #[command(subcommand)]
     from: Place,
     /// Look again every five minutes for so long. `spool service start requests` keeps it going.
-    #[arg(long, global = true, default_value_t = 0, value_name = "SECONDS")]
+    #[arg(long, global = true, default_value_t = 0, value_name = "SECONDS", value_parser = clap::value_parser!(u64).range(0..=604800))]
     for_seconds: u64,
 }
 

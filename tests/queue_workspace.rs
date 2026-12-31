@@ -172,6 +172,26 @@ fn queue_add_shows_a_workspace_and_makes_it_only_with_the_hash_it_printed() {
         "{\"made\": true}\n"
     );
 
+    // The mission can lie beside the pool, also when that folder has a repository of its own.
+    let mission = fs::read_to_string(repo.join("mission.json")).unwrap();
+    let mut mission: Value = serde_json::from_str(&mission).unwrap();
+    mission["root"] = json!("../project");
+    let kit = root.join("kit");
+    fs::create_dir(&kit).unwrap();
+    fs::write(kit.join("mission.json"), mission.to_string()).unwrap();
+    let copy = root.join("beside");
+    let beside = || {
+        let mission = "kit/mission.json";
+        let copy = copy.to_str().unwrap();
+        let args = ["add", mission, "--id", "beside", "--workspace", copy];
+        invoke(root, &args, 0)["workspace"]["commit"].take()
+    };
+    assert_eq!(beside(), shown["workspace"]["commit"]);
+    git(&kit, &["init", "-q"]);
+    git(&kit, &["add", "-A"]);
+    git(&kit, &["commit", "-qm", "Settings"]);
+    assert_eq!(beside(), shown["workspace"]["commit"]);
+
     // A setup that fails says why, and where the working copy is.
     fs::write(
         repo.join(".spool-workspace.json"),

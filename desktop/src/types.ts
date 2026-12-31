@@ -65,7 +65,9 @@ export type Account = {id:string; name:string; kind:string; maker?:string; mark?
   /** How a persistent agent is, and the account it draws from. */
   teammate?:Teammate; uses?:string
   /** What a job takes of it, in a sentence, and from how many jobs somebody knows that. */
-  cost?:{says:string;jobs?:number}
+  cost?:{says:string;jobs?:number;seconds_per_job?:number}
+  /** What the model of each worker on a computer of one's own takes there, as far as somebody saw it. */
+  sizes?:Record<string,{disk_bytes?:number;memory_bytes?:number}>
   may_use?:MayUse; free_reset?:{use_by:number;read_at:number}; groups:string[]; workers:string[]; limits:Limit[]; models?:Model[]}
 /** A session that the person has with an agent outside Spool. The one they typed in last is steered. */
 export type Outside = {id?:string; tool:string; mark:string; app?:'desktop'|'terminal'|'editor'; folder:string; workbench?:string; title?:string
@@ -176,10 +178,12 @@ export type Vault = {keys:VaultKey[];accounts:VaultAccount[]}
 export type Awake = {here:string;hosts:Record<string,string>}
 export type ActivityCall = {worker:string;role:string;step:number;start:number;end:number|null;elapsed_ms:number|null;notes:number
   outcome:'working'|'replied'|'quota'|'declined'|'rejected'|'stopped'|'lost';why?:string
-  /** What it worked with, once it ended. */
+  /** What it worked with: from its start where somebody picked that for it, else once it ended. */
   uses?:string
   /** What its tool told until now, in millionths of a dollar at API prices, and who pays: a plan, a credit or a key. */
   tokens?:number|null;micro_usd?:number;billing?:string}
+/** What a call or a job says of its model: in words, or with all its parts. An open one has `end:null`. */
+export type Work = {uses?:string|Omit<Uses,'from'>|null; end?:number|null}
 export type ActivityMark = {at:number;kind:'passed'|'failed'|'handoff'|'paused';step:number;worker?:string;from?:string}
 export type ActivityRun = {run:string;job:string|null;status:string;units:number;calls:ActivityCall[];marks:ActivityMark[]
   hands?:{app:string;at:number;actions:number}}

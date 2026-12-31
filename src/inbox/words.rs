@@ -327,6 +327,11 @@ pub(super) const WORDS: &[Words] = &[
         nothing: "If you do nothing, all other work goes on." },
 
     // Accounts, keys and this computer.
+    Words { of: "unread", several: "",
+        ask: "", why: "",
+        answers: &[way("open", "See the accounts", "What each of them says, and when it was last read.", "")],
+        best: "",
+        nothing: "If you do nothing, no new work starts until one can be read." },
     Words { of: "disk", several: "",
         ask: "", why: "",
         answers: &[way("open", "", "The largest folders. Nothing is deleted without you.", "")],
@@ -455,6 +460,14 @@ pub(super) const WORDS: &[Words] = &[
         ],
         best: "",
         nothing: "If you do nothing, Spool keeps trying." },
+    Words { of: "release.rewritten", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("anew", "Begin it anew", "Spool makes its branch from what is there now, with its own changes that are not there yet.", "Spool begins its branch anew."),
+            way("go", "Not now", "Nothing goes out to GitHub until then.", "You left it as it is."),
+        ],
+        best: "It comes first because what was taken out stays out with it.",
+        nothing: "If you do nothing, no change goes out to GitHub." },
     Words { of: "loop", several: "",
         ask: "", why: "",
         answers: &[
@@ -479,6 +492,14 @@ pub(super) const WORDS: &[Words] = &[
         ],
         best: "",
         nothing: "If you do nothing, it stays open. Nobody repairs it before the loop works again." },
+    Words { of: "branch", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("open", "", "How long it has failed, and what the agent said.", ""),
+            way("go", "", "Spool looks at it every five minutes, but asks no agent again.", "You left it as it is."),
+        ],
+        best: "",
+        nothing: "If you do nothing, what the loop sends there fails the same." },
     Words { of: "slow", several: "",
         ask: "", why: "",
         answers: &[
@@ -530,7 +551,7 @@ pub(super) const WORDS: &[Words] = &[
     Words { of: "maintainer", several: "",
         ask: "", why: "",
         answers: &[
-            way("open", "", "The request on GitHub, where you can answer. What you write there counts.", ""),
+            way("open", "", "The request on GitHub, where you can answer. While your agents work, Spool looks there once an hour.", ""),
             way("go", "", "It stays as it is, and you hear of it again once something is added to it.", "You left it as it is."),
         ],
         best: "",

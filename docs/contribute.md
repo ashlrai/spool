@@ -41,7 +41,8 @@ what would not be lost, and a local model takes part too.
 You need [`gh`](https://cli.github.com), signed in to GitHub, a
 [pool](../README.md#connect-what-you-have), and [a sandbox](sandbox.md), because the project's
 code runs on your computer. Without `check_inside` in the pool, Spool uses `sandbox-exec` on a
-Mac and `bwrap` on Linux. If neither works, it stops.
+Mac and `bwrap` on Linux. There it also hides `~/.ssh`, `~/.gnupg` and each folder where a
+program listens, up to two folders deep in your home folder. If neither works, it stops.
 
 ## What others see
 
@@ -81,7 +82,9 @@ you, there and in your [inbox](inbox.md):
 - a request that was answered three times, or that an agent tried without success,
 - a branch that somebody else changed.
 
-What you write there yourself counts as your answer to all that was said before.
+What you write there yourself counts as your answer to all that was said before. While your
+[queue](queue.md) works, Spool looks once an hour at what waits for you, and takes from the inbox
+what you answered or what landed. `--results` looks at once.
 
 Each answer is one job of `--limit`. With `--weekly` it does this too, if you said yes after Spool
 learned it. Otherwise `--results` tells you to say it again.

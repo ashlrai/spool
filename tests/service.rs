@@ -387,7 +387,10 @@ impl Place {
         for kept in book["commands"].as_object_mut().unwrap().values_mut() {
             kept["next_at"] = json!(1);
         }
-        fs::write(self.at(".spool/service.json"), book.to_string()).unwrap();
+        // The supervisor reads it at any moment, and half of it says nothing.
+        let (new, file) = (self.at(".spool/new.json"), self.at(".spool/service.json"));
+        fs::write(&new, book.to_string()).unwrap();
+        fs::rename(new, file).unwrap();
     }
     fn record(&self) -> Value {
         serde_json::from_slice(&fs::read(self.at(".spool/service.json")).unwrap()).unwrap()

@@ -64,7 +64,10 @@ pub(crate) mod receive;
 mod unwanted;
 mod weekly;
 use ask::{Answer, Helpers, ask, call};
-pub(crate) use weekly::{told, waiting};
+pub(crate) use weekly::{follow, told, waiting};
+
+/// The label of issues that anybody's agents may take.
+const LABEL: &str = "agent ready";
 
 #[derive(clap::Args, Default)]
 pub struct Options {
@@ -95,7 +98,7 @@ pub struct Options {
     #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..))]
     limit: u32,
     /// The label of the issues that agents may take.
-    #[arg(long, default_value = "agent ready")]
+    #[arg(long, default_value = LABEL)]
     label: String,
     /// Say yes to all that is listed, without being asked.
     #[arg(long)]
@@ -493,9 +496,11 @@ impl Pull {
 }
 
 /// A project gets no more than it can answer. Spool answers by itself, so there only the
-/// person's own count, and in a project of their own only what Spool sent.
+/// person's own count, and in a project of their own only what Spool sent. The dependency
+/// repairs of a project come from its own loop and can wait there for long.
 fn full(pulls: &[Pull], login: &str, most: usize, repo: &str, ours: bool) -> bool {
-    let spool = |pull: &&Pull| pull.head_ref_name.starts_with("spool/") || pull.body.contains(MARK);
+    let sent = |head: &str| head.starts_with("spool/") && !head.contains("-repair-prs/");
+    let spool = |pull: &&Pull| sent(&pull.head_ref_name) || pull.body.contains(MARK);
     let own = pulls.iter().filter(|pull| pull.author.is(login));
     let own = own.filter(|pull| !ours || spool(pull));
     let alone = repo.eq_ignore_ascii_case(SPOOL);
@@ -581,7 +586,10 @@ fn files(clone: &Path) -> Result<Result<Vec<String>, &'static str>> {
         &["ls-files", "--stage", "-z"],
         "could not list the project's files",
     )?;
-    let listed = std::str::from_utf8(&listed)?.split_terminator('\0');
+    let Ok(listed) = std::str::from_utf8(&listed) else {
+        return Ok(Err(ODD_NAME));
+    };
+    let listed = listed.split_terminator('\0');
     let mut names = vec![];
     for entry in listed {
         let (mode, name) = entry.split_once('\t').context("odd entry in Git's index")?;
