@@ -424,6 +424,20 @@ class CodexTests(unittest.TestCase):
         self.assertIn("Permission denied", str(raised.exception))
         self.assertFalse(path.exists())
 
+    def test_codex_refuses_when_the_log_cannot_be_created(self):
+        (self.root / "cloud").write_text("not a folder")
+        said = self.say("starts", "codex", "--environment", ENVIRONMENT, "start")
+        self.assertEqual(said["state"], "refused")
+        self.assertIn("could not be created", said["why"])
+        self.assertEqual(self.called(), [])
+
+        (self.root / "cloud").unlink()
+        args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=10)
+        with patch.object(hosted.os, "open", side_effect=PermissionError(13, "Permission denied")), \
+                self.assertRaises(hosted.Refused) as raised:
+            hosted.codex_start(args, self.job)
+        self.assertIn("Permission denied", str(raised.exception))
+
     def test_codex_refuses_and_cleans_up_when_no_executable_was_found(self):
         path = hosted.codex_log(self.job)
         args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=10, cli=None)
