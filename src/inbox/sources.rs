@@ -680,9 +680,10 @@ impl<'a> See<'a> {
                 ..Entry::new("start", &about, ask, why)
             });
         }
-        for (name, why, queue) in service::failing(self.state) {
+        for (name, why, queue, since) in service::failing(self.state) {
             let what = if queue { "the queue" } else { &name };
             out.push(Entry {
+                since,
                 waiting: if queue { waiting } else { 0 },
                 answers: vec![
                     Answer::open("See what runs", "queue", &["service", "status"]),
@@ -782,6 +783,7 @@ impl<'a> See<'a> {
             out.push(Entry {
                 host: Some(host.clone()),
                 waiting: waits.count(),
+                since: row["since"].as_u64(),
                 answers: vec![Answer::open("See what takes the space", "disk", &run)],
                 ..Entry::new(
                     "disk",

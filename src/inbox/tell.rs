@@ -20,7 +20,15 @@ const DAY: u64 = 24 * 60;
 pub(crate) const APP: &str = "app";
 /// What somebody settles and what can then come back under its old name. A later
 /// beginning of any other kind can also mean that Spool only looked again.
-const RETURNS: [&str; 5] = [super::HELD, "unclear", "changed", super::MATE, "signin"];
+const RETURNS: [&str; 7] = [
+    super::HELD,
+    "unclear",
+    "changed",
+    super::MATE,
+    "signin",
+    super::FAILING,
+    "disk",
+];
 /// The answers that only let work go on. Nobody has to read the question first.
 const QUICK: [&str; 3] = ["retry", "resume", "yourself"];
 

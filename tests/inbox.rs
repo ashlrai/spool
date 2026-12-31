@@ -2149,6 +2149,54 @@ fn a_pool_file_that_waits_for_a_yes_is_told_once_for_each_version() {
 }
 
 #[test]
+fn a_disk_that_is_full_again_and_a_command_that_fails_again_are_told_again() {
+    let f = Factory::new(&["a"]);
+    f.add("one", json!({}));
+    fs::write(f.root().join("hold"), "").unwrap();
+    let shift = f.shift();
+    f.until("call", || f.calls().len() == 1);
+    let life = fs::File::create(f.root().join(".spool/service.lock")).unwrap();
+    life.lock().unwrap();
+    let disk = |since: Option<u64>| {
+        let hold =
+            since.map(|since| json!({"status":"full","words":"Little is left.","since":since}));
+        let holds = hold.map_or(json!({}), |hold| json!({"local":hold}));
+        f.write(".spool/queue/storage.json", &holds);
+    };
+    let page = |since: Option<u64>| {
+        let error = since.map(|_| "port 1 is in use");
+        let kept =
+            json!({"args":["remote","serve"],"ended_at":now(),"error":error,"failing_since":since});
+        let book = json!({"version":1,"program":"spool","commands":{"page":kept}});
+        f.write(".spool/service.json", &book);
+    };
+    f.json(&["inbox", "tell", "--app", "on"]);
+    let next = || f.json(&["inbox", "tell", "--next"])["notice"].take();
+    let told = || {
+        next();
+        later(&f, 601);
+        next()["body"].take()
+    };
+    for (what, says) in [
+        (&disk as &dyn Fn(Option<u64>), "A full disk."),
+        (&page, "Something to look at."),
+    ] {
+        what(Some(now() - 9000));
+        let body = told();
+        assert!(body.as_str().unwrap().starts_with(says), "{body}");
+        assert_eq!(told(), Value::Null, "it is the same one");
+        what(None);
+        assert_eq!(told(), Value::Null);
+        // Later in the same week.
+        what(Some(now()));
+        let body = told();
+        assert!(body.as_str().unwrap().starts_with(says), "{body}");
+        what(None);
+    }
+    drop(shift);
+}
+
+#[test]
 fn a_job_that_breaks_off_again_is_told_again() {
     let f = Factory::new(&["codex"]);
     let next = || f.json(&["inbox", "tell", "--next"])["notice"].take();

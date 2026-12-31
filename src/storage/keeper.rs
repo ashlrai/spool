@@ -5,11 +5,12 @@ use crate::{
     Permissions,
     fleet::LOCAL,
     health,
-    spec::{Map, Pool},
-    store::save,
+    spec::{Map, Pool, read},
+    store::{now, save},
 };
 use anyhow::Result;
 use serde::Serialize;
+use serde_json::Value;
 use std::{
     cell::Cell,
     collections::BTreeSet,
@@ -44,6 +45,8 @@ fn look(held: bool) -> Duration {
 struct Hold {
     status: &'static str,
     words: String,
+    /// When it began, so that a disk that is full again is news again.
+    since: u64,
     /// Which of its disks is full.
     #[serde(skip)]
     what: What,
@@ -80,6 +83,7 @@ impl Keeper {
         file: PathBuf,
     ) -> Self {
         let mut keeper = Self::default();
+        let before: Value = read(&file).unwrap_or_default();
         let _ = save(&file, &Map::<Hold>::new());
         if trial(state) {
             return keeper;
@@ -92,6 +96,7 @@ impl Keeper {
                 pool: pool.clone(),
                 state: state.to_owned(),
                 file: file.clone(),
+                before: Cell::new(before[&host]["since"].as_u64()),
                 host,
                 holds: keeper.holds.clone(),
                 unsaved: Cell::new(false),
@@ -146,6 +151,8 @@ struct Watch {
     holds: Holds,
     // Each watcher retries its own failed write, even if another has since saved.
     unsaved: Cell<bool>,
+    /// Since when it was full in the shift before. It still is if the first look says so.
+    before: Cell<Option<u64>>,
 }
 
 impl Watch {
@@ -240,7 +247,9 @@ impl Watch {
         if let Some(disk) = disk {
             let same = old.is_some_and(|hold| hold.what == disk.what);
             full = disk.full() || same && !disk.roomy();
-            let new = full.then(|| hold(&self.host, disk, takes));
+            let before = self.before.take();
+            let since = old.map(|hold| hold.since).or(before).unwrap_or_else(now);
+            let new = full.then(|| hold(&self.host, disk, takes, since));
             if new.as_ref() != old {
                 match new {
                     Some(hold) => holds.insert(self.host.clone(), hold),
@@ -266,7 +275,7 @@ fn pick(all: &[Disk], held: Option<What>) -> Option<Disk> {
 }
 
 /// Why no job starts there. `takes` is known after a sweep, and an error when it failed.
-fn hold(host: &str, disk: &Disk, takes: Option<&Result<String>>) -> Hold {
+fn hold(host: &str, disk: &Disk, takes: Option<&Result<String>>, since: u64) -> Hold {
     let (left, enough) = disk.short();
     let start = match disk.what {
         What::Home => format!("The disk of {}", name(host)),
@@ -278,6 +287,7 @@ fn hold(host: &str, disk: &Disk, takes: Option<&Result<String>>) -> Hold {
         return Hold {
             status: "cleaning",
             words: format!("{start}. Spool is making room, and new jobs wait for that."),
+            since,
             what,
         };
     };
@@ -307,6 +317,7 @@ fn hold(host: &str, disk: &Disk, takes: Option<&Result<String>>) -> Hold {
     Hold {
         status: "full",
         words,
+        since,
         what,
     }
 }
@@ -344,6 +355,7 @@ mod tests {
             host: "studio".into(),
             holds: Holds::default(),
             unsaved: Cell::new(false),
+            before: Cell::default(),
         }
     }
 
@@ -437,6 +449,37 @@ mod tests {
         assert_eq!(told(), "{}");
         assert!(!watch.judge(None, None));
     }
+
+    #[test]
+    fn a_disk_that_is_full_again_says_since_when() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut watch = watch(dir.path());
+        let judge = |watch: &Watch, left: u64| {
+            let disk = Disk {
+                what: What::Home,
+                total: 1000 * GIB,
+                free: left * GIB,
+                available: left * GIB,
+                pressure: Pressure::Unknown,
+            };
+            watch.judge(Some(&disk), None);
+            let holds = watch.holds.lock().unwrap();
+            holds.get("studio").map(|hold| hold.since)
+        };
+        // It was full when the shift before this one ended, and still is.
+        watch.before = Cell::new(Some(5));
+        assert_eq!(judge(&watch, 1), Some(5));
+        assert_eq!(judge(&watch, 1), Some(5));
+        assert_eq!(judge(&watch, 20), None);
+        let began = now();
+        assert!(judge(&watch, 1).unwrap() >= began);
+        // Somebody made room between the two shifts.
+        watch.holds = Holds::default();
+        watch.before = Cell::new(Some(5));
+        assert_eq!(judge(&watch, 20), None);
+        assert!(judge(&watch, 1).unwrap() >= began);
+    }
+
     #[test]
     fn the_disk_of_the_factory_or_for_temporary_files_holds_jobs_too() {
         const MIB: u64 = 1 << 20;

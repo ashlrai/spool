@@ -786,6 +786,17 @@ fn low_free_space_holds_jobs_even_when_available_space_is_below_ten_gib() {
     let told = fs::read_to_string(place.path("pool/.spool/queue/storage.json")).unwrap();
     let told: Value = serde_json::from_str(&told).unwrap();
     assert_eq!(told["local"]["status"], "full");
+
+    // The next shift goes on with the time when it began, so that nobody hears of it twice.
+    let mut old = told.clone();
+    let since = told["local"]["since"].as_u64().unwrap() - 1000;
+    old["local"]["since"] = json!(since);
+    place.write("pool/.spool/queue/storage.json", old.to_string());
+    let done = place.work(&[]).wait_with_output().unwrap();
+    assert!(done.status.success(), "{done:?}");
+    let told = fs::read_to_string(place.path("pool/.spool/queue/storage.json")).unwrap();
+    let told: Value = serde_json::from_str(&told).unwrap();
+    assert_eq!(told["local"]["since"], since, "{told}");
 }
 
 #[test]

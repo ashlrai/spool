@@ -224,6 +224,8 @@ struct Kept {
     failed_at: Option<u64>,
     /// How many of the latest runs failed one after the other.
     failed_in_a_row: u64,
+    /// When the first of them did, or the first one after a run that worked for a while.
+    failing_since: Option<u64>,
     next_at: Option<u64>,
     /// How long it waited before the last start, or waits now.
     pause: u64,
@@ -244,6 +246,11 @@ impl Kept {
     /// Another one at work is no failure. It ends at some point.
     fn failure(&self) -> Option<&String> {
         self.error.as_ref().filter(|error| !error.contains(BUSY))
+    }
+
+    /// Whether nobody can say yet that it works. It can fail as it did before.
+    fn just_began(&self) -> bool {
+        self.since.is_none_or(|at| now() < at + SOON)
     }
 
     fn is_queue(&self) -> bool {
@@ -360,12 +367,16 @@ impl Kept {
 
     /// Writes down how a run ended and when the next one may start.
     fn finish(&mut self, status: Option<String>, error: Option<String>, quick: bool) {
+        let worked = !self.just_began();
         (self.since, self.ended_at, self.after, self.pid) = (None, Some(now()), false, None);
         self.older = false;
         (self.ended, self.error) = (status, error);
         let busy = self.error.is_some() && self.failure().is_none();
         if self.failure().is_some() {
             self.failed_at = self.ended_at;
+            if worked || self.failed_in_a_row == 0 {
+                self.failing_since = self.ended_at;
+            }
             self.failed_in_a_row += 1;
         } else if !busy {
             self.failed_in_a_row = 0;
@@ -476,13 +487,12 @@ pub(crate) fn keeps(state: &Path, name: &str) -> bool {
 }
 
 /// What is started again and again without success: its name, why it failed,
-/// and whether it is the queue.
-pub(crate) fn failing(state: &Path) -> Vec<(String, String, bool)> {
-    // One that only just started can fail as it did before.
-    let bad = |kept: &Kept| kept.since.is_none_or(|at| now() < at + SOON);
+/// whether it is the queue, and since when.
+pub(crate) fn failing(state: &Path) -> Vec<(String, String, bool, Option<u64>)> {
     let bad = |(name, kept): (&String, &Kept)| {
-        let why = kept.failure().filter(|_| bad(kept))?;
-        Some((name.clone(), why.clone(), kept.is_queue()))
+        let why = kept.failure().filter(|_| kept.just_began())?;
+        let (queue, since) = (kept.is_queue(), kept.failing_since);
+        Some((name.clone(), why.clone(), queue, since))
     };
     live(state).wanted().filter_map(bad).collect()
 }
@@ -1614,6 +1624,22 @@ mod tests {
             line.contains(", last failed ") && line.ends_with(" ago"),
             "{line}"
         );
+    }
+
+    #[test]
+    fn a_run_that_worked_for_a_while_begins_the_failures_anew() {
+        let mut kept = Kept::default();
+        let mut fail = |after: u64| {
+            kept.since = Some(now() - after);
+            kept.finish(None, Some("broken".into()), true);
+            kept.failing_since.replace(7)
+        };
+        let began = now();
+        assert!(fail(0) >= Some(began));
+        assert_eq!(fail(1), Some(7));
+        // For as long nobody was told of it.
+        assert!(fail(SOON) >= Some(began));
+        assert_eq!(fail(1), Some(7));
     }
 
     #[test]
