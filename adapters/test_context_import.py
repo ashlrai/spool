@@ -1577,6 +1577,14 @@ class Import(unittest.TestCase):
                 self.assertEqual(self.run_adapter(invalid, ok=False)["reason"], reason)
         self.assertEqual(self.write(args)["text"], ANS)
 
+    def test_invalid_chatgpt_project_names_the_flag_value_to_fix(self):
+        args = self.args("chatgpt", self.chat, "--conversation", CONVERSATION,
+                         "--project", "bad/id", "--message", MESSAGE)
+        reason = "invalid_project_use_exact_chatgpt_project_id"
+        with self.assertRaisesRegex(converter.Refused, "^" + reason + "$"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], reason)
+
     def test_invalid_selector_is_refused_without_reading_source(self):
         cases = [
             self.args("chatgpt", self.chat),

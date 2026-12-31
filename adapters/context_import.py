@@ -408,7 +408,7 @@ def check_selection(args):
     if args.source == "chatgpt":
         require(all(v and REFERENCE.fullmatch(v) for v in (args.conversation, args.message)),
                 "select_conversation_and_message")
-        require(args.project is None or REFERENCE.fullmatch(args.project), "project_mismatch")
+        require(args.project is None or REFERENCE.fullmatch(args.project), "invalid_project_use_exact_chatgpt_project_id")
     else:
         for flag in ("conversation", "project", "message"):
             require(getattr(args, flag) is None, f"remove_{flag}_flag_for_non_chatgpt_source")
