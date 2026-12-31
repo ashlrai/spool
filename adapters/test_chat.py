@@ -153,6 +153,19 @@ class ChatTests(unittest.TestCase):
             self.assertEqual([(m["text"], m["cursor"]) for m in bot.read()],
                              [("status", "7")])
 
+    def test_telegram_skips_a_private_caption_without_a_sender(self):
+        rows = [
+            dict(update_id=5, message={
+                "chat": dict(id=70, type="private"), "date": 1000, "caption": "stop"}),
+            dict(update_id=6, message={
+                "from": dict(id=7, is_bot=False), "chat": dict(id=70, type="private"),
+                "date": 1000, "text": "status"}),
+        ]
+        bot = chat.Telegram(TELEGRAM)
+        with patch.object(bot, "api", return_value=rows):
+            self.assertEqual([(m["text"], m["cursor"]) for m in bot.read()],
+                             [("status", "7")])
+
     def test_telegram_converts_each_update_once(self):
         def update(n, text=None):
             row = dict(update_id=n)
