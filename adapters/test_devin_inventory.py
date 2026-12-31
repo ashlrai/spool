@@ -1051,6 +1051,9 @@ class DevinCommandTests(unittest.TestCase):
             "Logged in\nPlan: Enterprise",
             "Signed out\nPlan: Max",
             "Logged in\nPlan: Max\nYou are no longer authenticated",
+            "Logged in: true-ish\nPlan: Max",
+            "Signed in: yes/no\nPlan: Max",
+            "Logged in\nPlan: Max\nStatus: Signed in: pending",
         ):
             for uid, preview in ((HIGH, None), ("glm-5.3", "glm-5.3")):
                 self.args.clear()
