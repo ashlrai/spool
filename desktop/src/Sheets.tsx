@@ -3,7 +3,7 @@ import { Check, ChevronRight, Clipboard, Copy, Download, FileDiff, GitFork, Laye
 import { Brand } from './brands'
 import { inventory, isCredit, kinds, linksOf, nodeStates, ownLimit, readAt, ties, why } from './inventory'
 import { numbered, placeOf, places } from './layout'
-import { absolute, allWork, assignmentWhy, count, currentJobs, duration, elapsed, formatNum, jobSays, jobsOf, jobTitle, lastUsed, meterName, modelName, otherCapabilities, outdated, percent, pretty, readingValid, recent, runName, running, shortId, staleQueue, targetLabel, targetReady, tones, until, views, waits, workerName, workerState } from './model'
+import { absolute, allWork, assignmentWhy, count, currentJobs, duration, elapsed, formatNum, jobSays, jobsOf, jobTitle, lastUsed, meterName, modelName, otherCapabilities, outdated, percent, pretty, readingValid, recent, runName, running, shortId, staleQueue, targetLabel, targetReady, tones, until, views, waits, workerName, workerState, workName } from './model'
 import { hostIn, hostName, loginOf } from './names'
 import { ConnectSheet, CreditSheet } from './Connect'
 import { OfferSheet } from './Offers'
@@ -16,13 +16,15 @@ import { CheckRow, Detail, Dot, Empty, Host, JobModels, JobName, JobWorkers, Kbd
 import { PhoneAccess } from './Phone'
 import { Alone, want } from './Inbox'
 import { heldQuestion } from './jobResponsibility'
-import { NoteBar, NoteList, ReviseBar, takesNotes, useNotes } from './Notes'
+import { useDraft } from './lasting'
+import { LeftNote, NoteBar, NoteList, ReviseBar, takesNotes, useLineNotes, useNotes } from './Notes'
 import { Diff, samePlace, type Place } from './Diff'
+import { TalkSheet } from './Talk'
 import { TraceView } from './Trace'
 import { Markdown } from './Reading'
 import type { App } from './useSpool'
 import { LeftoversForm } from './Leftovers'
-import type { Case, Challenge, Details, Issue, Job, LineNote, Page, Sheet, TopologyReport } from './types'
+import type { Case, Challenge, Details, Issue, Job, Page, Sheet, TopologyReport } from './types'
 import type { Did } from './types'
 import { useReport, type Report } from './useReport'
 
@@ -150,8 +152,7 @@ function JobSheet({app,job:j,diff,focus}:{app:App;job:Job;diff:boolean;focus?:st
   const [tab,setTab]=useState(diff&&j.status==='verified'?'diff':focus!==undefined?'trace':'details')
   const [details,setDetails]=useState<Details>()
   const [patch,setPatch]=useState<string>()
-  // They stay while you look at another tab.
-  const [lineNotes,setLineNotes]=useState<LineNote[]>([])
+  const file=app.session?.file,[lineNotes,setLineNotes]=useLineNotes(file,j.id),note=useDraft(file,'note.'+j.id)
   const [place,setPlace]=useState<Place>()
   const lines=useRef<HTMLDivElement>(null)
   const [failure,setFailure]=useState('')
@@ -181,7 +182,9 @@ function JobSheet({app,job:j,diff,focus}:{app:App;job:Job;diff:boolean;focus?:st
   const community=details?.family==='community-pace'||j.id.startsWith('community-')
   const s=app.snapshot!, question=!outdated(s,j)&&!j.cancels?heldQuestion(s,j,app.now,app.readError):null,
     says=question&&question.state!=='confirmed'?'The job receipt says held; the current question and decision owner are unconfirmed.':jobSays(s,j),
-    why=!waits.includes(j.status)&&assignmentWhy(s,j)
+    // Of a changed file the sentence above says it.
+    why=!waits.includes(j.status)&&j.reason!=='input_changed'&&assignmentWhy(s,j),asker=question?.state==='confirmed'?question.entry.from:undefined,
+    asked=asker&&(asker===j.writer&&j.uses?workName(asker,j):workerName(asker))
   return <Modal app={app} own title={jobTitle(j.id)} wide>
     <div className="body">
       <div className="jobMeta"><Status state={j.status}/>
@@ -202,7 +205,7 @@ function JobSheet({app,job:j,diff,focus}:{app:App;job:Job;diff:boolean;focus?:st
       {says&&<p className="hint">{says}{j.pending&&(outdated(s,j)||j.status==='uncertain'&&!j.until)&&<> Once its agent has stopped, <code>spool settle {j.run} --workers-stopped</code> gives it up.</>}</p>}
       {question&&<section aria-label="Decision evidence">
         {question.state==='confirmed'?<>
-          <Detail label="Requester">{question.entry.from?<span title={question.entry.from}>{question.entry.from}{workerName(question.entry.from)!==question.entry.from&&` (${workerName(question.entry.from)})`}</span>:'Not recorded'}</Detail>
+          <Detail label="Requester">{asker?<span title={asker}>{asker}{asked!==asker&&` (${asked})`}</span>:'Not recorded'}</Detail>
           <Detail label="Asked">{question.at!==null?<span title={absolute(question.at)}>{elapsed(question.at,app.now)}</span>:'Time not recorded'}</Detail>
           <Detail label="Decision needed">Human answer. Named decision owner not recorded.</Detail>
           <p className="hint">{question.entry.ask}</p>
@@ -223,13 +226,13 @@ function JobSheet({app,job:j,diff,focus}:{app:App;job:Job;diff:boolean;focus?:st
         <Detail label="Kind of work">{details.family}</Detail>
         <Detail label="May change">{details.writable.join(', ')}</Detail>
         <Detail label="Agents">{details.resources?.length?<WorkerNames ids={details.resources}/>:'Any that can do it'}</Detail>
-        {why&&<Detail label="Why this agent">{why}</Detail>}
+        {why&&<Detail label={j.reason==='execution_error'?'What broke':'Why this agent'}>{why}</Detail>}
         <Detail label="Budget">{j.units} of {count(details.budget,'unit')}, up to {count(details.attempts,'attempt')}</Detail>
         <Detail label="Updated">{absolute(j.updated_at)}</Detail>
         {j.candidate_sha256&&<Detail label="Hash of the change"><code>{j.candidate_sha256}</code></Detail>}
       </>}
     </div>
-    {takesNotes(j)&&!community&&<NoteBar app={app} job={j} notes={notes} sent={n=>{setNotes(n);setTab('notes')}}/>}
+    {!takesNotes(j)?<LeftNote app={app} draft={note}/>:!community&&<NoteBar app={app} job={j} notes={notes} draft={note} sent={n=>{setNotes(n);setTab('notes')}}/>}
     {tab==='diff'&&patch&&!community&&<ReviseBar app={app} job={j} notes={lineNotes} place={place}
       setNotes={n=>{setLineNotes(n);lines.current?.focus()}} add={n=>{setLineNotes([...lineNotes,n]);setPlace(undefined);lines.current?.focus()}}/>}
     <div className="modalActions">
@@ -350,7 +353,8 @@ function CommandMenu({app}:{app:App}){
     {name:'Choose who answers',icon:ListOrdered,key:'J',run:()=>{app.close();whoAnswers(app)}},
     ...Object.keys(app.snapshot?.workers??{}).map(id=>({of:'agent '+id,worker:id,name:workerName(id),note:id,key:'',run:()=>app.open({type:'agent',id})})),
     ...recent(app.snapshot?allWork(app.snapshot):[]).map(j=>({of:'job '+j.id,icon:ListTodo,name:jobTitle(j.id),note:[shortId(j.id),pretty(j.status).toLowerCase()].filter(x=>x!==jobTitle(j.id)).join(', '),key:'',run:()=>{if(app.requireTrust())app.open({type:'job',id:j.id})}}))
-  ].filter((a:Command)=>{const text=[a.name,a.note,a.also].join(' ').toLowerCase();return value.toLowerCase().split(/\s+/).every(word=>text.includes(word))}).slice(0,60) as Command[]
+  ].filter((a:Command)=>{const text=[a.name,a.note,a.also].join(' ').toLowerCase();return value.toLowerCase().split(/\s+/).every(word=>text.includes(word))}) as Command[]
+  const more=list.splice(60).length
   // The chosen line stays the same one when jobs begin and end meanwhile, also the first, before anybody pressed a key.
   const idOf=({of,name}:Command)=>of??name,setIndex=(at:number)=>setChosen({of:idOf(list[at]),at})
   const same=list.findIndex(item=>idOf(item)===chosen.of),index=same<0?Math.max(0,Math.min(chosen.at,list.length-1)):same
@@ -371,6 +375,7 @@ function CommandMenu({app}:{app:App}){
         {item.worker?<WorkerMark id={item.worker} of="model" size={20}/>:Icon&&<Icon size={16}/>}<span title={item.name}>{item.name}</span>{item.note&&<small>{item.note}</small>}
         {item.key&&<Kbd command>{item.key}</Kbd>}</button>)}</div>
       {!list.length&&<Empty title="No matches" body="Try a worker name or job ID."/>}
+      {more>0&&<p className="caption" role="status">{formatNum(more)} more. Type more of the name.</p>}
     </div>
   </Modal>
 }
@@ -393,6 +398,7 @@ export function Sheets({app,sheet}:{app:App;sheet:Sheet}){
     case 'alone':return <Alone app={app}/>
     case 'draft':return <Review app={app} draft={sheet.draft}/>
     case 'agent':return <AgentDetail app={app} id={sheet.id} report={sheet.report}/>
+    case 'talk':return <TalkSheet app={app} id={sheet.id}/>
     case 'node':return <NodeDetail key={sheet.id} app={app} id={sheet.id} report={sheet.report}/>
     case 'case':return <CaseDetail app={app} item={sheet.item} job={sheet.job}/>
     case 'challenge':return <ChallengeDetail app={app} challenge={sheet.challenge}/>

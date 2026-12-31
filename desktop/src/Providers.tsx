@@ -13,13 +13,13 @@ const tiers = Object.keys(prices) as Tier[]
 type Family = {id:string; tiers:Partial<Record<Tier,string[]>>}
 type Devin = {version:number; observed_at:number; plan:string; families:Family[]; other:number}
 type Grok = {
-  version:number; observed_at:number; cli:'ok'|'missing'|'unsupported'|'failed'
-  cli_version:string|null; usage:'offline'|'missing'|'unsupported'|'failed'|'unrecognized'
+  version:number; observed_at:number; cli:'ok'|'missing'|'unsupported'|'failed'|'timeout'
+  cli_version:string|null; usage:'offline'|'missing'|'unsupported'|'failed'|'unrecognized'|'timeout'|'invalid_response'|'missing_home'
   used_percent:number|null; reset_at:number|null; cloud_key:boolean; billing:'unknown'
 }
 type Cloud = {
   version:number; observed_at:number; cloud_key:boolean
-  state:'ok'|'missing'|'unauthorized'|'forbidden'|'rate_limited'|'failed'
+  state:'ok'|'missing'|'unauthorized'|'forbidden'|'rate_limited'|'failed'|'timeout'|'invalid_response'|'offline'
   models:string[]; billing:'unknown'
 }
 type Catalog = {version:number; observed_at:number; devin:Devin|null; grok:Grok|null; cloud:Cloud|null}
@@ -248,6 +248,7 @@ function DevinCatalog({devin,scope,onCopy,now}:{devin:Devin;scope:Scope;onCopy:P
 const cloudStatus:Record<Cloud['state'],string> = {
   ok:'Answered', missing:'No key', unauthorized:'Key refused',
   forbidden:'Access refused', rate_limited:'Asked too often', failed:'Check failed',
+  timeout:'No answer in time', invalid_response:'Answer not readable', offline:'No connection',
 }
 
 function GrokAccess({scope,grok,cloud,now,allIn,busy,onCloud,onSettings,onGrok}:Pick<Props,'allIn'|'busy'|'onCloud'|'onSettings'|'onGrok'>&{
@@ -255,7 +256,7 @@ function GrokAccess({scope,grok,cloud,now,allIn,busy,onCloud,onSettings,onGrok}:
 }) {
   const here=scope.host===local
   const key=scope.report.settings.grok_build.configured
-  const cli=grok?.cli==='ok'?'Installed':grok?pretty(grok.cli):'Unknown'
+  const cli=grok?.cli==='ok'?'Installed':grok?.cli==='timeout'?'No answer in time':grok?pretty(grok.cli):'Unknown'
   return <section>
     <div className="pvHead"><h2><Brand id="grok" size={24}/>Grok Build</h2>
       <Workers scope={scope} groups={['grok']}/>

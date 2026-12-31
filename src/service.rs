@@ -457,7 +457,7 @@ fn turn(state: &Path) -> Option<turns::Kept> {
     Lease::load(state).ok()??;
     let mut turn = turns::Kept::load(state);
     if turn.says.is_empty() {
-        turn.says = "It asks the cloud lease whose turn it is.".into();
+        turn.says = "It asks the lease whose turn it is.".into();
     }
     Some(turn)
 }
@@ -1054,7 +1054,7 @@ impl<'a> Keeper<'a> {
         if let Some(turns) = self.turns.take() {
             turns.end();
         }
-        self.turns = lease.map(|lease| Turns::begin(self.state, lease, wanted));
+        self.turns = lease.map(|lease| Turns::begin(self.state, self.pool, lease, wanted));
     }
     fn log(&self, row: Value) {
         log(self.state, row);

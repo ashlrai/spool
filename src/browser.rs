@@ -1,7 +1,7 @@
 //! Stage the optional dashboard reader separately from Chrome registration.
 //! Only normalized observations can reach a pinned pool. The extension
 //! cannot select the executable, pool, account, or destination windows.
-use crate::{meter, quota::Window, spec::*};
+use crate::{meter, offers, quota::Window, spec::*};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -185,11 +185,12 @@ impl Profile {
             ensure!(
                 !s.offers
                     || (source == "claude"
-                        && pool.windows.contains_key("claude-week")
+                        && offers::account(pool)
                         && (meter::collected(pool, "claude-week")
                             || s.windows.get("This week").map(String::as_str)
                                 == Some("claude-week"))),
-                "offers need a tracked Claude weekly meter"
+                "offers need a group named claude in the pool, with \"billing\": \"subscription\" and the \
+                 window claude-week, which this source or a collector reads"
             );
             for (label, id) in &s.windows {
                 ensure!(
@@ -284,7 +285,7 @@ fn prepare(profile: &Path, out: &Path, pool: &Path) -> Result<Value> {
     // Refuse a bad mapping before starting Python.
     profile.checked(&selected)?;
     let binding = Binding {
-        binary: std::env::current_exe()?,
+        binary: crate::upkeep::program()?,
         pool_sha256: hash(&selected)?,
         python: python(&profile.timezone)?,
         pool,
@@ -425,7 +426,7 @@ fn link(opts: Link, register: bool) -> Result<Value> {
         let files = binding.files(&pool)?;
         verify_reader_files(&dir, files)?;
         ensure!(
-            binding.binary == std::env::current_exe()?
+            binding.binary == crate::upkeep::program()?
                 && binding.python.is_absolute()
                 && binding.python.is_file(),
             "prepare with the installed Spool and Python executables"
@@ -607,7 +608,7 @@ fn inspect(browser: &str, pool: &Path, report: &mut Value) -> Result<()> {
     report["registered"] = json!(true);
     report["state"] = json!("invalid_reader");
     let binding = load_binding(dir)?;
-    ensure!(binding.python.is_absolute() && binding.binary == std::env::current_exe()?);
+    ensure!(binding.python.is_absolute() && binding.binary == crate::upkeep::program()?);
     ensure!(
         inspect_file(host, Some(0o700), 32 * 1024)? == launcher(&binding, dir, origin)?.as_bytes()
     );

@@ -469,6 +469,13 @@ fn talk(place: &Place, name: &str) -> Vec<(String, Value)> {
         .collect()
 }
 
+/// Which lines of a talk were only written down for whoever reads it.
+fn notes(place: &Place, name: &str) -> Vec<bool> {
+    let said = place.run(&["teammates", "--talk", name]).unwrap();
+    let lines = said["lines"].as_array().unwrap().iter();
+    lines.map(|l| l["note"] == true).collect()
+}
+
 /// As if all that was said and seen had been so many seconds before.
 fn rewind(place: &Place, seconds: u64) {
     let back = |row: &mut Value| {
@@ -522,6 +529,17 @@ fn two_issues_that_a_person_hands_to_one_both_stay_with_it() {
     place.run(&["teammates", "--go-on"]).unwrap();
     // Before, the first one of them went to the other agent a minute later.
     assert_eq!(talk(&place, "instinct"), [("hand".into(), json!(14))]);
+    // An older Spool did not say that it still has the first, so nobody knows.
+    let talks = place.root().join(".spool/talks.json");
+    let mut all: Value = serde_json::from_slice(&fs::read(&talks).unwrap()).unwrap();
+    for line in all["dot"].as_array_mut().unwrap() {
+        line.as_object_mut().unwrap().remove("beside").unwrap();
+    }
+    fs::write(&talks, all.to_string()).unwrap();
+    assert_eq!(
+        place.run(&["status"]).unwrap()["teammates"]["dot"]["assignment"],
+        13
+    );
 
     // The newest one is closed, and it still has the first.
     put("closed", "13");
@@ -544,6 +562,11 @@ fn two_issues_that_a_person_hands_to_one_both_stay_with_it() {
     assert_eq!(
         talk(&place, "dot")[3..],
         ["again", "again", "back"].map(|step| (step.into(), json!(12)))
+    );
+    // That one is closed and that one is lost were no messages, and nobody has to look for them.
+    assert_eq!(
+        notes(&place, "dot"),
+        [false, false, true, false, false, true]
     );
 }
 
@@ -1056,6 +1079,7 @@ fn one_that_lost_its_issue_gets_work_again_when_a_person_says_so() {
         (&talk[2]["by"], &talk[3]["issue"], &talk[3]["sent"]),
         (&json!("you"), &json!(13), &json!(true))
     );
+    assert_eq!(notes(&place, "dot"), [false, true, true, false]);
 
     // One that is there again by itself needs nobody.
     lost();
@@ -1119,17 +1143,18 @@ fn a_commit_from_a_clock_that_is_ahead_hides_no_question() {
         (json!("working"), Value::Null),
         (json!("waits"), json!(key)),
     );
+    // An age would be another time at each look, and so another commit.
+    let now = || UNIX_EPOCH.elapsed().unwrap().as_secs() as i64;
+    let begin = now();
     // Both are there at the first look.
-    let ahead = -9 * 60 * MINUTE;
+    let (ahead, asked) = (begin + 9 * 60 * MINUTE, begin - 10 * MINUTE);
     let place = Place::new(dot.clone());
-    assert_eq!(state(&place, ahead, &[(key, 10 * MINUTE)]), asks);
-    assert_eq!(state(&place, ahead, &[(key, 10 * MINUTE)]), asks);
+    assert_eq!(state(&place, ahead, &[(key, asked)]), asks);
+    assert_eq!(state(&place, ahead, &[(key, asked)]), asks);
     // The next commit is newer than the question.
-    let later = ahead - MINUTE;
-    assert_eq!(state(&place, later, &[(key, 10 * MINUTE)]), works);
+    assert_eq!(state(&place, ahead + MINUTE, &[(key, asked)]), works);
 
     // The question comes later, and still stands once the time of the commit has come.
-    let now = || UNIX_EPOCH.elapsed().unwrap().as_secs() as i64;
     let place = Place::new(dot);
     let soon = now() + 4;
     assert_eq!(state(&place, soon, &[]), works);
@@ -1373,10 +1398,8 @@ fn an_answer_in_messages_is_a_sign_and_no_order() {
     assert_eq!(said(&place).len(), 4);
 }
 
-#[test]
-fn a_blocked_messages_check_is_specific_to_its_launcher_and_can_be_retried() {
-    let at = |to: &str| json!({"kind":"my-own","name":to,"project":"acme/app","messages":"+15550100000","answers":true});
-    let place = Place::new(json!({"dot":at("Dot"),"scout":at("Scout")}));
+/// Reading Messages answers with these words from now on.
+fn messages_say(place: &Place, words: &str) {
     let real = Command::new("sh")
         .args(["-c", "command -v python3"])
         .output();
@@ -1389,9 +1412,66 @@ fn a_blocked_messages_check_is_specific_to_its_launcher_and_can_be_retried() {
     );
     fs::write(&python, script).unwrap();
     fs::set_permissions(&python, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(place.root().join("mac"), words).unwrap();
+}
+
+#[test]
+fn nobody_loses_an_issue_while_its_answers_cannot_be_read() {
+    let place = Place::new(json!({"dot":{"kind":"chatgpt-dot","project":"acme/app",
+        "messages":"+15550100000","answers":true,"work":"agent ready"}}));
+    let none = json!({"nodes":[]});
+    let quiet = json!({"pullRequests":none,"issues":none,"b0":none});
+    let ready = json!({"issues":{"nodes":[labeled(12, "Yes.")]},"refs":none});
+    let put = |name: &str, what: String| fs::write(place.root().join(name), what).unwrap();
+    put("answer", quiet.to_string());
+    put("ready", ready.to_string());
+    put("state", "open".into());
+    messages_say(&place, r#"{"state":"open","lines":[]}"#);
+    let steps = || talk(&place, "dot").into_iter().map(|(step, _)| step);
+    let go_on = |hours: u64| {
+        if hours > 0 {
+            rewind(&place, hours * 3600);
+        }
+        place.run(&["teammates", "--go-on"]).unwrap();
+        steps().collect::<Vec<_>>()
+    };
+    assert_eq!(go_on(0), ["hand"]);
+    // Whatever kept Spool from reading, nothing says that it is silent.
+    let failed = r#"{"state":"failed","why":"OperationalError","lines":[]}"#;
+    let missing = r#"{"state":"missing","lines":[]}"#;
+    for unread in [
+        failed,
+        missing,
+        "Traceback",
+        r#"{"state":"closed","lines":[]}"#,
+    ] {
+        messages_say(&place, unread);
+        assert_eq!(go_on(30), ["hand"], "{unread}");
+        let row = place.run(&["teammates"]).unwrap()["teammates"]["dot"].take();
+        assert_eq!(row["closed"], true, "{unread}: {row}");
+        let entry = waits(&place);
+        assert_eq!(entry[0]["answers"][0]["label"], "Retry from here");
+    }
+    // Once it can be read, or nobody wants that, silence counts again.
+    messages_say(&place, r#"{"state":"open","lines":[]}"#);
+    assert_eq!(go_on(0), ["hand", "again"]);
+    messages_say(&place, failed);
+    assert_eq!(go_on(30), ["hand", "again"]);
+    let id = waits(&place)[0]["id"].as_str().unwrap().to_owned();
+    place.run(&["inbox", "answer", &id, "go"]).unwrap();
+    assert_eq!(go_on(0), ["hand", "again", "again"]);
+    let last = place.run(&["teammates", "--talk", "dot"]).unwrap()["lines"][2].take();
+    let last = last["text"].as_str().unwrap();
+    assert!(last.contains("I see only what is on GitHub"), "{last}");
+    assert_eq!(go_on(30), ["hand", "again", "again", "back"]);
+}
+
+#[test]
+fn a_blocked_messages_check_is_specific_to_its_launcher_and_can_be_retried() {
+    let at = |to: &str| json!({"kind":"my-own","name":to,"project":"acme/app","messages":"+15550100000","answers":true});
+    let place = Place::new(json!({"dot":at("Dot"),"scout":at("Scout")}));
     let mac = |state: &str| {
-        let said = json!({"state":state,"lines":[]}).to_string();
-        fs::write(place.root().join("mac"), said).unwrap();
+        messages_say(&place, &json!({"state":state,"lines":[]}).to_string());
     };
     mac("closed");
     let none = json!({"nodes":[]});
@@ -1686,6 +1766,40 @@ fn a_person_writes_to_an_agent_once_and_no_agent_does() {
 }
 
 #[test]
+fn a_reader_hears_with_whom_a_person_can_talk_but_no_address() {
+    let place = Place::new(json!({
+        "dot":{"kind":"chatgpt-dot","project":"acme/app","messages":"+15550100000"},
+        "scout":{"kind":"instinct","project":"acme/app","messages":"scout@example.com"},
+        "far":{"kind":"instinct","project":"acme/app"}}));
+    let mates = place.run(&["teammates"]).unwrap();
+    let status = place.run(&["status"]).unwrap();
+    for rows in [&mates["teammates"], &status["teammates"]] {
+        assert_eq!(rows["dot"]["talk"], "dot");
+        assert_eq!(rows["scout"]["talk"], "scout");
+        assert!(rows["far"]["talk"].is_null(), "{rows:#}");
+    }
+    // The row of the account has the same, under a name of its own.
+    let accounts = status["accounts"].as_array().unwrap().iter();
+    let dot = accounts.clone().find(|a| a["id"] == "chatgpt-dot").unwrap();
+    assert_eq!(dot["teammate"]["talk"], "dot");
+
+    // Messages took it and said nothing, so nobody knows. That is no note.
+    let put = |name: &str, what: &str| fs::write(place.root().join(name), what).unwrap();
+    put("says", "");
+    put("hello", &json!({"text":"Hi"}).to_string());
+    let write = ["teammates", "--write", "dot"];
+    let error = place.run_with(&write, "hello").unwrap_err();
+    assert!(error.contains("Nobody knows"), "{error}");
+    let said = place.run(&["teammates", "--talk", "dot"]).unwrap();
+    assert!(said["lines"][0]["sent"].is_null(), "{said:#}");
+    assert_eq!(notes(&place, "dot"), [false]);
+    for out in [mates, status, said] {
+        let out = out.to_string();
+        assert!(!out.contains("+1555") && !out.contains("scout@"), "{out}");
+    }
+}
+
+#[test]
 fn one_that_has_its_answer_is_asked_again_when_it_does_not_go_on() {
     let asks = Asks::new();
     let hour = 3600;
@@ -1841,6 +1955,8 @@ fn an_unlimited_teammate_gets_no_issue_whose_files_somebody_else_changes() {
 #[test]
 fn an_unlimited_teammate_is_nudged_once_and_then_the_lease_is_released() {
     let place = Place::new(json!({"instinct": unlimited("messages")}));
+    // Spool can read there, and it wrote nothing.
+    messages(&place, &[]);
     let put = |name: &str, what: &str| fs::write(place.root().join(name), what).unwrap();
     let none = json!({"nodes":[]});
     put(
@@ -1908,6 +2024,7 @@ fn an_unlimited_teammate_keeps_its_issue_while_somebody_else_has_to_act() {
     ];
     for (answer, steps) in cases {
         let place = Place::new(json!({"instinct": unlimited("messages")}));
+        messages(&place, &[]);
         let put = |name: &str, what: &str| fs::write(place.root().join(name), what).unwrap();
         let quiet = json!({"pullRequests":none,"issues":none,"b0":none});
         put("answer", &quiet.to_string());

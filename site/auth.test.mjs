@@ -106,6 +106,31 @@ test('GitHub sign-in sets a host-only session cookie and rejects a mismatched st
   assert.match(flags, /Secure/)
 })
 
+test('two pages that sign in at the same time both come back to where they began', async () => {
+  const app = world(async url => String(url).includes('/login/oauth/access_token')
+    ? Response.json({ access_token: 'gho_test' }) : Response.json({ id: 42, login: 'octocat', name: 'Octocat' }))
+  const jar = {}
+  const begin = async next => {
+    const start = await app.github(req('/api/auth/github?next=' + next, { headers: { cookie: cookieHeader(jar) } }))
+    Object.assign(jar, cookies(start))
+    return new URL(start.headers.get('location')).searchParams.get('state')
+  }
+  const back = async state => {
+    const done = await app.callback(req('/api/auth/callback?code=ok&state=' + state, { headers: { cookie: cookieHeader(jar) } }))
+    Object.assign(jar, cookies(done))
+    return done.headers.get('location')
+  }
+  const states = [await begin('/account'), await begin('/cloud/device'), await begin('/account/device')]
+  // One that nobody here began ends none of them.
+  assert.equal(await back('nope'), origin + '/account?error=csrf')
+  assert.equal(await back(states[1]), origin + '/cloud/device')
+  assert.equal(await back(states[0]), origin + '/account')
+  // Each counts once.
+  assert.equal(await back(states[0]), origin + '/account?error=csrf')
+  assert.equal(await back(states[2]), origin + '/account/device')
+  assert.equal(jar.spool_oauth, '')
+})
+
 test('account, CSRF sign-out, device login, quota and entitlements', async () => {
   const app = world()
   const jar = await signIn(app)
@@ -162,6 +187,7 @@ test('checkout reads the paid plan from pricing config and refuses a missing CSR
   }
   const app = world(stripe)
   const jar = await signIn(app)
+  await app.store.keepCustomer((await app.store.userByGithub('42')).user_id, 'cus_1')
   app.options.fetcher = stripe
   const me = await (await app.account(req('/api/account', { headers: { cookie: cookieHeader(jar) } }))).json()
   const noCsrf = await app.checkout(req('/api/billing/checkout', {
@@ -184,6 +210,7 @@ async function member(settings = {}) {
   const calls = []
   const app = world()
   const jar = await signIn(app)
+  await app.store.keepCustomer((await app.store.userByGithub('42')).user_id, 'cus_1')
   app.store.hitLimit = async () => 1 // That limit has a test of its own.
   Object.assign(app.options, settings, { fetcher: async (url, { body }) => {
     calls.push(Object.fromEntries(new URLSearchParams(String(body))))

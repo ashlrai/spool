@@ -5,7 +5,8 @@ pub(super) use changes::decision_id;
 
 use super::{broken::broken, words::Relation};
 use crate::{
-    Permissions, activity, compute, fleet, health, holdings, integrations, leftover, meter,
+    Permissions, activity, analytics, compute, fleet, health, holdings, integrations, leftover,
+    meter,
     models::{name, pick},
     queue::{self, Entry, Status, improve},
     sign_ins,
@@ -510,13 +511,8 @@ impl<'a> World<'a> {
         }
         let dir = run_dir(self.state, name)?;
         let rec: Record = record_head(&dir.join("record.json"), MOST)?;
-        let last = rec.events.last().map(|e| e["at"].clone());
-        let facts =
-            json!({"state":rec.state(activity::alive(&dir)),"at":last,"from":"record of its run"});
-        Ok(Thing {
-            run: Some(dir),
-            ..Thing::new("job", name, facts)
-        })
+        let (e, state) = Entry::alone(&rec, activity::alive(&dir));
+        Ok(self.entry(&e, &state))
     }
 
     /// Every job, the open ones first and then what ended last.
@@ -524,7 +520,11 @@ impl<'a> World<'a> {
         self.read_jobs()?;
         let jobs = self.jobs.take().unwrap_or_default();
         let mut order: Vec<_> = jobs.iter().collect();
-        order.sort_by_key(|(e, _)| (e.status.finished(), std::cmp::Reverse(e.updated_at)));
+        order.sort_by_key(|(e, state)| {
+            // No shift goes on with a run that broke off, so it is as good as over.
+            let over = e.status.finished() || e.id == e.run && state != "running";
+            (over, std::cmp::Reverse(e.updated_at))
+        });
         let things = order.into_iter().map(|(e, state)| self.entry(e, state));
         let things = things.collect();
         self.jobs = Some(jobs);
@@ -533,16 +533,41 @@ impl<'a> World<'a> {
 
     fn read_jobs(&mut self) -> Result<()> {
         if self.jobs.is_none() {
-            self.jobs = Some(queue::jobs(self.state, &self.ledger, None)?);
+            let mut jobs = queue::jobs(self.state, &self.ledger, None)?;
+            jobs.extend(self.alone()?);
+            self.jobs = Some(jobs);
         }
         Ok(())
+    }
+
+    /// The jobs that no queue gave out. A turn of the leader is none.
+    fn alone(&self) -> Result<Vec<(Entry, String)>> {
+        let mut dirs = activity::run_dirs(self.state)?;
+        dirs.retain(|dir| {
+            let name = dir.file_name().and_then(|name| name.to_str());
+            name.is_some_and(|name| !name.starts_with("q-"))
+        });
+        let read = spread(&dirs, |dir| {
+            let rec: Record = record_head(&dir.join("record.json"), MOST).ok()?;
+            let family = rec
+                .events
+                .iter()
+                .find_map(|e| e["detail"]["family"].as_str());
+            let leads = analytics::leads(dir, &rec.id, family).unwrap_or(false);
+            (!leads).then(|| Entry::alone(&rec, activity::alive(dir)))
+        });
+        Ok(read.into_iter().flatten().collect())
     }
 
     fn entry(&mut self, e: &Entry, state: &str) -> Thing {
         let loops = self.loops.get_or_insert_with(|| improve::loops(self.state));
         let area = improve::origin(loops, &e.id).map(|(_, area)| area);
+        let from = match e.id == e.run {
+            true => "record of its run",
+            false => "receipt of the job",
+        };
         let mut facts = json!({
-            "state":state,"at":e.updated_at,"from":"receipt of the job","area":area,
+            "state":state,"at":e.updated_at,"from":from,"area":area,
             "why":e.why,"reason":e.reason,"added_at":e.submitted_ns / 1_000_000_000,
             "handoffs":(e.handoffs > 0).then_some(e.handoffs),"again_from":e.identity.revises,
         });
@@ -644,9 +669,13 @@ impl<'a> World<'a> {
         }
         let mut all = Map::<[Sum; 4]>::new();
         for (e, state) in &jobs {
-            let ended = matches!(state.as_str(), "verified" | "already_passing" | "failed");
+            let ended = matches!(
+                state.as_str(),
+                "verified" | "already_passing" | "failed" | "unanswered"
+            );
             let age = self.at.saturating_sub(e.updated_at);
-            if !ended || age >= 7 * DAY {
+            // One that was given up brought nothing and still took what it took.
+            if !e.status.finished() || age >= 7 * DAY {
                 continue;
             }
             let mut add = |ids: &[String], change: &dyn Fn(&mut Sum)| {
@@ -663,7 +692,7 @@ impl<'a> World<'a> {
             let own = |way: &&String| way.split(' ').next() == Some(who);
             let way = e.spent.keys().find(own).map_or(who, String::as_str);
             // What came of a split job is counted once, for the whole. Its pieces have the calls.
-            let whole = e.piece_of().is_none();
+            let whole = ended && e.piece_of().is_none();
             add(&self.behind(way), &|sum| {
                 sum.uncounted += u64::from(e.units > 0 && e.spent.is_empty());
                 if !whole {

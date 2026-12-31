@@ -3,10 +3,11 @@ import { Brand, brandKey, workerMarks } from './brands'
 import { createContext, useContext, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { Check, ChevronRight, CircleDot, Command, LoaderCircle, Monitor, Network, Search, X, type LucideIcon, Activity, Boxes, ChartNoAxesCombined, House, ListTodo } from 'lucide-react'
+import { closed } from './changed'
 import { toolOf, why } from './inventory'
 import type { Place } from './layout'
-import { agentColor, calledOn, effortSays, jobName, jobNumber, jobState, meterName, ownName, plain, pretty, usesOf, workerName, workerState, workerTitle, worksWith } from './model'
-import type { Job, Snapshot } from './types'
+import { agentColor, calledOn, effortSays, jobName, jobNumber, jobState, meterName, modelOf, ownName, plain, pretty, usesOf, workerName, workerState, workerTitle, workName, worksWith } from './model'
+import type { Job, Snapshot, Work } from './types'
 import type { App } from './useSpool'
 
 export const placeIcons:Record<Place,LucideIcon>={home:House,live:Activity,work:ListTodo,resources:Boxes,insights:ChartNoAxesCombined}
@@ -41,10 +42,12 @@ export function useWidth<T extends HTMLElement>(start:number,step=1){
 }
 export const Workers=createContext<Snapshot['workers']>({})
 /** The mark says the same as the name beside it. An account has that of its tool, such as the figure of Claude Code,
- * and where there is room that of its model's maker too. A model has only that of its maker, such as the spark of Claude. */
-export function WorkerMark({id,of,size=22}:{id:string;of:'account'|'model';size?:number}){
+ * and where there is room that of its model's maker too. A model has only that of its maker, such as the spark of Claude.
+ * With `work`, a call or a job, it is the model that did that. */
+export function WorkerMark({id,of,size=22,work}:{id:string;of:'account'|'model';size?:number;work?:Work}){
   const workers=useContext(Workers), worker=Object.hasOwn(workers,id)?workers[id]:undefined
-  const {tool,maker}=workerMarks(calledOn(id)??id,worker?.provider??worker?.tool,worker?.model)
+  const {tool,maker}=workerMarks(calledOn(id)??id,worker?.provider??worker?.tool,worker?.model),did=work&&modelOf(id,work)
+  if(did)return <Brand id={did.mark??did.name} size={size}/>
   if(of==='model')return <Brand id={usesOf(id)?.mark??maker??(tool==='claude-code'?'claude':tool)??id} size={size}/>
   const mark=<Brand id={tool??id} size={size}/>
   return maker&&size>20?<span className="workerMark" title={worker?.model??undefined}>{mark}<span><Brand id={maker} size={Math.round(size*.5)}/></span></span>:mark
@@ -57,52 +60,68 @@ export function ResourceName({id,children}:{id:string;children?:ReactNode}){
 export function MeterName({id,s,children=meterName(id)}:{id:string;s:Snapshot|null;children?:ReactNode}){
   return <ResourceName id={s?.accounts?.find(a=>a.limits.some(l=>l.id===id))?.mark??id}>{children}</ResourceName>
 }
-export function WorkerNames({ids}:{ids:string[]}){
-  return <span className="resourceNames">{ids.map(id=><WorkerLabel id={id} key={id}/>)}</span>
+export function WorkerNames({ids,work}:{ids:string[];work?:(id:string)=>Work}){
+  return <span className="resourceNames">{ids.map(id=><WorkerLabel id={id} key={id} work={work?.(id)}/>)}</span>
 }
-export function WorkerLabel({id}:{id:string|null|undefined}){
+/** An agent as it is now, or with `work` as it was when it did that call or job. */
+export function WorkerLabel({id,work}:{id:string|null|undefined;work?:Work}){
   const workers=useContext(Workers),worker=id&&Object.hasOwn(workers,id)?workers[id]:undefined
-  return id?<span className="inlineName" title={workerTitle(id,worker?toolOf(id,worker):undefined)}><WorkerMark id={id} of="model" size={20}/><span>{workerName(id)}</span></span>:<span className="secondary">Unassigned</span>
+  return id?<span className="inlineName" title={work&&!modelOf(id,work)?.now?workTitle(id,work):workerTitle(id,worker?toolOf(id,worker):undefined)}><WorkerMark id={id} of="model" size={20} work={work}/><span>{work?workName(id,work):workerName(id)}</span></span>:<span className="secondary">Unassigned</span>
+}
+/** The model of a call or a job, whose it is, and its exact ID. */
+function workTitle(id:string,work:Work){
+  const did=modelOf(id,work)
+  return [...new Set([workName(id,work),ownName(id),did?.model,did&&!work.uses&&'Its exact model is not known'])].filter(Boolean).join('\n')
+}
+/** An agent by its own name, for what it did over days. No single model did all of that. */
+export function OwnLabel({id}:{id:string}){
+  const now=usesOf(id)?.title
+  return <span className="inlineName" title={ownName(id)+(now?'\nWorks with '+now+' now':'')}><WorkerMark id={id} of="account" size={20}/><span>{ownName(id)}</span></span>
 }
 export function jobWorkerEvidence(job:Job){
   const calling=job.status==='running'&&!job.away?job.calling:undefined
   if(calling?.workers.length)return calling.workers.map(id=>({
     id,source:'Selected' as const,uses:calling.uses&&Object.hasOwn(calling.uses,id)?calling.uses[id]:undefined
   }))
-  const reported=job.pending===false&&!job.away&&['verified','failed','already_passing','abandoned','cancelled','unanswered'].includes(job.status)
+  const reported=job.pending===false&&!job.away&&[...closed,'abandoned'].includes(job.status)
   return job.writer?[{id:job.writer,source:'Reported' as const,uses:reported?job.uses:undefined}]:[]
 }
-/** A job's worker identity is not proof of the model that worker used. */
+type Said=Exclude<NonNullable<Work['uses']>,string>
+const saidOf=(uses:Said|null|undefined)=>typeof uses?.words==='string'&&uses.words.trim()&&typeof uses.model==='string'&&uses.model.trim()?uses:undefined
+/** Each agent of a job by the model that this job names. Without one it goes by its own name, as that is no proof of a model. */
 export function JobWorkers({job,unassigned=false}:{job:Job;unassigned?:boolean}){
   const workers=jobWorkerEvidence(job)
   if(!workers.length)return unassigned?<span className="secondary">Unassigned</span>:null
-  return <span className="resourceNames">{workers.map(({id})=><span className="inlineName" key={id} title={id+': model evidence in job details'}>
-    <Brand id={id} size={20}/><span>{ownName(id)}</span></span>)}</span>
+  return <span className="resourceNames">{workers.map(({id,uses})=>{
+    const said=saidOf(uses)
+    return <span className="inlineName" key={id} title={(said?workTitle(id,{uses:said})+'\nModel':id+': model')+' evidence in job details'}>
+      <Brand id={said?said.mark??said.words:id} size={20}/><span>{said?plain(said.words):ownName(id)}</span></span>})}</span>
 }
 export function JobModels({job}:{job:Job}){
   const workers=jobWorkerEvidence(job)
   return <section role="group" aria-label="Model evidence" className="jobModels">
     {!workers.length&&<Detail label="Model evidence">Model unknown</Detail>}
     {workers.map(({id,source,uses})=>{
-      const known=typeof uses?.words==='string'&&uses.words.trim()&&typeof uses.model==='string'&&uses.model.trim()
-      return <Detail key={id} label={known?source+' model':'Model unknown'}>
+      const said=saidOf(uses)
+      return <Detail key={id} label={said?source+' model':'Model unknown'}>
         <span className="jobModelIdentity"><Brand id={id} size={20}/>{ownName(id)}</span>
-        {known?<><span className="jobModelWords">{uses!.mark&&<Brand id={uses!.mark} size={20}/>}<span>{plain(uses!.words)}</span></span>
-          <code>{plain(uses!.model!)}</code><p className="caption">{source==='Selected'?'Selected for this call':'Named in this job receipt'}. Not a provider confirmation.</p></>:
+        {said?<><span className="jobModelWords">{said.mark&&<Brand id={said.mark} size={20}/>}<span>{plain(said.words)}</span></span>
+          <code>{plain(said.model!)}</code><p className="caption">{source==='Selected'?'Selected for this call':'Named in this job receipt'}. Not a provider confirmation.</p></>:
           <p className="caption">No attributable model in this job record.</p>}
       </Detail>
     })}
   </section>
 }
-/** Who works and with what: the account first, then the model it runs just now. That of a session is chosen where it runs. */
-export function AgentLabel({id}:{id:string}){
+/** Who works and with what: the account first, then the model of this call or job. That of a session is chosen where it runs. */
+export function AgentLabel({id,work}:{id:string;work:Work}){
   const workers=useContext(Workers),worker=Object.hasOwn(workers,id)?workers[id]:undefined
-  return <span className="agentLabel"><WorkerMark id={id} of={worker?'account':'model'} size={20}/><span><b>{worker?worker.account??toolOf(id,worker):workerName(id)}</b>{usesOf(id)?<ModelLine id={id}/>:worker?.target?.kind==='hosted_session'&&<small>In the cloud</small>}</span></span>
+  return <span className="agentLabel"><WorkerMark id={id} of="account" size={20}/><span><b>{worker?worker.account??toolOf(id,worker):ownName(id)}</b>{usesOf(id)||work.uses?<ModelLine id={id} work={work}/>:worker?.target?.kind==='hosted_session'&&<small>In the cloud</small>}</span></span>
 }
-/** The model of an agent has the mark of the model, and the exact ID for who points at it. */
-export function ModelLine({id}:{id:string}){
-  const uses=usesOf(id),workers=useContext(Workers)
+/** The model of an agent, or of a call or a job, has the mark of the model, and the exact ID for who points at it. */
+export function ModelLine({id,work}:{id:string;work?:Work}){
+  const uses=usesOf(id),workers=useContext(Workers),did=work&&modelOf(id,work)
   const worker=Object.hasOwn(workers,id)?workers[id]:undefined,says=effortSays(id,worker?toolOf(id,worker):undefined)
+  if(did&&!did.now)return <small className="modelLine" title={did.model??undefined}>{did.mark&&<Brand id={did.mark} size={12}/>}<span>{did.name}</span></small>
   return <small className="modelLine" title={[uses?.model,says].filter(Boolean).join('\n')||undefined}>{uses?.mark&&<Brand id={uses.mark} size={12}/>}<span>{worksWith(id,Object.hasOwn(workers,id)?workers[id].account:null)}</span></small>
 }
 /** The thread around a mark is as long as what is left. Without a number there are only the stitches. */

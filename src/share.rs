@@ -33,15 +33,80 @@ enum Way {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "Saved", into = "Saved")]
 pub struct Choice {
-    #[serde(flatten)]
     way: Way,
     /// From then on it is as if nobody had chosen this.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     until: Option<u64>,
     /// What was chosen for good before it, and holds again after that.
+    before: Option<Way>,
+}
+
+/// How the ledger has it. Up to 0.1.59, Spool took what holds until a time for all that was
+/// ever chosen, and used everything after it. So with something chosen for good, such a
+/// version finds the stricter of the two and no time.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+struct Saved {
+    #[serde(flatten)]
+    way: Way,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    until: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     before: Option<Way>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    now: Option<Now>,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+struct Now {
+    #[serde(flatten)]
+    way: Way,
+    until: Option<u64>,
+    before: Way,
+}
+
+impl From<Saved> for Choice {
+    fn from(saved: Saved) -> Self {
+        let Saved {
+            way, until, before, ..
+        } = saved;
+        saved.now.map_or(Self { way, until, before }, |now| Self {
+            way: now.way,
+            until: now.until,
+            before: Some(now.before),
+        })
+    }
+}
+
+impl From<Choice> for Saved {
+    fn from(choice: Choice) -> Self {
+        let Choice { way, until, before } = choice;
+        let Some(before) = before else {
+            return Self {
+                way,
+                until,
+                before: None,
+                now: None,
+            };
+        };
+        Self {
+            way: std::cmp::min_by_key(way, before, Way::most),
+            until: None,
+            before: None,
+            now: Some(Now { way, until, before }),
+        }
+    }
+}
+
+impl Way {
+    /// How much it lets go at most. What nobody would use is the least.
+    fn most(&self) -> u8 {
+        match self {
+            Self::All => 101,
+            Self::Share { percent } => 1 + percent,
+            Self::Leftover => 0,
+        }
+    }
 }
 
 impl Choice {

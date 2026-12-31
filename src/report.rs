@@ -28,7 +28,7 @@ fn age(seconds: u64) -> String {
 fn reset_table(text: &mut String, resets: &[Value], now: u64) {
     let word = |row: &Value, key: &str| row[key].as_str().unwrap_or("-").to_owned();
     let width = |key: &str, least| {
-        let all = resets.iter().map(|row| word(row, key).chars().count());
+        let all = resets.iter().map(|row| show::seen(&word(row, key)));
         all.fold(least, usize::max)
     };
     let (name, limit) = (width("name", 12), width("limit", 6));
@@ -40,6 +40,8 @@ fn reset_table(text: &mut String, resets: &[Value], now: u64) {
     .unwrap();
     for row in resets {
         let left = match (row["dollars_left"].as_f64(), row["percent_left"].as_f64()) {
+            // It was read too long ago to say what is left now.
+            _ if row["state"] == "old" => "not read".into(),
             (Some(dollars), _) => show::usd((dollars * 1e6).round() as u64),
             (_, Some(left)) => percent((left * 100.0).round() as u64),
             _ => "-".into(),
@@ -54,9 +56,9 @@ fn reset_table(text: &mut String, resets: &[Value], now: u64) {
         };
         write!(
             text,
-            "\n{:name$}  {:limit$}  {left:>8}  {next}",
-            word(row, "name"),
-            word(row, "limit"),
+            "\n{}  {}  {left:>8}  {next}",
+            show::fill(&word(row, "name"), name),
+            show::fill(&word(row, "limit"), limit),
         )
         .unwrap();
     }
@@ -273,6 +275,8 @@ pub fn table(report: &Value) -> String {
                 Some(at) => format!("observed only, {}", age(now.saturating_sub(at))),
                 None => "observed only".to_owned(),
             }
+        } else if let Some(until) = row["credit"]["blocked_until"].as_u64() {
+            format!("blocked for {}", countdown(until.saturating_sub(now)))
         } else if units == 0 && bps.is_some_and(|v| v > 0) {
             "no units until reset".to_owned()
         } else if let Some(at) = row["observed_at"].as_u64() {
@@ -407,18 +411,19 @@ pub fn table(report: &Value) -> String {
     }
     let width = known
         .iter()
-        .map(|(name, _)| name.chars().count())
+        .map(|(name, _)| show::seen(name))
         .max()
         .unwrap_or(0);
     let mut takes = String::new();
     for (name, says) in known {
-        write!(takes, "\n{name:width$}  {says}").unwrap();
+        write!(takes, "\n{}  {says}", show::fill(name, width)).unwrap();
     }
-    let width = chosen.iter().map(|(name, _)| name.chars().count()).max();
+    let width = chosen.iter().map(|(name, _)| show::seen(name)).max();
     let width = width.unwrap_or(0);
     let mut uses = String::new();
     for (name, says) in chosen {
-        write!(uses, "\n{name:width$}  Spool may use: {says}.").unwrap();
+        let name = show::fill(name, width);
+        write!(uses, "\n{name}  Spool may use: {says}.").unwrap();
     }
     for lines in [sentences, resets, uses, takes]
         .iter()
@@ -494,9 +499,17 @@ mod tests {
             {"name":"One","limit":"5 hours","percent_left":12.5,"resets_at":7300},
             {"name":"Two","limit":"Credit","percent_left":90.0,"dollars_left":180.0,"ends_at":172_900},
             {"name":"Three"},
-            {"name":"Four","limit":"Credit","state":"ended","dollars_left":0.0,"ended_at":40}
+            {"name":"Four","limit":"Credit","state":"ended","dollars_left":0.0,"ended_at":40},
+            // It was read two days ago. The name takes twice as many places as it has letters.
+            {"name":"第五个账户的名字","limit":"Weekly","state":"old","percent_left":58.0,"resets_at":7300}
         ]);
         let text = table(&report);
+        let column = |row: &str, word: &str| show::seen(row.split_once(word).unwrap().0);
+        let row = |word: &str| text.lines().find(|row| row.contains(word)).unwrap();
+        assert_eq!(
+            column(row("Weekly"), "Weekly"),
+            column(row("Limit"), "Limit")
+        );
         let rows = text.strip_prefix(&plain).unwrap().trim_start().lines();
         let words = |row: &str| row.split_whitespace().collect::<Vec<_>>().join(" ");
         assert_eq!(
@@ -506,7 +519,8 @@ mod tests {
                 "One 5 hours 12.50% starts over in 2h 0m",
                 "Two Credit $180 ends in 2d 0h",
                 "Three - - no reset known",
-                "Four Credit $0 ended 1m 0s ago"
+                "Four Credit $0 ended 1m 0s ago",
+                "第五个账户的名字 Weekly not read starts over in 2h 0m"
             ]
         );
     }

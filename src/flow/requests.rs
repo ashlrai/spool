@@ -191,6 +191,8 @@ fn kept(state: &Path) -> Vec<Record> {
         .flatten()
         .flatten();
     let files = files.map(|file| file.path());
+    // One without its whole name is still being written, or was cut off.
+    let files = files.filter(|file| file.extension().is_some_and(|end| end == "json"));
     let mut files: Vec<_> = files.chain([state.join(FILE)]).collect();
     files.sort();
     files.iter().filter_map(|file| read(file).ok()).collect()
@@ -401,6 +403,22 @@ mod tests {
             "1 of 2 merged pull requests stood green but in conflict, 4 min each."
         );
         assert_eq!(day(&records, at + 2 * DAY), Value::Null);
+    }
+
+    #[test]
+    fn a_file_that_has_not_got_its_name_yet_counts_no_request_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, at) = (dir.path(), 10 * DAY);
+        for (n, said) in [found(&[(7, "SUCCESS", "MERGEABLE")], &[]), found(&[], &[7])]
+            .iter_mut()
+            .enumerate()
+        {
+            said["nameWithOwner"] = json!("one/app");
+            keep(state, said, at + 60 * n as u64).unwrap();
+        }
+        let own = state.join(DIR).join("one--app.json");
+        fs::copy(own, state.join(DIR).join(".tmpA1b2C3")).unwrap();
+        assert_eq!(day(&kept(state), at + 120)["merged"], 1);
     }
 
     #[test]

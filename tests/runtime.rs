@@ -83,6 +83,60 @@ fn directory_in_place_of_pool_returns_a_structured_error() {
 }
 
 #[test]
+fn a_time_that_never_ends_is_refused_in_words() {
+    let p = Project::new();
+    let ever = ["--for-seconds", "9223372036854775807"];
+    for command in [
+        "receive o/r",
+        "requests linear --team x --label x --mission m.json",
+        "requests jira --site x --project x --email x --label x --mission m.json",
+        "requests slack --workspace x --channel x --person x --missions x",
+        "improve run m.json",
+        "queue work",
+    ] {
+        let command: Vec<_> = command.split(' ').chain(ever).collect();
+        let said = p.out(&command, 2);
+        let said = String::from_utf8_lossy(&said.stderr);
+        assert!(said.contains("--for-seconds <"), "{command:?}: {said}");
+        assert!(said.contains("0..=604800"), "{command:?}: {said}");
+    }
+}
+
+#[test]
+fn a_damaged_file_of_a_team_or_of_notes_is_named() {
+    let p = Project::new();
+    p.out(&["team", "init", "--share-all"], 0);
+    p.out(&["queue", "add", "m.json", "--id", "one"], 0);
+    p.out(&["queue", "note", "one", "PRIVATE_"], 0);
+    let find = |pattern: &str| {
+        let sh = Command::new("sh")
+            .current_dir(p.root())
+            .args(["-c", &format!("ls {pattern}")])
+            .output()
+            .unwrap();
+        String::from_utf8(sh.stdout).unwrap().trim().to_owned()
+    };
+    for (pattern, command) in [
+        (".spool/team/*/state.json", &["team", "status"][..]),
+        (
+            ".spool/queue/jobs/one/notes.json",
+            &["queue", "notes", "one"],
+        ),
+    ] {
+        let file = find(pattern);
+        let mut damaged = p.read(&file);
+        for (field, value) in [("version", 9), ("later", 1)] {
+            damaged[field] = json!(value);
+            p.write(&file, &damaged);
+            let said = p.out(command, 2);
+            let said = String::from_utf8_lossy(&said.stderr);
+            assert!(said.contains(&file), "{said}");
+            assert!(!said.contains("PRIVATE_"), "{said}");
+        }
+    }
+}
+
+#[test]
 fn checked_output_is_separate_and_bound_to_exact_inputs() {
     let p = Project::new();
     let first = p.run(0);
@@ -348,7 +402,10 @@ fn an_answer_that_breaks_its_check_is_checked_once_more_and_not_again() {
     let mut p = Project::new();
     answers(&mut p, &["bad", "new"], "grep -qx bad code && exit 2");
     let stopped = p.run(2);
-    assert_eq!(stopped["error"], "verifier infrastructure failure: Some(2)");
+    assert_eq!(
+        stopped["error"],
+        "the check ended with code 2, and only 0 and 1 are answers. Run it yourself to see what it says"
+    );
     // Somebody may have repaired it, so the answer gets a second chance. It is the
     // answer when the check still works without it.
     let resume = ["resume", "m.json", "--id", "test"];
@@ -404,6 +461,62 @@ fn ssh(p: &Project, script: &str) -> String {
     fs::write(&path, script).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
     format!("{}:{}", p.root().display(), std::env::var("PATH").unwrap())
+}
+
+/// As the images of some companies do, and old settings of a tool.
+#[test]
+fn what_a_computer_prints_at_login_is_no_part_of_an_answer() {
+    let hidden = "Text that spool-mini prints at login";
+    for (host, before, after, fine) in [
+        (true, "", "", true),
+        (
+            true,
+            r"Welcome\n\n\033[1m*** Ask us first ***\033[0m\n",
+            "",
+            true,
+        ),
+        // Nobody can tell where the answer begins, and after it all is as strict as here.
+        (true, "Welcome ", "", false),
+        (true, r"Welcome\n", r"Bye\n", false),
+        (false, r"Welcome\n", "", false),
+    ] {
+        let mut p = Project::new();
+        let ready = json!({"version":1,"state":"available","evidence":"worker_ready"});
+        let reply = json!({"brief":"fixed","edits":{"code":"new"}});
+        let script = format!(
+            "#!/bin/sh\nprintf '{before}'\ncase \"$*\" in\n*--probe) echo '{ready}';;\n\
+             *) cat > /dev/null; echo '{reply}';;\nesac\nprintf '{after}'\n"
+        );
+        let path = ssh(&p, &script);
+        let here = p.root().join("ssh");
+        let r = &mut p.pool["resources"]["a"];
+        r["probe"] = json!(true);
+        r["command"] = json!([here]);
+        if host {
+            r["host"] = json!("spool-mini");
+            r["command"] = json!(["python3", "-I", "spool-home/worker.py", "local"]);
+        }
+        let ask = |args: &[&str], code| {
+            let out = p.command(args).env("PATH", &path).output().unwrap();
+            assert_eq!(out.status.code(), Some(code), "{before:?} {out:?}");
+            String::from_utf8([out.stdout, out.stderr].concat()).unwrap()
+        };
+        let live = ["plan", "m.json", "--allow", "ssh", "--live"];
+        let probed = ask(&live, if fine { 0 } else { 2 });
+        assert_eq!(probed.contains(hidden), host && !fine, "{probed}");
+        let ran = ask(
+            &["run", "m.json", "--allow", "ssh", "--id", "far"],
+            if fine { 0 } else { 1 },
+        );
+        assert_eq!(parse(ran.as_bytes())["status"] == "verified", fine, "{ran}");
+        let trace = ask(&["trace", "far"], 0);
+        assert_eq!(trace.contains(hidden), host && !fine, "{trace}");
+        assert_eq!(
+            trace.contains("not in the format of a reply"),
+            !fine,
+            "{trace}"
+        );
+    }
 }
 
 #[test]
@@ -664,11 +777,13 @@ fn a_command_that_finished_while_spool_was_paused_keeps_its_result() {
     let mut p = Project::new();
     p.mission["timeout_ms"] = json!(1500);
     fs::write(p.root().join("code"), "new").unwrap();
-    // The check pauses Spool and finishes. Its helper wakes Spool too late.
+    // The check pauses Spool and finishes. Its helper wakes Spool too late. A pause begins a
+    // moment after it was asked for, and until then Spool would end the helper with the check.
     fs::write(
         p.root().join("check"),
         r#"(sleep 2; kill -CONT "$PPID") &
 kill -STOP "$PPID"
+until ps -o state= -p "$PPID" | grep -q T; do sleep 0.01; done
 grep -qx new code"#,
     )
     .unwrap();
@@ -877,6 +992,10 @@ fn a_worker_that_is_not_ready_says_what_to_do() {
         (
             "workspace_invalid",
             "Its workspace has to be an empty folder.",
+        ),
+        (
+            "sandbox_missing",
+            "Its sandbox needs bubblewrap and socat. On Debian and Ubuntu: sudo apt-get install bubblewrap socat",
         ),
         (
             "settings_missing",

@@ -1,4 +1,4 @@
-import { oauthCookie, origin, pkce, randomToken, redirect, seal, setCookie } from '../../lib/cloud.mjs'
+import { cookie, oauthCookie, pkce, randomToken, redirect, seal, setCookie, signIns } from '../../lib/cloud.mjs'
 import { guard, runtime } from '../../lib/runtime.mjs'
 
 const FALLBACK = '/account'
@@ -62,14 +62,17 @@ export function handler(options = {}) {
     const ctx = runtime(options)
     const blocked = await guard(request, '/api/auth/github', 'GET', ctx, { limit: 20, bucket: 'auth-github' })
     if (blocked) return blocked
+    const { origin } = ctx
     if (!ctx.env.GITHUB_CLIENT_ID || !ctx.env.GITHUB_CLIENT_SECRET) return redirect(origin + '/account?error=signin')
     const url = new URL(request.url)
-    const next = returnPath(url.searchParams.get('next'))
+    const next = ctx.staging ? FALLBACK : returnPath(url.searchParams.get('next'))
     const state = randomToken(16)
     const { verifier, challenge } = pkce()
     const expires = Math.floor(ctx.now() / 1000) + 600
     await ctx.store.saveOauth({ state, verifier, next, expires_at: expires })
-    const cookie = setCookie(oauthCookie, seal(ctx.env.SESSION_SECRET, { state, verifier, next }), 600)
+    // Somebody can press Sign in on two pages, and both come back. A cookie has room for a few.
+    const earlier = signIns(ctx.env.SESSION_SECRET, cookie(request, oauthCookie)).slice(0, 3)
+    const kept = setCookie(oauthCookie, seal(ctx.env.SESSION_SECRET, { state, verifier, next, earlier }), 600)
     const authorize = new URL('https://github.com/login/oauth/authorize')
     authorize.searchParams.set('client_id', ctx.env.GITHUB_CLIENT_ID)
     authorize.searchParams.set('redirect_uri', origin + '/api/auth/callback')
@@ -77,7 +80,7 @@ export function handler(options = {}) {
     authorize.searchParams.set('state', state)
     authorize.searchParams.set('code_challenge', challenge)
     authorize.searchParams.set('code_challenge_method', 'S256')
-    return redirect(authorize.toString(), { 'Set-Cookie': cookie })
+    return redirect(authorize.toString(), { 'Set-Cookie': kept })
   }
 }
 export const GET = handler()

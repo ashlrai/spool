@@ -24,6 +24,20 @@ const PATIENCE: Duration = Duration::from_secs(5);
 const LOOP_PAUSE: &str = "loop_pause";
 const LOOP_CONTINUE: &str = "loop_continue";
 
+const IDEA: &str = "idea";
+
+/// Whether an improvement loop has worked here, which reads ideas.
+pub(super) fn looped(state: &Path) -> bool {
+    state.join("improve/main/progress.json").is_file()
+}
+
+/// The ways for work that no step can hand in. A person has to say its files, check and budget.
+const WORK: &str = " No step adds a job. When the person wants work done and nothing does it yet, say which way fits, \
+     with its command. One job: spool queue add mission.json --id NAME. Steps that build on each other: \
+     spool queue advance plan.json --id NAME --enqueue. A big task, such as a new feature or a rename in many files: up to 32 \
+     jobs that depend on each other and run side by side, with adapters/plan_graph.py from Spool's source, see \
+     spool docs advance#a-big-task-as-jobs-that-depend-on-each-other.";
+
 struct Can {
     what: &'static str,
     /// What it is about: a job, an agent or an area. Nothing, if it is about all.
@@ -67,7 +81,7 @@ const CAN: [Can; 17] = [
         does: "let the improvement loop begin new work again", says: ["Let the improvement loop go on", "The improvement loop goes on"] },
     Can { what: "note", of: "job", text: true, run: &["queue", "note", TO], back: None,
         does: "send text to an unfinished job, all its later calls get it", says: ["Tell TO", "Told TO"] },
-    Can { what: "idea", of: "area", text: true, run: &["improve", "idea", TO], back: None,
+    Can { what: IDEA, of: "area", text: true, run: &["improve", "idea", TO], back: None,
         does: "put text first in line as work for this area of the improvement loop", says: ["Give TO an idea", "Gave TO an idea"] },
     Can { what: "refresh", of: "", text: false, run: &["status", "--refresh", "--live"], back: None,
         does: "read all limits and check all agents again", says: ["Read all limits and check all agents", "Read all limits and checked all agents"] },
@@ -82,7 +96,7 @@ fn can(what: &str) -> Option<&'static Can> {
 }
 
 /// One thing to do, as a model writes it.
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Step {
     #[serde(rename = "do")]
@@ -138,6 +152,14 @@ impl Step {
             can.text != self.text.trim().is_empty(),
             "a note, an idea and an answer need text, and nothing else has some"
         );
+        if can.what == IDEA {
+            // `improve idea` keeps one for a loop to come. Nobody would hear that none comes.
+            ensure!(
+                looped(state),
+                "there is no improvement loop here, so nobody would read it. Make a job of it \
+                 with `spool queue add`"
+            );
+        }
         if [LOOP_PAUSE, LOOP_CONTINUE].contains(&can.what) {
             ensure!(
                 state.join("improve").join("main").is_dir(),
@@ -421,21 +443,24 @@ pub(super) struct May {
 }
 
 /// Do these steps, or offer them to a person. A turn that goes on after a crash does
-/// nothing twice, and one that read what others wrote does nothing by itself.
+/// nothing twice, and one that read what others wrote does nothing by itself. Nor does
+/// one with a step that nobody can read, because the others can depend on that.
 pub(super) fn take(
     (pool, state, path): (&Pool, &Path, &Path),
     turn: &str,
     by: Option<&str>,
-    steps: Vec<Step>,
+    steps: Vec<Option<Step>>,
     May { act, quoted, alone }: May,
 ) -> Result<()> {
     let known = rows(state);
+    let act = act && steps.iter().all(Option::is_some);
     for (n, step) in steps.into_iter().take(MOST).enumerate() {
         let id = format!("{turn}.{}", n + 1);
         if known.contains_key(&id) {
             continue;
         }
-        let step = step.plain();
+        let read = step.is_some();
+        let step = step.unwrap_or_default().plain();
         let mut row = Row {
             id,
             n: n + 1,
@@ -453,7 +478,10 @@ pub(super) fn take(
         };
         match row.step.command(pool, state) {
             Err(why) => {
-                row.failed = Some(why.to_string());
+                row.failed = Some(match read {
+                    true => why.to_string(),
+                    false => "Spool could not read this step".into(),
+                });
                 note(state, &mut row, State::Failed)?;
             }
             // An answer to the job that asked happens at once, even after reading
@@ -680,8 +708,9 @@ pub(crate) fn answered(state: &Path) -> Vec<Value> {
         .collect()
 }
 
-/// What it may do, for the model. `free` is whether Spool does it at once.
-pub(super) fn told(free: bool) -> String {
+/// What it may do, for the model. `free` is whether Spool does it at once, and `looped`
+/// whether there is an improvement loop.
+pub(super) fn told(free: bool, looped: bool) -> String {
     let mut text = String::from(
         " To do something, add do: a list of up to 8 steps, each {\"do\":NAME, \"to\":ID, \"text\":WORDS, \"why\":REASON, \
          \"expect\":WHAT IT SHOULD BRING}. to and text only where the step names them.",
@@ -692,7 +721,8 @@ pub(super) fn told(free: bool) -> String {
     } else {
         " A person sees each as a button."
     };
-    for can in CAN {
+    let has = |can: &&Can| looped || ![IDEA, LOOP_PAUSE, LOOP_CONTINUE].contains(&can.what);
+    for can in CAN.iter().filter(has) {
         let of = if can.of.is_empty() {
             String::new()
         } else {
@@ -701,5 +731,5 @@ pub(super) fn told(free: bool) -> String {
         let words = if can.text { " with text" } else { "" };
         text += &format!("\n- {}{of}{words}: {}", can.what, can.does);
     }
-    text
+    text + "\n" + WORK.trim_start()
 }

@@ -45,6 +45,15 @@ class ChecksJsonTests(unittest.TestCase):
                 self.assertIn(f"paths: &paths [{', '.join(files)}]\n", push)
                 self.assertEqual(pull_request, "    paths: *paths")
 
+    def test_a_fork_leaves_nothing_that_its_next_run_would_believe(self):
+        # As the Action does it, and here it stands in the workflow.
+        text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        saves = text[:text.index("\n  interface:")].split("actions/cache/save@")[:-1]
+        self.assertGreater(len(saves), 1)
+        for before in saves:
+            save = before.splitlines()[-2]
+            self.assertTrue("github.event_name == 'push'" in save or "head.repo.full_name == github.repository)" in save, save)
+
     def test_a_script_of_its_own_runs_no_test_of_the_engine_or_the_app(self):
         # Most new scripts in `adapters/` are used by nothing here. With `adapters/**`, each of them ran every
         # test again. A script that the engine contains has to be named, or the build does not find it.
@@ -71,6 +80,25 @@ class ChecksJsonTests(unittest.TestCase):
         outside = {path.relative_to(ROOT).as_posix() for path in read if not path.is_relative_to(ROOT / "desktop")}
         self.assertIn("adapters/agents.json", outside)
         self.assertEqual([path for path in sorted(outside) if not finds(screens, path)], [])
+
+    def test_the_slowest_checks_go_to_different_runners(self):
+        # `--part` deals out what `--long` names there and back again, and all others by their name. One file
+        # of tests of the improvement loop once kept a runner busy until its limit while the others were done.
+        text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        linux = text[text.index("groups: &linux"):].splitlines()[0]
+        slow = re.findall(r"--long ([\w/-]+)", linux)
+        runners = len(re.findall(r"part: \d/\d, groups: [&*]linux", text))
+        here = {group["id"] for group in GROUPS} | {f"engine/{path.stem}" for path in (ROOT / "tests").glob("*.rs")}
+        self.assertEqual([name for name in slow if name not in here], [])
+        ways = [*range(runners), *reversed(range(runners))]
+        goes = {name: ways[at % len(ways)] for at, name in enumerate(slow)}
+        # The tests of `improve_ship` are in `tests/support`.
+        files = [*(ROOT / "tests").glob("improve*.rs"), ROOT / "tests/support/improve_ship.rs"]
+        tests = {f"engine/{path.stem}": path.read_text(encoding="utf-8").count("#[test]") for path in files}
+        loop = [name for name in tests if tests[name] > 20]
+        self.assertEqual(len({goes.get(name) for name in loop}), min(len(loop), runners))
+        # With 230 of them, one file took five minutes in every fourth run.
+        self.assertLess(max(tests.values()), 120)
 
 
 if __name__ == "__main__":

@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs::File,
     io::{Read, Seek, SeekFrom, Write},
     path::Path,
@@ -145,6 +145,9 @@ const MOST: u64 = 8 * 1024 * 1024;
 /// gives one that kept failing another chance without anybody asking.
 const WEEKS: u64 = 14 * 86_400;
 const LATEST: usize = 200;
+/// So many of them say how an agent does now. It can get worse from one day to the next, and
+/// a hundred good results from before would hide that for as many jobs.
+const LATELY: usize = 40;
 /// A few failures can be bad luck, and whoever goes last gets few jobs to show
 /// it. An agent that failed counts as untried until it had this many.
 const ENOUGH: u64 = 5;
@@ -215,8 +218,8 @@ pub(crate) fn ways(pool: &Pool, ledger: &Ledger) -> Map<String> {
 /// all its calls in this job, whether the job ended well with its change, and when
 /// the last of these calls was over. Who was asked only later had the help of that
 /// check, and a job with a note or an earlier change that of the operator, so neither
-/// counts. A quota pause, a question, a declined call and one whose end is unknown say
-/// nothing about an agent.
+/// counts. A quota pause, a missing sign-in, a question, a declined call and one whose end
+/// is unknown say nothing about an agent.
 fn needed(rec: &Record) -> Vec<(&str, u64, bool, Option<u64>)> {
     let mut found: Vec<(&str, u64, bool, Option<u64>)> = vec![];
     let (mut step, mut action) = (None, rec.action.as_str());
@@ -237,6 +240,7 @@ fn needed(rec: &Record) -> Vec<(&str, u64, bool, Option<u64>)> {
                 calls = true;
             }
             "quota_paused" | "dispatch_declined" | "unknown" | "asked" => calls = false,
+            _ if crate::sign_ins::refused(e) => calls = false,
             "joined" if std::mem::take(&mut calls) => {
                 let (ms, at) = (d["elapsed_ms"].as_u64().unwrap_or(0), e["at"].as_u64());
                 match found.iter_mut().find(|(id, ..)| *id == action) {
@@ -322,7 +326,7 @@ pub(crate) fn keep(engine: &Engine<'_>, job: &str, rec: &Record) -> Result<()> {
             passed,
             ended,
             micro_usd: own
-                .map(|call| call.bill.micro_usd)
+                .map(|call| call.bill.micro_usd.or(call.refused.then_some(0)))
                 .reduce(|sum, more| Some(sum? + more?))
                 .flatten(),
         }))
@@ -342,6 +346,9 @@ pub(crate) struct History {
     /// How many were tried in each week and how many passed. `tries` has only the latest,
     /// and a week that is over keeps its numbers. A line takes no room here.
     weeks: BTreeMap<(String, String), BTreeMap<u64, (u64, u64)>>,
+    /// In which week each of these jobs is, and whether it passed, for a line that comes later
+    /// and says that it did not.
+    counted: BTreeMap<(String, String), HashMap<String, (u64, bool)>>,
     /// A long file is not read from its beginning, so of this week some may be missing.
     cut: Option<u64>,
     read: u64,
@@ -403,6 +410,11 @@ impl Sum {
 
     fn known(self) -> bool {
         self.jobs >= ENOUGH && self.passed > 0
+    }
+
+    /// Whether most of its jobs went wrong.
+    fn fails(self) -> bool {
+        2 * self.passed < self.jobs
     }
 }
 
@@ -476,11 +488,14 @@ impl History {
             Line::Try(t) => {
                 let key = (t.family.clone(), t.way.clone());
                 let weeks = self.weeks.entry(key.clone()).or_default();
+                let counted = self.counted.entry(key.clone()).or_default();
                 let tries = self.tries.entry(key).or_default();
                 // A crash can have a job counted twice.
-                for old in tries.extract_if(.., |old| old.job == t.job) {
-                    if let Some(sum) = weeks.get_mut(&old.week()) {
-                        *sum = (sum.0 - 1, sum.1 - u64::from(old.passed));
+                let old = counted.insert(t.job.clone(), (t.week(), t.passed));
+                if let Some((week, passed)) = old {
+                    tries.retain(|old| old.job != t.job);
+                    if let Some(sum) = weeks.get_mut(&week) {
+                        *sum = (sum.0 - 1, sum.1 - u64::from(passed));
                     }
                 }
                 let sum = weeks.entry(t.week()).or_default();
@@ -491,13 +506,18 @@ impl History {
                 tries.push(t);
             }
             Line::Lost { lost } => {
-                for (key, tries) in &mut self.tries {
-                    for t in tries.iter_mut().filter(|t| t.passed && t.job == lost) {
+                for (key, counted) in &mut self.counted {
+                    let Some((week, passed @ true)) = counted.get_mut(&lost) else {
+                        continue;
+                    };
+                    *passed = false;
+                    let weeks = self.weeks.get_mut(key);
+                    if let Some(sum) = weeks.and_then(|weeks| weeks.get_mut(week)) {
+                        sum.1 -= 1;
+                    }
+                    let tries = self.tries.get_mut(key).into_iter().flatten();
+                    for t in tries.filter(|t| t.job == lost) {
                         t.passed = false;
-                        let weeks = self.weeks.get_mut(key);
-                        if let Some(sum) = weeks.and_then(|weeks| weeks.get_mut(&t.week())) {
-                            sum.1 -= 1;
-                        }
                     }
                 }
             }
@@ -567,14 +587,21 @@ impl History {
 
     fn recent(&self, family: &str, way: &str, at: u64) -> Sum {
         let tries = self.tries.get(&(family.into(), way.into()));
-        let recent = tries.into_iter().flatten();
-        recent
-            .filter(|t| t.at.saturating_add(WEEKS) > at)
-            .fold(Sum::default(), |sum, t| Sum {
-                jobs: sum.jobs + 1,
-                passed: sum.passed + u64::from(t.passed),
-                ms: sum.ms + t.ms,
-            })
+        let recent = tries.into_iter().flatten().rev();
+        let recent = recent.filter(|t| t.at.saturating_add(WEEKS) > at);
+        let (mut sum, mut lately) = (Sum::default(), Sum::default());
+        for t in recent.take(LATELY) {
+            sum.jobs += 1;
+            sum.passed += u64::from(t.passed);
+            sum.ms += t.ms;
+            if sum.jobs >= ENOUGH && 6 * sum.passed >= 5 * sum.jobs {
+                lately = sum;
+            }
+        }
+        // Whoever failed most of the time and then did well for a while got better. It gets
+        // few jobs until this counts, so what was before that is left out.
+        let better = lately.jobs > 0 && sum.fails();
+        if better { lately } else { sum }
     }
 
     /// The recent jobs that only these workers did, and since when none is missing.
@@ -742,7 +769,16 @@ impl History {
         let free = pool.actions.iter().filter(|(id, action)| {
             action.readers.is_empty() && !busy.contains_key(*id) && engine.plan(action)
         });
-        let new = free.flat_map(|(id, action)| {
+        let free: Vec<_> = free.collect();
+        // Half of these jobs go to one that goes last because it failed. Only with a job it can
+        // show that it got better.
+        let last = free.iter().filter(|(id, _)| {
+            let sum = self.recent(family, &ways[*id], at);
+            sum.jobs >= ENOUGH && sum.fails() && sum.cost(average) > best * SLOW
+        });
+        let turn = |id: &str| digest(format!("{job} again {id}").as_bytes());
+        let last = last.map(|(id, _)| *id).max_by_key(|id| turn(id));
+        let new = free.into_iter().flat_map(|(id, action)| {
             let own = open.iter().filter(|way| *way.worker == action.writer);
             let near = own.filter(|way| way.near(&fleet[way.worker], open));
             near.map(move |way| (self.recent(family, &way.id(), at), id, way))
@@ -752,10 +788,19 @@ impl History {
         });
         // Finish one before the next. Between equals the job decides, so that one whose
         // results never count does not take the turn of the others.
-        let (sum, action, way) = new.max_by_key(|(sum, _, way)| {
+        let new = new.max_by_key(|(sum, _, way)| {
             let turn = digest(format!("{job} {}", way.id()).as_bytes());
             (sum.jobs, turn)
-        })?;
+        });
+        if let Some(id) = last.filter(|id| new.is_none() || turn(id).as_str() < "8") {
+            let why = format!(
+                "{} gets another try, like one such job in {LOT}. So far {} went well.",
+                called(pool, id, ledger),
+                self.recent(family, &ways[id], at).told().0
+            );
+            return Some((id.clone(), pool.clone(), why));
+        }
+        let (sum, action, way) = new?;
         let mut tried = pool.clone();
         way.take(&mut tried);
         let so_far = match sum.jobs {
@@ -1374,6 +1419,76 @@ mod tests {
         assert!(many.costs(&ways, "other", at).is_none());
     }
 
+    #[test]
+    fn whoever_got_worse_goes_last_after_a_dozen_jobs_and_comes_back_after_a_few_good_ones() {
+        let pool = accounts();
+        // Both did 150 such jobs well, in as much time.
+        let old = |id| (0..150).map(move |_| (id, AT, 60_000, true));
+        let mut tries: Vec<_> = old("fast").chain(old("slow")).collect();
+        let goes_last = |tries: &[_]| {
+            let costs = costing(&pool, tries, AT).unwrap();
+            costs.ms["fast"] > costs.ms["slow"] * SLOW
+        };
+        // Then an update makes one of them fail at four of five jobs.
+        let mut jobs = 0;
+        while !goes_last(&tries) {
+            tries.push(("fast", AT, 60_000, jobs % 5 == 4));
+            jobs += 1;
+        }
+        assert_eq!(jobs, 16, "of which 13 failed");
+        // One bad day does not do that: four failures among many good ones.
+        let mut day: Vec<_> = old("fast").chain(old("slow")).collect();
+        day.extend([("fast", AT, 60_000, false); 4]);
+        assert!(!goes_last(&day));
+
+        // It goes on like that for a while, and the next update repairs it.
+        tries.extend((0..30).map(|n| ("fast", AT, 60_000, n % 5 == 4)));
+        tries.extend([("fast", AT, 60_000, false); 2]);
+        assert!(goes_last(&tries));
+        let mut jobs = 0;
+        while goes_last(&tries) {
+            tries.push(("fast", AT, 60_000, true));
+            jobs += 1;
+        }
+        assert_eq!(jobs, ENOUGH);
+        // One more failure is bad luck again, and three say that nothing was repaired.
+        tries.push(("fast", AT, 60_000, false));
+        assert!(!goes_last(&tries));
+        tries.extend([("fast", AT, 60_000, false); 2]);
+        assert!(goes_last(&tries));
+    }
+
+    #[test]
+    fn one_job_in_twenty_shows_whether_whoever_failed_got_better() -> Result<()> {
+        let pool = accounts();
+        let jobs: Vec<_> = (0..4000).map(|n| format!("job-{n}")).collect();
+        let again = |rows: &[_], busy: &[&str]| {
+            let busy = busy.iter().map(|id| ((*id).to_owned(), String::new()));
+            let (busy, ledger) = (busy.collect(), Ledger::default());
+            let mut found = vec![];
+            deciding(&pool, |engine| {
+                let history = results(rows);
+                let new = |job| history.untried(engine, &[], &busy, &ledger, job, AT);
+                found = jobs.iter().filter_map(|job| new(job)).collect();
+                Ok(())
+            })
+            .unwrap();
+            found
+        };
+        let (good, bad) = (("fast", 30, 30, 60), ("slow", 30, 6, 60));
+        let found = again(&[good, bad], &[]);
+        assert!((150..250).contains(&found.len()), "{}", found.len());
+        assert!(found.iter().all(|(id, ..)| id == "slow"));
+        let why = &found[0].2;
+        let said = " gets another try, like one such job in 20. So far 6 of 30 went well.";
+        assert!(why.ends_with(said), "{why}");
+        assert!(again(&[good, bad], &["slow"]).is_empty(), "it has no room");
+        // One that is only slow would not get quicker, and a good one needs no more tries.
+        assert!(again(&[good, ("slow", 30, 30, 600)], &[]).is_empty());
+        assert!(again(&[good, ("slow", 30, 20, 60)], &[]).is_empty());
+        Ok(())
+    }
+
     /// Codex without a model in the pool, and Claude Code with a family.
     fn tools() -> (Pool, Ledger) {
         let mut pool = accounts();
@@ -1661,6 +1776,13 @@ mod tests {
         assert_eq!(
             told(&lines)?,
             [(10, 180, 179), (11, 250, 249), (12, 220, 218)]
+        );
+        // The same for jobs that the same agent did long before its latest ones.
+        lines.push(line("11-7".into(), 11 * WEEK + 300, true));
+        lines.push(json!({"lost":"11-8"}));
+        assert_eq!(
+            told(&lines)?,
+            [(10, 180, 179), (11, 250, 248), (12, 220, 218)]
         );
         // The beginning of a long file is not read, so nobody knows all of that week.
         let long = |n: u64| {

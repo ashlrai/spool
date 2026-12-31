@@ -18,7 +18,7 @@ import together
 
 VERSION = {
     "codex": "codex-cli 0.179.0", "claude": "2.1.354 (Claude Code)",
-    "devin": "devin 3000.17.27 (42de450d5a72)", "grok": "grok 1.0.116 (d45bc0d81417)",
+    "devin": "devin 3000.17.27 (42de450d5a72)", "grok": "grok 1.0.116 (d45bc0d81417) [stable]",
 }
 ACTIVE = ("agents", "--json", "--setting-sources", "")
 AGENT = {"kind": "interactive", "startedAt": 42, "cwd": "PRIVATE_path", "pid": 123, "status": "busy",

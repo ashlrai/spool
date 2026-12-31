@@ -3,9 +3,9 @@ import { Plus } from 'lucide-react'
 import { drawn, reading, appearanceResting, share, stateOf } from './accounts'
 import { Brand } from './brands'
 import type { AtWork, Row } from './inventory'
-import { allWork, duration, formatNum, jobName, jobNumber, pretty, until } from './model'
+import { allWork, duration, formatNum, jobName, jobNumber, modelOf, pretty, until, workOf } from './model'
 import { openTrace, traceSays } from './Trace'
-import type { Account, Limit, Outside, ReportedCloud } from './types'
+import type { Account, Job, Limit, Outside, ReportedCloud } from './types'
 import { cloudReportLabel } from './reportedCloud'
 import { outsideKey, outsideWorkLabel } from './Outside'
 import { still, timing } from './motion'
@@ -75,10 +75,10 @@ function useLeavingBeads(beads:Bead[]){
   return leaving.filter(bead=>!beads.some(now=>now.key===bead.key))
 }
 
-/** Name the tool whose mark is shown; the model and effort remain secondary. */
-function loopName(row:Row){
-  const tool=row.mark==='claude-code'?'Claude Code':row.mark==='codex'?'Codex':row.tool
-  return row.model&&row.model!==tool?tool+' ('+row.model+')':tool
+/** Name the tool whose mark is shown; the model and effort remain secondary. At work it is the model of that job. */
+function loopName(row:Row,job?:Job){
+  const tool=row.mark==='claude-code'?'Claude Code':row.mark==='codex'?'Codex':row.tool,model=job?modelOf(row.worker!,workOf(job,row.worker!))?.name:row.model
+  return model&&model!==tool?tool+' ('+model+')':tool
 }
 
 function currentLimit(l:Limit|undefined,now:number){
@@ -189,11 +189,11 @@ export function Loop({app,agents,all,local,outside,cloudReports,reported,stale}:
         const {key}=bead
         const [{row,job},...others]=bead.jobs
         if(others.length){
-          const n=others.length+1,what=[...new Set(bead.jobs.map(({row})=>loopName(row)))].join(', ')+': '+n+' jobs'
+          const n=others.length+1,what=[...new Set(bead.jobs.map(({row,job})=>loopName(row,job)))].join(', ')+': '+n+' jobs'
           return <button key={key} className={'bead'+(n>9?' wide':'')} data-seat={by.get(key)} style={n>9?{minWidth:size,height:size}:place} title={what} aria-label={what+'. Show them in Live'} onClick={()=>app.navigate('live')}>
             <Brand id={row.mark} size={Math.round(size*.46)}/>{n}</button>
         }
-        const what=loopName(row)+', '+jobName(job.id)+(job.away?', hosted session':'')+(job.calling?job.calling.role==='reader'?', reviewing':'':', running checks')
+        const what=loopName(row,job)+', '+jobName(job.id)+(job.away?', hosted session':'')+(job.calling?job.calling.role==='reader'?', reviewing':'':', running checks')
         return <button key={key} className="bead" data-seat={by.get(key)} style={place} title={what+'\n'+job.id} aria-label={what+'. '+traceSays(app,job.run)}
           onClick={()=>openTrace(app,job.run,job.calling&&{worker:row.worker!,step:job.calling.step,start:job.calling.at})}><Brand id={row.mark} size={mark}/></button>})}
       {leaving.map(bead=>{

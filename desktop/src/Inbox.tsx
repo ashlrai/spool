@@ -5,7 +5,7 @@ import { Brand, brandKey } from './brands'
 import { differences } from './Factories'
 import { LeaderAvatar, LeaderIdentity, leaderName, type Profile } from './LeaderProfile'
 import { draftsOf, late } from './lasting'
-import { absolute, count, duration, elapsed, named, workerName } from './model'
+import { absolute, count, duration, elapsed, named, workerName, workName, workOf } from './model'
 import { Slide } from './motion'
 import { nameOf, services } from './names'
 import { CheckRow, JobName, Kbd, Mark, Modal, useMore, WorkerMark } from './ui'
@@ -30,10 +30,10 @@ function parts({snapshot}:App,{kind,ask}:Entry):[string,string?]{
 }
 /** Whom it is about: who asks, the account or tool that it needs, or whose job it is. */
 function about({snapshot}:App,{from,provider,account,job}:Entry,size:number,profile:Profile):[ReactNode,string?]{
-  const id=from??(provider?null:snapshot?.queue.jobs.find(j=>j.id===job)?.writer)
+  const asks=snapshot?.queue.jobs.find(j=>j.id===job),id=from??(provider?null:asks?.writer),work=asks&&id?workOf(asks,id):undefined
   if(id==='leader')return [<LeaderAvatar size={size} profile={profile}/>,leaderName(profile)]
   // Who did not say more is "agent".
-  if(id)return [<WorkerMark id={id} of="model" size={size}/>,id==='agent'?'An agent':workerName(id)]
+  if(id)return [<WorkerMark id={id} of="model" size={size} work={work}/>,id==='agent'?'An agent':work?workName(id,work):workerName(id)]
   const tool=services.find(x=>x.id===provider)
   const of=account?snapshot?.accounts?.find(a=>a.id===account):undefined
   const mark=of?.mark??(account&&brandKey(account)?account:undefined)??tool?.mark??provider

@@ -118,7 +118,11 @@ impl Factory {
     }
 
     fn add(&self, id: &str, agent: &str) {
-        let mission = json!({"version":1,"family":"PRIVATE","goal":"PRIVATE","root":".",
+        self.want(id, agent, "PRIVATE");
+    }
+
+    fn want(&self, id: &str, agent: &str, goal: &str) {
+        let mission = json!({"version":1,"family":"PRIVATE","goal":goal,"root":".",
             "files":["PRIVATE_FILE"],"writable":["PRIVATE_FILE"],"timeout_ms":20000,"budget":1,
             "attempts":2,"allow_resources":[agent],
             "verify":["sh","-c","grep -qx fixed PRIVATE_FILE || { echo PRIVATE; exit 1; }"]});
@@ -343,6 +347,53 @@ fn changed(f: &Factory) {
 }
 
 #[test]
+fn a_fault_whose_repair_was_taken_back_is_there_again() {
+    let f = Factory::new();
+    let row = |job: &str, more: Value| {
+        let mut row = json!({"job":job,"state":"landed","area":"usage","angle":"defect",
+            "title":"Change","by":"good","judged_by":"poor"});
+        let more = more.as_object().unwrap().clone();
+        row.as_object_mut().unwrap().extend(more);
+        row
+    };
+    let (first, second) = ("improve-main-usage-1", "improve-main-usage-2");
+    fs::create_dir_all(f.root().join(".spool/improve/main")).unwrap();
+    let faults = |log: &mut [Value]| {
+        // The loop notes each one whose repair has landed.
+        let repaired = log.len() - 1;
+        for change in &mut log[..repaired] {
+            change["told"] = json!(true);
+        }
+        let progress = json!({"serial":3,"granted":0,"areas":{},"faults":[2,repaired],"log":log});
+        f.write(".spool/improve/main/progress.json", &progress);
+        let things = f.map(&["changes", "--state", "faulty"])["things"].take();
+        let things = things.as_array().unwrap().iter();
+        let things: Vec<_> = things.map(|t| t["id"].clone()).collect();
+        (things, f.ask(&["improve", "status"])["faults"].take())
+    };
+    let mut log = [
+        row(
+            first,
+            json!({"at":100,"fault":"An empty list divides by zero."}),
+        ),
+        row(
+            second,
+            json!({"at":200,"fault":"It returns a text.","repairs":first}),
+        ),
+        row(
+            "undo-main-usage-3",
+            json!({"at":300,"angle":"undo","repairs":second,"undoes":[second]}),
+        ),
+    ];
+    let (things, counts) = faults(&mut log[..2]);
+    assert_eq!(things, [json!(format!("change:{second}"))]);
+    assert_eq!(counts, json!({"found":2,"repaired":1,"open":1}));
+    let (things, counts) = faults(&mut log);
+    assert_eq!(things, [json!(format!("change:{first}"))]);
+    assert_eq!(counts, json!({"found":2,"repaired":0,"open":1}));
+}
+
+#[test]
 fn the_change_and_decision_questions_have_recorded_answers() {
     let f = Factory::new();
     let a = "improve-main-usage-1";
@@ -450,6 +501,63 @@ fn the_change_and_decision_questions_have_recorded_answers() {
     assert_eq!(after_path["calls"][0]["agent"], "agent:good", "{batch}");
     let told = f.told(&["decisions", "decision:turn.1", "changes"]);
     assert!(!told.to_string().contains(SECRET), "{told}");
+}
+
+#[test]
+fn a_change_from_an_issue_names_the_milestone_of_that_issue() {
+    let f = Factory::new();
+    let quoted = |text: &str| format!("Somebody asked for this: {}", json!(text));
+    let named = quoted("PRIVATE\n\nPart of #12, milestone 3: PRIVATE");
+    let (at, name) = (now(), |n: u64| format!("improve-main-usage-{n}"));
+    let goals = [
+        named.clone(),
+        quoted("Part of #12. The milestone is not named."),
+        quoted("Part of #12, milestone three"),
+        // An idea of the loop itself has no issue, whatever it was asked.
+        named,
+    ];
+    let log = (1..).zip(goals).map(|(n, goal)| {
+        f.want(&name(n), "good", &goal);
+        let issue = (n < 4).then_some(100 + n);
+        json!({"job":name(n),"state":"landed","at":at - n,"area":"usage","angle":"defect",
+            "issue":issue})
+    });
+    let mut log: Vec<_> = log.collect();
+    // The job of an old change can be gone.
+    log.push(
+        json!({"job":name(5),"state":"landed","at":at - 5,"area":"usage","angle":"defect",
+        "issue":105}),
+    );
+    fs::create_dir_all(f.root().join(".spool/improve/main")).unwrap();
+    f.write(
+        ".spool/improve/main/progress.json",
+        &json!({"serial":5,"granted":0,"areas":{},"log":log}),
+    );
+    let list = f.map(&["changes"]);
+    let told = |answer: &Value| {
+        let things = answer["things"].as_array().unwrap().clone();
+        let one = |t: Value| {
+            (
+                t["issue"].as_u64(),
+                t["milestone"].as_str().map(str::to_owned),
+            )
+        };
+        things.into_iter().map(one).collect::<Vec<_>>()
+    };
+    let milestone = || Some("3 of #12".to_owned());
+    let want = [
+        (Some(101), milestone()),
+        (Some(102), None),
+        (Some(103), None),
+        (None, None),
+        (Some(105), None),
+    ];
+    assert_eq!(told(&list), want, "{list}");
+    let one = f.map(&[&format!("change:{}", name(1))]);
+    assert_eq!(told(&one), want[..1], "{one}");
+    let model = f.told(&["changes"]);
+    assert_eq!(told(&model["answers"][0]), want, "{model}");
+    assert!(!model.to_string().contains(SECRET), "{model}");
 }
 
 #[test]
@@ -577,6 +685,30 @@ fn what_nobody_knows_names_the_nearest_question() {
 }
 
 #[test]
+fn what_narrows_a_list_is_never_dropped_without_a_word() {
+    let f = Factory::new().worked();
+    for (asked, nearest) in [
+        (&["--failed"][..], "jobs --failed"),
+        (
+            &["--since", "2h", "--by", "good"],
+            "jobs --since 120m --by good",
+        ),
+        (&["good", "--state", "failed"], "jobs --state failed"),
+        (&["agents", "good", "--limit", "3"], "agents --limit 3"),
+    ] {
+        let said = f.run(&[&["map"][..], asked].concat()).unwrap_err();
+        assert!(
+            said.contains(&format!("`spool map {nearest}`")),
+            "{asked:?}: {said}"
+        );
+        let words: Vec<_> = nearest.split(' ').collect();
+        f.map(&words);
+        let told = f.told(&[&asked.join(" ")]);
+        assert_eq!(told["answers"][0]["nearest"], nearest, "{told}");
+    }
+}
+
+#[test]
 fn a_state_that_nothing_is_in_names_those_that_there_are() {
     let f = Factory::new().worked();
     let there = json!(["failed", "queued", "verified"]);
@@ -608,6 +740,29 @@ fn a_cause_ends_with_one_full_stop() {
 }
 
 #[test]
+fn what_an_unanswered_job_took_is_in_every_number() {
+    let f = Factory::new();
+    // One that Spool adds for itself, whose agent gives no answer that can be used.
+    f.add("read", "poor");
+    f.ask(&["queue", "cancel", "read"]);
+    let mut mission: Value =
+        serde_json::from_slice(&fs::read(f.root().join("mission.json")).unwrap()).unwrap();
+    mission["family"] = json!("review");
+    f.write("mission.json", &mission);
+    f.ask(&["queue", "add", "mission.json", "--id", "judge"]);
+    f.ask(&["queue", "work", "--allow", "subscription"]);
+    let job = &f.map(&["job:judge"])["things"][0];
+    assert_eq!(job["state"], "unanswered", "{job}");
+    // It is neither good nor failed, but it ended and its call took something.
+    for whose in [&["agent:poor"][..], &["computer:local"]] {
+        let day = &f.map(whose)["things"][0]["numbers"]["day"];
+        assert_eq!((&day["jobs"], &day["calls"]), (&json!(1), &json!(1)));
+        assert_eq!((&day["good"], &day["failed"]), (&Value::Null, &Value::Null));
+    }
+    assert_eq!(f.map(&[])["numbers"]["day"]["jobs"], 1);
+}
+
+#[test]
 fn a_receipt_says_what_its_calls_took_and_older_ones_are_read() {
     let f = Factory::new().worked();
     let file = f.root().join(".spool/queue/jobs/done/receipt.json");
@@ -619,6 +774,35 @@ fn a_receipt_says_what_its_calls_took_and_older_ones_are_read() {
     fs::write(&file, receipt.to_string()).unwrap();
     let after = f.map(&["agent:good"])["things"][0]["numbers"].take();
     assert_eq!((&after, &after["week"]["calls"]), (&before, &json!(1)));
+}
+
+#[test]
+fn a_job_that_no_queue_gave_out_is_in_every_list_and_number() {
+    let f = Factory::new();
+    // Nothing waits here afterwards. It only writes the mission.
+    f.add("waits", "good");
+    let alone = ["run", "mission.json", "--id", "alone", "--all-in"];
+    f.ask(&[&alone[..], &["--allow", "subscription"]].concat());
+
+    let jobs = f.map(&["jobs"]);
+    assert_eq!(ids(&jobs), ["job:waits", "job:alone"], "{jobs}");
+    let job = &jobs["things"][1];
+    assert_eq!(
+        (&job["state"], &job["from"]),
+        (&json!("verified"), &json!("record of its run"))
+    );
+    assert_eq!(linked(job, "done by"), ["agent:good"], "{job}");
+    assert_eq!(ids(&f.map(&["jobs", "--by", "good"]))[..], ["job:alone"]);
+    for whose in ["agent:good", "account:plan"] {
+        let week = &f.map(&[whose])["things"][0]["numbers"]["week"];
+        assert_eq!(week["jobs"], 1, "{whose} {week}");
+        assert_eq!((&week["good"], &week["calls"]), (&json!(1), &json!(1)));
+    }
+
+    // A question to the leader is no job.
+    let run = f.root().join(".spool/runs/alone");
+    fs::write(run.join("lead.json"), "{}").unwrap();
+    assert_eq!(ids(&f.map(&["jobs"])), ["job:waits"]);
 }
 
 #[test]

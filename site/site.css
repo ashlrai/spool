@@ -144,6 +144,7 @@ td:nth-child(n + 2){min-width:130px;color:var(--soft)}
   .words details[open] summary::before{content:"";position:fixed;inset:0 0 80vh;touch-action:none}
   html:has(.words details[open]){overflow:hidden}
   .wide{max-height:none;margin:0;overflow:visible;border:0;border-radius:0}
+  .step:has(.night ~ details[open]){z-index:9}
   #night,#night tbody,#night tr,#night td{display:block}
   #night thead{display:none}
   #night tr{padding:12px 0;border-top:1px solid var(--line)}
@@ -166,10 +167,13 @@ td:nth-child(n + 2){min-width:130px;color:var(--soft)}
   .story > .step .hole{top:60px;height:calc(88vh - 60px);max-height:none}
 }
 @media (min-width:600px) and (max-width:900px) and (orientation: portrait){.words .step{font-size:20px;line-height:1.5}}
-/* Compact navigation; footer retains links. */
 @media (max-width:520px){.top nav{gap:12px}}
 @media (max-width:380px){.top .name{gap:6px;font-size:26px} .top .button{padding-inline:12px}}
-@media (max-width:350px){.top nav a:not(.button):not(.star-nav){display:none}}
+@media (min-width:320px) and (max-width:350px){
+  .top .name:not(:only-child){min-height:44px}
+  .top .name:not(:only-child) img{display:none}
+}
+@media not all and (min-width:320px){.top nav a:not(.button):not(.star-nav){display:none}}
 @media (max-width:300px){.top nav .star-nav{display:none}}
 
 .beside{display:grid;grid-template-columns:1.15fr 1fr;gap:32px 72px;align-items:end;padding:0 var(--edge)}
@@ -359,6 +363,7 @@ figcaption{margin-top:14px;color:var(--soft);font-size:16px}
   content:""; position:absolute; top:0; left:calc(var(--chosen) * (100% - var(--bead-size)) / 2); width:var(--bead-size); height:var(--bead-size);
   border-radius:50%; background:var(--dye); transition:left .3s cubic-bezier(.3,.8,.3,1); pointer-events:none;
 }
+@media (prefers-reduced-motion: reduce){.systems::after{transition:none}}
 .systems legend,.systems input{position:absolute;opacity:0}
 .systems label{display:grid;justify-items:center;gap:10px;width:var(--bead-size);color:var(--soft);font-weight:600;line-height:1.3;cursor:pointer}
 .systems .bead{position:relative;width:var(--bead-size);height:var(--bead-size);color:var(--ink)}

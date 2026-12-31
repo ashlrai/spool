@@ -149,10 +149,16 @@ A job that was too large for every worker can have been split into smaller ones,
 `ID-s1`. They are cancelled and put back together with it, and a note for it and
 `spool queue first` reach them too. `spool queue status ID` lists them as `parts`, with what
 each has used. In the list of all jobs that stands with them alone, so that nothing counts
-twice. Together they stay within the budget of the job: each may spend an equal share, and the
-last one, which runs your checks, what they leave. A job whose budget does not pay for one call
-each is not split, and says so. The check of a smaller one only says that it changed something,
-so `spool queue land` takes the whole job, never one of these.
+twice. Your check runs before the split, and if it passes, the job ends as `already_passing` and
+nobody is asked. Each agent hears that it does one part, and which files others change. A part
+that needs no change is no failure. If your check fails with all parts done, they go on one after
+the other. Each starts from what is there by then and hears
+[your hint](protocol.md#tell-the-next-attempt-what-failed) and what the others said they did.
+That ends when the check passes, the budget is used or nobody finds more to change.
+Together they stay within the budget of the job: each may spend an equal share at first, and then
+what they leave. A job whose budget does not pay for one call each is not split, and says so. The
+check of a smaller one only says that it changed something, so `spool queue land` takes the whole
+job, never one of these.
 
 ### Take over a local queue
 
@@ -336,7 +342,8 @@ In the app, press a line of the patch. When the new job has ended, it can have o
 ## Land finished changes together
 
 Each finished change passed its check alone. This finds out which of them also work
-together, here with the IDs of three jobs, and puts those on one branch:
+together, here with the IDs of three jobs, and puts those on one branch. The name of a
+[plan](advance.md) or a [campaign](discovery.md) stands for all of its jobs:
 
 ```sh
 spool queue land empty-mean none-mean empty-total --plan
@@ -346,22 +353,33 @@ spool queue land empty-mean none-mean empty-total
 `--plan` names the files that several of these jobs change, and changes nothing. Without it,
 each job becomes one commit on the branch `spool/ready`, in the order you give. **Next** in
 the answer is the command that shows them. Your checkout and your own branch stay as they
-are.
+are. You can stop it at any time, and the branch has what landed until then. While you have
+the branch checked out yourself, nothing lands on it.
 
 The branch starts at your newest commit, so first commit what the jobs started from. Before
-the branch takes a change, Spool runs the [checks](checks.md) it can affect, on that
-change with all that landed before. These checks have [all your
-rights](sandbox.md#what-stays-outside). Without a `checks.json`, the job's own check has to
-pass there.
+the branch takes the changes, Spool runs the [checks](checks.md) they can affect, once on all
+of them together. If one fails, Spool finds the job that breaks it, and the others go on
+without it. While a check fails already without any of them, each job is tried by itself, after
+all that landed before. These checks have [all your rights](sandbox.md#what-stays-outside).
+Without a `checks.json`, the job's own check has to pass there.
+
+Where two jobs only add lines at the same place of a file, such as a list of changes, both
+stay, one after the other. If both change a line that was there, it is a conflict.
+
+At the end, the own check of a job runs once more if another one changed a file that it needs.
+If the two do not go together, the later one is left out, as long as all else passes without
+it. If you want that one, merge the branch and land it after that.
 
 | In the answer | What it means | What to do |
 | --- | --- | --- |
 | **Landed** | It is a commit on the branch | Read it, then merge the branch |
 | **Already there** | It landed before, or the same change came another way | Nothing |
-| **Left out by checks** | These checks fail with it and did not before | See why with `spool check --commit TRIED` in your project |
+| **Left out by checks** | These checks fail with it and did not before. **With** names the job whose own check it was, or that its own check does not go with | See why with `spool check --commit TRIED` in your project |
 | **Left out by conflict** | It does not fit after the job under **With**, or after your own commits if there is none | Try another order on another `--branch`, or merge first and add it again with a new ID |
 | **Left out** | It could not be tried, or your newest commits pushed it out | Read the reason |
 | **Failing** | These checks failed before and still do | Land a job that repairs them |
+| **No longer passes** | The own check of this job fails since the job under **With**, and leaving that out does not help | [Send one of them back](#send-a-patch-back) |
+| **List of checks** | A job on the branch changed `checks.json`. All jobs were checked with the list as it is now. It names the checks that no longer run and those that run in another way | Read that change before you merge |
 
 A change that you [sent back](#send-a-patch-back) needs no other branch. The new job takes
 the place of the first one there, and what only the first one changed goes back to how it was.
@@ -384,11 +402,18 @@ What only you can change is also in [your inbox](inbox.md), with a button for ea
 | `already_passing` | The check passed before anyone started | Write a check that fails without the change |
 | `blocked` with `no_agent_allowed` | Who could take it is off, not in the pool, or not allowed in this shift | Turn one on with `spool pool --on WORKER`, or start `queue work` with more permissions |
 | `blocked` with `no_eligible_route` | Nobody can take it | `spool queue status ID` gives the reason of each worker. Repair that. Then do the same as for `paused` |
+| `blocked` with `waiting_for_capacity` | Every plan that could take it is used up | `spool usage` says when one starts over. Then it is the same as for `paused` |
 | `blocked` with `disk_full` | The computers that could take it have no space left | [See what takes the space](storage.md). It goes on by itself once there is room |
 | `blocked` with `signed_out` | An agent that could take it is signed out | Sign in to it there, then run `spool access --refresh`. A running queue also finds out by itself, after about ten minutes |
-| `paused` | It waits for capacity | With `--for-seconds` it goes on by itself. Otherwise start `queue work` again later |
+| `blocked` with `other_computer` | What its check needs is only on [the computer that it came from](three-macs.md#go-on-while-the-laptop-is-away) | Nothing. It goes on there. Or put what is missing here in its place, and the next shift tries it again. If that computer is gone for good, say `spool cloud standby --off` |
+| `blocked` with `plan_unreadable` | A file of [its plan](advance.md) is gone or damaged | `spool queue status ID` names it. Put it back as it was, and the next shift goes on. One that runs does so by itself |
+| `paused` with `signed_out` | It found out that its agent is signed out. The refused call takes nothing from its budget | The same |
+| `paused` | It waits for capacity. `waiting_for` names whose, and `until` when that should be back, if a clock can tell | With `--for-seconds` it goes on by itself. Otherwise start `queue work` again later |
+| `paused` with `requires_original_mode` | It began in a shift that had other permissions | Start `queue work` with those. `spool queue status ID` names them. `--learn` makes no difference |
 | `failed` | No attempt passed the check, or the budget is used up | Read `spool trace q-ID`. [Say what should change](#send-a-patch-back), or add it again with a larger budget |
-| `held` | The check itself broke, or a file changed | `spool queue status ID` says what broke. Repair that, then `spool queue retry ID`. An answer with which the check breaks again, and without which it works, has not passed |
+| `paused` with `disk_full` | The disk was full when its check failed, so nobody knows yet whether the answer is right | [See what takes the space](storage.md#when-a-disk-stays-full). The answer is kept, and is checked again once there is room |
+| `unanswered` | No agent gave an answer that could be used to a job of the family `review`, `changelog` or `news`, which Spool adds for itself | Nothing. It asks you nothing and changed no file. `spool trace q-ID` says what came |
+| `held` | The check itself broke, or a file changed | `spool queue status ID` says what broke, and `spool queue describe ID` which file changed. Repair that, then `spool queue retry ID`. An answer with which the check breaks again, and without which it works, has not passed |
 | `held` with `asked` | Its agent has a question | [Answer it](inbox.md) |
 | `held` with `lost_calls` | The calls to its agents broke off, and nobody is left to ask | It goes on when an agent answers again, or at `until`. If you have repaired its agent, `spool queue retry ID` tries it at once |
 | `uncertain` | A call broke off, and its agent may still work | The same as for `paused`. It goes on once [that agent has ended](protocol.md#settle-an-uncertain-call) |
@@ -431,9 +456,11 @@ aside and goes on with the others.
 | A pull request of the loop | 90 minutes | 4 hours |
 | The command that follows a merge | 30 minutes | 30 minutes |
 | An agent whose calls only break off | 20 minutes | 4 hours |
+| The disk of this computer is full | at once | never |
 | The shift | 3 minutes | 15 minutes |
 | A shift or a loop that ended without being told to | at once | 10 minutes |
 | One that goes on without a key of its former terminal | at once | never |
+| Jobs wait, nobody is at work, and what is left of an account that could do them cannot be read | 20 minutes | never |
 
 A shift is told to end by its time, by `spool queue stop`, by `spool service stop` if that
 kept it, and by whoever works in its terminal. Ctrl-C there ends it for good, also when
@@ -462,6 +489,10 @@ minute more. What runs already goes on.
 Home in the app and the first page on your phone begin with it too. If it lasts longer
 than 30 minutes, a [linked chat](chat.md) gets one message. The phone and the chat get
 only Spool's own words, because those of a check can name private files.
+
+A loop that tests [dependency repairs](improve.md#propose-tested-npm-repairs) counts only
+after 75 minutes, and what Spool did about it has failed after 150. The same goes for changes
+and issues that wait for a loop whose last pass of repairs took more than ten minutes.
 
 A loop that usually lands less often gets three times as long as usual. Nothing counts
 while this computer sleeps, or from before the shift began. When all goes on, you see
@@ -528,19 +559,30 @@ the memory back. The samples of a shift tell. Spool stops no server but
 Each job goes to an agent, and that calls a model. Spool keeps how each went, one line for
 each agent it asked. With `--learn`, this decides who gets the next one:
 
-- **Who delivers sooner goes first.** Spool adds up the time of each agent's last 200
+- **Who delivers sooner goes first.** Spool adds up the time of each agent's last 40
   jobs of this `family` within two weeks and divides it by those that went well. A
   failure costs extra, because somebody has to do the job again. Whoever needs more than
   twice as long as the best goes after the others. An agent without such a job counts
   like the best, to get a chance. So does one with a failure among fewer than five jobs.
   Until somebody did such a job well, whoever failed least goes first.
+- **Who got better comes back.** If most of the last 40 went wrong and then five in a row
+  went well, only the newest count, as long as five of six are good.
 - **A job can wait for a busy agent** that should still deliver before one that has room. If
   that agent takes much longer than usual, the other one gets the job after all. What a
   [loop of improvements](improve.md) writes does not wait for a quicker one, because
   nobody waits for it. A plan or credit with room takes it at once, if at least half of its
   lately finished jobs of this kind went well.
+- **A place that gets free takes the job that suits it.** Of the first job in line and the
+  twelve behind it, that is the one its agent does best compared with the others, if it is
+  at least a fifth better at it than at the first. The one that starts says whom it passed.
+  No more than twelve go before a job that waited longer, and none before one that is a day
+  old. A job with a `--priority`, one put first, one that an agent has worked on or that you
+  sent back keeps its place. So do the jobs of one plan among each other, and those of the
+  loops.
 - **What failed its check goes to the best.** In all-in mode, whoever does best at such
-  jobs alone gets the next attempt, if a call costs no more than one of the first agent.
+  jobs alone gets the next attempt, if a call costs no more than one of the first agent. If
+  that was who failed, the next best gets it. An account whose last reading is too old by
+  then is read again first.
   While nobody is known to be good at them, somebody who had no attempt at this job gets it.
 - **An agent goes on with the model that did best.** This holds for one whose command names
   no exact model: none at all, or a family such as `opus` or `gemini-neon`. It keeps to the
@@ -553,6 +595,8 @@ each agent it asked. With `--learn`, this decides who gets the next one:
   changes one thing at a time: the model, or the effort by one step. Judging and other
   urgent jobs are left out. After 5 tries Spool compares, and what takes more than twice
   as long as the best gets no more. After 20 tries it counts like everything else.
+  Half of these jobs go to an agent that goes last because most of its jobs went wrong, or
+  all of them if there is nothing new. Only so it can show that it got better.
 
 A job went well when its check passed. In a [loop of improvements](improve.md) its change
 must not have broken the project either, nor had a fault that somebody had to repair, and

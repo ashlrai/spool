@@ -1,18 +1,18 @@
-import { useState, type FormEvent, type ReactNode } from 'react'
+import { useMemo, useState, type FormEvent, type ReactNode } from 'react'
 import { ChevronRight, Copy } from 'lucide-react'
 import { NeedAccess } from './Benefit'
 import { useDraft, useLasting } from './lasting'
 import { Bars, type Bar } from './Bars'
 import { Brand } from './brands'
-import { count, elapsed, formatNum, ownName, pretty, workerName } from './model'
+import { count, duration, elapsed, formatNum, ownName, pretty, workName, workOf } from './model'
 import { Phrase } from './Reading'
-import type { Issue, Operation } from './types'
+import type { Issue, Operation, Work } from './types'
 import { useReport, type Report } from './useReport'
 import type { App } from './useSpool'
-import { Empty, MetricBar, Spin, useMore, WorkerLabel } from './ui'
+import { Empty, MetricBar, OwnLabel, Spin, useMore, WorkerLabel } from './ui'
 import './improve.css'
 
-type Change={job:string;area:string;angle:string;at:number;state:string;queue_status?:string;title?:string;why?:string;by?:string;judged_by?:string;commit?:string;fault?:string;repairs?:string}
+type Change={job:string;area:string;angle:string;at:number;state:string;queue_status?:string;title?:string;why?:string;by?:string;judge?:string;judged_by?:string;commit?:string;fault?:string;repairs?:string}
 type Area={id:string;landed:number;closed:number;resting:boolean;missing?:string|null;failing?:string|null}
 type Worker={id:string;landed:number;closed:number}
 type Delivery={stage?:string;commit?:string;number?:number;url?:string;why?:string;merged?:number;then?:string;due?:string[];released?:string;waits?:string[];last?:{titles:string[];at:number;released?:boolean}}
@@ -23,6 +23,7 @@ type Loop=Report&{
   landed:number;refused:number;nothing:number;broke:number;overtaken:number;taken_back?:number;granted_units:number;lines:number
   unread?:{changes:number};faults?:{found:number;repaired:number;open:number}
   open:Change[];landings:Change[];refusals:Change[];workers:Worker[];areas:Area[];delivery:Delivery;issues?:Issues|null;trouble?:string|null;blocked_context?:ContextBlock[]|null
+  dependency_repairs?:{now?:string;since?:number;waiting?:number}
 }
 
 /** Each part of the way, and what happens there. */
@@ -105,7 +106,7 @@ function Sessions({app}:{app:App}){
     <ul className="imList imSessions">{rows.map(({id,status,writer,calling,updated_at,issue})=>{
       // A worker can have any name. Its target says whose session it is.
       const at=calling?.at??updated_at, provider=writer&&app.snapshot!.workers[writer]?.target?.provider
-      return <li key={id}><b title={writer?workerName(writer):undefined}>{provider?<span className="inlineName"><Brand id={provider} size={20}/><span>{pretty(ownName(provider))}</span></span>:<WorkerLabel id={writer}/>}</b>
+      return <li key={id}><b title={writer?workName(writer,{}):undefined}>{provider?<span className="inlineName"><Brand id={provider} size={20}/><span>{pretty(ownName(provider))}</span></span>:<WorkerLabel id={writer} work={{}}/>}</b>
         <span title={issue.title}>{'#'+issue.id+' '+issue.title}</span>
         <span className="secondary">{issue.pull?<Phrase app={app} text={pullLink(issue.pull)}/>:'No pull request yet'}</span>
         <time dateTime={when(at)}>{(calling?'Started ':status==='uncertain'?'Asked ':'Handed in ')+elapsed(at,app.now).toLowerCase()}</time></li>
@@ -117,6 +118,7 @@ function Holds({row,link,app}:{row:Loop;link:ReactNode;app:App}){
   const {stage,why}=row.delivery, stuck=stage==='failing'||stage==='closed'||(why&&stage!=='checking')
   const blocked=row.blocked_context?.[0]
   const able=row.areas.filter(area=>!area.missing&&!area.failing), red=row.areas.filter(area=>area.failing).length
+  const {now:repairs,since=0,waiting:untried=0}=row.dependency_repairs??{}
   const generic=row.open.filter(item=>item.queue_status==='blocked'&&!row.blocked_context?.some(context=>context.job===item.job))
   return <div className="imHolds" role="status">
     {generic.length>0&&<p className="hint warn"><strong>{count(generic.length,'request')} waiting for an eligible route.</strong> No worker has begun {generic.length===1?'it':'them'}. See the queue for the latest reason.</p>}
@@ -124,6 +126,8 @@ function Holds({row,link,app}:{row:Loop;link:ReactNode;app:App}){
     {row.trouble&&<p className="hint warn">{row.trouble}. Run <code>spool check</code> in the project to see why. Spool tries again every five minutes.</p>}
     {stuck&&<p className="hint warn">Nothing goes out to GitHub for now. {why?why.replace(/^./,c=>c.toUpperCase()).replace(/\.?$/,'. '):''}{stage==='failing'?<>The next request asks for a repair, which goes on top of {link||'the same pull request'}.</>
       :stage==='closed'?'The next change that lands opens a new pull request with all of them.':'Spool tries again every five minutes.'}</p>}
+    {repairs&&<p className="hint">Dependency repairs are being tested: {repairs}, for {duration(app.now-since)}. Everything else in the loop waits until they are done.</p>}
+    {untried>0&&<p className="hint">{untried===1?'1 dependency repair has':formatNum(untried)+' dependency repairs have'} not been tested yet, because the last pass had no time for more. They come first now.</p>}
     {row.paused&&row.running&&<p className="hint">Work already out still finishes, and what was accepted still lands. Nothing new is asked for until you continue.</p>}
     {!row.running&&<p className="hint">{row.waiting>0&&(row.waiting===1?'1 idea waits. ':row.waiting+' ideas wait. ')}The loop is not running, so nothing moves on. {row.paused?'Continue first, then run':'Run'} this beside improve.json: <code>{RUN}</code> <button type="button" className="link" onClick={()=>void app.copy(RUN)}>Copy</button></p>}
     {red>0&&<p className="hint warn"><strong>The tests of {count(red,'area')} fail without a change.</strong> Until they pass, no agent is asked for anything there, and an idea waits too.</p>}
@@ -138,7 +142,7 @@ function Rates({label,says,rows,workers=false}:{label:string;says:string;rows:(W
   return <section aria-label={label}><div className="sectionHead"><h2>{label}</h2><span className="secondary">Landed of tried</span></div>
     <p className="caption">{rows.length?says:'No agent has finished a change yet.'}</p>
     <ul className="imRates">{rows.slice(0,shown).map(({id,landed,closed,missing,failing})=><li key={id}>
-      {workers?<WorkerLabel id={id}/>:<span title={id}>{id}</span>}
+      {workers?<OwnLabel id={id}/>:<span title={id}>{id}</span>}
       {closed?<><MetricBar value={landed*100/closed}/><b>{landed} of {closed}</b></>:<b className="secondary">None yet</b>}
       {missing&&<small>Waits for {missing}, which the project does not have</small>}
       {failing&&<small>Waits until its tests pass without a change</small>}
@@ -155,17 +159,17 @@ function review(row:Change,rows:Change[]){
   return row.fault+(by?' '+(by.title||by.job)+' came after that.':row.why?' '+row.why:' Its repair comes next.')
 }
 /** The newest first. The words of the reviewer are one click away. */
-function Changes({label,says,rows,now,refused=false}:{label:string;says:string;rows:Change[];now:number;refused?:boolean}){
+function Changes({label,says,rows,now,work,refused=false}:{label:string;says:string;rows:Change[];now:number;work:(job:string|undefined,id:string)=>Work;refused?:boolean}){
   const [shown,more]=useMore(refused?4:8,40)
   const list=[...rows].sort((a,b)=>b.at-a.at).slice(0,shown)
   return <section aria-label={label}><div className="sectionHead"><h2>{label}</h2></div>
     <p className="caption">{says}</p>
     {list.length>0&&<ul className="imList">{list.map(row=><li key={row.job}><details>
       <summary><ChevronRight size={16}/><b title={row.title||row.job}>{row.title||row.job}</b><span title={row.area}>{row.area}</span>
-        <span>{row.by&&<WorkerLabel id={row.by}/>}</span><span className={row.fault?'warnText':undefined}>{!refused&&(row.fault?'Fault found':row.judged_by?'Reviewed':'')}</span>
+        <span>{row.by&&<WorkerLabel id={row.by} work={work(row.job,row.by)}/>}</span><span className={row.fault?'warnText':undefined}>{!refused&&(row.fault?'Fault found':row.judged_by?'Reviewed':'')}</span>
         <time dateTime={when(row.at)}>{elapsed(row.at,now)}</time></summary>
       <p>{refused?row.why||'No reason recorded':review(row,rows)}</p>
-      <small>{row.judged_by&&<>{refused?'Refused by':row.fault?'Fault found by':'Reviewed by'} <WorkerLabel id={row.judged_by}/></>}{row.commit&&<Commit value={row.commit}/>}</small></details>
+      <small>{row.judged_by&&<>{refused?'Refused by':row.fault?'Fault found by':'Reviewed by'} <WorkerLabel id={row.judged_by} work={work(row.judge,row.judged_by)}/></>}{row.commit&&<Commit value={row.commit}/>}</small></details>
     </li>)}</ul>}{more(rows.length)}
   </section>
 }
@@ -196,6 +200,9 @@ export function Improve({app}:{app:App}){
   const [formError,setFormError]=useState('')
   const [acting,setActing]=useState(false)
   const hash=app.snapshot?.pool_sha256
+  // The loop writes down who made and who judged a change. The queue knows with which model.
+  const jobs=useMemo(()=>new Map(app.snapshot?.queue.jobs.map(j=>[j.id,j])),[app.snapshot])
+  const work=(job:string|undefined,id:string)=>{const j=jobs.get(job??'');return j?workOf(j,id):{}}
   const live=report.data
   const shown=fresh&&fresh.pool_sha256===hash&&(!live||fresh.as_of>=live.as_of)?fresh:live
   async function mutate(op:Operation,done?:(row:Loop)=>void){
@@ -233,16 +240,16 @@ export function Improve({app}:{app:App}){
       <Flow row={shown} today={today}/>
       <Sessions app={app}/>
       <Delivery delivery={shown.delivery} link={link} now={app.now}/>
-      <Changes label="Landed" says={shown.landings.length?'Open one to read what its review said.':'What passes every check lands here.'} rows={shown.landings} now={app.now}/>
+      <Changes label="Landed" says={shown.landings.length?'Open one to read what its review said.':'What passes every check lands here.'} rows={shown.landings} now={app.now} work={work}/>
       {tries(shown)>0&&<section aria-label="How it goes"><div className="sectionHead"><h2>How it goes</h2></div>
         <p className="caption">{ends(shown)}{shown.lines!==0&&' What landed '+(shown.lines>0?'added ':'removed ')+count(Math.abs(shown.lines),'line')+' of code.'}</p>
         {bars.length>1&&<Bars name="Landed changes over time" bars={bars}/>}</section>}
-      {shown.refusals.length>0&&<Changes label="Refused" says="The reason goes into the next request, so that the same idea does not come back." rows={shown.refusals} now={app.now} refused/>}
+      {shown.refusals.length>0&&<Changes label="Refused" says="The reason goes into the next request, so that the same idea does not come back." rows={shown.refusals} now={app.now} work={work} refused/>}
       {shown.issues&&<section aria-label="Issues"><div className="sectionHead"><h2>Issues</h2><span className="secondary">{shown.issues.open.length}</span></div>
         {shown.issues.why&&<p className="caption warnText">{shown.issues.why}</p>}
         {shown.issues.open.length>0&&<ul className="imList imIssues">{shown.issues.open.map(item=><li key={item.id}><details>
           <summary><ChevronRight size={16}/><b title={item.title}>{item.title}</b><span title={item.status}>{item.status}</span>
-            <span>{item.by&&<WorkerLabel id={item.by}/>}</span><span>#{item.id}</span></summary>
+            <span>{item.by&&<WorkerLabel id={item.by} work={{}}/>}</span><span>#{item.id}</span></summary>
           <p>{item.status}</p>
           <small><Phrase app={app} text={[item.session&&'[Session]('+item.session+')',item.pull&&pullLink(item.pull)].filter(Boolean).join(' ')}/></small>
         </details></li>)}</ul>}

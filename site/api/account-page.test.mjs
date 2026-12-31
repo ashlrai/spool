@@ -8,6 +8,8 @@ import { handler as account } from './account.mjs'
 import { handler as approve } from './auth/device/approve.mjs'
 import { handler as start } from './auth/device/start.mjs'
 import { handler as signout } from './auth/signout.mjs'
+import { handler as cap } from './billing/cap.mjs'
+import { handler as checkout } from './billing/checkout.mjs'
 import { handler as usage } from './billing/usage.mjs'
 import { POST as revoke } from './cloud/connect/revoke.mjs'
 import { handler as device } from './cloud/device.mjs'
@@ -16,9 +18,12 @@ import { useStore } from './cloud/state.mjs'
 import { POST as unlink } from './cloud/unlink.mjs'
 
 const origin = 'https://spoolsf.com', secret = 'session-test-secret-aaaaaaaaaaaaaaaa'
-const env = { SESSION_SECRET: secret, SPOOL_TEST_STORE: 'memory' }
+const env = {
+  SESSION_SECRET: secret, SPOOL_TEST_STORE: 'memory', STRIPE_SECRET_KEY: 'sk_test',
+  STRIPE_PRICE_PRO_MONTHLY: 'price_pro', STRIPE_PRICE_TEAM_MONTHLY: 'price_team',
+}
 const pricing = { defaultPlan: 'free', plans: [{ id: 'free', name: 'Free', quotas: { factories: 1 } }] }
-const script = new (Object.getPrototypeOf(async function () {}).constructor)('document', 'location', 'fetch', readFileSync(new URL('../account.js', import.meta.url), 'utf8'))
+const script = new (Object.getPrototypeOf(async function () {}).constructor)('document', 'location', 'fetch', 'history', 'setTimeout', readFileSync(new URL('../account.js', import.meta.url), 'utf8'))
 
 /** A site with one person. */
 async function world({ signedIn = true, broken = false, plans = pricing } = {}) {
@@ -28,11 +33,11 @@ async function world({ signedIn = true, broken = false, plans = pricing } = {}) 
   await store.upsertUser({ user_id: 'u1', github_id: '1', login: 'octocat', name: 'Octo' })
   await store.createSession({ session_hash: sha256('cookie'), user_id: 'u1', expires_at: Math.floor(Date.now() / 1000) + 600 })
   if (broken) store.ready = async () => { throw new Error('no database') }
-  const options = { env, store, pricing: plans }
+  const options = { env, store, pricing: plans, fetcher: () => assert.fail('nobody asks Stripe here') }
   const functions = {
     '/api/account': account(options), '/api/auth/device/approve': approve(options), '/api/auth/device/start': start(options),
     '/api/cloud/device': device, '/api/cloud/device/confirm': device, '/api/cloud/device/token': device,
-    '/api/billing/usage': usage(options), '/api/auth/signout': signout(options), '/api/cloud/resources': resources, '/api/cloud/connect/revoke': revoke, '/api/cloud/unlink': unlink,
+    '/api/billing/usage': usage(options), '/api/billing/cap': cap(options), '/api/billing/checkout': checkout(options), '/api/auth/signout': signout(options), '/api/cloud/resources': resources, '/api/cloud/connect/revoke': revoke, '/api/cloud/unlink': unlink,
   }
   const call = (path, { headers = {}, ...rest } = {}) => functions[path.split('?')[0]](new Request(origin + path, {
     headers: { 'x-vercel-forwarded-for': '203.0.113.8', ...(rest.method ? { origin } : {}), ...(signedIn ? { cookie: 'spool_session=cookie' } : {}), ...headers },
@@ -42,7 +47,7 @@ async function world({ signedIn = true, broken = false, plans = pricing } = {}) 
 }
 
 /** The page as its script sees it. It has the elements of its file, and no others. */
-async function open(path, call) {
+async function open(path, call, search = '', wait = setTimeout) {
   const html = readFileSync(new URL(`..${path.replace(/\/(?=[^/]+$)/, (slash, at) => at ? '-' : slash)}.html`, import.meta.url), 'utf8')
   const element = (tag = '') => ({
     hidden: / hidden\b/.test(tag), textContent: '', value: '', href: '', kids: [], on: {},
@@ -51,13 +56,13 @@ async function open(path, call) {
   })
   const nodes = new Map([...html.matchAll(/<[^>]*\bid="([^"]+)"[^>]*>/g)].map(([tag, id]) => [id, element(tag)]))
   const document = { getElementById: id => nodes.get(id) ?? null, createElement: () => element() }
-  let went = null
-  await script(document, { origin, pathname: path, search: '', assign: to => { went = to } }, call)
+  let went = null, address = path + search
+  await script(document, { origin, pathname: path, search, assign: to => { went = to } }, call, { replaceState: (state, title, to) => { address = to } }, wait)
   // The script starts its first question and does not wait for it.
   await new Promise(done => setTimeout(done, 20))
   return {
     $: id => nodes.get(id),
-    at: () => went,
+    at: () => went, address: () => address,
     async press(code) {
       nodes.get('device-code').value = code
       nodes.get('device-form').onsubmit({ preventDefault() {} })
@@ -85,6 +90,15 @@ for (const [path, begin, codes] of [
     if (codes) assert.ok((await post(codes, { device_code: login.device_code })).device_token)
   })
 
+  test(`the code on ${path} is typed, and the page says first whose computer gets what`, async () => {
+    const { post, call } = await world()
+    const page = await open(path, call, '?user_code=' + (await post(begin)).user_code)
+    assert.equal(page.$('device-form').hidden, false)
+    assert.equal(page.$('device-code').value, '')
+    const said = readFileSync(new URL(`..${path.replace(/\/(?=device$)/, '-')}.html`, import.meta.url), 'utf8').split('<button')[0]
+    assert.match(said, /<p>[^<]*the computer that shows this code[^<]*only if you have just started the sign-in there yourself\.<\/p>/)
+  })
+
   test(`whoever is not signed in can do so on ${path} and comes back`, async () => {
     const page = await open(path, (await world({ signedIn: false })).call)
     assert.equal(page.$('device-form').hidden, true)
@@ -99,6 +113,18 @@ for (const [path, begin, codes] of [
     assert.equal(page.$('account-status').textContent, 'Sign-in is unavailable')
   })
 }
+
+test('the code of the other sign-in is shown the page where it belongs', async () => {
+  const { store, post, call } = await world()
+  const login = await post('/api/cloud/device')
+  const page = await open('/account/device', call)
+  assert.match(await page.press(login.user_code), /^That code is not waiting here\. The one from spool cloud login belongs on the page Allow this computer\./)
+  assert.equal((await store.deviceByHash(sha256(login.device_code), Date.now())).status, 'pending')
+  // The page has the way there, and only one of the two pages asks for the code of that command.
+  const [other, right] = ['account', 'cloud'].map(name => readFileSync(new URL(`../${name}-device.html`, import.meta.url), 'utf8'))
+  assert.match(other, /The one from <code>spool cloud login<\/code> belongs on <a href="\/cloud\/device">/)
+  assert.match(right, /Enter the code from <code>spool cloud login<\/code>/)
+})
 
 test('a code is tried ten times a minute, and then the page says to wait', async () => {
   const page = await open('/cloud/device', (await world()).call)
@@ -162,6 +188,58 @@ test('the account page still shows the rest when the connections and the month d
   assert.deepEqual([page.$('account-connected').hidden, page.$('account-month').hidden], [true, true])
 })
 
+test('whoever has just paid is asked to buy nothing until the plan is there, and hears if it does not come', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  const paid = { user_id: 'u1', plan: 'pro', status: 'active', interval: 'month', stripe_customer_id: 'cus_1', stripe_subscription_id: 'sub_1' }
+  // Somebody whose earlier plan has ended, and what the page showed each time that it waited.
+  const back = async after => {
+    const { store, call } = await world({ plans: { ...pricing, plans: [...pricing.plans, { id: 'pro', name: 'Pro', stripePriceId: 'price_pro', quotas: {} }] } })
+    await store.saveEntitlement({ ...paid, plan: 'free', status: 'canceled', stripe_subscription_id: 'sub_0' })
+    const seen = [], started = Date.now()
+    let page
+    const show = () => ({ said: page.$('account-status').textContent, buttons: page.$('account-upgrade').kids.map(kid => kid.textContent), notices: page.$('account-notices').hidden })
+    const wait = (go, ms) => setImmediate(async () => {
+      t.mock.timers.tick(ms)
+      seen.push(page && show())
+      if (seen.length === after) await store.saveEntitlement(paid)
+      go()
+    })
+    page = await open('/account', call, '?checkout=success', wait)
+    for (let turn = 0; turn < 5000 && Date.now() - started < 120_000 && page.address() !== '/account'; turn++) await new Promise(done => setImmediate(done))
+    await new Promise(done => setTimeout(done, 20))
+    return { page, seen: seen.filter(Boolean), took: Date.now() - started, now: show() }
+  }
+  const { page, seen, now } = await back(3)
+  for (const { said, buttons, notices } of seen) {
+    assert.match(said, /^Your payment is being confirmed\./)
+    assert.deepEqual([buttons, notices], [[], true])
+  }
+  assert.deepEqual(now, { said: 'Your plan is Pro now.', buttons: ['Manage billing'], notices: false })
+  assert.equal(page.$('account-plan').textContent, 'Pro (active)')
+
+  const lost = await back(Infinity)
+  assert.ok(lost.took >= 120_000 && lost.took < 130_000, String(lost.took))
+  assert.match(lost.now.said, /^Your payment is not confirmed yet\. You need not pay again\./)
+  assert.deepEqual(lost.now.buttons, [])
+  // The next look at this page asks again.
+  assert.equal(lost.page.address(), '/account?checkout=success')
+})
+
+test('whoever has linked more than a plan has room for hears what to unlink, or which plan has room', async () => {
+  const { store, call } = await world({ plans: null })
+  const link = async (from, to) => { for (let n = from; n <= to; n++) await store.addFactory({ user_id: 'u1', factory_id: 'fac_' + n, pool_sha256: 'x' }) }
+  await link(1, 7)
+  const page = await open('/account', call)
+  const press = async label => {
+    await page.$('account-upgrade').kids.find(({ textContent }) => textContent === label).on.click()
+    return page.$('account-status').textContent
+  }
+  assert.equal(await press('Upgrade to Pro'), 'Pro has room for 5 linked factories, and you have 7. Unlink 2 under Factories, or choose Team, which has room for all of them.')
+  await link(8, 21)
+  assert.equal(await press('Upgrade to Team'), 'Team has room for 20 linked factories, and you have 21. Unlink 1 under Factories.')
+  assert.equal(page.at(), null)
+})
+
 test('a page that could not sign out a lost computer says so', async () => {
   const { store, call } = await world()
   await store.saveInstallation({ user_id: 'u1', installation_id: 'lost', token_hash: 'h' })
@@ -183,6 +261,7 @@ async function customer(plan, status, until, used = {}) {
   const text = id => page.$(id).kids.map(({ textContent }) => textContent)
   const rows = text('account-usage')
   return {
+    store, page,
     notices: page.$('account-notices').hidden ? [] : text('account-notices'),
     month: page.$('account-month').hidden ? null : Object.fromEntries(rows.flatMap((name, at) => at % 2 ? [] : [[name, rows[at + 1]]])),
   }
@@ -201,6 +280,28 @@ test('a customer sees what the month costs so far, and how near the limit is', a
   assert.match(full.Limit, /used up, so nothing hosted starts/)
   // Whoever pays for nothing has no month to look at.
   assert.equal((await customer('local', 'active', 0)).month, null)
+})
+
+test('a customer decides on the account page what a month may cost at most', async () => {
+  const { store, page } = await customer('pro', 'active', now() + week, { agent_run: 250 })
+  const field = page.$('account-cap'), limit = () => page.$('account-usage').kids.at(-1).textContent
+  const set = async value => {
+    field.value = value
+    page.$('account-limit').onsubmit({ preventDefault() {} })
+    await new Promise(done => setTimeout(done, 20))
+    return page.$('account-status').textContent
+  }
+  assert.deepEqual([page.$('account-limit').hidden, field.value], [false, '100'])
+  assert.equal(await set('$20'), 'From $20 on top of your plan on, nothing hosted starts any more in a month.')
+  assert.deepEqual([await store.ownCap('u1'), limit(), field.value], [2000, '$20.00 on top of the plan, $14.00 left', '20'])
+  for (const value of ['20.5', '-1', 'ten', '100001']) assert.match(await set(value), /whole dollars, 100,000 at most/)
+  assert.equal(await store.ownCap('u1'), 2000)
+  assert.equal(await set('0'), 'Nothing hosted starts any more once your plan is used up.')
+  assert.equal(limit(), 'nothing on top of the plan, which is used up, so nothing hosted starts any more this month')
+  assert.equal(await set(' '), 'Your plan has its usual limit again.')
+  assert.deepEqual([await store.ownCap('u1'), field.value], [null, '100'])
+  // A contract sets it for an Enterprise.
+  assert.equal((await customer('enterprise', 'active', now() + week)).page.$('account-limit').hidden, true)
 })
 
 test('a customer hears that a payment failed before the factory stops', async () => {

@@ -7,6 +7,12 @@ import {apply, empty} from './lease.mjs'
 const writes = {put_parts: put, save_checkpoint: save}
 const reads = {load_checkpoint: load, get_parts: get}
 
+/** The factory is linked no more, so nothing of it stays. */
+async function forget(storage) {
+  await storage.deleteAll()
+  return {status: 200, body: {forgotten: true}}
+}
+
 export class Lease extends DurableObject {
   async fetch(request) {
     let body
@@ -20,10 +26,15 @@ export class Lease extends DurableObject {
     if (Object.hasOwn(writes, body.op) && (body.host !== book.holder || body.epoch !== book.epoch)) {
       return Response.json({error: 'this host does not hold the lease'}, {status: 409})
     }
-    const step = writes[body.op] ?? reads[body.op]
+    const step = writes[body.op] ?? reads[body.op] ?? (body.op === 'forget' ? forget : null)
     if (step) {
-      const done = await step(storage, body)
-      return Response.json(done.body, {status: done.status})
+      try {
+        const done = await step(storage, body)
+        return Response.json(done.body, {status: done.status})
+      } catch (error) {
+        console.error(`${body.op}:`, error)
+        return Response.json({error: 'the cloud lease could not keep or read the checkpoint'}, {status: 500})
+      }
     }
     const at = Number.isInteger(body.at) ? body.at : Math.floor(Date.now() / 1000)
     const result = apply(book, body, at)

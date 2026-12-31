@@ -57,6 +57,11 @@ pub fn text(result: &Value) -> String {
     }
 }
 
+/// The same with every row of its tables, for somebody who asked for all of them.
+pub(crate) fn all(result: &Value) -> String {
+    laid(result, width(), usize::MAX)
+}
+
 /// A character that steers a terminal, or shows text in another order than it
 /// has. Either can hide what a person is asked to judge.
 pub fn hides(c: char) -> bool {
@@ -101,10 +106,53 @@ pub fn wrap(text: &str) -> String {
     wrapped(text, width())
 }
 
-/// Letters that take room. A color is an escape sequence that ends in m.
+/// How many places of a terminal a letter takes. Chinese, Japanese and Korean ones and most
+/// pictures take two, and a mark that stands on another letter none.
+pub(crate) fn places(c: char) -> usize {
+    match u32::from(c) {
+        0x300..=0x36f | 0x200b..=0x200f | 0x20d0..=0x20ff | 0xfe00..=0xfe0f => 0,
+        0x1100..=0x115f
+        | 0x2e80..=0x303e
+        | 0x3041..=0xa4cf
+        | 0xac00..=0xd7a3
+        | 0xf900..=0xfaff
+        | 0xfe30..=0xfe6f
+        | 0xff00..=0xff60
+        | 0xffe0..=0xffe6
+        | 0x1f300..=0x1f64f
+        | 0x1f680..=0x1f6ff
+        | 0x1f900..=0x1f9ff
+        | 0x20000..=0x3fffd => 2,
+        _ => 1,
+    }
+}
+
+/// The places that a text takes. A color is an escape sequence that ends in m.
 pub fn seen(s: &str) -> usize {
     let colors = s.split('\x1b').skip(1);
-    s.chars().count() - colors.map(|s| 2 + s.find('m').unwrap_or(0)).sum::<usize>()
+    let all: usize = s.chars().map(places).sum();
+    all - colors.map(|s| 2 + s.find('m').unwrap_or(0)).sum::<usize>()
+}
+
+/// A cell of a table, filled up to its width.
+pub(crate) fn fill(text: &str, width: usize) -> String {
+    text.to_owned() + &" ".repeat(width.saturating_sub(seen(text)))
+}
+
+/// The beginning of a text that is too long for so many places, and a sign for the rest.
+pub(crate) fn cut(text: &str, most: usize, rest: char) -> String {
+    if seen(text) <= most {
+        return text.into();
+    }
+    let mut left = most.saturating_sub(1);
+    let fits = |c: &char| match left.checked_sub(places(*c)) {
+        Some(less) => {
+            left = less;
+            true
+        }
+        None => false,
+    };
+    text.chars().take_while(fits).chain([rest]).collect()
 }
 
 pub fn wrapped(text: &str, width: usize) -> String {
@@ -161,8 +209,13 @@ fn broken(text: &str, width: usize, column: impl Fn(&str) -> Option<usize>) -> S
 }
 
 fn page(result: &Value, width: usize) -> String {
+    laid(result, width, ROWS)
+}
+
+fn laid(result: &Value, width: usize, rows: usize) -> String {
     let mut page = Page {
         width,
+        rows,
         ..Page::default()
     };
     page.lay(result, 0);
@@ -302,6 +355,14 @@ fn label(key: &str) -> (String, Option<Unit>) {
     )
 }
 
+/// The same beside its value. A week is the time at which it began, or what was in it.
+fn labelled(key: &str, value: &Value) -> (String, Option<Unit>) {
+    match key {
+        "week" if value.is_object() => ("Week".into(), None),
+        _ => label(key),
+    }
+}
+
 /// Bookkeeping that programs compare and nobody reads.
 fn hidden(map: &Map<String, Value>, key: &str) -> bool {
     match key {
@@ -310,6 +371,8 @@ fn hidden(map: &Map<String, Value>, key: &str) -> bool {
         "still" => true,
         // A sentence for the app. The other fields of its row say the same.
         "says" => true,
+        // The reason names them.
+        "waiting_for" => map.contains_key("reason"),
         // The app picks a picture with it.
         "mark" if map.contains_key("kind") => true,
         // And `steered` says where a person typed last.
@@ -385,7 +448,30 @@ fn waits(row: &Map<String, Value>, key: &str, value: &Value) -> Option<String> {
     if key != "reason" || !waits.contains(&status) {
         return None;
     }
-    crate::words::waiting(value.as_str()?).map(str::to_owned)
+    waits_for(row).or_else(|| crate::words::waiting(value.as_str()?).map(str::to_owned))
+}
+
+/// Whom a job waits for that has begun. The reason alone would only say that nobody has
+/// room, though its limits may leave room for others.
+fn waits_for(row: &Map<String, Value>) -> Option<String> {
+    let teams = row
+        .get("waiting_for")?
+        .as_array()
+        .filter(|t| !t.is_empty())?;
+    let names = |team: &Value| {
+        let names = team.as_array().into_iter().flatten();
+        names
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(" and ")
+    };
+    let names: Vec<_> = teams.iter().map(names).collect();
+    let told = format!("Waits for {}", names.join(" or "));
+    Some(match told.chars().count() <= CELL {
+        true => told,
+        false if names.len() > 1 => format!("Waits for one of {} agents", names.len()),
+        false => "Waits for its agents".into(),
+    })
 }
 
 /// A value that fits on one line.
@@ -426,6 +512,8 @@ fn short(value: &Value, unit: Option<Unit>) -> Option<String> {
 struct Page {
     out: String,
     width: usize,
+    /// So many rows a table has at most.
+    rows: usize,
     left_out: usize,
 }
 
@@ -455,20 +543,20 @@ impl Page {
         };
         let (mut facts, mut parts) = (vec![], vec![]);
         for (key, value) in fields(map) {
-            let (name, unit) = label(key);
+            let (name, unit) = labelled(key, value);
             let told = waits(map, key, value).or_else(|| typed(key, value));
             match told.or_else(|| short(value, unit)) {
                 Some(value) => facts.push((name, value)),
                 None => parts.push((name, value)),
             }
         }
-        let wide = facts.iter().map(|(name, _)| name.chars().count()).max();
+        let wide = facts.iter().map(|(name, _)| seen(name)).max();
         let wide = wide.unwrap_or(0);
         for (name, value) in facts {
             // These two are commands to copy. A value can have two spaces of its own.
             let command = matches!(name.as_str(), "Next" | "Verify");
             let column = (!command).then_some(wide + 2);
-            let fact = format!("{name:wide$}  {value}");
+            let fact = format!("{}  {value}", fill(&name, wide));
             self.put(depth, |width| broken(&fact, width, |_| column));
         }
         let empty = parts.iter().filter(|(_, value)| nothing(value));
@@ -496,7 +584,7 @@ impl Page {
     /// As many columns as fit, in the order of their names. The first one says which row
     /// it is, so it is always there. What a cell cannot hold goes below its row.
     fn table(&mut self, rows: &[(&str, &Map<String, Value>)], depth: usize) {
-        let shown = &rows[..rows.len().min(ROWS)];
+        let shown = &rows[..rows.len().min(self.rows)];
         let mut keys: Vec<_> = shown.iter().flat_map(|row| fields(row.1)).collect();
         keys.sort_by_key(|(key, _)| (rank(key), *key));
         keys.dedup_by_key(|(key, _)| *key);
@@ -511,15 +599,15 @@ impl Page {
         let names = shown.iter().map(|row| row.0);
         let mut columns: Vec<Vec<String>> =
             vec![[""].into_iter().chain(names).map(String::from).collect()];
-        for (key, _) in keys {
-            let (name, unit) = label(key);
+        for (key, value) in keys {
+            let (name, unit) = labelled(key, value);
             let mut column = vec![name];
             for ((_, row), below) in shown.iter().zip(&mut below) {
                 let value = fields(row).into_iter().find(|(k, _)| *k == key);
                 let cell = value.map_or(Some(String::new()), |(_, v)| {
                     waits(row, key, v).or_else(|| short(v, unit))
                 });
-                let cell = cell.filter(|cell| cell.chars().count() <= CELL);
+                let cell = cell.filter(|cell| seen(cell) <= CELL);
                 if cell.is_none() {
                     below.insert(key.clone(), row[key].clone());
                 }
@@ -530,7 +618,7 @@ impl Page {
         columns.retain(|column| column[1..].iter().any(|cell| !cell.is_empty()));
         let mut room = self.width.saturating_sub(2 * depth);
         let widest = |column: &[String]| {
-            let cells = column.iter().map(|cell| cell.chars().count());
+            let cells = column.iter().map(|cell| seen(cell));
             cells.max().unwrap_or(0)
         };
         let most = room.saturating_sub(2);
@@ -539,10 +627,7 @@ impl Page {
             let next = columns.get(1).map_or(0, |next| widest(next) + 2);
             let most = if next <= most / 2 { most - next } else { most };
             for cell in &mut columns[0] {
-                if cell.chars().count() > most {
-                    let start = cell.chars().take(most.saturating_sub(1));
-                    *cell = start.chain(['…']).collect();
-                }
+                *cell = cut(cell, most, '…');
             }
         }
         let all = columns.len();
@@ -556,9 +641,7 @@ impl Page {
             .collect();
         self.left_out += all - columns.len();
         let line = |n: usize| {
-            let cells = columns
-                .iter()
-                .map(|(wide, column)| format!("{:wide$}", column[n]));
+            let cells = columns.iter().map(|(wide, column)| fill(&column[n], *wide));
             cells.collect::<Vec<_>>().join("  ").trim_end().to_owned()
         };
         self.line(depth, &line(0));
@@ -614,6 +697,23 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("Still"), "{text}");
+    }
+
+    #[test]
+    fn a_week_is_a_time_or_what_was_in_it() {
+        let landed = page(
+            &json!({"week":{"landed":5,"share_bps":2000,"undone":1}}),
+            80,
+        );
+        let lines: Vec<_> = landed.split_whitespace().collect();
+        assert_eq!(
+            lines.join(" "),
+            "Week Landed 5 Share 20.00% Undone 1",
+            "{landed}"
+        );
+        let trends = page(&json!([{"week":now() - 90,"tried":3}]), 80);
+        assert!(trends.contains("Week began"), "{trends}");
+        assert!(trends.contains("1m 30s ago"), "{trends}");
     }
 
     #[test]
@@ -689,6 +789,10 @@ Jobs
         assert!(narrow.ends_with("1 more column with --json"), "{narrow}");
         let many = json!({"jobs": vec![json!({"id": "a"}); ROWS + 2]});
         assert!(page(&many, 80).ends_with("  a\n  and 2 more"));
+        assert_eq!(
+            laid(&many, 80, usize::MAX).matches("  a\n").count(),
+            ROWS + 1
+        );
     }
 
     #[test]
@@ -710,6 +814,27 @@ Jobs
         // Half of a command is another command.
         let narrow = page(&json!({"verify":["python3", "-c", "assert 1 == 1"]}), 24);
         assert_eq!(narrow, "Verify  python3 -c 'assert 1 == 1'");
+    }
+
+    #[test]
+    fn a_letter_that_takes_two_places_counts_as_two() {
+        for (text, long) in [
+            ("Ada", 3),
+            ("开发", 4),
+            ("Zoe\u{301}", 3),
+            ("\x1b[31mok\x1b[0m", 2),
+        ] {
+            assert_eq!(seen(text), long, "{text}");
+        }
+        assert_eq!(fill("开发", 6) + "|", "开发  |");
+        // Half of such a letter is none.
+        assert_eq!(cut("开发者", 4, '~'), "开~");
+        assert_eq!(cut("开发", 4, '~'), "开发");
+        let rows = json!({"jobs":[{"id":"开发","units":1},{"id":"abcd","units":2}]});
+        let shown = page(&rows, 80);
+        let at = |row: &str| seen(&row[..row.rfind(' ').unwrap()]);
+        let rows: Vec<_> = shown.lines().rev().take(2).map(at).collect();
+        assert_eq!(rows[0], rows[1], "{shown}");
     }
 
     #[test]
@@ -1017,6 +1142,19 @@ Jobs
         assert!(!text.contains("waiting_for_capacity"), "{text}");
         // What no longer waits keeps its code.
         assert!(text.contains("no_new_change"), "{text}");
+        let one = |teams: Value| {
+            let job = json!({"status": "paused", "reason": "waiting_for_capacity",
+                "waiting_for": teams});
+            page(&job, 80)
+        };
+        let named = one(json!([["codex", "review"], ["glm"]]));
+        assert_eq!(
+            named,
+            "Status  paused\nReason  Waits for codex and review or glm"
+        );
+        let long = |i: u8| json!([format!("a-worker-with-a-long-name-{i}")]);
+        let many = one(json!([long(1), long(2), long(3)]));
+        assert!(many.ends_with("Waits for one of 3 agents"), "{many}");
         let one = page(&json!({"status": "held", "reason": "asked"}), 80);
         assert!(one.contains("Its agent asked you something"), "{one}");
     }

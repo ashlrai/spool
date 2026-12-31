@@ -49,6 +49,13 @@ profiles `grok`, with [a reader for the usage page](browser.md), and `devin-max`
 read [what all-in may spend](all-in.md) first. Without both, workers for plans and
 keys stay off, and each account is limited to five calls until you edit the pool.
 
+A factory can get one more of `claude`, `opus`, `fable`, `codex`, `grok` or `agy` later, as if
+you had made it with it. What you changed in its pool stays:
+
+```sh
+spool pool --connect codex --track codex
+```
+
 To give one worker no new jobs for a while, and to let it go on later:
 
 ```sh
@@ -57,6 +64,9 @@ spool pool --on codex
 ```
 
 A call that already runs finishes. The [leader](lead.md#who-answers) may still ask it.
+
+A session on the computers of Claude, Codex, Devin or Grok is [connected with one command
+too](hosted.md#sessions-in-the-cloud).
 
 ## See who is signed in
 
@@ -430,6 +440,8 @@ agent changed other files too, its summary names them.
 - The agent's own sandbox keeps its writes inside the copy and `/tmp`. It can still
   **read** what your account can read, and its provider sees what it reads. Use an
   account or a computer that holds only what it may see.
+- On Linux the sandbox of Claude Code needs bubblewrap and socat. Without them it would run
+  its commands outside of one, so Spool gives it no job until they are there.
 - MCP servers of Claude Code, Codex and Grok stay off, because they act outside
   the copy. Only Spool's own are there: for the [Mac apps](hands.md) that a worker may
   use, and for [a shell that starts a browser](#let-it-test-in-a-browser). Codex skips
@@ -568,8 +580,8 @@ use. So a terminal asks you once whether Spool may give it work although that ca
 
 Spool sets no number of calls. Would you like one? Write a `limit` for its group.
 
-An agent that was not tried is started the way its maker documents, and nobody here has seen
-it finish a job. [Hand in its first run](#hand-in-a-first-run) if it works for you.
+Without a version under **Tried here**, Spool has no completed job on record.
+[Hand in a first run](#hand-in-a-first-run) if it works for you.
 
 ### Choose its model
 
@@ -584,7 +596,8 @@ also take one from the pool. Put it before `--` in the worker's `command` in `po
 
 ### Connect one by hand
 
-An agent that is not in the table works too. For one that speaks the
+Check the [interfaces of tools outside the catalog](#tools-outside-the-catalog).
+For an agent that speaks the
 [Agent Client Protocol](https://agentclientprotocol.com), add these three parts
 to `pool.json`:
 
@@ -614,7 +627,12 @@ folder. Write `command` in place of `acp`. It gets the task on standard input, o
 of its arguments says `{prompt}`. The worker's `--model` and `--effort` go where they say
 `{model}` and `{effort}`. Without them, the argument before goes too. Spool reads the answer, the model and the tokens from the
 events of Claude Code, Codex, OpenCode, Pi and Muse Code. From any other it takes the last
-lines as its answer.
+lines as its answer. A line among the events or messages that is none, such as a notice,
+changes nothing.
+
+If the trace of its first job says that it stopped before it was done, start what follows `--`
+yourself in the project. Spool does not keep what the agent wrote about its error, because
+that can hold keys.
 
 Both work in [a copy of your project](#let-an-agent-use-its-own-tools), on macOS and Linux.
 Spool puts [a fence](../adapters/fence.py) of its own around them:
@@ -646,6 +664,31 @@ computer. An update [renews them](releases.md#what-an-update-brings-to-your-pool
 
 Gemini CLI 0.74.1 started here but did no work, because Google turned down the personal account
 it was signed in to.
+
+### Tools outside the catalog
+
+Spool has no named worker or completed job on record for these tools.
+Their makers document the interfaces below. Check permissions and costs
+before you [connect one by hand](#connect-one-by-hand).
+
+- **Agent Client Protocol (ACP)**. [Ante](https://github.com/AntigmaLabs/ante),
+  [Autohand Code](https://github.com/autohandai/code-cli/blob/main/docs/guides/ACP.md),
+  [Command Code](https://commandcode.ai/docs/acp),
+  [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/acp-app/README.md),
+  [MiMo Code](https://mimo.xiaomi.com/mimocode/cli-options),
+  [MiniMax Code](https://code.minimax.io/docs/cli/quick-start),
+  [TRAE CN](https://docs.trae.cn/cli_agent-client-protocol).
+- **A command that takes one task**. [oh-my-pi](https://omp.sh/docs/headless),
+  [OpenClaude](https://github.com/Twigpine/openclaude/blob/main/README.md),
+  [Prime Agent](https://github.com/PrimeIntellect-ai/prime-agent/blob/f6c49cf4541438e2d57a5356cd6544ae7af29629/crates/pa-cli/src/args.rs#L365-L373),
+  [Rovo Dev](https://support.atlassian.com/rovo/docs/rovo-dev-cli-commands/),
+  [ZCode](https://github.com/zai-org/ZCode/blob/main/apps/zcode-cli/README.md).
+
+[Reasonix](https://github.com/esengine/DeepSeek-Reasonix) also documents ACP. Its maintainers have stopped releasing fixes.
+The [Codebuff](https://github.com/CodebuffAI/freebuff) project now points to Freebuff.
+[Freebuff](https://freebuff.com/perspectives/blog/decision-guide/how-to-pick-a-free-claude-code-alternative-when-the-pricing-keeps-changing) describes its CLI as interactive only.
+For an interactive tool, [hand off a reviewed commit](apps-many-agents.md#work-from-a-git-workspace)
+and connect a worker separately.
 
 ### Hand in a first run
 

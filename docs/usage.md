@@ -83,8 +83,10 @@ about all plans together, and each limit has its own sentence below the table.
   that is less. If the last hours lead somewhere else, it says so.
 - Hours before a reset that nobody read belong to that day too, and say nothing. So after a
   pause of some days it does not go on as last week did.
-- It needs an hour, or a twentieth of the time that is still ahead if that is more. Until
-  then it says that it is too early.
+- It needs an hour, or a twentieth of the time that is still ahead if that is more, but no
+  more than two days. Until then it says that it is too early.
+- A plan that is used up before its reset lasts longer with `--all-in`, because then its
+  [last tenth is kept](#more-at-once-before-it-is-lost). The forecast says when that begins.
 - The first reading tells how fast it went since the limit started over. The forecast is
   not sure before it saw the last hours. It stays for an hour if a reader fails.
 - Where one limit is part of another, as five hours are of a week, you see which one
@@ -97,10 +99,10 @@ about all plans together, and each limit has its own sentence below the table.
 
 In JSON, `leftover` has the first line, and each window its `summary`, its `forecast` and
 its `past` periods. Shares are in hundredths of a percent, so 2000 is 20 percent.
-`past` begins with the latest. For the longest limit of a plan it goes four weeks back, and
-a period that nobody read has `null` for what was left, which is not nothing. A reading
-counts if it came in the last twentieth, which is eight hours of a week, or if less than 5
-percent was left.
+`past` begins with the latest. For the longest limit of a plan it goes four weeks back,
+and a period that nobody read has `null` for what was left, which is not nothing. For a
+shorter one such a period is left out. A reading counts if it came in the last
+twentieth, which is eight hours of a week, or if less than 5 percent was left.
 `at_resets` is the line that each plan has about them: `last_bps`, `average_bps` over four
 weeks and `under_goal`, which is less than 5 percent. The average leaves out the `unread`
 ones and those that came early.
@@ -108,7 +110,7 @@ ones and those that came early.
 between `low_bps` and `high_bps`, and `sure` says that both are known and close.
 `used_up_at` is when nothing is left, and `held_by` the window that holds the work back.
 
-Before you start a long run, `spool plan mission.json --forecast` says it for each
+Before you start a long run, `spool plan mission.json --all-in --forecast` says it for each
 plan in **Plans**: what is likely left when it starts over (`left_bps`) and how many
 jobs of the usual size that is (`jobs_left`). The size is what at least five recent jobs
 took of the plan. What is not known is `null`. This changes nothing about who gets a job.
@@ -120,9 +122,15 @@ use](all-in.md#how-much-it-may-use).
 
 `slots` in the pool says how many calls an account takes at once. With `--all-in`, a queue
 gives a plan or a credit one place more while something of it would be lost and jobs wait.
-The next place follows only after a call ended well while all were taken. If a call is
+It counts how much an hour of a call takes of the plan, and stops at as many places as use
+it up by its end. They stay until then, whatever the forecast says meanwhile, and one goes
+only when fewer are enough. The next place follows only after a call ended well while all
+were taken, and at the earliest a quarter of an hour after the last. If a call is
 refused although something is left, there is one place fewer than before, never none, and
 no more for an hour. A limit that is used up is not such a refusal.
+
+A queue that works only at night gets more places than one that never pauses, because it
+has less time. What others use of the same plan counts too.
 
 Nothing new is started this way while the computer that runs the queue is busy, and
 `--jobs` stays the most for all together. API keys and models of your own keep their
@@ -180,6 +188,7 @@ account says that. In `spool usage` and `spool status` as JSON it is `cost` of e
 account: `says` is the sentence, and beside it stand `jobs`, `percent_per_job` with its
 `limit`, `micro_usd_per_job`, `seconds_per_job`, `memory_bytes` and `disk_bytes`, as far
 as they are known. For a plan the money is what the job would have cost at API prices.
+For a model on your own computer, `sizes` has `disk_bytes` and `memory_bytes` for each worker.
 
 ## Limits of your own
 

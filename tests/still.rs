@@ -336,6 +336,55 @@ fn a_loop_that_hangs_is_noticed_from_outside_and_becomes_a_defect_once() {
 }
 
 #[test]
+fn a_pass_of_dependency_repairs_may_take_its_time_and_one_that_hangs_is_noticed() {
+    let factory = Factory::new();
+    let progress = factory.state().join("improve/main/progress.json");
+    let issues =
+        json!({"issues":{"12":{"title":"one","text":"a","sorted":{},"status":"In line for a."}}});
+    // A change waits to land and an issue to be begun, both since the pass began.
+    let pass = |minutes: u64, repairs: Value| {
+        let more = json!({"tracker":issues,"repairs":repairs});
+        factory.loop_is(&changes("landing", 1, minutes), more);
+        let file = File::options().write(true).open(&progress).unwrap();
+        let then = SystemTime::now() - Duration::from_secs(minutes * MINUTE);
+        file.set_modified(then).unwrap();
+        let since = now() - minutes * MINUTE;
+        let row = json!({"kind":"issues","key":"loop","since":since,"places":0,"why":"","does":""});
+        let look = json!({"as_of":now(),"began":now() - 600 * MINUTE,"events":[],"young":[row]});
+        fs::write(factory.state().join("still.json"), look.to_string()).unwrap();
+        factory.finds()
+    };
+    let repairs = |minutes: u64| {
+        let began = now() - minutes * MINUTE;
+        json!({"now":"npm in desktop","since":began,"began":began})
+    };
+    let defect = factory.state().join("defects");
+    // Each repair installs the packages and runs all tests.
+    assert_eq!(pass(35, repairs(35)), [] as [Value; 0]);
+    assert_eq!(pass(59, repairs(59)), [] as [Value; 0]);
+    // By then the repairs of one project have ended, or somebody has to look.
+    let found = pass(80, repairs(80));
+    let says: Vec<_> = found.iter().map(says).collect();
+    let round = "The improvement loop stood still for 80 minutes: its dependency repairs take that \
+                 long. It goes on once that ends.";
+    assert!(says.contains(&round), "{says:?}");
+    assert!(found.iter().all(|row| row["turn"] == false), "{found:?}");
+    assert!(!defect.exists());
+    let found = pass(160, repairs(160));
+    let round = found.iter().find(|row| row["kind"] == "round");
+    assert_eq!(round.unwrap()["turn"], true, "{found:?}");
+    assert!(defect.join("still-round.json").exists());
+    // Short passes hide nothing, and neither does one that is over.
+    for took in [30, 2400] {
+        let found = pass(20, json!({"took":took}));
+        let kinds: Vec<_> = found.iter().map(|row| row["kind"].as_str()).collect();
+        assert!(kinds.contains(&Some("round")), "{kinds:?}");
+        // What waits for the loop did so during the pass.
+        assert_eq!(kinds.contains(&Some("landing")), took == 30, "{kinds:?}");
+    }
+}
+
+#[test]
 fn a_request_that_stays_open_and_a_release_that_fails_say_so() {
     let factory = Factory::new();
     let delivery = |stage: &str, more: Value| {
@@ -404,6 +453,78 @@ fn agents_that_fail_since_the_pool_changed_are_one_event_at_once() {
     // What helps one worker is no command for the pool.
     let helps = found[0]["helps"].as_array().unwrap();
     assert!(helps.iter().all(|help| help["run"].is_null()));
+}
+
+/// A network that wants a sign-in answers every reader with its own page.
+#[test]
+fn jobs_that_wait_because_no_account_can_be_read_are_a_standstill() {
+    let factory = Factory::new();
+    let root = factory.dir.path();
+    let readers = |said: &str| {
+        let mut pool: Value =
+            serde_json::from_slice(&fs::read(root.join("pool.json")).unwrap()).unwrap();
+        for id in ["a", "b"] {
+            let window = format!("{id}-week");
+            pool["windows"][&window] =
+                json!({"kind":"observed","limit":100,"max_age_seconds":3600});
+            pool["groups"][id]["windows"] = json!([window]);
+            pool["collectors"][id] =
+                json!({"command":["sh","-c",said.replace("WINDOW", &window)],"windows":[window]});
+        }
+        fs::write(root.join("pool.json"), pool.to_string()).unwrap();
+        factory.cli(&["usage", "--refresh"]);
+    };
+    let since = |minutes: u64| {
+        let row = json!({"kind":"unread","key":"accounts","since":now() - minutes * MINUTE,
+            "places":0,"why":"","does":""});
+        let look = json!({"as_of":now(),"began":now() - 600 * MINUTE,"events":[],"young":[row]});
+        fs::write(factory.state().join("still.json"), look.to_string()).unwrap();
+    };
+    let asked = || {
+        let entries = factory.status(&["inbox"])["entries"].take();
+        let mut entries = entries.as_array().unwrap().clone();
+        entries.retain(|entry| entry["kind"] == "unread");
+        entries
+    };
+    readers("echo '<html>Sign in to this network</html>'");
+    fs::write(root.join("code"), "broken").unwrap();
+    let mission = json!({"version":1,"family":"fix","goal":"Repair it.","root":".","timeout_ms":20000,"budget":2,
+        "files":["code"],"writable":["code"],"verify":["grep","-qx","fixed","code"]});
+    fs::write(root.join("mission.json"), mission.to_string()).unwrap();
+    factory.status(&["queue", "add", "mission.json", "--id", "job"]);
+    // One that is only busy has answered by then.
+    since(5);
+    assert_eq!(factory.finds(), [] as [Value; 0]);
+    assert_eq!(asked(), [] as [Value; 0]);
+    since(25);
+    let found = factory.finds();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(
+        says(&found[0]),
+        "Nobody could read what is left of a and b for 25 minutes, and jobs wait: it printed a \
+         web page in place of a reading. Networks that want a sign-in first answer like that. \
+         Open a page in a browser here and see. Spool asks again every minute, and the jobs go \
+         on as soon as an answer comes."
+    );
+    assert_eq!(found[0]["helps"][0], json!({"run":["usage","--refresh"]}));
+    // A person hears of it once, with what the readers said.
+    let asked = asked();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(
+        (&asked[0]["waiting"], &asked[0]["since"]),
+        (&json!(1), &found[0]["since"])
+    );
+    assert!(
+        asked[0]["why"]
+            .as_str()
+            .unwrap()
+            .contains("printed a web page")
+    );
+
+    let good = r#"echo "{\"version\":1,\"observed_at\":$(date +%s),\"windows\":{\"WINDOW\":{\"remaining_bps\":5000,\"reset_at\":$(($(date +%s)+90000))}}}""#;
+    readers(good);
+    since(25);
+    assert_eq!(factory.finds(), [] as [Value; 0]);
 }
 
 #[test]

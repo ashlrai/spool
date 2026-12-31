@@ -259,7 +259,8 @@ impl Evidence {
         }
     }
 }
-fn account(pool: &Pool) -> bool {
+/// Whether the pool has the account whose offers are kept.
+pub(crate) fn account(pool: &Pool) -> bool {
     pool.groups
         .get("claude")
         .is_some_and(|g| g.billing == "subscription" && g.windows.iter().any(|id| id == WEEK))

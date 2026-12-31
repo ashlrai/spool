@@ -1,6 +1,8 @@
 const $ = id => document.getElementById(id)
 const status = text => { const node = $('account-status'); if (node) node.textContent = text }
 const params = new URLSearchParams(location.search)
+/** Somebody comes back from paying, often a moment before Stripe has told the site. Until then nobody is asked to buy. */
+let confirming = params.get('checkout') === 'success'
 
 async function api(path, options = {}) {
   const response = await fetch(path, { credentials: 'same-origin', cache: 'no-store', ...options })
@@ -77,6 +79,7 @@ const NOTICES = {
 
 /** What about paying cannot wait, or else the next step of somebody who is new. */
 function notices(body) {
+  if (confirming) return show('account-notices', false)
   const all = (body.billing_notices ?? []).flatMap(({ kind, at }) => NOTICES[kind]?.(at) ?? [])
   if (!all.length && body.onboarding && body.onboarding.next !== 'complete') all.push(body.onboarding.explanation)
   $('account-notices').replaceChildren(...all.map(text => node('li', text)))
@@ -86,7 +89,7 @@ function notices(body) {
 const METERS = { hosted_factory_hour: ['Hosted factory', 'hours'], agent_run: ['Agent runs', 'runs'], compute_minute: ['Compute', 'minutes'] }
 
 /** What the month costs so far, and how near the limit is. The server counts, this page only shows it. */
-async function month({ plan, plans }) {
+async function month({ plan, plans, csrf }) {
   show('account-month', false)
   if (!plans.find(({ id }) => id === plan.id)?.hosted_factory) return
   const { response, body } = await ask('/api/billing/usage?spend_cap=1')
@@ -100,11 +103,25 @@ async function month({ plan, plans }) {
   if (total_cents !== null) rows.push(['So far', dollars(total_cents)])
   if (body.projection?.total_cents != null) rows.push(['At this pace', `${dollars(body.projection.total_cents)} for the whole month`])
   const { cap_cents, remaining_cents, state } = body.spend_cap
-  if (cap_cents !== null) rows.push(['Limit', state === 'reached'
+  if (cap_cents === 0) rows.push(['Limit', `nothing on top of the plan${state === 'reached' ? ', which is used up, so nothing hosted starts any more this month' : ''}`])
+  else if (cap_cents !== null) rows.push(['Limit', state === 'reached'
     ? `${dollars(cap_cents)} on top of the plan are used up, so nothing hosted starts any more this month`
     : `${dollars(cap_cents)} on top of the plan, ${dollars(remaining_cents)} left`])
+  show('account-limit', cap_cents !== null)
+  $('account-cap').value = `${cap_cents / 100}`
+  $('account-limit').onsubmit = event => { event.preventDefault(); limit(csrf) }
   $('account-usage').replaceChildren(...rows.flatMap(([name, text]) => [node('dt', name), node('dd', text)]))
   show('account-month', true)
+}
+
+/** Set what a month may cost on top of the plan. An empty field stands for what the plan has by itself. */
+function limit(csrf) {
+  const typed = $('account-cap').value.trim().replace(/^\$/, '')
+  if (!/^\d*$/.test(typed) || Number(typed) > 100_000) return status('Write whole dollars, 100,000 at most.')
+  const done = !typed ? 'Your plan has its usual limit again.'
+    : Number(typed) ? `From $${Number(typed)} on top of your plan on, nothing hosted starts any more in a month.`
+      : 'Nothing hosted starts any more once your plan is used up.'
+  return end('/api/billing/cap', csrf, { cap_usd: typed ? Number(typed) : null }, done)
 }
 
 /** The computers and plans that somebody connected. Without an answer the rest of the page stays as it is. */
@@ -144,13 +161,13 @@ function fill(body) {
   // Whoever has a plan changes it where they pay for it. A second one would bill for both.
   if (body.plan.subscribed) {
     addButton('Manage billing', () => portal(body.csrf))
-  } else {
+  } else if (!confirming) {
     for (const plan of body.plans) {
       if (!plan.paid) continue
       const label = 'Upgrade to ' + plan.name
-      addButton(label, () => checkout(body.csrf, plan.id))
+      addButton(label, () => checkout(body, plan))
       if (plan.checkout_available?.year === true) {
-        addButton(`${label} yearly (${plan.annual})`, () => checkout(body.csrf, plan.id, 'year'))
+        addButton(`${label} yearly (${plan.annual})`, () => checkout(body, plan, 'year'))
       }
     }
   }
@@ -159,14 +176,38 @@ function fill(body) {
     'This signs out every browser and every computer of this account.', () => signOut(body.csrf, true)))
 }
 
-async function checkout(csrf, plan, interval) {
+/** Ask until the plan is there, for two minutes at most. */
+async function confirmPayment() {
+  status('Your payment is being confirmed. That usually takes less than a minute, and you need not pay again.')
+  for (const end = Date.now() + 120_000; Date.now() < end;) {
+    const { response, body } = await ask('/api/account')
+    if (response.ok && body.plan.subscribed) {
+      confirming = false
+      // Whoever loads this address later has not just paid.
+      history.replaceState(null, '', location.pathname)
+      await loadAccount()
+      return status(`Your plan is ${body.plan.name} now.`)
+    }
+    await new Promise(done => setTimeout(done, 3000))
+  }
+  status('Your payment is not confirmed yet. You need not pay again. Some ways to pay take a few days. Load this page again later, and if your plan is still not here then, write to us at spoolsf.com/contact.')
+}
+
+/** What is linked stays, so a plan that has no room for it is not sold. */
+function noRoom({ limit, linked, suggestion }, plan, plans) {
+  const other = plans.find(({ id }) => id === suggestion)
+  return `${plan.name} has room for ${limit} linked factories, and you have ${linked}. Unlink ${linked - limit} under Factories${other ? `, or choose ${other.name}, which has room for all of them` : ''}.`
+}
+
+async function checkout({ csrf, plans }, plan, interval) {
   status('Opening checkout…')
   const { response, body } = await api('/api/billing/checkout', {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
-    body: JSON.stringify({ plan, csrf, interval }),
+    body: JSON.stringify({ plan: plan.id, csrf, interval }),
   })
   if (response.ok && body.url) location.assign(body.url)
-  else status(body.error || 'Checkout is unavailable.')
+  else if (body.error === 'plan_factory_limit') status(noRoom(body, plan, plans))
+  else status(REFUSED[body.error] || body.error || REFUSED['Checkout is unavailable'])
 }
 
 async function portal(csrf) {
@@ -187,8 +228,14 @@ async function signOut(csrf, everywhere = false) {
 
 const REFUSED = {
   unknown_code: 'That code is not waiting. It lives for ten minutes. Run spool cloud login again for a new one.',
+  // Two sign-ins show a code, and this one is the answer of /account/device.
+  'That code is not waiting': 'That code is not waiting here. The one from spool cloud login belongs on the page Allow this computer. Any other lives for ten minutes, so begin that sign-in again for a new one.',
   slow_down: 'Too many tries. Wait a minute, then try again.',
   signed_out: 'You are not signed in any more. Load this page again.',
+  'Sign in required': 'You are not signed in any more. Load this page again.',
+  'Invalid request': 'That did not work. Load this page again.',
+  'Checkout is unavailable': 'Nothing can be bought right now. Try again in a few minutes.',
+  checkout_request_conflict: 'This purchase is being opened already. Wait a moment, then press the button again.',
   unavailable: 'The accounts are out of reach right now. Try again in a minute.',
 }
 
@@ -203,10 +250,9 @@ async function approve(csrf) {
 }
 
 if (location.origin === 'https://spoolsf.com') {
-  if ($('account-page')) loadAccount()
+  if ($('account-page')) loadAccount().then(({ account }) => account && confirming && confirmPayment())
   if ($('device-page')) {
-    const code = params.get('user_code')
-    if (code) $('device-code').value = code
+    // The command line shows the code, and a person types it from there.
     loadAccount().then(({ account, signedOut }) => {
       if (signedOut) {
         $('device-signin').hidden = false

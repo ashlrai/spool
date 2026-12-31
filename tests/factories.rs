@@ -140,6 +140,33 @@ fn the_factory_at_work_comes_first_with_what_it_does() {
 }
 
 #[test]
+fn a_factory_that_does_a_job_without_a_queue_is_at_work_too() {
+    let here = Computer::new();
+    let alone = here.factory("alone");
+    // A shift without a job writes down where it is.
+    here.run(&alone, &["queue", "work"]);
+    fs::write(alone.join("hold"), "").unwrap();
+    let mut work = here.spool(&alone, &["run", "job.json", "--id", "first"]);
+    let work = work.stdout(Stdio::piped()).spawn().unwrap();
+    until("agent at work", || alone.join("started").exists());
+    let [seen] = here.list().try_into().unwrap();
+    fs::remove_file(alone.join("hold")).unwrap();
+    assert_eq!(
+        answer(work.wait_with_output().unwrap())["status"],
+        "verified"
+    );
+    assert_eq!(
+        (&seen["state"], &seen["running"], &seen["says"]),
+        (
+            &json!("working"),
+            &json!(1),
+            &json!("The factory in alone is working: 1 job running.")
+        )
+    );
+    assert_eq!(here.list()[0]["state"], "resting");
+}
+
+#[test]
 fn a_new_factory_is_known_and_can_have_a_name() {
     let here = Computer::new();
     let elsewhere = here.path("");
@@ -621,7 +648,7 @@ fn the_factories_of_other_computers_are_in_the_list_when_somebody_asks_for_them(
     fs::create_dir(&bin).unwrap();
     let ssh = format!(
         "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\ncase $2 in\n\
-         mini) HOME='{0}' XDG_CONFIG_HOME='{0}/config' exec sh -c \"$3\";;\n\
+         mini) echo 'Welcome to mini'; HOME='{0}' XDG_CONFIG_HOME='{0}/config' exec sh -c \"$3\";;\n\
          new) echo '{{\"version\":1,\"factories\":[]}}';;\n\
          odd) echo '{{\"factories\":[{{\"name\":\"a\\u001b[2J\",\"state\":\"working\"}},{{\"name\":\"x\",\"state\":\"on fire\"}}]}}';;\n\
          *) exit 255;;\nesac\n",

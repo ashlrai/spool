@@ -27,7 +27,7 @@
       "id": "engine",
       "each": "tests/{name}.rs",
       "run": ["python3", "-B", "tests/rust.py", "run", "{name}"],
-      "needs": ["Cargo.*", "src/**", "tests/*.rs", "tests/characters/*", "tests/support/**", "tests/team_work/**", "tests/rust.py", "adapters/agents.json", "adapters/workbenches.json", "adapters/*.swift", "adapters/browser/*", "adapters/claude-usage/*", "adapters/access.py", "adapters/answers.py", "adapters/chat.py", "adapters/cloud_inventory.py", "adapters/colab_inventory.py", "adapters/compute.py", "adapters/dashboard.py", "adapters/desktop.py", "adapters/duet_web.py", "adapters/devin_inventory.py", "adapters/diff_notes.py", "adapters/fence.py", "adapters/github_requests.py", "adapters/glm_usage.py", "adapters/grok.py", "adapters/hosted.py", "adapters/integrations.py", "adapters/news.py", "adapters/offers.py", "adapters/outside_devin.py", "adapters/peer_setup.py", "adapters/pr_check_repairs.py", "adapters/pr_review_repairs.py", "adapters/project_workspace.py", "adapters/template_packs.py", "adapters/public_numbers.py", "adapters/push.py", "adapters/recurring_missions.py", "adapters/rehearse.py", "adapters/repo_groups.py", "adapters/runtime.py", "adapters/screen_usage.py", "adapters/slack_bus.py", "adapters/slack_requests.py", "adapters/storage.py", "adapters/team_mcp.py", "adapters/tracker_tasks.py", "adapters/upkeep.py", "adapters/usage.py", "adapters/vault.py", "adapters/visible.py", "adapters/watch.py", "adapters/worker.py", "adapters/test_news.py", "adapters/cloud_scale_plan.py", "adapters/failover_ledger.py", "adapters/standby_heartbeat.py", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "desktop/public/**", "desktop/src/markdown.mjs", "docs/*.md", "CHANGELOG.md", ".github/open-to-strangers.txt"],
+      "needs": ["Cargo.*", "src/**", "tests/*.rs", "tests/characters/*", "tests/support/**", "tests/team_work/**", "tests/rust.py", "adapters/agents.json", "adapters/workbenches.json", "adapters/*.swift", "adapters/browser/*", "adapters/claude-usage/*", "adapters/access.py", "adapters/answers.py", "adapters/chat.py", "adapters/cloud_inventory.py", "adapters/colab_inventory.py", "adapters/compute.py", "adapters/dashboard.py", "adapters/desktop.py", "adapters/duet_web.py", "adapters/devin_inventory.py", "adapters/diff_notes.py", "adapters/fence.py", "adapters/github_requests.py", "adapters/glm_usage.py", "adapters/grok.py", "adapters/hosted.py", "adapters/integrations.py", "adapters/news.py", "adapters/offers.py", "adapters/outside_devin.py", "adapters/peer_setup.py", "adapters/pr_check_repairs.py", "adapters/pr_review_repairs.py", "adapters/project_workspace.py", "adapters/template_packs.py", "adapters/public_numbers.py", "adapters/push.py", "adapters/recurring_missions.py", "adapters/rehearse.py", "adapters/repo_groups.py", "adapters/runtime.py", "adapters/screen_usage.py", "adapters/slack_bus.py", "adapters/slack_requests.py", "adapters/storage.py", "adapters/team_mcp.py", "adapters/tracker_tasks.py", "adapters/upkeep.py", "adapters/usage.py", "adapters/vault.py", "adapters/visible.py", "adapters/watch.py", "adapters/worker.py", "adapters/test_news.py", "adapters/cloud_scale_plan.py", "adapters/failover_ledger.py", "adapters/standby_heartbeat.py", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "desktop/public/**", "desktop/src/markdown.mjs", "desktop/src/changed.ts", "docs/*.md", "CHANGELOG.md", ".github/open-to-strangers.txt"],
       "first": ["python3", "-B", "tests/rust.py", "build"],
       "keep": ["target"],
       "cores": 3
@@ -105,7 +105,7 @@
       "id": "bundle",
       "each": "tests/test_{name}.py",
       "run": ["python3", "-B", "-m", "unittest", "discover", "-s", "tests", "-p", "test_{name}.py"],
-      "needs": ["LICENSE", "checks.json", "**/*.test.*", ".github/workflows/*", "tests/*.py", "release/**", "Cargo.*", "desktop/*.*", "desktop/scripts/**", "desktop/src/**", "desktop/src-tauri/**"]
+      "needs": ["LICENSE", "checks.json", "**/*.test.*", ".github/workflows/*", "tests/*.py", "tests/*.rs", "tests/support/*.rs", "release/**", "Cargo.*", "desktop/*.*", "desktop/scripts/**", "desktop/src/**", "desktop/src-tauri/**"]
     },
     {
       "id": "browser",
@@ -134,6 +134,11 @@
       "needs": ["examples/cycle-repair/**"]
     },
     {
+      "id": "discord-support",
+      "run": ["python3", "-B", "-m", "unittest", "discover", "-s", "examples/discord-support"],
+      "needs": ["examples/discord-support/**"]
+    },
+    {
       "id": "brands",
       "run": ["node", "--experimental-strip-types", "--test", "desktop/src/brands/catalog.test.mjs"],
       "needs": ["desktop/src/brands/**", "desktop/src/Spools.tsx", "desktop/src/spools.css", "desktop/public/**", "brand/**", "src/remote.rs", "src/remote/page/app.css", "adapters/agents.json"]
@@ -155,6 +160,13 @@
       "id": "cloud",
       "run": ["sh", "-c", "node --test site/account-annual.test.mjs site/auth.test.mjs site/connect.test.mjs site/contact.test.mjs site/api/*.test.mjs site/api/*/*.test.mjs site/lib/*.test.mjs site/cloud/*.test.mjs cloudflare/*.test.mjs"],
       "needs": ["site/**", "cloudflare/**", "src/peer/checkpoint.rs"]
+    },
+    {
+      "id": "staging",
+      "run": ["node", "--test", "staging/server.test.mjs", "staging/browser.test.mjs"],
+      "needs": ["staging/**", "site/lib/**", "site/api/account.mjs", "site/api/auth/**", "site/api/cloud/state.mjs", "site/pricing.json", "desktop/package.json", "desktop/package-lock.json"],
+      "from": "types",
+      "env": ["SPOOL_TEST_CHROME"]
     },
     {
       "id": "numbers",

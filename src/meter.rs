@@ -78,13 +78,15 @@ fn parse<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     // requires named fields and must not echo arbitrary payloads on error.
     ensure!(
         bytes.trim_ascii_start().starts_with(b"{"),
-        "invalid observation"
+        "invalid observation: it is not in JSON, check the program that sends it"
     );
     let invalid = |error: serde_json::Error| {
-        anyhow::Error::msg(if error.is_eof() {
-            "invalid observation: input ended early, check the program that sends it"
-        } else {
-            "invalid observation"
+        anyhow::Error::msg(match no_number(bytes) {
+            _ if error.is_eof() => {
+                "invalid observation: input ended early, check the program that sends it"
+            }
+            Some(why) => why,
+            None => "invalid observation",
         })
     };
     let sample = serde_json::from_slice(bytes).map_err(invalid)?;
@@ -102,6 +104,41 @@ fn parse<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
         }
     }
     Ok(sample)
+}
+
+/// The number that somebody sent in another form. This names only the field, never what
+/// stands there.
+fn no_number(bytes: &[u8]) -> Option<&'static str> {
+    let wire: Value = serde_json::from_slice(bytes).ok()?;
+    let windows = wire["windows"].as_object();
+    let any = |key: &str, most: u64| {
+        let rows = windows.into_iter().flat_map(|windows| windows.values());
+        let mut said = rows.chain([&wire]).filter_map(|row| row.get(key));
+        said.any(|n| n.as_u64().is_none_or(|n| n > most))
+    };
+    if any("remaining_bps", 10_000) {
+        Some("invalid observation: remaining_bps must be a whole number from 0 to 10000")
+    } else if any("reset_at", u64::MAX) || any("observed_at", u64::MAX) {
+        Some("invalid observation: reset_at and observed_at must be whole seconds")
+    } else {
+        None
+    }
+}
+
+/// Why a worker gets no job, for a person. The ledger names only the limit that nobody could
+/// read, and knows what its source said about that.
+pub(crate) fn plain(pool: &Pool, ledger: &Ledger, why: &str) -> String {
+    if let Some(window) = why.strip_prefix("missing observation for ") {
+        return format!("nobody has read yet how much is left of {window}");
+    }
+    let Some(window) = why.strip_prefix("collector unavailable for ") else {
+        return why.to_owned();
+    };
+    let mut sources = pool.collectors.iter();
+    let source = sources.find(|(_, c)| c.windows.iter().any(|id| id == window));
+    let said = source.and_then(|(name, _)| ledger.asked.get(name)?.1.as_deref());
+    let said = said.map_or(String::new(), |said| format!(". {said}"));
+    format!("how much is left of {window} could not be read{said}")
 }
 
 pub(crate) fn collected_windows(pool: &Pool) -> impl Iterator<Item = &String> {
@@ -133,7 +170,7 @@ pub fn validate(pool: &Pool) -> Result<()> {
             "invalid collector {id}"
         );
         for name in &c.env {
-            named(format_args!("env of collector {id}:"), name)?;
+            crate::spec::variable(format_args!("collector {id}"), name)?;
         }
         for name in &c.windows {
             ensure!(
@@ -501,9 +538,11 @@ fn poll(
                 .map_err(|e| format!("{e:#}")),
             Err(missed) => Err(missed.why),
         };
-        if collector.every_seconds.is_some() {
+        if collector.every_seconds.is_some() || polled.is_err() {
             let last = (at, polled.as_ref().err().cloned());
             ledger.asked.insert(name.to_owned(), last);
+        } else {
+            ledger.asked.remove(name);
         }
         if polled.is_err() {
             for key in &collector.windows {

@@ -115,7 +115,8 @@ write to a channel outside. What the agent reads goes to its own provider. It is
 wall, though: whoever can edit your pool or run `spool` as you can do everything.
 
 The entry names this pool as it is now. After you edit the pool,
-[set up the team again](#limits), then print a new entry.
+[set up the team again](#limits), then print a new entry. An update of Spool needs no new one,
+and a connection that is open goes on with the next version.
 
 ## Agents with a computer of their own
 

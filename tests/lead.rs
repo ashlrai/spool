@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use std::{
     fs,
     io::Write,
+    path::Path,
     process::{Command, Output, Stdio},
 };
 
@@ -46,6 +47,8 @@ mode = (root/key).read_text(encoding='utf-8') if (root/key).exists() else 'norma
 if mode == 'stop':
     print('{"version":1,"status":"quota_paused"}')
     sys.exit(75)
+if mode == 'broke':
+    sys.exit(1)
 if mode == 'lost':
     print('{"version":1,"status":"uncertain","stage":"transport"}')
     sys.exit(70)
@@ -169,8 +172,13 @@ impl Fixture {
     }
 
     fn command(&self, args: &[&str], input: &str, code: i32) -> Output {
+        self.with(env!("CARGO_BIN_EXE_spool").as_ref(), args, input, code)
+    }
+
+    /// The same, with Spool in another place.
+    fn with(&self, spool: &Path, args: &[&str], input: &str, code: i32) -> Output {
         self.write("pool.json", &self.pool.to_string());
-        let mut command = Command::new(env!("CARGO_BIN_EXE_spool"))
+        let mut command = Command::new(spool)
             .args(args)
             .env("PATH", self.path())
             .current_dir(self.dir.path())
@@ -480,6 +488,65 @@ fn a_leader_that_looked_up_all_it_may_does_not_ask_for_a_larger_budget() {
         fewer < looked && said.contains("larger --budget"),
         "{fewer}: {said}"
     );
+}
+
+#[test]
+fn what_nobody_can_read_beside_an_answer_does_not_take_it_away() {
+    let pause = json!({"do":"pause","why":"The tests on main are red."});
+    let with = |key: &str, value: Value| {
+        let mut step = pause.clone();
+        step[key] = value;
+        step
+    };
+    for odd in [
+        with("expect", Value::Null),
+        with("why", Value::Null),
+        with("why", json!("a".repeat(601))),
+        with("id", json!(1)),
+        json!({"do":"pause"}),
+        json!("pause"),
+        Value::Null,
+    ] {
+        let f = roomy();
+        f.write("steps", &json!([odd, pause]).to_string());
+        f.write("came", &json!([odd]).to_string());
+        let result = f.cli(&acting("turn"), TURN, 0);
+        assert_eq!(result["units"], 1, "{odd}");
+        assert!(result["answer"].is_string(), "{odd}");
+        let steps = result["steps"].as_array().unwrap();
+        assert_eq!(steps.len(), 2, "{odd}");
+        assert_eq!(steps[0]["state"], "failed");
+        assert_eq!(steps[0]["failed"], "Spool could not read this step");
+        // The other one can depend on it, so that waits for a person.
+        assert_eq!(steps[1]["state"], "offered");
+        assert!(!paused(&f));
+        f.cli(&["lead", "--id", "turn", "--do", "1"], "", 2);
+        f.cli(&["lead", "--id", "turn", "--do", "2"], "", 0);
+        assert!(paused(&f));
+    }
+    // Null in place of a list is a list of nothing.
+    let f = roomy();
+    f.write("steps", "null");
+    f.write("came", "null");
+    let result = f.cli(&acting("turn"), TURN, 0);
+    assert!(result["answer"].is_string() && result.get("steps").is_none());
+    for (raw, code) in [
+        (
+            r#"{"answer":"A","action":"none","ask":null,"pass":null}"#,
+            0,
+        ),
+        (r#"{"answer":"A","action":"none","pass":[{"to":"q"}]}"#, 0),
+        (
+            r#"{"answer":"A","action":"none","do":[{"do":"on","do":"off","why":"x"}]}"#,
+            0,
+        ),
+        (r#"{"answer":"A","action":"none","do":[],"do":[]}"#, 1),
+        (r#"{"answer":"A","action":"none","do":"pause"}"#, 1),
+        (r#"{"answer":null,"action":"none"}"#, 1),
+    ] {
+        f.write("answer.json", raw);
+        f.cli(&["check-lead"], "", code);
+    }
 }
 
 #[test]
@@ -799,6 +866,43 @@ fn a_step_that_changes_nothing_has_no_way_back_that_would_overrule_a_person() {
     ]);
     let ways: Vec<_> = told("two").into_iter().map(|(_, back)| back).collect();
     assert_eq!(ways, [true, true, true, true, false]);
+}
+
+#[test]
+fn a_leader_offers_an_idea_only_to_a_loop_that_is_there() {
+    let f = roomy();
+    let idea = json!([{"do":"idea","to":"shop","text":"Rename cents.","why":"You asked for it."}]);
+    f.write("steps", &idea.to_string());
+    let goal = || f.read("primary.input")["goal"].as_str().unwrap().to_owned();
+    let result = f.cli(&acting("one"), TURN, 0);
+    let step = &result["steps"][0];
+    assert_eq!(
+        (&step["state"], &step["says"]),
+        (&json!("failed"), &json!("Give shop an idea"))
+    );
+    let why = step["failed"].as_str().unwrap();
+    assert!(
+        why.starts_with("there is no improvement loop here"),
+        "{why}"
+    );
+    assert!(!f.dir.path().join(".spool/improve/main/ideas").exists());
+    assert!(!goal().contains("\n- idea"), "{}", goal());
+    // It hears what fits instead, also for work that is too large for one job.
+    for way in ["spool queue add mission.json", "adapters/plan_graph.py"] {
+        assert!(goal().contains(way), "{}", goal());
+    }
+
+    let state = f.dir.path().join(".spool/improve/main");
+    fs::create_dir_all(&state).unwrap();
+    let progress = json!({"serial":0,"granted":0,"areas":{},"log":[]});
+    fs::write(state.join("progress.json"), progress.to_string()).unwrap();
+    let result = f.cli(&acting("two"), TURN, 0);
+    assert_eq!(result["steps"][0]["state"], "done", "{result}");
+    assert!(
+        goal().contains("\n- idea to a area with text: "),
+        "{}",
+        goal()
+    );
 }
 
 /// The one step that everybody understands.
@@ -1245,7 +1349,9 @@ fn with_all_in_the_leader_still_asks_the_person_and_not_itself() {
         .iter()
         .map(|e| &e["ask"])
         .collect();
-    assert_eq!(asks, ["Should Windows go? I would drop it."], "{entries}");
+    // The question of the other program waits for the agents. This one waits for the person.
+    let expected = ["Start the agents?", "Should Windows go? I would drop it."];
+    assert_eq!(asks, expected, "{entries}");
 }
 
 #[test]
@@ -1434,6 +1540,26 @@ fn a_turn_whose_first_call_was_refused_stays_in_the_history() {
 }
 
 #[test]
+fn a_turn_whose_call_broke_off_does_not_wait_for_a_plan_that_is_used_up() {
+    let f = Fixture::new();
+    f.write("primary", "broke");
+    f.write("remaining", "0");
+    let held = f.cli(LEAD, TURN, 1);
+    assert_eq!(held["status"], "held");
+    assert_eq!(f.cli(RESUME, "", 1)["units"], 1);
+    let path = ".spool/runs/turn/record.json";
+    let mut record = f.read(path);
+    for event in record["events"].as_array_mut().unwrap() {
+        event["at"] = json!(event["at"].as_u64().unwrap() - 600);
+    }
+    f.write(path, &record.to_string());
+    f.write("primary", "normal");
+    let result = f.cli(RESUME, "", 0);
+    assert_eq!(result["writer"], "primary");
+    assert_eq!(result["units"], 2);
+}
+
+#[test]
 fn paused_turn_resumes_bound_to_original_request_pool_and_permissions() {
     let mut f = Fixture::new();
     f.write("primary", "stop");
@@ -1467,6 +1593,35 @@ fn paused_turn_resumes_bound_to_original_request_pool_and_permissions() {
     assert_eq!(resumed["writer"], "next");
     assert_eq!(resumed["units"], 2);
     assert_eq!(f.read("primary.input"), f.read("next.input"));
+}
+
+#[test]
+fn a_paused_turn_goes_on_after_an_update_put_spool_elsewhere() {
+    let f = Fixture::new();
+    f.write("primary", "stop");
+    f.write("next.offline", "");
+    let install = |name: &str| {
+        let bin = f.dir.path().join(name);
+        fs::create_dir(&bin).unwrap();
+        support::install_cli(&bin.join("spool"));
+        bin
+    };
+    let old = install("old");
+    let started = f.with(&old.join("spool"), LEAD, TURN, 1);
+    let started: Value = serde_json::from_slice(&started.stdout).unwrap();
+    assert_eq!(started["status"], "paused");
+    let new = install("new");
+    fs::remove_dir_all(old).unwrap();
+    fs::remove_file(f.dir.path().join("next.offline")).unwrap();
+    let history = f.with(&new.join("spool"), HISTORY, "", 0);
+    let history: Value = serde_json::from_slice(&history.stdout).unwrap();
+    assert!(history["turns"][0]["resume"].is_object(), "{history}");
+    let resumed = f.with(&new.join("spool"), RESUME, "", 0);
+    let resumed: Value = serde_json::from_slice(&resumed.stdout).unwrap();
+    assert_eq!(
+        (&resumed["status"], &resumed["writer"]),
+        (&json!("verified"), &json!("next"))
+    );
 }
 
 #[test]
@@ -1696,15 +1851,18 @@ fn resume_metadata_requires_an_idle_turn_with_matching_inputs_and_no_extra_grant
         .path()
         .join(format!("alternate{}", std::env::consts::EXE_SUFFIX));
     support::install_cli(&other);
-    let output = Command::new(other)
-        .args(["lead", "--history"])
-        .current_dir(f.dir.path())
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    let moved: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(moved["turns"][0]["status"], "paused");
-    assert!(moved["turns"][0]["resume"].is_null());
+    let moved = || {
+        let output = f.with(&other, &["lead", "--history"], "", 0);
+        let moved: Value = serde_json::from_slice(&output.stdout).unwrap();
+        moved["turns"][0].clone()
+    };
+    assert_eq!(moved()["resume"], json!({"allIn":true,"live":false}));
+    // Another place than the one that the turn is bound to, or none that is known.
+    f.write(".spool/runs/turn/program", "/bin/true");
+    assert!(moved()["resume"].is_null() && history()["resume"].is_null());
+    fs::remove_file(f.dir.path().join(".spool/runs/turn/program")).unwrap();
+    assert!(moved()["resume"].is_null() && history()["resume"].is_object());
+    assert_eq!(moved()["status"], "paused");
     assert_eq!(f.calls(), calls);
 
     let extra = Fixture::new();

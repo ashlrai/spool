@@ -4,7 +4,7 @@
 use crate::{
     spec::{Map, Pool, digest, hash, read},
     store::{lock, now, save},
-    transport::{PYTHON, invoke, object},
+    transport::{PYTHON, after_greeting, hidden, invoke, object},
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Serialize, de::DeserializeOwned};
@@ -208,7 +208,11 @@ pub fn deliver<T: DeserializeOwned>(
             )
         }
     );
-    object(&out.stdout).context("invalid inventory response")
+    if host == LOCAL {
+        return object(&out.stdout).context("invalid inventory response");
+    }
+    object(&after_greeting(out.stdout))
+        .with_context(|| format!("invalid inventory response. {}", hidden(host)))
 }
 
 fn path_kind(meta: &fs::Metadata) -> &'static str {
@@ -279,6 +283,12 @@ pub(crate) fn ensure_dir(path: &Path) -> Result<()> {
 pub(crate) fn check_file(path: &Path) -> Result<()> {
     check_entry(path, false)?;
     Ok(())
+}
+
+/// A file for what is so on a computer whatever the pool is, and stays known when that changes.
+pub(crate) fn of_computer(state: &Path, name: &str, host: &str) -> PathBuf {
+    let host = digest(host.as_bytes());
+    state.join("inventory").join(format!("{name}-{host}.json"))
 }
 
 pub trait Snapshot: Serialize + DeserializeOwned {

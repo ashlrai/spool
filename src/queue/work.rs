@@ -3,12 +3,13 @@
 mod along;
 mod edited;
 mod placement;
+mod suits;
 
 use super::{finishing::Finishing, *};
 use crate::{
     Permissions,
     awake::Awake,
-    compute,
+    compute, contribute,
     engine::{self, Choice, Desk, Engine, Running, Waits, workers},
     extra, factories,
     flow::places::{self, Places},
@@ -18,14 +19,14 @@ use crate::{
     report::countdown,
     sign_ins,
     still::Looker,
-    storage::Keeper,
+    storage::{Keeper, NO_ROOM},
     teammates, upkeep,
 };
 use edited::Source;
 pub(crate) use edited::app_allows;
 use std::{
     cell::Cell,
-    collections::BTreeSet,
+    collections::{BTreeSet, VecDeque},
     io::IsTerminal,
     sync::{
         Mutex,
@@ -143,8 +144,52 @@ impl Options {
     }
 }
 
+/// What ties a job to the options that it began with. To learn from results gives an agent
+/// no more rights, so a job goes on with it and without it.
 pub(super) fn job_binding(e: &Entry, p: &Permissions, learn: bool) -> Result<String> {
-    let (all_in, live, grants, learn) = mode(p, learn);
+    let mine = bound(e, mode(p, learn))?;
+    if e.binding.as_ref().is_some_and(|first| *first != mine) {
+        let other = bound(e, mode(p, !learn))?;
+        if e.binding.as_ref() == Some(&other) {
+            return Ok(other);
+        }
+    }
+    Ok(mine)
+}
+
+/// The permissions that a job began with, the way somebody types them. Its receipt has only
+/// their hash, and there are few enough to try all.
+pub(crate) fn began_with(e: &Entry) -> Option<Vec<String>> {
+    const KINDS: [&str; 4] = ["api", "credit", "ssh", "subscription"];
+    for some in 0..1 << KINDS.len() {
+        let grants = (0..KINDS.len()).filter(|n| some >> n & 1 == 1);
+        let grants: Vec<_> = grants.map(|n| KINDS[n].to_owned()).collect();
+        for (all_in, live) in [(true, true), (true, false), (false, true), (false, false)] {
+            let first = Permissions {
+                all_in,
+                live,
+                allow: grants.clone(),
+            };
+            let same = job_binding(e, &first, false).ok();
+            if e.binding.is_some() && e.binding == same {
+                let flags = [(all_in, "--all-in"), (live, "--live")];
+                let flags = flags
+                    .into_iter()
+                    .filter_map(|(on, flag)| on.then_some(flag));
+                let mut words: Vec<_> = flags.map(String::from).collect();
+                if !grants.is_empty() {
+                    words.extend(["--allow".into(), grants.join(",")]);
+                }
+                return Some(words);
+            }
+        }
+    }
+    None
+}
+
+type Mode<'a> = (bool, bool, BTreeSet<&'a String>, bool);
+
+fn bound(e: &Entry, (all_in, live, grants, learn): Mode) -> Result<String> {
     let binding = hash(&(
         "queue-v1",
         &e.identity,
@@ -162,7 +207,7 @@ pub(super) fn job_binding(e: &Entry, p: &Permissions, learn: bool) -> Result<Str
     }
 }
 
-fn mode(p: &Permissions, learn: bool) -> (bool, bool, BTreeSet<&String>, bool) {
+fn mode(p: &Permissions, learn: bool) -> Mode<'_> {
     (p.all_in, p.live, p.allow.iter().collect(), learn)
 }
 
@@ -172,6 +217,8 @@ struct Task {
     verifier: Map<String>,
     entry: Entry,
     staged: Option<tempfile::TempDir>,
+    /// It broke off before because a disk was full.
+    again: bool,
 }
 
 impl Task {
@@ -191,6 +238,7 @@ impl Task {
             ensure!(hash(&revision)? == *expected, "changed revision");
             mission.revision = Some(revision);
         }
+        mission.piece_of = entry.piece_of().map(str::to_owned);
         mission.source.at.clone_from(&entry.identity.origin);
         if let Some((dir, _)) = &mut mission.source.at
             && !dir.is_dir()
@@ -204,6 +252,7 @@ impl Task {
             mission,
             files,
             verifier,
+            again: entry.reason.as_deref() == Some(NO_ROOM),
             entry,
             staged: None,
         })
@@ -294,6 +343,7 @@ impl Task {
             verifier,
             mut entry,
             staged: _,
+            again,
         } = self;
         // The improvement loop puts what was measured in its own goals, and a
         // reviewer judges only the change.
@@ -323,6 +373,15 @@ impl Task {
         }
         if reconcile(&mut entry, &engine, options, completed.is_ok()).is_err() {
             entry.set(Status::Held, Some("checkpoint_mismatch"));
+        }
+        // What failed for want of room is tried once more when there is some. One that fills
+        // the disk by itself would otherwise never end.
+        if completed.is_err()
+            && !again
+            && entry.reason.as_deref() == Some("execution_error")
+            && crate::storage::full(queue.state)
+        {
+            entry.set(Status::Paused, Some(NO_ROOM));
         }
         // Nobody can repair what they are not told. Who got the job says less now.
         if let (Err(error), Some("execution_error")) = (completed, entry.reason.as_deref()) {
@@ -356,6 +415,11 @@ fn reconcile(e: &mut Entry, engine: &Engine, options: &Options, ok: bool) -> Res
     e.units = rec.units;
     rec.check_candidate(&dir)?;
     e.candidate_sha256 = rec.candidate_sha256.clone();
+    let checked = rec.events.iter().rfind(|event| event["event"] == "check");
+    let old = checked.map(|check| check["detail"][crate::prove::old::KEY].clone());
+    e.old_tests_that_fail = old
+        .and_then(|old| serde_json::from_value(old).ok())
+        .unwrap_or_default();
     let last = rec.events.last().filter(|event| event["event"] == "paused");
     let stopped = last.and_then(|event| event["detail"]["reason"].as_str());
     let stopped = stopped.unwrap_or_default();
@@ -373,11 +437,15 @@ fn reconcile(e: &mut Entry, engine: &Engine, options: &Options, ok: bool) -> Res
         _ => Status::Held,
     };
     let reason = match status {
+        Status::Paused if stopped == NO_ROOM => Some(NO_ROOM),
         Status::Held if stopped == "asked" => Some("asked"),
         Status::Held if rec.status == "held" => Some("lost_calls"),
         Status::Held => Some("execution_error"),
         Status::Paused if stopped == "checkpoint_requested" => Some("checkpoint_requested"),
-        Status::Paused => Some("waiting_for_capacity"),
+        Status::Paused if last.is_some_and(|e| e["detail"]["signed_out"] == true) => {
+            Some("signed_out")
+        }
+        Status::Paused => Some(ROOM),
         Status::Uncertain => Some("unconfirmed_dispatch"),
         Status::Verified | Status::Failed | Status::Unanswered => revise::reason(rec),
         _ => None,
@@ -476,6 +544,8 @@ impl Queue<'_> {
 
 struct Slot<'a> {
     entry: Entry,
+    /// As it was before it began here, if it had not begun anywhere.
+    before: Option<Entry>,
     family: String,
     way: Option<String>,
     releases_at_start: usize,
@@ -584,8 +654,25 @@ fn prepare(
     }
     let mut task = match Task::load(queue, e.clone()) {
         Ok(t) => t,
-        Err(_) => {
-            queue.defer(e, Status::Held, "input_changed", None)?;
+        Err(error) => {
+            if queue.came_from_elsewhere(&e.id) && lacks_a_file(queue, e) {
+                // It can go on there, whether somebody had begun with it or not.
+                let status = match e.binding {
+                    None => Status::Blocked,
+                    Some(_) => e.status,
+                };
+                queue.defer(e, status, OTHER, Some(only_there(&format!("{error:#}"))))?;
+                cache.left.insert(e.id.clone());
+            } else {
+                let why = changed_files(queue, e).map(|_| {
+                    format!(
+                        "A file that its check reads is not as it was. \
+                         `spool queue describe {}` names it.",
+                        e.id
+                    )
+                });
+                queue.defer(e, Status::Held, "input_changed", why)?;
+            }
             return Ok(None);
         }
     };
@@ -659,9 +746,15 @@ fn prepare(
                 let may = |id: &String| !ledger.off.contains(id) && engine.allowed(id).is_ok();
                 let mut teams = pool.actions.values();
                 let reason = if !ledger.full.is_empty() && choose(&roomy).is_ok() {
-                    "disk_full"
+                    NO_ROOM
                 } else if signed_out(&engine, ledger) {
                     "signed_out"
+                } else if teams
+                    .clone()
+                    .any(|a| may(&a.writer) && a.readers.iter().all(may))
+                    && used_up(&nobody.to_string(), pool, may)
+                {
+                    ROOM
                 } else if teams.any(|a| may(&a.writer) && a.readers.iter().all(may)) {
                     "no_eligible_route"
                 } else {
@@ -669,6 +762,9 @@ fn prepare(
                     NOBODY
                 };
                 let mut why = nobody.to_string();
+                if reason == ROOM {
+                    why += "\nIt goes on once one of these limits starts over. `spool usage` says when.";
+                }
                 if reason == "no_eligible_route"
                     && crate::engine::compact_input_size(&why).is_some()
                     && let Some(more) = super::split::too_poor(
@@ -721,7 +817,8 @@ fn prepare(
         {
             tried = pool;
             engine.pool = &tried;
-            choice.best = known(&tried).and_then(|costs| engine.best(&costs));
+            let best = known(&tried).map(|costs| engine.best(&costs));
+            [choice.best, choice.second] = best.unwrap_or_default();
             choice.learning = Some(json!({"default_action":choice.action,"preferred":action}));
             choice.why = why;
             engine.update_choice(&mut choice, action, ledger, at);
@@ -729,7 +826,7 @@ fn prepare(
             let costs = known(&picked);
             if let Some(costs) = &costs {
                 engine.rank_queue_choice(&mut choice, costs, unhurried, ledger, at)?;
-                choice.best = engine.best(costs);
+                [choice.best, choice.second] = engine.best(costs);
             }
             let more = history.took_over((pool, &picked), &choice.action, ledger, family, at);
             choice.why += &more.unwrap_or_default();
@@ -742,6 +839,23 @@ fn prepare(
             }
             if waits.is_none() {
                 waits = engine.stands_back(&choice, costs.as_ref(), ledger, at)?;
+            }
+            if let Some(other) = peers.before {
+                choice.why += &format!(" It goes before {other}, which this agent does less well.");
+            } else if waits.is_none()
+                && let Some(costs) = costs.filter(|costs| !costs.unproven())
+            {
+                // Those that wait for something else cannot start instead.
+                let ready = |next: &&Entry| {
+                    let wait = cache.blocked.get(&next.id);
+                    wait.is_none_or(|wait| wait.changed(pool, ledger, at))
+                };
+                let behind = peers.entries.iter().take(suits::LINE).filter(ready);
+                let chosen = (&engine, &choice, &costs);
+                let known = (history, pool, open, ledger);
+                if (cache.suits).aside(queue, chosen, known, (e, behind), at) {
+                    return Ok(None);
+                }
             }
         }
         if let Some(waits) = waits {
@@ -782,6 +896,58 @@ fn prepare(
     Ok(Some(task))
 }
 
+/// Which files of a check are no longer as they were when somebody added the job. The job
+/// has one hash for all of them, so the time of the last change tells, and without that
+/// it can be any of them. Only who asks for it by hand may read their names, and nobody for
+/// a job of a team, which hears of its check from the same commands.
+pub(super) fn changed_files(queue: &Queue, e: &Entry) -> Option<String> {
+    if e.identity.team_sha256.is_some() {
+        return None;
+    }
+    let mission: Mission = read(&queue.path(&e.id).join("mission.json")).ok()?;
+    let added = SystemTime::UNIX_EPOCH + Duration::from_nanos(e.submitted_ns);
+    let told = |path: &PathBuf| match path.metadata().and_then(|meta| meta.modified()) {
+        Ok(at) if at > added => Some(format!("{} changed", path.display())),
+        Ok(_) => None,
+        Err(_) => Some(format!("{} is not there", path.display())),
+    };
+    let told: Vec<_> = mission.verify_files.iter().filter_map(told).collect();
+    let all = mission
+        .verify_files
+        .iter()
+        .map(|path| path.display().to_string());
+    let all: Vec<_> = all.collect();
+    match (told.is_empty(), all.is_empty()) {
+        (false, _) => Some(format!("since this job was added, {}", told.join(", "))),
+        (true, false) => Some(format!("one of these is not as it was: {}", all.join(", "))),
+        (true, true) => None,
+    }
+}
+
+/// Whether something that its check reads is not on this computer. What is here, and only not
+/// as it was, is no reason to wait for the other one.
+fn lacks_a_file(queue: &Queue, e: &Entry) -> bool {
+    let job = queue.path(&e.id);
+    let mission: Result<Mission> = read(&job.join("mission.json"));
+    mission.map_or(true, |mission| {
+        let mut files = mission.verify_files.iter();
+        files.any(|path| !job.join(path).is_file())
+    })
+}
+
+/// Whether one that may do it only waits until its plan starts over. The others can have
+/// any reason, since that one is enough.
+fn used_up(nobody: &str, pool: &Pool, may: impl Fn(&String) -> bool) -> bool {
+    let rows = nobody
+        .lines()
+        .filter_map(|line| line.trim_start().split_once(": "));
+    rows.into_iter().any(|(id, why)| {
+        let waits = why.starts_with("quota exhausted in window ")
+            || why.starts_with("group ") && why.contains(" paused until ");
+        waits && pool.actions.get(id).is_some_and(|a| may(&a.writer))
+    })
+}
+
 /// Whether somebody who signs in again could get this job going.
 fn signed_out(engine: &Engine, ledger: &Ledger) -> bool {
     let out = sign_ins::needed(engine.pool, ledger);
@@ -793,11 +959,16 @@ fn signed_out(engine: &Engine, ledger: &Ledger) -> bool {
 
 #[derive(Default)]
 struct Checks {
+    /// Jobs that only the other computer can do. This shift tries them no more.
+    left: BTreeSet<String>,
     // Positive observations are shared only within one placement snapshot.
     live: Map<health::Observation>,
     blocked: Map<Blocked>,
+    /// The accounts that gave their share for today, and those whose last tenth is kept.
+    kept: (BTreeSet<String>, BTreeSet<String>),
     history: outcomes::History,
     desk: Desk,
+    suits: suits::Suits,
 }
 
 impl Checks {
@@ -991,6 +1162,7 @@ impl Beside {
             _asks: vec![
                 sign_ins::follow(pool, p, state),
                 teammates::follow(pool, state),
+                contribute::follow(state),
             ],
         }
     }
@@ -1067,7 +1239,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
     // Whoever runs a newer Spool beside this one can write what it wants.
     let speaks = queue.dir.join("worker.json");
     save(&speaks, &json!({"version":env!("CARGO_PKG_VERSION")}))?;
-    crate::store::patient(opts.for_seconds);
+    crate::store::patient(queue.state, opts.for_seconds);
     // One look at calls whose shift is gone, so a place elsewhere can come back.
     change(queue.state, |_| Ok(()))?;
     let (seconds, most) = (opts.for_seconds, opts.at_most);
@@ -1206,7 +1378,12 @@ fn admit(
         let edit = queue.edit()?;
         queue.forget_dead_shifts();
         queue.known_finishing()?;
-        return Ok(Some((edit, lock(&worker)?)));
+        // Another one that starts at this moment ends the same way.
+        let own = lock(&worker).context(
+            "a shift works on this queue already. See it with `spool queue status`, and end it \
+             with `spool queue stop`",
+        )?;
+        return Ok(Some((edit, own)));
     }
     let mut waiting = false;
     loop {
@@ -1241,6 +1418,31 @@ fn can_launch_producers(elsewhere: &finishing::Inventory, running: usize) -> boo
     elsewhere.is_known() && running < MAX_PRODUCERS
 }
 
+/// Why a job waits for the other computer.
+fn only_there(error: &str) -> String {
+    improve::line(
+        &format!(
+            "What it needs is only on the other computer. If that one is gone for good, say \
+             spool cloud standby --off. {error}"
+        ),
+        600,
+    )
+}
+
+/// A job from the other computer whose check does not even start here waits for that one as it
+/// was. Nothing was spent on it, and what began here must not be in its way there.
+fn leave(queue: &Queue, before: Option<Entry>, ended: &Entry) -> Option<Entry> {
+    let mut before = before?;
+    let broke = ended.status == Status::Held && ended.reason.as_deref() == Some("execution_error");
+    if !broke || ended.units > 0 || !queue.came_from_elsewhere(&ended.id) {
+        return None;
+    }
+    fs::remove_dir_all(run_dir(queue.state, &ended.run).ok()?).ok()?;
+    before.set(Status::Blocked, Some(OTHER));
+    before.why = Some(only_there(ended.why.as_deref().unwrap_or_default()));
+    Some(before)
+}
+
 struct Drain {
     skipped: Map<String>,
     stopping: bool,
@@ -1251,6 +1453,10 @@ struct Drain {
 
 const MAX_PRODUCERS: usize = 4;
 const NOBODY: &str = "no_agent_allowed";
+/// It waits for the other computer that shares this queue.
+const OTHER: &str = "other_computer";
+/// Only a plan that is used up is in the way, before a call or in the middle of the work.
+const ROOM: &str = "waiting_for_capacity";
 const OTHER_POOL: &str = "Some plans, finds or team messages are skipped, because they were approved \
                           for the pool\nas it was. Approve them again, or undo the edit.";
 const POOL_CHANGED: &str = "Undo that and start it again, or give it a new ID and budget. Its jobs \
@@ -1333,6 +1539,7 @@ fn look(
         reserve_projection(queue, &mut ledger, pool, &slot.entry, now());
     }
     ledger.full = disks.full();
+    (ledger.given, ledger.last) = cache.kept.clone();
     let mut waiting = queue.active_entries()?;
     waiting.retain(|e| {
         matches!(e.status, Status::Queued | Status::Blocked | Status::Paused)
@@ -1349,7 +1556,7 @@ fn look(
                 Some(group) => Some(vec![group.clone()]),
                 None => blocked.map(|b| b.groups.keys().cloned().collect()),
             },
-            on_purpose: blocked.is_some_and(|b| b.waits.is_some()),
+            on_purpose: blocked.and_then(|b| b.waits.as_ref()).map(|w| w.idle),
         }
     });
     let used = pool.actions.values().flat_map(workers);
@@ -1446,6 +1653,7 @@ fn consume(
     let mut tried = None;
     // Held together with other shifts, and let go while new jobs wait for an update.
     let mut tools = take_tools(queue.state)?;
+    queue.clear_halves();
     let mut digest = hash(pool)?;
     let timed = opts.for_seconds != 0;
     let watching = timed && (opts.discover.is_some() || !opts.feed.is_empty());
@@ -1526,10 +1734,14 @@ fn consume(
                 if handle.is_finished() || ready.contains(&handle.thread().id()) {
                     let slot = active.swap_remove(i);
                     queue.agents().forget(&slot.entry.run);
-                    let receipt = slot
+                    let mut receipt = slot
                         .handle
                         .join()
                         .map_err(|_| anyhow::anyhow!("job panicked"))?;
+                    if let Some(before) = leave(queue, slot.before, &receipt) {
+                        cache.left.insert(receipt.id);
+                        receipt = before;
+                    }
                     ensure!(
                         queue.replace(&slot.entry, &receipt, None, None)?,
                         "job changed during execution"
@@ -1569,7 +1781,7 @@ fn consume(
                                 waiting_for_peer.insert(receipt.id);
                             }
                         }
-                        Status::Paused | Status::Uncertain => {}
+                        Status::Paused | Status::Uncertain | Status::Blocked => {}
                         Status::Held if receipt.reason.as_deref() == Some("lost_calls") => {}
                         _ => finished += 1,
                     }
@@ -1781,6 +1993,7 @@ fn consume(
                 meter_keys.retain(|id, _| ids.contains(id.as_str()));
                 cache.blocked.retain(|id, _| ids.contains(id.as_str()));
                 checked.retain(|id, _| ids.contains(id.as_str()));
+                cache.suits.round(&ids);
                 paused.retain(|id| ids.contains(id.as_str()));
                 for mut e in entries {
                     let lost_calls = e.lost_calls();
@@ -1800,6 +2013,10 @@ fn consume(
                         continue;
                     }
                     if skipped.get(&e.id).is_some_and(|why| why == NOBODY) {
+                        continue;
+                    }
+                    if cache.left.contains(&e.id) {
+                        skipped.insert(e.id, OTHER.into());
                         continue;
                     }
                     let moved = e.identity.pool_sha256 != digest;
@@ -1858,12 +2075,15 @@ fn consume(
                     } else if e.binding.is_some()
                         && (other.is_some() || e.status == Status::Running)
                     {
-                        e = queue.defer(
-                            &e,
-                            Status::Paused,
-                            other.unwrap_or("interrupted"),
-                            None,
-                        )?;
+                        let options = other.and_then(|_| began_with(&e));
+                        let why = options.map(|words| {
+                            let command = [&["spool queue work".into()], &words[..]].concat();
+                            format!(
+                                "It goes on in a shift that may do the same as the first one: {}",
+                                command.join(" ")
+                            )
+                        });
+                        e = queue.defer(&e, Status::Paused, other.unwrap_or("interrupted"), why)?;
                     }
                     let Some(why) = other else {
                         jobs.push(e);
@@ -1893,12 +2113,13 @@ fn consume(
                         true => crate::leftover::standing(pool, queue.state, &observed, now()),
                         false => Default::default(),
                     };
-                    if extra::look(pool, queue.state, &mut observed, &standing.unused)? {
+                    if extra::look(pool, queue.state, &mut observed, &standing.needed)? {
                         actual = hash(&observed)?;
                     }
                     if opts.jobs.is_none() {
                         most_now.set(extra::all(&observed, pool, now()));
                     }
+                    cache.kept = (standing.given.clone(), standing.last.clone());
                     // Work that runs keeps its place, and nothing new comes on top.
                     let no_more = crate::cores::crowded();
                     let crowded = compute::History::all_crowded(queue.state, pool, now());
@@ -1933,7 +2154,9 @@ fn consume(
                     };
                     let mut jobs = jobs.into_iter();
                     let mut passed = Vec::new();
-                    while let Some(e) = jobs.next() {
+                    // One that suits an agent with room better, and the job that let it go first.
+                    let mut first = VecDeque::new();
+                    while let Some(e) = first.pop_front().or_else(|| jobs.next()) {
                         if room(&active) == 0 || interrupted()? {
                             break;
                         }
@@ -1992,7 +2215,13 @@ fn consume(
                             passed.push(e);
                             continue;
                         }
-                        if e.status == Status::Paused
+                        // It waits for room, and no account has any to give.
+                        let disk = e.reason.as_deref() == Some(NO_ROOM);
+                        if e.status == Status::Paused && disk {
+                            if crate::storage::full(queue.state) {
+                                continue;
+                            }
+                        } else if e.status == Status::Paused
                             && checked.get(&e.id).is_some_and(|wait| {
                                 wait.ledger == actual
                                     && at < wait.until
@@ -2015,16 +2244,23 @@ fn consume(
                         let peers = placement::Lookahead {
                             entries: jobs.as_slice(),
                             slots: room(&active),
+                            before: first.front().map(|e: &Entry| e.id.as_str()),
                         };
                         ledger.leaves_last = e.leaves_last() && e.binding.is_none();
                         let task = prepare(queue, pool, opts, &e, &ledger, &mut cache, peers)?;
                         // This job made the round ask a worker. Those before it that
                         // waited for the answer go first.
                         let woken = cache.wake(&checked, &mut passed);
+                        let better = cache.suits.first.take();
                         let task = if woken.is_empty() {
+                            let near = |id| jobs.as_slice().iter().position(|e| e.id == id);
+                            if let Some(n) = better.and_then(near) {
+                                jobs.as_mut_slice()[..=n].rotate_right(1);
+                                first.extend(jobs.next().into_iter().chain([e.clone()]));
+                            }
                             task
                         } else {
-                            let again = task.is_some().then(|| e.clone());
+                            let again = (task.is_some() || better.is_some()).then(|| e.clone());
                             jobs = woken
                                 .into_iter()
                                 .chain(again)
@@ -2085,7 +2321,8 @@ fn consume(
                             checked.remove(&e.id);
                             continue;
                         }
-                        meter_keys.remove(&e.id);
+                        let before = task.staged.is_some().then_some(e);
+                        meter_keys.remove(&task.entry.id);
                         ledger.leaves_last = false;
                         reserve_projection(queue, &mut ledger, pool, &task.entry, now());
                         let planned = engine::planned(pool, &ledger, queue.state, &task.entry.run);
@@ -2103,6 +2340,7 @@ fn consume(
                         queue.agents().runs.insert(task.entry.run.clone());
                         active.push(Slot {
                             entry: task.entry.clone(),
+                            before,
                             family: task.mission.family.clone(),
                             way: task.entry.action.as_ref().and_then(|id| ways.remove(id)),
                             releases_at_start: releases,
@@ -2147,7 +2385,7 @@ fn consume(
                 let jobs = (&active[..], room(&active) == 0, over);
                 let (disks, issues) = (&beside.disks, looker.issues());
                 let seen = look(queue, pool, opts, jobs, &cache, disks, issues);
-                record.turn(seen.unwrap_or_default());
+                record.turn(seen.unwrap_or_default(), started);
             }
             // A drain without an end waits only for room that is being made.
             let splitting = queue.split_busy() && !queue.paused()?;

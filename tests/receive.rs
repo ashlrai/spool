@@ -46,9 +46,26 @@ elif args[:2] == ["pr", "list"] and "open" in args:
         for p in state["pulls"] if not landed(p["number"]) and not p.get("closed")]))
 elif args[:2] == ["pr", "view"] and args[-1] == "state":
     print(json.dumps(dict(state="MERGED" if landed(args[2]) else "CLOSED")))
-elif args[:2] == ["pr", "view"] and args[-1] == "body":
-    pull = next(p for p in state["pulls"] if str(p["number"]) == args[2])
-    print(json.dumps(dict(body=pull.get("body", "A better word."))))
+elif args[:2] == ["api", "graphql"] and "pullRequest(" in args[3]:
+    number = args[-1].removeprefix("number=")
+    pull = next(p for p in state["pulls"] if str(p["number"]) == number)
+    # What its author did while agents read it.
+    if (root / "read").exists():
+        pull.update(pull.get("then", {}))
+    ways, queue = state.get("ways", ["squash", "merge"]), state.get("queue")
+    print(json.dumps(dict(data=dict(repository=dict(
+        squashMergeAllowed="squash" in ways, mergeCommitAllowed="merge" in ways,
+        pullRequest=dict(
+            title=pull.get("title", "Say it better"), body=pull.get("body", "A better word."),
+            isDraft=pull.get("draft", False), baseRefName=pull.get("base", "main"),
+            headRefOid=head(number), isInMergeQueue=pull.get("queued", False),
+            mergeQueue=queue and dict(configuration=dict(mergeMethod=queue)),
+            commits=dict(nodes=[dict(commit=dict(author=dict(user=pull.get("wrote"))))]),
+            closingIssuesReferences=dict(nodes=[
+                dict(dict(title="A task", body="Say it better.", state="OPEN",
+                          repository=dict(nameWithOwner="owner/project")),
+                     **dict(issue, labels=dict(nodes=[dict(name=name) for name in issue["labels"]])))
+                for issue in pull.get("closes", [])])))))))
 elif args[:2] == ["pr", "view"]:
     print(json.dumps(dict(headRefOid=head(args[2]), statusCheckRollup=state.get("checks", []))))
 elif args[:2] == ["pr", "comment"]:
@@ -60,9 +77,22 @@ elif args[:2] == ["pr", "merge"]:
         sys.exit("the head commit is another one")
     if state.get("rule"):
         sys.exit(state["rule"])
+    if state.get("queue") and "--subject" in args:
+        sys.exit("the queue has words of its own")
+    ways = state.get("ways", ["squash", "merge"])
+    [way] = [way for way in ("squash", "merge", "rebase") if "--" + way in args]
+    if way not in ways:
+        sys.exit("this way is not allowed here")
+    if state.get("stuck"):
+        sys.exit(0)
     tree = git("merge-tree", "--write-tree", "main", sure)
     env = ["-c", "user.name=GitHub", "-c", "user.email=github@example.invalid"]
-    git("update-ref", "refs/heads/main", git(*env, "commit-tree", tree, "-p", "main", "-p", sure, "-m", "Merge"))
+    parents, words = ["-p", "main"], git("log", "-1", "--format=%B", sure)
+    if way == "merge":
+        parents, words = parents + ["-p", sure], f"Merge pull request #{number}"
+    if "--subject" in args:
+        words = args[args.index("--subject") + 1] + "\n\n" + args[args.index("--body") + 1]
+    git("update-ref", "refs/heads/main", git(*env, "commit-tree", tree, *parents, "-m", words))
     with merged.open("a") as log:
         print(number, file=log)
 elif args[:2] == ["pr", "list"]:
@@ -106,6 +136,13 @@ if says == "adds":
     subprocess.run(["sh", str(root / "add.sh")], check=True)
 if says == "nothing":
     sys.exit(1)
+if says == "kills":
+    # Whoever waits for this answer is one of those that started this program.
+    ps = lambda pid, what: subprocess.check_output(["ps", "-o", what + "=", "-p", str(pid)], text=True)
+    pid = os.getppid()
+    while "receive owner/project" not in ps(pid, "args"):
+        pid = int(ps(pid, "ppid"))
+    os.kill(pid, 9)
 verdict = dict(verdict="refuse" if says == "refuse" else "land",
                reason="I compared the new words with the code of the project, and they say the same.",
                quote="A line that is nowhere in it." if says == "no quote" else quote)
@@ -254,8 +291,12 @@ impl Lab {
     }
 
     fn main(&self, file: &str) -> String {
-        let at = format!("main:{file}");
-        let out = git(self.dir(), &["--git-dir", "remote.git", "show", &at]);
+        self.git(&["show", &format!("main:{file}")])
+    }
+
+    /// What the project on GitHub says.
+    fn git(&self, args: &[&str]) -> String {
+        let out = git(self.dir(), &[&["--git-dir", "remote.git"], args].concat());
         String::from_utf8(out.stdout).unwrap()
     }
 
@@ -387,6 +428,27 @@ fn a_good_change_lands_once_its_checks_passed_and_two_makers_agree() {
 }
 
 #[test]
+fn a_change_lands_in_a_project_with_very_many_files_too() {
+    let lab = Lab::new();
+    // Their names alone are more than Spool reads of a message.
+    let folder = ["kept"; 120].join("/");
+    let files = (0..4000).map(|n| format!("M 100644 :1 {folder}/{n}\n"));
+    let commit = "commit refs/heads/main\ncommitter A <a@example.invalid> 1700000000 +0000\n";
+    let all = files.collect::<String>();
+    let all =
+        format!("blob\nmark :1\ndata 0\n\n{commit}data 4\nMore\nfrom refs/heads/main^0\n{all}\n");
+    lab.send(1, &[("docs/notes.md", &better())]);
+    fs::write(lab.dir().join("many"), all).unwrap();
+    let import = format!(
+        "cd {:?}; git -C remote.git fast-import --quiet < many",
+        lab.dir()
+    );
+    assert!(sh(&import).status.success());
+    let row = lab.one(&green(1));
+    assert_eq!(row["stage"], "lands", "{row}");
+}
+
+#[test]
 fn code_lands_with_a_test_that_is_new() {
     let lab = Lab::new();
     let code = SORT.replace("all.sort();", "all.sort();\n    all.dedup();");
@@ -467,7 +529,7 @@ fn a_commit_that_comes_meanwhile_starts_it_over() {
     all["says"] = json!({"codex":"adds"});
     let row = lab.one(&all);
     assert_eq!(row["stage"], "waits", "{row}");
-    assert_eq!(lab.merges(), 1, "GitHub refused it");
+    assert_eq!(lab.merges(), 0);
     assert_eq!(lab.main("docs/notes.md"), PAGE);
 
     all["says"] = json!({"claude":"refuse"});
@@ -714,6 +776,35 @@ fn what_spool_cannot_finish_comes_to_a_person() {
     lab.one(&stuck);
     assert_eq!(lab.merges(), merges);
 
+    // It took the request and let go of it again, and it would do so each time.
+    let lab = Lab::new();
+    lab.send(1, &[("docs/notes.md", &better())]);
+    let mut stuck = green(1);
+    stuck["stuck"] = json!(true);
+    assert_eq!(lab.one(&stuck)["stage"], "lands");
+    lab.earlier(3601);
+    // It still waits in the queue.
+    stuck["pulls"][0]["queued"] = json!(true);
+    assert_eq!(lab.one(&stuck)["stage"], "lands");
+    lab.earlier(3601);
+    stuck["pulls"][0]["queued"] = json!(false);
+    assert_eq!(lab.one(&stuck)["stage"], "asks");
+    assert_eq!((lab.merges(), lab.waiting().len()), (1, 1));
+
+    // A check can wait for its author for good.
+    let lab = Lab::new();
+    lab.send(1, &[("docs/notes.md", &better())]);
+    let mut open = green(1);
+    open["checks"] = json!([check(GREEN), {"context":"license/cla","state":"PENDING"}]);
+    assert_eq!(lab.one(&open)["stage"], "waits");
+    lab.earlier(86_401);
+    let row = lab.one(&open);
+    assert_eq!(row["stage"], "asks");
+    assert!(
+        row["why"].as_str().unwrap().contains("`license/cla`"),
+        "{row}"
+    );
+
     // A picture is larger than what Spool reads of Git, and nobody has to wait for that.
     let lab = Lab::new();
     lab.send(1, &[("docs/large.md", &"\0A word.".repeat(300_000))]);
@@ -723,6 +814,181 @@ fn what_spool_cannot_finish_comes_to_a_person() {
         row["why"].as_str().unwrap().contains("too long to read"),
         "{row}"
     );
+}
+
+#[test]
+fn it_lands_as_one_commit_with_the_words_of_spool() {
+    let lab = Lab::new();
+    // The first commit brings something that the second takes away.
+    lab.send(1, &[("docs/notes.md", &better()), ("big.txt", "Large.\n")]);
+    fs::remove_file(lab.dir().join("fork-1/big.txt")).unwrap();
+    lab.send(1, &[]);
+    let mut all = green(1);
+    all["pulls"][0]["title"] = json!("Say it better for #12 and @everyone");
+    assert_eq!(lab.one(&all)["stage"], "lands");
+    assert_eq!(lab.main("docs/notes.md"), better());
+    let log = lab.git(&["log", "--name-only", "--format=%s|%b", "main"]);
+    assert!(!log.contains("big.txt"), "{log}");
+    assert!(
+        log.starts_with("Say it better for # 12 and @ everyone (#1)|Sent by stranger."),
+        "{log}"
+    );
+
+    // A project can keep each commit as it is. Then there is only one to read.
+    for (ways, queue, two, lands) in [
+        (json!(["merge"]), Value::Null, false, true),
+        (json!(["rebase"]), Value::Null, false, true),
+        (json!(["squash", "merge"]), json!("MERGE"), false, true),
+        (json!(["merge"]), Value::Null, true, false),
+        (json!(["rebase"]), Value::Null, true, false),
+        (json!(["squash", "merge"]), json!("MERGE"), true, false),
+        (json!(["squash", "merge"]), json!("SQUASH"), true, true),
+    ] {
+        let lab = Lab::new();
+        lab.send(1, &[("docs/notes.md", &better())]);
+        if two {
+            let more = better() + "\nAnd one more.\n";
+            lab.send(1, &[("docs/notes.md", &more)]);
+        }
+        let mut all = green(1);
+        (all["ways"], all["queue"]) = (ways.clone(), queue.clone());
+        let row = lab.one(&all);
+        let stage = if lands { "lands" } else { "asks" };
+        assert_eq!(row["stage"], stage, "{ways} {queue} {two}: {row}");
+        if !lands {
+            let why = row["why"].as_str().unwrap();
+            assert!(why.starts_with("It has 2 commits"), "{why}");
+        }
+    }
+}
+
+#[test]
+fn what_it_does_beside_its_lines_goes_to_a_person() {
+    let issue = |labels: &[&str]| json!([{"number":12,"labels":labels}]);
+    let other = json!([{"number":12,"labels":["agent ready"],
+        "repository":{"nameWithOwner":"owner/other"}}]);
+    let long = "It is long. ".repeat(400);
+    for (key, value, ways, why) in [
+        ("title", json!("Better [skip ci]"), "squash", "`[skip ci]`"),
+        ("title", json!("Better, fixes #12"), "squash", "`fixes #12`"),
+        ("body", json!("Better [ci skip]"), "merge", "`[ci skip]`"),
+        ("body", json!(long), "squash", "more than 4000 letters"),
+        ("closes", issue(&["bug"]), "squash", "It closes `#12`"),
+        ("closes", other, "squash", "It closes `#12`"),
+        (
+            "wrote",
+            json!({"login":"owner"}),
+            "merge",
+            "somebody else as its author",
+        ),
+    ] {
+        let lab = Lab::new();
+        lab.send(1, &[("docs/notes.md", &better())]);
+        let mut all = green(1);
+        all["ways"] = json!([ways]);
+        all["pulls"][0][key] = value;
+        let row = lab.one(&all);
+        assert_eq!(row["stage"], "asks", "{key}: {row}");
+        assert!(row["why"].as_str().unwrap().contains(why), "{key}: {row}");
+        assert_eq!((lab.readers().len(), lab.merges()), (0, 0), "{key}");
+    }
+    // An issue that agents may take can close, and they read what it asks for.
+    let lab = Lab::new();
+    lab.send(1, &[("docs/notes.md", &better())]);
+    let mut all = green(1);
+    all["pulls"][0]["closes"] = issue(&["agent ready"]);
+    assert_eq!(lab.one(&all)["stage"], "lands");
+    let told = lab.lines("read")[0]["files"]["request.txt"].to_string();
+    assert!(told.contains("Issue #12 closes with it: A task"), "{told}");
+}
+
+#[test]
+fn what_its_author_changes_while_agents_read_starts_it_over() {
+    for (key, value) in [
+        ("base", json!("release-1.0")),
+        ("title", json!("Say something else")),
+        ("body", json!("It does something else.")),
+        ("draft", json!(true)),
+        ("closes", json!([{"number":13,"labels":["agent ready"]}])),
+    ] {
+        let lab = Lab::new();
+        lab.send(1, &[("docs/notes.md", &better())]);
+        let mut all = green(1);
+        all["pulls"][0]["then"] = json!({key:value});
+        let row = lab.one(&all);
+        assert_eq!(row["stage"], "waits", "{key}: {row}");
+        let why = row["why"].as_str().unwrap();
+        assert!(
+            why.contains("its author changed it just now"),
+            "{key}: {why}"
+        );
+        assert_eq!(lab.merges(), 0, "{key}");
+        if ["title", "body", "closes"].contains(&key) {
+            // They read it once more with the new words.
+            assert_eq!(lab.one(&all)["stage"], "lands", "{key}");
+            assert_eq!(lab.readers().len(), 4, "{key}");
+        }
+    }
+}
+
+#[test]
+fn a_no_stays_a_no() {
+    let lab = Lab::new();
+    lab.send(1, &[("docs/notes.md", &better())]);
+    let mut all = green(1);
+    all["says"] = json!({"claude":"refuse"});
+    assert_eq!(lab.one(&all)["stage"], "asks");
+    // With one more commit it is the same person who decides.
+    let more = better() + "\nAnd one more.\n";
+    lab.send(1, &[("docs/notes.md", &more)]);
+    all["says"] = json!({});
+    let row = lab.one(&all);
+    assert_eq!(row["stage"], "asks", "{row}");
+    assert!(
+        row["why"]
+            .as_str()
+            .unwrap()
+            .contains("did not let it land before")
+    );
+    assert_eq!(lab.readers(), ["claude"]);
+
+    // Somebody closes it. Then the same comes once more, also from another person, and so
+    // does something else of the same person in that file.
+    all["pulls"][0]["closed"] = json!(true);
+    lab.round(&all);
+    let other = PAGE.replace("It is short.", "It has few words.");
+    lab.send(2, &[("docs/notes.md", &better())]);
+    lab.send(3, &[("docs/notes.md", &other)]);
+    let third = PAGE.replace("It is short.", "Nobody has to read for long.");
+    lab.send(4, &[("docs/notes.md", &third)]);
+    let pulls = all["pulls"].as_array_mut().unwrap();
+    pulls.push(json!({"number":2,"by":"another"}));
+    pulls.push(json!({"number":3}));
+    let rows = lab.round(&all);
+    for row in &rows[1..] {
+        assert_eq!(row["stage"], "asks", "{row}");
+        let why = row["why"].as_str().unwrap();
+        assert_eq!(why, "It is like `#1`, which did not land.");
+    }
+    // Anybody else can send something else.
+    let mut all = green(4);
+    all["pulls"][0]["by"] = json!("third");
+    let rows = lab.round(&all);
+    assert_eq!(rows[3]["stage"], "lands", "{rows:?}");
+}
+
+#[test]
+fn a_read_counts_although_spool_ends_before_its_answer() {
+    let lab = Lab::new();
+    lab.send(1, &[("docs/notes.md", &better())]);
+    let mut all = green(1);
+    all["says"] = json!({"claude":"kills"});
+    fs::write(lab.dir().join("scenario"), all.to_string()).unwrap();
+    assert!(!lab.spool(&["receive", "owner/project"]).status.success());
+    let kept = fs::read_to_string(lab.dir().join(".spool/received.json")).unwrap();
+    let kept: Value = serde_json::from_str(&kept).unwrap();
+    let reads = &kept["owner/project#1"]["reads"];
+    assert_eq!(reads.as_array().unwrap().len(), 1, "{kept}");
 }
 
 #[test]
@@ -823,7 +1089,8 @@ fn a_day_has_a_limit_for_one_person() {
     let mut all = json!({"pulls":[],"checks":[check(GREEN)],"says":{"claude":"refuse"}});
     for number in 1..=5 {
         let name = format!("docs/page-{number}.md");
-        lab.send(number, &[(&name, PAGE)]);
+        let page = format!("# Page {number}\n\nThis page is number {number} of all.\n");
+        lab.send(number, &[(&name, &page)]);
         all["pulls"]
             .as_array_mut()
             .unwrap()
@@ -976,7 +1243,7 @@ fn two_at_once_ask_nobody_twice() {
     let lab = Lab::new();
     lab.send(1, &[("docs/notes.md", &better())]);
     fs::create_dir_all(lab.dir().join(".spool")).unwrap();
-    let other = fs::File::create(lab.dir().join(".spool/receive.lock")).unwrap();
+    let other = fs::File::create(lab.dir().join(".spool/receive-owner+project.lock")).unwrap();
     other.lock().unwrap();
     fs::write(lab.dir().join("scenario"), green(1).to_string()).unwrap();
     let out = lab.spool(&["receive", "owner/project"]);
@@ -990,5 +1257,8 @@ fn two_at_once_ask_nobody_twice() {
             .success()
     );
     drop(other);
+    // Somebody who looks at another project meanwhile is in nobody's way.
+    let other = fs::File::create(lab.dir().join(".spool/receive-owner+other.lock")).unwrap();
+    other.lock().unwrap();
     assert_eq!(lab.one(&green(1))["stage"], "lands");
 }

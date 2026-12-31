@@ -88,6 +88,14 @@ elif what == "issue" and verb == "close":
     if int(argv[2]) == load("refuse", None):
         sys.exit(1)
     close(int(argv[2]), after("--reason"), after("--comment") if "--comment" in argv else None)
+elif what == "api" and "/check-runs" in verb:
+    # In `there` is what fails on each commit of the branch it goes to.
+    if load("silent", False):
+        sys.exit("GitHub gives no answer")
+    failed = load("there", {}).get(verb.split("/commits/")[1].split("/")[0], [])
+    whole = "details_url" in argv[-1]
+    rows = [(name, "failure") for name in failed] or [("Linux", "success")] * whole
+    print("\n".join(json.dumps(dict(name=name, conclusion=end)) if whole else name for name, end in rows))
 elif what == "api" and verb.startswith("repos/"):
     print(json.dumps([["1", "completed"]]))
 elif what == "api" and any("isInMergeQueue" in a for a in argv):
@@ -284,6 +292,7 @@ impl Outside {
                 "PATH",
                 format!("{}:{path}", self.root().join("bin").display()),
             )
+            .env("HOME", self.root())
             .env("XDG_CONFIG_HOME", self.root().join("config"))
             .env("XDG_CACHE_HOME", self.root().join("cache"))
             .args(args)
@@ -355,6 +364,16 @@ impl Outside {
         all[number.to_string()] = pull;
         self.write("pulls", &all);
     }
+    /// Somebody else merges something.
+    fn others(&self, file: &str) {
+        if !self.root().join("other").exists() {
+            self.git(".", &["clone", "-q", "hub.git", "other"]);
+        }
+        fs::write(self.root().join("other").join(file), "HERE = 1\n").unwrap();
+        self.git("other", &["add", "-A"]);
+        self.git("other", &["commit", "-qm", "Something else"]);
+        self.git("other", &["push", "-q", "origin", "main"]);
+    }
     /// The agent of a teammate, who shares the account, takes the first job.
     fn take(&self) {
         let take = ["issue", "comment", "41", "--body", "Taking this. codex"];
@@ -413,6 +432,7 @@ fn a_job_for_others_says_all_it_takes_and_the_loop_leaves_its_files_alone() {
         "No new dependencies",
         "Comment `Taking this.`",
         "Branch from `main`. If you cannot comment, push that branch first",
+        "If nothing here needs a change, make none. Say so in a comment, and close this issue if you can",
         "\nJob: improve-main-mean-1\n",
     ] {
         assert!(text.contains(part), "{part} is missing in {text}");
@@ -983,6 +1003,104 @@ fn what_is_missing_is_said_there_once_for_each_commit() {
 }
 
 #[test]
+fn what_fails_on_main_too_is_not_up_to_who_handed_it_in() {
+    let f = Outside::new(json!({}));
+    f.pass();
+    let main = || f.git("hub.git", &["rev-parse", "main"]);
+    f.write("there", &json!({main():["Linux"]}));
+    f.write("ci", &json!([{"name":"Linux","conclusion":"FAILURE"}]));
+    f.hand_in(50, json!({}), good);
+    for _ in 0..2 {
+        f.pass();
+    }
+    assert!(f.status(41).contains("That is not up to you"));
+    // Nobody has to do anything about it, so nothing is said at once.
+    assert!(f.said(50).is_empty(), "{:?}", f.said(50));
+
+    // Somebody repairs it. What was checked before that has to be checked again.
+    f.others("far.py");
+    f.later(1200);
+    f.pass();
+    let said = f.said(50);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("Merge `main` into it."), "{said:?}");
+    // What fails only there is up to whoever handed it in.
+    f.write("ci", &json!([{"name":"Docs","conclusion":"FAILURE"}]));
+    f.later(1200);
+    f.pass();
+    assert!(f.said(50)[1].contains("These checks fail on GitHub: `Docs`."));
+}
+
+#[test]
+fn main_can_break_after_somebody_began_and_before_the_checks_ran() {
+    let f = Outside::new(json!({}));
+    f.pass();
+    f.hand_in(50, json!({}), good);
+    f.write(
+        "ci",
+        &json!([{"name":"Linux","conclusion":"FAILURE"},{"name":"Docs","conclusion":"FAILURE"}]),
+    );
+    // Its answer is not there yet, so both seem to be up to the author.
+    f.others("near.py");
+    f.pass();
+    let said = f.said(50);
+    assert!(
+        said[0].contains("These checks fail on GitHub: `Linux`, `Docs`."),
+        "{said:?}"
+    );
+    let main = f.git("hub.git", &["rev-parse", "main"]);
+    f.write("there", &json!({main:["Linux"]}));
+    f.later(1200);
+    f.pass();
+    let said = f.said(50);
+    assert!(
+        said[1].contains("These checks fail on GitHub: `Docs`."),
+        "{said:?}"
+    );
+    f.write("ci", &json!([{"name":"Linux","conclusion":"FAILURE"}]));
+    f.later(1200);
+    f.pass();
+    let said = f.said(50);
+    assert!(said[2].contains("That is not up to you."), "{said:?}");
+
+    // It began while all was well there, and its checks ran together with what broke it.
+    f.others("far.py");
+    f.later(1200);
+    f.pass();
+    let said = f.said(50);
+    assert!(said[3].contains("Merge `main` into it."), "{said:?}");
+}
+
+#[test]
+fn main_can_be_repaired_before_anybody_looks_at_what_began_on_it() {
+    let f = Outside::new(json!({}));
+    f.pass();
+    let main = f.git("hub.git", &["rev-parse", "main"]);
+    f.write("there", &json!({main:["Linux"]}));
+    f.write("ci", &json!([{"name":"Linux","conclusion":"FAILURE"}]));
+    f.hand_in(50, json!({}), good);
+    f.others("far.py");
+    f.pass();
+    let said = f.said(50);
+    assert!(said[0].contains("Merge `main` into it."), "{said:?}");
+}
+
+#[test]
+fn nobody_is_told_whose_a_failed_check_is_while_github_does_not_say_it() {
+    let f = Outside::new(json!({}));
+    f.pass();
+    f.write("ci", &json!([{"name":"Linux","conclusion":"FAILURE"}]));
+    f.write("silent", &json!(true));
+    f.hand_in(50, json!({}), good);
+    f.pass();
+    assert!(f.said(50).is_empty(), "{:?}", f.said(50));
+    f.write("silent", &json!(false));
+    f.later(1200);
+    f.pass();
+    assert!(f.said(50)[0].contains("These checks fail on GitHub: `Linux`."));
+}
+
+#[test]
 fn only_plain_files_of_the_job_go_in() {
     let f = Outside::new(json!({}));
     f.pass();
@@ -1242,6 +1360,33 @@ fn a_session_gets_one_job_and_a_place_of_its_own() {
     assert_eq!(f.state(50), "MERGED");
     let next = &f.started()[1];
     assert_eq!(next["job"], "improve-main-low-2");
+}
+
+#[test]
+fn a_session_that_a_command_connected_waits_for_the_program_to_name_it() {
+    let f = Outside::new(json!({}));
+    let codex = f.root().join("bin/codex");
+    fs::write(&codex, "#!/bin/sh\ntouch \"$0.asked\"\n").unwrap();
+    fs::set_permissions(&codex, fs::Permissions::from_mode(0o755)).unwrap();
+    let connect = "pool --connect codex-cloud --environment asenvcfg_7 --limit 3";
+    let connect: Vec<_> = connect.split(' ').collect();
+    assert_eq!(f.json(&connect)["can_start"], true);
+    f.pass();
+    f.pass();
+    let trouble = || f.json(&["improve", "status"])["issues"]["why"].take();
+    assert_eq!(f.status(41), "Open for others.");
+    assert_eq!(trouble(), json!(null));
+
+    f.program(json!({"cloud":["codex-cloud"]}));
+    let plan = f.json(&["improve", "run", "improve.json", "--plan"]);
+    assert_eq!(plan["status"], "plan");
+    assert_eq!(trouble(), json!(null));
+    // Now it is asked. A folder stands in for GitHub here, and there no session finds one.
+    f.pass();
+    let why = trouble();
+    let refused = "codex-cloud: The project is not on github.com";
+    assert!(why.as_str().unwrap_or("").contains(refused), "{why}");
+    assert!(!codex.with_extension("asked").exists());
 }
 
 #[test]

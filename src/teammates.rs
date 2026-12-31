@@ -511,7 +511,10 @@ pub fn look(pool: &Pool, state: &Path) -> Result<()> {
         .map(|(name, seen)| (name.clone(), seen.checked_at));
     let before: Map<_> = before.collect();
     let looked = |name: &String| before.get(name).copied().flatten().unwrap_or(0);
-    let heard = talk::hear(pool, state).unwrap_or_default();
+    let heard = talk::hear(pool, state).unwrap_or_else(|_| talk::Heard {
+        closed: true,
+        ..Default::default()
+    });
     let mut projects = Map::<Vec<&String>>::new();
     for (name, of) in &pool.teammates {
         let seen = all.entry(name.clone()).or_insert_with(|| Seen {
@@ -519,7 +522,7 @@ pub fn look(pool: &Pool, state: &Path) -> Result<()> {
             ..Seen::default()
         });
         // Without an answer to this one, GitHub still counts.
-        seen.closed = heard.closed && of.answers;
+        seen.closed = heard.closed && of.answers && of.messages.is_some();
         if let Some(last) = heard.last.get(name) {
             let sign = Sign {
                 at: last.at,
@@ -592,6 +595,8 @@ pub fn view(pool: &Pool, state: &Path, at: u64) -> Value {
             "closed":(of.answers && seen.closed).then_some(true),
             "unlimited":of.unlimited.then_some(true),
             "channel":of.channel.as_ref(),
+            // Its name for --talk and --write, where the pool has an address of it. The address stays here.
+            "talk":of.reach().map(|()| name),
             "assignment":talk::assignment(state, name),
             "reply":talk::reply(state, name),
         });

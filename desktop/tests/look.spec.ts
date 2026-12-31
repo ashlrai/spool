@@ -48,7 +48,7 @@ async function boot(page:Page,change:(s:Snapshot)=>void=()=>{},theme='light',out
     if(r.op==='history')return {turns:[],unreadable:0}
     if(r.op==='outside')return cloudFeed.respond?cloudFeed.respond(r.on):{...cloudFeed,sessions:outside}
     if(r.op==='activity')return {as_of:now,since:0,runs:[],unreadable:0,truncated:false,hands_stopped:false}
-    if(r.op==='snapshot')return {...snapshot,queue:{...snapshot.queue,jobs:snapshot.queue.jobs.filter(j=>!['verified','failed'].includes(j.status)||j.updated_at>=(r.since??0))}}
+    if(r.op==='snapshot')return {...snapshot,queue:{...snapshot.queue,jobs:snapshot.queue.jobs.filter(j=>!['verified','failed','unanswered'].includes(j.status)||j.updated_at>=(r.since??0))}}
     if(r.op==='trace')return []
     if(r.op==='compute')return {version:1,as_of:now,pool_sha256:'b'.repeat(64),machines:{}}
     return null
@@ -593,7 +593,7 @@ test('owner-local external cloud reports appear separately from jobs and expire 
   await page.setViewportSize({width:680,height:930})
   const report=(mark:'codex'|'devin',hex:string,more:Partial<ReportedCloud>={}):ReportedCloud=>({id:mark+':'+hex.repeat(64),tool:mark==='codex'?'Codex':'Devin',mark,source:'owner_local',observed_at:now-1,until:now+119,working:true,...more})
   const codex=report('codex','a'),devin=report('devin','b'),conflict=report('devin','c')
-  const invalid=[report('codex','d',{until:now+500}),report('codex','e',{observed_at:now+1,until:now+121}),report('codex','f',{observed_at:now-121,until:now-1}),report('codex','1',{working:false}),report('codex','2',{mark:'devin'}),report('codex','3',{id:'other:'+('3'.repeat(64))}),report('devin','4',{tool:'Codex'}),report('devin','5',{source:'provider' as 'owner_local'}),conflict,{...conflict,working:false}]
+  const invalid=[report('codex','d',{until:now+500}),report('codex','e',{observed_at:now+60,until:now+180}),report('codex','f',{observed_at:now-121,until:now-1}),report('codex','1',{working:false}),report('codex','2',{mark:'devin'}),report('codex','3',{id:'other:'+('3'.repeat(64))}),report('devin','4',{tool:'Codex'}),report('devin','5',{source:'provider' as 'owner_local'}),conflict,{...conflict,working:false}]
   const feed={on:true,reported_cloud:[codex,codex,devin,...invalid] as unknown}
   expect(reportedCloudWorking(feed.reported_cloud,now)).toEqual([codex,devin])
   expect(reportedCloudWorking(undefined,now)).toEqual([])
@@ -1015,6 +1015,28 @@ test('only jobs that changed come again, and all of them when some are missing',
   await expect(page.getByText('4,000 older jobs are not in this list.')).toBeVisible()
   await next()
   expect(since()).toBe(s.as_of-60)
+  // The next look comes as soon with forty thousand jobs. It had waited ten seconds.
+  s.queue.older=40_000;s.queue.all_counts.verified=40_002
+  await next()
+  await next()
+  await expect(page.getByText('40,000 older jobs are not in this list.')).toBeVisible()
+  await next()
+  expect(since()).toBe(s.as_of-60)
+})
+
+test('a judge that gave no answer that could be used stays in the list and among the results',async({page})=>{
+  await page.clock.install()
+  const {snapshot:s,asked,times}=await boot(page,s=>{
+    s.queue.jobs.push({...job('judge','grok',false),status:'unanswered',updated_at:now-7200});s.queue.all_counts={running:3,unanswered:1}
+  })
+  const work=page.getByRole('table',{name:'Recent work'})
+  for(let n=0;n<3;n++){
+    await expect(work.getByRole('row',{name:/judge/})).toContainText('Unanswered')
+    const before=times('snapshot')
+    await page.clock.runFor(3600)
+    await expect.poll(()=>times('snapshot')).toBe(before+1)
+  }
+  expect(asked.flatMap(r=>r.op==='snapshot'?[r.since]:[])).toEqual([0,...Array(3).fill(s.as_of-60)])
 })
 
 test('the app is drawn with the letters it brings, and figures stand in columns',async({page})=>{

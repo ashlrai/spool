@@ -268,6 +268,8 @@ const advice:Record<string,string>={
   process_running:'Quit and check again',process_state_unavailable:'Could not check activity',plan_changed:'Check versions again',
   managed_installation:'Managed installation',recovery_required:'Review the previous update',unsupported_package:'Package unsupported',
   app_stays_open:'It did not end when asked',restart_brought_nothing:'Its own updater did nothing',
+  npm_too_old:'It needs npm 11 or newer',npm_not_found:'Spool finds no npm for it',not_writable:'Spool may not write there',
+  does_not_start:'It does not start. Install it again',new_version_does_not_start:'The new version did not start, so the old one stays',
   signature_mismatch:'Somebody else signed it, so it stays closed',unsupported_platform:'Platform unsupported',release_unavailable:'Release check unavailable',inventory:'Check for updates',
 }
 // Why it was no good moment for a restart, or what came of it.
@@ -439,9 +441,10 @@ function Board({app}:Props){
     ?{...local,computers:[...local.computers.filter(c=>c.id==='local'),...report.spool.computers.filter(c=>c.id!=='local')]}
     :report?.spool??local
   const running=busy==='run'||!!report?.maintaining
-  // Local status polls every 20 seconds. As with the queue, age the reading on screen.
+  // Local status polls every 20 seconds. As with the queue, age the reading on screen. A check or a
+  // pass of this page takes longer than that, and nothing is read meanwhile.
   const problem=mismatch?'The factory changed. Reload its status before continuing.':error||
-    (report&&Math.floor(Date.now()/1000)-report.as_of>=30?'The last maintenance reading is out of date.':'')
+    ((!busy||busy==='status')&&report&&Math.floor(Date.now()/1000)-report.as_of>=30?'The last maintenance reading is out of date.':'')
   const locked=!!busy||running||app.pendingOp
   return <div className="view updatesView">
     {spool?<Itself app={app} spool={spool} showComputers={!report||mismatch}><button className="btn" disabled={locked||mismatch} onClick={()=>void load('check')}>

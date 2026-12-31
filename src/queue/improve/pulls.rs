@@ -9,7 +9,7 @@ use super::{
     line,
     offer::{DAY, Offer, code, files},
     patch,
-    ship::{Hub, named, result, running},
+    ship::{Hub, There, named, result, running},
     unlinked, verdict,
 };
 use crate::{
@@ -22,7 +22,7 @@ use anyhow::{Context, Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::Path,
     thread::{JoinHandle, spawn},
 };
@@ -33,6 +33,7 @@ const HOUR: u64 = 3600;
 const LATE: u64 = 50 * 60;
 const FIELDS: &str = "number,title,url,author,headRefName,headRefOid,isCrossRepository,isDraft,closingIssuesReferences,state,statusCheckRollup";
 const MERGES: &str = "Spool merges it.";
+const FAILS: &str = "These checks fail on GitHub:";
 
 /// How a new test did: well, or what is wrong with it.
 type Tried = std::result::Result<(), String>;
@@ -53,9 +54,15 @@ pub struct Pull {
     /// What was last said there about this commit.
     said: Option<String>,
     proof: Option<Tried>,
+    /// The tests from before that fail with it, once it is proven.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    old_tests_that_fail: Vec<String>,
     /// GitHub's merge queue had this commit and let go of it.
     #[serde(default)]
     back: bool,
+    /// The checks that failed on the branch it goes to as well when somebody looked.
+    #[serde(default)]
+    inherited: BTreeSet<String>,
     /// Who judges a stranger's change for the operator, and what they say.
     judge: Option<String>,
     pub verdict: Option<String>,
@@ -68,7 +75,8 @@ pub struct Proof {
     job: u64,
     pull: u64,
     head: String,
-    run: JoinHandle<Result<Tried>>,
+    /// The tests from before that fail with it come along with a good answer.
+    run: JoinHandle<Result<std::result::Result<Vec<String>, String>>>,
 }
 
 /// What GitHub says about an open pull request.
@@ -210,6 +218,7 @@ pub fn look(p: &mut Round, proof: &mut Option<Proof>, hub: &Hub, held: bool) -> 
         held,
         heard,
         merging,
+        fails: None,
     };
     // What goes wrong with one job holds up no other.
     let mut all = Ok(());
@@ -232,7 +241,7 @@ pub fn hear(p: &mut Round, proof: &mut Option<Proof>, wait: bool) -> Result<()> 
     let offer = p.progress.tracker.offers.jobs.get_mut(&proof.job);
     let pull = offer.and_then(|offer| offer.pulls.get_mut(&proof.pull));
     if let Some(pull) = pull.filter(|pull| pull.head == proof.head) {
-        pull.proof = Some(found);
+        pull.proof = Some(found.map(|old| pull.old_tests_that_fail = old));
     }
     Ok(())
 }
@@ -292,6 +301,8 @@ struct Desk<'r, 'a> {
     /// The jobs for which GitHub has a request to merge, and which one. Until that is
     /// over, no other one is merged for them.
     merging: BTreeMap<u64, u64>,
+    /// The checks that fail on the branch it all goes to, once somebody asked.
+    fails: Option<std::result::Result<BTreeSet<String>, String>>,
 }
 
 impl Desk<'_, '_> {
@@ -395,6 +406,13 @@ impl Desk<'_, '_> {
         }
         offer.over = Some(now());
         let (progress, pull) = (&mut self.p.progress, &offer.pulls[&id]);
+        if !pull.old_tests_that_fail.is_empty() {
+            let argv = ["gh", "pr", "comment", &id.to_string(), "--body-file", "-"];
+            let old = unlinked(&prove::old::sentence(&pull.old_tests_that_fail));
+            let body = format!("{old}\n\n{}", crate::contribute::AUTOMATIC);
+            // It landed in any case, and its row says the same.
+            _ = self.hub.text(&argv, body.as_bytes());
+        }
         self.hub.landed(&mut progress.delivery, commit);
         progress.log.push(Change {
             job: offer.job.clone(),
@@ -409,6 +427,7 @@ impl Desk<'_, '_> {
             commit: Some(commit.into()),
             lines: Some(pull.lines),
             pull: Some(id),
+            old_tests_that_fail: pull.old_tests_that_fail.clone(),
             ..Change::default()
         });
         offer.merged = Some(commit.into());
@@ -485,11 +504,43 @@ impl Desk<'_, '_> {
         }
         let open = seen.checks.iter().find(|c| running(c));
         let over = open.is_none() && self.hub.over(pull.since, &seen)?;
-        let bad: Vec<_> = seen.bad().into_iter().map(|c| code(named(c))).collect();
+        let bad: Vec<_> = seen.bad().into_iter().map(named).collect();
         if over && !bad.is_empty() {
-            let bad = list(bad);
-            fit.lacks
-                .push(format!("These checks fail on GitHub: {bad}."));
+            let into = code(self.hub.target());
+            let said = |names: &[&str]| list(names.iter().map(|name| code(name)).collect());
+            let theirs = self.fails_there()?;
+            let own = |name: &&str| !theirs.contains(*name);
+            let (own, both): (Vec<_>, Vec<_>) = bad.iter().copied().partition(own);
+            pull.inherited
+                .extend(both.iter().map(|&name| name.to_owned()));
+            if own.is_empty() && fit.lacks.is_empty() {
+                // Nobody can tell yet what this change does to them.
+                let text = format!(
+                    "These checks fail on {into} too: {}. That is not up to you. Spool looks again once somebody has repaired it.",
+                    said(&both)
+                );
+                // Before that branch had an answer, its author was told to repair it.
+                let told = pull.said.as_ref().is_some_and(|said| said.contains(FAILS));
+                return Ok(if told { Say(text) } else { Wait(text) });
+            }
+            let mut before = pull.inherited.clone();
+            if own.iter().any(|name| !before.contains(*name)) {
+                // Nobody looked while that was so.
+                let began = ["merge-base", &self.hub.there(), &pull.head];
+                let failed = self.hub.fails_on(&self.p.tree.text(&began)?)?;
+                before.extend(failed.lines().map(str::to_owned));
+            }
+            let (past, own): (Vec<_>, Vec<_>) =
+                own.into_iter().partition(|name| before.contains(*name));
+            if !past.is_empty() {
+                fit.lacks.push(format!(
+                    "These checks failed while {into} failed them too: {}. By now somebody has repaired that. Merge {into} into it.",
+                    said(&past)
+                ));
+            }
+            if !own.is_empty() {
+                fit.lacks.push(format!("{FAILS} {}.", said(&own)));
+            }
         }
         if !fit.lacks.is_empty() {
             return Ok(missing(&fit.lacks));
@@ -539,6 +590,19 @@ impl Desk<'_, '_> {
             Ok(_) => Merges,
             Err(_) => Wait("GitHub does not let Spool merge this. If a rule asks for a review, somebody with rights in this project has to give it.".into()),
         })
+    }
+
+    /// The checks that fail on the branch it all goes to.
+    fn fails_there(&mut self) -> Result<BTreeSet<String>> {
+        let hub = self.hub;
+        let fails = self.fails.get_or_insert_with(|| {
+            let there = hub.checked_there().map_err(|error| format!("{error:#}"))?;
+            Ok(match there {
+                Some(There::Fails { bad, .. }) => bad.iter().map(|c| named(c).into()).collect(),
+                _ => BTreeSet::new(),
+            })
+        });
+        fails.clone().map_err(|why| anyhow!(why))
     }
 
     /// Whether the job is still open with its label. The issues are not read
@@ -650,7 +714,7 @@ impl Desk<'_, '_> {
         let seconds = area
             .parallel_proof_seconds
             .unwrap_or_else(|| p.program.timeout_ms.div_ceil(1000));
-        let mut command = vec![path(&crate::upkeep::program()?)?, "prove".into()];
+        let mut command = vec![path(&crate::upkeep::spool()?)?, "prove".into()];
         for (flag, value) in [
             ("--original", path(&was)?),
             ("--project", path(&p.tree.dir)?),
@@ -678,7 +742,7 @@ impl Desk<'_, '_> {
             // Its files have to stay until here.
             drop(folder);
             if out.success {
-                return Ok(Ok(()));
+                return Ok(Ok(prove::old::told(&command, &out.stdout)));
             }
             let said: Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
             let why = said["failed"][0].as_str();

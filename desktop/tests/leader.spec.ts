@@ -257,7 +257,8 @@ test('a long answer is read from its start, and who scrolls away stays there',as
   say({text:lines(40)})
   await expect(thread).toContainText('Line 39.')
   expect(await top()).toBe(16)
-  await thread.evaluate(e=>e.scrollTo(0,300))
+  // The page hears of it with its next frame. Until then it follows what comes.
+  await thread.evaluate(e=>new Promise<void>(done=>{e.scrollTo(0,300);requestAnimationFrame(()=>done())}))
   say({text:'The end.'})
   await expect(thread).toContainText('The end.')
   expect(await at()).toBe(300)
@@ -529,7 +530,7 @@ test('what the engine refuses because the pool file just changed is still in the
     expect(answers).toBe(1)
   }finally{release()}
 })
-test('a same-factory leader draft survives closing without leaking into another factory',async({page,native})=>{
+test('a leader draft survives closing and a look at another factory',async({page,native})=>{
   withModels(native.root)
   neighbour(native,'second-factory')
   await native.trust(true)
@@ -559,7 +560,7 @@ test('a same-factory leader draft survives closing without leaking into another 
   await switchTo('Atlas')
   await page.keyboard.press('ControlOrMeta+l')
   await expect(message).toBeFocused()
-  await expect(message).toHaveValue('')
+  await expect(message).toHaveValue(text)
   await expect(panel(page).locator('.question')).toHaveCount(0)
 })
 
