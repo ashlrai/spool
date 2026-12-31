@@ -125,6 +125,8 @@ for changed in others {
     simulate([tab,tab,tab,tab,changed],[fresh])
 }
 simulate([tab,tab] + Array(repeating:busy,count:64) + [tab,tab])
+// A tab that loads again between a read and its check is polled again.
+simulate([tab,tab,tab,busy,tab,tab,tab,tab],[fresh,fresh,fresh],expected:fresh)
 
 // A lookup can fail once after a read without ending the refresh.
 var lookups = 0
@@ -184,6 +186,8 @@ opening([others[1]],[])
 opening([tab,busy],[fresh])
 opening([tab,others[0]],[fresh])
 opening([],[])
+// The address can change between a read and its check while a new tab settles.
+opening([others[2],tab,tab,tab,tab,tab],[fresh,fresh,fresh],expected:fresh)
 for (flags,site,page) in [(["--reload"],"Claude",direct),(["--grok","--reload"],"Grok","https://grok.com/dashboard/usage"),
                           (["--grant","openai","--reload"],"organization grant","https://platform.openai.com/settings/organization/billing/credit-grants")] {
     let message = panelFailure(flags)

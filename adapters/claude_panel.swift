@@ -805,8 +805,9 @@ private func stableUsage<Element: Equatable>(
         var verified = true
         if let usage = next, previous.map({ usage.replaces($0) }) ?? true {
             if let confirmation = try peek() {
-                try check(confirmation == current)
-                if usage == last { return usage.data }
+                try check(sameTab(confirmation))
+                if confirmation != current { verified = false }
+                else if usage == last { return usage.data }
             } else {
                 verified = false
             }
