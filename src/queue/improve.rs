@@ -586,7 +586,7 @@ impl Progress {
         let change = &mut self.log[index];
         change.repairs = None;
         self.tracker.again(change.issue, &change.job);
-        if let Some(idea) = change.idea.take() {
+        if let Some(idea) = change.idea.take().filter(Idea::once) {
             let track = self.areas.entry(change.area.clone()).or_default();
             let ideas = &mut track.ideas;
             let at = ideas.iter().position(|idea| !idea.urgent);
@@ -1006,18 +1006,26 @@ impl Round<'_> {
         format!("{kind}-{name}-{area}-{}", self.progress.serial)
     }
 
-    /// What an area is made of, or the first of its files that is not there, or not as text.
+    /// What an area is made of, or the first of its files that is not there, or not as an
+    /// agent could get it.
     fn source(&self, area: &Area) -> Result<std::result::Result<String, String>> {
         let mut files = Map::new();
-        for name in area.files.iter().chain(&area.tests) {
-            let text = match fs::read_to_string(self.tree.dir.join(name)) {
-                Ok(text) => text,
+        let own = area.files.iter().chain(&area.tests);
+        // A request goes without what it could read there, if that is gone.
+        let read = area.read.iter().map(|name| (name, false));
+        for (name, needed) in own.map(|name| (name, true)).chain(read) {
+            let path = self.tree.dir.join(name);
+            match fs::read_to_string(&path) {
+                Ok(_) if find(&path)? != path => {
+                    return Ok(Err(format!("{name} as a regular file")));
+                }
+                Ok(text) if needed => _ = files.insert(name.clone(), text),
                 Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
                     return Ok(Err(format!("{name} as UTF-8 text")));
                 }
-                Err(_) => return Ok(Err(name.clone())),
-            };
-            files.insert(name.clone(), text);
+                Err(_) if needed => return Ok(Err(name.clone())),
+                _ => {}
+            }
         }
         hash(&files).map(Ok)
     }
@@ -1274,19 +1282,15 @@ impl Round<'_> {
     /// What people noted since the last round goes first, in the order of their notes. A plan
     /// shows it and leaves it for the loop.
     fn take_ideas(&mut self, plan: bool) -> Result<()> {
-        let inbox = self.dir.join("ideas");
-        if !inbox.try_exists()? {
-            return Ok(());
-        }
-        let mut notes: Vec<_> = fs::read_dir(inbox)?.filter_map(|e| e.ok()).collect();
-        notes.sort_by_key(|e| std::cmp::Reverse(e.file_name()));
+        let mut notes = noted(&self.dir)?;
+        notes.sort_by(|a, b| b.cmp(a));
         for note in notes {
-            let (area, text): (String, String) = match read(&note.path()) {
+            let (area, text): (String, String) = match read(&note) {
                 Ok(idea) => idea,
                 Err(err) => {
                     eprintln!(
                         "skipping an unreadable idea in {}; fix or delete it: {err}",
-                        note.path().display()
+                        note.display()
                     );
                     continue;
                 }
@@ -1296,18 +1300,25 @@ impl Round<'_> {
                 || self.listed.iter().any(|listed| listed.id == area);
             if known {
                 let ideas = &mut self.progress.areas.entry(area).or_default().ideas;
-                let idea = Idea {
-                    text,
-                    at: Some(now()),
-                    ..Idea::default()
-                };
-                ideas.insert(0, idea);
+                // Its name says when it came. One that was taken before a kill is still there.
+                let stamp = note
+                    .file_stem()
+                    .and_then(|name| name.to_str()?.parse().ok());
+                let at = Some(stamp.map_or_else(now, |stamp: u64| stamp / 1_000_000_000));
+                if !ideas.iter().any(|idea| idea.at == at && idea.text == text) {
+                    let idea = Idea {
+                        text,
+                        at,
+                        ..Idea::default()
+                    };
+                    ideas.insert(0, idea);
+                }
             } else if !plan {
                 eprintln!("dropping an idea for an area that the program does not have: {area:?}");
             }
             if !plan {
                 self.save()?;
-                fs::remove_file(note.path())?;
+                fs::remove_file(note)?;
             }
         }
         Ok(())
@@ -1670,7 +1681,7 @@ impl Round<'_> {
             .entry(area.clone())
             .or_default()
             .asked_at = now();
-        let own = next.idea.clone().filter(Idea::once);
+        let own = next.idea.clone();
         let idea = next.idea.unwrap_or_default();
         let issue = idea.issue;
         self.progress.tracker.asked(issue, &job);
@@ -1703,6 +1714,8 @@ impl Round<'_> {
             &history,
             Some((project, lot, parallel)),
         )?;
+        let own = self.progress.log.last_mut().context("missing change")?;
+        own.idea = own.idea.take().filter(Idea::once);
         Ok(Some(job))
     }
 
@@ -1991,9 +2004,45 @@ impl Round<'_> {
         self.save()
     }
 
+    /// A change is written down before its job is in the queue. If something cut that off,
+    /// nobody was asked, so it goes out again and costs nothing.
+    fn unasked(&mut self) -> Result<bool> {
+        let mut moved = false;
+        for index in (0..self.progress.log.len()).rev() {
+            let change = &self.progress.log[index];
+            if change.state != State::Writing
+                || self.q.has_job(&change.job)?
+                || run_dir(self.q.state, &format!("q-{}", change.job))?.exists()
+            {
+                continue;
+            }
+            let change = self.progress.log.remove(index);
+            eprintln!(
+                "{} never got into the queue, so it is asked for again",
+                change.job
+            );
+            let units = u64::from(self.program.attempts);
+            self.progress.granted = self.progress.granted.saturating_sub(units);
+            self.progress.tracker.again(change.issue, &change.job);
+            self.progress.longest.again(&change.job);
+            let track = self.progress.areas.entry(change.area).or_default();
+            if let Some(idea) = change.idea {
+                track.ideas.insert(0, idea);
+            } else if let Some(at) = ANGLES.iter().position(|(id, _)| *id == change.angle) {
+                track.next = at;
+                track.tried = track.tried.saturating_sub(1);
+            }
+            moved = true;
+        }
+        if moved {
+            self.save()?;
+        }
+        Ok(moved)
+    }
+
     /// Move every change whose job ended to its next stage.
     fn collect(&mut self) -> Result<bool> {
-        let mut moved = false;
+        let mut moved = self.unasked()?;
         for index in 0..self.progress.log.len() {
             let change = self.progress.log[index].clone();
             let job = match change.state {
@@ -2725,15 +2774,24 @@ pub(crate) fn running(dir: &Path) -> bool {
     })
 }
 
+/// The ideas that people noted since the last round. One without its whole name is still being
+/// written, or never will be.
+fn noted(dir: &Path) -> Result<Vec<PathBuf>> {
+    let inbox = dir.join("ideas");
+    if !inbox.try_exists()? {
+        return Ok(vec![]);
+    }
+    let notes = fs::read_dir(inbox)?.flatten().map(|note| note.path());
+    Ok(notes
+        .filter(|note| note.extension().is_some_and(|end| end == "json"))
+        .collect())
+}
+
 /// The operator's own ideas, not those a reviewer had.
 fn waiting(dir: &Path, progress: &Progress) -> Result<usize> {
     let taken = progress.areas.values().flat_map(|t| &t.ideas);
     let taken = taken.filter(|i| !i.judge).count();
-    let inbox = dir.join("ideas");
-    if !inbox.try_exists()? {
-        return Ok(taken);
-    }
-    Ok(taken + fs::read_dir(inbox)?.filter(|e| e.is_ok()).count())
+    Ok(taken + noted(dir)?.len())
 }
 
 fn view(
