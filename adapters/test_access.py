@@ -844,6 +844,24 @@ class Readiness(unittest.TestCase):
                 with self.assertRaises(access.Unavailable):
                     access.executable("codex")
 
+    @unittest.skipIf(access.WINDOWS, "POSIX symlink")
+    def test_windows_directory_links_to_network_shares_block_the_alias(self):
+        first, later, target = self.root / "first", self.root / "later", self.root / "target"
+        for folder in (first, later, target):
+            folder.mkdir()
+        link = first / "codex.exe"
+        link.symlink_to(target, target_is_directory=True)
+        exe = later / "codex.exe"
+        exe.touch()
+        exe.chmod(0o700)
+
+        def resolve(path):
+            return r"\\server\share\codex.exe" if path == str(link) else path
+
+        with patch.object(access, "WINDOWS", True), patch.object(access, "SEARCH", (first, later)):
+            with patch.object(os.path, "realpath", resolve), self.assertRaises(access.Unavailable):
+                access.executable("codex")
+
     def test_windows_path_search_skips_realpath_for_missing_executables(self):
         folders = [self.root / f"folder{i}" for i in range(10)]
         for folder in folders:
