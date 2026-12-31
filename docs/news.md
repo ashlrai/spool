@@ -41,6 +41,7 @@ show only what is new. Betas, nightly builds and release candidates are left out
 
 ```sh
 spool news advisories path/to/package-lock.json
+spool news advisories path/to/yarn.lock
 spool news advisories path/to/Gemfile.lock
 spool news advisories path/to/Cargo.lock
 spool news advisories path/to/uv.lock
@@ -52,7 +53,8 @@ spool news advisories path/to/go.sum --fixes
 
 This sends registry dependency names and exact locked versions to [OSV](https://osv.dev/).
 It supports npm lockfiles (versions 2 and 3), pnpm lockfiles (`pnpm-lock.yaml`,
-version 9, which pnpm 9 and newer write), Bundler lockfiles (`Gemfile.lock`
+versions 6 and 9, which pnpm 8 and newer write), the `yarn.lock` of Yarn 1 to 4,
+Bundler lockfiles (`Gemfile.lock`
 or `gems.locked`), Cargo-generated `Cargo.lock` files (versions 3 and 4), uv
 lockfiles (`uv.lock`, version 1), Poetry lockfiles (`poetry.lock`, version 2), Pipenv
 lockfiles (`Pipfile.lock`, spec 6), the exact
@@ -68,6 +70,13 @@ are skipped because the lockfile does not say which registry supplied each gem.
 A pnpm lockfile does not say it either, so Spool reads where pnpm's settings for the
 project, your account and this computer name a registry. A scope with a registry of its
 own is skipped, and a project with another one for everything is not checked.
+Yarn 2 and newer leave it out too, and Spool reads `.yarnrc.yml` in the project, in the
+folders above it and in your home folder. Yarn 1 writes the registry into the lockfile.
+A requirements file is not checked, and not repaired, if packages can come from another
+place than PyPI. Spool looks at the options in it and in the files that it takes in, at
+the command that pip-compile or uv wrote into it, and at pip's settings for your account
+and this computer. A `--index-url` in the file counts more than the one in the settings.
+Spool does not see an index that only a command line or a virtual environment names.
 Platform builds of the same gem version are checked once.
 Cargo entries are checked only if the lockfile records a crates.io source;
 local, Git and alternate registry entries are skipped.
@@ -116,6 +125,10 @@ pnpm in the same way, and tested with `pnpm test`. A version that its packages s
 where `minimumReleaseAge` keeps out what was released a moment ago, the fix has to wait.
 Use the pnpm that wrote the lockfile. Another version can write more of it anew than the
 repair needs, and then Spool refuses the repair.
+
+Spool tests no repair yet for Yarn and for version 6 of the pnpm lockfile, which pnpm 8
+writes. There, [look up the fixed versions](#check-locked-dependencies) with `--fixes`,
+take one with your own tool and run your tests.
 
 A repair changes as little as it can:
 
@@ -365,7 +378,8 @@ items under `#[cfg(test)]` stay, and its code is put back as it was.
 
 The folder before the change needs its packages too. If it lacks some that the changed one
 has, and the tests fail there even with the change in it, Spool says so and calls nothing
-proven. `--shorter` in place of the test files asks for less code. It counts neither what a
+proven. `--failing` is for tests that fail before the change already: it needs no new one
+then. `--shorter` in place of the test files asks for less code. It counts neither what a
 tool put into the folder nor what a link names.
 
 If the folder holds only a few files of a larger project, `--project` names the Git

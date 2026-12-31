@@ -65,6 +65,9 @@ spool pool --on codex
 
 A call that already runs finishes. The [leader](lead.md#who-answers) may still ask it.
 
+A session on the computers of Claude, Codex, Devin or Grok is [connected with one command
+too](hosted.md#sessions-in-the-cloud).
+
 ## See who is signed in
 
 ```sh
@@ -437,6 +440,8 @@ agent changed other files too, its summary names them.
 - The agent's own sandbox keeps its writes inside the copy and `/tmp`. It can still
   **read** what your account can read, and its provider sees what it reads. Use an
   account or a computer that holds only what it may see.
+- On Linux the sandbox of Claude Code needs bubblewrap and socat. Without them it would run
+  its commands outside of one, so Spool gives it no job until they are there.
 - MCP servers of Claude Code, Codex and Grok stay off, because they act outside
   the copy. Only Spool's own are there: for the [Mac apps](hands.md) that a worker may
   use, and for [a shell that starts a browser](#let-it-test-in-a-browser). Codex skips

@@ -149,7 +149,7 @@ function Call({c,steps,total,first,alone}:{c:TraceCall;steps:Shown[];total:numbe
   const step=steps.filter(s=>s.end==null).at(-1),now=c.outcome==='working'&&step?says(step,total)[1]:''
   const end=outcomes[c.outcome],how=end&&end+(c.why?': '+c.why:now&&': '+now[0].toLowerCase()+now.slice(1))
   return <details className="traceCall" id={callKey(c)} open={open} onToggle={e=>setOpen(e.currentTarget.open)}>
-    <summary><ChevronRight size={16}/><WorkerLabel id={c.worker}/><span>{c.role==='reader'?'Reviewing':'Writing'}{c.notes>0&&(c.notes===1?' with your note':' with '+c.notes+' notes')}</span>
+    <summary><ChevronRight size={16}/><WorkerLabel id={c.worker} work={c}/><span>{c.role==='reader'?'Reviewing':'Writing'}{c.notes>0&&(c.notes===1?' with your note':' with '+c.notes+' notes')}</span>
       {how&&<span className={c.outcome==='working'?'blue':'warn'} title={now||undefined}>{how}</span>}
       <span className="push"/>{!!c.micro_usd&&<span className="number" title={spent([c])}>{usd(c.micro_usd)}</span>}{!alone&&<Split time={split(steps,total)} total={total}/>}<time>{ms(total)}</time></summary>
     {open&&c.thought&&<p className="thought">{c.thought.replace(/\*\*/g,'')}</p>}
@@ -164,7 +164,7 @@ function Record({events}:{events:Trace[]}){
     <div className="events">{events.map((e,i)=><details key={i}>
       <summary><ChevronRight size={16}/><time title={absolute(e.at)}>{clock(e.at)}</time>
         {e.event==='hands'?<><b>Using {String(e.detail.app)}</b><span>{act(e.detail as Hand)}</span></>:<b>{pretty(e.event)}</b>}
-        {Array.isArray(e.detail.workers)&&<WorkerNames ids={e.detail.workers}/>}
+        {Array.isArray(e.detail.workers)&&<WorkerNames ids={e.detail.workers} work={id=>e.calls?.find(c=>c.worker===id)??{}}/>}
         {Array.isArray(e.detail.notes)&&<span className="brandText">With {e.detail.notes.length===1?'your note':e.detail.notes.length+' notes'}</span>}
         {typeof e.detail.passed==='boolean'&&<span className={e.detail.passed?'good':'bad'}>{e.detail.passed?'Passed':'Failed'}</span>}
         {typeof e.detail.elapsed_ms==='number'&&<span>{ms(e.detail.elapsed_ms)}</span>}

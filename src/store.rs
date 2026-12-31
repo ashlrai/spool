@@ -102,15 +102,19 @@ pub(crate) fn cache() -> Result<PathBuf> {
 }
 
 pub fn save<T: Serialize>(path: &Path, value: &T) -> Result<()> {
-    let dir = path.parent().unwrap();
     // One write. Straight to the file would be a system call per JSON token,
     // which was once nine tenths of the time a run took.
-    let raw = serde_json::to_vec_pretty(value)?;
+    write(path, &serde_json::to_vec_pretty(value)?)
+}
+
+/// The same with bytes that are ready. Whoever reads the file meanwhile gets all of the old one.
+pub(crate) fn write(path: &Path, raw: &[u8]) -> Result<()> {
+    let dir = path.parent().unwrap();
     let write = || {
         #[cfg(debug_assertions)]
         crate::storage::pretend()?;
         let mut temp = tempfile::NamedTempFile::new_in(dir)?;
-        std::io::Write::write_all(&mut temp, &raw)?;
+        std::io::Write::write_all(&mut temp, raw)?;
         crate::io_counts::written(raw.len());
         replace(temp, path)?;
         sync_directory(dir)
@@ -1380,8 +1384,9 @@ impl Record {
         open.then_some(last)
     }
 
-    /// The units of the calls that a provider refused because a limit was used up.
-    /// Nobody worked on them.
+    /// The units of the calls that a provider refused at once because a limit was used up.
+    /// Nobody worked on them. An agent that came to the limit in the middle of its work used
+    /// that much of the plan, and each further try from the start would do so again.
     pub(crate) fn refused(&self) -> u64 {
         let (mut call, mut units) = (None, 0);
         for e in &self.events {
@@ -1389,8 +1394,9 @@ impl Record {
             match e["event"].as_str() {
                 Some("dispatch") => call = Some(&detail["worker_units"]),
                 Some(event)
-                    if event == "quota_paused"
-                        || event == "worker_stopped" && detail["stage"] == "signed_out" =>
+                    if detail["used"].is_null()
+                        && (event == "quota_paused"
+                            || event == "worker_stopped" && detail["stage"] == "signed_out") =>
                 {
                     let each = call.zip(detail["worker"].as_str());
                     units += each.and_then(|(each, id)| each[id].as_u64()).unwrap_or(0);
