@@ -1954,6 +1954,27 @@ class WatchTests(unittest.TestCase):
         events = self.once("--mission", second)
         self.assertEqual([e["event"] for e in events], ["queued", "queued"])
 
+    def test_mission_rewrite_after_pinning_is_named(self):
+        real_pin = watch.Pins.pin
+
+        def rewrite(pins, path, kind="input"):
+            target = real_pin(pins, path, kind)
+            if kind == "mission":
+                target.write_text("changed")
+            return target
+
+        with patch.object(watch.Pins, "pin", rewrite):
+            with self.assertRaises(watch.Refused) as raised:
+                watch.Mission(self.mission, watch.Pins(), {})
+        self.assertEqual(
+            raised.exception.fields,
+            dict(
+                reason="trusted_input_changed",
+                component="mission",
+                action="review or revert the change, then restart watch",
+            ),
+        )
+
     def test_mission_swap_after_pinning_cannot_read_another_file(self):
         outside = self.root / "outside.json"
         outside.write_bytes(self.mission.read_bytes())
@@ -1970,7 +1991,7 @@ class WatchTests(unittest.TestCase):
             io.StringIO()
         ):
             with patch.object(watch.Pins, "pin", swap):
-                with self.assertRaises(OSError):
+                with self.assertRaises(watch.Refused):
                     watch.main()
         self.assertFalse(self.calls.exists())
 
