@@ -181,6 +181,17 @@ def _duet_windows(duet_rows, zone, now):
     return result
 
 
+@lru_cache(maxsize=64)
+def _row_cells(first, second, third):
+    row = [plain_spaces(v) for v in (first, second, third)]
+    require(all(v.isprintable() for v in row))
+    row = [v.strip() for v in row]
+    require(row[0] in {"This week", "Claude Duet credit", "24-hour limit", "Fable", "Claude Fable"})
+    # A blank Duet or Fable cell must not hide the separate weekly meter.
+    require(row[0] != "This week" or all(row[:2]))
+    return tuple(row)
+
+
 def parse(panel, now):
     require(isinstance(panel, dict))
     require(set(panel) == {"timezone", "rows", "weekly_reset", "boost_until", "claim_by"})
@@ -193,13 +204,8 @@ def parse(panel, now):
     for row in rows:
         require(isinstance(row, list) and len(row) == 3)
         require(all(type(v) is str and len(v) <= 85 for v in row))
-        row = [plain_spaces(v) for v in row]
-        require(all(v.isprintable() for v in row))
-        row = [v.strip() for v in row]
-        require(row[0] in {"This week", "Claude Duet credit", "24-hour limit", "Fable", "Claude Fable"})
+        row = list(_row_cells(*row))
         require(row[0] not in keys)
-        # A blank Duet or Fable cell must not hide the separate weekly meter.
-        require(all(row[:2]) or row[0] != "This week")
         keys[row[0]] = row
     require("This week" in keys)
     weekly = keys["This week"]

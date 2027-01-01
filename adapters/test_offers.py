@@ -195,6 +195,30 @@ class OfferReaderTests(unittest.TestCase):
                              first["remaining_bps"])
         self.assertEqual(calls, 1)
 
+    def test_repeated_parses_normalize_each_row_once(self):
+        calls = 0
+        parse_globals = D["parse"].__globals__
+        original = parse_globals["plain_spaces"]
+        panel = labels()
+        cells = {v for row in panel["rows"] for v in row}
+
+        def counted(text):
+            nonlocal calls
+            if text in cells:
+                calls += 1
+            return original(text)
+
+        parse_globals["plain_spaces"] = counted
+        self.addCleanup(parse_globals.__setitem__, "plain_spaces", original)
+        row_cells = parse_globals.get("_row_cells")
+        if row_cells is not None:
+            row_cells.cache_clear()
+        first = D["parse"](panel, START)
+        for step in range(1, 20):
+            self.assertEqual(D["parse"](panel, START + step * 60)["remaining_bps"],
+                             first["remaining_bps"])
+        self.assertEqual(calls, 9)
+
     def test_repeated_parses_reuse_normalized_spaces(self):
         calls = 0
         re_module = D["parse"].__globals__["re"]
