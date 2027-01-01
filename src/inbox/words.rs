@@ -406,6 +406,15 @@ pub(super) const WORDS: &[Words] = &[
         ],
         best: "",
         nothing: "If you do nothing, its agents rest, and others do what they can." },
+    Words { of: "strays", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("open", "", "`spool pool --use NAME=80%` and `spool pool --off NAME` do that.", ""),
+            way("go", "", "Spool uses all of them as the pool file says.", "You left it as it is."),
+        ],
+        best: "",
+        nothing: "If you do nothing, Spool uses what you wanted to keep." },
+
     Words { of: "signin.soon", several: "",
         ask: "", why: "",
         answers: &[

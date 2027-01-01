@@ -14,7 +14,7 @@ use crate::{
     store::{Ledger, change, lock_file, now},
     topology, trace, transport,
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 #[cfg(unix)]
@@ -48,12 +48,6 @@ const HOW: [(&str, &str, &str); 6] = [
     ("devin", "devin auth login", " --force-manual-token-flow"),
     ("grok", "grok login", CODE),
     ("agy", "agy login", " --no-browser"),
-];
-/// The variable that gives a second account of a tool a settings folder of its own.
-const FOLDERS: [(&str, &str); 3] = [
-    ("codex", "CODEX_HOME"),
-    ("claude", "CLAUDE_CONFIG_DIR"),
-    ("grok", "GROK_HOME"),
 ];
 /// So begins the name under which the sign-in of a program is kept that Spool does not know.
 pub(crate) const WORKER: &str = "worker:";
@@ -95,11 +89,132 @@ fn own_key<'a>(worker: &'a Resource, tool: &str) -> Option<&'a str> {
         .flatten()
 }
 
-/// The folder of the account that a worker names itself. A worker elsewhere gets no variables.
-fn own_folder(worker: &Resource, tool: &str) -> Option<&'static str> {
-    let (_, folder) = FOLDERS.iter().find(|(of, _)| *of == tool)?;
-    let here = worker.host.as_deref().is_none_or(|host| host == LOCAL);
-    (here && worker.env.iter().any(|name| name == folder)).then_some(folder)
+/// An organization, for which the program of a plan works as well.
+const CONSOLE: &str = "claude-console";
+
+type Settings = Vec<(&'static str, Option<String>)>;
+
+/// What sets this worker's account apart from the first one of its tool. An organization
+/// always has a folder of its own.
+fn settings(worker: &Resource, tool: &str) -> Settings {
+    if tool == CONSOLE {
+        let folder = worker.argument(|a| a == "--console").map(str::to_owned);
+        let names = ["CLAUDE_CONFIG_DIR", "ANTHROPIC_CONFIG_DIR"];
+        return names.map(|name| (name, folder.clone())).into();
+    }
+    apart(&worker.command, &worker.env, tool)
+}
+
+/// The variables of the settings folder that this command gives its tool, each with the
+/// folder, or without one where the pool only names it.
+fn apart(command: &[String], env: &[String], tool: &str) -> Settings {
+    let folder = match tool {
+        "claude" => "CLAUDE_CONFIG_DIR",
+        "codex" => "CODEX_HOME",
+        "grok" => "GROK_HOME",
+        "claude-console" => "CLAUDE_CONFIG_DIR",
+        _ => "HOME",
+    };
+    let given = command.first().is_some_and(|program| {
+        Path::new(program)
+            .file_name()
+            .is_some_and(|name| name == "env")
+    });
+    let words = command.iter().skip(1).take_while(|_| given);
+    let words = words.map_while(|word| word.split_once('='));
+    let mut own: Vec<_> = words
+        .filter_map(|(name, value)| {
+            let known = ["HOME", folder].into_iter().find(|known| *known == name)?;
+            Some((known, Some(value.to_owned())))
+        })
+        .collect();
+    if folder != "HOME" && env.iter().any(|name| name == folder) {
+        own.push((folder, None));
+    }
+    own
+}
+
+/// The name under which the ledger keeps what the tool of an account said of its models. A
+/// worker and the source of its limits come to the same one.
+pub(crate) fn list(command: &[String], env: &[String], tool: &str) -> String {
+    let own = apart(command, env, tool);
+    match own.is_empty() {
+        true => tool.into(),
+        false => format!(
+            "{tool}:{}",
+            &crate::spec::digest(json!(own).to_string().as_bytes())[..12]
+        ),
+    }
+}
+
+/// The worker that stands for a further account of its tool. The first account needs none.
+fn further(pool: &Pool, id: &str, (host, tool): (&str, &str)) -> Option<String> {
+    let own = settings(&pool.resources[id], tool);
+    if own.is_empty() || !signs_in(tool) {
+        return None;
+    }
+    let all = pool.resources.iter();
+    let mut all = all.filter(|(id, _)| place(pool, id) == Some((host, tool)));
+    let same = |(_, worker): &(&String, &Resource)| settings(worker, tool) == own;
+    // An organization always has a folder of its own, and most people have one.
+    if tool == CONSOLE && all.clone().all(|row| same(&row)) {
+        return None;
+    }
+    all.find(same).map(|(id, _)| id.clone())
+}
+
+/// What `spool access --sign-in` calls it: the tool, or the worker of a further account.
+pub(crate) fn word(kept: &str) -> &str {
+    kept.split_once(':').map_or(kept, |(_, own)| own)
+}
+
+/// Whether a command says how this sign-in is.
+fn tells(kept: &str) -> bool {
+    let tool = tool_of(kept);
+    TELL.contains(&tool) || tool == CONSOLE
+}
+
+/// A sign-in that is not the one of the first account of its tool.
+pub(crate) struct Account {
+    pub(crate) tool: String,
+    /// The variables of its settings folder. None if nobody named that folder here, so that
+    /// nobody can ask.
+    pub(crate) env: Option<Map<String>>,
+    pub(crate) workers: Vec<String>,
+}
+
+/// All of those on a computer, by the name of `kept`.
+pub(crate) fn accounts(pool: &Pool, host: &str) -> Map<Account> {
+    let mut all = Map::<Account>::new();
+    for (id, worker) in pool.resources.iter().filter(|(_, worker)| !worker.disabled) {
+        let Some((at, tool)) = place(pool, id).filter(|(at, _)| *at == host) else {
+            continue;
+        };
+        let own = settings(worker, tool);
+        let name = kept(pool, id).map(|(_, name)| name);
+        let Some(name) = name.filter(|name| signs_in(tool) && (name != tool || tool == CONSOLE))
+        else {
+            continue;
+        };
+        let account = all.entry(name).or_insert_with(|| Account {
+            tool: tool.to_owned(),
+            env: values(own, at).ok(),
+            workers: vec![],
+        });
+        account.workers.push(id.clone());
+    }
+    all
+}
+
+/// The folders behind these variables.
+fn values(own: Vec<(&'static str, Option<String>)>, host: &str) -> Result<Map<String>> {
+    let value = |(name, given): (&str, Option<String>)| {
+        let here = || std::env::var(name).ok().filter(|_| host == LOCAL);
+        let value = given.or_else(here).filter(|value| !value.is_empty());
+        let value = value.with_context(|| transport::name_account(name))?;
+        Ok((name.to_owned(), value))
+    };
+    own.into_iter().map(value).collect()
 }
 
 /// Under which name the ledger keeps how the sign-in of this worker is. One refused key says
@@ -107,7 +222,6 @@ fn own_folder(worker: &Resource, tool: &str) -> Option<&'static str> {
 pub(crate) fn named(worker: &Resource, tool: &str) -> String {
     let usual = crate::holdings::key_from(tool).map(|(key, _)| key);
     let own = own_key(worker, tool).filter(|key| Some(*key) != usual);
-    let own = own.or_else(|| own_folder(worker, tool));
     own.map_or_else(|| tool.into(), |own| format!("{tool}:{own}"))
 }
 
@@ -118,7 +232,17 @@ pub(crate) fn kept<'a>(pool: &'a Pool, id: &str) -> Option<(&'a str, String)> {
         let host = pool.resources.get(id)?.host.as_deref().unwrap_or(LOCAL);
         return Some((host, format!("{WORKER}{id}")));
     };
-    Some((host, named(&pool.resources[id], tool)))
+    let usual = crate::holdings::key_from(tool).map(|(key, _)| key);
+    let own = own_key(&pool.resources[id], tool).filter(|key| Some(*key) != usual);
+    let own = own.map(str::to_owned);
+    let own = own.or_else(|| further(pool, id, (host, tool)));
+    Some((
+        host,
+        own.map_or_else(
+            || named(&pool.resources[id], tool),
+            |own| format!("{tool}:{own}"),
+        ),
+    ))
 }
 
 /// Whether this call ended because nobody was signed in. Then nobody worked on it, just as
@@ -148,17 +272,6 @@ pub(crate) fn title(name: &str) -> String {
         Some((tool, own)) => format!("{} ({own})", topology::title(tool)),
         None => topology::title(name).into(),
     }
-}
-
-/// How `access.py` hears the names of all second accounts on this computer.
-pub(crate) fn second_accounts(pool: &Pool, host: &str) -> BTreeSet<String> {
-    let on = pool.resources.iter().filter(|(_, worker)| !worker.disabled);
-    let names = on.filter_map(|(id, _)| kept(pool, id));
-    let names = names.filter(|(at, name)| *at == host && TELL.contains(&tool_of(name)));
-    let names = names
-        .map(|(_, name)| name)
-        .filter(|name| name.contains(':'));
-    names.map(|name| in_report(&name)).collect()
 }
 
 /// This name in a report of `access.py`.
@@ -223,7 +336,7 @@ pub(crate) fn needed(pool: &Pool, ledger: &Ledger) -> BTreeSet<String> {
 pub(crate) fn missing(pool: &Pool, id: &str) -> String {
     let how = match kept(pool, id) {
         Some((LOCAL, name)) if signs_in(&name) => {
-            format!("`spool access --sign-in {name}` opens the sign-in")
+            format!("`spool access --sign-in {}` opens the sign-in", word(&name))
         }
         _ => "Sign in to its program there, or renew its key".into(),
     };
@@ -371,7 +484,7 @@ fn keep<'a>(
                 let used = said["workers"]
                     .as_array()
                     .is_some_and(|ids| !ids.is_empty());
-                if TELL.contains(&tool_of(name)) && used && said["state"] != "unknown" {
+                if tells(name) && used && said["state"] != "unknown" {
                     told(all, host, name, said["state"] != "signed_out");
                 }
             }
@@ -399,17 +512,17 @@ pub fn run(pool: &Pool, state: &Path, opts: access::Options) -> Result<Value> {
         return Ok(json!({"checked":checked}));
     }
     let refresh = opts.refresh;
-    if let Some(tool) = &opts.sign_in {
+    if let Some(word) = &opts.sign_in {
         let hosts = opts.scope.select(pool)?;
         ensure!(hosts.len() == 1, "choose one computer with --host");
         let open = if opts.code { sign_in_by_code } else { sign_in };
-        return open(pool, state, tool, &hosts[0]);
+        return open(pool, state, &Meant::new(pool, word, &hosts[0])?);
     }
     if refresh {
         // A person asks after signing in, so what a provider refused may work now.
         edit(state, |all| {
             for tools in all.values_mut() {
-                tools.retain(|name, ended| ended.told && TELL.contains(&tool_of(name)));
+                tools.retain(|name, ended| ended.told && tells(name));
             }
         });
     }
@@ -420,34 +533,79 @@ pub fn run(pool: &Pool, state: &Path, opts: access::Options) -> Result<Value> {
     Ok(report)
 }
 
-/// The command for a terminal on this computer.
-fn command(pool: &Pool, name: &str, host: &str, code: bool) -> Result<String> {
-    let tool = tool_of(name);
-    let (_, here, elsewhere) = HOW.iter().find(|(id, ..)| *id == tool).with_context(|| {
-        let known = HOW.map(|(id, ..)| id).join(", ");
-        format!("Spool can open the sign-in of {known}")
-    })?;
-    let mut command = here.to_string();
-    let plain = |c: char| c.is_ascii_alphanumeric() || "/~._-".contains(c);
-    let quoted = |folder: &str| format!("'{}'", folder.replace('\'', "'\\''"));
-    if let Some((_, own)) = name.split_once(':') {
-        ensure!(
-            FOLDERS.contains(&(tool, own)) && host == LOCAL,
-            "Spool knows no account {own} of {tool} there"
-        );
-        // Without the variable a worker of this Spool uses the usual folder as well.
-        if let Some(folder) = std::env::var_os(own).filter(|folder| !folder.is_empty()) {
-            let folder = quoted(&folder.to_string_lossy());
-            command = format!("env {own}={folder} {command}");
+/// The sign-in that somebody asked for.
+struct Meant<'a> {
+    host: &'a str,
+    tool: &'a str,
+    /// Its name in `kept`.
+    name: String,
+    /// The folders of a further account.
+    env: Map<String>,
+}
+
+impl<'a> Meant<'a> {
+    /// `word` is a tool, or a worker of the account that is meant.
+    fn new(pool: &'a Pool, word: &'a str, host: &'a str) -> Result<Self> {
+        if signs_in(word) && word != CONSOLE {
+            return Ok(Self {
+                host,
+                tool: word,
+                name: word.into(),
+                env: Map::new(),
+            });
         }
+        let ids = pool.resources.keys();
+        let of = |id: &&String| place(pool, id) == Some((host, CONSOLE));
+        let mut ids: Vec<_> = match word {
+            CONSOLE => ids.filter(of).collect(),
+            _ => ids.filter(|id| *id == word).collect(),
+        };
+        ids.sort_by_key(|id| *id != word);
+        let id = ids.first().with_context(|| match word {
+            CONSOLE => "no worker there has --console".to_owned(),
+            _ => {
+                let known = HOW.map(|(id, ..)| id).join(", ");
+                format!("Spool can open the sign-in of {known}, or of a worker that has one")
+            }
+        })?;
+        // The worker of that name is meant before any other one.
+        let several = ids.iter().filter(|_| *id != word);
+        let several: BTreeSet<_> = several.filter_map(|id| kept(pool, id)).collect();
+        if several.len() > 1 {
+            let each = several.iter().map(|(_, name)| self::word(name));
+            let each: Vec<_> = each.map(|id| format!("--sign-in {id}")).collect();
+            bail!(
+                "several organizations have a sign-in there. Say which one: {}",
+                each.join(" or ")
+            );
+        }
+        let (at, tool) = place(pool, id)
+            .filter(|(_, tool)| signs_in(tool))
+            .with_context(|| format!("{word} has no sign-in that Spool can open"))?;
+        ensure!(at == host, "{word} works on {at}. Add --host {at}");
+        let (_, name) = kept(pool, id).context("no sign-in")?;
+        let env = match name == tool && tool != CONSOLE {
+            true => Map::new(),
+            false => values(settings(&pool.resources[*id], tool), host)?,
+        };
+        Ok(Self {
+            host,
+            tool,
+            name,
+            env,
+        })
     }
-    if tool == "claude-console" {
-        let mut workers = pool.resources.iter();
-        let folder = workers.find_map(|(id, worker)| {
-            let here = place(pool, id) == Some((host, tool));
-            worker.argument(|a| a == "--console").filter(|_| here)
-        });
-        let folder = folder.context("no worker there has --console")?;
+}
+
+/// The command for a terminal on this computer.
+fn command(meant: &Meant, code: bool) -> Result<String> {
+    let host = meant.host;
+    let how = HOW.iter().find(|(id, ..)| *id == meant.tool);
+    let (_, here, elsewhere) = how.context("no sign-in")?;
+    let mut command = here.to_string();
+    let mut names = vec![];
+    for (name, folder) in &meant.env {
+        let plain = |c: char| c.is_ascii_alphanumeric() || "/~._-".contains(c);
         let folder = if folder.chars().all(plain) {
             folder.to_owned()
         } else {
@@ -455,12 +613,14 @@ fn command(pool: &Pool, name: &str, host: &str, code: bool) -> Result<String> {
                 host == LOCAL && Path::new(folder).is_absolute(),
                 "sign in to {folder} yourself"
             );
-            quoted(folder)
+            format!("'{}'", folder.replace('\'', "'\\''"))
         };
-        command = format!(
-            "CLAUDE_CONFIG_DIR={folder}; ANTHROPIC_CONFIG_DIR={folder}; \
-             export CLAUDE_CONFIG_DIR ANTHROPIC_CONFIG_DIR; {command}"
-        );
+        names.push(format!("{name}={folder}"));
+    }
+    if !names.is_empty() {
+        let given: String = names.iter().map(|name| format!("{name}; ")).collect();
+        let names: Vec<_> = meant.env.keys().map(String::as_str).collect();
+        command = format!("{given}export {}; {command}", names.join(" "));
     }
     if code || host != LOCAL {
         command += elsewhere;
@@ -475,10 +635,14 @@ fn command(pool: &Pool, name: &str, host: &str, code: bool) -> Result<String> {
 
 /// Open a terminal in which a person signs in, and wait until that is over. Spool sees
 /// only how the command ended. Whether it helped, the tool says afterwards.
-fn sign_in(pool: &Pool, state: &Path, tool: &str, host: &str) -> Result<Value> {
-    let command = command(pool, tool, host, false)?;
-    let name = title(tool);
-    let on = if host == LOCAL { "this computer" } else { host };
+fn sign_in(pool: &Pool, state: &Path, meant: &Meant) -> Result<Value> {
+    let command = command(meant, false)?;
+    let name = title(&meant.name);
+    let on = if meant.host == LOCAL {
+        "this computer"
+    } else {
+        meant.host
+    };
     let room = tempfile::tempdir()?;
     // A terminal shows the name of the file.
     let (file, over) = (
@@ -511,26 +675,24 @@ fn sign_in(pool: &Pool, state: &Path, tool: &str, host: &str) -> Result<Value> {
         }
         thread::sleep(Duration::from_millis(200));
     };
-    signed_in(pool, state, tool, host, code.trim() == "0")
+    signed_in(pool, state, meant, code.trim() == "0")
 }
 
 /// The same for somebody at a phone. The tool names a page and a code, the inbox shows
 /// both, and the person enters the code there.
-fn sign_in_by_code(pool: &Pool, state: &Path, tool: &str, host: &str) -> Result<Value> {
+fn sign_in_by_code(pool: &Pool, state: &Path, meant: &Meant) -> Result<Value> {
     ensure!(
-        by_code(tool),
+        by_code(meant.tool),
         "sign in at your computer, this needs a window there"
     );
-    let command = command(pool, tool, host, true)?;
-    let (state_too, id) = (
-        state.to_owned(),
-        format!("signin-{}-{host}", tool.replace(':', "-")),
-    );
+    let command = command(meant, true)?;
+    let name = meant.name.replace(':', "-");
+    let (state_too, id) = (state.to_owned(), format!("signin-{name}-{}", meant.host));
     let done = show_code(&command, PATIENCE, move |page, code| {
         let says = format!("Enter {code} on {page} and Spool goes on when you are done.");
         inbox::says(&state_too, &id, &says).is_ok()
     })?;
-    signed_in(pool, state, tool, host, done)
+    signed_in(pool, state, meant, done)
 }
 
 /// Run this command, tell the page and the code that it names, and say whether it ended
@@ -560,7 +722,9 @@ fn show_code(
     });
     let _watch = transport::Watch::begin();
     let (mut shell, began) = (Command::new("sh"), Instant::now());
-    shell.args(["-c", &format!("exec {command}")]);
+    // The last program takes the place of the shell. What stands before it only sets variables.
+    let (before, last) = command.rsplit_once("; ").unwrap_or(("", command));
+    shell.args(["-c", &format!("{before}\nexec {last}")]);
     let done = transport::run_logged(
         shell,
         patience.as_millis() as u64,
@@ -598,12 +762,13 @@ fn page_and_code(said: &str) -> Option<(String, String)> {
 }
 
 /// The command is over. Whether that helped, the tool says.
-fn signed_in(pool: &Pool, state: &Path, tool: &str, host: &str, done: bool) -> Result<Value> {
+fn signed_in(pool: &Pool, state: &Path, meant: &Meant, done: bool) -> Result<Value> {
     ensure!(done, "the sign-in was not finished");
+    let (tool, host) = (meant.name.as_str(), meant.host);
     let name = title(tool);
     edit(state, |all| {
         if let Some(tools) = all.get_mut(host) {
-            tools.retain(|id, ended| id != tool || ended.told && TELL.contains(&tool_of(tool)));
+            tools.retain(|id, ended| id != tool || ended.told && tells(tool));
         }
     });
     // A shift asks as well, now and then. What it heard is from before, and two cannot
@@ -625,7 +790,7 @@ fn signed_in(pool: &Pool, state: &Path, tool: &str, host: &str, done: bool) -> R
         false => machines[host]["providers"][tool]["state"].clone(),
     };
     ensure!(said != "signed_out", "{name} says that nobody is signed in");
-    Ok(json!({"version":1,"tool":tool,"host":host,"state":said}))
+    Ok(json!({"version":1,"tool":word(tool),"host":host,"state":said}))
 }
 
 #[cfg(unix)]
@@ -646,7 +811,7 @@ fn save_program(_: &Path, _: &str) -> Result<()> {
 /// somebody is signed in. If nobody is, the next call has to wait.
 pub(crate) fn look<'a>(pool: &Pool, state: &Path, ids: impl Iterator<Item = &'a String>) {
     let places = ids.filter_map(|id| kept(pool, id));
-    for (host, name) in places.filter(|(_, name)| TELL.contains(&tool_of(name))) {
+    for (host, name) in places.filter(|(_, name)| tells(name)) {
         let due = || access::asked(pool, state, host).is_none_or(|at| at + MINUTE <= now());
         if due()
             && let Ok(Some(_guard)) = try_poll(state)
@@ -666,7 +831,7 @@ pub(crate) fn look<'a>(pool: &Pool, state: &Path, ids: impl Iterator<Item = &'a 
 fn monitors(pool: &Pool, host: &str) -> bool {
     let on = pool.resources.iter().filter(|(_, worker)| !worker.disabled);
     let mut places = on.filter_map(|(id, _)| place(pool, id));
-    places.any(|(at, tool)| at == host && TELL.contains(&tool))
+    places.any(|(at, tool)| at == host && tells(tool))
 }
 
 fn try_poll(state: &Path) -> Result<Option<fs::File>> {
@@ -713,8 +878,8 @@ fn poll(pool: &Pool, state: &Path, hosts: &[String], idle: bool) -> Result<Vec<S
 /// that its work goes on soon after somebody signed in or updated it.
 fn due(pool: &Pool, state: &Path, ledger: &Ledger, host: &str) -> bool {
     let tools = ledger.signed_out.get(host);
-    let tells = |tool: &String| TELL.contains(&tool.as_str());
-    let out = |(tool, ended): (&String, &Ended)| ended.told || tells(tool);
+    let known = |tool: &String| tells(tool);
+    let out = |(tool, ended): (&String, &Ended)| ended.told || known(tool);
     let out = tools.is_some_and(|tools| tools.iter().any(out));
     let out = out || rehearsal::waits(ledger, host);
     let pause = if out { 10 * MINUTE } else { HOUR };

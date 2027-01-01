@@ -47,6 +47,9 @@ SEARCH = tuple(dict.fromkeys(p for p in map(Path, SEARCH)
 SEARCH = tuple(dict.fromkeys(Path(p) for p in map(os.path.realpath, SEARCH)
                              if os.pathsep not in p and (not WINDOWS or re.match(r"[A-Za-z]:[\\/]", p))))
 PATH_LISTINGS = local()
+# Spool puts the further accounts of a tool in front of this: the name of each, with its
+# tool and the variables of its settings folder.
+ACCOUNTS = globals().get("ACCOUNTS", {})
 
 
 class Unavailable(Exception):
@@ -215,6 +218,11 @@ def environment(folder, status):
     own = getattr(PATH_LISTINGS, "own", None)
     if status and os.environ.get(own or ""):
         env[own] = os.environ[own]
+    if status:
+        for name, given in getattr(PATH_LISTINGS, "account", {}).items():
+            path = Path(given).expanduser()
+            require(path.is_absolute())
+            env[name] = str(path)
     return env
 
 
@@ -432,29 +440,44 @@ def inspect(tool, deadline):
             usage = " ".join((tool, *group))
             if not advertised(command(*group, "--help")[1], usage, name):
                 return result(evidence="unsupported")
-        return {**classify(tool, *command(*args)), "version": matched.group(1)}
+        code, text = command(*args)
+        said = classify(tool, code, text)
+        # A plan is no organization.
+        organization = getattr(PATH_LISTINGS, "organization", False)
+        if organization and code == 0 and json.loads(text).get("authMethod") == "claude.ai":
+            said = result("signed_out", "status")
+        return {**said, "version": matched.group(1)}
 
 
 def observe(names=COMMANDS):
     end = time.monotonic() + DEADLINE
     names = tuple(dict.fromkeys(names))
-    entries = path_listings([SECOND.get(name, (name,))[0] for name in names])
+    extra = [a["tool"] for a in ACCOUNTS.values()]
+    entries = path_listings([SECOND.get(name, (name,))[0] for name in (*names, *extra)])
     user = cached(posix_user)
 
     def probe(name):
         PATH_LISTINGS.current = entries
         PATH_LISTINGS.user = user
+        account = ACCOUNTS.get(name)
+        PATH_LISTINGS.account = (account or {}).get("env") or {}
+        PATH_LISTINGS.organization = bool(account and account.get("organization"))
         tool, PATH_LISTINGS.own = SECOND.get(name, (name, None))
+        if account:
+            tool, PATH_LISTINGS.own = account["tool"], None
         try:
             # Without its settings folder the CLI would check the default account again.
-            require(not PATH_LISTINGS.own or os.environ.get(PATH_LISTINGS.own))
+            missing = PATH_LISTINGS.own and not os.environ.get(PATH_LISTINGS.own)
+            require(not missing and (not account or account.get("env")))
             return inspect(tool, end)
         finally:
             del PATH_LISTINGS.current
             del PATH_LISTINGS.user
             del PATH_LISTINGS.own
+            del PATH_LISTINGS.account
+            del PATH_LISTINGS.organization
 
-    probes = {name: background(probe, name) for name in names}
+    probes = {name: background(probe, name) for name in (*names, *ACCOUNTS)}
     providers = {}
     for name, probe in probes.items():
         try:
@@ -477,7 +500,7 @@ if __name__ == "__main__":
     help_flags = ("-h", "--help")
     helping = len(sys.argv) == 2 and sys.argv[1] in help_flags
     invalid = next((i for i, name in enumerate(sys.argv[1:], 1)
-                    if name not in SECOND and not re.fullmatch(NAME, name)), None)
+                    if name not in SECOND and name not in ACCOUNTS and not re.fullmatch(NAME, name)), None)
     # A missing stdout discards output silently. A closed one raises ValueError.
     if (helping or invalid is None) and (sys.stdout is None or getattr(sys.stdout, "closed", False)):
         closed_pipe("usage" if helping else "report")

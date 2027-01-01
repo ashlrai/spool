@@ -56,15 +56,25 @@ mod agents {
 
 // Nobody has a second account here.
 mod sign_ins {
-    use crate::spec::{Pool, Resource};
-    use std::collections::BTreeSet;
+    use crate::spec::{Map, Pool, Resource};
+
+    #[allow(dead_code)]
+    pub struct Account {
+        pub tool: String,
+        pub env: Option<Map<String>>,
+        pub workers: Vec<String>,
+    }
 
     pub fn named(_: &Resource, tool: &str) -> String {
         tool.into()
     }
 
-    pub fn second_accounts(_: &Pool, _: &str) -> BTreeSet<String> {
-        BTreeSet::new()
+    pub fn kept<'a>(_: &'a Pool, _: &str) -> Option<(&'a str, String)> {
+        None
+    }
+
+    pub fn accounts(_: &Pool, _: &str) -> Map<Account> {
+        Map::new()
     }
 
     pub fn in_report(name: &str) -> String {

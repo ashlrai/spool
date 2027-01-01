@@ -324,3 +324,74 @@ fn an_organization_is_no_computer_without_a_bill() {
         assert_eq!(account["cost"], "What a job costs is not known yet.");
     }
 }
+
+/// Two plans of one maker can have other models.
+#[cfg(unix)]
+#[test]
+fn each_plan_offers_the_models_that_its_own_tool_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let source = "import json, os, sys, time\n\
+        own = os.environ.get('CODEX_HOME', '')\n\
+        models = ['gpt-7-codex'] if own == '/second' else ['gpt-6-codex']\n\
+        offer = lambda id: dict(model=id, effort='low', efforts=['low'])\n\
+        listed = dict({id: offer(id) for id in models}, default=offer(models[0]))\n\
+        window = dict(remaining_bps=9000, reset_at=int(time.time()) + 9999)\n\
+        print(json.dumps(dict(version=1, observed_at=int(time.time()), windows={sys.argv[1]: window},\n\
+                              models=dict(codex=listed))))\n";
+    let file = root.join("source.py");
+    fs::write(&file, source).unwrap();
+    let file = file.to_str().unwrap();
+    let of = |words: &[&str]| words.iter().map(|word| json!(word)).collect::<Vec<_>>();
+    let mut pool = pool();
+    pool["windows"]["codex-week"] = json!({"kind":"observed","limit":100,"max_age_seconds":300});
+    pool["windows"]["codex-2-week"] = json!({"kind":"observed","limit":100,"max_age_seconds":300});
+    pool["groups"]["codex"] =
+        json!({"billing":"subscription","slots":1,"limit":100,"windows":["codex-week"]});
+    pool["groups"]["codex-2"] =
+        json!({"billing":"subscription","slots":1,"limit":100,"windows":["codex-2-week"]});
+    for (name, week, folder) in [
+        ("codex", "codex-week", None),
+        ("codex-2", "codex-2-week", Some("CODEX_HOME=/second")),
+    ] {
+        let mut command = of(&["python3", "-I", "-S", "worker.py", "codex"]);
+        if let Some(folder) = folder {
+            command.splice(0..0, of(&["env", folder]));
+        }
+        pool["resources"][name] =
+            json!({"command":command,"group":name,"units":1,"context_bytes":8192});
+        pool["actions"][name] = json!({"writer":name});
+        let mut collector = of(&["python3", "-I", "-S", file, week]);
+        if let Some(folder) = folder {
+            collector.splice(0..0, of(&["env", folder]));
+        }
+        pool["collectors"][name] = json!({"command":collector,"windows":[week]});
+    }
+    fs::write(root.join("pool.json"), pool.to_string()).unwrap();
+    fs::write(root.join("worker.py"), "print('{}')\n").unwrap();
+    for last in ["codex", "codex-2"] {
+        for name in ["codex", "codex-2", last] {
+            spool(
+                root,
+                &["usage", "--refresh", "--collector", name],
+                &Value::Null,
+            )
+            .unwrap();
+        }
+        let said = spool(root, &["models"], &Value::Null).unwrap();
+        let rows = said["offered"].as_array().unwrap().iter();
+        let mut rows: Vec<_> = rows
+            .filter(|row| row["account"] != "claude")
+            .map(|row| (row["account"].clone(), row["model"].clone()))
+            .collect();
+        rows.sort_by_key(|row| row.0.to_string());
+        assert_eq!(
+            rows,
+            [
+                (json!("codex"), json!("GPT-6-Codex")),
+                (json!("codex-2"), json!("GPT-7-Codex"))
+            ],
+            "{said}"
+        );
+    }
+}

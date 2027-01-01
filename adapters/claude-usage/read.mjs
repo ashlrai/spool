@@ -416,6 +416,8 @@ async function main() {
     );
   }
   const env = { HOME, PATH: directories.join(delimiter), USER: userInfo().username };
+  // The settings folder of a second account. It is here only if the pool names it.
+  if (process.env.CLAUDE_CONFIG_DIR) env.CLAUDE_CONFIG_DIR = process.env.CLAUDE_CONFIG_DIR;
   if (windows) {
     if (!SYSTEMROOT || !isAbsolute(SYSTEMROOT)) {
       throw told(

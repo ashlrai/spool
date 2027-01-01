@@ -1097,7 +1097,7 @@ fn app(cli: Cli) -> Result<Value> {
                     "cloud":hosted::is(r)}))).collect();
             return Ok(
                 json!({"version":1,"pool_sha256":hash(&pool)?,"groups":pool.groups,"windows":pool.windows,
-                "resources":workers,"actions":pool.actions,"default":pool.default,"may_use":l.for_all(at),"accounts":uses,"ledger":l}),
+                "resources":workers,"actions":pool.actions,"default":pool.default,"may_use":l.for_all(at),"accounts":uses,"strays":l.strays(&pool, at),"ledger":l}),
             );
         }
         Command::Cycle {

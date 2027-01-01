@@ -94,6 +94,12 @@ pub(crate) fn text(pool: &Value) -> String {
     if !less.is_empty() {
         out += &format!("\nHow much Spool may use\n{less}");
     }
+    if let Some(strays) = pool["strays"].as_str() {
+        out += &format!(
+            "\nYou chose this for names that are no longer in the pool, so it counts for nobody: \
+             {strays}. Choose it again for the names they have now.\n"
+        );
+    }
     let named = |key: &str| pool[key].as_str().unwrap_or_default();
     out += &format!(
         "\nDefault      {}\nPool sha256  {}",
@@ -122,6 +128,10 @@ pub(crate) fn doctor(seen: &Value) -> String {
         let why = why.replace(&format!(": {id} ("), " (");
         let why = match why.strip_prefix("nobody has read yet ") {
             Some(what) => format!("nobody has read yet {what}. spool usage --refresh does"),
+            None => why,
+        };
+        let why = match why.strip_prefix("nobody has entered yet ") {
+            Some(what) => format!("nobody has entered yet {what}"),
             None => why,
         };
         let why = match why.strip_prefix("requires ") {

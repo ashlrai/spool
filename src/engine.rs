@@ -622,11 +622,11 @@ fn nobody(
         text += &format!("\n{switch}");
     }
     // A reason that is known follows right behind.
-    if text.contains("observation for")
+    let unread = text.contains("observation for")
         || text
             .lines()
-            .any(|why| why.contains("nobody has read yet") || why.ends_with("could not be read"))
-    {
+            .any(|why| why.contains("nobody has read yet") || why.ends_with("could not be read"));
+    if unread && !text.contains("spool credit ") {
         text += "\nspool usage --refresh says why a reading is missing.";
     }
     text

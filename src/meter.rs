@@ -129,6 +129,12 @@ fn no_number(bytes: &[u8]) -> Option<&'static str> {
 /// read, and knows what its source said about that.
 pub(crate) fn plain(pool: &Pool, ledger: &Ledger, why: &str) -> String {
     if let Some(window) = why.strip_prefix("missing observation for ") {
+        if crate::credit::by_hand(pool, window) {
+            return format!(
+                "nobody has entered yet how much is left of {window}. {} does",
+                crate::credit::enter(window)
+            );
+        }
         return format!("nobody has read yet how much is left of {window}");
     }
     let Some(window) = why.strip_prefix("collector unavailable for ") else {
@@ -811,6 +817,10 @@ pub(crate) fn snapshot(
     for (id, row) in report["windows"].as_object_mut().into_iter().flatten() {
         // Whether Spool reads it, or waits until another program does.
         row["reads"] = json!(reads.contains(id.as_str()));
+        let unread = |why: &str| why.starts_with("missing observation");
+        if row["error"].as_str().is_some_and(unread) && crate::credit::by_hand(pool, id) {
+            row["enter"] = json!(crate::credit::enter(id));
+        }
     }
     if !failed.is_empty() {
         report["failed"] = json!(failed);

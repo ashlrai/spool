@@ -107,8 +107,20 @@ This needs macOS, or a Linux with `xdg-terminal-exec`. Elsewhere Spool says whic
 to run yourself.
 
 A second account of Codex, Claude Code or Grok on this computer has a settings folder of its
-own, and its worker names `CODEX_HOME`, `CLAUDE_CONFIG_DIR` or `GROK_HOME` in its `env`. Spool
-asks for each folder by itself. The name of that sign-in is then `grok:GROK_HOME`.
+own. Sign in there once, then copy the worker, its action, its group, its windows and its
+collector in `pool.json`, and give the copies names of their own, such as `codex-2`. Both
+commands get the folder in front, as a full path:
+
+```json
+{"command": ["env", "CODEX_HOME=/home/you/.codex-work", "python3", "-I", "worker.py", "codex", "--allow-remote"]}
+```
+
+You can also write `CODEX_HOME`, `CLAUDE_CONFIG_DIR` or `GROK_HOME` into the `env` of both and
+set it where Spool runs. Where it is not set, that worker gets no job, since the tool would
+take your first plan. Each plan has its own limits, its own models and its own sign-in.
+`spool access --sign-in codex-2` opens the sign-in of the second one. On Windows only the way
+with `env` in the pool works. If you give an account or a worker another name in the file,
+choose again how much Spool may use of it. The inbox reminds you.
 
 Codex and Grok can also sign in from [your phone](phone.md). There **Sign in** opens no
 window. The entry shows a code from the tool and opens the page of the provider, and you enter

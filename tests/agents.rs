@@ -648,6 +648,22 @@ fn a_factory_gets_a_plan_later_as_if_it_had_been_made_with_it() {
         assert_eq!(now, read(&whole), "{first}");
         assert_eq!(files(&desk), files(&whole));
     }
+    // More models of a plan that works already, which goes on.
+    let whole = made("--all-in --track claude-cli,fable --connect claude,opus,fable");
+    let desk = made("--all-in --track claude-cli --connect claude");
+    for add in [
+        "--connect opus --track claude-cli",
+        "--connect fable --track claude-cli,fable",
+    ] {
+        let (done, said) = desk.spool(&format!("--pool new/pool.json pool {add}"));
+        assert!(done, "{said}");
+    }
+    assert_eq!(read(&desk), read(&whole));
+    let (done, said) = desk.spool("--pool new/pool.json pool --connect opus --track claude-cli");
+    assert!(
+        !done && said.contains("opus is connected already"),
+        "{said}"
+    );
 }
 
 #[test]

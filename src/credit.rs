@@ -70,6 +70,17 @@ struct Ended {
     used: Option<u64>,
 }
 
+/// Whether only a person can say what is left of this one.
+pub(crate) fn by_hand(pool: &Pool, id: &str) -> bool {
+    meter::is_observed(pool, id) && !meter::collected(pool, id) && holdings::is_credit(pool, id)
+}
+
+/// The command with which a person says it.
+pub(crate) fn enter(id: &str) -> String {
+    let account = holdings::parts(id).0;
+    format!("spool credit {account} --left LEFT --of ALL --ends DAY")
+}
+
 /// The most that a call can cost: all the text that it may have, of which each token is
 /// at least one byte, and the longest answer. An agent with tools has no such end.
 pub(crate) fn most(r: &Resource, at: u64) -> Result<u64> {
@@ -347,9 +358,7 @@ pub fn run(options: Options, pool: &Pool, state: &Path) -> Result<Value> {
         came,
         ended,
     } = options;
-    let credits = pool.windows.keys().filter(|id| {
-        meter::is_observed(pool, id) && !meter::collected(pool, id) && holdings::is_credit(pool, id)
-    });
+    let credits = pool.windows.keys().filter(|id| by_hand(pool, id));
     let credits: Vec<_> = credits.map(String::as_str).collect();
     let id = credits
         .iter()

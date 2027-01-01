@@ -406,6 +406,25 @@ impl Ledger {
         Some(told)
     }
 
+    /// What somebody chose for accounts and workers that the pool has no longer, as after they
+    /// got another name there. It holds nothing back any more.
+    pub(crate) fn strays(&self, pool: &Pool, at: u64) -> Option<String> {
+        let uses = self.uses.iter();
+        let uses = uses.filter(|(id, _)| *id != POOL && !pool.groups.contains_key(*id));
+        let part = |(id, choice): (&String, &Choice)| match choice.at(at)?.way {
+            Way::All => None,
+            Way::Share { percent } => Some(format!("{id} may be used up to {percent}%")),
+            Way::Leftover => Some(format!("{id} gives only what would be lost")),
+        };
+        let off = self
+            .off
+            .iter()
+            .filter(|id| !pool.resources.contains_key(*id));
+        let off = off.map(|id| format!("{id} is turned off"));
+        let all: Vec<_> = uses.filter_map(part).chain(off).collect();
+        (!all.is_empty()).then(|| all.join(", "))
+    }
+
     /// The choice for the whole pool.
     pub(crate) fn for_all(&self, at: u64) -> Value {
         let choice = self.uses.get(POOL).and_then(|choice| choice.at(at));

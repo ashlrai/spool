@@ -66,6 +66,7 @@ pub(super) fn all(pool: &Pool, state: &Path, book: &Book, data: &Value) -> Vec<E
         See::computers,
         See::sign_ins,
         See::outgrown_tools,
+        See::strays,
         See::credits,
         See::page,
         See::endings,
@@ -139,7 +140,7 @@ fn sign_in(tool: &str, host: &str, done: String) -> Answer {
             &["access", "--refresh", "--host", host],
         );
     }
-    let run = ["access", "--sign-in", tool, "--host", host];
+    let run = ["access", "--sign-in", sign_ins::word(tool), "--host", host];
     let doing = "Sign in in the window that opened. Spool goes on when you are done.";
     let press = Answer::new(SIGN_IN, "Sign in", &run).slow(doing, done);
     if sign_ins::by_code(tool) {
@@ -1173,6 +1174,29 @@ impl<'a> See<'a> {
         };
         let places: BTreeSet<_> = places.collect();
         places.into_iter().filter_map(entry).collect()
+    }
+
+    /// A choice for an account or a worker that has another name now. It was made to keep
+    /// something from Spool, so whoever made it has to hear that it does so no longer.
+    fn strays(&self) -> Vec<Entry> {
+        let ledger = Ledger::load(self.state).unwrap_or_default();
+        let entry = |strays: String| Entry {
+            answers: vec![
+                Answer::open("Choose again", "factory", &["pool"]),
+                Answer::go("That is fine"),
+            ],
+            ..Entry::new(
+                "strays",
+                &crate::spec::digest(strays.as_bytes())[..12],
+                "What you chose counts for nobody now.",
+                format!(
+                    "You chose this for names that are no longer in the pool: {strays}. \
+                     Choose it again for the names they have now."
+                ),
+            )
+        };
+        let strays = ledger.strays(self.pool, self.at);
+        strays.into_iter().map(entry).collect()
     }
 
     /// A monthly credit that is over asks for the next one, once a day.

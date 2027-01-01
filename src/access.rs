@@ -123,15 +123,24 @@ fn refresh_host(
         }
     };
     save(&failed, &previous)?;
-    let seconds = sign_ins::second_accounts(pool, host);
-    // Where these keep their settings is not for any other script.
-    let folders = seconds.iter().filter_map(|name| name.split('+').nth(1));
-    let folders = folders.filter_map(|name| Some((name, std::env::var(name).ok()?)));
-    let folders: BTreeMap<_, _> = folders.collect();
-    let mut script = format!("import os\nos.environ.update({})\n", json!(folders)).into_bytes();
+    // Text and lists look the same in JSON and in Python.
+    let further: Map<_> = sign_ins::accounts(pool, host)
+        .into_iter()
+        .filter_map(|(name, account)| {
+            let console = account.tool != "claude" && account.tool.starts_with("claude");
+            let tool = if console { "claude" } else { &account.tool };
+            let said = json!({"tool":tool,"env":account.env?,"organization":console});
+            Some((sign_ins::in_report(&name), said))
+        })
+        .collect();
+    let mut script = Vec::new();
+    if !further.is_empty() {
+        let text = json!(further).to_string();
+        script.extend(format!("import json\nACCOUNTS = json.loads({})\n", json!(text)).bytes());
+    }
     script.extend(SCRIPT);
     let programs = agents::programs().map(|(_, name)| name.to_owned());
-    let programs: Vec<_> = programs.chain(seconds).collect();
+    let programs: Vec<_> = programs.chain(further.keys().cloned()).collect();
     let row = fleet::invoke_script::<Access>(pool, host, &script, &programs, 25_000)?;
     let cache_error = match row.store_at(path) {
         Ok(()) => None,
@@ -217,7 +226,11 @@ fn scan_with_hash(
             by_host
                 .entry(host)
                 .or_default()
-                .entry(sign_ins::named(w, tool))
+                .entry(
+                    sign_ins::kept(pool, worker)
+                        .map(|(_, name)| name)
+                        .unwrap_or_else(|| sign_ins::named(w, tool)),
+                )
                 .or_default()
                 .push(worker.as_str());
         }
@@ -339,7 +352,7 @@ fn scan_with_hash(
         let by_provider = by_host.get(host);
         let names = agents::programs().map(|(id, program)| (id.to_owned(), program.to_owned()));
         let seconds = by_provider.into_iter().flat_map(|all| all.keys());
-        let seconds = seconds.filter(|name| name.contains(':'));
+        let seconds = seconds.filter(|name| name.contains(':') || *name == "claude-console");
         let seconds = seconds.map(|name| (name.clone(), sign_ins::in_report(name)));
         for (id, program) in names.chain(seconds) {
             let workers = by_provider

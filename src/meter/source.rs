@@ -38,6 +38,9 @@ impl From<anyhow::Error> for Missed {
 }
 
 pub(super) fn fetch(c: &Collector, limit: Duration) -> Result<Collected, Missed> {
+    if let Some(variable) = transport::unnamed_account(&c.env, &c.command) {
+        return Err(anyhow::anyhow!("{}.", transport::name_account(variable)).into());
+    }
     crate::kit::stays(&c.command)?;
     let wd = tempfile::tempdir().context("make a temporary folder")?;
     let (start, began) = (now(), Instant::now());
@@ -65,7 +68,10 @@ pub(super) fn fetch(c: &Collector, limit: Duration) -> Result<Collected, Missed>
                    first answer like that. Open a page in a browser here and see.";
         return Err(anyhow::anyhow!(why).into());
     }
-    let sample: Collected = parse(&result.stdout)?;
+    let mut sample: Collected = parse(&result.stdout)?;
     sample.validate(c, start)?;
+    let lists = sample.models.into_iter();
+    let name = |tool: String| crate::sign_ins::list(&c.command, &c.env, &tool);
+    sample.models = lists.map(|(tool, list)| (name(tool), list)).collect();
     Ok(sample)
 }
