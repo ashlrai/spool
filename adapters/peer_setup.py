@@ -20,7 +20,7 @@ BESIDE = "fence.py"
 FENCE = None
 LIMIT = 1024 * 1024
 DIGEST = re.compile("[a-f0-9]{64}")
-TOKEN = re.compile(r"\.worker-stage-[a-f0-9]{32}")
+TOKEN = re.compile(r"\.worker-(?:stage|prune)-[a-f0-9]{32}")
 # What can be wrong with a path. The coordinator says what helps.
 WHY = ("others_can_write", "not_yours", "link", "no_access", "other")
 RENAME = {}

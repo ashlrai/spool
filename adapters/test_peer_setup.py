@@ -1229,6 +1229,13 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(self.backup.read_bytes(), OLD)
         self.assertTrue(old_backup.exists())
 
+    def test_a_prune_file_left_by_an_interrupted_upgrade_is_removed(self):
+        self.prior()
+        left = self.folder / f".worker-prune-{'0' * 32}"
+        left.write_bytes(b"stale")
+        self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup})
+
     def test_prune_scan_failure_does_not_fail_a_completed_upgrade(self):
         self.prior()
         with patch.object(os, "scandir", side_effect=OSError("private diagnostic")):
