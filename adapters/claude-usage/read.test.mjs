@@ -1130,6 +1130,39 @@ test("stop reading after too many display events without a result", async () => 
   assert.deepEqual(state, { sent: "/usage", closed: true });
 });
 
+test("read subtypes only for events whose type needs them", async () => {
+  const [init, usage, result] = events();
+  let otherReads = 0;
+  let systemReads = 0;
+  const other = {
+    type: "another",
+    session_id: "s",
+    get subtype() {
+      otherReads++;
+      return "ignored";
+    },
+  };
+  const redraw = {
+    type: "system",
+    session_id: "s",
+    get subtype() {
+      systemReads++;
+      return "ui_invalidate";
+    },
+  };
+  const data = [
+    init,
+    ...Array(200).fill(other),
+    ...Array(56).fill(redraw),
+    usage,
+    result,
+  ];
+  const sample = await collect(mock([builtin], data, {}), {}, {});
+  assert.equal(sample.windows["claude-week"].remaining_bps, 3998);
+  assert.equal(otherReads, 0);
+  assert.equal(systemReads, 56);
+});
+
 test("check display events without allocating or iterating a pair for each event", async () => {
   const count = async (data) => {
     const original = Array.prototype[Symbol.iterator];
