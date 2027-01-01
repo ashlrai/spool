@@ -2796,12 +2796,18 @@ fn a_confirmed_reply_or_work_receipt_clears_stale_waits_warning() {
     )
     .unwrap();
 
-    // First observation: teammate asks for input, so state is waits.
+    // First observation: teammate pushes a commit and asks for input in Messages
+    // within the same second. The GitHub commit must not hide the question.
+    let same_second_commit = json!({
+        "pullRequests": none,
+        "issues": none,
+        "b0": {"nodes": [{"name": "dot/fix", "target": {"committedDate": at, "url": "https://github.com/acme/app/commit/1"}}]}
+    });
     messages_say(
         &place,
         &json!({"state":"open","lines":[{"talk":0,"guid":"g1","at":at,"text":"Waiting for your confirmation."}]}).to_string(),
     );
-    place.look(&quiet);
+    place.look(&same_second_commit);
     let view = place.run(&["teammates"]).unwrap()["teammates"]["dot"].take();
     assert_eq!(view["state"], "waits", "{view}");
     assert!(view["asks"].is_string(), "{view}");
