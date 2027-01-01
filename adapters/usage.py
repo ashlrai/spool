@@ -94,17 +94,13 @@ def integer(text):
 
 def decode(raw):
     # Equal balances can have different exponents, so cache the original text.
-    @lru_cache(maxsize=64)
-    def decimal(text):
-        return Decimal(text)
-
     return decode_object(
         raw,
         MAX_BYTES,
         lambda: require(False),
         empty=True,
         parse_int=lru_cache(maxsize=64)(integer),
-        parse_float=decimal,
+        parse_float=lru_cache(maxsize=64)(Decimal),
         object_only=False,
     )
 
