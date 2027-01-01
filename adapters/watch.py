@@ -378,7 +378,7 @@ class Mission:
             try:
                 result = subprocess.run(
                     [app.spool, "queue", action, self.path, "--pool", app.pool, *args],
-                    env=shell(),
+                    env=app.env,
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL,
@@ -479,6 +479,7 @@ def main():
     app = cli.parse_args()
     if not 0.01 <= app.interval <= 3600:
         cli.error("interval")
+    app.env = shell()
     pins = Pins()
     app.spool, app.pool = pins.pin(app.spool, "spool"), pins.pin(app.pool, "pool")
     if not os.access(app.spool, os.X_OK):

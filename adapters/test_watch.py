@@ -1120,6 +1120,19 @@ class WatchTests(unittest.TestCase):
                     [json.loads(x)["event"] for x in output.getvalue().splitlines()], expected
                 )
 
+    def test_queue_environment_is_built_once(self):
+        second = self.root / "second.json"
+        second.write_bytes(self.mission.read_bytes())
+        argv = self.command("--once", "--mission", second)
+        output = io.StringIO()
+        with patch.object(sys, "argv", argv), contextlib.redirect_stdout(output):
+            with patch.object(watch, "shell", wraps=watch.shell) as build:
+                self.assertEqual(watch.main(), 0)
+        self.assertEqual(build.call_count, 1)
+        self.assertEqual(
+            [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["queued"] * 2
+        )
+
     def test_the_queue_gets_the_programs_and_the_home_of_the_person_and_no_secret(self):
         # A mission for a public project asks GitHub whether that is true, as this person.
         real = subprocess.run
