@@ -414,27 +414,25 @@ def exchange(path):
                     504: "timeout",
                 }
                 raise Problem(codes.get(response.status, "failed"))
-            transfer_encoding = response.getheader("Transfer-Encoding", None)
-            chunked = (
-                transfer_encoding is not None
-                and transfer_encoding.strip().lower() == "chunked"
-            )
+            header = response.getheader
+            transfer_encoding = header("Transfer-Encoding", None)
+            chunked = (transfer_encoding or "").strip().lower() == "chunked"
             require(transfer_encoding is None or chunked)
             if chunked and not response.chunked:
                 response.chunked = True
                 response.chunk_left = None
                 response.length = None
-            content_encoding = response.getheader("Content-Encoding", "identity")
+            content_encoding = header("Content-Encoding", "identity")
             require(content_encoding.strip().lower() == "identity")
-            content_type = response.getheader("Content-Type", "")
+            content_type = header("Content-Type", "")
             require("," not in content_type)
             require(content_type.split(";")[0].strip().lower() == "application/json")
             size = response.length
             if size is None:
                 # http.client also leaves length unset for a malformed Content-Length.
-                require(response.getheader("Content-Length", None) is None)
+                require(header("Content-Length", None) is None)
             else:
-                length = response.getheader("Content-Length", "").rstrip(" \t")
+                length = header("Content-Length", "").rstrip(" \t")
                 require(re.fullmatch(r"[0-9]+", length))
                 require(0 < size <= LIMIT)
             raw = response.read(size + 1 if size is not None else LIMIT + 1)
