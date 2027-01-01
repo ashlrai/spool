@@ -810,6 +810,15 @@ for (parent,node) in [(nav,button),(main,panel),(panel,bar),(panel,reset),(panel
     precondition(result() == nil)
     parent.items.removeLast()
 }
+let nestedFrame = Node("AXGroup","AXWebArea",[Node("AXLandmarkForm")])
+for parent in [area,nav,panel] {
+    parent.items.append(nestedFrame)
+    precondition((try? grokRows(area,account:label,field:{ $0.field($1) },descend:{
+        precondition($0 !== nestedFrame)
+        return $0.items
+    }).rows) == nil)
+    parent.items.removeLast()
+}
 for value in ["01% used","1.0% used","-1% used","101% used","100% left","10% used\n"," 1% used"] {
     bar.fields["AXValue"] = value
     bar.fields["AXValueDescription"] = value

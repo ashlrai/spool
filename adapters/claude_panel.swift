@@ -363,6 +363,7 @@ func grokRows<Element>(
             }
             continue
         case "AXWebArea":
+            try check(scope == .document)
             next = .page
         case "AXLandmarkForm", "AXTextField", "AXTextArea", "AXTable":
             try check(scope != .weekly)
