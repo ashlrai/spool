@@ -1255,6 +1255,11 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(older_backup.read_bytes(), b"older")
         self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup, older_backup})
 
+    def test_a_first_install_checks_for_agents_once(self):
+        self.call("installed", "absent", PAYLOAD, current=AFTER)
+        self.assertEqual(self.at_work.call_count, 1)
+        self.assertEqual(self.worker.read_bytes(), NEW)
+
     def test_busy_first_install_does_not_create_folder(self):
         self.at_work.return_value = True
         self.call("missing")

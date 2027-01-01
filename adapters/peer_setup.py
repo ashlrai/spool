@@ -363,7 +363,7 @@ def setup(worker_sha256, expected, payload_hex):
             return status, old, None
 
         unchanged(expected == (old or "absent") and (stale or old != worker_sha256))
-        if works():
+        if initial is not None and works():
             return "busy", None, None
         # An interrupted upgrade leaves a valid backup. Reuse only an exact copy.
         saved = read(folder, backup_name) if backup_name else None
