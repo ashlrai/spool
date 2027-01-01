@@ -249,14 +249,17 @@ struct View {
         if !groups.isEmpty {
             let items=try inside(try only(groups),grouped)
             let controls=items.filter{role($0)=="AXButton"}
-            let labels=controls.isEmpty ? [] : items.filter{role($0)=="AXStaticText"}.map{text($0,"AXValue")}
-            let expires=labels.filter{
-                matches($0,#"^Expires [A-Za-z]{3} [0-9]{1,2}, [0-9]{1,2}:[0-9]{2} [AP]M [A-Z]{2,6}(?:[+-][0-9:]{1,5})?$"#)
-            }
-            if expires.count==1 {
-                buttons=controls.filter{named($0,"Reset for free Weekly reset") && attr($0,"AXEnabled") as? Bool==true}
-                if buttons.count==1 && labels.contains("Weekly reset") {
-                    expiration=String(expires[0].dropFirst(8))
+            let eligible=controls.filter{named($0,"Reset for free Weekly reset") && attr($0,"AXEnabled") as? Bool==true}
+            if !eligible.isEmpty {
+                let labels=items.filter{role($0)=="AXStaticText"}.map{text($0,"AXValue")}
+                let expires=labels.filter{
+                    matches($0,#"^Expires [A-Za-z]{3} [0-9]{1,2}, [0-9]{1,2}:[0-9]{2} [AP]M [A-Z]{2,6}(?:[+-][0-9:]{1,5})?$"#)
+                }
+                if expires.count==1 {
+                    buttons=eligible
+                    if buttons.count==1 && labels.contains("Weekly reset") {
+                        expiration=String(expires[0].dropFirst(8))
+                    }
                 }
             }
         }

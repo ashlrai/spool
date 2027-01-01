@@ -1433,6 +1433,14 @@ valueReads = [:]
 let noButtonView = try View()
 precondition(noButtonView.rows == [week] && noButtonView.buttons.isEmpty && noButtonView.expiration.isEmpty)
 precondition(valueReads.values.reduce(0,+) == 3 && offerLabels.allSatisfy { valueReads[$0] == nil })
+// A disabled reset button cannot be claimed either. Leave the same labels unread.
+let disabledReset = node("AXButton",["AXDescription":"Reset for free Weekly reset","AXEnabled":false])
+let disabledOffer = node("AXGroup",["AXSubrole":"AXApplicationGroup","AXTitle":"Weekly reset"],[disabledReset]+offerLabels)
+precondition(rows([week],[disabledOffer]) == [week])
+valueReads = [:]
+let disabledView = try View()
+precondition(disabledView.rows == [week] && disabledView.buttons.isEmpty && disabledView.expiration.isEmpty)
+precondition(valueReads.values.reduce(0,+) == 3 && offerLabels.allSatisfy { valueReads[$0] == nil })
 // Offer and promo lookup reads each application group's description and title once.
 let sectionReset = node("AXButton",["AXDescription":"Reset for free Weekly reset","AXEnabled":true])
 let titledOffer = node("AXGroup",["AXSubrole":"AXApplicationGroup","AXTitle":"Weekly reset"],
