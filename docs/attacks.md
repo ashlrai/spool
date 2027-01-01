@@ -13,7 +13,8 @@ What is safe now:
   not written until a check has passed.
 - A check that runs in a sandbox stays in its folder. A repository, or one that lies
   in it, cannot make Git start a hook, a monitor, a filter, a pager or another program
-  of its own while Spool reads or applies a change.
+  of its own while Spool reads or applies a change. A hook named in the repository's
+  settings stays off as well.
 - To reach a project's remote, Git may start a program that keeps your sign-in, and the
   project's own `.git/config` can name it. A clone never brings that file along, but a
   copied folder does. So let the loop push only from a clone. Your own

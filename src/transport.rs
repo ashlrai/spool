@@ -643,15 +643,47 @@ pub(crate) fn git_guard(repo: &Path, isolate: bool) -> Result<Vec<String>> {
 /// What stands in place of the programs that a repository names. With `-c` the first `=` ends
 /// the name of a setting, and a repository may put one into a name. `--config-env` takes any
 /// name, and its value from here. A Git before 2.31 does not know that flag and stops.
-pub(crate) const GUARD_ENV: [(&str, &str); 2] =
-    [("SPOOL_GIT_NOTHING", ""), ("SPOOL_GIT_MERGE", MERGE)];
+pub(crate) const GUARD_ENV: [(&str, &str); 3] = [
+    ("SPOOL_GIT_NOTHING", ""),
+    ("SPOOL_GIT_MERGE", MERGE),
+    ("SPOOL_GIT_OFF", "false"),
+];
 
 /// Git's own way to merge a file. An empty driver would fail, and there is no word for this one.
 const MERGE: &str = "git merge-file -q --marker-size=%L %A %O %B || exit 1";
 
+/// Events whose hooks a project can name in its settings. Since Git 2.54 those
+/// hooks live in config, so `core.hooksPath` does not turn them off.
+const HOOKS: [&str; 24] = [
+    "applypatch-msg",
+    "pre-applypatch",
+    "post-applypatch",
+    "pre-commit",
+    "pre-merge-commit",
+    "prepare-commit-msg",
+    "commit-msg",
+    "post-commit",
+    "pre-rebase",
+    "post-checkout",
+    "post-merge",
+    "pre-push",
+    "pre-receive",
+    "update",
+    "proc-receive",
+    "post-receive",
+    "post-update",
+    "reference-transaction",
+    "push-to-checkout",
+    "pre-auto-gc",
+    "post-rewrite",
+    "sendemail-validate",
+    "post-index-change",
+    "receive-report",
+];
+
 fn git_defaults() -> Vec<String> {
     let null = git_null();
-    vec![
+    let mut args = vec![
         "-c".into(),
         format!("core.hooksPath={null}"),
         "-c".into(),
@@ -677,7 +709,12 @@ fn git_defaults() -> Vec<String> {
         "sequence.editor=true".into(),
         "-c".into(),
         "protocol.ext.allow=never".into(),
-    ]
+    ];
+    // Git before 2.55 ignores an unknown key. Later Git turns the event off.
+    for event in HOOKS {
+        args.extend(["-c".into(), format!("hook.{event}.enabled=false")]);
+    }
+    args
 }
 
 /// Blank every filter and merge driver the repository names. Git has no wildcard for
@@ -697,7 +734,7 @@ fn blanks(repo: &Path, isolate: bool) -> Result<Vec<String>> {
         "--name-only".into(),
         "--get-regexp".into(),
         "-z".into(),
-        r"^(filter\..*\.(clean|smudge|process|required)|merge\..*\.driver|core\.alternaterefscommand)$"
+        r"^(filter\..*\.(clean|smudge|process|required)|merge\..*\.driver|core\.alternaterefscommand|hook\..*\.(command|event|enabled))$"
             .into(),
     ]);
     let mut cmd = command(&argv, &repo, &[])?;
@@ -712,15 +749,32 @@ fn blanks(repo: &Path, isolate: bool) -> Result<Vec<String>> {
         .split(|byte| *byte == 0)
         .filter(|name| !name.is_empty());
     let mut args = Vec::new();
+    let mut hooks = std::collections::BTreeSet::new();
     for name in std::collections::BTreeSet::from_iter(named) {
         let name = std::str::from_utf8(name)
             .ok()
             .context("a filter in this project's Git settings has a name that is not UTF-8")?;
+        // Git 2.54 can run a hook named here. Turning the event off needs Git 2.55.
+        if let Some(rest) = name.strip_prefix("hook.")
+            && let Some((friendly, key)) = rest.rsplit_once('.')
+            && ["command", "event", "enabled"].contains(&key)
+        {
+            hooks.insert(friendly);
+            continue;
+        }
         let (key, value) = GUARD_ENV[usize::from(name.starts_with("merge."))];
         if name.contains('=') {
             args.push(format!("--config-env={name}={key}"));
         } else {
             args.extend(["-c".into(), format!("{name}={value}")]);
+        }
+    }
+    for friendly in hooks {
+        let name = format!("hook.{friendly}.enabled");
+        if name.contains('=') {
+            args.push(format!("--config-env={name}=SPOOL_GIT_OFF"));
+        } else {
+            args.extend(["-c".into(), format!("{name}=false")]);
         }
     }
     Ok(args)
@@ -1569,5 +1623,60 @@ mod tests {
         let set = |name, value| git(&["config", name, value], b"").success;
         assert!(set("remote.origin.url", "git://localhost:1/project"));
         assert!(!git(&["cat-file", "-e", missing], b"").success);
+    }
+
+    /// Git 2.54 can run a hook named in config. The command line turns that off.
+    #[cfg(unix)]
+    #[test]
+    fn git_starts_no_hook_named_in_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let git = |args: &[&str]| {
+            assert!(
+                Command::new("git")
+                    .current_dir(&project)
+                    .env("GIT_CONFIG_NOSYSTEM", "1")
+                    .env("GIT_CONFIG_GLOBAL", git_null())
+                    .args(["-c", "user.name=Op", "-c", "user.email=op@localhost"])
+                    .args(["-c", "commit.gpgsign=false"])
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        };
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::write(project.join("file"), "x").unwrap();
+        git(&["add", "file"]);
+        git(&["commit", "-qm", "Start"]);
+        let hook = dir.path().join("hook");
+        std::fs::write(&hook, "#!/bin/sh\necho HOOK >> ran\n").unwrap();
+        let mut perms = std::fs::metadata(&hook).unwrap().permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
+        std::fs::set_permissions(&hook, perms).unwrap();
+        git(&["config", "hook.pwn.command", hook.to_str().unwrap()]);
+        git(&["config", "hook.pwn.event", "post-index-change"]);
+        std::fs::write(project.join("file"), "y").unwrap();
+        let cmd = project_command(&project, &["add", "--all"]).unwrap();
+        let args: Vec<_> = cmd
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            args.iter()
+                .any(|arg| arg == "hook.post-index-change.enabled=false"),
+            "{args:?}"
+        );
+        assert!(
+            args.iter().any(|arg| arg == "hook.pwn.enabled=false"),
+            "{args:?}"
+        );
+        assert!(
+            project_git(&project, &["add", "--all"], b"", None)
+                .unwrap()
+                .success
+        );
+        assert!(!dir.path().join("ran").exists());
     }
 }
