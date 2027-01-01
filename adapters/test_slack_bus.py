@@ -749,6 +749,9 @@ class SlackTests(unittest.TestCase):
         for row in (dict(text=BODY), dict(ts=1700000000, text=BODY)):
             with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
                 bus.proof(dict(ROUTE, text=BODY), row)
+        with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+            bus.proof(dict(ROUTE, text=BODY, thread=1700000000),
+                      dict(ts="1700000000.000001", text=BODY))
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id="1700000000.000001",
                       thread=None, text=BODY, page_sha256="1" * 64, after=None, expect="2" * 64)
         local = SimpleNamespace(call=lambda *a, **kw: packet)
