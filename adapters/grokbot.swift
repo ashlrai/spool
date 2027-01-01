@@ -62,6 +62,7 @@ func opaqueID(_ name: String) -> String? {
         .lowercased().precomposedStringWithCanonicalMapping
     let rejected = CharacterSet.controlCharacters.union(CharacterSet.newlines)
     guard (1...160).contains(text.utf8.count), !text.unicodeScalars.contains(where: { !$0.properties.isJoinControl && rejected.contains($0) }),
+          !text.unicodeScalars.allSatisfy({ $0.properties.isJoinControl }),
           !text.contains("://"), !text.contains("…"), !text.hasSuffix("...") else { return nil }
     let digest = SHA256.hash(data: Data(("spool.grokbot.agent.v1\0" + text).utf8))
     return "gb-" + digest.prefix(16).map { String(format: "%02x", $0) }.joined()
