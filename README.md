@@ -3,11 +3,14 @@
     <img src="https://raw.githubusercontent.com/ashlrai/spool/main/brand/spool-lockup.svg" width="168" alt="Spool">
 </picture>
 
-# Turn a failing test into a patch
+# An open-source software factory
 
-Spool is an open-source [queue](docs/queue.md) for Claude Code, Codex and local models.
-It picks an available agent, runs your test on a copy of the code and saves a
-Git patch for review.
+Spool coordinates the coding agents, models and computers you already use.
+Its [improvement loop](docs/improve.md) can find bugs and propose fixes with
+regression tests.
+
+[Queue a repair](docs/queue.md#your-first-job) and Spool gives you a Git patch
+to review only after your test fails on the original code and passes on the fix.
 
 [![GitHub stars](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fapi.github.com%2Frepos%2Fashlrai%2Fspool&query=%24.stargazers_count&label=Spool%20stars&logo=github&color=535ed5&cacheSeconds=120)](https://github.com/ashlrai/spool)
 [![App and CLI downloads](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fashlrai%2Fspool%2Fnumbers%2Fnumbers.json&query=%24.downloads.total&label=downloads&color=535ed5&cacheSeconds=120)](https://github.com/ashlrai/spool/blob/numbers/downloads.json)
