@@ -1,6 +1,7 @@
 //! One private, persistent inbox per pool. Publication is an atomic directory
 //! rename. Neither editing a live checkout nor appending work changes a claim.
 mod advance;
+pub(crate) mod after;
 mod copies;
 mod counts;
 mod discover;
@@ -154,6 +155,9 @@ pub struct Submission {
     /// Higher values go first, then earlier submissions.
     #[arg(long, default_value_t = 0)]
     priority: u8,
+    /// Jobs that have to pass first. It starts from your files with their changes.
+    #[arg(long, value_name = "JOB", value_delimiter = ',')]
+    after: Vec<String>,
     /// Add it only with this input_sha256, which inspect prints.
     #[arg(long)]
     expect_input: Option<String>,
@@ -170,7 +174,7 @@ pub struct Submission {
     #[arg(long, requires = "workspace", value_name = "SHA256")]
     expect_workspace: Option<String>,
     /// Plan a change that spans several repositories. Nothing is added or merged.
-    #[arg(long, value_name = "CHANGE", conflicts_with_all = ["mission", "id", "workspace"])]
+    #[arg(long, value_name = "CHANGE", conflicts_with_all = ["mission", "id", "workspace", "after"])]
     group: Option<PathBuf>,
     /// Results of the missions of that change.
     #[arg(long, requires = "group", value_name = "RESULTS")]
@@ -237,6 +241,9 @@ pub(crate) struct Identity {
     // A smaller job says which one it is a piece of.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     piece: Option<Piece>,
+    // The jobs that it waits for, or whose changes it began with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    after: Option<after::After>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -394,12 +401,12 @@ impl Entry {
     }
 
     fn matches_submission(&self, identity: &Identity, priority: u8) -> bool {
-        let mut known = self.identity.clone();
+        let mut known = self.identity.as_added();
         // The name of a find holds the pool it was found with.
         if !self.pinned() || self.grant_sha256.is_some() {
             known.pool_sha256.clone_from(&identity.pool_sha256);
         }
-        &known == identity && self.priority == priority
+        known == identity.as_added() && self.priority == priority
     }
 
     /// Whether nobody put it before others. A judge has a priority, as has what a person
@@ -915,7 +922,9 @@ impl Queue<'_> {
             None => {
                 let e: Entry = read(&receipt)?;
                 ensure!(
-                    e.id == id && e.run == format!("q-{id}") && e.identity.version == 1,
+                    e.id == id
+                        && e.run == format!("q-{id}")
+                        && (e.identity.version == 1 || e.behind()),
                     "invalid submission"
                 );
                 // If it was saved between the look and the read, its stamp fits no file.
@@ -1200,6 +1209,7 @@ impl Queue<'_> {
                 view["until"] = json!(at);
             }
         }
+        after::tell(self, e, &mut view, Some(ledger));
         if !e.in_hand(ledger) {
             return Ok(view);
         }
@@ -1340,7 +1350,7 @@ impl Queue<'_> {
             bail!("a part of {job} has this name. Use a new ID");
         }
         let mission = submission.mission.as_ref().context("missing mission")?;
-        let snapshot = Snapshot::capture(mission, pool)?;
+        let mut snapshot = Snapshot::capture(mission, pool)?;
         let identity = &snapshot.identity;
         for (expected, actual) in [
             (&submission.expect_input, &identity.input_sha256),
@@ -1352,6 +1362,7 @@ impl Queue<'_> {
                 "submission changed after inspection"
             );
         }
+        after::wait_for(self, id, &submission.after, &mut snapshot)?;
         // Only now, so that a job which is refused leaves no working copy behind.
         let workspace = if self.has_job(id)? {
             None
@@ -1376,6 +1387,7 @@ impl Queue<'_> {
             } else {
                 "`spool queue work --all-in --live` starts a shift."
             };
+            let next = job["why"].as_str().unwrap_or(next);
             let mut said = format!("{id} is in the queue. {next}");
             if let Some(made) = &workspace {
                 said += &workspace::made(made);
@@ -1513,12 +1525,15 @@ impl Queue<'_> {
         let base = self.path(&entry.id);
         let path = base.join("mission.json");
         ensure!(path.symlink_metadata()?.is_file(), "invalid frozen mission");
-        let mission: Mission = read(&path)?;
+        let mut mission: Mission = read(&path)?;
+        let source = after::source(entry, &base);
         ensure!(
-            mission.root == Path::new("source") && base.join("source").symlink_metadata()?.is_dir(),
+            mission.root == Path::new("source") && base.join(source).symlink_metadata()?.is_dir(),
             "invalid frozen source"
         );
+        mission.root = source.into();
         let files = mission.snapshot(&base)?;
+        mission.root = "source".into();
         // Older jobs did not keep it, and a worktree can be gone by now.
         let root = read(&base.join("root.json")).ok();
         let root = root.filter(|root: &PathBuf| root.is_dir());
@@ -1531,18 +1546,23 @@ impl Queue<'_> {
     }
 
     fn frozen(&self, entry: &Entry) -> Result<Snapshot> {
+        Ok(self.with_verifier(entry)?.0)
+    }
+
+    /// The same, with the files that its check reads.
+    fn with_verifier(&self, entry: &Entry) -> Result<(Snapshot, Map<String>)> {
         let snapshot = self.stored_snapshot(entry)?;
         // One of its files that is gone changed too. Agents can ask about a job, and the names of
         // these files are not for them, so this says no more.
         let verifier = snapshot.mission.verifier(&self.path(&entry.id)).ok();
-        let known = verifier
-            .map(|verifier| hash(&(&snapshot.mission, &snapshot.files, &verifier)))
-            .transpose()?;
-        ensure!(
-            known.is_some_and(|known| known == entry.identity.input_sha256),
-            "frozen mission or verifier changed"
-        );
-        Ok(snapshot)
+        let known = |verifier: &Map<String>| {
+            let known = hash(&(&snapshot.mission, &snapshot.files, verifier));
+            known.is_ok_and(|known| known == entry.identity.input_sha256)
+        };
+        let verifier = verifier
+            .filter(known)
+            .context("frozen mission or verifier changed")?;
+        Ok((snapshot, verifier))
     }
 
     // A publication receipt can outlive its verifier. Reconstruct only the
@@ -1641,7 +1661,7 @@ impl Queue<'_> {
         if let Some(g) = grant {
             save(&stage.path().join("grant.json"), g)?;
         }
-        let e = Entry {
+        let mut e = Entry {
             id: id.clone(),
             identity,
             grant_sha256: grant.map(hash).transpose()?,
@@ -1670,6 +1690,7 @@ impl Queue<'_> {
             why: None,
             spent: Map::new(),
         };
+        e.begin();
         save(&stage.path().join("receipt.json"), &e)?;
         if self.has_active_dir()? {
             let active = self.active_dir();
@@ -1682,7 +1703,9 @@ impl Queue<'_> {
         if let Some(index) = index {
             self.save_counts(index)?;
         }
-        let mut result = serde_json::to_value(e)?;
+        after::instead(self, &e)?;
+        let mut result = serde_json::to_value(&e)?;
+        after::tell(self, &e, &mut result, None);
         result["duplicate"] = json!(false);
         result["accepted"] = json!(true);
         Ok(Some(result))
@@ -1710,6 +1733,12 @@ impl Queue<'_> {
         let parts = split::control(self, id, retry)?;
         if !parts.is_empty() {
             told["parts"] = json!(parts);
+        }
+        if !retry {
+            let behind = after::behind(self, id)?;
+            if !behind.is_empty() {
+                told["behind"] = json!(behind);
+            }
         }
         Ok(told)
     }
@@ -1759,7 +1788,7 @@ impl Queue<'_> {
             let mut rec = self.record(&e).context("run changed")?;
             rec.event(&dir, RETRY, json!({}))?;
         }
-        e.set(Status::Queued, None);
+        e.begin();
         // What stopped it is repaired, as far as anybody knows.
         e.why = None;
         self.save_receipt(&old, &e)?;
@@ -1801,6 +1830,7 @@ impl Queue<'_> {
         }
         self.save_receipt(&old, &e)?;
         split::pass_on(self, id, None)?;
+        after::pass_on(self, &e, old.first)?;
         Ok(serde_json::to_value(e)?)
     }
 
@@ -1946,6 +1976,7 @@ fn brief(report: &mut Value, omitted: usize) {
                 "id",
                 "status",
                 "reason",
+                "after",
                 "waiting_for",
                 "until",
                 "stage",

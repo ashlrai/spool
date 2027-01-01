@@ -4,6 +4,7 @@
 /// Each code a waiting job can have, and what to say for it.
 pub(crate) const WAITING: &[(&str, &str)] = &[
     ("asked", "Its agent asked you something"),
+    ("changes_do_not_fit", "Changes it needs do not fit"),
     ("checkpoint_mismatch", "Its checkpoint does not match"),
     ("checkpoint_requested", "You stopped the queue"),
     ("disk_full", "No space left on its computers"),
@@ -21,6 +22,7 @@ pub(crate) const WAITING: &[(&str, &str)] = &[
     ("signed_out", "An agent is signed out"),
     ("unconfirmed_dispatch", "An agent call broke off"),
     ("waiting_for_capacity", "No account has room now"),
+    ("waits_for_jobs", "It waits for other jobs"),
 ];
 
 /// Each code `spool team work` gives a request that it leaves, and what to say for it.

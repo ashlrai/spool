@@ -6,7 +6,9 @@ use crate::{
     contribute::{receive, turned_away, waiting},
     engine,
     fleet::LOCAL,
-    hands, holdings, kit, lead, offers, queue, rehearsal,
+    hands, holdings, kit, lead, offers,
+    queue::{self, after},
+    rehearsal,
     report::countdown,
     requests, service,
     show::usd,
@@ -168,7 +170,9 @@ impl<'a> See<'a> {
     fn stuck(&self) -> &[(&'a Value, Mission)] {
         self.stuck.get_or_init(|| {
             let waits = |row: &&&Value| {
-                !self.old(row) && matches!(said(row, "status"), "blocked" | "paused")
+                !self.old(row)
+                    && matches!(said(row, "status"), "blocked" | "paused")
+                    && !after::explains(said(row, "reason"))
             };
             let load = |row: &&'a Value| Some((*row, self.mission(said(row, "id"))?));
             self.jobs.iter().filter(waits).filter_map(load).collect()
@@ -242,17 +246,42 @@ impl<'a> See<'a> {
                 ("failed" | "verified", _) if whole.is_some() => continue,
                 // Its plan stands still for it, and says so.
                 ("failed", _) if self.stopped(row) => continue,
-                ("failed", _) => {
-                    let text = self.again(row, "");
-                    let again = Answer {
-                        run: text.run.clone(),
-                        says: Some(AGAIN.into()),
-                        ..Answer::new("again", "", &[])
-                    };
-                    let look = Answer::open("", "job", &["trace", &run]);
+                ("blocked", after::CLASH) => {
+                    let look = Answer::open("", "job", &["queue", "status", id]);
                     Entry {
-                        text: Some(text),
-                        ..entry(FAILED, vec![again, Answer::go(""), look])
+                        case: "plan.clash",
+                        ask: format!("Look at why {} cannot begin.", words::work(id)),
+                        why: format!("{} No agent works on it before.", said(row, "why")),
+                        ..entry("plan", vec![look, cancel])
+                    }
+                }
+                ("failed", _) => {
+                    let (text, answers) = self.another(row);
+                    let text = Some(text);
+                    match self.behind(id) {
+                        0 => Entry {
+                            text,
+                            ..entry(FAILED, answers)
+                        },
+                        // Failed jobs can be let go one by one, but not one that others need.
+                        waiting => {
+                            let wait = if waiting == 1 { "waits" } else { "wait" };
+                            let jobs = crate::trace::many(waiting as u64, "job");
+                            Entry {
+                                case: "plan.behind",
+                                ask: format!(
+                                    "No agent could finish {}, and others need it. Try again?",
+                                    words::work(id)
+                                ),
+                                waiting,
+                                text,
+                                why: format!(
+                                    "Every try failed its check or used up its budget. {jobs} \
+                                     {wait} behind it and cannot begin before it has passed."
+                                ),
+                                ..entry("plan", answers)
+                            }
+                        }
                     }
                 }
                 ("verified", _) => Entry {
@@ -269,6 +298,20 @@ impl<'a> See<'a> {
             });
         }
         out
+    }
+
+    /// How many jobs wait for this one, also behind others that do.
+    fn behind(&self, id: &'a str) -> usize {
+        let (mut all, mut next) = (BTreeSet::new(), vec![id]);
+        while let Some(id) = next.pop() {
+            for row in &self.jobs {
+                let mut ahead = row["after"].as_array().into_iter().flatten();
+                if ahead.any(|job| job == id) && all.insert(said(row, "id")) {
+                    next.push(said(row, "id"));
+                }
+            }
+        }
+        all.len()
     }
 
     /// Whether a plan waits for this job, which failed.
@@ -297,14 +340,7 @@ impl<'a> See<'a> {
                     if said(row, "status") != "failed" || self.over(row) {
                         continue;
                     }
-                    let text = self.again(row, "");
-                    let again = Answer {
-                        run: text.run.clone(),
-                        says: Some(AGAIN.into()),
-                        ..Answer::new("again", "", &[])
-                    };
-                    let run = format!("q-{job}");
-                    let see = Answer::open("", "job", &["trace", &run]);
+                    let (text, answers) = self.another(row);
                     let ask = format!("A step of the plan {id} failed. Try it again?");
                     let why = format!(
                         "{passed} of its {} checks pass. Nothing that comes after {job} begins \
@@ -315,7 +351,7 @@ impl<'a> See<'a> {
                         job: Some(job.into()),
                         since: row["updated_at"].as_u64(),
                         text: Some(text),
-                        ..entry("plan", job, &ask, &why, vec![again, Answer::go(""), see])
+                        ..entry("plan", job, &ask, &why, answers)
                     });
                 }
                 "invalid" if plan["changed"].is_array() => {
@@ -375,6 +411,19 @@ impl<'a> See<'a> {
             || row["updated_at"].as_u64().unwrap_or(0) + WEEK < self.at
             || self.asks(id)
             || self.jobs.iter().any(later)
+    }
+
+    /// What to do about one that failed, and the words for another try.
+    fn another(&self, row: &Value) -> (Field, Vec<Answer>) {
+        let text = self.again(row, "");
+        let again = Answer {
+            run: text.run.clone(),
+            says: Some(AGAIN.into()),
+            ..Answer::new("again", "", &[])
+        };
+        let run = format!("q-{}", said(row, "id"));
+        let look = Answer::open("", "job", &["trace", &run]);
+        (text, vec![again, Answer::go(""), look])
     }
 
     /// Words that make a new job of one that ended.
@@ -685,7 +734,7 @@ impl<'a> See<'a> {
             !self.old(row)
                 && match said(row, "status") {
                     "queued" | "interrupted" => true,
-                    "blocked" => reason != "no_agent_allowed",
+                    "blocked" => reason != "no_agent_allowed" && !after::explains(reason),
                     "paused" => reason != "requires_original_mode",
                     // These go on by themselves, but only while a shift runs.
                     "held" => reason == "lost_calls",
