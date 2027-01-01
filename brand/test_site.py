@@ -496,6 +496,24 @@ class Site(unittest.TestCase):
         self.assertNotIn("Open Anyway", text)
         self.assertIn("macOS asks once", text)
 
+    def test_manual_linux_archive_selects_the_unpacked_cli_for_a_second_check(self):
+        page = PAGES["/docs/releases"]
+        unpack = 'gzip -dk -- "$file" && file=${file%.gz}'
+        blocks = re.findall(r'<div class="copy"><pre><code>(.*?)</code>', page.source, re.S)
+        self.assertIn(unpack, [html.unescape(re.sub(r"</?span>", "", block)) for block in blocks])
+        before, _, after = "".join(page.text).partition(unpack)
+        self.assertIn('gh attestation verify "$file"', before)
+        self.assertIn("gh attestation verify", after.partition("chmod +x")[0])
+
+        with tempfile.TemporaryDirectory(prefix="manual download ") as room:
+            archive = Path(room) / "spool-v1.2.3-x86_64-unknown-linux-gnu.gz"
+            archive.write_bytes(gzip.compress(b"standalone command line"))
+            result = subprocess.run(["sh", "-c", unpack + ' && printf "%s" "$file"'], cwd=room,
+                                    env=ENV | {"file": str(archive)}, capture_output=True, text=True, check=True)
+            self.assertEqual(Path(result.stdout), archive.with_suffix(""))
+            self.assertEqual(Path(result.stdout).read_bytes(), b"standalone command line")
+            self.assertTrue(archive.exists())
+
     def test_windows_downloads_lead_to_the_release_and_its_checks(self):
         panel = HOME.source.split('<div data-system="Windows">')[1].split("</div>")[0]
         guide = "".join(PAGES["/docs/releases"].text)
