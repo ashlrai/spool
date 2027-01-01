@@ -1,6 +1,7 @@
 """Exercise the embedded installer using only disposable home directories."""
 
 from contextlib import redirect_stdout
+import errno
 import hashlib
 import io
 import json
@@ -1023,6 +1024,31 @@ class PeerSetupTests(unittest.TestCase):
                 original(fd, src, dest, exchange)
 
         with patch.object(peer, "move", read_only):
+            self.assertEqual(self.call("unsafe", BEFORE, PAYLOAD), ("no_access", "~/spool-home"))
+        self.assertEqual(self.worker.read_bytes(), OLD)
+        self.assertEqual(list(self.folder.iterdir()), [self.worker])
+
+    def test_a_read_only_disk_is_missing_write_access(self):
+        import ctypes
+        read_only = OSError(errno.EROFS, "read-only file system")
+        with patch.object(os, "mkdir", side_effect=read_only):
+            self.assertEqual(self.call("unsafe", "absent", PAYLOAD), ("no_access", "~"))
+        self.assertFalse(self.folder.exists())
+        self.prior()
+        original = os.open
+
+        def refuse(path, flags, *args, **kwargs):
+            if flags & os.O_CREAT:
+                raise OSError(errno.EROFS, "read-only file system")
+            return original(path, flags, *args, **kwargs)
+
+        def declined(*args):
+            ctypes.set_errno(errno.EROFS)
+            return -1
+
+        with patch.object(os, "open", refuse):
+            self.assertEqual(self.call("unsafe", BEFORE, PAYLOAD), ("no_access", "~/spool-home"))
+        with patch.dict(peer.RENAME, {sys.platform: (None, declined, 1)}):
             self.assertEqual(self.call("unsafe", BEFORE, PAYLOAD), ("no_access", "~/spool-home"))
         self.assertEqual(self.worker.read_bytes(), OLD)
         self.assertEqual(list(self.folder.iterdir()), [self.worker])

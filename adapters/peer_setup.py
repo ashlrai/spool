@@ -156,7 +156,7 @@ def move(folder, source, target, exchange):
         error = c.get_errno()
         if error in (errno.EEXIST, errno.ENOENT):
             raise Changed()
-        if error in (errno.EACCES, errno.EPERM):
+        if error in (errno.EACCES, errno.EPERM, errno.EROFS):
             raise Unsafe("no_access", place())
         raise OSError()
 
@@ -168,6 +168,10 @@ def publish(folder, name, payload, previous, guard):
         fd = os.open(stage, flags, 0o600, dir_fd=folder)
     except PermissionError:
         raise Unsafe("no_access", place())
+    except OSError as error:
+        # A read-only disk refuses the same way.
+        require(error.errno != errno.EROFS, "no_access", place())
+        raise
     cleanup = None
     try:
         with os.fdopen(fd, "wb") as output:
@@ -299,6 +303,9 @@ def setup(worker_sha256, expected, payload_hex):
                 os.mkdir(FOLDER, mode=0o700, dir_fd=root)
             except PermissionError:
                 raise Unsafe("no_access", "~")
+            except OSError as error:
+                require(error.errno != errno.EROFS, "no_access", "~")
+                raise
             finally:
                 os.umask(umask)
         folder, folder_id = directory(FOLDER, root, place())
