@@ -813,6 +813,24 @@ class StorageTests(unittest.TestCase):
         self.assertFalse(folder.exists())
         self.assertEqual(self.precious.stat().st_mode & 0o777, 0o400)
 
+    @unittest.skipUnless(POSIX, "links")
+    def test_a_link_swapped_in_during_removal_empties_no_other_folder(self):
+        folder = self.target()
+        victim = self.file(self.root / "victim/keep.txt")
+        told, row = self.seen(folder)
+        measure = storage.Storage.measure
+
+        def swapped(told, row, path, busy, moved=False, since=None):
+            result = measure(told, row, path, busy, moved=moved, since=since)
+            if moved:
+                shutil.rmtree(path)
+                Path(path).symlink_to(victim.parent, target_is_directory=True)
+            return result
+
+        with patch.object(storage.Storage, "measure", swapped):
+            self.assertGreater(told.remove(row), 0)
+        self.assertEqual(victim.read_bytes(), BLOCK)
+
     def test_the_last_reading_of_a_leftover_counts_as_use(self):
         image = self.file(self.temp / "image.iso", BLOCK * 6)
         data = self.file(self.temp / "tmp.abc/data", BLOCK * 6)
