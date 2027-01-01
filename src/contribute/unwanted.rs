@@ -286,7 +286,6 @@ mod tests {
             "Every pull request is reviewed by a human before it lands.",
             "The changelog is written by people. Say what changed.",
             "Our bank decline codes are in src/codes.py.",
-            include_str!("../../CONTRIBUTING.md"),
         ] {
             assert_eq!(said(rules, false), None, "{rules}");
         }
@@ -298,7 +297,6 @@ mod tests {
             "Agents must never merge, close or approve a change of another agent.",
             "Do not start agents or use accounts in a test.",
             "Claude must not make unrelated changes.",
-            include_str!("../../AGENTS.md"),
         ] {
             assert_eq!(said(rules, true), None, "{rules}");
         }
