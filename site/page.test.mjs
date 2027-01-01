@@ -701,6 +701,31 @@ describe('site pages', { concurrency: 6 }, () => {
     assert.equal(await frame.evaluate(el => el.getAnimations({ subtree: true }).length), 0)
   }))
 
+  test('The phone demo waits for the new theme when it changes during a tab switch', () => withPage({
+    viewport: { width: 390, height: 844 }, reducedMotion: 'reduce', colorScheme: 'light',
+  }, async page => {
+    const frame = page.locator('.phone-device'), image = frame.locator('img')
+    const tab = name => frame.getByRole('button', { name, exact: true })
+    const shown = () => image.evaluate(el => el.complete && el.naturalWidth && new URL(el.currentSrc).pathname)
+    let light, dark
+    await page.route('**/images/phone-inbox.webp', route => { light = route })
+    await page.route('**/images/phone-inbox-dark.webp', route => { dark = route })
+    await frame.scrollIntoViewIfNeeded()
+    await tab('Home').press('ArrowRight')
+    await expect.poll(() => Boolean(light)).toBe(true)
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await expect.poll(shown).toBe('/images/phone-dark.webp')
+    await light.fulfill({ path: join(out, 'images/phone-inbox.webp') })
+    await expect.poll(() => Boolean(dark)).toBe(true)
+    assert.equal(await tab('Home').getAttribute('aria-pressed'), 'true')
+    await expect(image).toHaveAttribute('alt', /^Home:/)
+    await dark.fulfill({ path: join(out, 'images/phone-inbox-dark.webp') })
+    await expect.poll(shown).toBe('/images/phone-inbox-dark.webp')
+    await expect(tab('Inbox')).toHaveAttribute('aria-pressed', 'true')
+    await expect(tab('Inbox')).toBeFocused()
+    await expect(image).toHaveAttribute('alt', /^Inbox:/)
+  }))
+
   test('The phone demo reveals keyboard focus but keeps the page still on a tap', () => withPage({
     viewport: { width: 320, height: 568 }, hasTouch: true, isMobile: true, reducedMotion: 'reduce',
   }, async page => {
