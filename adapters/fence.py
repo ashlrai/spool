@@ -246,8 +246,9 @@ def on_linux(folders, program, local=False):
         os.set_inheritable(held, True)
         binds += ("--bind-fd", str(held), folder)
     if not local and os.path.exists("/run/docker.sock"):
-        (hidden if writable.isdisjoint(Path("/run/docker.sock").parents) else covered).extend((
-            "--ro-bind", "/dev/null", "/run/docker.sock"))
+        docker_sock = os.path.realpath("/run/docker.sock")
+        (hidden if outside(Path(docker_sock)) else covered).extend((
+            "--ro-bind", "/dev/null", docker_sock))
     return [
         bwrap, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", *hidden,
         # Without the last pair, root could mount all of it again and write.

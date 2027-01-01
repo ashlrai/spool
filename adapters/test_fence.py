@@ -298,6 +298,23 @@ class CommandTests(unittest.TestCase):
         self.assertGreater(argv.index("/me/.docker/run"), bind)
         self.assertLess(argv.index("/tmp"), bind)
 
+    def test_a_docker_socket_linked_into_a_writable_folder_stays_covered(self):
+        held = os.open(os.path.dirname(__file__), os.O_RDONLY)
+        self.addCleanup(os.close, held)
+        links = {"/run/docker.sock": "/me/docker.sock"}
+        with patch("shutil.which", return_value="/usr/bin/bwrap"), \
+                patch("os.path.realpath", side_effect=lambda place: links.get(place, place)), \
+                patch("os.path.isdir", return_value=False), patch("os.path.exists", return_value=True), \
+                patch.dict(os.environ, PATH="/tools", HOME="/home"), patch("fence.HOSTS", ()), \
+                patch("fence.aside") as aside:
+            argv = fence.on_linux({"/me": held}, ["true"])
+        _, status, ours = aside.call_args[0]
+        os.close(status)
+        os.close(ours)
+        sock = argv.index("/dev/null")
+        self.assertEqual(argv[sock + 1], "/me/docker.sock")
+        self.assertGreater(sock, argv.index("--bind-fd"))
+
     def test_bubblewrap_hides_rancher_desktop_in_the_home_folder(self):
         with patch("shutil.which", return_value="/usr/bin/bwrap"), patch("os.path.realpath", side_effect=str), \
                 patch("os.path.isdir", side_effect={"/me/.rd"}.__contains__), patch("os.path.exists", return_value=False), \
