@@ -250,7 +250,7 @@ async function sample(profile, ticket) {
     const reply = await bounded(chrome.runtime.sendNativeMessage("ai.ashlr.spool", payload), 13000);
     if (open) return paused;
     if (lease.denied) return "dashboard unavailable. Site access is off. Allow it in chrome://extensions.";
-    if (lease.unopened) return "dashboard unavailable. Chrome did not open a tab. It retries automatically.";
+    if (lease.unopened) return "dashboard unavailable. Chrome did not open a tab. It retries automatically. If it continues, restart Chrome.";
     if (!reading) {
       const setting = profile.source === "claude" ? "the time zone" :
         profile.source === "grok" ? "the account text" : "the account text and time zone";
