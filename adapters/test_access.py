@@ -1615,6 +1615,23 @@ class Readiness(unittest.TestCase):
         self.assertIn("could not write its report: standard output is closed. "
                       "Retry without the pipe or redirect output to a file.", stderr.getvalue())
 
+    def test_a_stdout_close_during_a_flush_is_reported_as_a_closed_pipe(self):
+        class Closing(io.StringIO):
+            def flush(self):
+                raise ValueError("I/O operation on closed file")
+
+        source = compile(Path(access.__file__).read_text(), access.__file__, "exec")
+        for args, kind in ((["--help"], "usage"), ([], "report")):
+            stderr = io.StringIO()
+            with patch.object(sys, "argv", [access.__file__, *args]), \
+                    patch.object(sys, "stdout", Closing()), patch.object(sys, "stderr", stderr), \
+                    patch.dict(os.environ, PATH=str(self.root)):
+                with self.assertRaises(SystemExit) as ended:
+                    exec(source, {"__name__": "__main__"})
+            self.assertEqual(ended.exception.code, 1)
+            self.assertIn(f"could not write its {kind}: standard output is closed.",
+                          stderr.getvalue())
+
     def test_a_closed_help_pipe_says_usage_could_not_be_written(self):
         class Closed(io.StringIO):
             def write(self, s):

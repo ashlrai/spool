@@ -498,7 +498,7 @@ if __name__ == "__main__":
                 print(f"access.py could not write its {kind}: standard output is closed. "
                       "Retry without the pipe or redirect output to a file.", file=sys.stderr)
         if sys.stdout is not None:
-            with suppress(OSError):
+            with suppress(OSError, ValueError):
                 sys.stdout.close()
         raise SystemExit(1)
 
@@ -520,7 +520,7 @@ if __name__ == "__main__":
         if helping:
             try:
                 print(usage, flush=True)
-            except BrokenPipeError:
+            except (BrokenPipeError, ValueError):
                 closed_pipe("usage")
             raise SystemExit(0)
         with suppress(BrokenPipeError, ValueError):
@@ -545,5 +545,5 @@ if __name__ == "__main__":
         raise SystemExit(2)
     try:
         print(json.dumps(observe(sys.argv[1:] or COMMANDS), separators=(",", ":")), flush=True)
-    except BrokenPipeError:
+    except (BrokenPipeError, ValueError):
         closed_pipe("report")
