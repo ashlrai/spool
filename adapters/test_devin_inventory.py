@@ -635,6 +635,25 @@ class DevinCatalogTests(unittest.TestCase):
             self.assertEqual(devin.newest(report, "swe"), "swe-3")
         self.assertEqual(swe.fullmatch.call_count, 1)
 
+    def test_permit_reports_a_malformed_saved_catalog_instead_of_crashing(self):
+        message = (
+            "Devin does not list this model as free on this account; "
+            "run python3 -I -S devin_inventory.py to see available models"
+        )
+        for families in (
+            None,
+            [None],
+            [{"id": "swe"}],
+            [{"id": "swe", "tiers": None}],
+            [{"id": "swe", "tiers": {"free": None}}],
+            [{"id": "swe", "tiers": {"free": [1]}}],
+        ):
+            report = {"plan": "max", "families": families}
+            with patch("devin_inventory.inventory", return_value=(report, True)):
+                with self.assertRaises(ValueError) as stopped:
+                    devin.permit("swe-high")
+            self.assertEqual(str(stopped.exception), message, families)
+
     def test_newest_falls_back_to_families_for_plain_dict_reports(self):
         models = [model(f"swe-{i}-high") for i in range(1, 101)]
         report = json.loads(json.dumps(devin.project(payload(family("swe", *models)), "max")))

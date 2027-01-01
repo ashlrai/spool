@@ -389,7 +389,10 @@ def newest(report, name):
     if latest is not None:
         best = latest.get(suffix)
         return best[1] if best else name
-    free = (uid for family in report["families"] for uid in family["tiers"].get("free", []))
+    families = report.get("families") if isinstance(report, dict) else None
+    if not isinstance(families, list):
+        return name
+    free = (uid for family in families for uid in family["tiers"].get("free", []))
     candidates = (
         uid
         for uid in free
@@ -399,7 +402,10 @@ def newest(report, name):
     )
     swe = filter(None, map(SWE.fullmatch, candidates))
     same = (m for m in swe if m[3] == suffix)
-    best = max(same, key=lambda m: (int(m[1]), int(m[2] or 0)), default=None)
+    try:
+        best = max(same, key=lambda m: (int(m[1]), int(m[2] or 0)), default=None)
+    except (AttributeError, KeyError, TypeError):
+        return name
     return best[0] if best else name
 
 
