@@ -353,7 +353,13 @@ fn check_panel(
         allow: permissions.allow.clone(),
     };
     let (e, at) = (engine(pool, state, &offline, task), now());
-    let choice = e.preview(Some(&pool.default), None, false, &e.ledger(at)?, at)?;
+    let choice = e.preview(
+        Some(&pool.default),
+        None,
+        false,
+        (&e.ledger(at)?, at),
+        false,
+    )?;
     ensure!(
         choice.excluded.is_empty(),
         "incomplete panel for {}: {:?}",
@@ -378,7 +384,10 @@ fn check_work(
     };
     let (e, at) = (engine(pool, state, &offline, task), now());
     let ledger = e.ledger(at)?;
-    let can = |name: &String| e.preview(Some(name), None, false, &ledger, at).is_ok();
+    let can = |name: &String| {
+        e.preview(Some(name), None, false, (&ledger, at), false)
+            .is_ok()
+    };
     ensure!(
         pool.actions.keys().any(can),
         "no action can take work {}",

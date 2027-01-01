@@ -1290,17 +1290,19 @@ impl Engine<'_> {
         self.route(forced, policy, planner, ledger, (cache, true), at)
     }
 
+    /// Who would get the job. With `probe`, one whose calls broke off is asked first, as a
+    /// shift does before it sends a job there again.
     pub(crate) fn preview(
         &self,
         forced: Option<&str>,
         policy: Option<&Policy>,
         planner: bool,
-        ledger: &Ledger,
-        at: u64,
+        (ledger, at): (&Ledger, u64),
+        probe: bool,
     ) -> Result<Choice> {
         let mut cache = Map::new();
         let mut route =
-            |ledger: &Ledger| self.preview_on(forced, policy, planner, ledger, &mut cache, at);
+            |ledger: &Ledger| self.route(forced, policy, planner, ledger, (&mut cache, probe), at);
         if ledger.last.is_empty() {
             return route(ledger);
         }

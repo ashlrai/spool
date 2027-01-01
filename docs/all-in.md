@@ -100,7 +100,9 @@ anywhere goes to C.
 
 **Why** in `spool plan` and `spool queue status ID` says in one sentence what decided.
 `spool plan` names who would get the job in a queue. If only [the last tenth of a
-plan](usage.md#more-at-once-before-it-is-lost) is left for it, that says so.
+plan](usage.md#more-at-once-before-it-is-lost) is left for it, that says so. As the queue
+does, it reads a limit again if the last reading is too old, and asks an agent whose calls
+broke off whether it answers.
 
 You cannot combine `--all-in` with a fixed `--action`, a `--policy` or an
 experiment. Those are for when you decide.
