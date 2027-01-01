@@ -1061,15 +1061,24 @@ class Site(unittest.TestCase):
             self.assertTrue({newcomer.UNIX[0], newcomer.WINDOWS[0]} <= set(lines) <= tried, (name, lines))
 
     def test_copying_the_install_steps_puts_spool_on_the_path_for_the_demo(self):
+        def copied(source):
+            blocks = re.findall(r'<div class="copy"><pre><code>(.*?)</code>', source, re.S)
+            return [html.unescape(re.sub(r"</?span>", "", block)) for block in blocks]
+
         before_demo = PAGES["/docs/start"].source.partition('id="2-see-it-work"')[0]
-        blocks = re.findall(r'<div class="copy"><pre><code>(.*?)</code>', before_demo, re.S)
-        copied = [html.unescape(re.sub(r"</?span>", "", block)) for block in blocks]
         readme = (ROOT / "README.md").read_text().partition("\n## Install\n")[2].partition("\n## ")[0]
         demos = re.findall(r"^```\w*\n(.*?)\n```$", readme, re.M | re.S)
+        first_step = (OUT / "llms.txt").read_text().partition("\n2. ")[0]
         for install, path, *_ in (newcomer.UNIX, newcomer.WINDOWS):
+            demo = f"{install}\n{path}\nspool up spool-demo"
             with self.subTest(install=install):
-                self.assertIn(f"{install}\n{path}", copied)
-                self.assertIn(f"{install}\n{path}\nspool up spool-demo", demos)
+                self.assertIn(f"{install}\n{path}", copied(before_demo))
+                self.assertIn(demo, demos)
+            with self.subTest(install=install, guide="agents"):
+                self.assertIn(demo, copied(PAGES["/agents"].source))
+                self.assertIn(demo, (OUT / "agents.md").read_text())
+            with self.subTest(install=install, guide="llms.txt"):
+                self.assertIn(f"   {install}\n   {path}\n   spool up spool-demo\n", first_step)
 
     def test_public_install_instructions_use_the_canonical_address(self):
         # Published install commands must match the canonical address the newcomer tests exercise.
