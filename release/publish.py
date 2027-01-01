@@ -534,6 +534,7 @@ def state(tag, text):
     if missing := unlisted(known):
         for name, digest in missing.items():
             first = f"const {name}: &[&str] = &[\n"
+            require(first in known, f"{WORKERS} has no list {name}.")
             known = known.replace(first, f'{first}    "{digest}", // {tag}\n')
         (ROOT / WORKERS).write_text(known, encoding="utf-8")
     if text:

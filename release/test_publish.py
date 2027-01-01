@@ -479,6 +479,15 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(reads, 1)
         self.assertIn(hashlib.sha256(b"print(2)  # PREVIOUS").hexdigest(), self.workers()[0])
 
+    def test_a_single_line_worker_list_is_rejected_when_updating(self):
+        self.work("print(2)")
+        (self.root / publish.WORKERS).write_text(
+            'const PREVIOUS: &[&str] = &[];\n'
+            'const PREVIOUS_FENCES: &[&str] = &[];\n', encoding="utf-8")
+        with patch.multiple(publish, ROOT=self.root, bump=lambda *_: None):
+            with self.assertRaisesRegex(publish.ReleaseError, "has no list PREVIOUS"):
+                publish.state(f"v{self.now}", "")
+
     def test_a_version_that_is_taken_moves_on(self):
         self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
         done = self.run_all()
