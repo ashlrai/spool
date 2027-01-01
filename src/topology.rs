@@ -196,7 +196,12 @@ impl Graph {
             "available"
         };
         let node = self.add(&id, key, state, provider);
-        node.reset_at = w["reset_at"].as_u64();
+        let unbegun = crate::holdings::waits(key, w);
+        node.reset_at = w["reset_at"].as_u64().filter(|_| !unbegun);
+        if unbegun {
+            let words = "It has not started. Its time begins with the first request";
+            node.evidence.push(words.into());
+        }
         node.observed_at = w["observed_at"].as_u64();
         if w["error"].is_null() {
             node.remaining_bps = w["observed_remaining_bps"].as_u64();
@@ -431,6 +436,24 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_limit_that_nobody_began_does_not_start_over_soon() {
+        let shown = |left: u64| {
+            let row = json!({"observed_at":1000,"reset_at":1300,"observed_remaining_bps":left,"remaining":7});
+            let usage = json!({"windows":{"claude-short":row}});
+            let mut graph = Graph::default();
+            graph.window("claude-short", &usage, None, 1060);
+            json!(graph.nodes["window:claude-short"])
+        };
+        let words = "It has not started. Its time begins with the first request";
+        let node = shown(10_000);
+        assert!(node["reset_at"].is_null(), "{node}");
+        assert_eq!(node["evidence"][0], words);
+        let node = shown(9_900);
+        assert_eq!(node["reset_at"], 1300);
+        assert_eq!(node["evidence"], json!(["7 units available to Spool"]));
+    }
 
     #[test]
     fn a_hosted_session_says_its_places_and_what_nobody_knows() {

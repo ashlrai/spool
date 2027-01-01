@@ -302,6 +302,14 @@ class GlmTests(unittest.TestCase):
         self.invoke(data, "--summary", reason="Try again later")
         self.invoke(data, "--fetch", *MAPS, reason="Try again later")
 
+    def test_invalid_success_flag_explains_the_expected_values(self):
+        reason = "success flag in the quota response. Check for true or false without quotes."
+        for flag in (None, 0, 1, "true", PRIVATE):
+            with self.subTest(flag=flag):
+                data = dict(envelope(SHORT), success=flag)
+                self.invoke(data, "--summary", reason=reason)
+                self.invoke(data, "--fetch", *MAPS, reason=reason)
+
     def test_error_without_code_or_success_says_to_retry(self):
         data = {"error": PRIVATE}
         reason = "service reported an error. Try again later."
@@ -972,6 +980,17 @@ class GlmTests(unittest.TestCase):
             err.getvalue(), "Could not write the quota result to standard output.\n"
         )
 
+    def test_missing_stdout_does_not_consume_stdin_or_fetch(self):
+        raw = json.dumps(envelope(SHORT)).encode()
+        self.stdin.buffer = io.BytesIO(raw)
+        self.response.read.return_value = raw
+        with redirect_stdout(None), redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(glm_usage.main([]), 1)
+            self.assertEqual(glm_usage.main(["--fetch"]), 1)
+        self.assertEqual(self.stdin.buffer.tell(), 0)
+        self.https.assert_not_called()
+        self.assertEqual(err.getvalue().count("standard output"), 2)
+
     def test_missing_stdout_does_not_report_success(self):
         self.stdin.buffer.read.return_value = json.dumps(envelope(SHORT)).encode()
         err = io.StringIO()
@@ -1092,6 +1111,15 @@ class GlmTests(unittest.TestCase):
             "--summary",
             reason="unrecognized",
         )
+
+    def test_non_object_quota_entries_name_the_expected_shape(self):
+        reason = "quota entry must be an object"
+        for row in (None, [], PRIVATE, 0, True):
+            with self.subTest(row=row):
+                data = envelope(row)
+                self.invoke(data, reason=reason)
+                self.invoke(data, "--summary", reason=reason)
+                self.invoke(data, "--fetch", *MAPS, reason=reason)
 
     def test_missing_or_mistyped_row_type_names_the_field(self):
         reason = "quota entry type is missing or is not a string"
@@ -1312,6 +1340,14 @@ class GlmTests(unittest.TestCase):
             for _ in range(10):
                 self.invoke(b"{", reason="not valid JSON")
         self.assertEqual(dump.call_count, 0)
+
+    def test_identical_failure_replies_are_encoded_once(self):
+        if hasattr(glm_usage, "reason_json"):
+            glm_usage.reason_json.cache_clear()
+        encode = self.mock("glm_usage.ENCODER.encode", wraps=glm_usage.ENCODER.encode)
+        for _ in range(32):
+            self.invoke(b"{", reason="not valid JSON")
+        self.assertEqual(encode.call_count, 1)
 
     def test_map_rejects_window_name_starting_with_hyphen(self):
         for target in ("-", "-short", "--fetch"):

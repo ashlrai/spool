@@ -1161,6 +1161,7 @@ impl Server {
                 "valid_until",
                 "error",
                 "reads",
+                "unbegun",
             ],
         );
         for row in allowances.values_mut() {
@@ -1198,6 +1199,14 @@ impl Server {
                     true => pick(ship, &["stage", "number", "url", "waits", "last", "queued"]),
                     false => pick(&all, &["landed"]),
                 };
+                // Whoever made a change gave it its title, and that can name a file.
+                for titles in ["/waits", "/last/titles"] {
+                    let titles = row.pointer_mut(titles).and_then(Value::as_array_mut);
+                    for title in titles.into_iter().flatten() {
+                        let said = title.as_str().unwrap_or_default();
+                        *title = json!(inbox::unnamed(&self.state, None, said));
+                    }
+                }
                 row["paused"] = all["paused"].clone();
                 row["running"] = all["running"].clone();
                 row["releasing"] = json!(ship["then"].is_string());
@@ -1409,10 +1418,12 @@ impl Server {
             }
             (_, n) => format!("{} and {} more", names.join(", "), n - names.len()),
         };
-        format!(
-            "\n\nWithout {names}. For that, add --all-in --live to `spool remote serve` on your \
-             computer."
-        )
+        // The app starts this server itself, with what its own switches say.
+        let how = match self.options.attached {
+            true => "turn on All-in mode in Factory settings of Spool",
+            false => "add --all-in --live to `spool remote serve`",
+        };
+        format!("\n\nWithout {names}. For that, {how} on your computer.")
     }
 
     fn start(&self, hours: u8, device: &Device) -> Result<Value> {

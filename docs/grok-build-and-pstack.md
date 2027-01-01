@@ -32,11 +32,23 @@ limit. The local `--connect grok` does not set it up. Whether a particular accou
 model or API works must be checked separately; this guide does not report a live
 cloud run. A provider-hosted session is not a hosted Spool coordinator.
 
-Grok Bot has its own cloud environment and can use its own connected tools. In
-Spool it is a persistent teammate, not the `grok` terminal worker or a Cloud
-Agents API session. Only a person who has authorized the repository and the work
-should hand it an issue. A reported activity state is not evidence that a code
-change passed checks. Inspect the actual pull request and its exact check results.
+Grok Bot has its own cloud environment and connected tools. It is a persistent
+teammate, not the `grok` terminal worker or a Cloud Agents API session. Keep its
+account, repository access and message route separate.
+
+- **Desktop:** Prepare a [handoff](persistent-agents.md#hand-over-one-issue) and
+  review it before sending. A desktop route needs a unique chat name and an
+  authorized worker. `spool team sync --grok-bot` imports the visible roster, not
+  messages. [Grok Bot deep links](https://docs.grok.com/grok-bot/deep-links)
+  prefill a message but do not send it.
+- **Slack:** A [Team Bot](https://docs.grok.com/grok-bot/create-a-team-bot) needs
+  its own Slack setup. Spool's [Slack bus](bus.md#write-to-a-slack-channel) uses
+  a separate authorized app. A Slack delivery receipt does not mean the Bot
+  read or acted on the message.
+
+Only hand over approved repository work. A reported activity state does not
+prove message receipt or passing checks. Inspect the actual pull request and
+its exact check results.
 The current [persistent-agent table](persistent-agents.md#what-each-one-needs)
 has no attributed public contribution for Grok Bot. That is not proof that it has
 never been used.

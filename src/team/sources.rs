@@ -167,9 +167,34 @@ fn name_apart(team: &Team, packet: &mut Packet) {
             .collect::<BTreeSet<_>>()
             == theirs
     };
-    if team.memories.iter().any(own) || other.is_some_and(|other| !same(other)) {
-        for note in &mut packet.memories {
+    let saved = &team.memories;
+    let apart = saved.iter().any(own) || other.is_some_and(|other| !same(other));
+    // Keep the reviewed name of a chunk even after a shorter name becomes free.
+    let mut renamed = Map::new();
+    for (id, old) in saved {
+        if old.project == packet.project
+            && let Some((name, _)) = id.split_once('_')
+        {
+            renamed.insert(name.replacen(&mark, "project-", 1), id);
+        }
+    }
+    for note in &mut packet.memories {
+        if let Some(id) = renamed.get(&note.id) {
+            note.id.clone_from(id);
+            continue;
+        }
+        if apart {
             note.id = note.id.replacen("project-", &mark, 1);
+        }
+        // A note edited by hand or imported separately keeps its ID.
+        if saved.get(&note.id).is_some_and(|n| n.project.is_none()) {
+            for number in 2..=saved.len() + 1 {
+                let id = format!("{}_{number}", note.id);
+                if !saved.contains_key(&id) {
+                    note.id = id;
+                    break;
+                }
+            }
         }
     }
 }
@@ -260,7 +285,7 @@ fn merge(team: &mut Team, packet: &Packet, removed: &[String], at: u64) -> Resul
             );
             // `name_apart` left only those that this project takes over.
             ensure!(
-                old.project.is_none() || packet.project.is_some(),
+                old.project.is_some() == packet.project.is_some(),
                 "memory belongs to a different project root: {}",
                 n.id
             );

@@ -151,12 +151,17 @@ _DASHBOARD = _PREAMBLE.replace("EXTRA_HIDDEN", "style.display === 'none'") + r""
         return !!hit && el.contains(hit);
     }
     const clean = s => (s || '').trim().replace(/\s+/g, ' ');
-    const text = el => clean(el.innerText);
+    const text = el => {
+        if (el.querySelectorAll)
+            for (const child of el.querySelectorAll('*'))
+                if (clean(child.innerText || '') && !visible(child)) return null;
+        return clean(el.innerText);
+    };
     const rows = [];
     let accounts = [];
     COLLECT_ROWS
     if (!focused() || !rows.length || rows.length > 32 ||
-        rows.some(row => row.some(s => Array.from(s).length > 256))) return '';
+        rows.some(row => row.some(s => typeof s !== 'string' || Array.from(s).length > 256))) return '';
     return JSON.stringify({rows, accounts});
 })()
 """
@@ -218,6 +223,7 @@ _BUTTONS = r"""
             ((b.tagName || '').toUpperCase() === 'A' &&
              /(?:^|\s)(?:next|prev|previous)(?:\s|$)/i.test(b.getAttribute('rel') || ''))) return '';
         const name = text(b);
+        if (name === null) return '';
         const paging = [name, label.trim().replace(/\s+/g, ' ')].some(v =>
             /^(?:(?:go to )?(?:(?:next|previous|first|last)(?: page)?|page\s+[0-9]+)|(?:show|load) more)$/i.test(v));
         // An open menu offers other accounts. Only a button outside it can name this one.
@@ -256,6 +262,8 @@ _METERS = r"""
             }
             if (p.querySelector('form,iframe,input,textarea,select,[contenteditable],' + dialogSelector)) break;
             if (!visible(p)) continue;
+            for (const child of p.querySelectorAll ? p.querySelectorAll('*') : [])
+                if (clean(child.innerText || '') && !visible(child)) return '';
             const lines = (p.innerText || '').split(/\r?\n/).map(clean);
             const names = lines.filter(line => labels.includes(line));
             const resets = lines.filter(line => /^Resets\s/.test(line));
@@ -449,14 +457,13 @@ def _read(browser, script, url, limit, extra=None):
         raise _Problem(f"{argv[0]} was not found. Check your macOS installation and retry.")
     if status != 0 or data is None:
         raise _ReadFailed()
-    require(len(data) <= utf8_limit and data.endswith(b"\n") and data.count(b"\n") == 1)
+    require(data.endswith(b"\n") and data.count(b"\n") == 1)
     try:
         result = data[:-1].decode("utf-8")
     except UnicodeDecodeError:
         result = None
     # Raise outside the handler to keep the raw bytes out of the exception chain.
-    require(result is not None)
-    require(len(result.encode("utf-16-le")) // 2 <= limit)
+    require(result is not None and len(result.encode("utf-16-le")) // 2 <= limit)
     return result
 
 
