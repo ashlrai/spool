@@ -78,6 +78,21 @@ class SlackTests(unittest.TestCase):
         self.assertTrue(bus.mailable(exact))
         self.assertEqual(calls, [bus.LONGEST // 2])
 
+    def test_printable_mail_skips_per_character_iteration(self):
+        steps = 0
+
+        class Counted(str):
+            def __iter__(self):
+                nonlocal steps
+                for ch in super().__iter__():
+                    steps += 1
+                    yield ch
+
+        self.assertTrue(bus.mailable(Counted("a" * bus.LONGEST)))
+        self.assertEqual(steps, 0)
+        self.assertTrue(bus.mailable(Counted("line one\n\tline two")))
+        self.assertFalse(bus.mailable(Counted("answer\x1b[2J")))
+
     def test_clock_mismatch_names_missing_time_or_skew_and_the_next_step(self):
         channel = dict(id=ROUTE["target"], is_member=True, is_archived=False, is_ext_shared=False)
         cases = [(None, {"cause": "missing_service_time", "next": "retry"}),

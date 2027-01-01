@@ -325,7 +325,8 @@ def shown(text, file):
 def mailable(text):
     # What local mail can hold: shown signs, tabs or newlines, and within the byte limit.
     return (isinstance(text, str) and len(text) <= LONGEST
-            and text.strip() != "" and all(c.isprintable() or c in "\n\t" for c in text)
+            and text.strip() != ""
+            and (text.isprintable() or all(c.isprintable() or c in "\n\t" for c in text))
             and (len(text) <= LONGEST // 4 or text.isascii()
                  or len(text.encode("utf8")) <= LONGEST))
 
