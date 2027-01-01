@@ -177,12 +177,7 @@ fn folder(q: &Queue, id: &str) -> Result<PathBuf> {
 
 /// These jobs with all that they began after themselves, each after those.
 fn line(q: &Queue, jobs: &[String]) -> Result<Vec<Entry>> {
-    fn add(
-        q: &Queue,
-        id: &str,
-        seen: &mut BTreeSet<String>,
-        out: &mut Vec<Entry>,
-    ) -> Result<()> {
+    fn add(q: &Queue, id: &str, seen: &mut BTreeSet<String>, out: &mut Vec<Entry>) -> Result<()> {
         // A damaged queue must not go round in a circle.
         if seen.insert(id.into()) {
             let job = q.get(id)?;

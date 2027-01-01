@@ -94,7 +94,7 @@ pub(super) const WORDS: &[Words] = &[
         best: "It comes first because more work waits behind it.",
         nothing: "If you do nothing, the plan stays where it is." },
     Words { of: "plan.behind", several: "",
-        ask: "No agent could finish {work}, and others need it. Try again?", why: "",
+        ask: "", why: "",
         answers: &[
             way("again", "Try it again", "An agent starts over as soon as one is free, and the others go on once it has passed.{cost}", "An agent tries {work} again."),
             way("go", "Leave it", "The others wait until you cancel them or have it tried again.", "You left {work} as it is."),
@@ -104,7 +104,7 @@ pub(super) const WORDS: &[Words] = &[
         best: "It comes first because more work waits behind it.",
         nothing: "If you do nothing, the others wait." },
     Words { of: "plan.clash", several: "",
-        ask: "Look at why {work} cannot begin.", why: "",
+        ask: "", why: "",
         answers: &[
             way("open", "See the job", "It names the changes that it needs, and what does not fit.", ""),
             CANCEL,

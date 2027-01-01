@@ -250,6 +250,7 @@ impl<'a> See<'a> {
                     let look = Answer::open("", "job", &["queue", "status", id]);
                     Entry {
                         case: "plan.clash",
+                        ask: format!("Look at why {} cannot begin.", words::work(id)),
                         why: format!("{} No agent works on it before.", said(row, "why")),
                         ..entry("plan", vec![look, cancel])
                     }
@@ -268,6 +269,10 @@ impl<'a> See<'a> {
                             let jobs = crate::trace::many(waiting as u64, "job");
                             Entry {
                                 case: "plan.behind",
+                                ask: format!(
+                                    "No agent could finish {}, and others need it. Try again?",
+                                    words::work(id)
+                                ),
                                 waiting,
                                 text,
                                 why: format!(

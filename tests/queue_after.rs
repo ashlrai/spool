@@ -258,6 +258,8 @@ fn a_failed_job_holds_those_behind_it_until_another_try_of_it_passed() {
     assert_eq!(about[0]["job"], "new");
     let why = about[0]["why"].as_str().unwrap();
     assert!(why.contains("4 jobs wait behind it"), "{why}");
+    let ask = "No agent could finish “New”, and others need it. Try again?";
+    assert_eq!(about[0]["ask"], ask);
 
     fs::remove_file(shop.root().join("bad-new")).unwrap();
     shop.run(&[
@@ -327,7 +329,8 @@ fn changes_that_do_not_go_together_are_said_and_nobody_is_asked() {
     );
     let inbox = shop.run(&["inbox"]);
     let entries = inbox["entries"].as_array().unwrap();
-    assert!(entries.iter().any(|e| e["job"] == "three"), "{inbox}");
+    let about = entries.iter().find(|e| e["job"] == "three").unwrap();
+    assert_eq!(about["ask"], "Look at why “Three” cannot begin.");
     let first = shop.receipt("three");
     shop.work();
     assert_eq!(shop.receipt("three"), first, "a second look says the same");
