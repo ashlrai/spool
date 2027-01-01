@@ -1024,14 +1024,14 @@ mod tests {
         // A relative name is looked up from the folder of the command that
         // starts it, which is not always this process's folder.
         let cwd = std::env::current_dir().unwrap();
-        if let Ok(relative) = std::path::Path::new(here).strip_prefix(&cwd) {
-            if relative.components().count() > 1 {
-                assert!(
-                    !ours(relative.to_str().unwrap()),
-                    "{} is a relative name",
-                    relative.display()
-                );
-            }
+        if let Ok(relative) = std::path::Path::new(here).strip_prefix(&cwd)
+            && relative.components().count() > 1
+        {
+            assert!(
+                !ours(relative.to_str().unwrap()),
+                "{} is a relative name",
+                relative.display()
+            );
         }
         for old in [&gone, &replaced] {
             for rest in [&["check-lead"][..], &["prove", "--original", "a"]] {
