@@ -122,6 +122,7 @@ there. The person gives you that. Then, again and again:
 
    gh issue list --repo OWNER/REPO --label "agent ready" --search "sort:created-asc"
 
+For each issue, read its text and its comments first. A claim can be in either.
 Take the oldest one that nobody took in the last day, and comment "Taking this." If others use
 your account too, add who you are in one word, as in "Taking this. codex". If you cannot comment,
 push a branch such as codex/spool-12 for issue 12 first. It says the same. Branch from main in
