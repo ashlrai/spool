@@ -898,6 +898,21 @@ class PacketTests(unittest.TestCase):
                         bus.bridge(self.args)
                 self.assertEqual(listed.call_count, expected_calls)
 
+    def test_parent_traversal_paths_are_rejected_without_lstat(self):
+        with tempfile.TemporaryDirectory() as root:
+            engine = Path(root) / "spool"
+            sub = Path(root) / "sub"
+            sub.mkdir()
+            engine.touch(mode=0o700)
+            traversing = sub / ".." / "spool"
+            for spool, pool, expected_calls in [(traversing, engine, 0),
+                                                (engine, traversing, 1)]:
+                self.args.__dict__.update(action="preview", spool=spool, pool=pool)
+                with patch.object(bus.os, "lstat", wraps=bus.os.lstat) as listed:
+                    with self.assertRaisesRegex(bus.Hold, "invalid_paths"):
+                        bus.bridge(self.args)
+                self.assertEqual(listed.call_count, expected_calls)
+
     def test_foreign_owned_trusted_files_are_held_before_the_engine_runs(self):
         with tempfile.TemporaryDirectory() as root:
             engine = Path(root) / "spool"

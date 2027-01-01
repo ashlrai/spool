@@ -175,7 +175,7 @@ def bridge(args):
     check(re.fullmatch(KEY, args.id) and re.fullmatch(DIGEST, args.expect_pool)
           and re.fullmatch(ALIAS, args.target), "invalid_scope")
     for path in (args.spool, args.pool):
-        check(path.is_absolute(), "invalid_paths")
+        check(path.is_absolute() and ".." not in path.parts, "invalid_paths")
         try:
             info = os.lstat(path)
             valid = (stat.S_ISREG(info.st_mode)
