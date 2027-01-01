@@ -689,7 +689,8 @@ pub fn hear(p: &mut Round, errands: &mut Errands, wait: bool, hub: &Hub) -> Resu
     let done: Vec<_> = errands
         .control
         .iter()
-        .filter_map(|(worker, errand)| ready(errand).then(|| worker.clone()))
+        .filter(|(_, errand)| ready(errand))
+        .map(|(worker, _)| worker.clone())
         .collect();
     for worker in done {
         if let Some(errand) = errands.control.remove(&worker) {
