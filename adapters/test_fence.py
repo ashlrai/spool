@@ -267,7 +267,8 @@ class CommandTests(unittest.TestCase):
             (True, "/tmp --tmpfs /run", f"--unshare-net --bind-fd {a} /tmp/a --bind-fd {b} /b"),
         ):
             with self.subTest(local=local), patch("shutil.which", return_value="/usr/bin/bwrap"), patch("os.path.exists", return_value=True), \
-                    patch("os.path.isdir", return_value=True), patch.dict(os.environ, HOME="/me"), patch("fence.HOSTS", ()), \
+                    patch("os.path.isdir", return_value=True), patch("os.path.realpath", side_effect=str), \
+                    patch.dict(os.environ, HOME="/me"), patch("fence.HOSTS", ()), \
                     patch("fence.aside") as aside:
                 argv = fence.on_linux({"/tmp/a": a, "/b": b}, ["tool", "--flag"], local)
                 _, status, ours = aside.call_args[0]
@@ -337,6 +338,22 @@ class CommandTests(unittest.TestCase):
         os.close(ours)
         tmpfs = argv.index("--tmpfs")
         self.assertEqual(argv[tmpfs + 1], "/tmp")
+        self.assertGreater(tmpfs, argv.index("--bind-fd"))
+
+    def test_tmp_linked_into_a_writable_folder_stays_covered(self):
+        held = os.open(os.path.dirname(__file__), os.O_RDONLY)
+        self.addCleanup(os.close, held)
+        links = {"/tmp": "/me/tmp"}
+        with patch("shutil.which", return_value="/usr/bin/bwrap"), \
+                patch("os.path.realpath", side_effect=lambda place: links.get(place, place)), \
+                patch("os.path.isdir", side_effect={"/tmp", "/me/tmp"}.__contains__), patch("os.path.exists", return_value=False), \
+                patch.dict(os.environ, PATH="/tools"), patch("fence.HOSTS", ()), patch("fence.aside") as aside:
+            argv = fence.on_linux({"/me": held}, ["true"])
+        _, status, ours = aside.call_args[0]
+        os.close(status)
+        os.close(ours)
+        tmpfs = argv.index("--tmpfs")
+        self.assertEqual(argv[tmpfs + 1], "/me/tmp")
         self.assertGreater(tmpfs, argv.index("--bind-fd"))
 
     def test_no_program_that_starts_containers_can_be_asked(self):
