@@ -1528,8 +1528,23 @@ impl Server {
     fn turns(&self) -> Result<Value> {
         let command = self.spool(&["lead", "--history", "--include-text", "--limit", "20"])?;
         let out = transport::run(command, b"", 10_000, 4 << 20)?;
-        let report: Value = transport::object(&out.stdout).context("Leader history unavailable")?;
-        Ok(report["turns"].clone())
+        let mut report: Value =
+            transport::object(&out.stdout).context("Leader history unavailable")?;
+        // The leader knows the project. What the person wrote themselves stays as it is.
+        let clean = |row: &mut Value, keys: &[&str]| {
+            for key in keys {
+                if let Some(text) = row[key].as_str() {
+                    row[key] = json!(inbox::unnamed(&self.state, None, text));
+                }
+            }
+        };
+        for turn in report["turns"].as_array_mut().into_iter().flatten() {
+            clean(turn, &["answer"]);
+            for step in turn["steps"].as_array_mut().into_iter().flatten() {
+                clean(step, &["says", "text", "why", "asks", "failed"]);
+            }
+        }
+        Ok(report["turns"].take())
     }
 
     fn leader(&self) -> Result<Value> {
@@ -1552,8 +1567,8 @@ impl Server {
                 }
             }
         }
-        // A turn has the names as the project writes them. A phone whose line broke
-        // finds its message by the words that it sent.
+        // A turn has the words of the person as they wrote them. A phone whose line broke
+        // finds its message by what it sent.
         Ok(json!({"turns":turns, "asking":asking, "asked":last(true)}))
     }
 

@@ -569,6 +569,10 @@ class Parts(unittest.TestCase):
                             ("grokker", "grokker"), ("qwen-code-2", "qwen-code")):
             self.assertEqual(agents.worker(name), agent)
         self.assertEqual(agents.told("grokker", 3), {"id": "grokker", "name": "grokker", "mark": None, "changes": 3})
+        # Anybody can write such a line, and its words go on a page.
+        for name, agent in (("Claude <ann@example.com>", "Claude"), ("Claude <noreply@anthropic.com>", "claude"),
+                            ("ann@example.com", None), ("<ann@example.com>", None), ("[here](https://example.com)", None)):
+            self.assertEqual(agents.worker(name), agent)
         # Codex puts its own address into the commits it makes, and its account has its name.
         for who in ("Codex <codex@openai.com>", "Codex <noreply@openai.com>", "codex", "Codex <7+codex@users.noreply.github.com>"):
             self.assertEqual(agents.signed(who), "codex", who)
@@ -637,7 +641,8 @@ class Parts(unittest.TestCase):
 
 def repair(number, opened, closed=None, title="Repair main", **more):
     return {"number": number, "title": title, "created_at": opened, "closed_at": closed,
-            "state": "closed" if closed else "open", **more}
+            "state": "closed" if closed else "open", "user": {"login": "github-actions[bot]"},
+            "author_association": "NONE", **more}
 
 
 class RedMain(unittest.TestCase):
@@ -665,6 +670,16 @@ class RedMain(unittest.TestCase):
         self.assertEqual([one["number"] for one in found["issues"]], [2, 3, 4])
         self.assertEqual(found["issues"][0], {"number": 2, "created_at": "2026-01-02T10:00:00Z",
                                               "closed_at": "2026-01-02T11:00:00Z"})
+
+    def test_only_the_project_itself_says_that_main_is_red(self):
+        issues = [
+            repair(2, "2026-01-02T10:00:00Z", "2026-01-02T11:00:00Z", user={"login": "ann"}, author_association="OWNER"),
+            repair(3, "2026-01-03T01:00:00Z", "2026-01-04T02:00:00Z", user={"login": "stranger"}),
+            repair(4, "2026-01-03T01:00:00Z", "2026-01-04T02:00:00Z", user=None),
+        ]
+        found, days = self.days(issues)
+        self.assertEqual([one["number"] for one in found["issues"]], [2])
+        self.assertEqual(days["2026-01-03"], 0)
 
     def test_an_open_repair_counts_until_the_count_and_a_span_splits_at_midnight(self):
         issues = [repair(5, "2026-01-04T23:00:00Z")]

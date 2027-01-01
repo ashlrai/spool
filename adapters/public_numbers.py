@@ -32,6 +32,7 @@ STAR_DAYS = 256
 HEAD = "merge\tpull request\tmerged\tchecked commit\tpassed\tlent by\tagent"
 # `spool contribute` writes this at the top of a request, and below it who did the work.
 LENT = re.compile(r"<!-- spool-contribution -->\n(?:.*?^Agent: ([\w.-]{1,40})\s*$)?", re.S | re.M)
+NAMED = re.compile(r"\w[\w .+-]{0,63}")
 REQUESTS = """query($owner: String!, $name: String!, $after: String) {repository(owner: $owner, name: $name) {
   pullRequests(states: MERGED, first: 50, after: $after, orderBy: {field: UPDATED_AT, direction: DESC}) {
     pageInfo {hasNextPage endCursor} nodes {number updatedAt mergedAt body author {login} mergeCommit {oid} commits(last: 1) {nodes {commit {oid
@@ -159,6 +160,11 @@ class Agents:
 
     def worker(self, name):
         """A worker of Spool has the name of its agent, and maybe more after it."""
+        if "@" in name and self.signed(name):
+            return self.signed(name)
+        name = name.partition("<")[0].strip()
+        if not NAMED.fullmatch(name):  # Anybody can write one, and it goes on a page. No address does.
+            return None
         found = [key for key in self.rows if f"{name}-".startswith(f"{key}-")]
         key = max(found, key=len, default=name)
         row = self.rows.get(key, {})
@@ -408,11 +414,19 @@ def release_downloads(releases, observed):
             "platforms": by_system, "assets": [assets[aid] for aid in sorted(assets)]}
 
 
+RIGHTS = ("OWNER", "MEMBER", "COLLABORATOR")
+
+
 def red_main(issues, start, now):
-    """Seconds each UTC day that `main` was red, from issues titled Repair main."""
+    """Seconds each UTC day that `main` was red, from issues titled Repair main that a workflow
+    of the project or somebody with rights in it opened."""
     kept, spans = [], []
     for issue in issues:
         if not isinstance(issue, dict) or issue.get("pull_request") or issue.get("title") != "Repair main":
+            continue
+        # Anybody can open an issue with this title.
+        by = issue.get("user") or {}
+        if by.get("login") != "github-actions[bot]" and issue.get("author_association") not in RIGHTS:
             continue
         try:
             opened = seconds(issue["created_at"])

@@ -229,6 +229,24 @@ pub(super) fn closes(text: &str) -> Option<String> {
     Some(two.join(" "))
 }
 
+/// The beginning of a line that `spool queue` and the improve loop put below their own commits.
+/// The map and the numbers read those.
+pub(super) fn ours(text: &str) -> Option<String> {
+    const OWN: [&str; 5] = [
+        "spool-job:",
+        "spool-change:",
+        "written-by:",
+        "reviewed by ",
+        "repairs:",
+    ];
+    text.lines().find_map(|line| {
+        let line = line.trim();
+        let small = line.to_ascii_lowercase();
+        let key = OWN.iter().find(|key| small.starts_with(**key))?;
+        Some(line[..key.len()].trim().to_owned())
+    })
+}
+
 /// Small words without the marks around them.
 fn plain(text: &str) -> Vec<&str> {
     let marks = |c: char| !c.is_alphanumeric();

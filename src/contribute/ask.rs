@@ -191,7 +191,16 @@ pub(super) fn call(
     let ms = began.elapsed().as_millis() as u64;
     // Somebody ended it, so how it went says nothing about the agent.
     let stopped = transport::interrupted();
-    let (answer, limit, signed_in) = heard(out.ok(), ms);
+    let (mut answer, limit, signed_in) = heard(out.ok(), ms);
+    if let Answer::Reply(reply) = &mut answer {
+        let asked = String::from_utf8_lossy(request);
+        if reply
+            .keep_keys(&resource, |_, key| asked.contains(key))
+            .is_some()
+        {
+            answer = Answer::Unusable;
+        }
+    }
     store::change(state, |ledger| {
         ledger.pending.remove(&run);
         if stopped {

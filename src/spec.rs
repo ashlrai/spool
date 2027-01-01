@@ -923,6 +923,26 @@ pub struct Reply {
     pub tokens: Option<u64>,
 }
 
+impl Reply {
+    /// Take the keys that Spool gave this worker out of its words, because they can go to GitHub
+    /// with nobody in between. Says which key a file has that was not there before, and in which.
+    pub(crate) fn keep_keys(
+        &mut self,
+        r: &Resource,
+        had: impl Fn(&str, &str) -> bool,
+    ) -> Option<(String, String)> {
+        let keys = crate::trace::keys(r);
+        for (name, value) in &keys {
+            self.brief = self.brief.replace(value, &format!("[{name}]"));
+        }
+        self.edits.iter().find_map(|(path, text)| {
+            let new = |value: &str| text.contains(value) && !had(path, value);
+            let (name, _) = keys.iter().find(|(_, value)| new(value))?;
+            Some((name.clone(), path.clone()))
+        })
+    }
+}
+
 pub fn compact(mut brief: String) -> String {
     let mut end = brief.len().min(4096);
     while !brief.is_char_boundary(end) {

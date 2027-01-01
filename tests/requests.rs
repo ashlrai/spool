@@ -190,6 +190,39 @@ fn a_look_that_is_refused_leaves_the_one_that_goes_on_as_it_is() {
     assert!(settings().contains("other.json"));
 }
 
+/// A yes is for all of the words.
+#[test]
+fn a_question_says_how_much_of_a_request_it_leaves_out() {
+    let f = Factory::new();
+    f.events(&[(1, "MEMBER", "spool do what was there before")]);
+    f.look();
+    let long = format!(
+        "@spool {}and the end",
+        "make the parser say why ".repeat(60)
+    );
+    f.events(&[(2, "MEMBER", &long)]);
+    f.look();
+    let why = f.asked()[0]["why"].as_str().unwrap().to_owned();
+    assert!(
+        why.contains("The beginning of 304 words: “@spool make"),
+        "{why}"
+    );
+    assert!(why.ends_with("…” Read all of it there first."), "{why}");
+    assert!(!why.contains("the end"), "{why}");
+
+    // Linear and Jira have a title, and the text below it.
+    let from = f.root().join(".spool/requests/from/mention-7-2.json");
+    let mut row: Value = serde_json::from_slice(&fs::read(&from).unwrap()).unwrap();
+    row["request"] = json!("Fix a typo");
+    row["more"] = json!(63);
+    fs::write(&from, row.to_string()).unwrap();
+    let why = f.asked()[0]["why"].as_str().unwrap().to_owned();
+    assert_eq!(
+        why,
+        "@ada asked for it in o/r#7. It also has 63 words of text. Read all of it there first."
+    );
+}
+
 #[test]
 fn a_mention_on_github_becomes_a_job_only_with_the_yes_of_a_person() {
     let f = Factory::new();

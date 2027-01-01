@@ -247,6 +247,26 @@ fn a_phone_does_what_the_leader_offers_and_takes_it_back() {
 }
 
 #[test]
+fn the_answers_of_the_leader_name_no_file_on_a_phone() {
+    let factory = Factory::new(&["--leader", "solo", "--live"]);
+    let token = factory.join();
+    let step = json!({"do":"pause", "why":"See src/pay/keys.py."});
+    let says = "The login failed, because /Users/me/client/billing_acme.py is gone. See test_a.py.";
+    let more = json!({"answer":says, "action":"pause", "do":[step]});
+    fs::write(factory.root().join("offers.json"), more.to_string()).unwrap();
+    let ask = "Why did src/login.py fail?";
+    let sent = factory.post("/api/leader", &token, json!({"message":ask}));
+    assert_eq!(sent.0, 200);
+    let turn = factory.get("/api/leader", &token).1["turns"][0].take();
+    assert_eq!(turn["message"], ask);
+    assert_eq!(
+        turn["answer"],
+        "The login failed, because a file is gone. See a file."
+    );
+    assert_eq!(turn["steps"][0]["why"], "See a file.");
+}
+
+#[test]
 fn a_phone_whose_pairing_reply_got_lost_asks_once_more() {
     let factory = Factory::new(&[]);
     let code = factory.pair_code();

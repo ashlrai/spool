@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    path::Path,
     time::{Duration, Instant, SystemTime},
 };
 
@@ -345,7 +346,7 @@ impl Offer {
              **{PROOF}**\n\nAdd a test in {} that fails without your change and passes with it. This runs it:\n\n```sh\n{}\n```\n\n",
             list.collect::<String>(),
             tests.join(" or "),
-            words(&area.test),
+            words(&there(&area.test)),
         )
     }
 
@@ -380,6 +381,19 @@ impl Offer {
             self.task(area),
         )
     }
+}
+
+/// The command for somebody else, who has the program in a place of their own.
+fn there(command: &[String]) -> Vec<String> {
+    let word = |(at, word): (usize, &String)| {
+        let program = Path::new(word);
+        let name = program
+            .file_name()
+            .filter(|_| at == 0 && program.is_absolute());
+        let name = name.and_then(|name| name.to_str());
+        name.map_or_else(|| crate::still::plain(word), str::to_owned)
+    };
+    command.iter().enumerate().map(word).collect()
 }
 
 /// A command as somebody would type it.

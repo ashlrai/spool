@@ -2127,6 +2127,20 @@ const ROOTS: &[&str] = &[
     "workspaces",
 ];
 
+/// Endings of files that hold code, settings or text.
+const FILES: [&str; 53] = [
+    "bat", "c", "cc", "cfg", "cjs", "conf", "cpp", "cs", "css", "csv", "cts", "go", "gradle", "h",
+    "hpp", "html", "ini", "ipynb", "java", "js", "json", "jsonl", "jsx", "kt", "lock", "log",
+    "lua", "md", "mdx", "mjs", "mts", "patch", "php", "pl", "proto", "ps1", "py", "rb", "rs",
+    "rst", "scss", "sh", "sql", "svelte", "swift", "toml", "ts", "tsx", "txt", "vue", "xml",
+    "yaml", "yml",
+];
+
+/// What people call by a name that ends like one.
+const PACKAGES: [&str; 12] = [
+    "alpine", "chart", "d3", "discord", "ember", "express", "next", "node", "nuxt", "react",
+    "three", "vue",
+];
 /// The project whose page an answer opens, such as `vercel/next.js`, which is no file.
 fn project(entry: &Value) -> Option<&str> {
     let mut answers = entry["answers"].as_array()?.iter();
@@ -2189,7 +2203,15 @@ fn nameless(state: &Path, job: Option<&str>, project: Option<&str>, text: &str) 
         });
         let (_, last) = word.rsplit_once('/').unwrap_or_default();
         let (_, kind) = last.rsplit_once('.').unwrap_or_default();
+        // One that no job has yet shows by its ending alone.
+        let looks = word.rsplit_once('.').is_some_and(|(name, kind)| {
+            let small = name.to_ascii_lowercase();
+            FILES.contains(&&*kind.to_ascii_lowercase())
+                && name.contains(char::is_alphanumeric)
+                && !(kind == "js" && PACKAGES.contains(&&*small))
+        });
         files.iter().any(known)
+            || looks && !word.contains(['/', '@'])
             || kit::SCRIPTS.iter().any(|(script, _)| *script == word)
             || word.contains('/')
                 && !word.contains("://")
@@ -2787,10 +2809,16 @@ mod tests {
         ] {
             assert_eq!(shown(path), "a file", "{path}");
         }
+        // A file that the job does not have yet.
+        assert_eq!(
+            shown("May I add billing_acme.py, README.md and check.test.ts:3?"),
+            "May I add a file, a file and a file?"
+        );
         // Words stay as they are.
         for text in [
             "Should the code use Node.js 20.1 and/or 1.5/2?\n\n- (yes)  - \"no\"",
             "See https://example.test/pull/7.",
+            "Next.js or next.js, e.g. in example.com?",
             "Is it ok: yes / no?",
             "",
         ] {

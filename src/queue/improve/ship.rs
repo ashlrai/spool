@@ -3,7 +3,7 @@
 //! that fails there is looked for, and left out.
 mod repair;
 
-use super::{Change, Idea, Program, Queue, State, Tree, line, look, unlinked};
+use super::{Change, Idea, Program, Queue, State, Tree, code, line, look, unlinked};
 use crate::queue::tree::{Landing, Line, ORDER, mentions};
 use crate::{accounts::Whose, checks, flow::Sent, report::countdown, store, transport};
 use anyhow::{Context, Result, bail, ensure};
@@ -1838,7 +1838,15 @@ impl<'a> Hub<'a> {
             let made = |c: &&Change| c.commit.as_ref() == Some(&out.change);
             let title = self.log.iter().find(made).and_then(|c| c.title.as_deref());
             let title = title.unwrap_or(&out.change);
-            said.push_str(&unlinked(&format!("\n\n### {title}\n\n{}", out.why)));
+            // What a check printed on this computer stays on it. A log of GitHub is there.
+            let why = match &out.check {
+                Some(id) if out.guess => {
+                    format!("{} fails, and what it says points at this.", code(id))
+                }
+                Some(id) => format!("{} fails with it and not without it.", code(id)),
+                None => out.why.clone(),
+            };
+            said.push_str(&unlinked(&format!("\n\n### {title}\n\n{why}")));
         }
         shorten(&mut said, 60_000);
         said

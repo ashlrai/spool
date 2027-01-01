@@ -468,10 +468,12 @@ def adjusted_root(mission, template_dir, out_dir):
 
 def origin(task, look, label, blob):
     """What the task is, for whoever decides about its draft, and for the next look."""
-    return {"version": 1, "kind": "tracker_request",
-            "place": f"{task['tracker'].capitalize()} {task['id']}", "link": task["link"],
-            "request": clean(" ".join(task["title"].split()), TITLE_LIMIT)[0],
-            "look": look, "label": label, "draft_sha256": sha256(blob)}
+    row = {"version": 1, "kind": "tracker_request",
+           "place": f"{task['tracker'].capitalize()} {task['id']}", "link": task["link"],
+           "request": clean(" ".join(task["title"].split()), TITLE_LIMIT)[0],
+           "look": look, "label": label, "draft_sha256": sha256(blob)}
+    more = len((task["text"] or "").split())  # The inbox shows only the title.
+    return {**row, "more": more} if more else row
 
 
 def encoded(row):

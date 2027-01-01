@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 import ast
+import fnmatch
 import hashlib
 import html
 import http.client
@@ -558,6 +559,31 @@ def pipenv_versions(raw):
     return versions, skipped
 
 
+def go_private():
+    """The patterns of modules that the person told Go to ask no public service about, in the
+    environment or with `go env -w`."""
+    names, told = ("GOPRIVATE", "GONOPROXY", "GONOSUMDB"), {}
+    folder = (os.environ.get("APPDATA") if os.name == "nt" else os.path.expanduser("~/Library/Application Support")
+              if sys.platform == "darwin" else os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"))
+    kept = os.environ.get("GOENV") or folder and os.path.join(folder, "go", "env")
+    if kept and kept != "off":
+        with suppress(OSError):
+            told = dict(line.split("=", 1) for line in Path(kept).read_text(encoding="utf-8", errors="replace").splitlines()
+                        if "=" in line and not line.startswith("#"))
+    values = [os.environ.get(name) or told.get(name, "") for name in names]
+    return list(dict.fromkeys(pattern.strip() for value in values for pattern in value.split(",")
+                              if pattern.strip() not in ("", "none")))
+
+
+def go_public(versions):
+    """Without the private ones. As Go reads it, a pattern fits the beginning of a name, part by part."""
+    patterns = [pattern.rstrip("/").split("/") for pattern in go_private()]
+    parts = {name: name.split("/") for name, _ in versions}
+    hidden = {name for name, have in parts.items() for wanted in patterns
+              if len(have) >= len(wanted) and all(map(fnmatch.fnmatchcase, have, wanted))}
+    return {(name, version) for name, version in versions if name not in hidden}
+
+
 def go_pair(fields):
     if len(fields) == 2 and GO_MODULE.fullmatch(fields[0]) and GO_VERSION.fullmatch(fields[1]):
         return fields[0], fields[1][1:]
@@ -577,7 +603,8 @@ def go_sum_versions(raw):
             skipped += 1
         else:
             versions.add(go_pair((name, version)))
-    return versions, skipped
+    public = go_public(versions)
+    return public, skipped + len(versions) - len(public)
 
 
 def go_mod_versions(raw):
@@ -629,7 +656,8 @@ def go_mod_versions(raw):
             skipped += 1
         else:
             versions.add(go_pair(target))
-    return versions, skipped
+    public = go_public(versions)
+    return public, skipped + len(versions) - len(public)
 
 
 def advisories(path, fixes=False):
@@ -2291,11 +2319,12 @@ def repair_files(root, ecosystem, manifest, lock):
 
 
 def go_repair_command(root, workspace, args, **options):
+    private = ",".join(go_private())
     env = dict(os.environ, GO111MODULE="on", GOENV="off", GOFLAGS="", GOWORK="off", GOTOOLCHAIN="local",
                GOPATH=str(workspace / "go"), GOCACHE=str(workspace / "go-build"),
                GOMODCACHE=str(workspace / "go-modules"),
-               GOPROXY="https://proxy.golang.org", GOPRIVATE="", GONOPROXY="none",
-               GONOSUMDB="none", GOSUMDB="sum.golang.org")
+               GOPROXY="https://proxy.golang.org", GOPRIVATE=private, GONOPROXY=private or "none",
+               GONOSUMDB=private or "none", GOSUMDB="sum.golang.org")
     return repair_command(root, ["go", *args], env=env, **options)
 
 
@@ -2327,8 +2356,8 @@ def go_project(clone, relative):
     selected = go_selected(root, clone.parent) if names else {}
     if go_repair_files(root) != before:
         raise ValueError("Go repair needs a baseline that does not change module files on listing")
-    versions = {name: selected[name][1:] for name in names if GO_VERSION.fullmatch(selected.get(name, ""))}
-    return module, versions, selected
+    versions = go_public({(name, selected[name][1:]) for name in names if GO_VERSION.fullmatch(selected.get(name, ""))})
+    return module, dict(versions), selected
 
 
 def go_graph(root, workspace):
