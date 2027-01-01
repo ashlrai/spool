@@ -1234,6 +1234,59 @@ fn a_hosted_session_that_does_not_stop_is_told_again_and_then_left_to_a_person()
     assert!(!status().contains("session-12"));
 }
 
+/// The status says it too, but nobody looks there every hour.
+#[cfg(unix)]
+#[test]
+fn what_only_a_person_can_do_about_a_hosted_session_is_in_the_inbox() {
+    let f = hosted_offer("claude", "https://github.com/acme/app.git");
+    let at = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() - 600;
+    let page = "https://example.com/sessions/12";
+    let with = |more: Value| {
+        f.remember(|old| {
+            let mut session = json!({"worker":"cloud","units":1,"at":at,"looked":at,
+                "id":"session-12","url":page,"waits":false,"over":false});
+            for (key, value) in more.as_object().unwrap() {
+                session[key] = value.clone();
+            }
+            old["tracker"]["offers"]["jobs"]["12"]["session"] = session;
+        });
+        let inbox = f.json(&["inbox"]);
+        let all = inbox["entries"].as_array().unwrap().iter();
+        let mut own = all.filter(|e| e["kind"] == "session").cloned();
+        let first = own.next();
+        assert_eq!(own.next(), None, "{inbox}");
+        first
+    };
+    assert_eq!(with(json!({})), None);
+    let asks = with(json!({"waits":true})).unwrap();
+    assert_eq!(asks["ask"], "Answer the cloud session for issue 12.");
+    assert_eq!(asks["due"], at + 6 * 3600);
+    // Its page is on the web, so it opens on a phone too.
+    let open = &asks["answers"][0];
+    assert_eq!((&open["open"], &open["away"]), (&json!(page), &json!(true)));
+    for (more, word) in [
+        (
+            json!({"by_hand":true,"waits":true}),
+            "Spool cannot stop cloud",
+        ),
+        (json!({"over":true,"stops":12}), "nobody said that it did"),
+    ] {
+        let stop = with(more).unwrap();
+        assert_eq!(stop["ask"], "Stop the cloud session for issue 12.");
+        assert!(stop["why"].as_str().unwrap().contains(word), "{stop}");
+        // It is another question than the one before, and is left for itself.
+        f.json(&["inbox", "answer", stop["id"].as_str().unwrap(), "go"]);
+        assert!(
+            !f.json(&["inbox"])["entries"]
+                .to_string()
+                .contains("Stop the cloud")
+        );
+    }
+    // Its time is over, and it was stopped.
+    assert_eq!(with(json!({"waits":true,"at":at - 6 * 3600})), None);
+    assert_eq!(with(json!({"over":true})), None);
+}
+
 /// Its maker has no way to stop it, so more would run than the pool allows.
 #[cfg(unix)]
 #[test]

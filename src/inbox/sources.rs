@@ -1508,9 +1508,61 @@ impl<'a> See<'a> {
         })
     }
 
+    /// Sessions on a maker's own computers that wait for a person.
+    fn sessions(&self, row: &Value) -> impl Iterator<Item = Entry> {
+        let all = row["sessions"].as_array().into_iter().flatten();
+        all.map(|session| {
+            let (issue, worker) = (&session["issue"], said(session, "worker"));
+            let mut answers = vec![Answer::go("")];
+            if let Some(url) = session["url"]
+                .as_str()
+                .filter(|url| url.starts_with("https://"))
+            {
+                let run = ["improve", "status", "--id", said(row, "id")];
+                answers.insert(0, Answer::open("", url, &run));
+            }
+            let (what, ask, why) = match said(session, "need") {
+                "answer" => (
+                    "session",
+                    format!("Answer the cloud session for issue {issue}."),
+                    format!(
+                        "{worker} asked you something there. Spool ends it six hours after it \
+                         began, and then what it has not handed in is lost."
+                    ),
+                ),
+                "unneeded" => (
+                    "session.stop",
+                    format!("Stop the cloud session for issue {issue}."),
+                    format!(
+                        "Nobody needs its work any more, and Spool cannot stop {worker}. While it \
+                         runs it uses your plan and keeps a place."
+                    ),
+                ),
+                _ => (
+                    "session.stop",
+                    format!("Stop the cloud session for issue {issue}."),
+                    format!("Spool told {worker} to stop, and nobody said that it did."),
+                ),
+            };
+            Entry {
+                case: what,
+                since: session["at"].as_u64(),
+                due: session["until"].as_u64().filter(|_| what == "session"),
+                answers,
+                ..Entry::new(
+                    "session",
+                    &format!("{}-{issue}-{}", said(row, "id"), said(session, "need")),
+                    ask,
+                    why,
+                )
+            }
+        })
+    }
+
     fn deliveries(&self) -> Vec<Entry> {
         let mut out = vec![];
         for row in &self.loops {
+            out.extend(self.sessions(row));
             let (name, d) = (said(row, "id"), &row["delivery"]);
             let run = ["improve", "status", "--id", name];
             let look = |label| vec![Answer::open(label, "improve", &run), Answer::go("Leave it")];

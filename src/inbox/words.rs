@@ -489,6 +489,22 @@ pub(super) const WORDS: &[Words] = &[
         ],
         best: "It comes first because somebody closed it on purpose.",
         nothing: "If you do nothing, it stays closed." },
+    Words { of: "session", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("open", "Open it", "The page of its maker, where you can answer.", ""),
+            way("go", "Leave it", "It waits until its time is over.", "You left it as it is."),
+        ],
+        best: "It comes first because its time runs out.",
+        nothing: "If you do nothing, it ends without an answer." },
+    Words { of: "session.stop", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("open", "Open it", "The page of its maker, where you can stop it.", ""),
+            way("go", "Leave it", "It can go on until it ends by itself.", "You left it as it is."),
+        ],
+        best: "",
+        nothing: "If you do nothing, it can go on and use your plan." },
     Words { of: "release", several: "",
         ask: "", why: "",
         answers: &[

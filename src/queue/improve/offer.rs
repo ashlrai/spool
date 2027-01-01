@@ -225,6 +225,13 @@ impl Offers {
         jobs.filter_map(|(number, offer)| cloud::Away::of(*number, offer))
     }
 
+    /// The sessions that only a person can answer or stop, for the inbox.
+    pub fn need_someone(&self) -> Vec<Value> {
+        let jobs = self.jobs.iter();
+        let asks = |(number, offer): (&u64, &Offer)| offer.session.as_ref()?.asks(*number);
+        jobs.filter_map(asks).collect()
+    }
+
     pub fn trouble(&self) -> Option<String> {
         let resting = self.resting.iter().filter(|(_, (until, _))| *until > now());
         let resting = resting.map(|(id, (_, why))| format!("{id}: {why}"));
