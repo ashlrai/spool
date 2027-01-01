@@ -1396,6 +1396,12 @@ class PublishTests(unittest.TestCase):
                 with self.assertRaisesRegex(publish.ReleaseError, "Unexpected revision"):
                     publish.outside(before, head)
 
+    def test_a_malformed_commit_cannot_reach_github_from_newest_build(self):
+        with patch.object(publish, "api", side_effect=AssertionError("called api")):
+            for bad in ("", "main", f"{NEW}&branch=other"):
+                with self.assertRaisesRegex(publish.ReleaseError, "Unexpected commit"):
+                    publish.newest_build("v0.1.1", bad)
+
     def test_a_malformed_cutoff_trailer_cannot_reach_git_as_an_option(self):
         repo, git_calls = self.root / "repo", []
         repo.mkdir()

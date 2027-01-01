@@ -135,6 +135,7 @@ def wait(what, look, minutes):
 
 
 def newest_build(tag, sha=None, legacy=False):
+    require(sha is None or re.fullmatch(r"[a-f0-9]{40}", sha), f"Unexpected commit: {sha}.")
     exact = f"&head_sha={sha}" if sha else ""
     route = f"/actions/workflows/release.yml/runs?branch=main&event=workflow_dispatch{exact}"
     titles = {f"Build {tag}"}
