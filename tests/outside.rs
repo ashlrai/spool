@@ -1259,12 +1259,7 @@ fn what_a_session_left_unfinished_keeps_its_job_for_a_day_and_not_a_week() {
             f.pass();
             f.later(400);
         }
-        assert_eq!(
-            f.away()["status"] != "running",
-            true,
-            "{branch}: {}",
-            f.away()
-        );
+        assert_ne!(f.away()["status"], "running", "{branch}: {}", f.away());
         f.later((hours - 1) * 3600);
         f.pass();
         assert_eq!(f.read("closed"), json!([]), "{branch} {lacks}");
