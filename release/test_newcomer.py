@@ -166,10 +166,18 @@ class IssueTests(unittest.TestCase):
             seen.append(char)
             return category(char)
 
+        heavy = "".join(map(chr, range(0x100, 0x100 + 95)))
         with patch.object(newcomer.unicodedata, "category", counted):
-            shown = newcomer.tail("α" * 10000 + "β" * 95 + "\nlast", 100)
+            shown = newcomer.tail("α" * 10000 + heavy + "\nlast", 100)
         self.assertTrue(shown.endswith("last"))
-        self.assertEqual(seen, ["β"] * 95)
+        self.assertEqual(seen, list(heavy))
+
+    def test_a_unicode_character_is_checked_once_in_a_log_excerpt(self):
+        category = newcomer.unicodedata.category
+        with patch.object(newcomer.unicodedata, "category", wraps=category) as counted:
+            shown = newcomer.tail("café ok\n" * 20, 2000)
+        self.assertEqual(shown, "    café ok\n" * 19 + "    café ok")
+        self.assertEqual(counted.call_count, 1)
 
     def test_escape_search_stops_at_the_previous_newline(self):
         scanned = 0
@@ -190,8 +198,10 @@ class IssueTests(unittest.TestCase):
         self.assertLessEqual(scanned, 400)
 
     def test_a_colored_log_is_read_only_until_twenty_whole_lines_fit(self):
-        line = "no \x1b[31mPython\u200b\x1b[0m\n"
-        log = line * 1000
+        marks = [chr(0xE000 + i) for i in range(21)]
+        lines = [f"no \x1b[31mPython{mark}\x1b[0m\n" for mark in marks]
+        line = lines[0]
+        log = "".join(lines) * 48
         category = newcomer.unicodedata.category
         shown = "\n".join(["    no Python"] * 20)
         # The final newline is stripped before counting back from the end.

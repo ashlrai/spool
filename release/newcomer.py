@@ -272,8 +272,16 @@ def trouble(results):
 
 def tail(log, most):
     """The end of a log as text that GitHub shows and does not act on."""
+    keep = {}
+
     def visible(match):
-        return "".join(c for c in match.group() if unicodedata.category(c)[0] != "C")
+        kept = []
+        for char in match.group():
+            if char not in keep:
+                keep[char] = unicodedata.category(char)[0] != "C"
+            if keep[char]:
+                kept.append(char)
+        return "".join(kept)
 
     log = log.rstrip()
     end = len(log)
