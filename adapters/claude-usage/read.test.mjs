@@ -5,7 +5,7 @@ import fs, {
   copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import { tmpdir } from "node:os";
+import { tmpdir, userInfo } from "node:os";
 import { delimiter, join, sep } from "node:path";
 import { collect, executable, observation } from "./read.mjs";
 
@@ -2009,4 +2009,47 @@ test("scan each model name once and rewrite only a target that is given", async 
   // The three names that are not aliases and the two given targets. An alias
   // is never scanned, and a name without a target is not scanned again.
   assert.equal(scans, 5);
+});
+
+test("a user with no entry in the password file still gets a reading", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "spool-user-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const sdk = join(root, "node_modules", "@anthropic-ai", "claude-agent-sdk");
+  mkdirSync(sdk, { recursive: true });
+  copyFileSync(new URL("./read.mjs", import.meta.url), join(root, "read.mjs"));
+  writeFileSync(join(sdk, "package.json"), JSON.stringify({ type: "module", main: "read.mjs" }));
+  const win = process.platform === "win32";
+  writeFileSync(join(root, win ? "claude.exe" : "claude"), "", { mode: 0o700 });
+  const env = { PATH: root, HOME: root, TMPDIR: root, TEMP: root };
+  if (win) Object.assign(env, { USERPROFILE: root, SYSTEMROOT: process.env.SYSTEMROOT });
+  let name;
+  try {
+    name = userInfo().username;
+  } catch {}
+  const noUser =
+    "data:text/javascript,import os from 'node:os';" +
+    "import {syncBuiltinESMExports} from 'node:module';" +
+    "os.userInfo=()=>{throw Object.assign(new Error('PRIVATE'),{code:'ENOENT'})};" +
+    "syncBuiltinESMExports()";
+  // Without the name the reading must go on, and USER must not be made up.
+  for (const broken of [false, true]) {
+    writeFileSync(join(sdk, "read.mjs"), `
+      export function query({prompt, options}) {
+        if (options.env.USER !== ${JSON.stringify(broken ? undefined : name)}) throw new Error("user");
+        return {
+          async supportedCommands() { return ${JSON.stringify([builtin])} },
+          async *[Symbol.asyncIterator]() { await prompt.next(); yield* ${JSON.stringify(events())} },
+          close() {},
+        };
+      }
+    `);
+    const end = spawnSync(
+      process.execPath,
+      [...(broken ? ["--import", noUser] : []), join(root, "read.mjs")],
+      { cwd: root, env, timeout: 5000, encoding: "utf8" },
+    );
+    assert.equal(end.status, 0, end.stdout + end.stderr);
+    assert.equal(JSON.parse(end.stdout).windows["claude-week"].remaining_bps, 3998);
+    assert.ok(!(end.stdout + end.stderr).includes("PRIVATE"));
+  }
 });

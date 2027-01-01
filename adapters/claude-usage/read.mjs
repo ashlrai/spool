@@ -504,7 +504,13 @@ async function main() {
         "pool.json.",
     );
   }
-  const env = { HOME, PATH: directories.join(delimiter), USER: userInfo().username };
+  // A user with no entry in the password file, as in a container, has no name.
+  // Then Claude Code gets no USER, and the reading goes on.
+  let USER;
+  try {
+    USER = userInfo().username;
+  } catch {}
+  const env = { HOME, PATH: directories.join(delimiter), ...(USER && { USER }) };
   if (windows) {
     if (!SYSTEMROOT || !isAbsolute(SYSTEMROOT)) {
       throw told(
