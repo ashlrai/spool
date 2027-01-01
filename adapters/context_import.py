@@ -153,7 +153,7 @@ def safe_text(text):
         for c in run[0]:
             extra = seen.get(c)
             if extra is None:
-                require(unicodedata.category(c) not in ("Cc", "Cf", "Cs") or JOINERS.match(c),
+                require(unicodedata.category(c) not in ("Cc", "Cf", "Cs", "Co") or JOINERS.match(c),
                         "control_characters")
                 code = ord(c)
                 extra = 1 if code < 2048 else 2 if code < 65536 else 3

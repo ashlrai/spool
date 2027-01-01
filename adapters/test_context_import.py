@@ -1065,6 +1065,16 @@ class Import(unittest.TestCase):
         with self.assertRaisesRegex(converter.Refused, "select_nonempty_note"):
             converter.safe_text("\u200d \u00ad")
 
+    def test_private_use_characters_are_refused(self):
+        args = self.args("markdown", self.note)
+        answer = "Assistant: " + ANS
+        for c in ("\ue000", "\uf8ff", "\U000f0000", "\U0010fffd"):
+            self.note.write_text("U" + c + "ser: PRIVATE_QUESTION\n" + answer, encoding="utf-8")
+            with self.subTest(c=ascii(c)), self.assertRaisesRegex(converter.Refused, "control_characters"):
+                self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "control_characters")
+        self.assertEqual(self.write([*args, "--lines", "2-2"])["text"], answer)
+
     def test_a_joiner_does_not_hide_a_secret(self):
         for c in ("\u200c", "\u200d", "\u00ad"):
             for secret in ("sk-proj-PRI%sVATE_abcdefghj01234", "pass%sword: PRIVATE", "%ssk-proj-PRIVATE_abcdefghj01234",
