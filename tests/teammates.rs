@@ -2775,3 +2775,70 @@ fn what_an_agent_wants_beyond_its_issue_waits_for_a_person() {
     let (said, _) = look(&[(dot, buy, 500), (dot, "Waiting for your confirmation", 499)]);
     assert_eq!(said, 0);
 }
+
+#[test]
+fn a_confirmed_reply_or_work_receipt_clears_stale_waits_warning() {
+    let mut place = Place::new(
+        json!({"dot":{"kind":"chatgpt-dot","name":"Dot","project":"acme/app",
+        "messages":"+15550100000","answers":true}}),
+    );
+    let none = json!({"nodes":[]});
+    let quiet = json!({"pullRequests":none,"issues":none,"b0":none});
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let at = now - 60;
+    fs::create_dir_all(place.root().join(".spool")).unwrap();
+    fs::write(
+        place.root().join(".spool/talks.json"),
+        json!({"dot":[{"at":now - 300,"by":"spool","text":"Take #12","issue":12,"project":"acme/app","step":"hand","sent":true}]}).to_string(),
+    )
+    .unwrap();
+
+    // First observation: teammate asks for input, so state is waits.
+    messages_say(
+        &place,
+        &json!({"state":"open","lines":[{"talk":0,"guid":"g1","at":at,"text":"Waiting for your confirmation."}]}).to_string(),
+    );
+    place.look(&quiet);
+    let view = place.run(&["teammates"]).unwrap()["teammates"]["dot"].take();
+    assert_eq!(view["state"], "waits", "{view}");
+    assert!(view["asks"].is_string(), "{view}");
+    assert!(view["closed"].is_null(), "{view}");
+
+    // Blocked Messages check with no newer evidence: keep both warnings.
+    messages_say(&place, &json!({"state":"closed","lines":[]}).to_string());
+    place.look(&quiet);
+    let blocked = place.run(&["teammates"]).unwrap()["teammates"]["dot"].take();
+    assert_eq!(blocked["closed"], true, "{blocked}");
+    assert_eq!(blocked["state"], "waits", "{blocked}");
+
+    // Confirmed same-second reply after recovery clears both closed and waits.
+    messages_say(
+        &place,
+        &json!({"state":"open","lines":[{"talk":0,"guid":"g2","at":at,"text":"On it, opening a PR now."}]}).to_string(),
+    );
+    place.look(&quiet);
+    let recovered = place.run(&["teammates"]).unwrap()["teammates"]["dot"].take();
+    assert!(recovered["closed"].is_null(), "{recovered}");
+    assert_eq!(recovered["state"], "idle", "{recovered}");
+    assert!(recovered["asks"].is_null(), "{recovered}");
+
+    // If Messages is blocked again and the teammate drops its messages config,
+    // view() stops emitting the stale Messages-blocked flag.
+    messages_say(&place, &json!({"state":"closed","lines":[]}).to_string());
+    place.look(&quiet);
+    assert_eq!(
+        place.run(&["teammates"]).unwrap()["teammates"]["dot"]["closed"],
+        true
+    );
+    place.pool["resources"]["one"]["apps"] = json!(["/Applications/ChatGPT.app"]);
+    let dot = place.pool["teammates"]["dot"].as_object_mut().unwrap();
+    dot.remove("messages");
+    dot.insert("app".into(), json!("ChatGPT"));
+    dot.insert("worker".into(), json!("one"));
+    dot.insert("chat".into(), json!("Dot"));
+    let without_messages = place.run(&["teammates"]).unwrap()["teammates"]["dot"].take();
+    assert!(without_messages["closed"].is_null(), "{without_messages}");
+}

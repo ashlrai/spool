@@ -45,7 +45,8 @@ impl Seen {
     /// `looked` is the time of the look before this one.
     pub fn heard(&mut self, looked: u64, signs: impl IntoIterator<Item = Sign>) {
         let now = now();
-        let mut signs: Vec<_> = signs.into_iter().chain(self.last.take()).collect();
+        // Put the prior sign first so a newer observation at the same second wins ties.
+        let mut signs: Vec<_> = self.last.take().into_iter().chain(signs).collect();
         self.ahead.retain(|said, _| said + WEEK > now);
         for sign in signs.iter_mut().filter(|sign| sign.chosen) {
             if let Some(first) = self.ahead.get(&sign.at) {
