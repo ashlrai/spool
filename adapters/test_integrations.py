@@ -1157,6 +1157,10 @@ class Integrations(unittest.TestCase):
         reads = []
 
         class Row(dict):
+            def get(self, key, default=None):
+                reads.append(key)
+                return super().get(key, default)
+
             def __getitem__(self, key):
                 reads.append(key)
                 return super().__getitem__(key)
@@ -1386,6 +1390,27 @@ class Integrations(unittest.TestCase):
         self.assertEqual(
             result,
             {"state": "ok", "items": [scan.item("figma", enabled=False)], "other": 2},
+        )
+
+    def test_codex_plugins_count_rows_without_a_string_name_as_other(self):
+        codex = {
+            "marketplaces": [
+                {
+                    "name": PRIVATE,
+                    "plugins": [
+                        CODEX_PLUGIN,
+                        {"installed": True},
+                        dict(CODEX_PLUGIN, name=None),
+                        dict(CODEX_PLUGIN, name=1),
+                    ],
+                }
+            ]
+        }
+        result = scan.codex_plugins(codex)
+        self.safe({"codex": result})
+        self.assertEqual(
+            result,
+            {"state": "ok", "items": [scan.item("figma", enabled=False)], "other": 3},
         )
 
     @patch.dict(os.environ, {"HOME": os.path.abspath(os.sep)})

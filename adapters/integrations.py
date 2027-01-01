@@ -295,9 +295,7 @@ def codex_plugins(result):
 
     def project(row):
         require(row["installed"] is True)
-        name = row["name"]
-        require(isinstance(name, str))
-        return plugin(name, row)
+        return plugin(row.get("name"), row)
 
     return collect(rows, project)
 
