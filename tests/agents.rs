@@ -682,6 +682,36 @@ fn a_factory_gets_a_plan_later_as_if_it_had_been_made_with_it() {
         pool["collectors"]["claude"]["env"],
         json!(["HOME", "CLAUDE_CONFIG_DIR"])
     );
+    // An absolute `env` still names the folder of that plan.
+    let desk = made("--all-in --track claude-cli --connect claude");
+    let path = desk.0.path().join("new/pool.json");
+    let mut pool = desk.pool();
+    let folder = desk.0.path().join("home/second");
+    fs::create_dir_all(&folder).unwrap();
+    let mut command = vec![
+        json!("/usr/bin/env"),
+        json!(format!("CLAUDE_CONFIG_DIR={}", folder.display())),
+    ];
+    command.extend(
+        pool["resources"]["claude"]["command"]
+            .as_array()
+            .unwrap()
+            .clone(),
+    );
+    pool["resources"]["claude"]["command"] = json!(command);
+    pool["resources"]["claude"]["env"] = json!(["HOME", "CLAUDE_CONFIG_DIR"]);
+    pool["collectors"]["claude"]["env"] = json!(["HOME", "CLAUDE_CONFIG_DIR"]);
+    fs::write(&path, pool.to_string()).unwrap();
+    let (done, said) = desk.spool("--pool new/pool.json pool --connect opus --track claude-cli");
+    assert!(done, "{said}");
+    let pool = desk.pool();
+    let command = pool["resources"]["opus"]["command"].as_array().unwrap();
+    assert_eq!(command[0], "/usr/bin/env", "{command:?}");
+    assert_eq!(
+        command[1],
+        format!("CLAUDE_CONFIG_DIR={}", folder.display()),
+        "{command:?}"
+    );
 }
 
 #[test]

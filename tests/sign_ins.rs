@@ -912,6 +912,23 @@ fn a_plan_whose_folder_nobody_names_here_is_not_the_first_one() {
 }
 
 #[test]
+fn a_later_folder_assignment_is_the_one_the_sign_in_opens() {
+    let mut place = two_plans();
+    let first = place.root().join("first-again");
+    fs::create_dir(&first).unwrap();
+    let words = place.pool["resources"]["second"]["command"]
+        .as_array_mut()
+        .unwrap();
+    let earlier = format!("CLAUDE_CONFIG_DIR={}", first.display());
+    words.insert(1, json!(earlier));
+    fs::write(place.root().join("person"), "").unwrap();
+    let said = place.cli(&["access", "--sign-in", "second"]);
+    assert_eq!(said["state"], "signed_in", "{said}");
+    assert!(!place.root().join("second/next").exists());
+    assert!(!first.join("says").exists());
+}
+
+#[test]
 fn a_sign_in_keeps_the_folder_the_command_already_names() {
     let mut place = two_plans();
     place.pool["resources"]["second"]["env"] = json!(["HOME", "CLAUDE_CONFIG_DIR"]);

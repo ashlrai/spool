@@ -917,6 +917,13 @@ fn adopt(ours: &mut Value, new: &Value, before: &[&Value]) {
     }
 }
 
+/// Whether this word starts the assignments of a settings folder.
+fn launches(word: &str) -> bool {
+    Path::new(word)
+        .file_name()
+        .is_some_and(|name| name == "env")
+}
+
 /// A new model of Claude uses the same account folder as the worker that already has the plan.
 fn inherit_claude_account(
     old: &Pool,
@@ -933,10 +940,10 @@ fn inherit_claude_account(
     let prefix: Vec<_> = sibling
         .command
         .iter()
-        .take_while(|word| *word == "env" || word.contains('='))
+        .take_while(|word| launches(word) || word.contains('='))
         .cloned()
         .collect();
-    let prefix = match prefix.first().is_some_and(|word| word == "env") {
+    let prefix = match prefix.first().is_some_and(|word| launches(word)) {
         true => prefix,
         false => vec![],
     };
@@ -957,7 +964,8 @@ fn inherit_claude_account(
         let start = current
             .iter()
             .position(|word| {
-                word.as_str() != Some("env") && !word.as_str().is_some_and(|w| w.contains('='))
+                !word.as_str().is_some_and(launches)
+                    && !word.as_str().is_some_and(|w| w.contains('='))
             })
             .unwrap_or(0);
         let mut command = prefix.clone();

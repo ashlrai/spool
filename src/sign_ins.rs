@@ -121,13 +121,17 @@ fn apart(command: &[String], env: &[String], tool: &str) -> Settings {
             .is_some_and(|name| name == "env")
     });
     let words = command.iter().skip(1).take_while(|_| given);
-    let words = words.map_while(|word| word.split_once('='));
-    let mut own: Vec<_> = words
-        .filter_map(|(name, value)| {
-            let known = ["HOME", folder].into_iter().find(|known| *known == name)?;
-            Some((known, Some(value.to_owned())))
-        })
-        .collect();
+    let mut own: Settings = Vec::new();
+    for (name, value) in words.map_while(|word| word.split_once('=')) {
+        let Some(known) = ["HOME", folder].into_iter().find(|known| *known == name) else {
+            continue;
+        };
+        // The last assignment is the one the tool sees.
+        match own.iter_mut().find(|(name, _)| *name == known) {
+            Some(slot) => *slot = (known, Some(value.to_owned())),
+            None => own.push((known, Some(value.to_owned()))),
+        }
+    }
     if folder != "HOME"
         && env.iter().any(|name| name == folder)
         && !own
@@ -137,8 +141,7 @@ fn apart(command: &[String], env: &[String], tool: &str) -> Settings {
         own.push((folder, None));
     }
     // The same folder is the same account, whatever order the command names it in.
-    own.sort_by_key(|(name, given)| (*name, given.is_none()));
-    own.dedup_by_key(|(name, _)| *name);
+    own.sort_by_key(|(name, _)| *name);
     own
 }
 
@@ -959,7 +962,7 @@ pub(crate) fn text(out: &Value) -> String {
                 continue;
             }
             if state == "signed out" && !workers.is_empty() {
-                steps.push(format!("spool access --sign-in {id}{to}"));
+                steps.push(format!("spool access --sign-in {}{to}", word(id)));
             }
             let ends = tool["ends_at"].as_u64().zip(out["as_of"].as_u64());
             let ends =
@@ -1033,6 +1036,33 @@ mod tests {
         // What nobody needs is no reason to sign in.
         assert!(!said.contains("--sign-in gemini"), "{said}");
         assert_eq!(said.matches("--sign-in").count(), 1);
+    }
+
+    #[test]
+    fn a_later_folder_is_the_one_the_account_uses() {
+        let command = [
+            "env",
+            "CLAUDE_CONFIG_DIR=/first",
+            "CLAUDE_CONFIG_DIR=/second",
+            "claude",
+        ]
+        .map(str::to_owned);
+        let own = apart(&command, &[], "claude");
+        assert_eq!(own, [("CLAUDE_CONFIG_DIR", Some("/second".into()))]);
+    }
+
+    #[test]
+    fn a_signed_out_second_plan_names_the_worker_to_sign_in() {
+        let tool = json!({"state":"signed_out","evidence":"status","workers":["second"]});
+        let said = text(&json!({"as_of":1000,"machines":{
+            "local":{"observed_at":1000,"providers":{"claude:second":tool}},
+        }}));
+        assert!(
+            said.lines()
+                .any(|line| line == "  spool access --sign-in second"),
+            "{said}"
+        );
+        assert!(!said.contains("--sign-in claude:second"), "{said}");
     }
 
     #[test]

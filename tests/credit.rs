@@ -343,7 +343,7 @@ fn the_usage_says_why_a_credit_gives_nothing() {
 #[test]
 fn who_has_entered_no_credit_yet_reads_how() {
     let f = Fixture::new();
-    let how = "spool credit anthropic-grant --left LEFT --of ALL --ends DAY";
+    let how = "spool credit --left LEFT --of ALL --ends DAY -- anthropic-grant";
     let (_, said) = f.run("first");
     let said = said.to_string();
     assert!(said.contains(how), "{said}");
@@ -356,6 +356,25 @@ fn who_has_entered_no_credit_yet_reads_how() {
     f.enter("150", now() + 20 * DAY, &[]);
     let (_, said) = f.cli(&["usage"]);
     assert!(said["windows"]["anthropic-grant"]["enter"].is_null());
+}
+
+#[test]
+fn a_window_whose_name_starts_with_a_hyphen_can_still_be_entered() {
+    let f = Fixture::new();
+    let path = f.0.path().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let window = pool["windows"]["anthropic-grant"].take();
+    pool["windows"] = json!({"-grant": window});
+    pool["groups"]["anthropic"]["windows"] = json!(["-grant"]);
+    fs::write(&path, pool.to_string()).unwrap();
+    let how = "spool credit --left LEFT --of ALL --ends DAY -- -grant";
+    let (_, said) = f.cli(&["usage"]);
+    assert_eq!(said["windows"]["-grant"]["enter"], how, "{said}");
+    let ends = (now() + 20 * DAY).to_string();
+    let (fine, said) = f.cli(&[
+        "credit", "--left", "150", "--of", "200", "--ends", &ends, "--", "-grant",
+    ]);
+    assert!(fine, "{said}");
 }
 
 #[test]
