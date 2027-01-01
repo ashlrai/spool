@@ -851,9 +851,11 @@ class PersonTests(unittest.TestCase):
 
         with patch.object(newcomer, "need", noisy):
             failed = self.tried()
-        self.assertEqual(list(failed), ["result"])
-        self.assertIn("Cannot inspect ~/.local/bin/spool", failed["result"])
-        self.assertIn("warning: locale not set", failed["result"])
+        self.assertEqual(list(failed), ["install"])
+        self.assertIn("The installed file cannot be inspected.", failed["install"])
+        self.assertIn("Cannot inspect ~/.local/bin/spool", failed["install"])
+        self.assertIn("warning: locale not set", failed["install"])
+        self.assertIn("curl -fsSL https://spoolsf.com/install.sh | sh", failed["install"])
 
     def test_a_process_left_running_does_not_fail_a_finished_command(self):
         script = ("import subprocess, sys; "

@@ -76,7 +76,7 @@ if os.path.isfile(path):
 """
 
 STEPS = {
-    "install": "The line that installs it fails.",
+    "install": "The line that installs it fails, or the installed file cannot be inspected.",
     "version": "`spool --version` fails or gives unexpected output.",
     "origin": "We could not verify the file with `gh attestation verify`.",
     "again": "The same line, run again, fails or changes the file.",
@@ -225,7 +225,10 @@ def attempt(person, newest):
     """Each step that fails, with its log."""
     failed = {}
     code, _, log = person.run(person.line)
-    first = None if code else person.look(person.program)
+    try:
+        first = None if code else person.look(person.program)
+    except (OSError, RuntimeError) as error:
+        return {"install": f"{log}The installed file cannot be inspected.\n{error}"}
     if code or not first:
         # A shell calls it a success when curl gave it nothing to run.
         if not code:
