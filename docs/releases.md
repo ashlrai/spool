@@ -160,8 +160,20 @@ only exit code 0 tells. Stop if it fails or a file is missing. `commit` comes fr
 repository, not from the page you are checking. If it is empty, `:?` stops, because the
 check would pass without it.
 
-For the standalone command line, make the file executable with `chmod +x`, except on
-Windows. Rename it to `spool`, or `spool.exe`, and move it to a folder on your path.
+**Linux command line in a `.gz` file.** After verifying the archive, unpack
+it in the same folder. Stop if the file without `.gz` already exists. If you
+don't have `gzip`, download and verify the file ending in `-gnu` instead.
+
+```sh
+gzip -dk -- "$file" && file=${file%.gz}
+```
+
+The command keeps the archive and sets `$file` to the unpacked program.
+Stop if unpacking fails. Repeat the `gh attestation verify` command above
+for the program and continue only if it succeeds.
+
+For the standalone command line, run `chmod +x "$file"` on macOS or Linux.
+Rename it to `spool` or, on Windows, `spool.exe`. Move it to a folder on your path.
 [Start](start.md#2-see-it-work) goes on from there.
 
 ## Keep Spool up to date
