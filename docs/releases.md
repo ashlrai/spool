@@ -80,7 +80,7 @@ is still built for glibc. The adapters and the demo need Python 3.9 or newer.
 ### Open the app for the first time
 
 On a Mac, open the `.dmg` and drag Spool into Applications. Where a release has only the
-`.app.zip`, unzip it and move Spool there. On Windows open the setup program.
+`.app.zip`, unzip it and move Spool there.
 In the app, choose **Try offline** to see it work without an account.
 
 **On Linux.** Open the downloaded `.deb` with your package installer. If opening it does
@@ -98,23 +98,33 @@ not, macOS stops it once. Open it and click **Done**. Then go to **System Settin
 Privacy & Security**, click **Open Anyway** within about an hour and enter your password.
 [Apple shows how](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac).
 
-**On Windows.** The packages have no signature. Edge may hold the file back because few
-people have it: choose **Keep** in the list of downloads. When you open it, Windows may say
-that it protected your PC. Click **More info**, then **Run anyway**. It can ask again for
-[each new version](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation).
-If Smart App Control is on, it blocks programs without a signature that Microsoft does not
-know, also the command line, and
-[makes no exception](https://support.microsoft.com/en-us/windows/smart-app-control-frequently-asked-questions-285ea03d-fa88-4d56-882e-6698afdb7003).
-Leave it on. Spool does not run on that computer then.
-
-Both ask about files that a browser downloaded, and not about what the line at the top of
-this page brings. Allow only a file from the pages named here. The next part says how to
-check it.
+**On Windows.** The [release notes](https://github.com/ashlrai/spool/releases) report no
+Authenticode signature for the installer or command line.
+[SmartScreen](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation)
+may warn about an unfamiliar file.
+[Smart App Control](https://support.microsoft.com/en-us/windows/smart-app-control-frequently-asked-questions-285ea03d-fa88-4d56-882e-6698afdb7003)
+can block it. Leave these protections on. Stop if Edge or Windows blocks the file or you
+can’t [verify its source](#check-a-download-before-you-run-it).
 
 ## Check a download before you run it
 
-GitHub notes for each file which workflow built it from which commit. Download one. This
-example is for a Mac with an Apple chip. The table above has the names of the other files:
+**On Windows**, open PowerShell in the download folder. Set `$tag` to the version
+you downloaded and replace `FILE` with the exact filename, including `.exe`.
+
+```
+$tag = 'v0.1.60'
+$file = 'FILE'
+(Get-FileHash -LiteralPath $file).Hash
+```
+
+Compare this [SHA-256 hash](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.utility/get-filehash)
+with the entry for that filename in `SHA256SUMS` on the
+[matching GitHub release](https://github.com/ashlrai/spool/releases). Ignore letter case.
+Stop if either value is missing or they differ. A match checks the contents. Use the
+build record below to confirm who built the file.
+
+**On macOS or Linux**, choose the filename from the [table above](#choose-a-download).
+This example downloads the command line for a Mac with an Apple chip.
 
 ```sh
 tag=v0.1.60
@@ -129,12 +139,16 @@ tag=v$(spool --version | cut -d' ' -f2)
 file=$(command -v spool)
 ```
 
-Then check it with [GitHub's command line](https://cli.github.com) 2.88.1 or newer. This
-needs no sign-in:
+**On all systems**, check the build record with [GitHub's command line](https://cli.github.com)
+2.88.1 or newer. This needs no sign-in.
+
+In PowerShell, use `curl.exe` for the bundle. Run the `git ls-remote` command up to the
+first `|` and stop if it fails or prints nothing. Use the first word of its **last line**
+in place of `"${commit:?}"`. Put the `gh` command on one line without the trailing backslashes.
 
 ```sh
 curl -fLO "https://github.com/ashlrai/spool/releases/download/$tag/spool-$tag.intoto.jsonl"
-commit=$(git ls-remote https://github.com/ashlrai/spool "$tag^{}" | cut -f1)
+commit=$(git ls-remote https://github.com/ashlrai/spool "refs/tags/$tag" "refs/tags/$tag^{}" | tail -n 1 | cut -f1)
 gh attestation verify "$file" --repo ashlrai/spool \
   --bundle "spool-$tag.intoto.jsonl" --source-digest "${commit:?}" \
   --signer-workflow ashlrai/spool/.github/workflows/release.yml \
@@ -146,11 +160,8 @@ only exit code 0 tells. Stop if it fails or a file is missing. `commit` comes fr
 repository, not from the page you are checking. If it is empty, `:?` stops, because the
 check would pass without it.
 
-In PowerShell, write `curl.exe`, `$tag = 'v0.1.60'` and `$file = "..."`, put the first word
-that `git ls-remote` prints in place of `"${commit:?}"`, and each command on one line.
-
-Then make a downloaded file executable with `chmod +x`, except on Windows. Rename it to
-`spool`, or `spool.exe`, and move it to a folder on your path.
+For the standalone command line, make the file executable with `chmod +x`, except on
+Windows. Rename it to `spool`, or `spool.exe`, and move it to a folder on your path.
 [Start](start.md#2-see-it-work) goes on from there.
 
 ## Keep Spool up to date
