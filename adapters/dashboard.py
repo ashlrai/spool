@@ -243,6 +243,7 @@ def discard_output():
         with contextlib.suppress(AttributeError, OSError, ValueError):
             stream.flush()
     copies = {}
+    closed = []
     try:
         for fd in (1, 2):
             try:
@@ -253,6 +254,7 @@ def discard_output():
             except OSError as error:
                 if error.errno != errno.EBADF:
                     raise
+                closed.append(fd)
         null = os.open(os.devnull, os.O_WRONLY)
         try:
             if null < 3:
@@ -270,6 +272,12 @@ def discard_output():
             sys.__stdout__, sys.__stderr__ = streams[2:]
             os.close(null)
     finally:
+        for fd in closed:
+            try:
+                os.close(fd)
+            except OSError as error:
+                if error.errno != errno.EBADF:
+                    raise
         # Text still buffered here would otherwise follow the restored descriptors.
         for stream in streams:
             with contextlib.suppress(AttributeError, OSError, ValueError):

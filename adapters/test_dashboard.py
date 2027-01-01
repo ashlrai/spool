@@ -1770,6 +1770,19 @@ class Dashboard(unittest.TestCase):
         self.assertNotIn("visible.py could not be loaded", raised.exception.code)
         self.assertNotIn("Check the focused page", raised.exception.code)
 
+    def test_discard_output_recloses_standard_descriptors_reused_by_the_reader(self):
+        saved = os.dup(2)
+        try:
+            os.close(2)
+            with D["discard_output"]():
+                reused = os.open(os.devnull, os.O_WRONLY)
+                self.assertEqual(reused, 2)
+            with self.assertRaises(OSError):
+                os.fstat(2)
+        finally:
+            os.dup2(saved, 2)
+            os.close(saved)
+
     def test_discard_output_handles_closed_standard_descriptors(self):
         saved = {fd: os.dup(fd) for fd in (1, 2)}
         try:
