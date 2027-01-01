@@ -40,12 +40,22 @@ func subrole(_ n: Node) -> String { subroleReads += 1; return n.semantic }
 var frameReads = 0
 func frame(_ n: Node) -> CGRect { frameReads += 1; return n.rect }
 var childCopies = 0
-func children(_ n: Node, limit: Int = 512, max: Int = 512, start: Int = 0) throws -> [Node] {
+var childCountReads = 0
+func childCount(_ n: Node, max: Int) throws -> Int {
     precondition(n.semantic != "AXLandmarkMain" && n.kind != "AXTextArea")
+    childCountReads += 1
     guard n.canList, (0...max).contains(n.items.count) else { throw Unavailable.budget }
-    let copied = start >= n.items.count ? 0 : min(n.items.count - start, limit)
+    return n.items.count
+}
+func copyChildren(_ n: Node, count: Int, limit: Int, start: Int) throws -> [Node] {
+    precondition(n.semantic != "AXLandmarkMain" && n.kind != "AXTextArea")
+    let copied = start >= count ? 0 : min(count - start, limit)
     childCopies += copied
     return Array(n.items.dropFirst(start).prefix(copied))
+}
+func children(_ n: Node, limit: Int = 512, max: Int = 512, start: Int = 0) throws -> [Node] {
+    let count = try childCount(n, max: max)
+    return try copyChildren(n, count: count, limit: limit, start: start)
 }
 func marker(_ n: Node, _ name: String) -> Bool { n.selector == name }
 func caption(_ n: Node) -> String? { precondition(n.canRead); return n.text }
@@ -95,6 +105,14 @@ for pinned in [false, true] {
     precondition(textRoleReads == (pinned ? 2 : 3) && frameReads == 1)
     precondition(result.incomplete && !result.clipped && result.counts.isEmpty)
 }
+let trioLabel = Node("AXStaticText", y: 9, h: 17, text: "Synthetic Trio")
+trioLabel.canRead = true
+let trioPreview = Node("AXStaticText", y: 29, h: 16, text: "PRIVATE_PREVIEW")
+let trio = Node("AXButton", [trioLabel, trioPreview, Node("AXImage")], css: "sand-agent-item")
+var trioResult = Roster()
+childCountReads = 0
+try! walker.row(trio, pinned: false, result: &trioResult)
+precondition(childCountReads == 1 && trioResult.ids == [opaqueID("Synthetic Trio")!])
 let dottedPin = Node("AXButton", css: "sand-agent-item", h: 92, text: "Synthetic · Five · active")
 dottedPin.canDescribe = true
 var dotted = Roster()

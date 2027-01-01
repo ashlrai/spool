@@ -18,11 +18,15 @@ func attr(_ node: Node, _ key: String) -> CFTypeRef? {
     return value
 }
 
-func children(_ node: Node, limit: Int = 512, max: Int = 512, start: Int = 0) throws -> [Node] {
+func childCount(_ node: Node, max: Int) throws -> Int {
     var count: CFIndex = 0
     let status = AXUIElementGetAttributeValueCount(node, kAXChildrenAttribute as CFString, &count)
-    if status == .noValue || status == .attributeUnsupported { return [] }
+    if status == .noValue || status == .attributeUnsupported { return 0 }
     guard status == .success, (0...max).contains(count) else { throw Unavailable.budget }
+    return count
+}
+
+func copyChildren(_ node: Node, count: Int, limit: Int, start: Int) throws -> [Node] {
     let copied = start >= count ? 0 : min(count - start, limit)
     if copied == 0 { return [] }
     var values: CFArray?
@@ -30,6 +34,11 @@ func children(_ node: Node, limit: Int = 512, max: Int = 512, start: Int = 0) th
                                        &values) == .success,
           let items = values as? [Node], items.count == copied else { throw Unavailable.layout }
     return items
+}
+
+func children(_ node: Node, limit: Int = 512, max: Int = 512, start: Int = 0) throws -> [Node] {
+    let count = try childCount(node, max: max)
+    return try copyChildren(node, count: count, limit: limit, start: start)
 }
 
 func role(_ node: Node) -> String { attr(node, kAXRoleAttribute) as? String ?? "" }
@@ -166,7 +175,10 @@ struct Reader {
         // Chromium can report an offscreen item as visible with a 1×1 frame.
         guard box.width >= 40, box.height >= (pinned ? 70 : 42) else { result.clipped = true; return }
         // A row has only a few children. Do not spend the budget on a flood.
-        guard var parts = try? children(item, limit: 3, max: 32) else { result.incomplete = true; return }
+        guard let total = try? childCount(item, max: 32) else { result.incomplete = true; return }
+        guard var parts = try? copyChildren(item, count: total, limit: 3, start: 0) else {
+            result.incomplete = true; return
+        }
         let expected = pinned ? 1 : 2
         var labels = [Node]()
         var start = 0
@@ -180,7 +192,7 @@ struct Reader {
             }
             guard start == 0, parts.count == 3, labels.count <= expected else { break }
             start = 3
-            guard let rest = try? children(item, limit: 29, max: 32, start: 3) else {
+            guard let rest = try? copyChildren(item, count: total, limit: 29, start: 3) else {
                 result.incomplete = true; return
             }
             parts = rest
