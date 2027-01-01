@@ -1835,6 +1835,30 @@ class UpdateTests(unittest.TestCase):
                 with self.assertRaisesRegex(updater.Stop, reason):
                     self.download("https://github.com/example", updater.MIB, Full())
 
+    def test_a_null_release_reply_keeps_the_staged_update(self):
+        self.install("v1.0.0")
+        self.release("v1.1.0")
+        staged = Path(self.app().run("stage", self.tag)["path"])
+        url = f"https://api.github.com/repos/{updater.REPO}/releases/latest"
+
+        class Reply(io.BytesIO):
+            status = 200
+            headers = {}
+
+        def api(path):
+            return self.download(url, 2 * updater.MIB) if path == "/releases/latest" else self.api(path)
+
+        with patch.dict(os.environ, {"DISABLE_UPDATES": "0"}), \
+             patch.object(updater, "api", side_effect=api), patch.object(updater, "build_opener") as opener:
+            opener.return_value.open.side_effect = lambda *args, **kwargs: Reply(b"null")
+            report = updater.Keeper(self.home, self.target).run("due")
+            self.assertEqual(report["reason"], "invalid_metadata")
+            self.assertEqual(self.app().run("status", None)["staged"], "1.1.0")
+            self.assertEqual(staged.read_bytes(), self.files[self.asset])
+            opener.return_value.open.side_effect = updater.HTTPError(url, 404, "Not Found", {}, None)
+            updater.Keeper(self.home, self.target).run("check")
+        self.assertFalse(staged.exists())
+
     def test_a_cut_off_api_answer_is_a_network_error(self):
         class Socket:
             def __init__(self, body):

@@ -223,7 +223,12 @@ def fetch(url, limit, file=None):
         raise Stop("rate_limited" if error.code in (403, 429) else "network_error") from error
     except (URLError, TimeoutError, OSError, http.client.HTTPException) as error:
         raise Stop("disk_full" if getattr(error, "errno", None) in FULL else "network_error") from error
-    return parse(body) if file is None else total
+    if file is not None:
+        return total
+    # Only a 404 says that a release is gone.
+    data = parse(body)
+    require(data is not None, "invalid_metadata")
+    return data
 
 
 @functools.lru_cache(maxsize=None)
