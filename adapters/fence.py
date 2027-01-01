@@ -489,7 +489,7 @@ def serve(folders, room):
                             line = b"".join(rest)
                         take(json.loads(line, parse_constant=finite_float, parse_float=finite_float))
                     except (AttributeError, RecursionError, ValueError):  # Not JSON, or no object where one belongs.
-                        say(None, error={"code": -32700, "message": "Parse error"})
+                        say(None, error={"code": -32700, "message": "Parse error. Send one JSON object per line."})
                     finally:
                         rest.clear()
                         rest_size = 0

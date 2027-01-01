@@ -657,6 +657,17 @@ class CommandTests(unittest.TestCase):
         answer = json.loads(said.getvalue())
         self.assertEqual((answer["id"], answer["error"]["code"]), (None, -32700))
 
+    def test_a_parse_error_says_to_send_one_json_object_per_line(self):
+        for line in b"{\n", b"[]\n":
+            said = io.StringIO()
+            with self.subTest(line), patch("select.select", return_value=([0], [], [])), \
+                    patch("os.read", side_effect=[line, b""]), redirect_stdout(said):
+                fence.serve({}, 0)
+            answer = json.loads(said.getvalue())
+            with self.subTest(line):
+                self.assertEqual((answer["id"], answer["error"]["code"]), (None, -32700))
+                self.assertIn("Send one JSON object per line", answer["error"]["message"])
+
     def test_a_long_input_line_in_chunks_is_not_copied_on_every_read(self):
         copied = [0]
 
