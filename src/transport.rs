@@ -87,8 +87,8 @@ pub(crate) fn leave_if_interrupted() {
 }
 
 /// End this program and all calls that it started, as a request from the system does.
+#[cfg(unix)]
 pub(crate) fn leave() {
-    #[cfg(unix)]
     // SAFETY: it only sends this process a signal.
     unsafe {
         libc::raise(libc::SIGTERM);
