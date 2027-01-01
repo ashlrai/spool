@@ -241,6 +241,9 @@ def main(argv=None):
     submit.add_argument("--expect", required=True, help="digest from preview")
     submit.add_argument("--confirm", required=True, help="repeat the exact reviewed local alias")
     args = parser.parse_args(argv)
+    receipt = ("Check the local receipt in the deliveries listed by SPOOL --pool POOL bus status "
+               "using the same --spool and --pool paths before retrying; if no claim was written, "
+               "run the command again, otherwise do not retry the same message.")
     try:
         code, result = bridge(args)
     except Hold as reason:
@@ -295,11 +298,7 @@ def main(argv=None):
     except (Exception, KeyboardInterrupt):
         code, result = 2, {
             "state": "unavailable", "check_local_receipt": True,
-            "next": ("The bridge was interrupted or hit an unexpected local error. "
-                     "Check the local receipt in the deliveries listed by "
-                     "SPOOL --pool POOL bus status using the same --spool and --pool paths "
-                     "before retrying; if no claim was written, "
-                     "run the command again, otherwise do not retry the same message."),
+            "next": "The bridge was interrupted or hit an unexpected local error. " + receipt,
         }
     for fallback in (False, True):
         stream = sys.stderr if fallback else sys.stdout
@@ -309,10 +308,7 @@ def main(argv=None):
             if not fallback:
                 print(json.dumps(result), file=stream, flush=True)
                 return code
-            print("Output closed before the result was written (state: %s). Check the local receipt "
-                  "in the deliveries listed by SPOOL --pool POOL bus status using the same --spool "
-                  "and --pool paths before retrying; if no claim was written, run the command again, "
-                  "otherwise do not retry the same message." % result["state"],
+            print(f"Output closed before the result was written (state: {result['state']}). {receipt}",
                   file=stream, flush=True)
         except (OSError, ValueError):
             try:
