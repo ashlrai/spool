@@ -395,14 +395,14 @@ def python_sdks(deadline=None):
     )
 
 
+def absolute(entry):
+    # Before Python 3.13, Windows isabs accepted \bin on the current drive.
+    return os.path.isabs(entry) and (not WINDOWS or Path(entry).is_absolute())
+
+
 def search_path():
     path = os.environ.get("PATH")
     entries = dict.fromkeys(path.split(os.pathsep)) if path is not None else ()
-
-    def absolute(entry):
-        # Before Python 3.13, Windows isabs accepted \bin on the current drive.
-        return os.path.isabs(entry) and (not WINDOWS or Path(entry).is_absolute())
-
     filtered = os.pathsep.join(filter(absolute, entries))
     return filtered or os.pathsep.join(filter(absolute, os.defpath.split(os.pathsep)))
 
@@ -411,11 +411,10 @@ def executable(name, path=None):
     path = shutil.which(
         name + (".exe" if WINDOWS else ""), path=search_path() if path is None else path
     )
-    if path and os.path.isabs(path) and (not WINDOWS or Path(path).is_absolute()):
+    if path and absolute(path):
         if WINDOWS:
             path = os.path.realpath(path)
-            if not path.lower().endswith(".exe"):
-                return None
+            return path if path.lower().endswith(".exe") else None
         return path
     return None
 
