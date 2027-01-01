@@ -434,73 +434,70 @@ class SourceBuild:
     def build(cls, home, source, row, destination):
         cls.check(sys.platform == "darwin", "unsupported_platform")
         cls.check(sys.version_info >= (3, 11), "source_python_required")
-        try:
-            # As with the targets, a busy folder must not cost the build result.
-            workspace = tempfile.TemporaryDirectory(prefix="spool-local-", ignore_cleanup_errors=True)
-        except OSError as error:
-            raise SourceError("source_build_failed") from error
-        with workspace as tmp:
+        with ExitStack() as stack:
             try:
+                # As with the targets, a busy folder must not cost the build result.
+                tmp = stack.enter_context(tempfile.TemporaryDirectory(
+                    prefix="spool-local-", ignore_cleanup_errors=True))
                 work = Path(tmp).resolve()
                 fresh, root, checked = work / "profile", work / "checkout", work / "tested"
                 fresh.mkdir(mode=0o700)
                 cls.unpack(source, row["tag"], row["sha"], root)
             except OSError as error:
                 raise SourceError("source_build_failed") from error
-            else:
-                env = cls.env(home, fresh)
-                cls.preflight(root, home, fresh, env)
-                # Ask Tauri to sign ONLY the new local build for local use. No
-                # downloaded executable or previously installed app is re-signed.
-                # The private targets and the smoke checks share one read of the options.
-                flags = cls.bundle_flags(root)
-                with cls.targets(home, root, row, flags) as targets:
-                    local = dict(env, APPLE_SIGNING_IDENTITY="-")
-                    extra = []
-                    engine = "target/desktop-engine/release/spool"
-                    if targets is not None:
-                        local.update(CARGO_TARGET_DIR=str(targets / "desktop"),
-                                     SPOOL_ENGINE_TARGET_DIR=str(targets / "engine"))
-                        extra = ["--release", targets / "desktop/release"]
-                        engine = targets / "engine/release/spool"
-                    # Older archives still run both smoke tests. Only pass the
-                    # extra header checks to versions of the checker that accept them.
-                    if b"--target" in flags:
-                        extra.extend(["--target", "aarch64-apple-darwin"])
-                    if b"--standalone" in flags:
-                        extra.extend(["--standalone", engine])
-                    cls.run(root / "desktop", local, ["npm", "run", "package", "--", "--ci",
-                            "--bundles", "app", "--", "--frozen"], "source_build_failed", 1800)
-                    python = [sys.executable, "-I", "-S", "-O"]
-                    cls.run(root, env, [*python, "tests/desktop_bundle.py", "app", *extra, "--out", checked],
-                            "source_smoke_failed", 480)
-                    cls.run(root, env, [*python, "tests/platform_smoke.py", engine],
-                            "source_smoke_failed", 300)
-                package = checked / "Spool.app.zip"
-                try:
-                    cls.check(not checked.is_symlink() and package.is_file() and not package.is_symlink()
-                              and 0 < package.stat().st_size <= 192 * 1024 * 1024, "invalid_app")
-                    sums = checked / "SHA256SUMS"
-                    cls.check(sums.is_file() and not sums.is_symlink(), "digest_mismatch")
-                    with sums.open("rb") as stream:
-                        # One extra byte catches trailing data without reading the rest.
-                        line = stream.read(81)
-                    match = re.fullmatch(rb"([0-9a-f]{64})  Spool\.app\.zip\n", line)
-                    cls.check(match, "digest_mismatch")
-                    checksum = match[1].decode("ascii")
-                except OSError as error:
+            env = cls.env(home, fresh)
+            cls.preflight(root, home, fresh, env)
+            # Ask Tauri to sign ONLY the new local build for local use. No
+            # downloaded executable or previously installed app is re-signed.
+            # The private targets and the smoke checks share one read of the options.
+            flags = cls.bundle_flags(root)
+            with cls.targets(home, root, row, flags) as targets:
+                local = dict(env, APPLE_SIGNING_IDENTITY="-")
+                extra = []
+                engine = "target/desktop-engine/release/spool"
+                if targets is not None:
+                    local.update(CARGO_TARGET_DIR=str(targets / "desktop"),
+                                 SPOOL_ENGINE_TARGET_DIR=str(targets / "engine"))
+                    extra = ["--release", targets / "desktop/release"]
+                    engine = targets / "engine/release/spool"
+                # Older archives still run both smoke tests. Only pass the
+                # extra header checks to versions of the checker that accept them.
+                if b"--target" in flags:
+                    extra.extend(["--target", "aarch64-apple-darwin"])
+                if b"--standalone" in flags:
+                    extra.extend(["--standalone", engine])
+                cls.run(root / "desktop", local, ["npm", "run", "package", "--", "--ci",
+                        "--bundles", "app", "--", "--frozen"], "source_build_failed", 1800)
+                python = [sys.executable, "-I", "-S", "-O"]
+                cls.run(root, env, [*python, "tests/desktop_bundle.py", "app", *extra, "--out", checked],
+                        "source_smoke_failed", 480)
+                cls.run(root, env, [*python, "tests/platform_smoke.py", engine],
+                        "source_smoke_failed", 300)
+            package = checked / "Spool.app.zip"
+            try:
+                cls.check(not checked.is_symlink() and package.is_file() and not package.is_symlink()
+                          and 0 < package.stat().st_size <= 192 * 1024 * 1024, "invalid_app")
+                sums = checked / "SHA256SUMS"
+                cls.check(sums.is_file() and not sums.is_symlink(), "digest_mismatch")
+                with sums.open("rb") as stream:
+                    # One extra byte catches trailing data without reading the rest.
+                    line = stream.read(81)
+                match = re.fullmatch(rb"([0-9a-f]{64})  Spool\.app\.zip\n", line)
+                cls.check(match, "digest_mismatch")
+                checksum = match[1].decode("ascii")
+            except OSError as error:
+                raise SourceError("source_build_failed") from error
+            staged = destination.with_name(destination.name + "." + secrets.token_hex(16) + ".tmp")
+            try:
+                shutil.copyfile(package, staged)
+                with staged.open("rb") as stream:
+                    cls.check(hashlib.file_digest(stream, "sha256").hexdigest() == checksum,
+                              "digest_mismatch")
+                os.replace(staged, destination)
+            except BaseException as error:
+                with suppress(OSError):
+                    staged.unlink(missing_ok=True)
+                if isinstance(error, OSError):
                     raise SourceError("source_build_failed") from error
-                staged = destination.with_name(destination.name + "." + secrets.token_hex(16) + ".tmp")
-                try:
-                    shutil.copyfile(package, staged)
-                    with staged.open("rb") as stream:
-                        cls.check(hashlib.file_digest(stream, "sha256").hexdigest() == checksum,
-                                  "digest_mismatch")
-                    os.replace(staged, destination)
-                except BaseException as error:
-                    with suppress(OSError):
-                        staged.unlink(missing_ok=True)
-                    if isinstance(error, OSError):
-                        raise SourceError("source_build_failed") from error
-                    raise
-                return checksum
+                raise
+            return checksum
