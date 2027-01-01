@@ -61,3 +61,40 @@ test('the selected passage can be shortened after the byte limit refuses a messa
   expect(await message.inputValue()).toBe('Use blue ink here')
   expect(calls).toBe(0)
 })
+
+for(const long of [false,true])test('a '+(long?'long':'short')+' refusal leaves the Leader composer uncovered',async({page})=>{
+  await page.setViewportSize({width:320,height:640})
+  // A long alert can also reach the left panel after the window expands.
+  if(long)await page.addInitScript(()=>localStorage.setItem('spool.layout',JSON.stringify({side:'left'})))
+  let calls=0
+  const reason='The engine refused it.'+(long?' More about the refusal.'.repeat(12):'')
+  await demo(page,{...calm,history:{turns:[],unreadable:0},get lead(){calls++;throw Error(reason)}})
+  const message=page.getByRole('textbox',{name:'Message the leader'}),alert=page.getByRole('alert')
+  await page.getByRole('button',{name:'Show leader',exact:true}).click()
+  await expect(message).toBeFocused()
+  await page.keyboard.insertText('Use blue')
+  for(let i=0;i<4;i++)await page.keyboard.press('Shift+ArrowLeft')
+  await page.keyboard.press('Enter')
+  await expect(alert).toContainText(reason)
+  await expect(message).toHaveValue('Use blue')
+  for(const [width,height] of [[320,640],[320,430],[585,430],[1140,640],[1440,930],[320,640]]){
+    await page.setViewportSize({width,height})
+    // A corner of the alert can cover the hint without hiding its center.
+    await expect.poll(()=>alert.evaluate(el=>{
+      const a=el.getBoundingClientRect()
+      return ['#leader-message','#leader-model','.send','#leader-dictation','.leader .disclosure summary'].filter(selector=>{
+        const child=document.querySelector(selector)!,r=child.getBoundingClientRect()
+        return r.top<0||r.bottom>innerHeight||r.left<0||r.right>innerWidth||
+          !child.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))||
+          (r.top<a.bottom&&a.top<r.bottom&&r.left<a.right&&a.left<r.right)
+      })
+    })).toEqual([])
+    await expect(alert.getByRole('button',{name:'Dismiss'})).toBeInViewport({ratio:1})
+    await expect(message).toBeFocused()
+  }
+  await page.keyboard.insertText('green')
+  await expect(message).toHaveValue('Use green')
+  await alert.getByRole('button',{name:'Dismiss'}).click()
+  await expect(alert).toHaveCount(0)
+  expect(calls).toBe(1)
+})

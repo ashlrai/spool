@@ -84,6 +84,10 @@ dialog.picker{position:fixed;inset:auto;margin:0;width:min(384px,calc(100vw - 16
 .disclosure{line-height:1.5;font-size:12px;color:var(--soft)}
 .disclosure p{margin-top:8px;font-size:inherit}
 .disclosure .link{display:inline;font-size:inherit}
+/* End the scroll area above the error. Leave room for the sharing summary when focusing the message. */
+.showLeader:not(.leaderBottom,.leaderFloat):has(~.toastError) .leader:has(#leader-message){
+  border-bottom:var(--leader-alert,0px) solid transparent;scroll-padding-bottom:6em}
 @media(max-width:1139px){.shell .leader{position:fixed;right:0;top:0;bottom:0;width:min(362px,96vw);box-shadow:-12px 0 30px #15192912;z-index:6}
+ .showLeader:not(.leaderBottom,.leaderFloat):has(#leader-message)~.toastError{bottom:8px;width:max-content}
  .shell .panelBackdrop{display:block;position:fixed;inset:0;background:#16223d38;border-radius:0;z-index:5}}
 @media(max-height:690px){.composeArea .suggestions{display:none}}
