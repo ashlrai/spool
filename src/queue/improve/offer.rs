@@ -22,6 +22,8 @@ use std::{
 
 const MOST: usize = 32;
 const LOOK: Duration = Duration::from_secs(60);
+/// So long GitHub may be busy with one merge before it takes the next.
+const SOON: Duration = Duration::from_secs(5);
 const RETRY: Duration = Duration::from_secs(300);
 /// Such a comment keeps a job for whoever wrote it, for a day. This is Spool's.
 pub const TAKING: &str = "Taking this. Spool";
@@ -50,6 +52,9 @@ pub struct Offers {
     failed: BTreeSet<String>,
     /// Workers in the cloud that could start nothing, until when and why.
     pub resting: Map<(u64, String)>,
+    /// How many tests of others were tried.
+    #[serde(default)]
+    pub trials: u64,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -90,8 +95,15 @@ pub struct Watch {
     next: Option<Instant>,
     /// Nothing is tried before, because something just failed.
     rest: Option<Instant>,
-    pub proof: Option<pulls::Proof>,
+    pub proofs: Vec<pulls::Proof>,
     pub errands: cloud::Errands,
+}
+
+impl Watch {
+    /// Whether the trial of a test has ended and `step` would hear of it.
+    pub fn tried(&self) -> bool {
+        self.rest.is_none_or(|t| Instant::now() >= t) && self.proofs.iter().any(|p| p.ended())
+    }
 }
 
 pub fn check(p: &Program, pool: &Pool) -> Result<()> {
@@ -612,7 +624,7 @@ pub fn step(p: &mut Round, watch: &mut issues::Watch, held: bool) -> Result<bool
         return leave(p, watch);
     };
     let offers = &mut p.progress.tracker.offers;
-    let idle = p.program.offer == 0 && offers.jobs.is_empty();
+    let idle = p.program.offer == 0 && offers.jobs.is_empty() && watch.offers.proofs.is_empty();
     if idle || watch.offers.rest.is_some_and(|t| Instant::now() < t) {
         return Ok(false);
     }
@@ -634,12 +646,19 @@ pub fn step(p: &mut Round, watch: &mut issues::Watch, held: bool) -> Result<bool
     let hub = Hub::new(&ship, &tree, &dir);
     // What goes wrong with one of these does not keep the others from going on.
     let mut done = cloud::hear(p, &mut watch.offers.errands, false, &hub);
-    done = done.and(pulls::hear(p, &mut watch.offers.proof, false));
+    if watch.offers.tried() {
+        // What it was good for can land now, and so can what waited for it.
+        watch.offers.next = None;
+        done = done.and(pulls::hear(p, &mut watch.offers.proofs, false));
+    }
     if watch.offers.next.is_none_or(|t| Instant::now() >= t) {
         watch.offers.next = Some(Instant::now() + LOOK);
         let there = hub.fetch_target();
-        let there = there.and_then(|()| pulls::look(p, &mut watch.offers.proof, &hub, held));
-        done = done.and(there).and(close(p, &hub));
+        let there = there.and_then(|()| pulls::look(p, &mut watch.offers.proofs, &hub, held));
+        if matches!(there, Ok(true)) {
+            watch.offers.next = Some(Instant::now() + SOON);
+        }
+        done = done.and(there.map(drop)).and(close(p, &hub));
     }
     if !held {
         // Each call keeps to the same rules; a round fills at most three of
@@ -669,14 +688,14 @@ pub fn step(p: &mut Round, watch: &mut issues::Watch, held: bool) -> Result<bool
     Ok(json!(offers) != before)
 }
 
-/// What a worker was told to do and a test that is being tried are waited for.
+/// What a worker was told to do and the tests that are being tried are waited for.
 pub fn finish(p: &mut Round, watch: &mut Watch) {
     let (tree, dir) = (p.tree.clone(), p.dir.clone());
     // Without one, only what `leave` stops is waited for.
     let ship = p.program.ship.clone();
     let ship = ship.unwrap_or_else(|| Ship::repair_prs("main"));
     let heard = cloud::hear(p, &mut watch.errands, true, &Hub::new(&ship, &tree, &dir));
-    if let Err(error) = heard.and(pulls::hear(p, &mut watch.proof, true)) {
+    if let Err(error) = heard.and(pulls::hear(p, &mut watch.proofs, true)) {
         issues::note(&mut p.progress.tracker.offers.why, &error);
     }
 }

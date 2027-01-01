@@ -3909,14 +3909,15 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             let elsewhere = p.tree.elsewhere;
             let watch_newest = p.program.newest.is_some() && p.program.ship.is_some();
             p.wait(time, known, || {
-                wake_ordinary(
-                    queue.stop_generation().is_ok_and(|now| now != generation),
-                    flight_active,
-                    elsewhere,
-                    watch.finished(),
-                    watch_newest,
-                    || Instant::now() < end && newest::aim(state, false).is_some(),
-                )
+                found.offers.tried()
+                    || wake_ordinary(
+                        queue.stop_generation().is_ok_and(|now| now != generation),
+                        flight_active,
+                        elsewhere,
+                        watch.finished(),
+                        watch_newest,
+                        || Instant::now() < end && newest::aim(state, false).is_some(),
+                    )
             });
         }
     };

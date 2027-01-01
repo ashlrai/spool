@@ -177,6 +177,12 @@ pub(crate) fn take_proof(parallel: bool) -> Turn {
     take(proof_cores(parallel))
 }
 
+/// How many of these can have a turn at the same time.
+pub(crate) fn proofs(parallel: bool) -> usize {
+    let each = proof_cores(parallel).unwrap_or(all() / 4);
+    (all() / each.max(1)).max(4)
+}
+
 /// Wait like `take`, for work that another computer may do meanwhile. None when
 /// it did.
 pub(crate) fn take_unless(cores: usize, gone: impl Fn() -> bool) -> Option<Turn> {

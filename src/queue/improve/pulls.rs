@@ -13,7 +13,7 @@ use super::{
     unlinked, verdict,
 };
 use crate::{
-    prove, sandbox,
+    cores, prove, sandbox,
     spec::{Map, materialize},
     storage::Folder,
     store::now,
@@ -34,6 +34,8 @@ const LATE: u64 = 50 * 60;
 const FIELDS: &str = "number,title,url,author,headRefName,headRefOid,isCrossRepository,isDraft,closingIssuesReferences,state,statusCheckRollup";
 const MERGES: &str = "Spool merges it.";
 const FAILS: &str = "These checks fail on GitHub:";
+/// So begins the status of one whose test is being tried, or was and waits to be merged.
+const TEST: &str = "Its new test";
 
 /// How a new test did: well, or what is wrong with it.
 type Tried = std::result::Result<(), String>;
@@ -54,6 +56,13 @@ pub struct Pull {
     /// What was last said there about this commit.
     said: Option<String>,
     proof: Option<Tried>,
+    /// The number of its last trial. Zero is none that counts.
+    #[serde(default, skip_serializing_if = "none")]
+    trial: u64,
+    /// The others that were in the project for that trial and are not there yet, each with the
+    /// number of its own.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    with: BTreeMap<u64, u64>,
     /// The tests from before that fail with it, once it is proven.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     old_tests_that_fail: Vec<String>,
@@ -70,13 +79,32 @@ pub struct Pull {
     pub status: String,
 }
 
+fn none(trial: &u64) -> bool {
+    *trial == 0
+}
+
 /// A trial of a new test, with the rest of the change and without it.
 pub struct Proof {
     job: u64,
     pull: u64,
-    head: String,
+    trial: u64,
     /// The tests from before that fail with it come along with a good answer.
     run: JoinHandle<Result<std::result::Result<Vec<String>, String>>>,
+}
+
+impl Proof {
+    pub fn ended(&self) -> bool {
+        self.run.is_finished()
+    }
+}
+
+impl Pull {
+    /// How its test did counts no more.
+    fn forget(&mut self) {
+        (self.proof, self.trial) = (None, 0);
+        self.with.clear();
+        self.old_tests_that_fail.clear();
+    }
 }
 
 /// What GitHub says about an open pull request.
@@ -170,11 +198,12 @@ fn heard(dir: &Path, pulls: &[u64], jobs: &[u64]) -> Result<Value> {
     Ok(said)
 }
 
-/// Look at every pull request that answers a job.
-pub fn look(p: &mut Round, proof: &mut Option<Proof>, hub: &Hub, held: bool) -> Result<()> {
+/// Look at every pull request that answers a job. Returns true if GitHub was too busy with one
+/// merge for the next one.
+pub fn look(p: &mut Round, proofs: &mut Vec<Proof>, hub: &Hub, held: bool) -> Result<bool> {
     let jobs = &p.progress.tracker.offers.jobs;
     if jobs.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     let argv = [
         "gh",
@@ -214,11 +243,14 @@ pub fn look(p: &mut Round, proof: &mut Option<Proof>, hub: &Hub, held: bool) -> 
     let mut desk = Desk {
         p,
         hub,
-        proof,
+        proofs,
         held,
         heard,
         merging,
         fails: None,
+        wants: vec![],
+        merged: false,
+        busy: false,
     };
     // What goes wrong with one job holds up no other.
     let mut all = Ok(());
@@ -228,22 +260,36 @@ pub fn look(p: &mut Round, proof: &mut Option<Proof>, hub: &Hub, held: bool) -> 
         all = all.and(desk.tend(number, &mut offer, &open));
         desk.p.progress.tracker.offers.jobs.insert(number, offer);
     }
-    all
+    // Now it is known what goes in before them.
+    for (number, id) in std::mem::take(&mut desk.wants) {
+        all = all.and(desk.begin(number, id));
+    }
+    all.map(|()| desk.busy)
 }
 
-/// Take in how the trial of a test went, waiting for it if asked to.
-pub fn hear(p: &mut Round, proof: &mut Option<Proof>, wait: bool) -> Result<()> {
-    let Some(proof) = proof.take_if(|proof| wait || proof.run.is_finished()) else {
-        return Ok(());
-    };
-    let found = proof.run.join();
-    let found = found.map_err(|_| anyhow!("the trial of a test ended early"))??;
-    let offer = p.progress.tracker.offers.jobs.get_mut(&proof.job);
-    let pull = offer.and_then(|offer| offer.pulls.get_mut(&proof.pull));
-    if let Some(pull) = pull.filter(|pull| pull.head == proof.head) {
-        pull.proof = Some(found.map(|old| pull.old_tests_that_fail = old));
+/// Take in how the trials of tests went, waiting for them if asked to.
+pub fn hear(p: &mut Round, proofs: &mut Vec<Proof>, wait: bool) -> Result<()> {
+    let all = std::mem::take(proofs).into_iter();
+    let (done, left): (Vec<_>, _) = all.partition(|proof| wait || proof.ended());
+    *proofs = left;
+    let mut heard = Ok(());
+    for proof in done {
+        let found = proof.run.join();
+        let found = found.map_err(|_| anyhow!("the trial of a test ended early"));
+        let found = match found.and_then(|found| found) {
+            Ok(found) => found,
+            Err(error) => {
+                heard = heard.and(Err(error));
+                continue;
+            }
+        };
+        let offer = p.progress.tracker.offers.jobs.get_mut(&proof.job);
+        let pull = offer.and_then(|offer| offer.pulls.get_mut(&proof.pull));
+        if let Some(pull) = pull.filter(|pull| pull.trial == proof.trial) {
+            pull.proof = Some(found.map(|old| pull.old_tests_that_fail = old));
+        }
     }
-    Ok(())
+    heard
 }
 
 /// How a pull request stands, in words for its author.
@@ -295,7 +341,7 @@ struct Fit {
 struct Desk<'r, 'a> {
     p: &'r mut Round<'a>,
     hub: &'r Hub<'r>,
-    proof: &'r mut Option<Proof>,
+    proofs: &'r mut Vec<Proof>,
     held: bool,
     heard: Value,
     /// The jobs for which GitHub has a request to merge, and which one. Until that is
@@ -303,6 +349,11 @@ struct Desk<'r, 'a> {
     merging: BTreeMap<u64, u64>,
     /// The checks that fail on the branch it all goes to, once somebody asked.
     fails: Option<std::result::Result<BTreeSet<String>, String>>,
+    /// The jobs and requests whose test has to be tried.
+    wants: Vec<(u64, u64)>,
+    /// Whether something was merged in this look, and whether GitHub took no other one after it.
+    merged: bool,
+    busy: bool,
 }
 
 impl Desk<'_, '_> {
@@ -341,7 +392,11 @@ impl Desk<'_, '_> {
             let mut pull = offer.pulls.remove(id).unwrap_or_default();
             // The longer nothing comes, the less often it is looked at. So many
             // of them do not use up what GitHub answers in an hour.
-            let rest = (pull.looked.saturating_sub(pull.since) / 10).min(HOUR);
+            // One whose test is tried has others that wait for it.
+            let rest = match pull.status.starts_with(TEST) {
+                true => 0,
+                false => (pull.looked.saturating_sub(pull.since) / 10).min(HOUR),
+            };
             if pull.head != there.head_ref_oid {
                 pull = Pull {
                     head: there.head_ref_oid.clone(),
@@ -405,7 +460,14 @@ impl Desk<'_, '_> {
             self.hub.text(&argv, &[])?;
         }
         offer.over = Some(now());
-        let (progress, pull) = (&mut self.p.progress, &offer.pulls[&id]);
+        let pull = &offer.pulls[&id];
+        if pull.status != MERGES {
+            self.goes_in(id, pull.trial);
+        }
+        for other in self.pulls_mut() {
+            other.with.remove(&id);
+        }
+        let progress = &mut self.p.progress;
         if !pull.old_tests_that_fail.is_empty() {
             let argv = ["gh", "pr", "comment", &id.to_string(), "--body-file", "-"];
             let old = unlinked(&prove::old::sentence(&pull.old_tests_that_fail));
@@ -482,7 +544,8 @@ impl Desk<'_, '_> {
         let Some(area) = self.p.program.area(&offer.area).cloned() else {
             return Ok(Say("Spool no longer looks after this part of the project. Somebody with rights in it decides about this.".into()));
         };
-        let mut fit = self.fit(&area, id, pull)?;
+        let there = self.p.tree.text(&["rev-parse", &self.hub.there()])?;
+        let mut fit = self.fit(&area, id, pull, there)?;
         // Checks come from the list. The head is read again with the other numbers.
         let fresh = self.heard["data"]["repository"][format!("p{id}")].clone();
         let head = fresh["headRefOid"]
@@ -558,20 +621,37 @@ impl Desk<'_, '_> {
         if !seen.checks.iter().any(|c| result(c) == "SUCCESS") {
             return Ok(Say("No check on GitHub has passed with this, so somebody with rights in this project has to decide about it.".into()));
         }
+        if offer.over.is_none() && !self.stands(number)? {
+            return Ok(withdrawn(number));
+        }
+        // How it did counts only together with those that were there for its trial.
+        if pull.status != MERGES {
+            let first = pull.with.iter();
+            let first: Option<Vec<_>> = first
+                .map(|(id, t)| Some((id, self.ahead(*id, *t)?)))
+                .collect();
+            match first {
+                Some(all) => {
+                    if let Some((id, _)) = all.iter().find(|(_, merges)| !merges) {
+                        return Ok(Wait(format!(
+                            "{TEST} was tried together with #{id}, which goes first."
+                        )));
+                    }
+                }
+                None => pull.forget(),
+            }
+        }
         match &pull.proof {
             None => {
-                if self.proof.is_none() {
-                    *self.proof = Some(self.prove(&area, fit, (number, id), pull)?);
+                if !self.runs(pull.trial) {
+                    self.wants.push((number, id));
                 }
-                return Ok(Wait("Its new test still has to be tried.".into()));
+                return Ok(Wait(format!("{TEST} still has to be tried.")));
             }
             Some(Err(why)) => return Ok(missing(std::slice::from_ref(why))),
             Some(Ok(())) => {}
         }
-        if offer.over.is_none() && !self.stands(number)? {
-            return Ok(withdrawn(number));
-        }
-        let id = id.to_string();
+        let (own, id) = (id, id.to_string());
         // With a merge queue GitHub merges it some minutes later.
         if self.hub.queued(&id)? {
             return Ok(Merges);
@@ -587,9 +667,109 @@ impl Desk<'_, '_> {
         // Only the exact commit that was looked at here.
         let argv = [&argv[..], &["--match-head-commit", &pull.head]].concat();
         Ok(match self.hub.text(&argv, &[]) {
-            Ok(_) => Merges,
+            Ok(_) => {
+                self.merged = true;
+                self.goes_in(own, pull.trial);
+                Merges
+            }
+            // Right after one merge it can refuse the next, because the branch has moved.
+            Err(_) if self.merged => {
+                self.busy = true;
+                Wait(format!("{TEST} has passed. GitHub merges the one before it."))
+            }
             Err(_) => Wait("GitHub does not let Spool merge this. If a rule asks for a review, somebody with rights in this project has to give it.".into()),
         })
+    }
+
+    fn pulls_mut(&mut self) -> impl Iterator<Item = &mut Pull> {
+        let jobs = self.p.progress.tracker.offers.jobs.values_mut();
+        jobs.flat_map(|offer| offer.pulls.values_mut())
+    }
+
+    /// One of them goes into the project. Whatever was tried without it is tried again, or
+    /// two could land that are good only without each other.
+    fn goes_in(&mut self, id: u64, trial: u64) {
+        for other in self.pulls_mut() {
+            let without = other.trial != trial && other.with.get(&id) != Some(&trial);
+            if without && other.status != MERGES && !matches!(other.proof, Some(Err(_))) {
+                other.forget();
+            }
+        }
+    }
+
+    fn runs(&self, trial: u64) -> bool {
+        self.proofs.iter().any(|proof| proof.trial == trial)
+    }
+
+    /// Whether GitHub has this one to merge, or its test is still being tried or waits for
+    /// another one. None if it does not land as it was in that trial.
+    fn ahead(&self, id: u64, trial: u64) -> Option<bool> {
+        let mut jobs = self.p.progress.tracker.offers.jobs.values();
+        let pull = jobs.find_map(|offer| offer.pulls.get(&id))?;
+        let tried = match pull.proof {
+            Some(Ok(())) => pull.status.starts_with(TEST),
+            Some(Err(_)) => false,
+            None => self.runs(trial),
+        };
+        let merges = pull.status == MERGES;
+        (pull.trial == trial && (merges || tried)).then_some(merges)
+    }
+
+    /// Try the test of a request on what is there once all have landed that go in before it. So
+    /// several are tried at once, and none lands beside something that it never met.
+    fn begin(&mut self, number: u64, id: u64) -> Result<()> {
+        let offers = &self.p.progress.tracker.offers;
+        let offer = &offers.jobs[&number];
+        let area = self.p.program.area(&offer.area).cloned();
+        let (Some(area), Some(pull)) = (area, offer.pulls.get(&id)) else {
+            return Ok(());
+        };
+        let all = offers.jobs.values().flat_map(|offer| &offer.pulls);
+        let first = all.filter(|(id, pull)| self.ahead(**id, pull.trial).is_some());
+        let first: BTreeMap<_, _> = first.map(|(id, pull)| (*id, pull)).collect();
+        // Only one answer to a job lands.
+        let same = first.keys().any(|id| offer.pulls.contains_key(id));
+        let most = cores::proofs(area.parallel_proof_seconds.is_some());
+        if same || self.proofs.len() >= most {
+            return Ok(());
+        }
+        let tree = &self.p.tree;
+        let mut there = tree.text(&["rev-parse", &self.hub.there()])?;
+        for pull in first.values() {
+            let Some(files) = self.merge(&there, &pull.head)? else {
+                return Ok(());
+            };
+            let parents = ["-p", &there, "-p", &pull.head, "-m", "Try them together"];
+            there = tree.text(&[&["commit-tree", &files][..], &parents].concat())?;
+        }
+        let with = first.iter().map(|(id, pull)| (*id, pull.trial)).collect();
+        let mut pull = pull.clone();
+        let fit = self.fit(&area, id, &mut pull, there)?;
+        // Those that clash go one after the other.
+        if !fit.lacks.is_empty() {
+            return Ok(());
+        }
+        let offers = &mut self.p.progress.tracker.offers;
+        offers.trials += 1;
+        (pull.trial, pull.with) = (offers.trials, with);
+        let proof = self.prove(&area, fit, (number, id), &pull)?;
+        self.proofs.push(proof);
+        let offers = &mut self.p.progress.tracker.offers;
+        let offer = offers.jobs.get_mut(&number).context("missing job")?;
+        offer.pulls.insert(id, pull);
+        Ok(())
+    }
+
+    /// The files of both together, or None if they clash.
+    fn merge(&self, there: &str, head: &str) -> Result<Option<String>> {
+        let args = ["merge-tree", "--write-tree", there, head];
+        let made = self.p.tree.git(&args, &[])?;
+        ensure!(
+            made.success || made.code == Some(1),
+            "Git could not try to merge it. That needs Git 2.38 or newer."
+        );
+        let files = String::from_utf8_lossy(&made.stdout).trim().to_owned();
+        Ok(made.success.then_some(files))
     }
 
     /// The checks that fail on the branch it all goes to.
@@ -632,8 +812,8 @@ impl Desk<'_, '_> {
         Ok(said["statusCheckRollup"].take())
     }
 
-    /// Try to merge it, in no branch and in no folder, and see what changes.
-    fn fit(&self, area: &Area, id: u64, pull: &mut Pull) -> Result<Fit> {
+    /// Try to merge it into this commit, in no branch and in no folder, and see what changes.
+    fn fit(&self, area: &Area, id: u64, pull: &mut Pull, there: String) -> Result<Fit> {
         let (tree, hub, into) = (&self.p.tree, self.hub, code(self.hub.target()));
         let commit = format!("{}^{{commit}}", pull.head);
         if !tree.git(&["cat-file", "-e", &commit], &[])?.success {
@@ -641,23 +821,17 @@ impl Desk<'_, '_> {
             let argv = ["git", "fetch", "--quiet", "--no-tags", hub.remote(), &from];
             hub.text(&argv, &[])?;
         }
-        let there = tree.text(&["rev-parse", &hub.there()])?;
-        let made = tree.git(&["merge-tree", "--write-tree", &there, &pull.head], &[])?;
-        let both = String::from_utf8_lossy(&made.stdout).trim().to_owned();
+        let both = self.merge(&there, &pull.head)?;
         let mut fit = Fit {
             there,
             ..Fit::default()
         };
-        if made.code == Some(1) {
+        let Some(both) = both else {
             fit.lacks.push(format!(
                 "It conflicts with {into}. Merge that branch into it."
             ));
             return Ok(fit);
-        }
-        ensure!(
-            made.success,
-            "Git could not try to merge it. That needs Git 2.38 or newer."
-        );
+        };
         let argv = ["diff-tree", "-r", "-z", "--raw", "--no-renames"];
         let raw = tree.git(&[&argv[..], &[&fit.there, &both]].concat(), &[])?;
         ensure!(raw.success, "Git could not say what it changes.");
@@ -753,7 +927,7 @@ impl Desk<'_, '_> {
         Ok(Proof {
             job,
             pull: id,
-            head: pull.head.clone(),
+            trial: pull.trial,
             run,
         })
     }
