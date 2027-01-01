@@ -464,7 +464,11 @@ def main(argv):
         failed = {"result": str(error)}
     if person:
         failed = {step: person.clean(log) for step, log in failed.items()}
-    Path("result.json").write_text(json.dumps({"system": options.system, "failed": failed}), encoding="utf-8")
+    try:
+        Path("result.json").write_text(json.dumps({"system": options.system, "failed": failed}), encoding="utf-8")
+    except OSError as error:
+        # The issue hears only that there is no result, so the run says why, after all it found.
+        failed = {**failed, "result": f"{failed.get('result', '')}Cannot write result.json: {error}\n"}
     # The issue may cut a log short and sends readers to the run for the whole of it.
     for log in failed.values():
         show(log)

@@ -732,7 +732,7 @@ class PersonTests(unittest.TestCase):
         self.app = f"[ -e {newcomer.MAC} ] || {APP}"
         self.verifies = 0
 
-    def tried(self, system="macOS on Apple silicon"):
+    def ready(self, system="macOS on Apple silicon"):
         (self.root / "program").write_text(self.program)
         (self.root / "program").chmod(0o755)
         script = f'{self.installer}\nif [ "$1" = --app ]; then {self.app}; fi'
@@ -749,6 +749,10 @@ class PersonTests(unittest.TestCase):
         here = os.getcwd()
         self.addCleanup(os.chdir, here)
         os.chdir(self.root)
+        return env
+
+    def tried(self, system="macOS on Apple silicon"):
+        env = self.ready(system)
         with patch.dict(os.environ, env), patch.object(tempfile, "tempdir", str(self.root)), \
                 contextlib.redirect_stdout(io.StringIO()) as self.printed:
             ended = newcomer.main(["try", system])
@@ -947,6 +951,25 @@ class PersonTests(unittest.TestCase):
             self.tried()
         self.assertIn(":\u200b:error:\u200b:no room", self.printed.getvalue())
         self.assertNotIn("::", self.printed.getvalue())
+
+    def test_a_result_file_that_cannot_be_written_still_shows_each_failure(self):
+        self.program = PROGRAM.replace("9.8.7", "9.8.6")
+        real = Path.write_text
+
+        def no_room(path, *args, **kwargs):
+            if path.name == "result.json":
+                raise OSError(28, "No space left on device")
+            return real(path, *args, **kwargs)
+
+        env = self.ready()
+        out = io.StringIO()
+        with patch.dict(os.environ, env), patch.object(tempfile, "tempdir", str(self.root)), \
+                patch.object(Path, "write_text", no_room), contextlib.redirect_stdout(out):
+            ended = newcomer.main(["try", "macOS on Apple silicon"])
+        self.assertEqual(ended, "It fails: version, result")
+        self.assertIn("must print 'spool 9.8.7'", out.getvalue())
+        self.assertIn("Cannot write result.json: [Errno 28] No space left on device", out.getvalue())
+        self.assertFalse((self.root / "result.json").exists())
 
     def test_an_installer_that_fails_or_never_came_ends_it(self):
         self.installer = "echo 'no room' >&2; exit 1"
