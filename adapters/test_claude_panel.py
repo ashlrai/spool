@@ -1650,6 +1650,26 @@ onAttr = { element, key in
 pressed = []
 precondition((try? redeem(cancelView,deadline:deadline,remaining:0)) == nil && pressed == [cancelReset])
 onAttr = nil
+let addedTitle = node("AXButton",["AXDescription":"Reset for free"])
+let addedTitleSlot = node("AXGroup")
+let (addedTitleView, addedTitleReset) = try redeemSetup([])
+fields[page]!["AXChildren"] = try children(page) + [addedTitleSlot]
+fields[addedTitleSlot]!["AXParent"] = page
+onPress = {
+    fields[addedTitleSlot]!["AXSubrole"] = "AXApplicationAlertDialog"
+    let prompt = node("AXStaticText",["AXValue":"Use your weekly reset?"])
+    fields[addedTitleSlot]!["AXChildren"] = [prompt, addedTitle]
+    fields[prompt]!["AXParent"] = addedTitleSlot
+    fields[addedTitle]!["AXParent"] = addedTitleSlot
+}
+onAttr = { element, key in
+    if CFEqual(element, addedTitle) && key == "AXDescription" {
+        fields[addedTitle]!["AXTitle"] = "Buy credits"
+    }
+}
+pressed = []
+precondition((try? redeem(addedTitleView,deadline:deadline,remaining:0)) == nil && pressed == [addedTitleReset])
+onAttr = nil
 onPress = nil
 // Refresh polling skips walking an unchanged document before Chrome swaps it.
 func claudePage(_ used: String, _ count: Int) -> AXUIElement {

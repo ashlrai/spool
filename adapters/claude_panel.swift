@@ -1061,13 +1061,9 @@ func redeem(_ view: View, deadline: Int, remaining: Int) throws {
         try check(controls.allSatisfy{hasName($0,"Reset for free") || hasName($0,"Cancel") || hasName($0,"Close")})
         let confirm=try only(controls.filter{hasName($0,"Reset for free")})
         try check(CFEqual(try parentArea(confirm),view.area))
-        var resets=0
-        try check(controls.allSatisfy{control in
-            let labels=[text(control,"AXDescription"),text(control,"AXTitle")]
-            let reset=labels.contains("Reset for free")
-            if reset {resets+=1}
-            return labels.contains{["Reset for free","Cancel","Close"].contains($0)} && (!CFEqual(control,confirm) || reset)
-        } && resets==1)
+        try check(controls.allSatisfy{
+            [text($0,"AXTitle"),text($0,"AXDescription")] == Array(nameParts($0).dropFirst())
+        })
         try check(Int(Date().timeIntervalSince1970)<deadline)
         try press(confirm,view.area)
         return
