@@ -162,9 +162,13 @@ td:nth-child(n + 2){min-width:130px;color:var(--soft)}
 @media (max-width:900px) and (orientation: landscape){
   h1{font-size:60px}
   h2{font-size:clamp(28px,4.5vw,52px)}
-  .step,.words .step,.words .step:last-child{position:relative;min-height:88vh;padding-right:50%}
-  .step .hole,.step .hole:is(.map,.night){position:absolute;inset:0 calc(-1 * var(--edge)) auto 52%;height:88vh;max-height:none;margin:0}
+  .step{min-height:88vh;padding-right:50%}
+  .step .hole{position:absolute;inset:0 calc(-1 * var(--edge)) auto 52%;height:88vh;max-height:none;margin:0}
   .story > .step .hole{top:60px;height:calc(88vh - 60px);max-height:none}
+  @media (max-width:499px){
+    .step:has(.night){padding:0}
+    .step .night{inset:auto;position:relative;max-width:100svh;height:100svh;margin:auto}
+  }
 }
 @media (min-width:600px) and (max-width:900px) and (orientation: portrait){.words .step{font-size:20px;line-height:1.5}}
 @media (max-width:520px){.top nav{gap:12px}}
