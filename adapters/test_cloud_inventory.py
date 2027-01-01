@@ -1131,6 +1131,26 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(commands, {"exec"})
         self.assertEqual(calls, [])
 
+    def test_macos_sandbox_confines_writes_to_the_disposable_home(self):
+        launched = []
+
+        def popen(argv, **kw):
+            launched.append(argv)
+            raise OSError("stop")
+
+        with patch.object(cloud, "MAC", True), patch.object(cloud, "WINDOWS", False), \
+                patch.object(Path, "is_file", lambda p: p.as_posix() == "/usr/bin/sandbox-exec"), \
+                patch.object(subprocess, "Popen", side_effect=popen):
+            with self.assertRaises(OSError):
+                cloud.run(self.root / "codex", ["--version"], self.root,
+                          time.monotonic() + 5)
+        argv, = launched
+        rule = argv[argv.index("-p") + 1]
+        self.assertIn("WORK=" + str(self.root), argv)
+        self.assertIn("(deny file-write*)", rule)
+        self.assertIn('(allow file-write* (subpath (param "WORK")) (literal "/dev/null"))', rule)
+        self.assertLess(rule.index("(deny file-write*)"), rule.index("(allow file-write*"))
+
     def test_macos_sandbox_resolves_symlinked_profile_path(self):
         real_home = self.root / "real"
         (real_home / ".claude").mkdir(parents=True)
