@@ -72,6 +72,7 @@ printf '%s\n' "$@" > "$HOME/there"
 
 const STOPPED: &str = r#"68 {"version":1,"status":"worker_stopped","stage":"transport"}"#;
 const REFUSED: &str = r#"68 {"version":1,"status":"worker_stopped","stage":"signed_out"}"#;
+const NO_MODEL: &str = r#"68 {"version":1,"status":"worker_stopped","stage":"no_model"}"#;
 const ANSWER: &str = r#"0 {"brief":"done","edits":{"code":"fixed"}}"#;
 
 struct Place {
@@ -441,6 +442,28 @@ fn a_waiting_job_says_that_somebody_has_to_sign_in() {
     place.cli(&["access", "--refresh"]);
     queue(&place, &work);
     assert_eq!(job(&place).0, "verified");
+}
+
+#[test]
+fn a_model_that_its_maker_does_not_offer_costs_the_job_nothing() {
+    let mut place = Place::new();
+    // It writes the mission. The job may make one call and has one attempt.
+    place.run("grok");
+    place.says("grok", NO_MODEL);
+    let (calls, asked) = (place.calls(), place.asked());
+    place.cli(&["queue", "add", "mission.json", "--id", "waits"]);
+    let status = || {
+        place.cli(&["queue", "work", "--live", "--all-in"]);
+        let job = place.cli(&["queue", "status", "waits"]);
+        (job["status"].clone(), job["reason"].clone())
+    };
+    assert_eq!(status(), (json!("held"), json!("lost_calls")));
+    // Its tool said why, so nobody has to look at its sign-in.
+    assert_eq!((place.calls() - calls, place.asked()), (1, asked));
+    // The pool names another model now.
+    place.says("grok", ANSWER);
+    place.cli(&["queue", "retry", "waits"]);
+    assert_eq!(status().0, "verified");
 }
 
 /// The program of `spare` is none that Spool knows by name.

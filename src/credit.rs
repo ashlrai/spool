@@ -246,7 +246,12 @@ impl Credit {
 
 /// Whether nobody took a call, by the event that says how it ended. Then it cost nothing.
 pub(crate) fn refused(event: &str, stage: Option<&str>) -> bool {
-    matches!(event, "quota_paused" | "dispatch_declined") || stage == Some("signed_out")
+    matches!(event, "quota_paused" | "dispatch_declined") || unasked(stage)
+}
+
+/// Whether somebody has to sign in first or name another model, so that no model worked.
+pub(crate) fn unasked(stage: Option<&str>) -> bool {
+    matches!(stage, Some("signed_out" | "no_model"))
 }
 
 /// What a call cost, from the event that says how it ended.

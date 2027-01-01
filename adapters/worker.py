@@ -38,7 +38,9 @@ API = (*HTTPS, "litellm")
 GATEWAYS = ("openrouter", "litellm")
 ANY = ("acp", "command")
 CLI = ("agy", "codex", "claude", "glm", "grok", "devin", *ANY)
-CODEX_NO_SUBAGENTS = ("--disable", "multi_agent", "--disable", "multi_agent_v2")
+# The newest models get subagents whatever the features say. Only this setting takes them away.
+CODEX_SWITCH = "agents.enabled=false"
+CODEX_NO_SUBAGENTS = ("-c", CODEX_SWITCH, "--disable", "multi_agent", "--disable", "multi_agent_v2")
 WINDOWS = os.name == "nt"
 KEYS = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|_PASS|_PWD|_AUTH|_PAT)$", re.IGNORECASE)
 # A pool can name a link to the newest folder. A call that runs keeps the files it began with.
@@ -116,6 +118,14 @@ class Refusal(Exception):
 
 class SignedOut(Refusal):
     """The provider does not take this sign-in or key any more."""
+
+    stage = "signed_out"
+
+
+class NoModel(Refusal):
+    """The provider does not offer the model of this worker to this account."""
+
+    stage = "no_model"
 
 
 class Ended(Exception):
@@ -892,14 +902,29 @@ def spending_limit(said):
         return until and calendar.timegm(time.strptime(" ".join(until.groups()), "%Y-%m-%d %H:%M"))
 
 
+def own_words(event):
+    """What a tool says in an error event of its own. No model can write one."""
+    error = event.get("error")
+    said = event.get("message") or (error.get("message") if isinstance(error, dict) else None)
+    return said if isinstance(said, str) else ""
+
+
+def hear_refusal(event):
+    """Raise if Codex says in an error of its own that somebody has to sign in again, or that
+    this account may not use the model."""
+    said = own_words(event)
+    if re.match(r"Your access token could not be refreshed\b|unexpected status 401 Unauthorized\b", said):
+        raise SignedOut("the agent is not signed in")
+    if re.match(r"""(?:\{"detail": ?")?The '[^']*' model is not supported when using Codex\b"""
+                r"|The (?:requested )?model [`'][^`']*[`'] does not exist\b", said):
+        raise NoModel("the provider does not offer this model to this account")
+
+
 def hear_limit(event):
     """Raise QuotaPaused if a tool says in an error of its own that its plan is used up or
-    that no money is left. No model can write such an event."""
-    error = event.get("error")
-    error = error if isinstance(error, dict) else {}
-    data = error.get("data")
-    said = event.get("message") or error.get("message")
-    said = said if isinstance(said, str) else ""
+    that no money is left."""
+    error, said = event.get("error"), own_words(event)
+    data = error.get("data") if isinstance(error, dict) else None
     full = r"You['\u2019]ve (?:hit|reached|used|run out of)\b.*\b(?:usage|credits|quota|(?:rate|hourly|daily|weekly|monthly) limit)\b"
     if isinstance(data, dict) and data.get("statusCode") in (402, 429) or re.match(full + r"|Quota exceeded\b", said):
         raise QuotaPaused(try_again(said), "usage limit for " in said)
@@ -1070,6 +1095,8 @@ def api_request(args, task, role):
             raise QuotaPaused(int(time.time()) + int(wait) + 1 if wait.isdecimal() else None)
         if provider in HTTPS and response.status == 401:
             raise SignedOut("the provider does not take this key")
+        if provider in HTTPS and response.status == 404:  # The path is fixed, so it means the model.
+            raise NoModel("the provider does not offer this model to this account")
         if provider == "anthropic" and response.status == 400:
             with suppress(ValueError, KeyError, TypeError, RecursionError):
                 until = spending_limit(json.loads(response.read(LIMIT))["error"]["message"])
@@ -1271,7 +1298,13 @@ def claude_error(events):
                 until, model = limit.get("resetsAt"), True
     if error in ("authentication_failed", "oauth_org_not_allowed"):
         raise SignedOut("the agent is not signed in")
+    if error == "model_not_found":
+        raise NoModel("the provider does not offer this model to this account")
     return error, until, model
+
+
+# Why Claude Code tries an older model, where the newer one had not begun.
+NOT_BEGUN = ("model_not_found", "last_resort")
 
 
 def shows_only(event):
@@ -1321,7 +1354,7 @@ def claude_result(text, code, *, reading=None, expected_model=None):
     for line in lines:
         if not shows_only(line):
             events.append(line)
-        elif events and line.get("subtype") != "status":
+        elif events and line.get("subtype") != "status" and line.get("trigger") not in NOT_BEGUN:
             shown = True
     reading.stage = "stream_decode"
     require(2 <= len(events) <= 256)
@@ -2028,6 +2061,7 @@ def stream_reply(provider, output, reading=None, code=0):
             raise SignedOut("the agent is not signed in")
         if wrong.get("quota"):
             raise QuotaPaused((wrong["quota"].get("resetsAtMs") or 0) // 1000 or None)
+        hear_refusal(wrong)
         hear_limit(wrong)
         output.seek(0)
         error, until, model = claude_error(decode(line) for line in output if looks_like_json(line))
@@ -2181,13 +2215,21 @@ def run_cli(args, argv, prompt, cwd, env, tmp, errors=subprocess.DEVNULL):
     # Stay in Spool's process group so the supervisor can terminate descendants.
     with tempfile.TemporaryFile(dir=tmp) as output:
         how = dict(stdout=output, stderr=errors, cwd=cwd, env=env)
-        with args.steps.follow(output, cwd):
+
+        def run():
             if args.project:
-                code = to_its_end(args, cli_argv(argv), prompt, how)
-            else:
-                # The alarm has to come first. It also ends what the agent started.
-                wait = args.timeout if WINDOWS else 2 * args.timeout
-                code = subprocess.run(cli_argv(argv), input=prompt, timeout=wait, check=False, **how).returncode
+                return to_its_end(args, cli_argv(argv), prompt, how)
+            # The alarm has to come first. It also ends what the agent started.
+            wait = args.timeout if WINDOWS else 2 * args.timeout
+            return subprocess.run(cli_argv(argv), input=prompt, timeout=wait, check=False, **how).returncode
+
+        with args.steps.follow(output, cwd):
+            code = run()
+            if code == 1 and CODEX_SWITCH in argv and not os.fstat(output.fileno()).st_size:
+                # Codex before 0.145 reads it as an agent of this name, and ends before its first event.
+                at = argv.index(CODEX_SWITCH)
+                argv = argv[:at - 1] + argv[at + 1:]
+                code = run()
         # A stream repeats the assistant reply in the final result.
         limit = 3 * LIMIT if args.quota_events else LIMIT
         output.seek(0)
@@ -3423,8 +3465,8 @@ def main():
         stage = args.reading.stage
         if isinstance(error, (TimeoutError, subprocess.TimeoutExpired)):
             stage = "deadline"
-        if isinstance(error, SignedOut):
-            stage = "signed_out"
+        if isinstance(error, (SignedOut, NoModel)):
+            stage = error.stage
         # Spool up to 0.1.8 refuses a receipt with a stage. Only pools made for it have this option.
         raise WorkerStopped(None if args.stop_events else stage) from error
     finally:

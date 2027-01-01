@@ -1187,12 +1187,34 @@ sys.exit({code})
         for text in (f"```json\n{whole}\n```\n```json\n{whole}\n```", f"```json\n{whole}"):
             self.expect_no_proposal(self.invoke_claude_stream(claude_completed(text), code=0))
 
-    def test_a_tool_that_says_in_its_own_error_that_its_plan_is_used_up_is_heard(self):
-        def ends(name, *events):
-            lines = "\n".join(map(json.dumps, events))
-            self.fake_cli(name, f"import sys\nif sys.argv[1:] != ['models']: print({lines!r}); sys.exit(1)")
-            return self.invoke(name, "--allow-remote")
+    def ends(self, name, *events):
+        """Its tool prints these events and fails."""
+        lines = "\n".join(map(json.dumps, events))
+        self.fake_cli(name, f"import sys\nif sys.argv[1:] != ['models']: print({lines!r}); sys.exit(1)")
+        return self.invoke(name, "--allow-remote")
 
+    def test_a_codex_that_nobody_is_signed_in_to_or_without_its_model_says_so(self):
+        began = [dict(type="thread.started"), dict(type="turn.started")]
+        refresh = "Your access token could not be refreshed"
+        # As Codex 0.180 prints them.
+        for stage, said in (
+            ("signed_out", refresh + " because your refresh token was revoked. Please log out and sign in again."),
+            ("signed_out", refresh + " because you have since logged out or signed in to another account. Please sign in again."),
+            ("signed_out", refresh + ". Please log out and sign in again."),
+            ("signed_out", "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: PRIVATE_URL"),
+            ("no_model", json.dumps(dict(detail="The 'gpt-7' model is not supported when using Codex with a ChatGPT account."))),
+            ("no_model", "The model `gpt-7` does not exist or you do not have access to it."),
+            ("no_model", "The requested model 'gpt-7' does not exist."),
+        ):
+            with self.subTest(said=said):
+                self.expect_stopped(self.ends("codex", *began, dict(type="error", message=said), dict(type="turn.failed", error=dict(message=said))), stage)
+            # A model can write the same.
+            spoken = dict(type="item.completed", item=dict(type="agent_message", text=said))
+            with self.subTest(spoken=said):
+                self.expect_stopped(self.ends("codex", *began, spoken, dict(type="turn.failed", error=dict(message="PRIVATE " + said))), "terminal")
+
+    def test_a_tool_that_says_in_its_own_error_that_its_plan_is_used_up_is_heard(self):
+        ends = self.ends
         began, full = dict(type="thread.started"), "You've hit your usage limit. Upgrade to get more, or try again at "
         later = time.localtime(time.time() + 3 * 86400)
         day = {1: "st", 2: "nd", 3: "rd", 21: "st", 22: "nd", 23: "rd", 31: "st"}.get(later.tm_mday, "th")
@@ -1222,6 +1244,7 @@ sys.exit({code})
             ("glm", [dict(assistant, error="oauth_org_not_allowed")], "signed_out"),
             ("claude", [dict(assistant, error="authentication_failed"), said], "terminal"),
             ("claude", [dict(assistant, error="server_error")], "terminal"),
+            ("claude", [dict(assistant, error="model_not_found")], "no_model"),
         ):
             with self.subTest(events=events):
                 self.expect_stopped(self.invoke_claude_stream([init, *events, gone], provider=provider), stage)
@@ -1233,10 +1256,17 @@ sys.exit({code})
         for at, own in ((end, b',"resets_at":%d,"of":"model"}' % end), (None, b',"of":"model"}')):
             call = self.invoke_claude_stream([init, until(at, "seven_day_opus"), assistant, result])
             self.expect_end(call, 75, QUOTA_RECEIPT[:-1] + own)
+        # It can try an older model first. That one had not begun either.
+        for trigger, expect in (("model_not_found", self.expect_pause), ("last_resort", self.expect_pause),
+                                ("PRIVATE", lambda call: self.expect_stopped(call, "terminal"))):
+            other = dict(type="system", subtype="model_fallback", trigger=trigger, original_model="new", fallback_model="old")
+            with self.subTest(trigger=trigger):
+                expect(self.invoke_claude_stream([init, other, limit, assistant, result]))
         # Work on a whole project ends the same way, without the strict reading above.
         for error, ended in (
             ("rate_limit", lambda call: self.expect_pause(call, end)),
             ("authentication_failed", lambda call: self.expect_stopped(call, "signed_out")),
+            ("model_not_found", lambda call: self.expect_stopped(call, "no_model")),
             ("overloaded", lambda call: self.expect_stopped(call, "transport")),
         ):
             lines = "\n".join(map(json.dumps, [init, until(end), dict(assistant, error=error), result]))
@@ -1569,6 +1599,13 @@ for event in {events!r}:
             shutil.rmtree(place)
 
     @unittest.skipIf(worker.WINDOWS, "fake CLIs are scripts")
+    def test_codex_has_no_subagents_and_an_old_one_works_all_the_same(self):
+        self.fake_cli("codex", FAKE_CLI + "assert 'agents.enabled=false' in sys.argv and 'multi_agent_v2' in sys.argv\n")
+        self.expect_ok(self.invoke("codex", "--allow-remote"))
+        # One before 0.145 takes that for the name of an agent, and ends before it asks a model.
+        self.fake_cli("codex", "import sys\nif 'agents.enabled=false' in sys.argv: sys.exit('Error loading config.toml')\n" + FAKE_CLI)
+        self.expect_ok(self.invoke("codex", "--allow-remote"))
+
     def test_codex_stops_name_the_fixed_stream_or_terminal_stage(self):
         def stream(*events, code=0):
             raw = "".join((event if isinstance(event, str) else json.dumps(event)) + "\n"
@@ -2488,9 +2525,10 @@ sys.exit(int((home / "code").read_text()))
                 self.assertTrue(31 <= json.loads(ended.stdout)["resets_at"] - before <= 36, ended.stdout)
                 self.expect_pause(self.invoke_mock_http(name, 429, {}, **{"retry-after": "PRIVATE"}))
                 self.expect_stopped(self.invoke_mock_http(name, 401, {"error": "PRIVATE_STDERR"}), "signed_out")
+                self.expect_stopped(self.invoke_mock_http(name, 404, {"error": "PRIVATE_STDERR"}), "no_model")
         # Even an authenticated loopback proxy cannot attest to an upstream status.
         for name in ("local", "litellm"):
-            for status in (401, 429):
+            for status in (401, 404, 429):
                 self.expect_stopped(self.invoke_mock_http(name, status, {}), "transport")
 
     def test_other_responses_cannot_authorize_a_quota_pause(self):

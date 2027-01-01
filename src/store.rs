@@ -1330,6 +1330,7 @@ pub fn valid_stage(stage: &str) -> bool {
             | "setup"
             | "transport"
             | "signed_out"
+            | "no_model"
             | "no_answer"
             | "stream_decode"
             | "session"
@@ -1399,7 +1400,8 @@ impl Record {
                 Some(event)
                     if detail["used"].is_null()
                         && (event == "quota_paused"
-                            || event == "worker_stopped" && detail["stage"] == "signed_out") =>
+                            || event == "worker_stopped"
+                                && crate::credit::unasked(detail["stage"].as_str())) =>
                 {
                     let each = call.zip(detail["worker"].as_str());
                     units += each.and_then(|(each, id)| each[id].as_u64()).unwrap_or(0);
