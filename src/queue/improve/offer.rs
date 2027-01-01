@@ -277,12 +277,13 @@ impl Offer {
     }
 
     fn status(&self) -> String {
+        // A second one can still be open.
+        if let Some(number) = self.done {
+            return format!("#{number} was merged for it.");
+        }
         if let Some(pull) = self.pulls.values().next() {
             let judged = pull.verdict.as_deref().unwrap_or_default();
             return format!("{} {judged}", pull.status).trim().into();
-        }
-        if let Some(number) = self.done {
-            return format!("#{number} was merged for it.");
         }
         let said = match &self.session {
             Some(session) => session.status(),
