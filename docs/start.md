@@ -69,6 +69,10 @@ command prints that fix:
 The workers here are small Python scripts, so this says nothing about how good a
 model is.
 
+With a copy of the Spool source, you can also
+[try an offline repair that takes two attempts](../examples/cycle-repair/README.md)
+and see how a failed check guides the second edit.
+
 ## 3. Connect your agents
 
 See who is signed in. `signed_out` means: sign in with that tool's own command.
