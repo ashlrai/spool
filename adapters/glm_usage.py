@@ -262,7 +262,8 @@ def summary_state(milliseconds, used, reset, now, period):
 def readings(rows, now, *, summary=False, mapped=False):
     windows = {}
     for row in rows:
-        require(isinstance(row, dict))
+        if not isinstance(row, dict):
+            raise plan_error("A quota entry must be an object.")
         try:
             kind = row["type"]
         except KeyError:

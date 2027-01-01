@@ -1112,6 +1112,15 @@ class GlmTests(unittest.TestCase):
             reason="unrecognized",
         )
 
+    def test_non_object_quota_entries_name_the_expected_shape(self):
+        reason = "quota entry must be an object"
+        for row in (None, [], PRIVATE, 0, True):
+            with self.subTest(row=row):
+                data = envelope(row)
+                self.invoke(data, reason=reason)
+                self.invoke(data, "--summary", reason=reason)
+                self.invoke(data, "--fetch", *MAPS, reason=reason)
+
     def test_missing_or_mistyped_row_type_names_the_field(self):
         reason = "quota entry type is missing or is not a string"
         for row in (

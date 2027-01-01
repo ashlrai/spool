@@ -40,6 +40,28 @@ class InventoryTests(unittest.TestCase):
             item.start()
             self.addCleanup(item.stop)
 
+    def make_directory_symlink(self, link, target):
+        try:
+            link.symlink_to(target, target_is_directory=True)
+            return
+        except (OSError, NotImplementedError) as error:
+            denied = (isinstance(error, (PermissionError, NotImplementedError))
+                      or getattr(error, "winerror", None) == 1314
+                      or error.errno in (errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP))
+            if not denied:
+                raise
+            symlink_error = error
+        # Junctions do not need the Windows symlink privilege, and inventory
+        # already treats a directory reparse point as a profile folder.
+        if os.name == "nt":
+            try:
+                import _winapi
+                _winapi.CreateJunction(str(target), str(link))
+                return
+            except (AttributeError, OSError):
+                pass
+        self.skipTest(f"cannot create directory symlinks ({symlink_error})")
+
     def inspect(self, tool, top, additional=None, version=None):
         self.calls = []
         commands = {("--version",): version or VERSION[tool], ("--help",): f"Usage: {tool} [OPTIONS]\n{top}"}
@@ -270,11 +292,28 @@ class InventoryTests(unittest.TestCase):
             self.assertNotIn(ACTIVE, self.calls)
             self.assertNotIn(home / ".claude", touched)
 
+    def test_directory_symlink_setup_skips_only_when_unavailable(self):
+        denied = OSError("symlink privilege not held")
+        denied.winerror = 1314
+        for error, expected in ((denied, unittest.SkipTest), (NotImplementedError(), unittest.SkipTest),
+                                (FileExistsError(), FileExistsError)):
+            with patch.object(Path, "symlink_to", side_effect=error):
+                with self.assertRaises(expected):
+                    self.make_directory_symlink(self.root / "link", self.root / ".claude")
+
+    def test_profile_check_accepts_symlinks_without_following_them(self):
+        profile = Mock(spec=Path)
+        profile.lstat.return_value.st_mode = cloud.stat.S_IFLNK | 0o700
+        self.assertTrue(cloud.is_directory_or_symlink(profile))
+        profile.lstat.return_value.st_mode = cloud.stat.S_IFREG | 0o700
+        self.assertFalse(cloud.is_directory_or_symlink(profile))
+        profile.stat.assert_not_called()
+
     def test_claude_counts_sessions_through_a_symlinked_profile(self):
         target = self.root / "claude-profile"
         target.mkdir()
         (self.root / ".claude").rmdir()
-        (self.root / ".claude").symlink_to(target, target_is_directory=True)
+        self.make_directory_symlink(self.root / ".claude", target)
         row = self.inspect("claude", "Commands:\n  agents [options]", {
             ("agents", "--help"): "Usage: claude agents\n  --json\n  --setting-sources <list>",
             ACTIVE: json.dumps([AGENT]),
@@ -431,7 +470,7 @@ class InventoryTests(unittest.TestCase):
         folder.mkdir()
         cloud.environment(folder)
         folder.rmdir()
-        folder.symlink_to(self.root / ".claude", target_is_directory=True)
+        self.make_directory_symlink(folder, self.root / ".claude")
         with patch.object(subprocess, "Popen", side_effect=AssertionError("launched")):
             with self.assertRaises(cloud.Invalid):
                 cloud.run("never", ["--help"], folder, time.monotonic() + 5)
@@ -841,10 +880,14 @@ class InventoryTests(unittest.TestCase):
         redirect.assert_called_once_with(3, 1)
 
     def test_regular_file_output_error_is_not_reported_as_lost_connection(self):
-        stdout = Mock()
-        stdout.isatty.return_value = False
-        stdout.flush.side_effect = OSError(errno.EIO, "Input/output error")
-        with patch.object(cloud, "WINDOWS", False), patch.object(sys, "stdout", stdout):
+        class Output:
+            def write(self, text):
+                return len(text)
+
+            def flush(self):
+                raise OSError(errno.EIO, "Input/output error")
+
+        with patch.object(cloud, "WINDOWS", False), patch.object(sys, "stdout", Output()):
             with self.assertRaises(OSError) as error:
                 cloud.write_report({})
         self.assertEqual(error.exception.errno, errno.EIO)
@@ -852,13 +895,33 @@ class InventoryTests(unittest.TestCase):
     def test_lost_output_connection_reports_the_interrupted_write(self):
         stdout = Mock()
         stdout.isatty.return_value = True
+
+        def hangup():
+            stdout.isatty.return_value = False
+            raise OSError(errno.EIO, "Input/output error")
+
+        stdout.flush.side_effect = hangup
+        stdout.fileno.return_value = 1
+        with patch.object(cloud, "WINDOWS", False), patch.object(sys, "stdout", stdout), \
+                patch.object(os, "open", return_value=3), patch.object(os, "dup2") as redirect, \
+                patch.object(os, "close"):
+            with self.assertRaisesRegex(SystemExit, "writing to the terminal failed.*run it again"):
+                cloud.write_report({})
+        redirect.assert_called_once_with(3, 1)
+
+    def test_terminal_output_error_does_not_assert_a_lost_connection(self):
+        stdout = Mock()
+        stdout.isatty.return_value = True
         stdout.flush.side_effect = OSError(errno.EIO, "Input/output error")
         stdout.fileno.return_value = 1
         with patch.object(cloud, "WINDOWS", False), patch.object(sys, "stdout", stdout), \
                 patch.object(os, "open", return_value=3), patch.object(os, "dup2") as redirect, \
                 patch.object(os, "close"):
-            with self.assertRaisesRegex(SystemExit, "output connection.*run it again"):
+            with self.assertRaises(SystemExit) as raised:
                 cloud.write_report({})
+        message = str(raised.exception)
+        self.assertIn("writing to the terminal failed", message)
+        self.assertNotIn("lost", message)
         redirect.assert_called_once_with(3, 1)
 
     def test_other_stdout_errors_are_not_reported_as_a_broken_pipe(self):
@@ -906,7 +969,7 @@ class InventoryTests(unittest.TestCase):
         real_home = self.root / "real"
         (real_home / ".claude").mkdir(parents=True)
         link_home = self.root / "link"
-        link_home.symlink_to(real_home, target_is_directory=True)
+        self.make_directory_symlink(link_home, real_home)
         seen = {}
         decodes = []
 

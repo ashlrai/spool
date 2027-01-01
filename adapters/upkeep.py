@@ -6,6 +6,9 @@
     python3 -I -S upkeep.py --apply --tool codex --expect-current 0.172.0 --expect-available 0.179.0
 
 No model calls or login. Use --check without --apply to preview updates.
+If --apply reports update_unconfirmed, the new version may already be
+installed. Run --check without --apply and compare current with the
+requested version before retrying.
 If --check reports restart_to_update, the Mac app has downloaded an update.
 When the app is idle, --apply can quit and reopen it without --now. See
 docs/integrations.md for the supported managers and update boundaries.
@@ -1643,8 +1646,11 @@ def validate_zip(archive, expected):
                 joined = posixpath.normpath(posixpath.join(posixpath.dirname(name), dest))
                 require(dest and joined.startswith(expected + "/") and "\0" not in dest, "unsupported_package")
                 # A ".." after a name can follow another link, unlike the text above.
-                climbs = [p.split("/").count("..") for p in (dest, posixpath.normpath(dest))]
-                require(climbs[0] == climbs[1], "unsupported_package")
+                climbs = dest.split("/").count("..")
+                require(
+                    not climbs or posixpath.normpath(dest).split("/").count("..") == climbs,
+                    "unsupported_package",
+                )
                 links.add(key)
             else:
                 require(stat.S_ISREG(mode) or stat.S_ISDIR(mode), "unsupported_package")

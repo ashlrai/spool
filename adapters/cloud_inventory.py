@@ -325,6 +325,10 @@ def empty(state):
             "evidence": [], "active_local": None}
 
 
+def is_directory_or_symlink(path):
+    return stat.S_IFMT(path.lstat().st_mode) in (stat.S_IFDIR, stat.S_IFLNK)
+
+
 def inspect(tool, exe, folder, deadline):
     prefix = ["--no-auto-update"] if tool == "grok" else []
     # The first start after an install or reboot can be slow; later ones are not.
@@ -372,8 +376,7 @@ def inspect(tool, exe, folder, deadline):
         if record("json" in agent_flags, "claude_agents_json") and "setting-sources" in agent_flags:
             with suppress(Invalid, KeyError, *PROBE_ERRORS):
                 profile = user_home() / ".claude"
-                if (local_path(profile)
-                        and stat.S_IFMT(profile.lstat().st_mode) in (stat.S_IFDIR, stat.S_IFLNK)):
+                if local_path(profile) and is_directory_or_symlink(profile):
                     body = run(exe, ["agents", "--json", "--setting-sources", ""], folder, deadline,
                                limit=256 * 1024, profile=profile)
                     active = active_count(body)
@@ -440,6 +443,9 @@ def check_stdout():
 def write_report(data):
     check_stdout()
     message = STDOUT_ERROR
+    terminal = False
+    with suppress(AttributeError, OSError, ValueError):
+        terminal = sys.stdout.isatty()
     try:
         print(json.dumps(data, separators=(",", ":")))
         sys.stdout.flush()
@@ -456,9 +462,9 @@ def write_report(data):
         elif isinstance(error, BlockingIOError):
             message = ("cloud inventory could not write its report because stdout would block. "
                        "Let the reader catch up or redirect stdout to a file and run it again.")
-        elif not WINDOWS and error.errno == errno.EIO and sys.stdout.isatty():
-            message = ("cloud inventory could not write its report because the output connection "
-                       "was lost. Reconnect stdout or redirect it to a file, and run it again.")
+        elif not WINDOWS and error.errno == errno.EIO and terminal:
+            message = ("cloud inventory could not write its report because writing to the terminal "
+                       "failed. Redirect stdout to a file and run it again.")
         # Windows can report a closed pipe as an invalid argument on flush.
         elif (not isinstance(error, ConnectionError) and error.errno != errno.EBADF
                 and not (WINDOWS and error.errno == errno.EINVAL)):

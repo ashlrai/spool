@@ -499,7 +499,7 @@ def read_codex(child, *, want_models=True):
                 for tier in tiers or ():
                     require(isinstance(tier, dict) and "error" not in tier)
                     tier_id = tier.get("id")
-                    require(tier_id is None or isinstance(tier_id, str))
+                    require(isinstance(tier_id, str) or (fast and tier_id is None))
                     if not fast and not faster:
                         faster = tier_id == "priority"
                 if effort in skip:
