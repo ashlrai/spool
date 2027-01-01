@@ -957,6 +957,70 @@ fn hosted_stops_stay_serial_while_other_sessions_are_polled() {
     assert_eq!(fs::read_to_string(calls).unwrap(), "stop 2\n");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_maker_that_is_slow_to_answer_keeps_no_other_one_waiting() {
+    let f = hosted_offer("devin", "https://github.com/acme/app.git");
+    with_words_on_issues(&f);
+    let root = f.root();
+    // The slow one answers only once the other one was asked too.
+    fs::write(
+        root.join("two.py"),
+        r#"
+import json, sys, time
+from pathlib import Path
+root, name, action = Path(__file__).parent, sys.argv[1], sys.argv[-1]
+if action == "--probe":
+    print(json.dumps(dict(version=1, state="available", evidence="worker_ready", billing_class="subscription",
+        target=dict(kind="hosted_session", provider="devin"))))
+    sys.exit(0)
+(root / f"{name}-{action}").write_text("asked")
+other, end = root / f"quick-{action}", time.monotonic() + 30
+while not other.exists() and time.monotonic() < end:
+    time.sleep(0.02)
+said = dict(start="started", stop="stopped")[action] if other.exists() else "unknown"
+print(json.dumps(dict(version=1, state=said, id=name)))
+"#,
+    )
+    .unwrap();
+    edit(&root.join("pool.json"), |pool| {
+        for id in ["slow", "quick"] {
+            pool["groups"][id] = json!({"billing":"subscription","slots":1});
+            pool["resources"][id] = json!({"group":id,"units":1,"context_bytes":65536,"probe":true,
+                "target":{"kind":"hosted_session","provider":"devin"},
+                "command":[PYTHON,"-I","-S","-B",root.join("two.py"),id]});
+        }
+    });
+    f.program(
+        json!({"issues":"agent ready","ship":{"every_minutes":0},"budget":10,
+        "offer":2,"cloud":["slow","quick"]}),
+    );
+    f.issues(&[12, 13].map(|n| issue(n, "Hosted work", &[])));
+    f.remember(|old| {
+        let jobs = &mut old["tracker"]["offers"]["jobs"];
+        jobs["13"] = jobs["12"].clone();
+        jobs["13"]["job"] = json!("offer-13");
+    });
+
+    f.hosted_pass();
+    f.remember(|old| {
+        for (n, worker) in [("12", "slow"), ("13", "quick")] {
+            let job = &mut old["tracker"]["offers"]["jobs"][n];
+            assert_eq!(job["session"]["worker"], worker, "{n}");
+            assert_eq!(job["session"]["id"], worker, "{n}");
+            job["over"] = job["at"].clone();
+        }
+    });
+    // It is the same when both are to stop.
+    f.hosted_pass();
+    f.remember(|old| {
+        for n in ["12", "13"] {
+            let session = &old["tracker"]["offers"]["jobs"][n]["session"];
+            assert_eq!(session["over"], true, "{n}");
+        }
+    });
+}
+
 /// Here GitHub takes a word about an issue while `online` is there.
 #[cfg(unix)]
 fn with_words_on_issues(f: &Factory) {
@@ -1053,6 +1117,64 @@ fn a_hosted_session_that_failed_does_not_use_up_the_other_jobs() {
 
 #[cfg(unix)]
 #[test]
+fn a_start_that_is_refused_beside_a_running_session_is_tried_again_soon() {
+    let f = hosted_offer("devin", "https://github.com/acme/app.git");
+    with_words_on_issues(&f);
+    let root = f.root();
+    // Its maker lets no other session begin.
+    fs::write(
+        root.join("hosted-fixture.py"),
+        r#"
+import json, sys
+from pathlib import Path
+root, action = Path(__file__).parent, sys.argv[-1]
+if action == "--probe":
+    print(json.dumps(dict(version=1, state="available", evidence="worker_ready", billing_class="subscription",
+        target=dict(kind="hosted_session", provider="devin"))))
+    sys.exit(0)
+with (root / "hosted-calls").open("a") as log:
+    print(action, file=log)
+print(json.dumps(dict(version=1, state="refused", why="All places are taken.")))
+"#,
+    )
+    .unwrap();
+    edit(&root.join("pool.json"), |pool| {
+        pool["groups"]["cloud"] = json!({"billing":"subscription","slots":3});
+    });
+    f.program(
+        json!({"issues":"agent ready","ship":{"every_minutes":0},"budget":10,
+        "offer":2,"cloud":["cloud"]}),
+    );
+    f.issues(&[12, 13].map(|n| issue(n, "Hosted work", &[])));
+    f.remember(|old| {
+        let jobs = &mut old["tracker"]["offers"]["jobs"];
+        jobs["13"] = jobs["12"].clone();
+        jobs["13"]["job"] = json!("offer-13");
+    });
+    // One works, and then it is over.
+    for (over, later) in [(false, &["start"][..]), (true, &[])] {
+        f.remember(|old| {
+            let offers = &mut old["tracker"]["offers"];
+            let at = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+            offers["jobs"]["12"]["session"] = json!({"worker":"cloud","units":1,"at":at,"looked":at,
+                "id":"session-12","waits":false,"over":over});
+            offers["resting"] = json!({});
+        });
+        assert_eq!(hosted_asks(&f), ["start"]);
+        assert_eq!(hosted_asks(&f), [""; 0]);
+        let said = f.json(&["improve", "status"])["issues"]["why"].to_string();
+        assert!(said.contains("cloud: All places are taken."), "{said}");
+        // Five minutes later.
+        f.remember(|old| {
+            let until = &mut old["tracker"]["offers"]["resting"]["cloud"][0];
+            *until = json!(until.as_u64().unwrap() - 300);
+        });
+        assert_eq!(hosted_asks(&f), later, "over: {over}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn a_hosted_session_that_does_not_stop_is_told_again_and_then_left_to_a_person() {
     let f = hosted_offer("devin", "https://github.com/acme/app.git");
     with_words_on_issues(&f);
@@ -1110,6 +1232,106 @@ fn a_hosted_session_that_does_not_stop_is_told_again_and_then_left_to_a_person()
     assert_eq!(hosted_asks(&f), ["stop"]);
     assert_eq!(over(), true);
     assert!(!status().contains("session-12"));
+}
+
+/// Its maker has no way to stop it, so more would run than the pool allows.
+#[cfg(unix)]
+#[test]
+fn a_hosted_session_that_only_a_person_can_stop_keeps_its_place_while_it_may_run() {
+    let f = hosted_offer("claude", "https://github.com/acme/app.git");
+    with_words_on_issues(&f);
+    let root = f.root();
+    fs::write(
+        root.join("hosted-fixture.py"),
+        r#"
+import json, sys
+from pathlib import Path
+root, action = Path(__file__).parent, sys.argv[-1]
+if action == "--probe":
+    print(json.dumps(dict(version=1, state="available", evidence="worker_ready", billing_class="subscription",
+        target=dict(kind="hosted_session", provider="claude"))))
+    sys.exit(0)
+with (root / "hosted-calls").open("a") as log:
+    print(action, file=log)
+said = dict(start="started", stop="by_hand").get(action) or (root / "look").read_text()
+print(json.dumps(dict(version=1, state=said, id="session-13")))
+"#,
+    )
+    .unwrap();
+    edit(&root.join("pool.json"), |pool| {
+        pool["groups"]["cloud"] = json!({"billing":"subscription","slots":1});
+    });
+    f.program(
+        json!({"issues":"agent ready","ship":{"every_minutes":0},"budget":10,
+        "offer":2,"cloud":["cloud"]}),
+    );
+    let at = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    let page = "https://example.com/sessions/12";
+    let capacity = root.join(".spool/capacity.json");
+    // One of two jobs has a session, which takes the only place.
+    let begin = |more: Value| {
+        f.remember(|old| {
+            let free = json!({
+                "job":"offer-13","area":"mean","angle":"simplify","source":"","at":at - 600,
+                "title":"Hosted work","heard":0,"pulls":{},"withdrawn":false,"judged":0
+            });
+            let mut has = free.clone();
+            has["job"] = json!("offer-12");
+            has["session"] = json!({"worker":"cloud","units":1,"at":at - 600,"looked":at,
+                "id":"session-12","url":page,"waits":false,"over":false,
+                "pull":"https://github.com/acme/app/pull/55"});
+            for (key, value) in more.as_object().unwrap() {
+                has[key] = value.clone();
+            }
+            old["tracker"]["offers"]["jobs"] = json!({"12":has,"13":free});
+        });
+        let held = json!({"offer-12":["cloud",at + 20_000]});
+        let held = json!({"spent":{"cloud":1},"pending":{},"sessions":held});
+        fs::write(&capacity, held.to_string()).unwrap();
+    };
+    let session = |key: &str, value: Value| {
+        f.remember(|old| {
+            old["tracker"]["offers"]["jobs"]["12"]["session"][key] = value;
+        });
+    };
+    let why = || f.json(&["improve", "status"])["issues"]["why"].to_string();
+    f.issues(&[issue(13, "Hosted work", &[])]);
+
+    // Somebody closed the issue of a session that nobody can look at.
+    fs::write(root.join("look"), "unknown").unwrap();
+    begin(json!({}));
+    assert_eq!(hosted_asks(&f), ["stop"]);
+    assert_eq!(hosted_asks(&f), [""; 0], "its place is still taken");
+    session("looked", json!(0));
+    assert_eq!(hosted_asks(&f), ["look"]);
+    let said = why();
+    assert!(
+        said.contains("Nobody needs session session-12 any more"),
+        "{said}"
+    );
+    assert!(said.contains(page), "{said}");
+    // It works for six hours at most.
+    session("at", json!(at - 6 * 3600));
+    assert_eq!(hosted_asks(&f), ["stop"]);
+    assert!(!why().contains("session-12"));
+    assert_eq!(hosted_asks(&f), ["start"]);
+
+    // The request of somebody else was merged, and the maker says when this one ends.
+    fs::write(root.join("look"), "ended").unwrap();
+    begin(json!({"done":56,"over":at}));
+    assert_eq!(hosted_asks(&f), ["stop"]);
+    assert_eq!(hosted_asks(&f), [""; 0]);
+    assert!(why().contains("session-12"));
+    session("looked", json!(0));
+    assert_eq!(hosted_asks(&f), ["look"]);
+    assert!(!why().contains("session-12"));
+    assert_eq!(hosted_asks(&f), ["start"]);
+
+    // Its own was merged, so it has nothing left to do.
+    begin(json!({"done":55,"over":at}));
+    assert_eq!(hosted_asks(&f), ["stop"]);
+    assert!(!why().contains("session-12"));
+    assert_eq!(hosted_asks(&f), ["start"]);
 }
 
 #[cfg(unix)]
