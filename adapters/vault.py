@@ -121,13 +121,13 @@ class Whole:
             _, start, end, form = spans[0]
             return b"".join((data[:start], replace(form), data[end:]))
         out, at = [], 0
-        for start, end, form in self.choose(spans, len(data)):
+        for start, end, form in self.choose(spans):
             out += [data[at:start], replace(form)]
             at = end
         out.append(data[at:])
         return b"".join(out)
 
-    def choose(self, spans, size):
+    def choose(self, spans):
         # Spans come in byte order. Check the furthest end so far and the
         # next start. A shorter fallback can only shrink a span.
         chosen, pending, right = [], [], 0
@@ -140,16 +140,17 @@ class Whole:
             right = max(right, end)
         if not pending:
             return chosen
-        used = bytearray(size)
+        lo = pending[0][1]
+        used = bytearray(max(end for _, _, end, _ in pending) - lo)
         heapq.heapify(pending)
         while pending:
             _, start, end, form = heapq.heappop(pending)
-            free = used.find(b"\x01", start, end)
+            free = used.find(b"\x01", start - lo, end - lo)
             if free < 0:
-                used[start:end] = b"\x01" * (end - start)
+                used[start - lo:end - lo] = b"\x01" * (end - start)
                 chosen.append((start, end, form))
                 continue
-            for stop in range(free, start, -1):
+            for stop in range(free + lo, start, -1):
                 piece = form[:stop - start]
                 if piece in self.rank:
                     heapq.heappush(pending, (self.rank[piece], start, stop, piece))
