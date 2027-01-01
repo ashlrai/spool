@@ -99,6 +99,16 @@ def enter(name, flags, parent, at):
         raise
 
 
+def open_file(folder, name):
+    try:
+        return os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+    except PermissionError:
+        raise Unsafe("no_access", place(name))
+    except OSError as error:
+        unchanged(error.errno != errno.ELOOP)
+        raise
+
+
 def read(folder, name):
     before = lookup(folder, name)
     if before is None:
@@ -108,13 +118,7 @@ def read(folder, name):
             and 0 < before.st_size <= LIMIT, at=place(name))
     require(before.st_mode & 0o400, "no_access", place(name))
     seen = stamp(before)
-    try:
-        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
-    except PermissionError:
-        raise Unsafe("no_access", place(name))
-    except OSError as error:
-        unchanged(error.errno != errno.ELOOP)
-        raise
+    fd = open_file(folder, name)
 
     def check(info):
         unchanged(info is not None and stamp(info) == seen
@@ -424,13 +428,7 @@ def setup(worker_sha256, expected, payload_hex):
             else:
                 backup = saved
                 # The earlier attempt may have stopped before syncing its backup.
-                try:
-                    fd = os.open(backup_name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
-                except PermissionError:
-                    raise Unsafe("no_access", place(backup_name))
-                except OSError as error:
-                    unchanged(error.errno != errno.ELOOP)
-                    raise
+                fd = open_file(folder, backup_name)
                 try:
                     unchanged(stamp(os.fstat(fd)) == backup[0])
                     os.fsync(fd)
