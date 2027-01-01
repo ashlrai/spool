@@ -474,15 +474,20 @@ class Models:
                 row = known(path)
                 if row:  # A link to what another keeps.
                     row["ids"].append(("oMLX", name))
-                elif os.path.islink(os.path.join(root, name)):
-                    links.append((root, name))
-                elif os.path.isdir(path):
-                    at = bisect.bisect_left(keys, path)
-                    if at == len(keys) or not keys[at].startswith(path):
-                        row = self.add(path[:-1], name, "oMLX", weigh(path), "oMLX")
-                        if self.found.get(path[:-1]) is row:
-                            bisect.insort(keys, path)
-                            prefixes.setdefault(path, (len(self.found), row))
+                else:
+                    try:
+                        info = os.lstat(os.path.join(root, name))
+                    except OSError:
+                        continue
+                    if stat.S_ISLNK(info.st_mode):
+                        links.append((root, name))
+                    elif stat.S_ISDIR(info.st_mode):
+                        at = bisect.bisect_left(keys, path)
+                        if at == len(keys) or not keys[at].startswith(path):
+                            row = self.add(path[:-1], name, "oMLX", weigh(path), "oMLX")
+                            if self.found.get(path[:-1]) is row:
+                                bisect.insort(keys, path)
+                                prefixes.setdefault(path, (len(self.found), row))
                 if row:
                     row["used_at"] = max(row["used_at"] or 0, last.get(name) or 0) or None
         for root, name in links:

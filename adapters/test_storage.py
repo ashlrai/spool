@@ -1641,6 +1641,23 @@ sys.stdin.read()"""
         self.assertEqual([row["name"] for row in report["models"]], ["own"])
         self.assertEqual(report["refused"], {})
 
+    def test_omlx_plain_model_folders_are_not_checked_twice(self):
+        base = self.home / ".omlx"
+        for n in range(20):
+            self.file(base / f"models/{n}/model.safetensors")
+        isdir = os.path.isdir
+        checked = []
+
+        def checking(path):
+            if str(path).endswith(os.sep):
+                checked.append(path)
+            return isdir(path)
+
+        with patch.object(storage.os.path, "isdir", checking):
+            report = self.sweep("--free", 0)
+        self.assertEqual(len(report["models"]), 20)
+        self.assertEqual(checked, [])
+
     def test_an_unreadable_omlx_model_folder_hides_no_other_models(self):
         base = self.home / ".omlx"
         denied = self.root / "denied"
