@@ -1109,6 +1109,22 @@ class CommandTests(unittest.TestCase):
                 opened.assert_not_called()
                 read_text.assert_not_called()
 
+    def test_rules_for_many_folders_are_joined_once(self):
+        copied = [0]
+
+        class Counted(str):
+            def __add__(self, right):
+                copied[0] += len(self) + len(right)
+                return Counted(str(self) + right)
+
+        folders = {f"/writable/{number}": number for number in range(100)}
+        with patch("fence.RULES", Counted("(version 1)\n")), patch("os.open", side_effect=OSError), \
+                patch("fence.aside"):
+            argv = fence.on_mac(folders, ["true"])
+        rules = argv[argv.index("-p") + 1]
+        self.assertEqual(rules.count("file-write-unlink"), 100)
+        self.assertEqual(copied[0], 0)
+
     def test_macos_has_to_list_the_servers_that_are_there(self):
         nothing = subprocess.CompletedProcess([], 0, b",state,\nlaunchd.1,,\nudp4 *:5353<->*:*,,\n")
         with patch("subprocess.run", return_value=nothing), patch("fence.aside"), self.assertRaises(OSError):
