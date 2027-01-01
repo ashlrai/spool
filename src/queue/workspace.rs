@@ -11,7 +11,7 @@ fn git(repo: &Path, args: &[&str]) -> Result<String> {
     command.arg("-C").arg(repo).args(args);
     let out = transport::run(command, b"", 10_000, 1 << 16)?;
     if !out.success {
-        let why = checks::unreadable(repo)?;
+        let why = crate::checks::unreadable(repo)?;
         bail!(why.unwrap_or_else(|| match args {
             [.., "HEAD"] => "commit your project first".into(),
             _ => "the project is not in a Git repository".into(),
