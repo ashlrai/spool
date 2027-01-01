@@ -1093,6 +1093,16 @@ class Site(unittest.TestCase):
             with self.subTest(install=install, guide="llms.txt"):
                 self.assertIn(f"   {install}\n   {path}\n   spool up spool-demo\n", first_step)
 
+    def test_homepage_copies_the_offline_demo_for_the_selected_system(self):
+        panel = HOME.source.partition('id="get"')[2].partition("</section>")[0]
+        blocks = re.findall(r'<div class="copy" data-system="([^"]+)"><pre><code>(.*?)</code>', panel, re.S)
+        for systems, (install, path, *_) in (("Mac Linux", newcomer.UNIX), ("Windows", newcomer.WINDOWS)):
+            with self.subTest(systems=systems):
+                self.assertEqual([html.unescape(text) for name, text in blocks if name == systems],
+                                 [f"{install}\n{path}\nspool up spool-demo"])
+        for words in ("Try offline", "Git", "Python 3.9", "PowerShell", "SPOOL_INSTALL_DIR"):
+            self.assertIn(words, panel)
+
     def test_public_install_instructions_use_the_canonical_address(self):
         # Published install commands must match the canonical address the newcomer tests exercise.
         for name in ("README.md", "site/index.html", "site/llms.txt", "site/agents.md", "docs/start.md",
