@@ -235,8 +235,7 @@ figcaption{margin-top:14px;color:var(--soft);font-size:16px}
 .works a .work-tip{position:absolute;right:0;bottom:6px;left:12px;color:var(--soft);font-size:15px;font-weight:400;opacity:0;white-space:normal;pointer-events:none;transition:opacity .15s}
 .works a:hover,.works a:focus-visible{background:var(--wash)}
 .works p a{display:inline-flex;padding:0;font-size:inherit;text-decoration:underline;color:var(--dye);text-underline-offset:3px}
-.works a:hover .work-tip,.works a:focus-visible .work-tip{opacity:1}
-.works ul:hover a:focus-visible:not(:hover) .work-tip{opacity:0}
+.works a:focus-visible .work-tip,.works ul:not(:has(:focus-visible)) a:hover .work-tip{opacity:1}
 .works a.persistent-agent{white-space:normal}
 .works a.grok-family{min-width:0}
 .works h4{font-size:16px;margin:0 0 4px}

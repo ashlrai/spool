@@ -973,6 +973,20 @@ describe('site pages', { concurrency: 6 }, () => {
     else { await claude.hover(); await expect(tip).toHaveCSS('opacity', '1') }
   }))
 
+  test('Tab shows the focused agent’s setup even with the pointer on another agent', () => withPage({
+    viewport: { width: 1280, height: 844 }, reducedMotion: 'reduce',
+  }, async page => {
+    const agents = page.locator('.works section').first().getByRole('link')
+    const first = agents.first(), next = agents.nth(1)
+    await first.hover()
+    await expect(first.locator('.work-tip')).toHaveCSS('opacity', '1')
+    await first.focus()
+    await page.keyboard.press(browser.browserType().name() === 'webkit' ? 'Alt+Tab' : 'Tab')
+    await expect(next).toBeFocused()
+    await expect(next.locator('.work-tip')).toHaveCSS('opacity', '1')
+    await expect(first.locator('.work-tip')).toHaveCSS('opacity', '0')
+  }))
+
   test('Less motion means none, until somebody asks for it', () => withPage({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' }, async page => {
     await expect(page.locator('.story canvas.seen').first()).toHaveCSS('opacity', '1')
     await expect(page.locator('html')).toHaveCSS('scroll-behavior', 'auto')
