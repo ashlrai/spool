@@ -70,8 +70,9 @@ def folder_entries(folder, windows):
     except OSError:
         return None
     if windows:
-        return frozenset(name for name in map(str.casefold, names)
-                         if name.endswith(WINDOWS_SUFFIXES))
+        fold = str.casefold
+        return frozenset(fold(name) for name in names
+                         if fold(name[-4:]) in WINDOWS_SUFFIXES)
     return frozenset(names)
 
 
@@ -234,7 +235,7 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
         if child.wait(timeout=max(0, until - time.monotonic())):
             raise OSError()
         require(body)
-        return body.decode("utf8")
+        return body if profile is not None else body.decode("utf8")
     except Exception:
         if child.returncode is None:
             with suppress(OSError, subprocess.TimeoutExpired):
@@ -298,7 +299,9 @@ def help_fields(text, usage):
 
 
 def active_count(body):
-    rows = decode_object(body.encode("utf-8"), 256 * 1024, lambda: require(False), object_only=False)
+    if isinstance(body, str):
+        body = body.encode("utf-8")
+    rows = decode_object(body, 256 * 1024, lambda: require(False), object_only=False)
     require(isinstance(rows, list) and len(rows) <= MAX_SESSIONS)
     seen = set()
     for row in rows:
@@ -320,6 +323,10 @@ def active_count(body):
 def empty(state):
     return {"state": state, "cli_version": None, "local": False, "cloud": False,
             "evidence": [], "active_local": None}
+
+
+def is_directory_or_symlink(path):
+    return stat.S_IFMT(path.lstat().st_mode) in (stat.S_IFDIR, stat.S_IFLNK)
 
 
 def inspect(tool, exe, folder, deadline):
@@ -369,7 +376,7 @@ def inspect(tool, exe, folder, deadline):
         if record("json" in agent_flags, "claude_agents_json") and "setting-sources" in agent_flags:
             with suppress(Invalid, KeyError, *PROBE_ERRORS):
                 profile = user_home() / ".claude"
-                if local_path(profile) and stat.S_ISDIR(profile.lstat().st_mode):
+                if local_path(profile) and is_directory_or_symlink(profile):
                     body = run(exe, ["agents", "--json", "--setting-sources", ""], folder, deadline,
                                limit=256 * 1024, profile=profile)
                     active = active_count(body)
@@ -436,6 +443,9 @@ def check_stdout():
 def write_report(data):
     check_stdout()
     message = STDOUT_ERROR
+    terminal = False
+    with suppress(AttributeError, OSError, ValueError):
+        terminal = sys.stdout.isatty()
     try:
         print(json.dumps(data, separators=(",", ":")))
         sys.stdout.flush()
@@ -452,6 +462,9 @@ def write_report(data):
         elif isinstance(error, BlockingIOError):
             message = ("cloud inventory could not write its report because stdout would block. "
                        "Let the reader catch up or redirect stdout to a file and run it again.")
+        elif not WINDOWS and error.errno == errno.EIO and terminal:
+            message = ("cloud inventory could not write its report because writing to the terminal "
+                       "failed. Redirect stdout to a file and run it again.")
         # Windows can report a closed pipe as an invalid argument on flush.
         elif (not isinstance(error, ConnectionError) and error.errno != errno.EBADF
                 and not (WINDOWS and error.errno == errno.EINVAL)):

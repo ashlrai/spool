@@ -5,8 +5,13 @@ use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Read, Write, stdin, stdout},
     process::Command,
-    sync::{Arc, OnceLock, atomic::Ordering::Relaxed, mpsc},
+    sync::{
+        Arc, OnceLock,
+        atomic::Ordering::Relaxed,
+        mpsc::{self, RecvTimeoutError::Timeout},
+    },
     thread,
+    time::Duration,
 };
 
 const VERSIONS: [&str; 3] = ["2026-07-28", "2025-11-25", "2025-06-18"];
@@ -96,7 +101,14 @@ pub fn serve(mut hands: Hands) -> Result<()> {
         let mut all = waiting.cancelled.lock().expect("nobody panics with it");
         all.remove(&id.to_string())
     };
-    for frame in frames {
+    loop {
+        // Only a build that is late needs a look between two calls.
+        let wait = Duration::from_secs(if hands.late() { 1 } else { 3600 });
+        let frame = match frames.recv_timeout(wait) {
+            Ok(frame) => frame,
+            Err(Timeout) => continue,
+            Err(_) => break,
+        };
         // Cancelled before its turn, so nobody reads an answer.
         if frame.get("id").is_some_and(cancelled) {
             continue;
@@ -106,6 +118,7 @@ pub fn serve(mut hands: Hands) -> Result<()> {
             output.flush()?;
         }
     }
+    hands.leave();
     Ok(())
 }
 

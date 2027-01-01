@@ -24,6 +24,29 @@ test('Live marks an idle place with why, and a working place without one',async(
   }
 })
 
+for(const width of [320,390,585,1440])test(`Live keeps long idle names clear of the state and reason at ${width}px`,async({page})=>{
+  const s=calm.snapshot,grok=s.workers.grok,title='LongWorkerName'.repeat(6)
+  await page.setViewportSize({width,height:820})
+  await demo(page,{snapshot:{...s,workers:{...s.workers,grok:{...grok,uses:{...grok.uses!,title}}},
+    idle_why:{grok:'open_issue',codex:'limit'},queue:{...s.queue,jobs:[],away:[],counts:{},consumer_active:false}},
+    activity:{as_of:s.as_of,since:0,unreadable:0,truncated:false,hands_stopped:false,runs:[]}})
+  const live=page.getByRole('navigation',{name:'Factory'}).getByRole('button',{name:'Live',exact:true})
+  await live.press('Enter')
+  await expect(live).toHaveAttribute('aria-current','page')
+  const rows=idle(page).getByRole('listitem')
+  await expect(rows.getByText('Idle',{exact:true})).toHaveCount(2)
+  await expect(rows.filter({hasText:title})).toContainText("No job was waiting, but open issues with the loop's label were there")
+  await expect(rows.filter({hasText:'GPT-6.3-Astra'})).toContainText('Its allowance is used up')
+  await page.evaluate(()=>document.fonts.ready)
+  const broken=await rows.evaluateAll(rows=>rows.filter(row=>{
+    const [worker,state,why]=row.children,label=worker.lastElementChild!
+    const [name,status,reason]=[label,state,why].map(e=>e.getBoundingClientRect())
+    const apart=name.right+4<=status.left&&(status.right+4<=reason.left||Math.max(name.bottom,status.bottom)+4<=reason.top)
+    return !apart||[row,worker,label,state,why].some(e=>!e.clientWidth||e.scrollWidth>e.clientWidth||e.scrollHeight>e.clientHeight)
+  }).map(row=>row.textContent))
+  expect(broken).toEqual([])
+})
+
 test('Live says when no job was waiting but open issues with the loop label were there',async({page})=>{
   await demo(page,{snapshot:{...calm.snapshot,idle_why:{grok:'open_issue'},
     queue:{...calm.snapshot.queue,jobs:[],away:[],counts:{},consumer_active:false}}})

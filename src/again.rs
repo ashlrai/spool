@@ -10,7 +10,7 @@ use crate::{
     still::{ENDED, Event, KEYS, known},
     store::{now, save},
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -195,6 +195,16 @@ pub(crate) fn pause(next: Option<&Path>) {
         }
         run.back = now() + pause;
     });
+}
+
+/// This one still has its lock and ends now, or only makes a pause for another version. Without
+/// a word before the lock is free, whoever looks right then takes it for one that fell. That
+/// starts a second one, and counts against a new version that has not even begun.
+pub(crate) fn lets_go(goes_on: bool) {
+    match goes_on {
+        true => pause(None),
+        false => leave(),
+    }
 }
 
 /// Another one may begin now, while this one still finishes what it does.
@@ -496,9 +506,14 @@ pub(crate) fn none(state: &Path) -> bool {
 pub(crate) fn all(state: &Path) -> Result<Value> {
     let gone = gone(state);
     for (name, run) in &gone {
-        let what = if name == SHIFT { "shift" } else { "loop" };
-        let started = again(state, name, run.clone());
-        started.with_context(|| format!("the {what} could not start"))?;
+        // Each of the two looks after the other one as soon as it works, so it can be faster.
+        if !runs(state, name)
+            && let Err(error) = again(state, name, run.clone())
+            && !runs(state, name)
+        {
+            let what = if name == SHIFT { "shift" } else { "loop" };
+            return Err(error.context(format!("the {what} could not start")));
+        }
     }
     let names: Vec<_> = gone.keys().collect();
     let summary = match names.len() {

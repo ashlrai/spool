@@ -23,8 +23,9 @@ print(json.dumps(dict(n=1, kind="testing", at=0, end=65000, target="cargo test")
 kind = next((k for k in ("verdict", "area", "faults", "answer") if k + ".json" in request["files"]), "change")
 if "repair.diff" in request["files"]:
     kind = "delivery-repair"
-with (root / "asked").open("a") as log:
-    print(json.dumps(dict(request, by=name, kind=kind)), file=log)
+# In one piece, because another agent can write its own line at this moment.
+with (root / "asked").open("ab", buffering=0) as log:
+    log.write((json.dumps(dict(request, by=name, kind=kind)) + "\n").encode())
 if kind == "verdict" and (root / "reject-verdict").exists():
     (root / "reject-verdict").unlink()
     print(json.dumps(dict(version=1, status="proposal_rejected")))
@@ -238,7 +239,9 @@ impl Factory {
     fn requests(&self, kind: &str) -> Vec<Value> {
         fs::read_to_string(self.root().join("asked"))
             .unwrap_or_default()
-            .lines()
+            .split_inclusive('\n')
+            // An agent can be at the last one just now.
+            .filter(|line| line.ends_with('\n'))
             .map(|l| serde_json::from_str::<Value>(l).unwrap())
             .filter(|r| r["kind"] == kind)
             .collect()
@@ -593,6 +596,10 @@ impl Factory {
         let said = format!("Add {name}\n\nSpool-Job: {name}");
         self.git(&["-C", work, "add", "-A"]);
         self.git(&["-C", work, "commit", "-qm", &said]);
+    }
+    /// The next agents say nothing that could be used.
+    fn mumbles(&self) {
+        fs::write(self.root().join("change"), r#"{"brief":"","edits":{}}"#).unwrap();
     }
     /// The next agent takes that back, and the test is as it was.
     fn mends(&self) {

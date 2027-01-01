@@ -3,7 +3,7 @@
 use crate::{
     agents,
     fleet::{self, LOCAL, Scope, Snapshot},
-    integrations,
+    integrations, sign_ins,
     spec::{Map, Pool, hash, unique_map},
     store::{held, lock, now, save},
 };
@@ -123,10 +123,16 @@ fn refresh_host(
         }
     };
     save(&failed, &previous)?;
-    let programs: Vec<_> = agents::programs()
-        .map(|(_, name)| name.to_owned())
-        .collect();
-    let row = fleet::invoke_script::<Access>(pool, host, SCRIPT, &programs, 25_000)?;
+    let seconds = sign_ins::second_accounts(pool, host);
+    // Where these keep their settings is not for any other script.
+    let folders = seconds.iter().filter_map(|name| name.split('+').nth(1));
+    let folders = folders.filter_map(|name| Some((name, std::env::var(name).ok()?)));
+    let folders: BTreeMap<_, _> = folders.collect();
+    let mut script = format!("import os\nos.environ.update({})\n", json!(folders)).into_bytes();
+    script.extend(SCRIPT);
+    let programs = agents::programs().map(|(_, name)| name.to_owned());
+    let programs: Vec<_> = programs.chain(seconds).collect();
+    let row = fleet::invoke_script::<Access>(pool, host, &script, &programs, 25_000)?;
     let cache_error = match row.store_at(path) {
         Ok(()) => None,
         Err(error) => {
@@ -154,9 +160,9 @@ fn refresh_host(
 }
 
 /// From when on a sign-in can end at any moment, by the last report.
-pub(crate) fn ends_at(pool: &Pool, state: &Path, host: &str, tool: &str) -> Option<u64> {
+pub(crate) fn ends_at(pool: &Pool, state: &Path, host: &str, name: &str) -> Option<u64> {
     let said = Access::cached(state, pool, host).ok()??;
-    said.providers.get(tool)?.ends_at
+    said.providers.get(&sign_ins::in_report(name))?.ends_at
 }
 
 fn modified(path: &Path) -> Option<std::time::SystemTime> {
@@ -192,7 +198,7 @@ fn scan_with_hash(
 ) -> Map<Value> {
     let wanted: BTreeSet<&str> = hosts.iter().map(String::as_str).collect();
     let mut enabled: BTreeSet<&str> = BTreeSet::new();
-    let mut by_host: BTreeMap<&str, BTreeMap<&str, Vec<&str>>> = BTreeMap::new();
+    let mut by_host: BTreeMap<&str, BTreeMap<String, Vec<&str>>> = BTreeMap::new();
     for (worker, w) in &pool.resources {
         if w.disabled {
             continue;
@@ -207,11 +213,11 @@ fn scan_with_hash(
         if w.target.is_some() {
             continue;
         }
-        if let ("cli", Some(id)) = integrations::adapter(w, &pool.groups[&w.group].billing) {
+        if let ("cli", Some(tool)) = integrations::adapter(w, &pool.groups[&w.group].billing) {
             by_host
                 .entry(host)
                 .or_default()
-                .entry(id)
+                .entry(sign_ins::named(w, tool))
                 .or_default()
                 .push(worker.as_str());
         }
@@ -331,14 +337,18 @@ fn scan_with_hash(
             );
         }
         let by_provider = by_host.get(host);
-        for (id, program) in agents::programs() {
+        let names = agents::programs().map(|(id, program)| (id.to_owned(), program.to_owned()));
+        let seconds = by_provider.into_iter().flat_map(|all| all.keys());
+        let seconds = seconds.filter(|name| name.contains(':'));
+        let seconds = seconds.map(|name| (name.clone(), sign_ins::in_report(name)));
+        for (id, program) in names.chain(seconds) {
             let workers = by_provider
-                .and_then(|providers| providers.get(id))
+                .and_then(|providers| providers.get(&id))
                 .map(Vec::as_slice)
                 .unwrap_or(&[]);
             let mut info = view
                 .as_ref()
-                .and_then(|v| v.providers.get(program))
+                .and_then(|v| v.providers.get(&program))
                 .map(|row| json!(row))
                 .unwrap_or_else(|| json!({"state":"unknown","evidence":"unavailable"}));
             info["workers"] = json!(workers);

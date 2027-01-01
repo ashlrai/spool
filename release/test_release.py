@@ -14,6 +14,7 @@ import ssl
 import subprocess
 import sys
 import tempfile
+import threading
 import tracemalloc
 import unittest
 from unittest.mock import patch
@@ -602,6 +603,24 @@ exit "$RESULT"
         with self.assertRaisesRegex(release.ReleaseError, "already exists"):
             release.gate(TAG, SHA)
 
+    def test_package_checks_overlap_and_a_failed_check_stops_the_draft(self):
+        first, second = sorted(self.files.keys() - {"SHA256SUMS"})[:2]
+        together = threading.Barrier(2, timeout=5)
+
+        def run(*args, **kwargs):
+            reply = self.fake_gh(*args, **kwargs)
+            if args[:3] == ("gh", "attestation", "verify") and args[3].name in (first, second):
+                together.wait()
+                if args[3].name == second:
+                    return "[]"
+            return reply
+
+        with patch.object(release, "run", run), \
+                self.assertRaisesRegex(release.ReleaseError, "Attestation missing.*" + re.escape(second)):
+            release.draft(TAG, SHA, self.root)
+        self.assertIsNone(self.uploaded)
+        self.assertFalse(any(c[:3] == ("gh", "release", "create") for c in self.call))
+
     def test_the_draft_says_whether_apple_notarized_the_mac_apps(self):
         for notarized, text in (
             ((), "It has no Developer ID notarization or Authenticode signature."),
@@ -746,6 +765,8 @@ exit "$RESULT"
         with self.assertRaisesRegex(release.ReleaseError, "Attestation missing"):
             release.draft(TAG, SHA, self.root)
         self.assertIsNone(self.uploaded)
+        verified = [c[3].name for c in self.call if c[:3] == ("gh", "attestation", "verify")]
+        self.assertEqual(verified, ["SHA256SUMS"])
 
     def test_incorrect_server_digest_fails_even_after_draft_creation(self):
         self.bad_upload = True

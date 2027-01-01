@@ -7,7 +7,7 @@ use crate::{
     lease::{HOSTS, OFFLINE, pace},
     peer::checkpoint::{self, HEAD, Parts},
     spec::digest,
-    store::{LAST_WORDS, now, save},
+    store::{LAST_WORDS, Ledger, change, now, save},
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -38,7 +38,14 @@ const FULL: &str = " keeps up to 200 MB of one factory";
 const AGAIN: Duration = Duration::from_secs(300);
 /// How long the end of the work here waits until the lease has the last of it.
 const LAST: Duration = Duration::from_secs(60);
+/// The other computer takes over once this one is quiet for `OFFLINE`, and does what it had under
+/// way again after its last words. Shortly before that no call may run here any more.
+const OVER: u64 = OFFLINE + LAST_WORDS - 5;
+/// So much of that time this computer has to be awake for. After a sleep it asks the lease first.
+const ASKS: u64 = 15;
 const FILE: &str = "turns.json";
+/// How often the turn was lost here, for commands that began before that.
+const LOST: &str = "turn-lost.json";
 
 /// What stays when the supervisor ends.
 #[derive(Clone, Default, PartialEq, Deserialize, Serialize)]
@@ -65,6 +72,68 @@ impl Kept {
     }
 }
 
+/// What a job here may still do.
+#[derive(Clone, Copy, Debug, Default, PartialEq, PartialOrd)]
+pub(super) enum Calls {
+    #[default]
+    Free,
+    /// The other computer can take over, so a job makes no further call.
+    Last,
+    /// It can do again what is under way here, so nobody waits for these calls any more.
+    Over,
+}
+
+/// How often each of them was said here. It only grows, so a command that began after that is not
+/// meant, and one that ends slowly does not miss it.
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub(super) struct Lost {
+    last: u64,
+    over: u64,
+}
+
+impl Lost {
+    /// None if nobody can read it. To take that for none would make all that was ever said new.
+    pub fn load(state: &Path) -> Option<Self> {
+        match fs::read(state.join(LOST)) {
+            Ok(raw) => serde_json::from_slice(&raw).ok(),
+            Err(err) => (err.kind() == std::io::ErrorKind::NotFound).then(Self::default),
+        }
+    }
+    /// What was said since then.
+    pub fn since(self, before: Self) -> Calls {
+        match (self.last > before.last, self.over > before.over) {
+            (_, true) => Calls::Over,
+            (true, _) => Calls::Last,
+            _ => Calls::Free,
+        }
+    }
+    pub fn say(state: &Path, calls: Calls) -> Result<()> {
+        let mut lost = Self::load(state).unwrap_or_default();
+        lost.last += u64::from(calls >= Calls::Last);
+        lost.over += u64::from(calls == Calls::Over);
+        save(&state.join(LOST), &lost)
+    }
+}
+
+/// The last answer that said that this computer has the turn.
+struct Word {
+    /// When it was asked for, by both clocks. See `Shared`.
+    at: u64,
+    since: Instant,
+    /// The other computer can take over while this one hears nothing of it and still works.
+    unheard: bool,
+    /// Since when this computer is awake and hardly waits for an answer any more.
+    late: Option<Instant>,
+}
+
+impl Word {
+    fn older(&self, seconds: u64) -> bool {
+        now() > self.at + seconds / u64::from(pace())
+            || self.since.elapsed() >= Duration::from_secs(seconds) / pace()
+    }
+}
+
 /// What the supervisor and the thread that speaks to the lease tell each other.
 #[derive(Default)]
 struct Shared {
@@ -73,6 +142,14 @@ struct Shared {
     until: u64,
     /// When this computer asked for that, by the clock that nobody can set. None means for good.
     since: Option<Instant>,
+    /// None without a second computer, or before the lease has spoken.
+    word: Option<Word>,
+    /// The lease said since then that the other computer has the turn.
+    theirs: bool,
+    /// This one was back before that, and is still there. So the other one waits for its calls.
+    spared: bool,
+    /// Calls were ended here since then.
+    ended_calls: bool,
     /// Somebody wants this computer to work.
     wanted: bool,
     /// Nothing works here, and nothing will start before this side says so.
@@ -87,6 +164,21 @@ impl Shared {
     fn mine(&self) -> bool {
         let fresh = |since: Instant| since.elapsed() < Duration::from_secs(TRUST) / pace();
         (self.from..=self.until).contains(&now()) && self.since.is_none_or(fresh)
+    }
+
+    fn calls(&mut self) -> Calls {
+        let Some(word) = self.word.as_mut().filter(|word| word.older(TRUST)) else {
+            return Calls::Free;
+        };
+        let over = if self.theirs {
+            !self.spared && word.older(OVER)
+        } else {
+            word.unheard && word.older(OVER - ASKS) && {
+                let awake = word.late.get_or_insert_with(Instant::now);
+                awake.elapsed() >= Duration::from_secs(ASKS) / pace()
+            }
+        };
+        if over { Calls::Over } else { Calls::Last }
     }
 }
 
@@ -133,7 +225,9 @@ impl Turns {
             sent: None,
             full: None,
             asked: (0, Instant::now()),
+            there: false,
             word: None,
+            open: vec![],
         };
         thread::spawn(move || side.run());
         turns
@@ -154,6 +248,17 @@ impl Turns {
         shared.wanted = wanted;
         shared.idle = !mine && !busy();
         mine
+    }
+
+    /// What the jobs that still run here may do. Asked right after `mine`.
+    pub fn calls(&self) -> Calls {
+        let mut shared = self.lock();
+        if shared.idle {
+            return Calls::Free;
+        }
+        let calls = shared.calls();
+        shared.ended_calls |= calls == Calls::Over;
+        calls
     }
 
     /// The last word of this side.
@@ -202,8 +307,12 @@ struct Side {
     /// When the last question was asked that has an answer, by both clocks. This computer can sleep
     /// in between, so the answer says nothing about the moment at which it is read.
     asked: (u64, Instant),
+    /// Whether the other computer was there then and wants to work.
+    there: bool,
     /// The last word of whoever has the lease, and when this computer first saw it.
     word: Option<(Value, Instant)>,
+    /// The runs in which the laptop had a call under way when it left, and until when each counts.
+    open: Vec<(String, u64)>,
 }
 
 impl Side {
@@ -221,8 +330,18 @@ impl Side {
             }
             if let Err(err) = self.step() {
                 let mut says = format!("{err:#}");
+                let mut shared = self.turns.lock();
+                shared.spared = false;
+                // Then that computer has nothing of this queue to do again.
+                if says == self.turns.lease.unshared()
+                    && let Some(word) = &mut shared.word
+                {
+                    word.unheard = false;
+                }
+                drop(shared);
                 let mut works = self.kept.works;
                 if says == self.turns.lease.taken() {
+                    self.theirs(false);
                     self.rest();
                     works = false;
                 } else if !self.kept.shared {
@@ -234,8 +353,13 @@ impl Side {
                     // From here a computer that is off looks like one behind a broken network.
                     // Only a person can tell.
                     if self.turns.lease.ssh().is_some() {
-                        says += ". It may be at work on this queue, so nothing new starts here. If \
-                                 you know that it is not, go on alone: spool cloud standby --off";
+                        says += ". It may be at work on this queue, so nothing new starts here";
+                        if self.turns.lock().ended_calls {
+                            says += ", and the calls that still ran have ended. Their jobs wait \
+                                     with what they had";
+                        }
+                        says += ". If you know that it is not, go on alone: spool cloud standby \
+                                 --off";
                     }
                 }
                 self.say(works, says);
@@ -285,7 +409,32 @@ impl Side {
         let at = (now(), Instant::now());
         let book = self.line.ask(&self.turns.lease, &beat)?;
         self.asked = at;
+        self.there = ago(&book, "other") < THERE && book["other_works"] != false;
         Ok((book, wanted))
+    }
+
+    /// The last answer said that this computer has the turn.
+    fn ours(&self, shared: &mut Shared) {
+        let (at, since) = self.asked;
+        shared.word = Some(Word {
+            at,
+            since,
+            // In the cloud the answer comes back with the network, and without that the agents here
+            // stand still too. A computer that is only out of reach over SSH can work meanwhile.
+            unheard: self.there && self.turns.lease.ssh().is_some(),
+            late: None,
+        });
+        (shared.theirs, shared.spared, shared.ended_calls) = (false, false, false);
+    }
+
+    /// The last answer said that another computer has the turn. With `back` that one gives it back
+    /// once this one is there for a while, and until then does nothing again. See `wait_for_open`.
+    fn theirs(&self, back: bool) {
+        let mut shared = self.turns.lock();
+        let soon = |word: &Word| !word.older(OVER);
+        if !std::mem::replace(&mut shared.theirs, true) {
+            shared.spared = back && shared.word.as_ref().is_some_and(soon);
+        }
     }
 
     /// Work may start here for a while.
@@ -295,8 +444,10 @@ impl Side {
         (shared.from, shared.until, shared.since) = if self.kept.shared {
             // The clock can be set right by a second or two in between.
             let until = at + TRUST / u64::from(pace());
+            self.ours(&mut shared);
             (at.saturating_sub(TRUST), until, Some(since))
         } else {
+            shared.word = None;
             (0, u64::MAX, None)
         };
     }
@@ -317,6 +468,7 @@ impl Side {
             let (at, since) = self.asked;
             shared.until = at + TRUST / u64::from(pace());
             shared.since = Some(since);
+            self.ours(&mut shared);
         }
         Ok(())
     }
@@ -373,6 +525,7 @@ impl Side {
         }
         let mut left = !self.laptop();
         if book["holder"] != self.turns.lease.host.as_str() {
+            self.theirs(self.laptop());
             let idle = self.rest();
             let gone = self.gone(&book);
             let ready = self.laptop() && book["checkpoint"] == true;
@@ -393,6 +546,9 @@ impl Side {
         let epoch = book["epoch"].clone();
         let there = !self.laptop() && ago(&book, "other") < THERE;
         self.back = there.then(|| self.back.unwrap_or_else(Instant::now));
+        if there {
+            self.wait_for_open()?;
+        }
         let long = Duration::from_secs(BACK) / pace();
         let stopped = !self.laptop() && book["other_works"] == false;
         // A laptop that starts again is there before it takes over. Whoever begins again here
@@ -402,10 +558,13 @@ impl Side {
             return self.give_back(&book, &epoch, stopped);
         }
         if epoch != self.kept.epoch {
+            self.theirs(false);
             if !self.rest() {
                 self.say(false, "This computer finishes what it began.".into());
                 return Ok(());
             }
+            // Nothing runs here by now. To take over holds the queue for a moment, as a shift does.
+            self.turns.lock().word = None;
             self.take(&epoch, left)?;
         }
         if book["checkpoint"] == true {
@@ -435,9 +594,34 @@ impl Side {
         Ok(())
     }
 
+    /// The laptop is there again, so what it had under way still runs there. It ends that itself
+    /// if it is back too late, see `OVER`.
+    fn wait_for_open(&mut self) -> Result<()> {
+        let end = now() + THERE / u64::from(pace());
+        let open = &mut self.open;
+        if open.is_empty() {
+            return Ok(());
+        }
+        change(&self.state, |ledger| {
+            open.retain_mut(|(run, until)| {
+                // One with another end is a call of this computer.
+                let call = ledger.pending.get_mut(run);
+                let Some(call) = call.filter(|call| call.until == Some(*until)) else {
+                    return false;
+                };
+                *until = end.max(*until);
+                call.until = Some(*until);
+                true
+            });
+            Ok(())
+        })
+    }
+
     /// The laptop is there again, or somebody ended the work on it. So this computer ends its work
     /// and says when that is done.
     fn give_back(&mut self, book: &Value, epoch: &Value, stopped: bool) -> Result<()> {
+        // Nobody else begins before this side says so, so what runs can end by itself.
+        self.ours(&mut self.turns.lock());
         if !self.rest() {
             let says = match stopped {
                 true => {
@@ -476,6 +660,7 @@ impl Side {
     /// Takes over what the other computer did. One that left without a word sleeps or has no
     /// network, and so do the agents it had at work.
     fn take(&mut self, epoch: &Value, left: bool) -> Result<()> {
+        self.open.clear();
         let checkpoint = self.ask("load_checkpoint", epoch, json!({}))?["checkpoint"].take();
         let names: BTreeMap<String, String> =
             serde_json::from_value(checkpoint["records"].clone()).unwrap_or_default();
@@ -514,6 +699,12 @@ impl Side {
             let took =
                 checkpoint::take(&self.state, &self.pool, &checkpoint::joined(&parts)?, over)
                     .context("cannot take over the queue of the other computer")?;
+            if left {
+                let open = Ledger::load(&self.state)?.pending.into_iter();
+                self.open = open
+                    .filter_map(|(run, call)| Some((run, call.until?)))
+                    .collect();
+            }
             log(
                 &self.state,
                 json!({"event": "took_over", "jobs": took["jobs"]}),
@@ -671,7 +862,9 @@ mod tests {
             sent: None,
             full: None,
             asked: (0, Instant::now()),
+            there: false,
             word: None,
+            open: vec![],
         }
     }
 
@@ -710,6 +903,82 @@ mod tests {
         assert!(!mine(&mut side, TRUST + 1, 1));
         // Somebody set that clock back.
         assert!(!mine(&mut side, 1, TRUST));
+    }
+
+    /// What still runs here is paid for twice once the other computer does it again, and it is lost
+    /// for nothing if that one never does.
+    #[test]
+    fn calls_end_only_when_the_other_computer_can_make_them_again() {
+        let state = tempfile::tempdir().unwrap();
+        // How a laptop is that had its last answer so many seconds ago, by the clock on the wall.
+        let since = |shared: &mut Shared, seconds: u64| {
+            shared.word.as_mut().unwrap().at = now() - seconds;
+        };
+        let begin = |url: &str, there: bool| {
+            let mut side = side(state.path(), "laptop", url);
+            (side.asked, side.there) = ((now(), Instant::now()), there);
+            side.allow();
+            side
+        };
+        // Without an answer. The first look can be right after a sleep, so it ends nothing yet.
+        let quiet = |url: &str, there: bool, seconds: u64| {
+            let side = begin(url, there);
+            let mut shared = side.turns.lock();
+            since(&mut shared, seconds);
+            let first = shared.calls();
+            if let Some(late) = &mut shared.word.as_mut().unwrap().late {
+                *late = late.checked_sub(Duration::from_secs(ASKS)).unwrap();
+            }
+            (first, shared.calls())
+        };
+        assert_eq!(quiet("ssh:desk", true, 15), (Calls::Free, Calls::Free));
+        assert_eq!(quiet("ssh:desk", true, 60), (Calls::Last, Calls::Last));
+        assert_eq!(quiet("ssh:desk", true, 900), (Calls::Last, Calls::Over));
+        // Nobody was there to take over.
+        assert_eq!(quiet("ssh:desk", false, 900), (Calls::Last, Calls::Last));
+        // Without a network the agents here stand still, and with it comes the answer.
+        let cloud = "https://lease.test";
+        assert_eq!(quiet(cloud, true, 900), (Calls::Last, Calls::Last));
+
+        // The other one has the turn, and this one hears that so long after its last answer.
+        let theirs = |heard: u64, then: u64, back: bool| {
+            let side = begin(cloud, false);
+            since(&mut side.turns.lock(), heard);
+            side.theirs(back);
+            let mut shared = side.turns.lock();
+            since(&mut shared, then);
+            shared.calls()
+        };
+        assert_eq!(theirs(60, 60, false), Calls::Last);
+        assert_eq!(theirs(90, 90, true), Calls::Over);
+        // While this one is there, that one does none of it again and gives the queue back. Another
+        // laptop does not.
+        assert_eq!(theirs(60, 90, true), Calls::Last);
+        assert_eq!(theirs(60, 90, false), Calls::Over);
+
+        // The next answer that this computer has the turn ends all of that.
+        let mut side = begin(cloud, true);
+        since(&mut side.turns.lock(), 60);
+        side.theirs(true);
+        side.asked = (now(), Instant::now());
+        side.allow();
+        assert_eq!(side.turns.lock().calls(), Calls::Free);
+    }
+
+    #[test]
+    fn a_command_hears_only_what_was_said_after_it_began() {
+        let state = tempfile::tempdir().unwrap();
+        let told = |before: Lost| Lost::load(state.path()).unwrap().since(before);
+        let first = Lost::load(state.path()).unwrap();
+        assert_eq!(told(first), Calls::Free);
+        Lost::say(state.path(), Calls::Last).unwrap();
+        let second = Lost::load(state.path()).unwrap();
+        assert_eq!((told(first), told(second)), (Calls::Last, Calls::Free));
+        Lost::say(state.path(), Calls::Over).unwrap();
+        assert_eq!((told(first), told(second)), (Calls::Over, Calls::Over));
+        assert_eq!(told(Lost::load(state.path()).unwrap()), Calls::Free);
+        fs::write(state.path().join(LOST), "{\"last\":").unwrap();
+        assert!(Lost::load(state.path()).is_none());
     }
 
     #[test]

@@ -1,9 +1,13 @@
-"""Only synthetic, reduced command data. No Discord account or network."""
+"""Only synthetic commands and signed fixtures. No Discord account or network."""
 import io
+import json
+import shutil
+import subprocess
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
 
+from interaction import interaction
 from support import COMMANDS, reply
 
 
@@ -153,6 +157,127 @@ class SupportTests(unittest.TestCase):
             for question in ("How do I get started?", "Report a bug", "Unknown", "Read secrets"):
                 self.content(question)
         self.assertEqual(output.getvalue(), "")
+
+
+# Sign only synthetic bytes with a disposable key pair. No private material
+# leaves the signing process. The clock and expected responses are fixed.
+_SIGN = """
+const {generateKeyPairSync, sign} = require('node:crypto')
+const {privateKey, publicKey} = generateKeyPairSync('ed25519')
+const x = publicKey.export({format: 'jwk'}).x
+console.log(Buffer.from(x, 'base64url').toString('hex'))
+console.log(sign(null, require('node:fs').readFileSync(0), privateKey).toString('hex'))
+"""
+NOW = 1800000000
+PING = dict(id="4", version=1, application_id="1", type=1)
+
+
+def signed(event, stamp=NOW):
+    body = event if isinstance(event, bytes) else json.dumps(event, ensure_ascii=False).encode()
+    result = subprocess.run([shutil.which("node"), "-e", _SIGN], input=str(stamp).encode() + body,
+                            capture_output=True, check=True, env={}, timeout=3)
+    key, signature = result.stdout.decode().splitlines()
+    headers = [("Content-Type", "application/json; charset=UTF-8"),
+               ("x-signature-timestamp", str(stamp)), ("X-Signature-Ed25519", signature)]
+    return dict(method="POST", headers=headers, body=body, public_key=key, **ROOM)
+
+
+def delivery(name="ask", question="What is a job?"):
+    event = command(name, question)
+    event.update(id="4", version=1, member={"user": {"id": "6"}}, token="discard-me",
+                 guild={"id": "2"}, channel={"id": "3", "type": 0})
+    event["data"]["id"] = "5"
+    return event
+
+
+class InteractionTests(unittest.TestCase):
+    def setUp(self):
+        clock = patch("interaction.time", return_value=NOW)
+        clock.start()
+        self.addCleanup(clock.stop)
+
+    def test_disabled_even_for_pings(self):
+        request = signed(PING)
+        with patch("subprocess.run", side_effect=AssertionError):
+            for key in (*ROOM, "public_key"):
+                for bad in (None, "", 1, "0", "01", " ", "18446744073709551616"):
+                    self.assertEqual(interaction(**dict(request, **{key: bad})), (503, None))
+                self.assertEqual(interaction(**{k: v for k, v in request.items() if k != key}), (503, None))
+            self.assertEqual(interaction("POST", request["headers"], request["body"]), (503, None))
+
+    def test_exact_signature_before_parsing(self):
+        request = signed(delivery(question="Café?"))
+        media, stamp, sig = request["headers"]
+        changed = ("0" if sig[1][0] != "0" else "1") + sig[1][1:]
+        other_key = signed(PING)["public_key"]
+        with patch("interaction.json.loads", side_effect=AssertionError):
+            for headers in ([], [media, stamp], [media, sig], [media, stamp, (sig[0], "z" * 128)],
+                            [media, stamp, sig, (sig[0].encode(), sig[1])], [media, stamp, sig, media],
+                            [media, stamp, (sig[0], changed)], [media, (stamp[0], str(NOW + 1)), sig],
+                            [media, stamp, sig, (sig[0].lower(), sig[1])], [media, stamp, stamp, sig]):
+                self.assertEqual(interaction(**dict(request, headers=headers)), (401, None))
+            self.assertEqual(interaction(**dict(request, public_key=other_key)), (401, None))
+            self.assertEqual(interaction(**dict(request, body=request["body"] + b" ")), (401, None))
+            for at in (NOW - 61, NOW + 61):
+                self.assertEqual(interaction(**signed(PING, at)), (401, None))
+
+    def test_envelope_and_unavailable_verifier(self):
+        request = signed(PING)
+        for changes, status in ((dict(method="GET"), 405), (dict(body="{}"), 400),
+                                (dict(body=b"x" * 65537), 413), (dict(headers=None), 401),
+                                (dict(headers=request["headers"][1:]), 415)):
+            self.assertEqual(interaction(**dict(request, **changes)), (status, None))
+        with patch("shutil.which", return_value=None):
+            self.assertEqual(interaction(**request), (503, None))
+        with patch("subprocess.run", side_effect=subprocess.TimeoutExpired("node", 1)):
+            self.assertEqual(interaction(**request), (503, None))
+
+    def test_only_verified_ping(self):
+        with patch("interaction.reply", side_effect=AssertionError):
+            self.assertEqual(interaction(**signed(PING)), (200, {"type": 1}))
+            full = dict(PING, entitlements=[], authorizing_integration_owners={}, token="discard-me")
+            padded = json.dumps(full).encode().ljust(65536)
+            self.assertEqual(interaction(**signed(padded, NOW - 60)), (200, {"type": 1}))
+            self.assertEqual(interaction(**signed(dict(PING, application_id="9"))), (403, None))
+            self.assertEqual(interaction(**signed(dict(PING, data={}))), (400, None))
+            self.assertEqual(interaction(**signed(dict(PING, guild_id="2"))), (400, None))
+            request = signed(PING)
+            self.assertEqual(interaction(**dict(request, body=b'{"type":1}')), (401, None))
+
+    def test_signed_but_ambiguous_or_malformed(self):
+        raw = json.dumps(delivery("docs", None)).encode()
+        for event in (b"{", b"\xff", b"[]", b'{"id":NaN}', b"[" * 2000 + b"]" * 2000,
+                      raw.replace(b'"docs"', b'"run","name":"docs"'),
+                      dict(PING, type=True), dict(PING, version=1.0), dict(PING, id=None),
+                      dict(delivery(), type=3), dict(delivery(), message={}), dict(delivery(), content="/run"),
+                      dict(delivery(), data={})):
+            self.assertEqual(interaction(**signed(event)), (400, None))
+
+    def test_no_response_outside_one_guild_command_channel(self):
+        for change in (dict(application_id="7"), dict(channel_id="7"), dict(guild_id="7"),
+                       dict(context=1), dict(context=False), dict(authorizing_integration_owners={"1": "2"}),
+                       dict(channel={"type": 11, "id": "3"}), dict(guild={"id": "7"}),
+                       dict(channel={"id": "7", "type": 0})):
+            self.assertEqual(interaction(**signed(dict(delivery(), **change))), (403, None))
+        for key in ("guild_id", "channel_id", "context", "authorizing_integration_owners"):
+            event = delivery()
+            del event[key]
+            self.assertEqual(interaction(**signed(event)), (403, None))
+        for name in ("run", "unknown", "ask"):
+            self.assertEqual(interaction(**signed(delivery(name, None))), (403, None))
+
+    def test_one_inline_reply_with_only_reviewed_data(self):
+        for name, question in (("start", None), ("docs", None), ("ask", "What is a job?"),
+                               ("ask", "How do I report a bug?"), ("ask", "Latest release"),
+                               ("ask", "Pause my queue"), ("ask", "Café? @everyone")):
+            request = signed(delivery(name, question))
+            expected = command(name, question)
+            with patch("interaction.reply", wraps=reply) as handler, \
+                    patch("socket.socket", side_effect=AssertionError), \
+                    redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(interaction(**request), (200, reply(expected, **ROOM)))
+            handler.assert_called_once_with(expected, **ROOM)
+            self.assertEqual(out.getvalue() + err.getvalue(), "")
 
 
 if __name__ == "__main__":

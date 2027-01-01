@@ -106,6 +106,10 @@ pub struct Teammate {
     channel: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     app: Option<String>,
+    /// The name of its chat in that app, as it stands there. Spool writes and listens only while
+    /// that chat is open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    chat: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     idle: Option<u64>,
 }

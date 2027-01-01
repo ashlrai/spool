@@ -11,10 +11,12 @@ import { handler } from './cap.mjs'
 import { handler as usage } from './usage.mjs'
 
 const secret = 'session-test-secret-aaaaaaaaaaaaaaaa'
-const period = new Date().toISOString().slice(0, 7)
 
 /** Two people with a factory each. Both have the same plan. */
-async function world(plan = 'pro') {
+async function world(t, {at = '2026-12-15T12:00:00Z', plan = 'pro'} = {}) {
+  // The lease and the usage report must see the same month as the recorded runs.
+  t.mock.timers.enable({apis: ['Date'], now: new Date(at)})
+  const period = new Date().toISOString().slice(0, 7)
   const store = useStore(memoryStore())
   const options = { env: { SESSION_SECRET: secret, SPOOL_TEST_STORE: 'memory' }, store, fetcher: () => assert.fail('nobody asks Stripe here') }
   const cap = handler(options), month = usage(options)
@@ -45,13 +47,19 @@ async function world(plan = 'pro') {
   return { ann: await person('ann', 1), bob: await person('bob', 2) }
 }
 
-test('a limit of your own stops your factory there, and nobody else at it', async () => {
-  const { ann, bob } = await world()
+// Near the end of the month the same run count no longer projects reaching the cap.
+const clocks = [
+  ['first day', '2026-12-01T12:00:00Z', true],
+  ['midmonth', '2026-12-15T12:00:00Z', true],
+  ['last minute', '2026-12-31T23:59:00Z', false],
+]
+for (const [when, at, projected] of clocks) test(`a limit of your own stops your factory there, and nobody else at it (${when})`, async t => {
+  const { ann, bob } = await world(t, {at})
   assert.equal(await ann.set(20), 200)
   // Pro has 200 runs. 160 more cost $19.20, and another 7 bring that to $20.04.
   for (const one of [ann, bob]) await one.runs(360)
   assert.deepEqual([await ann.starts(), await bob.starts()], ['yes', 'yes'])
-  assert.deepEqual(await ann.report(), { cap_cents: 2000, remaining_cents: 80, state: 'warning', projected_to_reach: true })
+  assert.deepEqual(await ann.report(), { cap_cents: 2000, remaining_cents: 80, state: 'warning', projected_to_reach: projected })
   for (const one of [ann, bob]) await one.runs(7)
   assert.deepEqual([await ann.starts(), await bob.starts()], ['spend_cap_reached', 'yes'])
   assert.equal((await ann.report()).state, 'reached')
@@ -64,20 +72,20 @@ test('a limit of your own stops your factory there, and nobody else at it', asyn
   assert.equal((await ann.report()).cap_cents, 10_000)
 })
 
-test('a limit of nothing leaves all that the plan includes', async () => {
-  const { ann } = await world()
+for (const [when, at, projected] of clocks) test(`a limit of nothing leaves all that the plan includes (${when})`, async t => {
+  const { ann } = await world(t, {at})
   assert.equal(await ann.set(0), 200)
   await ann.runs(199)
   assert.equal(await ann.starts(), 'yes')
-  assert.deepEqual(await ann.report(), { cap_cents: 0, remaining_cents: 0, state: 'ok', projected_to_reach: true })
+  assert.deepEqual(await ann.report(), { cap_cents: 0, remaining_cents: 0, state: 'ok', projected_to_reach: projected })
   await ann.runs(1)
   // The next run is the first one that costs.
   assert.equal(await ann.starts(), 'spend_cap_reached')
   assert.equal((await ann.report()).state, 'reached')
 })
 
-test('only a person on this site can set it, and only to whole dollars', async () => {
-  const { ann } = await world()
+test('only a person on this site can set it, and only to whole dollars', async t => {
+  const { ann } = await world(t)
   for (const [headers, status] of [
     [{ cookie: '' }, 401], [{ origin: 'https://example.com' }, 403], [{ 'x-csrf-token': 'guess' }, 403],
     [{ cookie: '', authorization: 'Bearer device-ann' }, 401],
@@ -87,8 +95,8 @@ test('only a person on this site can set it, and only to whole dollars', async (
   assert.equal(await ann.set(100_000), 200)
 })
 
-test('a contract sets its own limit', async () => {
-  const { ann } = await world('enterprise')
+test('a contract sets its own limit', async t => {
+  const { ann } = await world(t, {plan:'enterprise'})
   assert.equal(await ann.set(20), 409)
   assert.equal((await ann.report()).cap_cents, null)
 })

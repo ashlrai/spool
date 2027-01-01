@@ -146,8 +146,11 @@ const moving = page => page.evaluate(async () => {
     return bottom > 40 && top < innerHeight - 40 ? el.toDataURL() : undefined
   })
   const wait = ms => new Promise(done => setTimeout(done, ms))
-  for (let i = 0; i < 12; i++) {
-    scrollTo({ top: story.offsetHeight * i / 12, behavior: 'instant' })
+  // The plans, proof and phone now sit between the first two pictures.
+  // Take three samples per picture, keeping all twelve stops on the drawings.
+  for (const hole of story.querySelectorAll('.hole')) for (const at of [.75, .5, .25]) {
+    const { top, height } = hole.getBoundingClientRect()
+    scrollBy({ top: top + height / 2 - innerHeight * at, behavior: 'instant' })
     await wait(500)
     const before = look()
     await wait(300)
@@ -229,7 +232,7 @@ describe('site pages', { concurrency: 6 }, () => {
   }, says(architecture)))
 
   const macUA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Safari/605.1.15'
-  for (const [caseName, hint] of [['rejected', 'async () => { throw Error("hint unavailable") }'], ['unknown', 'async () => ({architecture:"other"})']])
+  for (const [caseName, hint] of [['rejected', 'async () => { throw Error("hint unavailable") }'], ['unknown', 'async () => ({architecture:"other",bitness:"64"})']])
     test(`${caseName === "unknown" ? "An" : "A"} ${caseName} processor hint leaves the chooser, not a guessed file`, () => withPage({ userAgent: macUA }, async page => {
       await expect(page.getByLabel('macOS')).toBeChecked()
       await expect(page.locator('#download')).toHaveText('Choose installer')
@@ -237,7 +240,13 @@ describe('site pages', { concurrency: 6 }, () => {
       await expect(page.locator('.files a:visible span')).toHaveText(['Apple silicon', 'Intel chips'])
     }, `Object.defineProperty(navigator,'userAgentData',{value:{getHighEntropyValues:${hint}}})`))
 
-  for (const [caseName, architecture, bitness] of [['32-bit x86', 'x86', '32'], ['32-bit Arm', 'arm', '32'], ['empty', 'x86', ''], ['missing', 'x86', undefined]])
+  const lateHint = `Object.defineProperty(navigator,'userAgentData',{value:{
+    getHighEntropyValues: keys => new Promise(resolve => { window.processorKeys = keys; window.processorHint = resolve })
+  }})`
+  for (const [caseName, architecture, bitness] of [
+    ['32-bit x86', 'x86', '32'], ['32-bit Arm', 'arm', '32'],
+    ['empty', 'x86', ''], ['missing', 'x86', undefined], ['malformed', 'x86', 64],
+  ])
     test(`A ${caseName} bitness hint keeps both installers and the chooser`, () => withPage({ userAgent: macUA }, async page => {
       await expect.poll(() => page.evaluate(() => typeof window.processorHint)).toBe('function')
       await page.evaluate(async reading => {
@@ -249,9 +258,7 @@ describe('site pages', { concurrency: 6 }, () => {
       await expect(page.locator('#download')).toHaveAttribute('href', '#get')
       await expect(page.locator('.files a:visible span')).toHaveText(['Apple silicon', 'Intel chips'])
       assert.deepEqual(await page.evaluate(() => window.processorKeys), ['architecture', 'bitness'])
-    }, `Object.defineProperty(navigator,'userAgentData',{value:{
-      getHighEntropyValues: keys => new Promise(resolve => { window.processorKeys = keys; window.processorHint = resolve })
-    }})`))
+    }, lateHint))
 
   for (const changed of [false, true]) test(`A late processor hint ${changed ? 'does not undo another platform choice' : 'offers the known file only when ready'}`, () => withPage({
     viewport: { width: 393, height: 844 }, userAgent: macUA,
@@ -276,11 +283,48 @@ describe('site pages', { concurrency: 6 }, () => {
       await expect(hero).toHaveAttribute('href', apps['x86_64-apple-darwin'].url)
       await expect(page.locator('.files .button:visible span')).toHaveText('Intel chips')
       await expect(page.locator('.files a:visible')).toHaveCount(2)
+      await expect(page.locator('.files a:visible').first()).toHaveAttribute('data-chip', 'x86')
     }
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1))
-  }, `Object.defineProperty(navigator,'userAgentData',{value:{
-    getHighEntropyValues: () => new Promise(resolve => window.processorHint = resolve)
-  }})`))
+  }, lateHint))
+
+  for (const [chip, width] of [['arm', 1440], ['x86', 393]]) test(`A late processor hint keeps keyboard focus on ${chip} and both links in order`, () => withPage({
+    viewport: { width, height: 844 }, userAgent: macUA, reducedMotion: 'reduce',
+  }, async page => {
+    const hero = page.locator('#download')
+    await expect(hero).toHaveText('Choose installer')
+    await hero.press('Enter')
+    await expect(page).toHaveURL(/#get$/)
+    const tab = browser.browserType().name() === 'webkit' ? 'Alt+Tab' : 'Tab'
+    await page.getByLabel('macOS').focus()
+    await page.keyboard.press(tab)
+    if (chip === 'x86') await page.keyboard.press(tab)
+    const focused = page.locator(`.files [data-chip="${chip}"]:visible`)
+    await expect(focused).toBeFocused()
+    await page.evaluate(() => window.processorHint({architecture:'x86', bitness:'64'}))
+    await expect(hero).toHaveAttribute('href', apps['x86_64-apple-darwin'].url)
+    await expect(focused).toBeFocused()
+    await expect(page.locator('.files .button:visible span')).toHaveText('Intel chips')
+    await expect(page.locator('.files a:visible span')).toHaveText(['Apple silicon', 'Intel chips'])
+  }, lateHint))
+
+  test('A manual platform choice after detection returns the hero to the installer chooser', () => withPage({
+    userAgent: macUA, viewport: { width: 393, height: 844 },
+  }, async page => {
+    const hero = page.locator('#download')
+    await expect(hero).toHaveAttribute('href', apps['x86_64-apple-darwin'].url)
+    const mac = page.getByLabel('macOS')
+    await mac.focus()
+    await page.keyboard.press('ArrowRight')
+    await expect(page.getByLabel('Windows')).toBeChecked()
+    await expect(hero).toHaveText('Choose installer')
+    await expect(hero).toHaveAttribute('href', '#get')
+    await expect(page.locator('.files a:visible')).toHaveCount(2)
+    await expect(page.locator('.files .button:visible')).toHaveAttribute('href', apps['x86_64-pc-windows-msvc'].url)
+    await hero.click()
+    await expect(page).toHaveURL(/#get$/)
+    await expect(page.getByLabel('Windows')).toBeChecked()
+  }, says('x86')))
 
   test('A phone and a browser without scripts can choose every file', async () => {
     for (const options of [{ userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Safari/604.1' }, { javaScriptEnabled: false }]) {
@@ -358,6 +402,127 @@ describe('site pages', { concurrency: 6 }, () => {
       assert.deepEqual(parts, Array(4).fill({ drawn: true, cut: false, inside: true, clear: true }))
     }))
   }
+
+  test('The desktop loop leaves the headline clear and rests behind the plan chart', () => withPage({
+    viewport: { width: 1440, height: 900 }, reducedMotion: 'no-preference',
+  }, async page => {
+    const draws = () => page.evaluate(() => window.draws)
+    await expect.poll(draws).toBeGreaterThan(2)
+    await expect(page.locator('.hole:visible')).toHaveCount(0)
+    const loop = await page.locator('.stage canvas').evaluate(canvas => {
+      const ctx = canvas.getContext('2d')
+      const left = Math.ceil(document.querySelector('h1').getBoundingClientRect().right * canvas.width / innerWidth)
+      const middle = (left + canvas.width) / 2
+      const painted = (...box) => ctx.getImageData(...box).data.some(Boolean)
+      return {
+        clear: !painted(0, 0, left, canvas.height),
+        crossing: painted(middle - 50, canvas.height / 2 - 30, 100, 100),
+      }
+    })
+    assert.deepEqual(loop, { clear: true, crossing: true })
+    const visit = selector => page.locator(selector).first().evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }))
+    await visit('.spools')
+    await expect(page.locator('.spools')).toBeInViewport()
+    const covered = await draws()
+    await page.waitForTimeout(200)
+    assert.equal(await draws(), covered)
+    await visit('.words .step')
+    await expect.poll(draws).toBeGreaterThan(covered)
+  }, `window.draws = 0
+      const clear = CanvasRenderingContext2D.prototype.clearRect
+      CanvasRenderingContext2D.prototype.clearRect = function (...args) {
+        if (this.canvas.matches('.stage canvas')) window.draws++
+        return clear.apply(this, args)
+      }`))
+
+  for (const width of [390, 1440]) test(`Section headings enter once and respect motion changes at ${width}px`, () => withPage({
+    viewport: { width, height: 844 }, reducedMotion: 'no-preference',
+  }, async page => {
+    const plans = page.locator('.pool h2').first()
+    const visit = el => el.evaluate(node => node.scrollIntoView({ block: 'center', behavior: 'instant' }))
+    const starts = () => page.evaluate(() => window.entered.filter(el => el.closest('.pool')).length)
+    await expect(plans).toHaveCSS('opacity', '1')
+    await visit(plans)
+    await expect.poll(starts).toBe(1)
+    await visit(page.locator('h1'))
+    await expect(plans).not.toBeInViewport()
+    await visit(plans)
+    await expect(plans).toBeInViewport()
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await expect(page.locator('html')).toHaveCSS('scroll-behavior', 'auto')
+    await expect(plans).toHaveCSS('transform', 'none')
+    await visit(page.locator('.pool h2').last())
+    await expect(page.locator('.pool h2').last()).toBeInViewport()
+    await page.waitForTimeout(100)
+    assert.equal(await starts(), 1)
+  }, `window.entered = []
+      const animate = Element.prototype.animate
+      Element.prototype.animate = function (...args) {
+        const motion = animate.apply(this, args)
+        if (motion.id === 'section-in') window.entered.push(this)
+        return motion
+      }`))
+
+  for (const width of [320, 390, 768, 1111, 1440]) test(`Plans and models lead to proof, phone and timeline at ${width}px`, () => withPage({
+    viewport: { width, height: 844 }, javaScriptEnabled: false,
+  }, async page => {
+    const order = await page.locator('main h1, main h2').allTextContents()
+    assert.deepEqual(order.slice(0, 13).map(t => t.replace(/\s+/g, ' ')), [
+      'Every tool in one loop', 'Every plan in one pool', 'A good model for each job',
+      '1,423 verified changes overnight', 'Check in from your phone', 'Room for all of them',
+      'A good night’s work', 'Then round the loop again', 'Look in whenever you like',
+      'Get Spool', 'Use keys without holding them', 'The engineering flywheel', 'Find your tools',
+    ])
+    const sections = await page.locator('#story > .step, .pool, #change, .words .step, #app, #get, .keys, .flywheel, #tools').evaluateAll(nodes =>
+      nodes.map(node => ({ name: node.id || node.classList[0], top: node.getBoundingClientRect().top, bottom: node.getBoundingClientRect().bottom })))
+    assert.deepEqual(sections.map(s => s.name), ['step', 'pool', 'change', 'step', 'step', 'step', 'app', 'get', 'capabilities', 'flywheel', 'tools'])
+    for (const [i, section] of sections.entries()) if (i) assert.ok(section.top >= sections[i - 1].bottom, section.name)
+    const gaps = await page.evaluate(() => {
+      const box = selector => document.querySelector(selector).getBoundingClientRect()
+      return [box('.pool h2').top - box('#story > .step').bottom,
+        box('.spools + .beside').top - box('.spools').bottom,
+        box('#change h2').top - box('#change').top,
+        box('#tools h2').top - box('.flywheel').bottom]
+    })
+    for (const gap of gaps) assert.ok(gap >= 40 && gap <= 96, JSON.stringify(gaps))
+    const phone = await page.locator('.phone').boundingBox()
+    const chart = await page.locator('#change .beside').boundingBox()
+    const examples = await page.locator('.turns').boundingBox()
+    assert.ok(phone.y >= chart.y && examples.y >= phone.y)
+    assert.ok(width > 900 ? phone.x >= chart.x + chart.width : phone.y >= chart.y + chart.height && examples.y >= phone.y + phone.height)
+    const tab = browser.browserType().name() === 'webkit' ? 'Alt+Tab' : 'Tab'
+    const next = async locator => { await page.keyboard.press(tab); await expect(locator).toBeFocused() }
+    await page.locator('.pool a[href="/docs/all-in#who-gets-the-next-job"]').focus()
+    const rail = page.getByRole('group', { name: 'Example resource sidebar' })
+    const rings = rail.locator('summary')
+    await expect(rings).toHaveCount(8)
+    for (const ring of await rings.all()) await next(ring)
+    const plans = page.getByRole('region', { name: 'Plan allowances' })
+    await next(plans)
+    const before = await rail.boundingBox()
+    const area = await plans.boundingBox()
+    assert.ok(before.x >= 0 && before.x + before.width <= area.x && area.x + area.width <= width)
+    const scrolls = await plans.evaluate(el => el.scrollWidth > el.clientWidth)
+    assert.equal(await page.locator('.spools figcaption').isVisible(), scrolls)
+    if (width === 320) assert.ok(scrolls)
+    if (width === 1440) assert.ok(!scrolls)
+    if (scrolls) {
+      await page.keyboard.press('ArrowRight')
+      await expect.poll(() => plans.evaluate(el => el.scrollLeft)).toBeGreaterThan(0)
+      assert.equal((await rail.boundingBox()).x, before.x)
+    }
+    await next(page.locator('.pool a[href="/docs/queue#learn-from-results"]'))
+    await page.locator('#fleet-map').focus()
+    await next(page.locator('#change a[href="/docs/numbers#the-other-numbers"]'))
+    await page.locator('#change summary').focus()
+    for (const guide of ['inbox', 'phone']) await next(page.locator(`.phone a[href="/docs/${guide}"]`))
+    await next(page.locator('.turns a').first())
+    await page.locator('.keys a[href="/docs/vault"]').focus()
+    for (const guide of ['chat#names-you-dictate', 'team#bring-in-what-you-know', 'outside'])
+      await next(page.locator(`.keys a[href="/docs/${guide}"]`))
+    await next(page.locator('.flywheel-repeat a'))
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+  }))
 
   for (const [width, colorScheme] of [[320, 'light'], [390, 'dark'], [1280, 'light']]) test(`The whole paired phone screen fits at ${width}px in ${colorScheme}`, () => withPage({ viewport: { width, height: 844 }, colorScheme, javaScriptEnabled: false }, async page => {
     const frame = page.locator('.phone-device'), image = frame.locator('img')
@@ -534,6 +699,31 @@ describe('site pages', { concurrency: 6 }, () => {
     await page.keyboard.press('ArrowLeft')
     await active('Leader')
     assert.equal(await frame.evaluate(el => el.getAnimations({ subtree: true }).length), 0)
+  }))
+
+  test('The phone demo waits for the new theme when it changes during a tab switch', () => withPage({
+    viewport: { width: 390, height: 844 }, reducedMotion: 'reduce', colorScheme: 'light',
+  }, async page => {
+    const frame = page.locator('.phone-device'), image = frame.locator('img')
+    const tab = name => frame.getByRole('button', { name, exact: true })
+    const shown = () => image.evaluate(el => el.complete && el.naturalWidth && new URL(el.currentSrc).pathname)
+    let light, dark
+    await page.route('**/images/phone-inbox.webp', route => { light = route })
+    await page.route('**/images/phone-inbox-dark.webp', route => { dark = route })
+    await frame.scrollIntoViewIfNeeded()
+    await tab('Home').press('ArrowRight')
+    await expect.poll(() => Boolean(light)).toBe(true)
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await expect.poll(shown).toBe('/images/phone-dark.webp')
+    await light.fulfill({ path: join(out, 'images/phone-inbox.webp') })
+    await expect.poll(() => Boolean(dark)).toBe(true)
+    assert.equal(await tab('Home').getAttribute('aria-pressed'), 'true')
+    await expect(image).toHaveAttribute('alt', /^Home:/)
+    await dark.fulfill({ path: join(out, 'images/phone-inbox-dark.webp') })
+    await expect.poll(shown).toBe('/images/phone-inbox-dark.webp')
+    await expect(tab('Inbox')).toHaveAttribute('aria-pressed', 'true')
+    await expect(tab('Inbox')).toBeFocused()
+    await expect(image).toHaveAttribute('alt', /^Inbox:/)
   }))
 
   test('The phone demo reveals keyboard focus but keeps the page still on a tap', () => withPage({
@@ -785,6 +975,7 @@ describe('site pages', { concurrency: 6 }, () => {
 
   test('Less motion means none, until somebody asks for it', () => withPage({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' }, async page => {
     await expect(page.locator('.story canvas.seen').first()).toHaveCSS('opacity', '1')
+    await expect(page.locator('html')).toHaveCSS('scroll-behavior', 'auto')
     assert.deepEqual(await moving(page), [false, false, false, false])
     await page.getByRole('button', { name: 'Show it moving' }).click()
     assert.deepEqual(await moving(page), [true, true, true, true])
@@ -799,13 +990,32 @@ describe('site pages', { concurrency: 6 }, () => {
     }
   }))
 
-  test('Without a script each part has its finished picture', () => withPage({ ...phone, javaScriptEnabled: false }, async page => {
+  test('The desktop keeps the static drawings if the story script never arrives', () => withPage({
+    viewport: { width: 1440, height: 900 }, missing: /^\/story\./,
+  }, async page => {
+    await expect(page.locator('.hole:visible')).toHaveCount(4)
+    await expect(page.locator('#story > .step .hole svg')).toBeInViewport()
+  }))
+
+  for (const viewport of [phone.viewport, { width: 1440, height: 900 }]) test(`Without a script each part has its finished picture at ${viewport.width}px`, () => withPage({ viewport, javaScriptEnabled: false }, async page => {
     for (const hole of await page.locator('.hole').all()) {
+      assert.ok(await hole.isVisible())
       await hole.scrollIntoViewIfNeeded()
       const { width, height } = await hole.locator('svg, img').boundingBox()
-      assert.ok(width === 390 && height > 150, `${width} by ${height}`)
+      assert.ok((viewport.width === 390 ? width === 390 : width >= 480) && height > 150, `${width} by ${height}`)
     }
     for (const img of await page.locator('.hole img').all()) await expect.poll(() => img.evaluate(el => el.naturalWidth)).toBeGreaterThan(700)
+    // A <use> can have a full-size box but no painted strokes in its shadow tree.
+    for (const loop of await page.locator('.hole svg').all()) {
+      const blue = await page.evaluate(async png => {
+        const picture = await createImageBitmap(new Blob([Uint8Array.from(png)], {type: 'image/png'}))
+        const ctx = document.createElement('canvas').getContext('2d')
+        ctx.drawImage(picture, 0, 0, 64, 32)
+        const pixels = ctx.getImageData(0, 0, 64, 32).data
+        return pixels.filter((v, i) => i % 4 === 2 && v > pixels[i - 2] + 60).length
+      }, [...await loop.screenshot()])
+      assert.ok(blue > 40, `Only ${blue} blue pixels in the loop`)
+    }
   }))
 
   test('Local model examples name their serving runtime and retain their attributed marks', () => withPage({ viewport: { width: 320, height: 844 }, colorScheme: 'dark' }, async page => {
@@ -830,12 +1040,13 @@ describe('site pages', { concurrency: 6 }, () => {
     const { factoryIllustration } = await import('./factory-illustration.mjs')
     const data = JSON.parse(readFileSync(at('factory-loop.json')))
     const brand = id => readFileSync(at('../desktop/public/brands/' + id + '.svg'), 'utf8')
-    const { figure, marks } = factoryIllustration(data)
+    const { figure, sidebar, marks } = factoryIllustration(data)
+    const drawings = figure + sidebar
     assert.equal(data.version, '0.1.44')
     assert.equal(marks.length, 12)
     for (const id of marks) assert.equal(readFileSync(join(out, 'marks', id + '.svg'), 'utf8'), brand(id))
-    assert.equal([...figure.matchAll(/<img [^>]*loading="lazy"/g)].length, 17)
-    assert.ok(!figure.includes('data:font') && !figure.includes('https://') && !figure.includes('<animate'))
+    assert.equal([...drawings.matchAll(/<img [^>]*loading="lazy"/g)].length, 17)
+    assert.ok(!drawings.includes('data:font') && !drawings.includes('https://') && !drawings.includes('<animate'))
     for (const edit of [
       d => { d.beads[0].seat = d.beads[1].seat },
       d => { d.beads[0].mark = '../elsewhere' },
@@ -974,8 +1185,11 @@ describe('site pages', { concurrency: 6 }, () => {
     await wait(150)
     assert.equal(await marks(), before)
     await expect(figure.locator('.factory-pause')).toBeHidden()
-    const ring = figure.locator('summary')
+    const sidebar = page.getByRole('group', { name: 'Example resource sidebar' })
+    await sidebar.scrollIntoViewIfNeeded()
+    const ring = sidebar.locator('summary')
     await expect(ring).toHaveCount(8)
+    await expect(sidebar.locator('.factory-hint')).toContainText('Demo sidebar')
     await expect(ring.nth(0).locator('.factory-ring-value')).toHaveCount(2)
     await expect(ring.nth(1).locator('.factory-ring-track')).toHaveCount(1)
     await expect(ring.nth(1).locator('.factory-ring-value')).toHaveCount(0)
@@ -989,15 +1203,15 @@ describe('site pages', { concurrency: 6 }, () => {
     await ring.first().focus()
     await expect(ring.first()).toBeFocused()
     await ring.first().press('Enter')
-    await expect(figure.locator('details[open]')).toContainText('Claude, Weekly: 54% left, 5 hours: 81% left')
+    await expect(sidebar.locator('details[open]')).toContainText('Demo sidebar. Claude, Weekly: 54% left, 5 hours: 81% left')
     await ring.nth(2).click()
-    await expect(figure.locator('details').nth(2)).toHaveAttribute('open', '')
-    await expect(figure.locator('details').nth(2)).toContainText('Codex, Weekly: 68% left')
+    await expect(sidebar.locator('details').nth(2)).toHaveAttribute('open', '')
+    await expect(sidebar.locator('details').nth(2)).toContainText('Codex, Weekly: 68% left')
     await ring.last().click()
-    await expect(figure.locator('details').last()).toContainText('Gemma, no limit set')
+    await expect(sidebar.locator('details').last()).toContainText('Gemma, no limit set')
     if (options.javaScriptEnabled !== false) {
       await ring.last().press('Escape')
-      await expect(figure.locator('details[open]')).toHaveCount(0)
+      await expect(sidebar.locator('details[open]')).toHaveCount(0)
     }
   }))
 
@@ -1018,6 +1232,12 @@ describe('site pages', { concurrency: 6 }, () => {
         const rect = await img.boundingBox()
         assert.ok(Math.abs(rect.width / rect.height - pixels[0] / pixels[1]) < .01)
       }
+      const plans = page.locator('.spools picture img')
+      const reserved = await plans.evaluate(img => img.offsetHeight)
+      await plans.scrollIntoViewIfNeeded()
+      await plans.evaluate(img => img.decode())
+      assert.ok(Math.abs(await plans.evaluate(img => img.offsetHeight) - reserved) <= 1, 'loading plans moved the model map')
+      assert.equal(await plans.evaluate(img => new URL(img.currentSrc).pathname), colorScheme === 'dark' ? '/docs/images/spools-dark.svg' : '/docs/images/spools.svg')
       await check('.fleet-capture', 'fleet', [1156 * deviceScaleFactor, 839 * deviceScaleFactor])
       const map = page.locator('.fleet-capture picture')
       assert.ok(await map.evaluate(el => el.scrollWidth <= el.clientWidth))
@@ -1046,7 +1266,7 @@ describe('site pages', { concurrency: 6 }, () => {
     viewport: { width, height: 800 }, reducedMotion: 'reduce', javaScriptEnabled: width > 320,
   }, async page => {
     const night = page.locator('#change'), proof = night.locator('details')
-    await expect(night.locator('h2')).toHaveText('1,423 verified changes overnight')
+    await expect(night.locator('.beside h2')).toHaveText('1,423 verified changes overnight')
     await expect(night.locator('.lede')).toHaveText(/7 PM on December 22 to 7 AM on December 23, 2026 \(EST\).*1,495/)
     await expect(night.locator('[data-latest-total], [data-latest-label], [data-latest-at]')).toHaveCount(0)
     assert.doesNotMatch(await page.locator('main').textContent(), /nobody was (awake|looking)/i)
@@ -1055,7 +1275,7 @@ describe('site pages', { concurrency: 6 }, () => {
       await expect(earlier.locator(`[data-state="${state}"]`)).toHaveCount(count)
     await expect(earlier.locator('a[href$="/5644ec0"]')).toHaveCount(1)
 
-    const picture = night.locator('figure img')
+    const picture = night.locator('.beside figure img')
     await picture.scrollIntoViewIfNeeded()
     await expect.poll(() => picture.evaluate(img => img.complete && img.naturalWidth > 0)).toBe(true)
     const hours = [118, 122, 47, 106, 73, 94, 282, 103, 50, 95, 283, 50]
@@ -1091,7 +1311,7 @@ describe('site pages', { concurrency: 6 }, () => {
     const receipt = 'https://github.com/ashlrai/spool/blob/8a207767daf3aef9b9e6c990b1b7d9fe543beb8f'
     await expect(proof.locator('a[href*="numbers.json"]')).toHaveAttribute('href', receipt + '/numbers.json#L353-L430')
     await expect(proof.locator('a[href*="verified.tsv"]')).toHaveAttribute('href', receipt + '/verified.tsv?plain=1#L49-L349')
-    await expect(night.locator('figcaption')).toContainText('678')
+    await expect(night.locator('.beside figcaption')).toContainText('678')
     await expect(proof).toContainText('300 pull requests')
     await expect(proof).toContainText('72 commits')
     await expect(proof).toContainText('71 name no known agent')
@@ -1176,6 +1396,55 @@ describe('site pages', { concurrency: 6 }, () => {
     }
   `))
 
+  test('The Spool graph keeps lane names apart when a phone turns or zooms in', () => withPage({
+    viewport: { width: 320, height: 568 }, deviceScaleFactor: 2, reducedMotion: 'reduce',
+  }, async page => {
+    const graph = page.locator('.hole.night'), canvas = graph.locator('canvas')
+    await graph.scrollIntoViewIfNeeded()
+    for (const [width, height] of [[320, 568], [568, 320], [430, 390], [260, 480], [480, 260], [390, 844]]) {
+      await page.setViewportSize({ width, height })
+      await expect.poll(() => canvas.evaluate(el => el.header?.width === el.clientWidth && el.header.names.length)).toBe(4)
+      const { names, width: room } = await canvas.evaluate(el => el.header)
+      assert.ok(await canvas.evaluate(el => el.clientHeight <= innerHeight), 'the whole graph fits on screen')
+      assert.deepEqual(names.map(n => n.word), ['Antigravity', 'Devin', 'Devin', 'Grok'])
+      for (const [i, name] of names.entries()) {
+        assert.ok(name.left >= 0 && name.right <= room, `${name.word} must fit in ${room}px`)
+        if (i) assert.ok(name.left - names[i - 1].right >= 3, `${room}px: ${names[i - 1].word} and ${name.word} need a gap`)
+      }
+    }
+  }, `
+    const fill = CanvasRenderingContext2D.prototype.fillText
+    CanvasRenderingContext2D.prototype.fillText = function(word, x, ...rest) {
+      if (word === 'Spool graph') this.canvas.header = { width: this.canvas.width / this.getTransform().a, names: [] }
+      if (this.canvas.header && /^(Antigravity|Devin|Grok)$/.test(word)) {
+        const ink = this.measureText(word)
+        this.canvas.header.names.push({ word, left: x - ink.actualBoundingBoxLeft, right: x + ink.actualBoundingBoxRight })
+      }
+      return fill.call(this, word, x, ...rest)
+    }
+  `))
+
+  test('The night table stays under a finger as the graph loads', () => withPage({
+    viewport: { width: 430, height: 390 }, hasTouch: true,
+  }, async page => {
+    const hole = page.locator('.hole.night'), table = page.locator('details[aria-label="Spool graph"]')
+    const summary = table.locator('summary')
+    let story
+    await page.route('**/story.*.js', route => { story = route })
+    // A reload would restore its own scroll position after the script runs.
+    await page.goto('about:blank')
+    await page.goto('/', { waitUntil: 'commit' })
+    await expect.poll(() => Boolean(story)).toBe(true)
+    await hole.scrollIntoViewIfNeeded()
+    await expect.poll(() => hole.locator('img').evaluate(img => img.naturalWidth)).toBeGreaterThan(0)
+    await summary.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }))
+    const { x, y, width, height } = await summary.boundingBox()
+    await story.fallback()
+    await expect(hole.locator('canvas')).toBeVisible()
+    await page.touchscreen.tap(x + width / 2, y + height / 2)
+    await expect(table).toHaveAttribute('open', '')
+  }))
+
   test('Without script, the night keeps its original picture and accessible evidence', () => withPage({
     viewport: { width: 320, height: 568 }, javaScriptEnabled: false,
   }, async page => {
@@ -1194,9 +1463,15 @@ describe('site pages', { concurrency: 6 }, () => {
       scrollBy({ top: { top, bottom }[edge] - innerHeight / 2, behavior: 'instant' })
     }, [name, edge])
     assert.equal(await wound(), 0)
+    await page.locator('#change summary').click()
+    await expect(page.locator('#change details')).toHaveAttribute('open', '')
     await to('.turns', 'top')
     await expect.poll(wound).toBeGreaterThan(.05)
     assert.ok(await wound() < .6)
+    await expect.poll(() => page.locator('.turns').evaluate(el => {
+      const { top, height } = el.getBoundingClientRect()
+      return Math.abs(Number(el.style.getPropertyValue('--wound')) - (innerHeight * .7 - top) / height)
+    })).toBeLessThan(.01)
     await to('.turns', 'bottom')
     await expect.poll(wound).toBe(1)
   }))
@@ -1251,6 +1526,42 @@ describe('site pages', { concurrency: 6 }, () => {
       assert.equal(await page.evaluate(() => scrollY), before)
       await close()
       await expect(night).not.toHaveAttribute('open')
+    }
+  }))
+
+  for (const width of [320, 1024]) test(`Pricing terms open and close from the edge of the shaded row at ${width}px`, () => withPage({
+    viewport: { width, height: 800 }, hasTouch: width === 320, isMobile: width === 320, javaScriptEnabled: false, reducedMotion: 'reduce',
+  }, async page => {
+    await page.goto('/pricing')
+    const terms = page.locator('main details')
+    const row = await terms.boundingBox()
+    const toggle = position => width === 320 ? terms.tap({ position }) : terms.click({ position })
+    await toggle({ x: 8, y: 8 })
+    await expect(terms).toHaveAttribute('open')
+    await toggle({ x: row.width - 8, y: row.height - 8 })
+    await expect(terms).not.toHaveAttribute('open')
+  }))
+
+  for (const [width, jump] of [[320, 'usage rates'], [1440, 'Cloud plans']]) test(`Pricing leads back to the download and both inquiries at ${width}px`, () => withPage({
+    viewport: { width, height: 800 }, javaScriptEnabled: width !== 320, reducedMotion: 'reduce',
+  }, async page => {
+    const tab = browser.browserType().name() === 'webkit' ? 'Alt+Tab' : 'Tab'
+    await page.goto('/pricing')
+    await page.getByRole('link', { name: jump }).press('Enter')
+    await expect(page.locator('main h2:target')).toBeInViewport()
+    await page.locator('main summary').press('Enter')
+    await page.keyboard.press(tab)
+    const back = page.locator(':focus')
+    await expect(back).toHaveAccessibleName('Back to download and contact options')
+    const box = await back.boundingBox()
+    assert.ok(box.height >= 44 && box.x >= 0 && box.x + box.width <= width)
+    await page.keyboard.press('Enter')
+    const choices = page.getByRole('group', { name: 'Download and contact options' })
+    await expect(choices).toBeFocused()
+    await expect(choices).toBeInViewport()
+    for (const href of ['/#get', '/contact?topic=spool-cloud', '/contact']) {
+      await page.keyboard.press(tab)
+      await expect(choices.locator(`a[href="${href}"]`)).toBeFocused()
     }
   }))
 
@@ -1452,10 +1763,10 @@ describe('site pages', { concurrency: 6 }, () => {
       const box = node => node.getBoundingClientRect(), heading = box(el.querySelector('h2')), cards = [...el.querySelectorAll('li')].map(box)
       return { top: heading.top - box(el.previousElementSibling).bottom, next: box(el.nextElementSibling.querySelector('h2')).top - box(el).bottom,
         fits: el.scrollWidth <= el.clientWidth + 1 && [...el.querySelectorAll('h3, p, a')].every(node => node.scrollWidth <= node.clientWidth + 1 || getComputedStyle(node).display === 'inline'),
-        before: el.previousElementSibling.id, after: el.nextElementSibling.classList.contains('pool'),
+        before: el.previousElementSibling.id, after: el.nextElementSibling.id === 'tools',
         cards: cards.map(({ x, y, right, bottom }) => ({ x, y, right, bottom })) }
     })
-    assert.ok(layout.before === 'change' && layout.after && layout.fits, JSON.stringify(layout))
+    assert.ok(layout.before === 'capabilities' && layout.after && layout.fits, JSON.stringify(layout))
     assert.ok(layout.top >= 48 && layout.next >= 52 && layout.next <= 88, JSON.stringify(layout))
     for (let i = 1; i < layout.cards.length; i++) {
       const previous = layout.cards[i-1], card = layout.cards[i]
@@ -1892,6 +2203,43 @@ describe('site speed', { skip: browser.browserType().name() !== 'chromium' && 'o
     }, watch)
   })
 })
+
+test('Cumulative readings on the same UTC day can be read without hover', () => withPage({
+  viewport: { width: 320, height: 720 }, hasTouch: true, javaScriptEnabled: false, reducedMotion: 'reduce',
+}, async page => {
+  const extra = mkdtempSync(join(out, 'history-'))
+  const count = JSON.parse(readFileSync(join(out, 'counted.json')))
+  count.read_at = '2028-01-03T02:14:11Z'
+  count.changes += 42
+  count.verified += 42
+  count.last_7_days = { changes: 942, verified: 892 }
+  count.history.rows.push([count.read_at, count.changes, count.verified, null])
+  count.pace.rows.push([latest, 42, 42])
+  writeFileSync(join(extra, 'counted.json'), JSON.stringify(count))
+  execFileSync('node', [at('build.mjs'), extra, join(extra, 'counted.json')])
+  await page.route('**/numbers', route => route.fulfill({ path: join(extra, 'numbers.html'), headers: { [policy.key]: policy.value } }))
+  await page.goto('/numbers')
+
+  const curve = page.locator('.curve').first()
+  const points = curve.locator('.at text')
+  await expect(points.nth(-2)).toContainText('Jan 3, 00:00 UTC')
+  await expect(points.last()).toContainText('Jan 3, 02:14 UTC')
+  const point = await points.last().boundingBox(), label = await curve.locator('.label.all').boundingBox()
+  assert.ok(point.y + point.height <= label.y && point.x + point.width <= 320)
+  await expect(curve.getByRole('img', { name: /02:14 UTC\. Cumulative change counts follow the chart/ })).toBeVisible()
+  const summary = page.getByText('Cumulative change counts', { exact: true })
+  await summary.tap()
+  const table = page.getByRole('table', { name: 'Cumulative change counts' })
+  await expect(table.getByRole('columnheader')).toHaveText(['As of (UTC)', 'Changes', 'Verified'])
+  await expect(table.locator('tbody tr')).toHaveCount(count.history.rows.length)
+  await expect(table.locator('tbody tr').first().locator('th, td')).toHaveText(['Jan 3, 2028 02:14:11', '93,642', '88,442'])
+  await expect(table.locator('tbody tr').nth(1).locator('th, td')).toHaveText(['Jan 3, 2028 00:00:00', '93,600', '88,400'])
+  assert.ok(await table.evaluate(el => el.getBoundingClientRect().right <= innerWidth))
+  await summary.press('Space')
+  await expect(table).toBeHidden()
+  await summary.press('Enter')
+  await expect(table).toBeVisible()
+}))
 
 test('the downloads section reuses the existing public count poll, retaining dated evidence',async()=>{
   const extra=mkdtempSync(join(tmpdir(),'spool-downloads-page-'))

@@ -1871,6 +1871,11 @@ class ComputeTests(unittest.TestCase):
             self.assertIsNone(m.label(text), text)
         self.assertEqual(m.label("Example CPU@3.20GHz"), "Example CPU@3.20GHz")
 
+    def test_label_drops_ipv4_addresses(self):
+        for text in ("10.0.0.8", "Model X (10.0.0.8)"):
+            self.assertIsNone(m.label(text), text)
+        self.assertEqual(m.label("Model X 1.2.3"), "Model X 1.2.3")
+
     def test_label_drops_home_directory_paths(self):
         for path in ("/home/alex", "/Users/alex", r"C:\Users\alex", "C:/users/alex"):
             self.assertIsNone(m.label(f"Model X ({path})"), path)
@@ -1924,6 +1929,17 @@ class ComputeTests(unittest.TestCase):
         limit = 2**64 - 1
         self.assertEqual(m.linux_cpu(f"cpu {limit} 0 0 0"), (limit, 0))
         self.assertIsNone(m.linux_cpu(f"cpu {limit + 1} 0 0 0"))
+
+    def test_linux_cpu_rejects_signed_and_grouped_counters_before_conversion(self):
+        for counter in ("+10", "1_0"):
+            with patch.object(m, "int", wraps=int, create=True) as number:
+                self.assertIsNone(m.linux_cpu(f"cpu {counter} 0 0 0"))
+            number.assert_not_called()
+
+    def test_linux_cpu_rejects_non_decimal_digits_before_conversion(self):
+        with patch.object(m, "int", wraps=int, create=True) as number:
+            self.assertIsNone(m.linux_cpu("cpu ² 0 0 0"))
+        number.assert_not_called()
 
     def test_linux_cpu_rejects_oversized_counters_before_conversion(self):
         counter = "9" * 4301

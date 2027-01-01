@@ -130,6 +130,13 @@ def check_persistent_rows():
         assert not persistent_row(row, bad), bad
 
 
+def check_claims_are_read():
+    """An issue can be taken in its own text, so reading only the comments is not enough."""
+    rules = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    step = " ".join(rules.partition("## Take a job")[2].partition("2. Branch")[0].split())
+    assert "Read its text and its comments first" in step, "AGENTS.md: say where a claim can stand"
+
+
 def plugin_errors(root):
     """Keep the portable manifest and its one existing skill discoverable."""
     try:
@@ -205,5 +212,6 @@ def main(room):
 
 if __name__ == "__main__":
     check_persistent_rows()
+    check_claims_are_read()
     with tempfile.TemporaryDirectory() as room:
         sys.exit(main(room))

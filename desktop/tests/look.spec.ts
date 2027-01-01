@@ -1190,3 +1190,30 @@ test('every text reaches 4.5 to 1 in all shades and accents',async({page})=>{
   })
   expect(weak).toEqual([])
 })
+
+test('cloud details distinguish the requested model and mode from owner observations',async({page})=>{
+  await page.clock.install({time:now*1000})
+  await page.setViewportSize({width:420,height:930})
+  const base={id:'codex:'+'c'.repeat(64),tool:'Codex',mark:'codex',source:'owner_local',working:true,observed_at:now-1,until:now+119}
+  const row={...base,observers:['1'.repeat(64),'2'.repeat(64)],requested_model:'gpt-6.2-sol',requested_mode:'standard',observed_model:'gpt-6.3-astra',observed_mode:'persistent'}
+  const displayed=reportedCloudWorking([row,row],now)
+  expect(displayed).toHaveLength(1)
+  expect(displayed[0]).toMatchObject({requested_model:'gpt-6.2-sol',observed_model:'gpt-6.3-astra',observed_mode:'persistent'})
+  expect(reportedCloudWorking([{...base,requested_model:'gpt-6.3-astra'}],now)[0]).not.toHaveProperty('observed_model')
+  expect(reportedCloudWorking([row,{...row,observed_model:'gpt-6.2-sol'},row],now)[0]).not.toHaveProperty('observed_model')
+  expect(reportedCloudWorking([{...row,observed_model:'https://example.invalid/private'}],now)[0]).not.toHaveProperty('observed_model')
+  for(const observers of [[],['private'],['b'.repeat(64),'b'.repeat(64)],null]){
+    expect(reportedCloudWorking([{...row,observers}],now)).toEqual([])
+  }
+  expect(reportedCloudWorking([row,{...row,working:false}],now)).toEqual([])
+  expect(reportedCloudWorking([row],now+119)).toEqual([])
+  await boot(page,s=>{s.queue.jobs=[];s.queue.counts={}},'light',[],{on:true,reported_cloud:[row]})
+  const badge=page.locator('.bead.cloudActivity')
+  await expect(badge).toHaveCount(1)
+  await expect(badge).toHaveAccessibleName(/provider session unverified.*Requested GPT-6.2 Sol.*standard.*Owner observed GPT-6.3 Astra.*persistent/i)
+  const reports=page.getByRole('region',{name:'Working now'})
+  await expect(reports).toContainText('Owner observed GPT-6.3 Astra')
+  await expect(reports).not.toContainText(row.observers[0])
+  await expect(page.getByRole('heading',{name:'Reported cloud activity'})).toBeVisible()
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true)
+})

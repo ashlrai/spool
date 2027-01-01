@@ -2002,22 +2002,45 @@ fn whoever_is_paid_for_each_use_starts_only_within_a_limit() {
     }
 }
 
+fn owner_command(home: &Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_spool"));
+    cmd.env_clear()
+        .env("HOME", home)
+        .env("XDG_CONFIG_HOME", home)
+        .current_dir(home);
+    cmd
+}
+
+fn send_report(home: &Path, provider: &str, body: &Value, worker: bool) -> std::process::Output {
+    use std::{io::Write, process::Stdio};
+    let mut cmd = owner_command(home);
+    if worker {
+        cmd.env("SPOOL_WORKER", "1");
+    }
+    let mut child = cmd
+        .args(["outside", "--report-cloud", provider, "--json"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Rejected commands may close stdin before the fixture writes; no real input is needed.
+    if let Err(error) = child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(body.to_string().as_bytes())
+    {
+        assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+    }
+    child.wait_with_output().unwrap()
+}
+
 #[test]
 fn owner_cloud_report_is_display_only_and_respects_outside_off() {
-    use std::{
-        io::Write,
-        process::Stdio,
-        time::{SystemTime, UNIX_EPOCH},
-    };
+    use std::time::{SystemTime, UNIX_EPOCH};
     let root = tempfile::tempdir().unwrap();
-    let command = || {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_spool"));
-        cmd.env_clear()
-            .env("HOME", root.path())
-            .env("XDG_CONFIG_HOME", root.path())
-            .current_dir(root.path());
-        cmd
-    };
+    let command = || owner_command(root.path());
     let read = |args: &[&str]| {
         let output = command().args(args).output().unwrap();
         assert!(output.status.success(), "{:?}", output.stderr);
@@ -2028,29 +2051,7 @@ fn owner_cloud_report_is_display_only_and_respects_outside_off() {
         .unwrap()
         .as_secs();
     let body = json!({"observed_at":observed_at,"sessions":[{"id":"b".repeat(64),"working":true}]});
-    let report = |worker: bool| {
-        let mut cmd = command();
-        if worker {
-            cmd.env("SPOOL_WORKER", "1");
-        }
-        let mut child = cmd
-            .args(["outside", "--report-cloud", "devin", "--json"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        // Rejected commands may close stdin before the fixture writes; no real input is needed.
-        if let Err(error) = child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(body.to_string().as_bytes())
-        {
-            assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
-        }
-        child.wait_with_output().unwrap()
-    };
+    let report = |worker| send_report(root.path(), "devin", &body, worker);
     let before = read(&["outside", "--json"]);
     assert_eq!(before["reported_cloud"], json!([]));
     assert!(report(false).status.success());
@@ -2070,7 +2071,7 @@ fn owner_cloud_report_is_display_only_and_respects_outside_off() {
     assert!(!brief.status.success());
     // Run the worker control with a valid fresh input; no receipt change.
     assert!(!report(true).status.success());
-    let receipt = root.path().join("spool/outside-cloud/devin.json");
+    let receipt = root.path().join(".config/spool/outside-cloud/devin.json");
     let bytes = fs::read(&receipt).unwrap();
     let off = read(&["outside", "--off", "--json"]);
     assert_eq!(off["reported_cloud"], json!([]));
@@ -2079,7 +2080,7 @@ fn owner_cloud_report_is_display_only_and_respects_outside_off() {
     assert_eq!(fs::read(&receipt).unwrap(), bytes);
     // Legacy local scanning may still be enabled on a malformed switch, but
     // external owner reports must be fail-closed independently.
-    fs::write(root.path().join("spool/outside.json"), "{").unwrap();
+    fs::write(root.path().join(".config/spool/outside.json"), "{").unwrap();
     let malformed = read(&["outside", "--json"]);
     assert_eq!(malformed["reported_cloud"], json!([]));
     assert!(!report(false).status.success());
@@ -2089,4 +2090,65 @@ fn owner_cloud_report_is_display_only_and_respects_outside_off() {
     assert_eq!(on["reported_cloud"], json!([]));
     assert!(!report(false).status.success());
     assert_eq!(fs::read(receipt).unwrap(), bytes);
+}
+
+#[test]
+fn cloud_observers_replace_only_their_own_snapshot() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let root = tempfile::tempdir().unwrap();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let session = |id: &str| json!({"id":id.repeat(64),"working":true});
+    let snapshot = |observer: &str, sessions: Value| json!({"observed_at":now-1,"observer":observer.repeat(64),"sessions":sessions});
+    let report = |body| {
+        let out = send_report(root.path(), "codex", &body, false);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    let read = || {
+        let out = owner_command(root.path())
+            .args(["outside", "--json"])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(doc["sessions"], json!([]));
+        doc["reported_cloud"].clone()
+    };
+    report(json!({"observed_at":now-2,"sessions":[session("a")]}));
+    let mut marked = session("b");
+    marked["requested_model"] = json!("gpt-6.3-astra");
+    marked["observed_mode"] = json!("persistent");
+    report(snapshot("1", json!([marked])));
+    report(snapshot("2", json!([session("c")])));
+    let all = read();
+    assert_eq!(all.as_array().unwrap().len(), 3);
+    let row = all
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == format!("codex:{}", "b".repeat(64)))
+        .unwrap();
+    assert_eq!(row["source"], "owner_local");
+    assert_eq!(row["observers"], json!(["1".repeat(64)]));
+    assert_eq!(row["requested_model"], "gpt-6.3-astra");
+    assert_eq!(row["observed_mode"], "persistent");
+    assert!(row.get("observed_model").is_none() && row.get("requested_mode").is_none());
+    let clear = snapshot("1", json!([]));
+    assert!(
+        !send_report(root.path(), "codex", &clear, true)
+            .status
+            .success()
+    );
+    assert_eq!(read(), all);
+    report(clear);
+    report(json!({"observed_at":now,"sessions":[]}));
+    let remaining = read();
+    assert_eq!(remaining.as_array().unwrap().len(), 1);
+    assert_eq!(remaining[0]["id"], format!("codex:{}", "c".repeat(64)));
 }
