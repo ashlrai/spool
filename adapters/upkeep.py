@@ -806,16 +806,21 @@ def npm_answers(tool, node, prefix, cwd, timeout=8):
     try:
         argv = [node, npm_modules(prefix) / package / script, "--version"]
         return probe_version(tool, command(argv, cwd, timeout=timeout))
-    except Refusal:
-        return None
+    except Refusal as exc:
+        if str(exc) == "command_failed":
+            return None
+        raise
 
 
 def npm_broken(install, cwd):
     """What npm put here does not start. A slow start, or no Node.js to try it with, proves nothing."""
     try:
         node, _ = npm_programs(install.prefix)
+    except (OSError, Refusal):
+        return False
+    try:
         observed = npm_answers(install.tool, node, install.prefix, cwd)
-    except (OSError, Refusal, FutureTimeout, subprocess.TimeoutExpired):
+    except (OSError, FutureTimeout, subprocess.TimeoutExpired):
         return False
     require(observed in (None, install.current))
     return observed is None

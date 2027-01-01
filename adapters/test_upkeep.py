@@ -2752,6 +2752,22 @@ time.sleep(60)"""
                 row = self.cli(mode, "--tool", "codex")["codex"]
                 self.assertEqual((row["state"], row["detail"]), ("blocked", "identity_mismatch"), mode)
 
+    def test_npm_refuses_to_repair_a_script_that_answers_as_another_tool(self):
+        install = u.Install("codex", "0.172.0", "npm", self.bin / "codex", self.bin.parent)
+        with (
+            patch.object(u, "discover", return_value=install),
+            patch.object(u, "release", return_value=install.current),
+            patch.object(u, "process_images", return_value=["/bin/sh"]),
+            patch.object(u, "npm_programs", return_value=(self.bin / "node", None)),
+            patch.object(u, "command", return_value=b"0.172.0"),
+            patch.object(u, "prepare") as prepare,
+        ):
+            checked = self.cli("--check", "--tool", "codex")["codex"]
+            applied = u.apply(install, "0.179.0")
+        for row in (checked, applied):
+            self.assertEqual((row["state"], row["detail"]), ("blocked", "identity_mismatch"))
+        prepare.assert_not_called()
+
     def test_npm_script_verification_distinguishes_codex_from_gemini(self):
         for tool, current, good, bad in (
             ("codex", "0.172.0", b"codex-cli 0.172.0", b"0.172.0"),
