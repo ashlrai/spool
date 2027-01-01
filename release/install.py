@@ -309,6 +309,12 @@ def digest(path):
     return result.hexdigest()
 
 
+def cache_matches(path, row, key):
+    # Local builds and interrupted adoptions may have only a checksum.
+    size = row.get(key + "_size")
+    return (size is None or regular(path).st_size == size) and digest(path) == row[key]
+
+
 def directory(path, create=False):
     if create:
         path.mkdir(mode=0o700, exist_ok=True)
@@ -930,7 +936,7 @@ class Installer:
         with contextlib.suppress(OSError, Stop):
             directory(asset.parent)
             for path, key in self.cached(row):
-                if path and digest(path) == row[key]:
+                if path and cache_matches(path, row, key):
                     path.unlink()
             asset.parent.rmdir()
 
@@ -941,7 +947,7 @@ class Installer:
             # Intact files of this exact release need no second download or build.
             with contextlib.suppress(OSError, Stop):
                 directory(self.paths(old)[0].parent)
-                fresh = any(digest(path) != old[key] for path, key in self.cached(old))
+                fresh = not all(cache_matches(path, old, key) for path, key in self.cached(old))
         row = {**row, "slot": uuid.uuid4().hex} if fresh else old
         asset, bundle = self.paths(row)
         if fresh:
@@ -2075,7 +2081,7 @@ def pack(home, target, needs, number):
         for file, key in zip(files, ("asset", "bundle")):
             size = row[key + "_size"]
             with contextlib.suppress(FileNotFoundError):
-                if regular(file).st_size == size and digest(file) == row[key]:
+                if cache_matches(file, row, key):
                     continue
             room(folder, row)
             url = f"https://github.com/{REPO}/releases/download/{tag}/{file.name}"

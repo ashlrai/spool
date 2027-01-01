@@ -1013,6 +1013,22 @@ class UpdateTests(unittest.TestCase):
             self.assertEqual(saved.call_count, 1)
         self.assertEqual(self.app().run("status", None)["path"], first["path"])
 
+    def test_restaging_skips_hashing_files_of_the_wrong_size(self):
+        app = self.app()
+        staged = app.run("stage", self.tag)
+        for name, checks in ((self.asset, 3), (self.bundle, 1)):
+            with self.subTest(name=name):
+                old = Path(staged["path"]).with_name(name)
+                data = self.files[name]
+                old.write_bytes(data * 32)
+                with patch.object(updater, "digest", wraps=updater.digest) as hashed:
+                    staged = app.run("stage", self.tag)
+                paths = (call.args[0] for call in hashed.call_args_list)
+                self.assertEqual(sum(path.stat().st_size for path in paths if path.name == name),
+                                 checks * len(data))
+                self.assertEqual(Path(staged["path"]).with_name(name).read_bytes(), data)
+                self.assertEqual(old.read_bytes(), data * 32)
+
     def test_cached_bytes_are_reverified_before_install(self):
         stage = self.app().run("stage", None)
         self.assertFalse(self.app().destination.exists())
