@@ -1984,3 +1984,24 @@ class Dashboard(unittest.TestCase):
             (10000, int(datetime.datetime(2030, 1, 2, tzinfo=ZONE).timestamp())),
         )
         self.assertEqual(clock.fromtimestamp.call_count, 0)
+
+    def test_date_only_grants_reject_a_skipped_date_with_no_zone(self):
+        apia = ZoneInfo("Pacific/Apia")
+
+        class LocalApia(datetime.datetime):
+            def timestamp(self):
+                if self.tzinfo is None:
+                    return self.replace(tzinfo=apia).timestamp()
+                return super().timestamp()
+
+            @classmethod
+            def fromtimestamp(cls, ts, tz=None):
+                return datetime.datetime.fromtimestamp(ts, apia if tz is None else tz)
+
+        with mock.patch.dict(D["date_time"].__globals__, {"datetime": LocalApia}):
+            with self.assertRaises(ValueError):
+                D["date_time"]("Dec 30, 2011", None)
+            self.assertEqual(
+                D["date_time"]("Dec 31, 2011", None),
+                int(datetime.datetime(2011, 12, 31, tzinfo=apia).timestamp()),
+            )

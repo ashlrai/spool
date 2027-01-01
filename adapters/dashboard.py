@@ -108,7 +108,8 @@ def date_time(value, zone):
         first = datetime(int(year), MONTHS.index(month) + 1, int(day))
         aware = first.replace(tzinfo=zone, fold=0)
         epoch = int(aware.timestamp())
-        if aware.utcoffset() != aware.replace(fold=1).utcoffset():
+        offset = aware.utcoffset()
+        if offset is None or offset != aware.replace(fold=1).utcoffset():
             require(datetime.fromtimestamp(epoch, zone).date() == first.date())
         return epoch
     clock, shown = value.rsplit(" ", 1)
