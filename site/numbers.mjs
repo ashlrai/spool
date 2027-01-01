@@ -197,12 +197,20 @@ export function starChart(n) {
 /** The page for people: the same text in sections, with the curve below its first words and the agents
     as bars. `markOf` makes the picture of an agent's mark. */
 export function draw(n, html, markOf) {
-  const rows = n.history.rows, moment = at => n.history.step === 'hour' ? `${day(at, { month: 'short' })}, ${hour(at)}` : day(at, SHORT)
+  const rows = n.history.rows, lastDay = rows.at(-1)[0].slice(0, 10)
+  // The final reading can follow midnight on the same UTC day.
+  const shared = rows.at(-2)?.[0].startsWith(lastDay)
+  const moment = at => n.history.step === 'hour' || (shared && at.startsWith(lastDay))
+    ? `${day(at, { month: 'short' })}, ${hour(at)}` : day(at, SHORT)
   const known = n.verified_since && day(n.verified_since) !== day(n.started_at)
     ? ` GitHub first checked a change that landed on ${day(n.verified_since)}. What came before counts as not verified.` : ''
   const thread = curve(rows, [{ column: 1, name: 'all', label: `${whole(n.changes)} in all` }, { column: 2, name: 'proven', label: `${whole(n.verified)} verified` }],
-    `${whole(n.verified)} of ${whole(n.changes)} changes were verified by ${day(n.read_at)}. The numbers stand in the table at the end of this page.`,
+    `${whole(n.verified)} of ${whole(n.changes)} changes were verified by ${day(n.read_at)} at ${hour(n.read_at)}. Cumulative change counts follow the chart.`,
     ([at, all, proven]) => `${moment(at)}: ${whole(proven)} of ${whole(all)} verified`)
+  const counts = `<details class="totals"><summary>Cumulative change counts</summary>
+<div class="scroll"><table aria-label="Cumulative change counts"><thead><tr><th scope="col">As of (UTC)</th><th scope="col">Changes</th><th scope="col">Verified</th></tr></thead>
+<tbody>${rows.slice().reverse().map(([at, all, proven]) =>
+    `<tr><th scope="row">${day(at, SHORT)} ${new Date(at).toISOString().slice(11, 19)}</th><td>${whole(all)}</td><td>${whole(proven)}</td></tr>`).join('')}</tbody></table></div></details>`
   const stars = starChart(n)
   const most = Math.max(...n.agents.map(({ changes }) => changes))
   const bars = `<ul class="makers">${n.agents.map(({ id, name, changes }) =>
@@ -216,7 +224,7 @@ export function draw(n, html, markOf) {
   }))
   return `<div class="hero">${top.replace(/<h1>([\d,]+)/, '<h1><span>$1</span>').replace('</p>', () => `</p>
 </div>${thread}<div class="hero">
-<p class="small">The thick thread is what a check has proven, the thin one every change.${known}</p>`)}</div>${pacePanel(n)}${parts.join('\n')}`
+<p class="small">The thick thread is what a check has proven, the thin one every change.${known}</p>${counts}`)}</div>${pacePanel(n)}${parts.join('\n')}`
 }
 
 /** One line for the first page, with the thread as small as a word. */
