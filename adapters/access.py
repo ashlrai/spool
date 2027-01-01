@@ -384,7 +384,7 @@ def classify(tool, code, text):
         require(text)
         first, newline, body = text.partition("\n")
         signed_in = first in ("Logged in (via Devin).", "Logged in (via Windsurf).") or bool(
-            re.fullmatch(rf"(?:Logged in|Authenticated)(?: as {detail})?\.?", first))
+            re.fullmatch(rf"(?:Logged in|Authenticated) as {detail}\.?", first))
         require((signed_in and code == 0) or first in ("Not logged in.", "Not logged in"))
         if newline:
             # A local login is independent of Devin's optional server lookup.

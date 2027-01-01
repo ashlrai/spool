@@ -234,6 +234,10 @@ class Readiness(unittest.TestCase):
             ("devin", 0, "Warning: could not open log file PRIVATE: Operation not permitted (os error 1)."
              " Token expired\nLogged in (via Devin)."),
             ("devin", 0, "Authentication failed"), ("devin", 1, "Logged in"),
+            ("devin", 0, "Logged in"),
+            ("devin", 0, "Logged in."),
+            ("devin", 0, "Authenticated"),
+            ("devin", 0, "Authenticated."),
             ("devin", 2, "Not logged in."), ("devin", 0, ""),
             ("grok", 1, "You are logged in with PRIVATE."), ("grok", 0, "Default model: PRIVATE"),
             ("grok", 0, "You are not authenticated.\nYou are logged in with PRIVATE."),
