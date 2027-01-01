@@ -1,7 +1,7 @@
 //! A project that improves itself asks for changes to its areas: an idea of its own or of a person,
 //! what broke, several at once. The other tests of it are in `improve_land.rs`, `improve_issues.rs`,
-//! `improve_repairs.rs`, `improve_ship.rs` and `improve_pulls.rs`. In one file they took longer than
-//! a check may take, and one computer had to run them all.
+//! `improve_repairs.rs`, `improve_ship.rs`, `improve_red.rs` and `improve_pulls.rs`. In one file
+//! they took longer than a check may take, and one computer had to run them all.
 #![allow(dead_code, unused_imports)]
 
 #[cfg(unix)]
@@ -1441,6 +1441,49 @@ fn a_part_that_stays_broken_after_one_try_waits_for_a_person() {
     // The change before that, and the repair that did not help.
     let told = f.json(&["improve", "status", "--all"]);
     assert_eq!(told["nothing"], 2, "{told}");
+}
+
+#[test]
+fn a_change_that_is_not_in_a_new_clone_of_the_project_stops_no_loop() {
+    let f = Factory::new();
+    f.lands_first();
+    f.turns(1);
+    let done = f.pass();
+    assert_eq!(
+        (&done["landed"], &done["unread"]["changes"]),
+        (&json!(1), &json!(1)),
+        "{done}"
+    );
+    // The change was only on the branch of the loop here.
+    let (app, new) = (f.root().join("app"), f.root().join("new"));
+    let to = new.to_str().unwrap();
+    f.git(&["clone", "-q", "--no-local", "--single-branch", ".", to]);
+    fs::rename(&app, f.root().join("old")).unwrap();
+    fs::rename(&new, &app).unwrap();
+    let done = f.pass();
+    assert_eq!(done["unread"]["changes"], 0, "{done}");
+    assert_eq!(done["unread"]["given_up"], 1, "{done}");
+    let row = &done["recent"][0];
+    assert_eq!(
+        row["why"], "Its commit is not in this copy of the project.",
+        "{done}"
+    );
+    f.turns(1);
+    assert_eq!(f.pass()["landed"], 2);
+}
+
+#[test]
+fn an_older_backup_beside_newer_jobs_stops_no_loop() {
+    let f = Factory::new();
+    f.turns(1);
+    let progress = f.root().join(".spool/improve/main/progress.json");
+    let before = fs::read(&progress).unwrap();
+    f.fails("Nothing here helps.");
+    f.turns(3);
+    let asked = f.asked(false).len();
+    fs::write(&progress, before).unwrap();
+    f.turns(3);
+    assert!(f.asked(false).len() > asked);
 }
 
 #[test]

@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, type Page } from '@playwright/test'
 import { visit } from './app'
-import { demo, offered } from './demo'
+import { calm, demo, offered } from './demo'
 import { createFleet, nativeBridge, test } from './native'
 import { limitedUntil } from '../src/model'
 import type { Operation, Reading, Snapshot, TopologyReport, Worker } from '../src/types'
@@ -216,6 +216,29 @@ test('an account that is called like its tool says so once',async({page})=>{
   await expect(muse.locator('.rsWhat')).toHaveText('')
   // One that has a name of its own still says which tool it is.
   await expect(row(page,'Grok subscription').locator('.rsWhat')).toHaveText('Grok')
+})
+
+for(const width of [320,585,700,900,1440])test('Resources shows the whole limit and reset time at '+width,async({page})=>{
+  const {snapshot:s}=calm,studio={...s.groups.studio,limit:10_000}
+  await page.setViewportSize({width,height:800})
+  await demo(page,{snapshot:{...s,groups:{...s.groups,studio}}})
+  await visit(page,'Everything')
+  const list=page.locator('.rsList')
+  const limit=list.getByRole('button',{name:'9,100 of 10,000 left Your limit for Spool',exact:true})
+  const reset=list.getByRole('button',{name:'0% left Resets in 3d 0h',exact:true})
+  await expect(limit).toBeVisible()
+  await expect(reset).toBeVisible()
+  await page.evaluate(()=>document.fonts.ready)
+  // An ellipsis leaves the accessible name intact but hides the numbers on screen.
+  const lines=limit.or(reset).locator('span, small')
+  await expect(lines).toHaveCount(4)
+  const clipped=await lines.evaluateAll(all=>all.filter(e=>
+    !e.clientWidth||e.scrollWidth>e.clientWidth||e.scrollHeight>e.clientHeight).map(e=>e.textContent))
+  expect(clipped).toEqual([])
+  const heights=await limit.evaluate(button=>Array.from(button.closest('ul')!.children,row=>row.getBoundingClientRect().height))
+  expect(Math.max(...heights)-Math.min(...heights)).toBeLessThanOrEqual(1)
+  await limit.press('Enter')
+  await expect(page.getByRole('heading',{level:1,name:'Usage',exact:true})).toBeVisible()
 })
 
 test('the worker switch, account pause and age of a reading are independent',async({page})=>{

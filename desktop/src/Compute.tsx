@@ -51,7 +51,7 @@ function metric(s:ComputeSample,id:Metric){
   if(id==='disk')return s.disk_available_bytes??s.disk_free_bytes??null
   return s.swap_used_bytes
 }
-function value(s:ComputeSample|null,id:Metric){
+export function value(s:ComputeSample|null,id:Metric){
   const n=s?metric(s,id):null
   if(n==null)return '—'
   return id==='cpu'?number.format(n/100)+'%':bytes(n)
@@ -66,7 +66,7 @@ export function freshCompute(m:Machine|undefined,now:number){
   return !!m?.sample&&m.fresh&&!m.scan_failed&&now>=m.sample.observed_at&&now-m.sample.observed_at<=45
 }
 /** A share is current only with a fresh report and a fresh sample of that computer. */
-function shareNow(m:Machine,observed:number,now:number,readFailed:boolean){
+export function shareNow(m:Machine,observed:number,now:number,readFailed:boolean){
   return !readFailed&&Number.isFinite(observed)&&observed<=now&&now-observed<=45&&freshCompute(m,now)
 }
 function shareText(value:string|null|undefined){

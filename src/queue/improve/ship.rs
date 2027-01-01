@@ -236,6 +236,9 @@ struct Red {
     first: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     refused: Option<repair::Refused>,
+    /// One earlier job gave no answer. Keep its receipt across new heads and restarts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unanswered: Option<Box<repair::Request>>,
 }
 
 impl Red {
@@ -580,7 +583,13 @@ fn withdraw(q: &Queue, red: &mut Red, granted: &mut u64) -> Result<bool> {
         }
         *granted = granted.saturating_sub(budget.into());
     }
-    red.repair = None;
+    // A cancelled replacement spent no grant. Restore the terminal job unless
+    // another patch has already used that turn and been refused.
+    red.repair = if red.refused.is_none() {
+        red.unanswered.take().map(|before| *before)
+    } else {
+        None
+    };
     Ok(true)
 }
 
@@ -1960,6 +1969,10 @@ impl<'a> Hub<'a> {
         let Some(red) = d.red.as_ref().filter(|red| red.repair.is_none()) else {
             return false;
         };
+        self.repair_due(d, red)
+    }
+
+    fn repair_due(&self, d: &Delivery, red: &Red) -> bool {
         // What repairs the branch it goes to repairs the request too, and is not asked twice.
         let same = |theirs: &&Red| red.names.iter().all(|name| theirs.names.contains(name));
         let theirs = d.theirs.as_ref().filter(same);
@@ -2371,19 +2384,44 @@ impl<'a> Hub<'a> {
             && !work.delivery_checks(before, ids)?.is_empty())
     }
 
-    fn repair_stuck(&self, d: &mut Delivery, head: &str, bad: &[&Value]) -> Result<bool> {
-        if d.red.is_none() {
+    fn repair_stuck(
+        &self,
+        q: &Queue,
+        d: &mut Delivery,
+        head: &str,
+        bad: &[&Value],
+        can_retry: bool,
+    ) -> Result<bool> {
+        let Some(red) = &d.red else {
             return Ok(false);
-        }
-        if self.stuck(d) {
+        };
+        let retry = can_retry
+            && !d.held()
+            && red.unanswered.is_none()
+            && red.refused.is_none()
+            && red
+                .repair
+                .as_ref()
+                .is_some_and(|request| request.unanswered(q, head));
+        if (red.repair.is_none() || retry) && self.repair_due(d, red) {
             self.fetch_target()?;
             let candidate = if self.within(&self.there(), head)? {
                 head.to_owned()
+            } else if retry {
+                // Wait for the full request checked on top of the current target.
+                return Ok(false);
             } else {
                 self.rest(d)?
             };
+            let next = repair::Request::new(self, head, &candidate, bad)?;
             let red = d.red.as_mut().expect("recorded failed checks");
-            red.repair = Some(repair::Request::new(self, head, &candidate, bad)?);
+            if let Some(before) = &red.repair {
+                if !before.changed(self, &next)? {
+                    return Ok(false);
+                }
+                red.unanswered = red.repair.take().map(Box::new);
+            }
+            red.repair = Some(next);
         }
         let red = d.red.as_ref().expect("recorded failed checks");
         if let Some(why) = red.repair_status() {
@@ -2472,6 +2510,30 @@ impl<'a> Hub<'a> {
         Ok(())
     }
 
+    /// Whether the request of our number is one of somebody else, because the project now has
+    /// another repository. One that only got another name still has our commit.
+    fn foreign(&self, d: &Delivery, now: &Value) -> bool {
+        let other = now["headRefName"]
+            .as_str()
+            .is_some_and(|branch| branch != self.tree.branch);
+        let head = now["headRefOid"].as_str().unwrap_or_default();
+        let sent =
+            || head == d.commit || d.search.iter().any(|s| s.steps.iter().any(|c| c == head));
+        let moved = match (now["url"].as_str(), &d.url) {
+            (Some(url), Some(ours)) => !url.eq_ignore_ascii_case(ours),
+            _ => false,
+        };
+        other || moved && !sent()
+    }
+
+    /// Forget a request that is not ours, so the next step opens one of our own.
+    fn leave_foreign(&self, d: &mut Delivery) {
+        d.stage = Stage::Idle;
+        (d.number, d.url, d.search, d.red, d.why) = (None, None, None, None, None);
+        (d.again, d.queued) = (false, false);
+        d.commit.clear();
+    }
+
     /// Take in that the pull request was merged, if it was.
     fn merged(&self, d: &mut Delivery, now: &Value) -> Result<bool> {
         if now["state"] != "MERGED" {
@@ -2495,13 +2557,18 @@ impl<'a> Hub<'a> {
 
     /// Look at the open pull request. Returns a check that fails there when no
     /// change is known to be the cause.
-    fn look(&self, d: &mut Delivery, watch: &mut Watch) -> Result<Option<Value>> {
+    fn look(&self, q: &Queue, d: &mut Delivery, watch: &mut Watch) -> Result<Option<Value>> {
         let number = d.number.context("missing number")?.to_string();
         let view = || {
-            let what = "state,headRefOid,mergeCommit,mergeable,statusCheckRollup";
+            let what = "state,url,headRefName,headRefOid,mergeCommit,mergeable,statusCheckRollup";
             self.hub(&["gh", "pr", "view", &number, "--json", what], &[])
         };
         let now = view()?;
+        if self.foreign(d, &now) {
+            // What went out goes out again, as a request of our own there.
+            self.leave_foreign(d);
+            return Ok(None);
+        }
         if self.merged(d, &now)? {
             return Ok(None);
         }
@@ -2520,7 +2587,8 @@ impl<'a> Hub<'a> {
             let bad = seen.bad();
             if d.search.is_none() && head == d.commit && !bad.is_empty() {
                 self.observe_red(d, head, &bad);
-                if self.repair_stuck(d, head, &bad)? {
+                // A conflict alone cannot justify asking again.
+                if self.repair_stuck(q, d, head, &bad, false)? {
                     return Ok(None);
                 }
             }
@@ -2584,7 +2652,7 @@ impl<'a> Hub<'a> {
         if let Some(first) = first {
             if head == d.commit {
                 self.observe_red(d, head, &bad);
-                if self.repair_stuck(d, head, &bad)? {
+                if self.repair_stuck(q, d, head, &bad, true)? {
                     return Ok(None);
                 }
             }
@@ -2670,11 +2738,16 @@ impl<'a> Hub<'a> {
                 // The queue merges later. Keep Closes in step with the issues.
                 self.refresh(d, head)?;
                 d.why = Some("In GitHub's merge queue".into());
-            } else if !self.merged(d, &view()?)? {
-                // The queue gave it back, because a check failed together with what
-                // landed before it. Taken in, that shows on the request itself.
-                self.fetch_target()?;
-                self.send(d)?;
+            } else {
+                let now = view()?;
+                if self.foreign(d, &now) {
+                    self.leave_foreign(d);
+                } else if !self.merged(d, &now)? {
+                    // The queue gave it back, because a check failed together with what
+                    // landed before it. Taken in, that shows on the request itself.
+                    self.fetch_target()?;
+                    self.send(d)?;
+                }
             }
             return Ok(None);
         }
@@ -3029,7 +3102,7 @@ pub fn step(
                     .unwrap_or_else(|error| eprintln!("checks of {}: {error:#}", ship.into));
             }
             if d.stage == Stage::Checking {
-                let failed = hub.look(&mut d, watch)?;
+                let failed = hub.look(q, &mut d, watch)?;
                 // The next request begins right after a merge, once the log
                 // has what was left out.
                 if d.stage != Stage::Idle || !d.out.is_empty() {
@@ -3051,7 +3124,7 @@ pub fn step(
             // Our branch began anew, and the open request still has the one before.
             let old = failing && !hub.brings_back(&d, &d.commit)?.is_empty();
             if failing && !cured && (d.red.as_ref().is_some_and(Red::repairing) || hub.stuck(&d)) {
-                return hub.look(&mut d, watch);
+                return hub.look(q, &mut d, watch);
             }
             // What came in there since can be the cause, or the cure.
             if cured
@@ -3064,7 +3137,7 @@ pub fn step(
             } else if failing {
                 // It may have been a passing trouble, or run again by someone.
                 watch.next = Some(Instant::now() + RETRY);
-                return hub.look(&mut d, watch);
+                return hub.look(q, &mut d, watch);
             } else if !new && behind {
                 tree.take(&hub.there())?;
             }

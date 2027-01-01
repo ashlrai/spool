@@ -4,8 +4,8 @@ use super::{Delivery, Hub, RETRY, Stage, There, Tree, check_lines, mentions, sho
 use crate::{
     checks,
     queue::{
-        Entry, Identity, Snapshot,
-        improve::{Change, Round, State, look::REPAIR, look::pack},
+        Entry, Identity, Snapshot, Status,
+        improve::{Change, Round, State, look::REPAIR, look::pack, unchanged},
     },
     spec::{Map, Mission, materialize, source_path},
     store, transport,
@@ -92,6 +92,61 @@ pub(super) struct Request {
 impl Request {
     pub(super) fn queued(&self) -> bool {
         self.job.is_some() && self.reserved.is_none()
+    }
+
+    /// Only a matching, finished run can prove that nobody gave a usable answer.
+    /// A missing receipt, a deliberate no-change answer or a stop is not one.
+    pub(super) fn unanswered(&self, q: &super::Queue, head: &str) -> bool {
+        if !self.done
+            || self.why.is_none()
+            || self.there
+            || self.landed.is_some()
+            || self.reserved.is_some()
+            || self.sent == head
+            || self.head == head
+        {
+            return false;
+        }
+        let (Some(job), Some(sent)) = (&self.job, &self.submission) else {
+            return false;
+        };
+        let Ok(entry) = q.get(job) else {
+            return false;
+        };
+        sent.matches(&entry)
+            && entry.status == Status::Failed
+            && entry.reason.is_none()
+            && entry.counted() > 0
+            && q.record(&entry).is_some_and(|rec| {
+                rec.status == "failed"
+                    && rec.replies.is_empty()
+                    && unchanged(&rec).is_none()
+                    && rec.hint_ids.range(1..).all(|(_, ids)| ids.is_empty())
+            })
+    }
+
+    /// What changed in the request, by Git object IDs. A rerun or taking in an
+    /// unrelated change from the target must not spend another grant.
+    pub(super) fn changed(&self, hub: &Hub<'_>, next: &Self) -> Result<bool> {
+        if !hub.within(&self.sent, &next.sent)? || !hub.within(&self.base, &next.base)? {
+            return Ok(false);
+        }
+        let delta = |r: &Self| {
+            let range = format!("{}...{}", r.base, r.head);
+            hub.tree.text(&[
+                "diff",
+                "--raw",
+                "--no-abbrev",
+                "--no-renames",
+                "--no-ext-diff",
+                "--no-textconv",
+                &range,
+                "--",
+            ])
+        };
+        let before = delta(self)?;
+        let now = delta(next)?;
+        Ok(!before.is_empty() && !now.is_empty() && now != before)
     }
 
     fn published(&mut self) -> bool {
@@ -254,10 +309,10 @@ pub(super) struct Refused {
 
 impl Refused {
     /// With this one. None if it is not the patch that is no good, or if it was the last try.
-    fn next(error: &anyhow::Error, before: Option<&Self>) -> Option<Self> {
+    fn next(error: &anyhow::Error, before: Option<&Self>, unanswered: bool) -> Option<Self> {
         let said = error.downcast_ref::<Over>()?.refused.clone()?;
         let times = before.map_or(0, |last| last.times) + 1;
-        (times < TRIES).then(|| Self {
+        (times < TRIES - u8::from(unanswered)).then(|| Self {
             times,
             why: super::line(&error.to_string(), 400),
             said,
@@ -630,7 +685,8 @@ fn advance(p: &mut Round<'_>, held: bool, theirs: bool) -> Result<bool> {
         let another = pack::writer_limit(p.pool, budget, &[], false).is_some()
             && p.affords(u64::from(budget));
         let error = repaired.as_ref().err().filter(|_| another);
-        let last = error.and_then(|error| Refused::next(error, red.refused.as_ref()));
+        let last = error
+            .and_then(|error| Refused::next(error, red.refused.as_ref(), red.unanswered.is_some()));
         let repaired = match last {
             Some(last) => match request.renew(&hub, &p.progress.delivery) {
                 Ok(()) => {

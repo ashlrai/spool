@@ -3259,6 +3259,47 @@ fn a_shift_puts_down_what_another_one_began_with_other_options() {
 }
 
 #[test]
+fn a_job_whose_project_has_another_name_now_says_what_to_do() {
+    let q = Queue::new();
+    q.define("moved", &["a"]);
+    let folder = q.root().join("moved");
+    fs::create_dir(folder.join("tools")).unwrap();
+    fs::write(folder.join("tools/check.py"), "").unwrap();
+    let file = folder.join("m.json");
+    let mut mission: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    mission["verify_files"] = json!(["tools/check.py"]);
+    fs::write(&file, mission.to_string()).unwrap();
+    let added = q.json(&["add", "moved/m.json", "--id", "moved"]);
+    // The command is for the pool that was named.
+    let next = "`spool --pool fleet.json queue work --all-in --live` starts a shift.";
+    assert_eq!(added["summary"], format!("moved is in the queue. {next}"));
+
+    let other = q.root().join("other");
+    fs::rename(&folder, &other).unwrap();
+    q.json(&["work"]);
+    q.status("moved", "held", 0);
+    let why = q.json(&["status", "moved"])["why"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        why.starts_with("The folder of a file that its check reads is not there."),
+        "{why}"
+    );
+    let out = q.command(&["describe", "moved"]).output().unwrap();
+    let said = String::from_utf8(out.stderr).unwrap();
+    let gone = "/moved is not there. If it has another name now";
+    assert!(
+        said.contains(gone) && said.contains("cancel this job and add it again"),
+        "{said}"
+    );
+    fs::rename(&other, &folder).unwrap();
+    q.json(&["retry", "moved"]);
+    q.json(&["work"]);
+    q.status("moved", "verified", 1);
+}
+
+#[test]
 fn a_job_on_hold_keeps_the_cost_of_its_broken_off_call() {
     let q = Queue::new();
     q.add("interrupted", &["a"], 1);
@@ -4325,6 +4366,10 @@ fn an_already_blocked_oversized_job_splits_once_across_restarts() {
     first.wait().unwrap();
     let ids = job_ids(&q);
     assert!(ids.iter().any(|id| id == "held-s1"), "{ids:?}");
+    // The app tells by this last line that nobody has to split it, see desktop/src/model.ts.
+    let why = q.json(&["status", "held"])["why"].take();
+    let told = "\nSplit into 2 smaller jobs with the same checks.";
+    assert!(why.as_str().unwrap().ends_with(told), "{why}");
     assert_eq!(
         ids.iter().filter(|id| id.starts_with("held-s")).count(),
         2,
@@ -4589,7 +4634,7 @@ fn a_job_whose_budget_does_not_pay_for_smaller_ones_is_not_split() {
     assert_eq!(whole["status"], "blocked", "{whole}");
     let why = whole["why"].as_str().unwrap();
     assert!(
-        why.contains("budget of 1 does not pay for 2 smaller jobs"),
+        why.ends_with("\nIts budget of 1 does not pay for 2 smaller jobs."),
         "{why}"
     );
     assert_eq!(q.calls(), "");

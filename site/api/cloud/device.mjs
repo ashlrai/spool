@@ -70,7 +70,10 @@ async function tooOften(store, what, who, most) {
 async function start(request, store) {
   if (await tooOften(store, 'device', clientIp(request), 20)) return json({error: 'slow_down'}, 429)
   const device_code = randomBytes(16).toString('hex')
-  const user_code = randomBytes(4).toString('hex')
+  // Both sign-ins of this site keep their codes in one table, this one in small letters and the
+  // other in capitals. One with digits alone would count on the page of the other, too.
+  let user_code
+  do user_code = randomBytes(4).toString('hex'); while (/^\d+$/.test(user_code))
   await store.createDevice({
     device_hash: sha256(device_code), user_code, status: 'pending',
     expires_at: Math.floor(Date.now() / 1000) + 600,

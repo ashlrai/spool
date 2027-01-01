@@ -577,6 +577,26 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(fresh("stop\r\n\r\nSent from my iPhone"), "stop")
         self.assertEqual(fresh("On Friday we ship.\nReady?"), "On Friday we ship.\nReady?")
 
+    def test_words_below_the_quoted_mail_count_when_none_stand_above_it(self):
+        fresh = chat.Email.fresh
+        quote = "On 12/31/26 3:00 AM, Spool wrote:\r\n> 2 things need you\r\n>\r\n> 1: You decide\r\n"
+        wrapped = "\nOn Mon, Dec 21, 2026 at 9:00 PM Spool\n<me@x> wrote:\n\n> stop\n>> run\n"
+        for asked in (quote, wrapped, "> stop\n"):
+            self.assertEqual(fresh(asked + "\r\npause\r\n-- \r\nMe"), "pause")
+            self.assertEqual(fresh("1\n\n" + asked + "\npause"), "1")
+            self.assertEqual(fresh(asked + "\nfirst\n> next\nsecond"), "first")
+            self.assertEqual(fresh(asked), "")
+        # Nothing marks this one as a quote.
+        self.assertEqual(fresh("On 12/31/26 3:00 AM, Spool wrote:\nstop"), "")
+
+    def test_the_subject_of_a_reply_is_no_message(self):
+        box = chat.Email(EMAIL)
+        quote = "On 12/31/26 3:00 AM, Spool wrote:\n> 1: You decide\n"
+        text = lambda **more: box.parse(self.letter(box, body=quote, **more))["text"]
+        self.assertEqual(text(Subject="Re: Spool"), "")
+        self.assertEqual(text(Subject="AW: Spool", In_Reply_To="<spool@mail>"), "")
+        self.assertEqual(text(Subject="pause"), "pause")
+
     def test_only_the_words_before_a_quote_are_copied(self):
         class Counted(str):
             copies = 0
@@ -1057,6 +1077,29 @@ class ChatTests(unittest.TestCase):
         said = self.run_until(Fake(), done)
         self.assertEqual([(row["event"], row.get("state")) for row in said],
                          [("ready", None), ("trouble", "offline"), ("ready", None)])
+
+    def test_the_engine_hears_which_word_of_its_own_arrived(self):
+        done = chat.threading.Event()
+
+        class Fake:
+            pause = 0.01
+            asks = ['{"chat": "1", "text": "lost", "notice": "a"}\n', '{"chat": "1", "text": "yes", "notice": "b"}\n',
+                    '{"chat": "1", "text": "an answer", "reply": "7"}\n', '{"chat": "1", "text": "end"}\n']
+
+            def open(self):
+                return dict(name="spool", link="", chat=None)
+
+            def read(self):
+                return []
+
+            def send(self, _chat, text, _reply):
+                if text == "lost":
+                    raise chat.Trouble("offline")
+                if text == "end":
+                    done.set()
+
+        said = self.run_until(Fake(), done)
+        self.assertEqual([row for row in said if row["event"] == "arrived"], [dict(event="arrived", notice="b")])
 
     def test_input_waits_until_the_link_is_open(self):
         calls, sent, left = [], chat.threading.Event(), chat.threading.Event()

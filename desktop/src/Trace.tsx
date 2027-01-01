@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useId, useState, type KeyboardEvent } from 'react'
 import { AppWindow, Brain, ChevronRight, FileText, FlaskConical, Hourglass, MessageSquareText, Pencil, Search, SquareTerminal, Undo2, X, type LucideIcon } from 'lucide-react'
-import { absolute, allWork, duration, formatNum, ms, pretty, time as clock, usd } from './model'
+import { absolute, allWork, count, duration, formatNum, ms, pretty, time as clock, usd } from './model'
 import { spent } from './Spend'
 import { tell } from './Tip'
 import { Spin, Validator, WorkerLabel, WorkerNames } from './ui'
@@ -143,7 +143,23 @@ function Steps({steps,total}:{steps:Shown[];total:number}){
 
 const outcomes:Record<ActivityCall['outcome'],string>={working:'Working now',replied:'',quota:'Out of quota',declined:'Declined',
   rejected:'The answer could not be used',stopped:'Ended without an answer',lost:'Lost contact'}
-function Call({c,steps,total,first,alone}:{c:TraceCall;steps:Shown[];total:number;first:boolean;alone:boolean}){
+// Dispatch records the size of the whole JSON request. Note IDs tell us
+// what fit, never how many of those bytes the notes took.
+function requestSummary({input_bytes:size,notes:sent=[],notes_omitted:left=[],earlier_patch:patch}:Trace['detail']){
+  const words=[typeof size==='number'&&Number.isSafeInteger(size)&&size>0
+    ?count(size,'byte')+' in this request, with no breakdown by source.':'Request size unknown.']
+  // Note IDs start at one. The engine drops the oldest first and leaves empty lists out.
+  if(!Array.isArray(sent)||!Array.isArray(left)||![...left,...sent].every((id,i)=>id===i+1)){
+    words.push('Note coverage unknown.')
+  }else if(sent.length||left.length){
+    words.push((left.length?sent.length+' of ':'')+count(sent.length+left.length,'note')+' included.')
+  }
+  if(typeof patch==='boolean')words.push(patch?'Earlier patch included.':'Earlier patch omitted.')
+  return words.join(' ')
+}
+
+type CallRow={c:TraceCall;steps:Shown[];total:number;request?:string}
+function Call({c,steps,total,request,first,alone}:CallRow&{first:boolean;alone:boolean}){
   const [open,setOpen]=useState(first)
   // What it does right now is the last of its steps, which can be far below.
   const step=steps.filter(s=>s.end==null).at(-1),now=c.outcome==='working'&&step?says(step,total)[1]:''
@@ -152,6 +168,7 @@ function Call({c,steps,total,first,alone}:{c:TraceCall;steps:Shown[];total:numbe
     <summary><ChevronRight size={16}/><WorkerLabel id={c.worker} work={c}/><span>{c.role==='reader'?'Reviewing':'Writing'}{c.notes>0&&(c.notes===1?' with your note':' with '+c.notes+' notes')}</span>
       {how&&<span className={c.outcome==='working'?'blue':'warn'} title={now||undefined}>{how}</span>}
       <span className="push"/>{!!c.micro_usd&&<span className="number" title={spent([c])}>{usd(c.micro_usd)}</span>}{!alone&&<Split time={split(steps,total)} total={total}/>}<time>{ms(total)}</time></summary>
+    {open&&request&&<p className="caption">{request}</p>}
     {open&&c.thought&&<p className="thought">{c.thought.replace(/\*\*/g,'')}</p>}
     {open&&(steps.length?<Steps steps={steps} total={total}/>:<p className="caption">{c.outcome==='working'?'No steps yet.':'This worker did not tell its steps, so only the whole call was timed.'}</p>)}
     {open&&!alone&&spent([c])&&<p className="caption">{spent([c])}.</p>}
@@ -173,7 +190,7 @@ function Record({events}:{events:Trace[]}){
     </details>).reverse()}</div></details>
 }
 
-type Attempt={step:number;calls:{c:TraceCall;steps:Shown[];total:number}[];check?:{passed:boolean;took:number}}
+type Attempt={step:number;calls:CallRow[];check?:{passed:boolean;took:number}}
 function attempts(all:Trace[],now:number){
   const rows:Attempt[]=[]
   const hands=all.filter(e=>e.event==='hands'),events=all.filter(e=>e.event!=='hands')
@@ -182,7 +199,8 @@ function attempts(all:Trace[],now:number){
     let row=rows.at(-1)
     if(e.calls?.length){
       if(row?.step!==step)rows.push(row={step,calls:[]})
-      row.calls.push(...e.calls.map(c=>({c,steps:withApps(c,hands),total:length(c,now)})))
+      const request=e.event==='dispatch'?requestSummary(e.detail):undefined
+      row.calls.push(...e.calls.map(c=>({c,steps:withApps(c,hands),total:length(c,now),request})))
     }
     if(e.event==='check'&&row?.step===step)row.check={passed:e.detail.passed===true,took:e.at-events[i-1].at}
   })
@@ -225,7 +243,7 @@ export function TraceView({app,run,live=false,focus}:{app:App;run:string;live?:b
       <Split time={time} total={total}/><SplitList time={time} total={total}/></div>}
     {rows.map((r,i)=><section key={i}>
       <h3>Attempt {r.step}{r.check&&<><Validator passed={r.check.passed}/>{r.check.took>0&&<span>checks took {duration(r.check.took)}</span>}</>}</h3>
-      {r.calls.map(({c,steps,total})=><Call key={callKey(c)} c={c} steps={steps} total={total} first={callKey(c)===chosen||c.outcome==='working'} alone={calls.length===1}/>)}
+      {r.calls.map(row=><Call key={callKey(row.c)} {...row} first={callKey(row.c)===chosen||row.c.outcome==='working'} alone={calls.length===1}/>)}
     </section>)}
     <Record events={events}/>
   </div>

@@ -867,6 +867,55 @@ fn a_limit_that_nobody_began_says_so_on_a_phone_and_in_a_chat() {
     assert_eq!(page(&state), json!(["100% left", "Resets in 4m", ""]));
 }
 
+/// What the page does with one look after the other, while nobody types, or somebody does.
+fn looks(pages: &Value, typing: bool) -> Value {
+    let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/remote/page/app.js");
+    let script = r#"
+const text = require('fs').readFileSync(process.argv[1], 'utf8').replace(/\r/g, '');
+const part = start => { const at = text.indexOf('\n' + start); return text.slice(at, text.indexOf('\n}\n', at) + 3) };
+const pages = JSON.parse(process.argv[2]), typing = process.argv[3] === 'true', did = [];
+const api = async () => ({ page: pages.shift(), as_of: 0, factory: 'x', can: {} });
+const document = { querySelector: () => null, activeElement: { matches: () => typing } };
+const location = { reload: () => did.push('anew') }, kept = {};
+const sessionStorage = { setItem: (key, value) => kept[key] = value }, localStorage = { getItem: () => null };
+const draw = () => did.push('drawn'), keep = () => {}, news = () => {}, trouble = e => { throw e };
+let data, problem, skew, latest, sending = '', tab = 'jobs', device = 'x';
+eval(['(async () => {', 'let made', part('function renew('), part('async function look('),
+  'while (pages.length) await look()', 'console.log(JSON.stringify([did, kept]))', '})()'].join('\n'));
+"#;
+    let out = Command::new("node")
+        .args(["-e", script, page.to_str().unwrap(), &pages.to_string()])
+        .arg(typing.to_string())
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+#[test]
+fn a_page_that_is_open_during_an_update_begins_anew() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    let page = factory.get("/api/state", &token).1["page"].take();
+    assert_eq!(page.as_str().map(str::len), Some(16), "{page}");
+    let other = json!([page, page, "another one"]);
+    let kept = json!({"spool.tab":"jobs"});
+    assert_eq!(
+        looks(&other, false),
+        json!([["drawn", "drawn", "anew"], kept])
+    );
+    // Somebody types, so the page stays. An older Spool does not say which page it has.
+    assert_eq!(
+        looks(&other, true),
+        json!([["drawn", "drawn", "drawn"], {}])
+    );
+    assert_eq!(
+        looks(&json!([page, null]), false)[0],
+        json!(["drawn", "anew"])
+    );
+}
+
 /// It writes down which phones it was to wake, and says of all what a file says.
 const PUSH: &str = r#"
 import json, sys
@@ -1816,6 +1865,7 @@ if not setup["check"]:
                 with (root / "acks").open("a") as log: log.write(str(row["ack"]) + "\n")
                 continue
             with (root / "out").open("a") as log: log.write(line)
+            if "notice" in row: say(event="arrived", notice=row["notice"])
         (root / "gone").touch()
         import os; os._exit(0)
     threading.Thread(target=replies, daemon=True).start()
@@ -1903,6 +1953,7 @@ assert sys.stdin.errors == "replace"
 def call(_host, _method, path, _headers, body=None, timeout=20):
     from pathlib import Path
     root, what = Path("ROOT"), path.rsplit("/", 1)[1]
+    if (root / "away").exists(): raise Trouble("offline", 0.02)
     result = dict(username="my_bot")
     if what == "getUpdates":
         rows = [json.loads(row) for row in (root / "in").read_text().splitlines()] if (root / "in").exists() else []
@@ -1915,12 +1966,10 @@ def call(_host, _method, path, _headers, body=None, timeout=20):
 
 if __name__ == "__main__":"#;
 
-#[test]
-fn the_adapter_that_spool_ships_starts_links_and_answers() {
+/// A factory whose chat is linked through the adapter that Spool ships, and its token.
+fn shipped() -> (Factory, String) {
     let mut factory = Factory::new(&[]);
-    let mut server = factory.server.take().unwrap();
-    drop(server.stdin.take());
-    server.wait().unwrap();
+    factory.end();
     let root = factory.root().to_str().unwrap().replace('\\', "/");
     let shipped = include_str!("../adapters/chat.py");
     let adapter = shipped.replace(
@@ -1943,7 +1992,65 @@ fn the_adapter_that_spool_ships_starts_links_and_answers() {
         chat.ask(added["code"].as_str().unwrap())
             .contains("linked to")
     );
-    assert!(chat.ask("pause").contains("Paused"));
+    (factory, token)
+}
+
+#[test]
+fn a_word_that_never_arrived_is_said_again_and_its_numbers_do_not_count() {
+    let (factory, _) = shipped();
+    let chat = Chat(&factory);
+    let device = factory.json(&["remote", "devices"])["devices"][0]["id"].take();
+    let device = device.as_str().unwrap();
+    let ask = |what: &str| factory.json(&["ask", what, "--choice", "yes", "--from", "claude"]);
+    let place = || -> Value {
+        let book = fs::read(factory.root().join(".spool/inbox.json")).unwrap_or_default();
+        let mut book: Value = serde_json::from_slice(&book).unwrap_or_default();
+        book["tell"]["places"][device].take()
+    };
+    let told = || {
+        let known = place()["known"].as_object().cloned().unwrap_or_default();
+        known.values().filter(|row| row[1] == true).count()
+    };
+    let first = chat.replies().len();
+    ask("Is it Monday?");
+    later(&factory, device, 1);
+    factory.until("the first word", || {
+        chat.replies().len() > first && told() == 1
+    });
+    assert!(chat.replies()[first].1.contains("A question."));
+
+    // The second one gets lost, so a number still means the first.
+    fs::write(factory.root().join("away"), "").unwrap();
+    ask("May I delete all of it?");
+    later(&factory, device, 2);
+    factory.until("the second word", || {
+        place()["last"].as_u64().unwrap_or(0) + 60 > Chat::now()
+    });
+    thread::sleep(Duration::from_millis(500));
+    let chats = factory.json(&["remote", "chat", "list"]);
+    assert_eq!(chats["services"][0]["state"], "offline");
+    fs::remove_file(factory.root().join("away")).unwrap();
+    assert_eq!((told(), chat.replies().len()), (1, first + 1));
+    let said = chat.ask("1");
+    assert!(
+        said.starts_with("Done\n\nClaude Code asks something"),
+        "{said}"
+    );
+    let left = factory.json(&["inbox"])["entries"].take();
+    assert_eq!(left.as_array().unwrap().len(), 1, "{left}");
+    assert_eq!(left[0]["ask"], "May I delete all of it?");
+
+    let before = chat.replies().len();
+    later(&factory, device, 2);
+    factory.until("the second word again", || {
+        chat.replies().len() > before && told() == 2
+    });
+}
+
+#[test]
+fn the_adapter_that_spool_ships_starts_links_and_answers() {
+    let (mut factory, token) = shipped();
+    assert!(Chat(&factory).ask("pause").contains("Paused"));
 
     // One that ends without a word is not "starting" for good.
     fs::write(factory.root().join("chat.py"), "").unwrap();
@@ -2140,6 +2247,9 @@ fn a_chat_command_that_goes_on_below_is_a_question_and_does_not_act() {
     assert!(!chat.ask("status").contains("is paused"));
 
     // A mail signature below an empty line changes nothing.
+    // A mail in which nothing stands but what it quotes.
+    let said = chat.ask("");
+    assert!(said.starts_with("There are no words of yours"), "{said}");
     let said = chat.ask("pause\n\nSent from my phone");
     assert!(said.contains("Paused"), "{said}");
     assert!(chat.ask("status").contains("is paused"));

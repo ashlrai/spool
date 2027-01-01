@@ -116,15 +116,19 @@ request the program stops and says so.
 
 | You want to | Command |
 | --- | --- |
-| Do [a big task as jobs that depend on each other](advance.md#a-big-task-as-jobs-that-depend-on-each-other), several at once | `python3 $A/plan_graph.py plan.json --limits limits.json --id big --out runs --step --submit` |
-| Get a working copy with the project's own setup | `spool queue add mission.json --id try --workspace ../try` |
+| See which [jobs in a plan](advance.md#a-big-task-as-jobs-that-depend-on-each-other) are ready to add | `python3 $A/plan_graph.py plan.json --limits limits.json --id big --out runs --step` |
+| Preview a working copy with the project's own setup | `spool queue add ../my-project/mission.json --id try --workspace ../try` |
 | See what a pack of missions from somebody else would run and write | `spool init factory --pack ../pack` |
 | Know whether one change over several repositories can land, and in which order | `spool queue add --group change.json` |
 | Bring the notes of an Orca project over, and see its worktrees | `python3 $A/orca_import.py --repository ../my-project --note ../my-project/MEMORY.md` |
 | See the factories of all your computers in one list | `python3 $A/remote_factories.py --config remote-factories.json` |
 
-The first two show every command and every file first, and make nothing. If you agree, give
-the same command again with the hash that it printed. The pack then goes into `factory/pack`:
+For a plan, `--step` reads the queue and lists ready jobs under `would_add` without
+adding them. Repeat the command with `--submit` to add all jobs that are ready then.
+
+For a working copy or a pack, the preview shows the commands and files and makes
+nothing. To go ahead, repeat the command with the hash it printed. The pack goes
+into `factory/pack`.
 
 ```sh
 spool init factory --pack ../pack

@@ -1421,7 +1421,20 @@ impl Tree {
                 clean(&last)?;
             }
         }
+        if last != on {
+            self.hold("made", &last)?;
+        }
         Ok(made)
+    }
+
+    /// No branch leads to a commit whose checks still run, so a `git gc --prune=now` of somebody
+    /// would remove it. Until the next one of this name, a ref of this worktree does.
+    pub(super) fn hold(&self, name: &str, commit: &str) -> Result<()> {
+        // Git itself has refs for each worktree, and looks at none of another one when it prunes.
+        let place = self.dir.file_name().unwrap_or_default().to_string_lossy();
+        let held = format!("refs/spool/{name}/{}/{place}", self.branch);
+        self.text(&["update-ref", &held, commit])?;
+        Ok(())
     }
 
     /// Bring these commits together with a branch that moved on meanwhile. Where
