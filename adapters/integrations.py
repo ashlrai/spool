@@ -289,15 +289,19 @@ def codex_plugins(result):
         require(isinstance(plugins, list))
         total += len(plugins)
         require(total <= MAX_ROWS)
-    rows = markets[0]["plugins"] if len(markets) == 1 else [
-        row for market in markets for row in market["plugins"]
-    ]
-
     def project(row):
         require(row["installed"] is True)
         return plugin(row.get("name"), row)
 
-    return collect(rows, project)
+    if len(markets) <= 1:
+        return collect(markets[0]["plugins"] if markets else [], project)
+
+    known, other = {}, 0
+    for market in markets:
+        for row in market["plugins"]:
+            require(isinstance(row, dict))
+            other += merge(known, project(row))
+    return finish(known, other)
 
 
 def sdks(labels):

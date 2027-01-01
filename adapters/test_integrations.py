@@ -1263,7 +1263,14 @@ class Integrations(unittest.TestCase):
         import tracemalloc
 
         unknown = {"name": PRIVATE, "installed": True}
+        half = scan.MAX_ROWS // 2
         single = {"marketplaces": [{"plugins": [unknown] * scan.MAX_ROWS}]}
+        multiple = {
+            "marketplaces": [
+                {"plugins": [unknown] * half},
+                {"plugins": [unknown] * half},
+            ]
+        }
         overflow = {
             "marketplaces": [
                 {"plugins": [CODEX_PLUGIN] * scan.MAX_ROWS},
@@ -1276,13 +1283,20 @@ class Integrations(unittest.TestCase):
             result = scan.codex_plugins(single)
             _, single_peak = tracemalloc.get_traced_memory()
             tracemalloc.reset_peak()
+            multiple_result = scan.codex_plugins(multiple)
+            _, multiple_peak = tracemalloc.get_traced_memory()
+            tracemalloc.reset_peak()
             with self.assertRaises(ValueError):
                 scan.codex_plugins(overflow)
             _, overflow_peak = tracemalloc.get_traced_memory()
         finally:
             tracemalloc.stop()
         self.assertEqual(result, {"state": "ok", "items": [], "other": scan.MAX_ROWS})
+        self.assertEqual(
+            multiple_result, {"state": "ok", "items": [], "other": scan.MAX_ROWS}
+        )
         self.assertLess(single_peak, scan.MAX_ROWS * 2)
+        self.assertLess(multiple_peak, scan.MAX_ROWS * 2)
         self.assertLess(overflow_peak, scan.MAX_ROWS * 2)
 
     def test_ambiguous_json_invalid_booleans_and_large_catalogs_fail(self):
