@@ -264,6 +264,32 @@ fn a_mention_on_github_becomes_a_job_only_with_the_yes_of_a_person() {
 }
 
 #[test]
+fn a_request_that_ended_before_an_update_is_in_the_inbox_after_it() {
+    let f = Factory::new();
+    let before = (1, "OWNER", "hello");
+    f.events(&[before]);
+    f.look();
+    f.events(&[before, (2, "OWNER", "spool keep the last row")]);
+    f.look();
+    f.json(&["inbox", "answer", "request-mention-7-2", "yes"]);
+    f.json(&["queue", "work", "--allow-sleep"]);
+    let waits = || {
+        let inbox = f.json(&["inbox"]);
+        let entries = inbox["entries"].as_array().unwrap().iter();
+        entries.filter(|entry| entry["kind"] == "passing").count()
+    };
+    assert_eq!(waits(), 1);
+    // Version 0.1.59 left such a job out of those that somebody may have to look at.
+    let path = f.root().join(".spool/queue/counts.json");
+    let mut counts: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    counts.as_object_mut().unwrap().remove("passing");
+    let asking = counts["asking"].as_array_mut().unwrap();
+    asking.retain(|row| row[1] != "mention-7-2");
+    fs::write(&path, counts.to_string()).unwrap();
+    assert_eq!(waits(), 1);
+}
+
+#[test]
 fn a_request_whose_check_passed_already_says_so_and_can_be_tried_again() {
     let f = Factory::new();
     let before = (1, "OWNER", "hello");

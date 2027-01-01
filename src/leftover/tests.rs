@@ -713,6 +713,25 @@ fn a_limit_whose_time_has_not_begun_loses_nothing() {
 }
 
 #[test]
+fn a_report_says_which_limit_nobody_began_for_all_who_show_it() {
+    let pool = pool();
+    let full = |ago, ends_at| Level::new(NOW - ago, FULL, ends_at);
+    let row = |levels: Vec<Level>| {
+        let data = told(&pool, history(vec![("google-week", levels)]));
+        let row = data["windows"]["google-week"].clone();
+        let waits = holdings::waits("google-week", &row);
+        (row["unbegun"] == true, waits)
+    };
+    // One reading alone cannot tell of an end that moves along.
+    let moves = |ago| full(ago, NOW - ago + 7 * DAY);
+    assert_eq!(row(vec![moves(9 * HOUR), moves(0)]), (true, true));
+    let end = NOW + 6 * DAY;
+    assert_eq!(row(vec![full(9 * HOUR, end), full(0, end)]), (false, false));
+    let used = Level::new(NOW, FULL - 100, NOW + 7 * DAY);
+    assert_eq!(row(vec![moves(9 * HOUR), used]), (false, false));
+}
+
+#[test]
 fn an_end_that_moves_along_is_none_however_soon_somebody_looks_again() {
     let pool = pool();
     let starts = NOW - HOUR;

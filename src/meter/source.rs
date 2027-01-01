@@ -38,6 +38,7 @@ impl From<anyhow::Error> for Missed {
 }
 
 pub(super) fn fetch(c: &Collector, limit: Duration) -> Result<Collected, Missed> {
+    crate::kit::stays(&c.command)?;
     let wd = tempfile::tempdir_in(crate::storage::temp()).context("make a temporary folder")?;
     let (start, began) = (now(), Instant::now());
     let ms = limit.as_millis() as u64;

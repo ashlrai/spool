@@ -93,6 +93,11 @@ pub fn described(ids: &[String]) -> Vec<&'static Agent> {
 /// The top folder of the repository that a folder lies in. Every job begins with a copy
 /// of its last commit.
 fn repository(folder: &Path) -> Result<PathBuf> {
+    ensure!(
+        folder.is_dir(),
+        "{} is no folder. Name the one of a Git repository",
+        folder.display()
+    );
     let ask = |args: &[&str]| transport::project_git(folder, args, &[], None);
     let up = ask(&["rev-parse", "--show-cdup"])?;
     ensure!(

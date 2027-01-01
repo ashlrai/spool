@@ -160,6 +160,14 @@ class StepTests(unittest.TestCase):
                     self.assertNotIn(private, self.raw)
                 self.assertNotIn("LC_SPOOL_TRACE", json.loads((self.home / "seen").read_text())[1])
 
+    def test_the_first_wait_begins_with_the_call(self):
+        # On a busy computer milliseconds go by before the first line is written.
+        clock = iter([50.0] + [50.003] * 9)
+        with mock.patch.dict(os.environ, LC_SPOOL_TRACE="1"), mock.patch.object(worker.Steps, "write") as said:
+            with mock.patch.object(worker.time, "monotonic", lambda: next(clock)):
+                worker.Steps()
+        self.assertEqual([row.args[0]["at"] for row in said.call_args_list], [0])
+
     def test_the_model_is_told_as_soon_as_the_tool_names_it(self):
         def by(model, **more):
             line = claude({"type": "text", "text": REPLY}, **more)

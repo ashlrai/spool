@@ -2982,7 +2982,7 @@ def pypi_repair_all(project):
         findings = advisory_findings(sorted((name, pin[0]) for name, pin in pins.items()), "PyPI")
         add_import_evidence(root, findings, "PyPI", top_levels=pypi_top_levels(lock, pins))
         add_fix_evidence(findings, "PyPI")
-        repairs = [repair_cause(root, finding, "PyPI", pipenv_test_pin) for finding in findings]
+        repairs = repairs_in_time(findings, lambda finding: repair_cause(root, finding, "PyPI", pipenv_test_pin))
         return {"version": 1, "source": "osv", "base": base, "checked": len(pins),
                 "skipped": total - len(pins),
                 "tested_repairs": sum(repair["status"] == "tested" for repair in repairs), "repairs": repairs}
@@ -4329,7 +4329,7 @@ def read(source, since=None):
 
 
 def shown(url):
-    if not url.startswith("https://"):
+    if not url.startswith("https://") or "@" in urlsplit(url).netloc:
         raise ValueError("not a web page")
     # Without the space, a word would stick to the one in the next tag.
     text = " ".join(plain(fetch(url).replace("<", " <"), LIMIT).split())
@@ -4366,10 +4366,18 @@ def gone(url, words):
 
 
 def offers(pages):
-    jobs = {url: background(gone, url, words) for url, words in pages.items()
-            if isinstance(words, list) and all(isinstance(word, str) for word in words)}
+    # The site never sees the fragment. Keep it on each offer in the report.
+    links, checks = {}, {}
+    for url, words in pages.items():
+        if isinstance(url, str) and isinstance(words, list) and all(isinstance(word, str) for word in words):
+            page = url.partition("#")[0]
+            links[url] = page
+            checks.setdefault(page, set()).update(words)
+    jobs = {page: background(gone, page, words) for page, words in checks.items()}
     done, _ = wait(jobs.values(), timeout=TIMEOUT)
-    return {url: job.result() for url, job in jobs.items() if job in done and not job.exception()}
+    missing = {page: set(job.result()) for page, job in jobs.items() if job in done and not job.exception()}
+    return {url: [word for word in pages[url] if word in missing[page]]
+            for url, page in links.items() if page in missing}
 
 
 def start(source, since=None):

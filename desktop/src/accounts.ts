@@ -243,7 +243,7 @@ export function reading(l:Limit,now:number,used:boolean):Glance{
   // An empty credit says what comes next, not when nothing ends.
   if(l.state==='used_up'&&!l.resets_at)return {word:next(l,'short').replace('next ','')||words.used_up}
   const end=l.resets_at??l.ends_at
-  if(l.state==='started_over'&&end)return {word:'reset '+roughly(now-end)+' ago'}
+  if(l.state==='started_over'&&end)return {word:end<=now&&now-end<60?'just reset':'reset '+roughly(now-end)+' ago'}
   if(l.state==='blocked')return {word:'blocked'+(l.resets_at?' '+roughly(l.resets_at-now):'')}
   if(l.percent_left==null)return {word:words[l.state]}
   // A number that is some minutes old is still good for a glance.
@@ -314,5 +314,6 @@ export function spoken(a:Account,now:number,used:boolean,allowance?:MateAllowanc
   if(stateOf(a,now)||!l)return [a.name,word,mateWork(a,now)].filter(Boolean).join(', ')
   const name=a.name+(a.teammate?', '+mood(a,now):'')
   const end=l.state==='ended'||l.state==='started_over'?null:l.resets_at??l.ends_at
-  return name+', '+l.name+' '+said(l,used)+(end?', '+(l.state==='blocked'?'opens again in ':l.resets_at?'resets in ':'ends in ')+until(end,now):'')+(word&&', '+word)+(mateWork(a,now)?', '+mateWork(a,now):'')
+  const when=l.state==='started_over'?', current limit unknown':end?', '+(l.state==='blocked'?'opens again in ':l.resets_at?'resets in ':'ends in ')+until(end,now):''
+  return name+', '+l.name+' '+said(l,used)+when+(word&&', '+word)+(mateWork(a,now)?', '+mateWork(a,now):'')
 }

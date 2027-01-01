@@ -500,14 +500,25 @@ pub(super) fn run(
     let mut group = Group {
         child: super::spawn(&mut command).map_err(|e| {
             let program = Path::new(command.get_program());
-            let hint = if e.kind() == io::ErrorKind::NotFound
-                && !(program.is_absolute() && program.exists())
-            {
-                ". Check that it is installed and on PATH"
+            let gone = command
+                .get_current_dir()
+                .filter(|cwd| e.kind() == io::ErrorKind::NotFound && !cwd.exists());
+            let what = if let Some(cwd) = gone {
+                format!(
+                    "could not start command {}: the folder {} is gone",
+                    program.display(),
+                    cwd.display()
+                )
             } else {
-                ""
+                let hint = if e.kind() == io::ErrorKind::NotFound
+                    && !(program.is_absolute() && program.exists())
+                {
+                    ". Check that it is installed and on PATH"
+                } else {
+                    ""
+                };
+                format!("could not start command {}{hint}", program.display())
             };
-            let what = format!("could not start command {}{hint}", program.display());
             anyhow::Error::new(e).context(super::NotStarted(what))
         })?,
         check,

@@ -16,7 +16,7 @@ main{display:grid;gap:16px;padding:calc(24px + var(--top)) var(--side) calc(24px
 #picture[hidden]{display:none}
 #threads{margin:0;padding:0;list-style:none;display:grid;gap:8px}
 li{display:flex;justify-content:space-between;gap:12px;min-height:44px;align-items:center;color:var(--text)}
-li b{font-weight:550;color:var(--ink)}
+li b{font-weight:550;color:var(--ink);overflow-wrap:anywhere}
 li.passed span{color:var(--good)}
 li.failed span{color:var(--bad)}
 a{display:inline-flex;align-items:center;min-height:44px;color:var(--brand);font-weight:550}

@@ -106,6 +106,10 @@ spool access --sign-in codex --host studio
 This needs macOS, or a Linux with `xdg-terminal-exec`. Elsewhere Spool says which command
 to run yourself.
 
+A second account of Codex, Claude Code or Grok on this computer has a settings folder of its
+own, and its worker names `CODEX_HOME`, `CLAUDE_CONFIG_DIR` or `GROK_HOME` in its `env`. Spool
+asks for each folder by itself. The name of that sign-in is then `grok:GROK_HOME`.
+
 Codex and Grok can also sign in from [your phone](phone.md). There **Sign in** opens no
 window. The entry shows a code from the tool and opens the page of the provider, and you enter
 the code there yourself. With `--code` the command does the same.
@@ -576,8 +580,16 @@ command for each.
 | [Poolside](https://github.com/poolsideai/pool) | `poolside` |  |
 | [Stakpak](https://github.com/stakpak/agent) | `stakpak` |  |
 
-This contacts nobody. If the program or its settings are missing, it says what to do.
+This contacts nobody. Spool looks for the program on `PATH` and at least one of the
+folders in its [catalog entry](../adapters/agents.json).
 `--project` needs macOS or Linux, or [WSL2](#on-windows).
+
+For GitHub Copilot, check that `~/.copilot` exists. Even an empty
+[Linux cache](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference)
+(`~/.cache/copilot`) passes the folder check. **Connected** in the app means the pool has
+a worker. Setup does not test a session. Jobs run
+[`copilot --acp`](https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server)
+over standard input and output. GitHub lists ACP as a public preview.
 
 The agent's own settings decide who pays, and Spool cannot see that. It can be a plan that
 stops by itself, a plan that goes on for money when it is used up, or a key that is paid by

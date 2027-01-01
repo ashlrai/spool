@@ -349,7 +349,7 @@ static LOCAL_RUNS: RwLock<BTreeMap<PathBuf, usize>> = RwLock::new(BTreeMap::new(
 
 pub(crate) struct RunLock {
     dir: PathBuf,
-    _file: File,
+    file: File,
 }
 
 pub(crate) fn lock_run(dir: &Path) -> Result<RunLock> {
@@ -360,7 +360,7 @@ pub(crate) fn lock_run(dir: &Path) -> Result<RunLock> {
         .expect("local runs")
         .entry(dir.clone())
         .or_default() += 1;
-    Ok(RunLock { dir, _file: file })
+    Ok(RunLock { dir, file })
 }
 
 impl Drop for RunLock {
@@ -373,6 +373,9 @@ impl Drop for RunLock {
         if *count == 0 {
             runs.remove(&self.dir);
         }
+        // A program that another thread starts right now has a copy of the file until it runs.
+        // To close ours would leave the lock with that.
+        let _ = self.file.unlock();
     }
 }
 
@@ -2035,6 +2038,7 @@ mod tests {
         LIVENESS_PROBES.set(0);
         assert!(Ledger::load(state)?.pending.contains_key("job"));
         assert_eq!(LIVENESS_PROBES.get(), 0);
+        let _copy = waits.file.try_clone()?;
         drop(waits);
         assert!(!Ledger::load(state)?.pending.contains_key("job"));
         assert_eq!(LIVENESS_PROBES.get(), 1);

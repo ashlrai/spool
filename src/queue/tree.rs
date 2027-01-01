@@ -1590,7 +1590,13 @@ pub(super) mod tests {
         fs::create_dir(&repo)?;
         let git = |args: &[&str]| transport::project_git(&repo, args, &[], None);
         let open = |strict| {
-            let made = Tree::open(room.path().join("tree"), &repo, "spool/work", "HEAD", strict);
+            let made = Tree::open(
+                room.path().join("tree"),
+                &repo,
+                "spool/work",
+                "HEAD",
+                strict,
+            );
             made.err().map(|error| error.to_string())
         };
         git(&["init", "-q"])?;

@@ -83,6 +83,32 @@ pub(super) const WORDS: &[Words] = &[
         ],
         best: "It comes first because the work is still missing.",
         nothing: "If you do nothing, this question goes away after a week and the work stays undone." },
+    Words { of: "plan", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("again", "Try it again", "An agent does this step again, and the plan goes on once it has passed.", "An agent tries {work} again."),
+            way("go", "Leave it", "The plan stays where it is. What passed can land.", "You left the plan as it is."),
+            way("open", "See what happened", "Each try, and whether its check passed.", ""),
+            way("text", "Say what should change", "An agent does this step again with your words, and the plan goes on once it has passed.", "An agent tries {work} again, with your words."),
+        ],
+        best: "It comes first because more work waits behind it.",
+        nothing: "If you do nothing, the plan stays where it is." },
+    Words { of: "plan.files", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("open", "", "Which steps passed, and which files changed.", ""),
+            way("cancel", "Drop the plan", "Nobody does the rest. What passed can still land.", "You dropped the plan."),
+        ],
+        best: "It comes first because dropping the plan is not the only way.",
+        nothing: "If you do nothing, the plan waits." },
+    Words { of: "plan.over", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("open", "", "Which steps passed, and what they cost.", ""),
+            way("go", "Leave it", "What passed can land. A new plan does the rest.", "You left the plan as it is."),
+        ],
+        best: "It comes first because only a new plan can do the rest.",
+        nothing: "If you do nothing, the plan stays where it is." },
     Words { of: "review", several: "changes",
         ask: "Is {work} good now?",
         why: "You sent it back, and an agent made it again. Only you know whether it is what you meant.",
@@ -336,7 +362,8 @@ pub(super) const WORDS: &[Words] = &[
 
     // Accounts, keys and this computer.
     Words { of: "unread", several: "",
-        ask: "", why: "",
+        ask: "See why nobody can read what is left of your accounts.",
+        why: "Spool asks every minute, and nothing useful comes back.{cause}",
         answers: &[way("open", "See the accounts", "What each of them says, and when it was last read.", "")],
         best: "",
         nothing: "If you do nothing, no new work starts until one can be read." },
@@ -632,6 +659,14 @@ pub(super) fn of(case: &str) -> &'static Words {
     let row = WORDS.iter().find(|words| words.of == case);
     debug_assert!(row.is_some(), "{case} has no words");
     row.unwrap_or(&NONE)
+}
+
+/// Whether all that is asked and said of this kind stands here. Then nothing in it is from
+/// somebody else but `{cause}`.
+pub(super) fn own(kind: &str) -> bool {
+    let of = |words: &&Words| words.of.split('.').next() == Some(kind);
+    let mut rows = WORDS.iter().filter(of).peekable();
+    rows.peek().is_some() && rows.all(|words| !words.ask.is_empty() && !words.why.is_empty())
 }
 
 impl Words {

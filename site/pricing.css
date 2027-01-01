@@ -1,4 +1,138 @@
-.pricing {display: grid; gap: 16px; max-width: 42em}
-.pricing article {border: 1px solid var(--line); border-radius: 12px; padding: 16px}
-.pricing h2 {margin: 0 0 8px}
-.pricing p {margin: 0 0 8px}
+.pricing {
+  width: min(1160px, 100% - 2 * var(--edge));
+  margin: 0 auto;
+  padding-top: clamp(112px, 9vw, 152px);
+  font-size: 16px;
+  line-height: 1.5;
+  color: var(--soft);
+}
+.pricing h1, .pricing h2, .pricing h3, .pricing h4, .pricing strong, .pricing b {color: var(--ink)}
+.pricing h1 {font-size: clamp(46px, 6vw, 84px)}
+.pricing h2 {font-size: clamp(36px, 4vw, 54px)}
+.pricing h3, .pricing h4 {margin: 0; line-height: 1.25}
+.pricing p {max-width: none}
+.pricing header {text-align: center; margin: 0 auto clamp(28px, 3vw, 44px)}
+.pricing header p {margin: 16px auto 0; text-wrap: balance; font-size: clamp(17px, 1.5vw, 20px)}
+.pricing header a {color: var(--dye); font-weight: 500; white-space: nowrap}
+.pricing [id] {scroll-margin-top: 24px}
+@media (prefers-reduced-motion: reduce) {
+  html:has(.pricing) {scroll-behavior: auto}
+}
+
+.pricing :is(.choices, .plans) {display: grid; grid-template-columns: repeat(3, minmax(0, 1fr))}
+.pricing .choices {gap: 16px}
+.pricing article {padding: clamp(22px, 2.2vw, 32px)}
+.pricing .choices article {
+  display: flex;
+  flex-direction: column;
+  align-items: start;
+  border: 1px solid var(--line);
+  border-radius: 22px;
+  position: relative;
+  background: var(--paper);
+}
+.pricing .choices .hosted {
+  --paper: #3642c4;
+  --ink: #fff;
+  --dye: #fff;
+  --behind: #aab4ff;
+  --line: #6571e4;
+  color: #e6e9ff;
+  background: linear-gradient(145deg, #4453d6, #303bad);
+  border-color: transparent;
+}
+.pricing .hosted span {
+  position: absolute;
+  top: 28px;
+  right: 24px;
+  padding: 4px 12px;
+  border-radius: 24px;
+  background: #fff2;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.pricing .choices svg {margin-left: -7px; fill: none; stroke: var(--ink); stroke-width: 3.5; stroke-linejoin: round; stroke-linecap: round}
+.pricing .thread, .pricing .thread-end {stroke: var(--dye); stroke-width: 6px}
+.pricing .thread-end {stroke: var(--behind)}
+.pricing .choices h2 {margin: 20px 0 4px; font: 650 clamp(22px, 2vw, 27px)/1.2 system-ui, sans-serif; letter-spacing: -.03em}
+.pricing .offer {font-size: 17px; color: var(--dye); font-weight: 600; margin-bottom: 14px}
+.pricing .offer + p {margin-bottom: 26px}
+.pricing .choices a {
+  margin-top: auto;
+  padding: 12px 6px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  color: var(--ink);
+  width: 100%;
+  text-align: center;
+  font-weight: 600;
+  text-decoration: none;
+}
+.pricing .choices a:hover {border-color: var(--dye); color: var(--dye)}
+.pricing .hosted a {background: var(--ink); color: var(--paper); border-color: transparent}
+.pricing .hosted a:hover {background: #edf0ff; color: var(--paper)}
+.pricing :focus-visible {outline: 3px solid var(--dye); outline-offset: 4px}
+
+.pricing section {margin-top: clamp(52px, 5vw, 78px)}
+.pricing section h2 + p {margin-top: 14px}
+.pricing .plans {margin: 26px 0 16px; border: 1px solid var(--line); border-radius: 20px; font-variant-numeric: tabular-nums}
+.pricing .plans article + article {border-left: 1px solid var(--line)}
+.pricing .plans h3 {font-size: 21px}
+.pricing .amount {margin: 10px 0 4px}
+.pricing .amount strong {font: 650 38px/1.15 system-ui, sans-serif; letter-spacing: -.04em}
+.pricing .seats {margin-top: 8px; color: var(--ink)}
+.pricing .plans h4 {margin: 20px 0 12px; border-top: 1px solid var(--line); padding-top: 20px; font-size: 16px}
+.pricing .plans ul {list-style: none; margin: 0; padding: 0; display: grid; gap: 6px}
+.pricing .repos {margin-top: 16px; color: var(--ink)}
+.pricing .plans b {font-weight: 600}
+.pricing .rates {display: grid; grid-template-columns: 4fr 5fr; gap: clamp(28px, 6vw, 96px)}
+.pricing .rates p + p {margin-top: 10px}
+.pricing table {width: 100%; font-size: 16px; font-variant-numeric: tabular-nums}
+.pricing :is(th, td) {min-width: 0; vertical-align: middle; text-align: right; padding: 12px 0 12px 12px}
+.pricing th:first-child {padding-left: 0; text-align: left}
+.pricing th {font-weight: 600; text-wrap: balance}
+.pricing tbody, .pricing td {color: var(--ink)}
+.pricing table + p {margin-top: 16px}
+.pricing details {margin-top: 42px; border-radius: 14px; background: var(--wash); overflow-wrap: anywhere}
+.pricing details, .pricing summary {padding: 18px 22px}
+.pricing summary {position: relative; margin: -18px -22px; cursor: pointer; color: var(--ink); font-weight: 600}
+.pricing summary:focus-visible {outline-offset: -4px; border-radius: 14px}
+.pricing details article {padding: 20px 0; border-bottom: 1px solid var(--line)}
+.pricing details p {margin-top: 6px}
+.pricing > a {display: inline-block; margin-top: 12px; padding-block: 10px; color: var(--dye); font-weight: 500; text-wrap: balance}
+
+@media (max-width: 960px) {
+  .pricing {max-width: 690px}
+  .pricing :is(.choices, .plans, .rates) {grid-template-columns: 1fr}
+  .pricing .plans article + article {border-left: 0; border-top: 1px solid var(--line)}
+}
+@media (min-width: 961px) and (max-width: 1060px) {
+  .pricing .choices a {font-size: 15px}
+}
+@media (min-width: 640px) and (max-width: 960px) {
+  .pricing .choices article {padding-left: 148px}
+  .pricing .choices svg {position: absolute; left: 32px; top: 24px}
+  .pricing .choices h2 {margin-top: 2px}
+  .pricing .offer + p {margin-bottom: 16px}
+  .pricing .choices a {width: auto; padding-inline: 20px}
+  .pricing .plans article {display: grid; grid-template-columns: 1fr 1fr; column-gap: 32px}
+  .pricing .plans h4 {grid-area: 1/2; margin: 0; border-top: 0; padding: 0}
+  .pricing .plans ul {grid-area: 2/2/5}
+  .pricing .repos {grid-area: 5/2}
+}
+@media (max-width: 639px) {
+  .pricing {padding-top: 92px}
+  .pricing header p {margin-top: 10px}
+  .pricing .choices h2 {margin-top: 12px}
+  .pricing .offer + p {margin-bottom: 20px}
+  .pricing .choices svg {width: 72px; height: 48px}
+  .pricing .hosted span {top: 24px; right: 20px}
+}
+@media (max-width: 385px) {
+  .pricing article, .pricing details, .pricing summary {padding: 18px}
+  .pricing summary {margin: -18px}
+  .pricing .amount strong {font-size: 32px}
+  .pricing table {font-size: 15px}
+  .pricing :is(th, td) {padding-left: 8px}
+}
