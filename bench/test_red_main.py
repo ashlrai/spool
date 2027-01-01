@@ -16,7 +16,8 @@ SINCE = "2026-01-01T00:00:00Z"
 
 def repair(number, opened, closed=None, title="Repair main", **more):
     return {"number": number, "title": title, "created_at": opened, "closed_at": closed,
-            "state": "closed" if closed else "open", **more}
+            "state": "closed" if closed else "open", "user": {"login": "github-actions[bot]"},
+            "author_association": "NONE", **more}
 
 
 # Closed repair, still-open repair, and two runs of red in a row.
@@ -65,6 +66,12 @@ class RedMainTests(unittest.TestCase):
         empty = listed([CLOSED], since="2026-01-03T00:00:00Z")
         self.assertEqual(empty["issues"], [])
         self.assertIsNone(empty["median_seconds"])
+
+    def test_only_the_project_itself_says_that_main_is_red(self):
+        stranger = repair(7, "2026-01-02T10:00:00Z", "2026-01-02T11:00:00Z",
+                          user={"login": "ann"}, author_association="NONE")
+        found = listed([stranger, CLOSED])
+        self.assertEqual([one["number"] for one in found["issues"]], [2])
 
     def test_a_repair_that_closes_after_the_end_counts_only_until_then(self):
         found = listed([repair(6, "2026-01-05T10:00:00Z", "2026-01-05T14:00:00Z")])

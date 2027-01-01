@@ -383,26 +383,39 @@ impl Offer {
     }
 }
 
+/// The name of a program, without the folder that only this computer has.
+fn program(word: &str) -> Option<String> {
+    let bare = word.trim_matches(|c| "\"'`".contains(c));
+    let program = Path::new(bare);
+    let name = program.file_name()?.to_str()?;
+    (program.is_absolute() && bare.ends_with(name)).then(|| word.replace(bare, name))
+}
+
+/// Whether this argument is one path, even if a folder in it has a space.
+fn one_path(word: &str) -> bool {
+    Path::new(word).is_absolute()
+        && word
+            .split_whitespace()
+            .skip(1)
+            .all(|part| !part.starts_with('-'))
+}
+
 /// The command for somebody else, who has the program in a place of their own.
 fn there(command: &[String]) -> Vec<String> {
     let word = |word: &String| {
+        if one_path(word) {
+            return program(word).unwrap_or_else(|| crate::still::plain(word));
+        }
         let mut out = String::new();
         let mut rest = word.as_str();
         while !rest.is_empty() {
-            let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+            let quote = rest.chars().next().filter(|c| "\"'`".contains(*c));
+            let end = match quote {
+                Some(quote) => rest[1..].find(quote).map(|at| at + 2).unwrap_or(rest.len()),
+                None => rest.find(char::is_whitespace).unwrap_or(rest.len()),
+            };
             let (token, after) = rest.split_at(end);
-            let bare = token.trim_matches(|c| "\"'`".contains(c));
-            let program = Path::new(bare);
-            let name = program
-                .is_absolute()
-                .then(|| program.file_name())
-                .flatten()
-                .and_then(|name| name.to_str())
-                .filter(|name| bare.ends_with(name));
-            match name {
-                Some(name) => out.push_str(&token.replace(bare, name)),
-                None => out.push_str(&crate::still::plain(token)),
-            }
+            out.push_str(&program(token).unwrap_or_else(|| crate::still::plain(token)));
             let n = after.chars().next().map(char::len_utf8).unwrap_or(0);
             out.push_str(&after[..n]);
             rest = &after[n..];

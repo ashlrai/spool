@@ -585,6 +585,19 @@ fn a_job_for_others_names_the_program_of_its_test_without_its_place() {
         "{text}"
     );
     assert!(!text.contains("client"), "{text}");
+
+    let spaced = home.path().join("Jane Doe/venv/bin");
+    fs::create_dir_all(&spaced).unwrap();
+    std::os::unix::fs::symlink(found.trim(), spaced.join("python3")).unwrap();
+    let mut named = area("mean", "code_.py", "check.py");
+    named["test"][0] = json!(spaced.join("python3"));
+    let f = Outside::new(json!({"areas":[named, area("top", "top.py", "check_top.py")]}));
+    f.pass();
+    let issues = f.read("issues");
+    let text = issues[0]["bodyText"].as_str().unwrap();
+    assert!(text.contains("```sh\npython3 -B check.py\n```"), "{text}");
+    assert!(!text.contains("Jane"), "{text}");
+    assert!(!text.contains("Doe"), "{text}");
 }
 
 #[test]

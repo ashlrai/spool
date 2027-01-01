@@ -576,7 +576,17 @@ def go_private():
 
 def go_match(pattern, name):
     """One part of a module name, as Go's path.Match reads a pattern. A bad pattern fits nothing."""
+    seen = {}
+
     def fits(pattern, name):
+        key = (pattern, name)
+        if key in seen:
+            return seen[key]
+        answer = match(pattern, name)
+        seen[key] = answer
+        return answer
+
+    def match(pattern, name):
         while pattern:
             if pattern[0] == "*":
                 pattern = pattern[1:]

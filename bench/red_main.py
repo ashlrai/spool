@@ -1,7 +1,8 @@
 """List each Repair main issue and how long main stayed red. Reads public GitHub data; writes nothing.
 
 The count matches adapters/public_numbers.py: an issue titled Repair main is red from when it
-opened until it closed, or until the chosen end if it is still open.
+opened until it closed, or until the chosen end if it is still open. Only a workflow of the
+project, or somebody with rights in it, can open one that counts.
 """
 
 import argparse
@@ -19,6 +20,7 @@ import urllib.request
 API = "https://api.github.com"
 REPO = "ashlrai/spool"
 TITLE = "Repair main"
+RIGHTS = ("OWNER", "MEMBER", "COLLABORATOR")
 
 
 def seconds(text):
@@ -74,6 +76,10 @@ def repairs(issues, until):
     kept = []
     for issue in issues:
         if not isinstance(issue, dict) or issue.get("pull_request") or issue.get("title") != TITLE:
+            continue
+        # Anybody can open an issue with this title.
+        by = issue.get("user") or {}
+        if by.get("login") != "github-actions[bot]" and issue.get("author_association") not in RIGHTS:
             continue
         try:
             opened = seconds(issue["created_at"])
