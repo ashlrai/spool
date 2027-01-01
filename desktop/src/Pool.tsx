@@ -81,6 +81,8 @@ export function Pool({app,state}:{app:App;state:LayoutState}){
     count()
     const watch=new ResizeObserver(count)
     watch.observe(list.current)
+    // Folded, the pager can give the last row enough room without the list growing.
+    if(mini)watch.observe(root.current!)
     return()=>watch.disconnect()
   },[rowIds,mini,shut,full,!accounts])
   // An older engine has no list.
