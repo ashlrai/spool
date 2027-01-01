@@ -2117,6 +2117,43 @@ describe('site speed', { skip: browser.browserType().name() !== 'chromium' && 'o
   })
 })
 
+test('Cumulative readings on the same UTC day can be read without hover', () => withPage({
+  viewport: { width: 320, height: 720 }, hasTouch: true, javaScriptEnabled: false, reducedMotion: 'reduce',
+}, async page => {
+  const extra = mkdtempSync(join(out, 'history-'))
+  const count = JSON.parse(readFileSync(join(out, 'counted.json')))
+  count.read_at = '2028-01-03T02:14:11Z'
+  count.changes += 42
+  count.verified += 42
+  count.last_7_days = { changes: 942, verified: 892 }
+  count.history.rows.push([count.read_at, count.changes, count.verified, null])
+  count.pace.rows.push([latest, 42, 42])
+  writeFileSync(join(extra, 'counted.json'), JSON.stringify(count))
+  execFileSync('node', [at('build.mjs'), extra, join(extra, 'counted.json')])
+  await page.route('**/numbers', route => route.fulfill({ path: join(extra, 'numbers.html'), headers: { [policy.key]: policy.value } }))
+  await page.goto('/numbers')
+
+  const curve = page.locator('.curve').first()
+  const points = curve.locator('.at text')
+  await expect(points.nth(-2)).toContainText('Jan 3, 00:00 UTC')
+  await expect(points.last()).toContainText('Jan 3, 02:14 UTC')
+  const point = await points.last().boundingBox(), label = await curve.locator('.label.all').boundingBox()
+  assert.ok(point.y + point.height <= label.y && point.x + point.width <= 320)
+  await expect(curve.getByRole('img', { name: /02:14 UTC\. Cumulative change counts follow the chart/ })).toBeVisible()
+  const summary = page.getByText('Cumulative change counts', { exact: true })
+  await summary.tap()
+  const table = page.getByRole('table', { name: 'Cumulative change counts' })
+  await expect(table.getByRole('columnheader')).toHaveText(['As of (UTC)', 'Changes', 'Verified'])
+  await expect(table.locator('tbody tr')).toHaveCount(count.history.rows.length)
+  await expect(table.locator('tbody tr').first().locator('th, td')).toHaveText(['Jan 3, 2028 02:14:11', '93,642', '88,442'])
+  await expect(table.locator('tbody tr').nth(1).locator('th, td')).toHaveText(['Jan 3, 2028 00:00:00', '93,600', '88,400'])
+  assert.ok(await table.evaluate(el => el.getBoundingClientRect().right <= innerWidth))
+  await summary.press('Space')
+  await expect(table).toBeHidden()
+  await summary.press('Enter')
+  await expect(table).toBeVisible()
+}))
+
 test('the downloads section reuses the existing public count poll, retaining dated evidence',async()=>{
   const extra=mkdtempSync(join(tmpdir(),'spool-downloads-page-'))
   const started_at='2026-01-01T00:00:00Z', base=Date.parse(started_at)

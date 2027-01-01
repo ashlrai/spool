@@ -766,6 +766,16 @@ class Site(unittest.TestCase):
         self.assertIn('Only show the diff if something landed', first)
         self.assertNotIn('itself with "status":"resting" and "landed":1', first)
 
+    def test_agent_checks_for_claims_before_taking_a_job(self):
+        for folder in (SITE, OUT):
+            with self.subTest(folder=folder):
+                guide = (folder / "llms.txt").read_text()
+                jobs = guide.partition("## Take jobs\n")[2].partition("\n## ")[0]
+                before, take, _ = " ".join(jobs.split()).partition("Take the oldest one that nobody took in the last day")
+                self.assertTrue(take)
+                self.assertIn("read its text and its comments first", before)
+                self.assertIn("A claim can be in either", before)
+
     def test_agent_guides_explain_the_factory_and_context_limits(self):
         text = (OUT / "llms.txt").read_text()
         for name in ("llms.txt", "agents.md"):
