@@ -291,7 +291,7 @@ class SourceBuild:
                         try:
                             os.killpg(child.pid, signal.SIGKILL)
                         except (ProcessLookupError, PermissionError):
-                            with suppress(ProcessLookupError):
+                            with suppress(ProcessLookupError, PermissionError):
                                 child.kill()
                         child.wait()
                     if timed_out:

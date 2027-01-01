@@ -962,6 +962,24 @@ class SourceTests(unittest.TestCase):
                         "source_build_failed", timeout=1)
         self.assertEqual(len(killed), 1)
 
+    @unittest.skipUnless(os.name == "posix", "process groups")
+    def test_a_timed_out_build_still_reports_timeout_when_both_kills_are_denied(self):
+        wait = subprocess.Popen.wait
+
+        def timeout(child, timeout=None):
+            if timeout is not None:
+                raise subprocess.TimeoutExpired("cmd", timeout)
+            return wait(child)
+
+        eperm = PermissionError(1, "Operation not permitted")
+        with patch.object(subprocess.Popen, "wait", timeout), \
+                patch.object(subprocess.Popen, "kill", side_effect=eperm) as kill, \
+                patch("os.killpg", side_effect=eperm), \
+                self.assertRaisesRegex(Stop, "source_build_timeout"):
+            Builder.run(self.root, None, [sys.executable, "-I", "-S", "-c", ""],
+                        "source_build_failed", timeout=1)
+        kill.assert_called_once()
+
     @unittest.skipIf(sys.version_info < (3, 11), "development builds require Python 3.11")
     def test_an_unresolvable_workspace_is_reported_as_a_failed_build(self):
         with patch.object(source.sys, "platform", "darwin"), \
