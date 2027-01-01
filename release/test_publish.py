@@ -481,9 +481,15 @@ class PublishTests(unittest.TestCase):
 
     def test_a_single_line_worker_list_is_rejected_when_updating(self):
         self.work("print(2)")
+        fence = hashlib.sha256(b"print(1)  # PREVIOUS_FENCES").hexdigest()
         (self.root / publish.WORKERS).write_text(
             'const PREVIOUS: &[&str] = &[];\n'
-            'const PREVIOUS_FENCES: &[&str] = &[];\n', encoding="utf-8")
+            '/* const PREVIOUS: &[&str] = &[\n'
+            '    "old", // v0.0.1\n'
+            ']; */\n'
+            'const PREVIOUS_FENCES: &[&str] = &[\n'
+            f'    "{fence}", // v0.0.1\n'
+            '];\n', encoding="utf-8")
         with patch.multiple(publish, ROOT=self.root, bump=lambda *_: None):
             with self.assertRaisesRegex(publish.ReleaseError, "has no list PREVIOUS"):
                 publish.state(f"v{self.now}", "")

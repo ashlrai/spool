@@ -524,7 +524,7 @@ def unlisted(known=None):
 
     def listed(name):
         found = re.search(rf"const {name}: &\[&str\] = &\[(.*?)\];", known, re.S)
-        require(found, f"{WORKERS} has no list {name}.")
+        require(found and found[1].startswith("\n"), f"{WORKERS} has no list {name}.")
         return found[1]
 
     return {name: digest for name, digest in sent.items() if digest not in listed(name)}
