@@ -395,6 +395,24 @@ print(json.dumps(%r))
             self.assertTrue((home / "usage").is_file())
             self.assertFalse((home / "models").exists())
 
+    def test_agy_checks_each_mapped_window_before_requesting_models(self):
+        data = agy()
+        week, _ = data["command"]["data"]["groups"][-1]["buckets"]
+        week["error"] = PRIVATE
+        home = self.fake_cli("agy", """
+if sys.argv[1:] == ["models"]:
+    (home / "models").touch()
+    sys.exit()
+print(json.dumps(%r))
+""" % data)
+        self.env["SPOOL_MODELS"] = "1"
+        for source in ("weekly", "missing"):
+            with self.subTest(source=source):
+                self.assertEqual(self.reject({}, *AGY, "--map", source + "=week", "--fetch"), 1)
+                self.assertFalse((home / "models").exists())
+        self.check({}, *AGY, "--fetch", short=9876)
+        self.assertTrue((home / "models").exists())
+
     def test_the_models_of_antigravity_come_along_only_when_asked_for(self):
         rows = ["Fetching available models...", "gemini-4-neon-low\tGemini Neon (Low)", "claude-opus-5-5-low\tPRIVATE",
                 "gemini-pro-orchestrator\tPRIVATE", "gemini-helium-high\tGemini Helium (High)"]
