@@ -606,6 +606,18 @@ print(json.dumps(packet))
         self.assertTrue(reply["result"]["isError"])
         self.assertEqual(reply["result"]["content"][0]["text"], "Inbox is locked.")
 
+    def test_native_tell_errors_reject_unpaired_surrogates(self):
+        self.native = m.Native(SimpleNamespace(actor="alice", expect_pool=SCOPE, contribute=False,
+                                               spool=sys.executable, pool=str(Path(__file__).resolve())))
+        with patch.object(subprocess, "Popen") as run:
+            child = run.return_value
+            child.stdout.read.return_value = b""
+            child.returncode = child.wait.return_value = child.poll.return_value = 1
+            run.side_effect = lambda *args, stderr, **kwargs: (stderr.write(b'{"tell":"\\ud800"}'), child)[1]
+            with self.assertRaises(ValueError) as failure:
+                self.native.call("spool_team_inbox", {}, threading.Event())
+        self.assertNotIsInstance(failure.exception, m.Told)
+
     def test_non_object_native_stderr_raises_value_error(self):
         self.native = m.Native(SimpleNamespace(actor="alice", expect_pool=SCOPE, contribute=False,
                                                spool=sys.executable, pool=str(Path(__file__).resolve())))

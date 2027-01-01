@@ -156,7 +156,7 @@ def tools(contribute, proposal=None):
 def visible(text):
     # Mirror the native text review. Tabs, LF and CRLF are ordinary source whitespace.
     return isinstance(text, str) and not re.search(
-        f"[{CONTROL}{TURNS}\u061c\u200e\u200f]|\r(?!\n)", text)
+        f"[{CONTROL}{TURNS}\u061c\u200e\u200f\ud800-\udfff]|\r(?!\n)", text)
 
 
 def source_map(files):
@@ -559,7 +559,7 @@ class Server:
             return invalid
         try:
             checked = arguments(name, fields, self.native.actor, self.proposal)
-        except (ValueError, UnicodeError) as why:
+        except ValueError as why:
             return self.result(idx, tool_error(str(why) if isinstance(why, Told) else
                                                "Invalid arguments. No call started. Check schema descriptions."), modern)
         flag = threading.Event()
