@@ -307,9 +307,11 @@ class Mission:
             require(directory(self.root, False) == self.root_inode)
             for folder in self.dirs:
                 key = ("dir", folder)
-                if key not in seen:
-                    identity = directory(folder, False)
-                    require(identity)
+                identity = directory(folder, False)
+                require(identity)
+                if key in seen:
+                    require(seen[key] == identity)
+                else:
                     seen[key] = identity
             marks = []
             remaining = MAX

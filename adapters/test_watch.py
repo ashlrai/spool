@@ -2293,6 +2293,29 @@ class WatchTests(unittest.TestCase):
             self.assertIsNone(mission.sample({}))
         self.assertEqual(read.call_count, 0)
 
+    def test_replaced_shared_source_folder_is_not_read_during_sampling(self):
+        pkg = self.source.parent / "pkg"
+        pkg.mkdir()
+        (pkg / "a b").write_text("ok")
+        (pkg / "other").write_text("ok")
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "other").write_text("PRIVATE")
+        spec = json.loads(self.mission.read_text())
+        self.mission.write_text(json.dumps(dict(spec, files=["pkg/a b"])))
+        second = self.root / "second.json"
+        second.write_text(json.dumps(dict(spec, files=["pkg/other"])))
+        pins = watch.Pins()
+        first_mission = watch.Mission(self.mission, pins, {})
+        second_mission = watch.Mission(second, pins, {})
+        seen = {}
+        self.assertIsNotNone(first_mission.sample(seen))
+        pkg.rename(self.root / "moved")
+        pkg.symlink_to(outside)
+        with patch.object(watch, "fingerprint", wraps=watch.fingerprint) as read:
+            self.assertIsNone(second_mission.sample(seen))
+        self.assertEqual(read.call_count, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
