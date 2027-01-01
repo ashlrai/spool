@@ -26,6 +26,7 @@ import os
 import re
 import signal
 import socket
+import ssl
 import stat
 import sys
 import time
@@ -510,6 +511,11 @@ def main(argv):
         reason = "Could not resolve api.z.ai. Check DNS settings and try again."
     except http.client.RemoteDisconnected:
         reason = "api.z.ai closed the connection before replying. Try again later."
+    except ssl.SSLCertVerificationError:
+        reason = (
+            "The certificate from api.z.ai could not be verified. "
+            "Check this computer's clock and CA certificates."
+        )
     except (OSError, http.client.HTTPException):
         reason = "Could not read the quota response. Check your connection and TLS settings."
     except (UnicodeDecodeError, json.JSONDecodeError):

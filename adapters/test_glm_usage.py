@@ -785,6 +785,15 @@ class GlmTests(unittest.TestCase):
         self.invoke(b"", "--fetch", reason="closed the connection before replying. Try again")
         self.connection.close.assert_called_once_with()
 
+    def test_fetch_names_a_certificate_that_does_not_verify(self):
+        # A wrong clock or a missing CA store fails here, not in the connection.
+        reason = "The certificate from api.z.ai could not be verified."
+        self.connection.request.side_effect = ssl.SSLCertVerificationError(1, PRIVATE)
+        for windows in (False, True):
+            with self.subTest(windows=windows), patch.object(glm_usage, "WINDOWS", windows):
+                self.invoke(envelope(SHORT), "--fetch", reason=reason)
+        self.assertEqual(self.connection.close.call_count, 2)
+
     def test_connection_closed_mid_response_says_it_was_cut_short(self):
         data = envelope(SHORT, WEEK)
         self.response.length = len(json.dumps(data).encode()) + 1
