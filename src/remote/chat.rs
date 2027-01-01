@@ -1223,7 +1223,7 @@ impl Server {
     }
 
     fn turn(&self, id: &str) -> Result<Value> {
-        let turns = self.turns()?;
+        let turns = self.shown(self.turns()?);
         let mut turns = turns.as_array().into_iter().flatten();
         let turn = turns.find(|t| t["id"] == id).cloned();
         turn.context("The leader’s answer is on your computer")

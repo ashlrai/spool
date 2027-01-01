@@ -250,8 +250,9 @@ def lenders(rows, line, agents):
             one = people.setdefault(login, {"login": login, "requests": 0, "changes": 0, "agents": []})
             one["requests"] += 1
             one["changes"] += brought[merge]
-            name = agent and agents.told(agents.worker(agent), 0)["name"]
-            one["agents"] = sorted({*one["agents"], name} - {""})
+            key = agent and agents.worker(agent)
+            name = key and agents.told(key, 0)["name"]
+            one["agents"] = sorted({*one["agents"], name or ""} - {""})
     return sorted(people.values(), key=lambda one: (-one["changes"], one["login"]))
 
 

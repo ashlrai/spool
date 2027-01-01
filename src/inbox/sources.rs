@@ -607,9 +607,10 @@ impl<'a> See<'a> {
             };
             let linked = draft.link.starts_with("https://");
             // A yes is for all of the words, so whatever is not shown here is named.
-            let rest = match linked {
-                true => "Read all of it there first.",
-                false => "The job has the rest.",
+            let rest = match (linked, draft.more > 0) {
+                (true, _) => "Read all of it there first.",
+                (false, true) => "Read the request for the rest.",
+                (false, false) => "The job has the rest.",
             };
             let shown = excerpt(&whole, 1000);
             if shown != whole {

@@ -569,6 +569,22 @@ fn a_job_for_others_names_the_program_of_its_test_without_its_place() {
     let text = issues[0]["bodyText"].as_str().unwrap();
     assert!(text.contains("```sh\npython3 -B check.py\n```"), "{text}");
     assert!(!text.contains("client"), "{text}");
+
+    let mut wrapped = area("mean", "code_.py", "check.py");
+    wrapped["test"] = json!([
+        "sh",
+        "-c",
+        format!("{} -B check.py", bin.join("python3").display())
+    ]);
+    let f = Outside::new(json!({"areas":[wrapped, area("top", "top.py", "check_top.py")]}));
+    f.pass();
+    let issues = f.read("issues");
+    let text = issues[0]["bodyText"].as_str().unwrap();
+    assert!(
+        text.contains("```sh\nsh -c 'python3 -B check.py'\n```"),
+        "{text}"
+    );
+    assert!(!text.contains("client"), "{text}");
 }
 
 #[test]

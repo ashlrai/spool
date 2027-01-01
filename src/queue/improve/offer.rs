@@ -385,15 +385,31 @@ impl Offer {
 
 /// The command for somebody else, who has the program in a place of their own.
 fn there(command: &[String]) -> Vec<String> {
-    let word = |(at, word): (usize, &String)| {
-        let program = Path::new(word);
-        let name = program
-            .file_name()
-            .filter(|_| at == 0 && program.is_absolute());
-        let name = name.and_then(|name| name.to_str());
-        name.map_or_else(|| crate::still::plain(word), str::to_owned)
+    let word = |word: &String| {
+        let mut out = String::new();
+        let mut rest = word.as_str();
+        while !rest.is_empty() {
+            let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+            let (token, after) = rest.split_at(end);
+            let bare = token.trim_matches(|c| "\"'`".contains(c));
+            let program = Path::new(bare);
+            let name = program
+                .is_absolute()
+                .then(|| program.file_name())
+                .flatten()
+                .and_then(|name| name.to_str())
+                .filter(|name| bare.ends_with(name));
+            match name {
+                Some(name) => out.push_str(&token.replace(bare, name)),
+                None => out.push_str(&crate::still::plain(token)),
+            }
+            let n = after.chars().next().map(char::len_utf8).unwrap_or(0);
+            out.push_str(&after[..n]);
+            rest = &after[n..];
+        }
+        out
     };
-    command.iter().enumerate().map(word).collect()
+    command.iter().map(word).collect()
 }
 
 /// A command as somebody would type it.

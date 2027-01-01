@@ -1528,9 +1528,13 @@ impl Server {
     fn turns(&self) -> Result<Value> {
         let command = self.spool(&["lead", "--history", "--include-text", "--limit", "20"])?;
         let out = transport::run(command, b"", 10_000, 4 << 20)?;
-        let mut report: Value =
-            transport::object(&out.stdout).context("Leader history unavailable")?;
-        // The leader knows the project. What the person wrote themselves stays as it is.
+        let report: Value = transport::object(&out.stdout).context("Leader history unavailable")?;
+        Ok(report["turns"].clone())
+    }
+
+    /// The leader knows the project. What a phone or a chat is shown names no file.
+    /// What the person wrote themselves stays as it is.
+    fn shown(&self, mut turns: Value) -> Value {
         let clean = |row: &mut Value, keys: &[&str]| {
             for key in keys {
                 if let Some(text) = row[key].as_str() {
@@ -1538,13 +1542,13 @@ impl Server {
                 }
             }
         };
-        for turn in report["turns"].as_array_mut().into_iter().flatten() {
+        for turn in turns.as_array_mut().into_iter().flatten() {
             clean(turn, &["answer"]);
             for step in turn["steps"].as_array_mut().into_iter().flatten() {
                 clean(step, &["says", "text", "why", "asks", "failed"]);
             }
         }
-        Ok(report["turns"].take())
+        turns
     }
 
     fn leader(&self) -> Result<Value> {
@@ -1558,7 +1562,7 @@ impl Server {
             last.map(|q| json!({"id":q.id, "message":q.message, "at":q.at}))
         };
         let asking = last(false);
-        let mut turns = self.turns()?;
+        let mut turns = self.shown(self.turns()?);
         // What begins work needs the same yes from the computer as "Start work".
         if !self.options.start {
             for turn in turns.as_array_mut().into_iter().flatten() {

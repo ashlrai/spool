@@ -264,6 +264,17 @@ fn the_answers_of_the_leader_name_no_file_on_a_phone() {
         "The login failed, because a file is gone. See a file."
     );
     assert_eq!(turn["steps"][0]["why"], "See a file.");
+    // A follow-up still reaches the leader with the names that the first answer used.
+    let sent = factory.post(
+        "/api/leader",
+        &token,
+        json!({"message":"Use the second file."}),
+    );
+    assert_eq!(sent.0, 200);
+    let goals = fs::read_to_string(factory.root().join("goals")).unwrap();
+    assert!(goals.contains("test_a.py"), "{goals}");
+    let turn = factory.get("/api/leader", &token).1["turns"][0].take();
+    assert_eq!(turn["message"], "Use the second file.");
 }
 
 #[test]

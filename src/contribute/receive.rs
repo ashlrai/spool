@@ -731,7 +731,11 @@ impl<'a> Desk<'a> {
         }
         let mut words = vec![asked.title.clone()];
         if asked.way != Way::Own {
-            let texts = self.texts(asked, sent)?;
+            let texts: Vec<_> = self
+                .texts(asked, sent)?
+                .iter()
+                .map(|text| seen(text))
+                .collect();
             if let Some(said) = texts.iter().find_map(|text| rule::orders(text)) {
                 why.push(format!(
                     "Its commit speaks to the agents that read it (\"{said}\")."

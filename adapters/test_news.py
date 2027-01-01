@@ -3625,6 +3625,15 @@ class DeepWikiTests(unittest.TestCase):
 
 
 class AdvisoryTests(unittest.TestCase):
+    def setUp(self):
+        self.go = patch.dict(os.environ, {"GOENV": "off"})
+        self.go.start()
+        for name in ("GOPRIVATE", "GONOPROXY", "GONOSUMDB"):
+            os.environ.pop(name, None)
+
+    def tearDown(self):
+        self.go.stop()
+
     def test_checks_exact_pypi_pins_and_uses_normalized_fix_evidence(self):
         pypi = {"name": "public", "url": "https://pypi.org/simple", "verify_ssl": True}
         pin = {"index": "public", "version": "==1!2.0rc1.post2.dev3"}
@@ -3758,6 +3767,7 @@ exclude(
             # A pattern fits the beginning of a name, part by part.
             ({"GOPRIVATE": "git.acme.example,*.corp.example, github.com/acme/"}, names[:3] + names[4:5]),
             ({"GONOSUMDB": "github.com/acme*"}, names[4:6]), ({"GONOPROXY": "git.acme.example/billing"}, names[:2]),
+            ({"GOPRIVATE": "github.com/[^x]*"}, names[4:]),
             ({"GOPRIVATE": "git.acme.example", "GONOPROXY": "none"}, names[:2]),
         ):
             with self.subTest(env=env):

@@ -581,6 +581,13 @@ class Parts(unittest.TestCase):
         self.assertIsNone(agents.signed("Codex <codex@example.com>"))
         self.assertIsNone(agents.signed("claude-dupont"))
 
+    def test_a_name_that_cannot_go_on_the_page_is_left_out(self):
+        agents = numbers.Agents(json.loads((HERE / "agents.json").read_text(encoding="utf-8")))
+        rows = {"one": "one\t1\t\t\t\tkim\tcodex", "two": "two\t2\t\t\t\tkim\t-private"}
+        line = [{"commit": "one", "changes": [1]}, {"commit": "two", "changes": [1, 2]}]
+        found = numbers.lenders(rows, line, agents)
+        self.assertEqual(found, [{"login": "kim", "requests": 2, "changes": 3, "agents": ["Codex"]}])
+
     def test_the_curve_has_a_readable_number_of_steps(self):
         start = numbers.seconds("2026-01-01T09:30:00Z")
         for days, step, first, count in ((1, "hour", "2026-01-01T09:00:00Z", 26), (100, "day", "2026-01-01T00:00:00Z", 102),

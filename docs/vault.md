@@ -125,8 +125,9 @@ It works for MCP servers as well. Put `spool` in front of the server's command:
 - A stand-in protects a key from logs, prompts, commits, crash reports and
   other hosts. An agent can still *use* the key at its service while it runs.
 - A worker that gets a key itself, by its `env` in the pool file, could repeat it. Spool
-  takes it out of what the agent says, and an answer that writes it into a file counts
-  for nothing.
+  takes out a key it knows by its name or its length, and an answer that writes that
+  value into a file counts for nothing unless the file had it already. A stand-in of
+  the vault covers more than this.
 - A key is taken out of an answer in the form it was sent. If a service encodes
   it in another way, splits it, or compresses its answer unasked, the program
   can see it.

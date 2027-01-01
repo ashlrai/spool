@@ -18,7 +18,6 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 import ast
-import fnmatch
 import hashlib
 import html
 import http.client
@@ -575,12 +574,57 @@ def go_private():
                               if pattern.strip() not in ("", "none")))
 
 
+def go_match(pattern, name):
+    """One part of a module name, as Go's path.Match reads a pattern. A bad pattern fits nothing."""
+    def fits(pattern, name):
+        while pattern:
+            if pattern[0] == "*":
+                pattern = pattern[1:]
+                return any(fits(pattern, name[at:]) for at in range(len(name) + 1))
+            if not name:
+                return False
+            if pattern[0] == "?":
+                pattern, name = pattern[1:], name[1:]
+                continue
+            if pattern[0] == "[":
+                end, negated = 1, pattern[1:2] == "^"
+                end += negated
+                chars, closed = set(), False
+                while end < len(pattern):
+                    if pattern[end] == "]" and chars:
+                        closed = True
+                        break
+                    if pattern[end] == "\\" and end + 1 < len(pattern):
+                        chars.add(pattern[end + 1])
+                        end += 2
+                        continue
+                    if end + 2 < len(pattern) and pattern[end + 1] == "-" and pattern[end + 2] != "]":
+                        chars.update(map(chr, range(ord(pattern[end]), ord(pattern[end + 2]) + 1)))
+                        end += 3
+                        continue
+                    chars.add(pattern[end])
+                    end += 1
+                if not closed or (name[0] in chars) == negated:
+                    return False
+                pattern, name = pattern[end + 1:], name[1:]
+                continue
+            if pattern[0] == "\\":
+                pattern = pattern[1:]
+                if not pattern:
+                    return False
+            if pattern[0] != name[0]:
+                return False
+            pattern, name = pattern[1:], name[1:]
+        return not name
+    return fits(pattern, name)
+
+
 def go_public(versions):
     """Without the private ones. As Go reads it, a pattern fits the beginning of a name, part by part."""
     patterns = [pattern.rstrip("/").split("/") for pattern in go_private()]
     parts = {name: name.split("/") for name, _ in versions}
     hidden = {name for name, have in parts.items() for wanted in patterns
-              if len(have) >= len(wanted) and all(map(fnmatch.fnmatchcase, have, wanted))}
+              if len(have) >= len(wanted) and all(go_match(want, part) for part, want in zip(have, wanted))}
     return {(name, version) for name, version in versions if name not in hidden}
 
 
