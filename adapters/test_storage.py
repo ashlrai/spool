@@ -1261,6 +1261,45 @@ sys.stdin.read()"""
                     patch.object(storage.subprocess, "run", return_value=run):
                 self.assertIsNone(self.opened())
 
+    def test_linux_open_file_paths_are_not_kept_all_at_once(self):
+        paths = [f"/proc/1/fd/{n}" for n in range(20)]
+        counted = []
+
+        class Entries:
+            def __init__(self):
+                self.at = 0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *more):
+                pass
+
+            def __iter__(self):
+                return self
+
+            def __next__(self):
+                if self.at == len(paths):
+                    raise StopIteration
+                self.at += 1
+                return storage.argparse.Namespace(path=paths[self.at - 1])
+
+        entries = Entries()
+
+        def stat(path):
+            if path.startswith("/proc/1/fd/"):
+                counted.append(entries.at)
+            return storage.argparse.Namespace(st_dev=1, st_ino=2)
+
+        maps = lambda path, mode: io.BytesIO(b"")
+        with patch.object(storage.os, "listdir", return_value=["1"]), \
+                patch.object(storage.os, "scandir", return_value=entries), \
+                patch.object(storage.os, "stat", stat), \
+                patch.object(storage, "open", maps, create=True):
+            rows = list(storage.open_on_linux())
+        self.assertEqual(len(rows), 22)
+        self.assertEqual(counted, list(range(1, 21)))
+
     @unittest.skipUnless(POSIX and os.getuid(), "owners and modes")
     def test_what_belongs_to_somebody_else_or_cannot_be_read_stays(self):
         folder = self.target()

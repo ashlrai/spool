@@ -217,18 +217,23 @@ def open_on_linux():
     loaded = {}
     for pid in filter(str.isdigit, os.listdir("/proc")):
         try:
-            files = [file.path for file in os.scandir(f"/proc/{pid}/fd")]
-            # A library that a program has loaded is closed again, and still in use.
-            with open(f"/proc/{pid}/maps", "rb") as maps:
-                libraries = {row[5].rstrip(b"\n") for row in (line.split(None, 5) for line in maps)
-                             if len(row) == 6 and row[5].startswith(b"/")}
+            with os.scandir(f"/proc/{pid}/fd") as entries:
+                # A library that a program has loaded is closed again, and still in use.
+                with open(f"/proc/{pid}/maps", "rb") as maps:
+                    libraries = {row[5].rstrip(b"\n") for row in (line.split(None, 5) for line in maps)
+                                 if len(row) == 6 and row[5].startswith(b"/")}
+                for name in (f"/proc/{pid}/cwd", f"/proc/{pid}/exe"):
+                    try:
+                        yield pid, key(os.stat(name))
+                    except OSError:
+                        pass
+                for file in entries:
+                    try:
+                        yield pid, key(os.stat(file.path))
+                    except OSError:
+                        pass
         except OSError:
             continue  # Another user's, or it just ended.
-        for name in (f"/proc/{pid}/cwd", f"/proc/{pid}/exe", *files):
-            try:
-                yield pid, key(os.stat(name))
-            except OSError:
-                pass
         for name in libraries:
             if name not in loaded:
                 loaded[name] = None
