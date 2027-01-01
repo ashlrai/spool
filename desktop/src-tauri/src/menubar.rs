@@ -8,7 +8,6 @@ use crate::{
     companion, dialog,
     requests::{Control, Request},
 };
-use anyhow::Context;
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     sync::Arc,
@@ -139,8 +138,7 @@ fn control(app: &AppHandle, action: Control) {
     let app = app.clone();
     thread::spawn(move || {
         let bridge = bridge(&app);
-        let done = bridge.present().and_then(|ws| {
-            let token = ws.context("Open a factory first")?.token;
+        let done = bridge.opened().and_then(|token| {
             bridge.handle(&token, Request::Control { action, id: None })?;
             // The menu says so when it opens again.
             let (refresh, since) = (false, u64::MAX);

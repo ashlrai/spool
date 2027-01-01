@@ -7,7 +7,7 @@ use crate::{
     requests::Request,
     session::{Workspace, keep},
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -108,22 +108,23 @@ impl Allowed {
                 continue;
             }
             let parts: Vec<_> = at.split('/').collect();
+            let numbers = number(old, at).zip(number(new, at));
+            let lower = || numbers.is_some_and(|(old, new)| new < old);
             let (kind, name) = match parts[..] {
                 ["resources", id, ..] if on(old, id) != on(new, id) => {
                     (if on(new, id) { "added" } else { "removed" }, id)
                 }
+                ["resources", _, "context_bytes"] if lower() => continue,
                 [part, id, "command" | "env" | "host" | "target" | "apps", ..]
                     if part != "resources" || on(new, id) =>
                 {
                     ("commands", id)
                 }
-                ["groups" | "windows", id, "limit" | "slots"] => {
-                    match number(old, at).zip(number(new, at)) {
-                        Some((old, new)) if new < old => continue,
-                        Some(_) => ("higher", id),
-                        None => ("other", parts[0]),
-                    }
-                }
+                ["groups" | "windows", id, "limit" | "slots"] => match numbers {
+                    Some(_) if lower() => continue,
+                    Some(_) => ("higher", id),
+                    None => ("other", parts[0]),
+                },
                 _ => ("other", parts[0]),
             };
             changes.entry(kind).or_default().insert(name.into());
@@ -161,10 +162,27 @@ impl Bridge {
         })
     }
 
+    /// The open factory with what its file says now, if that has a mistake and so did not
+    /// open. It waits for the person like any new version. One that they never allowed is
+    /// only there to look at.
+    pub(super) fn unread(&self) -> Option<Workspace> {
+        let open = self.current().ok()?.pool.clone()?;
+        let now = Workspace::open(&open.file).ok()?;
+        (now.token != open.token && self.waits(&now)).then_some(now)
+    }
+
+    /// What names the open factory in a request, also while its file has a mistake.
+    #[allow(dead_code)] // The desktop_test harness has no menu.
+    pub fn opened(&self) -> Result<String> {
+        let now = self.present();
+        let open = self.current()?.pool.as_ref().map(|ws| ws.token.clone());
+        open.map_or_else(|| now.and_then(|_| bail!("Open a factory first")), Ok)
+    }
+
     /// The open factory, if anything goes on in it while nobody looks. One that nobody
     /// has ever allowed is only there to look at.
     pub fn watched(&self) -> Option<Workspace> {
-        let open = self.present().ok().flatten();
+        let open = self.present().unwrap_or_else(|_| self.unread());
         open.filter(|ws| ws.access.trusted || self.waits(ws))
     }
 

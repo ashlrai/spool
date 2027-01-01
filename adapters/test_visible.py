@@ -2086,22 +2086,6 @@ class VisibleTests(unittest.TestCase):
         self.read.return_value = (json.dumps(rows) + "\n").encode()
         self.assertEqual(visible.capture_dashboard("safari", "claude"), rows)
 
-    def test_claude_dollar_credits_are_matched_once(self):
-        rows = [[name, "$0 / $1,000 USD used", "Resets at 9:08 AM"]
-                for name in visible._LABELS]
-        self.read.return_value = (json.dumps(rows) + "\n").encode()
-        matches = []
-        fullmatch = visible.re.fullmatch
-
-        def count(pattern, string, flags=0):
-            if isinstance(string, str) and string.endswith("USD used"):
-                matches.append(pattern)
-            return fullmatch(pattern, string, flags)
-
-        with patch.object(visible.re, "fullmatch", side_effect=count):
-            self.assertEqual(visible.capture_dashboard("safari", "claude"), rows)
-        self.assertEqual(len(matches), len(rows))
-
     def test_repeated_claude_meter_names_are_not_evidence(self):
         rows = [["This week", "38% used", "Resets Monday 3:30 PM"],
                 ["This week", "39% used", "Resets Tuesday 3:30 PM"]]

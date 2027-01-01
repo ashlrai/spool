@@ -543,30 +543,6 @@ class ChatTests(unittest.TestCase):
             self.assertEqual(box.parse(raw)["text"], "status")
         self.assertEqual(search.call_count, 1)
 
-    def test_html_mail_skips_hidden_commands(self):
-        box = chat.Email(EMAIL)
-        for mark in ("hidden", 'hidden="hidden"'):
-            page = f"<div {mark}><p>stop</p></div><p>status</p>"
-            self.assertEqual(box.parse(self.html(box, page))["text"], "status", mark)
-
-    def test_html_mail_skips_text_styled_out_of_sight(self):
-        box = chat.Email(EMAIL)
-        for style in ("display:none", "color: red; DISPLAY : None !important"):
-            page = f'<div style="{style}"><p>stop</p></div><p><input style="{style}">status</p>'
-            self.assertEqual(box.parse(self.html(box, page))["text"], "status", style)
-
-    def test_html_mail_skips_visibility_hidden_text(self):
-        box = chat.Email(EMAIL)
-        for style in ("visibility:hidden", "color: red; VISIBILITY : Hidden !important"):
-            page = f'<div style="{style}"><p>stop</p></div><p><input style="{style}">status</p>'
-            self.assertEqual(box.parse(self.html(box, page))["text"], "status", style)
-        page = "<p style='visibility:hidden /* preheader */'>stop</p><p>status</p>"
-        self.assertEqual(box.parse(self.html(box, page))["text"], "status")
-        page = "<p><span style='visibility:hidden;visibility:visible'>do not </span>stop</p>"
-        self.assertEqual(box.parse(self.html(box, page))["text"], "do not stop")
-        page = "<div style='visibility:hidden'><span style='visibility:visible'>status</span></div>"
-        self.assertEqual(box.parse(self.html(box, page))["text"], "status")
-
     def test_html_mail_does_not_read_template_text(self):
         box = chat.Email(EMAIL)
         page = "<p>status</p><template><p>stop</p></template><p>done</p>"

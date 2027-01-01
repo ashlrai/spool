@@ -33,7 +33,6 @@ LIMIT = 1024 * 1024
 WINDOWS = os.name == "nt"
 MODEL = r"(?:grok|composer)-[1-9][0-9]{0,2}(?:\.[0-9]{1,3}){0,2}"
 MAX_MODEL_LENGTH = len("composer-999.999.999")
-MAX_PATH_ENTRIES = 128
 INDENT_END = re.compile(rb"[^ \t]").search
 TOKEN_END = re.compile(rb"[^A-Za-z0-9_]").search
 TOKEN_START = re.compile(rb"[A-Za-z0-9_\n]").search
@@ -275,14 +274,6 @@ def metadata():
     )
 
 
-def without_trailing_slash(path):
-    trimmed = path.rstrip(os.sep)
-    drive = os.path.splitdrive(path)[0]
-    if not trimmed or trimmed == drive:
-        return drive + os.sep
-    return trimmed
-
-
 def inventory(usage):
     info = dict(
         metadata(),
@@ -303,13 +294,9 @@ def inventory(usage):
         # A slash at the end changes nothing. Any other spelling can lead elsewhere through a link.
         entries = list(
             dict.fromkeys(
-                normalized
-                for entry in os.environ.get("PATH", "").split(os.pathsep, MAX_PATH_ENTRIES)[:MAX_PATH_ENTRIES]
-                if os.path.isabs(entry)
-                and (
-                    (normalized := os.path.normpath(entry)) == entry
-                    or normalized == without_trailing_slash(entry)
-                )
+                os.path.normpath(entry)
+                for entry in os.environ.get("PATH", "").split(os.pathsep)
+                if os.path.isabs(entry) and os.path.normpath(entry) in (entry, entry.rstrip(os.sep))
             )
         )
         name = "grok.exe" if WINDOWS else "grok"

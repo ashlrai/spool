@@ -34,8 +34,7 @@ DIGEST = r"^[0-9a-f]{64}$"
 RELAY = r"^relay-[0-9a-f]{48}$"
 CONTROL = r"\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f"
 TURNS = r"\u202a-\u202e\u2066-\u2069"
-RESERVED = frozenset({"aux", "con", "nul", "prn", "conin$", "conout$"}
-                     | {"git~" + digit for digit in "123456789"}
+RESERVED = frozenset({"aux", "con", "git~1", "nul", "prn", "conin$", "conout$"}
                      | {prefix + digit for prefix in ("com", "lpt") for digit in "123456789¹²³"})
 QUERY = r"^[A-Za-z0-9][A-Za-z0-9_-]*(?: [A-Za-z0-9][A-Za-z0-9_-]*){0,11}$"
 FIELDS = {
@@ -414,7 +413,7 @@ class Native:
                 child.wait(timeout=1)
 
 
-def error(request_id, code=-32602, message="Invalid parameters", data=None):
+def error(request_id, code, message, data=None):
     item = dict(code=code, message=message)
     if data is not None:
         item["data"] = data
@@ -500,7 +499,8 @@ class Server:
             idx = frame.get("id") if isinstance(frame, dict) and "method" in frame else None
             return error(idx if valid_id(idx) and idx not in self.pending else None, -32600, "Invalid request")
         method = frame["method"]
-        params = frame.get("params", {})
+        # Some clients write null for what they leave out.
+        params = frame.get("params") or {}
         if "id" not in frame:
             if isinstance(params, dict):
                 if method == self.legacy == "notifications/initialized":
@@ -513,28 +513,29 @@ class Server:
         idx = frame["id"]
         if not valid_id(idx) or idx in self.pending:
             return error(None, -32600, "Invalid request ID")
+        invalid = error(idx, -32602, "Invalid parameters")
         if not isinstance(params, dict):
-            return error(idx)
+            return invalid
         params = dict(params)
         meta = params.pop("_meta", {})
         if not isinstance(meta, dict):
-            return error(idx)
+            return invalid
         version = meta.get(NAMESPACE + "protocolVersion")
         modern = NAMESPACE + "protocolVersion" in meta
         if modern:
             if version != VERSION:
                 if not matches(version, r"[0-9]{4}-[0-9]{2}-[0-9]{2}"):
-                    return error(idx)
+                    return invalid
                 return error(idx, -32022, "Unsupported protocol version",
                              dict(supported=[VERSION, *LEGACY], requested=version))
             if not isinstance(meta.get(NAMESPACE + "clientCapabilities"), dict):
-                return error(idx)
+                return invalid
         elif method == "initialize":
             selected = params.get("protocolVersion")
             if (self.legacy != method or not isinstance(selected, str)
                     or not isinstance(params.get("capabilities"), dict)
                     or not isinstance(params.get("clientInfo"), dict)):
-                return error(idx)
+                return invalid
             self.legacy = "notifications/initialized"
             hello = dict(protocolVersion=selected if selected in LEGACY else LEGACY[0],
                          serverInfo=self.info, capabilities=CAPABILITIES)
@@ -546,14 +547,14 @@ class Server:
         if modern:
             views["server/discover"] = dict(supportedVersions=[VERSION, *LEGACY], capabilities=CAPABILITIES, **cache)
         if method in views:
-            return error(idx) if params else self.result(idx, views[method], modern)
+            return invalid if any(params.values()) else self.result(idx, views[method], modern)
         if method != "tools/call":
             return error(idx, -32601, "Method not found")
         name = params.get("name")
-        fields = params.get("arguments", {})
+        fields = params.get("arguments") or {}
         if (params.keys() - {"name", "arguments"} or not isinstance(fields, dict)
                 or not isinstance(name, str) or name not in self.catalog):
-            return error(idx)
+            return invalid
         try:
             checked = arguments(name, fields, self.native.actor, self.proposal)
         except (ValueError, UnicodeError) as why:

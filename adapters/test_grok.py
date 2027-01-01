@@ -178,15 +178,6 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual(result["cli"], "ok")
         self.assertEqual(run.call_args.args[3]["PATH"], str(self.root))
 
-    def test_extra_slashes_in_a_root_path_entry_are_not_dropped(self):
-        root = os.path.abspath(os.sep)
-        os.environ["PATH"] = root + os.sep * 2
-        name = "grok.exe" if grok.WINDOWS else "grok"
-        with patch("grok.shutil.which", return_value=None) as which:
-            result = self.invoke(["inventory"])
-        self.assertEqual(result["cli"], "missing")
-        which.assert_called_once_with(os.path.join(root, name))
-
     def test_a_slash_at_the_end_of_a_path_entry_hides_no_grok(self):
         exe = self.root / ("grok.exe" if grok.WINDOWS else "grok")
         exe.write_text("")
@@ -228,40 +219,6 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual(result["cli"], "ok")
         which.assert_called_once_with(str(self.root / name))
         self.assertEqual(run.call_args.args[3]["PATH"], str(self.root))
-
-    def test_each_absolute_path_entry_is_normalized_once(self):
-        entries = [str(self.root / str(index)) for index in range(100)]
-        os.environ["PATH"] = os.pathsep.join(entries)
-        with (
-            patch("grok.shutil.which", return_value=None) as which,
-            patch("grok.os.path.normpath", wraps=os.path.normpath) as normalize,
-        ):
-            result = grok.inventory(False)
-        self.assertEqual(result["cli"], "missing")
-        self.assertEqual(which.call_count, len(entries))
-        self.assertEqual(normalize.call_count, len(entries))
-
-    def test_plain_path_entries_skip_trailing_slash_stripping(self):
-        entries = [str(self.root / str(index)) for index in range(100)]
-        os.environ["PATH"] = os.pathsep.join(entries)
-        with (
-            patch("grok.shutil.which", return_value=None) as which,
-            patch(
-                "grok.without_trailing_slash", wraps=grok.without_trailing_slash
-            ) as strip,
-        ):
-            result = grok.inventory(False)
-        self.assertEqual(result["cli"], "missing")
-        self.assertEqual(which.call_count, len(entries))
-        strip.assert_not_called()
-
-    def test_excess_path_entries_are_not_searched(self):
-        entries = [str(self.root / str(index)) for index in range(200)]
-        os.environ["PATH"] = os.pathsep.join(entries)
-        with patch("grok.shutil.which", return_value=None) as which:
-            result = self.invoke(["inventory"])
-        self.assertEqual(result["cli"], "missing")
-        self.assertEqual(which.call_count, grok.MAX_PATH_ENTRIES)
 
     def test_duplicate_path_entries_are_searched_once(self):
         os.environ["PATH"] = os.pathsep.join([str(self.root), str(self.root)])

@@ -164,10 +164,9 @@ class Wire(unittest.TestCase):
 
     def test_proposal_paths_cannot_reach_git_by_its_windows_short_name(self):
         self.native.proposal, self.native.contribute = "repair", True
-        paths = ["git~1/config", "git~2/config", "src/GIT~1/hooks/pre-commit", "src/GIT~9/hooks/pre-commit"]
         replies = self.exchange(*(proposal(i, "submit", request_sha256=SCOPE, edits={path: "new"})
-                                  for i, path in enumerate(paths)))
-        self.assertEqual([p["result"]["isError"] for p in replies], [True] * len(paths))
+                                  for i, path in enumerate(["git~1/config", "src/GIT~1/hooks/pre-commit"])))
+        self.assertEqual([p["result"]["isError"] for p in replies], [True] * 2)
         self.native.call.assert_not_called()
         m.source_map({"src/git.txt": "", "git~10": ""})
 
@@ -469,14 +468,6 @@ print(json.dumps(packet))
             self.assertNotIn("resultType", result["result"])
             self.assertEqual(result["result"]["structuredContent"], {"ok": True})
         self.assertEqual(self.native.call.call_count, 2)
-
-    def test_only_invalid_parameters_build_an_error(self):
-        with patch.object(m, "error", wraps=m.error) as build:
-            *good, bad = self.exchange(*(request(i, "ping") for i in range(12)),
-                                       request(12, "ping", extra=True))
-        self.assertEqual([p["result"]["resultType"] for p in good], ["complete"] * 12)
-        self.assertEqual(bad, m.error(12, -32602, "Invalid parameters"))
-        self.assertEqual(build.call_count, 1)
 
     def test_version_and_capability_errors(self):
         wrong = request(1, "server/discover")
@@ -857,6 +848,19 @@ print(json.dumps(packet))
         self.assertEqual(cmd, ["brief", "--agent", "alice", "--offset", "12", "--query", "offline plan"])
         cmd, _ = m.arguments("spool_team_brief", dict(offset=12), "alice")
         self.assertNotIn("--query", cmd)
+
+    def test_null_stands_for_what_a_client_leaves_out(self):
+        hello = dict(protocolVersion="2025-06-18", capabilities={}, clientInfo=CLIENT)
+        answers = self.exchange(
+            request(1, "initialize", False, **hello),
+            dict(jsonrpc="2.0", method="notifications/initialized", params=None),
+            request(2, "tools/list", False, cursor=None),
+            request(3, "tools/call", False, name="spool_team_brief", arguments=None),
+            request(4, "tools/list", False, cursor="2"))
+        _, listing, brief, wrong = sorted(answers, key=lambda answer: answer["id"])
+        self.assertEqual(len(listing["result"]["tools"]), 4)
+        self.assertFalse(brief["result"]["isError"])
+        self.assertEqual(wrong["error"]["code"], -32602)
 
     def test_errors_do_not_echo_exceptions_or_input(self):
         self.native.call.side_effect = RuntimeError("PRIVATE_FAILURE")

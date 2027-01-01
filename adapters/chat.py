@@ -447,46 +447,31 @@ def html_text(raw):
         skip = {"script", "style", "head", "template", "title"}
         blocks = {"p", "div", "tr", "li", "h1", "h2", "h3", "h4", "table"}
         # These do not end. Leaving <br> on the stack would hide the rest.
-        void = {"br", "img", "hr", "meta", "link", "wbr",
-                "area", "base", "col", "embed", "input", "source", "track"}
+        void = {"br", "img", "hr", "meta", "link", "wbr"}
 
         def __init__(self):
             super().__init__(convert_charrefs=True)
             self.parts, self.hidden, self.kept = [], [], 0
 
-        def _shown(self):
-            return not self.hidden or self.hidden[-1][1] == "visible"
-
-        def _open(self, tag):
-            return any(name == tag for name, _ in self.hidden)
-
         def handle_data(self, data):
-            if self._shown():
+            if not self.hidden:
                 self.parts.append(data)
                 if data.strip():
                     self.kept += len(" ".join(data.split()))
 
         def handle_starttag(self, tag, attrs):
             if tag in self.void:
-                if self._shown() and tag == "br":
+                if not self.hidden and tag == "br":
                     self.parts.append("\n")
                 return
             # HTML lets a mail leave `</head>` out. The body ends it.
-            if self._open("head") and (tag == "body" or tag in self.blocks):
-                while self.hidden.pop()[0] != "head":
+            if "head" in self.hidden and (tag == "body" or tag in self.blocks):
+                while self.hidden.pop() != "head":
                     pass
-            inherited = self.hidden[-1][1] if self.hidden else None
-            if inherited == "hard" or tag in self.skip or tag == "blockquote" or self._marked(attrs):
-                self.hidden.append((tag, "hard"))
-                return
-            state = inherited
-            visibility = self._visibility(attrs)
-            if visibility is not None:
-                state = "hidden" if visibility else "visible"
-            if state != "hidden" and tag in self.blocks:
+            if self.hidden or tag in self.skip or tag == "blockquote" or self._marked(attrs):
+                self.hidden.append(tag)
+            elif tag in self.blocks:
                 self.parts.append("\n")
-            if state == "hidden" or (state == "visible" and self.hidden):
-                self.hidden.append((tag, state))
 
         def handle_startendtag(self, tag, attrs):
             self.handle_starttag(tag, attrs)
@@ -494,31 +479,15 @@ def html_text(raw):
         def handle_endtag(self, tag):
             if tag in self.void:
                 return
-            if self._shown() and tag in self.blocks:
-                self.parts.append("\n")
-            if self._open(tag):
+            if tag in self.hidden:
                 # Mail often leaves inner tags open. The outer one ends them.
-                while self.hidden.pop()[0] != tag:
+                while self.hidden.pop() != tag:
                     pass
+            elif not self.hidden and tag in self.blocks:
+                self.parts.append("\n")
 
-        def _style(self, attrs):
-            style = "".join(value or "" for key, value in attrs if key.lower() == "style")
-            return re.sub(r"(?s)/\*.*?(?:\*/|$)", "", "".join(style.split()).lower())
-
-        def _visibility(self, attrs):
-            found = re.findall(
-                r"(?:^|;)visibility:(hidden|visible)(!important)?(?=$|;)", self._style(attrs)
-            )
-            if not found:
-                return None
-            important = [value for value, mark in found if mark]
-            return (important[-1] if important else found[-1][0]) == "hidden"
-
-        def _marked(self, attrs):
-            if any(key.lower() == "hidden" for key, _ in attrs):
-                return True
-            if re.search(r"(^|;)display:none($|;|!)", self._style(attrs)):
-                return True
+        @staticmethod
+        def _marked(attrs):
             blob = " ".join(
                 value or "" for key, value in attrs if key.lower() in ("class", "id")
             ).lower()

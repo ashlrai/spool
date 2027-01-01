@@ -501,14 +501,7 @@ async function main() {
         "pool.json.",
     );
   }
-  const env = { HOME, PATH: directories.join(delimiter) };
-  // A container can run as a user ID that this computer has no name for.
-  // Reading /usage asks for no name, so Claude Code then gets none.
-  try {
-    env.USER = userInfo().username;
-  } catch {
-    // No name for this user.
-  }
+  const env = { HOME, PATH: directories.join(delimiter), USER: userInfo().username };
   if (windows) {
     if (!SYSTEMROOT || !isAbsolute(SYSTEMROOT)) {
       throw told(
