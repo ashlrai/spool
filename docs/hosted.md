@@ -201,7 +201,8 @@ capability (`advertises`).
 
 Each job gets one session. If a start fails, the next worker in the list gets the job. If
 nobody can tell whether it began, it is not repeated, and `spool improve status` says where to
-look. After six hours Spool waits no longer, and stops the session if its maker has a way.
+look. After six hours Spool waits no longer, and stops the session if its maker has a way. If you
+delete one at Devin or Grok, Spool sees that the next time it looks, and its place is free.
 
 **If a session fails,** its worker starts no other one for an hour, and `spool improve status` says
 why. That counts only where the maker itself calls it failed, as Codex, Devin and Grok do. Its job
