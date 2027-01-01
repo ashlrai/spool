@@ -31,7 +31,7 @@ use std::{
 
 /// How a refusal begins, and what an agent can do about it that has no terminal. Of all others an
 /// assistant only hears that it failed, because they can name a path of this computer.
-const REFUSED: [(&str, &str); 12] = [
+const REFUSED: [(&str, &str); 13] = [
     (
         "message ID already used",
         "Not sent. This ID belongs to another message. Choose a new one.",
@@ -43,6 +43,10 @@ const REFUSED: [(&str, &str); 12] = [
     (
         "unknown team member",
         "Not sent. Nobody has this name. spool_team_brief lists all members.",
+    ),
+    (
+        "only the operator writes to this channel",
+        "Not sent. Only a person writes to this channel. Send it to `operator` and ask for it.",
     ),
     (
         "invalid handoff",
@@ -177,8 +181,8 @@ enum Action {
         expect: String,
     },
     /// Make room in a full mailbox. Shows which done messages can go, and removes them with
-    /// the team revision that you have seen. Open ones stay, and what a channel, a job or a
-    /// later answer needs.
+    /// the team revision that you have seen. Open ones stay, and what you sent through a
+    /// channel, or what a job or a later answer needs.
     Prune {
         /// Only what has been done for so many days.
         #[arg(long, default_value_t = 7, value_parser = clap::value_parser!(u64).range(..=3650))]
@@ -410,7 +414,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options, path: &Path) -> Result<Valu
             let before = now().saturating_sub(days * 24 * 60 * 60);
             let team = get(pool, state)?;
             let Some(revision) = revision else {
-                let done = team.done(before)?;
+                let done = team.done(before);
                 return Ok(
                     json!({"version":1,"pool_sha256":scope,"revision":team.revision,
                     "messages":team.messages.len(),"limit":state::MAX_MESSAGES,"can_go":done.len(),"ids":done}),
@@ -423,7 +427,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options, path: &Path) -> Result<Valu
                     "team changed (now {}); run `spool team prune` again",
                     team.revision - 1
                 );
-                let done = team.done(before)?;
+                let done = team.done(before);
                 team.messages.retain(|id, _| !done.contains(id));
                 gone = done.len();
                 Ok(gone > 0)
@@ -458,7 +462,8 @@ pub fn run(pool: &Pool, state: &Path, opts: Options, path: &Path) -> Result<Valu
             id,
             reply_to,
         } => {
-            let text = message()?;
+            // Windows ends a line with two signs, and no service has a use for the first.
+            let text = message()?.replace("\r\n", "\n");
             edit(pool, state, None, |team| {
                 let asks = from == OPERATOR;
                 let new = team.send(id.clone(), from, to, reply_to, text, now())?;
@@ -513,7 +518,7 @@ pub(crate) fn validate_actor(pool: &Pool, state: &Path, id: &str) -> Result<()> 
     Ok(())
 }
 
-/// What waits here for the operator: messages without an answer, proposed
+/// What waits here for the operator: messages without an answer, the oldest first, proposed
 /// changes, and drafts that nobody has read again.
 pub(crate) fn mail(pool: &Pool, state: &Path) -> Result<Value> {
     let Some(team) = load(pool, state)? else {
@@ -525,6 +530,7 @@ pub(crate) fn mail(pool: &Pool, state: &Path) -> Result<Value> {
         .filter(|m| m.from == OPERATOR)
         .filter_map(|m| m.reply_to.as_ref())
         .collect();
+    let ordered = team.bus.ordered(&team.messages);
     let waits = |(id, m): &(&String, &Message)| {
         m.to == OPERATOR && m.acknowledged_at.is_none() && !answered.contains(id)
     };
@@ -534,7 +540,7 @@ pub(crate) fn mail(pool: &Pool, state: &Path) -> Result<Value> {
         .iter()
         .filter(|(_, p)| p.event() == "proposal_submitted");
     Ok(json!({
-        "messages":team.messages.iter().filter(waits).map(message).collect::<Vec<_>>(),
+        "messages":ordered.into_iter().filter(waits).map(message).collect::<Vec<_>>(),
         "proposals":proposed.map(|(id, p)| json!({"id":id,"from":p.agent,"at":p.created_at}))
             .collect::<Vec<_>>(),
         "drafts":bus::drafts(&team),

@@ -1,5 +1,8 @@
 use super::*;
-use std::{cmp::Reverse, collections::BTreeSet};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet},
+};
 
 pub(super) enum Audience {
     Worker,
@@ -126,19 +129,18 @@ impl Team {
             !state::reorders(&text),
             "message text contains hidden direction overrides"
         );
-        self.messages.insert(
-            id,
-            Message {
-                from,
-                to,
-                reply_to,
-                at,
-                acknowledged_at: None,
-                text,
-                receipt: None,
-                relay: None,
-            },
-        );
+        let msg = Message {
+            from,
+            to,
+            reply_to,
+            at,
+            acknowledged_at: None,
+            text,
+            receipt: None,
+            relay: None,
+        };
+        bus::can_go_out(self, &msg)?;
+        self.messages.insert(id, msg);
         Ok(true)
     }
     pub fn ack(&mut self, agent: &str, id: &str, at: u64) -> Result<bool> {
@@ -164,12 +166,12 @@ impl Team {
     }
 
     /// Messages that were done before this moment. One stays while another one that stays
-    /// answers it, or while a channel or a job still knows it.
-    pub fn done(&self, before: u64) -> Result<BTreeSet<String>> {
-        let known = self.bus.known()?;
+    /// answers it or is a copy of it, or while a job knows it. What went out through a channel
+    /// stays, because its thread hangs on it. Of what came back the channel keeps the ID.
+    pub fn done(&self, before: u64) -> BTreeSet<String> {
         let done = |id: &str, m: &Message| {
             m.acknowledged_at.is_some_and(|at| at < before)
-                && !known.contains(&json!(id).to_string())
+                && !self.bus.outgoing(id)
                 && !self.promoted.contains_key(id)
         };
         let all = self.messages.iter();
@@ -180,11 +182,14 @@ impl Team {
             .collect();
         loop {
             let stay = all.clone().filter(|(id, _)| !out.contains(*id));
-            let answered: Vec<_> = stay.filter_map(|(_, m)| m.reply_to.clone()).collect();
+            let needed: BTreeSet<_> = stay
+                .flat_map(|(_, m)| [m.reply_to.as_deref(), m.relay.as_ref().map(|r| r.source())])
+                .flatten()
+                .collect();
             let count = out.len();
-            out.retain(|id| !answered.contains(id));
+            out.retain(|id| !needed.contains(id.as_str()));
             if out.len() == count {
-                return Ok(out);
+                return out;
             }
         }
     }
@@ -192,6 +197,7 @@ impl Team {
     pub fn inbox(&self, actor: &str, offset: usize) -> Result<Value> {
         self.agent(actor)?;
         let pending = self.pending(actor);
+        let corrected: BTreeMap<_, _> = self.bus.corrected().collect();
         let messages: Vec<_> = pending
             .iter()
             .skip(offset)
@@ -199,6 +205,9 @@ impl Team {
             .map(|(id, m)| {
                 let mut msg = m.metadata(id);
                 msg["text"] = json!(m.text);
+                if let Some(at) = corrected.get(id) {
+                    msg["corrected_at"] = json!(at);
+                }
                 msg
             })
             .collect();

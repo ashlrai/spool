@@ -42,7 +42,7 @@ pub(super) struct Options {
     #[arg(long, value_delimiter = ',', required = true)]
     agent: Vec<String>,
     /// Operator-reported access to a specific approved host.
-    #[arg(long,conflicts_with_all=["hosted","measurement"],required_unless_present_any=["hosted","measurement"])]
+    #[arg(long,conflicts_with_all=["hosted","measurement"],required_unless_present_any=["hosted","measurement","remove"])]
     host: Option<String>,
     /// Operator-reported provider computer, independent from any connected Mac.
     #[arg(long,value_parser=["linux","macos","windows","unknown"],conflicts_with="measurement")]
@@ -50,18 +50,21 @@ pub(super) struct Options {
     /// Read a recent v1 compute.py measurement from this provider computer via stdin.
     #[arg(long)]
     measurement: bool,
+    /// Forget what was recorded of these agents: this --host, or without one the provider computer.
+    #[arg(long, conflicts_with_all = ["hosted", "measurement"])]
+    remove: bool,
+}
+
+fn place(agent: &str, host: Option<&str>) -> String {
+    match host {
+        Some(host) => format!("{agent}:host:{host}"),
+        None => format!("{agent}:hosted"),
+    }
 }
 
 impl Device {
     fn key(&self) -> String {
-        format!(
-            "{}:{}",
-            self.agent,
-            self.host
-                .as_ref()
-                .map(|h| format!("host:{h}"))
-                .unwrap_or_else(|| "hosted".into())
-        )
+        place(&self.agent, self.host.as_deref())
     }
     pub fn valid(&self, id: &str, pool: &Pool, t: &Team) -> bool {
         id == self.key()
@@ -217,6 +220,9 @@ pub(super) fn register(pool: &Pool, state: &Path, opts: Options) -> Result<Value
     } else {
         None
     };
+    if opts.remove {
+        return remove(pool, state, &opts);
+    }
     if let Some(h) = &opts.host {
         fleet::allowed(pool, h)?
     }
@@ -241,10 +247,12 @@ pub(super) fn register(pool: &Pool, state: &Path, opts: Options) -> Result<Value
             let id = row.key();
             if let Some(old) = t.bus.devices.get(&id) {
                 row.shared_by.clone_from(&old.shared_by);
-                // A repeated operator report must not retire a hardware sample.
-                if old.host == row.host
-                    && row.sample.is_none()
-                    && (old.sample.is_some() || old.reported_os == row.reported_os)
+                // A repeated operator report must not retire a hardware sample, unless that is
+                // from long ago and of another system.
+                let same =
+                    |s: &Sample| s.fresh(now()) || Some(&s.platform) == row.reported_os.as_ref();
+                if row.sample.is_none()
+                    && (old.reported_os == row.reported_os || old.sample.as_ref().is_some_and(same))
                 {
                     continue;
                 }
@@ -270,6 +278,21 @@ pub(super) fn register(pool: &Pool, state: &Path, opts: Options) -> Result<Value
     super::status(pool, state)
 }
 
+fn remove(pool: &Pool, state: &Path, opts: &Options) -> Result<Value> {
+    edit(pool, state, None, |t| {
+        reviewed(t, opts.expect_head)?;
+        for agent in &opts.agent {
+            let id = place(agent, opts.host.as_deref());
+            ensure!(
+                t.bus.devices.remove(&id).is_some(),
+                "no such computer is recorded for {agent}, `spool bus status` lists them"
+            );
+        }
+        Ok(true)
+    })?;
+    super::status(pool, state)
+}
+
 pub(super) fn share(pool: &Pool, state: &Path, opts: Sharing) -> Result<Value> {
     let ids: BTreeSet<_> = opts.agent.iter().cloned().collect();
     ensure!(
@@ -287,7 +310,7 @@ pub(super) fn share(pool: &Pool, state: &Path, opts: Sharing) -> Result<Value> {
         let device = team
             .bus
             .devices
-            .get_mut(&format!("{}:hosted", opts.owner))
+            .get_mut(&place(&opts.owner, None))
             .context("register the hosted computer first")?;
         let members: Vec<_> = ids.into_iter().collect();
         if device.shared_by == members {

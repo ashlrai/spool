@@ -58,6 +58,14 @@ fn approval(
 }
 
 impl Relay {
+    pub(in crate::team) fn source(&self) -> &str {
+        &self.source
+    }
+
+    pub(super) fn of(&self, source: &str) -> bool {
+        self.source == source
+    }
+
     pub(in crate::team) fn metadata(&self) -> Value {
         json!({"transport":"slack","source":self.source,"root":self.root,"untrusted":true})
     }
@@ -71,6 +79,7 @@ impl Relay {
             return false;
         };
         self.root == thread.local
+            && thread.transport == "slack"
             && (1..team.revision).contains(&self.reviewed_revision)
             && copy.from == OPERATOR
             && copy.at >= original.at
@@ -103,9 +112,12 @@ fn review<'a>(team: &'a Team, revision: u64, source: &str, agent: &str) -> Resul
     let member = team
         .agent(agent)
         .with_context(|| format!("{agent} is not a team member, see team status"))?;
-    let (original, thread) = delivery::confirmed_inbound(team, source).with_context(|| {
-        format!("{source} is not a confirmed Slack reply, see team inbox --agent operator")
-    })?;
+    let (original, thread) = delivery::confirmed_inbound(team, source)
+        .ok()
+        .filter(|(_, thread)| thread.transport == "slack")
+        .with_context(|| {
+            format!("{source} is not a confirmed Slack reply, see team inbox --agent operator")
+        })?;
     ensure!(
         eligible(member, original),
         "{agent} cannot take relays, pick or import another mcp member without a worker"

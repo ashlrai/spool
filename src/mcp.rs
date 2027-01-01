@@ -13,11 +13,9 @@ const SCRIPT: &str = concat!(
     include_str!("../adapters/team_mcp.py")
 );
 
-/// The adapter without its comments. Windows takes 32,767 letters for a whole command line,
-/// and `adapters/test_team_mcp.py` checks that this leaves enough for the paths.
+/// `adapters/test_team_mcp.py` checks that this leaves enough letters for the paths.
 fn script() -> String {
-    let code = |line: &&str| !line.trim_start().starts_with('#');
-    SCRIPT.lines().filter(code).collect::<Vec<_>>().join("\n")
+    transport::uncommented(SCRIPT)
 }
 
 #[derive(clap::Args)]

@@ -114,6 +114,13 @@ pub(crate) fn with_runtime(script: &str) -> String {
     out
 }
 
+/// An adapter without its comments. Windows takes 32,767 letters for a whole command line, and
+/// the paths and options need some of them.
+pub(crate) fn uncommented(script: &str) -> String {
+    let code = |line: &&str| !line.trim_start().starts_with('#');
+    script.lines().filter(code).collect::<Vec<_>>().join("\n")
+}
+
 pub(crate) fn with_runtime_bytes(script: &[u8]) -> Vec<u8> {
     with_runtime(std::str::from_utf8(script).expect("adapter utf-8")).into_bytes()
 }

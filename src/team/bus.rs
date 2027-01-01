@@ -8,9 +8,10 @@ mod slack;
 
 use super::*;
 use crate::spec::unique_map;
+pub(super) use delivery::can_go_out;
 pub(super) use events::Before;
 pub(crate) use slack::next as slack_next;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -30,20 +31,37 @@ impl Bus {
         self.deliveries.contains_key(id)
     }
 
-    /// All that the channels keep, as text. An ID in it is still in use.
-    pub(super) fn known(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self.deliveries)?)
-    }
-
+    /// The messages as they were written, the oldest first. The events count each one, while the
+    /// clock only knows seconds and can go back. Those without an event are older than all others.
     pub(super) fn ordered<'a>(&self, messages: &'a Map<Message>) -> Vec<(&'a String, &'a Message)> {
-        let order = self
+        let replies = self
             .deliveries
             .values()
             .flat_map(delivery::Delivery::reply_order)
-            .collect::<std::collections::BTreeMap<_, _>>();
-        let mut rows = messages.iter().collect::<Vec<_>>();
-        rows.sort_by_key(|(id, m)| order.get(id.as_str()).copied().unwrap_or((m.at, 0)));
-        rows
+            .collect::<BTreeMap<_, _>>();
+        let count = events::written(&self.events);
+        let mut rows: Vec<_> = messages
+            .iter()
+            .map(|(id, m)| {
+                let seq = count.get(id.as_str()).copied().unwrap_or(0);
+                ((m.at, 0), seq, id, m)
+            })
+            .collect();
+        rows.sort_by_key(|(at, seq, id, _)| (*seq, *at, *id));
+        // What came before another one has no later time than that.
+        let mut next = (u64::MAX, 0);
+        for (at, _, id, _) in rows.iter_mut().rev() {
+            *at = match replies.get(id.as_str()) {
+                // Slack counts its own.
+                Some(sent) => *sent,
+                None => {
+                    next = next.min(*at);
+                    next
+                }
+            };
+        }
+        rows.sort_by_key(|(at, seq, ..)| (*at, *seq));
+        rows.into_iter().map(|(_, _, id, m)| (id, m)).collect()
     }
 
     pub fn validate(&self, pool: &Pool, team: &Team) -> Result<()> {
@@ -143,6 +161,14 @@ enum Action {
         #[arg(long, requires = "sender_sha256")]
         service_time: Option<u64>,
     },
+    /// Take an attempt back after the service refused it for certain. Never after a missing
+    /// answer, because the message would then go out twice.
+    Unclaim {
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        expect: String,
+    },
     /// Read the original private request for a held attempt. Cannot submit it again.
     Pending {
         #[arg(long)]
@@ -219,6 +245,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options, path: &Path) -> Result<Valu
             );
             delivery::claim(pool, state, id, expect, sender_sha256, service_time)
         }
+        Action::Unclaim { id, expect } => delivery::unclaim(pool, state, id, expect),
         Action::Pending { id } => delivery::pending(pool, state, &id),
         Action::Thread { id } => delivery::thread(pool, state, &id),
         Action::Deliver { id, expect } => {

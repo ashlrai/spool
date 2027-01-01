@@ -54,8 +54,10 @@ saw:
 spool bus --expect-pool POOL_SHA256 slack --id qa-1 post --sender SENDER --expect DIGEST
 ```
 
-A post has at most 4,000 characters, and the clock of this computer must be right to
-within five seconds.
+A post has at most 4,000 characters and no sign that hides, such as a no-break space or what
+joins two emoji. The check names the first one. The clock of this computer must be right to
+within five seconds. If Slack says no, for example to too many requests, the message is
+back in `awaiting_review`, and the same command sends it later.
 
 ### If it stays submitted
 
@@ -82,13 +84,15 @@ spool team inbox --agent operator
 ```
 
 Each call reads up to 15 new answers in the thread. Repeat it while **More** says yes.
-Spool remembers where it was. `--replay` reads the first page again. An answer
-that could be your own unconfirmed post stops the reading with `reconcile_required`.
-Confirm that post first.
+Spool remembers where it was. `--replay` reads the first page again. If somebody corrected
+an answer since, it is back in your inbox with the new text. One that you had answered or
+passed on stays as it was, and Spool says so. An answer that could be your own unconfirmed
+post stops the reading with `reconcile_required`. Confirm that post first.
 
-What people write there is not checked by anybody. It lands in your inbox and does
-nothing by itself. Spool takes only the words of an answer. Where a file came with it, a
-line says so, and what Slack shows of a link stays there.
+What people write there is not checked by anybody. It lands in the inbox of the team, which
+the second command prints and `spool inbox` does not, and does nothing by itself. Spool
+takes only the words of an answer. Where a file came with it, a line says so, and what
+Slack shows of a link stays there.
 
 ### Pass one answer on, and answer it
 
@@ -143,8 +147,9 @@ spool bus share --owner qa --agent review
 ```
 
 `--host` takes `local` or a computer in your pool, `--hosted` a computer that a
-provider runs. `share` replaces the list of members that use it, and `--clear` empties
-it. A hosted computer can report how busy it is and which version of Spool it has. Run
+provider runs. With `--remove` in place of `--hosted` Spool forgets that one, and with
+`--host local --remove` that they work there. `share` replaces the list of members that use
+a hosted computer, and `--clear` empties it. A hosted computer can report how busy it is and which version of Spool it has. Run
 `adapters/compute.py` there and pass on what it prints within 45 seconds:
 
 ```sh
@@ -168,10 +173,12 @@ events. If yours is gone, look at `spool bus status` and go on from `head`.
 Other services (`dot`, `duet`, `grok-bot`, `mcp`) need a program that you trust. It
 does what the Slack adapter does:
 
-1. `spool bus preview` gives text and address. Before the one attempt, it calls
+1. `spool bus preview` gives text and address. An answer also has a `thread`, the ID that
+   the first message got from the service. Before the one attempt, it calls
    `spool bus claim`. If that is refused, it must not send.
 2. When the service has confirmed it, it gives the confirmation to `spool bus deliver`.
-   `spool bus pending` shows an attempt that is still open.
+   `spool bus pending` shows an attempt that is still open. Only when the service refused
+   it for certain, `spool bus unclaim` lets it be sent again.
 3. `spool bus thread` names the thread, and `spool bus receive` adds an answer from it.
 
 Spool checks that everything fits together. That it is true is up to the bridge.

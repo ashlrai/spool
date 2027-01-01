@@ -1,6 +1,6 @@
 //! The local delivery ledger owns the only claim. This entry point launches
 //! one isolated adapter and never interprets a hold as permission to retry.
-use super::{Pool, delivery, key, load};
+use super::{Pool, Team, delivery, key, load, now};
 use crate::transport;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -152,7 +152,10 @@ pub(crate) fn next(state: &str) -> &'static str {
         "different_sender" => "Another account of Slack began this message. Use its token.",
         "sender_unbound" => "Another program began this message, so only that can confirm it.",
         "clock_mismatch" => {
-            "Set the clock of this computer. It differs from Slack's by over five seconds."
+            "Set the clock of this computer. It differs from Slack's by over five seconds, now or when you wrote this. If it is right now, write the message again."
+        }
+        "hidden_sign" => {
+            "This sign cannot be seen or changes how others look, so it does not go to Slack. Write the message again without it."
         }
         "message_too_long" => "Slack takes at most 4,000 characters. Write a shorter message.",
         "pool_changed" => "The pool changed since. `spool pool` prints its new Pool sha256.",
@@ -198,6 +201,7 @@ struct Hold {
     state: String,
     check_local_receipt: bool,
     id: Option<String>,
+    sign: Option<String>,
     // What the adapter knows besides. None of it goes any further, because the state has its
     // own words.
     #[serde(rename = "retry_after_seconds")]
@@ -228,6 +232,11 @@ enum Receipt {
         replay: bool,
         more: bool,
         after: Value,
+        // Answers that somebody wrote anew in Slack, and those among them that had gone further.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        corrected: Option<u8>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        too_late: Vec<String>,
     },
 }
 
@@ -268,8 +277,20 @@ fn accepted(
             }
             return Some(json!({"state":"reconcile_required","check_local_receipt":true,"id":id}));
         }
+        if err.state == "hidden_sign" {
+            // Its number and its name in Unicode, and nothing else that an adapter could say.
+            let sign = err.sign.filter(|s| {
+                let plain =
+                    |b: u8| b.is_ascii_uppercase() || b.is_ascii_digit() || b"+- ".contains(&b);
+                s.starts_with("U+") && s.len() <= 100 && s.bytes().all(plain)
+            })?;
+            let mut held = hold(&err.state);
+            held["sign"] = json!(sign);
+            return err.check_local_receipt.then_some(held);
+        }
         return (err.check_local_receipt
             && err.id.is_none()
+            && err.sign.is_none()
             && matches!(
                 err.state.as_str(),
                 "missing_oauth"
@@ -340,6 +361,8 @@ fn accepted(
                 replay,
                 after,
                 more,
+                corrected,
+                too_late,
             },
         ) => {
             // A normal scan saves its position. Another scan may already have
@@ -351,7 +374,18 @@ fn accepted(
                         || (order(t["after"].as_str()) >= next
                             && (next.is_some() || t["after"].is_null()))
                 });
-            if !committed || imported > matched || *replay != (*requested || prior.is_some()) {
+            let team = load(pool, state).ok().flatten();
+            let here = |id: &String| {
+                let source = |t| delivery::confirmed_inbound(t, id).ok();
+                (team.as_ref().and_then(source)).is_some_and(|(_, thread)| thread.local == opts.id)
+            };
+            let seen =
+                usize::from(*imported) + usize::from(corrected.unwrap_or(0)) + too_late.len();
+            if !committed
+                || seen > usize::from(*matched)
+                || !too_late.iter().all(here)
+                || *replay != (*requested || prior.is_some())
+            {
                 false
             } else if *matched == 0 {
                 !more
@@ -365,7 +399,17 @@ fn accepted(
         }
         _ => false,
     };
-    let receipt = json!(receipt);
+    let mut receipt = json!(receipt);
+    let mut says = vec![];
+    if receipt["corrected"].is_u64() {
+        says.push("Somebody corrected an answer. It waits in your inbox again, with its new text.");
+    }
+    if receipt["too_late"].is_array() {
+        says.push("Somebody corrected an answer that you had already answered or passed on. Your team keeps the old text, so read the new one in Slack.");
+    }
+    if !says.is_empty() {
+        receipt["says"] = json!(says.join(" "));
+    }
     (valid && !receipt.to_string().contains(token)).then_some(receipt)
 }
 
@@ -377,7 +421,7 @@ fn invoke(
     token: &str,
 ) -> Option<transport::Output> {
     let exe = crate::upkeep::program().ok()?.canonicalize().ok()?;
-    let script = transport::with_runtime(SCRIPT);
+    let script = transport::uncommented(&transport::with_runtime(SCRIPT));
     let mut cmd = transport::isolated_python(&script)?;
     cmd.arg("--spool")
         .arg(&exe)
@@ -484,6 +528,14 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
         };
         return Ok(hold(state));
     };
+    // Its own time would come after that of the post.
+    let ahead = |t: Team| {
+        let m = t.messages.get(&opts.id);
+        m.is_some_and(|m| m.at > now() + 5 && !t.bus.outgoing(&opts.id))
+    };
+    if unclaimed_only && load(pool, &state).ok().flatten().is_some_and(ahead) {
+        return Ok(hold("clock_mismatch"));
+    }
     // A claimed message can never be posted again, nor checked for a first
     // post. A pending check requires an unresolved attempt, and a reconcile
     // requires an attempt. Do not start an interpreter only to learn that

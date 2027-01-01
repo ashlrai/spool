@@ -81,6 +81,7 @@ fn hold(row: &Value) -> Value {
                 | "changed_body"
                 | "preview_changed"
                 | "message_too_long"
+                | "hidden_sign"
                 | "different_sender"
                 | "different_sender_or_time"
                 | "clock_mismatch"

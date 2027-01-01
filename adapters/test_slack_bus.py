@@ -406,7 +406,7 @@ class SlackTests(unittest.TestCase):
                 patch.object(bus.http.client, "HTTPSConnection") as http, \
                 patch.object(sys, "argv", argv), \
                 patch.object(sys, "stdout", stdout):
-            factory.return_value.call.return_value = dict(ROUTE)
+            factory.return_value.call.return_value = dict(ROUTE, text=BODY)
             response = http.return_value.getresponse.return_value
             response.status = 429
             response.getheader.return_value = "17"
@@ -538,17 +538,37 @@ class SlackTests(unittest.TestCase):
         self.assertEqual(receipt["text"], text)
         self.assertEqual(escape.call_count, 1)
 
-    def test_unencodable_post_text_is_an_invalid_receipt_that_must_reconcile(self):
-        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64)
+    def test_a_post_is_confirmed_by_the_answer_of_slack_however_its_text_looks_there(self):
+        body = "The release is out \U0001f389 1\ufe0f\u20e3 & more"
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=body, expect="2" * 64,
+                      thread=None, submitted=1700000000)
         local = SimpleNamespace(call=lambda action, msg, digest=None, data=None, **kw:
                                 data if action == "deliver" else packet)
-        sent = dict(user=USER, ts="1700000000.000001", text="answer" + chr(0xD800))
-        response = dict(message=sent, channel=ROUTE["target"], ts=sent["ts"])
-        with patch.object(bus, "connected", return_value=(USER, 1700000000)):
-            with patch.object(bus, "api", return_value=response):
+        # Slack gives an emoji back as its name.
+        seen = "The release is out :tada: :one: &amp; more"
+        for text in (seen, "answer" + chr(0xD800)):
+            sent = dict(user=USER, ts="1700000000.000001", text=text)
+            answer = dict(message=sent, channel=ROUTE["target"], ts=sent["ts"])
+            with patch.object(bus, "connected", return_value=(USER, 1700000000)), \
+                    patch.object(bus, "api", return_value=answer):
+                receipt = bus.publish(local, TOKEN, "issue", packet["expect"], USER)
+            self.assertEqual((receipt["external_id"], receipt["text"]), (sent["ts"], body))
+            with patch.object(bus, "connected", return_value=(USER, 1700000000)), \
+                    patch.object(bus, "api", return_value=dict(answer, channel="C9999999999")):
                 with self.assertRaisesRegex(bus.Hold, "invalid_receipt") as held:
                     bus.publish(local, TOKEN, "issue", packet["expect"], USER)
-        self.assertEqual(held.exception.details, {"next": "reconcile"})
+            self.assertEqual(held.exception.details, {"next": "reconcile"})
+        # A post that is looked up later is known by its words.
+        for text, state in ((seen, None), (seen.replace("out", "late"), "changed_body")):
+            row = dict(user=USER, ts="1700000000.000001", text=text)
+            with patch.object(bus, "pending_sender", return_value=USER), \
+                    patch.object(bus, "api", return_value={"messages": [row]}):
+                find = lambda: bus.reconcile(local, TOKEN, "issue", packet["expect"], row["ts"], USER)
+                if state is None:
+                    self.assertEqual(find()["text"], body)
+                    continue
+                with self.assertRaisesRegex(bus.Hold, state):
+                    find()
 
     def test_a_failure_after_the_claim_says_to_reconcile(self):
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64)
@@ -570,6 +590,56 @@ class SlackTests(unittest.TestCase):
                     bus.publish(SimpleNamespace(call=call), TOKEN, "issue", packet["expect"], USER)
                 self.assertEqual(held.exception.details, details)
 
+    def test_a_clear_no_takes_the_claim_back_and_everything_else_keeps_it(self):
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64)
+        reply = lambda code: (200, json.dumps(dict(ok=False, error=code)).encode())
+        for answer, state, back in [
+                ((429, b""), "rate_limited", True), (reply("ratelimited"), "rate_limited", True),
+                (reply("missing_scope"), "missing_scope", True),
+                (reply("restricted_action_read_only_channel"), "service_declined", True),
+                (reply("something_new"), "service_declined", False),
+                (reply("fatal_error"), "service_unavailable", False),
+                (reply(["is_archived"]), "service_declined", False),
+                ((503, b""), "service_unavailable", False), ((200, b"<html>"), "invalid_receipt", False)]:
+            calls = []
+
+            def call(action, msg, digest=None, data=None, **kw):
+                calls.append(action)
+                return dict(state="awaiting_review") if action == "unclaim" else packet
+
+            with self.subTest(answer=answer), \
+                    patch.object(bus, "connected", return_value=(USER, 1700000000)), \
+                    patch.object(bus.http.client, "HTTPSConnection") as http:
+                bus._CONNECTION = None
+                response = http.return_value.getresponse.return_value
+                response.status, response.read.return_value = answer
+                with self.assertRaises(bus.Hold) as held:
+                    bus.publish(SimpleNamespace(call=call), TOKEN, "issue", packet["expect"], USER)
+                self.assertEqual(str(held.exception), state)
+                self.assertEqual(calls, ["preview", "claim"] + ["unclaim"] * back)
+                self.assertEqual(held.exception.details.get("next"), None if back else "reconcile")
+
+    def test_an_app_that_may_not_write_hears_it_before_the_post(self):
+        channel = dict(id=ROUTE["target"], is_member=True, is_archived=False, is_ext_shared=False)
+        for scopes, writes in [("channels:read, channels:history", False), ("channels:read,chat:write", True),
+                               ("identify,bot", True), ("chat:write:user", True), ("", True), (None, True)]:
+            with self.subTest(scopes=scopes), patch.object(bus.http.client, "HTTPSConnection") as http:
+                bus._CONNECTION = None
+                response = http.return_value.getresponse.return_value
+                response.status = 200
+                response.getheader.side_effect = lambda name: scopes if name == "X-OAuth-Scopes" else None
+                response.read.return_value = json.dumps(dict(
+                    ok=True, team_id=ROUTE["workspace"], user_id=USER, channel=channel, _scopes="none")).encode()
+                look = lambda **more: bus.connected(TOKEN, ROUTE["workspace"], ROUTE["target"], **more)
+                # Reading the answers needs no such right.
+                self.assertEqual(look(), USER)
+                if writes:
+                    self.assertEqual(look(writing=True), USER)
+                    continue
+                for more in (dict(writing=True), dict(posting=True)):
+                    with self.assertRaisesRegex(bus.Hold, "missing_scope"):
+                        look(**more)
+
     def test_claim_mismatch_after_claiming_says_to_reconcile(self):
         preview = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64)
         claimed = dict(preview, text=BODY + "!")
@@ -586,12 +656,14 @@ class SlackTests(unittest.TestCase):
 
     def test_unreceiptable_post_text_holds_before_claiming_or_calling_slack(self):
         cases = [
-            ("empty", ""), ("blank", "   "), ("control", "answer\x1b[2J"),
-            ("oversize", "π" * 2049), ("surrogate", "answer" + chr(0xD800)),
-            ("non_string", None),
+            ("empty", "", None), ("blank", "   ", None), ("control", "answer\x1b[2J", "U+001B"),
+            ("oversize", "π" * 2049, None), ("surrogate", "answer" + chr(0xD800), "U+D800"),
+            ("non_string", None, None), ("space", "Is it done\xa0?", "U+00A0 NO-BREAK SPACE"),
+            ("family", "\U0001f469\u200d\U0001f4bb", "U+200D ZERO WIDTH JOINER"),
+            ("old line end", "one\rtwo", "U+000D"),
         ]
         base = dict(ROUTE, pool_sha256="0" * 64, id="issue", expect="2" * 64)
-        for name, text in cases:
+        for name, text, sign in cases:
             packet = dict(base, text=text)
             calls = []
 
@@ -603,8 +675,10 @@ class SlackTests(unittest.TestCase):
             with self.subTest(text=name):
                 with patch.object(bus, "connected", return_value=(USER, 1700000000)) as connected:
                     with patch.object(bus, "api") as api:
-                        with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+                        with self.assertRaisesRegex(bus.Hold, "hidden_sign" if sign else "invalid_receipt") as held:
                             bus.publish(local, TOKEN, "issue", packet["expect"], USER)
+                        # A person has to know which one it is.
+                        self.assertEqual(held.exception.details, {"sign": sign} if sign else {})
                         self.assertEqual(calls, ["preview"])
                         connected.assert_not_called()
                         api.assert_not_called()
@@ -871,6 +945,43 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(receipt["state"], "delivered")
         self.assertEqual(self.posts, [BODY])
 
+    def test_a_corrected_answer_comes_back_unless_it_was_used(self):
+        bus.publish(self.local, TOKEN, "issue", self.digest, USER)
+        rows = {}
+        text = lambda n, words: rows.update({n: dict(
+            thread_ts=self.sent["ts"], ts=f"{self.sent['ts'][:-6]}20000{n}", user="U9999999999", text=words)})
+        service = lambda token, method, args: (
+            {"messages": [self.sent, *rows.values()]} if method == "conversations.replies"
+            else self.provider(token, method, args))
+        read = lambda **more: bus.receive(self.local, TOKEN, "issue", **more)
+        inbox = lambda: {row["id"]: row for row in self.run_spool("team inbox --agent operator")["messages"]}
+        for n in (1, 2, 3):
+            text(n, "Yes, delete them")
+        with patch.object(bus, "api", side_effect=service):
+            self.assertEqual(read()["imported"], 3)
+            open_, answered, relayed = inbox()
+            self.run_spool("team ack --agent operator --id " + open_)
+            self.run_spool("team send --from operator --to room --id fine --reply-to " + answered, {"text": "Fine"})
+            team = self.run_spool("team status")
+            self.run_spool(f"team add-client --id qa --revision {team['revision']}")
+            relay = f"bus --expect-pool {team['pool_sha256']} relay --agent qa --source {relayed}"
+            self.run_spool(f"{relay} --expect {self.run_spool(relay)['expect']}")
+            head = self.run_spool("bus status")["head"]
+            self.assertFalse({"corrected", "too_late"} & read(replay=True).keys())
+            for n in (1, 2, 3):
+                text(n, "No, do not delete them!")
+            for corrected in (1, None):
+                got = read(replay=True)
+                self.assertEqual((got["matched"], got["imported"], got.get("corrected")), (3, 0, corrected))
+                self.assertEqual(sorted(got["too_late"]), sorted([answered, relayed]))
+            events = self.run_spool(f"bus events --after {head}")["events"]
+            self.assertEqual([(row["kind"], row["id"]) for row in events], [("received", open_)])
+            mail = inbox()
+            self.assertEqual(mail[open_]["text"], "No, do not delete them!")
+            self.assertGreater(mail[open_]["corrected_at"], 0)
+            self.assertEqual(mail[answered]["text"], "Yes, delete them")
+            self.assertNotIn("corrected_at", mail[answered])
+
     def test_page_boundary_uses_exact_ts_and_only_the_original_thread(self):
         bus.publish(self.local, TOKEN, "issue", self.digest, USER)
         root = self.sent["ts"]
@@ -1003,7 +1114,6 @@ class BridgeTests(unittest.TestCase):
         for p, page, extra, hold in [
             (packet, [row(18)], {}, "page_changed"),
             (latest, [row(18)], dict(after=None), "page_changed"),
-            (latest, [row(1), row(2, "changed")], dict(replay=True, after=None), "local_hold"),
             (latest, [row(17), dict(row(18), target="C1111111111")], {}, "local_hold"),
             (latest, [row(17), dict(row(18), thread=row(1)["external_id"])], {}, "local_hold"),
             (latest, [row(17), row(17)], {}, "local_hold"),
@@ -1016,7 +1126,8 @@ class BridgeTests(unittest.TestCase):
                 record(p, page, **extra)
             self.assertEqual(state.read_bytes(), committed)
         # Filling a historical gap cannot move the incremental read position.
-        self.assertEqual(record(latest, [row(1)], replay=True, after=None)["imported"], 1)
+        filled = record(latest, [row(1), row(2, "changed")], replay=True, after=None)
+        self.assertEqual((filled["imported"], filled["corrected"]), (1, 1))
         self.assertEqual(self.local.call("thread", "issue"), latest)
         self.assertEqual(self.run_spool("team inbox --agent operator")["messages"][0]["text"], "row-1")
 

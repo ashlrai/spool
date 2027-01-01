@@ -84,6 +84,22 @@ pub(super) fn all(pool: &Pool, state: &Path, book: &Book, data: &Value) -> Vec<E
 }
 
 const DAY: u64 = 24 * HOUR;
+
+/// One teammate does not bury what all others ask. Its next one follows once these are answered.
+fn oldest(entries: impl Iterator<Item = Entry>) -> Vec<Entry> {
+    let mut rows = BTreeMap::<_, Vec<_>>::new();
+    for entry in entries {
+        let mine = rows.entry((entry.from.clone(), entry.kind));
+        mine.or_default().push(entry);
+    }
+    for mine in rows.values_mut().filter(|mine| mine.len() > MAX_OPEN) {
+        let more = mine.len() - MAX_OPEN;
+        mine.truncate(MAX_OPEN);
+        let last = &mut mine[MAX_OPEN - 1].why;
+        write!(last, " More from it that wait after this one: {more}.").expect("a string");
+    }
+    rows.into_values().flatten().collect()
+}
 /// What the agent hears that starts over on work that failed.
 const AGAIN: &str =
     "Nobody could finish this so far. Find out why first, and then take another way.";
@@ -1432,7 +1448,7 @@ impl<'a> See<'a> {
         let mail = team::mail(self.pool, self.state).unwrap_or_default();
         let rows = |key: &str| mail[key].as_array().into_iter().flatten();
         let message = |row| self.message(row);
-        let mut out: Vec<_> = rows("messages").filter_map(message).collect();
+        let mut out = oldest(rows("messages").filter_map(message));
         for row in rows("proposals") {
             let id = said(row, "id");
             let run = ["team", "proposal", "review", "--id", id];
@@ -1472,7 +1488,7 @@ impl<'a> See<'a> {
         let (id, from, text) = (said(row, "id"), said(row, "from"), said(row, "text"));
         let found = Question::find(from, text);
         // What answers the operator is only told, unless it asks for more.
-        if row["at"].as_u64()? + WEEK < self.at || row["reply"] == true && found.is_none() {
+        if row["reply"] == true && found.is_none() {
             return None;
         }
         let key = &digest(id.as_bytes())[..12];
