@@ -223,7 +223,9 @@ const CHECKED_EVENTS = new Set([
 ]);
 
 function showsOnly({ type, subtype }) {
-  const [kind, known] = type === "system" ? [subtype, SYSTEM_EVENTS] : [type, CHECKED_EVENTS];
+  const system = type === "system";
+  const kind = system ? subtype : type;
+  const known = system ? SYSTEM_EVENTS : CHECKED_EVENTS;
   return typeof kind === "string" && kind.length > 0 && !known.has(kind);
 }
 

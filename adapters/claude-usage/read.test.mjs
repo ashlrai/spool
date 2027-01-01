@@ -1099,6 +1099,38 @@ test("stop reading after too many display events without a result", async () => 
   assert.deepEqual(state, { sent: "/usage", closed: true });
 });
 
+test("check display events without allocating or iterating a pair for each event", async () => {
+  const count = async (data) => {
+    const original = Array.prototype[Symbol.iterator];
+    let iterators = 0;
+    Array.prototype[Symbol.iterator] = function () {
+      iterators++;
+      return original.call(this);
+    };
+    let sample;
+    try {
+      sample = await collect(mock([builtin], data, {}), {}, {});
+    } finally {
+      Array.prototype[Symbol.iterator] = original;
+    }
+    assert.equal(sample.windows["claude-week"].remaining_bps, 3998);
+    return iterators;
+  };
+  const base = await count(events());
+  const [init, usage, result] = events();
+  const redraw = { type: "system", subtype: "ui_invalidate", event: "ui.render", session_id: "s" };
+  const other = { type: "another", session_id: "s" };
+  const many = await count([
+    ...Array(100).fill(redraw),
+    init,
+    ...Array(100).fill(other),
+    usage,
+    ...Array(56).fill(redraw),
+    result,
+  ]);
+  assert.equal(many, base);
+});
+
 test("unsupported, custom and shadowed names close input without submitting a prompt", async () => {
   for (const commands of [
     [],
