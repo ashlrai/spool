@@ -1396,6 +1396,34 @@ describe('site pages', { concurrency: 6 }, () => {
     }
   `))
 
+  test('The Spool graph keeps lane names apart when a phone turns or zooms in', () => withPage({
+    viewport: { width: 320, height: 568 }, deviceScaleFactor: 2, reducedMotion: 'reduce',
+  }, async page => {
+    const graph = page.locator('.hole.night'), canvas = graph.locator('canvas')
+    await graph.scrollIntoViewIfNeeded()
+    for (const [width, height] of [[320, 568], [568, 320], [430, 390], [260, 480], [480, 260], [390, 844]]) {
+      await page.setViewportSize({ width, height })
+      await expect.poll(() => canvas.evaluate(el => el.header?.width === el.clientWidth && el.header.names.length)).toBe(4)
+      const { names, width: room } = await canvas.evaluate(el => el.header)
+      assert.ok(await canvas.evaluate(el => el.clientHeight <= innerHeight), 'the whole graph fits on screen')
+      assert.deepEqual(names.map(n => n.word), ['Antigravity', 'Devin', 'Devin', 'Grok'])
+      for (const [i, name] of names.entries()) {
+        assert.ok(name.left >= 0 && name.right <= room, `${name.word} must fit in ${room}px`)
+        if (i) assert.ok(name.left - names[i - 1].right >= 3, `${room}px: ${names[i - 1].word} and ${name.word} need a gap`)
+      }
+    }
+  }, `
+    const fill = CanvasRenderingContext2D.prototype.fillText
+    CanvasRenderingContext2D.prototype.fillText = function(word, x, ...rest) {
+      if (word === 'Spool graph') this.canvas.header = { width: this.canvas.width / this.getTransform().a, names: [] }
+      if (this.canvas.header && /^(Antigravity|Devin|Grok)$/.test(word)) {
+        const ink = this.measureText(word)
+        this.canvas.header.names.push({ word, left: x - ink.actualBoundingBoxLeft, right: x + ink.actualBoundingBoxRight })
+      }
+      return fill.call(this, word, x, ...rest)
+    }
+  `))
+
   test('Without script, the night keeps its original picture and accessible evidence', () => withPage({
     viewport: { width: 320, height: 568 }, javaScriptEnabled: false,
   }, async page => {
