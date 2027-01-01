@@ -493,9 +493,20 @@ def entry(tag, before):
     """What is new in a version, for the changelog."""
     if not before:
         return "The first release."
+    require(re.fullmatch(r"v\d+\.\d+\.\d+", before), f"Unexpected release tag: {before}.")
+
+    def added_in(revisions=()):
+        return run("git", "log", "-1", "--format=%H%x00%(trailers:key=Changes-Until,valueonly)",
+                   "-S", f"## {before} (", *revisions, "--", CHANGELOG)
+
     # Up to there the last entry goes. Some of what came later was released with it.
-    added, _, noted = run("git", "log", "-1", "--format=%H%x00%(trailers:key=Changes-Until,valueonly)",
-                          "-S", f"## {before} (", "--", CHANGELOG).partition("\0")
+    try:
+        found = added_in((f"{before}^..HEAD",))
+    except (ReleaseError, subprocess.CalledProcessError):
+        found = ""
+    if not found:
+        found = added_in()
+    added, _, noted = found.partition("\0")
     cutoff = noted.strip()
     sent, own = merged(cutoff if re.fullmatch("[a-f0-9]{7,40}", cutoff) else added or before)
     # The Git author name used for grouping does not establish who made a change or how it was verified.
