@@ -888,6 +888,16 @@ print(json.dumps(packet))
         self.assertFalse(brief["result"]["isError"])
         self.assertEqual(wrong["error"]["code"], -32602)
 
+    def test_falsy_non_null_params_and_arguments_are_rejected(self):
+        bad = []
+        for idx, value in enumerate(([], "", 0, False), start=1):
+            bad.append(dict(jsonrpc="2.0", id=idx * 3 - 2, method="ping", params=value))
+            bad.append(request(idx * 3 - 1, "tools/list", cursor=value))
+            bad.append(request(idx * 3, "tools/call", name="spool_team_brief", arguments=value))
+        replies = self.exchange(*bad)
+        self.assertEqual([r["error"]["code"] for r in replies], [-32602] * len(bad))
+        self.native.call.assert_not_called()
+
     def test_errors_do_not_echo_exceptions_or_input(self):
         self.native.call.side_effect = RuntimeError("PRIVATE_FAILURE")
         [failure] = self.exchange(call(1, "brief", query="PRIVATE"), structured=True)
