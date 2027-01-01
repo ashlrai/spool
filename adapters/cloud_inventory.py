@@ -333,15 +333,17 @@ def active_count(body):
     require(isinstance(rows, list) and len(rows) <= MAX_SESSIONS)
     seen = set()
     for row in rows:
-        require(isinstance(row, dict) and type(row.get("startedAt")) is int and row["startedAt"] > 0
-                and isinstance(row.get("cwd"), str) and row["cwd"]
+        require(isinstance(row, dict)
+                and type(started := row.get("startedAt")) is int and started > 0
+                and isinstance(cwd := row.get("cwd"), str) and cwd
                 and not any(key in row for key in ("cloud", "remote", "cloudSessionId")))
-        if row.get("kind") == "interactive":
+        kind = row.get("kind")
+        if kind == "interactive":
             key = row.get("pid")
             require(type(key) is int and key > 0 and row.get("status") in ("busy", "waiting", "idle"))
         else:
             key = row.get("id")
-            require(row.get("kind") == "background" and row.get("state") in ("working", "blocked")
+            require(kind == "background" and row.get("state") in ("working", "blocked")
                     and isinstance(key, str) and key)
         seen.add(key)
     require(len(seen) == len(rows))

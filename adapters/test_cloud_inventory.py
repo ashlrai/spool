@@ -177,6 +177,25 @@ class InventoryTests(unittest.TestCase):
         with self.assertRaises(cloud.Invalid):
             cloud.active_count(json.dumps(rows + [rows[0]]))
 
+    def test_claude_reads_each_session_field_once(self):
+        reads = []
+
+        class Row(dict):
+            def get(self, key, default=None):
+                reads.append(key)
+                return super().get(key, default)
+
+            def __getitem__(self, key):
+                reads.append(key)
+                return super().__getitem__(key)
+
+        rows = [Row({**BACKGROUND, "id": f"PRIVATE_id{index}"}) for index in range(16)]
+        with patch.object(cloud, "decode_object", return_value=rows):
+            self.assertEqual(cloud.active_count(b"[]"), len(rows))
+        for key in ("startedAt", "cwd", "kind", "id", "state"):
+            self.assertEqual(reads.count(key), len(rows))
+        self.assertEqual(len(reads), 5 * len(rows))
+
     def test_claude_ignores_flags_before_agents_usage(self):
         help_text = ("Unsupported options:\n  --setting-sources\n"
                      "Usage: claude agents [options]\n  --json")
