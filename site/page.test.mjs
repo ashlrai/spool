@@ -1424,6 +1424,27 @@ describe('site pages', { concurrency: 6 }, () => {
     }
   `))
 
+  test('The night table stays under a finger as the graph loads', () => withPage({
+    viewport: { width: 430, height: 390 }, hasTouch: true,
+  }, async page => {
+    const hole = page.locator('.hole.night'), table = page.locator('details[aria-label="Spool graph"]')
+    const summary = table.locator('summary')
+    let story
+    await page.route('**/story.*.js', route => { story = route })
+    // A reload would restore its own scroll position after the script runs.
+    await page.goto('about:blank')
+    await page.goto('/', { waitUntil: 'commit' })
+    await expect.poll(() => Boolean(story)).toBe(true)
+    await hole.scrollIntoViewIfNeeded()
+    await expect.poll(() => hole.locator('img').evaluate(img => img.naturalWidth)).toBeGreaterThan(0)
+    await summary.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }))
+    const { x, y, width, height } = await summary.boundingBox()
+    await story.fallback()
+    await expect(hole.locator('canvas')).toBeVisible()
+    await page.touchscreen.tap(x + width / 2, y + height / 2)
+    await expect(table).toHaveAttribute('open', '')
+  }))
+
   test('Without script, the night keeps its original picture and accessible evidence', () => withPage({
     viewport: { width: 320, height: 568 }, javaScriptEnabled: false,
   }, async page => {

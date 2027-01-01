@@ -102,17 +102,6 @@ function story(canvas) {
     if (el.isConnected) return
     hole.append(el)
     hole.classList.add('live')
-    // A split view here would give the graph less than 240px. Stack the
-    // live canvas above its words and keep the whole clock on screen.
-    if (hole.classList.contains('night')) {
-      const narrow = matchMedia('(max-width: 499px) and (orientation: landscape)')
-      const stack = () => {
-        hole.parentElement.style.paddingRight = narrow.matches ? '0' : ''
-        hole.style.cssText = narrow.matches ? 'position:relative;inset:auto;margin:auto;max-width:100svh;height:100svh' : ''
-      }
-      narrow.addEventListener('change', stack)
-      stack()
-    }
     watch.observe(el)
   }
 
