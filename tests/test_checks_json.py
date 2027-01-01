@@ -3,6 +3,8 @@
 import json
 from pathlib import Path
 import re
+import subprocess
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -21,6 +23,26 @@ def finds(group, path):
 
 
 class ChecksJsonTests(unittest.TestCase):
+    def test_each_interface_check_uses_the_playwright_that_the_build_installed(self):
+        # No npx on PATH. Report the arguments and fail as a test would.
+        commands = {group["id"]: group["run"] for group in GROUPS}
+        with tempfile.TemporaryDirectory() as folder:
+            desktop = Path(folder).resolve() / "desktop"
+            runner = desktop / "node_modules/.bin/playwright"
+            runner.parent.mkdir(parents=True)
+            runner.write_text('#!/bin/sh\nprintf "%s\\n" "$NODE_COMPILE_CACHE" "$@"\nexit 17\n', encoding="utf-8")
+            runner.chmod(0o700)
+            for name in ("ui", "screens"):
+                with self.subTest(name):
+                    shell, flag, command = commands[name]
+                    result = subprocess.run([shell, flag, "PATH=$PWD\n" + command.replace("{name}", "sample")],
+                                            cwd=folder, text=True, capture_output=True)
+                    self.assertEqual(result.returncode, 17, result.stderr)
+                    self.assertEqual(result.stdout.splitlines(), [
+                        f"{desktop}/../target/node", "test", "tests/sample.spec.ts",
+                        "--workers", "3", "--output", "test-results/sample",
+                    ])
+
     def test_groups_that_make_the_same_build_make_it_once(self):
         # Spool shares a build only between groups that also need the same files. One file more in one
         # of them costs a second build, and nothing says so.
