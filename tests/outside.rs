@@ -1103,6 +1103,42 @@ fn an_answer_that_was_tried_together_with_a_bad_one_is_tried_again_without_it() 
 }
 
 #[test]
+fn a_merge_queue_gets_several_answers_in_one_look() {
+    let f = three_jobs();
+    f.write("queue", &json!([]));
+    for number in 50..53 {
+        answer(&f, number, "");
+    }
+    f.pass();
+    f.pass();
+    assert_eq!(f.read("queue"), json!([50, 51, 52]));
+    f.later(60);
+    f.pass();
+    assert_eq!(f.called("pr", "merge"), 3, "each goes there once");
+}
+
+/// A computer that restarts loses the trials that ran, and what was tried together with them.
+#[test]
+fn trials_that_were_cut_off_are_made_again() {
+    let f = three_jobs();
+    for number in 50..52 {
+        answer(&f, number, "");
+    }
+    f.pass();
+    let file = ".spool/improve/main/progress.json";
+    let mut all = f.read(file);
+    let cut = &mut all["tracker"]["offers"]["jobs"]["41"]["pulls"]["50"]["proof"];
+    assert!(cut.is_object(), "{cut}");
+    *cut = Value::Null;
+    f.write(file, &all);
+    // The second one passed beside the first, and nobody knows any more how that did.
+    f.pass();
+    assert_eq!([50, 51].map(|n| f.state(n)), ["OPEN"; 2]);
+    f.pass();
+    assert_eq!([50, 51].map(|n| f.state(n)), ["MERGED"; 2]);
+}
+
+#[test]
 fn what_one_request_in_the_merge_queue_closes_is_not_merged_for_a_second_time() {
     let f = two_ready_in_one_look();
     f.write("queue", &json!([]));
