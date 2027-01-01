@@ -85,11 +85,11 @@ if (factory && 'IntersectionObserver' in window) {
   const front = one('.factory-front', factory), rear = one('.factory-rear', factory)
   const pause = one('.factory-pause', factory), motion = matchMedia('(prefers-reduced-motion: reduce)')
   let turn, length
-  const rings = all('.factory-rings details', factory)
+  const sidebar = one('.factory-rings'), rings = all('details', sidebar)
   for (const ring of rings) ring.addEventListener('toggle', () => {
     if (ring.open) for (const sibling of rings) if (sibling !== ring) sibling.open = false
   })
-  factory.addEventListener('keydown', event => {
+  sidebar.addEventListener('keydown', event => {
     if (event.key === 'Escape') for (const ring of rings) ring.open = false
   })
   let visible = false, away = false, stopped = false, frame = 0, last, phase = 0
