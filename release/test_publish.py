@@ -542,8 +542,10 @@ class PublishTests(unittest.TestCase):
         self.assertFalse([d for d in self.did if "push" in d or "workflow" in d])
         self.rows, self.tags = [], {}
         for conclusion in ("failure", "timed_out"):
-            with self.assertRaisesRegex(publish.ReleaseError, "main is red: u"):
+            with self.assertRaises(publish.ReleaseError) as stopped:
                 self.run_all(conclusion)
+            self.assertEqual(str(stopped.exception),
+                             "main is red: u. Open the link, repair the cause, then run this again.")
         self.assertIsNone(self.run_all("failure", every=24))
         self.assertFalse([d for d in self.did if "git tag" in d])
 
