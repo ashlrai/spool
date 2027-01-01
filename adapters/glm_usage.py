@@ -231,7 +231,13 @@ def limits(raw):
     if len(raw) > MAX_BYTES:
         raise QuotaError("The quota response is too large.")
     require(len(raw) > 0)
-    data = DECODER.decode(raw.decode("utf-8"))
+    try:
+        data = DECODER.decode(raw.decode("utf-8"))
+    except RecursionError:
+        raise QuotaError(
+            "The quota response is nested too deeply to read. "
+            "Use the unmodified response from Z.ai."
+        )
     if not isinstance(data, dict):
         raise QuotaError(
             "The quota response must be a JSON object. "

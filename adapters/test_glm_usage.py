@@ -460,6 +460,19 @@ class GlmTests(unittest.TestCase):
                 self.invoke(bad, "--summary", reason=reason)
                 self.invoke(bad, "--fetch", *MAPS, reason=reason)
 
+    def test_deeply_nested_json_is_named_instead_of_checked(self):
+        reason = (
+            "nested too deeply to read. "
+            "Use the unmodified response from Z.ai."
+        )
+        self.mock(
+            "glm_usage.DECODER.decode",
+            side_effect=RecursionError(PRIVATE),
+        )
+        self.invoke(envelope(SHORT), reason=reason)
+        self.invoke(envelope(SHORT), "--summary", reason=reason)
+        self.invoke(envelope(SHORT), "--fetch", *MAPS, reason=reason)
+
     def test_inconsistent_envelopes_and_ambiguous_windows(self):
         data = envelope(SHORT)
         for bad in (
