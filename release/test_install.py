@@ -2015,6 +2015,19 @@ class UpdateTests(unittest.TestCase):
             self.assertEqual(resolved.call_count, len(expected))
             self.assertEqual(places, [(path, "cli") for path in expected])
 
+    def test_look_respects_a_rollback_before_the_first_automatic_check(self):
+        self.install("v1.0.0")
+        self.install("v1.2.0")
+        self.app().run("rollback", None)
+        keeper = updater.Keeper(self.home, self.target)
+        env = {"XDG_CONFIG_HOME": str(self.home / "config"), "DISABLE_UPDATES": "0"}
+        with patch.dict(os.environ, env), patch.object(updater, "worker_active", return_value=False):
+            for number in ("1.1.0", "1.2.0"):
+                row = keeper.look(number)["places"][0]
+                self.assertFalse(row["behind"])
+                self.assertEqual((row["state"], row["to"]), ("held", number))
+            self.assertTrue(keeper.look("1.3.0")["places"][0]["behind"])
+
     def test_look_checks_factory_locks_at_most_once_across_places(self):
         for folder in (self.home / ".local/share/spool/bin", self.home / ".local/bin"):
             folder.mkdir(parents=True)

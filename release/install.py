@@ -1604,6 +1604,10 @@ class Keeper:
         own = self.app if kind == "desktop" else None if self.app else self.running
         return own if own in found else found[0] if found else None
 
+    def held(self, number):
+        left = self.data.get("held")
+        return bool(number and left and version(number) <= version(left))
+
     def look(self, current):
         """What another computer has to know before it sends anything."""
         off = self.off()
@@ -1611,6 +1615,7 @@ class Keeper:
             return {"version": 1, "status": "off" if off else "unsupported", "target": self.target, "places": []}
         self.load()
         places = []
+        held = self.held(current)
         working = functools.cache(self.works)
         for path, kind in self.places():
             found = here(kind, path, self.target)
@@ -1628,11 +1633,17 @@ class Keeper:
             own = bool(old.get("own")) and old["own"] == (digest(path) if path.is_file() else fingerprint(path))
             row = {key: old[key] for key in ("reason", "to") if old.get(key)} if old.get("version") == found else {}
             state = "own" if own else old.get("state", "current") if row else "current"
+            behind = version(found) < version(current) and not own and not (
+                row.get("to") == current and state in ("failed", "manual", "held"))
+            # A rollback can come before the first automatic check of this copy.
+            if behind and held:
+                row, state, behind = {"to": current}, "held", False
+                if self.data.get("held_for"):
+                    row["reason"] = self.data["held_for"]
             busy = in_use(path) or working()
             places.append({
                 **row, "kind": kind, "version": found, "state": state,
-                "behind": version(found) < version(current) and not own and not (
-                    row.get("to") == current and state in ("failed", "manual", "held")),
+                "behind": behind,
                 "known": app.managed, "busy": busy,
                 "staged": bool(app.staged_for(current))})
         return {"version": 1, "status": "busy" if worker_active() else "ready", "target": self.target, "places": places}
@@ -1842,8 +1853,7 @@ class Keeper:
     def renew(self, app, path, row, old, now):
         kind = app.kind
         number = row.get("to")
-        held = self.data.get("held")
-        still = number and held and version(number) <= version(held)
+        still = self.held(number)
         if not number or still:
             # Nothing to do, also when what was staged has been withdrawn since.
             staged = app.state["staged"]
