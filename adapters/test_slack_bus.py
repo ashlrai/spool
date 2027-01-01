@@ -1161,6 +1161,14 @@ class SlackTests(unittest.TestCase):
                     with self.assertRaisesRegex(bus.Hold, "local_hold"):
                         local.call("preview", "issue")
 
+    def test_unreadable_local_paths_hold_as_invalid_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            args = SimpleNamespace(expect_pool="0" * 64, pool=root / "pool.json", spool=root / "spool")
+            with patch.object(Path, "is_file", side_effect=PermissionError("denied")):
+                with self.assertRaisesRegex(bus.Hold, "invalid_paths"):
+                    bus.Local(args)
+
     def test_malformed_local_route_fields_hold_as_invalid_receipt(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
