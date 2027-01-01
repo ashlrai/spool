@@ -353,6 +353,12 @@ class SlackTests(unittest.TestCase):
                     "abcdefghijklmnopqrstuvwx")
         self.assertEqual(bus.shown(ordinary, False), ordinary)
 
+    def test_slack_webhook_scheme_and_host_are_redacted_in_any_letter_case(self):
+        hook = ("HTTPS://HOOKS.SLACK.COM/services/T0000000000/B0000000000/"
+                "abcdefghijklmnopqrstuvwx")
+        self.assertEqual(bus.shown("post hook: " + hook, False),
+                         "post hook: [redacted]")
+
     def test_slack_tokens_after_url_or_log_escapes_are_redacted(self):
         key = "xoxb-123456789012-abcdefghijklmnop"
         for before in ("token%3D", "Bearer%20", "first\\n", "first\\r", "value\\t"):

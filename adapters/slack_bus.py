@@ -36,7 +36,7 @@ NAME = r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}"
 # x after a Latin, Greek or Cyrillic letter is inside a word. Some other scripts use no spaces.
 # A URL escape such as %3D, or a written \n, \r or \t, ends a word too.
 SLACK_TOKEN = r"(?:(?<![A-Za-z0-9\u00c0-\u052f\u1e00-\u1fff])|(?<=%[0-9A-Fa-f]{2})|(?<=\\[nrt]))x(?:ox[a-z](?:\.xox[a-z])?|app)-[A-Za-z0-9][A-Za-z0-9._-]{9,}"
-SLACK_WEBHOOK = r"https://hooks\.slack\.com/services/[A-Z0-9]{7,23}/[A-Z0-9]{7,23}/[A-Za-z0-9_-]{20,}"
+SLACK_WEBHOOK = r"(?i:https://hooks\.slack\.com)/services/[A-Z0-9]{7,23}/[A-Z0-9]{7,23}/[A-Za-z0-9_-]{20,}"
 SLACK_SECRET = "(?:" + SLACK_TOKEN + "|" + SLACK_WEBHOOK + ")"
 
 
@@ -296,7 +296,8 @@ def shown(text, file):
         text = text.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
     text = legible(text)
     # Redact before the byte limit can split a token.
-    if "xox" in text or "xapp-" in text or "hooks.slack.com/services/" in text:
+    if ("xox" in text or "xapp-" in text
+            or ("/services/" in text and "hooks.slack.com/services/" in text.casefold())):
         text = re.sub(SLACK_SECRET, "[redacted]", text)
     if not text.strip():
         if not file:
