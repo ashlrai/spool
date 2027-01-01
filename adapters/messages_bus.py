@@ -54,7 +54,7 @@ def seen(body):
         return char == "\u2139" or signs[char] in ("So", "Sm", "Sk", "Po", "Pd")
 
     def joinable(char):
-        return (sign(char) and "\U0001f300" <= char <= "\U0001faff"
+        return ("\U0001f300" <= char <= "\U0001faff" and sign(char)
                 and signs[char] in ("So", "Sk"))
 
     def element(char, selector):
