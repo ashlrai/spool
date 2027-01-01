@@ -48,7 +48,7 @@ async function usage(page:Page,theme:'light'|'dark'='light',more:(row:(bps:numbe
   await expect(page.getByRole('heading',{name:'Usage',exact:true,level:1})).toBeVisible()
   const rack=page.getByRole('list',{name:'Allowance left by provider'})
   const thread=(text:string)=>rack.locator('.shelf>ul>li',{hasText:text}).locator('.spoolThread rect').first()
-  return {rack,thread,errors}
+  return {rack,thread,errors,snapshot}
 }
 
 test('the rack draws what is left without inferring account ownership',async({page})=>{
@@ -168,6 +168,43 @@ test('Usage opens with the allowance that is gone first',async({page})=>{
   accounts.splice(0,1)
   await again()
   await expect(page.locator('.lead')).toHaveCount(0)
+})
+
+for(const width of [585,1440])test('Usage retires an exhausted day at reset without losing the weekly reading at '+width,async({page})=>{
+  await page.setViewportSize({width,height:900})
+  const {rack,errors,snapshot}=await usage(page,width===585?'dark':'light',row=>{
+    const day=row(0,0),week=row(7000,92)
+    const account:Account={id:'claude-duet',name:'Claude Duet',kind:'Persistent agent',state:'used_up',groups:[],workers:['duet'],limits:[
+      {id:'duet-day',name:'24-hour credit',state:'used_up',percent_left:0,read_at:day.observed_at!,resets_at:day.reset_at!},
+      {id:'duet-week',name:'Weekly credit',state:'current',percent_left:70,read_at:week.observed_at!,resets_at:week.reset_at!,dollars_left:140,dollars:200}]}
+    return {accounts:[account],workers:{duet:{...offered.workers.opus,windows:['duet-day','duet-week']}},
+      windows:{'duet-day':day,'duet-week':week,'glm-week':row(6300,12,'collector unavailable')}}
+  },true)
+  const lead=page.locator('.intro .lead'),week=rack.locator('.shelf>ul>li',{hasText:'Weekly credit'})
+  const day=snapshot.windows['duet-day'],reset=day.reset_at!
+  const look=async(at:number)=>{
+    await page.clock.setFixedTime(at*1000)
+    await page.evaluate(()=>void document.dispatchEvent(new Event('visibilitychange')))
+  }
+  await look(reset-1)
+  await expect(lead).toHaveText('Claude Duet is used up')
+  await expect(week).toContainText('daily used up')
+  await look(reset)
+  await expect(week).toContainText('daily not current')
+  await expect(week).toContainText('70% left$140 left')
+  await expect(rack).toContainText('Usage could not be read')
+  await expect(lead).toHaveText('A limit has reset')
+  await expect(page.locator('.intro')).toContainText('The new amount is unknown.')
+
+  snapshot.as_of=reset+60
+  Object.assign(day,{observed_at:snapshot.as_of,observed_remaining_bps:8400,remaining:8400,used:1600,reset_at:reset+86400})
+  const account=snapshot.accounts![0]
+  account.state='ready'
+  Object.assign(account.limits[0],{state:'current',percent_left:84,read_at:snapshot.as_of,resets_at:day.reset_at})
+  await look(snapshot.as_of)
+  await expect(rack).toContainText('84% left')
+  await expect(lead).not.toHaveText(/used up|has reset/)
+  expect(errors).toEqual([])
 })
 
 test('each allowance says when it starts over and whether it lasts until then',async({page})=>{
