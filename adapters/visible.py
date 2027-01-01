@@ -2,8 +2,8 @@
 """Read one visible balance when no supported usage feed is available.
 
 macOS only. Use a trusted account and a freshly loaded, focused usage page.
-The exact URL and label are case-sensitive. Keep that tab frontmost during
-the check. Browser automation and JavaScript from Apple Events must already
+The exact URL and label are case-sensitive. Keep the browser window
+frontmost with that tab focused during the check. Browser automation and JavaScript from Apple Events must already
 be authorized by the user. This program never grants permissions, opens a
 page or signs in. It cannot check the selected account or freshness of the UI.
 
@@ -651,8 +651,9 @@ def main(argv):
     except Exception as error:
         problem = _problem(error, "--url page",
                            "No visible amount matched the case-sensitive label exactly once. "
-                           "Open the exact page given by --url in the front tab, keep that tab "
-                           "focused, check the exact label given by --label, and retry.")
+                           "Open the exact page given by --url in the front tab, keep the "
+                           "browser window frontmost with that tab focused, check the exact "
+                           "label given by --label, and retry.")
     print(problem, file=sys.stderr)
     return 1
 
