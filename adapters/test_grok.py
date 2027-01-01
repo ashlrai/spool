@@ -432,6 +432,20 @@ print(commands[tuple(sys.argv[2:])])
         client.getresponse.return_value.getheader.side_effect = chunked
         self.assertEqual(self.invoke(["cloud"])["state"], "ok")
 
+    def test_chunked_transfer_encoding_ignores_surrounding_whitespace(self):
+        client = self.reply(200, [{"id": MODEL}])
+
+        def header(name, default=""):
+            if name == "Transfer-Encoding":
+                return " Chunked\t"
+            if name == "Content-Type":
+                return "application/json"
+            return default
+
+        client.getresponse.return_value.getheader.side_effect = header
+        result = self.invoke(["cloud"])
+        self.assertEqual((result["state"], result["models"]), ("ok", [MODEL]))
+
     def test_identity_content_encoding_is_case_insensitive(self):
         client = self.reply(200, [{"id": MODEL}])
 
