@@ -244,7 +244,12 @@ def run(exe, tool, args, folder, deadline):
         profile = Path.home()
         require(profile.is_absolute())
         # The sandbox matches resolved paths, so a symlinked home needs its target.
-        argv = ["/usr/bin/sandbox-exec", "-D", "PROFILE=" + os.path.realpath(profile), "-p", rule, *argv]
+        params = ["-D", "PROFILE=" + os.path.realpath(profile)]
+        own = getattr(PATH_LISTINGS, "own", None)
+        if own and own in env:
+            rule += ' (deny file-write* (subpath (param "OWN")))'
+            params += ["-D", "OWN=" + os.path.realpath(env[own])]
+        argv = ["/usr/bin/sandbox-exec", *params, "-p", rule, *argv]
     require(until > time.monotonic())
     # Antigravity prints both help pages on stderr. Codex emits its status
     # there too. Errors on either stream invalidate a reported sign-out.

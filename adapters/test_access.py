@@ -1209,6 +1209,23 @@ class Readiness(unittest.TestCase):
         self.assertIn("PROFILE=" + str(real), start.call_args.args[0])
         self.assertEqual(start.call_args.kwargs["env"]["HOME"], str(link))
 
+    @unittest.skipIf(access.WINDOWS, "POSIX symlink")
+    def test_macos_status_protects_a_second_account_settings_folder(self):
+        real, link = self.root / "real", self.root / "link"
+        real.mkdir()
+        link.symlink_to(real)
+        fake = Mock(returncode=0, stdout=io.BytesIO(b"You are not authenticated."))
+        fake.wait.return_value = 0
+        with patch.object(access, "MAC", True), \
+                patch.object(access.PATH_LISTINGS, "own", "GROK_HOME", create=True), \
+                patch.dict(os.environ, GROK_HOME=str(link)), \
+                patch.object(access.subprocess, "Popen", return_value=fake) as start:
+            self.assertEqual(access.run(self.root, "grok", ("models",), self.root, time.monotonic()+2),
+                             (0, "You are not authenticated."))
+        argv = start.call_args.args[0]
+        self.assertIn("OWN=" + str(real), argv)
+        self.assertIn('(deny file-write* (subpath (param "OWN")))', argv[argv.index("-p") + 1])
+
     def test_macos_help_probes_also_block_writes_to_the_real_home(self):
         folder = self.root / "temporary"
         fake = Mock(returncode=0, stdout=io.BytesIO(b"codex-cli 0.179.0"))
