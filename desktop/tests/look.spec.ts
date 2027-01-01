@@ -176,6 +176,86 @@ test('the rings name the accounts, what is left and when it resets',async({page}
   await expect(blocked.locator('circle.unread')).toHaveCount(1)
 })
 
+test('Home keeps the whole stroke of full, partial, empty and unknown limits inside its rings',async({page})=>{
+  await page.setViewportSize({width:1920,height:1080})
+  await boot(page,s=>{
+    s.workers={};s.queue.jobs=[];s.queue.counts={};s.queue.consumer_active=false
+    const names=['GLM','Antigravity','Gemini','Codex','Claude Code','Grok']
+    s.accounts=names.map((name,i)=>{
+      const id='waiting-'+i
+      s.workers[id]=agent(id,{account:name})
+      return {id,name,mark:['zai','antigravity','gemini','codex','claude-code','grok'][i],kind:'Subscription',state:'ready',workers:[id],groups:[id],
+        limits:[[100,100],[100,37],[0,0],[55],[100],[51,83]][i].map((percent_left,j)=>({
+          id:id+'-'+j,name:j?'Weekly':'5 hours',percent_left,tightest:!j,state:i===5?j?'unread':'old':'current'}))}
+    })
+  })
+  const rings=beside(page).locator('.ringThread')
+  await expect(rings).toHaveCount(6)
+  await expect(rings.locator('.left[stroke-dasharray="100 100"]')).toHaveCount(4)
+  await expect(rings.locator('.unread')).toHaveCount(2)
+  await expect(rings.locator('.left')).toHaveCount(6)
+  await expect(page.getByRole('group',{name:'Current activity'})).toHaveCount(0)
+  for(const width of [1920,320]){
+    await page.setViewportSize({width,height:1080})
+    const paint=await rings.locator('circle').evaluateAll(els=>els.map(e=>{
+      const c=e as SVGCircleElement, m=c.getScreenCTM()!,box=c.ownerSVGElement!.getBoundingClientRect()
+      const center=new DOMPoint(c.cx.baseVal.value,c.cy.baseVal.value).matrixTransform(m)
+      const style=getComputedStyle(c),stroke=parseFloat(style.strokeWidth)
+      const radius=(c.r.baseVal.value+stroke/2)*Math.hypot(m.a,m.b)
+      return {visible:stroke>0&&style.stroke!=='none',gap:Math.min(center.x-box.left,box.right-center.x,center.y-box.top,box.bottom-center.y)-radius}
+    }))
+    expect(paint.every(p=>p.visible)).toBe(true)
+    expect(Math.min(...paint.map(p=>p.gap))).toBeGreaterThan(0)
+  }
+})
+
+test('Home activity squares cover the full ordered list before and after expanding it',async({page})=>{
+  await page.setViewportSize({width:1920,height:1080})
+  const ids=['claude','codex','grok'],jobs=Array.from({length:12},(_,i)=>{
+    const j=job('task-'+i,ids[i%3])
+    j.calling!.at=now-60*(12-i)
+    return j
+  })
+  const {snapshot}=await boot(page,s=>{
+    for(const id of ids)s.workers[id]=agent(id,{provider:id})
+    s.queue.jobs=[...jobs,jobs[0]].reverse();s.queue.counts={running:12}
+  })
+  await expect(page.getByRole('complementary',{name:'Leader'})).toBeVisible()
+  const work=page.getByRole('region',{name:'Working now'}),rows=work.getByRole('listitem')
+  const strip=work.getByRole('group',{name:'Current activity'}),squares=strip.getByRole('img')
+  await expect(work).toContainText('6 of 12')
+  await expect(rows).toHaveCount(6)
+  await expect(squares).toHaveCount(12)
+  await expect(strip).toContainText('12 observed work entries')
+  expect(await squares.evaluateAll(els=>els.map(e=>e.querySelector('img')?.dataset.brand))).toEqual(jobs.map((_,i)=>['claude-code','codex','grok'][i%3]))
+  for(const [i,j] of jobs.entries())await expect(squares.nth(i)).toHaveAccessibleName(new RegExp(j.id+'$'))
+  for(const width of [1920,390,320]){
+    await page.setViewportSize({width,height:1080})
+    const area=(await strip.boundingBox())!
+    expect(area.y+area.height).toBeLessThanOrEqual((await rows.first().boundingBox())!.y)
+    expect(await strip.evaluate(e=>e.scrollWidth-e.clientWidth)).toBe(0)
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth-window.innerWidth)).toBe(0)
+  }
+  await work.getByRole('button',{name:'View all in Live'}).focus()
+  await page.keyboard.press('Tab')
+  await expect(rows.first().locator('.nowCall')).toBeFocused()
+  const more=work.getByRole('button',{name:'Show all 12 work entries'})
+  await more.press('Enter')
+  await expect(rows).toHaveCount(12)
+  await expect(squares).toHaveCount(12)
+  await expect(work.getByRole('button',{name:'Show fewer work entries'})).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(more).toBeFocused()
+  // A large queue must leave room for the rows themselves.
+  snapshot.queue.jobs=Array.from({length:300},(_,i)=>job('change-'+i,ids[i%3]))
+  snapshot.queue.counts={running:300}
+  await page.setViewportSize({width:1440,height:930})
+  await page.getByRole('button',{name:'Refresh usage and probes'}).click()
+  await expect(work).toContainText('6 of 300')
+  await expect(squares).toHaveCount(24)
+  await expect(strip).toContainText('300 observed work entries (first 24 shown)')
+})
+
 test('reported persistent work stays in evidence, not the live work loop',async({page})=>{
   await page.emulateMedia({reducedMotion:'no-preference'})
   const {snapshot}=await boot(page,s=>{
@@ -499,6 +579,12 @@ test('Home keeps hosted, local, outside and persistent evidence separate and ded
   await expect(recent).not.toContainText('Old report')
   await expect(recent.getByRole('button')).toHaveCount(1)
   const working=page.getByRole('region',{name:'Working now'})
+  const strip=working.getByRole('group',{name:'Current activity'}),squares=strip.getByRole('img')
+  await expect(squares).toHaveCount(5)
+  await expect(squares.nth(2)).toHaveAccessibleName(/OpenAI Dot.*owner-local.*unverified/i)
+  await expect(squares.nth(3)).toHaveAccessibleName(/outside Spool.*unverified/)
+  await expect(strip).toContainText('2 observed work entries')
+  await expect(strip).toContainText('3 unverified reports')
   await expect(working).toContainText('hosted session')
   await expect(working).toContainText('OpenAI Dot')
   await expect(working).toContainText('activity observed outside Spool')
@@ -529,11 +615,16 @@ test('a stale queue does not move the loop, while fresh independent observations
   await expect(last).toContainText('hosted-old')
   await expect(last).toContainText('first')
   await expect(page.getByRole('region',{name:'Working now'})).not.toContainText('hosted-old')
+  const current=page.getByRole('group',{name:'Current activity'})
+  await expect(current.getByRole('img')).toHaveCount(2)
+  await expect(current).toContainText('2 unverified reports')
+  await expect(current).not.toContainText('observed work')
   await expect(beads(page).and(page.locator('.outsideActivity'))).toHaveCount(1)
   await page.clock.fastForward(901000)
   await expect(page.getByRole('heading',{name:'Last queue reading',level:1})).toBeVisible()
   await expect(beads(page)).toHaveCount(0)
   await expect.poll(()=>moves(page)).toBe(false)
+  await expect(current).toHaveCount(0)
   snapshot.as_of=now+901
   await page.getByRole('button',{name:'Refresh usage and probes'}).click()
   await expect(beads(page)).toHaveCount(4)
@@ -606,6 +697,8 @@ test('owner-local external cloud reports appear separately from jobs and expire 
   },'light',[outside],feed)
   await expect(page.getByRole('heading',{name:'2 work entries',level:1})).toBeVisible()
   await expect(page.locator('.bead.cloudActivity')).toHaveCount(2)
+  const squares=page.getByRole('group',{name:'Current activity'}).getByRole('img',{name:/cloud activity report.*unverified/})
+  await expect(squares).toHaveCount(2)
   for(const row of [codex,devin]){
     const name=row.tool+', owner-local external cloud activity report; provider session unverified'
     const badge=page.locator('.bead.cloudActivity').and(page.getByRole('img',{name,exact:true}))
@@ -634,6 +727,7 @@ test('owner-local external cloud reports appear separately from jobs and expire 
   await page.clock.fastForward(121_000)
   await expect(page.locator('.bead.cloudActivity')).toHaveCount(0)
   await expect(page.getByRole('region',{name:'Working now'})).not.toContainText('owner-local external cloud activity report')
+  await expect(squares).toHaveCount(0)
   snapshot.as_of=Math.floor(await page.evaluate(()=>Date.now()/1000))
   await page.getByRole('button',{name:'Refresh usage and probes'}).click()
   await expect(page.getByRole('heading',{name:'2 work entries',level:1})).toBeVisible()
