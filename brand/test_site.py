@@ -1044,6 +1044,14 @@ class Site(unittest.TestCase):
             lines = re.findall(r"(?:curl|irm|\$env:SPOOL_APP)[^`<\n]*/install\.[^`<\n]*", (ROOT / name).read_text())
             self.assertTrue({newcomer.UNIX[0], newcomer.WINDOWS[0]} <= set(lines) <= tried, (name, lines))
 
+    def test_copying_the_install_steps_puts_spool_on_the_path_for_the_demo(self):
+        before_demo = PAGES["/docs/start"].source.partition('id="2-see-it-work"')[0]
+        blocks = re.findall(r'<div class="copy"><pre><code>(.*?)</code>', before_demo, re.S)
+        copied = [html.unescape(re.sub(r"</?span>", "", block)) for block in blocks]
+        for install, path, *_ in (newcomer.UNIX, newcomer.WINDOWS):
+            with self.subTest(install=install):
+                self.assertIn(f"{install}\n{path}", copied)
+
     def test_public_install_instructions_use_the_canonical_address(self):
         # Published install commands must match the canonical address the newcomer tests exercise.
         for name in ("README.md", "site/index.html", "site/llms.txt", "site/agents.md", "docs/start.md",
