@@ -468,6 +468,17 @@ class VaultTests(unittest.TestCase):
                 self.assertEqual(scrub.feed(chunk), prefix + b"[KEY]\n")
         self.assertEqual(used.call_count, 0)
 
+    def test_overlapping_matches_only_track_their_own_bytes(self):
+        scrub = vault.Scrub([
+            {"name": "A", "secret": "ab"},
+            {"name": "B", "secret": "bcd"},
+        ])
+        prefix = b"." * (vault.CHUNK - 5)
+        chunk = prefix + b"abcd\n"
+        with patch.object(vault, "bytearray", wraps=bytearray, create=True) as used:
+            self.assertEqual(scrub.feed(chunk), prefix + b"a[B]\n")
+        self.assertEqual([call.args[0] for call in used.call_args_list], [4])
+
     def test_only_overlapping_matches_go_on_the_heap(self):
         scrub = vault.Scrub([
             {"name": "A", "secret": "ab"},
