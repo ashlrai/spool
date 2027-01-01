@@ -292,7 +292,7 @@ fn month_on(comes: u64, at: u64) -> Result<u64> {
 
 /// The name of the day. One that somebody wrote as a day begins in UTC.
 fn on(at: u64) -> String {
-    let at = if at % DAY == 0 {
+    let at = if at.is_multiple_of(DAY) {
         at
     } else {
         leftover::wall(at)

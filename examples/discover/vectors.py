@@ -185,7 +185,12 @@ def validate(name, data, adapters):
         )
         clock = midnight.replace(hour=hour, minute=minute)
         label = clock.strftime("Resets at %I:%M %p")
-        rejected(read["next_reset"], label, zone, int(midnight.timestamp()))
+        before, first = int(midnight.timestamp()), int(clock.timestamp())
+        if name == "fall":
+            # The earlier one counts, until nobody knows which one is meant.
+            equal(read["next_reset"](label, zone, before), first)
+            before = first + 1800
+        rejected(read["next_reset"], label, zone, before)
         tomorrow = int((clock + timedelta(days=1)).timestamp())
         equal(read["next_reset"](label, zone, int(noon.timestamp())), tomorrow)
     elif name == "glm":
