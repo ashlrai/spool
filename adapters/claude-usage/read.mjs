@@ -165,6 +165,7 @@ function inventory(rows) {
     const own = alias ? null : exact.exec(key);
     if (!alias && !own) continue;
     const target = row.resolvedModel;
+    check(target == null || typeof target === "string");
     const id = target == null ? key : target.replace(/\[1m\]$/, "");
     const match = id.length <= 128 && (id === key ? own : exact.exec(id));
     if (!match) continue;

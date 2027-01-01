@@ -710,10 +710,28 @@ test("what the aliases stand for comes along when Spool asks, and never costs th
     [{ ...opus, supportedEffortLevels: ["--print"] }],
     [{ ...opus, supportedEffortLevels: ["low", "low"] }],
     [{ ...opus, supportedEffortLevels: ["high", "low", "high"] }],
+    [
+      {
+        value: "opus",
+        resolvedModel: {
+          length: 15,
+          replace() {
+            return this;
+          },
+          toString() {
+            return "claude-opus-5-6";
+          },
+          toJSON() {
+            return "PRIVATE";
+          },
+        },
+      },
+    ],
     [{ value: "claude-opus-5-6\nPRIVATE" }],
   ]) {
     const plain = await collect(mock([builtin], events(), {}, broken), options, {});
     assert.equal(plain.windows.fable.remaining_bps, 9000);
+    assert.ok(!JSON.stringify(plain).includes("PRIVATE"));
     assert.ok(!("models" in plain));
   }
 });
