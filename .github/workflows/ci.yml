@@ -168,8 +168,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: macOS 3, os: macos-latest, build: engine, part: 3/4, daily: 3/4, groups: --all --only unit --only engine --only adapters --only adapters-with-engine}
-          - {name: macOS 4, os: macos-latest, build: engine, part: 4/4, daily: 4/4, groups: --all --only unit --only engine --only adapters --only adapters-with-engine}
+          # These two run only on the daily schedule, which deals the checks with `daily`.
+          # A release still waits for the two Macs that check `main`.
+          - {name: macOS 3, os: macos-latest, build: engine, daily: 3/4, groups: --all --only unit --only engine --only adapters --only adapters-with-engine}
+          - {name: macOS 4, os: macos-latest, build: engine, daily: 4/4, groups: --all --only unit --only engine --only adapters --only adapters-with-engine}
     steps: *steps
 
   windows:

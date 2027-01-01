@@ -108,6 +108,13 @@ class ChecksJsonTests(unittest.TestCase):
         for part in ("1/4", "2/4", "3/4", "4/4"):
             self.assertIn(f"daily: {part}", text)
         self.assertIn("needs: [linux, interface, mac, mac_daily, windows, prove]", text)
+        # The extra Macs run only on that schedule. A release still waits for the two
+        # that check `main`, and those two keep `part`.
+        daily = text.split("\n  mac_daily:\n", 1)[1].split("\n  windows:\n", 1)[0]
+        self.assertIn("if: github.event_name == 'schedule'", daily)
+        self.assertNotIn("part:", daily)
+        self.assertIn("name: macOS 3,", daily)
+        self.assertIn("name: macOS 4,", daily)
 
 
 if __name__ == "__main__":
