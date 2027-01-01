@@ -329,9 +329,12 @@ def real_file(path):
 
 def isolated_user_site():
     override = os.environ.pop("PYTHONUSERBASE", None)
+    user_base, user_site = site.USER_BASE, site.USER_SITE
+    site.USER_BASE = site.USER_SITE = None
     try:
         return site.getusersitepackages()
     finally:
+        site.USER_BASE, site.USER_SITE = user_base, user_site
         if override is not None:
             os.environ["PYTHONUSERBASE"] = override
 

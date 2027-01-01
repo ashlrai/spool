@@ -321,6 +321,18 @@ class Integrations(unittest.TestCase):
                 self.assertEqual(scan.python_sdks(), scan.sdks(["anthropic"]))
                 self.assertEqual(os.environ["PYTHONUSERBASE"], str(custom))
 
+    def test_isolated_user_site_ignores_cached_site_values(self):
+        with tempfile.TemporaryDirectory() as temp:
+            custom = str(Path(temp) / "custom")
+            with (
+                patch.dict(os.environ, {"PYTHONUSERBASE": custom}),
+                patch("integrations.site.USER_BASE", custom),
+                patch("integrations.site.USER_SITE", custom),
+            ):
+                self.assertNotEqual(scan.isolated_user_site(), custom)
+                self.assertEqual(scan.site.USER_BASE, custom)
+                self.assertEqual(scan.site.USER_SITE, custom)
+
     def test_python_sdks_include_secondary_standard_locations(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
