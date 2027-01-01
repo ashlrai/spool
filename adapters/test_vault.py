@@ -1446,6 +1446,12 @@ class VaultTests(unittest.TestCase):
         self.assertIn(f"127.0.0.1:{port}", error)
         self.assertIn(f"localhost:{port}", error)
 
+    def test_the_door_host_name_may_be_written_with_capitals(self):
+        port = self.door.server_address[1]
+        reply = self.ask(Host=f"LOCALHOST:{port}", Authorization=TICKET)
+        self.assertEqual(reply.status, 200)
+        self.assertEqual(json.loads(reply.read())["path"], "/v1/x?q=1")
+
     def test_a_host_written_with_capitals_can_be_called(self):
         key = {"name": "KEY", "secret": SECRET, "ticket": TICKET, "hosts": ["API.Example.com"], "mark": str(self.mark)}
         with subprocess.Popen(

@@ -389,7 +389,7 @@ class Door(BaseHTTPRequestHandler):
             if lower in found:
                 found[lower].append(value)
         hosts = found["host"]
-        if len(hosts) != 1 or hosts[0] not in (f"127.0.0.1:{port}", f"localhost:{port}"):
+        if len(hosts) != 1 or hosts[0].lower() not in (f"127.0.0.1:{port}", f"localhost:{port}"):
             raise Refused(400, f"send one Host header set to 127.0.0.1:{port} or localhost:{port}")
         if any("websocket" in v.lower() for v in found["upgrade"]):
             raise Refused(501, "WebSockets are not supported")
