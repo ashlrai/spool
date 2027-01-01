@@ -241,6 +241,15 @@ class DevinCatalogTests(unittest.TestCase):
         ):
             self.assertEqual(devin.parse_plan(text), "unknown", text)
 
+    def test_plan_rejects_unterminated_control_strings_that_hide_signout_evidence(self):
+        for text in (
+            "Logged in\nPlan: Max\n\x1b]Not signed in",
+            "Logged in\nPlan: Max\n\x1b_Not signed in",
+            "Logged in\nPlan: Max\n\x9dNot signed in",
+            "Logged in\nPlan: Max\n\x1b]",
+        ):
+            self.assertEqual(devin.parse_plan(text), "unknown", text)
+
     def test_plan_rejects_replacement_characters_that_hide_signout_evidence(self):
         self.assertEqual(devin.parse_plan("Signed in as \ufffd\nPlan: Max\n"), "max")
         for text in (
