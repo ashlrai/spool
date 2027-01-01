@@ -49,6 +49,7 @@ export function emailPage(step, nonce) {
     <input type="hidden" name="step" value="${action}">
     ${field ? `<label for="code">${field}</label>
     <input id="code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code"
+      aria-describedby="instructions" title="Enter six digits."
       pattern="[0-9]{6}" maxlength="6" required autofocus>` : ''}
     <button type="submit" class="${action === 'cancel' ? 'cancel' : ''}">${text}</button>
   </form>`
@@ -57,7 +58,7 @@ export function emailPage(step, nonce) {
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${title} · Spool Cloud simulation</title><style>${css}</style></head>
 <body><main><header>Spool Cloud <span>Offline simulation</span></header>
-<h1>${title}</h1><p>${copy}</p>
+<h1>${title}</h1><p id="instructions">${copy}</p>
 ${submit ? form(step, submit, label) : again ? '<a href="/api/auth/email">Start again</a>' : '<a href="/account">Back to account</a>'}
 ${submit && step !== 'done' ? form('cancel', 'Cancel') : ''}
 <footer>Test codes only. No email is sent.</footer></main></body></html>`, {
