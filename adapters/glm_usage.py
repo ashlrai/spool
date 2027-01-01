@@ -300,7 +300,7 @@ def summary_state(milliseconds, used, reset, now, period):
 
 def readings(rows, now, *, summary=False, mapped=False):
     windows = {}
-    disabled_periods = set()
+    periods = set()
     for row in rows:
         if not isinstance(row, dict):
             raise plan_error("A quota entry must be an object.")
@@ -320,14 +320,13 @@ def readings(rows, now, *, summary=False, mapped=False):
             period = {(3, 5): "5h", (6, 1): "weekly"}.get((unit, count))
         if period is None:
             raise plan_error("An unrecognized model quota is present.")
-        if period in windows or period in disabled_periods:
+        if period in periods:
             raise plan_error("Duplicate quota periods.")
+        periods.add(period)
         disabled = row.get("disabled", False)
         if disabled is True:
             if summary or mapped:
                 windows[period] = {"state": "disabled"}
-            else:
-                disabled_periods.add(period)
             continue
         if disabled is not False:
             raise QuotaError(
@@ -353,7 +352,7 @@ def readings(rows, now, *, summary=False, mapped=False):
         windows[period] = {"remaining_bps": remaining, "reset_at": reset}
         if summary:
             windows[period]["state"] = summary_state(milliseconds, used, reset, now, period)
-    if not windows and not disabled_periods:
+    if not periods:
         raise QuotaError("No model quota found. Check the personal Coding Plan and key type.")
     if all(window.get("state") == "disabled" for window in windows.values()):
         raise QuotaError(
