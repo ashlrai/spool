@@ -364,18 +364,21 @@ elif argv[0] == "run":
     said = job if job.exists() else root / "said"
     print("test\tRun\t" + (said.read_text() if said.exists() else "KeyError: 'windows'"))
 elif verb == "list":
-    print(json.dumps([now] if now and now["state"] == "OPEN" else []))
+    theirs = now and "--head" in argv and now.get("headRefName", "spool/improve") not in argv
+    print(json.dumps([now] if now and now["state"] == "OPEN" and not theirs else []))
 elif verb == "create":
     now = dict(number=7, url="https://github.com/acme/app/pull/7", state="OPEN", body=sys.stdin.read(),
+               headRefName=argv[argv.index("--head") + 1],
                title=argv[argv.index("--title") + 1], mergeCommit=None, isCrossRepository=False)
     print(now["url"])
 elif verb == "view":
-    head = now["headRefOid"] = git("rev-parse", "spool/improve")
+    branch = now.get("headRefName", "spool/improve")
+    head = now["headRefOid"] = git("rev-parse", branch)
     if head not in lines("heads"):
         with (root / "heads").open("a") as log:
             print(head, file=log)
     now["statusCheckRollup"] = [result(check, head) for check in json.loads((root / "ci").read_text())]
-    fits = subprocess.run(["git", "-C", str(hub), "merge-tree", "--write-tree", "main", "spool/improve"], capture_output=True)
+    fits = subprocess.run(["git", "-C", str(hub), "merge-tree", "--write-tree", "main", branch], capture_output=True)
     now["mergeable"] = "CONFLICTING" if fits.returncode else "MERGEABLE"
     if (root / "unknown").exists():
         now["mergeable"] = "UNKNOWN"
@@ -388,10 +391,11 @@ elif verb == "merge" and (root / "queue").exists():
     now.update(queued=True)
 elif verb == "merge":
     head = argv[argv.index("--match-head-commit") + 1]
-    assert head == git("rev-parse", "spool/improve")
+    branch = now.get("headRefName", "spool/improve")
+    assert head == git("rev-parse", branch)
     if issues.exists():
         words = r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+(?:[\w./-]*#|gh-|https://\S+/(?:issues|pull)/)(\d+)"
-        closed = re.findall(words, now["body"] + git("log", "--format=%B", "main..spool/improve"))
+        closed = re.findall(words, now["body"] + git("log", "--format=%B", f"main..{branch}"))
         issues.write_text(json.dumps([i for i in json.loads(issues.read_text()) if str(i["number"]) not in closed]))
     both = git("merge-tree", "--write-tree", "main", head)
     made = git("commit-tree", both, "-p", "main", "-p", head, "-m", "Merge")

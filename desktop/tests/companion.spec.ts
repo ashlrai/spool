@@ -101,6 +101,61 @@ test('the count and lowest limit fit even the smallest window without taking foc
   expect(await wishes(page)).toEqual(['open','drag'])
 })
 
+test('the resource pool expands in place and only Open Spool asks for the main window',async({page})=>{
+  const asOf=1_800_000_000
+  await page.clock.setFixedTime(asOf*1000)
+  await open(page,{...work,status:{asOf,running:2,limits:4,lowest:3750,until:asOf+30}})
+  const toggle=page.getByRole('button',{name:'Resource pool'}),details=page.getByRole('region',{name:'Resource pool'})
+  await expect(toggle).toHaveAttribute('aria-expanded','false')
+  await expect(details).toBeHidden()
+  await toggle.click()
+  await expect(toggle).toHaveAttribute('aria-expanded','true')
+  await expect(details).toContainText('4 limits')
+  await expect(details.getByRole('meter',{name:'Lowest limit left'})).toHaveAttribute('aria-valuenow','37.5')
+  const show=details.getByRole('button',{name:'Open Spool'})
+  await expect(show).toHaveAccessibleDescription(/Leader in Spool.*(Control|Command).*L/)
+  await expect(page.locator('body')).not.toContainText(/fix-login|old-exports|codex/)
+  for(const width of [480,240,140]){
+    await page.setViewportSize({width,height:width})
+    for(const part of [toggle,details,show,page.locator('.companionStatus')])await expect(part).toBeInViewport({ratio:1})
+    expect((await toggle.boundingBox())!.y).toBeGreaterThanOrEqual(8) // Keep the resize edge free.
+  }
+  await show.focus()
+  await page.keyboard.press('Escape')
+  await expect(details).toBeHidden()
+  await expect(toggle).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(show).toBeVisible()
+  expect(await wishes(page)).toEqual([])
+  await show.click()
+  expect(await wishes(page)).toEqual(['open'])
+})
+
+test('private names cannot change the large companion picture',async({page})=>{
+  const asOf=1_800_000_000
+  await page.clock.install({time:new Date((asOf-60)*1000)})
+  await page.clock.pauseAt(new Date(asOf*1000))
+  await open(page,{...work,status:{asOf,running:2,limits:2,lowest:null,until:asOf+30}})
+  await page.setViewportSize({width:480,height:480})
+  await expect(page.locator('canvas')).toHaveAttribute('width',String(480*await page.evaluate(()=>devicePixelRatio)))
+  await expect(page.locator('.companionStatus')).toContainText('Limits unknown')
+  const before=await print(page)
+  await page.evaluate(()=>{
+    const own=window as unknown as {scene:Scene}
+    own.scene.threads=own.scene.threads.map(t=>({...t,agent:'Private team',id:'secret',name:'Client project'}))
+    own.scene.status!.limits=0
+  })
+  await page.clock.fastForward(2500)
+  await expect(page.locator('.companionStatus')).toContainText('No limits listed')
+  expect((await print(page))===before).toBe(true)
+  await page.getByRole('button',{name:'Resource pool'}).click()
+  await expect(page.getByRole('meter')).toHaveCount(0)
+  await page.evaluate(()=>{(window as unknown as {scene:Scene}).scene.status=null})
+  await page.clock.fastForward(2500)
+  await expect(page.getByRole('region',{name:'Resource pool'})).toContainText('No reading')
+  await expect(page.getByRole('img')).toHaveAccessibleName('Spool: Status unknown')
+})
+
 test('a reset expires the minimum locally, and a stuck reply cannot keep work alive',async({page})=>{
   const asOf=1_800_000_000
   await page.clock.install({time:new Date((asOf-60)*1000)})
@@ -108,8 +163,13 @@ test('a reset expires the minimum locally, and a stuck reply cannot keep work al
   await open(page,{...work,status:{asOf,running:2,limits:2,lowest:0,until:asOf+1}})
   const caption=page.locator('.companionStatus')
   await expect(caption).toContainText('Lowest 0% left')
+  await page.getByRole('button',{name:'Resource pool'}).click()
+  const details=page.getByRole('region',{name:'Resource pool'})
+  await expect(details.getByRole('meter')).toHaveAttribute('aria-valuenow','0')
   await page.clock.fastForward(1000)
   await expect(caption).toContainText('Limits unknown')
+  await expect(details).toContainText('Limit expired')
+  await expect(details.getByRole('meter')).toHaveCount(0)
   expect(await page.evaluate(()=>(window as unknown as {wishes:string[]}).wishes.filter(w=>w!=='pointer'))).toEqual(['look'])
   await page.evaluate(()=>{
     const shell=window as unknown as {__TAURI_INTERNALS__:{invoke:()=>Promise<unknown>}}
@@ -117,6 +177,7 @@ test('a reset expires the minimum locally, and a stuck reply cannot keep work al
   })
   await page.clock.fastForward(29000)
   await expect(caption).toHaveText('Status unknown')
+  await expect(details).toContainText('Reading expired')
   await expect(page.getByRole('img')).toHaveAccessibleName('Spool: Status unknown')
 })
 
@@ -174,7 +235,8 @@ test('it says in words what it shows, a click opens Spool and a drag moves it',a
   const picture=page.getByRole('img',{name:/^Spool: 2 running\. Needs you/})
   await expect(picture).toBeVisible()
   await picture.hover()
-  await expect(page.getByText('old-exports, failed')).toBeVisible()
+  await expect(page.getByRole('tooltip')).toContainText('1 passed, 1 failed')
+  await expect(picture).not.toHaveAccessibleName(/old-exports|codex/)
   await page.mouse.click(120,120)
   expect(await wishes(page)).toEqual(['open'])
   await page.mouse.move(100,100);await page.mouse.down();await page.mouse.move(130,120,{steps:4});await page.mouse.up()
@@ -210,7 +272,8 @@ test('pointing shows the words even when the page is not told about the pointer'
   await open(page,work)
   await expect(page.getByRole('img')).toBeVisible()
   await page.evaluate(()=>{(window as unknown as {pointer:{x:number;y:number;inside:boolean}}).pointer={x:120,y:120,inside:true}})
-  await expect(page.getByRole('tooltip')).toContainText('old-exports, failed')
+  await expect(page.getByRole('tooltip')).toContainText('1 passed, 1 failed')
+  await expect(page.getByRole('tooltip')).not.toContainText('old-exports')
 })
 
 test('it draws while agents work, and nothing while they rest or motion is reduced',async({page})=>{

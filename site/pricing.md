@@ -25,7 +25,7 @@ $29 a month, or $290 a year. Included each month: 730 hosted factory hours, 200 
 
 ## Team
 
-$39 a seat a month, or $390 a seat a year. It begins with 2 seats, so with $78 a month. Included each month for each seat: 730 hosted factory hours, 400 agent runs, 8000 compute minutes. For the whole team: 20 linked repos. Hosted factory: yes. Failover: yes. Outcome charging: off. Email support. Stripe prices come from STRIPE_PRICE_TEAM_MONTHLY and STRIPE_PRICE_TEAM_ANNUAL.
+$39 a seat a month, or $390 a seat a year. It begins with 2 seats, so with $78 a month or $780 a year. Included each month for each seat: 730 hosted factory hours, 400 agent runs, 8000 compute minutes. For the whole team: 20 linked repos. Hosted factory: yes. Failover: yes. Outcome charging: off. Email support. Stripe prices come from STRIPE_PRICE_TEAM_MONTHLY and STRIPE_PRICE_TEAM_ANNUAL.
 
 ## Enterprise
 

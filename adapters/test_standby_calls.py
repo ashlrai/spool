@@ -68,8 +68,10 @@ class CallsTests(OverSsh):
         broke, last = time.time(), 0
         while not standby.calls():
             self.assertLess(time.time() - broke, 40, laptop.says())
+            # The time before the look: `ps` takes a while, and the call can end during it.
+            seen = time.time()
             if laptop.at_work():
-                last = time.time()
+                last = seen
             time.sleep(.05)
         # It could go on for as long as that is safe.
         self.assertGreater(last - broke, 60 / PACE)

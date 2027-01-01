@@ -74,19 +74,28 @@ app under Settings, This app, or in Spool's menu in the menu bar. It is off unti
 - `(!)` says that something waits for you.
 - When no agent works, nothing moves. If your computer reduces motion, nothing ever does.
 
-The count includes jobs running in the cloud. You also see the lowest percentage
-left in any one of this factory's limits. A short limit can start over while a longer
-one is still empty. If any reading goes out of date, you see **Limits unknown** until
-all are current again. Open Usage to see each limit. The companion uses the readings
-Spool already has and shows no job or account names in the summary.
+The count includes jobs running in the cloud. The percentage is the lowest share
+left in any one limit. A short limit can reset while a longer one is still empty.
+The summary uses readings Spool already has and shows no job or account names.
+To see each limit, open **Resources** in the app and choose [Usage](usage.md).
+This also works in v0.1.61.
+
+Expanding the summary requires v0.1.62 or later. Click the **Resource pool**
+arrow beside the status to see how many limits you have and a meter for the
+lowest percentage left. If a limit reading expires, the meter disappears and
+**Limits unknown** replaces the percentage. If the whole report expires,
+**Status unknown** replaces the running count too.
 
 The signs are dark in light mode and bright in dark mode. They have a thin outline
 to stay readable on a photo. Spool does not read your wallpaper or screen.
 
-Point at it to read the same in words, even while another app is in front. Drag it
-where you like, and pull its edge for another size. It comes back in the same place
-and size after a restart. A click or a drag does not take the keyboard from the app
-in front. A click opens Spool, on what waits for you if there is something.
+Point at the picture to read the same in words, even while another app is in
+front. Drag the picture to move it or pull an edge to resize it. The companion
+keeps its position and size after a restart.
+
+Click the picture or choose **Open Spool** in the expanded view. Spool opens
+**Home** if something needs you, or **Live** otherwise. To chat, use the
+[leader shortcut](lead.md#open-and-arrange-the-chat) in the main app.
 
 How it looks is one function in a file of its own under `desktop/src/looks`. It gets the
 jobs and the time, and draws. Settings, This app, chooses the look below the companion

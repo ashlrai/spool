@@ -348,8 +348,8 @@ pub(super) fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
             "select distinct enabled team workers"
         );
     }
-    let mut selected = team
-        .messages
+    let ordered = team.bus.ordered(&team.messages);
+    let selected = ordered
         .iter()
         .filter(|(id, m)| {
             m.is_operator_request()
@@ -371,7 +371,6 @@ pub(super) fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         "not pending from the operator to a selected worker: {}. Check team status, then correct --message or --agent",
         unmatched.join(", ")
     );
-    selected.sort_by_key(|(id, m)| (m.at, *id));
     let eligible = selected.len();
     let dir = state::directory(state, pool, false)?;
     respond::exists(&state.join("runs"))?;
@@ -405,16 +404,8 @@ pub(super) fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         report.record(row, false);
     }
     drain(pool, state, &opts, &mut queue, &mut report)?;
-    report.results.sort_by(|left, right| {
-        left["at"]
-            .as_u64()
-            .cmp(&right["at"].as_u64())
-            .then_with(|| {
-                left["message_id"]
-                    .as_str()
-                    .cmp(&right["message_id"].as_str())
-            })
-    });
+    let place = |row: &Value| ordered.iter().position(|(id, _)| row["message_id"] == **id);
+    report.results.sort_by_cached_key(place);
     // This report keeps what a worker says to itself. Asked alone, it says why it refused.
     let refused = |row: &&Value| row["reason"] == "admission_or_claim";
     let refused = report.results.iter().find(refused);

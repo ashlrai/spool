@@ -827,10 +827,10 @@ pub(super) fn hear(pool: &Pool, state: &Path) -> Result<Heard> {
         return Ok(heard);
     }
     let _lock = lock(&state.join("talks.lock"))?;
-    // Whatever went wrong there says nothing about those who answer elsewhere.
+    // Whatever went wrong in one channel says nothing about those who answer elsewhere.
     heard.closed = !hear_messages(pool, state, &mut heard).unwrap_or(false);
-    hear_apps(pool, state, &mut heard)?;
-    hear_devin(pool, state, &mut heard)?;
+    let _ = hear_apps(pool, state, &mut heard);
+    let _ = hear_devin(pool, state, &mut heard);
     Ok(heard)
 }
 

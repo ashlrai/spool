@@ -83,10 +83,20 @@ export function Picker({app,state,asked,near,close}:{app:App;state:LayoutState;a
   const s=app.snapshot!,{now}=app,{used}=state.layout.pool
   const [query,setQuery]=useState(''),[at,setAt]=useState<{id:string;way?:Way;turned:boolean}>(),[wide,setWide]=useState('')
   const box=useRef<HTMLDialogElement>(null)
+  const reveal=()=>box.current!.querySelector('[aria-selected=true],.picks>p')?.scrollIntoView({block:'nearest'})
   useLayoutEffect(()=>{
-    const {left,top}=near.getBoundingClientRect(),dialog=box.current!,shut=openDialog(dialog)
-    Object.assign(dialog.style,{left:Math.max(8,Math.min(left-8,innerWidth-8-dialog.offsetWidth))+'px',bottom:innerHeight-top+8+'px',maxHeight:top-20+'px'})
-    return shut
+    const dialog=box.current!,shut=openDialog(dialog)
+    const place=()=>{
+      const {left,top}=near.getBoundingClientRect()
+      // When the bottom panel stacks, the button can scroll below the window.
+      const edge=Math.min(top,innerHeight)
+      Object.assign(dialog.style,{left:Math.max(8,Math.min(left-8,innerWidth-8-dialog.offsetWidth))+'px',bottom:innerHeight-edge+8+'px',maxHeight:edge-20+'px'})
+    }
+    place()
+    // A narrower window moves the button. A shorter list can hide what Enter would choose.
+    const watch=new ResizeObserver(()=>{place();reveal()})
+    watch.observe(document.documentElement)
+    return()=>{watch.disconnect();shut()}
   },[near])
   // The tools say in a live check what models they have, so a new one is here soon after it is out.
   useEffect(()=>{if(app.checked()<Date.now()/1000-600)void app.pull(true,false)},[])
@@ -137,7 +147,7 @@ export function Picker({app,state,asked,near,close}:{app:App;state:LayoutState;a
   }
   useLayoutEffect(()=>{
     if(!at&&here)go(here)
-    box.current!.querySelector('[aria-selected=true],.picks>p')?.scrollIntoView({block:'nearest'})
+    reveal()
   },[here?.id,query])
   function keys(e:KeyboardEvent){
     if(e.nativeEvent.isComposing)return

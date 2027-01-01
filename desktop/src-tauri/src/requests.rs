@@ -379,6 +379,10 @@ pub enum Request {
         expect: Option<String>,
     },
     Team {},
+    TeamWait {
+        pool_sha256: String,
+        after: u64,
+    },
     ProposalList {
         pool_sha256: String,
     },

@@ -849,7 +849,10 @@ fn a_repair_waits_for_github_and_goes_out_once_that_answers() {
     assert!(waits().contains("`git ls-remote` failed"));
     fs::rename(hub("away.git"), hub("hub.git")).unwrap();
     fs::rename(&gh, &away).unwrap();
-    fs::copy("/bin/false", &gh).unwrap();
+    // A Mac has `false` in another folder.
+    let fails = ["/bin/false", "/usr/bin/false"].map(std::path::Path::new);
+    let fails = fails.into_iter().find(|path| path.exists()).unwrap();
+    std::os::unix::fs::symlink(fails, &gh).unwrap();
     assert!(waits().contains("`gh pr` failed"));
     let day_ago = |f: &Factory| {
         f.remember(|old| old["delivery"]["red"]["repair"]["waits_since"] = json!(1));
@@ -1462,6 +1465,81 @@ fn an_open_request_gets_three_patches_at_most_however_often_others_merge() {
     assert_eq!(f.requests("delivery-repair").len(), 3);
     let asked = f.requests("delivery-repair")[1]["goal"].to_string();
     assert!(asked.contains("still fails these checks: slow"), "{asked}");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unanswered_repair_gets_one_more_chance_on_a_changed_request() {
+    let (f, job) = waiting_delivery_repair(|_| ());
+    let empty = json!({"brief":"", "edits":{}});
+    fs::write(f.root().join("delivery-repair"), empty.to_string()).unwrap();
+    f.json(&["queue", "work", "--live"]);
+    f.pass();
+    let receipt = f
+        .root()
+        .join(".spool/queue/jobs")
+        .join(&job)
+        .join("receipt.json");
+    let first = fs::read(&receipt).unwrap();
+    let mut original = Value::Null;
+    f.recall_red(|red| original = red["repair"].clone());
+    assert_eq!(original["job"], job);
+    assert_eq!(original["done"], true);
+    assert_eq!(
+        original["why"],
+        "Delivery repair did not land: No agent gave an answer that could be used."
+    );
+
+    // A rerun and a new head made only by taking in main leave the patch intact.
+    f.checks(json!([{"name":"Linux","with":["outside.py","False"],
+        "detailsUrl":"https://github.com/acme/app/actions/runs/1/job/23"}]));
+    fs::write(f.root().join("said23"), "✗ slow 0.2 s\nA new diagnostic.").unwrap();
+    f.json(&["improve", "continue"]);
+    f.pass();
+    f.merges("far.py", "FAR = 1\n");
+    f.until("stage", json!("failing"));
+    f.recall_red(|red| {
+        assert_ne!(red["head"], original["sent"]);
+        assert_eq!(red["repair"], original);
+    });
+    let granted = f.pass()["granted_units"].as_u64().unwrap();
+    assert_eq!(f.repairs().len(), 1);
+
+    // The changed request fails the same check. A pause still forbids a new job.
+    f.json(&["improve", "pause"]);
+    f.part("part.py", "NEW = 1\n");
+    f.until("stage", json!("failing"));
+    assert_eq!(f.pass()["granted_units"], granted);
+    assert_eq!(f.repairs().len(), 1);
+    f.json(&["improve", "continue"]);
+    let next = f.pass();
+    assert_eq!(
+        f.repairs().len(),
+        2,
+        "the changed request never got a repair"
+    );
+    assert_eq!(next["granted_units"], granted + 2);
+    f.recall_red(|red| {
+        assert_eq!(red["unanswered"], original);
+        assert_ne!(red["repair"]["job"], job);
+        assert_eq!(red["repair"]["sent"], red["head"]);
+        assert!(
+            red["repair"]["checks"][0]["detailsUrl"]
+                .as_str()
+                .unwrap()
+                .ends_with("/23")
+        );
+    });
+    assert_eq!(f.pass()["granted_units"], granted + 2);
+
+    // No third unanswered job, even after another change and restart.
+    f.json(&["queue", "work", "--live"]);
+    f.pass();
+    f.part("part.py", "NEW = 2\n");
+    f.until("stage", json!("failing"));
+    assert!(f.pass()["delivery"]["red"].is_string());
+    assert_eq!(f.repairs(), [json!("failed"), json!("failed")]);
+    assert_eq!(fs::read(receipt).unwrap(), first);
 }
 
 #[cfg(unix)]

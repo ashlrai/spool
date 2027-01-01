@@ -293,6 +293,7 @@ export type Operation =
   | {op:'signInConsole'}
   | {op:'peerSetup';poolSha256:string;host:string;expect?:string}
   | {op:'team'|'teamSync'|'bus'}
+  | {op:'teamWait';poolSha256:string;after:number}
   | {op:'busDevice';poolSha256:string;head:number;link:DeviceLink}
   | {op:'slackReplies';poolSha256:string;id:string}
   | {op:'slackReview';poolSha256:string;id:string}

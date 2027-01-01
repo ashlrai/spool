@@ -286,8 +286,8 @@ const works = [
       ...examples.map(row => ({ ...row, status: 'Independent tool' }))], 'workspaces'],
   ['Models', 'DeepSeek, Qwen, Mistral, Gemma and NVIDIA Nemotron are examples of models served by local Ollama, not separately tested in Spool.', others.models],
   ['Chat', 'Check usage or pause work. You choose whether it can start jobs or ask the leader.', others.chat, 'chat'],
-  ['Where it runs', 'Spool Cloud is available with GitHub sign-in.',
-    [{ name: 'Spool Cloud', mark: 'spool', status: 'Sign in', how: 'Sign in with GitHub to use a hosted Spool factory.', page: 'docs/hosted.md#spool-cloud' }, ...others.places], 'hosts'],
+  ['Where it runs', 'Spool Cloud is a paid private beta. Public signup is closed.',
+    [{ name: 'Spool Cloud', mark: 'spool', how: 'Sign in with GitHub if invited.', page: 'docs/hosted.md#spool-cloud' }, ...others.places], 'hosts'],
   ['Work requests', 'Choose which requests become jobs.', others.requests, 'requests'],
 ]
 // The app says which marks have one color. Those turn white in the dark.
@@ -320,7 +320,7 @@ for (const [name, about, rows, kind] of works) {
   const persistent = name === 'Persistent agents'
   const list = kind ? ` class="compact ${kind}" aria-label="${name}"` : ''
   const links = rows.map(row => worksRow(row, persistent ? 'persistent' : kind)).join('')
-  const contact = kind === 'hosts' ? ' <a href="/account">Sign in</a>.' : ''
+  const contact = kind === 'hosts' ? ' <a href="/account">Sign in</a> with GitHub if invited.' : ''
   sections.push(`<section><div><h3>${name}</h3><p>${persistent ? persistentHome : about}${contact}</p></div><ul${list}>${links}</ul></section>`)
 }
 facts['works with'] = sections.join('\n      ')
