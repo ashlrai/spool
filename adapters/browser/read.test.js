@@ -155,6 +155,29 @@ test("account choices in dialogs do not identify the active organization", () =>
   }
 });
 
+test("account choices in open popovers do not identify the active organization", () => {
+  const popover = (children, value = "") => Object.assign(
+    element("div", { popover: "" }, children, value), { openPopover: true });
+  const picker = popover([button()]);
+  assert.equal(run("openai", [button("Other org"), picker, table()]), null);
+  assert.deepEqual(run("openai", [button(), picker, table()]), [credit]);
+  const floating = Object.assign(button(), { attrs: { popover: "" }, openPopover: true });
+  assert.equal(run("openai", [button("Other org"), floating, table()]), null);
+  const wrapper = element("div", { role: "button" }, [popover([], org)], org);
+  assert.equal(run("anthropic", [wrapper, table([promo], true)]), null);
+  assert.equal(run("openai", [button(), popover([button("Next page")]), table()]), null);
+
+  const label = "Weekly included usage";
+  const reset = "Resets Mar 4, 2031 (UTC)";
+  const usage = element("div", { role: "region", "aria-label": label }, [
+    element("div", { role: "meter", "aria-label": label, "aria-valuemin": "0",
+      "aria-valuemax": "100", "aria-valuenow": "24", "aria-valuetext": "24% used" }),
+  ], "Weekly\n" + reset);
+  assert.equal(run("grok", [button("Other org"), picker, usage], { labels: ["weekly"] }), null);
+  assert.deepEqual(run("grok", [button(), picker, usage], { labels: ["weekly"] }),
+    [["weekly", "24% used", reset]]);
+});
+
 test("reject ambiguous, incomplete, paginated or non-rendered grant tables", () => {
   for (const change of [
     t => { t.tHead.rows[0].cells[0].innerText = "New heading"; },
