@@ -186,12 +186,26 @@ function LeaderPanel({app,state,close,dock,carry,drop,input,setInput,wrote}:Lead
   useEffect(()=>setFileNotice(false),[input,app.panel])
   const revealComposer=()=>box.current?.closest('.composer')?.scrollIntoView({block:'nearest'})
   useLayoutEffect(()=>{if(fileNotice)revealComposer()},[fileNotice])
-  // The bottom panel can stack the message below the thread without another focus event.
+  // A bottom panel can stack the message below the thread. A side panel can meet
+  // the error as either changes width. Reserve its space before revealing the field.
   useLayoutEffect(()=>{
-    const watch=new ResizeObserver(()=>{if(document.activeElement===box.current)revealComposer()})
-    watch.observe(aside.current!)
-    return()=>watch.disconnect()
-  },[])
+    const panel=aside.current!,{side,orb}=state.layout
+    const atSide=!orb&&(side==='left'||side==='right')
+    const alert=atSide&&app.panel&&ready&&app.error&&!app.sheet?document.querySelector<HTMLElement>('.toastError'):null
+    const fit=()=>{
+      if(alert){
+        const {left,right}=alert.getBoundingClientRect()
+        const across=left<panel.offsetLeft+panel.offsetWidth&&panel.offsetLeft<right
+        // Use the resting position even while the error slides in.
+        panel.style.setProperty('--leader-alert',across?innerHeight-alert.offsetTop+8+'px':null)
+      }
+      if(document.activeElement===box.current)revealComposer()
+    }
+    const watch=new ResizeObserver(fit)
+    watch.observe(panel,{box:'border-box'})
+    if(alert){watch.observe(alert);watch.observe(document.documentElement);fit()}
+    return()=>{watch.disconnect();panel.style.removeProperty('--leader-alert')}
+  },[app.panel,ready,app.error,app.sheet,state.layout,state.mini])
   // A copied picture can also carry text. Don't let that text silently replace part of a draft.
   function textOnly(e:ClipboardEvent|DragEvent){
     const data='clipboardData' in e?e.clipboardData:e.dataTransfer
