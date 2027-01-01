@@ -251,6 +251,26 @@ struct Kept {
     pause: u64,
 }
 
+/// A word of a command that somebody pastes into a shell.
+pub(crate) fn quote(text: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_./-=:,@+%".contains(c);
+    if !text.is_empty() && text.chars().all(plain) {
+        text.to_owned()
+    } else {
+        format!("'{}'", text.replace('\'', "'\\''"))
+    }
+}
+
+/// What a command in this folder has to say so that it means this pool: nothing for the one that
+/// it takes anyway.
+pub(crate) fn naming(pool: &Path, folder: &Path) -> String {
+    let rel = pool.strip_prefix(folder).unwrap_or(pool);
+    match rel == Path::new("pool.json") {
+        true => String::new(),
+        false => format!("--pool {} ", quote(&rel.to_string_lossy())),
+    }
+}
+
 impl Kept {
     fn due(&self) -> bool {
         // A clock that was set back must not keep it waiting.
@@ -292,7 +312,8 @@ impl Kept {
     }
 
     fn command(&self) -> String {
-        format!("spool {}", self.order.args.join(" "))
+        let words: Vec<_> = self.order.args.iter().map(|arg| quote(arg)).collect();
+        format!("spool {}", words.join(" "))
     }
 
     fn row(&self, alive: bool) -> Value {
@@ -352,25 +373,14 @@ impl Kept {
 
     /// What gives this command anew, from the folder it belongs to.
     fn again(&self, name: &str) -> String {
-        let quote = |text: &str| {
-            let safe = |c: char| c.is_ascii_alphanumeric() || "_./-".contains(c);
-            match !text.is_empty() && text.chars().all(safe) {
-                true => text.to_owned(),
-                false => format!("'{}'", text.replace('\'', "'\\''")),
-            }
+        let pool = match self.order.pool.as_os_str().is_empty() {
+            true => String::new(),
+            false => naming(&self.order.pool, &self.order.folder),
         };
-        let pool = match self.order.pool.strip_prefix(&self.order.folder) {
-            Ok(rel) if rel == Path::new("pool.json") => None,
-            Ok(rel) => Some(rel),
-            Err(_) if self.order.pool.as_os_str().is_empty() => None,
-            Err(_) => Some(self.order.pool.as_path()),
-        };
-        let pool = pool.map(|path| format!("--pool {} ", quote(&path.to_string_lossy())));
         let args = with_time(&self.order.args, self.order.seconds);
         let args: Vec<_> = args.iter().map(|arg| quote(arg)).collect();
         format!(
-            "spool {}service start --name {} {}",
-            pool.unwrap_or_default(),
+            "spool {pool}service start --name {} {}",
             quote(name),
             args.join(" ")
         )
@@ -1563,6 +1573,24 @@ impl<'a> Keeper<'a> {
     }
 
     fn begin(&self, name: &str, order: &Order, left: u64) -> Result<(Option<Run>, Note)> {
+        let home = |pool: &Path| {
+            let pool = pool.canonicalize().unwrap_or_else(|_| pool.to_owned());
+            pool.parent().map(Path::to_owned)
+        };
+        // The record came along when the folder of a factory was copied, or it has another name.
+        if home(&order.pool) != home(self.pool) {
+            let own = order.args.first().is_some_and(|word| word == name);
+            let named = ["--name", name].into_iter().filter(|_| !own);
+            let words = named.chain(order.args.iter().map(String::as_str));
+            let words: Vec<_> = words.map(quote).collect();
+            let error = format!(
+                "it is of the factory in {}. To keep it going in this one too: spool service start {}",
+                order.pool.parent().unwrap_or(&order.pool).display(),
+                words.join(" ")
+            );
+            let note = self.ended(name, order.clone(), None, Some(error), true);
+            return Ok((None, note));
+        }
         let mut command = apart(&self.book.program);
         command.arg("--pool").arg(&order.pool).arg("--kept");
         let mut seconds = left;

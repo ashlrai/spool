@@ -34,7 +34,7 @@ function priceLine(plan) {
   if (!plan.billing.plan) return money(plan.monthly_usd) + (plan.billing.usage ? ' base + usage' : ' for local use')
   const seat = plan.per_seat ? ' a seat' : ''
   const least = plan.per_seat && plan.min_seats > 1
-    ? `. It begins with ${plan.min_seats} seats, so with ${money(plan.min_seats * plan.monthly_usd)} a month` : ''
+    ? `. It begins with ${plan.min_seats} seats, so with ${money(plan.min_seats * plan.monthly_usd)} a month or ${money(plan.min_seats * plan.annual_usd)} a year` : ''
   return `${money(plan.monthly_usd)}${seat} a month, or ${money(plan.annual_usd)}${seat} a year${least}`
 }
 
@@ -120,7 +120,7 @@ function cloudPlan(plan, prices) {
   const seat = plan.per_seat ? ' a seat' : ''
   const amount = usageOnly ? '<strong>Metered</strong>' : `<strong>${safe(money(plan.monthly_usd))}</strong>${seat} a month`
   const year = usageOnly ? priceLine(plan) : `${money(plan.annual_usd)}${seat} a year`
-  const seats = plan.per_seat ? `From ${plan.min_seats} seats at ${money(plan.min_seats * plan.monthly_usd)} a month` : `${row.seats} seat${row.seats === 1 ? '' : 's'}`
+  const seats = plan.per_seat ? `From ${plan.min_seats} seats at ${money(plan.min_seats * plan.monthly_usd)} a month or ${money(plan.min_seats * plan.annual_usd)} a year` : `${row.seats} seat${row.seats === 1 ? '' : 's'}`
   const repos = `${row.linked_repos} linked repos${plan.per_seat ? ' for the team' : ''}`
   const scope = usageOnly ? 'Billed from the first unit' : plan.per_seat ? 'Included monthly per seat' : 'Included monthly'
   const units = usageOnly ? prices.map(({ payg, name }) => [payg, 'per ' + name.toLowerCase()]) : [

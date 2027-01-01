@@ -807,12 +807,13 @@ fn a_binding_cannot_be_reassigned_and_a_second_bridge_cannot_replay_a_claim() {
     for id in ["operator", "leader", "worker"] {
         s.input(&format!("bus bind --agent {id}"), route(), false);
     }
+    // Nobody reads the mailbox of a channel, so what could never be posted there is not taken.
     s.input(
         "team send --from worker --to room --id uncontrolled",
         json!({"text":"PRIVATE_POST"}),
-        true,
+        false,
     );
-    s.deny("bus preview --id uncontrolled");
+    assert_eq!(s.ok("team inbox --agent room")["total"], 0);
     s.input(
         "team send --from operator --to room --id inbound-forged",
         json!({"text":"PRIVATE_POST"}),
@@ -1050,6 +1051,52 @@ fn a_later_operating_system_report_keeps_the_hardware_sample() {
 }
 
 #[test]
+fn a_later_report_replaces_a_sample_from_long_ago_of_another_system() {
+    let s = Workspace::new();
+    let sample = json!({"version":1,"platform":"linux","observed_at":now(),"sample_ms":100,"cpu_threads":8,
+        "cpu_busy_bps":1,"ram_total_bytes":8192,"pressure":"normal","memory_pressure":"normal",
+        "disk_free_bytes":128,"disk_total_bytes":256});
+    let status = s.input("bus device --agent assistant --measurement", sample, true);
+    s.ok("bus share --owner assistant --agent room");
+    let state = s.0.path().join(".spool/team");
+    let state = state.join(status["pool_sha256"].as_str().unwrap());
+    let state = state.join("state.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+    let device = &mut saved["bus"]["devices"]["assistant:hosted"];
+    let old = now() - 30 * 86_400;
+    (device["observed_at"], device["sample"]["observed_at"]) = (json!(old), json!(old));
+    fs::write(&state, saved.to_string()).unwrap();
+    let same = s.ok("bus device --agent assistant --hosted linux")["devices"][0].take();
+    assert_eq!(
+        (&same["state"], &same["cpu_threads"]),
+        (&json!("stale"), &json!(8))
+    );
+    let other = s.ok("bus device --agent assistant --hosted windows")["devices"][0].take();
+    let seen = [&other["state"], &other["platform"], &other["cpu_threads"]];
+    assert_eq!(seen, [&json!("reported"), &json!("windows"), &Value::Null]);
+    assert_eq!(other["shared_by"], json!(["room"]));
+}
+
+#[test]
+fn a_computer_that_was_recorded_by_mistake_can_be_removed() {
+    let s = Workspace::new();
+    s.ok("bus device --agent assistant,room --host local");
+    let head = s.ok("bus device --agent assistant --hosted linux")["head"].take();
+    let left = s.ok("bus device --agent assistant,room --host local --remove");
+    let rows = left["devices"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{left}");
+    assert_eq!(rows[0]["kind"], "hosted");
+    // Somebody who looked before that has to look again.
+    s.deny(&format!(
+        "bus device --expect-head {head} --agent assistant --remove"
+    ));
+    s.deny("bus device --agent room --remove");
+    s.deny("bus device --agent assistant --hosted linux --remove");
+    let left = s.ok("bus device --agent assistant --remove");
+    assert_eq!(left["devices"], json!([]));
+}
+
+#[test]
 fn reviewed_links_cannot_overwrite_new_device_or_team_activity() {
     let s = Workspace::new();
     let initial = s.ok("bus status");
@@ -1162,9 +1209,8 @@ fn a_thread_answer_requires_an_inbound_receipt_separate_approval_and_exact_readb
     s.input(
         "team send --from operator --to room --id answer-local --reply-to local",
         json!({"text":"PRIVATE_RESPONSE"}),
-        true,
+        false,
     );
-    s.deny("bus preview --id answer-local");
     assert_eq!(s.ok("bus status")["outbox"], json!([]));
 
     msg["thread"] = json!(root_ts);
@@ -1225,12 +1271,64 @@ fn a_thread_answer_requires_an_inbound_receipt_separate_approval_and_exact_readb
         response
     );
     assert_eq!(s.ok("bus status")["head"], before["head"]);
+    // Its time says which one it is. Slack writes some signs in another way.
     msg["text"] = json!("PRIVATE_CHANGED");
-    s.input(&format!("bus receive {root_args}"), msg.clone(), false);
+    assert_eq!(
+        s.input(&format!("bus receive {root_args}"), msg.clone(), true),
+        response
+    );
     s.deny(&format!("bus claim {args}"));
     s.deny("bus thread --id answer");
     s.input(&format!("bus receive {args}"), msg, false);
     assert_eq!(s.ok("team inbox --agent operator")["total"], 2);
+}
+
+/// An agent behind a bridge of its own waited for good for the answer to what it asked.
+#[test]
+fn an_answer_goes_out_through_every_bridge_in_the_thread_of_its_question() {
+    let s = Workspace::new();
+    let own = json!({"transport":"dot","workspace":"acme","target":"helper-room"});
+    let with = |more: Value| {
+        let mut row = own.clone();
+        row.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        row
+    };
+    s.input("bus bind --agent assistant", own.clone(), true);
+    let write = |id: &str, more: &str, text: &str| {
+        let send = format!("team send --from operator --to assistant --id {id}{more}");
+        s.input(&send, json!({"text":text}), true);
+        let preview = s.ok(&format!("bus preview --id {id}"));
+        let args = format!("--id {id} --expect {}", preview["expect"].as_str().unwrap());
+        assert_eq!(s.ok(&format!("bus claim {args}")), preview);
+        (preview, args)
+    };
+    let (root, root_args) = write("job", "", "Look at the export.");
+    assert!(root.get("thread").is_none());
+    let sent = with(json!({"external_id":"m1","text":"Look at the export."}));
+    s.input(&format!("bus deliver {root_args}"), sent, true);
+    let asks = with(json!({"external_id":"m2","thread":"m1","text":"May I delete the old ones?"}));
+    let asked = s.input(&format!("bus receive {root_args}"), asks, true);
+    let source = asked["id"].as_str().unwrap();
+    // Only what stands in Slack can be passed on as such.
+    s.deny(&format!("bus relay --source {source} --agent assistant"));
+
+    let (preview, args) = write("answer", &format!(" --reply-to {source}"), "Keep them.");
+    assert_eq!(preview["thread"], "m1");
+    assert_eq!(preview["thread_root"], "job");
+    assert_eq!(s.ok("bus pending --id answer")["thread"], "m1");
+    let mut said = with(json!({"external_id":"m3","text":"Keep them."}));
+    s.input(&format!("bus deliver {args}"), said.clone(), false);
+    said["thread"] = json!("m1");
+    let done = s.input(&format!("bus deliver {args}"), said.clone(), true);
+    assert_eq!(done["state"], "delivered");
+    // Who reads the thread again finds the own answer in it, and it is no new message.
+    assert_eq!(
+        s.input(&format!("bus receive {root_args}"), said, true),
+        done
+    );
+    assert_eq!(s.ok("team inbox --agent operator")["total"], 1);
 }
 
 #[test]
@@ -1251,7 +1349,7 @@ fn an_answer_older_than_an_unconfirmed_post_does_not_stop_the_reading() {
             "team send --from operator --to room --id answer --reply-to {}",
             inbound["id"].as_str().unwrap()
         ),
-        json!({"text":"PRIVATE_RESPONSE"}),
+        json!({"text":"PRIVATE_RESPONSE at 10:30 \u{2705} \u{1f44d}\u{1f3fd} 1\u{fe0f}\u{20e3}"}),
         true,
     );
     let preview = s.ok("bus preview --id answer");
@@ -1265,9 +1363,11 @@ fn an_answer_older_than_an_unconfirmed_post_does_not_stop_the_reading() {
     s.ok(&format!(
         "bus --expect-pool {scope} claim {args} --sender-sha256 {sender} --service-time {service}"
     ));
+    // Slack gives an emoji back as its name.
+    let seen = "PRIVATE_RESPONSE at 10:30 :white_check_mark: :+1::skin-tone-4: :one:";
     // The same words from before the claim cannot be the pending post.
     msg["external_id"] = json!(format!("{root}.000003"));
-    msg["text"] = json!("PRIVATE_RESPONSE");
+    msg["text"] = json!(seen);
     for _ in 0..2 {
         let older = s.input(&format!("bus receive {root_args}"), msg.clone(), true);
         assert_eq!(older["state"], "received");
@@ -1277,7 +1377,13 @@ fn an_answer_older_than_an_unconfirmed_post_does_not_stop_the_reading() {
     msg["external_id"] = json!(format!("{service}.000001"));
     s.input(&format!("bus receive {root_args}"), msg.clone(), false);
     msg["sender_sha256"] = json!(sender);
-    s.input(&format!("bus deliver {args}"), msg, true);
+    let mut own = msg.clone();
+    own["text"] = preview["text"].clone();
+    let done = s.input(&format!("bus deliver {args}"), own, true);
+    assert_eq!(
+        s.input(&format!("bus receive {root_args}"), msg, true),
+        done
+    );
     assert_eq!(s.ok("team inbox --agent operator")["total"], 2);
 }
 
@@ -1369,6 +1475,55 @@ fn answers_from_outside_cannot_fill_the_mailbox_for_everybody() {
         json!({"text":"PRIVATE_ORDINARY"}),
         true,
     );
+}
+
+#[test]
+fn done_answers_of_a_thread_make_room_and_are_never_read_twice() {
+    let s = Workspace::new();
+    let (pool, relayed) = s.relay_source();
+    let relay = format!("bus --expect-pool {pool} relay --source {relayed} --agent qa");
+    let expect = s.ok(&relay)["expect"].take();
+    s.ok(&format!("{relay} --expect {}", expect.as_str().unwrap()));
+    let thread = s.ok("bus thread --id thread");
+    let receive = format!(
+        "bus receive --id thread --expect {}",
+        thread["expect"].as_str().unwrap()
+    );
+    let (second, _) = thread["external_id"]
+        .as_str()
+        .unwrap()
+        .split_once('.')
+        .unwrap();
+    let answer = |n: u32| {
+        let mut packet = route();
+        packet["thread"] = thread["external_id"].clone();
+        packet["external_id"] = json!(format!("{second}.{n}"));
+        packet["text"] = json!(format!("PRIVATE_ANSWER_{n}"));
+        s.input(&receive, packet, true)["id"].take()
+    };
+    let done = answer(200_000);
+    let ids = format!("{relayed},{}", done.as_str().unwrap());
+    s.ok(&format!("team ack --agent operator --id {ids}"));
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    // The copy that nobody has read yet needs the first one, and the thread hangs on its root.
+    let shown = s.ok("team prune --days 0");
+    assert_eq!(shown["ids"], json!([done]));
+    let gone = s.ok(&format!(
+        "team prune --days 0 --revision {}",
+        shown["revision"]
+    ));
+    assert_eq!(
+        (&gone["removed"], &gone["messages"]),
+        (&json!(1), &json!(3))
+    );
+    assert_eq!(answer(200_000), done);
+    let status = s.ok("bus status");
+    assert_eq!(status["mailbox"]["messages"], 3);
+    assert_eq!(status["deliveries"][0]["replies"], 2);
+    let next = answer(300_000);
+    let inbox = s.ok("team inbox --agent operator");
+    assert_eq!(inbox["messages"][0]["id"], next);
+    assert_eq!(inbox["total"], 1);
 }
 
 #[test]

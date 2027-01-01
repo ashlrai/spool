@@ -31,7 +31,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicUsize, Ordering},
         mpsc,
     },
@@ -603,6 +603,8 @@ struct Server {
     lines: chat::Lines,
     /// What a number means in each chat, by the device.
     numbers: Mutex<chat::Numbers>,
+    /// The same of a word that is on its way there. Until it arrives, the ones before hold.
+    coming: Mutex<chat::Numbers>,
     open: AtomicUsize,
     /// The name that a page tells this factory from another one by, which the same address
     /// can lead to later.
@@ -688,6 +690,7 @@ fn serve(options: Serve, state: &Path, pool: &Path) -> Result<Value> {
         asking: Mutex::new(None),
         lines: Default::default(),
         numbers: Mutex::new(chat::numbers(state)),
+        coming: Default::default(),
         open: AtomicUsize::new(0),
         factory: named(state)?,
         joined: Mutex::new(None),
@@ -1233,7 +1236,7 @@ impl Server {
             totals["counts"]["verified"] = verified.clone();
         }
         Ok(json!({
-            "version":1, "as_of":report["as_of"], "name":name, "elsewhere":elsewhere,
+            "version":1, "page":page(), "as_of":report["as_of"], "name":name, "elsewhere":elsewhere,
             "factory":self.factory,
             "queue":totals,
             "still":stills(&report["still"]), "inbox":self.away(&report),
@@ -1773,6 +1776,18 @@ fn brand(name: &str) -> Option<&'static [u8]> {
         "xai.svg" => include_bytes!("../desktop/public/brands/xai.svg"),
         "zai.svg" => include_bytes!("../desktop/public/brands/zai.svg"),
         _ => return None,
+    })
+}
+
+/// Which page this program has. One that is open since before an update sees another one here.
+fn page() -> &'static str {
+    static PAGE: OnceLock<String> = OnceLock::new();
+    PAGE.get_or_init(|| {
+        let mut all = Sha256::new();
+        for path in ["/", "/app.js", "/markdown.mjs", "/app.css"] {
+            all.update(asset(path).expect("a part of the page").body);
+        }
+        format!("{:x}", all.finalize())[..16].to_owned()
     })
 }
 

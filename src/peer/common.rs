@@ -37,7 +37,7 @@ impl Common {
     pub fn of(checkpoint: &Checkpoint) -> Result<Self> {
         let mut marks = BTreeMap::new();
         for job in &checkpoint.jobs {
-            // The files it works on never change.
+            // The files it works on never change without its receipt.
             let own = job.files.iter().filter(|(name, _)| !name.contains('/'));
             let own: BTreeMap<_, _> = own.collect();
             marks.insert(format!("jobs/{}", job.id), hash(&own)?);
@@ -213,7 +213,11 @@ pub fn choose(
 }
 
 pub fn receipt(job: &Job) -> Result<Entry> {
-    let text = job.files.get("receipt.json").context("missing receipt")?;
+    receipt_in(&job.files)
+}
+
+pub fn receipt_in(files: &BTreeMap<String, String>) -> Result<Entry> {
+    let text = files.get("receipt.json").context("missing receipt")?;
     serde_json::from_str(text).context("invalid receipt")
 }
 
@@ -245,7 +249,7 @@ fn further(id: &str, ours: &Jobs<'_>, theirs: &Jobs<'_>) -> Result<bool> {
     let job = |from: &Jobs<'_>| receipt(from.get(id).context("missing job")?);
     let (own, new) = (job(ours)?, job(theirs)?);
     ensure!(
-        own.identity.input_sha256 == new.identity.input_sha256,
+        own.identity.as_added().input_sha256 == new.identity.as_added().input_sha256,
         "both have a job called {id}, and they are not the same. Restore this checkpoint into a \
          new factory"
     );

@@ -93,6 +93,24 @@ pub(super) const WORDS: &[Words] = &[
         ],
         best: "It comes first because more work waits behind it.",
         nothing: "If you do nothing, the plan stays where it is." },
+    Words { of: "plan.behind", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("again", "Try it again", "An agent starts over as soon as one is free, and the others go on once it has passed.{cost}", "An agent tries {work} again."),
+            way("go", "Leave it", "The others wait until you cancel them or have it tried again.", "You left {work} as it is."),
+            way("open", "See what happened", "Each try, and whether its check passed.", ""),
+            way("text", "Say what should change", "An agent starts over with your words, and the others go on once it has passed.", "An agent tries {work} again, with your words."),
+        ],
+        best: "It comes first because more work waits behind it.",
+        nothing: "If you do nothing, the others wait." },
+    Words { of: "plan.clash", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("open", "See the job", "It names the changes that it needs, and what does not fit.", ""),
+            CANCEL,
+        ],
+        best: "It comes first because the work can still go on.",
+        nothing: NO_AGENT },
     Words { of: "plan.files", several: "",
         ask: "", why: "",
         answers: &[
@@ -282,7 +300,7 @@ pub(super) const WORDS: &[Words] = &[
             way("text", "", "It gets your words.", ANSWERED),
         ],
         best: "",
-        nothing: "If you do nothing, the message goes from here after a week." },
+        nothing: "If you do nothing, it waits." },
 
     // Nobody works on what waits.
     Words { of: "paused", several: "",
@@ -479,6 +497,22 @@ pub(super) const WORDS: &[Words] = &[
         ],
         best: "It comes first because somebody closed it on purpose.",
         nothing: "If you do nothing, it stays closed." },
+    Words { of: "session", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("open", "Open it", "The page of its maker, where you can answer.", ""),
+            way("go", "Leave it", "It waits until its time is over.", "You left it as it is."),
+        ],
+        best: "It comes first because its time runs out.",
+        nothing: "If you do nothing, it ends without an answer." },
+    Words { of: "session.stop", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("open", "Open it", "The page of its maker, where you can stop it.", ""),
+            way("go", "Leave it", "It can go on until it ends by itself.", "You left it as it is."),
+        ],
+        best: "",
+        nothing: "If you do nothing, it can go on and use your plan." },
     Words { of: "release", several: "",
         ask: "", why: "",
         answers: &[
@@ -591,6 +625,14 @@ pub(super) const WORDS: &[Words] = &[
         ],
         best: "",
         nothing: "If you do nothing, they wait for you." },
+    Words { of: "maintainer.no", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("on", "", "Spool takes open issues there again, and answers what people say to your requests.", "It goes on there."),
+            way("leave", "", "Nothing of yours goes there any more, until you say so.", "You left it alone."),
+        ],
+        best: "",
+        nothing: "If you do nothing, nothing goes there." },
 
     // Programs on this computer.
     Words { of: "outgrown", several: "",

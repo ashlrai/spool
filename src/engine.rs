@@ -278,7 +278,13 @@ impl Outcome {
             Self::Rejected("worker_stopped", Some(("not_started", _))) => false,
             Self::Rejected("worker_stopped", Some(("stage", stage))) => !matches!(
                 stage.as_str(),
-                "deadline" | "silent" | "setup" | "reply_size" | "no_answer" | "signed_out"
+                "deadline"
+                    | "silent"
+                    | "setup"
+                    | "reply_size"
+                    | "no_answer"
+                    | "no_model"
+                    | "signed_out"
             ),
             Self::Rejected("worker_stopped" | "dispatch_declined", _) => true,
             _ => false,
@@ -2958,6 +2964,7 @@ mod tests {
             "deadline",
             "transport",
             "signed_out",
+            "no_model",
             "no_answer",
             "stream_decode",
             "session",

@@ -41,6 +41,10 @@ class Refused(Exception):
     """Nothing was started, so the job can still go to somebody else."""
 
 
+class Gone(Refused):
+    """Its maker knows no such session any more, so somebody deleted it there."""
+
+
 class InvalidReply(Exception):
     """The request succeeded, but its response cannot establish what happened."""
 
@@ -293,6 +297,8 @@ def api(host, name, method, path, body=None, headers=None, wait=30):
         raw = reply.read(4 << 20)
     finally:
         line.close()
+    if method == "GET" and reply.status in (404, 410):
+        raise Gone(f"{host} knows nothing of it.")
     # 409 says that it knows this job, so a session may work on it.
     if 400 <= reply.status < 500 and reply.status != 409:
         raise Refused(f"{host} refused with status {reply.status}. Check {name}, the settings there and what the "
@@ -492,6 +498,8 @@ def answer(args):
     try:
         said = act(args, job)
         return said if args.action == "look" else dict(state="stopped")
+    except Gone:
+        return dict(state="ended" if args.action == "look" else "stopped")
     except Exception:
         pass
     if args.action == "stop":
@@ -499,6 +507,8 @@ def answer(args):
         try:
             if ACTIONS[args.maker]["look"](args, job)["state"] == "ended":
                 return dict(state="stopped")
+        except Gone:
+            return dict(state="stopped")
         except Exception:
             pass
     return dict(state="unknown")

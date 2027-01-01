@@ -160,6 +160,7 @@ fn why(kind: &str, detail: &Value) -> Option<String> {
         (Some("silent"), _) => "it showed no step",
         (Some("setup"), _) => "its setup command failed",
         (Some("signed_out"), _) => "nobody is signed in to it",
+        (Some("no_model"), _) => "its maker does not offer this model to your account",
         (Some("no_answer"), _) => "its model gave no answer",
         (Some("transport"), _) => "it stopped before it was done",
         (Some(_), _) => "its answer broke off or contradicts itself",
@@ -704,6 +705,7 @@ mod tests {
             ("dispatch_declined", json!({}), 0),
             ("worker_stopped", json!({"stage":"signed_out"}), 0),
             ("worker_stopped", json!({"stage":"not_started"}), 0),
+            ("worker_stopped", json!({"stage":"no_model"}), 0),
             ("worker_stopped", json!({"stage":"silent"}), 1),
             ("reply", json!({"tokens":7}), 1),
         ] {
@@ -985,6 +987,10 @@ mod tests {
         for (stage, words) in [
             ("not_started", "could not start command x"),
             ("signed_out", "nobody is signed in to it"),
+            (
+                "no_model",
+                "its maker does not offer this model to your account",
+            ),
             ("no_answer", "its model gave no answer"),
             ("silent", "it showed no step"),
         ] {

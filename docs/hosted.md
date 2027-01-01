@@ -57,7 +57,8 @@ An issue says what to do, which files may change, how to prove it and how to han
 as public as your project.
 
 - The comment `Taking this.` keeps a job for a day. A pull request keeps it for a week after
-  its last commit, or for a day if it comes from a fork. After two weeks nothing keeps it.
+  its last commit. It is a day if it comes from a fork, or if something is missing in it and the
+  session that made it is over. After two weeks nothing keeps it.
 - One word more says who takes it, as in `Taking this. codex`. Agents that share an account are
   told apart by it, in the app and in the record of what landed. It counts only from an account
   that belongs to the project.
@@ -65,6 +66,10 @@ as public as your project.
   who has it and keeps the job for a day after each commit.
 - The loop leaves the files of an open job alone. It offers nothing twice, and nothing that
   you, another issue or a failed check asked for.
+- Two factories can work on one project with the same label. What one offers, the other one
+  does not offer too. While somebody has that job, the other loop leaves its files alone, unless
+  you ask for something there. If both open a job for the same files in the same minute, the one
+  with the higher number is closed before a session starts on it.
 - What nobody takes within a week goes back to the loop. A job also ends when its code has
   changed, or when something urgent comes up for the same files.
 - To take a job back, close the issue or remove its label. Then nothing that answers it is
@@ -133,7 +138,8 @@ asks nobody, starts nothing, and says what is still missing.
 - **The most.** `--limit` is how many sessions it may start in all. What draws on credits needs
   one. So does a plan that Spool does not read, because some go on with credits.
 - **At a time.** One works at a time, beside the calls on your own computer. For more, raise
-  `slots` of its group in the pool.
+  `slots` of its group in the pool. Spool asks a worker for one start or stop at a time, and one
+  that is slow to answer keeps no other worker waiting.
 - **The key.** It goes into [the vault](vault.md), never into the command or the pool.
 - **Again.** The same command twice is the same as once. Everything else in the file stays as you
   wrote it.
@@ -201,7 +207,11 @@ capability (`advertises`).
 
 Each job gets one session. If a start fails, the next worker in the list gets the job. If
 nobody can tell whether it began, it is not repeated, and `spool improve status` says where to
-look. After six hours Spool waits no longer, and stops the session if its maker has a way.
+look. After six hours Spool waits no longer, and stops the session if its maker has a way. If you
+delete one at Devin or Grok, Spool sees that the next time it looks, and its place is free.
+
+**If a maker refuses a start,** its worker starts nothing for an hour. While another session of that
+account runs, it may only have no place for one more, so Spool tries again after five minutes.
 
 **If a session fails,** its worker starts no other one for an hour, and `spool improve status` says
 why. That counts only where the maker itself calls it failed, as Codex, Devin and Grok do. Its job
@@ -211,6 +221,12 @@ goes back to the loop and gets no second session.
 `spool improve status` names the session and its page for a day, and stopping it is up to you. When
 you take `ship` out of `improve.json`, Spool stops its sessions in the same way, one after the other,
 while `spool improve run` goes on.
+
+**If only you can stop it,** as with Claude and Codex, a session goes on after you closed its issue
+or something else was merged for it. It keeps its place for as long as it may run, up to six hours
+after it began, so no more run than you allowed. Until then `spool improve status` names it and its
+page. A Codex session gives its place back once it ends. Spool cannot see when a
+Claude session ends.
 
 **When your own computer has no room,** because checks wait for free cores or more programs want
 to run than it has cores, more goes out. Spool then opens a job for each free place in `cloud`,
@@ -227,7 +243,9 @@ personal allowance; for included-only use with no paid overflow, list only monit
 account, and leave `credit` workers out of `cloud`.
 
 In the app, a session stands beside the agents on your own computers. Choose it to see how it
-stands, with a link to its page and to its pull request.
+stands, with a link to its page and to its pull request. Where its maker does not say which one that
+is, it is the first that closes the issue from a branch such as `claude/fix-mean`, which begins
+with the name of the maker.
 
 A session can push to every branch that its account may push to. Protect the one that your
 changes go into with [a ruleset](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets)

@@ -993,7 +993,7 @@ pathlib.Path('new.py').write_text('x')
     def test_project_subagents_are_disabled_only_when_requested(self):
         flags = {
             "claude": ["--disallowedTools", "Agent", "Task"],
-            "codex": ["--disable", "multi_agent", "--disable", "multi_agent_v2"],
+            "codex": ["-c", "agents.enabled=false", "--disable", "multi_agent", "--disable", "multi_agent_v2"],
             "grok": ["--no-subagents"],
         }
         for agent, disabled in flags.items():
@@ -1002,11 +1002,20 @@ pathlib.Path('new.py').write_text('x')
                     code, reply = self.work("pathlib.Path('new.py').write_text('x')", agent, options=options)
                     self.assertEqual((code, reply["edits"]), (0, {"new.py": "x"}))
                     argv = self.seen["argv"]
+                    # Codex has other settings too.
+                    mark = disabled[1] if agent == "codex" else disabled[0]
                     if options:
-                        at = argv.index(disabled[0])
+                        at = argv.index(mark) - disabled.index(mark)
                         self.assertEqual(argv[at:at + len(disabled)], disabled)
                     else:
-                        self.assertNotIn(disabled[0], argv)
+                        self.assertNotIn(mark, argv)
+
+    def test_a_codex_that_does_not_know_the_new_switch_for_subagents_works_without_it(self):
+        # Codex before 0.145 takes it for the name of an agent, and ends before it asks a model.
+        old = "if 'agents.enabled=false' in sys.argv: sys.exit('Error loading config.toml: invalid type: boolean')\n"
+        code, reply = self.work(old + "pathlib.Path('new.py').write_text('x')", "codex", options=("--no-subagents",))
+        self.assertEqual((code, reply["edits"]), (0, {"new.py": "x"}))
+        self.assertEqual(self.seen["argv"].count("--disable"), 2)
 
     def test_no_subagents_rejects_missing_project_and_unsupported_project_workers(self):
         why = "--no-subagents needs --project with Claude Code, Codex or Grok\n"

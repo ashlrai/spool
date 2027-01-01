@@ -46,6 +46,52 @@ test('only the fixed size receipt explains an input block',()=>{
   expect(staleQueue(reading([],at),'')).toBe(false)
 })
 
+// As `spool status --jobs` gives them for one request of 567,213 bytes, with two files and a budget of 2 and of 1.
+const large=full(note(part(567213,393216))),divided=large+'\nSplit into 2 smaller jobs with the same checks.',
+  unpaid=large+'\nIts budget of 1 does not pay for 2 smaller jobs.'
+
+test('a job that Spool has split waits for its parts and asks nobody to split it',()=>{
+  for(const [why,into] of [[divided,'2 smaller jobs'],[divided.replaceAll('\n','\r\n'),'2 smaller jobs'],[split,'smaller jobs']]){
+    const whole=job('whole',why)
+    expect(jobSays(s,whole)).toBe('It was too large for every considered route, so Spool split it into '+into+'. It passes once its own checks pass on their changes together.')
+    expect(waiting(s,[whole])).toEqual([{says:'for smaller jobs to pass',jobs:[whole]}])
+  }
+  // Only the last line says what became of it. What follows a split means that it is stuck again.
+  for(const why of [divided+'\nThey are done, but a part has become too large.',large+'\n  private-worker: Split into 2 smaller jobs with the same checks.',
+    large+'\nSplit into 0 smaller jobs with the same checks.',divided+' private']){
+    expect(jobSays(s,job('whole',why))).toContain('Writer minimum request 567,213 bytes, largest rejected limit 393,216 bytes. '+split)
+    expect(waiting(s,[job('whole',why)])[0].says).toBe('because the input is too large')
+  }
+  expect(jobSays(s,job('whole',divided,{status:'failed',reason:'split_failed'}))).not.toContain('Spool split it')
+  expect(waiting(s,[job('whole',divided,{pool_sha256:'other'})])[0].says).toBe('for a route check in this pool')
+})
+
+test('a job whose budget is too small to split it says so',()=>{
+  expect(jobSays(s,job('whole',unpaid))).toMatch(/393,216 bytes\. Split into smaller jobs with the same checks\. Its budget of 1 does not pay for 2 smaller jobs\.$/)
+  for(const why of [large+'\n  private-worker: Its budget of 1 does not pay for 2 smaller jobs.',unpaid+' private'])
+    expect(jobSays(s,job('whole',why))).not.toMatch(/budget|private/)
+})
+
+test('Home warns of a job that is too large and not of one whose parts are at work',async({page})=>{
+  const snapshot=reading([job('whole',divided),job('whole-s1',null,{status:'running',writer:'opus',reason:null}),job('whole-s2',null,{status:'queued',reason:null})])
+  await demo(page,{snapshot})
+  const region=page.getByRole('region',{name:'Waiting',exact:true})
+  await expect(region).toContainText('1 waits for smaller jobs to pass')
+  await expect(region).not.toContainText(/too large|567,213|Split into|private/)
+  await region.getByRole('button',{name:'Show 1 job waiting for smaller jobs to pass'}).click()
+  await region.getByRole('button',{name:'whole',exact:true}).click()
+  const sheet=page.getByRole('dialog')
+  await expect(sheet).toContainText('Spool split it into 2 smaller jobs.')
+  await expect(sheet).not.toContainText(/Input too large|private/)
+  snapshot.queue.jobs=[job('whole',unpaid)]
+  await sheet.getByRole('button',{name:'Refresh job status'}).click()
+  await expect(sheet).toContainText('Its budget of 1 does not pay for 2 smaller jobs.')
+  await expect(sheet).not.toContainText('private')
+  await page.keyboard.press('Escape')
+  await expect(region).toContainText(heading)
+  await expect(region).toContainText('567,213 bytes')
+})
+
 test('Home and Work show one reason for ten different jobs and open the exact receipt',async({page})=>{
   const jobs=[196901,197000,200000,203100,214000,215000,216000,256000,265000,280644]
     .map((n,i)=>job('import-'+(i+1),i%2?note(part(n)):full(note(part(n)))))

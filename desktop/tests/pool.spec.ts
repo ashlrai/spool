@@ -78,10 +78,11 @@ async function open(page:Page,{accounts=all,layout,workers={},busy,compute,conso
   } as unknown as Snapshot
   const activity:Activity={as_of:now,since:now-900,unreadable:0,truncated:false,hands_stopped:false,runs:works.map(({id,job})=>({run:'q-'+job,job,status:'running',units:0,marks:[],
     calls:[{worker:id,role:'writer',step:1,start:now-75,end:null,elapsed_ms:null,notes:0,outcome:'working'}]}))}
-  const calls:Operation[]=[]
+  const calls:Operation[]=[],reads:Operation[]=[]
   page.on('pageerror',e=>errors.push(e.message))
   await page.clock.setFixedTime(now*1000)
   await page.exposeFunction('poolFixture',({request:r}:{request:Operation})=>{
+    if(r.op==='compute')reads.push(r)
     if(consoleError&&r.op==='signInConsole'){calls.push(r);throw Error(consoleError)}
     if(signIn&&r.op==='signInConsole'){calls.push(r);return signIn.then(()=>null)}
     return r.op==='bootstrap'?{name:'Demo factory',file:'/test/pool.json',token,access:{trusted:true,allIn:true,autoRefresh:false}}:
@@ -100,7 +101,7 @@ async function open(page:Page,{accounts=all,layout,workers={},busy,compute,conso
   await page.goto('/')
   const rail=page.getByRole('navigation',{name:'Factory'}),pool=rail.getByRole('region',{name:'Resource pool',exact:true})
   if(accounts)await expect(pool).toBeVisible()
-  return {rail,pool,errors,calls,snapshot,account:(name:string)=>pool.getByRole('button',{name:new RegExp('^'+name+'([,.]|$)')}),tip:page.getByRole('tooltip'),
+  return {rail,pool,errors,calls,reads,snapshot,account:(name:string)=>pool.getByRole('button',{name:new RegExp('^'+name+'([,.]|$)')}),tip:page.getByRole('tooltip'),
     /** The page looks again at once, as it does when its window comes back. */
     look:()=>page.evaluate(()=>void document.dispatchEvent(new Event('visibilitychange')))}
 }
@@ -750,6 +751,21 @@ test('the key of an organization that pays by use asks for no credit',async({pag
   }
 })
 
+test('a recorded monthly credit is an expectation in UTC, separate from the current balance',async({page})=>{
+  const next=Date.UTC(2027,0,1)/1000
+  const l:Limit={...credit.limits[0],dollars_left:62,dollars:100,monthly:true,ends_at:next,next_at:next,next_dollars:400}
+  const {account,tip,snapshot,look}=await open(page,{accounts:[{...credit,limits:[l]}]})
+  const row=account('Anthropic organization')
+  await expect(row).toHaveText('Anthropic$62.0016d')
+  await row.hover()
+  await expect(tip).toContainText('A separate $400 credit is expected on January 1, 2027 (UTC).')
+  await expect(row).not.toHaveAccessibleName(/400/)
+  snapshot.accounts![0].limits=[{...l,next_dollars:undefined}]
+  await look()
+  await expect(tip).not.toContainText('expected on')
+  await expect(tip).toContainText('$62 (62%) left')
+})
+
 test('a credit with nothing left asks for the next one and for no end',async({page})=>{
   const empty={...credit,state:'used_up',fix:'credit',limits:[{...credit.limits[0],state:'used_up',percent_left:0,dollars_left:0,dollars:200,ends_at:undefined}]} as Account
   // At this moment it is still December in America.
@@ -1125,6 +1141,100 @@ const computers={version:1,as_of:now,pool_sha256:'b'.repeat(64),machines:{
   air:{sample:reading('windows','Studio Box, Ryzen 9','Ryzen 9'),fresh:true,scan_failed:false,workers:['devin-air'],trend:[]},
   studio:{sample:reading('linux','ThinkPad T14, Ryzen 7','Ryzen 7'),fresh:true,scan_failed:false,workers:['devin-studio'],trend:[]},
 }}
+
+test('the pool distinguishes the OpenAI organization from ChatGPT and Codex with a local mark',async({page})=>{
+  const chat={...codex,id:'chat',name:'ChatGPT subscription',mark:'openai',workers:[]}
+  const {rail,pool,account,tip}=await open(page,{accounts:[codex,chat,openai,credit]})
+  const org=account('OpenAI organization')
+  await expect(pool.locator('.apiMark')).toHaveCount(1)
+  await expect(org.locator('.apiMark img')).toHaveAttribute('src','/brands/openai.svg')
+  await expect(account('ChatGPT subscription').locator('img')).toHaveAttribute('src','/brands/openai.svg')
+  await expect(account('Codex subscription').locator('img')).toHaveAttribute('src','/brands/codex.svg')
+  for(const theme of ['light','dark']){
+    if(theme==='dark')await rail.getByRole('button',{name:'Switch theme'}).click()
+    await expect(page.locator('html')).toHaveAttribute('data-theme',theme)
+    await expect(org.locator('.apiMark')).toHaveCSS('background-color','rgb(22, 102, 213)')
+    await expect(org.locator('img')).toHaveCSS('filter','brightness(0) invert(1)')
+  }
+  await org.hover()
+  await expect(tip.locator('.apiMark')).toBeVisible()
+  await page.setViewportSize({width:585,height:680})
+  await expect(org.locator('.ring .apiMark')).toBeVisible()
+})
+
+test('the narrow resource pool shares the fleet reading and opens Compute without a new check',async({page})=>{
+  await page.setViewportSize({width:990,height:850})
+  const compute={...computers,machines:{...computers.machines,air:{...computers.machines.air,
+    sample:{...computers.machines.air.sample,cpu_threads:8,cpu_busy_bps:0,ram_total_bytes:16*gb,ram_available_bytes:6*gb}}}}
+  const {pool,reads,errors}=await open(page,{accounts:[claude,codex,openai,devin,here],compute,layout:{version:2,rail:'open',wide:180}})
+  const readings=pool.getByRole('region',{name:'Computer readings'})
+  await expect(readings.locator('dl')).toHaveCount(3)
+  await expect(readings.locator('dl').first().locator('dt,dd')).toHaveText(['Here','12','24%','64 GiB'])
+  await expect(readings.locator('dl').nth(1).locator('dt,dd')).toHaveText(['air','8','0%','16 GiB'])
+  const metrics=readings.locator('dl').nth(1).getByRole('definition')
+  await expect(metrics.nth(0)).toHaveAccessibleDescription('CPU threads')
+  await expect(metrics.nth(1)).toHaveAccessibleDescription('CPU busy')
+  await expect(metrics.nth(2)).toHaveAccessibleDescription('Installed RAM, 6 GiB available')
+  // The active page owns its table headers, including Spend's model columns.
+  await expect(pool.getByRole('columnheader')).toHaveCount(0)
+  await expect(readings).toBeInViewport({ratio:.99})
+  expect(await readings.evaluate(e=>e.getBoundingClientRect().width<=e.parentElement!.clientWidth)).toBe(true)
+  expect(await readings.locator('dt,dd').evaluateAll(rows=>rows.every(row=>row.clientHeight<=24))).toBe(true)
+  expect(await cutOff(pool.locator('h2,.poolComputers dt,.poolComputers dd'))).toEqual([])
+  expect(await pool.locator('h2').evaluate(e=>{
+    const text=document.createRange();text.selectNodeContents(e)
+    return text.getBoundingClientRect().bottom<=e.parentElement!.getBoundingClientRect().bottom-4
+  })).toBe(true)
+  expect(reads).toEqual([{op:'compute',refresh:false}])
+  await shot(page,'pool-computers')
+  await page.setViewportSize({width:990,height:615})
+  const pager=pool.locator('.poolMore')
+  await expect(pager).toHaveText(/more below/)
+  await pager.click()
+  await expect(readings).toBeInViewport({ratio:.99})
+  const before=reads.length
+  const more=readings.getByRole('button',{name:'Open Compute'})
+  await more.focus()
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('heading',{level:1,name:'Compute'})).toBeVisible()
+  await expect.poll(()=>reads.length).toBeGreaterThan(before)
+  expect(reads.every(r=>r.op==='compute'&&!r.refresh)).toBe(true)
+  expect(errors).toEqual([])
+})
+
+test('computer rows age in place and never show stale, failed or missing values as current',async({page})=>{
+  const {local,air,studio}=computers.machines
+  const compute={...computers,machines:{local,air:{...air,sample:null},studio:{...studio,scan_failed:true},
+    spare:{...air,fresh:false},future:{...air,sample:{...air.sample,observed_at:now+120}},
+    'host.example.test':{...air,sample:{...air.sample,cpu_busy_bps:null}}}}
+  const {pool,look,errors}=await open(page,{compute})
+  const readings=pool.getByRole('region',{name:'Computer readings'})
+  const row=(label:string)=>readings.locator('dl').filter({hasText:label})
+  await expect(row('Here')).toContainText('24%')
+  await expect(row('Here').getByRole('term')).toHaveAttribute('title','Read 10s ago')
+  await expect(row('air')).toContainText('Not read')
+  await expect(row('studio')).toContainText('Check failed')
+  await expect(row('spare')).toContainText('Last reading')
+  await expect(row('future')).toContainText('Clock ahead')
+  await expect(readings).not.toContainText('host.example.test')
+  await expect(row('Remote')).toContainText('—')
+  await page.clock.setFixedTime((now+36)*1000)
+  await look()
+  await expect(row('Here')).toContainText('Last reading')
+  await expect(readings).not.toContainText(/%|GiB/)
+  expect(errors).toEqual([])
+})
+
+test('the pool withdraws a reading when Compute answers for another factory',async({page})=>{
+  const compute={...computers}
+  const {pool}=await open(page,{compute})
+  const readings=pool.getByRole('region',{name:'Computer readings'})
+  await expect(readings).toContainText('64 GiB')
+  compute.pool_sha256='c'.repeat(64)
+  await readings.getByRole('button',{name:'Open Compute'}).click()
+  await expect(pool).toContainText('Computer readings unavailable')
+  await expect(readings).toHaveCount(0)
+})
 
 test('the fleet map names each computer by its system and model, and says when one was not read',async({page})=>{
   await page.setViewportSize({width:1372,height:877})

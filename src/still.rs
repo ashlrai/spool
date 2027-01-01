@@ -494,6 +494,7 @@ impl Looker {
 
     /// Look, if it is time. `idle` counts the agents that could work now and do not.
     pub(crate) fn look(&mut self, pool: &Pool, state: &Path, idle: impl FnOnce(&Ledger) -> u32) {
+        again::ends_without(state);
         if self.next.is_some_and(|next| Instant::now() < next) {
             return;
         }

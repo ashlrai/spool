@@ -1782,6 +1782,61 @@ fn a_teammate_asks_by_a_message_and_gets_the_answer_as_one() {
 }
 
 #[test]
+fn what_a_teammate_wrote_waits_until_it_is_answered() {
+    let f = Factory::new(&["a"]);
+    team(&f);
+    for (id, text) in [("ask", QUESTION), ("note", "The nightly build fails.")] {
+        let to = ["--from", "builder", "--to", "operator", "--id", id];
+        f.say(&[&["team", "send"][..], &to].concat(), text);
+    }
+    let pool = f.json(&["team", "status"])["pool_sha256"].take();
+    let path = format!(".spool/team/{}/state.json", pool.as_str().unwrap());
+    let mut state = f.read(&path);
+    for m in state["messages"].as_object_mut().unwrap().values_mut() {
+        m["at"] = json!(now() - 30 * 86_400);
+    }
+    f.write(&path, &state);
+    assert_eq!(f.waiting(), ["message", "question"]);
+    f.answer(&f.entry("question"), "quiet");
+    f.answer(&f.entry("message"), "done");
+    assert_eq!(f.waiting(), [""; 0]);
+}
+
+#[test]
+fn one_teammate_cannot_bury_what_all_others_ask() {
+    let f = Factory::new(&["a"]);
+    team(&f);
+    let send = |from, id: &str, text: &str| {
+        let to = ["--from", from, "--to", "operator", "--id", id];
+        f.say(&[&["team", "send"][..], &to].concat(), text);
+    };
+    for n in 1..=5 {
+        let text = format!("Ask the operator: Which way? {n}");
+        send("builder", &format!("ask-{}", 9 - n), &text);
+    }
+    send("builder", "note", "I moved the tests.");
+    send("room", "ask", "Ask the operator: Which room?");
+    let asked = || {
+        let of = |row: &Value| {
+            let why = row["why"].as_str().unwrap();
+            let more = why.split_once("after this one: ").map_or("", |(_, n)| n);
+            format!("{}{more}", row["ask"].as_str().unwrap())
+        };
+        let mut rows: Vec<_> = f.inbox().iter().map(of).collect();
+        rows.sort();
+        rows
+    };
+    let others = ["I moved the tests.", "Which room?"];
+    let first = ["Which way? 1", "Which way? 2", "Which way? 32."];
+    assert_eq!(asked(), [&others[..], &first].concat());
+    let entries = f.inbox();
+    let one = entries.iter().find(|row| row["ask"] == "Which way? 1");
+    f.answer(one.unwrap(), "yourself");
+    let next = ["Which way? 2", "Which way? 3", "Which way? 41."];
+    assert_eq!(asked(), [&others[..], &next].concat());
+}
+
+#[test]
 fn what_leaves_this_computer_or_comes_from_outside_is_read_first() {
     let f = Factory::new(&["a"]);
     team(&f);

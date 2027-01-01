@@ -157,6 +157,29 @@ pub(super) fn job_binding(e: &Entry, p: &Permissions, learn: bool) -> Result<Str
     Ok(mine)
 }
 
+/// What becomes of a job whose files are not as they were when it came. It waits, and `true`
+/// says that only the other computer has what it needs.
+pub(super) fn not_as_added(queue: &Queue, e: &Entry, error: &anyhow::Error) -> Result<bool> {
+    if queue.came_from_elsewhere(&e.id) && lacks_a_file(queue, e) {
+        // It can go on there, whether somebody had begun with it or not.
+        let status = match e.binding {
+            None => Status::Blocked,
+            Some(_) => e.status,
+        };
+        queue.defer(e, status, OTHER, Some(only_there(&format!("{error:#}"))))?;
+        return Ok(true);
+    }
+    let why = changed_files(queue, e).map(|said| {
+        let what = match said.contains(MOVED) {
+            true => "The folder of a file that its check reads is not there.",
+            false => "A file that its check reads is not as it was.",
+        };
+        format!("{what} `spool queue describe {}` names it.", e.id)
+    });
+    queue.defer(e, Status::Held, "input_changed", why)?;
+    Ok(false)
+}
+
 /// The permissions that a job began with, the way somebody types them. Its receipt has only
 /// their hash, and there are few enough to try all.
 pub(crate) fn began_with(e: &Entry) -> Option<Vec<String>> {
@@ -190,15 +213,13 @@ pub(crate) fn began_with(e: &Entry) -> Option<Vec<String>> {
 type Mode<'a> = (bool, bool, BTreeSet<&'a String>, bool);
 
 fn bound(e: &Entry, (all_in, live, grants, learn): Mode) -> Result<String> {
+    // The files say what it began with, and an older Spool does not know the names.
+    let identity = Identity {
+        after: None,
+        ..e.identity.clone()
+    };
     let binding = hash(&(
-        "queue-v1",
-        &e.identity,
-        &e.id,
-        e.priority,
-        all_in,
-        live,
-        grants,
-        learn,
+        "queue-v1", &identity, &e.id, e.priority, all_in, live, grants, learn,
     ))?;
     // Preserve the binding of non-discovery and pre-upgrade jobs.
     match &e.grant_sha256 {
@@ -655,23 +676,8 @@ fn prepare(
     let mut task = match Task::load(queue, e.clone()) {
         Ok(t) => t,
         Err(error) => {
-            if queue.came_from_elsewhere(&e.id) && lacks_a_file(queue, e) {
-                // It can go on there, whether somebody had begun with it or not.
-                let status = match e.binding {
-                    None => Status::Blocked,
-                    Some(_) => e.status,
-                };
-                queue.defer(e, status, OTHER, Some(only_there(&format!("{error:#}"))))?;
+            if not_as_added(queue, e, &error)? {
                 cache.left.insert(e.id.clone());
-            } else {
-                let why = changed_files(queue, e).map(|_| {
-                    format!(
-                        "A file that its check reads is not as it was. \
-                         `spool queue describe {}` names it.",
-                        e.id
-                    )
-                });
-                queue.defer(e, Status::Held, "input_changed", why)?;
             }
             return Ok(None);
         }
@@ -896,6 +902,10 @@ fn prepare(
     Ok(Some(task))
 }
 
+/// For the folder of a project that has another name now, or lies elsewhere.
+const MOVED: &str = "is not there. If it has another name now, give it the old one again, or cancel \
+                     this job and add it again from where it is";
+
 /// Which files of a check are no longer as they were when somebody added the job. The job
 /// has one hash for all of them, so the time of the last change tells, and without that
 /// it can be any of them. Only who asks for it by hand may read their names, and nobody for
@@ -909,9 +919,17 @@ pub(super) fn changed_files(queue: &Queue, e: &Entry) -> Option<String> {
     let told = |path: &PathBuf| match path.metadata().and_then(|meta| meta.modified()) {
         Ok(at) if at > added => Some(format!("{} changed", path.display())),
         Ok(_) => None,
-        Err(_) => Some(format!("{} is not there", path.display())),
+        Err(_) => {
+            let above = path.ancestors().skip(1);
+            let above = above.take_while(|folder| !folder.exists()).last();
+            Some(match above {
+                Some(folder) => format!("the folder {} {MOVED}", folder.display()),
+                None => format!("{} is not there", path.display()),
+            })
+        }
     };
-    let told: Vec<_> = mission.verify_files.iter().filter_map(told).collect();
+    let mut told: Vec<_> = mission.verify_files.iter().filter_map(told).collect();
+    told.dedup();
     let all = mission
         .verify_files
         .iter()
@@ -1549,6 +1567,7 @@ fn look(
     let mut waiting = queue.active_entries()?;
     waiting.retain(|e| {
         matches!(e.status, Status::Queued | Status::Blocked | Status::Paused)
+            && !e.behind()
             && !active.iter().any(|slot| slot.entry.id == e.id)
     });
     let waiting = waiting.iter().map(|e| {
@@ -1713,6 +1732,7 @@ fn consume(
     let mut final_rescan = false;
     let mut finished = 0usize;
     let mut inbox = advance::inbox::Inbox::for_shift(queue)?;
+    let mut behind = after::Look::default();
     let places = |pool: &Pool| pool.groups.values().map(|group| group.slots as usize).sum();
     let most = |pool: &Pool| opts.jobs.map_or_else(|| places(pool), usize::from);
     let most_now = Cell::new(most(pool));
@@ -2038,7 +2058,11 @@ fn consume(
                 // Skip incompatible work before any provider account is polled.
                 let mut jobs = Vec::new();
                 let calls = Ledger::load(queue.state)?;
-                let entries = queue.active_entries()?;
+                let mut entries = queue.active_entries()?;
+                // Here and not beside it, so that nobody behind such a job goes before it.
+                if elsewhere.is_known() && behind.go_on(queue, pool, &entries)? {
+                    entries = queue.active_entries()?;
+                }
                 for e in &entries {
                     if super::split::marked(e) {
                         queue.note_split(&e.id);
@@ -2052,7 +2076,7 @@ fn consume(
                 paused.retain(|id| ids.contains(id.as_str()));
                 for mut e in entries {
                     let lost_calls = e.lost_calls();
-                    if !e.resumable() && !lost_calls {
+                    if e.behind() || !e.resumable() && !lost_calls {
                         meter_keys.remove(&e.id);
                         cache.blocked.remove(&e.id);
                         continue;
