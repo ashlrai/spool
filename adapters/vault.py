@@ -112,11 +112,7 @@ class Whole:
         # Keep matches in byte order so feed can walk back from a partial key.
         return found
 
-    def sub(self, replace, data, spans=None):
-        if not self.rank:
-            return data
-        if spans is None:
-            spans = self.spans(data)
+    def sub(self, replace, data, spans):
         if not spans:
             return data
         if len(spans) == 1:
@@ -186,24 +182,23 @@ class Scrub:
         self.rest = b""
 
     def feed(self, data, last=False):
+        # No key, so nothing is held back or replaced.
+        if not self.keys:
+            return data
         data = self.rest + data
         stop = len(data)
-        if self.keys:
-            spans = self.whole.spans(data)
-            if not last:
-                found = self.part.search(data, max(0, stop - self.cut))
-                if found:
-                    start = found.start()
-                    for _, begin, end, _ in reversed(spans):
-                        if begin < start < end:
-                            start = begin
-                    stop = start
+        spans = self.whole.spans(data)
+        if not last:
+            found = self.part.search(data, max(0, stop - self.cut))
+            if found:
+                start = found.start()
+                for _, begin, end, _ in reversed(spans):
+                    if begin < start < end:
+                        start = begin
+                stop = start
         self.rest = data[stop:]
-        data = data[:stop]
-        if self.keys:
-            spans = [span for span in spans if span[2] <= stop]
-            data = self.whole.sub(lambda form: self.names[form], data, spans)
-        return data
+        spans = [span for span in spans if span[2] <= stop]
+        return self.whole.sub(lambda form: self.names[form], data[:stop], spans)
 
 
 @functools.lru_cache(maxsize=128)
