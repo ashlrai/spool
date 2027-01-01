@@ -146,10 +146,13 @@ def safe_text(text):
     require(len(text) <= NOTE_LIMIT, "select_shorter_note")
     size = len(text)
     ascii_only = True
+    joined = False
     seen = {}
     # Skip printable ASCII and allowed whitespace.
     for run in re.finditer(r"[^\t\n\r\x20-\x7e]+", text):
         ascii_only = False
+        if not joined:
+            joined = JOINERS.search(run[0]) is not None
         for c in run[0]:
             extra = seen.get(c)
             if extra is None:
@@ -159,7 +162,7 @@ def safe_text(text):
                 extra = 1 if code < 2048 else 2 if code < 65536 else 3
                 seen[c] = extra
             size += extra
-    unjoined = text if ascii_only else JOINERS.sub("", text)
+    unjoined = JOINERS.sub("", text) if joined else text
     require(unjoined.strip(), "select_nonempty_note")
     require(size <= NOTE_LIMIT, "select_shorter_note")
     normalized = text if ascii_only else unicodedata.normalize("NFKC", text)

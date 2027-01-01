@@ -777,6 +777,25 @@ class Import(unittest.TestCase):
             converter.safe_text("Café\n" + ANS)
         self.assertEqual(joiners.sub.call_count + joiners.search.call_count, 1)
 
+    def test_mixed_note_joiner_scan_skips_ascii_text(self):
+        class Counted:
+            def __init__(self, pattern):
+                self.pattern = pattern
+                self.scanned = 0
+
+            def search(self, text, *args):
+                self.scanned += len(text)
+                return self.pattern.search(text, *args)
+
+            def sub(self, replacement, text):
+                self.scanned += len(text)
+                return self.pattern.sub(replacement, text)
+
+        counted = Counted(converter.JOINERS)
+        with mock.patch.object(converter, "JOINERS", counted):
+            converter.safe_text("é" + " x" * 999)
+        self.assertEqual(counted.scanned, 1)
+
     def test_mixed_note_skips_printable_ascii_in_character_loop(self):
         # Count characters passed to the loop directly or in matched runs.
         class Text(str):
