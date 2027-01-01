@@ -1327,17 +1327,12 @@ def validate_npm_plan(plan, root, package, current, target):
     require(set(plan) <= {*counts, *counts.values(), "audited", "funding"}, "unsupported_plan")
 
     modules = root / "node_modules"
-    depth = len(modules.parts)
 
     def location(row):
         path = Path(row["path"])
-        parts = path.parts
-        if path != root:
-            # Only the ancestor at the depth of node_modules can match.
-            levels = len(parts) - depth
-            require(levels > 0 and path.parents[levels - 1] == modules, "unexpected_package")
+        require(path == root or modules in path.parents, "unexpected_package")
         require(
-            path.is_absolute() and ".." not in parts and path.resolve() == path, "unexpected_package"
+            path.is_absolute() and ".." not in path.parts and path.resolve() == path, "unexpected_package"
         )
         return path
 
