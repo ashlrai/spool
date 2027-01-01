@@ -707,6 +707,57 @@ fn one_that_spool_keeps_supplied_gets_one_thing_after_the_other() {
     assert_eq!(go_on().0, 5, "nothing is said when there is nothing to say");
 }
 
+/// An older Spool gave one thing after the other too, and did not say that with each.
+#[test]
+fn what_an_older_spool_settled_is_thanked_for_by_nobody() {
+    let place = Place::new(json!({
+        "dot":{"kind":"chatgpt-dot","project":"acme/app","messages":"+15550100000","work":"agent ready"},
+        "instinct":{"kind":"instinct","project":"acme/app","messages":"+15550100001","work":"agent ready"}}));
+    let put = |name: &str, what: &str| fs::write(place.root().join(name), what).unwrap();
+    let none = json!({"nodes":[]});
+    let ready = |issues: Value| {
+        let ready = json!({"issues":{"nodes":issues},"refs":none});
+        put("ready", &ready.to_string());
+    };
+    let answer = json!({"pullRequests":none,"issues":none,"b0":none,"b1":none});
+    put("answer", &answer.to_string());
+    let line = |issue: u64, step: &str| {
+        json!({"at":1_790_000_000 + issue,"by":"spool","text":"Made up.","issue":issue,
+            "project":"acme/app","step":step,"sent":true})
+    };
+    let mut lines: Vec<_> = (10..=15).map(|issue| line(issue, "hand")).collect();
+    lines.push(line(15, "done"));
+    fs::create_dir_all(place.root().join(".spool")).unwrap();
+    put(".spool/talks.json", &json!({"dot":lines}).to_string());
+    ready(json!([]));
+    put("state", "closed");
+    let sent = || {
+        let all = fs::read_to_string(place.root().join("scripts")).unwrap_or_default();
+        all.matches("tell application").count()
+    };
+    for _ in 0..3 {
+        place.run(&["teammates", "--go-on"]).unwrap();
+    }
+    assert_eq!(sent(), 0);
+    let after = talk(&place, "dot");
+    assert_eq!(after.len(), 12, "each is written down once: {after:?}");
+
+    // One of them is opened again, so the other agent can have it. The next one of the first is
+    // thanked for, and only that.
+    put("state", "open");
+    ready(json!([labeled(16, "Yes."), labeled(12, "Yes.")]));
+    place.run(&["teammates", "--go-on"]).unwrap();
+    assert_eq!(talk(&place, "instinct"), [("hand".into(), json!(12))]);
+    assert_eq!(talk(&place, "dot")[12..], [("hand".into(), json!(16))]);
+    ready(json!([]));
+    put("closed", "16");
+    for _ in 0..2 {
+        place.run(&["teammates", "--go-on"]).unwrap();
+    }
+    assert_eq!(talk(&place, "dot")[13..], [("done".into(), json!(16))]);
+    assert_eq!(sent(), 3);
+}
+
 #[test]
 fn one_that_never_answers_loses_the_issue_and_gets_no_other() {
     let mut place = Place::new(json!({"dot":{"kind":"chatgpt-dot","project":"acme/app",

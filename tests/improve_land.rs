@@ -802,7 +802,7 @@ impl Factory {
         let bin = self.root().join("bin");
         fs::create_dir_all(&bin).unwrap();
         let text = format!(
-            "#!/bin/sh\ncase \" $* \" in *\" update-ref \"*) {moves}kill -9 $PPID; exit 1;; esac\nexec {git} \"$@\"\n"
+            "#!/bin/sh\ncase \" $* \" in *\" update-ref refs/heads/\"*) {moves}kill -9 $PPID; exit 1;; esac\nexec {git} \"$@\"\n"
         );
         fs::write(bin.join("git"), text).unwrap();
         fs::set_permissions(bin.join("git"), fs::Permissions::from_mode(0o755)).unwrap();
@@ -2211,6 +2211,19 @@ fn others_are_written_and_judged_while_a_landing_is_checked() {
     workers.wait().unwrap();
     let all = (&done["landed"], &done["broke"], &done["status"]);
     assert_eq!(all, (&json!(2), &json!(0), &json!("resting")));
+}
+
+#[test]
+fn somebody_who_tidies_the_repository_during_a_landing_ends_no_loop() {
+    // Its check stands for them, because no branch leads to the change while that runs.
+    let f = four_wait(
+        "import a, b, c, d, os, subprocess\n\
+         env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}\n\
+         tidy = ['git', '-C', 'ROOT/app', 'gc', '-q', '--prune=now']\n\
+         subprocess.run(tidy, env=env, check=True)",
+    );
+    assert_eq!(f.pass()["landed"], 4);
+    f.git(&["fsck", "--connectivity-only"]);
 }
 
 #[test]

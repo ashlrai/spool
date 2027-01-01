@@ -101,9 +101,10 @@ other kinds they offer it below the first. In a terminal, put commas between the
 | A message or a change from a [teammate](team.md) | Answer it, or read the change |
 | A [persistent agent](persistent-agents.md#when-it-needs-you) that waits for you on GitHub, that gave no answer and lost its issue, that Messages on this Mac may not write to, or whose answers macOS keeps closed | Answer it on GitHub, give it work again, or send what did not go out |
 | A message of yours to a [channel](bus.md) | Read and send it, or do not send it |
-| The [improvement loop](improve.md) | Leave a pull request closed, look at why a release or a check fails, or at what [keeps changes waiting](improve.md#shorten-what-takes-the-longest) |
+| The [improvement loop](improve.md) | Answer a [session in the cloud](hosted.md), or stop one that only you can stop, leave a pull request closed, look at why a release or a check fails, or at what [keeps changes waiting](improve.md#shorten-what-takes-the-longest) |
 | A [change from a stranger](strangers.md) that cannot land by itself | Open it on GitHub, or leave it |
 | What somebody says to [your request in another project](contribute.md#when-they-answer) and only you can answer | Open it on GitHub, or leave it |
+| A project that said no to such a request, or closed two in a row | Go on there, or leave it alone for good |
 | [Updates](integrations.md) that you approved, and that something has changed since | Approve them again |
 | A [new version of Spool](releases.md#keep-spool-up-to-date) about which macOS asks you something | Install it while you are at the computer |
 | An app of an agent that [waits for a restart](integrations.md#keep-tools-up-to-date) for a day | Restart it |
@@ -238,7 +239,8 @@ spool ask "Which name should the option get? I would take quiet." --choice quiet
 ```
 
 It does not wait. The same command again prints the answer once there is one. One asker
-can have three open questions, each with up to four choices.
+can have three open questions, each with up to four choices. Of what a teammate wrote you
+see the three oldest that are open, and how many more wait after them.
 
 ## Who can answer
 

@@ -180,7 +180,12 @@ if __name__ == "__main__":
             os.close(devnull)
             sys.exit("Claude offer output could not be written. "
                      "Check the output destination and run the command again.")
-    except (json.JSONDecodeError, UnicodeDecodeError):
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        # Input that stops early fails at its end, or inside a string or an escape.
+        if (isinstance(exc, json.JSONDecodeError) and exc.pos < len(exc.doc.rstrip())
+                and not exc.msg.startswith(("Unterminated string", "Invalid \\uXXXX"))):
+            sys.exit("Claude offer labels were not valid JSON. "
+                     "Pipe one Usage dialog JSON object to standard input.")
         sys.exit("Claude offer labels arrived empty or cut short. Read the Usage dialog again.")
     except ZoneInfoNotFoundError:
         sys.exit("Claude offer time zone was not found. Send a name such as America/New_York, "

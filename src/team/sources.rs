@@ -246,7 +246,19 @@ fn merge(team: &mut Team, packet: &Packet, removed: &[String], at: u64) -> Resul
                 a.worker == old.worker && a.provider == old.provider && a.channel == old.channel,
                 "agent identity changed"
             );
-            changed |= hash(a)? != hash(old)?;
+            let other = hash(a)? != hash(old)?;
+            changed |= other;
+            let open = |(_, p): &(&String, &proposal::Record)| {
+                other && p.agent == a.id && p.event() != "proposal_closed"
+            };
+            if let Some((id, _)) = team.proposals.iter().find(open) {
+                anyhow::bail!(
+                    "{} has the open proposal {id}, and that counts for the member as it is now. \
+                     Close it first: `spool team proposal list` prints the digest for \
+                     `spool team proposal close --id {id} --expect DIGEST`",
+                    a.id
+                );
+            }
         } else {
             ensure!(
                 a.worker.is_none() && !a.id.starts_with("gb-"),

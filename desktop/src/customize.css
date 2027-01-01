@@ -57,9 +57,26 @@
   left:max(8px,min(var(--x,100vw),100vw - var(--across) - 24px));top:max(8px,min(var(--y,100vh),100vh - var(--high) - 24px));border-radius:16px;box-shadow:0 0 0 1px var(--edge),0 14px 38px #0c12222e}
 .leaderUndocked{--orb-left:clamp(8px,var(--orb-x,calc(100vw - var(--orb-size) - 16px)),calc(100vw - var(--orb-size) - 8px));
   --orb-top:clamp(8px,var(--orb-y,calc(100vh - var(--orb-size) - 16px)),calc(100vh - var(--orb-size) - 8px))}
-.shell.leaderUndocked .leader{--high:min(var(--tall),calc(100vh - 16px),560px);
-  left:clamp(8px,calc(var(--orb-left) + var(--orb-size) - var(--across)),calc(100vw - var(--across) - 8px));
-  top:clamp(8px,calc(var(--orb-top) - var(--high) - 8px),calc(100vh - var(--high) - 8px))}
+.shell.leaderUndocked .leader{
+  --across:min(max(280px,var(--chat-w,var(--leader))),calc(100vw - 16px));
+  --high:min(max(360px,var(--chat-h,min(var(--tall),560px))),calc(100vh - 16px));
+  left:clamp(8px,var(--chat-x,calc(var(--orb-left) + var(--orb-size) - var(--across))),calc(100vw - var(--across) - 8px));
+  top:clamp(8px,var(--chat-y,calc(var(--orb-top) - var(--high) - 8px)),calc(100vh - var(--high) - 8px))}
+/* The sticky title keeps the grips on the frame while its contents scroll. */
+.chatGrips{position:absolute;inset:0 0 auto;height:var(--high);pointer-events:none}
+.chatGrips span{position:absolute;touch-action:none;pointer-events:auto}
+.chatGrips :is(.n,.s){left:16px;right:16px;height:6px;cursor:ns-resize}
+.chatGrips :is(.w,.e){top:16px;bottom:16px;width:6px;cursor:ew-resize}
+.chatGrips :is(.n,.nw,.ne){top:0}
+.chatGrips :is(.s,.sw,.se){bottom:0}
+.chatGrips :is(.w,.nw,.sw){left:0}
+.chatGrips :is(.e,.ne,.se){right:0}
+.chatGrips :is(.ne,.sw){width:16px;height:16px;cursor:nesw-resize}
+.chatGrips .nw{width:16px;height:16px;cursor:nwse-resize}
+.chatGrips .se{width:28px;height:28px;cursor:nwse-resize;color:var(--soft);border-radius:8px;outline-offset:-4px}
+.chatGrips .se::after{content:"";position:absolute;bottom:6px;right:6px;width:12px;height:12px;
+  background:linear-gradient(135deg,transparent 40%,currentColor 41% 50%,transparent 51% 62%,currentColor 63% 72%,transparent 73%)}
+.chatGrips .se:is(:hover,:focus-visible,:active){color:var(--brand)}
 .leaderOrb{position:fixed;z-index:6;left:var(--orb-left);top:var(--orb-top);display:grid;place-items:center;width:var(--orb-size);height:var(--orb-size);
   border:1px solid var(--edge);border-radius:50%;background:var(--paper);box-shadow:0 4px 16px #0c12222e;touch-action:none;cursor:grab}
 .leaderOrb:hover{border-color:var(--brand)}
@@ -72,6 +89,7 @@
 .shell:is(.leaderFloat,.leaderBottom) .panelBackdrop{display:none}
 @media(max-width:680px){
   .shell.leaderFloat .leader{--across:calc(100vw - 16px)}
+  .shell.leaderUndocked .leader{--across:min(max(280px,var(--chat-w,100vw)),calc(100vw - 16px))}
   .leaderBottom .rail{grid-row:1}
   .shell.leaderBottom .leader{display:flex;grid-column:1/3}
 }

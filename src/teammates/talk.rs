@@ -259,15 +259,41 @@ fn theirs(pool: &Pool, all: &Talks, of: &Teammate) -> BTreeSet<u64> {
     here.flat_map(|(_, lines)| held(lines)).collect()
 }
 
-fn is_open(project: &str, issue: u64) -> bool {
+/// What GitHub says of it, if it answers.
+fn closed(project: &str, issue: u64) -> Option<bool> {
     let path = format!("repos/{project}/issues/{issue}");
     let out = Hub::call(
         Whose::Project(project),
         &["gh", "api", &path, "--jq", ".state"],
         &[],
     );
+    let out = out.ok().filter(|out| out.success)?;
+    match out.stdout.trim_ascii() {
+        b"closed" => Some(true),
+        b"open" => Some(false),
+        _ => None,
+    }
+}
+
+fn is_open(project: &str, issue: u64) -> bool {
     // Without an answer nobody is thanked. One that is gone ends in no sign at all.
-    !out.is_ok_and(|out| out.success && out.stdout.trim_ascii() == b"closed")
+    closed(project, issue) != Some(true)
+}
+
+/// Those after which an older Spool handed over the next one. Mostly they were closed and
+/// thanked for by then, but it can also be that a person gave it both.
+fn before_the_next(lines: &[Line]) -> BTreeSet<u64> {
+    let mut before = BTreeSet::new();
+    let mut given = BTreeSet::new();
+    for line in lines.iter().filter(told).filter(|l| l.step == Step::Hand) {
+        let Some(issue) = line.issue else { continue };
+        if line.beside.is_none() {
+            before.append(&mut given);
+        }
+        before.remove(&issue);
+        given.insert(issue);
+    }
+    before
 }
 
 /// When it last got an answer that belongs to no handover. Since then it is its turn again.
@@ -297,6 +323,7 @@ fn passed(of: &Teammate, seen: &Seen) -> bool {
 }
 
 /// The newest issue of those it has that is still open, or else the one that was closed last.
+/// All others that are closed are written down, so nobody asks or thanks for them again.
 fn current(
     state: &Path,
     all: &mut Talks,
@@ -306,25 +333,31 @@ fn current(
     let Some(lines) = all.get_mut(name) else {
         return Ok((None, None));
     };
-    let mut held = held(lines);
-    let newest = held.last().copied();
-    let mut closed = Vec::new();
+    let (mut held, before) = (held(lines), before_the_next(lines));
+    let (mut own, mut over, mut others) = (None, None, Vec::new());
     while let Some(issue) = held.pop() {
-        if is_open(project, issue) {
-            if !closed.is_empty() {
-                // It goes on with one that it had before, so this is no message.
-                lines.extend(
-                    closed
-                        .into_iter()
-                        .map(|n| Line::new(closing(n), project, n, Step::Done)),
-                );
-                save(&state.join("talks.json"), all)?;
-            }
-            return Ok((Some(issue), None));
+        let known = !before.contains(&issue);
+        if own.is_some() && known {
+            continue;
         }
-        closed.push(issue);
+        match closed(project, issue) {
+            Some(true) if known && over.is_none() => over = Some(issue),
+            Some(true) => others.push(issue),
+            // Without an answer that one is most likely settled.
+            None if !known => {}
+            _ => own = own.or(Some(issue)),
+        }
     }
-    Ok((None, newest))
+    if own.is_some() {
+        // It goes on with one that it had before, so this is no message.
+        others.extend(over.take());
+    }
+    if !others.is_empty() {
+        let done = |n| Line::new(closing(n), project, n, Step::Done);
+        lines.extend(others.into_iter().map(done));
+        save(&state.join("talks.json"), all)?;
+    }
+    Ok((own, over))
 }
 
 /// All that it has is open to others now.

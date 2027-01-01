@@ -65,11 +65,12 @@ impl Queue<'_> {
         Ok((before, after, brief))
     }
 
-    /// The jobs that a name stands for: itself, or those of the plan or the campaign with it,
-    /// in the order they came. One that was sent back stands for the last one that passed.
+    /// The jobs that a name stands for: itself after all whose changes it began with, or those of
+    /// the plan or the campaign with it, in the order they came. One that was sent back stands
+    /// for the last one that passed.
     fn meant(&self, name: &str) -> Result<Vec<Entry>> {
         if self.has_job(name).unwrap_or(false) {
-            return Ok(vec![self.get(name)?]);
+            return after::landing(self, self.get(name)?);
         }
         let (all, _) = self.entries()?;
         let step = format!("seq-{name}-");
@@ -103,7 +104,7 @@ impl Queue<'_> {
 
 /// Both changes of one text, where they only clash because each adds lines at the same place.
 /// None if one of them changes or takes away a line there.
-fn both_add(tree: &Tree, base: &str, one: &str, two: &str) -> Result<Option<String>> {
+pub(super) fn both_add(base: &str, one: &str, two: &str) -> Result<Option<String>> {
     // No line of a file begins like this, so none is taken for one of these marks.
     const WIDTH: usize = 77;
     let dir = tempfile::tempdir()?;
@@ -115,7 +116,8 @@ fn both_add(tree: &Tree, base: &str, one: &str, two: &str) -> Result<Option<Stri
         args.push(path.to_str().context("expected a UTF-8 path")?.into());
     }
     let args: Vec<_> = args.iter().map(String::as_str).collect();
-    let merged = String::from_utf8(tree.git(&args, &[])?.stdout)?;
+    let merged = transport::project_git(dir.path(), &args, &[], None)?;
+    let merged = String::from_utf8(merged.stdout)?;
     let mark = |line: &str| {
         let first = line.chars().next().filter(|c| "<|=>".contains(*c))?;
         line.starts_with(&first.to_string().repeat(WIDTH))
@@ -279,7 +281,7 @@ impl Job {
             if there == before {
                 continue;
             }
-            let Some(both) = both_add(tree, &before, &there, &after)? else {
+            let Some(both) = both_add(&before, &there, &after)? else {
                 return Ok(None);
             };
             any = true;

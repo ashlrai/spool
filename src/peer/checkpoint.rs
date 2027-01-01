@@ -9,7 +9,7 @@
 //! that took an earlier one, only what changed on the other side since.
 use super::common::{self, Common};
 use crate::{
-    queue::{ELSEWHERE, Queue},
+    queue::{ELSEWHERE, Queue, after::GIVEN},
     spec::{Pool, digest, hash},
     store::{self, Ledger},
 };
@@ -702,7 +702,14 @@ fn job_files(root: &Path, dir: &Path) -> Result<BTreeMap<String, String>> {
     }
     ensure!(whole(&files), "job is missing mission or receipt");
     let named = mission_files(&files);
-    collect_named(root, dir, "source", &named, &mut files)?;
+    // The files of a job that waits for others lie here while it gets new ones.
+    let behind = common::receipt_in(&files).is_ok_and(|e| e.behind());
+    let own = if behind && exists_dir(root, &dir.join(GIVEN))? {
+        GIVEN
+    } else {
+        "source"
+    };
+    collect_named(root, dir, (own, "source"), &named, &mut files)?;
     Ok(files)
 }
 
@@ -739,7 +746,7 @@ fn run_files(root: &Path, dir: &Path, named: &[String]) -> Result<BTreeMap<Strin
             ensure!(is_dir(root, &path)?, "candidate is not a directory");
         }
     }
-    collect_named(root, dir, "candidate", named, &mut files)?;
+    collect_named(root, dir, ("candidate", "candidate"), named, &mut files)?;
     ensure!(
         files.contains_key("record.json"),
         "run is missing record.json"
@@ -747,21 +754,20 @@ fn run_files(root: &Path, dir: &Path, named: &[String]) -> Result<BTreeMap<Strin
     Ok(files)
 }
 
-/// These files in a folder that people look into as well. What else lies there is not of the job,
-/// such as what the Finder leaves behind.
+/// These files in a folder that people look into as well, under the name that it has there. What
+/// else lies there is not of the job, such as what the Finder leaves behind.
 fn collect_named(
     root: &Path,
     dir: &Path,
-    folder: &str,
+    (folder, there): (&str, &str),
     named: &[String],
     files: &mut BTreeMap<String, String>,
 ) -> Result<()> {
     for name in named {
-        let name = format!("{folder}/{name}");
-        safe_rel(&name)?;
-        let path = dir.join(&name);
+        safe_rel(name)?;
+        let path = dir.join(folder).join(name);
         if inspect(root, &path)?.is_some() {
-            files.insert(name, read_text(root, &path)?);
+            files.insert(format!("{there}/{name}"), read_text(root, &path)?);
         }
     }
     Ok(())
