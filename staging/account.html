@@ -75,6 +75,13 @@ footer { margin-top: 32px; border-top: 1px solid var(--line); padding-top: 18px;
   <div id="member" hidden>
     <p>Signed in as <strong id="login"></strong></p>
     <p>Preview access ends <time id="end"></time></p>
+    <p><strong>Keep Spool running on your computer.</strong>
+      This preview can’t tell if a standby can take over.</p>
+    <details>
+      <summary>Check a linked project</summary>
+      <p>On the linked computer, run <code>spool cloud status</code> in the folder with
+        <code>pool.json</code> to see the link and last reported lease.</p>
+    </details>
     <button id="out" type="button">Sign out</button>
   </div>
   <button id="retry" type="button" hidden>Try again</button>

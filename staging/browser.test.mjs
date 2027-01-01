@@ -83,6 +83,35 @@ test('a private browser can sign in and out with no other routes, scripts or per
   assert.deepEqual(paths, ['/account', '/api/account', start, callback, '/account', '/api/account', signout])
 })
 
+test('the preview explains how to check a linked project without claiming a standby is ready', async t => {
+  const { page, enter, leave, f, paths } = await preview(t, { viewport: { width: 320, height: 568 } })
+  const help = page.getByText('Check a linked project', { exact: true })
+  const command = page.getByText('spool cloud status', { exact: true })
+  assert.equal(await help.isVisible(), false)
+  await enter.click()
+  await leave.waitFor()
+  const member = page.locator('#member')
+  const initial = await member.innerText()
+  assert.match(initial, /Keep Spool running on your computer/)
+  assert.match(initial, /can’t tell if a standby can take over/)
+
+  // A link in the underlying store is outside this preview's scope.
+  const { user_id } = await f.records.userByGithub('42')
+  await f.records.addFactory({ user_id, factory_id: 'linked-project' })
+  await page.reload()
+  await leave.waitFor()
+  assert.equal(await member.innerText(), initial)
+  assert.equal(await command.isVisible(), false)
+  await help.click()
+  assert.equal(await command.isVisible(), true)
+  assert.match(await member.innerText(), /pool\.json.*last reported lease/)
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320)
+  assert.equal(paths.some(path => path.startsWith('/api/cloud/')), false)
+  await leave.click()
+  await enter.waitFor()
+  assert.equal(await command.isVisible(), false)
+})
+
 test('a stalled account check after GitHub can be retried without signing in again', async t => {
   const { page, enter, leave, f, paths } = await preview(t)
   // Let the callback set its cookie, then leave the first account request unanswered.
@@ -167,7 +196,7 @@ test('sign-in help explains the invitation and recovery without offering another
   const { page, enter, leave, paths, f } = await preview(t, {
     viewport: { width: 320, height: 568 }, colorScheme: 'dark',
   })
-  const help = page.locator('summary')
+  const help = page.locator('#guest summary')
   assert.equal(await page.getByRole('heading').textContent(), 'Sign in')
   assert.equal(await help.textContent(), 'Need help signing in?')
   assert.ok((await help.boundingBox()).height >= 44)
