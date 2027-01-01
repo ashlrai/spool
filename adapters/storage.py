@@ -666,7 +666,7 @@ class Storage:
 
     def caches(self, models):
         """The outermost tagged folders below the roots. In one that is in use, look on."""
-        found, seen, roots, listed_roots = {}, set(), {}, {}
+        found, seen, roots = {}, set(), {}
         # The last is what an interrupted build of Spool itself leaves.
         for given, listed in [*((path, True) for path in GIVEN["CACHES"] or []),
                               *[("~/Library/Application Support/Spool/build-cache", False)] * MAC]:
@@ -686,9 +686,7 @@ class Storage:
             elif (self.home + os.sep).startswith(root.rstrip(os.sep) + os.sep):
                 why = "holds a whole home folder, list a smaller folder instead"
             else:
-                roots[marker] = root
-                if listed:
-                    listed_roots[marker] = given
+                roots[marker] = (root, given if listed else None)
                 continue
             if listed:
                 self.refused[given] = why
@@ -701,13 +699,13 @@ class Storage:
         def has_parent(path, paths):
             return any(path[:end] in paths for end, char in enumerate(path) if char == os.sep)
 
-        for marker, root in sorted(roots.items(), key=lambda item: len(item[1])):
+        for marker, (root, given) in sorted(roots.items(), key=lambda item: len(item[1][0])):
             if marker not in unseen:
                 continue
             # A root may lie inside a model. The last separator checks the root itself.
             if has_parent(marker + os.sep, model_paths):
-                if marker in listed_roots:
-                    self.refused[listed_roots[marker]] = (
+                if given is not None:
+                    self.refused[given] = (
                         "is a model or inside one, "
                         "list a folder outside the model instead")
                 continue
