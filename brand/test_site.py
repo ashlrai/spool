@@ -8,6 +8,7 @@ import itertools
 import json
 import math
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -272,6 +273,22 @@ class Site(unittest.TestCase):
         guide = " ".join("".join(PAGES["/docs/phone"].text).split())
         self.assertIn("not a hosted factory", guide)
         self.assertIn("remote server running and reachable", guide)
+        # The Home Screen web app can keep its pairing separately from Safari.
+        browser, _, app = guide.partition("Add to Home Screen")
+        self.assertRegex(browser, r"Safari.*Pair this phone")
+        self.assertRegex(app, r"Open as Web App.*icon.*code.*Pair this phone")
+        # On first use, pair registers the address before the server can show the page.
+        self.assertIn("spool remote connect\nspool remote pair", PAGES["/docs/phone"].source)
+
+    def test_desktop_preview_controls_name_the_group_and_figures(self):
+        preview, = [attrs for attrs in HOME.all("div") if attrs.get("class") == "views"]
+        self.assertEqual((preview.get("role"), preview.get("aria-label")), ("group", "Desktop app previews"))
+        choices = [attrs for attrs in HOME.all("input") if attrs.get("name") == "view"]
+        self.assertEqual([(a.get("type"), a.get("id"), a.get("aria-controls"), "checked" in a) for a in choices],
+                         [("radio", "live", "live-preview", True), ("radio", "changes", "changes-preview", False)])
+        self.assertEqual({a.get("for") for a in HOME.all("label")} & {"live", "changes"}, {"live", "changes"})
+        figures = {a.get("id"): a.get("class") for a in HOME.all("figure")}
+        self.assertEqual([figures.get(a["aria-controls"]) for a in choices], ["live", "changes"])
 
     def test_game_development_is_a_guide_not_an_engine_integration(self):
         address = "/docs/game-development"
@@ -470,8 +487,6 @@ class Site(unittest.TestCase):
 
     def test_the_first_start_is_told_as_it_is(self):
         self.assertIn("then <a href=\"https://support.apple.com/en-us/102445\">Open Anyway</a>", HOME.source)
-        for words in ("Run anyway</a>", "If Smart App Control is on"):
-            self.assertIn(words, HOME.source)
         file = REPO / "site/release.json"
         try:
             file.write_text(json.dumps(RELEASE | {"notarized": True}))
@@ -480,6 +495,21 @@ class Site(unittest.TestCase):
             file.write_text(json.dumps(RELEASE))
         self.assertNotIn("Open Anyway", text)
         self.assertIn("macOS asks once", text)
+
+    def test_windows_downloads_lead_to_the_release_and_its_checks(self):
+        panel = HOME.source.split('<div data-system="Windows">')[1].split("</div>")[0]
+        guide = "".join(PAGES["/docs/releases"].text)
+        for text in (panel, guide):
+            self.assertNotIn("Run anyway", text)
+            self.assertIn("Stop if", text)
+        self.assertIn(f'href="{HUB}/releases/tag/v{RELEASE["version"]}"', panel)
+        self.assertIn("unsigned", panel)
+        for source in (panel, PAGES["/docs/start"].source):
+            self.assertIn('href="/docs/releases#check-a-download-before-you-run-it"', source)
+        for words in ("Authenticode", "Smart App Control", "Get-FileHash", "SHA256SUMS", "gh attestation verify"):
+            self.assertIn(words, guide)
+        # A lightweight tag has no ^{} line. An annotated tag has both lines.
+        self.assertIn('"refs/tags/$tag" "refs/tags/$tag^{}" | tail -n 1 | cut -f1', guide)
 
     def test_a_mac_is_told_what_to_do_with_the_file_it_gets(self):
         file = REPO / "site/release.json"
@@ -749,6 +779,16 @@ class Site(unittest.TestCase):
         self.assertIn('Only show the diff if something landed', first)
         self.assertNotIn('itself with "status":"resting" and "landed":1', first)
 
+    def test_agent_checks_for_claims_before_taking_a_job(self):
+        for folder in (SITE, OUT):
+            with self.subTest(folder=folder):
+                guide = (folder / "llms.txt").read_text()
+                jobs = guide.partition("## Take jobs\n")[2].partition("\n## ")[0]
+                before, take, _ = " ".join(jobs.split()).partition("Take the oldest one that nobody took in the last day")
+                self.assertTrue(take)
+                self.assertIn("read its text and its comments first", before)
+                self.assertIn("A claim can be in either", before)
+
     def test_agent_guides_explain_the_factory_and_context_limits(self):
         text = (OUT / "llms.txt").read_text()
         for name in ("llms.txt", "agents.md"):
@@ -769,6 +809,50 @@ class Site(unittest.TestCase):
         self.assertEqual((SITE / "logos.svg").read_text(), logos.picture(), "run python3 brand/logos.py")
         thread = {a["data-mark"]: a.get("data-thread") for _, a in HOME.tags if "data-mark" in a}
         self.assertEqual(thread["claude"], thread["claude-code"], "Claude is orange, as an agent and as a model")
+
+    def test_readme_tour_selects_motion_and_screen_size_before_the_theme_fallback(self):
+        source = (REPO / "README.md").read_text()
+        markdown = (OUT / "index.md").read_text()
+        self.assertLess(source.index("<picture>"), source.index("\n# "))
+        pictures = re.findall(r"<picture>(.*?)</picture>", source, re.S)
+        dark = "(prefers-color-scheme: dark)"
+
+        def check(picture, media, preferred, fallback):
+            # A browser takes the first matching source, even if a later one fits better.
+            self.assertEqual(re.findall(r'<source media="([^"]+)" srcset="([^"]+)"', picture), [
+                (f"{media} and {dark}", preferred.format("-dark")),
+                (media, preferred.format("")),
+                (dark, fallback.format("-dark")),
+            ])
+            still = fallback.format("")
+            self.assertIn(f'<img src="{still}"', picture)
+            self.assertIn(f"]({OURS}/{still.removeprefix('site/')})", markdown)
+
+        check(pictures[0], "(prefers-reduced-motion: no-preference)",
+              "docs/images/readme-app-loop{}.gif", "docs/images/readme-pool{}.webp")
+        for view in ("live", "changes"):
+            stem = f"site/images/workshop/{view}"
+            picture, = [part for part in pictures if f'src="{stem}.webp"' in part]
+            check(picture, "(max-width: 700px)", stem + "-narrow{}.webp", stem + "{}.webp")
+
+    def test_readme_product_pictures_are_small_in_both_themes(self):
+        source = (REPO / "README.md").read_text()
+        markdown = (OUT / "index.md").read_text()
+        for suffix in ("", "-dark"):
+            total = 0
+            for stem in ("docs/images/readme-pool", "site/images/phone-usage"):
+                path = stem + suffix + ".webp"
+                public = path.removeprefix("site/")
+                if suffix:
+                    self.assertIn(f'srcset="{path}"', source)
+                else:
+                    self.assertIn(f'src="{path}"', source)
+                    self.assertIn(f"]({OURS}/{public})", markdown)
+                data = (REPO / path).read_bytes()
+                self.assertEqual(data[8:12], b"WEBP")
+                self.assertEqual((OUT / public).read_bytes(), data)
+                total += len(data)
+            self.assertLess(total, 128 * 1024)
 
     def test_readme_links_each_worker_under_its_recorded_status(self):
         source = (REPO / "README.md").read_text()
@@ -1014,6 +1098,36 @@ class Site(unittest.TestCase):
             lines = re.findall(r"(?:curl|irm|\$env:SPOOL_APP)[^`<\n]*/install\.[^`<\n]*", (ROOT / name).read_text())
             self.assertTrue({newcomer.UNIX[0], newcomer.WINDOWS[0]} <= set(lines) <= tried, (name, lines))
 
+    def test_copying_the_install_steps_puts_spool_on_the_path_for_the_demo(self):
+        def copied(source):
+            blocks = re.findall(r'<div class="copy"><pre><code>(.*?)</code>', source, re.S)
+            return [html.unescape(re.sub(r"</?span>", "", block)) for block in blocks]
+
+        before_demo = PAGES["/docs/start"].source.partition('id="2-see-it-work"')[0]
+        readme = (ROOT / "README.md").read_text().partition("\n## Install\n")[2].partition("\n## ")[0]
+        demos = re.findall(r"^```\w*\n(.*?)\n```$", readme, re.M | re.S)
+        first_step = (OUT / "llms.txt").read_text().partition("\n2. ")[0]
+        for install, path, *_ in (newcomer.UNIX, newcomer.WINDOWS):
+            demo = f"{install}\n{path}\nspool up spool-demo"
+            with self.subTest(install=install):
+                self.assertIn(f"{install}\n{path}", copied(before_demo))
+                self.assertIn(demo, demos)
+            with self.subTest(install=install, guide="agents"):
+                self.assertIn(demo, copied(PAGES["/agents"].source))
+                self.assertIn(demo, (OUT / "agents.md").read_text())
+            with self.subTest(install=install, guide="llms.txt"):
+                self.assertIn(f"   {install}\n   {path}\n   spool up spool-demo\n", first_step)
+
+    def test_homepage_copies_the_offline_demo_for_the_selected_system(self):
+        panel = HOME.source.partition('id="get"')[2].partition("</section>")[0]
+        blocks = re.findall(r'<div class="copy" data-system="([^"]+)"><pre><code>(.*?)</code>', panel, re.S)
+        for systems, (install, path, *_) in (("Mac Linux", newcomer.UNIX), ("Windows", newcomer.WINDOWS)):
+            with self.subTest(systems=systems):
+                self.assertEqual([html.unescape(text) for name, text in blocks if name == systems],
+                                 [f"{install}\n{path}\nspool up spool-demo"])
+        for words in ("Try offline", "Git", "Python 3.9", "PowerShell", "SPOOL_INSTALL_DIR"):
+            self.assertIn(words, panel)
+
     def test_public_install_instructions_use_the_canonical_address(self):
         # Published install commands must match the canonical address the newcomer tests exercise.
         for name in ("README.md", "site/index.html", "site/llms.txt", "site/agents.md", "docs/start.md",
@@ -1024,7 +1138,8 @@ class Site(unittest.TestCase):
 
     def test_it_loads_at_once(self):
         # Script and styles have their content in their name. So no page gets those of another version.
-        files = re.findall(r'(?:src|href)="/([\w.]+\.(?:js|css))"', HOME.source)
+        assets = r'(?:src|href)="/([\w.]+\.(?:js|css))"'
+        files = re.findall(assets, HOME.source)
         self.assertEqual(files, [name.replace(".", f".{hashlib.sha256((SITE / name).read_bytes()).hexdigest()[:8]}.")
                                  for name in ("site.css", "site.js", "story.js")])
         self.assertFalse((OUT / "factory/compact.svg").exists())
@@ -1036,6 +1151,45 @@ class Site(unittest.TestCase):
         systems = ["systems/macos.svg", "systems/windows.svg", "systems/linux.svg"]
         for names, most in ((first, 32_000), (systems, 4_500), ([files[2], "logos.svg"], 48_000)):
             self.assertLess(sum(len(gzip.compress((OUT / name).read_bytes())) for name in names), most)
+
+        # A typical count has sparse quarter-hours as well as the cumulative chart.
+        rng = random.Random(510)
+        start = 1767571200  # 2026-01-05 UTC
+        end = start + 984 * 900
+        pace = []
+        for at in sorted(rng.sample(range(start, end, 900), 510)):
+            changes = rng.randint(1, 29)
+            pace.append([at, changes, changes - rng.randrange(3) // 2])
+
+        def stamp(at):
+            return datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        history = []
+        for boundary in [*range(start, end, 86400), end]:
+            history.append([stamp(boundary), *[sum(row[i] for row in pace if row[0] < boundary) for i in (1, 2)], None])
+        first_change = stamp(pace[0][0] + 1)
+        counted = COUNTED | {
+            "commit": rng.randbytes(20).hex(), "started_at": first_change, "read_at": history[-1][0], "days": 10,
+            "changes": history[-1][1], "verified": history[-1][2], "verified_since": first_change, "stars": 3017,
+            "last_7_days": {key: sum(row[i] for row in pace if row[0] >= end - 7 * 86400)
+                            for i, key in enumerate(("changes", "verified"), 1)},
+            "history": {"step": "day", "rows": history}, "pace": {"bucket_seconds": 900, "rows": pace}}
+        source = REPO.with_name("paced.json")
+        source.write_text(json.dumps(counted))
+        out = REPO.with_name("paced")
+        subprocess.run(["node", REPO / "site/build.mjs", out, source], env=ENV, check=True, stdout=subprocess.DEVNULL)
+        page = (out / "index.html").read_text()
+        self.assertEqual(re.findall(assets, page), files)
+        self.assertLess(sum(len(gzip.compress((out / name).read_bytes())) for name in first), 32_000)
+        # Both pages pin the same module. Its gaps must recover every original bucket.
+        [(client, digest)] = re.findall(r'src="/(latest-numbers\.\w+\.mjs)" integrity="sha256-([^"]+)"', page)
+        self.assertIn(f'src="/{client}" integrity="sha256-{digest}"', (out / "numbers.html").read_text())
+        script = (out / client).read_bytes()
+        self.assertEqual(base64.b64decode(digest), hashlib.sha256(script).digest())
+        rows = json.loads(script.splitlines()[-1].removeprefix(b"boot(window,document,fetch,").removesuffix(b")"))
+        self.assertEqual(rows["history"], history)
+        times = itertools.accumulate(gap * 900 for gap, _, _ in rows["pace"])
+        self.assertEqual([[at, a, v] for at, (_, a, v) in zip(times, rows["pace"])], pace)
 
     def test_the_app_has_the_same_letters_and_the_same_loop(self):
         fonts = dict(re.findall(r'font-family:"?([^";]+)[^\n]*base64,([^)]+)', (ROOT / "desktop/src/fonts.css").read_text()))
@@ -1055,7 +1209,7 @@ class Site(unittest.TestCase):
             self.assertLessEqual(set(re.findall(r'(?:href="|url\()#([^")]+)', text)), ids)
             self.assertNotIn("http", text.replace("http://www.w3.org/", ""))
             self.assertEqual("still" in name, "<animate" not in text)
-            self.assertIn(f"docs/images/{name}.svg", (ROOT / "README.md").read_text())
+            self.assertIn(f'"{name}.svg"', (ROOT / "docs/images/readme-capture.md").read_text())
 
     def test_every_tool_on_the_loop_shows_whole(self):
         text = (ROOT / "docs/images/story-still.svg").read_text()

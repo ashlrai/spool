@@ -41,7 +41,7 @@ the layers in every look, open `Spool.icon` in Icon Composer, which comes with X
 | `window.py` | The window of the Mac download: its picture, and the `.DS_Store` that arranges it, in `desktop/src-tauri/dmg` |
 | `type.py` | Spool's letters, for headings and for the picture beside a link to a page, which `site/card.mjs` draws. Two o's in a row become the thread |
 | `logos.py` | The marks of other tools on the website, in one file |
-| `film.mjs` | The film at the top of the README and its still |
+| `film.mjs` | The [original animated tour](../docs/images/readme-capture.md#original-animated-tour) and its still |
 | `desktop/tests/pictures.spec.ts` | The pictures of the app in `docs/images`, and the one for shared links. The loop, the spools and the fleet map show the factory that builds Spool, all others a made-up one |
 
 Draw the last ones again when these views of the app change:

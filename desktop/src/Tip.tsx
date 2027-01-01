@@ -46,6 +46,7 @@ function back(e:Element){
   e.removeAttribute('data-title')
 }
 const cut=(e:Element)=>e.scrollWidth>e.clientWidth+1&&getComputedStyle(e).textOverflow==='ellipsis'
+  ||e.scrollHeight>e.clientHeight+1&&Number(getComputedStyle(e).webkitLineClamp)>0
 const plain=(s:string|null|undefined)=>s?.replace(/\s+/g,' ').trim()??''
 /** Whether each line of a text can be read there. What is hidden cannot. */
 const reads=(e:HTMLElement,text:string)=>{const there=plain(e.innerText??e.textContent);return text.split('\n').every(line=>there.includes(plain(line)))}
@@ -150,7 +151,13 @@ export function Tips(){
       ['keydown',(e:KeyboardEvent)=>{
         if(/^(Tab|Arrow|Home|End)/.test(e.key))tabbed=performance.now()
         else if(e.key==='Escape'){if(now.current?.id)e.stopPropagation();hide()}
-        else if(!e.metaKey&&!e.ctrlKey&&!e.altKey&&!e.shiftKey)hide()}],
+        else if(!e.metaKey&&!e.ctrlKey&&!e.altKey&&!e.shiftKey){
+          // Read a long account without moving focus off its row.
+          const page=e.key==='PageDown'?1:e.key==='PageUp'?-1:0
+          const body=page&&now.current?.at===e.target?box.current?.querySelector<HTMLElement>('.poolTip'):null
+          if(body&&body.scrollHeight>body.clientHeight){e.preventDefault();body.scrollBy(0,page*body.clientHeight*.9)}
+          else hide()
+        }}],
       ['blur',(e:Event)=>{if(e.target===window)hide()}],['resize',()=>again(n=>n+1)],['scroll',()=>{if(now.current)again(n=>n+1)}]]
     redraw=of=>{if(now.current&&(of===(now.current.id??'')||!now.current.at.isConnected)){if(of&&!rich.has(of))hide();else again(n=>n+1)}}
     tell=at=>show(at,0)
@@ -168,7 +175,7 @@ export function Tips(){
 let last:Element|null=null
 /** Finds the side with room where it covers nothing to press, and hangs it there. */
 function settle({at,id,x}:Shown,box:HTMLElement){
-  const r=at.getBoundingClientRect(),body=box.lastElementChild as HTMLElement,w=body.offsetWidth+2,h=body.offsetHeight+2
+  const r=at.getBoundingClientRect(),body=box.lastElementChild as HTMLElement
   if(!at.isConnected||r.bottom<0||r.top>innerHeight||!r.width)return false
   const within=(v:number,room:number,size:number)=>Math.max(8,Math.min(v,room-8-size))
   // Something long, as a row, is explained where the pointer is.
@@ -177,6 +184,14 @@ function settle({at,id,x}:Shown,box:HTMLElement){
   // row between the sampled points, even when there is room outside the rail.
   const rail=id&&at.matches('.rail .pool .account')?at.closest('.rail')?.getBoundingClientRect():undefined
   const railRight=rail?Math.max(r.right,rail.right)+THREAD:null
+  // Wrap the account beside its rail before measuring, leaving the border and the window inset.
+  if(railRight!==null){
+    body.classList.add('poolTip')
+    body.style.setProperty('--pool-room',Math.floor(innerWidth-railRight-8-2)+'px')
+    body.classList.remove('compact')
+    if(body.scrollHeight>body.clientHeight)body.classList.add('compact')
+  }
+  const w=body.offsetWidth+2,h=body.offsetHeight+2
   const railFits=railRight!==null&&railRight+w<=innerWidth-8&&h<=innerHeight-16
   const right=railFits?railRight:r.right+THREAD
   const places={below:[within(cx-w/2,innerWidth,w),r.bottom+THREAD],above:[within(cx-w/2,innerWidth,w),r.top-THREAD-h],

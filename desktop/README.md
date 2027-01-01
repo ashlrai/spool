@@ -108,8 +108,10 @@ comes back only for another factory.
 
 You trust each factory by itself, and exactly the pool file that you saw. Any other one
 opens to look at. When the file changes, the app says what is different and has one
-button to allow the new version. Until then you can look, pause and stop. Lower limits or
-another order let nobody do more than you allowed, so they need no answer.
+button to allow the new version. Until then you can look, pause and stop. Lower limits,
+less for each request, an agent that you turn off or another order let nobody do more than
+you allowed, so they need no answer. If the file has a mistake, the app says where, and you
+can still pause and stop.
 
 On a Mac, a folder such as Desktop or Documents opens to an app only once you agree. While
 macOS waits for your answer, the window and the menu bar say which folder it is about. You
@@ -227,19 +229,21 @@ Settings. Going back to Local only also clears early and free resets.
 
 ## Test and package
 
-`spool check` in the repository runs everything a change needs, including the
-interface in Chromium, once you have run the first two of these inside `desktop/`.
-The last one tests a single part.
+In `desktop/`, run `npm ci` and install the browser the tests use by default.
+
+- On a Mac, run `npx playwright install --with-deps webkit`.
+- On Linux and Windows, run `npx playwright install --with-deps chromium`.
+
+From the repository root, `spool check` runs the checks your change needs.
+In `desktop/`, run all interface tests or trace just the team tests.
 
 ```sh
-npm ci
-npx playwright install --with-deps chromium
 npm test
 npx playwright test tests/team.spec.ts --trace on
 ```
 
-A Mac runs them in WebKit, the engine of Safari and of the app there. Other
-systems run them in Chromium. `npm test -- --browser chromium` picks one.
+WebKit is the engine of Safari and of the Mac app. To use Chromium on a Mac,
+install it with the command above and run `npm test -- --browser chromium`.
 
 Tests use synthetic accounts and temporary pools. Some use the native bridge
 with a real local engine. Others simulate the bridge for rare cases. The page

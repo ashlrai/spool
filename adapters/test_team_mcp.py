@@ -668,6 +668,19 @@ print(json.dumps(packet))
         cmd, _ = m.arguments("spool_team_brief", dict(offset=12), "alice")
         self.assertNotIn("--query", cmd)
 
+    def test_null_stands_for_what_a_client_leaves_out(self):
+        hello = dict(protocolVersion="2025-06-18", capabilities={}, clientInfo=CLIENT)
+        answers = self.exchange(
+            request(1, "initialize", False, **hello),
+            dict(jsonrpc="2.0", method="notifications/initialized", params=None),
+            request(2, "tools/list", False, cursor=None),
+            request(3, "tools/call", False, name="spool_team_brief", arguments=None),
+            request(4, "tools/list", False, cursor="2"))
+        _, listing, brief, wrong = sorted(answers, key=lambda answer: answer["id"])
+        self.assertEqual(len(listing["result"]["tools"]), 4)
+        self.assertFalse(brief["result"]["isError"])
+        self.assertEqual(wrong["error"]["code"], -32602)
+
     def test_errors_do_not_echo_exceptions_or_input(self):
         self.native.call.side_effect = RuntimeError("PRIVATE_FAILURE")
         [failure] = self.exchange(call(1, "brief", query="PRIVATE"), structured=True)

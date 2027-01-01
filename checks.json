@@ -41,7 +41,7 @@
     {
       "id": "docs",
       "run": ["python3", "-B", "tests/docs.py", "target/debug/spool"],
-      "needs": ["tests/*.py", "**/*.md", "*.json", "LICENSE", ".github/workflows/*", "docs/images/*", "brand/readme_factory_loop.py", "site/images/*", "site/llms.txt", "site/install.*", "desktop/tests/design.spec.ts", "desktop/src-tauri/*.plist", "src/**", "adapters/**", "!adapters/test_*", "release/**", "!release/test_*", "examples/**", "bench/**", "action.yml", "action/**", "desktop/public/brands/NOTICE.txt"],
+      "needs": ["tests/*.py", "**/*.md", "*.json", "LICENSE", ".github/workflows/*", "docs/images/*", "brand/readme_factory_loop.py", "site/images/*", "site/images/workshop/live*.webp", "site/images/workshop/changes*.webp", "site/llms.txt", "site/install.*", "desktop/tests/design.spec.ts", "desktop/src-tauri/*.plist", "src/**", "adapters/**", "!adapters/test_*", "release/**", "!release/test_*", "examples/**", "bench/**", "action.yml", "action/**", "desktop/public/brands/NOTICE.txt"],
       "from": "engine"
     },
     {
@@ -204,7 +204,7 @@
       "each": "desktop/tests/{name}.spec.ts",
       "naming": "!desktop/tests/native.ts",
       "run": ["sh", "-c", "cd desktop && NODE_COMPILE_CACHE=$PWD/../target/node npx playwright test tests/{name}.spec.ts --workers 3 --output test-results/{name}"],
-      "needs": ["adapters/agents.json", "adapters/workbenches.json", "desktop/**", "!desktop/*.md", "!desktop/src-tauri/**", "desktop/src-tauri/tauri.conf.json"],
+      "needs": ["adapters/agents.json", "adapters/workbenches.json", "desktop/**", "!desktop/*.md", "!desktop/src-tauri/**", "desktop/src-tauri/tauri.conf.json", "src/remote/page/companion.*"],
       "first": ["sh", "-c", "cd desktop && (cmp -s package-lock.json node_modules/.spool-lock || (npm ci --ignore-scripts --no-audit --no-fund && cp package-lock.json node_modules/.spool-lock)) && npx vite build"],
       "keep": ["target/node", "desktop/node_modules", "desktop/dist"],
       "env": ["SPOOL_TEST_CHROME", "HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "NODE_EXTRA_CA_CERTS"],

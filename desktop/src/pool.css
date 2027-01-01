@@ -91,14 +91,17 @@
   border:1px solid var(--edge);border-radius:12px;background:var(--paper);box-shadow:0 14px 38px #0c12222e}
 .poolMenu h3{letter-spacing:0}
 
-/* Folded: the same threads, around the marks, like the rings on Home. */
-.mini .rail .pool{margin:8px -12px 0}
+/* Folded, the top gap goes to the list so a whole 44px button fits between
+   the two 28px controls. There are no sticky headings to leave room for. */
+.mini .rail .pool{min-height:100px;margin:0 -12px}
 .mini .poolHead{justify-content:center;padding:0}
-.mini .poolList{margin:0;padding:0;scrollbar-width:none}
+.mini .poolList{margin:0;padding:0;scroll-padding-top:0;scroll-snap-type:y mandatory;scrollbar-width:none}
 .mini .poolList::-webkit-scrollbar{display:none}
-.mini .account{display:block;width:max-content;height:auto;margin:0 auto;padding:4px;border-radius:50%}
-.mini .poolMore{gap:0;justify-content:center;padding:0}
-.mini .account:focus-visible{outline-offset:-1px}
+.mini .rail .poolList section+section{margin-top:0}
+.mini .account{display:flex;width:44px;height:44px;margin:0 auto;padding:0;border-radius:50%;scroll-snap-align:start}
+/* Give the spare height to the pager so a step never skips part of a ring. */
+.mini .poolMore{gap:0;justify-content:center;padding:0;height:calc(28px + mod(100% - 56px, 44px))}
+@supports not (height:mod(3px,2px)){.mini .account{scroll-snap-stop:always}}
 .pool .ring{display:grid;place-items:center}
 .pool .ring .left{transition:stroke-dasharray var(--slow) var(--ease)}
 .pool .ring g:not(:only-child) circle{stroke-width:2}

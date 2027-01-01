@@ -723,23 +723,42 @@ fn install_devin_double(home: &Path) {
     )
     .unwrap();
     let cli = bin.join("devin");
+    let double = home.join("double.py");
     fs::write(
         &cli,
-        "#!/bin/sh\nexec python3 -I -S \"$HOME/double.py\" \"$@\"\n",
+        format!(
+            "#!/bin/sh\nexec python3 -I -S '{}' \"$@\"\n",
+            double.to_str().unwrap().replace('\'', "'\\''")
+        ),
     )
     .unwrap();
     fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
-    fs::write(home.join("double.py"),r#"
-import json, sys
+    fs::write(&double,r#"
+import json, os, sys, termios, time, tty
 from pathlib import Path
 args = sys.argv[1:]
-home = Path.home()
+home = Path(__file__).resolve().parent
+if args == ["--version"]:
+    print("devin 3000.18.0")
+    sys.exit(0)
 if args == ["--help"]:
-    print("--process-model")
+    print("Usage: devin [OPTIONS] [COMMAND]\n\nCOMMANDS\n  auth  Manage authentication\n\nOPTIONS\n  --process-model  Process model")
+    sys.exit(0)
+if args == ["auth", "--help"]:
+    print("Usage: devin auth [COMMAND]\n\nCOMMANDS\n  status  Show authentication status")
     sys.exit(0)
 mode = ["--process-model", "in-process"]
-if args == ["auth", "status", *mode]:
+if args in (["auth", "status"], ["auth", "status", *mode]):
     print("Logged in\n  Plan:              Max\n")
+elif args == []:
+    assert Path.cwd() == (home / "trusted empty").resolve()
+    tty.setraw(0)
+    os.write(1, b"\x1b[?1049h\x1b[2J\x1b[H\x1b[6n")
+    buf = b""
+    while b"R" not in buf:
+        buf += os.read(0, 32)
+    os.write(1, b"\x1b[5;3HMax \xc2\xb7 \x1b[1m72% remaining\x1b[0m (resets in 4d 5h)")
+    time.sleep(10)
 elif args == ["models", "list", "--format", "json", *mode]:
     if (home / "invalid").exists():
         print("{}")
@@ -1308,4 +1327,43 @@ fn model_names_and_paths_cannot_traverse_parent_directories() {
         );
         assert!(!root.join("kit").exists());
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn max_cli_pool_observes_sign_in_and_weekly_balance_on_refresh() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let kit = home.join("kit");
+    starter(home, "devin-max-cli", &[]);
+    install_devin_double(home);
+
+    let cached_usage = invoke(&kit, &["usage"], 0);
+    assert!(cached_usage["windows"]["devin-max-week"]["observed_at"].is_null());
+    let cached_access = invoke(&kit, &["access"], 0);
+    assert!(cached_access["machines"]["local"]["observed_at"].is_null());
+    assert_eq!(
+        cached_access["machines"]["local"]["providers"]["devin"]["state"],
+        json!("unknown")
+    );
+
+    let observed_usage = invoke(&kit, &["usage", "--refresh"], 0);
+    let week = &observed_usage["windows"]["devin-max-week"];
+    assert_eq!(week["observed_remaining_bps"], json!(7200));
+    assert!(week["observed_at"].as_i64().is_some());
+    assert!(week["reset_at"].as_i64().is_some());
+
+    let observed_access = invoke(&kit, &["access", "--refresh"], 0);
+    assert_eq!(
+        observed_access["machines"]["local"]["providers"]["devin"]["state"],
+        json!("signed_in"),
+        "{observed_access}"
+    );
+    assert!(!home.join("calls").exists());
+    assert!(
+        fs::read_dir(home.join("trusted empty"))
+            .unwrap()
+            .next()
+            .is_none()
+    );
 }

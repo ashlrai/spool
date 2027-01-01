@@ -1436,6 +1436,7 @@ impl Room<'_> {
         Ok(())
     }
 
+    /// Whether it ends well, and if not, whether only its time was up.
     fn command(
         &self,
         id: &str,
@@ -1444,7 +1445,7 @@ impl Room<'_> {
         extra: &[(&str, &str)],
         limit: u64,
         dir: &Path,
-    ) -> Result<bool> {
+    ) -> Result<(bool, bool)> {
         let (log, began) = (&self.log(id), Instant::now());
         let file = File::create(log)?;
         // A shell gives it back the person's umask. Rust could do that only in a
@@ -1474,7 +1475,8 @@ impl Room<'_> {
             let mut file = File::options().append(true).open(log)?;
             writeln!(file, "\nspool: {error}")?;
         }
-        Ok(out.unwrap_or(false))
+        let late = out.as_ref().is_err_and(transport::late);
+        Ok((out.unwrap_or(false), late))
     }
 
     /// What the group builds before its checks run. If it is still there, or
@@ -1550,14 +1552,8 @@ impl Room<'_> {
             .map(|c| c.id.as_str())
             .collect::<Vec<_>>()
             .join(",");
-        self.command(
-            &first(group),
-            argv,
-            env,
-            &[("SPOOL_CHECK_IDS", &ids)],
-            3600,
-            dir,
-        )
+        let ids = [("SPOOL_CHECK_IDS", ids.as_str())];
+        Ok(self.command(&first(group), argv, env, &ids, 3600, dir)?.0)
     }
 
     /// How much disk a group's build takes, as far as this computer knows.
@@ -1567,14 +1563,15 @@ impl Room<'_> {
     }
 
     /// Where its group was built, or in a fresh folder with a few files and what
-    /// another group built.
+    /// another group built. Says whether it passes, and if not, whether only its time was up.
+    /// To lay out that folder can take long, and is none of its time.
     fn check(
         &self,
         check: &Check,
         files: &Files,
         kept: Option<&Shared>,
         limit: u64,
-    ) -> Result<bool> {
+    ) -> Result<(bool, bool)> {
         let (id, env) = (&check.id, &check.group.env);
         let run = |dir: &Path| self.command(id, &check.run, env, &[], limit, dir);
         if let Some(kept) = kept.filter(|_| check.group.built()) {
@@ -2845,12 +2842,9 @@ fn run_on(
     let changed = Condvar::new();
     let (before, habits) = (habits.clone(), Mutex::new(habits));
     let builds = Mutex::new(vec![]);
-    // Whether it passes, and if not, whether only its time was up.
     let run = |check: &Check, gets: &Files, kept: Option<&Shared>, limit: u64| {
         let limit = until.map_or(limit, |end| limit.min(left(end)).max(1));
-        let began = Instant::now();
-        let passed = room.check(check, gets, kept, limit)?;
-        let late = !passed && began.elapsed().as_secs() >= limit;
+        let (passed, late) = room.check(check, gets, kept, limit)?;
         if !passed && !late {
             room.hint(&check.id, gets, files)?;
         }
@@ -3977,6 +3971,43 @@ mod tests {
         assert_eq!(look(Some(0)), (json!(1), json!("passed")));
         fs::write(repo.join("short.sh"), "exit 0").unwrap();
         assert_eq!(look(None), (json!(2), json!("passed")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_check_that_fails_by_itself_counts_also_when_the_computer_was_slow_to_begin_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, memory) = (dir.path().join("app"), dir.path().join("memory"));
+        fs::create_dir(&repo).unwrap();
+        let group = json!({"id":"one","each":"{name}.sh","run":["false"],"needs":["*.sh"]});
+        let plan = json!({"version":1,"groups":[group]});
+        fs::write(repo.join(FILE), plan.to_string()).unwrap();
+        fs::write(repo.join("a.sh"), "").unwrap();
+        let made = transport::project_git(&repo, &["init", "-q"], &[], None);
+        assert!(made.unwrap().success);
+        // Its log is a pipe, so it does not begin before somebody reads there. That is after more
+        // than all the time that a check has in a quick look.
+        let log = memory.join("logs/one.a.log");
+        fs::create_dir_all(log.parent().unwrap()).unwrap();
+        let pipe = std::process::Command::new("mkfifo").arg(&log).status();
+        assert!(pipe.unwrap().success());
+        let said = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(1000 * BRIEF + 200));
+                let read = File::open(&log).unwrap();
+                fs::remove_file(&log).unwrap();
+                read
+            });
+            let choice = Choice {
+                until: Some(Instant::now() + std::time::Duration::from_secs(60)),
+                ..Choice::default()
+            };
+            run_all(&repo, None, None, &memory, 1, choice).unwrap()
+        });
+        assert_eq!(
+            (&said["ran"], &said["status"]),
+            (&json!(1), &json!("failed"))
+        );
     }
 
     #[test]

@@ -149,10 +149,10 @@ spool improve idea mean "Skip rows that are empty instead of failing."
 It has room for 2,000 characters. Spool refuses a longer one, so nothing of it gets lost.
 
 It goes out again if its change no longer fits what landed meanwhile, if the shift began
-again with other options, or if an error stopped the job, unless that is the third error in
-a row. To give an idea up, cancel its job. If its area gets another name or is split, the
-idea goes to the one that has most of its files. While none has any, it waits, and `waits`
-in `spool improve status` says so.
+again with other options, or if an error stopped the job or no agent gave an answer that
+could be used, unless that is the third time in a row. To give an idea up, cancel its job. If
+its area gets another name or is split, the idea goes to the one that has most of its files.
+While none has any, it waits, and `waits` in `spool improve status` says so.
 
 Pause new requests. Work already out still finishes, and what was accepted still
 lands and ships:
@@ -311,8 +311,8 @@ to the one that has the files, and waits while none has.
 
 A job that you cancel before an agent had it is no try. It counts as overtaken, and the
 repair or the issue goes out again. One that no longer fits is no try either, and neither is
-one that ended because the shift began again with other options or because of an error,
-unless that is the third error in a row.
+one that ended because the shift began again with other options, because of an error or
+without an answer that could be used, unless that is the third time in a row.
 
 A judge that says nothing about a change is followed by one more, and then by nobody. It
 does not count if its calls ended within five seconds, its limit was used up or nobody is
@@ -320,6 +320,13 @@ signed in to it. Then another account is asked. An account
 that is [shared](providers.md#an-account-that-shares-its-traffic) judges only what
 everybody can read, and one whose calls cost more than two units judges nothing. If there
 is no other, nobody does.
+
+It gets every line, also of a file that the project tells Git to take for no text. A change
+that is too long for one call goes to the judge with the most room, and if that is not
+enough, up to six read it one after the other, tests first. It counts as judged after the
+last of them. What nobody was shown, such as a picture or a part after that, is named in
+`unseen` of its row, and `in_part` counts such changes. If a change takes out lines that
+another job landed this week, the judge hears which job that was and why it was made.
 
 In `spool improve status`, `unread` counts the landed changes that nobody has judged yet,
 and `since` is when the first of them landed. `unheard` of them had a judge that did not
@@ -495,7 +502,9 @@ commit that fails twice is left out.
 First the new program reads a copy of the factory's state and runs a job with a
 made-up agent in its own folder. The former program must still be able to read
 the state the new one writes. No job that could still be worked on is copied.
-Then the shift lets its calls end and changes programs. The loop keeps running
+Then the shift lets its calls end and changes programs. One that you
+[keep running](queue.md#keep-it-running) gives out other jobs as the new program at once,
+while the former one ends its calls. The loop keeps running
 the former program until the shift has had a good hour; then the loop follows.
 Both of them compare the hours, so a new version is never the only one that judges
 itself. The first half hour after each change does not count, so calls can begin again.

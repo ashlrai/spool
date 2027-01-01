@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     cmp::Reverse,
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     env,
     fs::{self, File},
     io::{Read, Seek, SeekFrom},
@@ -42,6 +42,8 @@ const DAYS: usize = 60;
 const OFF: &str = "outside.json";
 const CLOUD_LIVE_FOR: u64 = 120;
 const CLOUD_LIMIT: u64 = 16 * 1024;
+const CLOUD_OBSERVERS: usize = 16;
+const CLOUD_SESSIONS: usize = 64;
 const CLOUD_DIR: &str = "outside-cloud";
 const CLOUD_PROVIDERS: [&str; 2] = ["devin", "codex"];
 
@@ -91,77 +93,167 @@ struct Session {
     steered: bool,
 }
 
-/// A complete, short-lived observation for one provider, not a job or a provider receipt.
-#[derive(Deserialize, Serialize)]
+/// A complete, short-lived snapshot for one observer of a provider.
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct CloudReport {
+    // Omission selects the original slot. A malformed identity must never select it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    observer: Option<String>,
     observed_at: u64,
     sessions: Vec<CloudSession>,
 }
 
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct CloudSession {
-    /// The lowercase hex digest of the stable external session identity, not its URL or title.
-    id: String,
-    working: bool,
+// Serde also accepts positional arrays for structs and null for missing options.
+// Require the exact object shape on stdin and disk, including each session.
+fn decode_cloud<T: serde::de::DeserializeOwned + Serialize>(raw: &[u8]) -> Option<T> {
+    let typed: T = serde_json::from_slice(raw).ok()?;
+    let original: Value = serde_json::from_slice(raw).ok()?;
+    (serde_json::to_value(&typed).ok()? == original).then_some(typed)
 }
 
-/// Bind the observation to its provider and this owner's canonical settings folder.
+fn cloud_id(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct CloudSession {
+    /// The lowercase hex digest of the stable external session identity.
+    id: String,
+    working: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    requested_model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    requested_mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    observed_model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    observed_mode: Option<String>,
+}
+
+impl CloudSession {
+    // A closed vocabulary keeps arbitrary text, account names and links out of reports.
+    fn valid_details(&self, provider: &str) -> bool {
+        let model = |m: &str| {
+            provider == "codex"
+                && matches!(
+                    m.strip_suffix("-fast").unwrap_or(m),
+                    "gpt-6.3-astra"
+                        | "gpt-6.2-astra"
+                        | "gpt-6.2-sol"
+                        | "gpt-6.1-sol"
+                        | "gpt-6.1-terra"
+                        | "gpt-6-astra"
+                        | "gpt-6-sol"
+                        | "gpt-6-luna"
+                )
+        };
+        let mode = |m: &str| provider == "codex" && matches!(m, "persistent" | "standard");
+        self.requested_model.as_deref().is_none_or(model)
+            && self.observed_model.as_deref().is_none_or(model)
+            && self.requested_mode.as_deref().is_none_or(mode)
+            && self.observed_mode.as_deref().is_none_or(mode)
+    }
+}
+
+/// Bind each file to its provider and this owner's canonical settings folder.
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct CloudReceipt {
+struct CloudReceipt<T> {
     provider: String,
     owner_scope: String,
-    report: CloudReport,
+    report: T,
 }
 
 impl CloudReport {
-    fn valid(&self, at: u64) -> bool {
+    fn valid(&self, provider: &str, at: u64) -> bool {
         let mut ids = BTreeSet::new();
-        self.observed_at > 0
+        self.observer.as_deref().is_none_or(cloud_id)
+            && self.observed_at > 0
             && self.observed_at <= at
             && at - self.observed_at < CLOUD_LIVE_FOR
-            && self.sessions.len() <= 64
-            && self.sessions.iter().all(|s| {
-                s.id.len() == 64
-                    && s.id
-                        .bytes()
-                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-                    && ids.insert(&s.id)
-            })
+            && self.sessions.len() <= CLOUD_SESSIONS
+            && self
+                .sessions
+                .iter()
+                .all(|s| cloud_id(&s.id) && ids.insert(&s.id) && s.valid_details(provider))
     }
+}
 
-    fn rows(&self, provider: &str, at: u64) -> Vec<Value> {
-        if !self.valid(at) {
-            return vec![];
+/// An observer can corroborate a session but cannot turn a request into evidence of a run.
+fn provider_rows(provider: &str, reports: &[CloudReport], at: u64) -> Vec<Value> {
+    let tool = match provider {
+        "devin" => "Devin",
+        "codex" => "Codex",
+        _ => return vec![],
+    };
+    let mut by_id = BTreeMap::<_, Vec<_>>::new();
+    for report in reports.iter().filter(|r| r.valid(provider, at)) {
+        for session in &report.sessions {
+            by_id
+                .entry(&session.id)
+                .or_default()
+                .push((report, session));
         }
-        let tool = match provider {
-            "devin" => "Devin",
-            "codex" => "Codex",
-            _ => return vec![],
-        };
-        self.sessions
-            .iter()
-            .map(|s| {
-                json!({
-                    "id":format!("{provider}:{}",s.id),"tool":tool,"mark":provider,
-                    "source":"owner_local","observed_at":self.observed_at,
-                    "until":self.observed_at.saturating_add(CLOUD_LIVE_FOR),"working":s.working
-                })
-            })
-            .collect()
     }
+    by_id
+        .into_iter()
+        .filter_map(|(id, seen)| {
+            let (latest, session) = *seen.iter().max_by_key(|(r, _)| r.observed_at)?;
+            // Keep both receipts. A disputed state supplies no active observation.
+            if seen
+                .iter()
+                .any(|(_, other)| other.working != session.working)
+            {
+                return None;
+            }
+            let mut row = json!({
+                "id":format!("{provider}:{id}"),"tool":tool,"mark":provider,
+                "source":"owner_local","observed_at":latest.observed_at,
+                "until":latest.observed_at.saturating_add(CLOUD_LIVE_FOR),"working":session.working
+            });
+            let observers: BTreeSet<_> = seen
+                .iter()
+                .filter_map(|(r, _)| r.observer.as_ref())
+                .collect();
+            if !observers.is_empty() {
+                row["observers"] = json!(observers);
+            }
+            let details: Vec<_> = seen.iter().map(|(_, s)| json!(s)).collect();
+            for field in [
+                "requested_model",
+                "requested_mode",
+                "observed_model",
+                "observed_mode",
+            ] {
+                if let Some(detail) = details[0].get(field)
+                    && details.iter().all(|other| other[field] == *detail)
+                {
+                    row[field] = detail.clone();
+                }
+            }
+            Some(row)
+        })
+        // An older executable can still fill the original slot independently.
+        .take(CLOUD_SESSIONS)
+        .collect()
 }
 
 fn cloud_path(root: &Path, provider: &str) -> PathBuf {
     root.join(CLOUD_DIR).join(format!("{provider}.json"))
 }
 
-fn read_cloud(root: &Path, provider: &str) -> Option<CloudReport> {
-    let path = cloud_path(root, provider);
+fn read_receipt<T: serde::de::DeserializeOwned + Serialize>(
+    root: &Path,
+    provider: &str,
+    path: &Path,
+) -> Option<T> {
     // Do not read links, directories, special files or arbitrary report sizes.
-    let meta = fs::symlink_metadata(&path).ok()?;
+    let meta = fs::symlink_metadata(path).ok()?;
     if !meta.is_file() || meta.len() > CLOUD_LIMIT {
         return None;
     }
@@ -172,7 +264,7 @@ fn read_cloud(root: &Path, provider: &str) -> Option<CloudReport> {
         use std::os::unix::fs::OpenOptionsExt;
         file.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    let file = file.open(&path).ok()?;
+    let file = file.open(path).ok()?;
     if !file.metadata().ok()?.is_file() {
         return None;
     }
@@ -181,9 +273,36 @@ fn read_cloud(root: &Path, provider: &str) -> Option<CloudReport> {
     if raw.len() as u64 > CLOUD_LIMIT {
         return None;
     }
-    let receipt: CloudReceipt = serde_json::from_slice(&raw).ok()?;
+    let receipt: CloudReceipt<T> = decode_cloud(&raw)?;
     let scope = hash(&root.canonicalize().ok()?).ok()?;
     (receipt.provider == provider && receipt.owner_scope == scope).then_some(receipt.report)
+}
+
+fn read_cloud(root: &Path, provider: &str) -> Option<CloudReport> {
+    let report: CloudReport = read_receipt(root, provider, &cloud_path(root, provider))?;
+    report.observer.is_none().then_some(report)
+}
+
+// Older writers still replace <provider>.json. Keep named snapshots in one other
+// bounded file, never a path supplied by a reporter.
+fn named_path(root: &Path, provider: &str) -> PathBuf {
+    cloud_path(root, &format!("{provider}-observers"))
+}
+
+fn reports_for(root: &Path, provider: &str, after: u64, at: u64) -> Vec<CloudReport> {
+    let mut reports: Vec<CloudReport> =
+        read_receipt(root, provider, &named_path(root, provider)).unwrap_or_default();
+    let mut observers = BTreeSet::new();
+    if reports.len() > CLOUD_OBSERVERS
+        || !reports
+            .iter()
+            .all(|r| r.observer.as_ref().is_some_and(|id| observers.insert(id)))
+    {
+        reports.clear();
+    }
+    reports.extend(read_cloud(root, provider));
+    reports.retain(|r| r.observed_at > after && r.valid(provider, at));
+    reports
 }
 
 fn cloud_rows(root: &Path, at: u64) -> Vec<Value> {
@@ -204,12 +323,7 @@ fn cloud_rows(root: &Path, at: u64) -> Vec<Value> {
     };
     CLOUD_PROVIDERS
         .iter()
-        .flat_map(|provider| {
-            read_cloud(root, provider)
-                .filter(|report| report.observed_at > after)
-                .map(|report| report.rows(provider, at))
-                .unwrap_or_default()
-        })
+        .flat_map(|provider| provider_rows(provider, &reports_for(root, provider, after, at), at))
         .collect()
 }
 
@@ -260,19 +374,22 @@ fn last_on(root: &Path) -> Option<u64> {
     all?.into_iter().max()
 }
 
-fn write_cloud(root: &Path, provider: &str, report: &CloudReport, at: u64) -> Result<()> {
+fn write_cloud(root: &Path, provider: &str, report: &CloudReport, at: u64) -> Result<Vec<Value>> {
     ensure!(
         CLOUD_PROVIDERS.contains(&provider),
         "unknown cloud provider"
     );
-    ensure!(report.valid(at), "invalid, old or future cloud observation");
+    ensure!(
+        report.valid(provider, at),
+        "invalid, old or future cloud observation"
+    );
     let dir = root.join(CLOUD_DIR);
     fs::create_dir_all(root)?;
     let _guard = observation_lock(root)?;
-    ensure!(
-        last_on(root).is_some_and(|after| report.observed_at > after),
-        "outside observations are off, their setting cannot be read, or a fresh observation is needed"
-    );
+    let after = last_on(root).ok_or_else(|| {
+        anyhow::anyhow!("outside observations are off or their setting cannot be read")
+    })?;
+    ensure!(report.observed_at > after, "a fresh observation is needed");
     match fs::create_dir(&dir) {
         Ok(()) => (),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
@@ -282,7 +399,12 @@ fn write_cloud(root: &Path, provider: &str, report: &CloudReport, at: u64) -> Re
         fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()),
         "cloud observation directory must not be a symlink"
     );
-    let path = cloud_path(root, provider);
+    let named = report.observer.is_some();
+    let path = if named {
+        named_path(root, provider)
+    } else {
+        cloud_path(root, provider)
+    };
     ensure!(
         fs::symlink_metadata(&path).map_or_else(
             |e| e.kind() == std::io::ErrorKind::NotFound,
@@ -290,8 +412,9 @@ fn write_cloud(root: &Path, provider: &str, report: &CloudReport, at: u64) -> Re
         ),
         "cloud observation must be a regular file"
     );
-    if let Some(prior) = read_cloud(root, provider).filter(|prior| prior.valid(at)) {
-        // A late observation must not resurrect one already stopped by a newer report.
+    let mut reports = reports_for(root, provider, after, at);
+    if let Some(prior) = reports.iter().find(|r| r.observer == report.observer) {
+        // A late observation must not resurrect one stopped by the same observer.
         let only_stops = report
             .sessions
             .iter()
@@ -303,9 +426,31 @@ fn write_cloud(root: &Path, provider: &str, report: &CloudReport, at: u64) -> Re
             "cloud observation is older than the stored one or would revive it"
         );
     }
-    let receipt =
-        json!({"provider":provider,"owner_scope":hash(&root.canonicalize()?)?,"report":report});
-    save(&path, &receipt)
+    reports.retain(|r| r.observer != report.observer);
+    reports.push(report.clone());
+    ensure!(
+        reports.iter().map(|r| r.sessions.len()).sum::<usize>() <= CLOUD_SESSIONS,
+        "too many cloud sessions"
+    );
+    let data = if named {
+        let slices: Vec<_> = reports.iter().filter(|r| r.observer.is_some()).collect();
+        ensure!(slices.len() <= CLOUD_OBSERVERS, "too many cloud observers");
+        json!(slices)
+    } else {
+        json!(report)
+    };
+    let receipt = CloudReceipt {
+        provider: provider.into(),
+        owner_scope: hash(&root.canonicalize()?)?,
+        report: data,
+    };
+    let raw = serde_json::to_vec(&receipt)?;
+    ensure!(
+        raw.len() as u64 <= CLOUD_LIMIT,
+        "cloud observation is too large"
+    );
+    crate::store::write(&path, &raw)?;
+    Ok(provider_rows(provider, &reports, at))
 }
 
 pub fn run(options: &Options) -> Result<Value> {
@@ -344,10 +489,11 @@ pub fn run(options: &Options) -> Result<Value> {
             raw.len() as u64 <= CLOUD_LIMIT,
             "cloud observation is too large"
         );
-        let report: CloudReport = serde_json::from_slice(&raw)?;
+        let report: CloudReport =
+            decode_cloud(&raw).ok_or_else(|| anyhow::anyhow!("invalid cloud observation"))?;
         let at = now();
-        write_cloud(&root, provider, &report, at)?;
-        return Ok(json!({"version":1,"as_of":at,"reported_cloud":report.rows(provider,at)}));
+        let rows = write_cloud(&root, provider, &report, at)?;
+        return Ok(json!({"version":1,"as_of":at,"reported_cloud":rows}));
     }
     let at = now();
     let on = switches.iter().all(|switch| note(switch)["off"] != true);
@@ -447,8 +593,15 @@ impl Look<'_> {
                 .and_then(|dir| dir.strip_prefix("~/"));
             let inside = below.and_then(|dir| path.strip_prefix(self.home.join(dir)).ok());
             if let Some(project) = inside.and_then(|rest| rest.components().next()) {
+                let project = project.as_os_str().to_string_lossy();
+                // One of them adds a code, so that two projects can have the same name.
+                let bare = project.rsplit_once('-').filter(|(name, code)| {
+                    row["code"].as_u64() == Some(code.len() as u64)
+                        && code.bytes().all(|b| b.is_ascii_hexdigit())
+                        && !name.is_empty()
+                });
                 return Place {
-                    folder: words(&project.as_os_str().to_string_lossy()),
+                    folder: words(bare.map_or(&project, |(name, _)| name)),
                     workbench: row["name"].as_str().map(str::to_owned),
                 };
             }
@@ -1034,10 +1187,12 @@ mod cloud_reports {
 
     fn report(at: u64, active: bool) -> CloudReport {
         CloudReport {
+            observer: None,
             observed_at: at,
             sessions: vec![CloudSession {
                 id: "a".repeat(64),
                 working: active,
+                ..Default::default()
             }],
         }
     }
@@ -1045,26 +1200,31 @@ mod cloud_reports {
     #[test]
     fn bounded_owner_cloud_observations_are_separate_and_expire() {
         let r = report(1000, true);
-        let rows = r.rows("devin", 1119);
+        let view = |provider, at| provider_rows(provider, std::slice::from_ref(&r), at);
+        let rows = view("devin", 1119);
         assert_eq!(
             rows,
             vec![json!({"id":format!("devin:{}", "a".repeat(64)),
             "tool":"Devin","mark":"devin","source":"owner_local","observed_at":1000,
             "until":1120,"working":true})]
         );
-        assert!(r.rows("devin", 1120).is_empty());
-        assert!(r.rows("devin", 999).is_empty());
-        assert!(r.rows("../other", 1000).is_empty());
-        assert_eq!(report(1000, false).rows("codex", 1000)[0]["working"], false);
+        assert!(view("devin", 1120).is_empty());
+        assert!(view("devin", 999).is_empty());
+        assert!(view("../other", 1000).is_empty());
+        assert_eq!(
+            provider_rows("codex", &[report(1000, false)], 1000)[0]["working"],
+            false
+        );
         let mut malformed = report(1000, true);
         malformed.sessions.push(CloudSession {
             id: "a".repeat(64),
             working: false,
+            ..Default::default()
         });
-        assert!(!malformed.valid(1000));
+        assert!(!malformed.valid("devin", 1000));
         malformed.sessions.pop();
         malformed.sessions[0].id = "../secret".into();
-        assert!(!malformed.valid(1000));
+        assert!(!malformed.valid("devin", 1000));
         assert!(serde_json::from_value::<CloudReport>(json!({
             "observed_at":1000,"sessions":[{"id":"a".repeat(64),"working":true,"title":"private"}]
         })).is_err());
@@ -1088,6 +1248,7 @@ mod cloud_reports {
         assert!(write_cloud(p, "devin", &report(1000, true), 1000).is_err());
         assert_eq!(cloud_rows(p, 1000)[0]["working"], false);
         let empty = CloudReport {
+            observer: None,
             observed_at: 1001,
             sessions: vec![],
         };
@@ -1101,6 +1262,110 @@ mod cloud_reports {
         assert!(last_on(p).is_none());
         fs::write(p.join(OFF), "{").unwrap();
         assert!(last_on(p).is_none());
+    }
+
+    fn seen(observer: &str, id: &str, at: u64) -> CloudReport {
+        let mut r = report(at, true);
+        r.observer = Some(observer.repeat(64));
+        r.sessions[0].id = id.repeat(64);
+        r
+    }
+
+    #[test]
+    fn duplicate_observations_do_not_infer_work_or_model_and_expire_separately() {
+        let root = tempfile::tempdir().unwrap();
+        let p = root.path();
+        let mut first = seen("1", "a", 1000);
+        first.sessions[0].observed_model = Some("gpt-6.3-astra".into());
+        first.sessions[0].requested_mode = Some("persistent".into());
+        let mut second = seen("2", "a", 1040);
+        second.sessions[0].observed_model = Some("gpt-6.2-sol".into());
+        second.sessions.extend(seen("2", "b", 1040).sessions);
+        // A second observer may report an earlier instant.
+        write_cloud(p, "codex", &second, 1040).unwrap();
+        let rows = write_cloud(p, "codex", &first, 1040).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            rows[0]["observers"],
+            json!(["1".repeat(64), "2".repeat(64)])
+        );
+        assert_eq!(rows[0]["until"], 1160);
+        assert!(rows[0].get("observed_model").is_none());
+        assert!(rows[0].get("requested_mode").is_none());
+        assert_eq!(rows, cloud_rows(p, 1119));
+
+        // A contradictory stop hides only the disputed session. Nothing else moves or refreshes.
+        first.sessions[0].working = false;
+        write_cloud(p, "codex", &first, 1040).unwrap();
+        assert_eq!(cloud_rows(p, 1040), vec![rows[1].clone()]);
+        first.sessions[0].working = true;
+        assert!(write_cloud(p, "codex", &first, 1040).is_err());
+        first.observed_at = 999;
+        assert!(write_cloud(p, "codex", &first, 1040).is_err());
+        assert!(write_cloud(p, "codex", &first, 1119).is_err());
+        let left = cloud_rows(p, 1120);
+        assert_eq!(left.len(), 2);
+        assert_eq!(left[0]["observers"], json!(["2".repeat(64)]));
+        assert_eq!(left[0]["observed_model"], "gpt-6.2-sol");
+        assert!(cloud_rows(p, 1160).is_empty());
+    }
+
+    #[test]
+    fn observer_snapshots_are_bounded_and_cannot_change_scope() {
+        let root = tempfile::tempdir().unwrap();
+        let p = root.path();
+        let first = seen("a", "b", 1000);
+        write_cloud(p, "codex", &first, 1000).unwrap();
+        let path = named_path(p, "codex");
+        let stored = fs::read(&path).unwrap();
+        let mut too_many = seen("c", "d", 1001);
+        too_many.sessions = (0..64)
+            .map(|i| CloudSession {
+                id: format!("{i:064x}"),
+                working: true,
+                ..Default::default()
+            })
+            .collect();
+        assert!(write_cloud(p, "codex", &too_many, 1001).is_err());
+        for bad in ["/", "A", "g", ""] {
+            assert!(write_cloud(p, "codex", &seen(bad, "a", 1001), 1001).is_err());
+        }
+        for bad in [
+            json!({"observer":null,"observed_at":1001,"sessions":[]}),
+            json!({"observer":1,"observed_at":1001,"sessions":[]}),
+            json!({"title":"private","observed_at":1001,"sessions":[]}),
+            json!(["a".repeat(64), 1001, []]),
+            json!({"observed_at":1001,"sessions":[["a".repeat(64),true]]}),
+        ] {
+            assert!(decode_cloud::<CloudReport>(bad.to_string().as_bytes()).is_none());
+        }
+        for key in [
+            "requested_model",
+            "observed_model",
+            "observed_mode",
+            "requested_mode",
+        ] {
+            let mut body = json!(first);
+            body["sessions"][0][key] = json!("https://example.invalid/private");
+            let bad: CloudReport = serde_json::from_value(body).unwrap();
+            assert!(write_cloud(p, "codex", &bad, 1001).is_err());
+        }
+        assert_eq!(fs::read(&path).unwrap(), stored);
+        // Empty snapshots prevent same-second revival, but cannot grow without a bound.
+        for i in 1..CLOUD_OBSERVERS {
+            let empty = CloudReport {
+                observer: Some(format!("{i:064x}")),
+                observed_at: 1001,
+                sessions: vec![],
+            };
+            write_cloud(p, "codex", &empty, 1001).unwrap();
+        }
+        assert!(write_cloud(p, "codex", &seen("c", "d", 1001), 1001).is_err());
+        fs::copy(&path, named_path(p, "devin")).unwrap();
+        assert_eq!(cloud_rows(p, 1001).len(), 1);
+        save(&p.join(OFF), &json!({"off":false,"enabled_at":1001})).unwrap();
+        assert!(cloud_rows(p, 1002).is_empty());
+        assert!(write_cloud(p, "codex", &first, 1002).is_err());
     }
 
     #[test]

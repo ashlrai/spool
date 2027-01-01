@@ -31,6 +31,7 @@ class DueTests(unittest.TestCase):
         git(self.main, "tag", "v1.2.3")
         git(self.main, "clone", "-q", str(self.main), str(self.checkout))
         self.rows, self.checks = [self.release("v1.2.3", 48)], ["success"]
+        self.checked_head = None
 
     def change(self, name, text):
         """A commit that is on main and not yet in the checkout."""
@@ -43,11 +44,17 @@ class DueTests(unittest.TestCase):
         out = (NOW - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
         return dict(tag_name=tag, draft=False, prerelease=False, published_at=out) | more
 
+    def head(self):
+        return git(self.main, "rev-parse", "HEAD")
+
+    def green_message(self):
+        return f"main is green. Its last finished checks are those of {self.head()[:9]}."
+
     def api(self, route):
         if route.startswith("/releases?"):
             return self.rows
         self.assertTrue(route.startswith("/actions/workflows/ci.yml/runs?branch=main&event=push&status=completed"), route)
-        return dict(workflow_runs=[dict(conclusion=c, html_url="https://example.com/checks", head_sha="b" * 40)
+        return dict(workflow_runs=[dict(conclusion=c, html_url="https://example.com/checks", head_sha=self.checked_head or self.head())
                                    for c in self.checks])
 
     def look(self, *argv):
@@ -63,10 +70,19 @@ class DueTests(unittest.TestCase):
     def test_a_green_main_with_something_new_is_due(self):
         self.change("src/main.rs", "two")
         self.assertEqual(self.look(), (0, [
-            "main is green. Its last finished checks are those of bbbbbbbbb.",
+            self.green_message(),
             "main has changes that v1.2.3 does not have.",
             "v1.2.3 is 48 hours old.",
             "A release is due."]))
+
+    def test_last_green_is_not_current_head_verification(self):
+        self.checked_head = self.head()
+        self.change("src/main.rs", "two")
+        end, said = self.look("--every", "0")
+        self.assertEqual(end, 0)  # Draft preparation is still allowed.
+        self.assertIn(self.checked_head[:9], said[0])
+        self.assertIn(self.head()[:9], said[0])
+        self.assertIn("not yet verified", said[0])
 
     def test_a_red_main_waits(self):
         self.change("src/main.rs", "two")
@@ -82,12 +98,13 @@ class DueTests(unittest.TestCase):
         self.assertEqual(self.look()[1][0], "No finished checks of main were found.")
 
     def test_nothing_new_waits(self):
-        said = ["main is green. Its last finished checks are those of bbbbbbbbb.",
+        said = [self.green_message(),
                 "Nothing changed since v1.2.3.", "v1.2.3 is 48 hours old.", "No release is due."]
         self.assertEqual(self.look(), (1, said))
         # Every release changes these two afterwards.
         self.change(due.SITE, "The page of v1.2.3")
         self.change(due.FORMULA, "The formula of v1.2.3")
+        said[0] = self.green_message()
         self.assertEqual(self.look(), (1, said))
 
     def test_a_release_younger_than_the_chosen_age_waits(self):
@@ -109,7 +126,7 @@ class DueTests(unittest.TestCase):
     def test_the_first_release_needs_only_a_green_main(self):
         self.rows = []
         self.assertEqual(self.look(), (0, [
-            "main is green. Its last finished checks are those of bbbbbbbbb.", "There is no release yet.", "A release is due."]))
+            self.green_message(), "There is no release yet.", "A release is due."]))
         self.checks = ["failure"]
         self.assertEqual(self.look()[0], 1)
 

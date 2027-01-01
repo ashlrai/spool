@@ -23,8 +23,9 @@ print(json.dumps(dict(n=1, kind="testing", at=0, end=65000, target="cargo test")
 kind = next((k for k in ("verdict", "area", "faults", "answer") if k + ".json" in request["files"]), "change")
 if "repair.diff" in request["files"]:
     kind = "delivery-repair"
-with (root / "asked").open("a") as log:
-    print(json.dumps(dict(request, by=name, kind=kind)), file=log)
+# In one piece, because another agent can write its own line at this moment.
+with (root / "asked").open("ab", buffering=0) as log:
+    log.write((json.dumps(dict(request, by=name, kind=kind)) + "\n").encode())
 if kind == "verdict" and (root / "reject-verdict").exists():
     (root / "reject-verdict").unlink()
     print(json.dumps(dict(version=1, status="proposal_rejected")))
@@ -238,7 +239,9 @@ impl Factory {
     fn requests(&self, kind: &str) -> Vec<Value> {
         fs::read_to_string(self.root().join("asked"))
             .unwrap_or_default()
-            .lines()
+            .split_inclusive('\n')
+            // An agent can be at the last one just now.
+            .filter(|line| line.ends_with('\n'))
             .map(|l| serde_json::from_str::<Value>(l).unwrap())
             .filter(|r| r["kind"] == kind)
             .collect()
@@ -585,6 +588,19 @@ impl Factory {
         let answer = json!({"brief": "Count two more.", "edits": edits});
         fs::write(self.root().join("change"), answer.to_string()).unwrap();
     }
+    /// One more change of Spool's own is on its branch.
+    fn lands(&self, name: &str) {
+        let work = "../.spool/improve/main/tree";
+        let tree = self.root().join(".spool/improve/main/tree");
+        fs::write(tree.join(name), "# More.\n").unwrap();
+        let said = format!("Add {name}\n\nSpool-Job: {name}");
+        self.git(&["-C", work, "add", "-A"]);
+        self.git(&["-C", work, "commit", "-qm", &said]);
+    }
+    /// The next agents say nothing that could be used.
+    fn mumbles(&self) {
+        fs::write(self.root().join("change"), r#"{"brief":"","edits":{}}"#).unwrap();
+    }
     /// The next agent takes that back, and the test is as it was.
     fn mends(&self) {
         let edits = json!({"code_.py": CODE, "check.py": TEST});
@@ -648,4 +664,24 @@ fn history(f: &Factory, commits: &str) {
 fn commit(branch: &str, first: &str, files: &str) -> String {
     let by = "committer Op <op@localhost> 1700000000 +0000";
     format!("commit refs/heads/{branch}\n{by}\ndata 4\nMore\n{first}{files}\n")
+}
+
+#[cfg(unix)]
+fn conflict_in_the_delivered_pair(f: &Factory) {
+    // Its test still passes, or the loop would repair that first.
+    fs::write(f.root().join("app/a.py"), "def value():\n    return int(False)\n").unwrap();
+    f.commit("Change the same line on main");
+    f.git(&["push", "-q", "origin", "main"]);
+    // From now on nobody finds anything to do in a part.
+    let nothing = json!({"brief":"All of it is right.","edits":{}});
+    fs::write(f.root().join("change"), nothing.to_string()).unwrap();
+}
+
+/// How many landed, wait to land and broke something.
+#[cfg(unix)]
+fn count(done: &Value) -> [usize; 3] {
+    let states = done["open"].as_array().unwrap().iter().map(|c| &c["state"]);
+    let number = |key: &str| done[key].as_u64().unwrap() as usize;
+    let waits = states.filter(|s| *s == "landing").count();
+    [number("landed"), waits, number("broke")]
 }

@@ -48,8 +48,7 @@ os._exit(code)
 '''
 
 
-@unittest.skipUnless(SPOOL and os.name == "posix", "needs an engine in SPOOL_BIN and signals")
-class OverSshTests(Pair):
+class OverSsh(Pair):
     """The lease is on the standby, and the laptop reaches it over SSH."""
 
     def setUp(self):
@@ -106,6 +105,9 @@ class OverSshTests(Pair):
         self.until("the laptop to stop", lambda: not self.laptop.turn()["works"])
         time.sleep(2)
 
+
+@unittest.skipUnless(SPOOL and os.name == "posix", "needs an engine in SPOOL_BIN and signals")
+class OverSshTests(OverSsh):
     def fails(self, computer, *args):
         out = subprocess.run([SPOOL, "--pool", str(computer.pool), "--json", "cloud", "standby", *args],
                              cwd=computer.root, env=computer.environment(), stdin=subprocess.DEVNULL,
@@ -389,6 +391,8 @@ class OverSshTests(Pair):
         text = book.read_text()
         book.write_text(text[:len(text) // 2])
         self.until("the end of its turn", lambda: not standby.turn()["works"])
+        # Its supervisor sees that up to half a second later, and its shift lets go once it heard of it.
+        self.until("the end of its shift", lambda: not standby.spool("queue", "status")["consumer_active"])
         self.assertIn("Say spool cloud standby --off on both computers", standby.says())
         standby.add("third")
         time.sleep(3)

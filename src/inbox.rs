@@ -57,7 +57,7 @@ mod sources;
 pub(crate) mod tell;
 mod words;
 use crate::{
-    activity, lead, overview,
+    activity, kit, lead, overview,
     queue::{self, improve, notes},
     report, show,
     spec::{Map, Mission, Pool, digest, read},
@@ -87,6 +87,15 @@ use std::{
 
 /// Set for every worker and all it starts. An agent must not answer for a person.
 pub(crate) const WORKER: &str = "SPOOL_WORKER";
+
+/// Refuses what only a person decides to a program that an agent started.
+pub(crate) fn by_a_person(what: &str) -> Result<()> {
+    ensure!(
+        std::env::var_os(WORKER).is_none(),
+        "an agent cannot {what} for a person"
+    );
+    Ok(())
+}
 /// How an agent starts a question in an answer that has other text too.
 /// `adapters/worker.py` and `adapters/team_mcp.py` tell agents about it.
 pub(crate) const MARK: &str = "Ask the operator:";
@@ -112,6 +121,8 @@ const NEWS: u64 = 300;
 const SIGN_IN: &str = "signin";
 /// Before what the system or a program said of an error.
 const BROKE: &str = " What broke: ";
+/// Before the place of a mission, which ends what is said of it.
+const MISSION: &str = " Its mission is ";
 const CODE: &str = "Asking for a code…";
 const HELD: &str = "held";
 const FAILED: &str = "failed";
@@ -127,6 +138,18 @@ const FAILING: &str = "failing";
 const STEP: &str = "step";
 const MATE: &str = "mate";
 const STILL: &str = "still";
+/// What somebody else wrote is in these. Nobody rewords that.
+const QUOTES: [&str; 9] = [
+    QUESTION,
+    DECISION,
+    MESSAGE,
+    STEP,
+    MATE,
+    "request",
+    "passing",
+    "stranger",
+    "maintainer",
+];
 /// Nothing begins or lands before a person takes care of one of these.
 const STOPS: [&str; 5] = ["red", "loop", "disk", "paused", "start"];
 /// Before when the leader spoke first.
@@ -1955,22 +1978,31 @@ pub(crate) fn away(state: &Path, inbox: &Value, reviewed: bool) -> Value {
             "doing",
         ];
         let mut out = show::pick(entry, &keys);
-        // The rest are Spool's own words.
-        let theirs = [QUESTION, DECISION, MESSAGE, FAILING, STEP].map(|kind| entry["kind"] == kind);
-        let theirs = theirs.contains(&true);
+        let kind = said(entry, "kind");
+        // Spool says those of the table itself. Whatever else is asked can name a file.
+        let (own, quotes) = (words::own(kind), QUOTES.contains(&kind));
+        let project = project(entry);
         let clean = |row: &Value, key: &str| {
-            json!(match said(row, key) {
-                text if theirs => unnamed(state, entry["job"].as_str(), text),
-                // What the system said can name any file or program.
-                text if entry["kind"] == HELD && text.contains(BROKE) => {
-                    let own = text.split(BROKE).next().unwrap_or_default();
-                    let tried = tried_itself();
-                    let tried = Some(&*tried).filter(|tried| text.ends_with(tried));
-                    let tried = tried.unwrap_or_default();
-                    format!("{own} Your computer says what broke.{tried}")
-                }
-                text => yours(text),
-            })
+            let mut text = said(row, key).to_owned();
+            // What the system said can name any file or program.
+            if !quotes && text.contains(BROKE) {
+                let own = text.split(BROKE).next().unwrap_or_default();
+                let tried = tried_itself();
+                let tried = Some(&*tried).filter(|tried| text.ends_with(tried));
+                let tried = tried.unwrap_or_default();
+                text = format!("{own} Your computer says what broke.{tried}");
+            }
+            // A path with a space in it is several words, so nobody can take out only that.
+            if kind == "passing"
+                && key == "why"
+                && let Some(at) = text.find(MISSION)
+            {
+                text.truncate(at);
+            }
+            if !own {
+                text = nameless(state, entry["job"].as_str(), project, &text);
+            }
+            json!(if quotes { text } else { yours(&text) })
         };
         let answer = |answer: &Value| {
             let mut out = show::pick(answer, &["id", "open", "doing"]);
@@ -2012,9 +2044,11 @@ pub(crate) fn away(state: &Path, inbox: &Value, reviewed: bool) -> Value {
         if entry["all"].is_object() {
             out["all"] = entry["all"].clone();
         }
-        // What a command says can name a file as well.
+        // What a command says can name a file as well, and nobody can tell where a path with
+        // a space in it ends.
         if let Some(why) = entry["failed"].as_str() {
-            out["failed"] = json!(unnamed(state, None, why));
+            let names = unnamed(state, None, why) != why;
+            out["failed"] = json!(if names { "your computer says why" } else { why });
         }
         out
     };
@@ -2093,12 +2127,36 @@ const ROOTS: &[&str] = &[
     "workspaces",
 ];
 
+/// The project whose page an answer opens, such as `vercel/next.js`, which is no file.
+fn project(entry: &Value) -> Option<&str> {
+    let mut answers = entry["answers"].as_array()?.iter();
+    answers.find_map(|answer| {
+        let (_, page) = said(answer, "open")
+            .strip_prefix("https://")?
+            .split_once('/')?;
+        let (name, _) = page
+            .match_indices('/')
+            .nth(1)
+            .map(|(end, _)| page.split_at(end))?;
+        Some(name)
+    })
+}
+
 /// What an agent wrote, without the names of files. A phone and a chat show none.
 pub(crate) fn unnamed(state: &Path, job: Option<&str>, text: &str) -> String {
+    nameless(state, job, None, text)
+}
+
+/// The same for what is about a project, which keeps its name.
+fn nameless(state: &Path, job: Option<&str>, project: Option<&str>, text: &str) -> String {
     let path = |job| state.join("queue/jobs").join(job).join("mission.json");
     let mission = job.and_then(|job| read::<Mission>(&path(job)).ok());
     let files = mission.map(|mission| mission.files).unwrap_or_default();
     let named = |word: &str| {
+        // The number of an issue can follow it.
+        if project.is_some() && word.split('#').next() == project {
+            return false;
+        }
         let word = word.replace('\\', "/");
         let mut word = word.as_str();
         // A line or a column can follow it.
@@ -2132,6 +2190,7 @@ pub(crate) fn unnamed(state: &Path, job: Option<&str>, text: &str) -> String {
         let (_, last) = word.rsplit_once('/').unwrap_or_default();
         let (_, kind) = last.rsplit_once('.').unwrap_or_default();
         files.iter().any(known)
+            || kit::SCRIPTS.iter().any(|(script, _)| *script == word)
             || word.contains('/')
                 && !word.contains("://")
                 && (root
@@ -2146,10 +2205,10 @@ pub(crate) fn unnamed(state: &Path, job: Option<&str>, text: &str) -> String {
         let word = part
             .trim_end_matches(ends)
             .trim_end_matches(['.', ':', '!', '?']);
-        out += if !word.is_empty() && named(word) {
-            "a file"
-        } else {
-            word
+        out += match !word.is_empty() && named(word) {
+            true if out.ends_with(" own ") => "file",
+            true => "a file",
+            false => word,
         };
         out += &part[word.len()..];
     }
@@ -2184,14 +2243,24 @@ pub fn ask(state: &Path, asked: Asked) -> Result<Value> {
     Ok(json!({"version":1,"id":id,"answer":answer,"summary":message}))
 }
 
+impl Options {
+    /// Whether the app asks what it has to show now.
+    pub(crate) fn shows_next(&self) -> bool {
+        matches!(&self.action, Some(Action::Tell(choice)) if choice.shows_next())
+    }
+
+    /// The same while the pool file cannot be read. Nothing else can be listed then.
+    pub(crate) fn without_pool(self, state: &Path) -> Result<Value> {
+        by_a_person("answer")?;
+        match self.action {
+            Some(Action::Tell(choice)) => tell::choose(state, &Value::Null, choice),
+            _ => bail!("the pool file cannot be read"),
+        }
+    }
+}
+
 pub fn run(pool: &Pool, state: &Path, path: &Path, options: Options) -> Result<Value> {
-    let by_a_person = || {
-        ensure!(
-            std::env::var_os(WORKER).is_none(),
-            "an agent cannot answer for a person"
-        );
-        Ok(())
-    };
+    let by_a_person = || by_a_person("answer");
     let look = || {
         let mut data = overview::run(pool, state, overview::Options::waiting())?;
         let mut inbox = data["inbox"].take();
@@ -2742,6 +2811,87 @@ mod tests {
         assert_eq!(entry["ask"], "The check of “Fix readme.md” cannot run.");
         let why = "Nobody has begun. Your computer says what broke. Spool tried 3 times by itself.";
         assert_eq!(entry["why"], why);
+    }
+
+    #[test]
+    fn no_kind_of_what_waits_names_a_file_on_a_phone() {
+        // Whoever makes another kind gives it words in the table, so it is in here as well.
+        let theirs = "Is src/acme.py, see /home/zoe/acme and acme/notes.md:3, or worker.py right";
+        let broke = "cannot open /home/zoe/My acme notes/acme.py, says acme_check";
+        for words in words::WORDS {
+            let kind = words.of.split('.').next().unwrap();
+            let why = match kind {
+                "passing" => format!("{theirs}?{MISSION}/home/zoe/My acme notes/.spool/acme.json."),
+                FAILING => format!("{theirs}?{BROKE}{broke}."),
+                _ => format!("{theirs}?"),
+            };
+            let ways = words.answers.iter().map(|way| Answer {
+                doing: Some("Working…".into()),
+                ..Answer::new(way.id, theirs, &["cat", "acme.py"])
+            });
+            let entry = Entry {
+                case: words.of,
+                job: Some("fix-login".into()),
+                cause: Some(broke.into()),
+                failed: Some("cannot read /home/zoe/My acme notes/list".into()),
+                answers: ways.collect(),
+                text: Some(Field {
+                    label: "Say something else",
+                    then: "",
+                    run: vec!["acme.py".into()],
+                }),
+                ..Entry::new(kind, "1", theirs, why)
+            };
+            let entry = entry.dress();
+            let one_for_all = json!({"entries":[entry]});
+            for reviewed in [true, false] {
+                let shown = away(Path::new("nowhere"), &one_for_all, reviewed).to_string();
+                for part in ["acme", "/home", "zoe", ".py", ".md", "\"run\""] {
+                    assert!(!shown.contains(part), "{} says {part}: {shown}", words.of);
+                }
+            }
+            // One question for several has only the words of the table.
+            assert!(words.several.is_empty() || words::own(kind), "{}", words.of);
+        }
+    }
+
+    #[test]
+    fn a_phone_reads_which_project_it_is_about() {
+        let shown = |kind: &str, ask: &str, page: &str| {
+            let answers = [json!({"id":"open","label":"Open it","open":page})];
+            let entry = json!({"id":"a","kind":kind,"ask":ask,"answers":answers});
+            let shown = away(Path::new("nowhere"), &json!({"entries":[entry]}), true);
+            shown["entries"][0]["ask"].as_str().unwrap().to_owned()
+        };
+        let page = "https://github.com/vercel/next.js/pull/7";
+        assert_eq!(
+            shown(
+                "maintainer",
+                "Go on with “Fix a/b.ts”, your request to vercel/next.js.",
+                page
+            ),
+            "Go on with “Fix a file”, your request to vercel/next.js."
+        );
+        assert_eq!(
+            shown("request", "@ada asked for it in vercel/next.js#7.", page),
+            "@ada asked for it in vercel/next.js#7."
+        );
+        assert_eq!(
+            shown(
+                "request",
+                "See vercel/next.js.",
+                "https://github.com/a/b/issues/7"
+            ),
+            "See a file."
+        );
+        // What somebody else wrote is theirs, and Spool speaks of the computer it is on.
+        let mac = |kind| shown(kind, "Does it start on this Mac?", page);
+        assert_eq!(mac("maintainer"), "Does it start on this Mac?");
+        assert_eq!(mac("mac"), "Does it start on your Mac?");
+        assert_eq!(
+            shown(SCRIPT, "Keep your own usage.py?", ""),
+            "Keep your own file?"
+        );
     }
 
     #[test]
