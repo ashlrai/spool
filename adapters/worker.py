@@ -2667,11 +2667,8 @@ def run_any(args, task, room, env, tmp):
 
         def lines():
             for line in iter(lambda: agent.stdout.readline(16 * LIMIT), b""):
-                # ACP reads each line here. Only a trace needs the file before the agent ends.
-                if not speaks or args.steps.on:
-                    output.write(line)
-                if args.steps.on:
-                    output.flush()
+                output.write(line)
+                output.flush()  # Its steps are read from here, beside the call.
                 yield line
 
         done = False
