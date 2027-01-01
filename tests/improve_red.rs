@@ -849,7 +849,10 @@ fn a_repair_waits_for_github_and_goes_out_once_that_answers() {
     assert!(waits().contains("`git ls-remote` failed"));
     fs::rename(hub("away.git"), hub("hub.git")).unwrap();
     fs::rename(&gh, &away).unwrap();
-    fs::copy("/bin/false", &gh).unwrap();
+    // A Mac has `false` in another folder.
+    let fails = ["/bin/false", "/usr/bin/false"].map(std::path::Path::new);
+    let fails = fails.into_iter().find(|path| path.exists()).unwrap();
+    std::os::unix::fs::symlink(fails, &gh).unwrap();
     assert!(waits().contains("`gh pr` failed"));
     let day_ago = |f: &Factory| {
         f.remember(|old| old["delivery"]["red"]["repair"]["waits_since"] = json!(1));
