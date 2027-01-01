@@ -2156,6 +2156,26 @@ class UpkeepTests(unittest.TestCase):
                     with self.assertRaises(u.Refusal):
                         u.prepare(install, "3000.17.27", self.root)
 
+    def test_npm_plan_checks_one_ancestor_for_a_deep_dependency(self):
+        root = self.root / "lib/node_modules/@openai/codex"
+        suffix = "/".join(f"node_modules/p{i}" for i in range(11))
+        nested = {"name": "p10", "path": str(root / suffix), "version": "1.0.0"}
+        old = {"name": "@openai/codex", "path": str(root), "version": "0.172.0"}
+        change = {"from": old, "to": dict(old, version="0.179.0")}
+        plan = {"change": [change], "changed": 1, "add": [nested], "added": 1, "remove": [], "removed": 0}
+        args = (root, old["name"], old["version"], "0.179.0")
+        parents = type(root.parents)
+        with patch.object(parents, "__getitem__", autospec=True, side_effect=parents.__getitem__) as visit:
+            u.validate_npm_plan(plan, *args)
+        self.assertEqual(visit.call_count, 1)
+        nested["path"] = str(root.with_name("other") / suffix)
+        with (
+            patch.object(Path, "resolve") as resolve,
+            self.assertRaisesRegex(u.Refusal, "unexpected_package"),
+        ):
+            u.validate_npm_plan(plan, *args)
+        resolve.assert_not_called()
+
     def test_npm_plan_resolves_each_changed_package_path_once(self):
         root = self.root / "lib/node_modules/@openai/codex"
         (root / "node_modules").mkdir(parents=True)
