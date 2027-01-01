@@ -1035,8 +1035,9 @@ class PersonTests(unittest.TestCase):
         self.assertEqual(steers.read_text(), "")
 
     def test_what_is_installed_is_not_told_where_the_runner_keeps_its_files(self):
-        self.installer = '[ -z "$RUNNER_TEMP$RUNNER_WORKSPACE" ] || echo told >> ~/told; ' + self.installer
-        with patch.dict(os.environ, RUNNER_TEMP=str(self.root), RUNNER_WORKSPACE=str(self.root)):
+        self.installer = '[ -z "$RUNNER_TEMP$RUNNER_WORKSPACE$RUNNER_TOOL_CACHE" ] || echo told >> ~/told; ' + self.installer
+        with patch.dict(os.environ, RUNNER_TEMP=str(self.root), RUNNER_WORKSPACE=str(self.root),
+                        RUNNER_TOOL_CACHE=str(self.root)):
             self.assertEqual(self.tried(), {})
         self.assertFalse((self.root / "told").exists())
 

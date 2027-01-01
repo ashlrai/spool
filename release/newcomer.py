@@ -151,7 +151,7 @@ class Person:
         # lead an older one to the wrong modules.
         env = {k: v for k, v in os.environ.items()
                if not k.upper().startswith(("GH_", "GITHUB_", "ACTIONS_", "RUNNER_TEMP", "RUNNER_WORKSPACE",
-                                            "PSMODULEPATH"))}
+                                            "RUNNER_TOOL_CACHE", "PSMODULEPATH"))}
         self.at = {"cwd": os.path.realpath(tempfile.mkdtemp()), "env": env}
         if image:
             # Nothing stops it. GitHub throws the whole computer away.
