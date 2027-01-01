@@ -421,7 +421,7 @@ def error(request_id, code, message, data=None):
 
 def valid_id(value):
     return number(value, -(2**53 - 1), 2**53 - 1) or (
-        isinstance(value, str) and value.isprintable() and 0 < len(value.encode()) <= 256)
+        isinstance(value, str) and value.isprintable() and 0 < len(value if value.isascii() else value.encode()) <= 256)
 
 
 def tool_error(text):

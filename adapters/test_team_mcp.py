@@ -1028,6 +1028,24 @@ print(json.dumps(packet))
         self.assertTrue(m.plain("é" * 2048))
         self.assertFalse(m.plain("é" * 2049))
 
+    def test_ascii_request_ids_skip_encoding_for_the_byte_limit(self):
+        class Counted(str):
+            encodes = 0
+
+            def encode(self, *args, **kwargs):
+                self.encodes += 1
+                return super().encode(*args, **kwargs)
+
+        ids = [Counted(f"req-{i}") for i in range(16)]
+        for request_id in ids:
+            self.assertTrue(m.valid_id(request_id))
+        self.assertEqual(sum(request_id.encodes for request_id in ids), 0)
+        self.assertFalse(m.valid_id(""))
+        self.assertTrue(m.valid_id("x" * 256))
+        self.assertFalse(m.valid_id("x" * 257))
+        self.assertTrue(m.valid_id("é" * 128))
+        self.assertFalse(m.valid_id("é" * 129))
+
     def test_inbox_checks_for_blank_text_without_trimming_handoffs(self):
         copied = []
 
