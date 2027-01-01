@@ -257,7 +257,7 @@ impl Team {
             })
             .collect();
         let mut report = json!({"version":1,"pool_sha256":self.pool_sha256,"enabled":true,"share_all":self.share_all,
-            "revision":self.revision,"agents":self.profiles(),"memories":notes,"messages":messages});
+            "revision":self.revision,"bus_head":self.bus.head,"agents":self.profiles(),"memories":notes,"messages":messages});
         if let Some(r) = &self.roster {
             report["roster"] = r.metadata()
         }

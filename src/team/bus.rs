@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, VecDeque};
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Bus {
-    head: u64,
+    pub(super) head: u64,
     events: VecDeque<events::Event>,
     #[serde(deserialize_with = "unique_map")]
     routes: Map<delivery::Route>,
