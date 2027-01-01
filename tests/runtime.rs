@@ -98,7 +98,12 @@ fn a_time_that_never_ends_is_refused_in_words() {
         let said = p.out(&command, 2);
         let said = String::from_utf8_lossy(&said.stderr);
         assert!(said.contains("--for-seconds <"), "{command:?}: {said}");
-        assert!(said.contains("0..=604800"), "{command:?}: {said}");
+        // What is kept going can have had more than a week from an older Spool, and has to go on.
+        let most = match &command[..] {
+            ["queue", ..] => "0..=604800",
+            _ => "0..=31536000",
+        };
+        assert!(said.contains(most), "{command:?}: {said}");
     }
 }
 
