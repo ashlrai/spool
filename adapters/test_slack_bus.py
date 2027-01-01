@@ -359,6 +359,13 @@ class SlackTests(unittest.TestCase):
         self.assertEqual(bus.shown("post hook: " + hook, False),
                          "post hook: [redacted]")
 
+    def test_slack_webhook_urls_with_explicit_https_port_are_redacted(self):
+        for prefix in ("https://hooks.slack.com:443", "HTTPS://HOOKS.SLACK.COM:443"):
+            hook = prefix + "/services/T0000000000/B0000000000/abcdefghijklmnopqrstuvwx"
+            with self.subTest(prefix=prefix):
+                self.assertEqual(bus.shown("post hook: " + hook, False),
+                                 "post hook: [redacted]")
+
     def test_slack_tokens_after_url_or_log_escapes_are_redacted(self):
         key = "xoxb-123456789012-abcdefghijklmnop"
         for before in ("token%3D", "Bearer%20", "first\\n", "first\\r", "value\\t"):
