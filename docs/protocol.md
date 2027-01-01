@@ -228,10 +228,11 @@ had used anything takes nothing of the `budget` of its job.
 
 - `stage` is optional and tells people where it got stuck: `deadline`, `setup`,
   `transport`, `session`, `usage`, `reply_size`, `signed_out`, when somebody has to sign in
-  again or change the key, or `no_answer`, when a model ended its turn without a word, or
-  without a look at the project that it was to work on. With 66 it says why there is no
-  proposal: `reply_size`, when the answer was cut off at the limit of its length, or
-  `refused`, when the model did not want to answer. The next attempt is told so.
+  again or change the key, `no_model`, when the provider does not offer the model to this
+  account, or `no_answer`, when a model ended its turn without a word, or without a look at
+  the project that it was to work on. With 66 it says why there is no proposal:
+  `reply_size`, when the answer was cut off at the limit of its length, or `refused`, when
+  the model did not want to answer. The next attempt is told so.
 - With 75, `resets_at` may say in Unix seconds when the limit starts over. The account then
   rests until that moment, and without it for five minutes. With `"of":"model"` only the model
   of this worker has reached a limit. Then only this worker rests.
@@ -240,6 +241,8 @@ had used anything takes nothing of the `budget` of its job.
   is `paused` with the reason `signed_out` until somebody has signed in. Spool tries the worker
   again after a minute. If it still says so, [your inbox](inbox.md) asks you to sign in, and
   from then on Spool tries it once an hour.
+- With 68 and `no_model` nobody worked on the job either, so that call takes nothing of the
+  `budget`. Name another model in the command of the worker.
 - Any other end counts like 68, and a reply that cannot be used, such as one without
   edits, like 66. `why` in the trace names the exit code or what was wrong.
 - A worker that starts its agent on another computer has to say 70 whenever it cannot
