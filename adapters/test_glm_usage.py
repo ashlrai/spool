@@ -859,6 +859,14 @@ class GlmTests(unittest.TestCase):
         self.assertEqual(self.response.read.call_count, 0)
         self.assertEqual(self.response.close.call_count, 10)
 
+    def test_negative_content_length_is_no_reading(self):
+        # http.client would clip read() to a negative amount and read without bound.
+        self.response.length = -1
+        self.invoke(envelope(SHORT), "--fetch", reason="Try again later")
+        self.response.read.assert_not_called()
+        self.response.close.assert_called_once_with()
+        self.connection.close.assert_called_once_with()
+
     def test_empty_fetch_body_is_no_reading_not_a_response_to_check(self):
         for length in (0, None):
             with self.subTest(length=length):
