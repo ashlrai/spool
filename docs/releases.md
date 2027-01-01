@@ -112,7 +112,7 @@ can’t [verify its source](#check-a-download-before-you-run-it).
 you downloaded and replace `FILE` with the exact filename, including `.exe`.
 
 ```
-$tag = 'v0.1.60'
+$tag = 'v0.1.61'
 $file = 'FILE'
 (Get-FileHash -LiteralPath $file).Hash
 ```
@@ -127,7 +127,7 @@ build record below to confirm who built the file.
 This example downloads the command line for a Mac with an Apple chip.
 
 ```sh
-tag=v0.1.60
+tag=v0.1.61
 file="spool-$tag-aarch64-apple-darwin"
 curl -fLO "https://github.com/ashlrai/spool/releases/download/$tag/$file"
 ```
@@ -301,7 +301,7 @@ To choose the moment for each version, turn the rest `off` and run this. Next to
 `pool.json`, `install` is refused while agents work there.
 
 ```sh
-tag=v0.1.60
+tag=v0.1.61
 spool upkeep self check
 spool upkeep self stage --tag "$tag"
 spool upkeep self install --tag "$tag"
