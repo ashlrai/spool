@@ -275,26 +275,15 @@ def help_fields(text, usage):
     tool, *rest = usage.split()
     head = re.escape(tool) + (r"(?:\.(?:exe|cmd))?" if WINDOWS else "")
     tail = "".join(r"[ \t]+" + re.escape(command) for command in rest)
-    usage_line = r"(?im)^[ \t]*usage:\s*" + head + tail
-
-    def cut(text, ending, drop_cr=False):
-        match = re.search(usage_line + ending, text)
-        if not match:
-            return None
-        following = NEXT_USAGE.search(text, match.end())
-        end = following.start() if following else len(text)
-        if drop_cr and following and text[end - 1] == "\r":
-            end -= 1
-        return text[match.start():end]
-
-    plain = None if "\x1b" in text else cut(text, r"(?=[ \t]|\r(?=\n)|$)", drop_cr=True)
-    if plain is None:
-        normalized = re.sub(r"\x1b\[[0-9;]*m", "", text) if "\x1b" in text else text
-        normalized = normalized.replace("\r\n", "\n")
-        plain = cut(normalized, r"(?:[ \t]|$)")
-        require(plain)
-    else:
-        plain = plain.replace("\r\n", "\n")
+    if "\x1b" in text:
+        text = re.sub(r"\x1b\[[0-9;]*m", "", text)
+    match = re.search(r"(?im)^[ \t]*usage:\s*" + head + tail + r"(?=[ \t]|\r(?=\n)|$)", text)
+    require(match)
+    following = NEXT_USAGE.search(text, match.end())
+    end = following.start() if following else len(text)
+    if following and text[end - 1] == "\r":
+        end -= 1
+    plain = text[match.start():end].replace("\r\n", "\n")
     flags = set()
     if "--" in plain:
         skip_indent = None
