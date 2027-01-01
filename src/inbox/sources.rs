@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     access,
-    contribute::{receive, waiting},
+    contribute::{receive, turned_away, waiting},
     engine,
     fleet::LOCAL,
     hands, holdings, kit, lead, offers, queue, rehearsal,
@@ -1795,7 +1795,31 @@ impl<'a> See<'a> {
                 )
             })
         };
-        waiting(self.state).iter().filter_map(entry).collect()
+        let away = |row: &Value| {
+            let (repo, url) = (said(row, "repo"), said(row, "url"));
+            let key = digest(format!("{repo} {url} {}", row["at"]).as_bytes());
+            Entry {
+                case: "maintainer.no",
+                since: row["at"].as_u64(),
+                answers: vec![
+                    Answer::new("on", "Go on there", &["contribute", repo, "--go-on"]),
+                    Answer::new("leave", "Leave it alone", &["contribute", repo, "--leave"]),
+                ],
+                ..Entry::new(
+                    "maintainer",
+                    &key[..12],
+                    format!("Say whether {repo} still gets changes from you."),
+                    format!("{} See {url}.", said(row, "why")),
+                )
+            }
+        };
+        let turned = turned_away(self.state);
+        let turned = turned.iter().map(away);
+        waiting(self.state)
+            .iter()
+            .filter_map(entry)
+            .chain(turned)
+            .collect()
     }
 
     fn software(&self) -> Vec<Entry> {
