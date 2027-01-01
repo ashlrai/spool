@@ -22,6 +22,7 @@ No account or API key needed.
 
 ```sh
 curl -fsSL https://spoolsf.com/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
 spool up spool-demo
 ```
 
@@ -52,13 +53,20 @@ If `spool-demo` already exists, keep it and run `spool up spool-demo-2`.
 <details>
 <summary>Windows, Homebrew and other options</summary>
 
-On Windows, run `irm https://spoolsf.com/install.ps1 | iex` in PowerShell, then
-`spool up spool-demo`.
+On Windows, use PowerShell with Git and Python 3.9 or newer.
 
-Windows also needs Git and Python 3.9 or newer. The
-[macOS and Linux installer](site/install.sh) needs curl, trusted CA
-certificates and a SHA-256 checksum tool. Follow
-the installer’s instructions if your shell cannot find `spool`.
+```powershell
+irm https://spoolsf.com/install.ps1 | iex
+$env:Path = "$env:LOCALAPPDATA\Programs\Spool;$env:Path"
+spool up spool-demo
+```
+
+In either shell, the second line puts `spool` on the path for this terminal.
+If you set [`SPOOL_INSTALL_DIR`](docs/start.md#1-install-it), use that folder
+in the second line. For future terminals, follow the installer’s instructions.
+
+The [macOS and Linux installer](site/install.sh) needs curl, trusted CA
+certificates and a SHA-256 checksum tool.
 [Automatic updates](docs/releases.md#keep-spool-up-to-date) use GitHub’s [`gh`](https://cli.github.com).
 
 - **Homebrew on macOS or Linux**
