@@ -810,6 +810,31 @@ class Site(unittest.TestCase):
         thread = {a["data-mark"]: a.get("data-thread") for _, a in HOME.tags if "data-mark" in a}
         self.assertEqual(thread["claude"], thread["claude-code"], "Claude is orange, as an agent and as a model")
 
+    def test_readme_tour_selects_motion_and_screen_size_before_the_theme_fallback(self):
+        source = (REPO / "README.md").read_text()
+        markdown = (OUT / "index.md").read_text()
+        self.assertLess(source.index("<picture>"), source.index("\n# "))
+        pictures = re.findall(r"<picture>(.*?)</picture>", source, re.S)
+        dark = "(prefers-color-scheme: dark)"
+
+        def check(picture, media, preferred, fallback):
+            # A browser takes the first matching source, even if a later one fits better.
+            self.assertEqual(re.findall(r'<source media="([^"]+)" srcset="([^"]+)"', picture), [
+                (f"{media} and {dark}", preferred.format("-dark")),
+                (media, preferred.format("")),
+                (dark, fallback.format("-dark")),
+            ])
+            still = fallback.format("")
+            self.assertIn(f'<img src="{still}"', picture)
+            self.assertIn(f"]({OURS}/{still.removeprefix('site/')})", markdown)
+
+        check(pictures[0], "(prefers-reduced-motion: no-preference)",
+              "docs/images/readme-app-loop{}.gif", "docs/images/readme-pool{}.webp")
+        for view in ("live", "changes"):
+            stem = f"site/images/workshop/{view}"
+            picture, = [part for part in pictures if f'src="{stem}.webp"' in part]
+            check(picture, "(max-width: 700px)", stem + "-narrow{}.webp", stem + "{}.webp")
+
     def test_readme_product_pictures_are_small_in_both_themes(self):
         source = (REPO / "README.md").read_text()
         markdown = (OUT / "index.md").read_text()

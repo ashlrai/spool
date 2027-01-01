@@ -143,5 +143,7 @@ export function pkce() {
 export function userCode() {
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
   const bytes = randomBytes(8)
-  return Array.from(bytes, b => alphabet[b % alphabet.length]).join('')
+  const code = Array.from(bytes, b => alphabet[b % alphabet.length]).join('')
+  // The other sign-in has small letters, so one with digits alone would count there, too.
+  return /^\d+$/.test(code) ? userCode() : code
 }
