@@ -218,10 +218,14 @@ def on_linux(folders, program, local=False):
     def outside(place):
         return place not in writable and writable.isdisjoint(place.parents)
 
-    path = [
-        place for place in (os.path.realpath(place) for place in os.environ.get("PATH", os.defpath).split(os.pathsep) if place)
-        if not writable or (outside(Path(place)) and outside(Path(os.path.realpath(os.path.join(place, "bwrap")))))
-    ]
+    seen, path = set(), []
+    for raw in dict.fromkeys(place for place in os.environ.get("PATH", os.defpath).split(os.pathsep) if place):
+        place = os.path.realpath(raw)
+        if place in seen:
+            continue
+        seen.add(place)
+        if not writable or (outside(Path(place)) and outside(Path(os.path.realpath(os.path.join(place, "bwrap"))))):
+            path.append(place)
     bwrap = path and shutil.which("bwrap", path=os.pathsep.join(path))
     if not bwrap:
         raise OSError("no bwrap on PATH outside the folders to write in")
