@@ -673,6 +673,15 @@ fn receive(p: &mut Round, errand: Errand, hub: &Hub) -> Result<()> {
     // Without an answer nobody knows what it did.
     let said = run.join().ok().and_then(Result::ok).unwrap_or_default();
     let offers = &mut p.progress.tracker.offers;
+    // While another session of that account runs, its maker may only have no place for one more.
+    let full = start.as_ref().is_some_and(|start| {
+        let own = |s: &Session| {
+            let worker = p.pool.resources.get(&s.worker);
+            worker.is_some_and(|worker| worker.group == start.place.0)
+        };
+        let mut sessions = offers.jobs.values().filter_map(|o| o.session.as_ref());
+        sessions.any(|s| !s.over && s.acknowledged() && own(s))
+    });
     let Some(offer) = offers.jobs.get_mut(&number) else {
         return Ok(());
     };
@@ -705,8 +714,14 @@ fn receive(p: &mut Round, errand: Errand, hub: &Hub) -> Result<()> {
     } else if action == "start" {
         let why = said.why.as_deref();
         let why = why.unwrap_or("It did not say whether it started a session.");
-        let why = (now() + REST, line(why, 300));
-        offers.resting.insert(worker.clone(), why);
+        let rest = if full && said.state == "refused" {
+            LOOK
+        } else {
+            REST
+        };
+        offers
+            .resting
+            .insert(worker.clone(), (now() + rest, line(why, 300)));
         if said.state == "refused"
             && said.id.is_none()
             && said.url.is_none()
