@@ -1607,6 +1607,44 @@ fn a_session_shows_beside_the_agents_here_and_gets_the_credit() {
 }
 
 #[test]
+fn a_session_gets_the_credit_under_another_branch_name_too() {
+    let more = |branch: &str, fork: bool| json!({"headRefName":branch,"author":{"login":"keeper"},"isCrossRepository":fork});
+    let f = Outside::new(json!({"cloud":["sky"]}));
+    fs::write(f.root().join("sky.start"), STARTED).unwrap();
+    // Its maker does not say what it opened.
+    f.write("sky.look", &json!({"version":1,"state":"unknown"}));
+    f.pass();
+    f.later(1200);
+    // Another agent of the same account, and a copy of the project.
+    let mut others = vec![more("codex/fix-mean", false), more("claude/fix-mean", true)];
+    others.push(more("fix-mean", false));
+    for (number, other) in (60..).zip(others) {
+        f.hand_in(number, other, good);
+        f.pass();
+        assert_eq!(f.row(41)["by"], "@keeper Spool", "{number}");
+        let mut pulls = f.read("pulls");
+        pulls[number.to_string()]["state"] = json!("CLOSED");
+        f.write("pulls", &pulls);
+    }
+    f.hand_in(50, more("claude/fix-mean-1-x9f2", false), good);
+    f.pass();
+    assert_eq!(f.row(41)["by"], "sky");
+    // A second one is not its own while the first is open.
+    f.hand_in(51, more("claude/fix-mean-2", false), good);
+    f.pass();
+    let done = f.pass();
+    assert_eq!(done["landings"][0]["by"], "sky");
+    let own = f.read(".spool/improve/main/progress.json");
+    let own = &own["tracker"]["offers"]["jobs"]["41"]["pulls"]["51"];
+    assert_eq!(own["by"], "@keeper Spool");
+    let job = f.away();
+    assert_eq!(
+        (&job["status"], &job["away"]["status"]),
+        (&json!("verified"), &json!("#50 was merged for it."))
+    );
+}
+
+#[test]
 fn a_session_is_at_work_only_once_something_shows_it() {
     let f = Outside::new(json!({"cloud":["sky"]}));
     fs::write(f.root().join("sky.start"), STARTED).unwrap();

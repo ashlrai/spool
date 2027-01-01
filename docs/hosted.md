@@ -229,7 +229,9 @@ personal allowance; for included-only use with no paid overflow, list only monit
 account, and leave `credit` workers out of `cloud`.
 
 In the app, a session stands beside the agents on your own computers. Choose it to see how it
-stands, with a link to its page and to its pull request.
+stands, with a link to its page and to its pull request. Where its maker does not say which one that
+is, it is the first that closes the issue from a branch such as `claude/fix-mean`, which begins
+with the name of the maker.
 
 A session can push to every branch that its account may push to. Protect the one that your
 changes go into with [a ruleset](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets)
