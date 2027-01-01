@@ -153,8 +153,8 @@ def packet(args, action, reviewed=None):
     if not ascii_body:
         # Printable characters need no category lookup; the rest are looked up once each.
         if not text.isprintable() and not text.translate({9: None, 10: None, 13: None}).isprintable():
-            for char in set(char for char in text if not char.isascii()):
-                if not char.isprintable() and unicodedata.category(char) in ("Cf", "Co", "Cn", "Zl", "Zp"):
+            for char in set(char for char in text if not char.isascii() and not char.isprintable()):
+                if unicodedata.category(char) in ("Cf", "Co", "Cn", "Zl", "Zp"):
                     refuse(char)
     return row
 
