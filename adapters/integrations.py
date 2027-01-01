@@ -261,20 +261,22 @@ def plugin(name, row):
 
 
 def claude_plugins(raw):
-    def project(row):
-        name = row.get("id")
-        if not isinstance(name, str):
-            return None
-        # A longer prefix cannot match a public label.
-        end = name.find("@", 0, MAX_LABEL_LENGTH + 1)
-        return plugin(name[:end] if end >= 0 else name, row)
-
     rows = decode(raw)
     require(isinstance(rows, list) and len(rows) <= MAX_ROWS)
-    require(all(isinstance(row, dict) for row in rows))
-    # A Claude Code without any plugin lists its own parts too.
-    own = [row for row in rows if not str(row.get("id")).endswith("@builtin")]
-    return collect(own, project)
+    known, other = {}, 0
+    for row in rows:
+        require(isinstance(row, dict))
+        name = row.get("id")
+        if not isinstance(name, str):
+            other += 1
+            continue
+        # A Claude Code without any plugin lists its own parts too.
+        if name.endswith("@builtin"):
+            continue
+        # A longer prefix cannot match a public label.
+        end = name.find("@", 0, MAX_LABEL_LENGTH + 1)
+        other += merge(known, plugin(name[:end] if end >= 0 else name, row))
+    return finish(known, other)
 
 
 def codex_plugins(result):

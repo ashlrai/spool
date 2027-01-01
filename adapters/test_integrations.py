@@ -1332,6 +1332,30 @@ class Integrations(unittest.TestCase):
             result, {"state": "ok", "items": [scan.item("canva", enabled=True)], "other": 1}
         )
 
+    def test_claude_plugins_do_not_stringify_non_string_ids(self):
+        import tracemalloc
+
+        large = "x" * 1_000_000
+        rows = [
+            dict(id="canva@market", enabled=True),
+            dict(id="agents@builtin", enabled=True),
+            dict(id={"data": large}),
+        ]
+        # Count only allocations made after JSON decoding.
+        with patch("integrations.decode", return_value=rows):
+            tracemalloc.start()
+            try:
+                current, _ = tracemalloc.get_traced_memory()
+                tracemalloc.reset_peak()
+                result = scan.claude_plugins(b"[]")
+                _, peak = tracemalloc.get_traced_memory()
+            finally:
+                tracemalloc.stop()
+        self.assertLess(peak - current, len(large) // 10)
+        self.assertEqual(
+            result, {"state": "ok", "items": [scan.item("canva", enabled=True)], "other": 1}
+        )
+
     def test_unknown_claude_plugins_ignore_non_boolean_enabled_values(self):
         claude = [
             dict(id="canva@" + PRIVATE, enabled=True),
