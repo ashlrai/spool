@@ -1165,18 +1165,22 @@ test('the pool distinguishes the OpenAI organization from ChatGPT and Codex with
 test('the narrow resource pool shares the fleet reading and opens Compute without a new check',async({page})=>{
   await page.setViewportSize({width:990,height:850})
   const compute={...computers,machines:{...computers.machines,air:{...computers.machines.air,
-    sample:{...computers.machines.air.sample,cpu_threads:8,cpu_busy_bps:0,ram_total_bytes:16*gb}}}}
+    sample:{...computers.machines.air.sample,cpu_threads:8,cpu_busy_bps:0,ram_total_bytes:16*gb,ram_available_bytes:6*gb}}}}
   const {pool,reads,errors}=await open(page,{accounts:[claude,codex,openai,devin,here],compute,layout:{version:2,rail:'open',wide:180}})
-  const table=pool.getByRole('table',{name:'Computer readings'})
-  await expect(table.locator('tbody tr')).toHaveCount(3)
-  await expect(table.locator('tbody tr').first().locator('th,td')).toHaveText(['Here','12','24%','64 GiB'])
-  await expect(table.locator('tbody tr').nth(1).locator('th,td')).toHaveText(['air','8','0%','16 GiB'])
-  await expect(table.getByRole('columnheader',{name:'CPU threads'})).toBeVisible()
-  await expect(table.getByRole('columnheader',{name:'CPU busy'})).toBeVisible()
-  await expect(table).toBeInViewport({ratio:.99})
-  expect(await table.evaluate(e=>e.getBoundingClientRect().width<=e.parentElement!.clientWidth)).toBe(true)
-  expect(await table.locator('tr').evaluateAll(rows=>rows.every(row=>row.clientHeight<=24))).toBe(true)
-  expect(await cutOff(pool.locator('h2,.poolComputers th,.poolComputers td'))).toEqual([])
+  const readings=pool.getByRole('region',{name:'Computer readings'})
+  await expect(readings.locator('dl')).toHaveCount(3)
+  await expect(readings.locator('dl').first().locator('dt,dd')).toHaveText(['Here','12','24%','64 GiB'])
+  await expect(readings.locator('dl').nth(1).locator('dt,dd')).toHaveText(['air','8','0%','16 GiB'])
+  const metrics=readings.locator('dl').nth(1).getByRole('definition')
+  await expect(metrics.nth(0)).toHaveAccessibleDescription('CPU threads')
+  await expect(metrics.nth(1)).toHaveAccessibleDescription('CPU busy')
+  await expect(metrics.nth(2)).toHaveAccessibleDescription('Installed RAM, 6 GiB available')
+  // The active page owns its table headers, including Spend's model columns.
+  await expect(pool.getByRole('columnheader')).toHaveCount(0)
+  await expect(readings).toBeInViewport({ratio:.99})
+  expect(await readings.evaluate(e=>e.getBoundingClientRect().width<=e.parentElement!.clientWidth)).toBe(true)
+  expect(await readings.locator('dt,dd').evaluateAll(rows=>rows.every(row=>row.clientHeight<=24))).toBe(true)
+  expect(await cutOff(pool.locator('h2,.poolComputers dt,.poolComputers dd'))).toEqual([])
   expect(await pool.locator('h2').evaluate(e=>{
     const text=document.createRange();text.selectNodeContents(e)
     return text.getBoundingClientRect().bottom<=e.parentElement!.getBoundingClientRect().bottom-4
@@ -1187,9 +1191,9 @@ test('the narrow resource pool shares the fleet reading and opens Compute withou
   const pager=pool.locator('.poolMore')
   await expect(pager).toHaveText(/more below/)
   await pager.click()
-  await expect(table).toBeInViewport({ratio:.99})
+  await expect(readings).toBeInViewport({ratio:.99})
   const before=reads.length
-  const more=table.getByRole('button',{name:'Open Compute'})
+  const more=readings.getByRole('button',{name:'Open Compute'})
   await more.focus()
   await page.keyboard.press('Enter')
   await expect(page.getByRole('heading',{level:1,name:'Compute'})).toBeVisible()
@@ -1204,32 +1208,32 @@ test('computer rows age in place and never show stale, failed or missing values 
     spare:{...air,fresh:false},future:{...air,sample:{...air.sample,observed_at:now+120}},
     'host.example.test':{...air,sample:{...air.sample,cpu_busy_bps:null}}}}
   const {pool,look,errors}=await open(page,{compute})
-  const table=pool.getByRole('table',{name:'Computer readings'})
-  const row=(label:string)=>table.locator('tbody tr').filter({hasText:label})
+  const readings=pool.getByRole('region',{name:'Computer readings'})
+  const row=(label:string)=>readings.locator('dl').filter({hasText:label})
   await expect(row('Here')).toContainText('24%')
-  await expect(row('Here').getByRole('rowheader')).toHaveAttribute('title','Read 10s ago')
+  await expect(row('Here').getByRole('term')).toHaveAttribute('title','Read 10s ago')
   await expect(row('air')).toContainText('Not read')
   await expect(row('studio')).toContainText('Check failed')
   await expect(row('spare')).toContainText('Last reading')
   await expect(row('future')).toContainText('Clock ahead')
-  await expect(table).not.toContainText('host.example.test')
+  await expect(readings).not.toContainText('host.example.test')
   await expect(row('Remote')).toContainText('—')
   await page.clock.setFixedTime((now+36)*1000)
   await look()
   await expect(row('Here')).toContainText('Last reading')
-  await expect(table).not.toContainText(/%|GiB/)
+  await expect(readings).not.toContainText(/%|GiB/)
   expect(errors).toEqual([])
 })
 
 test('the pool withdraws a reading when Compute answers for another factory',async({page})=>{
   const compute={...computers}
   const {pool}=await open(page,{compute})
-  const table=pool.getByRole('table',{name:'Computer readings'})
-  await expect(table).toContainText('64 GiB')
+  const readings=pool.getByRole('region',{name:'Computer readings'})
+  await expect(readings).toContainText('64 GiB')
   compute.pool_sha256='c'.repeat(64)
-  await table.getByRole('button',{name:'Open Compute'}).click()
+  await readings.getByRole('button',{name:'Open Compute'}).click()
   await expect(pool).toContainText('Computer readings unavailable')
-  await expect(table).toHaveCount(0)
+  await expect(readings).toHaveCount(0)
 })
 
 test('the fleet map names each computer by its system and model, and says when one was not read',async({page})=>{

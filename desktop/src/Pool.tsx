@@ -74,7 +74,7 @@ export function Pool({app,state}:{app:App;state:LayoutState}){
   // How many rows are not wholly in sight. The line that says so takes room itself, and goes where they would fit without it.
   const count=()=>{
     const el=list.current!,box=el.getBoundingClientRect(),line=root.current!.querySelector('.poolMore')?.clientHeight??0
-    const rows=el.scrollHeight>el.clientHeight+line?[...el.querySelectorAll('.account,.poolComputers tbody tr')].map(e=>e.getBoundingClientRect()):[]
+    const rows=el.scrollHeight>el.clientHeight+line?[...el.querySelectorAll('.account,.poolComputers dt')].map(e=>e.getBoundingClientRect()):[]
     const [below,above]=[rows.filter(r=>r.bottom>box.bottom+2).length,rows.filter(r=>r.top<box.top-2).length]
     setMore(was=>was.below===below&&was.above===above?was:{below,above})
   }
@@ -144,22 +144,25 @@ function PoolComputers({app}:{app:App}){
   if(report===null)return <p>Computer readings unavailable. <button className="link" onClick={()=>app.navigate('compute')}>Open Compute</button></p>
   const hosts=Object.entries(report?.machines??{}).sort(([a],[b])=>a==='local'?-1:b==='local'?1:a.localeCompare(b))
   if(!report||!hosts.length)return null
-  return <table className="poolComputers" aria-label="Computer readings">
-    <thead><tr><th><button className="link" aria-label="Open Compute" onClick={()=>app.navigate('compute')}>Compute</button></th>
-      <th aria-label="CPU threads" title="CPU threads">CPU</th><th aria-label="CPU busy" title="CPU busy">Busy</th>
-      <th title="Installed RAM">RAM</th></tr></thead>
-    <tbody>{hosts.map(([id,m],i)=>{
+  return <section className="poolComputers" aria-label="Computer readings">
+    <button className="link" aria-label="Open Compute" onClick={()=>app.navigate('compute')}>Compute</button>
+    <span title="CPU threads">CPU</span><span title="CPU busy">Busy</span><span title="Installed RAM">RAM</span>
+    {hosts.map(([id,m],i)=>{
       // Show only simple aliases. Addresses and connection strings stay out of the rail.
       const name=id==='local'?'Here':/^[a-z][a-z0-9_-]*$/i.test(id)?id:'Remote '+(i+1)
       const s=m.sample,status=app.readError?'Read failed':m.scan_failed?'Check failed':!s?'Not read':
         s.observed_at>now||report.as_of>now?'Clock ahead':!shareNow(m,report.as_of,now,false)?'Last reading':null
       const age=s&&s.observed_at<=now?'Read '+elapsed(s.observed_at,now).toLowerCase():undefined
-      return <tr key={id}><th scope="row" title={age} aria-label={age?name+', '+age:undefined}>{name}</th>{status||!s?<td colSpan={3}>{status}</td>:<>
-        <td>{s.cpu_threads??'—'}</td><td aria-label={s.cpu_busy_bps==null?'CPU busy unknown':undefined}>{computeValue(s,'cpu')}</td>
-        <td title={s.ram_available_bytes==null?'Available RAM unknown':bytes(s.ram_available_bytes)+' available'}>{bytes(s.ram_total_bytes)}</td>
-      </>}</tr>
-    })}</tbody>
-  </table>
+      const busy=computeValue(s,'cpu'),ram=bytes(s?.ram_total_bytes)
+      return <dl key={id}><dt title={age}>{name}</dt>
+        {status||!s?<dd className="unreadComputer">{status}</dd>:<>
+          <dd title="CPU threads">{s.cpu_threads??'—'}</dd>
+          <dd title={s.cpu_busy_bps==null?'CPU busy unknown':'CPU busy'}>{busy}</dd>
+          <dd title={'Installed RAM, '+(s.ram_available_bytes==null?'available memory unknown':bytes(s.ram_available_bytes)+' available')}>{ram}</dd>
+        </>}
+      </dl>
+    })}
+  </section>
 }
 
 const messagesBlocked=(a:Account)=>a.teammate?.closed===true

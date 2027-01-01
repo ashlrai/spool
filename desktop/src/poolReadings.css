@@ -5,11 +5,11 @@
 .apiMark .spoolBrand{filter:brightness(0) invert(1)}
 
 /* Each computer once, even if several accounts use it. */
-.poolComputers{margin-top:4px;font-size:12px;line-height:16px;color:var(--soft)}
-.poolComputers :is(th,td){height:20px;padding:0 2px;text-align:right;background:none;overflow:visible}
-.poolComputers th:first-child{padding-left:4px;text-align:left;font-weight:550}
-.poolComputers :is(th,td):last-child{padding-right:4px}
-.poolComputers tbody th{color:var(--ink);white-space:normal;overflow-wrap:anywhere}
-.poolComputers td{white-space:normal}
-.poolComputers .link{font:inherit}
-.poolComputers .link::after{inset:-6px 0}
+.poolComputers{display:grid;grid-template-columns:1fr auto auto auto;column-gap:4px;padding:0 4px;
+  text-align:right;line-height:20px;color:var(--soft);font-variant-numeric:tabular-nums}
+.poolComputers dl{display:contents}
+.poolComputers dt{color:var(--ink);text-align:left;font-weight:550;overflow-wrap:anywhere}
+.poolComputers dd{margin:0}
+.poolComputers .unreadComputer{grid-column:2/-1}
+.poolComputers .link{font-size:inherit;justify-self:start}
+.poolComputers .link::after{inset:-4px 0}
