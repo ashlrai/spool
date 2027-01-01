@@ -102,6 +102,17 @@ function story(canvas) {
     if (el.isConnected) return
     hole.append(el)
     hole.classList.add('live')
+    // A split view here would give the graph less than 240px. Stack the
+    // live canvas above its words and keep the whole clock on screen.
+    if (hole.classList.contains('night')) {
+      const narrow = matchMedia('(max-width: 499px) and (orientation: landscape)')
+      const stack = () => {
+        hole.parentElement.style.paddingRight = narrow.matches ? '0' : ''
+        hole.style.cssText = narrow.matches ? 'position:relative;inset:auto;margin:auto;max-width:100svh;height:100svh' : ''
+      }
+      narrow.addEventListener('change', stack)
+      stack()
+    }
     watch.observe(el)
   }
 
@@ -252,6 +263,17 @@ function story(canvas) {
       l.middle = l.left + stride / 2
       l.step = stride / (l.rows.length + 1)
     }
+    // A phone turned sideways can leave less room than in portrait. Keep
+    // names under their badges, using the space over the clock when needed.
+    const labelSize = min(13, max(11, floor(stride / 4)))
+    type(labelSize, 600)
+    let edge = merge - 14
+    for (let i = lanes.length - 1; i >= 0; i--) {
+      const lane = lanes[i], [main, other] = lane.name.split(' on ')
+      const half = ctx.measureText(main).width / 2
+      lane.label = {main, other: other?.replace('another ', 'other '), x: min(lane.middle, edge - half)}
+      edge = lane.label.x - half - 6
+    }
     const x = r => r.lane.left + (r.row + 1) * r.lane.step
     // Where several actual landings are close in time, move their dots sideways,
     // never down the clock. Each landing still has its own exact vertical time.
@@ -267,7 +289,7 @@ function story(canvas) {
       hours.push([h, y(h)])
     }
     const rails = [...lanes.flatMap(l => l.rows.map((_, row) => l.left + (row + 1) * l.step)), merge]
-    return {kind: 'night', time: {down: true, box, lanes, runs, kept, top, bottom, merge, start, stop, hours, x, y},
+    return {kind: 'night', time: {down: true, box, lanes, labelSize, runs, kept, top, bottom, merge, start, stop, hours, x, y},
       at: tools.map((_, i) => {
         const lane = lanes.find(l => l.tool === i)
         return lane ? [lane.middle, box.y + 32, 30, 0, 1] : [rails[i % rails.length], top, 6, 0, 0]
@@ -498,7 +520,7 @@ function story(canvas) {
     ctx.globalAlpha = 1
   }
 
-  function hoursDown(clock, {box, lanes, runs, kept, top, bottom, merge, start, stop, x, y}, alpha, play) {
+  function hoursDown(clock, {box, lanes, labelSize, runs, kept, top, bottom, merge, start, stop, x, y}, alpha, play) {
     const until = mix(start, stop, play), done = kept.filter(c => c.at < until)
     ctx.globalAlpha = alpha
     const line = (a, b, c, d, color, width = 1) => {
@@ -552,14 +574,13 @@ function story(canvas) {
     ctx.fillText('Spool graph', box.x, box.y + 12)
     if (logo.naturalWidth) ctx.drawImage(logo, merge - 14, box.y + 18, 28, 28)
     ctx.textAlign = 'center'
-    type(11, 600)
-    for (const l of lanes) {
-      const [main, other] = l.name.split(' on ')
-      ctx.fillText(main, l.middle, box.y + 55)
-      if (other) ctx.fillText(other.replace('another ', 'other '), l.middle, box.y + 67)
+    type(labelSize, 600)
+    for (const {label} of lanes) {
+      ctx.fillText(label.main, label.x, box.y + 60)
+      if (label.other) ctx.fillText(label.other, label.x, box.y + 75)
     }
-    ctx.fillText(String(done.length), merge, box.y + 55)
-    ctx.fillText('merged', merge, box.y + 67)
+    ctx.fillText(String(done.length), merge, box.y + 60)
+    ctx.fillText('merged', merge, box.y + 75)
     ctx.textAlign = 'left'
     ctx.globalAlpha = 1
   }
