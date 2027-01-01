@@ -843,7 +843,10 @@ def main():
         raise Arguments("No observation. agy --map requires --group with the exact name "
                         "of an enabled group. List the exact group names with --inventory.")
     require_args(not args.group or len(args.group) == 1)
-    require_args(args.timeout is None or (args.fetch and 1 <= args.timeout <= 30))
+    if args.timeout is not None and not args.fetch:
+        raise Arguments("No observation. --timeout requires --fetch. "
+                        "Omit --timeout when piping a snapshot.")
+    require_args(args.timeout is None or 1 <= args.timeout <= 30)
     selected = args.limit_id[0] if args.limit_id else None
     group = args.group[0] if args.group else None
     require_args(all(name and name.isprintable() for name in (selected, group) if name is not None))

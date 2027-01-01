@@ -698,6 +698,18 @@ print(json.dumps(%r))
                 self.assertNotIn(PRIVATE.encode(), result.stderr)
                 self.assertEqual(result.stderr.strip(), ARGUMENTS.encode())
 
+    def test_timeout_without_fetch_says_what_to_remove(self):
+        data = agy()
+        result = self.invoke(data, *AGY, "--timeout", "3")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, b"")
+        self.assertEqual(
+            result.stderr,
+            b"No observation. --timeout requires --fetch. "
+            b"Omit --timeout when piping a snapshot.\n",
+        )
+        self.check(data, *AGY, short=9876)
+
     def test_duplicate_map_targets_say_what_happened_and_what_to_do(self):
         why = ("No observation. Two mappings cannot share a Spool window. "
                "Give each window a different name.")
