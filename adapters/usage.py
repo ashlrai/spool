@@ -302,6 +302,9 @@ def agy_limits(data, group):
                      "--group and --map to find an enabled group.")
     buckets = selected["buckets"]
     require(isinstance(buckets, list))
+    if not buckets:
+        raise Reason("The configured agy group has no quota windows. Use --inventory instead of "
+                     "--group and --map to check other groups.")
     return unique([(item["window"], item) for item in buckets])
 
 

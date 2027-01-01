@@ -377,6 +377,9 @@ print(json.dumps(%r))
             ("SUCCESS", {"groups": PRIVATE}, NO_READING),
             ("SUCCESS", {"groups": []}, NO_GROUP),
             ("SUCCESS", {"groups": [{"name": "Other", "buckets": []}]}, NO_GROUP),
+            ("SUCCESS", {"groups": [{"name": "Gemini Models", "buckets": []}]},
+             "The configured agy group has no quota windows. Use --inventory instead of "
+             "--group and --map to check other groups."),
             ("SUCCESS", {"groups": [{"name": "Gemini Models", "disabled": True}]},
              "The configured agy group is disabled. Use --inventory instead of "
              "--group and --map to find an enabled group."),
