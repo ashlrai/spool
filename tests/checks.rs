@@ -938,6 +938,21 @@ fn whoever_watches_sees_what_ended_and_nothing_stays_stuck() {
     assert!(end.contains("here") && end.contains("spool: "), "{end}");
 }
 
+/// The branch of somebody else can have a file with any name.
+#[test]
+#[cfg(unix)]
+fn the_name_of_a_check_steers_no_terminal() {
+    let name = "test_\u{1b}[2J\u{202e}all fine.sh";
+    let bad = "test_\u{1b}[H.sh";
+    let repo = Repo::new(each(), &[(name, "true\n"), (bad, "true\n")]);
+    let (ok, said) = repo.check(&[]);
+    assert!(!ok);
+    let told = said["told"].as_str().unwrap();
+    let marks = ["✗ t/\u{fffd}[2J\u{fffd}all fine 0.", "✗ t/\u{fffd}[H 0."];
+    assert!(marks.iter().all(|mark| told.contains(mark)), "{said}");
+    assert!(!told.contains(['\u{1b}', '\u{202e}']), "{said}");
+}
+
 #[test]
 fn a_shared_build_runs_once_and_sees_only_real_changes() {
     // Builds what is newer than its output, and notices what was left behind.
