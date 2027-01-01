@@ -83,6 +83,27 @@ test('a private browser can sign in and out with no other routes, scripts or per
   assert.deepEqual(paths, ['/account', '/api/account', start, callback, '/account', '/api/account', signout])
 })
 
+test('a stalled account check after GitHub can be retried without signing in again', async t => {
+  const { page, enter, leave, f, paths } = await preview(t)
+  // Let the callback set its cookie, then leave the first account request unanswered.
+  const account = origin + '/api/account'
+  await page.route(account, () => {}, { times: 1 })
+  const checking = page.waitForRequest(account)
+  await enter.click()
+  await checking
+  await page.clock.fastForward(10_000)
+  const retry = page.getByRole('button', { name: 'Try again' })
+  await retry.waitFor()
+  assert.equal(await page.getByRole('status').textContent(), 'The sign-in check timed out.')
+  assert.equal(await page.locator('#login').textContent(), '')
+  assert.equal(await enter.isVisible(), false)
+  await retry.click()
+  await leave.waitFor()
+  assert.equal(await page.locator('#login').textContent(), '@invited')
+  assert.deepEqual(paths.filter(path => path === start || path === callback), [start, callback])
+  assert.equal(f.calls.length, 2)
+})
+
 test('a narrow dark page fits, shows errors without exposing the ID and clears on expiry', async t => {
   const { page, enter, leave, f, context } = await preview(t, {
     viewport: { width: 320, height: 568 }, colorScheme: 'dark',
