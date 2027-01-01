@@ -1698,7 +1698,9 @@ class Keeper:
         return True
 
     def report(self, status):
-        return {**self.data, "version": 1, "status": status}
+        fields = ("places", "latest", "notes", "checked_at", "next_at", "held", "held_for", "reason", "updated")
+        return {"version": 1, "status": status,
+                **{key: self.data[key] for key in fields if key in self.data}}
 
     def run(self, when):
         if self.off():

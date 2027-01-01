@@ -1249,6 +1249,16 @@ class UpdateTests(unittest.TestCase):
         saved = json.loads(keeper.record.read_bytes())
         self.assertEqual((saved["reason"], saved["held"]), ("unsupported_platform", "1.1.0"))
 
+    def test_keeper_leaves_unrelated_fields_out_of_update_reports(self):
+        keeper = updater.Keeper(self.home, self.target)
+        updater.tree(self.home, keeper.base, create=True)
+        saved = b'{"version":1,"held":"1.1.0","next_at":101,"private":"other job"}'
+        keeper.record.write_bytes(saved)
+        with patch.dict(os.environ, {"DISABLE_UPDATES": "0"}), patch.object(updater.time, "time", return_value=100):
+            report = keeper.run("due")
+        self.assertEqual(report, {"version": 1, "status": "not_due", "places": {}, "held": "1.1.0", "next_at": 101})
+        self.assertEqual(keeper.record.read_bytes(), saved)
+
     def test_keeper_rejects_linked_update_records(self):
         keeper = updater.Keeper(self.home, self.target)
         updater.tree(self.home, keeper.base, create=True)
