@@ -1980,8 +1980,8 @@ class VisibleTests(unittest.TestCase):
         rows[0][2] = "$0.19"
         self.read.return_value = (json.dumps(rows) + "\n").encode()
         self.assertEqual(visible.capture_dashboard("safari", "openai"), rows)
-        for balance in ("$15 / $3.48", "$05 / $15", "$3.48 / $015",
-                        "not dollars"):
+        for balance in ("$15 / $3.48", "$0 / $0", "$0.00 / $0.00",
+                        "$05 / $15", "$3.48 / $015", "not dollars"):
             rows[0][2] = balance
             self.read.return_value = (json.dumps(rows) + "\n").encode()
             with self.assertRaises(ValueError) as caught:
@@ -1998,7 +1998,8 @@ class VisibleTests(unittest.TestCase):
         rows[0][1] = "$4 / $10"
         self.read.return_value = (json.dumps(rows) + "\n").encode()
         self.assertEqual(visible.capture_dashboard("safari", "anthropic"), rows)
-        for balance in ("$15 / $3.48", "$05", "not dollars"):
+        for balance in ("$15 / $3.48", "$0 / $0", "$0.00 / $0.00",
+                        "$05", "not dollars"):
             rows[0][1] = balance
             self.read.return_value = (json.dumps(rows) + "\n").encode()
             with self.assertRaises(ValueError) as caught:
@@ -2067,7 +2068,9 @@ class VisibleTests(unittest.TestCase):
                     b'[["Fable","$05 / $15 USD used","Resets later"]]\n',
                     b'[["Fable","$3.48 / $015 USD used","Resets later"]]\n',
                     b'[["Fable","$3.48 / $15 EUR used","Resets later"]]\n',
-                    b'[["Fable","$15 / $3.48 USD used","Resets later"]]\n'):
+                    b'[["Fable","$15 / $3.48 USD used","Resets later"]]\n',
+                    b'[["Fable","$0 / $0 USD used","Resets later"]]\n',
+                    b'[["Fable","$0.00 / $0.00 USD used","Resets later"]]\n'):
             self.read.return_value = raw
             with self.assertRaisesRegex(
                     ValueError,

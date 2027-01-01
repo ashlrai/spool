@@ -532,7 +532,7 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
                 if money:
                     used, total = (Fraction(amount[1:].replace(",", ""))
                                    for amount in money.groups())
-                    require(used <= total)
+                    require(total > 0 and used <= total)
                 else:
                     match = re.fullmatch(r"(0|[1-9][0-9]{0,2})(\.[0-9]{1,9})?%(?: (?:used|remaining))?", row[1])
                     require(match and Fraction(match[1] + (match[2] or "")) <= 100)
@@ -546,7 +546,7 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
                 if money[2]:
                     amount, total = (Fraction(value[1:].replace(",", ""))
                                      for value in money.groups())
-                    require(amount <= total)
+                    require(total > 0 and amount <= total)
         if source == "claude":
             require(len({row[0] for row in rows}) == len(rows))
         return rows
