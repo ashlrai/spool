@@ -1561,6 +1561,50 @@ fn a_shipped_change_is_merged_and_released_without_anyone() {
     assert_eq!(calls("label="), 0);
 }
 
+/// The project goes on in another repository, where the number of our request is another one's.
+#[cfg(unix)]
+#[test]
+fn a_request_of_somebody_else_with_our_number_is_left_alone() {
+    for state in ["OPEN", "MERGED"] {
+        let f = on_github();
+        let then = "echo $SPOOL_COMMIT >> ../../../../released";
+        f.program(json!({"ship":{"every_minutes":0,"then":["sh","-c",then]}}));
+        f.checks(json!([{"name":"Linux","status":"IN_PROGRESS","conclusion":""}]));
+        assert_eq!(f.round()["delivery"]["stage"], "checking");
+        let hub = f.root().join("hub.git");
+        let hub = hub.to_str().unwrap();
+        f.git(&["-C", hub, "branch", "-qD", "spool/improve"]);
+        f.by_somebody_else("main", "code_.py", "raise SystemExit\n");
+        f.git(&["-C", hub, "branch", "-qm", "spool/improve", "their-idea"]);
+        f.git(&["fetch", "-q", "--prune", "origin"]);
+        let first = f.git(&["-C", hub, "rev-parse", "main"]);
+        let theirs = json!({"number":7,"url":"https://github.com/other/app/pull/7","state":state,
+            "title":"Try something","body":"Not yet.","mergeCommit":{"oid":first},
+            "isCrossRepository":false,"headRefName":"their-idea"});
+        fs::write(f.root().join("request"), theirs.to_string()).unwrap();
+        f.checks(json!([{"name":"Linux","conclusion":"SUCCESS"}]));
+
+        f.until("merged", json!(1));
+        // What went out before goes out there, in a request of its own.
+        let calls = fs::read_to_string(f.root().join("calls")).unwrap_or_default();
+        let does = |line: &&str| {
+            ["create", "edit", "merge"]
+                .iter()
+                .any(|verb| line.starts_with(&format!("[\"pr\", \"{verb}\"")))
+        };
+        let did: Vec<_> = calls.lines().filter(does).take(2).collect();
+        assert!(
+            did.iter().all(|line| line.contains("\"create\"")),
+            "{state}: {did:?}"
+        );
+        let main = f.git(&["-C", hub, "rev-parse", "main"]);
+        f.pass();
+        let released = fs::read_to_string(f.root().join("released")).unwrap();
+        assert_eq!(released.trim(), main, "{state}");
+        assert!(!f.git(&["-C", hub, "show", "main:code_.py"]).contains("SystemExit"));
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_change_that_arrived_says_what_it_waited_for() {
