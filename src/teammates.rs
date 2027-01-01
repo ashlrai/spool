@@ -596,7 +596,7 @@ pub fn view(pool: &Pool, state: &Path, at: u64) -> Value {
             "open":seen.open,"checked_at":seen.checked_at,"failed":seen.failed,
             "quiet":seen.quiet(at).then_some(true),
             "activity":scope.as_ref().and_then(|(pool,state_sha)| local_activity(pool,state_sha,of,state,name,at)),
-            "closed":(of.answers && seen.closed).then_some(true),
+            "closed":(of.answers && of.messages.is_some() && seen.closed).then_some(true),
             "unlimited":of.unlimited.then_some(true),
             "channel":of.channel.as_ref(),
             // Its name for --talk and --write, where the pool has an address of it. The address stays here.

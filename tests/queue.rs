@@ -4366,6 +4366,10 @@ fn an_already_blocked_oversized_job_splits_once_across_restarts() {
     first.wait().unwrap();
     let ids = job_ids(&q);
     assert!(ids.iter().any(|id| id == "held-s1"), "{ids:?}");
+    // The app tells by this last line that nobody has to split it, see desktop/src/model.ts.
+    let why = q.json(&["status", "held"])["why"].take();
+    let told = "\nSplit into 2 smaller jobs with the same checks.";
+    assert!(why.as_str().unwrap().ends_with(told), "{why}");
     assert_eq!(
         ids.iter().filter(|id| id.starts_with("held-s")).count(),
         2,
@@ -4630,7 +4634,7 @@ fn a_job_whose_budget_does_not_pay_for_smaller_ones_is_not_split() {
     assert_eq!(whole["status"], "blocked", "{whole}");
     let why = whole["why"].as_str().unwrap();
     assert!(
-        why.contains("budget of 1 does not pay for 2 smaller jobs"),
+        why.ends_with("\nIts budget of 1 does not pay for 2 smaller jobs."),
         "{why}"
     );
     assert_eq!(q.calls(), "");

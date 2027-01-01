@@ -1,6 +1,6 @@
 .activityStrip,.activityStrip figure,.activityStrip figure>span{display:flex;align-items:center;flex-wrap:wrap}
 .activityStrip{margin-bottom:8px;gap:8px 24px;color:var(--soft);font-size:12px;font-variant-numeric:tabular-nums}
-.activityStrip figure{margin:0;gap:4px 8px;max-width:100%}
+.activityStrip figure{margin:0;gap:4px 8px;max-width:100%;overflow-wrap:anywhere}
 .activityStrip figure>span{gap:4px}
 .activityStrip [role=img]{display:grid;place-items:center;position:relative;isolation:isolate;width:20px;height:20px;border-radius:4px}
 .activityStrip [role=img]::before{content:"";position:absolute;inset:0;z-index:-1;border-radius:inherit;background:var(--thread);opacity:.2}
