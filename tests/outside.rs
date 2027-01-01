@@ -1005,6 +1005,103 @@ fn what_one_merge_closes_is_not_merged_for_a_second_time() {
     );
 }
 
+/// Three jobs for others, each about a file of its own.
+fn three_jobs() -> Outside {
+    let f = three(json!({"cloud":[],"offer":3,"backlog":1}));
+    for _ in 0..3 {
+        f.pass();
+    }
+    let issues = f.read("issues");
+    let numbers = issues.as_array().unwrap().iter();
+    let numbers: Vec<_> = numbers.map(|i| i["number"].as_u64()).collect();
+    assert_eq!(numbers, [Some(41), Some(42), Some(43)], "{issues}");
+    f
+}
+
+/// What the answer to each of them changes, and which of them it is.
+fn answer(f: &Outside, number: u64, more: &str) {
+    let job = number - 9;
+    let title = &f.read("issues")[usize::try_from(job - 41).unwrap()]["title"];
+    let title = title.as_str().unwrap().to_owned();
+    let closes = json!({"closingIssuesReferences":[
+        {"number":job,"url":format!("https://github.com/acme/app/issues/{job}")}]});
+    f.hand_in(number, closes, |project| {
+        match title.split_once(':').unwrap().0 {
+            "mean" => {
+                good(project);
+                let test = fs::read_to_string(project.join("check.py")).unwrap();
+                fs::write(project.join("check.py"), test + more).unwrap();
+            }
+            name => {
+                let least = if name == "low" { "min" } else { "max" };
+                let code = format!("def {name}(rows):\n    return {least}(rows, default=0)\n");
+                fs::write(project.join(format!("{name}.py")), code).unwrap();
+                let was = fs::read_to_string(project.join(format!("check_{name}.py"))).unwrap();
+                let test = format!("{was}assert {name}([]) == 0\n{more}");
+                fs::write(project.join(format!("check_{name}.py")), test).unwrap();
+            }
+        }
+    });
+}
+
+#[test]
+fn several_answers_are_tried_at_once_and_land_in_one_look() {
+    let f = three_jobs();
+    for number in 50..53 {
+        answer(&f, number, "");
+    }
+    f.pass();
+    assert_eq!([50, 51, 52].map(|n| f.state(n)), ["OPEN"; 3]);
+    f.pass();
+    assert_eq!([50, 51, 52].map(|n| f.state(n)), ["MERGED"; 3]);
+    let all = f.git(
+        "hub.git",
+        &["grep", "-h", "-c", "== 0", "main", "--", "check*.py"],
+    );
+    assert_eq!(all.lines().count(), 3, "{all}");
+}
+
+/// Each of them is good by itself. Whoever tries them only like that lands both.
+#[test]
+fn of_two_answers_that_do_not_work_together_only_the_first_lands() {
+    let f = three_jobs();
+    let other = |n: u64| {
+        let title = f.read("issues")[usize::try_from(n).unwrap()]["title"].clone();
+        let title = title.as_str().unwrap().to_owned();
+        title.split_once(':').unwrap().0.to_owned()
+    };
+    answer(&f, 50, "");
+    // The second one counts on what the first one repairs.
+    let name = other(0);
+    let file = if name == "mean" { "code_" } else { &name };
+    let counts = format!(
+        "from {file} import {name}\ntry:\n    {name}([])\nexcept (ValueError, ZeroDivisionError):\n    pass\nelse:\n    raise AssertionError\n"
+    );
+    answer(&f, 51, &counts);
+    fs::write(f.root().join("rule"), "").unwrap();
+    for _ in 0..3 {
+        f.pass();
+    }
+    fs::remove_file(f.root().join("rule")).unwrap();
+    for _ in 0..3 {
+        f.pass();
+    }
+    assert_eq!([50, 51].map(|n| f.state(n)), ["MERGED", "OPEN"]);
+    assert_eq!(f.said(51).len(), 1, "{:?}", f.said(51));
+}
+
+#[test]
+fn an_answer_that_was_tried_together_with_a_bad_one_is_tried_again_without_it() {
+    let f = three_jobs();
+    answer(&f, 50, "raise AssertionError\n");
+    answer(&f, 51, "");
+    f.pass();
+    f.pass();
+    assert_eq!([50, 51].map(|n| f.state(n)), ["OPEN"; 2]);
+    f.pass();
+    assert_eq!([50, 51].map(|n| f.state(n)), ["OPEN", "MERGED"]);
+}
+
 #[test]
 fn what_one_request_in_the_merge_queue_closes_is_not_merged_for_a_second_time() {
     let f = two_ready_in_one_look();

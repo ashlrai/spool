@@ -561,8 +561,8 @@ impl Desk<'_, '_> {
         let Some(area) = self.p.program.area(&offer.area).cloned() else {
             return Ok(Say("Spool no longer looks after this part of the project. Somebody with rights in it decides about this.".into()));
         };
-        let there = self.p.tree.text(&["rev-parse", &self.hub.there()])?;
-        let mut fit = self.fit(&area, id, pull, there)?;
+        let newest = self.p.tree.text(&["rev-parse", &self.hub.there()])?;
+        let mut fit = self.fit(&area, id, pull, newest)?;
         // Checks come from the list. The head is read again with the other numbers.
         let fresh = self.heard["data"]["repository"][format!("p{id}")].clone();
         let head = fresh["headRefOid"]
