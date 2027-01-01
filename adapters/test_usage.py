@@ -2589,8 +2589,14 @@ print(json.dumps(%r))
             defaultServiceTier="priority",
             serviceTiers=[{"id": "priority", "error": PRIVATE}],
         )
+        denied = {"reasoningEffort": "max", "hasPermission": False}
         for listing in (
             {"data": [valid], "error": PRIVATE},
+            {"data": [valid], "permissionDenied": True},
+            {"data": [dict(valid, disabled=True)]},
+            {"data": [dict(valid, supportedReasoningEfforts=[denied])]},
+            {"data": [dict(valid, defaultReasoningEffort="ultra",
+                           supportedReasoningEfforts=[denied])]},
             {"data": [valid, failed]},
             {"data": [valid, skipped]},
             {"data": [bad]},
