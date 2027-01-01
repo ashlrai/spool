@@ -402,10 +402,9 @@ def downloaded(install):
         raw = bounded(order)
         said = decode(raw) if raw.lstrip().startswith(b"{") else plistlib.loads(raw)
         require(isinstance(said, dict))
-        require(
-            all(isinstance(said.get(key), str) for key in ("updateBundleURL", "targetBundleURL"))
-        )
-        urls = [urlsplit(said[key]) for key in ("updateBundleURL", "targetBundleURL")]
+        values = said.get("updateBundleURL"), said.get("targetBundleURL")
+        require(all(isinstance(value, str) for value in values))
+        urls = list(map(urlsplit, values))
         require(all(url.scheme == "file" and url.netloc.lower() in ("", "localhost") for url in urls))
         app, goal = (Path(unquote(url.path)) for url in urls)
         if (
