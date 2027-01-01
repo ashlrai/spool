@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const SPOOL: &str = env!("CARGO_BIN_EXE_spool");
@@ -300,4 +300,58 @@ fn a_newer_version_takes_the_place_of_one_whose_hours_say_nothing() {
     assert_eq!((&record["bad"], &record["before"]), (&json!([]), &usual));
     assert!(f.spool(&["queue", "stop"]).status().unwrap().success());
     assert!(shift.wait().unwrap().success() && improve.wait().unwrap().success());
+}
+
+#[test]
+fn what_is_about_to_go_on_as_another_version_is_not_taken_for_one_that_fell() {
+    let old = PathBuf::from(SPOOL).canonicalize().unwrap();
+    let time = fs::metadata(&old).unwrap().modified().unwrap();
+    let seconds = |at: SystemTime| at.duration_since(UNIX_EPOCH).unwrap().as_secs();
+    for (shift, note, stage) in [
+        (true, "again/queue.json", "ready"),
+        (false, "again/improve-main.json", "loop_ready"),
+    ] {
+        let f = Factory::new(BUILD);
+        let new = f.root().canonicalize().unwrap().join("new");
+        fs::copy(&old, &new).unwrap();
+        let mut run = match shift {
+            true => f.start(&["queue", "work"]),
+            false => f.start_loop(),
+        };
+        let said = |args: &[&str]| -> Value {
+            let said = f.spool(args).stdout(Stdio::piped()).output().unwrap();
+            serde_json::from_slice(&said.stdout).unwrap()
+        };
+        let works = || match shift {
+            true => said(&["queue", "status"])["consumer_active"] == true,
+            false => said(&["improve", "status"])["running"] == true,
+        };
+        f.until("began", || f.file(note)["back"] == 0 && works());
+        // Another version is ready. Somebody else has the list of them for a while, so this one
+        // has let go of its place and cannot change yet.
+        let folder = f.root().join(".spool/newest");
+        fs::create_dir_all(&folder).unwrap();
+        let hold = fs::File::create(folder.join("lock")).unwrap();
+        hold.lock().unwrap();
+        let now = seconds(SystemTime::now());
+        f.write(
+            &json!({"stage":stage,"since":now,"looked":now,"commit":"c0ffee","to":new,
+            "former":[[old, seconds(time)]]}),
+        );
+        f.until("let go", || !works());
+        let fell = said(&["queue", "status"])["still"].take();
+        let ended = |row: &&Value| row["kind"] == "ended";
+        let fell: Vec<_> = fell
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(ended)
+            .collect();
+        assert!(fell.is_empty(), "{fell:?}");
+        drop(hold);
+        f.until("changed", || f.run()[usize::from(!shift)] == new && works());
+        assert_eq!(f.record()["bad"], json!([]));
+        assert!(f.spool(&["queue", "stop"]).status().unwrap().success());
+        assert!(run.wait().unwrap().success());
+    }
 }

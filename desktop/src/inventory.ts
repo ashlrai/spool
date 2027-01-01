@@ -1,6 +1,6 @@
 import { identityMark, workerMarks } from './brands/catalog'
 import { owners, type Owner } from './layout'
-import { about, blockedBy, elapsed, formatNum, jobsOf, lastUsed, limitedUntil, meterName, modelName, modeOf, modes, otherCapabilities, ownName, percent, pretty, readingValid, targetLabel, time, workerName, workerState, workOf, type Mode } from './model'
+import { about, blockedBy, elapsed, endOf, formatNum, jobsOf, lastUsed, limitedUntil, meterName, modelName, modeOf, modes, otherCapabilities, ownName, percent, pretty, readingValid, targetLabel, time, workerName, workerState, workOf, type Mode } from './model'
 import { hostName, loginOf, nameOf } from './names'
 import type { Reading, Snapshot, TopologyNode, TopologyReport, Uses, Worker, WorkerInfo } from './types'
 
@@ -8,7 +8,7 @@ import type { Reading, Snapshot, TopologyNode, TopologyReport, Uses, Worker, Wor
 // what was only found on a computer. The fleet map draws from the same rows.
 export const kinds={subscription:'Subscription',cli:'CLI',api:'API key',local:'Local model',sdk:'SDK',agent:'Persistent agent',computer:'Computer'} as const
 export type Kind=keyof typeof kinds
-export type Left={share:number|null;text:string;at:number|null;ends?:boolean;title?:string;exact?:string;age?:string
+export type Left={share:number|null;text:string;at:number|null;ends?:boolean;unbegun?:boolean;title?:string;exact?:string;age?:string
   /** Only Spool counts it. It says nothing of what the account has left. */
   own?:boolean
   /** Why this number is only a previous reading. */
@@ -62,9 +62,9 @@ function leftOf(s:Snapshot,w:WorkerInfo,now:number):Left|undefined{
     const r=s.windows[id],used=r?lastUsed(r,now):null
     if(used===null||r.kind==='observed'&&(!r.observed_at||r.observed_at>s.as_of))return []
     const age=readAt(r,now),old=r.doubt?'Unconfirmed':readingValid(r,now)?undefined:age
-    return [{id,left:100-used,at:r.reset_at??r.expires_at,ends:isCredit(id,r),old,age}]
+    return [{id,left:100-used,at:endOf(r),ends:isCredit(id,r),unbegun:r.unbegun,old,age}]
   }).sort((a,b)=>Number(!!a.old)-Number(!!b.old)||a.left-b.left)
-  if(read)return {share:read.left,text:about(read.left),exact:percent(read.left),at:read.old?null:read.at,ends:read.ends,old:read.old,age:read.age,title:meterName(read.id)}
+  if(read)return {share:read.left,text:about(read.left),exact:percent(read.left),at:read.old?null:read.at,ends:read.ends,unbegun:read.unbegun,old:read.old,age:read.age,title:meterName(read.id)}
   if(w.windows.length)return {share:null,text:'Usage unknown',at:null,old:'No reading'}
   const own=ownLimit(s,w.group)
   return own&&{...own,own:true,at:s.groups[w.group].expires_at,ends:true,title:'Your limit for Spool'}

@@ -1,4 +1,4 @@
-import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
 import { ArrowUp, Check, ChevronDown, CircleAlert, CircleDashed, ListRestart, LoaderCircle, MessageSquareText, PanelRight, PictureInPicture2, RefreshCw, Search, Undo2, X } from 'lucide-react'
 import { mapOf } from './inventory'
@@ -163,7 +163,7 @@ function Reply({app,turn}:{app:App;turn:Turn}){
 
 type LeaderProps={app:App;state:LayoutState;close:()=>void;dock:()=>void;carry:{map:string;says:string}|null;drop:()=>void}
 /** Where somebody was in the message field, under which version of the pool file. */
-type Wrote={token:string;from:number;to:number}|null
+type Wrote={token:string;focused:boolean;top:number;range:Parameters<HTMLTextAreaElement['setSelectionRange']>|null}|null
 /** A draft belongs to the current factory, not whether its panel is open or which version its pool file has. */
 export function Leader(props:LeaderProps){
   const {token,file}=props.app.session!,[input,change]=useDraft(file,'leader.text'),wrote=useRef<Wrote>(null)
@@ -182,18 +182,47 @@ function LeaderPanel({app,state,close,dock,carry,drop,input,setInput,wrote}:Lead
   const tag=seen&&dropped!==seen.map?seen:null
   useEffect(()=>{if(!seen)setDropped(null)},[seen?.map])
   const {token,access:{trusted}}=app.session!,ready=trusted&&(!!app.leaders.length||!!who)
-  // A new version of the pool file draws the panel again. Who was in the message field gets back to the same place there.
+  const [fileNotice,setFileNotice]=useState(false)
+  useEffect(()=>setFileNotice(false),[input,app.panel])
+  const revealComposer=()=>box.current?.closest('.composer')?.scrollIntoView({block:'nearest'})
+  useLayoutEffect(()=>{if(fileNotice)revealComposer()},[fileNotice])
+  // The bottom panel can stack the message below the thread without another focus event.
   useLayoutEffect(()=>{
-    if(wrote.current?.token===token)wrote.current=null
-    if(wrote.current)aside.current?.focus()
-    return()=>{const field=box.current;wrote.current=field&&document.activeElement===field?{token,from:field.selectionStart,to:field.selectionEnd}:null}
+    const watch=new ResizeObserver(()=>{if(document.activeElement===box.current)revealComposer()})
+    watch.observe(aside.current!)
+    return()=>watch.disconnect()
+  },[])
+  // A copied picture can also carry text. Don't let that text silently replace part of a draft.
+  function textOnly(e:ClipboardEvent|DragEvent){
+    const data='clipboardData' in e?e.clipboardData:e.dataTransfer
+    if(!data?.types.includes('Files'))return
+    e.preventDefault()
+    if(e.type!=='dragover')setFileNotice(true)
+  }
+  function restoreSelection(){
+    const field=box.current,saved=wrote.current
+    if(field&&saved?.range){
+      field.setSelectionRange(...saved.range)
+      field.scrollTop=saved.top
+    }
+    wrote.current=null
+  }
+  useLayoutEffect(()=>{
+    // Hide moves focus to the button first. Only a new pool version needs to move it back.
+    if(wrote.current?.token===token)restoreSelection()
+    else if(wrote.current?.focused)aside.current?.focus()
+    else wrote.current=null
+    return()=>{
+      const field=box.current
+      wrote.current=field?{token,focused:document.activeElement===field,top:field.scrollTop,
+        range:field.value?[field.selectionStart,field.selectionEnd,field.selectionDirection]:null}:null
+    }
   },[token,wrote])
   // Only hand off focus from the panel itself after a deliberate open before its reading.
   useLayoutEffect(()=>{
     if(!app.panel||!ready||document.activeElement!==aside.current)return
     box.current?.focus()
-    if(wrote.current)box.current?.setSelectionRange(wrote.current.from,wrote.current.to)
-    wrote.current=null
+    restoreSelection()
   },[app.panel,ready,wrote])
   const {next,passed,back}=who||!app.snapshot?{next:who?[who.m.name]:[],passed:[],back:''}:order(app.snapshot,app.leaders,app.now),held=who&&obstacle(app.snapshot!,who,app.now)
   const prompts=state.layout.prompts.filter(x=>x.trim())
@@ -252,7 +281,8 @@ function LeaderPanel({app,state,close,dock,carry,drop,input,setInput,wrote}:Lead
         <IconButton text="Remove" icon={X} run={()=>{setDropped(tag.map);drop()}}/></div>}
       {ready?<div className="composer">
         <textarea id="leader-message" ref={box} placeholder={'Message '+recipient+'…'} aria-label={'Message '+recipient} aria-describedby="leader-dictation" rows={3} value={input}
-          onFocus={e=>e.currentTarget.closest('.composer')?.scrollIntoView({block:'nearest'})}
+          onPaste={textOnly} onDragOver={textOnly} onDrop={textOnly}
+          onFocus={revealComposer}
           readOnly={app.sending} onChange={e=>setInput(e.target.value)} onKeyDown={e=>{
             if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();void send()}
           }}/>
@@ -262,7 +292,7 @@ function LeaderPanel({app,state,close,dock,carry,drop,input,setInput,wrote}:Lead
           </button>
           <button className="send" aria-label="Send message" onClick={send} disabled={!input.trim()||app.sending}><ArrowUp size={18}/></button>
         </div>
-        <p className="caption" id="leader-dictation">Use your keyboard’s dictation, then review and send.</p>
+        <p className="caption" id="leader-dictation"><span className="warn" role="status">{fileNotice&&'Files can’t be attached. Paste plain text. '}</span>Use your keyboard’s dictation, then review and send.</p>
         {picking&&<Picker app={app} state={state} asked={asked} near={picking} close={picked}/>}
       </div>:<button className="btn wideButton" onClick={pickRoute}><ListRestart size={16}/>Set up a leader</button>}
       {ready&&<details className="disclosure">

@@ -46,7 +46,7 @@ function Account({row:r,app,report,grid,leads}:{row:Row;app:App;report:TopologyR
   const low=left?.share!=null&&left.share<=10,now=Math.max(app.now,s.as_of)
   const state=w?.off&&mode==='off'?'Switched off':r.state
   const note=w?.off?'No new jobs':stateNote(r,now,!!w?.blocked?.startsWith('group '),w?s.groups[w.group]?.paused_until:undefined)
-  const when=left&&(left.old??(left.at?(left.ends?'Ends in ':'Resets in ')+until(left.at,now):left.title))
+  const when=left&&(left.old??(left.unbegun?'Has not started':left.at?(left.ends?'Ends in ':'Resets in ')+until(left.at,now):left.title))
   const balance=(text:string)=>left?.old?'Was '+text:text+' left'
   const tip=left&&[left.title,left.exact&&balance(left.exact),left.age,left.at&&absolute(left.at)].filter(Boolean).join('\n')
   // Nothing said means this computer.

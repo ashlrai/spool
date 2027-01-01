@@ -35,7 +35,8 @@ with open(root / "times", "a") as times:
     times.write(f"{time.time()}\n")
 while (root / "hold").exists():
     time.sleep(.02)
-print(json.dumps(dict(brief="done", edits={name: "ok\n" for name in request["writable"]})))
+text = "wrong\n" if (root / "wrong").exists() else "ok\n"
+print(json.dumps(dict(brief="done", edits={name: text for name in request["writable"]})))
 '''
 
 
@@ -86,7 +87,7 @@ class Computer:
         check = f"raise SystemExit(open({file!r}).read() != 'ok\\n')"
         (folder / "mission.json").write_text(json.dumps({
             "version": 1, "family": "repair", "goal": "Make it ok.", "root": ".", "files": [file],
-            "writable": [file], "budget": 2, "timeout_ms": 60_000, "verify": [sys.executable, "-c", check]}))
+            "writable": [file], "budget": 2, "attempts": 2, "timeout_ms": 60_000, "verify": [sys.executable, "-c", check]}))
         self.spool("queue", "add", f"{name}/mission.json", "--id", name)
 
     def on(self):
@@ -120,6 +121,12 @@ class Computer:
 
     def starts(self):
         return [float(line) for line in (self.root / "times").read_text().split()]
+
+    def at_work(self):
+        """How many of its calls run."""
+        rows = subprocess.run(["ps", "-A", "-o", "stat=,args="], capture_output=True, text=True, check=True)
+        worker = str(self.root / "worker.py")
+        return sum(worker in row and "python" in row and not row.startswith("Z") for row in rows.stdout.splitlines())
 
     def jobs(self):
         return {job["id"]: job["status"] for job in self.spool("queue", "status")["jobs"]}
@@ -272,6 +279,16 @@ class StandbyTests(Pair):
         ask = Request(f"{self.url}/lease/{self.name}", json.dumps(words).encode(), {"Authorization": "Bearer " + TOKEN})
         with urlopen(ask, timeout=5) as answer:
             return json.load(answer)
+
+    def test_a_laptop_that_wakes_up_ends_what_the_standby_does_again(self):
+        self.asleep()
+        laptop, standby = self.laptop, self.standby
+        laptop.tell(signal.SIGCONT)
+        self.until("the end of its call", lambda: laptop.jobs()["second"] == "paused")
+        self.assertEqual((laptop.at_work(), standby.at_work()), (0, 1))
+        (standby.root / "hold").unlink()
+        self.until("the way back", lambda: laptop.jobs()["second"] == "verified")
+        self.assertEqual((laptop.calls(), standby.calls()), (["first", "second"], ["second"]))
 
     def test_what_a_stopped_standby_did_last_is_not_done_again(self):
         self.asleep()

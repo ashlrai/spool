@@ -8,6 +8,7 @@ import itertools
 import json
 import math
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -272,6 +273,16 @@ class Site(unittest.TestCase):
         guide = " ".join("".join(PAGES["/docs/phone"].text).split())
         self.assertIn("not a hosted factory", guide)
         self.assertIn("remote server running and reachable", guide)
+
+    def test_desktop_preview_controls_name_the_group_and_figures(self):
+        preview, = [attrs for attrs in HOME.all("div") if attrs.get("class") == "views"]
+        self.assertEqual((preview.get("role"), preview.get("aria-label")), ("group", "Desktop app previews"))
+        choices = [attrs for attrs in HOME.all("input") if attrs.get("name") == "view"]
+        self.assertEqual([(a.get("type"), a.get("id"), a.get("aria-controls"), "checked" in a) for a in choices],
+                         [("radio", "live", "live-preview", True), ("radio", "changes", "changes-preview", False)])
+        self.assertEqual({a.get("for") for a in HOME.all("label")} & {"live", "changes"}, {"live", "changes"})
+        figures = {a.get("id"): a.get("class") for a in HOME.all("figure")}
+        self.assertEqual([figures.get(a["aria-controls"]) for a in choices], ["live", "changes"])
 
     def test_game_development_is_a_guide_not_an_engine_integration(self):
         address = "/docs/game-development"
@@ -1024,7 +1035,8 @@ class Site(unittest.TestCase):
 
     def test_it_loads_at_once(self):
         # Script and styles have their content in their name. So no page gets those of another version.
-        files = re.findall(r'(?:src|href)="/([\w.]+\.(?:js|css))"', HOME.source)
+        assets = r'(?:src|href)="/([\w.]+\.(?:js|css))"'
+        files = re.findall(assets, HOME.source)
         self.assertEqual(files, [name.replace(".", f".{hashlib.sha256((SITE / name).read_bytes()).hexdigest()[:8]}.")
                                  for name in ("site.css", "site.js", "story.js")])
         self.assertFalse((OUT / "factory/compact.svg").exists())
@@ -1036,6 +1048,45 @@ class Site(unittest.TestCase):
         systems = ["systems/macos.svg", "systems/windows.svg", "systems/linux.svg"]
         for names, most in ((first, 32_000), (systems, 4_500), ([files[2], "logos.svg"], 48_000)):
             self.assertLess(sum(len(gzip.compress((OUT / name).read_bytes())) for name in names), most)
+
+        # A typical count has sparse quarter-hours as well as the cumulative chart.
+        rng = random.Random(510)
+        start = 1767571200  # 2026-01-05 UTC
+        end = start + 984 * 900
+        pace = []
+        for at in sorted(rng.sample(range(start, end, 900), 510)):
+            changes = rng.randint(1, 29)
+            pace.append([at, changes, changes - rng.randrange(3) // 2])
+
+        def stamp(at):
+            return datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        history = []
+        for boundary in [*range(start, end, 86400), end]:
+            history.append([stamp(boundary), *[sum(row[i] for row in pace if row[0] < boundary) for i in (1, 2)], None])
+        first_change = stamp(pace[0][0] + 1)
+        counted = COUNTED | {
+            "commit": rng.randbytes(20).hex(), "started_at": first_change, "read_at": history[-1][0], "days": 10,
+            "changes": history[-1][1], "verified": history[-1][2], "verified_since": first_change, "stars": 3017,
+            "last_7_days": {key: sum(row[i] for row in pace if row[0] >= end - 7 * 86400)
+                            for i, key in enumerate(("changes", "verified"), 1)},
+            "history": {"step": "day", "rows": history}, "pace": {"bucket_seconds": 900, "rows": pace}}
+        source = REPO.with_name("paced.json")
+        source.write_text(json.dumps(counted))
+        out = REPO.with_name("paced")
+        subprocess.run(["node", REPO / "site/build.mjs", out, source], env=ENV, check=True, stdout=subprocess.DEVNULL)
+        page = (out / "index.html").read_text()
+        self.assertEqual(re.findall(assets, page), files)
+        self.assertLess(sum(len(gzip.compress((out / name).read_bytes())) for name in first), 32_000)
+        # Both pages pin the same module. Its gaps must recover every original bucket.
+        [(client, digest)] = re.findall(r'src="/(latest-numbers\.\w+\.mjs)" integrity="sha256-([^"]+)"', page)
+        self.assertIn(f'src="/{client}" integrity="sha256-{digest}"', (out / "numbers.html").read_text())
+        script = (out / client).read_bytes()
+        self.assertEqual(base64.b64decode(digest), hashlib.sha256(script).digest())
+        rows = json.loads(script.splitlines()[-1].removeprefix(b"boot(window,document,fetch,").removesuffix(b")"))
+        self.assertEqual(rows["history"], history)
+        times = itertools.accumulate(gap * 900 for gap, _, _ in rows["pace"])
+        self.assertEqual([[at, a, v] for at, (_, a, v) in zip(times, rows["pace"])], pace)
 
     def test_the_app_has_the_same_letters_and_the_same_loop(self):
         fonts = dict(re.findall(r'font-family:"?([^";]+)[^\n]*base64,([^)]+)', (ROOT / "desktop/src/fonts.css").read_text()))

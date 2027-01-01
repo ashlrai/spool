@@ -536,6 +536,15 @@ class Readiness(unittest.TestCase):
                 usual, own = (IN, OUT) if first == ".grok" else (OUT, IN)
                 self.assertEqual(said, {"grok": told("grok", usual), "grok+GROK_HOME": told("grok", own)})
 
+    def test_second_accounts_without_settings_skip_the_probe(self):
+        with patch.dict(os.environ), patch.object(access, "inspect", return_value=IN) as inspect:
+            for name, (_, folder) in access.SECOND.items():
+                os.environ.pop(folder, None)
+                self.assertEqual(access.observe([name])["providers"], {name: UNKNOWN})
+                os.environ[folder] = ""
+                self.assertEqual(access.observe([name])["providers"], {name: UNKNOWN})
+            inspect.assert_not_called()
+
     def test_missing_and_unverified_providers_never_start_a_prompt(self):
         with patch.object(access, "run") as run:
             tools = [*access.COMMANDS, "gemini", "goose", "cursor-agent"]
@@ -1055,6 +1064,17 @@ class Readiness(unittest.TestCase):
                 access.executable(Name("codex"))
         self.assertCountEqual(suffixes, [".exe", ".cmd", ".bat"])
 
+    def test_windows_cached_shims_ignore_program_name_case(self):
+        (self.root / "codex.cmd").touch()
+        entries = access.path_listings()
+        self.assertEqual(entries(self.root), {"codex.cmd"})
+        with patch.object(access, "WINDOWS", True), \
+                patch.object(access.PATH_LISTINGS, "current", entries, create=True), \
+                patch.object(os.path, "isfile", wraps=os.path.isfile) as is_file:
+            with self.assertRaises(access.Unavailable):
+                access.executable("Codex")
+        is_file.assert_called_once_with(self.root / "codex.cmd")
+
     def test_windows_checks_native_executables_only(self):
         with patch.object(access, "WINDOWS", True):
             (self.root / "codex.cmd").touch()
@@ -1386,6 +1406,26 @@ class Readiness(unittest.TestCase):
             exec(compile(source, access.__file__, "exec"),
                  {"__name__": "__main__"})
         self.assertEqual(ended.exception.code, 1)
+
+    def test_a_closed_stderr_file_keeps_the_intended_exit_status(self):
+        source = Path(access.__file__).read_text()
+
+        def run(args, stdout):
+            stderr = io.StringIO()
+            stderr.close()
+            with patch.object(sys, "argv", [access.__file__, *args]), \
+                    patch.object(sys, "stdout", stdout), \
+                    patch.object(sys, "stderr", stderr):
+                with self.assertRaises(SystemExit) as ended:
+                    exec(compile(source, access.__file__, "exec"),
+                         {"__name__": "__main__"})
+            return ended.exception.code
+
+        stdout = io.StringIO()
+        self.assertEqual(run(["PRIVATE"], stdout), 2)
+        self.assertEqual(stdout.getvalue(), "")
+        stdout.close()
+        self.assertEqual(run(["--help"], stdout), 1)
 
     def test_invalid_arguments_with_a_closed_stderr_still_exit_with_status_two(self):
         class Closed(io.StringIO):

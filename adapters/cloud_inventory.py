@@ -235,7 +235,7 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
         if child.wait(timeout=max(0, until - time.monotonic())):
             raise OSError()
         require(body)
-        return body.decode("utf8")
+        return body if profile is not None else body.decode("utf8")
     except Exception:
         if child.returncode is None:
             with suppress(OSError, subprocess.TimeoutExpired):
@@ -299,7 +299,9 @@ def help_fields(text, usage):
 
 
 def active_count(body):
-    rows = decode_object(body.encode("utf-8"), 256 * 1024, lambda: require(False), object_only=False)
+    if isinstance(body, str):
+        body = body.encode("utf-8")
+    rows = decode_object(body, 256 * 1024, lambda: require(False), object_only=False)
     require(isinstance(rows, list) and len(rows) <= MAX_SESSIONS)
     seen = set()
     for row in rows:
@@ -370,7 +372,8 @@ def inspect(tool, exe, folder, deadline):
         if record("json" in agent_flags, "claude_agents_json") and "setting-sources" in agent_flags:
             with suppress(Invalid, KeyError, *PROBE_ERRORS):
                 profile = user_home() / ".claude"
-                if local_path(profile) and stat.S_ISDIR(profile.lstat().st_mode):
+                if (local_path(profile)
+                        and stat.S_IFMT(profile.lstat().st_mode) in (stat.S_IFDIR, stat.S_IFLNK)):
                     body = run(exe, ["agents", "--json", "--setting-sources", ""], folder, deadline,
                                limit=256 * 1024, profile=profile)
                     active = active_count(body)
@@ -453,6 +456,9 @@ def write_report(data):
         elif isinstance(error, BlockingIOError):
             message = ("cloud inventory could not write its report because stdout would block. "
                        "Let the reader catch up or redirect stdout to a file and run it again.")
+        elif not WINDOWS and error.errno == errno.EIO and sys.stdout.isatty():
+            message = ("cloud inventory could not write its report because the output connection "
+                       "was lost. Reconnect stdout or redirect it to a file, and run it again.")
         # Windows can report a closed pipe as an invalid argument on flush.
         elif (not isinstance(error, ConnectionError) and error.errno != errno.EBADF
                 and not (WINDOWS and error.errno == errno.EINVAL)):

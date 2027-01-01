@@ -457,14 +457,13 @@ def _read(browser, script, url, limit, extra=None):
         raise _Problem(f"{argv[0]} was not found. Check your macOS installation and retry.")
     if status != 0 or data is None:
         raise _ReadFailed()
-    require(len(data) <= utf8_limit and data.endswith(b"\n") and data.count(b"\n") == 1)
+    require(data.endswith(b"\n") and data.count(b"\n") == 1)
     try:
         result = data[:-1].decode("utf-8")
     except UnicodeDecodeError:
         result = None
     # Raise outside the handler to keep the raw bytes out of the exception chain.
-    require(result is not None)
-    require(len(result.encode("utf-16-le")) // 2 <= limit)
+    require(result is not None and len(result.encode("utf-16-le")) // 2 <= limit)
     return result
 
 

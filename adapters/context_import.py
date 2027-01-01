@@ -31,7 +31,7 @@ KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 REFERENCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
 JSON_TOKEN = re.compile(rb'"[^"\\]*(?:\\.[^"\\]*)*"|([\[{])|([\]}])', re.DOTALL)
 # Joined emoji and Persian need the first two, and a soft hyphen says where a word may break.
-JOINERS = re.compile("[\u200c\u200d\u00ad]")
+JOINERS = re.compile("[\u200c\u200d\u00ad\u180b-\u180d\u180f\ufe00-\ufe0f\U000e0100-\U000e01ef]")
 # What is no letter counts as a word of one.
 WORD = re.compile(r"[A-Z]?[a-z]+|[A-Z]+|.")
 ASCII_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
@@ -286,10 +286,12 @@ def read_source(args):
     archive = path.suffix.lower() == ".zip"
     if archive:
         require(args.source in ("chatgpt", "claude-memory"), "unsupported_archive")
-    require(bool(args.member) if archive else args.member is None, "select_one_member")
-    if archive:
+        require(args.member, "select_one_member")
         valid_member(args.member)
-    name = args.member.split("/")[-1] if archive else path.name
+        name = args.member.split("/")[-1]
+    else:
+        require(args.member is None, "non_zip_input_omit_member")
+        name = path.name
     if args.source == "chatgpt":
         require(re.fullmatch(r"conversations(?:[-_]?[0-9]+)?\.json", name), "conversation_file")
     elif args.source == "project":
@@ -443,10 +445,8 @@ def selected_text(args, raw):
             text = raw.decode("utf-8-sig")
         except UnicodeDecodeError:
             raise Refused("unsupported_format")
-    if "\r" in text:
-        text = text.replace("\r\n", "\n").replace("\r", "\n")
-    if "\u2028" in text or "\u2029" in text:
-        text = text.replace("\u2028", "\n").replace("\u2029", "\n")
+    if "\r" in text or "\u2028" in text or "\u2029" in text:
+        text = re.sub("\r\n?|[\u2028\u2029]", "\n", text)
     # Only a line or heading selector needs each line.
     if args.lines is not None:
         start, end = line_bounds(args.lines)
@@ -457,7 +457,7 @@ def selected_text(args, raw):
         text = "\n".join(lines[start - 1:end])
     elif args.heading is not None:
         text = "\n".join(section(text.split("\n"), args.heading))
-    note = text.strip(" \t\r\n")
+    note = text.strip(" \t\n")
     safe_text(note)
     return source, note
 

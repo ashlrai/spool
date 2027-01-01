@@ -640,7 +640,11 @@ def quiet(install, cwd, now):
     prefix = root.rstrip(os.sep) + os.sep
     rows = {}
     children = {}
-    seen = {}
+
+    @cache
+    def in_app(image):
+        norm = path_key(image)
+        return norm == root or norm.startswith(prefix)
 
     @cache
     def is_young(age):
@@ -653,12 +657,7 @@ def quiet(install, cwd, now):
 
     for line in command(["/bin/ps", "-ww", "-axo", "pid=,ppid=,etime=,comm="], cwd).splitlines():
         pid, parent, age, image = line.decode("utf-8", "replace").split(None, 3)
-        young = is_young(age)
-        own = seen.get(image)
-        if own is None:
-            norm = path_key(image)
-            own = norm == root or norm.startswith(prefix)
-            seen[image] = own
+        young, own = is_young(age), in_app(image)
         pid_num, parent_num = int(pid), int(parent)
         require(pid_num not in rows, "process_state_unavailable")
         rows[pid_num] = young, own
@@ -789,9 +788,11 @@ def npm_broken(install, cwd):
     """What npm put here does not start. A slow start, or no Node.js to try it with, proves nothing."""
     try:
         node, _ = npm_programs(install.prefix)
-        return npm_answers(install.tool, node, install.prefix, cwd) is None
+        observed = npm_answers(install.tool, node, install.prefix, cwd)
     except (OSError, Refusal, FutureTimeout, subprocess.TimeoutExpired):
         return False
+    require(observed in (None, install.current))
+    return observed is None
 
 
 def npm_install(tool, root, launcher):
@@ -982,6 +983,7 @@ def release(install, channel, cwd):
         # number, publisher schedule or update mechanism.
         return None
     if tool == "claude" and install.manager == "native":
+        channel = channel or claude_channel()
         value = public("downloads.claude.ai", "/claude-code-releases/" + channel)
         return version(tool, value.decode("ascii", "replace").strip())
     if tool == "grok" and install.manager == "native":
@@ -1046,7 +1048,7 @@ def node_script(words, resolve=os.path.realpath):
     """The program that Node.js runs, from the words after `node`. Only that one is kept."""
     words = iter(words)
     for word in words:
-        if word in {"-r", "--require", "--import", "--loader", "--experimental-loader"}:
+        if word in {"-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions"}:
             next(words, None)
         elif word == "-" or word.partition("=")[0] in {"-e", "--eval", "-p", "--print", "-pe"}:
             # Inline code and scripts read from stdin have no script path.
@@ -1059,7 +1061,10 @@ def node_script(words, resolve=os.path.realpath):
 def proc_words(file):
     # Linux separates arguments with NUL. A word can span several reads.
     parts = []
-    while block := file.read(4096):
+    # A short script path can precede a long prompt. Split only the first block.
+    size, first = 4096, 256
+    sizes = iter((first, size - first))
+    while block := file.read(next(sizes, size)):
         start = 0
         while (end := block.find(b"\0", start)) >= 0:
             parts.append(block[start:end])
@@ -1107,13 +1112,17 @@ def process_images(cwd):
     nodes = [pid for pid, image in rows if is_node(image.strip())]
     if nodes:
         try:
-            raw = command(["/bin/ps", "-ww", "-o", "args=", "-p", ",".join(nodes)], cwd)
+            raw = command(["/bin/ps", "-ww", "-o", "pid=,args=", "-p", ",".join(nodes)], cwd)
         except Refusal:
-            # ps can fail when every Node process has ended since the first scan.
-            require(not any(alive(int(pid)) for pid in nodes), "process_state_unavailable")
-        else:
-            for line in raw.decode("utf-8", "replace").splitlines():
-                images.extend(node_script(line.split()[1:], resolve))
+            raw = b""
+        # ps can omit processes that ended between scans, or fail if all ended.
+        missing = set(nodes)
+        for line in raw.decode("utf-8", "replace").splitlines():
+            words = line.split()
+            if len(words) >= 2 and words[0] in missing:
+                missing.remove(words[0])
+                images.extend(node_script(words[2:], resolve))
+        require(not any(alive(int(pid)) for pid in missing), "process_state_unavailable")
     return images
 
 
@@ -1524,9 +1533,12 @@ def cursor_links(install):
     links = [local / "bin" / name for name in ("cursor-agent", "agent")]
     require(install.path == links[0] and versions.stat().st_dev == links[0].parent.stat().st_dev)
     for link in links:
-        info = link.lstat()
-        require(stat.S_ISLNK(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.getuid())
-        require(link.resolve(strict=True) == active / "cursor-agent", "launcher_mismatch")
+        try:
+            info = link.lstat()
+            require(stat.S_ISLNK(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.getuid())
+            require(link.resolve(strict=True) == active / "cursor-agent", "launcher_mismatch")
+        except FileNotFoundError as exc:
+            raise Refusal("launcher_mismatch") from exc
     return links
 
 
@@ -1585,7 +1597,7 @@ def mac_policy(install, cwd, *, allow_disabled=False):
             parent.st_uid in {0, os.getuid()}
             and not parent.st_mode & 0o002
             and os.access(app.parent, os.W_OK)
-            and not (app / "Contents/_MASReceipt").exists(),
+            and not os.path.lexists(app / "Contents/_MASReceipt"),
             "managed_installation",
         )
         require(
@@ -1969,7 +1981,7 @@ def inspect(tool, args, scan):
                     return install, report("available", "restart_to_update", install, *ready)
             if not args.check and not args.apply:
                 return install, report("installed", "inventory", install)
-            target = release(install, args.claude_channel or claude_channel(), cwd)
+            target = release(install, args.claude_channel, cwd)
             if not target:
                 return install, report("manual", "use_app_updater", install)
             if args.expect_available and target != args.expect_available:
@@ -2112,6 +2124,8 @@ def parse(argv):
             "without keyboard or pointer input. "
             "For app_in_front, switch to another app and leave the Mac idle "
             f"for {REST // 60} minutes before retrying. "
+            "For used_elsewhere, a program from the app bundle is running separately. "
+            "Wait for that program to finish before retrying. "
             "For busy_inside, the app or one of its subprocesses started recently. "
             f"Retry when all have run for at least {PROCESS_AGE_MINUTES} minutes. "
             "If upkeep cannot read idle time (idle_unknown) or see the app (desktop_unseen) "

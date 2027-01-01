@@ -490,15 +490,24 @@ def read_codex(child, *, want_models=True):
                 # Persistent works on for hours. A new model with only those is left out,
                 # and the others are as good as before.
                 skip = ("ultra", "persistent")
+                default_tier = row.get("defaultServiceTier")
+                require(default_tier is None or isinstance(default_tier, str))
+                fast = default_tier in ("fast", "priority")
+                faster = False
+                tiers = row.get("serviceTiers")
+                require(tiers is None or isinstance(tiers, list))
+                for tier in tiers or ():
+                    require(isinstance(tier, dict) and "error" not in tier)
+                    tier_id = tier.get("id")
+                    require(tier_id is None or isinstance(tier_id, str))
+                    if not fast and not faster:
+                        faster = tier_id == "priority"
                 if effort in skip:
                     levels = [item["reasoningEffort"] for item in row.get("supportedReasoningEfforts") or ()]
                     if "max" not in levels:
                         require(not default)  # Skipping it could hide a second default.
                         continue
                     effort = "max"
-                default_tier = row.get("defaultServiceTier")
-                require(default_tier is None or isinstance(default_tier, str))
-                fast = default_tier in ("fast", "priority")
                 uses = {"model": model, "effort": effort, "fast": fast, "place": place}
                 require(isinstance(effort, str) and _EFFORT.fullmatch(effort))
                 efforts = []
@@ -512,11 +521,6 @@ def read_codex(child, *, want_models=True):
                         if level != effort:
                             require(_EFFORT.fullmatch(level))
                 uses["efforts"] = efforts
-                faster = False
-                for tier in row.get("serviceTiers") or ():
-                    require("error" not in tier)
-                    if not fast and not faster:
-                        faster = tier["id"] == "priority"
                 uses["faster"] = faster
                 found[model] = uses
                 if default:
@@ -754,7 +758,10 @@ def main():
     require_args(not args.limit_id or (args.provider == "codex" and len(args.limit_id) == 1))
     require_args(not args.inventory or args.provider in ("codex", "agy"))
     require_args(not args.inventory or args.limit_id in (None, ["codex"]))
-    require_args((args.group is not None) == (args.provider == "agy" and not args.inventory))
+    require_args(args.group is None or (args.provider == "agy" and not args.inventory))
+    if args.provider == "agy" and not args.inventory and args.group is None:
+        raise Arguments("No observation. agy --map requires --group with the exact name "
+                        "of an enabled group. List the exact group names with --inventory.")
     require_args(not args.group or len(args.group) == 1)
     require_args(args.timeout is None or (args.fetch and 1 <= args.timeout <= 30))
     selected = args.limit_id[0] if args.limit_id else None
@@ -788,13 +795,13 @@ def main():
     emit(wire)
 
 
-if __name__ == "__main__":
+def cli():
     try:
         main()
     except Reason as why:
         sys.exit(refuse(why))
-    except Arguments:
-        sys.exit("No observation. The command line is invalid. Check it with --help.")
+    except Arguments as why:
+        sys.exit(str(why) or "No observation. The command line is invalid. Check it with --help.")
     except TimeoutError:
         # With 75 Spool goes on with the last reading until that is too old.
         sys.exit(refuse("The CLI did not answer before the deadline. Check that it is "
@@ -802,3 +809,7 @@ if __name__ == "__main__":
     except Exception:
         # One generic error, including for malformed JSON and missing windows.
         sys.exit("No observation. Check the snapshot, mappings and reset times with --help.")
+
+
+if __name__ == "__main__":
+    cli()

@@ -8,7 +8,19 @@ use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
 
 const WORKER: &str = r#"
 import json, sys
+from pathlib import Path
 request = json.load(sys.stdin)
+root = Path(__file__).parent
+with (root / "asked").open("a") as log:
+    print(json.dumps(request), file=log)
+if "faults.json" in request["files"]:
+    diffs = {n: t for n, t in request["files"].items() if n.endswith(".diff")}
+    wrong = (root / "wrong").read_text() if (root / "wrong").exists() else ""
+    faults = [dict(change=n, input="A list of zeros.", wrong=wrong) for n in diffs if wrong]
+    read = {n: max(t.splitlines(), key=len) for n, t in diffs.items()}
+    sys.exit(print(json.dumps(dict(brief="Read.", edits={"faults.json": json.dumps(dict(read=read, faults=faults))}))))
+if "verdict.json" not in request["files"]:
+    sys.exit(print(json.dumps(dict(brief="It does nothing.", edits={}))))
 said = dict(verdict="land", reason="With an empty list it divided by zero, and now it returns zero.",
             quote="assert mean([]) == 0")
 print(json.dumps(dict(brief="Judged.", edits={"verdict.json": json.dumps(said)})))
@@ -51,6 +63,8 @@ elif what == "issue" and verb == "view":
     print(json.dumps(dict(state="OPEN", labels=here[0]["labels"]["nodes"]) if here else dict(state="CLOSED", labels=[])))
 elif what == "issue" and verb == "close":
     close(int(argv[2]), after("--reason"))
+elif what == "api" and "/check-runs" in verb:
+    print("Linux\tsuccess")
 elif what == "api" and verb.startswith("repos/"):
     print(json.dumps([["1", "completed"]]))
 elif what == "api" and any("isInMergeQueue" in a for a in argv):
@@ -552,4 +566,102 @@ fn a_job_without_its_label_stands_down_and_a_moved_head_waits() {
             .any(|row| row["status"] == "Somebody added to it just now."),
         "{rows:?}"
     );
+}
+
+/// One job for the mean, answered from elsewhere and merged. What follows a merge writes down
+/// which commit it had.
+fn handed_in() -> Factory {
+    let f = Factory::new();
+    let then = "echo $SPOOL_COMMIT >> ../../../../released";
+    f.write(
+        "improve.json",
+        &json!({"version":1,"repo":"app","areas":[area("mean", "code_.py", "check.py")],
+            "budget":90,"timeout_ms":30000,"issues":"agent ready","offer":1,"backlog":1,
+            "ship":{"every_minutes":0,"then":["sh","-c",then]}}),
+    );
+    for _ in 0..8 {
+        if f.read("issues").as_array().is_some_and(|i| !i.is_empty()) {
+            break;
+        }
+        f.pass();
+        f.later(400);
+    }
+    let issue = f.read("issues")[0]["number"].as_u64().unwrap();
+    f.json(&["improve", "pause"]);
+    f.answer(50, issue, "mean");
+    for _ in 0..8 {
+        f.pass();
+        f.later(400);
+        if f.read("pulls")["50"]["state"] == "MERGED" {
+            break;
+        }
+    }
+    assert_eq!(f.read("pulls")["50"]["state"], "MERGED");
+    f
+}
+
+#[test]
+fn what_an_agent_elsewhere_hands_in_is_read_before_a_release() {
+    let f = handed_in();
+    let released = || fs::read_to_string(f.root().join("released")).unwrap_or_default();
+    let mut done = f.pass();
+    for _ in 0..3 {
+        done = f.pass();
+    }
+    assert_eq!(done["landed"], 1, "{done}");
+    assert_eq!(done["unread"]["changes"], 1, "{done}");
+    assert_eq!(released(), "");
+    assert_eq!(f.json(&["improve", "status"])["recent"][0]["pull"], 50);
+
+    // Whoever judges it has its lines and what it was made for.
+    fs::write(f.root().join("asked"), "").unwrap();
+    f.json(&["queue", "work", "--live"]);
+    let asked = fs::read_to_string(f.root().join("asked")).unwrap();
+    let asked: Value = serde_json::from_str(asked.trim()).unwrap();
+    let files = asked["files"].as_object().unwrap();
+    let text = |end: &str| {
+        let file = files.iter().find(|(name, _)| name.ends_with(end));
+        file.map_or("", |(_, text)| text.as_str().unwrap())
+    };
+    let diff = text(".diff");
+    assert!(
+        diff.contains("+    return sum(rows) / len(rows) if rows else 0"),
+        "{diff}"
+    );
+    assert!(diff.contains("+assert mean([]) == 0"), "{diff}");
+    let request = text(".request.txt");
+    assert!(request.starts_with("**What to do**"), "{request}");
+
+    for _ in 0..3 {
+        done = f.pass();
+    }
+    assert_eq!(done["unread"]["changes"], 0, "{done}");
+    assert_eq!(released().trim(), f.git("hub.git", &["rev-parse", "main"]));
+}
+
+#[test]
+fn what_an_agent_elsewhere_hands_in_is_taken_back_if_nobody_can_repair_it() {
+    let f = handed_in();
+    let wrong = "It gives one there, and it has to give zero.";
+    fs::write(f.root().join("wrong"), wrong).unwrap();
+    let mut done = f.pass();
+    f.json(&["queue", "work", "--live"]);
+    fs::remove_file(f.root().join("wrong")).unwrap();
+    f.json(&["improve", "continue"]);
+    for _ in 0..8 {
+        done = f.pass();
+        if done["taken_back"] == 1 {
+            break;
+        }
+        f.json(&["queue", "work", "--live"]);
+        f.later(400);
+    }
+    assert_eq!(done["faults"]["found"], 1, "{done}");
+    assert_eq!(done["taken_back"], 1, "{done}");
+    for (file, text) in [("code_.py", CODE), ("check.py", TEST)] {
+        assert_eq!(
+            f.git("app", &["show", &format!("spool/improve:{file}")]),
+            text.trim()
+        );
+    }
 }
