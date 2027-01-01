@@ -137,6 +137,9 @@ want that.
   A failed or unconfirmed manual send does not open the history. Groups and all other talks stay unread.
   The talk is found by the address, its handle, or a chat guid such as `any;-;` plus that address.
   A reply whose text is only in `attributedBody`, or a bare link with a rich preview, counts too.
+- A tapback, such as a thumbs up on your message, is not read. To Spool, an agent that only
+  taps back has said nothing, so it can be asked again. A message with only an emoji counts as
+  an answer. Neither one finishes the issue.
 - It opens the database of Messages for reading alone, and changes nothing there.
 - An answer is a sign that the agent is there. If it begins with "Waiting for" or asks you to
   confirm something, it stands in your inbox, as on GitHub.

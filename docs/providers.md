@@ -570,8 +570,16 @@ command for each.
 | [Poolside](https://github.com/poolsideai/pool) | `poolside` |  |
 | [Stakpak](https://github.com/stakpak/agent) | `stakpak` |  |
 
-This contacts nobody. If the program or its settings are missing, it says what to do.
+This contacts nobody. Spool looks for the program on `PATH` and at least one of the
+folders in its [catalog entry](../adapters/agents.json).
 `--project` needs macOS or Linux, or [WSL2](#on-windows).
+
+For GitHub Copilot, check that `~/.copilot` exists. Even an empty
+[Linux cache](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference)
+(`~/.cache/copilot`) passes the folder check. **Connected** in the app means the pool has
+a worker. Setup does not test a session. Jobs run
+[`copilot --acp`](https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server)
+over standard input and output. GitHub lists ACP as a public preview.
 
 The agent's own settings decide who pays, and Spool cannot see that. It can be a plan that
 stops by itself, a plan that goes on for money when it is used up, or a key that is paid by

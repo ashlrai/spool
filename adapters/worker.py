@@ -354,7 +354,8 @@ class Steps:
         self.start, self.room = time.monotonic(), os.sep
         self.count, self.open, self.changed, self.edits, self.calls, self.model = 0, {}, [], set(), {}, None
         # The first line also says that this worker ends once nobody waits, see watch().
-        self.begin("model", "waiting", ends=not WINDOWS)
+        # What a busy computer takes from here to there belongs to the first wait too.
+        self.begin("model", "waiting", at=0, ends=not WINDOWS)
         self.flush()
 
     def begin(self, key, kind, target=None, **more):
@@ -372,9 +373,16 @@ class Steps:
     def record(self, key, row):
         if row and (old := self.spent.get(key)) != row:
             self.spent[key] = row
-            if old is not None:  # A correction can change the model too.
-                self.sums = None
-            elif self.sums is not None:
+            if old is not None and self.sums is not None:
+                group = old.get("model"), old.get("fast")
+                if group == (row.get("model"), row.get("fast")) and old.keys() <= row.keys():
+                    sums = self.sums[group]
+                    for part, n in old.items():
+                        if type(n) is int:
+                            sums[part] -= n
+                else:  # A model or one of its counts may be gone.
+                    self.sums = None
+            if self.sums is not None:
                 self.add_usage(row)
             self.recount = True
 
@@ -1563,8 +1571,6 @@ def agy_model(args, tmp, env):
 
 def agy_request(args, tmp, env, prompt, *, strict=False):
     args.model = agy_model(args, tmp, env)
-    with suppress(Exception):
-        args.steps.tell("settings", **own_settings(args, Path(tmp), env))
     args.steps.tell(model=args.model)
     # Wait for configuration acknowledgement before handing over any code.
     # The outer worker alarm covers the handshake, streaming and exit.
@@ -2281,7 +2287,7 @@ def prepare(args, request, room, env):
 def project_git():
     """Git settings for checking a project and making its copy."""
     env = {"PATH": key("PATH"), "HOME": key("HOME"), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
-           "SPOOL_GIT_NOTHING": ""}
+           "SPOOL_GIT_NOTHING": "", "SPOOL_GIT_OFF": "false"}
     # Git reads no folder of somebody else unless its reader trusts it. So this one of
     # the person's own settings counts. It is asked outside of every repository, because
     # one must not be able to name itself.
@@ -2307,15 +2313,29 @@ def project_copy(args, request, room, agent_env):
         # stay off, including a filter an include would bring in.
         flags = [*trusted, "-c", "core.hooksPath=" + os.devnull, "-c", "core.fsmonitor=false",
                  "-c", "core.sshCommand=ssh", "-c", "core.pager=cat", "-c", "protocol.ext.allow=never"]
+        # Since Git 2.54 a hook can live in config, which core.hooksPath does not turn off.
+        flags += [word for event in (
+            "applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit", "pre-merge-commit",
+            "prepare-commit-msg", "commit-msg", "post-commit", "pre-rebase", "post-checkout",
+            "post-merge", "pre-push", "pre-receive", "update", "proc-receive", "post-receive",
+            "post-update", "reference-transaction", "push-to-checkout", "pre-auto-gc", "post-rewrite",
+            "sendemail-validate", "post-index-change", "receive-report")
+            for word in ("-c", f"hook.{event}.enabled=false")]
         listed = subprocess.run(
             ["git", "-C", str(where), *flags, "config", "-z", "--name-only", "--get-regexp",
-             r"^filter\..*\.(clean|smudge|process|required)$"],
+             r"^filter\..*\.(clean|smudge|process|required)$|^hook\..*\.(command|event|enabled)$"],
             env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         if listed.returncode == 0:
+            hooks = set()
             for name in {os.fsdecode(name) for name in listed.stdout.split(b"\0") if name}:
+                if name.startswith("hook.") and name.rsplit(".", 1)[-1] in ("command", "event", "enabled"):
+                    hooks.add(name.rsplit(".", 1)[0] + ".enabled")
+                    continue
                 # With -c the first "=" ends the name, and a repository may put one into it.
                 # A Git before 2.31 does not know the other flag and stops.
                 flags += [f"--config-env={name}=SPOOL_GIT_NOTHING"] if "=" in name else ["-c", name + "="]
+            for name in hooks:
+                flags += [f"--config-env={name}=SPOOL_GIT_OFF"] if "=" in name else ["-c", name + "=false"]
         done = subprocess.run(
             ["git", "-C", str(where), *flags, *words],
             env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True)
@@ -2528,7 +2548,7 @@ def hands_request(args, request, tmp):
         try:
             text, _, tokens = run_cli(args, argv, given, room, env, tmp)
         except Unfinished as end:
-            text, tokens, cut = end.said, end.tokens, end
+            text, tokens, cut = end.said, end.tokens or total(args.steps.used()), end
     text = whole(text).strip()
     edits, writable = {}, request["writable"] if request["role"] == "writer" else ()
     for name in writable:

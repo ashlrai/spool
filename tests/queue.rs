@@ -2228,6 +2228,7 @@ fn a_worker_that_is_off_gets_no_call_until_it_is_on_again() {
     let switch = |turn: &str| -> Value {
         let out = Command::new(env!("CARGO_BIN_EXE_spool"))
             .current_dir(q.root())
+            .env_remove("SPOOL_WORKER")
             .args(["--pool", "fleet.json", "pool", turn, "a"])
             .output()
             .unwrap();
@@ -2995,9 +2996,12 @@ fn a_worker_whose_calls_only_break_off_rests_until_one_probe_succeeds() {
     q.json(&["work"]);
     q.status("next", "blocked", 0);
     q.status("either", "verified", 1);
-    let why = q.json(&["status", "next"])["why"].to_string();
+    let next = q.json(&["status", "next"]);
+    let why = next["why"].to_string();
     let told = why.contains("b rests until") && why.contains("its last 3 calls broke off");
     assert!(told, "{why}");
+    assert_eq!(next["reason"], "waiting_for_capacity", "{next}");
+    assert!(why.contains("starts over"), "{why}");
     assert!(!q.root().join("b.probed").exists());
     let calls = q.calls();
     let expire = || {

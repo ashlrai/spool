@@ -131,6 +131,10 @@ join_search_path = cached(lambda search: os.pathsep.join(map(str, search)))
 def executable(name):
     entries = getattr(PATH_LISTINGS, "current", None)
     # No relative paths, command interpreters or Windows script shims.
+    if WINDOWS and isinstance(name, str) and name.isascii() and not name.islower():
+        folded = name.casefold()
+        if re.fullmatch(NAME, folded):
+            name = folded
     require(isinstance(name, str) and re.fullmatch(NAME, name))
     aliases = ("agy", "antigravity") if name == "agy" else (name,)
     suffix = ".exe" if WINDOWS else ""
@@ -442,6 +446,8 @@ def observe(names=COMMANDS):
         PATH_LISTINGS.user = user
         tool, PATH_LISTINGS.own = SECOND.get(name, (name, None))
         try:
+            # Without its settings folder the CLI would check the default account again.
+            require(not PATH_LISTINGS.own or os.environ.get(PATH_LISTINGS.own))
             return inspect(tool, end)
         finally:
             del PATH_LISTINGS.current
@@ -460,7 +466,7 @@ def observe(names=COMMANDS):
 
 if __name__ == "__main__":
     def closed_pipe(kind):
-        with suppress(OSError):
+        with suppress(OSError, ValueError):
             print(f"access.py could not write its {kind}: standard output is closed. "
                   "Retry without the pipe or redirect output to a file.", file=sys.stderr)
         if sys.stdout is not None:
@@ -485,7 +491,7 @@ if __name__ == "__main__":
             except BrokenPipeError:
                 closed_pipe("usage")
             raise SystemExit(0)
-        with suppress(BrokenPipeError):
+        with suppress(BrokenPipeError, ValueError):
             if sys.argv[invalid] in help_flags:
                 reason = "is a help flag. Use -h or --help alone, or remove the flag to check programs."
             elif re.search(r"[\\/]", sys.argv[invalid]):

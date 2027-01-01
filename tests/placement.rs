@@ -93,6 +93,25 @@ impl Fleet {
 }
 
 #[test]
+fn a_turned_off_peer_does_not_keep_an_empty_account_waiting() {
+    let mut f = Fleet::new();
+    f.pool["groups"]["a"]["expires_at"] = json!(4_102_444_800_u64);
+    f.pool["groups"]["b"]["expires_at"] = json!(4_102_445_100_u64);
+    f.pool["resources"]["a2"] = f.pool["resources"]["a"].clone();
+    f.pool["actions"]["a2"] = json!({"writer":"a2"});
+    f.add("flex", &[]);
+    f.submit("narrow", json!({"allow_resources":["a2"]}));
+    f.cli(&["pool", "--off", "a2"]);
+    let report = f.drain();
+    assert_eq!(report["jobs"][0]["id"], "flex");
+    assert_eq!(
+        report["jobs"][0]["writer"], "a",
+        "flex should take the empty account; the peer that needs it is off"
+    );
+    assert_eq!(f.cli(&["queue", "status", "narrow"])["status"], "blocked");
+}
+
+#[test]
 fn a_tied_writer_keeps_a_constrained_sibling_runnable_without_reordering() {
     for fields in [
         json!({"allow_resources":["a"]}),

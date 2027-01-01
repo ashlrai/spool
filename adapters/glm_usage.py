@@ -56,6 +56,10 @@ class QuotaError(ValueError):
     """Fixed operator guidance only. Never interpolate provider data or arguments."""
 
 
+def plan_error(message):
+    return QuotaError(message + " Check the plan in Z.ai before retrying.")
+
+
 def require(ok):
     if not ok:
         raise ValueError()
@@ -194,6 +198,11 @@ DECODER = json.JSONDecoder(
 ENCODER = json.JSONEncoder(separators=(",", ":"))
 
 
+@lru_cache(maxsize=32)
+def reason_json(reason):
+    return ENCODER.encode({"version": 1, "reason": reason})
+
+
 def limits(raw):
     if len(raw) > MAX_BYTES:
         raise QuotaError("The quota response is too large.")
@@ -214,7 +223,11 @@ def limits(raw):
         raise QuotaError(NO_READING)
     if "error" in data:
         raise QuotaError("The quota service reported an error. Try again later.")
-    require(success is True)
+    if success is not True:
+        raise QuotaError(
+            "Invalid success flag in the quota response. "
+            "Check for true or false without quotes."
+        )
     payload = data.get("data")
     rows = payload.get("limits") if isinstance(payload, dict) else None
     if not isinstance(rows, list) or len(rows) > 32:
@@ -249,16 +262,14 @@ def summary_state(milliseconds, used, reset, now, period):
 def readings(rows, now, *, summary=False, mapped=False):
     windows = {}
     for row in rows:
-        require(isinstance(row, dict))
+        if not isinstance(row, dict):
+            raise plan_error("A quota entry must be an object.")
         try:
             kind = row["type"]
         except KeyError:
             kind = None
         if not isinstance(kind, str):
-            raise QuotaError(
-                "A quota entry type is missing or is not a string. "
-                "Check the plan in Z.ai before retrying."
-            )
+            raise plan_error("A quota entry type is missing or is not a string.")
         if kind not in ("TOKENS_LIMIT", "CREDIT_LIMIT"):
             continue  # MCP calls and unrelated allowances never fund model work.
         unit = row.get("unit")
@@ -268,11 +279,9 @@ def readings(rows, now, *, summary=False, mapped=False):
         if type(unit) is int and type(count) is int:
             period = {(3, 5): "5h", (6, 1): "weekly"}.get((unit, count))
         if period is None:
-            raise QuotaError(
-                "An unrecognized model quota is present. Check the plan in Z.ai before retrying."
-            )
+            raise plan_error("An unrecognized model quota is present.")
         if period in windows:
-            raise QuotaError("Duplicate quota periods. Check the plan in Z.ai before retrying.")
+            raise plan_error("Duplicate quota periods.")
         disabled = row.get("disabled", False)
         if disabled is True:
             windows[period] = {"state": "disabled"}
@@ -288,10 +297,7 @@ def readings(rows, now, *, summary=False, mapped=False):
             except (ArithmeticError, ValueError):
                 used = None
         if type(used) not in (int, Decimal) or not (0 <= used <= 100):
-            raise QuotaError(
-                "A model quota percentage is missing or invalid. "
-                "Check the plan in Z.ai before retrying."
-            )
+            raise plan_error("A model quota percentage is missing or invalid.")
         numerator, denominator = used.as_integer_ratio()
         remaining = (100 * denominator - numerator) * 100 // denominator
         milliseconds = row.get("nextResetTime")
@@ -437,6 +443,9 @@ def show(line, out, err):
 def main(argv):
     # Another job may redirect either stream while we wait for a response.
     out, err = sys.stdout, sys.stderr
+    if out is None:  # Do not consume a fresh response we cannot return.
+        show(None, out, err)
+        return 1
     try:
         output = ENCODER.encode(observe(argv))
     except QuotaError as error:
@@ -456,7 +465,7 @@ def main(argv):
     else:
         return 0 if show(output, out, err) else 1
     # Spool shows this to the person.
-    show(ENCODER.encode({"version": 1, "reason": reason}), out, err)
+    show(reason_json(reason), out, err)
     return 1
 
 

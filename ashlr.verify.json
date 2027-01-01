@@ -49,6 +49,7 @@
     "adapters/test_push.py",
     "adapters/test_slack_bus.py",
     "adapters/test_standby.py",
+    "adapters/test_standby_calls.py",
     "adapters/test_standby_ssh.py",
     "adapters/test_storage.py",
     "adapters/test_team_mcp.py",
