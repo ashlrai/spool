@@ -813,9 +813,15 @@ class Site(unittest.TestCase):
     def test_readme_tour_selects_motion_and_screen_size_before_the_theme_fallback(self):
         source = (REPO / "README.md").read_text()
         markdown = (OUT / "index.md").read_text()
-        self.assertLess(source.index("<picture>"), source.index("\n# "))
         pictures = re.findall(r"<picture>(.*?)</picture>", source, re.S)
         dark = "(prefers-color-scheme: dark)"
+        self.assertEqual(source.partition("\n# ")[0].count("<picture>"), 2)
+        self.assertTrue(source.startswith("<picture>"))
+        logo, story = pictures[:2]
+        lockup = "https://raw.githubusercontent.com/ashlrai/spool/main/brand/spool-lockup"
+        self.assertIn(f'<source media="{dark}" srcset="{lockup}-dark.svg">', logo)
+        self.assertIn(f'<img src="{lockup}.svg" width="260"', logo)
+        self.assertIn(f"]({lockup}.svg)", markdown)
 
         def check(picture, media, preferred, fallback):
             # A browser takes the first matching source, even if a later one fits better.
@@ -824,12 +830,13 @@ class Site(unittest.TestCase):
                 (media, preferred.format("")),
                 (dark, fallback.format("-dark")),
             ])
-            still = fallback.format("")
-            self.assertIn(f'<img src="{still}"', picture)
-            self.assertIn(f"]({OURS}/{still.removeprefix('site/')})", markdown)
+            default = fallback.format("")
+            self.assertIn(f'<img src="{default}"', picture)
+            self.assertIn(f"]({OURS}/{default.removeprefix('site/')})", markdown)
 
-        check(pictures[0], "(prefers-reduced-motion: no-preference)",
-              "docs/images/readme-app-loop{}.gif", "docs/images/readme-pool{}.webp")
+        check(story, "(prefers-reduced-motion: reduce)",
+              "docs/images/story-still{}.svg", "docs/images/story{}.svg")
+        self.assertNotIn("readme-app-loop", source)
         for view in ("live", "changes"):
             stem = f"site/images/workshop/{view}"
             picture, = [part for part in pictures if f'src="{stem}.webp"' in part]
