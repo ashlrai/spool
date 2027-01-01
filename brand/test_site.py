@@ -1054,9 +1054,12 @@ class Site(unittest.TestCase):
         before_demo = PAGES["/docs/start"].source.partition('id="2-see-it-work"')[0]
         blocks = re.findall(r'<div class="copy"><pre><code>(.*?)</code>', before_demo, re.S)
         copied = [html.unescape(re.sub(r"</?span>", "", block)) for block in blocks]
+        readme = (ROOT / "README.md").read_text().partition("\n## Install\n")[2].partition("\n## ")[0]
+        demos = re.findall(r"^```\w*\n(.*?)\n```$", readme, re.M | re.S)
         for install, path, *_ in (newcomer.UNIX, newcomer.WINDOWS):
             with self.subTest(install=install):
                 self.assertIn(f"{install}\n{path}", copied)
+                self.assertIn(f"{install}\n{path}\nspool up spool-demo", demos)
 
     def test_public_install_instructions_use_the_canonical_address(self):
         # Published install commands must match the canonical address the newcomer tests exercise.
