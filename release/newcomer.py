@@ -122,7 +122,8 @@ def start(*argv, **options):
     if code and not note:
         last = err or out
         prefix = "" if not last or last.endswith("\n") else "\n"
-        err += f"{prefix}It exited {code}.\n"
+        how = f"It was killed by signal {-code}." if code < 0 else f"It exited {code}."
+        err += f"{prefix}{how}\n"
     log = f"$ {' '.join(argv)}\n{out}{between}{err}\n"
     show(log)
     return code, out, log

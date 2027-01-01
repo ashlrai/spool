@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import sys
 import tempfile
 import unittest
@@ -972,6 +973,14 @@ class PersonTests(unittest.TestCase):
             code, out, log = newcomer.start(sys.executable, "-c", "import sys; sys.exit(7)")
         self.assertEqual((code, out), (7, ""))
         self.assertIn("It exited 7.", log)
+
+    def test_a_command_killed_by_a_signal_names_the_signal(self):
+        killed = "import os, signal; os.kill(os.getpid(), signal.SIGTERM)"
+        with contextlib.redirect_stdout(io.StringIO()):
+            code, out, log = newcomer.start(sys.executable, "-c", killed)
+        self.assertEqual((code, out), (-signal.SIGTERM, ""))
+        self.assertIn(f"It was killed by signal {signal.SIGTERM}.\n", log)
+        self.assertNotIn("It exited", log)
 
     def test_the_run_has_the_whole_of_each_failure_and_obeys_none_of_it(self):
         self.program = PROGRAM.replace("9.8.7", "9.8.6")
