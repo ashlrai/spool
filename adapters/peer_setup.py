@@ -327,6 +327,7 @@ def setup(worker_sha256, expected, payload_hex):
                 current = lookup(parent, name)
                 unchanged(current is not None and identity(current) == seen)
                 owned(current, at)
+                require(current.st_mode & 0o500 == 0o500, "no_access", at)
             if backup is not None:
                 guard_file(backup_name, backup)
 

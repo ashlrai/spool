@@ -572,6 +572,21 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(self.worker.read_bytes(), OLD)
         self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup, fence})
 
+    def test_losing_read_access_during_an_install_is_unsafe(self):
+        self.prior()
+        self.addCleanup(os.chmod, self.folder, 0o700)
+        original = os.scandir
+
+        def scan(path):
+            self.folder.chmod(0o300)
+            return original(path)
+
+        with patch.object(os, "scandir", scan):
+            self.assertEqual(self.call("unsafe", BEFORE, PAYLOAD), ("no_access", "~/spool-home"))
+        self.folder.chmod(0o700)
+        self.assertEqual(self.worker.read_bytes(), OLD)
+        self.assertEqual(list(self.folder.iterdir()), [self.worker])
+
     def test_changed_directory_does_not_redirect_or_leave_an_install(self):
         self.folder.mkdir()
         displaced = self.home / "displaced"
