@@ -972,7 +972,9 @@ pub(crate) fn standing(pool: &Pool, state: &Path, ledger: &Ledger, at: u64) -> S
             .chain(pool.groups[*id].windows.first()?)
             .first()
             .copied()?;
-        Some(view.all[longest].last()?.left_bps < FULL / 10)
+        let left = view.all[longest].last()?.left_bps;
+        // Nothing left is used up, not the last tenth kept for judges.
+        Some(left > 0 && left < FULL / 10)
     };
     Standing {
         last: early
