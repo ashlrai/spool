@@ -93,6 +93,14 @@ for kind in ["AXDialog", "AXSystemDialog", "AXFloatingWindow", "AXSheet", "AXLan
     let dialog = Node("AXWindow", [Node("AXWebArea", [Node("AXGroup", sub: "AXLandmarkComplementary")])], sub: kind)
     precondition((try! walker.sidebars(dialog)).isEmpty)
 }
+let firstWideSidebar = Node("AXGroup", sub: "AXLandmarkComplementary")
+let secondWideSidebar = Node("AXGroup", sub: "AXLandmarkComplementary")
+let wideFillers = (1...510).map { _ in Node("AXGroup") }
+let wideWeb = Node("AXWebArea", [firstWideSidebar, secondWideSidebar] + wideFillers)
+let wideWindow = Node("AXWindow", [wideWeb], sub: "AXStandardWindow")
+childCopies = 0
+precondition((try! walker.sidebars(wideWindow)).count == 2 && childCopies == 33)
+precondition(wideFillers.allSatisfy { $0.roleReads == 0 })
 let crowded = Node("AXButton", (1...32).map { _ in Node("AXStaticText") },
                    css: "sand-agent-item", h: 92)
 for pinned in [false, true] {

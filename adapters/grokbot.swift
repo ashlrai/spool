@@ -116,10 +116,13 @@ struct Reader {
         if name == "AXGroup" && web && sub == "AXLandmarkComplementary" { return [node] }
         guard sub.isEmpty || name == "AXWindow" && sub == "AXStandardWindow" else { return [] }
         var found = [Node]()
-        for child in try children(node) {
-            let more = try sidebars(child, depth: depth+1, web: web || name == "AXWebArea", seen: seen + found.count)
-            found += more
-            if seen + found.count > 1 { return found }
+        let count = try childCount(node, max: 512)
+        for start in stride(from: 0, to: count, by: 32) {
+            for child in try copyChildren(node, count: count, limit: 32, start: start) {
+                let more = try sidebars(child, depth: depth+1, web: web || name == "AXWebArea", seen: seen + found.count)
+                found += more
+                if seen + found.count > 1 { return found }
+            }
         }
         return found
     }
