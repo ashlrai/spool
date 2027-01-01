@@ -951,6 +951,28 @@ class UpkeepTests(unittest.TestCase):
                 u.ensure_stopped(self.grok, self.root, scan)
         self.assertCountEqual([call.args[0] for call in check.call_args_list if call.args[0] in keys], keys)
 
+    def test_shared_scan_splits_each_relative_process_path_once(self):
+        titles = [os.path.join("bin", f"worker-{i}") for i in range(50)]
+        titles.append(os.path.join("bin", "grok"))
+        images = [str(self.root / "claude"), *titles, titles[-1].upper()]
+        calls = []
+        convert = u.path_key
+
+        class Key(str):
+            def rsplit(self, *args):
+                calls.append(self)
+                return super().rsplit(*args)
+
+        scan = u.shared_scan()
+        with (
+            patch.object(u, "process_images", return_value=images),
+            patch.object(u, "path_key", lambda value: Key(convert(value))),
+        ):
+            u.ensure_stopped(self.claude, self.root, scan)
+            with self.assertRaisesRegex(u.Refusal, "process_running"):
+                u.ensure_stopped(self.grok, self.root, scan)
+        self.assertCountEqual(calls, titles)
+
     def test_process_keys_normalizes_duplicate_process_images_once(self):
         images = ["/usr/bin/python3"] * 50
         calls = []
