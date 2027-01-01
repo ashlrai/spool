@@ -1246,6 +1246,17 @@ class Import(unittest.TestCase):
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], "select_one_note")
         self.assertEqual(self.write([*args, "--lines", "2-2"])["text"], answer)
 
+    def test_invalid_heading_names_the_rules_to_use(self):
+        reason = "invalid_heading_use_nonempty_printable_title_up_to_128"
+        for heading in ("", "x" * 129, "bad\ntitle"):
+            args = self.args("markdown", self.note, "--heading", heading)
+            with self.subTest(heading=heading):
+                with self.assertRaisesRegex(converter.Refused, "^" + reason + "$"):
+                    self.convert(*args)
+                self.assertEqual(self.run_adapter(args, ok=False)["reason"], reason)
+        chosen = self.write(self.args("markdown", self.note, "--heading", "Summary"))
+        self.assertEqual(chosen["text"], "# Summary\n" + ANS)
+
     def test_invalid_arguments_say_to_check_help(self):
         self.assertEqual(self.run_adapter([], ok=False)["reason"], "arguments_check_help")
 

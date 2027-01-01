@@ -454,7 +454,7 @@ def check_selection(args):
     if args.lines is not None:
         line_bounds(args.lines)
     elif args.heading is not None:
-        require(0 < len(args.heading) <= 128 and args.heading.isprintable(), "invalid_heading")
+        require(0 < len(args.heading) <= 128 and args.heading.isprintable(), "invalid_heading_use_nonempty_printable_title_up_to_128")
 
 
 def selected_text(args, raw):
