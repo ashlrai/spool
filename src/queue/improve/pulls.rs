@@ -36,6 +36,7 @@ const MERGES: &str = "Spool merges it.";
 const FAILS: &str = "These checks fail on GitHub:";
 /// So begins the status of one whose test is being tried, or was and waits to be merged.
 const TEST: &str = "Its new test";
+const MISSING: &str = "This is missing:";
 
 /// How a new test did: well, or what is wrong with it.
 type Tried = std::result::Result<(), String>;
@@ -81,6 +82,13 @@ pub struct Pull {
 
 fn none(trial: &u64) -> bool {
     *trial == 0
+}
+
+impl Pull {
+    /// Whether nothing comes of it without another commit.
+    pub fn lacks(&self) -> bool {
+        self.status.starts_with(MISSING)
+    }
 }
 
 /// A trial of a new test, with the rest of the change and without it.
@@ -313,7 +321,7 @@ fn withdrawn(number: u64) -> Stand {
 fn missing(what: &[String]) -> Stand {
     let rows: String = what.iter().map(|w| format!("- {w}\n")).collect();
     Say(format!(
-        "This is missing:\n\n{rows}\nSpool looks at it again after your next commit."
+        "{MISSING}\n\n{rows}\nSpool looks at it again after your next commit."
     ))
 }
 
@@ -410,12 +418,22 @@ impl Desk<'_, '_> {
             pull.looked = now();
             // In a copy of the project anybody can name a branch like that.
             let named = branch(&there.head_ref_name).filter(|_| !there.is_cross_repository);
+            let done = offer.done.is_some();
             let session = offer.session.as_mut().filter(|s| {
                 let worker = self.p.pool.resources.get(&s.worker);
                 let target = worker.and_then(|w| w.target.as_ref());
                 let own = target.map(|t| (number, Some(t.provider.clone())));
+                // Not every maker says what its session opened, and some name the branch
+                // themselves. It begins with who they are.
+                let its = |url: &String| s.pull.as_ref() == Some(url);
+                let first = !done && !open.values().any(|other| its(&other.url));
+                let who = there.head_ref_name.split_once('/').map(|(who, _)| who);
+                let closes = there.closes().any(|job| job == number);
+                let likely = target.is_some_and(|t| who == Some(t.provider.as_str()));
                 !there.is_cross_repository
-                    && (s.pull.as_ref() == Some(&there.url) || own.is_some() && own == named)
+                    && (its(&there.url)
+                        || own.is_some() && own == named
+                        || first && closes && likely)
             });
             pull.by = match (session, &there.author) {
                 (Some(session), _) => {

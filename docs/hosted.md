@@ -57,7 +57,8 @@ An issue says what to do, which files may change, how to prove it and how to han
 as public as your project.
 
 - The comment `Taking this.` keeps a job for a day. A pull request keeps it for a week after
-  its last commit, or for a day if it comes from a fork. After two weeks nothing keeps it.
+  its last commit. It is a day if it comes from a fork, or if something is missing in it and the
+  session that made it is over. After two weeks nothing keeps it.
 - One word more says who takes it, as in `Taking this. codex`. Agents that share an account are
   told apart by it, in the app and in the record of what landed. It counts only from an account
   that belongs to the project.
@@ -65,6 +66,10 @@ as public as your project.
   who has it and keeps the job for a day after each commit.
 - The loop leaves the files of an open job alone. It offers nothing twice, and nothing that
   you, another issue or a failed check asked for.
+- Two factories can work on one project with the same label. What one offers, the other one
+  does not offer too. While somebody has that job, the other loop leaves its files alone, unless
+  you ask for something there. If both open a job for the same files in the same minute, the one
+  with the higher number is closed before a session starts on it.
 - What nobody takes within a week goes back to the loop. A job also ends when its code has
   changed, or when something urgent comes up for the same files.
 - To take a job back, close the issue or remove its label. Then nothing that answers it is
@@ -227,7 +232,9 @@ personal allowance; for included-only use with no paid overflow, list only monit
 account, and leave `credit` workers out of `cloud`.
 
 In the app, a session stands beside the agents on your own computers. Choose it to see how it
-stands, with a link to its page and to its pull request.
+stands, with a link to its page and to its pull request. Where its maker does not say which one that
+is, it is the first that closes the issue from a branch such as `claude/fix-mean`, which begins
+with the name of the maker.
 
 A session can push to every branch that its account may push to. Protect the one that your
 changes go into with [a ruleset](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets)

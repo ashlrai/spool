@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 const MOST: usize = 32;
@@ -55,12 +55,25 @@ pub struct Offers {
     /// How many tests of others were tried.
     #[serde(default)]
     pub trials: u64,
+    /// What other factories offer here, by number.
+    #[serde(skip)]
+    pub theirs: BTreeMap<u64, Theirs>,
+}
+
+/// A job that another factory offers in this project.
+pub struct Theirs {
+    pub files: BTreeSet<String>,
+    /// Whether somebody has it now.
+    pub taken: bool,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Offer {
     /// Its name in the log of the loop, which its issue shows too.
     pub job: String,
+    /// What its issue shows behind that. Another factory gives its jobs the same names.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    mark: String,
     pub area: String,
     pub angle: String,
     /// What a reviewer suggested. Without it the angle says what to look for.
@@ -130,12 +143,25 @@ fn key(area: &str, idea: Option<&str>, angle: &str, source: &str) -> String {
 }
 
 /// An idea that is not for others: the operator's, an issue or a repair.
-fn own(idea: &Idea) -> bool {
+pub fn own(idea: &Idea) -> bool {
     !idea.judge || idea.urgent
 }
 
 pub fn files(area: &Area) -> impl Iterator<Item = &String> {
     area.files.iter().chain(&area.tests)
+}
+
+/// What stands before the files of a job and what comes after them.
+const WHERE: &str = "Only these files may change:";
+const PROOF: &str = "How to prove it";
+
+/// The files that a job for others names, if a factory wrote it. GitHub gives such a text
+/// without the marks of a list or of code.
+pub fn named(text: &str) -> BTreeSet<String> {
+    let rest = text.split_once(WHERE).map_or("", |(_, rest)| rest);
+    let rest = rest.split(PROOF).next().unwrap_or_default().lines();
+    let names = rest.map(|l| l.trim().trim_start_matches("- ").trim_matches(['`', '*']));
+    names.filter(|n| !n.is_empty()).map(str::to_owned).collect()
 }
 
 /// A name in a text for GitHub, where it can neither end its marks nor call
@@ -156,6 +182,20 @@ impl Offers {
         let held = |o: &&Offer| o.over.is_none() || o.merged.is_some();
         let jobs = self.jobs.values().filter(held);
         jobs.chain(&self.opening).map(|o| &o.area)
+    }
+
+    /// Whether somebody does a job of another factory there now.
+    pub fn away_at(&self, area: &Area) -> bool {
+        let mut taken = self.theirs.values().filter(|theirs| theirs.taken);
+        taken.any(|theirs| files(area).any(|file| theirs.files.contains(file)))
+    }
+
+    /// The job of another factory for the same files that was there before this one. Two can
+    /// open one at the same time, and GitHub counts them.
+    pub fn first(&self, number: u64, area: &Area) -> Option<u64> {
+        let mut before = self.theirs.range(..number);
+        let same = |(_, theirs): &(_, &Theirs)| files(area).any(|file| theirs.files.contains(file));
+        before.find(same).map(|(first, _)| *first)
     }
 
     /// Whether an issue is one of these.
@@ -222,34 +262,40 @@ impl Offer {
     }
 
     /// Whether somebody may be at it. Their word holds it for a day, and so does
-    /// a pull request from a fork after its last commit. Any other one holds it
-    /// for a week. None of that goes on forever.
+    /// a pull request from a fork after its last commit, or one that a session left
+    /// unfinished. Any other one holds it for a week. None of that goes on forever.
     pub fn taken(&self) -> bool {
         let said = match &self.session {
             Some(session) => !session.over,
             None => self.comment.is_some() && now() < (self.heard + DAY).min(self.at + WEEK),
         };
-        let recent = |p: &pulls::Pull| now() < p.since + if p.fork { DAY } else { WEEK };
+        let session = self.session.as_ref();
+        // Nobody reads there what is missing.
+        let left = |p: &pulls::Pull| {
+            p.lacks() && session.is_some_and(|session| session.over && session.worker == p.by)
+        };
+        let recent = |p: &pulls::Pull| now() < p.since + if p.fork || left(p) { DAY } else { WEEK };
         said || self.teammate.is_some()
             || self.pulls.values().any(recent) && now() < self.at + 2 * WEEK
     }
 
     fn mark(&self) -> String {
-        format!("Job: {}", self.job)
+        format!("Job: {} {}", self.job, self.mark)
     }
 
     fn wrote(&self, text: &str) -> bool {
         let mark = self.mark();
-        text.lines().any(|l| l.trim() == mark)
+        text.lines().any(|l| l.trim() == mark.trim())
     }
 
     fn status(&self) -> String {
+        // A second one can still be open.
+        if let Some(number) = self.done {
+            return format!("#{number} was merged for it.");
+        }
         if let Some(pull) = self.pulls.values().next() {
             let judged = pull.verdict.as_deref().unwrap_or_default();
             return format!("{} {judged}", pull.status).trim().into();
-        }
-        if let Some(number) = self.done {
-            return format!("#{number} was merged for it.");
         }
         let said = match &self.session {
             Some(session) => session.status(),
@@ -300,8 +346,8 @@ impl Offer {
         format!(
             "**What to do**\n\n{what}\n\n\
              {size} Write in the style of the file and with the helpers it already has. No new dependencies, options, renames or reformatting.\n\n\
-             **Where**\n\nOnly these files may change:\n\n{}\n\
-             **How to prove it**\n\nAdd a test in {} that fails without your change and passes with it. This runs it:\n\n```sh\n{}\n```\n\n",
+             **Where**\n\n{WHERE}\n\n{}\n\
+             **{PROOF}**\n\nAdd a test in {} that fails without your change and passes with it. This runs it:\n\n```sh\n{}\n```\n\n",
             list.collect::<String>(),
             tests.join(" or "),
             words(&area.test),
@@ -383,6 +429,11 @@ fn open(p: &mut Round, watch: &mut issues::Watch, hub: &Hub) -> Result<()> {
         // Only a later look at GitHub can tell whether the last try did it.
         Some(offer) if watch.at < offer.at + LISTED => return Ok(()),
         Some(offer) => offer.clone(),
+        // Another factory can have opened one since the issues were last read.
+        None if now() >= watch.at + LISTED => {
+            watch.next = None;
+            return Ok(());
+        }
         None => match choose(p, hub)? {
             Some(offer) => offer,
             None => return Ok(()),
@@ -394,9 +445,11 @@ fn open(p: &mut Round, watch: &mut issues::Watch, hub: &Hub) -> Result<()> {
         (Some((number, _)), _) => Some(*number),
         (None, None) => None,
         (None, Some(area)) => {
-            let body = offer.body(area, hub.target());
             let label = p.program.issues.as_deref().unwrap_or_default();
             offer.at = now();
+            let once = format!("{:?} {}", SystemTime::now(), std::process::id());
+            offer.mark = digest(once.as_bytes())[..8].into();
+            let body = offer.body(area, hub.target());
             p.progress.tracker.offers.opening = Some(offer.clone());
             p.save()?;
             let argv = ["gh", "issue", "create", "--title", &offer.title];
@@ -469,12 +522,14 @@ fn again(p: &mut Round, busy: &BTreeSet<String>) -> Result<Option<Offer>> {
     }))
 }
 
-/// The next job for somebody else, in an area where nobody works and that is
-/// the same on GitHub. Otherwise the answer would not fit what is here.
+/// The next job for somebody else, in an area where nobody works, that no other factory
+/// offers and that is the same on GitHub. Otherwise the answer would not fit what is here.
 fn choose(p: &mut Round, hub: &Hub) -> Result<Option<Offer>> {
     let args = ["diff", "--name-only", "-z", &hub.there(), "HEAD"];
     let away = p.tree.text(&args)?;
-    let away: BTreeSet<_> = away.split_terminator('\0').map(str::to_owned).collect();
+    let mut away: BTreeSet<_> = away.split_terminator('\0').map(str::to_owned).collect();
+    let theirs = p.progress.tracker.offers.theirs.values();
+    away.extend(theirs.flat_map(|theirs| theirs.files.iter().cloned()));
     let busy = p.busy(away.clone());
     if let Some(offer) = again(p, &busy)? {
         return Ok(Some(offer));
@@ -555,16 +610,21 @@ fn close(p: &mut Round, hub: &Hub) -> Result<()> {
         if offer.over.is_some() {
             continue;
         }
-        let why = match offer.taken() {
-            true => None,
-            false => void(p, &offer, kept)?,
+        let area = p.program.area(&offer.area);
+        let first = area.and_then(|area| p.progress.tracker.offers.first(number, area));
+        let why = match first.filter(|_| offer.session.is_none()) {
+            _ if offer.taken() => None,
+            Some(first) => Some(format!(
+                "#{first} is about the same files, and it was there first."
+            )),
+            None => void(p, &offer, kept)?.map(str::to_owned),
         };
         let Some(why) = why else {
             kept += usize::from(!offer.hosted());
             continue;
         };
         let (number, reason) = (number.to_string(), ["--reason", "not planned"]);
-        let argv = ["gh", "issue", "close", &number, "--comment", why];
+        let argv = ["gh", "issue", "close", &number, "--comment", &why];
         if let Err(error) = hub.text(&[&argv[..], &reason].concat(), &[]) {
             first_error.get_or_insert(error);
             kept += 1;
@@ -663,6 +723,7 @@ pub fn step(p: &mut Round, watch: &mut issues::Watch, held: bool) -> Result<bool
     if !held {
         // Each call keeps to the same rules; a round fills at most three of
         // what is missing, so free places do not wait for the next round.
+        let before = p.progress.tracker.offers.jobs.len();
         for _ in 0..3 {
             let jobs = p.progress.tracker.offers.jobs.len();
             let made = open(p, watch, &hub);
@@ -672,6 +733,12 @@ pub fn step(p: &mut Round, watch: &mut issues::Watch, held: bool) -> Result<bool
             if !more {
                 break;
             }
+        }
+        // Another factory can have opened one for the same files a moment before. No session
+        // starts until somebody has looked.
+        if p.progress.tracker.offers.jobs.len() > before && !p.program.cloud.is_empty() {
+            watch.next = None;
+            done = done.and(issues::refresh(p, watch).map(drop));
         }
     }
     done = done.and(cloud::step(p, watch, &hub, held));

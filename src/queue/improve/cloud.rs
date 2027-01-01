@@ -407,14 +407,19 @@ fn start(p: &mut Round, watch: &mut issues::Watch, hub: &Hub) -> Result<Option<E
     readings(p);
     let (pool, state) = (p.pool, p.q.state);
     let offers = &p.progress.tracker.offers;
-    let free = |offer: &Offer| {
-        let known = p.program.area(&offer.area).is_some();
-        known && offer.over.is_none() && offer.session.is_none() && !offer.taken()
+    let free = |number: u64, offer: &Offer| {
+        let area = p.program.area(&offer.area);
+        // What GitHub does not list yet can have come second.
+        watch.found.contains_key(&number)
+            && area.is_some_and(|area| offers.first(number, area).is_none())
+            && offer.over.is_none()
+            && offer.session.is_none()
+            && !offer.taken()
     };
     let mut waiting = offers
         .jobs
         .iter()
-        .filter(|(_, offer)| free(offer))
+        .filter(|(number, offer)| free(**number, offer))
         .peekable();
     if waiting.peek().is_none() {
         return Ok(None);

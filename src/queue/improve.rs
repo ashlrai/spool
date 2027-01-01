@@ -1689,6 +1689,11 @@ impl Round<'_> {
             return None;
         }
         let first = track.ideas.first();
+        let offers = &self.progress.tracker.offers;
+        // What nobody asked for waits while somebody works there for another factory.
+        if !first.is_some_and(offer::own) && offers.away_at(area) {
+            return None;
+        }
         let after = match first {
             Some(idea) if idea.urgent => 0,
             // What the loop only thought of itself can wait for others.
