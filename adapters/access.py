@@ -542,6 +542,9 @@ if __name__ == "__main__":
                 reason = "ends in .exe. Use the lowercase name without the extension, as in access.py codex."
             elif "," in sys.argv[invalid]:
                 reason = "contains a comma. Separate program names with spaces, as in access.py codex claude."
+            elif "+" in sys.argv[invalid]:
+                reason = ("is not a supported second-account name. "
+                          "Use codex+CODEX_HOME, claude+CLAUDE_CONFIG_DIR or grok+GROK_HOME.")
             else:
                 reason = ("is not a valid program name. "
                           "Use 1 to 32 characters (a-z, 0-9 or hyphens), starting with a letter.")

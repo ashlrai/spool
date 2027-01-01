@@ -1808,6 +1808,16 @@ class Readiness(unittest.TestCase):
             self.assertIn(b"argument 1 contains a comma", proc.stderr)
             self.assertIn(b"Separate program names with spaces, as in access.py codex claude", proc.stderr)
 
+    def test_invalid_second_account_names_explain_the_supported_forms(self):
+        for name in ("grok+grok_home", "devin+PRIVATE"):
+            proc = subprocess.run([sys.executable, "-I", "-S", access.__file__, "codex", name],
+                                  stdin=subprocess.DEVNULL, capture_output=True, timeout=16)
+            self.assertEqual(proc.returncode, 2)
+            self.assertEqual(proc.stdout, b"")
+            self.assertIn(b"argument 2 is not a supported second-account name", proc.stderr)
+            self.assertIn(b"Use codex+CODEX_HOME, claude+CLAUDE_CONFIG_DIR or grok+GROK_HOME", proc.stderr)
+            self.assertNotIn(b"PRIVATE", proc.stderr)
+
     def test_exe_suffix_explains_how_to_pass_the_program_name(self):
         for name in ("codex.exe", "PRIVATE.EXE"):
             proc = subprocess.run([sys.executable, "-I", "-S", access.__file__, name],
