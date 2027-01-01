@@ -52,6 +52,7 @@ const edge=(x:number,y:number):Side=>x<64?'left':x>innerWidth-64?'right':y>inner
 /** The head of the leader. Whoever drags it takes the leader along, to an edge or over the page. */
 export function Head({state,children}:{state:LayoutState;children:ReactNode}){
   const [choosing,setChoosing]=useState(false)
+  const move=useRef<HTMLButtonElement>(null)
   const {profile}=useContext(LeaderIdentity),orb=state.layout.orb
   // The position button is about to disappear. Focus the message in its new place.
   function placed(){
@@ -82,11 +83,16 @@ export function Head({state,children}:{state:LayoutState;children:ReactNode}){
   }
   // Or the browser marks the text that the pointer passes.
   const still=(e:MouseEvent)=>{if(!(e.target as Element).closest('button'))e.preventDefault()}
-  const keys=(e:KeyboardEvent)=>{if(e.key==='Escape'&&choosing){e.stopPropagation();setChoosing(false)}}
+  const keys=(e:KeyboardEvent)=>{
+    if(e.key!=='Escape'||!choosing)return
+    e.stopPropagation()
+    flushSync(()=>setChoosing(false))
+    move.current?.focus()
+  }
   return <div onKeyDown={keys}><div className="leaderTitle" onPointerDown={orb?undefined:drag} onMouseDown={orb?undefined:still}>
       {(profile.avatar||profile.image)&&<LeaderAvatar profile={profile}/>}
       <h2 title={profile.name.trim()||undefined}>{leaderName(profile)}</h2><span className="push"/>
-      {!orb&&<button className="iconButton" aria-label="Move leader" title="Move leader, or drag its head" aria-expanded={choosing} onClick={()=>setChoosing(!choosing)}><Move size={16}/></button>}
+      {!orb&&<button ref={move} className="iconButton" aria-label="Move leader" title="Move leader, or drag its head" aria-expanded={choosing} onClick={()=>setChoosing(!choosing)}><Move size={16}/></button>}
       {children}
     </div>{!orb&&choosing&&<div className="leaderSides"><Sides state={state} done={placed}/></div>}</div>
 }
