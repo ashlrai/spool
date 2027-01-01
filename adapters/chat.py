@@ -261,7 +261,7 @@ class Telegram:
 
     @staticmethod
     def recipient(chat):
-        if isinstance(chat, str) and re.fullmatch(r"[0-9]+", chat):
+        if isinstance(chat, str) and re.fullmatch(r"[1-9][0-9]*", chat):
             chat = int(chat)
         elif isinstance(chat, float) and chat.is_integer():
             chat = int(chat)

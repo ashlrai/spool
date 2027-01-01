@@ -1771,7 +1771,7 @@ class ChatTests(unittest.TestCase):
         wire, on = through((200, dict(ok=True, result={})))
         bot = chat.Telegram(TELEGRAM)
         with on:
-            for bad in (1.9, " 70", None):
+            for bad in (1.9, " 70", None, "070"):
                 with self.assertRaises(ValueError):
                     bot.send(bad, "hi", "")
                 with self.assertRaises(ValueError):
