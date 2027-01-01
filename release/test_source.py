@@ -482,6 +482,7 @@ class SourceTests(unittest.TestCase):
         for key in ("../../profile/x", "/tmp/x", "node_modules/../../x", "node_modules/x/..", "src/x",
                     "node_modules/", "node_modules/.", "node_modules//x", "node_modules/./x",
                     "node_modules/x\0y", "node_modules/" + "x" * 256,
+                    "node_modules/x" + "/node_modules/x" * 80,
                     "node_modules/.bin", "node_modules/.BIN",
                     "node_modules/x/node_modules/.bin/y"):
             lock.write_text(json.dumps({"lockfileVersion": 3, "packages": {"node_modules/x": spec, key: spec}}))
