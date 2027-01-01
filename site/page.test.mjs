@@ -400,17 +400,45 @@ describe('site pages', { concurrency: 6 }, () => {
     }))
   }
 
-  for (const width of [320, 1440]) test(`The phone and vault follow the loop before the tool catalog at ${width}px`, () => withPage({
+  for (const width of [320, 1111, 1440]) test(`Overnight results, plans and models lead into the phone and vault at ${width}px`, () => withPage({
     viewport: { width, height: 844 }, javaScriptEnabled: false,
   }, async page => {
-    const sections = await page.locator('#story, .pair, #app, #get, #change, .pool, #tools').evaluateAll(nodes => nodes.map(node => {
+    const sections = await page.locator('#story, #change, .flywheel, .pool, .pair, #app, #get, #tools').evaluateAll(nodes => nodes.map(node => {
       const { top, bottom } = node.getBoundingClientRect()
       return { name: node.id || node.classList[0], top, bottom }
     }))
-    assert.deepEqual(sections.map(section => section.name), ['story', 'pair', 'app', 'get', 'change', 'pool', 'tools'])
+    assert.deepEqual(sections.map(section => section.name), ['story', 'change', 'flywheel', 'pool', 'pair', 'app', 'get', 'tools'])
     for (const [i, section] of sections.entries()) if (i) assert.ok(section.top >= sections[i - 1].bottom, section.name)
+    await expect(page.locator('.pool h2')).toHaveText(['Every plan in one pool', 'A good model for each job'])
+    const gaps = await page.evaluate(() => {
+      const box = selector => document.querySelector(selector).getBoundingClientRect()
+      return [box('#change h2').top - box('#change').top,
+        box('.spools + .beside').top - box('.spools').bottom,
+        box('.phone h2').top - box('.fleet-capture').bottom,
+        box('#tools h2').top - box('#get .ways').bottom]
+    })
+    for (const gap of gaps) assert.ok(gap >= 40 && gap <= 96, JSON.stringify(gaps))
     const tab = browser.browserType().name() === 'webkit' ? 'Alt+Tab' : 'Tab'
     await page.locator('#story summary').last().focus()
+    await page.keyboard.press(tab)
+    await expect(page.locator('#change a[href="/docs/numbers#the-other-numbers"]')).toBeFocused()
+    await page.locator('.flywheel-repeat a').focus()
+    await page.keyboard.press(tab)
+    await expect(page.locator('.pool a[href="/docs/all-in#who-gets-the-next-job"]')).toBeFocused()
+    const plans = page.getByRole('region', { name: 'Plan allowances' })
+    await page.keyboard.press(tab)
+    await expect(plans).toBeFocused()
+    const scrolls = await plans.evaluate(el => el.scrollWidth > el.clientWidth)
+    assert.equal(await page.locator('.spools figcaption').isVisible(), scrolls)
+    if (width === 320) assert.ok(scrolls)
+    if (width === 1440) assert.ok(!scrolls)
+    if (scrolls) {
+      await page.keyboard.press('ArrowRight')
+      await expect.poll(() => plans.evaluate(el => el.scrollLeft)).toBeGreaterThan(0)
+    }
+    await page.keyboard.press(tab)
+    await expect(page.locator('.pool a[href="/docs/queue#learn-from-results"]')).toBeFocused()
+    await page.locator('#fleet-map').focus()
     for (const guide of ['inbox', 'phone', 'vault']) {
       await page.keyboard.press(tab)
       await expect(page.locator(`.pair a[href="/docs/${guide}"]`)).toBeFocused()
@@ -1076,6 +1104,12 @@ describe('site pages', { concurrency: 6 }, () => {
         const rect = await img.boundingBox()
         assert.ok(Math.abs(rect.width / rect.height - pixels[0] / pixels[1]) < .01)
       }
+      const plans = page.locator('.spools img')
+      const reserved = await plans.evaluate(img => img.offsetHeight)
+      await plans.scrollIntoViewIfNeeded()
+      await plans.evaluate(img => img.decode())
+      assert.ok(Math.abs(await plans.evaluate(img => img.offsetHeight) - reserved) <= 1, 'loading plans moved the model map')
+      assert.equal(await plans.evaluate(img => new URL(img.currentSrc).pathname), colorScheme === 'dark' ? '/docs/images/spools-dark.svg' : '/docs/images/spools.svg')
       await check('.fleet-capture', 'fleet', [1156 * deviceScaleFactor, 839 * deviceScaleFactor])
       const map = page.locator('.fleet-capture picture')
       assert.ok(await map.evaluate(el => el.scrollWidth <= el.clientWidth))
