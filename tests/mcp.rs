@@ -746,6 +746,103 @@ fn canonical_paths_survive_alias_changes_and_updates_but_not_a_file_that_cannot_
     s.finish();
 }
 
+/// Homebrew puts each version into a folder of its own and takes the one before away.
+#[cfg(unix)]
+#[test]
+fn a_running_server_goes_on_with_the_next_version_from_homebrew() {
+    use std::os::unix::fs::symlink;
+    let mut f = Fixture::new();
+    let brew = f.root.path().canonicalize().unwrap().join("homebrew");
+    let version = |number: &str| brew.join("Cellar/spool").join(number);
+    let link = brew.join("bin/spool");
+    fs::create_dir_all(brew.join("bin")).unwrap();
+    let install = |number: &str| {
+        let folder = version(number).join("bin");
+        fs::create_dir_all(&folder).unwrap();
+        support::install_cli(&folder.join("spool"));
+        let _ = fs::remove_file(&link);
+        symlink(folder.join("spool"), &link).unwrap();
+    };
+    install("1");
+    f.exe = link.clone();
+    f.init(true);
+    let entry = |scope: &str| {
+        let mut cmd = Command::new(&link);
+        cmd.arg("--pool").arg(f.pool.canonicalize().unwrap());
+        cmd.args(["mcp", "--agent", "alice", "--expect-pool", scope]);
+        Server::start(cmd)
+    };
+    let mut s = entry(&f.scope);
+    assert_eq!(s.call(1, "brief", json!({}))["result"]["isError"], false);
+    install("2");
+    fs::remove_dir_all(version("1")).unwrap();
+    let next = s.call(2, "brief", json!({}));
+    assert_eq!(next["result"]["isError"], false, "{next}");
+    s.finish();
+}
+
+#[test]
+fn an_agent_hears_why_its_message_or_note_was_refused_and_nothing_else() {
+    let mut f = Fixture::new();
+    f.init(true);
+    let mut s = f.server(&["--contribute"]);
+    let mut say = |id: u64, tool: &str, fields: Value| {
+        let out = s.call(id, tool, fields)["result"].clone();
+        let text = out["content"][0]["text"].as_str().unwrap().to_owned();
+        assert!(
+            !text.contains(&f.scope) && !text.contains("spool team read"),
+            "{text}"
+        );
+        (out["isError"].as_bool().unwrap(), text)
+    };
+    let send = |id: &str, to: &str, text: &str| json!({"id":id, "to":to, "text":text});
+    assert!(!say(1, "send", send("status", "bob", "Green")).0);
+    let mut refused = |id: u64, tool: &str, fields: Value, why: &str| {
+        let (error, text) = say(id, tool, fields);
+        assert!(error && text.contains(why), "{text}");
+    };
+    refused(
+        2,
+        "send",
+        send("status", "bob", "Red"),
+        "belongs to another message",
+    );
+    refused(3, "send", send("two", "dave", "Hi"), "Nobody has this name");
+    refused(
+        4,
+        "send",
+        send("inbound-1", "bob", "Hi"),
+        "Choose another one",
+    );
+    let mut reply = send("three", "bob", "Hi");
+    reply["reply_to"] = json!("nothing");
+    refused(5, "send", reply, "`reply_to` has to name a message");
+    refused(6, "ack", json!({"id":"status"}), "not for you");
+    refused(7, "ack", json!({"id":"nothing"}), "No message has this ID");
+    let digest = "0".repeat(64);
+    let new = json!({"id":"ports","text":"1","expect":digest});
+    refused(8, "remember", new, "Leave out `expect`");
+    s.finish();
+
+    f.input(
+        &["team", "remember", "--agent", "bob", "--id", "own"],
+        json!({"text":"1"}),
+    );
+    f.input(
+        &["team", "remember", "--agent", "alice", "--id", "ports"],
+        json!({"text":"1"}),
+    );
+    let mut s = f.server(&["--contribute"]);
+    for (id, name, why) in [
+        (1, "own", "Somebody else wrote"),
+        (2, "ports", "`sha256` as `expect`"),
+    ] {
+        let out = s.call(id, "remember", json!({"id":name,"text":"2"}));
+        assert!(out.to_string().contains(why), "{out}");
+    }
+    s.finish();
+}
+
 #[test]
 fn a_running_server_and_a_previous_config_cannot_follow_a_replaced_pool() {
     let mut f = Fixture::new();

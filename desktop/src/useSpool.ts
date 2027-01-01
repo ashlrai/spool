@@ -24,6 +24,13 @@ const same=(a:unknown,b:unknown):boolean=>a===b||!!a&&!!b&&typeof a==='object'&&
   Object.entries(a).every(([key,value])=>same(value,(b as Record<string,unknown>)[key]))
 const errorText=(e:unknown)=>e instanceof Error ? e.message : String(e)
 type Last={session:Workspace;snapshot:Snapshot}
+type HomeResults={page:'changes'|'queue';since:number;through:number;left:boolean;pool:string}
+/** Only the time window goes through a reload of this view. The jobs come from the factory. */
+function startPage(last:Last|null):Page|HomeResults{
+  const row=window.history.state?.homeResults
+  return last&&row?.pool===last.snapshot.pool_sha256&&(row.page==='queue'||row.page==='changes')&&
+    Number.isFinite(row.since)&&Number.isFinite(row.through)?row:'overview'
+}
 const lastKey='spool.last'
 /** The factory as it stood here last. It is there at once, while the engine still starts. Another version of Spool may read it
     differently, and one that broke the start may not do so again, so each is used once and only by the version that kept it. */
@@ -48,13 +55,12 @@ function routeOf(of:Workspace):string[]|null{
     return Array.isArray(list)&&list.every(x=>typeof x==='string')?list:null
   }catch{return null}
 }
-/** What this person let the leader know of a session outside Spool. After a day it is old. */
+/** What this person let the leader know of a session outside Spool. */
 function carriedOf(of:Workspace):Carried|null{
-  try{
-    const said=JSON.parse(chosenIn('carried',of)??'null') as Carried|null
-    return said&&seconds()-said.at<86400?said:null
-  }catch{return null}
+  try{return JSON.parse(chosenIn('carried',of)??'null') as Carried|null}catch{return null}
 }
+/** After a day it is old, also where the window stays open. */
+const ofToday=(said:Carried|null)=>said&&seconds()-said.at<86400?said:null
 const emptyHistory: History = {turns:[],unreadable:0}
 
 // An offline snapshot can update the queue while a live probe is in progress.
@@ -89,7 +95,12 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
   learnNames(snapshot)
   const [history,setHistory]=useState<History>(emptyHistory)
   const [sheet,setSheet]=useState<Sheet|null>(null)
-  const [page,setPage]=useLasting<Page>('page','overview')
+  const [route,setRoute]=useLasting<Page|HomeResults>('page',startPage(last))
+  const page=typeof route==='string'?route:route.page, results=typeof route==='string'?null:route
+  useEffect(()=>{
+    if(!results&&!window.history.state?.homeResults)return
+    try{window.history.replaceState({...window.history.state,homeResults:results},'')}catch{/* A webview may not keep history. */}
+  },[results])
   const [panel,setPanel]=useLasting('panel',initialPanel)
   const [theme,setTheme]=useState<Theme>(()=>{
     const saved=localStorage.getItem('theme')
@@ -101,7 +112,7 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
   const [outside,setOutside]=useState<Outside[]>([])
   const [cloudReports,setCloudReports]=useState<ReportedCloud[]>([])
   const cloudRead=useRef({turn:0,poll:0,pending:false,after:0})
-  const [carried,setCarried]=useState(()=>last&&carriedOf(last.session))
+  const [told,setCarried]=useState(()=>last&&carriedOf(last.session)),carried=ofToday(told)
   const [error,setError]=useState('')
   const [readError,setReadError]=useState('')
   const [readSlow,setReadSlow]=useState(false)
@@ -111,7 +122,7 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
   const [chosen,setChosen]=useState(()=>last&&routeOf(last.session))
   const [pending,setPending]=useState<{id:string;message:string;at:number;of?:Asked;file?:string}|null>(null)
   const [sending,setSending]=useState(false)
-  const [query,setQuery]=useLasting('query','')
+  const [query,setQuery]=useLasting(results?'home.query':'query','')
   const [pendingOp,setPendingOp]=useState(false)
   const active=useRef(last?.session.token??'')
   const epoch=useRef(0)
@@ -132,7 +143,7 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
   const report=useCallback((e:unknown)=>{setNotice('');setError(errorText(e))},[])
   const tell=useCallback((txt:string)=>{setError('');setNotice(txt)},[])
   const renewal=useRenewal(loading,!loading&&(!session||!!snapshot||!!readError),tell,report)
-  const navigate=useCallback((p:Page,text='')=>{setPage(p);setSheet(null);setQuery(text)},[])
+  const navigate=useCallback((to:Page|HomeResults,text='')=>{setRoute(to);setSheet(null);setQuery(text)},[])
   const close=useCallback(()=>{setSheet(null)},[])
   const open=useCallback((value:Sheet)=>{setError('');setSheet(value)},[])
 
@@ -468,7 +479,8 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
       .flatMap(t=>[{role:'user',text:t.message},{role:'assistant',text:t.answer!,...(t.quoted?{quoted:true as const}:{})}]):[]
     while(new TextEncoder().encode(JSON.stringify(prior)).byteLength>42000)prior.splice(0,2)
     // The person has read this before, so it counts as their own words.
-    if(carried&&!focus)prior.unshift({role:'user',text:`I worked on this in ${carried.tool} until now. This is how things stand there:\n\n${carried.text}`})
+    const still=ofToday(carried)
+    if(still&&!focus)prior.unshift({role:'user',text:`I worked on this in ${still.tool} until now. This is how things stand there:\n\n${still.text}`})
     setError('');setPending({id,message,at:Date.now(),of,file:session?.file});setSending(true);asking.current=true
     try{
       const turn=await call<Turn>(resume?{op:'resumeLead',id}:{op:'lead',id,message,resources,pick:of?.pick,history:prior,...(focus?{focus}:{}),...(map?{map}:{})})
@@ -492,7 +504,7 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
   return {outside,cloudReports,lookOutside,carried,carry,session,loading,barred:barred?.of,forgetBarred:()=>setBarred(null),catalog,snapshot,history,page,panel,setPanel,theme,setTheme,textSize,setTextSize,notice,error,readError,readSlow,reportedFactsBound,now,
     sheet,open,close,refreshing,working,pendingOp,leaders,
     /** Only its own factory shows it, also after the pool file of that one changed. */
-    pending:pending?.file===session?.file?pending:null,sending,query,setQuery,navigate,
+    pending:pending?.file===session?.file?pending:null,sending,query,setQuery,results,navigate,
     /** When the last live check began. */
     checked:()=>lastLive.current,call,report,tell,pull,pullHistory,perform,signIn,signingIn,requireTrust,choose,openFactory,nameFactory,dismissFactory,allow,practice,create,settings,configureMaintenance,monitorUsage,preview,submit,control,turn,mayUse,leftovers,work,saveRouting,leadFirst,ask,leadStep,copy,...renewal}
 }

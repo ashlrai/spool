@@ -26,7 +26,7 @@ fn run(dir: &Path, terminal: bool, args: &[&str]) -> (i32, String) {
     }
     command.env("XDG_CONFIG_HOME", dir.join("config"));
     // An agent at a terminal gets words too, and no picture that goes on.
-    command.env("TERM", "dumb");
+    command.env("TERM", "dumb").env_remove("SPOOL_WORKER");
     let out = command.args(args).current_dir(dir).output().unwrap();
     let text = [out.stdout, out.stderr].concat();
     (out.status.code().unwrap(), String::from_utf8(text).unwrap())
@@ -123,6 +123,29 @@ fn a_terminal_gets_words_and_a_pipe_gets_json() {
         error.starts_with("cannot open pool.json. Make a factory with"),
         "{error}"
     );
+}
+
+#[test]
+fn the_community_guide_shows_the_case_digest_in_a_terminal() {
+    let dir = tempfile::tempdir().unwrap();
+    let guide = include_str!("../examples/community/README.md");
+    let (_, sample) = guide.split_once("```json\n").unwrap();
+    let (case, _) = sample.split_once("```").unwrap();
+    fs::write(dir.path().join("case.json"), case).unwrap();
+
+    let command = guide
+        .split('`')
+        .find(|s| s.starts_with("spool community check case.json"))
+        .unwrap();
+    let args: Vec<_> = command.split_whitespace().skip(1).collect();
+    // Run only this read-only replay, with or without the output flag.
+    assert!(["community", "check", "case.json", "--json"].starts_with(&args));
+    let (code, shown) = run(dir.path(), true, &args);
+    assert_eq!(code, 0, "{shown}");
+    let record: Value = serde_json::from_str(&shown).unwrap();
+    assert_eq!(record["case_sha256"].as_str().unwrap().len(), 64);
+    assert_eq!(record["evidence"]["before"], json!([2, 1]));
+    assert_eq!(record["evidence"]["after"], json!([2, 2]));
 }
 
 #[test]
@@ -766,6 +789,51 @@ fn a_queue_that_waits_says_so_and_how_to_end_it() {
     let note = "Some plans, finds or team messages are skipped, because they were approved for \
                 the pool\nas it was. Approve them again, or undo the edit.\n";
     assert!(shown.starts_with(&format!("{line}{note}")), "{shown}");
+}
+
+#[test]
+fn who_works_and_for_how_much_is_for_a_person_to_choose() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    let home = tempfile::tempdir().unwrap();
+    let agent = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_spool"))
+            .args(["--pool", "demo/pool.json", "pool"])
+            .args(args)
+            .current_dir(dir.path())
+            .env("HOME", home.path())
+            .env("XDG_CONFIG_HOME", home.path().join("config"))
+            .env("SPOOL_WORKER", "1")
+            .output()
+            .unwrap()
+    };
+    let shown = agent(&[]);
+    let pool: Value = serde_json::from_slice(&shown.stdout).unwrap();
+    let id = pool["resources"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .next()
+        .unwrap();
+    // Anybody can stop something.
+    assert!(agent(&["--off", id]).status.success());
+    for args in [
+        &["--on", id][..],
+        &["--use", "all"],
+        &["--connect", "grok"],
+        &["--trust", "safe"],
+    ] {
+        let out = agent(args);
+        let why = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?} {why}");
+        assert!(why.contains("for a person"), "{args:?} {why}");
+    }
+    // Whether updates are trusted is no secret.
+    let told: Value = serde_json::from_slice(&agent(&["--trust-policy"]).stdout).unwrap();
+    assert_eq!(told["auto_trust_safe_updates"], false);
+    let after: Value = serde_json::from_slice(&agent(&[]).stdout).unwrap();
+    assert_eq!(after["ledger"]["off"], json!([id]), "{after}");
 }
 
 #[test]

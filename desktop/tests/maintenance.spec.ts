@@ -271,6 +271,22 @@ test('an incomplete maintenance reading gives no reason to approve or run',async
   onlyStatus(fixture.calls,2)
 })
 
+test('a check that takes a minute is no lost reading',async({page,fixture})=>{
+  await page.clock.install()
+  await page.goto('/')
+  await visit(page,'Updates')
+  let done=()=>{}
+  await expect(button(page,'Check for updates')).toBeEnabled()
+  fixture.upkeepReply=new Promise<void>(resolve=>{done=resolve})
+  await button(page,'Check for updates').click()
+  await page.clock.fastForward(45_000)
+  await expect(button(page,'Checking…')).toBeDisabled()
+  // The page has looked at the clock by then.
+  await page.waitForTimeout(500)
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  done()
+})
+
 test('a note starts under the name it belongs to',async({page,fixture:_})=>{
   // Where the letters start, not the boxes around them.
   const left=(at:Locator)=>at.evaluate(e=>{
@@ -492,6 +508,80 @@ test('without a trusted factory the page still says whether Spool is current',as
 /** The app says this once a minute. */
 const tell=(page:Page,spool:Renewal)=>page.evaluate(detail=>{window.dispatchEvent(new CustomEvent('spool-update',{detail}))},spool)
 const minutes=(page:Page,n:number)=>page.clock.fastForward(n*60_000)
+
+const waitingUpdate=(spool:Renewal):Renewal=>({...spool,latest:'0.2.0',ready:'0.2.0',works:true,
+  answer:'0.2.0 is ready for the app. It starts once the agents make a pause.'})
+
+test('a staged update shows the work in this queue and opens it without interrupting jobs',async({page,fixture})=>{
+  const {queue}=fixture.snapshot
+  fixture.spool=waitingUpdate(fixture.spool)
+  queue.consumer_active=true
+  queue.counts=queue.all_counts={running:9}
+  queue.jobs=Array.from({length:9},(_,i)=>({id:'build-'+i,run:'q-build-'+i,priority:0,status:'running',action:'solo',writer:'codex',
+    handoffs:0,units:1,submitted_ns:0,updated_at:fixture.snapshot.as_of,pending:true,binding:null,candidate_sha256:null,
+    evidence_recorded:false,learned:false,reason:null,pool_sha256:pool}))
+  await page.goto('/')
+  await visit(page,'Updates')
+  await expect(button(page,'Check for updates')).toBeEnabled()
+  await shot(page,'desk-update-queue')
+  const wait=page.getByRole('group',{name:'Update wait'})
+  await expect(wait).toContainText('This queue reports 9 running jobs.')
+  await expect(wait).toContainText('every registered factory on this computer')
+  await expect(button(page,'Restart now')).toHaveCount(0)
+  const hide=button(page,'Hide leader')
+  if(await hide.isVisible())await hide.click()
+  await page.setViewportSize({width:480,height:800})
+  await page.evaluate(()=>{document.documentElement.dataset.theme='dark'})
+  await expect(button(wait,'View queue')).toBeVisible()
+  expect(await wait.evaluate(e=>e.scrollWidth-e.clientWidth)).toBeLessThan(2)
+  await shot(page,'desk-update-queue-narrow')
+  await button(wait,'View queue').press('Enter')
+  await expect(page.getByRole('heading',{name:'Working now'})).toBeVisible()
+  await expect(page.locator('table.jobs tbody tr')).toHaveCount(9)
+  onlyStatus(fixture.calls,1)
+  expect(fixture.calls.some(c=>c.op==='control')).toBe(false)
+})
+
+test('a staged update distinguishes a quiet queue from an unknown reading and restart availability',async({page,fixture})=>{
+  const s=fixture.snapshot
+  fixture.spool=waitingUpdate(fixture.spool)
+  await page.clock.install({time:s.as_of*1000})
+  s.as_of-=20
+  await page.goto('/')
+  await visit(page,'Updates')
+  const wait=page.getByRole('group',{name:'Update wait'})
+  await expect(wait).toContainText('This queue reports no running jobs.')
+  await expect(button(page,'Restart now')).toHaveCount(0)
+  // Only the queue reading goes stale. An idle queue cannot clear the restart barrier.
+  await page.clock.fastForward(11_000)
+  await expect(wait).toContainText('Current queue activity is unknown.')
+  s.as_of=fixture.upkeepAt=Math.floor(await page.evaluate(()=>Date.now())/1000)
+  s.queue.counts.running=1
+  await soon(page,expect=>expect(wait).toContainText('This queue reports 1 running job.'))
+  fixture.readLost=true
+  await soon(page,expect=>expect(wait).toContainText('Current queue activity is unknown.'))
+  await expect(button(wait,'View queue')).toHaveCount(0)
+  fixture.readLost=false
+  s.as_of=fixture.upkeepAt=Math.floor(await page.evaluate(()=>Date.now())/1000)
+  s.queue.unreadable=1
+  s.queue.counts.running=2
+  await soon(page,expect=>expect(page.getByLabel('Queue update hold')).toContainText('No update hold in the last queue reading.'))
+  await expect(wait).toContainText('Current queue activity is unknown.')
+  s.queue.unreadable=0
+  await soon(page,expect=>expect(wait).toContainText('This queue reports 2 running jobs.'))
+  await expect(button(page,'Restart now')).toHaveCount(0)
+  fixture.spool={...fixture.spool,works:false,answer:'0.2.0 is ready for the app. It starts once nobody uses the old one.'}
+  await tell(page,fixture.spool)
+  await expect(wait).toHaveCount(0)
+  await expect(button(page,'Restart now')).toBeVisible()
+  // An announcement about this computer cannot bind one pool's jobs to another pool's report.
+  s.pool_sha256='f'.repeat(64)
+  await soon(page,expect=>expect(page.getByRole('alert')).toContainText('The factory changed.'))
+  await tell(page,waitingUpdate(fixture.spool))
+  await expect(button(page,'Restart now')).toHaveCount(0)
+  await expect(wait).toHaveCount(0)
+  expect(fixture.calls.filter(c=>['restart','control','work','updateItself','maintain','maintenance'].includes(c.op)||c.op==='upkeep'&&c.refresh)).toEqual([])
+})
 
 test('Updates withdraws Restart now when work begins for the same staged version',async({page,fixture})=>{
   const [local,studio]=fixture.spool.computers
@@ -995,7 +1085,8 @@ test('each state of a job says what it means and what to do',async({page,fixture
   queue.jobs=[job('next','queued',{pool_sha256:'9'.repeat(64)}),job('later','queued',{why:'studio gets this job, and it should have room in about 4 minutes.'}),
     job('no-room','paused',{reason:'waiting_for_capacity'}),job('nobody','blocked',{reason:'no_eligible_route',why:'Nobody can take this job now.\n  local: no free slots'}),job('no-space','blocked',{reason:'disk_full'}),
     job('no-sign-in','blocked',{reason:'signed_out'}),job('used-up','blocked',{reason:'waiting_for_capacity',why:'Nobody can take this job now.\n  local: quota exhausted in window week'}),job('not-here','blocked',{reason:'other_computer'}),job('gone','blocked',{reason:'plan_unreadable'}),
-    job('odd-check','held',{reason:'execution_error'}),job('cut-off','interrupted'),job('no-luck','failed'),job('done','verified',{why:'Only local can start this job now.'}),
+    job('other-ways','paused',{reason:'requires_original_mode'}),
+    job('odd-check','held',{reason:'execution_error',why:'could not start command ./gradlew'}),job('cut-off','interrupted'),job('no-luck','failed'),job('done','verified',{why:'Only local can start this job now.'}),
     job('left','queued',{pool_sha256:'9'.repeat(64),plan:'steps'}),job('old','verified',{pool_sha256:'9'.repeat(64)})]
   queue.counts={queued:2,paused:1,blocked:4,held:1,interrupted:1,failed:1,verified:1}
   queue.other_pool_pending=1
@@ -1008,6 +1099,7 @@ test('each state of a job says what it means and what to do',async({page,fixture
   for(const [id,on,why] of [['next','until the queue runs','It starts when you run the queue.'],['later','until the queue runs','It starts when you run the queue.'],['no-room','for room on an account','No account has room for it now.'],['used-up','for room on an account','No account has room for it now.'],
     ['nobody','because no route qualified','No route qualified for this job.'],['no-space','for space on a computer','The computers that could take it have no space left.'],
     ['no-sign-in','for you to sign in','An agent that could take it is signed out.'],
+    ['other-ways','for the permissions they began with','It began with other permissions'],
     ['not-here','for the other computer','What its check needs is only on the other computer, so it goes on there.'],
     ['gone','for a file of their plan','A file of its plan is gone or damaged.'],
     ['cut-off','since the queue stopped in the middle','The queue stopped in the middle.']]){
@@ -1033,6 +1125,9 @@ test('each state of a job says what it means and what to do',async({page,fixture
     await expect(sheet.locator('.modalActions .btn')).toHaveText([...offers.filter(o=>o!=='Run queue'),'Close',...offers.filter(o=>o==='Run queue')])
     await page.keyboard.press('Escape')
   }
+  await row('odd-check').getByRole('button').click()
+  await expect(sheet).toContainText('What brokecould not start command ./gradlew')
+  await page.keyboard.press('Escape')
   // Between two shifts of a queue that goes on, nobody has to run it.
   queue.kept={error:null}
   await button(page,'Refresh usage and probes').click()

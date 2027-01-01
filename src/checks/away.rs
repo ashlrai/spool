@@ -35,6 +35,9 @@ const AWAKE: Duration = Duration::from_secs(3);
 /// Each side says something this often, and is given up after so much silence.
 const BEAT: Duration = Duration::from_secs(2);
 const SILENCE: Duration = Duration::from_secs(12);
+/// More than the names of all files in a large project. A line that never ends would take
+/// all memory.
+const LINE: u64 = 64 << 20;
 /// A computer with nothing to do for this long is free for other runs.
 const REST: Duration = Duration::from_secs(3);
 /// Contents there are sent anew when they take more than this, and stored anew here.
@@ -534,9 +537,8 @@ struct Work {
 
 impl Work {
     fn contents(&self) -> BTreeSet<&str> {
-        let proof = self.proof.iter();
-        let both = proof.flat_map(|p| [Some(&p.with), p.without.as_ref()]);
-        let files = both.flatten().chain([&self.files]);
+        let proof = self.proof.iter().flat_map(Proof::trees);
+        let files = proof.chain([&self.files]);
         let files = files.flat_map(|f| f.values());
         files.filter(|f| f.1 != MODULE).map(|f| &*f.0).collect()
     }
@@ -727,8 +729,9 @@ fn call(
     Ok(Some((line, hello)))
 }
 
-/// How a proof ended on another computer: nothing if it passed, or why it did not.
-pub(crate) type Said = Option<String>;
+/// How a proof ended on another computer: which older tests fail with the change if it
+/// passed, or why it did not.
+pub(crate) type Said = std::result::Result<Vec<String>, String>;
 
 /// What is known about a proof on its way to another computer.
 #[derive(Default)]
@@ -785,12 +788,14 @@ pub(crate) fn elsewhere(
 /// older says nothing.
 fn heard(said: &Value) -> Option<Said> {
     if said["passed"] == true {
-        return Some(None);
+        let old = said[prove::old::KEY].as_array().into_iter().flatten();
+        let old = old.filter_map(Value::as_str).map(str::to_owned);
+        return Some(Ok(old.collect()));
     }
     let why = said["why"].as_str().filter(|_| said["known"] == true)?;
     // A computer that is busy can be the reason that something takes too long.
     let counts = why != "tests-hang" && prove::hints().contains_key(why);
-    counts.then(|| Some(why.to_owned()))
+    counts.then(|| Err(why.to_owned()))
 }
 
 fn ask(
@@ -1165,6 +1170,7 @@ fn program() -> String {
         include_str!("../cores.rs"),
         include_str!("../crashes.rs"),
         include_str!("../prove.rs"),
+        include_str!("../prove/old.rs"),
         include_str!("../show.rs"),
         include_str!("../spec.rs"),
         include_str!("../spec/names.rs"),
@@ -1203,6 +1209,16 @@ exec "$p" away 2> /dev/null"#,
     )
 }
 
+/// The next line that another computer sends, or nothing once it is gone.
+fn next(input: &mut impl BufRead) -> Result<Option<Value>> {
+    let mut line = vec![];
+    if input.take(LINE).read_until(b'\n', &mut line)? == 0 {
+        return Ok(None);
+    }
+    ensure!((line.len() as u64) < LINE, "it sends a line without an end");
+    Ok(Some(serde_json::from_slice(&line).unwrap_or_default()))
+}
+
 /// The connection to another computer. It ends with this.
 struct Line {
     child: Child,
@@ -1233,7 +1249,7 @@ impl Line {
         let mut command = transport::command(&argv, &std::env::temp_dir(), &env)?;
         let mut child = transport::spawn(&mut command).context("cannot start ssh")?;
         let mut input = child.stdin.take().context("missing pipe")?;
-        let output = BufReader::new(child.stdout.take().context("missing pipe")?);
+        let mut output = BufReader::new(child.stdout.take().context("missing pipe")?);
         let (say, said) = mpsc::channel::<(Vec<u8>, bool)>();
         thread::spawn(move || {
             let mut beats = false;
@@ -1256,11 +1272,16 @@ impl Line {
                 }
             }
         });
-        let (tell, hear) = mpsc::channel();
+        // It is read no faster than somebody listens, or many lines would take all memory too.
+        let (tell, hear) = mpsc::sync_channel(1);
         thread::spawn(move || {
-            for line in output.lines().map_while(Result::ok) {
-                let value = serde_json::from_str(&line).unwrap_or(Value::Null);
-                if tell.send(value).is_err() {
+            loop {
+                let said = match next(&mut output) {
+                    Ok(Some(said)) => said,
+                    Ok(None) => return,
+                    Err(why) => json!({"no":format!("{why:#}")}),
+                };
+                if tell.send(said).is_err() {
                     return;
                 }
             }
@@ -1366,10 +1387,8 @@ fn listen() -> Receiver<Heard> {
     thread::spawn(move || {
         let mut input = BufReader::new(stdin());
         let mut read = || -> Result<Heard> {
-            let mut line = String::new();
-            ensure!(input.read_line(&mut line)? > 0, "the connection ended");
+            let said = next(&mut input)?.context("the connection ended")?;
             *alive.lock().expect("time") = Instant::now();
-            let said: Value = serde_json::from_str(&line).unwrap_or_default();
             let Some(mut left) = said["pack"].as_u64() else {
                 return Ok(Heard::Line(said));
             };
@@ -1577,14 +1596,17 @@ fn answer(top: &Path, heard: &Receiver<Heard>) -> Result<()> {
             // So everything that the tests start ends with them.
             proof.seconds = proof.seconds.or(Some(3600));
             let (_turn, began) = (cores::take_proof(proof.parallel), Instant::now());
-            let why = proof.run(&source, &memory)?;
+            let found = proof.run(&source, &memory)?;
+            let (passed, why) = (found.is_ok(), found.as_ref().err());
             let habit = Habit {
                 seconds: began.elapsed().as_secs_f64(),
                 ..Habit::default()
             };
             learn(&memory, [(prove::KEPT.into(), habit)].into())?;
-            let known = Trust::note(&memory, &hash(&(&proof.command, &tools))?, why.is_none())?;
-            say(&json!({"passed":why.is_none(),"why":why,"known":known}));
+            let known = Trust::note(&memory, &hash(&(&proof.command, &tools))?, passed)?;
+            let mut said = json!({"passed":passed,"why":why,"known":known});
+            said[prove::old::KEY] = json!(found.unwrap_or_default());
+            say(&said);
             continue;
         }
         let habits: Map<Habit> = read(&memory.join("habits.json")).unwrap_or_default();
@@ -1685,6 +1707,17 @@ mod tests {
     }
 
     #[test]
+    fn a_line_has_an_end_on_both_sides() -> Result<()> {
+        let mut said = &b"{\"up\":true}\n\xff\n{\"id\":1}"[..];
+        assert_eq!(next(&mut said)?, Some(json!({"up":true})));
+        assert_eq!(next(&mut said)?, Some(Value::Null));
+        assert_eq!(next(&mut said)?, Some(json!({"id":1})));
+        assert_eq!(next(&mut said)?, None);
+        assert!(next(&mut BufReader::new(std::io::repeat(b' '))).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn a_failure_counts_after_a_pass_and_not_too_often_in_a_row() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let note = |tests, passed| Trust::note(dir.path(), tests, passed);
@@ -1700,13 +1733,15 @@ mod tests {
         assert!(note("a", true)? && note("a", false)?);
 
         let said = |why, known| heard(&json!({"passed":false,"why":why,"known":known}));
-        assert_eq!(said("tests-fail", true), Some(Some("tests-fail".into())));
+        assert_eq!(said("tests-fail", true), Some(Err("tests-fail".into())));
         assert_eq!(said("tests-fail", false), None);
         assert_eq!(said("tests-hang", true), None);
         assert_eq!(said("PRIVATE", true), None);
         // An older Spool there gives no reason.
         assert_eq!(heard(&json!({"passed":false})), None);
-        assert_eq!(heard(&json!({"passed":true})), Some(None));
+        assert_eq!(heard(&json!({"passed":true})), Some(Ok(vec![])));
+        let old = json!({"passed":true,"old_tests_that_fail":["test_two"]});
+        assert_eq!(heard(&old), Some(Ok(vec!["test_two".into()])));
         Ok(())
     }
 }

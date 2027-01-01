@@ -403,6 +403,9 @@ pub struct Mission {
     /// Milliseconds a call of each worker may take, see `outcomes`.
     #[serde(skip)]
     pub limits: Map<u64>,
+    /// The job that it is a smaller piece of. What counts is the result of that one.
+    #[serde(skip)]
+    pub(crate) piece_of: Option<String>,
     /// What the operator sent an earlier change back with. Kept out for the same
     /// reason, and because it is private.
     #[serde(skip)]
@@ -601,9 +604,11 @@ impl Pool {
     }
 
     pub fn validate(&self) -> Result<()> {
+        ensure!(self.version == 1, "expected a pool with version 1");
         ensure!(
-            self.version == 1 && self.actions.contains_key(&self.default),
-            "expected pool v1 with a default action"
+            self.actions.contains_key(&self.default),
+            "default names action {}, which is not in the pool",
+            self.default
         );
         ensure!(
             self.planner.is_empty() || command_ok(&self.planner),
@@ -731,7 +736,10 @@ impl Pool {
                 "invalid readers for {id}"
             );
             for key in a.readers.iter().chain([&a.writer]) {
-                ensure!(self.resources.contains_key(key), "unknown resource {key}");
+                ensure!(
+                    self.resources.contains_key(key),
+                    "action {id} names worker {key}, which is not in the pool"
+                );
             }
         }
         Ok(())
@@ -745,6 +753,7 @@ impl Mission {
     }
 
     pub fn verifier(&self, base: &Path) -> Result<Map<String>> {
+        crate::kit::stays(&self.verify)?;
         let mut inputs = Map::new();
         for name in &self.verify_files {
             no_parent("verify_files", name)?;

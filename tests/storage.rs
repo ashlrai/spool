@@ -581,6 +581,45 @@ fn a_peer_cannot_make_up_an_earlier_look() {
 }
 
 #[test]
+fn whoever_stops_a_cleaning_stops_what_removes_too() {
+    let place = Place::new();
+    place.stand_ins();
+    // It says who it is and then takes its time, as with many large folders.
+    let slow = "#!/bin/sh\necho $$ > ROOT/remover\nexec sleep 60\n";
+    place.program("bin/python3", slow);
+    let args = ["storage", "--free"];
+    let mut child = place.command("pool", &args).spawn().unwrap();
+    let id = || fs::read_to_string(place.path("remover")).unwrap_or_default();
+    until("remover", || id().ends_with('\n'));
+    let id: i32 = id().trim().parse().unwrap();
+    // SAFETY: these only send a signal to a process that this test began.
+    let send = |to: i32, signal: i32| unsafe { libc::kill(to, signal) };
+    assert_eq!(send(child.id() as i32, libc::SIGINT), 0);
+    child.wait().unwrap();
+    until("end of the remover", || send(id, 0) != 0);
+}
+
+#[test]
+fn a_shift_takes_away_what_a_killed_add_had_begun_to_copy() {
+    let place = Place::new();
+    place.stand_ins();
+    place.disk("local", 500, 0);
+    place.add("a", "here");
+    let queue = place.path("pool/.spool/queue");
+    let [old, new] = [".tmpAbC123", ".tmpXyZ789"].map(|name| queue.join(name));
+    for folder in [&old, &new] {
+        fs::create_dir(folder).unwrap();
+        fs::write(folder.join("code"), "broken\n").unwrap();
+    }
+    let hours = SystemTime::now() - Duration::from_secs(2 * 3600);
+    fs::File::open(&old).unwrap().set_modified(hours).unwrap();
+    assert!(place.work(&[]).wait().unwrap().success());
+    assert_eq!(place.job("a").0, "verified");
+    // Another command may be making its own just now.
+    assert!(!old.exists() && new.exists());
+}
+
+#[test]
 fn local_models_are_told_with_what_they_take_and_whether_the_pool_uses_them() {
     let place = Place::new();
     place.stand_ins();
@@ -674,7 +713,10 @@ fn local_models_are_told_with_what_they_take_and_whether_the_pool_uses_them() {
 
     // Each server has its own names for a model.
     pool(&["ollama --model same --port 11434"]);
-    assert_eq!(used(&look(&big).0), users(&first));
+    let (rows, text) = look(&big);
+    assert_eq!(used(&rows), users(&first));
+    // Another pool changes nothing about what the model took.
+    assert!(text.contains("22.0 GB"), "{text}");
     for (worker, name) in [
         ("local --model fast --port 8123", "Chat-30B-4bit"),
         ("local --model maker/chat-30b --port 1234", "Chat-30B-4bit"),
@@ -858,6 +900,17 @@ fn low_free_space_holds_jobs_even_when_available_space_is_below_ten_gib() {
     let told = fs::read_to_string(place.path("pool/.spool/queue/storage.json")).unwrap();
     let told: Value = serde_json::from_str(&told).unwrap();
     assert_eq!(told["local"]["status"], "full");
+
+    // The next shift goes on with the time when it began, so that nobody hears of it twice.
+    let mut old = told.clone();
+    let since = told["local"]["since"].as_u64().unwrap() - 1000;
+    old["local"]["since"] = json!(since);
+    place.write("pool/.spool/queue/storage.json", old.to_string());
+    let done = place.work(&[]).wait_with_output().unwrap();
+    assert!(done.status.success(), "{done:?}");
+    let told = fs::read_to_string(place.path("pool/.spool/queue/storage.json")).unwrap();
+    let told: Value = serde_json::from_str(&told).unwrap();
+    assert_eq!(told["local"]["since"], since, "{told}");
 }
 
 #[test]

@@ -184,8 +184,10 @@ fn launch(adapter: Option<&Path>, setup: &Value) -> Result<Child> {
         Some(path) => fs::read_to_string(path)?,
         None => ADAPTER.to_owned(),
     });
-    let boot =
-        "import sys; exec(compile(sys.stdin.read(int(sys.stdin.readline())), 'chat', 'exec'))";
+    // A line cut inside a character must not stop the reader before the end.
+    // Python only takes this before it reads anything.
+    let boot = "import sys; sys.stdin.reconfigure(errors='replace'); \
+        exec(compile(sys.stdin.read(int(sys.stdin.readline())), 'chat', 'exec'))";
     let mut command =
         transport::isolated_python(boot).context("Python 3 is needed for chat apps")?;
     command
@@ -254,8 +256,10 @@ fn add(add: Add, state: &Path) -> Result<Value> {
     let end = Instant::now() + Duration::from_secs(60);
     let mut open = None;
     let result = loop {
-        let Ok(line) = lines.recv_timeout(end.saturating_duration_since(Instant::now())) else {
-            break Err("offline".to_owned());
+        let line = match lines.recv_timeout(end.saturating_duration_since(Instant::now())) {
+            Ok(line) => line,
+            Err(mpsc::RecvTimeoutError::Timeout) => break Err("offline".to_owned()),
+            Err(mpsc::RecvTimeoutError::Disconnected) => break Err("stopped".to_owned()),
         };
         match serde_json::from_str(&line) {
             Ok(Event::Ready { name, link, .. }) => break Ok((name, link)),
@@ -544,10 +548,12 @@ fn connect(server: &Arc<Server>, settings: &Settings) -> Result<Arc<Line>> {
     let (server, mine) = (Arc::downgrade(server), line.clone());
     thread::spawn(move || {
         let mut strangers = HashSet::new();
+        let mut silent = true;
         for row in BufReader::new(output).lines().map_while(Result::ok) {
             let (Some(server), Ok(event)) = (server.upgrade(), serde_json::from_str(&row)) else {
                 continue;
             };
+            silent = false;
             match event {
                 Event::Ready { name, link, chat } => {
                     server.chat_state(service, "ready");
@@ -575,6 +581,12 @@ fn connect(server: &Arc<Server>, settings: &Settings) -> Result<Arc<Line>> {
                     }
                 }
             }
+        }
+        // Without a word from it, nobody would hear that it cannot start.
+        // An empty input is a line that this server ended itself.
+        let ours = mine.input.lock().expect("chat line").is_none();
+        if let Some(server) = server.upgrade().filter(|_| silent && !ours) {
+            server.chat_state(service, "stopped");
         }
         mine.finish();
     });
@@ -836,9 +848,16 @@ fn usage_text(state: &Value) -> String {
             // A credit that ends does not come back.
             let ends = time("reset_at").map_or("ends", |_| "resets");
             let end = time("reset_at").or(time("expires_at"));
-            let when = end.filter(|_| !stale).map_or(String::new(), |t| {
-                format!(", {ends} in {}", span(t.saturating_sub(at)))
-            });
+            // The end of one that nobody began only stands in.
+            let unbegun = w["unbegun"] == true;
+            let end = end.filter(|_| !unbegun);
+            let when = match end.filter(|_| !stale) {
+                Some(t) => format!(", {ends} in {}", span(t.saturating_sub(at))),
+                None if unbegun => {
+                    ", has not started. Its time begins with the first request".into()
+                }
+                None => String::new(),
+            };
             let text = match left {
                 Some(left) => format!("{id}: {left:.0}% left{when}"),
                 None => format!("{id}: no current reading"),
@@ -1534,6 +1553,23 @@ mod tests {
             usage_text(&state),
             "claude: 28% left, resets in 2h 0m\ntrial: 75% left, ends in 1d 2h\n\
              local: 75% left\nold: no current reading"
+        );
+    }
+
+    #[test]
+    fn a_limit_that_nobody_began_has_no_end_yet() {
+        let soon = now() + 7200;
+        let state = json!({"allowances":{
+            "a":{"kind":"observed", "observed_remaining_bps":10_000, "reset_at":soon - 7000, "unbegun":true},
+            "b":{"kind":"observed", "observed_remaining_bps":2800, "reset_at":soon + 30},
+            // Its last reading is old, and says nothing of now.
+            "c":{"kind":"observed", "observed_remaining_bps":10_000, "reset_at":1, "unbegun":true},
+        }});
+        assert_eq!(
+            usage_text(&state),
+            "b: 28% left, resets in 2h 0m\n\
+             a: 100% left, has not started. Its time begins with the first request\n\
+             c: no current reading"
         );
     }
 

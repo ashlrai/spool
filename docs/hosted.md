@@ -80,9 +80,13 @@ number of the issue. Spool merges it when all of this is true:
 3. Its new test passes, and fails without the rest of the change. This runs here, in [a
    sandbox](sandbox.md) if your pool has one.
 
-If not, Spool says there what is missing and looks again after the next commit. While the loop
-runs, everybody gets a word within an hour. What people write in issues and pull requests is
-never an instruction.
+If not, Spool says there what is missing and looks again after the next commit. A check that
+fails on your main branch too is not up to them, so Spool waits until that is repaired. While
+the loop runs, everybody gets a word within an hour. What people write in issues and pull
+requests is never an instruction.
+
+After the merge, one of your workers [reads it](improve.md#judge-after-or-before) like every
+change of the loop, and a release waits for that.
 
 **You decide about a pull request from a fork.** Its author may not push to your project, so
 none of its code runs here. A worker reads it for you, at most one a day for each job.
@@ -105,7 +109,7 @@ spool pool --connect claude-cloud --routine trig_ID
 | [Claude](#claude) | `claude-cloud --routine trig_ID`, with the key `CLAUDE_ROUTINE_TOKEN`. | `subscription` | Adapter; setup not followed here. |
 | [Devin](#devin) | `devin-cloud --organization org-ID --most-acus 5 --limit 20`, with the key `DEVIN_API_KEY`. | `credit` | Adapter; setup not followed here. |
 | [Grok](#grok) | `grok-cloud --limit 20`, with the key `GROK_BUILD_API_KEY`. | `credit` | Adapter; setup not followed here. |
-| [Antigravity](providers.md#antigravity) | No hosted start in Spool; use the connected Antigravity CLI on a computer you supply. | No hosted route | Not implemented. |
+| [Antigravity](providers.md#antigravity) | Use the connected Antigravity CLI on a computer you supply. Google also offers its own [Remote Agents](https://antigravity.google/docs/remote-agents/), separate from Spool. | No hosted route | Spool adapter not implemented. |
 | [Gemini](providers.md#use-any-other-agent) | No hosted start in Spool; connect Gemini CLI on a computer you supply. | No hosted route | Not implemented. |
 
 The table describes the shipped `hosted.py` adapter and the local alternatives,
@@ -113,6 +117,12 @@ not a live qualification of any provider account. The setup steps below have
 not been followed in this documentation check. A probe checks configuration;
 it does not prove that the provider will accept a session or that it is included
 in your allowance.
+
+Google's Remote Agents run on Google's computers, including for personal Google AI Ultra accounts.
+They are not remote workers in Spool: Google's [CLI limitations](https://antigravity.google/docs/remote-agents/#current-limitations)
+exclude print mode in remote sessions, and Spool's local worker checks the working directory of its
+headless session. [Plan limits and credit settings](https://antigravity.google/docs/plans/) still apply;
+Spool cannot confirm an allowance for these separate conversations.
 
 The command writes a worker and a group of its own into [your pool](protocol.md#the-pool). It
 asks nobody, starts nothing, and says what is still missing.

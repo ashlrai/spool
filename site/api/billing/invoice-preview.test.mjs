@@ -69,7 +69,8 @@ test('annual Team itemizes two seats, overage so far and only whole fees under t
     { kind: 'outcome', meter: 'verified_outcome', amount_cents: 400 },
   ])
   assert.equal(invoice_preview.total_cents, 6500 + 32 + 400)
-  assert.equal(projection.total_cents, 6500 + 64 + 400)
+  // Halfway through the month, so 2922 of 1460 hours and 1604 of 800 runs by its end.
+  assert.equal(projection.total_cents, 6500 + 1462 * 8 + 804 * 12 + 400)
 })
 
 test('a legacy interval is monthly and an exact decimal cap admits the last fee', async () => {

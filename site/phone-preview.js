@@ -48,7 +48,7 @@ function previewPhone({ loop, tabs }) {
     const tip = matchMedia('(pointer: coarse)').matches ? 'Read-only demo. Tap a tab or swipe.' : 'Try the tabs in this read-only demo.'
     caption.textContent = tip
     const names = buttons.map(button => button.querySelector('span').textContent)
-    let current = 0, pending = 0, visible = false, paused = false, ready = false
+    let current = 0, pending, visible = false, paused = false, ready = false
     // An entry turn plays once. A change to reduced motion cancels it for good.
     if (!reduced.matches && 'IntersectionObserver' in window) stage.classList.add('turn')
     function reconcile() {
@@ -82,21 +82,41 @@ function previewPhone({ loop, tabs }) {
       new IntersectionObserver(([entry]) => onScreen(entry.intersectionRatio >= .08), { threshold: .08 }).observe(screen)
     } else onScreen(true)
 
+    // The picture follows the theme on its own. The pending preload must
+    // follow it too, without moving focus or waiting for the old download.
+    function followTheme() {
+      if (pending && pending.dark !== dark.matches) select(pending.next)
+    }
+    if (dark.addEventListener) dark.addEventListener('change', followTheme)
+    else dark.addListener(followTheme)
+
     // Keep the last complete view while a new picture loads. A later tap
     // wins if the visitor changes their mind before the download finishes.
     async function select(next, focus = false) {
-      const request = ++pending
-      if (focus) buttons[next].focus({ preventScroll: true })
+      pending = null
+      if (focus) {
+        const button = buttons[next]
+        button.focus({ preventScroll: true })
+        // The inbox shortcut can be in view while the tabs are below the fold.
+        if (button.matches(':focus-visible')) bar.scrollIntoView({ block: 'nearest', behavior: 'instant' })
+      }
       caption.textContent = tip
       if (next === current) return
+      const request = { next, dark: dark.matches }
+      pending = request
       const path = '/images/phone' + (next ? '-' + names[next].toLowerCase() : '')
       const picture = new Image()
-      picture.src = path + (dark.matches ? '-dark' : '') + '.webp'
-      try { await picture.decode() } catch {
-        if (request === pending) caption.textContent = 'This view could not load. Try another tab.'
+      picture.src = path + (request.dark ? '-dark' : '') + '.webp'
+      let failed = false
+      try { await picture.decode() } catch { failed = true }
+      if (request !== pending) return
+      pending = null
+      // The media query can change before its change event arrives.
+      if (request.dark !== dark.matches) return select(next)
+      if (failed) {
+        caption.textContent = 'This view could not load. Try another tab.'
         return
       }
-      if (request !== pending) return
       const direction = next > current ? 1 : -1
       current = next
       source.srcset = path + '-dark.webp'

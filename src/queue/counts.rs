@@ -10,7 +10,8 @@ use std::{
     time::SystemTime,
 };
 
-/// Older ones are counted anew.
+/// Older ones are counted anew. An older Spool can run beside this one, and with two numbers
+/// each would count all jobs again after the other. So what it can read keeps its number.
 const VERSION: u8 = 2;
 /// So many jobs a phone lists at most.
 pub(crate) const LAST: usize = 60;
@@ -36,8 +37,16 @@ pub(super) struct Counts {
     last_finished: Option<u64>,
     /// When a job ended that somebody may have to look at, for a week.
     asking: Vec<(u64, String)>,
+    /// Whether those whose check passed already are among them. An older Spool leaves them
+    /// out and does not write this, so then a look at every job finds them.
+    #[serde(default)]
+    passing: bool,
     /// Their runs can know more than their receipts.
     abandoned: Vec<String>,
+    /// How many of these are smaller pieces of a job that was split. An older Spool does not
+    /// say it, and then all are counted anew.
+    #[serde(default)]
+    pieces: Option<Map<usize>>,
     /// The jobs that ended last, for a phone. They can be fewer than it lists, as after an
     /// older Spool saved this, but none is missing between them.
     #[serde(default)]
@@ -47,6 +56,9 @@ pub(super) struct Counts {
 #[derive(Default, Deserialize, Serialize)]
 pub(super) struct Sums {
     pub(super) statuses: Map<usize>,
+    /// How many of these are smaller pieces of another job, which stands for them.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub(super) pieces: Map<usize>,
     pub(super) units: u64,
     pub(super) last_verified: Option<u64>,
 }
@@ -79,6 +91,8 @@ struct Recent {
     submitted: u64,
     status: Status,
     units: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    piece: bool,
 }
 
 impl Recent {
@@ -90,6 +104,7 @@ impl Recent {
             submitted: e.submitted_ns,
             status: e.status,
             units: e.units,
+            piece: e.piece_of().is_some(),
         }
     }
 }
@@ -114,11 +129,26 @@ fn subtract(statuses: &mut Map<usize>, units: &mut u64, e: &Entry) -> Option<()>
     Some(())
 }
 
+/// The same for how many of them are pieces, by `add` one more or one less.
+fn piece(pieces: &mut Map<usize>, e: &Entry, add: bool) -> Option<()> {
+    if e.piece_of().is_none() {
+        return Some(());
+    }
+    let key = name(e.status).ok()?;
+    let n = pieces.entry(key.clone()).or_default();
+    *n = if add { *n + 1 } else { n.checked_sub(1)? };
+    if *n == 0 {
+        pieces.remove(&key);
+    }
+    Some(())
+}
+
 impl Sums {
     fn add(&mut self, e: &Entry) -> Result<()> {
         *self.statuses.entry(name(e.status)?).or_default() += 1;
         self.units = self.units.checked_add(e.units).context("unit overflow")?;
-        if e.status == Status::Verified {
+        piece(&mut self.pieces, e, true);
+        if e.status == Status::Verified && e.piece_of().is_none() {
             self.last_verified = self.last_verified.max(Some(e.updated_at));
         }
         Ok(())
@@ -126,6 +156,7 @@ impl Sums {
 
     /// None if it was never added.
     fn take(&mut self, e: &Entry) -> Option<()> {
+        piece(&mut self.pieces, e, false)?;
         subtract(&mut self.statuses, &mut self.units, e)
     }
 }
@@ -141,8 +172,10 @@ impl Counts {
             pools: Map::new(),
             last_finished: None,
             asking: Vec::new(),
+            passing: true,
             abandoned: Vec::new(),
             last: BTreeSet::new(),
+            pieces: Some(Map::new()),
         }
     }
 
@@ -179,6 +212,7 @@ impl Counts {
         }
         *self.statuses.entry(name(e.status)?).or_default() += 1;
         self.units = self.units.checked_add(e.units).context("unit overflow")?;
+        piece(self.pieces.get_or_insert_default(), e, true);
         self.latest.push(Recent::of(e));
         self.latest.sort_by(|a, b| {
             let key = |r: &Recent| (r.at, Reverse(r.priority), r.submitted);
@@ -207,6 +241,7 @@ impl Counts {
             self.pools.remove(&e.identity.pool_sha256);
         }
         subtract(&mut self.statuses, &mut self.units, e)?;
+        piece(self.pieces.as_mut()?, e, false)?;
         self.last.remove(&ended(e));
         self.asking.retain(|(_, id)| id != &e.id);
         self.abandoned.retain(|id| id != &e.id);
@@ -215,19 +250,28 @@ impl Counts {
 
     pub(super) fn add_omitted(&self, counts: &mut Map<usize>, units: &mut u64) -> Result<usize> {
         let mut statuses = self.statuses.clone();
+        let mut pieces = self.pieces.clone().context("missing pieces")?;
         let mut left = self.units;
-        for row in &self.latest {
-            let total = statuses
-                .get_mut(&name(row.status)?)
-                .context("invalid queue counts")?;
+        let less = |from: &mut Map<usize>, status: &String| {
+            let total = from.get_mut(status).context("invalid queue counts")?;
             *total = total.checked_sub(1).context("invalid queue counts")?;
+            anyhow::Ok(())
+        };
+        for row in &self.latest {
+            let status = name(row.status)?;
+            less(&mut statuses, &status)?;
+            if row.piece {
+                less(&mut pieces, &status)?;
+            }
             left = left.checked_sub(row.units).context("invalid queue units")?;
         }
         let mut older = 0;
         for (key, n) in statuses {
-            if n != 0 {
-                *counts.entry(key).or_default() += n;
-                older += n;
+            older += n;
+            let pieces = pieces.get(&key).copied().unwrap_or(0);
+            let whole = n.checked_sub(pieces).context("invalid queue counts")?;
+            if whole != 0 {
+                *counts.entry(key).or_default() += whole;
             }
         }
         *units = units.checked_add(left).context("unit overflow")?;
@@ -239,7 +283,9 @@ impl Counts {
             .statuses
             .values()
             .try_fold(0usize, |a, b| a.checked_add(*b));
+        let passed = || self.statuses.contains_key("already_passing");
         self.version == VERSION
+            && (self.passing || !passed())
             && total.is_some_and(|n| n.min(show::LATEST) == self.latest.len())
             && self.statuses.keys().all(|s| {
                 serde_json::from_value::<Status>(Value::String(s.clone()))
@@ -260,8 +306,11 @@ impl Queue<'_> {
     }
 
     pub(super) fn read_counts(&self) -> Option<Counts> {
-        let counts: Counts = read(&self.counts_path()).ok()?;
-        (counts.jobs_changed == self.jobs_changed() && counts.valid()).then_some(counts)
+        let mut counts: Counts = read(&self.counts_path()).ok()?;
+        let fits = counts.jobs_changed == self.jobs_changed() && counts.valid();
+        // None is missing now, and the next one is counted here.
+        counts.passing = true;
+        fits.then_some(counts)
     }
 
     pub(super) fn save_counts(&self, mut counts: Counts) -> Result<()> {
@@ -527,6 +576,54 @@ mod tests {
             known += usize::from(counts.knows_last());
         }
         assert!((200..2000).contains(&known), "{known}");
+    }
+
+    #[test]
+    fn what_an_older_spool_counted_beside_this_one_lacks_no_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let q = Queue::new(dir.path());
+        fs::create_dir_all(q.active_dir()).unwrap();
+        fs::write(q.dir.join("edit.lock"), "").unwrap();
+        let ledger = Ledger::default();
+        let add = |id: &str, status: Status| {
+            let mut e = job(id, super::super::now());
+            e.status = status;
+            fs::create_dir_all(q.path(&e.id)).unwrap();
+            save(&q.receipt(&e.id), &e).unwrap();
+        };
+        // It writes the same number, without this field and without the jobs it does not know.
+        let older = || {
+            let path = q.counts_path();
+            let mut file: Value = read(&path).unwrap();
+            assert_eq!(file["version"], 2);
+            file.as_object_mut().unwrap().remove("passing");
+            let asking = file["asking"].as_array_mut().unwrap();
+            asking.retain(|row| row[1] != "passes");
+            fs::write(path, file.to_string()).unwrap();
+        };
+        let asks = || {
+            let known = q.known(&ledger, Some(u64::MAX), false).unwrap();
+            let mut ids: Vec<_> = known.entries.into_iter().map(|e| e.id).collect();
+            ids.sort();
+            ids
+        };
+        add("done", Status::Verified);
+        add("fails", Status::Failed);
+        // The first look counts all of them.
+        assert_eq!(asks(), ["done", "fails"]);
+        assert_eq!(asks(), ["fails"]);
+        // Without such a job nothing is missing, and nobody looks at all of them again.
+        older();
+        assert_eq!(asks(), ["fails"]);
+        add("passes", Status::AlreadyPassing);
+        q.invalidate_counts().unwrap();
+        assert_eq!(asks(), ["done", "fails", "passes"]);
+        for _ in 0..2 {
+            older();
+            assert_eq!(asks(), ["done", "fails", "passes"]);
+            // One look repairs it.
+            assert_eq!(asks(), ["fails", "passes"]);
+        }
     }
 
     #[test]

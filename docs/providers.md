@@ -106,6 +106,10 @@ spool access --sign-in codex --host studio
 This needs macOS, or a Linux with `xdg-terminal-exec`. Elsewhere Spool says which command
 to run yourself.
 
+A second account of Codex, Claude Code or Grok on this computer has a settings folder of its
+own, and its worker names `CODEX_HOME`, `CLAUDE_CONFIG_DIR` or `GROK_HOME` in its `env`. Spool
+asks for each folder by itself. The name of that sign-in is then `grok:GROK_HOME`.
+
 Codex and Grok can also sign in from [your phone](phone.md). There **Sign in** opens no
 window. The entry shows a code from the tool and opens the page of the provider, and you enter
 the code there yourself. With `--code` the command does the same.
@@ -566,8 +570,16 @@ command for each.
 | [Poolside](https://github.com/poolsideai/pool) | `poolside` |  |
 | [Stakpak](https://github.com/stakpak/agent) | `stakpak` |  |
 
-This contacts nobody. If the program or its settings are missing, it says what to do.
+This contacts nobody. Spool looks for the program on `PATH` and at least one of the
+folders in its [catalog entry](../adapters/agents.json).
 `--project` needs macOS or Linux, or [WSL2](#on-windows).
+
+For GitHub Copilot, check that `~/.copilot` exists. Even an empty
+[Linux cache](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference)
+(`~/.cache/copilot`) passes the folder check. **Connected** in the app means the pool has
+a worker. Setup does not test a session. Jobs run
+[`copilot --acp`](https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server)
+over standard input and output. GitHub lists ACP as a public preview.
 
 The agent's own settings decide who pays, and Spool cannot see that. It can be a plan that
 stops by itself, a plan that goes on for money when it is used up, or a key that is paid by
@@ -580,8 +592,8 @@ use. So a terminal asks you once whether Spool may give it work although that ca
 
 Spool sets no number of calls. Would you like one? Write a `limit` for its group.
 
-An agent that was not tried is started the way its maker documents, and nobody here has seen
-it finish a job. [Hand in its first run](#hand-in-a-first-run) if it works for you.
+Without a version under **Tried here**, Spool has no completed job on record.
+[Hand in a first run](#hand-in-a-first-run) if it works for you.
 
 ### Choose its model
 
@@ -596,7 +608,8 @@ also take one from the pool. Put it before `--` in the worker's `command` in `po
 
 ### Connect one by hand
 
-An agent that is not in the table works too. For one that speaks the
+Check the [interfaces of tools outside the catalog](#tools-outside-the-catalog).
+For an agent that speaks the
 [Agent Client Protocol](https://agentclientprotocol.com), add these three parts
 to `pool.json`:
 
@@ -663,6 +676,31 @@ computer. An update [renews them](releases.md#what-an-update-brings-to-your-pool
 
 Gemini CLI 0.74.1 started here but did no work, because Google turned down the personal account
 it was signed in to.
+
+### Tools outside the catalog
+
+Spool has no named worker or completed job on record for these tools.
+Their makers document the interfaces below. Check permissions and costs
+before you [connect one by hand](#connect-one-by-hand).
+
+- **Agent Client Protocol (ACP)**. [Ante](https://github.com/AntigmaLabs/ante),
+  [Autohand Code](https://github.com/autohandai/code-cli/blob/main/docs/guides/ACP.md),
+  [Command Code](https://commandcode.ai/docs/acp),
+  [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/acp-app/README.md),
+  [MiMo Code](https://mimo.xiaomi.com/mimocode/cli-options),
+  [MiniMax Code](https://code.minimax.io/docs/cli/quick-start),
+  [TRAE CN](https://docs.trae.cn/cli_agent-client-protocol).
+- **A command that takes one task**. [oh-my-pi](https://omp.sh/docs/headless),
+  [OpenClaude](https://github.com/Twigpine/openclaude/blob/main/README.md),
+  [Prime Agent](https://github.com/PrimeIntellect-ai/prime-agent/blob/f6c49cf4541438e2d57a5356cd6544ae7af29629/crates/pa-cli/src/args.rs#L365-L373),
+  [Rovo Dev](https://support.atlassian.com/rovo/docs/rovo-dev-cli-commands/),
+  [ZCode](https://github.com/zai-org/ZCode/blob/main/apps/zcode-cli/README.md).
+
+[Reasonix](https://github.com/esengine/DeepSeek-Reasonix) also documents ACP. Its maintainers have stopped releasing fixes.
+The [Codebuff](https://github.com/CodebuffAI/freebuff) project now points to Freebuff.
+[Freebuff](https://freebuff.com/perspectives/blog/decision-guide/how-to-pick-a-free-claude-code-alternative-when-the-pricing-keeps-changing) describes its CLI as interactive only.
+For an interactive tool, [hand off a reviewed commit](apps-many-agents.md#work-from-a-git-workspace)
+and connect a worker separately.
 
 ### Hand in a first run
 

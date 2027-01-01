@@ -15,6 +15,7 @@ import time
 import unittest
 
 from test_standby import PACE, SPOOL, Computer, Pair
+import together
 
 # Another computer over SSH. `there` says for each name what `ssh` finds. Once `cut` is there nothing
 # comes through any more, and nobody hears of that: neither side of an open line ends.
@@ -47,8 +48,7 @@ os._exit(code)
 '''
 
 
-@unittest.skipUnless(SPOOL and os.name == "posix", "needs an engine in SPOOL_BIN and signals")
-class OverSshTests(Pair):
+class OverSsh(Pair):
     """The lease is on the standby, and the laptop reaches it over SSH."""
 
     def setUp(self):
@@ -105,6 +105,9 @@ class OverSshTests(Pair):
         self.until("the laptop to stop", lambda: not self.laptop.turn()["works"])
         time.sleep(2)
 
+
+@unittest.skipUnless(SPOOL and os.name == "posix", "needs an engine in SPOOL_BIN and signals")
+class OverSshTests(OverSsh):
     def fails(self, computer, *args):
         out = subprocess.run([SPOOL, "--pool", str(computer.pool), "--json", "cloud", "standby", *args],
                              cwd=computer.root, env=computer.environment(), stdin=subprocess.DEVNULL,
@@ -395,6 +398,10 @@ class OverSshTests(Pair):
         self.assertIn("shares its queue no more", standby.spool("cloud", "standby", "--off")["summary"])
         self.assertFalse(self.lease.exists())
         self.until("the third job", lambda: standby.jobs()["third"] == "verified")
+
+
+def load_tests(loader, tests, pattern):
+    return together.suite(tests)
 
 
 if __name__ == "__main__":

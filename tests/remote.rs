@@ -106,9 +106,15 @@ impl Factory {
         command
     }
 
+    /// As the app starts it.
     fn serve(&mut self, flags: &[&str]) {
+        self.listen(&[&["--attached"], flags].concat());
+    }
+
+    /// As in a terminal without a flag of the app.
+    fn listen(&mut self, flags: &[&str]) {
         let mut child = self
-            .command(&["remote", "serve", "--port", "0", "--attached"])
+            .command(&["remote", "serve", "--port", "0"])
             .env("PATH", std::env::var_os("PATH").unwrap())
             .env("SPOOL_IO_COUNTS_FILE", self.root().join("io.json"))
             .args(flags)
@@ -715,6 +721,172 @@ fn a_question_reaches_a_phone_without_the_names_of_files() {
     assert!(log.contains("\"action\":\"answer\"") && !log.contains("slow"));
 }
 
+/// Somebody asked for this in a project, and the check of its mission passes already.
+fn asked_for(factory: &Factory, words: &str) {
+    let requests = factory.root().join(".spool/requests");
+    fs::create_dir_all(requests.join("from")).unwrap();
+    let mission = fs::read(factory.root().join("m.json")).unwrap();
+    let mut mission: Value = serde_json::from_slice(&mission).unwrap();
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    mission["verify"] = json!([python, "-c", "pass"]);
+    mission["root"] = json!(factory.root());
+    let from = json!({"by":"@ada","place":"acme/next.js#7","request":words,
+        "link":"https://github.com/acme/next.js/issues/7"});
+    for (name, what) in [
+        ("mention-7-2.json", mission),
+        ("from/mention-7-2.json", from),
+    ] {
+        fs::write(requests.join(name), what.to_string()).unwrap();
+    }
+}
+
+#[test]
+fn what_other_people_wrote_and_where_it_lies_names_no_file_on_a_phone() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    let state = || factory.get("/api/state", &token).1;
+    let waits = |kind: &str| {
+        let entries = state()["inbox"]["entries"].take();
+        let mut entries = entries.as_array().unwrap().clone();
+        entries.retain(|entry| entry["kind"] == kind);
+        entries.pop().unwrap_or_default()
+    };
+    asked_for(&factory, "keep the last row in ledger/payroll.py");
+    factory.until("request", || !waits("request").is_null());
+    let entry = waits("request");
+    let ask = "Give “keep the last row in a file” to an agent?";
+    // The name of a project is none of a file, however much it looks like one.
+    let why = "@ada asked for it in acme/next.js#7.";
+    assert_eq!((&entry["ask"], &entry["why"]), (&json!(ask), &json!(why)));
+
+    // Its check passed before anybody began. Before, the phone read where its mission lies.
+    factory.json(&["inbox", "answer", "request-mention-7-2", "yes"]);
+    factory.json(&["queue", "work", "--allow-sleep"]);
+    factory.until("passing", || !waits("passing").is_null());
+    let entry = waits("passing");
+    let ask = "No agent did “keep the last row in a file”. Try again?";
+    let why = "Its check passed before anybody began, so Spool took it as done.";
+    assert_eq!((&entry["ask"], &entry["why"]), (&json!(ask), &json!(why)));
+    assert_eq!(entry["answers"][0]["away"], true);
+    // Whoever is at the computer reads it.
+    let here = factory.json(&["inbox"])["entries"].to_string();
+    assert!(here.contains("requests/mention-7-2.json"), "{here}");
+
+    // What a maintainer said of a request to their project.
+    let asks = json!([{"repo":"acme/next.js","issue":3,"title":"Repair src/parse.rs","account":"solo",
+        "agent":"solo","model":"","state":"open","at":1,"url":"https://github.com/acme/next.js/pull/9",
+        "waits":{"on":"you","at":1,"key":"k","why":"What @ada asks for in docs/a.md is too large."}}]);
+    let contributions = factory.root().join(".spool/contributions.json");
+    fs::write(contributions, asks.to_string()).unwrap();
+    factory.until("maintainer", || !waits("maintainer").is_null());
+    let entry = waits("maintainer");
+    let ask = "Go on with “Repair a file”, your request to acme/next.js.";
+    let why = "What @ada asks for in a file is too large.";
+    assert_eq!((&entry["ask"], &entry["why"]), (&json!(ask), &json!(why)));
+    let text = state().to_string();
+    for part in ["ledger", ".py", ".rs", "docs/a", ".json", ".spool"] {
+        assert!(!text.contains(part), "{part}: {text}");
+    }
+    let root = factory.root().to_str().unwrap();
+    assert!(!text.contains(&root.replace('\\', "\\\\")), "{text}");
+}
+
+/// Two limits of one plan. Nobody has begun the first one, so its reader names an end five
+/// minutes ahead.
+fn two_limits(factory: &Factory, ago: u64) {
+    let file = factory.root().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let limit = json!({"kind":"observed","limit":100,"max_age_seconds":900});
+    pool["windows"] = json!({"claude-short":limit,"claude-week":limit});
+    pool["groups"]["anthropic"] = json!({"billing":"subscription","slots":1,"limit":400,
+        "windows":["claude-short","claude-week"]});
+    pool["resources"]["claude"] = pool["resources"]["solo"].clone();
+    pool["resources"]["claude"]["group"] = json!("anthropic");
+    fs::write(&file, pool.to_string()).unwrap();
+    let at = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() - ago;
+    let read = json!({"claude-short":{"remaining_bps":10_000,"reset_at":at + 300},
+        "claude-week":{"remaining_bps":6200,"reset_at":at + 3 * 86_400}});
+    let mut observe = factory
+        .command(&["observe"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let read = json!({"version":1,"observed_at":at,"windows":read});
+    write!(observe.stdin.take().unwrap(), "{read}").unwrap();
+    assert!(observe.wait().unwrap().success());
+}
+
+/// What the page says of one limit: how much of it is left, when it starts over and why
+/// there is no newer reading.
+fn limit_on_the_page(state: &Value, id: &str) -> Value {
+    let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/remote/page/app.js");
+    let script = r#"
+const text = require('fs').readFileSync(process.argv[1], 'utf8').replace(/\r/g, '');
+const part = start => { const at = text.indexOf('\n' + start); return text.slice(at, text.indexOf('\n}\n', at) + 3) };
+const line = start => { const at = text.indexOf('\n' + start); return text.slice(at, text.indexOf('\n', at + 1)) };
+const data = JSON.parse(process.argv[2]), now = () => data.as_of, meter = name => ({ name });
+eval([part('function duration('), line('const ago ='), line('const pretty ='), line('const number ='), line('const percent ='),
+  part('function left('), part('function reading('),
+  'const r = reading(process.argv[3], data.allowances[process.argv[3]])',
+  'console.log(JSON.stringify([r.value + (r.rest || ""), r.when || "", r.why || ""]))'].join('\n'));
+"#;
+    let out = Command::new("node")
+        .args(["-e", script, page.to_str().unwrap(), &state.to_string(), id])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+#[test]
+fn a_limit_that_nobody_began_says_so_on_a_phone_and_in_a_chat() {
+    let mut factory = linked();
+    two_limits(&factory, 30);
+    factory.serve(&["--chat-adapter", "chat.py"]);
+    let begins = "Its time begins with the first request.";
+    let row = &factory.json(&["usage"])["windows"]["claude-short"];
+    let says = format!("Claude's five-hour limit has not started. {begins}");
+    assert_eq!(
+        (&row["summary"], &row["unbegun"]),
+        (&json!(says), &json!(true))
+    );
+
+    let said = Chat(&factory).ask("usage");
+    assert!(
+        said.contains(
+            "claude-short: 100% left, has not started. Its time begins with the first request"
+        ),
+        "{said}"
+    );
+    assert!(
+        said.contains("claude-week: 62% left, resets in 2d 23h"),
+        "{said}"
+    );
+
+    let token = factory.join();
+    let mut state = factory.get("/api/state", &token).1;
+    let page = |state: &Value| limit_on_the_page(state, "claude-short");
+    assert_eq!(
+        page(&state),
+        json!(["100% left", "Has not started", begins])
+    );
+    let week = limit_on_the_page(&state, "claude-week");
+    assert_eq!(week, json!(["62% left", "Resets in 2d 23h", ""]));
+    // Its made up end has gone by. Nothing started over with it.
+    let at = state["allowances"]["claude-short"]["observed_at"]
+        .as_u64()
+        .unwrap();
+    state["as_of"] = json!(at + 600);
+    assert_eq!(page(&state), json!(["100% left", "Read 10m ago", begins]));
+    // An older engine does not say it, and the page still works.
+    state["as_of"] = json!(at + 60);
+    let row = state["allowances"]["claude-short"].as_object_mut().unwrap();
+    row.remove("unbegun");
+    assert_eq!(page(&state), json!(["100% left", "Resets in 4m", ""]));
+}
+
 /// It writes down which phones it was to wake, and says of all what a file says.
 const PUSH: &str = r#"
 import json, sys
@@ -1237,6 +1409,10 @@ fn a_phone_sees_what_the_loop_ships_and_can_pause_it() {
     );
     // The reason can name a private path. It is only told that there is one.
     assert!(!seen.to_string().contains(private));
+    // So can the title of a change.
+    git(&["commit", "-q", "--allow-empty", "-m", "Repair src/parse.rs"]);
+    let titles = json!(["Name a lost file", "Repair a file"]);
+    factory.until("title", || improve()["waits"] == titles);
     // To wait for GitHub is no trouble, though the record says that it does.
     let queued = json!({"queued":true,"why":"In GitHub's merge queue"});
     record(main, queued);
@@ -1676,6 +1852,9 @@ struct Chat<'a>(&'a Factory);
 
 impl Chat<'_> {
     fn add(&self, service: &str) -> std::process::Output {
+        self.add_with(service, &format!("{}\n", self.0.root().display()))
+    }
+    fn add_with(&self, service: &str, secret: &str) -> std::process::Output {
         let mut child = self
             .0
             .command(&[
@@ -1692,8 +1871,9 @@ impl Chat<'_> {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        let secret = self.0.root().to_str().unwrap();
-        writeln!(child.stdin.take().unwrap(), "{secret}").unwrap();
+        let mut input = child.stdin.take().unwrap();
+        input.write_all(secret.as_bytes()).unwrap();
+        drop(input);
         child.wait_with_output().unwrap()
     }
     fn now() -> u64 {
@@ -1734,6 +1914,72 @@ impl Chat<'_> {
         self.0.until(text, || self.replies().len() > before);
         self.replies()[before].1.clone()
     }
+}
+
+/// Telegram over the files of `CHAT`, for the adapter that Spool ships.
+const TELEGRAM: &str = r#"
+assert sys.stdin.errors == "replace"
+
+def call(_host, _method, path, _headers, body=None, timeout=20):
+    from pathlib import Path
+    root, what = Path("ROOT"), path.rsplit("/", 1)[1]
+    result = dict(username="my_bot")
+    if what == "getUpdates":
+        rows = [json.loads(row) for row in (root / "in").read_text().splitlines()] if (root / "in").exists() else []
+        result = [dict(update_id=n, message={"from": dict(id=int(row["sender"])), "date": row["at"], "text": row["text"],
+                  "chat": dict(id=int(row["sender"]), type="private")}) for n, row in enumerate(rows) if n >= body["offset"]]
+        time.sleep(0.02)
+    elif what == "sendMessage":
+        with (root / "out").open("a") as log: print(json.dumps(dict(chat=str(body["chat_id"]), text=body["text"])), file=log)
+    return 200, dict(ok=True, result=result)
+
+if __name__ == "__main__":"#;
+
+#[test]
+fn the_adapter_that_spool_ships_starts_links_and_answers() {
+    let mut factory = Factory::new(&[]);
+    let mut server = factory.server.take().unwrap();
+    drop(server.stdin.take());
+    server.wait().unwrap();
+    let root = factory.root().to_str().unwrap().replace('\\', "/");
+    let shipped = include_str!("../adapters/chat.py");
+    let adapter = shipped.replace(
+        "if __name__ == \"__main__\":",
+        &TELEGRAM.replace("ROOT", &root),
+    );
+    assert_ne!(adapter, shipped);
+    fs::write(factory.root().join("chat.py"), adapter).unwrap();
+    let token = format!("123456:{}\n", "a".repeat(35));
+    let added = Chat(&factory).add_with("telegram", &token);
+    assert!(
+        added.status.success(),
+        "{}",
+        String::from_utf8_lossy(&added.stderr)
+    );
+    let added: Value = serde_json::from_slice(&added.stdout).unwrap();
+    factory.serve(&["--chat-adapter", "chat.py"]);
+    let chat = Chat(&factory);
+    assert!(
+        chat.ask(added["code"].as_str().unwrap())
+            .contains("linked to")
+    );
+    assert!(chat.ask("pause").contains("Paused"));
+
+    // One that ends without a word is not "starting" for good.
+    fs::write(factory.root().join("chat.py"), "").unwrap();
+    let failed = Chat(&factory).add_with("telegram", &token);
+    let said = String::from_utf8_lossy(&failed.stderr).into_owned();
+    assert!(said.contains("The adapter stopped"), "{said}");
+    let mut server = factory.server.take().unwrap();
+    drop(server.stdin.take());
+    server.wait().unwrap();
+    factory.serve(&["--chat-adapter", "chat.py"]);
+    factory.until("problem", || {
+        let listed = factory.json(&["remote", "chat", "list"]);
+        let row = &listed["services"][0];
+        (row["state"].as_str(), row["problem"].as_str())
+            == (Some("stopped"), Some("The adapter stopped"))
+    });
 }
 
 #[test]
@@ -1836,7 +2082,7 @@ fn a_chat_says_who_may_not_work_and_that_no_news_was_read() {
     let added: Value = serde_json::from_slice(&added.stdout).unwrap();
     let code = added["code"].as_str().unwrap();
     let flags = ["--start", "--leader", "solo", "--chat-adapter", "chat.py"];
-    factory.serve(&flags);
+    factory.listen(&flags);
     let chat = Chat(&factory);
     assert!(chat.ask(code).contains("linked to"));
 
@@ -1863,6 +2109,35 @@ fn a_chat_says_who_may_not_work_and_that_no_news_was_read() {
     };
     assert!(news(Some("Fixes.")).contains("no agent read them yet"));
     assert_eq!(news(None), "Nothing upstream needs you.");
+}
+
+#[test]
+fn a_chat_of_the_app_hears_which_switch_of_the_app_lets_an_agent_work() {
+    let mut factory = linked();
+    let path = factory.root().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    pool["groups"]["here"]["billing"] = json!("subscription");
+    fs::write(&path, pool.to_string()).unwrap();
+    factory.serve(&[
+        "--start",
+        "--live",
+        "--leader",
+        "solo",
+        "--chat-adapter",
+        "chat.py",
+    ]);
+    factory.json(&["queue", "add", "m.json", "--id", "job"]);
+    // The command that it named before says only that this factory is served already. The app calls
+    // its switch and that page so.
+    for what in ["Which jobs need attention?", "run"] {
+        let said = Chat(&factory).ask(what);
+        let how = "Without solo. For that, turn on All-in mode in Factory settings of Spool on \
+                   your computer.";
+        assert!(
+            said.contains(how) && !said.contains("remote serve"),
+            "{said}"
+        );
+    }
 }
 
 #[test]

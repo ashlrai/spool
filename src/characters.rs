@@ -6,6 +6,7 @@
 //! `draw` knows no clock, no terminal and no file. It adds, multiplies and takes roots
 //! and nothing else, as those have the same result on every computer. So the app draws
 //! the same picture, and both are tested with those in `tests/characters`.
+use crate::show;
 
 /// What a character is about. Whoever shows the picture knows the colors.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -38,6 +39,9 @@ pub(crate) struct Cell {
     pub(crate) hue: Hue,
     pub(crate) light: u8,
 }
+
+/// Stands behind a letter that takes two places.
+pub(crate) const HALF: char = '\0';
 
 const EMPTY: Cell = Cell {
     sign: ' ',
@@ -166,8 +170,18 @@ impl Canvas {
     fn say(&mut self, x: usize, y: usize, text: &str, hue: Hue, light: u8) {
         if y < self.h {
             let row = &mut self.text[y * self.w..][..self.w];
-            for (cell, sign) in row.iter_mut().skip(x).zip(text.chars()) {
-                *cell = Cell { sign, hue, light };
+            let mut at = x;
+            for sign in text.chars() {
+                let wide = show::places(sign);
+                let Some(cells) = row.get_mut(at..at + wide) else {
+                    break;
+                };
+                for (n, cell) in cells.iter_mut().enumerate() {
+                    // The second half of a wide letter is written with the first.
+                    let sign = if n == 0 { sign } else { HALF };
+                    *cell = Cell { sign, hue, light };
+                }
+                at += wide;
             }
         }
     }
@@ -473,13 +487,7 @@ const LEAVING: f64 = 5.0;
 
 /// The first letters of a text that is too long.
 fn cut(text: &str, most: usize) -> String {
-    if text.chars().count() <= most {
-        return text.into();
-    }
-    text.chars()
-        .take(most.saturating_sub(1))
-        .chain(['~'])
-        .collect()
+    show::cut(text, most, '~')
 }
 
 /// Whether anything moves at that moment. Where nothing does, one picture is enough.
@@ -529,7 +537,7 @@ pub(crate) fn draw(scene: &Scene, now: f64, w: usize, h: usize) -> Vec<Cell> {
         text: vec![EMPTY; w * h],
     };
     // How to leave always has its place.
-    let hint = scene.hint.chars().count();
+    let hint = show::seen(&scene.hint);
     let last = h.saturating_sub(1);
     canvas.say(w.saturating_sub(hint + 2), last, &scene.hint, Hue::Soft, 5);
     let says = cut(&scene.says, w.saturating_sub(hint + 5));
@@ -632,7 +640,7 @@ pub(crate) fn draw(scene: &Scene, now: f64, w: usize, h: usize) -> Vec<Cell> {
     let names = scene
         .accounts
         .iter()
-        .map(|a| a.name.chars().count().max(a.says.chars().count()));
+        .map(|a| show::seen(&a.name).max(show::seen(&a.says)));
     let names = names.max().unwrap_or(0).min(w * 17 / 100);
     let start = ((names + 3) * 2) as f64;
     let mut threads = vec![];
@@ -645,7 +653,7 @@ pub(crate) fn draw(scene: &Scene, now: f64, w: usize, h: usize) -> Vec<Cell> {
         let middle = row + (rows - 1) / 2;
         let mut say = |row: usize, text: &str, hue, light| {
             let text = cut(text, names);
-            canvas.say(names + 1 - text.chars().count(), row, &text, hue, light);
+            canvas.say(names + 1 - show::seen(&text), row, &text, hue, light);
         };
         say(
             middle - 1,
@@ -678,7 +686,7 @@ pub(crate) fn draw(scene: &Scene, now: f64, w: usize, h: usize) -> Vec<Cell> {
         } else {
             cut(&thread.name, room.min(26))
         };
-        let bend = from + ((name.chars().count() + 5) * 2) as f64;
+        let bend = from + ((show::seen(&name) + 5) * 2) as f64;
         let path = |at: f64| y + (meets - y) * ease((at - bend) / (to - bend));
         let took = now - thread.start;
         let (mut left, mut right) = (from, from + (to + 1.0 - from) * ease(took / 1.5));

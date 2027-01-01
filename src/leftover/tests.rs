@@ -176,7 +176,9 @@ fn a_forecast_says_what_is_left_or_when_it_is_used_up() {
     assert_eq!(google["held_by"], "google-week");
     assert_eq!(
         summary(&data, "google-week"),
-        "At this pace Antigravity's week is used up tomorrow at about 1 AM, 45 hours before it starts over."
+        "At this pace Antigravity's week is used up tomorrow at about 1 AM, 45 hours before it starts over. \
+         It is down to its last tenth today at about 8 PM. With `--all-in` that is kept for judges \
+         and urgent jobs, so it lasts longer."
     );
     // The sum says what is lost, the next one first, and what it knows nothing of.
     assert_eq!(
@@ -446,7 +448,9 @@ fn limits_are_called_what_people_call_them() {
     let data = told(&pool, history(vec![("openai-grant", grant)]));
     assert_eq!(
         summary(&data, "openai-grant"),
-        "At this pace OpenAI's credit is used up tomorrow at about 1 AM, 45 hours before it ends."
+        "At this pace OpenAI's credit is used up tomorrow at about 1 AM, 45 hours before it ends. \
+         It is down to its last tenth today at about 8 PM. With `--all-in` that is kept for judges \
+         and urgent jobs, so it lasts longer."
     );
     let grant = steady(30, 200, 0, NOW + 60 * HOUR);
     let data = told(&pool, history(vec![("openai-grant", grant)]));
@@ -706,6 +710,25 @@ fn a_limit_whose_time_has_not_begun_loses_nothing() {
         summary(&data, "claude-week"),
         "Claude's week has not started. Its time begins with the first request. Its last period ended with 100% left."
     );
+}
+
+#[test]
+fn a_report_says_which_limit_nobody_began_for_all_who_show_it() {
+    let pool = pool();
+    let full = |ago, ends_at| Level::new(NOW - ago, FULL, ends_at);
+    let row = |levels: Vec<Level>| {
+        let data = told(&pool, history(vec![("google-week", levels)]));
+        let row = data["windows"]["google-week"].clone();
+        let waits = holdings::waits("google-week", &row);
+        (row["unbegun"] == true, waits)
+    };
+    // One reading alone cannot tell of an end that moves along.
+    let moves = |ago| full(ago, NOW - ago + 7 * DAY);
+    assert_eq!(row(vec![moves(9 * HOUR), moves(0)]), (true, true));
+    let end = NOW + 6 * DAY;
+    assert_eq!(row(vec![full(9 * HOUR, end), full(0, end)]), (false, false));
+    let used = Level::new(NOW, FULL - 100, NOW + 7 * DAY);
+    assert_eq!(row(vec![moves(9 * HOUR), used]), (false, false));
 }
 
 #[test]
@@ -1126,7 +1149,8 @@ fn only_what_counts_now_has_a_forecast() {
     let data = told(&pool, history(vec![("claude-week", levels)]));
     assert_eq!(
         summary(&data, "claude-week"),
-        "At this pace Claude's week is used up today at about 10 AM, 40 hours before it starts over."
+        "At this pace Claude's week is used up today at about 10 AM, 40 hours before it starts over. \
+         With `--all-in` what is left is kept for judges and urgent jobs, so it lasts longer."
     );
     // The ledger has only the reading before a reset that it refused in the same second.
     let mut levels = vec![Level::new(NOW, 4500, end)];
@@ -1240,6 +1264,24 @@ fn what_jobs_took_begins_where_all_of_them_are_known() {
 }
 
 #[test]
+fn what_lasts_a_month_or_longer_has_a_forecast_after_two_days_at_most() {
+    let pool = pool();
+    let says = |hours: u64, days: u64| {
+        let levels = steady(hours, 36, 6000, NOW + days * DAY);
+        let data = told(&pool, history(vec![("claude-week", levels)]));
+        let forecast = &data["windows"]["claude-week"]["forecast"];
+        assert_eq!(forecast.is_object(), forecast["sure"] == true, "{forecast}");
+        forecast["used_up_at"].as_u64().map(|at| (at - NOW) / DAY)
+    };
+    // 36 hundredths of a percent an hour take 60 percent in a week.
+    for (days, least) in [(19, 23), (21, 26), (25, 30), (30, 36), (90, 48), (365, 48)] {
+        assert_eq!(says(120, days), Some(6), "{days}");
+        assert_eq!(says(least, days), Some(6), "{days}");
+        assert_eq!(says(least - 1, days), None, "{days}");
+    }
+}
+
+#[test]
 fn only_a_plan_that_surely_keeps_some_has_something_to_give() {
     let pool = pool();
     let end = NOW + 40 * HOUR;
@@ -1272,6 +1314,90 @@ fn only_a_plan_that_surely_keeps_some_has_something_to_give() {
         ("google-week", steady(30, 100, 10_000, end)),
     ]));
     assert!(busy.is_empty());
+}
+
+/// What `needed` says of one account, if its places were at work for so many hours in each
+/// of the last ones, the latest first, and a shift ran in so much of them.
+fn calls_needed(all: Vec<(&str, Vec<Level>)>, id: &str, work: &[f64], ran: f64) -> Option<f64> {
+    calls_beside(&Ledger::default(), all, id, work, ran)
+}
+
+/// The same with what a person keeps.
+fn calls_beside(
+    ledger: &Ledger,
+    all: Vec<(&str, Vec<Level>)>,
+    id: &str,
+    work: &[f64],
+    ran: f64,
+) -> Option<f64> {
+    let hour = |(ago, hours): (usize, &f64)| {
+        let does = json!({id:{"works":(hours * 3_600_000.0) as u64},
+            "":{"ran":(ran * 3_600_000.0) as u64}});
+        ((NOW / HOUR - 1 - ago as u64).to_string(), does)
+    };
+    let hours: serde_json::Map<_, _> = work.iter().enumerate().map(hour).collect();
+    let worked = Worked::new(serde_json::from_value(hours.into()).unwrap(), NOW);
+    let pool = pool();
+    let view = View::new(&pool, history(all), &json!({"windows":{}}), NOW);
+    view.needed(&worked, ledger)
+        .get(id)
+        .map(|(calls, _)| *calls)
+}
+
+#[test]
+fn how_many_calls_use_up_a_plan_does_not_depend_on_how_many_there_are() {
+    let end = NOW + 40 * HOUR;
+    let near = |calls: Option<f64>, about: f64| {
+        let calls = calls.unwrap();
+        assert!((calls - about).abs() < 0.06 * about, "{calls}, not {about}");
+    };
+    // A call takes 1% in an hour. For a day it was one at a time, and four in the last hours,
+    // so the forecasts of both are far apart.
+    let mut levels = until(NOW - 3 * HOUR, 21, 100, 6_200, end);
+    let quick = steady(3, 400, 5_000, end);
+    quick.into_iter().for_each(|l| note(&mut levels, l));
+    let mut work = vec![4.0; 3];
+    work.extend([1.0; 21]);
+    let week = |levels: &Vec<Level>| vec![("claude-week", levels.clone())];
+    // It looks a little dearer than it is, by one more than the ten percent that it goes by.
+    near(calls_needed(week(&levels), "claude", &work, 1.0), 1.1);
+    let one = steady(24, 100, 5_000, end);
+    near(calls_needed(week(&one), "claude", &[1.0; 24], 1.0), 1.1);
+    let nine = steady(3, 900, 5_000, end);
+    near(calls_needed(week(&nine), "claude", &[9.0; 3], 1.0), 1.1);
+    // A queue that works for eight hours of each day has a third of the time.
+    near(
+        calls_needed(week(&nine), "claude", &[9.0; 3], 1.0 / 3.0),
+        3.5,
+    );
+    // After one hour nobody knows what a call takes. Nothing was seen to go, and with full
+    // percents that can still be nearly one.
+    let first = steady(1, 0, 5_000, end);
+    near(calls_needed(week(&first), "claude", &[1.0], 1.0), 1.2);
+    assert_eq!(calls_needed(week(&first), "claude", &[0.0], 1.0), Some(0.0));
+    // The forecast knows that something of it would be lost, and nobody that a call takes it.
+    let slow = steady(24, 10, 5_000, end);
+    assert_eq!(calls_needed(week(&slow), "claude", &[0.0], 1.0), Some(2.0));
+    // More than the five hours let through would only empty these sooner.
+    let both = |left| {
+        vec![
+            ("google-short", steady(3, 900, left, NOW + 2 * HOUR)),
+            ("google-week", steady(24, 100, 9_000, end)),
+        ]
+    };
+    near(calls_needed(both(7_000), "google", &[1.0; 24], 1.0), 2.0);
+    near(calls_needed(both(1_900), "google", &[1.0; 24], 1.0), 0.9);
+    // A fifth of the week stays with the person, so there is less to use up.
+    let uses = json!({"claude":{"how":"share","percent":80}});
+    let ledger = Ledger {
+        uses: serde_json::from_value(uses).unwrap(),
+        ..Default::default()
+    };
+    let beside = calls_beside(&ledger, week(&one), "claude", &[1.0; 24], 1.0);
+    near(beside, 0.66);
+    // Without a reading of the last hour nobody can say.
+    let old = until(NOW - 2 * HOUR, 20, 100, 5_000, end);
+    assert_eq!(calls_needed(week(&old), "claude", &[1.0; 24], 1.0), None);
 }
 
 #[test]

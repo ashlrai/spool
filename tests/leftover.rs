@@ -101,6 +101,7 @@ impl Plan {
         let out = Command::new(env!("CARGO_BIN_EXE_spool"))
             .current_dir(self.0.path())
             .env("TZ", zone)
+            .env_remove("SPOOL_WORKER")
             .args(args)
             .stdin(Stdio::null())
             .output()
@@ -651,16 +652,12 @@ fn most(seen: &[(u64, u64)]) -> u64 {
 }
 
 #[test]
-fn a_plan_that_would_lose_something_gets_one_place_after_the_other() {
+fn a_plan_that_would_lose_something_gets_one_place_more() {
     let (seen, account) = beside(50, 7000, None);
-    // How many that is in the end depends on how close together the calls end.
-    let after_each = seen.iter().all(|&(many, worked)| many <= 2 + worked);
-    assert!(
-        after_each && most(&seen) >= 3,
-        "one more, and the next once that one worked: {seen:?}"
-    );
+    // The next one comes once it shows what that one takes, and not in the same minute.
+    assert_eq!(most(&seen), 2, "{seen:?}");
     assert_eq!(account["slots"], 1);
-    assert!(account["places"].as_u64() >= Some(3), "{account}");
+    assert_eq!(account["places"], 2, "{account}");
     let why = account["places_why"].as_str().unwrap();
     assert!(
         why.contains(
@@ -714,6 +711,13 @@ fn the_last_tenth_of_a_plan_that_runs_out_is_for_judges_and_what_a_person_puts_f
         why.contains("the last tenth of the plan of claude is for judges and second tries"),
         "{why}"
     );
+    // While it waits, its place says the same, and not that a quicker agent is busy.
+    plan.cli(&["queue", "work", "--all-in", "--for-seconds", "2"]);
+    let idle = fs::read(plan.0.path().join(".spool/queue/places.json")).unwrap();
+    let idle: Value = serde_json::from_slice(&idle).unwrap();
+    let kept = |hour: &Value| hour["claude"]["kept"].as_u64();
+    let kept: u64 = idle.as_object().unwrap().values().filter_map(kept).sum();
+    assert!(kept > 500, "{idle}");
     // Another plan takes it at once.
     pool["resources"]["local"]["disabled"] = json!(false);
     plan.write("pool.json", &pool.to_string());

@@ -330,6 +330,10 @@ fn a_job_asks_waits_and_goes_on_with_the_answer() {
         (&job["status"], &job["reason"], &job["units"]),
         (&json!("held"), &json!("asked"), &json!(1))
     );
+    let asks = "Its agent asks: Which name should it get?";
+    assert!(job["why"].as_str().unwrap().starts_with(asks), "{job}");
+    let list = f.json(&["queue", "status"])["jobs"][0]["why"].clone();
+    assert!(list.as_str().unwrap().starts_with(asks), "{list}");
     // There is nothing to try again. It is about the answer.
     assert_eq!(f.kinds(), ["question"]);
     let entry = f.entry("question");
@@ -2294,6 +2298,70 @@ fn a_pool_file_that_waits_for_a_yes_is_told_once_for_each_version() {
 }
 
 #[test]
+fn a_mistake_in_the_pool_file_is_told_once_although_nothing_can_be_listed() {
+    let f = Factory::new(&["codex"]);
+    let next = || f.json(&["inbox", "tell", "--next", "--pool-waits", "bad"])["notice"].take();
+    f.json(&["inbox", "tell", "--app", "on"]);
+    fs::write(f.root().join("pool.json"), "{").unwrap();
+    assert_eq!(next(), Value::Null);
+    later(&f, 601);
+    let notice = next();
+    let said = ["title", "body", "ids"].map(|key| notice[key].as_str().unwrap());
+    let body = "A pool file that cannot be read.";
+    assert_eq!(said, ["Something needs you", body, "pool-bad"]);
+    later(&f, 601);
+    assert_eq!(next(), Value::Null);
+}
+
+#[test]
+fn a_disk_that_is_full_again_and_a_command_that_fails_again_are_told_again() {
+    let f = Factory::new(&["a"]);
+    f.add("one", json!({}));
+    fs::write(f.root().join("hold"), "").unwrap();
+    let shift = f.shift();
+    f.until("call", || f.calls().len() == 1);
+    let life = fs::File::create(f.root().join(".spool/service.lock")).unwrap();
+    life.lock().unwrap();
+    let disk = |since: Option<u64>| {
+        let hold =
+            since.map(|since| json!({"status":"full","words":"Little is left.","since":since}));
+        let holds = hold.map_or(json!({}), |hold| json!({"local":hold}));
+        f.write(".spool/queue/storage.json", &holds);
+    };
+    let page = |since: Option<u64>| {
+        let error = since.map(|_| "port 1 is in use");
+        let kept =
+            json!({"args":["remote","serve"],"ended_at":now(),"error":error,"failing_since":since});
+        let book = json!({"version":1,"program":"spool","commands":{"page":kept}});
+        f.write(".spool/service.json", &book);
+    };
+    f.json(&["inbox", "tell", "--app", "on"]);
+    let next = || f.json(&["inbox", "tell", "--next"])["notice"].take();
+    let told = || {
+        next();
+        later(&f, 601);
+        next()["body"].take()
+    };
+    for (what, says) in [
+        (&disk as &dyn Fn(Option<u64>), "A full disk."),
+        (&page, "Something to look at."),
+    ] {
+        what(Some(now() - 9000));
+        let body = told();
+        assert!(body.as_str().unwrap().starts_with(says), "{body}");
+        assert_eq!(told(), Value::Null, "it is the same one");
+        what(None);
+        assert_eq!(told(), Value::Null);
+        // Later in the same week.
+        what(Some(now()));
+        let body = told();
+        assert!(body.as_str().unwrap().starts_with(says), "{body}");
+        what(None);
+    }
+    drop(shift);
+}
+
+#[test]
 fn a_job_that_breaks_off_again_is_told_again() {
     let f = Factory::new(&["codex"]);
     let next = || f.json(&["inbox", "tell", "--next"])["notice"].take();
@@ -2745,6 +2813,11 @@ fn a_step_of_the_leader_is_shown_whole() {
         json!({"do":"idea","to":"core","text":"Export\u{202e} twice as fast.","why":"It is slow."});
     let steps = json!([note(short), note(&long[0]), note(&long[1]), idea]);
     f.write("steps-asks", &steps);
+    // Only a loop reads ideas.
+    f.write(
+        ".spool/improve/main/progress.json",
+        &json!({"serial":0,"granted":0,"areas":{},"log":[]}),
+    );
     f.says(&[json!({"brief":QUESTION,"edits":{}})]);
     f.json(&["queue", "work", "--all-in"]);
     let entries = f.inbox();

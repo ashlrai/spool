@@ -573,8 +573,12 @@ class Parts(unittest.TestCase):
         for name, agent in (("Claude <ann@example.com>", "Claude"), ("Claude <noreply@anthropic.com>", "claude"),
                             ("ann@example.com", None), ("<ann@example.com>", None), ("[here](https://example.com)", None)):
             self.assertEqual(agents.worker(name), agent)
+        # Codex puts its own address into the commits it makes, and its account has its name.
+        for who in ("Codex <codex@openai.com>", "Codex <noreply@openai.com>", "codex", "Codex <7+codex@users.noreply.github.com>"):
+            self.assertEqual(agents.signed(who), "codex", who)
         # A person can have the name of an agent.
         self.assertIsNone(agents.signed("Claude <claude@example.com>"))
+        self.assertIsNone(agents.signed("Codex <codex@example.com>"))
         self.assertIsNone(agents.signed("claude-dupont"))
 
     def test_the_curve_has_a_readable_number_of_steps(self):

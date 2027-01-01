@@ -278,6 +278,15 @@ class PypiRepairTests(unittest.TestCase):
         subprocess.run(["git", "apply", "--check", "-"], cwd=self.repo, input=single["patch"].encode(), check=True)
         self.assertEqual(self.git(self.repo, "status", "--porcelain"), "")
 
+    def test_pypi_reports_untried_repairs_when_time_runs_out(self):
+        with patch.object(news, "time") as clock:
+            clock.monotonic.side_effect = lambda: news.REPAIR_TIME if self.tested else 0
+            batch = news.pypi_repair_all(self.root)
+        self.assertEqual(self.tested, ["broken"])
+        self.assertEqual(batch["tested_repairs"], 0)
+        self.assertEqual([(row["package"], row["status"]) for row in batch["repairs"]],
+                         [("broken", "no_tested_repair"), ("good-pkg", "not_tried"), ("unfixed", "not_tried")])
+
     def test_pypi_uses_top_level_names_only_from_the_lock(self):
         self.lock["default"]["good-pkg"]["top_level.txt"] = "different_module\n"
         self.lock["default"]["broken"]["top_level.txt"] = "other_module\n"
@@ -4186,12 +4195,34 @@ class NewsTests(unittest.TestCase):
                 ("Grok 4", (2027, 1, 11)), ("Ends on November 2", (2026, 12, 31)), ("Older", (2025, 11, 30))])
         self.assertEqual(days(NOW, page)[0], ("Grok 4", (2026, 1, 31)))
 
+    def test_offer_links_to_the_same_page_share_one_fetch(self):
+        plans, teams = "https://maker.example/plans", "https://maker.example/teams"
+        pages, expected = {}, {}
+        for page, missing in ((plans, "$9"), (teams, "$7")):
+            for n in range(20):
+                url, label = f"{page}#plan-{n}", f"Plan {n}"
+                pages[url] = [label, "$7", "$9", label]
+                expected[url] = [label, missing, label]
+        pages[plans + "#bad"] = [None]
+        with patch.object(news, "fetch", side_effect=lambda url: "$7" if url.startswith(plans) else "$9") as fetch:
+            self.assertEqual(news.offers(pages), expected)
+        self.assertEqual(fetch.call_count, 2)
+
     def test_offers_skip_malformed_lists_before_fetching(self):
         url = "https://maker.example/offer"
         pages = {url: ["$7", "$9"], url + "/string": "$7", url + "/mixed": ["$7", None]}
         with patch.object(news, "fetch", return_value="Ultra $7") as fetch:
             self.assertEqual(news.offers(pages), {url: ["$9"]})
         fetch.assert_called_once_with(url)
+
+    def test_offer_urls_with_a_login_are_never_fetched_or_returned(self):
+        public = "https://maker.example/@offers"
+        private = "https://reader:secret@maker.example/offer"
+        with patch.object(news, "fetch", return_value="Ultra $7") as fetch, patch("builtins.print") as shown:
+            self.assertEqual(news.offers({private: ["$9"], public: ["$9"]}), {public: ["$9"]})
+            self.assertEqual(news.main(["--offer-page", private]), 0)
+            self.assertEqual(json.loads(shown.call_args.args[0]), {})
+        fetch.assert_called_once_with(public)
 
     def test_an_interrupted_offer_page_does_not_report_a_missing_amount(self):
         url = "https://maker.example/offer"

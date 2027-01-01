@@ -80,7 +80,7 @@ is still built for glibc. The adapters and the demo need Python 3.9 or newer.
 ### Open the app for the first time
 
 On a Mac, open the `.dmg` and drag Spool into Applications. Where a release has only the
-`.app.zip`, unzip it and move Spool there. On Windows open the setup program.
+`.app.zip`, unzip it and move Spool there.
 In the app, choose **Try offline** to see it work without an account.
 
 **On Linux.** Open the downloaded `.deb` with your package installer. If opening it does
@@ -98,26 +98,36 @@ not, macOS stops it once. Open it and click **Done**. Then go to **System Settin
 Privacy & Security**, click **Open Anyway** within about an hour and enter your password.
 [Apple shows how](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac).
 
-**On Windows.** The packages have no signature. Edge may hold the file back because few
-people have it: choose **Keep** in the list of downloads. When you open it, Windows may say
-that it protected your PC. Click **More info**, then **Run anyway**. It can ask again for
-[each new version](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation).
-If Smart App Control is on, it blocks programs without a signature that Microsoft does not
-know, also the command line, and
-[makes no exception](https://support.microsoft.com/en-us/windows/smart-app-control-frequently-asked-questions-285ea03d-fa88-4d56-882e-6698afdb7003).
-Leave it on. Spool does not run on that computer then.
-
-Both ask about files that a browser downloaded, and not about what the line at the top of
-this page brings. Allow only a file from the pages named here. The next part says how to
-check it.
+**On Windows.** The [release notes](https://github.com/ashlrai/spool/releases) report no
+Authenticode signature for the installer or command line.
+[SmartScreen](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation)
+may warn about an unfamiliar file.
+[Smart App Control](https://support.microsoft.com/en-us/windows/smart-app-control-frequently-asked-questions-285ea03d-fa88-4d56-882e-6698afdb7003)
+can block it. Leave these protections on. Stop if Edge or Windows blocks the file or you
+can’t [verify its source](#check-a-download-before-you-run-it).
 
 ## Check a download before you run it
 
-GitHub notes for each file which workflow built it from which commit. Download one. This
-example is for a Mac with an Apple chip. The table above has the names of the other files:
+**On Windows**, open PowerShell in the download folder. Set `$tag` to the version
+you downloaded and replace `FILE` with the exact filename, including `.exe`.
+
+```
+$tag = 'v0.1.60'
+$file = 'FILE'
+(Get-FileHash -LiteralPath $file).Hash
+```
+
+Compare this [SHA-256 hash](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.utility/get-filehash)
+with the entry for that filename in `SHA256SUMS` on the
+[matching GitHub release](https://github.com/ashlrai/spool/releases). Ignore letter case.
+Stop if either value is missing or they differ. A match checks the contents. Use the
+build record below to confirm who built the file.
+
+**On macOS or Linux**, choose the filename from the [table above](#choose-a-download).
+This example downloads the command line for a Mac with an Apple chip.
 
 ```sh
-tag=v0.1.59
+tag=v0.1.60
 file="spool-$tag-aarch64-apple-darwin"
 curl -fLO "https://github.com/ashlrai/spool/releases/download/$tag/$file"
 ```
@@ -129,12 +139,16 @@ tag=v$(spool --version | cut -d' ' -f2)
 file=$(command -v spool)
 ```
 
-Then check it with [GitHub's command line](https://cli.github.com) 2.88.1 or newer. This
-needs no sign-in:
+**On all systems**, check the build record with [GitHub's command line](https://cli.github.com)
+2.88.1 or newer. This needs no sign-in.
+
+In PowerShell, use `curl.exe` for the bundle. Run the `git ls-remote` command up to the
+first `|` and stop if it fails or prints nothing. Use the first word of its **last line**
+in place of `"${commit:?}"`. Put the `gh` command on one line without the trailing backslashes.
 
 ```sh
 curl -fLO "https://github.com/ashlrai/spool/releases/download/$tag/spool-$tag.intoto.jsonl"
-commit=$(git ls-remote https://github.com/ashlrai/spool "$tag^{}" | cut -f1)
+commit=$(git ls-remote https://github.com/ashlrai/spool "refs/tags/$tag" "refs/tags/$tag^{}" | tail -n 1 | cut -f1)
 gh attestation verify "$file" --repo ashlrai/spool \
   --bundle "spool-$tag.intoto.jsonl" --source-digest "${commit:?}" \
   --signer-workflow ashlrai/spool/.github/workflows/release.yml \
@@ -146,11 +160,8 @@ only exit code 0 tells. Stop if it fails or a file is missing. `commit` comes fr
 repository, not from the page you are checking. If it is empty, `:?` stops, because the
 check would pass without it.
 
-In PowerShell, write `curl.exe`, `$tag = 'v0.1.59'` and `$file = "..."`, put the first word
-that `git ls-remote` prints in place of `"${commit:?}"`, and each command on one line.
-
-Then make a downloaded file executable with `chmod +x`, except on Windows. Rename it to
-`spool`, or `spool.exe`, and move it to a folder on your path.
+For the standalone command line, make the file executable with `chmod +x`, except on
+Windows. Rename it to `spool`, or `spool.exe`, and move it to a folder on your path.
 [Start](start.md#2-see-it-work) goes on from there.
 
 ## Keep Spool up to date
@@ -189,11 +200,13 @@ starts with `DISABLE_UPDATES=1` in its environment, that counts as `off` too.
   an Intel Mac to one with an Apple chip, stays until you run the install line again, and
   `status` says so. For one that Homebrew brought, `status` tells you to run
   `brew upgrade spool`. On Windows it knows an app by the `spool.exe` in it.
-- **While agents work** nothing is replaced, because a shift starts its program again for
-  every job. What you [keep running](queue.md#keep-it-running) makes a pause between two
-  rounds. A shift of more than four hours makes one when an update waits. The calls that run
-  end first, and a job that needs another one gets it afterwards. Then the shift goes on as
-  the new version, with the time it had left. `queue stop` still counts during the pause,
+- **While agents work** nothing is replaced that they use. A shift that you
+  [keep running](queue.md#keep-it-running) becomes the new version with its next round. The
+  calls that run then end with the program and the scripts that they began with, and meanwhile
+  the new version gives out other jobs. Any other shift starts its program again for every job,
+  so nothing is replaced as long as it works. One of more than four hours makes a pause when an
+  update waits. The calls that run end first, and a job that needs another one gets it
+  afterwards. Then the shift goes on as the new version, with the time it had left. `queue stop` still counts during the pause,
   and if you start another shift then, the first one ends. If a new program is put in place
   during a round, each kept command finishes the step it began and starts again on that
   version. A job that already runs stays with its worker. On Windows the update waits until
@@ -276,7 +289,7 @@ To choose the moment for each version, turn the rest `off` and run this. Next to
 `pool.json`, `install` is refused while agents work there.
 
 ```sh
-tag=v0.1.59
+tag=v0.1.60
 spool upkeep self check
 spool upkeep self stage --tag "$tag"
 spool upkeep self install --tag "$tag"
@@ -366,8 +379,8 @@ Nobody confirms a step. If it stops, run it again. It finishes the release
 it had begun, unless its build failed, and then takes up what came since. It needs Python 3.11,
 a Git sign-in that may push and a `gh` sign-in that may start workflows and publish.
 
-- `--every 24` does nothing if the last release is younger than 24 hours. What came since
-  waits for the next one.
+- `release/publish.py` runs on demand with no minimum time between releases.
+  With `--every 24`, it skips a new release if the last one is less than 24 hours old.
 - After a change from somebody outside, a new version waits until that change has been on
   `main` for six hours, so that somebody can still take it back. The page of the release
   names these changes. `--at-once` does not wait. It is for a person who has read them.
@@ -383,10 +396,15 @@ a Git sign-in that may push and a `gh` sign-in that may start workflows and publ
   again. That leads both back to the release before and goes on with the next version. Do not
   delete the bad one. Spool replaces only what it can compare with the release it came from.
 
-**Whether one is due.** `python3 -B release/due.py` says whether `main` is green, whether it
-has something the last release does not have, and how old that release is. It ends with 0 only
-when a release is due, which means all three and at least 24 hours. `--every` sets another
-number of hours. It publishes nothing.
+**Whether one is due.** `python3 -B release/due.py` exits with 0 when it is time to
+prepare a release. It publishes nothing. The last completed `Verify` run for a push
+to `main` must have passed. Cancelled runs do not count. If there is a previous
+release, `main` must also have new changes and that release must be at least 24 hours
+old by default. `--every HOURS` sets the minimum age.
+
+If `main` has moved since that run, `due.py` names both commits and says the new one
+is not yet verified. It can still exit with 0. Publishing requires `Verify` to pass
+on the exact release commit.
 
 **After each merge, by itself.** With this in `improve.json` an [improvement loop](improve.md)
 releases what it merged:

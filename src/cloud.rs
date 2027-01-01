@@ -40,7 +40,7 @@ pub struct Options {
 enum Action {
     /// Sign in with a device code and keep the token.
     Login,
-    /// Link this factory to the signed-in account.
+    /// Link this factory to the signed-in account, which then keeps its jobs with their files.
     Link,
     /// Take this factory out of the account, with all that it saved there.
     Unlink,
@@ -132,6 +132,10 @@ fn saved_path() -> Result<PathBuf> {
 }
 
 const FIRST: &str = "sign in with `spool cloud login` first";
+const NOT_LINKED: &str = "This factory is not linked.";
+const LINKED: &str = "This factory is linked. While a kept command runs here, Spool Cloud gets its \
+    jobs with their source files, their runs and what agents answered, so that another computer can \
+    go on. spool cloud unlink deletes all of it there.";
 
 /// What is kept here. After a logout that is only an ID.
 fn kept() -> Result<Saved> {
@@ -183,9 +187,95 @@ fn ids() -> Result<Ids> {
     }
 }
 
+/// What the state folder says of itself. The home folder keeps the ID and the lease of a factory
+/// under a hash of that folder, so this leads to them after somebody renamed or moved it. Nothing
+/// here opens anything: the tokens stay in the home folder.
+#[derive(Default, Deserialize, Serialize)]
+struct Place {
+    folder: PathBuf,
+    /// What the site or a lease calls this factory.
+    names: BTreeSet<String>,
+}
+
+impl Place {
+    fn load(state: &Path) -> Self {
+        let raw = fs::read(state.join("place.json")).unwrap_or_default();
+        serde_json::from_slice(&raw).unwrap_or_default()
+    }
+
+    /// Without it only a later move goes unnoticed, so nothing fails with it. A folder that is
+    /// gone stays gone, also when a service of it still asks.
+    fn save(&self, state: &Path) {
+        let _ = fs::create_dir(state);
+        let _ = save(&state.join("place.json"), self);
+    }
+}
+
+/// Notes where a factory is that is known by this name.
+fn stay(state: &Path, name: &str) {
+    let mut place = Place::load(state);
+    if place.names.insert(name.to_owned()) || place.folder != state {
+        place.folder = state.to_owned();
+        place.save(state);
+    }
+}
+
+/// A folder that somebody renamed or moved is still the same factory, and what is kept here
+/// about it comes along. A copy is another factory: what it was made from is still there.
+fn follow(state: &Path) -> Result<()> {
+    let mut place = Place::load(state);
+    let was = std::mem::replace(&mut place.folder, state.to_owned());
+    // Without a home folder nothing was kept.
+    if was.as_os_str().is_empty() || was == state || !store::home().is_ok_and(|home| home.is_dir())
+    {
+        return Ok(());
+    }
+    let there = match was.canonicalize() {
+        // It can lead here, by a link that was left behind, or because the disk takes large and
+        // small letters for the same. And another project can be there by now.
+        Ok(real) => real != state && Place::load(&real).folder == was,
+        Err(err) => err.kind() != std::io::ErrorKind::NotFound,
+    };
+    if there {
+        place.names.clear();
+    } else {
+        let _alone = store::wait(&ids_path()?.with_extension("lock"))?;
+        let (mut ids, old) = (ids()?, folder(&was));
+        // The folder can come from another computer, and this one had a factory of that path too.
+        if ids.get(&old).is_some_and(|id| place.names.contains(id)) {
+            let id = ids.remove(&old).unwrap_or_default();
+            ids.insert(folder(state), id);
+            keep_private(&ids_path()?, &ids)?;
+        }
+        let lease = Lease::kept(&was).ok().flatten();
+        if lease.is_some_and(|lease| place.names.contains(&lease.factory)) {
+            fs::rename(lease_path(&was)?, lease_path(state)?)?;
+        }
+    }
+    place.save(state);
+    Ok(())
+}
+
+fn factory_id(state: &Path) -> Result<String> {
+    let id = id_here(state)?;
+    stay(state, &id);
+    Ok(id)
+}
+
+/// The ID under which somebody linked this factory here. Of one that nobody linked the site
+/// hears nothing.
+fn linked_id(state: &Path) -> Result<Option<String>> {
+    let (ids, saved) = (ids()?, kept()?);
+    let before = !saved.factory_id.is_empty() && ids.values().all(|id| *id != saved.factory_id);
+    if before || ids.contains_key(&folder(state)) {
+        return factory_id(state).map(Some);
+    }
+    Ok(None)
+}
+
 /// Two projects on one computer have a queue each. cloud.json has room for one ID, and an older
 /// Spool reads only that, so it stays there and belongs to the folder that asked first.
-fn factory_id(state: &Path) -> Result<String> {
+fn id_here(state: &Path) -> Result<String> {
     let folder = folder(state);
     if let Some(id) = ids()?.get(&folder) {
         return Ok(id.clone());
@@ -324,6 +414,7 @@ fn without_token(mut value: Value) -> Value {
 
 pub fn run(pool: &Pool, state: &Path, options: Options) -> Result<Value> {
     let alone = matches!(options.action, Action::Standby { off: true, .. });
+    follow(state)?;
     let said = act(pool, state, options)?;
     if alone {
         // No job waits for the other computer any more, also after a move without a lease.
@@ -419,13 +510,21 @@ fn link(pool: &Pool, state: &Path) -> Result<Value> {
         let body = json!({"factory_id": factory_id(state)?, "pool_sha256": pool});
         call("POST", "/api/cloud/link", Some(&saved.token), Some(&body))
     };
+    let mut known = linked_id(state)?.is_some();
     let mut answer = ask()?;
     if answer["error"] == "taken" {
         // Somebody linked it on this computer with another account, which keeps it.
         forget_id(state)?;
+        known = false;
         answer = ask()?;
     }
-    Ok(without_token(granted(answer)?))
+    if !known && !answer["error"].is_null() {
+        // An ID stands for a link, and there is none.
+        forget_id(state)?;
+    }
+    let mut linked = without_token(granted(answer)?);
+    linked["summary"] = json!(LINKED);
+    Ok(linked)
 }
 
 /// Without the lease this computer works on its own. While the other one works on the same
@@ -452,7 +551,9 @@ fn alone(lease: &Lease) -> Result<Option<Value>> {
 
 fn unlink(state: &Path) -> Result<Value> {
     let saved = load()?;
-    let id = factory_id(state)?;
+    let Some(id) = linked_id(state)? else {
+        return Ok(json!({"version": 1, "linked": false, "summary": NOT_LINKED}));
+    };
     alone(&Lease::at_site(state, &saved.token, id.clone()))?;
     let body = json!({"factory_id": id});
     let answer = call("POST", "/api/cloud/unlink", Some(&saved.token), Some(&body))?;
@@ -465,7 +566,7 @@ fn unlink(state: &Path) -> Result<Value> {
     Ok(json!({"version": 1, "linked": false, "summary": if linked {
         "Spool Cloud has nothing of this factory any more. This computer keeps all of it and works on."
     } else {
-        "This factory is not linked."
+        NOT_LINKED
     }}))
 }
 
@@ -499,10 +600,12 @@ fn logout(state: &Path) -> Result<Value> {
 
 fn status(state: &Path) -> Result<Value> {
     let saved = load()?;
-    let id = factory_id(state)?;
     let ask = |path: &str| call("GET", path, Some(&saved.token), None);
     // Without a name the service answers about any factory of this person.
-    let mut answer = ask(&format!("/api/cloud/status?factory_id={id}"))?;
+    let mut answer = match linked_id(state)? {
+        Some(id) => ask(&format!("/api/cloud/status?factory_id={id}"))?,
+        None => json!({"error": "unlinked"}),
+    };
     if answer["error"] == "unlinked" {
         let any = granted(ask("/api/cloud/status")?)?;
         // The rest is about another computer.
@@ -685,19 +788,28 @@ pub(crate) fn heard(state: &Path, lease: &Lease) -> Result<()> {
 }
 
 impl Lease {
-    /// What the variables say, or what was kept for this factory. Without either, an account
-    /// that is signed in has a lease at the site.
+    /// What the variables say, or what was kept for this factory. Without either, one that is
+    /// linked to an account has a lease at the site.
     pub(crate) fn load(state: &Path) -> Result<Option<Self>> {
+        follow(state)?;
         let url = env::var("SPOOL_LEASE_URL").unwrap_or_default();
         let direct = !url.is_empty();
         if !direct && let Some(lease) = Self::kept(state)? {
+            stay(state, &lease.factory);
             return Ok(Some(lease));
         }
         let saved = match load() {
             Err(_) if !direct => return Ok(None),
             saved => saved?,
         };
-        let mut lease = Self::at_site(state, &saved.token, factory_id(state)?);
+        let id = match direct {
+            true => factory_id(state)?,
+            false => match linked_id(state)? {
+                Some(id) => id,
+                None => return Ok(None),
+            },
+        };
+        let mut lease = Self::at_site(state, &saved.token, id);
         if direct {
             lease.token = env::var("SPOOL_LEASE_TOKEN")
                 .context("SPOOL_LEASE_TOKEN is needed to reach the cloud lease")?;
@@ -744,6 +856,14 @@ impl Lease {
         )
     }
 
+    /// The same once somebody ended the lease.
+    pub(crate) fn unshared(&self) -> String {
+        match self.ssh() {
+            Some(host) => format!("{host} shares this queue no more"),
+            None => "the laptop goes on alone, so nothing starts here".into(),
+        }
+    }
+
     /// The other computer, if the lease is there.
     pub(crate) fn ssh(&self) -> Option<&str> {
         self.url.strip_prefix("ssh:")
@@ -788,10 +908,7 @@ impl Line {
     pub(crate) fn ask(&mut self, lease: &Lease, action: &Value) -> Result<Value> {
         let value = self.say(lease, action)?;
         match value.get("error").and_then(Value::as_str) {
-            Some(UNSHARED) => match lease.ssh() {
-                Some(host) => bail!("{host} shares this queue no more"),
-                None => bail!("the laptop goes on alone, so nothing starts here"),
-            },
+            Some(UNSHARED) => bail!(lease.unshared()),
             Some("signed_out") if lease.site => {
                 bail!("nobody is signed in any more. Sign in again with spool cloud login")
             }

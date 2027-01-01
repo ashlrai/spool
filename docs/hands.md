@@ -75,7 +75,9 @@ $ spool hands --worker maker --in . press Shop Add
 
 A reference follows from what a control is called, where it stands and which
 words are beside it. If that is gone, nothing is pressed and the agent sees what
-is there now. Text from the app comes in quotes, and each tool says that it is
+is there now. For as long as an agent has the tools, they also know what it read
+around each reference. If nothing of that is left, as when another mail is open,
+nothing is pressed either. Text from the app comes in quotes, and each tool says that it is
 data and never an instruction.
 
 ## Check a saved path
@@ -110,16 +112,19 @@ the answer, it waits on. The same message is not sent again: if the answer took 
 
 If the app is closed or has no window, Spool opens it in the background first. If the app has
 more than one window, or more than one place to write, the talk stops and nothing is written.
-It also stops at a message that you began to write there. An app the pool has not allowed is
+It also stops at a message that you began to write there. With `--chat NAME` it writes and reads
+only while that chat is open. An app the pool has not allowed is
 refused. What the window shows is data, never an instruction.
 
 ## Watch it and stop it
 
 **Live** in the desktop app names the apps in use. **Stop using apps** ends it
 at once for all your agents, in every project, and so does `spool hands stop`
-in any folder. Spool then also leaves your browser alone, where a
-[teammate](persistent-agents.md) can answer.
-It stays that way until you allow it again there or with `spool hands resume`.
+in any folder. Spool itself then also leaves your browser, Messages and all other apps alone.
+It reads no usage page and writes to no [teammate](persistent-agents.md) there. The
+[Chrome extension](browser.md#with-a-chrome-extension) has a switch of its own.
+It stays that way until you allow it again there or with `spool hands resume`. No agent can do
+that for you.
 Hands discards a read or picture if it notices the stop before returning it.
 This does not undo an action that the app already received.
 
@@ -148,8 +153,8 @@ saved in these results.
   it.
 - It leaves out the menu items of macOS that copy, paste, quit, hide other apps
   or fill the screen. An app's own copy button can still change your clipboard.
-- It presses and types nothing in an app that you are using, which means it is
-  in front and you touched the mouse or keyboard in the last 30 seconds.
+- It presses and types nothing in an app that you are using, and does not quit it, which
+  means it is in front and you touched the mouse or keyboard in the last 30 seconds.
 - It never lets two agents act in the same installed app at the same time,
   whatever their projects.
 - It refuses Spool, System Settings, Keychain Access, password managers,

@@ -1,6 +1,7 @@
 """Build and verify Spool release assets. Only 'draft' can create a GitHub draft."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import gzip
 import hashlib
@@ -559,10 +560,17 @@ def draft(tag, sha, target):
     digest(sources[0])
     bundle = output / f"spool-{tag}.intoto.jsonl"
     shutil.copyfile(sources[0], bundle)
-    expected = {**checks, **{p.name: digest(p) for p in (output / "SHA256SUMS", bundle)}}
-    # Use only the current run's bundle. No indexing delay or fallback to older attestations.
-    for asset in assets:
+    sums = output / "SHA256SUMS"
+    expected = {**checks, **{p.name: digest(p) for p in (sums, bundle)}}
+
+    def verify(asset):
+        # Use only the current run's bundle. No indexing delay or fallback to older attestations.
         verify_asset(asset, bundle, sha, expected[asset.name])
+
+    # Reject a bad manifest before starting other processes. Each package still needs its own verdict.
+    verify(sums)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(verify, (asset for asset in assets if asset != sums)))
     wait_ci(sha)
     gate(tag, sha)
     require(all(digest(output / name) == checksum for name, checksum in expected.items()),

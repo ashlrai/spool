@@ -1,4 +1,4 @@
-use super::{Engine, Ledger, Record};
+use super::{Action, Engine, Ledger, Record, now};
 use crate::meter::{QueueMeters, collected};
 use anyhow::{Context, Result, ensure};
 use std::collections::BTreeSet;
@@ -8,6 +8,16 @@ impl Engine<'_> {
         self.permissions.all_in
             && !self.pool.collectors.is_empty()
             && rec.counted() < u64::from(self.mission.budget)
+    }
+
+    /// Whether the job and the permissions leave this attempt to the writer of an action.
+    fn may_try(&self, rec: &Record, action: &Action, step: u8) -> bool {
+        let worker = &self.pool.resources[&action.writer];
+        step <= action.attempts(self.mission)
+            && rec.counted() + u64::from(worker.units) <= u64::from(self.mission.budget)
+            && self.allowed(&action.writer).is_ok()
+            && (!self.permissions.live || worker.probe)
+            && action.accepts_reviews_from(&self.pool.actions[&rec.action])
     }
 
     /// After a joined reader group or a confirmed writer stop, a different
@@ -32,15 +42,9 @@ impl Engine<'_> {
         }
 
         let mut writers = BTreeSet::new();
-        let initial = &self.pool.actions[&rec.action];
         for action in self.pool.actions.values() {
             let key = &action.writer;
-            let worker = &self.pool.resources[key];
-            if step > action.attempts(self.mission)
-                || rec.counted() + u64::from(worker.units) > u64::from(self.mission.budget)
-                || self.allowed(key).is_err()
-                || (self.permissions.live && !worker.probe)
-                || !action.accepts_reviews_from(initial)
+            if !self.may_try(rec, action, step)
                 || action
                     .readers
                     .iter()
@@ -97,6 +101,22 @@ impl Engine<'_> {
             !ledger.pending.contains_key(&rec.id),
             "dispatch still pending"
         );
+        // The next attempt can go to anybody. If no other job waits, nobody has read their
+        // accounts since this call began, and one that is not known gets nothing. Whoever
+        // could not be read a moment ago would only hold this job up again.
+        let at = now();
+        let old = |id: &String| match ledger.failure(id, at) {
+            Some(failure) => at - failure.at >= 600,
+            None => ledger.usage.remaining(self.pool, id, at).is_err(),
+        };
+        for action in self.pool.actions.values() {
+            let key = &action.writer;
+            if self.may_try(rec, action, step + 1)
+                && ledger.usage.windows(self.pool, key)?.into_iter().any(old)
+            {
+                keys.insert(key);
+            }
+        }
         // One poll per intersecting collector, outside the capacity lock.
         // A failed poll withdraws its readings. The next dispatch rechecks
         // the ledger and can use another funded writer or pause.

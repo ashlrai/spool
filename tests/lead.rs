@@ -868,6 +868,43 @@ fn a_step_that_changes_nothing_has_no_way_back_that_would_overrule_a_person() {
     assert_eq!(ways, [true, true, true, true, false]);
 }
 
+#[test]
+fn a_leader_offers_an_idea_only_to_a_loop_that_is_there() {
+    let f = roomy();
+    let idea = json!([{"do":"idea","to":"shop","text":"Rename cents.","why":"You asked for it."}]);
+    f.write("steps", &idea.to_string());
+    let goal = || f.read("primary.input")["goal"].as_str().unwrap().to_owned();
+    let result = f.cli(&acting("one"), TURN, 0);
+    let step = &result["steps"][0];
+    assert_eq!(
+        (&step["state"], &step["says"]),
+        (&json!("failed"), &json!("Give shop an idea"))
+    );
+    let why = step["failed"].as_str().unwrap();
+    assert!(
+        why.starts_with("there is no improvement loop here"),
+        "{why}"
+    );
+    assert!(!f.dir.path().join(".spool/improve/main/ideas").exists());
+    assert!(!goal().contains("\n- idea"), "{}", goal());
+    // It hears what fits instead, also for work that is too large for one job.
+    for way in ["spool queue add mission.json", "adapters/plan_graph.py"] {
+        assert!(goal().contains(way), "{}", goal());
+    }
+
+    let state = f.dir.path().join(".spool/improve/main");
+    fs::create_dir_all(&state).unwrap();
+    let progress = json!({"serial":0,"granted":0,"areas":{},"log":[]});
+    fs::write(state.join("progress.json"), progress.to_string()).unwrap();
+    let result = f.cli(&acting("two"), TURN, 0);
+    assert_eq!(result["steps"][0]["state"], "done", "{result}");
+    assert!(
+        goal().contains("\n- idea to a area with text: "),
+        "{}",
+        goal()
+    );
+}
+
 /// The one step that everybody understands.
 const PAUSE: &str = r#"[{"do":"pause","why":"Somebody asked for it."}]"#;
 
@@ -883,6 +920,11 @@ fn killed_shift(f: &Fixture) {
     // Its place tells it from the shifts of others.
     let start = ["--pool", pool, "queue", "work", "--background"];
     f.cli(&[&start[..], &["--for-seconds", "90"]].concat(), "", 0);
+    // It works from the moment that it has its lock, and writes down how to start it again right
+    // after that. Whoever kills it in between leaves nothing that ended by itself.
+    while !f.dir.path().join(".spool/again/queue.json").exists() {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
     let all = Command::new("ps").args(["-Awwo", "pid=,args="]).output();
     let all = String::from_utf8(all.unwrap().stdout).unwrap();
     let own = |line: &&str| line.contains(pool) && line.contains("queue work");

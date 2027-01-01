@@ -181,6 +181,20 @@ function Receipt({last}:{last:Last}){
   </details>
 }
 
+// A staged update checks every registered factory. This queue alone cannot say when it can restart.
+function UpdateWait({app}:Props){
+  const s=app.snapshot!,{running=0}=s.queue.counts
+  const known=app.reportedFactsBound&&!staleQueue(s,app.readError)&&s.queue.unreadable===0&&
+    Number.isSafeInteger(running)&&running>=0
+  return <div className="upLine" role="group" aria-label="Update wait">
+    <div>
+      <p>{known?'This queue reports '+(running?count(running,'running job'):'no running jobs')+'.':'Current queue activity is unknown.'}</p>
+      <p className="caption">Spool checks every registered factory on this computer.</p>
+    </div>
+    {known&&<button className="link" onClick={()=>app.navigate('queue')}>View queue</button>}
+  </div>
+}
+
 // The queue's receipt is independent of this app's local maintenance request.
 function HoldReceipt({app,report,now}:{app:App;report:Report;now:number}){
   const s=app.snapshot
@@ -441,9 +455,10 @@ function Board({app}:Props){
     ?{...local,computers:[...local.computers.filter(c=>c.id==='local'),...report.spool.computers.filter(c=>c.id!=='local')]}
     :report?.spool??local
   const running=busy==='run'||!!report?.maintaining
-  // Local status polls every 20 seconds. As with the queue, age the reading on screen.
+  // Local status polls every 20 seconds. As with the queue, age the reading on screen. A check or a
+  // pass of this page takes longer than that, and nothing is read meanwhile.
   const problem=mismatch?'The factory changed. Reload its status before continuing.':error||
-    (report&&Math.floor(Date.now()/1000)-report.as_of>=30?'The last maintenance reading is out of date.':'')
+    ((!busy||busy==='status')&&report&&Math.floor(Date.now()/1000)-report.as_of>=30?'The last maintenance reading is out of date.':'')
   const locked=!!busy||running||app.pendingOp
   return <div className="view updatesView">
     {spool?<Itself app={app} spool={spool} showComputers={!report||mismatch}><button className="btn" disabled={locked||mismatch} onClick={()=>void load('check')}>
@@ -454,6 +469,7 @@ function Board({app}:Props){
      message&&<div className="upMessage" role="status">{message}</div>}
     {!report||mismatch?!problem&&<Spin text="Reading maintenance settings…"/>:
       <>
+        {!problem&&spool?.on===true&&spool.ready&&spool.works===true&&<UpdateWait app={app}/>}
         <WhatsNew app={app} locked={locked||mismatch}/>
         <Schedule app={app} key={report.policy_sha256??'none'} report={report} now={app.now} allIn={!!session?.access.allIn} unavailable={!!problem} busy={locked||!!problem}
           running={running} onSave={p=>void app.configureMaintenance(p)} onRun={()=>void load('run')}/>

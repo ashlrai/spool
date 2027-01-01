@@ -1,15 +1,15 @@
-import { useContext, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
 import { ArrowUp, Check, ChevronDown, CircleAlert, CircleDashed, ListRestart, LoaderCircle, MessageSquareText, PanelRight, PictureInPicture2, RefreshCw, Search, Undo2, X } from 'lucide-react'
 import { mapOf } from './inventory'
-import { count, jobTitle, ms, named, ownName, pretty, time, usesOf, workerName } from './model'
+import { absolute, count, jobTitle, ms, named, ownName, pretty, usesOf, when, workerName } from './model'
 import type { Action, Sheet, Trace, TraceCall, Turn } from './types'
 import { useSeconds, type App } from './useSpool'
 import { leaderRange, type LayoutState } from './layout'
 import { Corner, Head } from './LeaderPlace'
 import { LeaderAvatar, LeaderIdentity, leaderName } from './LeaderProfile'
 import { Resize } from './Resize'
-import { useLasting } from './lasting'
+import { useDraft, useLasting } from './lasting'
 import { Empty, IconButton, Mark, WorkerMark } from './ui'
 import { find, manner, obstacle, order, Picker, useAsked, Who } from './Picker'
 import { spent } from './Spend'
@@ -61,7 +61,7 @@ const actions:Record<Exclude<Action,'none'>,string>={
 
 /** Who answers: use only recorded model information for a historical turn. */
 const receiptSpeaker=(id?:string|null)=>id?'Worker '+id+', model not recorded':'Model not recorded'
-function Speaker({id,uses,at,local,recorded}:{id?:string|null;uses?:{name:string;mark?:string|null;effort?:string|null;fast?:boolean};at:string;local?:boolean;recorded?:boolean}){
+function Speaker({id,uses,at,local,recorded}:{id?:string|null;uses?:{name:string;mark?:string|null;effort?:string|null;fast?:boolean};at:ReactNode;local?:boolean;recorded?:boolean}){
   const {profile}=useContext(LeaderIdentity)
   return <div className="speaker">{uses?<Who mark={uses.mark} name={uses.name} way={uses} size={20}/>:
     <>{id&&!recorded?<WorkerMark id={id} of="model" size={20}/>:local?<Mark size={16}/>:<LeaderAvatar profile={profile} size={16}/>}<b>{local?'Spool':recorded?receiptSpeaker(id):id?workerName(id):leaderName(profile)}</b></>}<small>{at}</small></div>
@@ -141,7 +141,7 @@ function Reply({app,turn}:{app:App;turn:Turn}){
   return <div className="turn">
     {turn.focus&&<div className="turnMeta" title={turn.focus.id}><MessageSquareText size={13}/>With a message from {turn.focus.from==='operator'?'you':ownName(turn.focus.from)}</div>}
     {turn.message&&<div className="question">{turn.message}</div>}
-    <Speaker id={turn.writer} uses={uses} at={time(turn.at)} local={local} recorded/>
+    <Speaker id={turn.writer} uses={uses} at={<time title={absolute(turn.at)}>{when(turn.at,app.now)}</time>} local={local} recorded/>
     <Looked up={turn.looked}/>
     {local?<div className="answer mapAnswer">{turn.answer}</div>:turn.status==='verified'&&turn.answer?<div className="answer"><Markdown app={app} text={turn.answer} title={'Reply from '+(uses?.name??receiptSpeaker(turn.writer))}/></div>:turn.status==='running'?<div className="turnMeta"><LoaderCircle size={13} className="spin"/><span role="status">It answers now</span></div>:<div className="held">
       <CircleAlert size={16}/><div><strong>{pretty(turn.status)}</strong>
@@ -163,10 +163,11 @@ function Reply({app,turn}:{app:App;turn:Turn}){
 
 type LeaderProps={app:App;state:LayoutState;close:()=>void;dock:()=>void;carry:{map:string;says:string}|null;drop:()=>void}
 /** Where somebody was in the message field, under which version of the pool file. */
-type Wrote={token:string;from:number;to:number}|null
+type Wrote={token:string;focused:boolean;top:number;range:Parameters<HTMLTextAreaElement['setSelectionRange']>|null}|null
 /** A draft belongs to the current factory, not whether its panel is open or which version its pool file has. */
 export function Leader(props:LeaderProps){
-  const [input,setInput]=useLasting('leader.text',''),wrote=useRef<Wrote>(null),{token}=props.app.session!
+  const {token,file}=props.app.session!,[input,change]=useDraft(file,'leader.text'),wrote=useRef<Wrote>(null)
+  const setInput=(text:string)=>change(()=>text)
   return props.app.panel||props.state.layout.orb?<LeaderPanel key={token} {...props} input={input} setInput={setInput} wrote={wrote}/>:null
 }
 function LeaderPanel({app,state,close,dock,carry,drop,input,setInput,wrote}:LeaderProps&{input:string;setInput:(text:string)=>void;wrote:RefObject<Wrote>}){
@@ -180,21 +181,70 @@ function LeaderPanel({app,state,close,dock,carry,drop,input,setInput,wrote}:Lead
   const seen=looking(app)??carry,[dropped,setDropped]=useState<string|null>(null)
   const tag=seen&&dropped!==seen.map?seen:null
   useEffect(()=>{if(!seen)setDropped(null)},[seen?.map])
-  const ready=app.session?.access.trusted&&(!!app.leaders.length||!!who)
-  // A new version of the pool file draws the panel again. Who was in the message field gets back to the same place there.
-  const {token}=app.session!
+  const {token,access:{trusted}}=app.session!,ready=trusted&&(!!app.leaders.length||!!who)
+  const [fileNotice,setFileNotice]=useState(false)
+  useEffect(()=>setFileNotice(false),[input,app.panel])
+  const revealComposer=()=>box.current?.closest('.composer')?.scrollIntoView({block:'nearest'})
+  useLayoutEffect(()=>{if(fileNotice)revealComposer()},[fileNotice])
+  // A bottom panel can stack the message below the thread. A side panel can meet
+  // the error as either changes width. Reserve its space before revealing the field.
   useLayoutEffect(()=>{
-    if(wrote.current?.token===token)wrote.current=null
-    if(wrote.current)aside.current?.focus()
-    return()=>{const field=box.current;wrote.current=field&&document.activeElement===field?{token,from:field.selectionStart,to:field.selectionEnd}:null}
+    const panel=aside.current!,{side,orb}=state.layout
+    const atSide=!orb&&(side==='left'||side==='right')
+    const alert=atSide&&app.panel&&ready&&app.error&&!app.sheet?document.querySelector<HTMLElement>('.toastError'):null
+    const fit=()=>{
+      if(alert){
+        const {left,right}=alert.getBoundingClientRect()
+        const across=left<panel.offsetLeft+panel.offsetWidth&&panel.offsetLeft<right
+        // Use the resting position even while the error slides in.
+        panel.style.setProperty('--leader-alert',across?innerHeight-alert.offsetTop+8+'px':null)
+      }
+      if(document.activeElement===box.current)revealComposer()
+    }
+    const watch=new ResizeObserver(fit)
+    watch.observe(panel,{box:'border-box'})
+    if(alert){watch.observe(alert);watch.observe(document.documentElement);fit()}
+    return()=>{watch.disconnect();panel.style.removeProperty('--leader-alert')}
+  },[app.panel,ready,app.error,app.sheet,state.layout,state.mini])
+  // A copied picture can also carry text. Don't let that text silently replace part of a draft.
+  function textOnly(e:ClipboardEvent|DragEvent){
+    const data='clipboardData' in e?e.clipboardData:e.dataTransfer
+    if(!data?.types.includes('Files'))return
+    e.preventDefault()
+    if(e.type!=='dragover')setFileNotice(true)
+  }
+  function position(focused=false):Wrote{
+    const field=box.current
+    return field?{token,focused,top:field.scrollTop,
+      range:field.value?[field.selectionStart,field.selectionEnd,field.selectionDirection]:null}:null
+  }
+  function restoreSelection(){
+    const field=box.current,saved=wrote.current
+    if(field&&saved?.range){
+      field.setSelectionRange(...saved.range)
+      field.scrollTop=saved.top
+    }
+    wrote.current=null
+  }
+  useLayoutEffect(()=>{
+    // Hide moves focus to the button first. Only a new pool version needs to move it back.
+    if(wrote.current?.token===token)restoreSelection()
+    else if(wrote.current?.focused)aside.current?.focus()
+    else wrote.current=null
+    return()=>{wrote.current=position(document.activeElement===box.current)}
   },[token,wrote])
   // Only hand off focus from the panel itself after a deliberate open before its reading.
   useLayoutEffect(()=>{
     if(!app.panel||!ready||document.activeElement!==aside.current)return
     box.current?.focus()
-    if(wrote.current)box.current?.setSelectionRange(wrote.current.from,wrote.current.to)
-    wrote.current=null
+    restoreSelection()
   },[app.panel,ready,wrote])
+  // A refusal can reach a reopened panel. Wait for the words, and leave focus where it is.
+  useLayoutEffect(()=>{
+    if(!input||!wrote.current||wrote.current.focused)return
+    if(wrote.current.token===token)restoreSelection()
+    else wrote.current=null
+  },[input,token,wrote])
   const {next,passed,back}=who||!app.snapshot?{next:who?[who.m.name]:[],passed:[],back:''}:order(app.snapshot,app.leaders,app.now),held=who&&obstacle(app.snapshot!,who,app.now)
   const prompts=state.layout.prompts.filter(x=>x.trim())
   const shown=app.history.turns.slice(0,all?40:4).reverse()
@@ -211,14 +261,16 @@ function LeaderPanel({app,state,close,dock,carry,drop,input,setInput,wrote}:Lead
   useLayoutEffect(()=>{if(app.sending)follows.current=true;if(app.panel)follow()},[latest,app.sending,app.panel])
   async function send(){
     if(app.sending||!input.trim())return
-    const message=input.trim()
+    const message=input.trim(),retry=position()
     // It keeps the focus while it is read-only. So a late answer has none to give back, or to take.
     box.current?.focus()
     setInput('')
     if(asked.gone)asked.choose(who)
     const ok=await app.ask(message,includeContext,{of:who?.way,map:tag?.map})
-    if(!ok)setInput(input)
-    else setContext(true)
+    if(!ok){
+      if(!box.current?.value)wrote.current=retry
+      setInput(input)
+    }else setContext(true)
   }
   const pickRoute=()=>{if(app.requireTrust())app.open({type:'route'})}
   // The list gave the focus back as it closed. Chrome does that without a caret, and then loses what is typed.
@@ -228,7 +280,7 @@ function LeaderPanel({app,state,close,dock,carry,drop,input,setInput,wrote}:Lead
       <Resize name="Resize leader" of=".leader" variable="--leader" range={leaderRange} most={.44} usual={324}
         width={width} grows={side==='left'?1:-1} save={leader=>state.change({leader})}/>}
     <Head state={state}>
-      <IconButton text="Reload conversation" icon={RefreshCw} run={()=>app.pullHistory().catch(app.report)} disabled={!app.session?.access.trusted}/>
+      <IconButton text="Reload conversation" icon={RefreshCw} run={()=>app.pullHistory().catch(app.report)} disabled={!trusted}/>
       <IconButton text={orb?'Dock leader in sidebar':'Collapse leader to avatar'} icon={orb?PanelRight:PictureInPicture2} run={dock}/>
       <IconButton text="Close leader" icon={X} run={close}/>
     </Head>
@@ -237,12 +289,13 @@ function LeaderPanel({app,state,close,dock,carry,drop,input,setInput,wrote}:Lead
     <div className="thread" ref={ref} onScroll={e=>{follows.current=Math.abs(e.currentTarget.scrollTop-place())<32}}>
       {app.history.unreadable>0&&<p className="caption warn">{app.history.unreadable===1?'1 answer':app.history.unreadable+' answers'} could not be read.</p>}
       {shown.length>0&&app.history.turns.length>4&&<button className="link" onClick={()=>setAll(!all)}>{all?'Show only recent questions':'Show earlier questions'}</button>}
-      {!shown.length&&!app.pending&&<Empty icon={MessageSquareText} title="Ask about your fleet" body={ready||!app.session?.access.trusted?
-        'One of your agents answers. It knows how your jobs went, who can work now and what is left of each limit.':'Choose which of your agents may answer.'}/>}
+      {!shown.length&&!app.pending&&<Empty icon={MessageSquareText} title={trusted?'Ask about your fleet':'Chat is paused'}
+        body={!trusted?'Review the pool file on Home before sending a message.':ready?
+          'One of your agents answers. It knows how your jobs went, who can work now and what is left of each limit.':'Choose which of your agents may answer.'}/>}
       {shown.filter(t=>t.id!==app.pending?.id).map(t=><Reply app={app} key={t.id} turn={t}/>)}
       {app.pending&&<Growing app={app} key={app.pending.id} grew={follow}/>}
     </div>
-    {app.session?.access.trusted&&<div className="composeArea">
+    {trusted&&<div className="composeArea">
       {ready&&!app.sending&&!input&&prompts.length>0&&!app.history.turns[0]?.steps?.length&&<div className="suggestions">{prompts.map(t=><button key={t} onClick={()=>{setInput(t);box.current?.focus()}}>{t}</button>)}</div>}
       {ready&&shown.length>0&&<label className="inlineCheck"><input type="checkbox" checked={includeContext} onChange={e=>setContext(e.target.checked)}/>Include up to 4 recent questions and answers{app.history.turns.some(t=>t.focus)&&' (excludes message reviews)'}</label>}
       {asked.gone&&<p className="caption">{asked.gone} is no longer offered, so {who?who.m.name+' is selected':'Spool picks'}.</p>}
@@ -251,6 +304,8 @@ function LeaderPanel({app,state,close,dock,carry,drop,input,setInput,wrote}:Lead
         <IconButton text="Remove" icon={X} run={()=>{setDropped(tag.map);drop()}}/></div>}
       {ready?<div className="composer">
         <textarea id="leader-message" ref={box} placeholder={'Message '+recipient+'…'} aria-label={'Message '+recipient} aria-describedby="leader-dictation" rows={3} value={input}
+          onPaste={textOnly} onDragOver={textOnly} onDrop={textOnly}
+          onFocus={revealComposer}
           readOnly={app.sending} onChange={e=>setInput(e.target.value)} onKeyDown={e=>{
             if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();void send()}
           }}/>
@@ -260,7 +315,7 @@ function LeaderPanel({app,state,close,dock,carry,drop,input,setInput,wrote}:Lead
           </button>
           <button className="send" aria-label="Send message" onClick={send} disabled={!input.trim()||app.sending}><ArrowUp size={18}/></button>
         </div>
-        <p className="caption" id="leader-dictation">Use your keyboard’s dictation, then review and send.</p>
+        <p className="caption" id="leader-dictation"><span className="warn" role="status">{fileNotice&&'Files can’t be attached. Paste plain text. '}</span>Use your keyboard’s dictation, then review and send.</p>
         {picking&&<Picker app={app} state={state} asked={asked} near={picking} close={picked}/>}
       </div>:<button className="btn wideButton" onClick={pickRoute}><ListRestart size={16}/>Set up a leader</button>}
       {ready&&<details className="disclosure">

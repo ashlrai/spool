@@ -31,7 +31,7 @@ KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 REFERENCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
 JSON_TOKEN = re.compile(rb'"[^"\\]*(?:\\.[^"\\]*)*"|([\[{])|([\]}])', re.DOTALL)
 # Joined emoji and Persian need the first two, and a soft hyphen says where a word may break.
-JOINERS = re.compile("[\u200c\u200d\u00ad]")
+JOINERS = re.compile("[\u200c\u200d\u00ad\u180b-\u180d\u180f\ufe00-\ufe0f\U000e0100-\U000e01ef]")
 # What is no letter counts as a word of one.
 WORD = re.compile(r"[A-Z]?[a-z]+|[A-Z]+|.")
 ASCII_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
@@ -53,12 +53,15 @@ SENSITIVE = re.compile(
     re.IGNORECASE,
 )
 SPEAKER = re.compile(
-    r"^(?:[ \t>]|(?:[-+*]|[0-9]{1,9}[.)])[ \t])*(?P<heading>#{1,6}[ \t]+)?[*_]{0,3}"
-    r"(?:user|assistant|system|developer|human|tool|"
+    r"^(?P<marks>(?:[ \t>]|(?:[-+*]|[0-9]{1,9}[.)])[ \t])*)(?P<heading>#{1,6}[ \t]+)?[*_]{0,3}"
+    r"(?P<name>user|assistant|system|developer|human|tool|"
     r"chatgpt|claude(?:[ \t]+code)?|codex|devin|gemini|grok|instinct|you(?=[ \t]+said))"
     r"(?:[ \t]+said)?"
     r"(?:[*_]{1,3})?(?:[ \t]*:|(?(heading)(?:[ \t]+#+)?)[ \t]*$)", re.IGNORECASE | re.MULTILINE,
 )
+PEOPLE = {"human", "user", "you"}
+# Roles that neither ask nor answer.
+OTHERS = {"developer", "system", "tool"}
 
 
 class Refused(Exception):
@@ -116,6 +119,21 @@ def path_like(value):
     return max(map(len, odd), default=0) <= 5 and len("".join(odd)) * 4 <= len(value)
 
 
+def several_turns(text):
+    """Whether it has more than one turn of a chat. Lists, quotes and headings also say who does what,
+    so two names are no chat there before one comes back or a person and an agent both speak."""
+    names, plain = set(), 0
+    for line in SPEAKER.finditer(text):
+        name = " ".join(line["name"].lower().split())
+        plain += not (line["heading"] or line["marks"].strip())
+        if name in names or plain == 2:
+            return True
+        names.add(name)
+        if names & PEOPLE and names - PEOPLE - OTHERS:
+            return True
+    return False
+
+
 def safe_text(text):
     # Every character needs at least one byte, so refuse a long note before scanning it.
     require(len(text) <= NOTE_LIMIT, "select_shorter_note")
@@ -136,18 +154,17 @@ def safe_text(text):
                     extra = 1 if code < 2048 else 2 if code < 65536 else 3
                     seen[c] = extra
                 size += extra
-    require(JOINERS.sub("", text).strip(), "select_nonempty_note")
+    require((text if ascii_only else JOINERS.sub("", text)).strip(), "select_nonempty_note")
     require(size <= NOTE_LIMIT, "select_shorter_note")
     normalized = text if ascii_only else unicodedata.normalize("NFKC", text)
     require(not SENSITIVE.search(normalized), "sensitive_content")
-    if JOINERS.search(normalized):
+    if not ascii_only and JOINERS.search(normalized):
         # Nobody sees them, so they must not hide a key either.
         normalized = JOINERS.sub("", normalized)
         require(not SENSITIVE.search(normalized), "sensitive_content")
     # A second speaker can only match after a newline.
     if "\n" in normalized:
-        speakers = SPEAKER.finditer(normalized)
-        require(next(speakers, None) is None or next(speakers, None) is None, "select_one_note")
+        require(not several_turns(normalized), "select_one_note")
     for match in re.finditer(r"[A-Za-z0-9+/_=-]{36,}", normalized):
         for value in match[0].split("/") if path_like(match[0]) else [match[0]]:
             require(not (len(value) >= 36 and re.search(r"[0-9]", value) and len(set(value)) >= 16),
@@ -269,10 +286,12 @@ def read_source(args):
     archive = path.suffix.lower() == ".zip"
     if archive:
         require(args.source in ("chatgpt", "claude-memory"), "unsupported_archive")
-    require(bool(args.member) if archive else args.member is None, "select_one_member")
-    if archive:
+        require(args.member, "select_one_member")
         valid_member(args.member)
-    name = args.member.split("/")[-1] if archive else path.name
+        name = args.member.split("/")[-1]
+    else:
+        require(args.member is None, "non_zip_input_omit_member")
+        name = path.name
     if args.source == "chatgpt":
         require(re.fullmatch(r"conversations(?:[-_]?[0-9]+)?\.json", name), "conversation_file")
     elif args.source == "project":
@@ -350,9 +369,11 @@ def section(lines, title):
     for i, line in enumerate(lines):
         require("<!--" not in line, "unsupported_format")
         # Headings and fences allow at most three leading spaces.
+        if not line.startswith((" ", "#", "=", "-", "`", "~")):
+            continue
         if line.startswith("    "):
             continue
-        stripped = line.lstrip(" ")
+        stripped = line.lstrip(" ") if line.startswith(" ") else line
         marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line) if stripped.startswith(fence or ("```", "~~~")) else None
         if marker:
             mark = marker[1]
@@ -372,9 +393,9 @@ def section(lines, title):
             match = re.fullmatch(r" {0,3}(#{1,6})(?:[ \t]+(.*))?", line)
             if match:
                 # Closing marks after a space are not part of the title.
-                label = (match[2] or "").strip()
+                label = (match[2] or "").strip(" \t")
                 if label.endswith("#"):
-                    label = re.sub(r"(?:^|[ \t])#+$", "", label).rstrip()
+                    label = re.sub(r"(?:^|[ \t])#+$", "", label).rstrip(" \t")
                 if label == title:
                     matches.append(i)
                     depth = len(match[1])
@@ -393,11 +414,19 @@ def section(lines, title):
     return lines[start:end]
 
 
+class InvalidLines(Refused):
+    def __init__(self, hint):
+        super().__init__("invalid_lines")
+        self.hint = hint
+
+
 def line_bounds(spec):
     bounds = re.fullmatch(r"([1-9][0-9]{0,5})-([1-9][0-9]{0,5})", spec)
-    require(bounds, "invalid_lines")
+    if not bounds:
+        raise InvalidLines("Use --lines START-END, such as --lines 1-2. Line numbers start at 1.")
     start, end = int(bounds[1]), int(bounds[2])
-    require(start <= end, "invalid_lines")
+    if start > end:
+        raise InvalidLines("Put the earlier line first. Use --lines 2-2 to select only line 2.")
     return start, end
 
 
@@ -426,21 +455,20 @@ def selected_text(args, raw):
             text = raw.decode("utf-8-sig")
         except UnicodeDecodeError:
             raise Refused("unsupported_format")
-    if "\r" in text:
-        text = text.replace("\r\n", "\n").replace("\r", "\n")
-    if "\u2028" in text or "\u2029" in text:
-        text = text.replace("\u2028", "\n").replace("\u2029", "\n")
+    if "\r" in text or "\u2028" in text or "\u2029" in text:
+        text = re.sub("\r\n?|[\u2028\u2029]", "\n", text)
     # Only a line or heading selector needs each line.
     if args.lines is not None:
         start, end = line_bounds(args.lines)
         # Stop splitting once the selected range ends.
         lines = text.split("\n", end)
         # A final newline ends the last line; it does not start another one.
-        require(end <= len(lines) - (not lines[-1]), "invalid_lines")
+        if end > len(lines) - (not lines[-1]):
+            raise InvalidLines("Keep --lines within the text. A final newline adds no extra line.")
         text = "\n".join(lines[start - 1:end])
     elif args.heading is not None:
         text = "\n".join(section(text.split("\n"), args.heading))
-    note = text.strip(" \t\r\n")
+    note = text.strip(" \t\n")
     safe_text(note)
     return source, note
 
@@ -544,6 +572,9 @@ def main():
     except Exception as exc:
         reason = str(exc) if isinstance(exc, Refused) else "source_or_output_unavailable"
         print(encode(dict(version=1, status="error", reason=reason)).decode())
+        # Keep redirected output limited to the JSON response.
+        if isinstance(exc, InvalidLines) and sys.stdout.isatty() and sys.stderr and sys.stderr.isatty():
+            print(exc.hint, file=sys.stderr)
         return 2
     print(encode(result).decode())
     return 0

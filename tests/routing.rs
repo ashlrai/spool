@@ -66,6 +66,7 @@ impl Fleet {
     fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
         command.current_dir(self.root()).args(args);
+        command.env_remove("SPOOL_WORKER");
         command
     }
 
@@ -195,6 +196,98 @@ fn jobs_wait_for_a_busy_agent_that_would_still_be_first() {
     let run = fs::read(f.root().join(".spool/runs/q-one/record.json")).unwrap();
     let run: Value = serde_json::from_slice(&run).unwrap();
     assert_eq!(run["events"][0]["detail"]["why"], why);
+}
+
+/// The order in which one agent does these jobs, each with its kind and its priority.
+/// It needs four times as long for logic as another one that has nothing left, and half as
+/// long for docs.
+fn in_turn(jobs: &[(&str, &str, &str)], first: Option<&str>) -> (Fleet, Vec<String>) {
+    let f = Fleet::new(&["free", "gone"]);
+    let path = f.root().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    pool["groups"]["gone"]["limit"] = json!(1);
+    fs::write(&path, pool.to_string()).unwrap();
+    f.mission("last");
+    let mission = f.root().join("m.json");
+    let edit = |key: &str, value: Value| {
+        let mut m: Value = serde_json::from_slice(&fs::read(&mission).unwrap()).unwrap();
+        m[key] = value;
+        fs::write(&mission, m.to_string()).unwrap();
+    };
+    edit("allow_resources", json!(["gone"]));
+    f.json(&["queue", "add", "m.json", "--id", "last"]);
+    f.json(&WORK);
+    let mut lines = String::new();
+    for (family, way, seconds) in [
+        ("logic", "free", 400),
+        ("logic", "gone", 100),
+        ("docs", "free", 100),
+        ("docs", "gone", 200),
+    ] {
+        for (n, start) in ["", "improve-"]
+            .iter()
+            .flat_map(|start| [(0, start), (1, start)])
+        {
+            let line = json!({"job":format!("{start}{family}-{way}-{n}"),"at":now(),"way":way,
+                "family":format!("{start}{family}"),"ms":seconds * 1000,"passed":true});
+            lines += &format!("{line}\n");
+        }
+    }
+    fs::write(f.root().join(".spool/queue/results.jsonl"), lines).unwrap();
+    for (id, family, priority) in jobs {
+        f.mission(id);
+        edit("family", json!(family));
+        f.json(&["queue", "add", "m.json", "--id", id, "--priority", priority]);
+    }
+    if let Some(id) = first {
+        f.json(&["queue", "first", id]);
+    }
+    f.json(&WORK);
+    let calls = f.calls();
+    let calls = calls.lines().skip(1);
+    let calls = calls.map(|line| line.strip_suffix(" free").unwrap().to_owned());
+    let calls = calls.collect();
+    (f, calls)
+}
+
+#[test]
+fn a_free_agent_takes_the_job_that_it_does_best_compared_with_the_others() {
+    let jobs = [
+        ("one", "logic", "0"),
+        ("two", "logic", "0"),
+        ("three", "docs", "0"),
+    ];
+    let (f, calls) = in_turn(&jobs, None);
+    assert_eq!(calls, ["three", "one", "two"]);
+    let why = |id: &str| f.json(&["queue", "status", id])["why"].to_string();
+    let said = "It goes before one, which this agent does less well.";
+    assert!(why("three").contains(said), "{}", why("three"));
+    assert!(!why("one").contains("It goes before"), "{}", why("one"));
+}
+
+#[test]
+fn nothing_goes_before_what_somebody_put_in_order() {
+    let ids = |jobs: &[(&str, &str, &str)], first| in_turn(jobs, first).1;
+    // More urgent, put first, and the order in which a loop wants its changes.
+    let urgent = [("one", "logic", "1"), ("two", "docs", "0")];
+    assert_eq!(ids(&urgent, None), ["one", "two"]);
+    let plain = [("one", "logic", "0"), ("two", "docs", "0")];
+    assert_eq!(ids(&plain, Some("one")), ["one", "two"]);
+    let looped = [("one", "improve-logic", "0"), ("two", "improve-docs", "0")];
+    assert_eq!(ids(&looped, None), ["one", "two"]);
+    // Another one can still go before what a loop writes.
+    let both = [looped[0], looped[1], ("three", "docs", "0")];
+    assert_eq!(ids(&both, None), ["three", "one", "two"]);
+}
+
+#[test]
+fn a_job_lets_no_more_than_twelve_others_go_first() {
+    let names: Vec<_> = (0..14).map(|n| format!("docs-{n:02}")).collect();
+    let docs = names.iter().map(|id| (id.as_str(), "docs", "0"));
+    let jobs: Vec<_> = [("logic", "logic", "0")].into_iter().chain(docs).collect();
+    let mut order: Vec<_> = names.iter().map(String::as_str).collect();
+    order.insert(12, "logic");
+    assert_eq!(in_turn(&jobs, None).1, order);
 }
 
 #[test]

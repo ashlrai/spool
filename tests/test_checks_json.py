@@ -81,6 +81,41 @@ class ChecksJsonTests(unittest.TestCase):
         self.assertIn("adapters/agents.json", outside)
         self.assertEqual([path for path in sorted(outside) if not finds(screens, path)], [])
 
+    def test_the_slowest_checks_go_to_different_runners(self):
+        # `--part` deals out what `--long` names there and back again, and all others by their name. One file
+        # of tests of the improvement loop once kept a runner busy until its limit while the others were done.
+        text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        linux = text[text.index("groups: &linux"):].splitlines()[0]
+        slow = re.findall(r"--long ([\w/-]+)", linux)
+        runners = len(re.findall(r"part: \d/\d, groups: [&*]linux", text))
+        here = {group["id"] for group in GROUPS} | {f"engine/{path.stem}" for path in (ROOT / "tests").glob("*.rs")}
+        self.assertEqual([name for name in slow if name not in here], [])
+        ways = [*range(runners), *reversed(range(runners))]
+        goes = {name: ways[at % len(ways)] for at, name in enumerate(slow)}
+        # The tests of `improve_ship` are in `tests/support`.
+        files = [*(ROOT / "tests").glob("improve*.rs"), ROOT / "tests/support/improve_ship.rs"]
+        tests = {f"engine/{path.stem}": path.read_text(encoding="utf-8").count("#[test]") for path in files}
+        loop = [name for name in tests if tests[name] > 20]
+        self.assertEqual(len({goes.get(name) for name in loop}), min(len(loop), runners))
+        # With 230 of them, one file took five minutes in every fourth run.
+        self.assertLess(max(tests.values()), 120)
+
+    def test_the_daily_mac_run_deals_the_checks_over_four_runners(self):
+        # Two Macs ran every engine check of the daily run, and several of those
+        # checks hit the limit of 300 seconds while the others waited.
+        text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        self.assertIn("github.event_name == 'schedule' && matrix.daily", text)
+        for part in ("1/4", "2/4", "3/4", "4/4"):
+            self.assertIn(f"daily: {part}", text)
+        self.assertIn("needs: [linux, interface, mac, mac_daily, windows, prove]", text)
+        # The extra Macs run only on that schedule. A release still waits for the two
+        # that check `main`, and those two keep `part`.
+        daily = text.split("\n  mac_daily:\n", 1)[1].split("\n  windows:\n", 1)[0]
+        self.assertIn("if: github.event_name == 'schedule'", daily)
+        self.assertNotIn("part:", daily)
+        self.assertIn("name: macOS 3,", daily)
+        self.assertIn("name: macOS 4,", daily)
+
 
 if __name__ == "__main__":
     unittest.main()

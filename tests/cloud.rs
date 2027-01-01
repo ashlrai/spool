@@ -310,6 +310,11 @@ fn login_link_and_status_use_the_stand_in_and_never_print_the_token() {
         String::from_utf8_lossy(&link.stderr)
     );
     assert!(!link_out.contains(TOKEN), "{link_out}");
+    // From here on the site keeps the work of this factory, and that is said.
+    let said: Value = serde_json::from_slice(&link.stdout).unwrap();
+    let said = said["summary"].as_str().unwrap();
+    assert!(said.contains("jobs with their source files"), "{said}");
+    assert!(said.contains("spool cloud unlink"), "{said}");
     let status = factory.spool(&url, &["status"]);
     let status_out = String::from_utf8_lossy(&status.stdout);
     assert!(
@@ -446,6 +451,22 @@ fn a_signed_in_service_beats_and_stores_the_checkpoint_without_lease_settings() 
         "{}",
         String::from_utf8_lossy(&login.stderr)
     );
+    // Whoever only signed in has shared nothing yet.
+    let quiet = seen.lock().unwrap().len();
+    let mut lease = factory.any(&url, &["lease", "status"]);
+    assert!(lease.output().unwrap().status.success());
+    let status = factory.spool(&url, &["status"]);
+    let status: Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(status["link"], Value::Null, "{status}");
+    assert_eq!(seen.lock().unwrap().len(), quiet, "{seen:?}");
+    assert!(
+        !factory
+            .home
+            .path()
+            .join("spool/cloud-factories.json")
+            .exists()
+    );
+    assert!(factory.spool(&url, &["link"]).status.success());
     let pool = factory.dir.path().join("pool.json");
     let state = factory.dir.path().join(".spool");
     fs::create_dir_all(state.join("queue")).unwrap();
@@ -657,6 +678,12 @@ fn a_computer_that_changes_its_account_gets_an_id_of_its_own_for_it() {
     let out = factory.spool(&url, &["link"]);
     assert_eq!(out.status.code(), Some(2));
     assert_eq!(asked.lock().unwrap().len(), 2);
+    // Without a link the site hears nothing of this factory.
+    let any = Some((200, json!({"user":{"login":"octocat"}})));
+    let (asked, done) = asks(&factory, &["status"], vec![any]);
+    assert!(done);
+    assert_eq!(asked, ["GET /api/cloud/status"]);
+    assert_eq!(asks(&factory, &["unlink"], vec![None]), (vec![], true));
 }
 
 /// Runs it with these answers, and gives back what was asked and whether all went well.
@@ -677,6 +704,10 @@ fn each_folder_on_a_computer_is_a_factory_of_its_own() {
     assert!(asks(&first, &["link"], vec![linked()]).1);
     let (asked, _) = asks(&first, &["status"], vec![shown()]);
     assert_eq!(asked, ["GET /api/cloud/status?factory_id=mine"]);
+    // The other one is none of the site's business before somebody links it.
+    let (asked, _) = asks(&second, &["status"], vec![shown()]);
+    assert_eq!(asked, ["GET /api/cloud/status"]);
+    assert!(asks(&second, &["link"], vec![linked()]).1);
     let (asked, _) = asks(&second, &["status"], vec![shown()]);
     let own = asked[0].split_once("factory_id=").unwrap().1.to_owned();
     assert!(own.len() == 16 && own != "mine", "{own}");
@@ -703,11 +734,119 @@ fn each_folder_on_a_computer_is_a_factory_of_its_own() {
     assert_eq!(kept(&first), json!({"token":TOKEN,"factory_id":"mine"}));
     let (asked, _) = asks(&first, &["status"], vec![shown()]);
     assert_eq!(asked, ["GET /api/cloud/status?factory_id=mine"]);
+    assert!(asks(&second, &["link"], vec![linked()]).1);
     let (asked, _) = asks(&second, &["status"], vec![shown()]);
     assert!(
-        !asked[0].contains(&own),
+        asked[0].contains("factory_id=") && !asked[0].contains(&own),
         "it is another factory from now on"
     );
+}
+
+/// The ID with which this folder asks the site. One that nobody linked has none.
+fn id_of(factory: &Factory) -> Option<String> {
+    let (asked, _) = asks(factory, &["status"], vec![Some((200, json!({"link":{}})))]);
+    let (_, id) = asked[0].split_once("factory_id=")?;
+    Some(id.to_owned())
+}
+
+/// Somebody renames the folder of the first one, or moves it, to where the second one is.
+fn moved(from: &Factory, to: &Factory) {
+    fs::remove_dir_all(to.dir.path()).unwrap();
+    fs::rename(from.dir.path(), to.dir.path()).unwrap();
+}
+
+#[test]
+fn a_folder_that_moves_is_the_same_factory_and_a_copy_is_another_one() {
+    let first = signed_in();
+    let linked = || Some((200, json!({"linked":true})));
+    assert!(asks(&first, &["link"], vec![linked()]).1);
+
+    let copy = first.beside();
+    let state = |factory: &Factory| factory.dir.path().join(".spool");
+    fs::create_dir(state(&copy)).unwrap();
+    for file in fs::read_dir(state(&first)).unwrap().flatten() {
+        fs::copy(file.path(), state(&copy).join(file.file_name())).unwrap();
+    }
+    assert_eq!(id_of(&copy), None, "nobody linked this one");
+    assert!(asks(&copy, &["link"], vec![linked()]).1);
+    let own = id_of(&copy).unwrap();
+    assert!(own.len() == 16 && own != "mine", "{own}");
+    let mine = Some("mine".to_owned());
+    assert_eq!(id_of(&first), mine);
+
+    let second = first.beside();
+    moved(&first, &second);
+    // Another project can be at the old place by now.
+    fs::create_dir(first.dir.path()).unwrap();
+    let pool = |factory: &Factory| factory.dir.path().join("pool.json");
+    fs::copy(pool(&second), pool(&first)).unwrap();
+    assert_eq!(id_of(&second), mine);
+    assert_eq!(id_of(&first), None);
+    // A new computer has a copy of the home folder, in which this one can be elsewhere.
+    let third = Factory::new();
+    fs::create_dir(third.home.path().join("spool")).unwrap();
+    for file in ["cloud.json", "cloud-factories.json"] {
+        let [from, to] = [&first, &third].map(|one| one.home.path().join("spool").join(file));
+        fs::copy(from, to).unwrap();
+    }
+    moved(&second, &third);
+    assert_eq!(id_of(&third), mine);
+    // The copy goes its own way, also after the first one is gone.
+    fs::remove_dir_all(third.dir.path()).unwrap();
+    assert_eq!(id_of(&copy), Some(own));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_left_a_link_behind_is_the_same_factory() {
+    let first = signed_in();
+    assert_eq!(id_of(&first).unwrap(), "mine");
+    let second = first.beside();
+    moved(&first, &second);
+    std::os::unix::fs::symlink(second.dir.path(), first.dir.path()).unwrap();
+    assert_eq!(id_of(&second).unwrap(), "mine");
+    fs::remove_file(first.dir.path()).unwrap();
+}
+
+#[test]
+fn a_folder_from_another_computer_takes_no_factory_that_was_at_its_place_here() {
+    let (mut first, mut other) = (signed_in(), signed_in());
+    let theirs = json!({"token":TOKEN,"factory_id":"theirs"});
+    let file = other.home.path().join("spool/cloud.json");
+    fs::write(file, theirs.to_string()).unwrap();
+    // Both computers have a project in the same place. This one is gone.
+    std::mem::swap(&mut first.home, &mut other.home);
+    assert_eq!(id_of(&first).unwrap(), "theirs");
+    let _ = fs::remove_dir_all(first.dir.path().join(".spool"));
+    std::mem::swap(&mut first.home, &mut other.home);
+    assert_eq!(id_of(&first).unwrap(), "mine");
+    moved(&first, &other);
+    assert_eq!(id_of(&other), None);
+}
+
+#[test]
+fn a_folder_that_moves_still_shares_its_queue() {
+    let first = Factory::new();
+    let (url, asked) = answers(vec![
+        holds("laptop", 99),
+        holds("laptop", 99),
+        holds("laptop", 99),
+    ]);
+    let mut share = first.command(&url, &["standby", &url]);
+    let shared = share.env("SPOOL_LEASE_TOKEN", "made-up").output().unwrap();
+    assert!(shared.status.success());
+    let asks = |factory: &Factory| {
+        let out = factory.any(&url, &["lease", "status"]).output().unwrap();
+        assert!(out.status.success());
+        asked.lock().unwrap().last().unwrap().clone()
+    };
+    let name = asks(&first);
+    assert!(name.starts_with("POST /lease/"), "{name}");
+    let second = first.beside();
+    moved(&first, &second);
+    // Without it both computers would do the same jobs.
+    assert_eq!(asks(&second), name);
+    assert_eq!(asked.lock().unwrap().len(), 3);
 }
 
 /// What this computer keeps about the cloud.

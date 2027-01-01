@@ -89,7 +89,7 @@ function notices(body) {
 const METERS = { hosted_factory_hour: ['Hosted factory', 'hours'], agent_run: ['Agent runs', 'runs'], compute_minute: ['Compute', 'minutes'] }
 
 /** What the month costs so far, and how near the limit is. The server counts, this page only shows it. */
-async function month({ plan, plans }) {
+async function month({ plan, plans, csrf }) {
   show('account-month', false)
   if (!plans.find(({ id }) => id === plan.id)?.hosted_factory) return
   const { response, body } = await ask('/api/billing/usage?spend_cap=1')
@@ -103,11 +103,25 @@ async function month({ plan, plans }) {
   if (total_cents !== null) rows.push(['So far', dollars(total_cents)])
   if (body.projection?.total_cents != null) rows.push(['At this pace', `${dollars(body.projection.total_cents)} for the whole month`])
   const { cap_cents, remaining_cents, state } = body.spend_cap
-  if (cap_cents !== null) rows.push(['Limit', state === 'reached'
+  if (cap_cents === 0) rows.push(['Limit', `nothing on top of the plan${state === 'reached' ? ', which is used up, so nothing hosted starts any more this month' : ''}`])
+  else if (cap_cents !== null) rows.push(['Limit', state === 'reached'
     ? `${dollars(cap_cents)} on top of the plan are used up, so nothing hosted starts any more this month`
     : `${dollars(cap_cents)} on top of the plan, ${dollars(remaining_cents)} left`])
+  show('account-limit', cap_cents !== null)
+  $('account-cap').value = `${cap_cents / 100}`
+  $('account-limit').onsubmit = event => { event.preventDefault(); limit(csrf) }
   $('account-usage').replaceChildren(...rows.flatMap(([name, text]) => [node('dt', name), node('dd', text)]))
   show('account-month', true)
+}
+
+/** Set what a month may cost on top of the plan. An empty field stands for what the plan has by itself. */
+function limit(csrf) {
+  const typed = $('account-cap').value.trim().replace(/^\$/, '')
+  if (!/^\d*$/.test(typed) || Number(typed) > 100_000) return status('Write whole dollars, 100,000 at most.')
+  const done = !typed ? 'Your plan has its usual limit again.'
+    : Number(typed) ? `From $${Number(typed)} on top of your plan on, nothing hosted starts any more in a month.`
+      : 'Nothing hosted starts any more once your plan is used up.'
+  return end('/api/billing/cap', csrf, { cap_usd: typed ? Number(typed) : null }, done)
 }
 
 /** The computers and plans that somebody connected. Without an answer the rest of the page stays as it is. */
@@ -214,6 +228,8 @@ async function signOut(csrf, everywhere = false) {
 
 const REFUSED = {
   unknown_code: 'That code is not waiting. It lives for ten minutes. Run spool cloud login again for a new one.',
+  // Two sign-ins show a code, and this one is the answer of /account/device.
+  'That code is not waiting': 'That code is not waiting here. The one from spool cloud login belongs on the page Allow this computer. Any other lives for ten minutes, so begin that sign-in again for a new one.',
   slow_down: 'Too many tries. Wait a minute, then try again.',
   signed_out: 'You are not signed in any more. Load this page again.',
   'Sign in required': 'You are not signed in any more. Load this page again.',

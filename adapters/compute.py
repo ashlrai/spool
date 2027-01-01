@@ -175,6 +175,7 @@ def strongest(*levels):
 
 # Keys and files that name a person or a machine. Never open or keep them.
 PRIVATE = re.compile(
+    r"(?<![\w.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![\w.])|"
     r"(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}|(?:[0-9a-f]{4}\.){2}[0-9a-f]{4}|"
     r"[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|"
     r"\S+@(?:[\w-]+\.)+[a-z]{2,}|[/\\](?:home|users)[/\\]|"
@@ -389,7 +390,7 @@ def linux_cpu(raw, selected=None):
             continue
         parts = line.split()
         counters = parts[1:9]
-        if len(counters) < 4 or any(len(value) > 20 for value in counters):
+        if len(counters) < 4 or any(not value.isdecimal() or len(value) > 20 for value in counters):
             return None
         numbers = list(map(int, counters))
         if min(numbers) < 0 or max(numbers) >= 2**64:
@@ -750,11 +751,20 @@ class Windows:
         return windows_identity(read)
 
 
+def crowded(folder):
+    # A disk that was made for a fixed number of files takes no other once they are used up,
+    # whatever room it has. Some kinds have no such number and say 0.
+    disk = os.statvfs(folder)
+    return disk.f_favail < min(disk.f_files // 100, 10_000)
+
+
 def disk_fields(machine):
     usage = machine.disk if machine.platform == "windows" else shutil.disk_usage
     folder = optional(home)
     disk = optional(usage, folder) if folder else None
     size, free = (disk.total, disk.free) if disk else (None, None)
+    if disk and machine.platform == "linux" and optional(crowded, folder):
+        free = 0
     room = optional(mac_available, folder) if disk and machine.platform == "macos" else None
     room = min(size, max(free, room or 0)) if disk else None
     storage = disk_signal(size, free, room)

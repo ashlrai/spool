@@ -67,6 +67,9 @@ class ComputeTests(unittest.TestCase):
         disk = patch.object(m.shutil, "disk_usage", return_value=half)
         disk.start()
         self.addCleanup(disk.stop)
+        self.files = patch.object(m, "crowded", return_value=False)
+        self.files.start()
+        self.addCleanup(self.files.stop)
 
     def test_home_volume_readings_are_bounded_and_never_expose_paths(self):
         def signal(total, free, available=None):
@@ -97,6 +100,19 @@ class ComputeTests(unittest.TestCase):
         full.assert_not_called()
         self.assertEqual(disk, dict(disk_total_bytes=1000 * m.GIB, disk_free_bytes=500 * m.GIB,
                                     disk_available_bytes=500 * m.GIB, disk_pressure="normal"))
+
+    def test_a_disk_that_can_hold_no_more_files_is_full(self):
+        self.files.stop()
+        self.addCleanup(self.files.start)
+        for files, left, pressure in ((6_000_000, 9_999, "critical"), (6_000_000, 10_000, "normal"),
+                                      (65_536, 600, "critical"), (0, 0, "normal")):
+            disk = Mock(f_files=files, f_favail=left)
+            with self.subTest(files=files, left=left), patch.object(m.sys, "platform", "linux"), \
+                    patch.object(m.os, "statvfs", return_value=disk, create=True):
+                row = m.collect(disk_only=True)
+            free = 0 if pressure == "critical" else 500 * m.GIB
+            self.assertEqual(row, dict(disk_total_bytes=1000 * m.GIB, disk_free_bytes=free,
+                                       disk_available_bytes=free, disk_pressure=pressure))
 
     def test_disk_only_explains_a_relative_home_path(self):
         hint = ("Compute sampling could not measure space on the home volume. "
@@ -1855,6 +1871,11 @@ class ComputeTests(unittest.TestCase):
             self.assertIsNone(m.label(text), text)
         self.assertEqual(m.label("Example CPU@3.20GHz"), "Example CPU@3.20GHz")
 
+    def test_label_drops_ipv4_addresses(self):
+        for text in ("10.0.0.8", "Model X (10.0.0.8)"):
+            self.assertIsNone(m.label(text), text)
+        self.assertEqual(m.label("Model X 1.2.3"), "Model X 1.2.3")
+
     def test_label_drops_home_directory_paths(self):
         for path in ("/home/alex", "/Users/alex", r"C:\Users\alex", "C:/users/alex"):
             self.assertIsNone(m.label(f"Model X ({path})"), path)
@@ -1908,6 +1929,17 @@ class ComputeTests(unittest.TestCase):
         limit = 2**64 - 1
         self.assertEqual(m.linux_cpu(f"cpu {limit} 0 0 0"), (limit, 0))
         self.assertIsNone(m.linux_cpu(f"cpu {limit + 1} 0 0 0"))
+
+    def test_linux_cpu_rejects_signed_and_grouped_counters_before_conversion(self):
+        for counter in ("+10", "1_0"):
+            with patch.object(m, "int", wraps=int, create=True) as number:
+                self.assertIsNone(m.linux_cpu(f"cpu {counter} 0 0 0"))
+            number.assert_not_called()
+
+    def test_linux_cpu_rejects_non_decimal_digits_before_conversion(self):
+        with patch.object(m, "int", wraps=int, create=True) as number:
+            self.assertIsNone(m.linux_cpu("cpu ² 0 0 0"))
+        number.assert_not_called()
 
     def test_linux_cpu_rejects_oversized_counters_before_conversion(self):
         counter = "9" * 4301

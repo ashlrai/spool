@@ -21,10 +21,16 @@ async function get(part) {
     const links = all('a', files), link = links.find(el => el.dataset.chip === architecture)
     if (!link || !choice.checked) return
     for (const el of links) el.classList.toggle('button', el === link)
-    files.prepend(link)
+    if (!files.matches(':focus-within')) files.prepend(link)
+    if (name === 'Linux' && !/\b(Debian|Ubuntu)\b/i.test(navigator.userAgent)) return
     hero.replaceChildren(one('.mark', choice.parentNode).cloneNode(), one('b', link).textContent)
     hero.href = link.href
     hero.onclick = () => part.scrollIntoView()
+    part.addEventListener('change', () => {
+      hero.textContent = 'Choose installer'
+      hero.href = '#get'
+      hero.onclick = null
+    }, {once:true})
   } catch {}
 }
 if (one('#get')) get(one('#get'))
@@ -79,11 +85,11 @@ if (factory && 'IntersectionObserver' in window) {
   const front = one('.factory-front', factory), rear = one('.factory-rear', factory)
   const pause = one('.factory-pause', factory), motion = matchMedia('(prefers-reduced-motion: reduce)')
   let turn, length
-  const rings = all('.factory-rings details', factory)
+  const sidebar = one('.factory-rings'), rings = all('details', sidebar)
   for (const ring of rings) ring.addEventListener('toggle', () => {
     if (ring.open) for (const sibling of rings) if (sibling !== ring) sibling.open = false
   })
-  factory.addEventListener('keydown', event => {
+  sidebar.addEventListener('keydown', event => {
     if (event.key === 'Escape') for (const ring of rings) ring.open = false
   })
   let visible = false, away = false, stopped = false, frame = 0, last, phase = 0

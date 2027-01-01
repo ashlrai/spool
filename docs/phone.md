@@ -22,26 +22,45 @@ are separate from phone pairing.
 2. In the app, open **Phone** at the foot of the sidebar and untick what a phone may not
    do. Select **Turn on**, then **Connect**. The first time, Tailscale may ask you to
    allow HTTPS.
-3. Scan the code with the camera and confirm. Add the page to your home screen.
-   The companion is the smaller page at `/companion`. It shows jobs at work and how
-   they ended. Add that page too if you want only that.
+3. Pair where you plan to open Spool. On an iPhone, the Home Screen web app
+   may need its own pairing even if Safari is paired.
+   - **In a browser.** For a quick look, scan the QR code, open the link in
+     Safari or your usual browser and tap **Pair this phone**.
+   - **On the iPhone Home Screen.** In Safari, open the private HTTPS address
+     shown in **Phone access**. Leave off `#pair=` and the code. Tap **Share**,
+     then **Add to Home Screen**. Turn on **Open as Web App** if shown and tap
+     **Add**. Open the new icon, type a fresh code from your computer and tap
+     **Pair this phone**.
+4. Reopen the private address in the same browser or tap the same icon again.
+   Check that you see your factory without entering another code.
 
-This works while the app is open. If its server ends, the app starts it again within a
-minute. From a terminal, start the server in your pool's folder and leave it running:
+Each code works once and expires after ten minutes. If you just paired in
+Safari and the icon asks for a code, select **Pair another phone** on the
+computer. If the code expired, select **Make a new code**.
+
+For a smaller view of running and finished jobs, open `/companion` in a paired
+browser.
+
+Keep the desktop app open on your computer. If its server stops, the app starts
+it again within a minute. To use a terminal instead, start the server in your
+pool's folder and leave it running.
 
 ```sh
 spool remote serve --start --leader codex,claude --live --all-in
 ```
 
-After `--leader`, name workers of your pool. Then, in a second terminal in the same
-folder:
+After `--leader`, name workers of your pool. Then run this in a second terminal
+in the same folder.
 
 ```sh
 spool remote connect
 spool remote pair
 ```
 
-`pair` prints a QR code, a link and a code to type.
+`pair` registers the private address and prints it along with a QR code, a
+link and a code to type. For the Home Screen web app, open just the address
+as in step 3. Enter the unused code only after you open the icon. If the code
+expires, repeat just the last command.
 
 ## What it may do
 
@@ -60,8 +79,9 @@ once (`--jobs`, as many as the pool has places) and after how many hours at the 
 new one begins (`--max-hours`, 8). A phone cannot add jobs or see code, patches, commands
 or the names of files. When you open a job, it gets the goal, your notes and who tried it, with
 what the check said each time: passed or failed.
-A question of an agent and an answer of the leader are shown in full, with "a file" for each
-name of one. To sign in somewhere or to approve an update, somebody has to be at the computer.
+A question of an agent and an answer of the leader are shown in full. In them, and in what
+other people wrote, "a file" stands for each name of one. To sign in somewhere or to approve an
+update, somebody has to be at the computer.
 
 In the app, all this is for the pool as you reviewed it. Once the pool changes, a phone
 can watch, write notes and pause, but starts and answers nothing until you allow the new

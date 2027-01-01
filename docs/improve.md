@@ -21,10 +21,11 @@ One question asks for a leap: ten times fewer steps, calls or kept bytes, not te
 percent, with a test that counts them. That change may be as large as it has to be.
 
 Another one is different: say the same in less code. It needs no new test and
-may not touch the ones there are. The change has to leave fewer lines and fewer
-characters of code, not counting comments, and whoever judges it looks for any
-input that would now end differently. `lines` in `spool improve status` is what
-landed changes added or removed.
+may not touch the ones there are, also not those that stand beside the code, as in
+Rust. The change has to leave fewer lines and fewer characters of code, not
+counting comments, and whoever judges it looks for any input that would now end
+differently. `lines` in `spool improve status` is what landed changes added or
+removed.
 
 What failed, was refused or taken back goes into the next request with the reason, so that
 the same idea does not come back. A job that touches lines another landed job wrote in
@@ -148,10 +149,10 @@ spool improve idea mean "Skip rows that are empty instead of failing."
 It has room for 2,000 characters. Spool refuses a longer one, so nothing of it gets lost.
 
 It goes out again if its change no longer fits what landed meanwhile, if the shift began
-again with other options, or if an error stopped the job, unless that is the third error in
-a row. To give an idea up, cancel its job. If its area gets another name or is split, the
-idea goes to the one that has most of its files. While none has any, it waits, and `waits`
-in `spool improve status` says so.
+again with other options, or if an error stopped the job or no agent gave an answer that
+could be used, unless that is the third time in a row. To give an idea up, cancel its job. If
+its area gets another name or is split, the idea goes to the one that has most of its files.
+While none has any, it waits, and `waits` in `spool improve status` says so.
 
 Pause new requests. Work already out still finishes, and what was accepted still
 lands and ships:
@@ -310,8 +311,8 @@ to the one that has the files, and waits while none has.
 
 A job that you cancel before an agent had it is no try. It counts as overtaken, and the
 repair or the issue goes out again. One that no longer fits is no try either, and neither is
-one that ended because the shift began again with other options or because of an error,
-unless that is the third error in a row.
+one that ended because the shift began again with other options, because of an error or
+without an answer that could be used, unless that is the third time in a row.
 
 A judge that says nothing about a change is followed by one more, and then by nobody. It
 does not count if its calls ended within five seconds, its limit was used up or nobody is
@@ -319,6 +320,13 @@ signed in to it. Then another account is asked. An account
 that is [shared](providers.md#an-account-that-shares-its-traffic) judges only what
 everybody can read, and one whose calls cost more than two units judges nothing. If there
 is no other, nobody does.
+
+It gets every line, also of a file that the project tells Git to take for no text. A change
+that is too long for one call goes to the judge with the most room, and if that is not
+enough, up to six read it one after the other, tests first. It counts as judged after the
+last of them. What nobody was shown, such as a picture or a part after that, is named in
+`unseen` of its row, and `in_part` counts such changes. If a change takes out lines that
+another job landed this week, the judge hears which job that was and why it was made.
 
 In `spool improve status`, `unread` counts the landed changes that nobody has judged yet,
 and `since` is when the first of them landed. `unheard` of them had a judge that did not
@@ -339,6 +347,11 @@ Then each has a call of its own, and the judge says land or refuse, and why. Whe
 files are too long for that call, the judge gets the change without them. A change that is
 too long itself is refused. Beside `areas`, `"judge": "before"` counts for all of them. In
 `judges` you can name the workers who may judge.
+
+Every judge also looks at old tests that say less now, and at words that claim more than the
+change does. If [the tests as they were](news.md#turn-one-into-a-change) fail with a change,
+the judge, its commit, the pull request and `old_tests_that_fail` of its row say which ones.
+That refuses nothing.
 
 ## Give it full authority
 
@@ -372,7 +385,8 @@ on this computer is left to GitHub.
 1. Accepted changes are pushed and opened as one pull request on GitHub, with
    what each says about itself. Paths of this computer are taken out of all that goes
    there. More can land meanwhile. The next request begins after the merge, and at the
-   earliest `every_minutes` after this one.
+   earliest `every_minutes` after this one. Only a repair of your main branch does not wait
+   for that.
 2. Once all its checks there have passed, also those that wait for others, that exact
    commit is merged. A merge queue is fine: if it gives the request back, Spool takes in
    what landed before it, and the checks run once more on both together. The branch has
@@ -416,8 +430,11 @@ on this computer is left to GitHub.
    after ten minutes where they fail without the request too, one worker gets the whole
    request and may change any file in it. A repair that changes
    `checks.json` or `.github`, or takes a line out of a test, is refused. One that passes
-   what failed lands like any other change, and a judge reads it before `then` runs. While
-   GitHub does not answer, the repair waits, for a day at most.
+   what failed lands like any other change, and a judge reads it before `then` runs. If a
+   patch does not help, or no longer fits what came in meanwhile, another one is asked for,
+   with the reason, up to three in all. You hear of it once none of them helped, no agent
+   gave a patch that Spool may take, or nobody could begin for a day. While GitHub does not
+   answer, a repair that is ready waits, for a day at most.
 8. What others merged in the meantime is taken in, without a check here. A waiting
    change that no longer fits is left out and counts as overtaken.
 9. A request that has failed for so long gets a job of its own, which may
@@ -439,7 +456,11 @@ on this computer is left to GitHub.
    put the commits back instead, it goes on by itself. A squash or a rebase merge on GitHub rewrites nothing.
 
 Nobody is asked for approval. What stays is proof: the change's own test and the
-project's checks. A second opinion follows. To step in, push to the branch of the pull
+project's checks. A second opinion follows. A repair of a whole request (7) can wait for that
+before the merge. If it touches a test or a setting of tests, what failed runs once more with
+those as they were. If it fails then, as with a new skip, or if it does not fail here without
+the repair, a judge reads the repair first. So it is with a change to a test that stands beside
+the code. To step in, push to the branch of the pull
 request or run `spool queue stop`. If you close the pull request, the next accepted
 change opens a new one with all of them. `spool improve status --all` and a [paired
 phone](phone.md) name what was released last and what waits. The phone can also pause
@@ -481,7 +502,9 @@ commit that fails twice is left out.
 First the new program reads a copy of the factory's state and runs a job with a
 made-up agent in its own folder. The former program must still be able to read
 the state the new one writes. No job that could still be worked on is copied.
-Then the shift lets its calls end and changes programs. The loop keeps running
+Then the shift lets its calls end and changes programs. One that you
+[keep running](queue.md#keep-it-running) gives out other jobs as the new program at once,
+while the former one ends its calls. The loop keeps running
 the former program until the shift has had a good hour; then the loop follows.
 Both of them compare the hours, so a new version is never the only one that judges
 itself. The first half hour after each change does not count, so calls can begin again.

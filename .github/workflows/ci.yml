@@ -30,7 +30,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: Linux 1, os: ubuntu-latest, build: engine, part: 1/4, groups: &linux --except app --except ui --except screens --except page --except types --except bridge --long engine/improve --long lint --long engine/service --long unit --long adapters-with-engine --long engine/outside --long engine/improve_ship}
+          - {name: Linux 1, os: ubuntu-latest, build: engine, part: 1/4, groups: &linux --except app --except ui --except screens --except page --except types --except bridge --long engine/improve --long engine/improve_repairs --long engine/improve_ship --long lint --long engine/improve_land --long engine/service --long engine/contribute --long engine/teammates --long unit --long engine/improve_issues --long engine/again --long adapters-with-engine --long engine/queue}
     steps: &steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -81,7 +81,7 @@ jobs:
           cp "$built/debug/spool" target/debug/spool
       - run: |
           set -o pipefail
-          part="${{ github.event_name == 'merge_group' && '1/1' || matrix.part }}"
+          part="${{ github.event_name == 'merge_group' && '1/1' || github.event_name == 'schedule' && matrix.daily || matrix.part }}"
           groups="${{ github.event_name == 'schedule' && '--all --only unit --only engine --only adapters --only adapters-with-engine' || github.event_name == 'merge_group' && '--only style --only lint' || matrix.groups }}"
           # A request runs what it can change. `main` runs all of it after the merge.
           since="${{ github.event_name == 'pull_request' && '--since HEAD^1' || '' }}"
@@ -153,8 +153,25 @@ jobs:
       matrix:
         include:
           # What differs on a Mac. Only `app` is missing, which a release builds.
-          - {name: macOS 1, os: macos-latest, build: engine, part: 1/2, groups: &macos --only unit --only smoke --only installer --only engine/awake --only engine/browser --only engine/checks --only engine/hands --only engine/sandbox --only engine/schema --only engine/service --only engine/vault --only adapters/access --only adapters/vault}
-          - {name: macOS 2, os: macos-latest, build: engine, part: 2/2, groups: *macos}
+          - {name: macOS 1, os: macos-latest, build: engine, part: 1/2, daily: 1/4, groups: &macos --only unit --only smoke --only installer --only engine/awake --only engine/browser --only engine/checks --only engine/hands --only engine/sandbox --only engine/schema --only engine/service --only engine/vault --only adapters/access --only adapters/vault}
+          - {name: macOS 2, os: macos-latest, build: engine, part: 2/2, daily: 2/4, groups: *macos}
+    steps: *steps
+
+  # The daily run checks every engine area. Two Macs hit the 300 second limit
+  # while the others were done, so that run uses four.
+  mac_daily:
+    name: ${{ matrix.name }}
+    if: github.event_name == 'schedule'
+    runs-on: macos-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # These two run only on the daily schedule, which deals the checks with `daily`.
+          # A release still waits for the two Macs that check `main`.
+          - {name: macOS 3, os: macos-latest, build: engine, daily: 3/4, groups: --all --only unit --only engine --only adapters --only adapters-with-engine}
+          - {name: macOS 4, os: macos-latest, build: engine, daily: 4/4, groups: --all --only unit --only engine --only adapters --only adapters-with-engine}
     steps: *steps
 
   windows:
@@ -272,7 +289,7 @@ jobs:
   # failed. If `main` is, one issue does, and it is closed when `main` is green again.
   verified:
     name: Verified
-    needs: [linux, interface, mac, windows, prove]
+    needs: [linux, interface, mac, mac_daily, windows, prove]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

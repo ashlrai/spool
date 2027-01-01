@@ -5,7 +5,8 @@ use crate::{
     Permissions, cores, health, integrations, meter,
     models::name,
     prices,
-    queue::improve::{Hub, seen, unlinked},
+    prove::beside,
+    queue::improve::{Hub, code, seen, unlinked},
     sandbox, service,
     spec::{self, Map, Pool, Reply, Request, hash},
     storage,
@@ -16,6 +17,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -24,6 +26,7 @@ use std::{
 
 const SPOOL: &str = "ashlrai/spool";
 const CLAIM: &str = "Taking this.";
+const FIELDS: &str = "number,title,body,createdAt,comments";
 /// How each answer on GitHub ends. Whoever looks for requests there leaves out what ends so.
 pub(crate) const AUTOMATIC: &str = "This is an automatic answer from Spool.";
 const MARK: &str = "<!-- spool-contribution -->";
@@ -266,7 +269,7 @@ impl<'a> GitHub<'a> {
                 "--limit",
                 "100",
                 "--json",
-                "number,title,body,comments",
+                FIELDS,
             ],
             "could not list the open issues",
         )
@@ -283,14 +286,18 @@ impl<'a> GitHub<'a> {
         )?;
         let id = claim_id(std::str::from_utf8(&link)?.trim())
             .context("GitHub did not say which comment it wrote")?;
-        let view = self.json::<Comments>(
+        let view = self.json::<Issue>(
             &[
-                "issue", "view", &number, "--repo", self.repo, "--json", "comments",
+                "issue", "view", &number, "--repo", self.repo, "--json", FIELDS,
             ],
             "could not check who took the issue first",
         );
         let first = view.map(|view| {
-            let claims = view.comments.iter().filter(|c| c.takes(now()));
+            let at = now();
+            if view.claimed_in_body(at) {
+                return false;
+            }
+            let claims = view.comments.iter().filter(|c| c.takes(at));
             claims
                 .min_by_key(|c| (&c.created_at, claim_id(&c.url)))
                 .is_some_and(|c| claim_id(&c.url) == Some(id) && c.author.is(login))
@@ -409,9 +416,12 @@ struct Comment {
 impl Comment {
     /// Whether it takes the issue. A day later it no longer does.
     fn takes(&self, now: u64) -> bool {
-        self.body.trim_start().starts_with(CLAIM)
-            && moment(&self.created_at).is_none_or(|at| at + DAY > now)
+        self.body.trim_start().starts_with(CLAIM) && recent(&self.created_at, now)
     }
+}
+
+fn recent(created_at: &str, now: u64) -> bool {
+    moment(created_at).is_none_or(|at| at + DAY > now)
 }
 
 /// GitHub writes a time as 2026-12-22T09:30:00Z.
@@ -426,19 +436,57 @@ fn moment(stamp: &str) -> Option<u64> {
 }
 
 #[derive(Deserialize)]
-struct Comments {
-    comments: Vec<Comment>,
-}
-
-#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Issue {
     number: u64,
     title: String,
     body: String,
+    created_at: String,
     comments: Vec<Comment>,
 }
 
 impl Issue {
+    /// A signed claim can be in the issue itself. Replies must not renew it.
+    fn claimed_in_body(&self, now: u64) -> bool {
+        if !recent(&self.created_at, now) {
+            return false;
+        }
+        let mut fence = None;
+        self.body.lines().any(|line| {
+            if line.starts_with("    ") || line.starts_with('\t') {
+                return false;
+            }
+            let text = line.trim();
+            if let Some((mark, width)) = fence {
+                if text.len() >= width && text.trim_start_matches(mark).is_empty() {
+                    fence = None;
+                }
+                return false;
+            }
+            if let Some(mark @ ('`' | '~')) = text.chars().next() {
+                let width = text.len() - text.trim_start_matches(mark).len();
+                if width >= 3 {
+                    fence = Some((mark, width));
+                    return false;
+                }
+            }
+            if text.starts_with('>') {
+                return false;
+            }
+            let Some((said, name)) = text.rsplit_once(". ") else {
+                return false;
+            };
+            let whole = |s: &str| {
+                matches!(
+                    s,
+                    "I take it" | "I take all of them" | "I take all of them, from the top"
+                ) || s.starts_with("I take all of them, each with ")
+            };
+            (said == CLAIM.trim_end_matches('.') || said.split(". ").any(whole))
+                && spec::identifier(name).is_ok()
+        })
+    }
+
     fn branch(&self) -> String {
         format!("spool/issue-{}", self.number)
     }
@@ -795,7 +843,7 @@ fn open(name: &str) -> bool {
 
 /// Names that a test runner or a build picks up by itself. A new one would run on the
 /// lending computer even when the listed files never mentioned it.
-fn hook(name: &str) -> bool {
+pub(crate) fn hook(name: &str) -> bool {
     let file = name.rsplit('/').next().unwrap_or(name);
     let lower = file.to_ascii_lowercase();
     matches!(
@@ -803,6 +851,9 @@ fn hook(name: &str) -> bool {
         "conftest.py"
             | "sitecustomize.py"
             | "usercustomize.py"
+            | "pytest.py"
+            | "unittest.py"
+            | "noxfile.py"
             | "build.rs"
             | "setup.py"
             | "setup.cfg"
@@ -827,7 +878,82 @@ fn hook(name: &str) -> bool {
             | "main.rs"
             | "lib.rs"
             | "__init__.py"
-    ) || tests(name)
+    ) || begins(&lower)
+        || tests(name)
+}
+
+/// The settings of test runners in JavaScript, whichever way they are written.
+fn begins(file: &str) -> bool {
+    let all = ["ava", "babel", "jest", "playwright", "vite", "vitest"];
+    let set = |name: &str| {
+        file.strip_prefix(name)
+            .is_some_and(|rest| rest.starts_with(".config."))
+    };
+    all.into_iter().any(set)
+}
+
+/// Whether Python loads this file in place of a module that it or a test runner brings,
+/// because the folders of a project come first. Deeper in, it is part of a package and has a
+/// longer name.
+fn shadows(name: &str) -> bool {
+    const THEIRS: &[&str] = &[
+        "_pytest",
+        "argparse",
+        "ast",
+        "asyncio",
+        "bisect",
+        "collections",
+        "configparser",
+        "contextlib",
+        "copy",
+        "coverage",
+        "dataclasses",
+        "datetime",
+        "difflib",
+        "doctest",
+        "enum",
+        "fnmatch",
+        "functools",
+        "glob",
+        "hypothesis",
+        "importlib",
+        "inspect",
+        "io",
+        "itertools",
+        "json",
+        "logging",
+        "math",
+        "operator",
+        "os",
+        "pathlib",
+        "platform",
+        "pluggy",
+        "pprint",
+        "queue",
+        "random",
+        "re",
+        "shutil",
+        "signal",
+        "site",
+        "socket",
+        "string",
+        "subprocess",
+        "sys",
+        "tempfile",
+        "textwrap",
+        "threading",
+        "time",
+        "token",
+        "tokenize",
+        "traceback",
+        "types",
+        "typing",
+        "warnings",
+        "weakref",
+    ];
+    let (folder, file) = name.rsplit_once('/').unwrap_or(("", name));
+    let module = file.strip_suffix(".py").unwrap_or_default();
+    ["", "lib", "src"].contains(&folder) && THEIRS.contains(&module)
 }
 
 /// Whether a test runner takes this file for one of its own, by its name or its folder. Data
@@ -892,6 +1018,7 @@ fn allowed(name: &str, names: &[String], writable: &[String]) -> bool {
     writable.iter().any(|held| held == name)
         || open(name)
             && !hook(name)
+            && !shadows(name)
             && !names.iter().any(|held| is_or_holds(name, held))
             && writable.iter().any(|held| folder(held) == folder(name))
 }
@@ -1339,6 +1466,41 @@ impl<'a> Site<'a> {
     }
 }
 
+/// The files in which the newest commit takes something from a test that was there, or changes
+/// what a check runs. A whole new test is what a change should bring.
+fn first_look(clone: &Path) -> Result<Vec<String>> {
+    let failed = "could not read the change";
+    let args = ["diff-tree", "-r", "--no-renames", "--numstat", "-z"];
+    let rows = git(clone, &[&args[..], &["HEAD^", "HEAD"]].concat(), failed)?;
+    let rows = String::from_utf8_lossy(&rows);
+    let text = |commit: &str, name: &str| {
+        let text = git(clone, &["show", &format!("{commit}:{name}")], failed);
+        BTreeMap::from([(name.to_owned(), text.unwrap_or_default())])
+    };
+    let mut first = vec![];
+    for row in rows.split_terminator('\0') {
+        let mut row = row.splitn(3, '\t').skip(1);
+        let (Some(gone), Some(name)) = (row.next(), row.next()) else {
+            continue;
+        };
+        let less = || gone != "0" || beside::changed(&text("HEAD^", name), &text("HEAD", name));
+        let own = match hook(name) {
+            true => !tests(name) || less(),
+            // It can stand beside the code.
+            false => beside::changed(&text("HEAD^", name), &text("HEAD", name)),
+        };
+        if own {
+            first.push(code(name));
+        }
+    }
+    if first.len() > 5 {
+        let more = first.len() - 5;
+        first.truncate(5);
+        first.push(format!("and {more} more"));
+    }
+    Ok(first)
+}
+
 struct Job<'a> {
     site: Site<'a>,
     gh: &'a GitHub<'a>,
@@ -1394,6 +1556,13 @@ impl Job<'_> {
              The check, {label}, passed before the change and with it.",
             issue.number
         );
+        let first = first_look(clone)?;
+        if !first.is_empty() {
+            body += &format!(
+                " It also changes tests that were there or what the check runs, so look there first: {}.",
+                first.join(", ")
+            );
+        }
         if !site.options.no_numbers {
             let [agent, model, effort] = words(pool, &Ledger::load(site.state)?, worker);
             let tokens = reply.tokens.map_or("not known".into(), |n| n.to_string());
@@ -1583,7 +1752,9 @@ fn visit<'a>(
         if job.full(&pulls) {
             return report.end(OPEN_PR_LIMIT, TOO_MANY_PRS);
         }
-        if issue.comments.iter().any(|c| c.takes(now()))
+        let at = now();
+        if issue.claimed_in_body(at)
+            || issue.comments.iter().any(|c| c.takes(at))
             || pulls.iter().any(|pull| pull.answers(gh.repo, &issue))
         {
             report.skipped.push(skip("taken"));
@@ -1714,6 +1885,7 @@ mod tests {
             number: 1,
             title: "Repair it".into(),
             body: "See `src/c.py`.".into(),
+            created_at: String::new(),
             comments: vec![],
         };
         let given = |room| -> Result<(Vec<String>, Vec<String>)> {
@@ -1821,6 +1993,45 @@ mod tests {
             assert_eq!(fs::read_to_string(outside.path().join("secret"))?, "keep\n");
         }
         Ok(())
+    }
+
+    #[test]
+    fn a_signed_claim_in_prose_is_different_from_an_example_or_a_partial_claim() {
+        let stamp = "2024-02-29T12:30:05Z";
+        let start = moment(stamp).unwrap();
+        let taken = |body: &str, age| {
+            let issue = json!({"number":1, "title":"Fix spelling", "body":body,
+                "createdAt":stamp, "comments":[]});
+            serde_json::from_value::<Issue>(issue)
+                .unwrap()
+                .claimed_in_body(start + age)
+        };
+        for claim in [
+            "Two corrections. I take it. helper",
+            "`file`. I take it. helper",
+            "I take all of them, from the top. Each has a test. helper\n\n---\nFooter",
+            "I take all of them, each with a test. helper",
+            "Taking this. helper",
+            "```\nExample\n````\nTaking this. helper",
+        ] {
+            assert!(taken(claim, DAY - 1));
+            assert!(!taken(claim, DAY));
+        }
+        for other in [
+            "I take all of them.",
+            "I take one of them. helper",
+            "I take all of them, except the last two. helper",
+            "I take all of them, if you want me to. helper",
+            "Comment `Taking this. helper` first.",
+            "`I take it. helper`",
+            "> I take all of them. helper",
+            "Example:\n```\nTaking this. helper\n```",
+            "````markdown\n```\nTaking this. helper\n```\n````",
+            "~~~\n```\nTaking this. helper\n```\n~~~",
+            "```\n```example\nTaking this. helper\n```",
+        ] {
+            assert!(!taken(other, 0), "{other}");
+        }
     }
 
     #[test]

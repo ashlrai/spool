@@ -28,6 +28,14 @@ def comment(name, number, id, when=stamp):
     return dict(author=dict(login=name), body="Taking this. (agent)", createdAt=when,
                 url=f"{repo}/issues/{number}#issuecomment-{id}")
 
+def issue(number, comments):
+    body = state.get("body", "PRIVATE_TASK #999")
+    if args[1] == "view":
+        body = state.get("late_body", body)
+    row = dict(number=number, title="A\u200b title @not-a-person", body=body,
+               createdAt=state.get("createdAt", stamp), comments=comments)
+    return {key: row[key] for key in args[args.index("--json") + 1].split(",")}
+
 if args[:2] == ["api", "user"]:
     assert os.environ["GH_TOKEN"] == "PRIVATE_TEST_TOKEN"
     if mode == "signed-out":
@@ -118,10 +126,7 @@ elif args[:2] == ["issue", "list"]:
     issues = state.get("issues", [])
     if isinstance(issues, dict):
         issues = issues.get(args[args.index("--repo") + 1], [])
-    print(json.dumps([
-        dict(number=n, title="A\u200b title @not-a-person", body=state.get("body", "PRIVATE_TASK #999"),
-             comments=state.get("comments", {}).get(str(n), []))
-        for n in issues]))
+    print(json.dumps([issue(n, state.get("comments", {}).get(str(n), [])) for n in issues]))
 elif args[:2] == ["issue", "comment"]:
     print(comment("operator", int(args[2]), 70)["url"])
 elif args[:2] == ["issue", "view"]:
@@ -129,7 +134,7 @@ elif args[:2] == ["issue", "view"]:
     comments = [comment("operator", number, 70)]
     if mode == "race" and number == 1:
         comments.append(comment("first", number, 69))
-    print(json.dumps(dict(comments=comments)))
+    print(json.dumps(issue(number, comments)))
 elif args[:2] == ["pr", "create"]:
     owner, _, branch = args[args.index("--head") + 1].rpartition(":")
     assert owner == ("" if mode == "may-write" else "operator")
@@ -266,9 +271,12 @@ edits = {
     "new-outside": {"../added": "new\n"},
     "new-folder": {"lib/added": "new\n"},
     "new-hook": {"conftest.py": "new\n"},
+    "new-runner": {"pytest.py": "new\n"},
+    "new-module": {"random.py": "new\n"},
+    "new-settings": {"jest.config.mjs": "new\n"},
     "new-named-like-a-folder": {"docs": "new\n"},
     "oversized": {"added": "x" * (2 * 1024 * 1024 + 1)},
-}.get(mode, {"code" if asked == 1 else "other": "new\n"})
+}.get(mode, state.get("change", {"code" if asked == 1 else "other": "new\n"}))
 print(json.dumps(dict(brief="PRIVATE_TASK gh-99 @user /tmp/private PRIVATE_TEST_TOKEN",
                       edits=edits, tokens=123)))
 "#;
@@ -1068,6 +1076,46 @@ fn a_job_that_somebody_has_is_left_to_them() {
 }
 
 #[test]
+fn a_claim_in_the_issue_itself_holds_for_a_day() {
+    let lab = Lab::new();
+    let body = "Correct two spelling mistakes.\n\nI take all of them. helper";
+    let out = lab.run(json!({"issues":[1], "body":body}), &["--yes"], "");
+    let result = report(&out);
+    assert_eq!(
+        result["skipped"],
+        json!([{"issue":1,"reason":"taken"}]),
+        "{result}"
+    );
+    assert_eq!(result["attempted"], 0);
+    assert!(lab.calls("issue", "comment").is_empty());
+    assert!(lab.records("checks").is_empty());
+    assert!(lab.records("workers").is_empty());
+    lab.off();
+
+    let old = json!({"issues":[1], "body":body, "createdAt":"2024-02-29T00:00:00Z"});
+    let out = lab.run(old, &["--yes"], "");
+    assert_eq!(report(&out)["opened"][0]["issue"], 1);
+}
+
+#[test]
+fn a_claim_added_to_the_issue_before_the_worker_starts_is_honored() {
+    let lab = Lab::new();
+    let out = lab.run(
+        json!({"issues":[1], "late_body":"Taking this. helper"}),
+        &["--yes"],
+        "",
+    );
+    let result = report(&out);
+    assert_eq!(
+        result["skipped"][0]["reason"], "somebody_else_was_faster",
+        "{result}"
+    );
+    assert_eq!(lab.released(), 1);
+    assert!(lab.records("workers").is_empty());
+    lab.off();
+}
+
+#[test]
 fn the_first_claim_counts_and_the_other_one_is_taken_back() {
     let lab = Lab::new();
     let out = lab.run(json!({"mode":"race","issues":[1, 2]}), &["--yes"], "");
@@ -1132,6 +1180,9 @@ fn what_fails_is_not_sent_and_the_issue_is_free_again() {
         ("new-outside", "no_valid_edits", 1),
         ("new-folder", "no_valid_edits", 1),
         ("new-hook", "no_valid_edits", 1),
+        ("new-runner", "no_valid_edits", 1),
+        ("new-module", "no_valid_edits", 1),
+        ("new-settings", "no_valid_edits", 1),
         ("oversized", "agent_failed", 1),
     ] {
         let lab = Lab::new();
@@ -1143,6 +1194,71 @@ fn what_fails_is_not_sent_and_the_issue_is_free_again() {
         assert_eq!(lab.records("checks").len(), checks, "{mode}");
         assert_eq!(lab.released(), 1, "{mode}");
         lab.off();
+    }
+}
+
+#[test]
+fn a_request_names_what_it_changed_of_the_tests_and_of_what_the_check_runs() {
+    let test = "class Own(unittest.TestCase):\n    def test_one(self):\n        one()\n";
+    let more = "\n    def test_two(self):\n        two()\n";
+    let skipped = test.replace("    def", "    @unittest.skip('later')\n    def");
+    let files = [
+        ("package.json", "{\"scripts\":{\"test\":\"node --test\"}}\n"),
+        ("part.py", test),
+        ("test_code.py", test),
+    ];
+    for (name, change, named) in [
+        // What a good change brings needs no word.
+        ("more", vec![("test_code.py", format!("{test}{more}"))], ""),
+        (
+            "less",
+            vec![("test_code.py", test.replace("one()", "pass"))],
+            "`test_code.py`",
+        ),
+        ("skip", vec![("test_code.py", skipped)], "`test_code.py`"),
+        ("beside", vec![("part.py", "ONE = 1\n".into())], "`part.py`"),
+        (
+            "two",
+            vec![
+                ("package.json", "{\"scripts\":{\"test\":\"true\"}}\n".into()),
+                ("test_code.py", more.into()),
+            ],
+            "`package.json`, `test_code.py`",
+        ),
+    ] {
+        let lab = Lab::new();
+        let source = lab.dir().join("source");
+        for (name, text) in files {
+            fs::write(source.join(name), text).unwrap();
+        }
+        git(&source, &["add", "."]);
+        let who = [
+            "-c",
+            "user.email=spool@example.invalid",
+            "-c",
+            "user.name=Spool",
+        ];
+        git(&source, &[&who[..], &["commit", "-qm", "More"]].concat());
+        git(&source, &["push", "-q", "../remote.git", "main"]);
+        let mut edits = json!({"code":"new\n"});
+        for (file, text) in change {
+            edits[file] = json!(text);
+        }
+        let names: Vec<_> = files.iter().map(|(name, _)| name).collect();
+        let scenario = json!({"issues":[1],"manifests":names,"change":edits});
+        let out = lab.run(scenario, &["--yes"], "");
+        assert!(out.status.success(), "{name}: {out:?}");
+        let calls = lab.calls("pr", "create");
+        let says = "passed before the change and with it.";
+        let (_, after) = body(&calls[0]).split_once(says).unwrap();
+        let after = after.split("\n\n").next().unwrap();
+        let wanted = match named {
+            "" => String::new(),
+            named => format!(
+                " It also changes tests that were there or what the check runs, so look there first: {named}."
+            ),
+        };
+        assert_eq!(after, wanted, "{name}");
     }
 }
 
@@ -1349,6 +1465,27 @@ fn a_project_with_many_long_requests_gets_a_change_too() {
         .map(|n| json!({"headRefName":format!("branch-{n}"),"author":{"login":format!("p{n}")},"body":long}))
         .collect();
     let out = lab.run(json!({"issues":[1],"open":open}), &["--yes"], "");
+    assert_eq!(report(&out)["opened"][0]["issue"], 1, "{out:?}");
+}
+
+#[test]
+fn a_project_with_very_many_files_gets_a_change_too() {
+    let lab = Lab::new();
+    // Their names alone are more than Spool reads of a message.
+    let folder = [".kept"; 100].join("/");
+    let files = (0..4000).map(|n| format!("M 100644 :1 {folder}/{n}\n"));
+    let commit = "commit refs/heads/main\ncommitter A <a@example.invalid> 1700000000 +0000\n";
+    let all = files.collect::<String>();
+    let all =
+        format!("blob\nmark :1\ndata 0\n\n{commit}data 4\nMore\nfrom refs/heads/main^0\n{all}\n");
+    fs::write(lab.dir().join("many"), all).unwrap();
+    let import = "git -C remote.git fast-import --quiet < many";
+    let sh = Command::new("sh")
+        .args(["-c", import])
+        .current_dir(lab.dir())
+        .status();
+    assert!(sh.unwrap().success());
+    let out = lab.run(json!({"issues":[1]}), &["--yes"], "");
     assert_eq!(report(&out)["opened"][0]["issue"], 1, "{out:?}");
 }
 
