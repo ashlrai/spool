@@ -1877,7 +1877,7 @@ test("accept absolute resets only, truncating fractions before the freshness che
 test("a limit nobody has used yet has no reset, and still gives work", () => {
   const unused = { percent: 0, resets_at: null };
   const limits = [{ ...week, ...unused }, { ...short, ...unused }];
-  const full = { remaining_bps: 10000, reset_at: 1300 };
+  const full = { remaining_bps: 10000, reset_at: 1300, unbegun: true };
   assert.deepEqual(observation(report(limits), { dual: true }, 1000).windows,
     { "claude-week": full, "claude-short": full });
   // Without a reset, any use is unclear.

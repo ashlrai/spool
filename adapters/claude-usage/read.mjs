@@ -50,7 +50,7 @@ function reading(row, now) {
   // reset until then. Count this reading for its five minutes, or Spool could
   // never send that message.
   if (percent === 0 && resets_at === null) {
-    return { remaining_bps: 10000, reset_at: now + 300 };
+    return { remaining_bps: 10000, reset_at: now + 300, unbegun: true };
   }
   // Date.parse accepts 24:00 as tomorrow. Require an actual clock time.
   check(
