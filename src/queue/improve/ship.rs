@@ -88,7 +88,12 @@ pub(crate) fn complete(dir: &Path, commit: &str) -> Result<()> {
             "--no-write-fetch-head",
             "--recurse-submodules=no",
         ];
-        let get = [&get[..], &more, &["--filter=blob:none", "--stdin", from]].concat();
+        let get = [
+            &get[..],
+            &more,
+            &["--filter=blob:none", "--stdin", "--", from],
+        ]
+        .concat();
         let got = Hub::call(dir, &get, lacks.as_bytes())?;
         ensure!(
             got.success,
@@ -3272,6 +3277,38 @@ pub fn step(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `gh` would take the project that the fork came from.
+    #[test]
+    fn what_gh_is_asked_in_a_fork_is_about_the_fork() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let tree = dir.path().join("tree");
+        fs::create_dir(&tree)?;
+        let git = |args: &[&str]| transport::project_git(&tree, args, &[], None);
+        git(&["init", "-q"])?;
+        git(&["remote", "add", "origin", "git@github.com:ann/app.git"])?;
+        git(&["remote", "add", "upstream", "https://github.com/acme/app"])?;
+        let told = |dir: &Path, tool: &str| -> Result<Option<String>> {
+            let command = Hub::command(dir, &[tool, "--version"])?;
+            let mut all = command.get_envs();
+            let name = all.find(|(name, _)| *name == "GH_REPO");
+            Ok(name.and_then(|(_, value)| Some(value?.to_str()?.to_owned())))
+        };
+        assert_eq!(told(&tree, "gh")?, None);
+        goes_to(&tree, "origin")?;
+        assert_eq!(told(&tree, "gh")?.as_deref(), Some("ann/app"));
+        // Other worktrees of the loop lie beside it.
+        let beside = told(&dir.path().join("other"), "gh")?;
+        assert_eq!(beside.as_deref(), Some("ann/app"));
+        assert_eq!(told(&tree, "git")?, None);
+        goes_to(&tree, "upstream")?;
+        assert_eq!(told(&tree, "gh")?.as_deref(), Some("acme/app"));
+        // Nobody knows what another host stands for.
+        git(&["remote", "set-url", "origin", "hub:ann/app"])?;
+        goes_to(&tree, "origin")?;
+        assert_eq!(told(&tree, "gh")?, None);
+        Ok(())
+    }
 
     #[test]
     fn a_pass_in_another_failed_job_does_not_erase_a_failure() {

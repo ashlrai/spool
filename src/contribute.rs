@@ -1936,6 +1936,42 @@ mod tests {
         Ok(())
     }
 
+    /// Git would store many files of a project that began on Windows in another way now.
+    #[test]
+    fn only_the_files_of_a_change_are_staged_and_their_line_ends_stay() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let clone = dir.path();
+        let git = |args: &[&str]| -> Result<String> {
+            let out = transport::project_git(clone, args, &[], None)?;
+            ensure!(out.success, "git {args:?}");
+            Ok(String::from_utf8(out.stdout)?)
+        };
+        git(&["init", "-q"])?;
+        fs::write(clone.join("code"), "one\r\ntwo\r\n")?;
+        fs::write(clone.join("notes"), "x\r\n")?;
+        fs::write(clone.join("unix"), "y\n")?;
+        git(&["add", "-A"])?;
+        git(&["commit", "-qm", "From Windows"])?;
+        fs::write(clone.join(".git/info/attributes"), "* text\n")?;
+        fs::remove_file(clone.join("notes"))?;
+        git(&["checkout", "--", "notes"])?;
+
+        let edits: Map<String> = [
+            ("code", "one\r\nthree\r\n"),
+            ("new", "z\r\n"),
+            ("unix", "w\n"),
+        ]
+        .map(|(name, text)| (name.to_owned(), text.to_owned()))
+        .into();
+        write(clone, &edits)?;
+        stage(clone, &edits)?;
+        assert_eq!(
+            git(&["diff", "--cached", "--numstat", "HEAD"])?,
+            "1\t1\tcode\n1\t0\tnew\n1\t1\tunix\n"
+        );
+        Ok(())
+    }
+
     #[test]
     fn a_new_file_stays_inside_an_open_path() {
         let names = ["code".into(), "other".into(), "src/c.py".into()];

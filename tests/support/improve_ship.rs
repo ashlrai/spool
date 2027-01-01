@@ -245,6 +245,12 @@ impl Factory {
         fs::write(&file, text).unwrap();
         fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
     }
+    /// The person's own settings of Git.
+    fn sets(&self, config: &str) {
+        let file = self.root().join("config/git/config");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, config).unwrap();
+    }
 }
 
 #[cfg(unix)]
@@ -273,6 +279,60 @@ fn a_line_to_github_that_hangs_holds_up_no_change() {
     assert_eq!(done["delivery"]["why"], "GitHub gives no answer.");
 }
 
+/// In a fork `gh` takes the project that it came from, unless somebody names one.
+#[cfg(unix)]
+#[test]
+fn only_the_branch_goes_out_and_all_is_asked_in_the_project_that_it_goes_to() {
+    let f = four_wait("import a, b, c, d");
+    f.ships();
+    let (hub, asked) = (f.root().join("hub.git"), f.root().join("projects"));
+    let there = "https://github.com/ann/app.git";
+    f.sets(&format!(
+        "[push]\nfollowTags = true\n[url {hub:?}]\ninsteadOf = {there}\n"
+    ));
+    f.git(&["remote", "set-url", "origin", there]);
+    // Nobody else knows of it yet.
+    f.git(&["tag", "-a", "v2", "-m", "Not before Monday"]);
+    f.before("gh", &format!("echo \"$GH_REPO\" >> {asked:?}"));
+    f.until("merged", json!(1));
+    assert_eq!(f.git(&["-C", hub.to_str().unwrap(), "tag"]), "");
+    let asked = fs::read_to_string(asked).unwrap();
+    assert!(asked.lines().all(|name| name == "ann/app"), "{asked}");
+}
+
+/// Git itself would ask for what is not here without the settings of the person, and so for
+/// nothing that is private.
+#[cfg(unix)]
+#[test]
+fn a_clone_without_all_files_takes_in_what_others_merged() {
+    let f = four_wait("import a, b, c, d");
+    f.ships();
+    let (hub, other) = (f.root().join("hub.git"), f.root().join("other"));
+    let (hub, other) = (hub.to_str().unwrap(), other.to_str().unwrap());
+    f.sets(&format!("[url {hub:?}]\ninsteadOf = private:\n"));
+    for (key, value) in [("allowFilter", "true"), ("allowAnySHA1InWant", "true")] {
+        f.git(&["-C", hub, "config", &format!("uploadpack.{key}"), value]);
+    }
+    for (key, value) in [
+        ("url", "private:"),
+        ("promisor", "true"),
+        ("partialclonefilter", "blob:none"),
+    ] {
+        f.git(&["config", &format!("remote.origin.{key}"), value]);
+    }
+    f.git(&["clone", "-q", hub, other]);
+    fs::write(Path::new(other).join("notes.txt"), "From somebody else.\n").unwrap();
+    f.git(&["-C", other, "add", "-A"]);
+    f.git(&["-C", other, "commit", "-qm", "Add notes"]);
+    f.git(&["-C", other, "push", "-q", "origin", "HEAD:main"]);
+    let done = f.until("merged", json!(1));
+    assert_eq!(done["delivery"]["why"], Value::Null);
+    assert_eq!(
+        f.git(&["show", "spool/improve:notes.txt"]),
+        "From somebody else."
+    );
+}
+
 /// What the project says about it counts for nothing.
 #[cfg(unix)]
 #[test]
@@ -285,9 +345,7 @@ fn a_remote_over_ssh_is_reached_as_the_person_set_it() {
     let text = "#!/bin/sh\nfor last; do :; done\nexec sh -c \"$last\"\n";
     fs::write(&ssh, text).unwrap();
     fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
-    let config = f.root().join("config/git/config");
-    fs::create_dir_all(config.parent().unwrap()).unwrap();
-    fs::write(config, format!("[core]\nsshCommand = {ssh:?}\n")).unwrap();
+    f.sets(&format!("[core]\nsshCommand = {ssh:?}\n"));
     let there = format!("ssh://hub.invalid{}", hub.display());
     f.git(&["remote", "set-url", "origin", &there]);
     let ran = f.root().join("ran");

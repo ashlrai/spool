@@ -153,6 +153,21 @@ exec {shutil.which("git")} "$@"
                 self.assertEqual(done.returncode == 0, copied, done.stderr)
                 self.assertEqual(bool(self.seen), copied)
 
+    def test_a_clone_without_all_files_gives_no_copy_with_holes(self):
+        whole, self.repo = self.repo, self.home / "partial"
+        subprocess.run(["git", "-C", whole, "config", "uploadpack.allowFilter", "true"], check=True)
+        clone = ["git", "clone", "-q", "--filter=blob:none", "--no-checkout", f"file://{whole}", self.repo]
+        subprocess.run(clone, check=True)
+        commit = self.git("rev-parse", "HEAD").strip()
+        bring = f"git -C {self.repo} archive {commit} > /dev/null"
+        done = self.start("pass")
+        self.assertEqual((done.returncode, self.seen), (68, None))
+        self.assertEqual(done.stderr.splitlines()[-1],
+                         f"The project is a clone without all of its files, as after git clone --filter. This brings them: {bring}")
+        subprocess.run(bring, shell=True, check=True)
+        self.assertEqual(self.work("pathlib.Path('sum.py').write_text('a + b\\n')")[0], 0)
+        self.assertEqual(self.seen["tool"], "helper\n")
+
     def test_every_agent_stays_in_its_sandbox_without_connectors(self):
         wanted = {
             "grok": ["--sandbox workspace", "--deny MCPTool(*)"],

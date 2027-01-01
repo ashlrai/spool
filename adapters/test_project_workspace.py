@@ -289,6 +289,14 @@ class Workspace(unittest.TestCase):
         with self.assertRaisesRegex(project_workspace.Refused, "unknown_commit"):
             project_workspace.run(self.argv(head="does-not-exist"))
 
+    def test_a_repository_with_long_names_of_commits_gets_one_too(self):
+        self.repo = self.room / "long"
+        self.repo.mkdir()
+        git(self.repo, "init", "-q", "--object-format=sha256")
+        head = self.recommit(dict(setup=[], copy=[]))
+        self.assertEqual(len(head), 64)
+        self.assertEqual(project_workspace.run(self.argv(head=head))["commit"], head)
+
 
 if __name__ == "__main__":
     unittest.main()

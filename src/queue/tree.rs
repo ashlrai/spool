@@ -1872,6 +1872,36 @@ pub(super) mod tests {
         }
     }
 
+    /// As in a project that began on Windows and says only since then what is text.
+    #[test]
+    fn a_file_kept_with_other_line_ends_than_it_should_have_takes_a_change() -> Result<()> {
+        let long = Long::new()?;
+        let tree = &long.tree;
+        long.change(
+            "From Windows",
+            &[("code", "one\r\ntwo\r\n"), ("other", "x\r\n")],
+        )?;
+        fs::write(tree.dir.join(".git/info/attributes"), "* text\n")?;
+        // A fresh copy, which Git calls changed.
+        fs::remove_file(tree.dir.join("code"))?;
+        fs::remove_file(tree.dir.join("other"))?;
+        tree.text(&["checkout", "--", "code", "other"])?;
+        let patch = "--- a/code\n+++ b/code\n@@ -1,2 +1,2 @@\n one\r\n-two\r\n+three\r\n";
+        assert!(tree.apply(patch.as_bytes())?);
+        let staged = ["diff", "--cached", "--name-only", "HEAD"];
+        assert_eq!(tree.text(&staged)?, "code");
+        assert_eq!(long.read("code"), "one\r\nthree\r\n");
+
+        // What a tool or an agent did not touch is not staged beside what it did.
+        tree.stage(b"code\0other\0")?;
+        assert_eq!(tree.text(&staged)?, "code");
+        fs::write(tree.dir.join("other"), "y\r\n")?;
+        fs::remove_file(tree.dir.join("also"))?;
+        tree.stage(b"also\0code\0other\0")?;
+        assert_eq!(tree.text(&staged)?, "also\ncode\nother");
+        Ok(())
+    }
+
     #[test]
     fn a_log_points_at_its_change_after_a_very_long_history() -> Result<()> {
         let long = Long::new()?;
