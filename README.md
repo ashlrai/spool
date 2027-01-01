@@ -1,134 +1,35 @@
 <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ashlrai/spool/main/brand/spool-lockup-dark.svg">
-    <img src="https://raw.githubusercontent.com/ashlrai/spool/main/brand/spool-lockup.svg" width="260" alt="Spool">
+    <img src="https://raw.githubusercontent.com/ashlrai/spool/main/brand/spool-lockup.svg" width="168" alt="Spool">
 </picture>
 
-<picture>
-  <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/images/story-still-dark.svg">
-  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/story-still.svg">
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/story-dark.svg">
-  <img src="docs/images/story.svg" alt="Every tool in one loop. Sixty-four tools start in a tangle, line up on a map around Spool, work through a historical night and end as beads on one endless loop.">
-</picture>
+# Turn a failing test into a patch
 
-# Spool
-
-Every coding agent is one more thread that wants something from you. Spool winds them
-into one. It hands out the work to the agents, models and computers you already have,
-keeps what a test proves, and asks only what you alone can decide. It is free and open
-source, for macOS, Linux and Windows.
-
-[Install Spool](#install) · [Get the desktop app](https://spoolsf.com/#get) ·
-[Find your agent](#what-it-works-with) · [Read the docs](docs) · [★ Star Spool on GitHub](https://github.com/ashlrai/spool) ·
-[Join Discord](https://discord.gg/rtBcPuDJxG)
-
-Building business software? [SMB, enterprise and government contracting examples](docs/business-software.md) · [Contact the team](https://spoolsf.com/contact).
+Spool is an open-source [queue](docs/queue.md) for Claude Code, Codex and local models.
+It picks an available agent, runs your test on a copy of the code and saves a
+Git patch for review.
 
 [![GitHub stars](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fapi.github.com%2Frepos%2Fashlrai%2Fspool&query=%24.stargazers_count&label=Spool%20stars&logo=github&color=535ed5&cacheSeconds=120)](https://github.com/ashlrai/spool)
 [![App and CLI downloads](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fashlrai%2Fspool%2Fnumbers%2Fnumbers.json&query=%24.downloads.total&label=downloads&color=535ed5&cacheSeconds=120)](https://github.com/ashlrai/spool/blob/numbers/downloads.json)
-[![Discord](https://img.shields.io/badge/Discord-Join%20the%20community-5865F2?logo=discord&logoColor=white)](https://discord.gg/rtBcPuDJxG)
 
-<sub>App and CLI file requests, not unique installs.</sub>
-
-<a href="https://spoolsf.com/numbers">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ashlrai/spool/numbers/numbers-dark.svg">
-  <img src="https://raw.githubusercontent.com/ashlrai/spool/numbers/numbers.svg" alt="How many changes of Spool are verified, and since when. The page behind this picture says how to count them yourself.">
-</picture>
-</a>
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-home-dark.webp">
-  <img src="docs/images/readme-home.webp" alt="Spool Home: the software factory in one window, with current work, resource pool, verified results, and the leader.">
-</picture>
-
-*Spool desktop · [Example factory and capture notes](https://github.com/ashlrai/spool/blob/main/docs/images/readme-capture.md).*
-
-## Every tool in one loop
-
-<picture>
-    <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/images/readme-app-loop-still-dark.png">
-    <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/readme-app-loop-still.png">
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-app-loop-dark.gif">
-    <img src="docs/images/readme-app-loop.gif" width="840" alt="Actual Home loop time-lapse: grouped example jobs for Claude Code, Codex, Devin, Antigravity, Grok and a local model, plus dashed owner-local reports for Dot, Duet and Instinct.">
-</picture>
-
-*Home loop · 18 example jobs and three reported agents.*
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ashlrai/spool/main/site/images/workshop/live-dark.webp">
-  <img src="https://raw.githubusercontent.com/ashlrai/spool/main/site/images/workshop/live.webp" alt="Spool Live view showing real app layout: resource allowances, running and completed example agent jobs, and leader conversation.">
-</picture>
-
-*Example activity timeline.*
-
-## A factory that knows itself
-
-Spool's [map](docs/map.md) puts its ontology, topology and telemetry together:
-
-- **Ontology**: accounts, agents, models, computers, jobs, checks and changes are named and related.
-- **Topology**: the map connects work to its execution location and the account it uses.
-- **Telemetry**: recent outcomes, faults and available allowances help the router choose the next job.
-
-That record lets the [improvement loop](docs/improve.md) turn verified results into better decisions.
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ashlrai/spool/main/site/images/workshop/fleet-dark.webp">
-  <img src="https://raw.githubusercontent.com/ashlrai/spool/main/site/images/workshop/fleet.webp" alt="Actual Spool fleet map drawn from a synthetic fixture: local and peer computers, provider-hosted sessions, accounts, models, quota and persistent-agent evidence.">
-</picture>
-
-*Example fleet map · [Hosted factory roadmap](https://github.com/ashlrai/spool/issues/563).*
-
-## The engineering flywheel
-
-Inspired by [Elon Musk’s five-step engineering process](https://everydayastronaut.com/starbase-tour-and-interview-with-elon-musk/),
-this is how we approach building Spool:
-
-1. **Question.** What outcome actually matters, and why is this step needed?
-2. **Delete.** Remove work that does not contribute to that outcome; keep the necessary checks.
-3. **Simplify.** Make the remaining process smaller, clearer and more reliable.
-4. **Accelerate.** Shorten the bottleneck while preserving the same proof.
-5. **Automate.** Repeat the verified process within its approved scope.
-
-Then measure what was actually verified and start again. The goal is more useful,
-verified outcomes per hour, not more calls. [How Spool is judged](docs/design.md#is-it-getting-better).
-
-## What it is made of
-
-| Piece | What it does | See it | Code |
-| --- | --- | --- | --- |
-| [Balancer](docs/all-in.md#who-gets-the-next-job) | Gives a job first to the plan that would lose its rest soon, and to a model of your own when no plan is left | `spool plan mission.json --all-in` says who and why | [engine.rs](src/engine.rs), [pace.rs](src/pace.rs) |
-| [Router](docs/queue.md#learn-from-results) | Learns from results which model, at which effort, does which kind of job well | 1 job in 20 tries something new | [outcomes.rs](src/outcomes.rs) |
-| [Proof](docs/checks.md) | Believes a check, never an agent. A repair needs a test that fails without it | `spool up spool-demo`, without an account | [checks.rs](src/checks.rs), [prove.rs](src/prove.rs) |
-| [Inbox](docs/inbox.md) and [leader](docs/lead.md) | One list of what only you can decide, and one agent that knows how everything stands | `spool inbox` | [inbox.rs](src/inbox.rs), [lead.rs](src/lead.rs) |
-| [Map](docs/map.md) | Knows every account, model, computer, agent and job, and how they hang together | `spool map` | [map.rs](src/map.rs) |
-| [Loop](docs/improve.md) | Finds what to improve, has it written, landed, read by another account and repaired | [19 changes in one night](#a-good-nights-work) | [improve.rs](src/queue/improve.rs) |
-
-[Why it is built this way](docs/design.md) is one page.
+<sub>Downloads count app and CLI file requests, including repeats.</sub>
 
 ## Install
+
+[Get the desktop app](https://spoolsf.com/#get) and choose **Try offline**.
+Or run the same demo on macOS or Linux with Git and Python 3.9 or newer.
+No account or API key needed.
 
 ```sh
 curl -fsSL https://spoolsf.com/install.sh | sh
 spool up spool-demo
 ```
 
-The first line puts [one program](site/install.sh) on your computer, which [keeps
-itself up to date](docs/releases.md#keep-spool-up-to-date). It says what to do if
-your shell does not find `spool`. With Homebrew on a Mac or Linux:
-`brew tap ashlrai/spool https://github.com/ashlrai/spool && brew install ashlrai/spool/spool`.
-On Windows, use `irm https://spoolsf.com/install.ps1 | iex`. On macOS and Linux,
-the installer needs curl, trusted CA certificates and a SHA-256 checksum tool.
-Spool also needs Git and Python 3.9 or newer, and GitHub's [`gh`](https://cli.github.com)
-for its updates. End the line with `| sh -s -- --app` to get the
-[app](https://spoolsf.com/#get), too, [on Windows a little differently](docs/releases.md).
-To build it yourself with Rust 1.89:
-`cargo install --locked --git https://github.com/ashlrai/spool.git ashlr-spool`
+<details>
+<summary>See the one-line fix</summary>
 
-The second line takes a few seconds, needs no account and stays on your
-computer. It uses bundled Python scripts, not a provider model. If the demo
-folder already exists, run `spool up spool-demo-2` with a new name and keep the
-old folder. In the desktop app, choose **Try offline** instead. The CLI prints
-this, and what to do next:
+The demo uses bundled Python scripts. It tries two ways to fix three bugs,
+then uses the better one on a fourth.
 
 ```diff
 Spool tried two ways to fix three small bugs.
@@ -143,17 +44,60 @@ It kept the second way and used it on a new bug. The test passed:
 +    return max((t for t in times if t >= 0), default=0)
 ```
 
-In a terminal, most commands print text for you. In a pipe, most print JSON for
-your agents.
+If `spool-demo` already exists, keep it and run `spool up spool-demo-2`.
+[Inspect the patch](docs/start.md#2-see-it-work) or [try your first project](docs/start.md).
 
-An agent can also do all of it for you. Tell yours:
+</details>
+
+<details>
+<summary>Windows, Homebrew and other options</summary>
+
+On Windows, run `irm https://spoolsf.com/install.ps1 | iex` in PowerShell, then
+`spool up spool-demo`.
+
+Windows also needs Git and Python 3.9 or newer. The
+[macOS and Linux installer](site/install.sh) needs curl, trusted CA
+certificates and a SHA-256 checksum tool. Follow
+the installer’s instructions if your shell cannot find `spool`.
+[Automatic updates](docs/releases.md#keep-spool-up-to-date) use GitHub’s [`gh`](https://cli.github.com).
+
+- **Homebrew on macOS or Linux**
+  `brew tap ashlrai/spool https://github.com/ashlrai/spool && brew install ashlrai/spool/spool`
+- **Build with Rust 1.89 or newer**
+  `cargo install --locked --git https://github.com/ashlrai/spool.git ashlr-spool`
+- **Include the app** by replacing `| sh` with `| sh -s -- --app` on macOS or Linux.
+  [Windows app instructions and release checks](docs/releases.md).
+
+Or give your agent this instruction.
 
 > Set up Spool for this project. Follow https://spoolsf.com/llms.txt
 
+</details>
+
 ## Connect what you have
 
-Spool uses the tools you are already signed in to. Name yours. `spool` alone prints
-the first line with those it finds:
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-pool-dark.webp">
+  <img src="docs/images/readme-pool.webp" width="540" alt="Spool Home groups four Codex jobs, four Claude Code jobs and ten more across four other tools. Three dashed icons show local activity reports.">
+</picture>
+</p>
+
+*Desktop demo · Six tools share 18 example jobs. The rings track remaining
+allowances. Dashed marks show local reports separately. [How we captured it](https://github.com/ashlrai/spool/blob/main/docs/images/readme-capture.md).*
+
+[Find your agent](#what-it-works-with) and put your plans, credits and computers
+in one [resource pool](docs/all-in.md). Before a plan resets, Spool can use the
+allowance you’d otherwise lose. When a plan runs out,
+[another agent can take over](docs/all-in.md#what-a-handoff-preserves) with
+the work so far.
+
+With [learning enabled](docs/queue.md#learn-from-results), Spool uses past
+results on similar jobs to choose an agent, model and effort level.
+[Preview the choice](docs/all-in.md#who-gets-the-next-job) before starting work.
+
+<details>
+<summary>Connect Claude Code, Codex and Antigravity from the terminal</summary>
 
 ```sh
 spool init factory --all-in --track claude-cli,codex,agy --connect claude,codex,agy
@@ -163,80 +107,55 @@ spool access --refresh
 spool usage --refresh
 ```
 
-The first command contacts nobody. `npm`, from Node.js 22, installs what reads
-Claude's usage. The last two show who is signed in, how much each plan has left
-and when it comes back, or what is missing. To begin with a model on your own
-computer, use `spool init factory --model NAME`.
+The first command creates the pool locally. Use Node.js 22 and npm for the
+Claude usage reader. The last two commands check sign-ins, allowances and reset
+times. No worker has started yet. Read [what all-in allows](docs/all-in.md#what-you-allow)
+before giving it work.
 
-No agent has started yet. Read [what all-in may spend](docs/all-in.md) before
-you give it work. [Start](docs/start.md) shows the whole way to a first proven
-change.
-
-## Then let it work
-
-<details>
-<summary>Explore the animated factory map: computers, accounts, agents and models</summary>
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/map-dark.svg">
-  <img src="docs/images/map.svg" alt="A map of the factory that builds Spool. Threads lead from Spool to each computer, from there to accounts and tools such as Antigravity, Devin and Ollama, and on to the models they call. A light runs along each thread that works. A dashed one leads to an account whose limit is used up.">
-</picture>
+For a local model, start with `spool init factory --model NAME`.
+[Follow the setup guide](docs/start.md) to run your first job.
 
 </details>
 
-*Historical app-drawn factory map from December 23, 2026.*
+## See what passed
 
-A job goes to whoever suits it
-and has room, on any of your computers. [Results decide](docs/queue.md#learn-from-results)
-which model gets which kind of work. When a plan runs dry or an agent gives up,
-[the next one takes over](docs/all-in.md#what-a-handoff-preserves) with what was found so
-far. It can [go on until you say stop](docs/queue.md#keep-it-running), also after a restart.
-Four guides show it step by step: [Claude Code and Codex
-together](docs/claude-code-and-codex.md), [a weekly limit before it
-resets](docs/weekly-limit.md), [work overnight](docs/overnight.md), and [a strong or a cheap
-model](docs/strong-or-cheap.md).
+For a [queued repair](docs/queue.md#your-first-job), your test must fail on the
+original code and pass on the fix. Review the patch before applying it.
+The [improvement loop](docs/improve.md) can also propose a regression test and
+run the project’s checks.
 
-<details>
-<summary>Explore the animated resource spools: remaining plan allowance and reset times</summary>
-
+<a href="https://spoolsf.com/numbers">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/spools-dark.svg">
-  <img src="docs/images/spools.svg" alt="Spools of thread, one for each limit of the plans and credits in the factory that builds Spool. A full spool has all of its limit left, a thin one little, and an empty one shows its bare core. Beside each stands what is left, when it starts over and whether it lasts until then.">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ashlrai/spool/numbers/numbers-dark.svg">
+  <img src="https://raw.githubusercontent.com/ashlrai/spool/numbers/numbers.svg" alt="Verified commits in Spool since the project began and the pace of changes over the last 24 hours. Open the public count for the figures and method.">
 </picture>
+</a>
 
-</details>
+*This repository’s [public count](https://spoolsf.com/numbers) tracks non-merge
+commits whose pull requests passed checks before merging.
+[How verification is counted](docs/numbers.md#what-counts-as-verified).*
 
-What is left of a plan when it starts over is lost. So a plan that would keep some goes
-first, one that runs out anyway waits, and a model of your own takes what no plan can.
-[Who gets the next job](docs/all-in.md#who-gets-the-next-job) has the whole order.
+From 00:00 to 12:00 UTC on December 23, 2026,
+[1,423 of 1,495 commits](https://github.com/ashlrai/spool/blob/8a207767daf3aef9b9e6c990b1b7d9fe543beb8f/numbers.json#L353-L430)
+came through [300 checked pull requests](https://github.com/ashlrai/spool/blob/8a207767daf3aef9b9e6c990b1b7d9fe543beb8f/verified.tsv?plain=1#L49-L348).
+Two changes from those hours let Spool
+[restart a run after a crash](https://github.com/ashlrai/spool/commit/26dfc387e45aff0fe9457542c9389b6f44d23509)
+and [update tools between jobs](https://github.com/ashlrai/spool/commit/5583703ba5ff9dfd83c4c419a7ffc00465a682b2).
 
-You can watch, or not. Follow every call as it happens and
-[leave a note](docs/queue.md#steer-a-job-with-a-note) for the next agent on a job.
-Do it in the app, [on your phone](docs/phone.md), or in
-[Telegram, Slack, Discord or email](docs/chat.md).
+## Check in from your phone
 
+[Pair your phone](docs/phone.md) over Tailscale to see which jobs are running,
+answer [inbox questions](docs/inbox.md) or pause work. Keep the host computer
+online and reachable. Code and patches stay on the computer.
+
+<p align="center">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/leader-dark.svg">
-  <img src="docs/images/leader.svg" alt="The Leader view in a made-up factory: an agent answers a question and explains what it inspected.">
+  <source media="(prefers-color-scheme: dark)" srcset="site/images/phone-usage-dark.webp">
+  <img src="site/images/phone-usage.webp" width="300" alt="The phone’s Usage tab shows the remaining weekly allowance and reset time for Claude, Codex, Gemini and Devin in an example project.">
 </picture>
+</p>
 
-The [leader](docs/lead.md) is a place to steer the factory; the screenshot above is
-an example conversation, not a real operator’s messages.
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/changes-dark.webp">
-  <img src="docs/images/changes.webp" alt="An example Spool change review showing the patch to a source file before acceptance.">
-</picture>
-
-*Example change review, captured from the desktop app with a synthetic project.*
-
-## A good night's work
-
-The third part of the film above is a real night. For two hours Spool worked on
-itself while nobody was awake. It started 35 times and merged 19 changes. Six
-more broke another check, two were turned down by the second agent, and eight
-times there was nothing worth changing. They are in this repository, by the author
-[Spool](https://github.com/ashlrai/spool/commits/main?author=spool@localhost).
+*Phone demo · Check when each plan resets. [Try the read-only preview](https://spoolsf.com/#change).*
 
 ## What it works with
 
@@ -316,56 +235,44 @@ and [Orca artwork](https://spoolsf.com/images/workspaces/NOTICE.txt) belong to t
 
 ### Other connections
 
-| Connection | How it works |
-| --- | --- |
-| Persistent agents | OpenAI's dot, Claude Duet, Instinct, Grok Bot, Devin Bot and Meta Muse. They can [take jobs from one list](docs/persistent-agents.md) and so work on a project together. Nobody has seen Meta Muse do a job here yet |
-| Apps for many agents | Conductor, Paradev, Emdash and T3 Code. Spool [goes on from their workspaces](docs/providers.md#go-on-from-another-app) |
-| Models by key | OpenAI, Anthropic, xAI, Meta and Z.ai's coding plan |
-| Models at home | Ollama, and anything that speaks the OpenAI protocol, such as LM Studio or vLLM |
-| Computers | macOS, Linux and Windows, and every other Mac or Linux computer you reach [over SSH](docs/three-macs.md) |
-| Mac apps | [The ones you list](docs/hands.md). An agent reads their windows as text and uses them in the background |
-| Anything else | A program that [reads a job and answers](docs/protocol.md) in JSON |
-
-For games, bring the engine and checks you already use. [Game development](docs/game-development.md)
-shows how to start with one gameplay, tool or build change that a test can prove.
-For research, compare [ways of working](docs/protocol.md#compare-ways-of-working) on held-out jobs;
-for client delivery and enterprise modernization, see [business software](docs/business-software.md).
+- Coordinate [repository handoffs](docs/persistent-agents.md) with OpenAI Dot,
+  Claude Duet, Instinct, Grok Bot and Devin Bot. Meta Muse still awaits a first
+  completed job here.
+- [Continue from another app](docs/providers.md#go-on-from-another-app) such as
+  Conductor, Paradev, Emdash or T3 Code.
+- Connect [local models](docs/providers.md#local-models) through Ollama, LM Studio
+  or vLLM, or use keys for OpenAI, Anthropic, xAI, Meta and Z.ai’s coding plan.
+- Add [other computers over SSH](docs/three-macs.md), [Mac apps](docs/hands.md)
+  or [your own worker](docs/protocol.md).
 
 ## What you stay in charge of
 
-- **Your code.** Results wait as patches or on a branch of their own. Nothing is
-  merged or released until you [turn that on](docs/improve.md#give-it-full-authority).
-- **Your keys.** Agents can [use a key without ever seeing it](docs/vault.md).
-- **Your money.** Paid models run only after you allow them. Spool buys nothing.
-  It cannot see a provider's bill, so set hard limits there too.
-- **Your files.** An agent gets the files picked for its job. With
-  [its own tools](docs/providers.md#let-an-agent-use-its-own-tools) it can read
-  what your account can. Run only checks and agents you trust. A
-  [sandbox](docs/sandbox.md) can hold the checks of a job.
+- **Code.** Changes wait as patches or on a separate branch unless you
+  [allow merging or releases](docs/improve.md#give-it-full-authority).
+- **Access.** A worker gets the files you select. With [its own tools](docs/providers.md#let-an-agent-use-its-own-tools)
+  it can read what your account can. Only run workers and checks you trust.
+  [Sandbox checks](docs/sandbox.md) and [keep keys in the vault](docs/vault.md).
+- **Cost.** Pay-per-use APIs require separate permission. Spool cannot see your
+  provider’s bill. Set [hard limits](docs/all-in.md#what-you-allow) there too.
 
 ## Build it with us
 
-New to Spool? [Try a scheduling case](CONTRIBUTING.md#make-a-first-contribution) with the CLI.
-It runs locally with no account. If you want to contribute, add a small regression case next.
-
-Every week, allowance that somebody paid for runs out unused. With Spool it goes into your
-own projects and, if you say so, into an open one. For Spool itself, tell your agent:
+[Try a scheduling case](CONTRIBUTING.md#make-a-first-contribution) locally without
+an account. Pick an [issue ready for an agent](https://github.com/ashlrai/spool/issues?q=is%3Aopen+label%3A%22agent+ready%22)
+or [let Spool contribute](docs/contribute.md). Read the
+[contributor guide](CONTRIBUTING.md) or give your agent this instruction.
 
 > Help build Spool. Follow AGENTS.md in https://github.com/ashlrai/spool
 
-It takes an issue that is
-[ready for an agent](https://github.com/ashlrai/spool/issues?q=is%3Aopen+label%3A%22agent+ready%22),
-proves its change and sends it, as [AGENTS.md](AGENTS.md) says. For any other project that
-offers such issues, [`spool contribute OWNER/REPO`](docs/contribute.md) does the same, with
-what would run out unused. [CONTRIBUTING.md](CONTRIBUTING.md) is for people, and on
-[Discord](https://discord.gg/rtBcPuDJxG) we talk about what comes next.
+[Design](docs/design.md) · [Game development](docs/game-development.md) · [Business software](docs/business-software.md) · [Research](docs/protocol.md#compare-ways-of-working) · [Contact](https://spoolsf.com/contact)
+
+[Spool Checks](https://github.com/marketplace/actions/spool-checks) · [Agent skill](skills/spool/SKILL.md) · [Agent instructions](AGENTS.md) · [Docs](docs)
+
+[![Discord](https://img.shields.io/badge/Discord-Join%20the%20community-5865F2?logo=discord&logoColor=white)](https://discord.gg/rtBcPuDJxG)
 
 [GitHub contributors](https://github.com/ashlrai/spool/graphs/contributors) and
 [agents named in landed changes](https://spoolsf.com/numbers) are separate records.
 [How attribution is counted](docs/numbers.md#the-other-numbers).
-
-[Spool Checks on GitHub Marketplace](https://github.com/marketplace/actions/spool-checks) ·
-[Spool agent skill](skills/spool/SKILL.md).
 
 ## Star history
 
@@ -380,7 +287,7 @@ so others can find it.
 </picture>
 </a>
 
-[Current count on GitHub](https://github.com/ashlrai/spool/stargazers) · [Recorded counts](https://raw.githubusercontent.com/ashlrai/spool/numbers/numbers.json) · [How Spool counts](docs/numbers.md)
+[GitHub’s current `stargazers_count`](https://api.github.com/repos/ashlrai/spool) · [Recorded counts](https://raw.githubusercontent.com/ashlrai/spool/numbers/numbers.json) · [How Spool counts](docs/numbers.md)
 
 <sub>Star History’s chart can lag behind GitHub’s current count.</sub>
 
