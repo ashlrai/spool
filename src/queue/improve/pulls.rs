@@ -233,6 +233,7 @@ pub fn look(p: &mut Round, proofs: &mut Vec<Proof>, hub: &Hub, held: bool) -> Re
     let numbers: Vec<_> = jobs.keys().copied().collect();
     // Gone pulls and jobs are read once, not once each.
     let mut ids: Vec<u64> = answers.values().flat_map(|m| m.keys().copied()).collect();
+    let open = ids.iter().copied().collect();
     for id in jobs.values().flat_map(|offer| offer.pulls.keys().copied()) {
         if !ids.contains(&id) {
             ids.push(id);
@@ -254,6 +255,7 @@ pub fn look(p: &mut Round, proofs: &mut Vec<Proof>, hub: &Hub, held: bool) -> Re
         proofs,
         held,
         heard,
+        open,
         merging,
         fails: None,
         wants: vec![],
@@ -352,6 +354,8 @@ struct Desk<'r, 'a> {
     proofs: &'r mut Vec<Proof>,
     held: bool,
     heard: Value,
+    /// Every request that GitHub still lists.
+    open: BTreeSet<u64>,
     /// The jobs for which GitHub has a request to merge, and which one. Until that is
     /// over, no other one is merged for them.
     merging: BTreeMap<u64, u64>,
@@ -729,7 +733,8 @@ impl Desk<'_, '_> {
             None => self.runs(trial),
         };
         let merges = pull.status == MERGES;
-        (pull.trial == trial && (merges || tried)).then_some(merges)
+        let goes = merges || tried && self.open.contains(&id);
+        (pull.trial == trial && goes).then_some(merges)
     }
 
     /// Try the test of a request on what is there once all have landed that go in before it. So
