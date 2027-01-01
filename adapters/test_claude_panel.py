@@ -874,11 +874,13 @@ final class Node: Equatable {
     var items: [Node]
     var visible: [Node]? = nil
     var unreadable = false
+    var busyReads = 0
     init(_ role: String, _ items: [Node] = [], _ title: String = "") {
         self.fields = ["AXRole":role,"AXTitle":title]
         self.items = items
     }
     func field(_ key: String) -> String? {
+        if key == kAXElementBusyAttribute { busyReads += 1 }
         precondition(!unreadable || key == "AXRole", "Read unrelated content")
         precondition(key != "AXValue" || fields["AXRole"] == "AXStaticText")
         return fields[key]
@@ -919,6 +921,8 @@ let sensitive = [Node("AXTextField"),Node("AXTextArea"),Node("AXStaticText")]
 sensitive.forEach { $0.unreadable = true }
 let main = Node("AXGroup",[table,invoices] + sensitive)
 main.fields["AXSubrole"] = "AXLandmarkMain"
+let landmarks = ["AXLandmarkNavigation","AXLandmarkRegion","AXToolbar"].map { Node($0) }
+main.items.append(contentsOf:landmarks)
 let area = Node("AXWebArea",[main,button])
 func capture(_ name: String = label) -> [[String]]? {
     try? grantRows(area,site:site,account:name,field:{ $0.field($1) },list:{ $0.nodes($1) }).rows
@@ -967,6 +971,9 @@ for cell in [active.items[0],money] {
     cell.items = saved
 }
 precondition(capture() == expected && capture("Other") == nil)
+landmarks.forEach { $0.busyReads = 0 }
+precondition(capture() == expected)
+precondition(landmarks.allSatisfy { $0.busyReads == 1 })
 do {
     _ = try grantRows(area,site:site,account:"Other",field:{ $0.field($1) },list:{ $0.nodes($1) })
     preconditionFailure("Expected account mismatch")

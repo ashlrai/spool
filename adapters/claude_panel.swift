@@ -403,8 +403,8 @@ func grantRows<Element: Equatable>(
     let headings = openAI ? ["Received","State","Balance","Expires"]
                           : ["Name","Remaining balance","Applies to","Expires on","Date granted"]
     var budget = 2400
-    func items(_ node: Element, _ key: String = "AXChildren") throws -> [Element] {
-        try check(field(node,kAXElementBusyAttribute) == nil)
+    func items(_ node: Element, _ key: String = "AXChildren", settled: Bool = false) throws -> [Element] {
+        try check(settled || field(node,kAXElementBusyAttribute) == nil)
         let all = try list(node,key).unwrap()
         budget -= all.count
         try check(budget >= 0 && all.count <= 512)
@@ -437,8 +437,10 @@ func grantRows<Element: Equatable>(
         default: break
         }
         let control = ["AXButton","AXPopUpButton","AXLink","AXComboBox"].contains(role)
+        var settled = false
         if control || ["AXLandmarkNavigation","AXLandmarkRegion","AXToolbar"].contains(kind) {
             try check(field(node,kAXElementBusyAttribute) == nil)
+            settled = true
             let title = field(node,"AXTitle") ?? "", description = field(node,"AXDescription") ?? ""
             if role == "AXPopUpButton" && title.utf8.elementsEqual(account.utf8) {
                 try check(description.isEmpty || description.utf8.elementsEqual(title.utf8))
@@ -457,7 +459,7 @@ func grantRows<Element: Equatable>(
         }
         if ["AXGroup","AXScrollArea","AXList","AXSplitGroup","AXTabGroup","AXToolbar"].contains(role)
             || ["AXLandmarkMain","AXLandmarkRegion","AXLandmarkNavigation","AXLandmarkBanner"].contains(kind) {
-            pending.append(contentsOf:try items(node))
+            pending.append(contentsOf:try items(node,"AXChildren",settled: settled))
         }
     }
     try check(accounts == 1, .accountMismatch)
