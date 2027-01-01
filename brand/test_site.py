@@ -975,16 +975,15 @@ class Site(unittest.TestCase):
         coding = [row | {"name": labels.get(row["id"], row["name"])} for row in programs.values()]
         examples = json.loads((REPO / "site/workspace-examples.json").read_text())
         workbenches = read("workbenches")
-        cloud = {"name": "Spool Cloud", "mark": "spool", "how": "Sign in with GitHub to use a hosted Spool factory.",
+        cloud = {"name": "Spool Cloud", "mark": "spool", "how": "Sign in with GitHub if invited.",
                  "page": "docs/hosted.md#spool-cloud"}
         wanted = [coding, alone, workbenches + examples, others["models"], others["chat"], [cloud] + others["places"], others["requests"]]
         collections = page.partition('<div class="works">')[2].partition('<p class="yours">')[0]
         parts = re.findall(r'<div><h3>([^<]+)</h3><p>(.*?)</p></div><ul[^>]*>(.*?)</ul>', collections)
         self.assertEqual([title for title, _, _ in parts], [
             "Coding agents", "Persistent agents", "Apps for many agents", "Models", "Chat", "Where it runs", "Work requests"])
-        beta_link = ' <a href="/account">Sign in</a>.'
-        self.assertTrue(parts[5][1].endswith(beta_link))
-        self.assertIn("Spool Cloud is available with GitHub sign-in.", parts[5][1])
+        beta_link = ' <a href="/account">Sign in</a> with GitHub if invited.'
+        self.assertEqual(parts[5][1], "Spool Cloud is a paid private beta. Public signup is closed." + beta_link)
         self.assertNotIn("Related guides", collections)
         self.assertNotIn("More agent tools", collections)
         # Independent read of the contribution column, not the runner's tried flag.
@@ -1005,8 +1004,6 @@ class Site(unittest.TestCase):
                     return ("Contribution recorded" if row["name"] in recorded else "Contribution not yet recorded") + ". "
                 if group == 2:
                     return ("Recognized workspace" if row["name"] in {one["name"] for one in workbenches} else "Independent tool") + ". "
-                if group == 5 and row["name"] == cloud["name"]:
-                    return "Sign in. "
                 return ""
             def guide(row):
                 path, _, part = row["href"].partition("#")
