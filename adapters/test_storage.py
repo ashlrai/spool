@@ -860,6 +860,23 @@ class StorageTests(unittest.TestCase):
             self.assertGreater(told.remove(row), 0)
         self.assertEqual(victim.read_bytes(), BLOCK)
 
+    def test_clear_does_not_follow_a_junction(self):
+        folder = self.target()
+        victim = folder / "debug/deps/libapp.rlib"
+        lstat, unlinked = os.lstat, []
+
+        def joined(path, *args, **more):
+            info = lstat(path, *args, **more)
+            if str(path) != str(folder):
+                return info
+            info = {name: getattr(info, name) for name in dir(info) if name.startswith("st_")}
+            return storage.argparse.Namespace(**{**info, "st_file_attributes": 0x400})
+
+        with patch.object(storage.os, "lstat", joined), patch.object(storage.os, "unlink", unlinked.append):
+            storage.clear(str(folder))
+        self.assertEqual(unlinked, [str(folder)])
+        self.assertEqual(victim.read_bytes(), BLOCK)
+
     def test_the_last_reading_of_a_leftover_counts_as_use(self):
         image = self.file(self.temp / "image.iso", BLOCK * 6)
         data = self.file(self.temp / "tmp.abc/data", BLOCK * 6)

@@ -280,7 +280,8 @@ def patiently(act, *paths):
 
 
 def clear(top):
-    if not stat.S_ISDIR(os.lstat(top).st_mode):
+    info = os.lstat(top)
+    if not stat.S_ISDIR(info.st_mode) or not ours(info):
         return os.unlink(top)
     os.chmod(top, 0o700)
     with os.scandir(top) as items:
