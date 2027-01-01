@@ -427,11 +427,19 @@ def section(lines, title):
     return lines[start:end]
 
 
+class InvalidLines(Refused):
+    def __init__(self, hint):
+        super().__init__("invalid_lines")
+        self.hint = hint
+
+
 def line_bounds(spec):
     bounds = re.fullmatch(r"([1-9][0-9]{0,5})-([1-9][0-9]{0,5})", spec)
-    require(bounds, "invalid_lines")
+    if not bounds:
+        raise InvalidLines("Use --lines START-END, such as --lines 1-2. Line numbers start at 1.")
     start, end = int(bounds[1]), int(bounds[2])
-    require(start <= end, "invalid_lines")
+    if start > end:
+        raise InvalidLines("Put the earlier line first. Use --lines 2-2 to select only line 2.")
     return start, end
 
 
@@ -468,7 +476,8 @@ def selected_text(args, raw):
         # Stop splitting once the selected range ends.
         lines = text.split("\n", end)
         # A final newline ends the last line; it does not start another one.
-        require(end <= len(lines) - (not lines[-1]), "invalid_lines")
+        if end > len(lines) - (not lines[-1]):
+            raise InvalidLines("Keep --lines within the text. A final newline adds no extra line.")
         text = "\n".join(lines[start - 1:end])
     elif args.heading is not None:
         text = "\n".join(section(text.split("\n"), args.heading))
@@ -583,6 +592,9 @@ def main():
     except Exception as exc:
         reason = str(exc) if isinstance(exc, Refused) else "source_or_output_unavailable"
         print(encode(dict(version=1, status="error", reason=reason)).decode())
+        # Keep redirected output limited to the JSON response.
+        if isinstance(exc, InvalidLines) and sys.stdout.isatty() and sys.stderr and sys.stderr.isatty():
+            print(exc.hint, file=sys.stderr)
         return 2
     print(encode(result).decode())
     return 0
