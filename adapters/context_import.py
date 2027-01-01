@@ -279,7 +279,7 @@ def archive_member(stream, name, limit):
         require(item.compress_type != zipfile.ZIP_STORED or item.compress_size == item.file_size)
         with archive.open(item) as stream:
             chunks = []
-            remaining = limit + 1
+            remaining = item.file_size + 1
             while remaining:
                 chunk = stream.read(remaining)
                 if not chunk:
