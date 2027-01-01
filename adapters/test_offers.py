@@ -466,6 +466,12 @@ class OfferReaderTests(unittest.TestCase):
             (b"", b"empty or cut short"),
             (whole[:-1], b"empty or cut short"),
             (b'{"timezone": "\xc3', b"empty or cut short"),
+            (whole[:whole.index(b"This week") + 4], b"empty or cut short"),
+            (whole[:whole.index(b",") + 1], b"empty or cut short"),
+            (b'{"timezone": "\\u00', b"empty or cut short"),
+            (b"PRIVATE", b"not valid JSON"),
+            (whole[:-1] + b",}", b"not valid JSON"),
+            (whole + b"\n" + whole, b"not valid JSON"),
             (whole, b"Could not confirm"),
         ):
             with self.subTest(payload=payload):
