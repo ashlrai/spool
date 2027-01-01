@@ -128,8 +128,10 @@ function expire(at) {
 async function check() {
   clear('Checking your invitation…')
   const current = revision
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), 10_000)
   try {
-    const response = await fetch('/api/account', options)
+    const response = await fetch('/api/account', { ...options, signal: controller.signal })
     if (revision !== current) return
     if (response.status === 401) return signedOut(message)
     if (!response.ok) throw new Error()
@@ -145,7 +147,9 @@ async function check() {
     message = ''
     expire(until.getTime())
   } catch {
-    if (revision === current) failed('This preview is unavailable.')
+    if (revision === current) failed(controller.signal.aborted ? 'The sign-in check timed out.' : 'This preview is unavailable.')
+  } finally {
+    clearTimeout(timeout)
   }
 }
 out.onclick = async () => {
