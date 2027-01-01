@@ -182,17 +182,15 @@ struct Reader {
         }
         let expected = pinned ? 1 : 2
         var labels = [Node]()
-        var start = 0
         // Each role read calls the app. One extra label rules out the row.
-        while true {
+        for pass in 0...1 {
             for part in parts {
                 try check()
                 guard role(part) == "AXStaticText" else { continue }
                 labels.append(part)
                 if labels.count > expected { break }
             }
-            guard start == 0, parts.count == 3, labels.count <= expected else { break }
-            start = 3
+            guard pass == 0, parts.count == 3, labels.count <= expected else { break }
             guard let rest = try? copyChildren(item, count: total, limit: 29, start: 3) else {
                 result.incomplete = true; return
             }
