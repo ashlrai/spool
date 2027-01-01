@@ -487,8 +487,6 @@ class Site(unittest.TestCase):
 
     def test_the_first_start_is_told_as_it_is(self):
         self.assertIn("then <a href=\"https://support.apple.com/en-us/102445\">Open Anyway</a>", HOME.source)
-        for words in ("Run anyway</a>", "If Smart App Control is on"):
-            self.assertIn(words, HOME.source)
         file = REPO / "site/release.json"
         try:
             file.write_text(json.dumps(RELEASE | {"notarized": True}))
@@ -497,6 +495,21 @@ class Site(unittest.TestCase):
             file.write_text(json.dumps(RELEASE))
         self.assertNotIn("Open Anyway", text)
         self.assertIn("macOS asks once", text)
+
+    def test_windows_downloads_lead_to_the_release_and_its_checks(self):
+        panel = HOME.source.split('<div data-system="Windows">')[1].split("</div>")[0]
+        guide = "".join(PAGES["/docs/releases"].text)
+        for text in (panel, guide):
+            self.assertNotIn("Run anyway", text)
+            self.assertIn("Stop if", text)
+        self.assertIn(f'href="{HUB}/releases/tag/v{RELEASE["version"]}"', panel)
+        self.assertIn("unsigned", panel)
+        for source in (panel, PAGES["/docs/start"].source):
+            self.assertIn('href="/docs/releases#check-a-download-before-you-run-it"', source)
+        for words in ("Authenticode", "Smart App Control", "Get-FileHash", "SHA256SUMS", "gh attestation verify"):
+            self.assertIn(words, guide)
+        # A lightweight tag has no ^{} line. An annotated tag has both lines.
+        self.assertIn('"refs/tags/$tag" "refs/tags/$tag^{}" | tail -n 1 | cut -f1', guide)
 
     def test_a_mac_is_told_what_to_do_with_the_file_it_gets(self):
         file = REPO / "site/release.json"

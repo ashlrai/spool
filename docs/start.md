@@ -36,8 +36,8 @@ For future terminals, follow the installer’s path instructions. To install
 the [app](https://spoolsf.com/#get) too, replace `| sh` with `| sh -s -- --app`
 on macOS or Linux, or set `$env:SPOOL_APP = 1` first on Windows.
 
-[Take the files by hand](releases.md) if you want to check who built them, or build Spool
-yourself with Rust 1.89 or newer:
+For a manual install, [verify the download](releases.md#check-a-download-before-you-run-it)
+before opening it. You can also build Spool yourself with Rust 1.89 or newer.
 
 ```sh
 cargo install --locked --git https://github.com/ashlrai/spool.git ashlr-spool
