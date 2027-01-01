@@ -120,7 +120,7 @@ function Variant({model,devin,onCopy,scope,now,change}:{
   const note = tier==='unknown'?'Devin names no price. Look there before you choose it.':
     tier!=='free'?'It uses up your Devin plan. Look at the on-demand settings there before you choose it.':
     !['max','pro','team','teams'].includes(devin.plan)?'Listed as free. Your plan does not say whether it is included.':
-    swe?'Included in your plan. Spool checks that again before each job.':
+    swe?'Included in your plan in Devin CLI and Devin Desktop. This does not cover Devin Cloud sessions. Spool checks that again before each job.':
     'Prices can change. A preview checks that it is still free before each prompt.'
   return <aside className="pvVariant" aria-label="Selected Devin model">
     <div className="pvVariantHead">
