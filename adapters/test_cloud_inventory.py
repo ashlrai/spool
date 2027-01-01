@@ -295,11 +295,28 @@ class InventoryTests(unittest.TestCase):
     def test_directory_symlink_setup_skips_only_when_unavailable(self):
         denied = OSError("symlink privilege not held")
         denied.winerror = 1314
-        for error, expected in ((denied, unittest.SkipTest), (NotImplementedError(), unittest.SkipTest),
-                                (FileExistsError(), FileExistsError)):
-            with patch.object(Path, "symlink_to", side_effect=error):
-                with self.assertRaises(expected):
-                    self.make_directory_symlink(self.root / "link", self.root / ".claude")
+        link, target = self.root / "link", self.root / ".claude"
+        for system in ("posix", "nt"):
+            for error, expected in ((denied, unittest.SkipTest), (NotImplementedError(), unittest.SkipTest),
+                                    (FileExistsError(), FileExistsError)):
+                api = Mock()
+                api.CreateJunction.side_effect = PermissionError()
+                with self.subTest(system=system, error=error), patch.object(os, "name", system), \
+                        patch.dict(sys.modules, {"_winapi": api}), patch.object(Path, "symlink_to", side_effect=error):
+                    with self.assertRaises(expected):
+                        self.make_directory_symlink(link, target)
+                    if system == "nt" and expected is unittest.SkipTest:
+                        api.CreateJunction.assert_called_once_with(str(target), str(link))
+                    else:
+                        api.CreateJunction.assert_not_called()
+
+    def test_directory_symlink_setup_accepts_a_windows_junction(self):
+        link, target = self.root / "link", self.root / ".claude"
+        api = Mock()
+        with patch.object(os, "name", "nt"), patch.dict(sys.modules, {"_winapi": api}), \
+                patch.object(Path, "symlink_to", side_effect=PermissionError), patch.object(self, "skipTest", self.fail):
+            self.make_directory_symlink(link, target)
+        api.CreateJunction.assert_called_once_with(str(target), str(link))
 
     def test_profile_check_accepts_symlinks_without_following_them(self):
         profile = Mock(spec=Path)
