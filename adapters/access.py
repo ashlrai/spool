@@ -193,12 +193,17 @@ def environment(folder, status):
     # Identity and help probes use an empty home. Only the exact documented
     # status command can see the host's default profile via the official CLI.
     home = Path.home() if status else folder
-    # Windows network shares are absolute too.
-    for path in (folder, home) if status else (folder,):
+    own = getattr(PATH_LISTINGS, "own", None)
+    own_value = os.environ.get(own) if status and own else None
+    paths = [folder, home] if status else [folder]
+    if own_value:
+        paths.append(Path(own_value))
+    # Windows network shares are absolute too. inspect resolves the working
+    # folder; check the profile and second-account targets too.
+    for i, path in enumerate(paths):
         require(path.is_absolute() and (not path.drive or re.fullmatch(r"[A-Za-z]:", path.drive)))
-    # inspect resolves the working folder. Check the profile's target too.
-    if status and home.drive:
-        require(re.match(r"[A-Za-z]:[\\/]", os.path.realpath(str(home))))
+        if i and path.drive:
+            require(re.match(r"[A-Za-z]:[\\/]", os.path.realpath(str(path))))
     env = dict(PATH=join_search_path(SEARCH), HOME=str(home), USERPROFILE=str(home),
                TMPDIR=str(folder), TMP=str(folder), TEMP=str(folder), LANG="C", CI="true",
                DISABLE_AUTOUPDATER="1", DISABLE_UPDATES="1", DISABLE_TELEMETRY="1",
@@ -215,14 +220,8 @@ def environment(folder, status):
     elif status:
         user = getattr(PATH_LISTINGS, "user", posix_user)()
         env.update(USER=user, LOGNAME=user)
-    own = getattr(PATH_LISTINGS, "own", None)
-    if status and os.environ.get(own or ""):
-        value = os.environ[own]
-        path = Path(value)
-        require(path.is_absolute() and (not path.drive or re.fullmatch(r"[A-Za-z]:", path.drive)))
-        if path.drive:
-            require(re.match(r"[A-Za-z]:[\\/]", os.path.realpath(value)))
-        env[own] = value
+    if own_value:
+        env[own] = own_value
     return env
 
 
