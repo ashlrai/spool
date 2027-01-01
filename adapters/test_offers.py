@@ -846,6 +846,37 @@ class OfferReaderTests(unittest.TestCase):
                              first["reset_at"])
         self.assertEqual(calls, 1)
 
+    def test_clock_moving_backward_recomputes_cached_deadlines_and_resets(self):
+        calls = {"end": 0, "reset": 0}
+        parse_globals = D["parse"].__globals__
+        original_end = parse_globals["_end_time"]
+        original_reset = D["METER"]["next_reset"]
+
+        def counted_end(*args, **kwargs):
+            calls["end"] += 1
+            return original_end(*args, **kwargs)
+
+        def counted_reset(*args, **kwargs):
+            calls["reset"] += 1
+            return original_reset(*args, **kwargs)
+
+        parse_globals["_end_time"] = counted_end
+        D["METER"]["next_reset"] = counted_reset
+        self.addCleanup(parse_globals.__setitem__, "_end_time", original_end)
+        self.addCleanup(D["METER"].__setitem__, "next_reset", original_reset)
+        parse_globals["_END_TIMES"].clear()
+        parse_globals["_NEXT_RESETS"].clear()
+        zone = ZoneInfo("America/New_York")
+        label = "Dec 25, 2:59 AM EST"
+        end = D["end_time"](label, zone, START)
+        panel = dict(labels(), weekly_reset="", boost_until="", claim_by="")
+        first = D["parse"](panel, START)["reset_at"]
+        self.assertEqual(D["end_time"](label, zone, START + 60), end)
+        self.assertEqual(D["parse"](panel, START + 60)["reset_at"], first)
+        self.assertEqual(D["end_time"](label, zone, START + 30), end)
+        self.assertEqual(D["parse"](panel, START + 30)["reset_at"], first)
+        self.assertEqual(calls, {"end": 2, "reset": 2})
+
     def test_repeated_parses_reuse_normalized_duet_windows(self):
         calls = 0
         original = D["METER"]["normalize"]

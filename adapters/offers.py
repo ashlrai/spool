@@ -143,6 +143,7 @@ def end_time(label, zone, now, *, pacific=False):
     if hit is not None:
         since, end = hit
         if since <= now < end <= now + 100 * 86400:
+            _END_TIMES[key] = (now, end)
             return end
     end = _end_time(label, zone, now, pacific=pacific)
     _store(_END_TIMES, key, (now, end))
@@ -159,6 +160,7 @@ def next_reset(label, zone, now):
     if hit is not None:
         since, reset = hit
         if since <= now < reset:
+            _NEXT_RESETS[key] = (now, reset)
             return reset
     reset = METER["next_reset"](label, zone, now)
     _store(_NEXT_RESETS, key, (now, reset))
