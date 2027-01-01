@@ -137,6 +137,14 @@ impl Source<'_> {
         }
     }
 
+    /// A limit the plan does not have does not set how fast to spend.
+    fn absent(self, id: &str) -> bool {
+        match self {
+            Self::Report(data) => data["windows"][id]["absent"] == true,
+            Self::Live(l, _) => l.usage.absent(id),
+        }
+    }
+
     fn units(self, pool: &Pool, id: &str, at: u64) -> (u64, Option<u64>) {
         let window = pool.windows[id];
         let kept = || self.kept(pool, id, at);
@@ -283,6 +291,10 @@ fn project(pool: &Pool, source: Source<'_>, at: u64, readers: &[String], writer:
             expiries.push(end);
         }
         let calls = left / units;
+        // The configured limit of a missing window is no allowance to pace against.
+        if source.absent(&id) {
+            continue;
+        }
         if let Window::Expires { expires_at, .. } = pool.windows[&id] {
             hard = hard.into_iter().chain([expires_at]).min();
             // No reset follows an expired or spent grant. Without a note
@@ -406,6 +418,8 @@ pub(crate) fn add_report(pool: &Pool, data: &mut Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::Ledger;
+    use serde_json::json;
 
     #[test]
     fn round_fractional_calls_up_without_overflowing() {
@@ -414,5 +428,31 @@ mod tests {
         assert_eq!(hourly(u64::MAX, u64::MAX), 3600);
         assert_eq!(hourly(2, 7200), 1);
         assert_eq!(hourly(2, 7199), 2);
+    }
+
+    #[test]
+    fn a_missing_short_limit_below_the_week_still_spends_by_the_week() {
+        let p: Pool = serde_json::from_value(json!({
+            "version":1, "default":"run",
+            "windows":{
+                "cap":{"kind":"observed","limit":11,"max_age_seconds":300},
+                "week":{"kind":"observed","limit":22,"max_age_seconds":300}
+            },
+            "groups":{"cpu":{"slots":1,"billing":"subscription","limit":999,"windows":["cap","week"]}},
+            "resources":{"a":{"group":"cpu","units":1,"command":["a"],"context_bytes":1}},
+            "actions":{"run":{"writer":"a"}}
+        }))
+        .unwrap();
+        p.validate().unwrap();
+        let mut ledger = Ledger::default();
+        let week = 100 + 3 * 86_400;
+        ledger.usage.apply_absent(&p, "cap", 100, 100);
+        ledger
+            .usage
+            .observe(&p, "week", 10_000, week, 100, 100)
+            .unwrap();
+        let pace = writer(&p, &ledger, 100, "a");
+        assert_eq!(pace.spend_by, Some(week));
+        assert_eq!(pace.limiting_windows, vec!["week".to_string()]);
     }
 }
