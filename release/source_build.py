@@ -170,14 +170,19 @@ class SourceBuild:
                   and info.st_nlink == 1 and info.st_size <= 128 * 1024 * 1024, "unsafe_dependency_cache")
         if not dest.parent.is_dir():
             dest.parent.mkdir(parents=True, exist_ok=True)
+        size = min(2 * 1024 * 1024, max(io.DEFAULT_BUFFER_SIZE, info.st_size))
         try:
-            shutil.copyfile(source, dest)
+            with source.open("rb") as stream:
+                try:
+                    with dest.open("xb") as output:
+                        shutil.copyfileobj(stream, output, size)
+                except FileExistsError:
+                    shutil.copyfile(source, dest)
         except (FileNotFoundError, NotADirectoryError):
             return
         if checksum:
             digest = hashlib.new(algorithm)
             # Size the reusable buffer from the source, but hash the copy through EOF.
-            size = min(2 * 1024 * 1024, max(io.DEFAULT_BUFFER_SIZE, info.st_size))
             chunk = memoryview(bytearray(size))
             with dest.open("rb") as stream:
                 while count := stream.readinto(chunk):

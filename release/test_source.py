@@ -247,13 +247,14 @@ class SourceTests(unittest.TestCase):
         home.mkdir()
         cached = home / "cached.tar"
         cached.write_bytes(b"cache")
-        copy = shutil.copyfile
+        opening = Path.open
 
-        def remove_first(source_file, dest_file):
-            cached.unlink()
-            return copy(source_file, dest_file)
+        def remove_first(file, *args, **kwargs):
+            if file == cached:
+                cached.unlink()
+            return opening(file, *args, **kwargs)
 
-        with patch("shutil.copyfile", side_effect=remove_first):
+        with patch.object(Path, "open", remove_first):
             Builder.copy_cache(cached, self.output / "cached.tar")
         self.assertFalse((self.output / "cached.tar").exists())
 
@@ -286,7 +287,14 @@ class SourceTests(unittest.TestCase):
         cached = home / "cached.tar"
         cached.write_bytes(b"cache")
         error = NotADirectoryError("not a directory")
-        with patch("shutil.copyfile", side_effect=error):
+        opening = Path.open
+
+        def blocked(file, *args, **kwargs):
+            if file == self.output / "cached.tar":
+                raise error
+            return opening(file, *args, **kwargs)
+
+        with patch.object(Path, "open", blocked):
             Builder.copy_cache(cached, self.output / "cached.tar")
         self.assertFalse((self.output / "config.toml").exists())
         self.assertFalse((self.output / "cached.tar").exists())
@@ -327,6 +335,33 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(digest.update.call_count, 2)
         self.assertEqual(self.output.read_bytes(), body)
 
+    def test_copy_cache_reads_a_large_dependency_in_large_chunks(self):
+        cached = self.root / "cached.tar"
+        body = b"a" * (10 * shutil.COPY_BUFSIZE + 1)
+        cached.write_bytes(body)
+        copyfileobj = shutil.copyfileobj
+        readers = []
+
+        class CountedReader:
+            def __init__(self, stream):
+                self.stream = stream
+                self.reads = 0
+
+            def read(self, size=-1):
+                self.reads += 1
+                return self.stream.read(size)
+
+        def count_reads(source_file, dest_file, length=0):
+            reader = CountedReader(source_file)
+            readers.append(reader)
+            return copyfileobj(reader, dest_file, length)
+
+        with patch.object(shutil, "copyfileobj", count_reads):
+            Builder.copy_cache(cached, self.output)
+        chunk = min(2 * 1024 * 1024, len(body))
+        self.assertEqual(readers[0].reads, (len(body) + chunk - 1) // chunk + 1)
+        self.assertEqual(self.output.read_bytes(), body)
+
     def test_copy_cache_stats_each_source_file_once(self):
         home = self.root / "operator"
         home.mkdir()
@@ -340,7 +375,7 @@ class SourceTests(unittest.TestCase):
                 calls += 1
             return stat_fn(path, *args, **kwargs)
 
-        with patch("os.stat", side_effect=count_stat), patch("shutil.copyfile"):
+        with patch("os.stat", side_effect=count_stat):
             Builder.copy_cache(cached, self.output / "cached.tar")
             Builder.copy_cache(home / "missing.tar", self.output / "missing.tar")
         self.assertEqual(calls, 1)
@@ -534,7 +569,7 @@ class SourceTests(unittest.TestCase):
         lock.parent.mkdir()
         lock.write_text(json.dumps({"lockfileVersion": 3, "packages": {"node_modules/x": spec}}))
         with patch.object(Builder, "run"), \
-                patch("shutil.copyfile", side_effect=PermissionError("root only")) as copy, \
+                patch("shutil.copyfileobj", side_effect=PermissionError("root only")) as copy, \
                 self.assertRaisesRegex(Stop, "unsafe_dependency_cache"):
             Builder.preflight(self.root, home, self.output, {})
         copy.assert_called_once()
@@ -551,7 +586,7 @@ class SourceTests(unittest.TestCase):
         lock.parent.mkdir()
         lock.write_text(json.dumps({"lockfileVersion": 3, "packages": {"node_modules/x": spec}}))
         with patch.object(Builder, "run"), \
-                patch("shutil.copyfile", side_effect=OSError(28, "No space left on device")) as copy, \
+                patch("shutil.copyfileobj", side_effect=OSError(28, "No space left on device")) as copy, \
                 self.assertRaisesRegex(Stop, "source_build_failed"):
             Builder.preflight(self.root, home, self.output, {})
         copy.assert_called_once()
