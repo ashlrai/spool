@@ -14,7 +14,7 @@ from unittest.mock import patch
 import storage
 from test_fence import FENCE, LOCAL, MAC, NO_FENCE
 import together
-from worker import COUNTS, QuotaPaused, Refusal, Steps, claude_result, filled, shows_only
+from worker import COUNTS, QuotaPaused, Refusal, Steps, acp_allows, claude_result, filled, shows_only
 
 WORKER = Path(__file__).with_name("worker.py")
 
@@ -489,6 +489,20 @@ exec {shutil.which("git")} "$@"
         self.assertEqual(used.call_count, 2)
         self.assertEqual([line["used"] for line in lines if "used" in line], [[dict(input=5)], [dict(input=5, output=2)]])
         self.assertEqual("".join(line.get("text", "") for line in lines).strip(), "x" * 100)
+
+    def test_acp_resolves_each_path_once_per_permission_request(self):
+        call = dict(locations=[dict(path="sum.py")] * 50, content=[dict(path="sum.py")] * 50)
+        with patch("worker.os.path.realpath", wraps=os.path.realpath) as resolved:
+            self.assertTrue(acp_allows(call, self.repo))
+        self.assertEqual(resolved.call_count, 1)
+        # A link can change between requests.
+        link = self.repo / "link"
+        link.symlink_to("sum.py")
+        call["content"].append(dict(path="link"))
+        self.assertTrue(acp_allows(call, self.repo))
+        link.unlink()
+        link.symlink_to(self.home)
+        self.assertFalse(acp_allows(call, self.repo))
 
     @unittest.skipIf(MAC and not LOCAL, "no fence starts inside another")
     def test_acp_counts_tokens_with_and_without_a_trace(self):

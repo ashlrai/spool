@@ -2767,7 +2767,7 @@ def acp_allows(call, *folders):
     """What names a file has to stay in the copy, also behind a link. What names
     none can be a connector, which acts outside. The fence holds the rest."""
     places = [place["path"] for part in ("locations", "content") for place in call.get(part, []) if "path" in place]
-    paths = [Path(os.path.realpath(folders[0] / place)) for place in places]
+    paths = [Path(os.path.realpath(folders[0] / place)) for place in dict.fromkeys(places)]
     return all({*folders} & {path, *path.parents} for path in paths) and (paths or call.get("kind", "other") != "other")
 
 
