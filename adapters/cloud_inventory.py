@@ -498,6 +498,8 @@ def write_report(data):
             reason = "the file size limit was reached. Raise the limit or redirect stdout to a new file"
         elif error.errno == errno.EROFS:
             reason = "the file system is read-only. Redirect stdout to a writable disk"
+        elif isinstance(error, PermissionError):
+            reason = "writing to stdout was denied. Redirect stdout to a writable file"
         elif isinstance(error, BlockingIOError):
             reason = "stdout would block. Let the reader catch up or redirect stdout to a file"
         elif not WINDOWS and error.errno == errno.EIO and terminal:
