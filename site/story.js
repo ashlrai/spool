@@ -729,6 +729,8 @@ function revealSections() {
   if (!tools) return
   const easing = 'cubic-bezier(.18,.75,.28,1)'
   const entering = new IntersectionObserver(entries => {
+    // The shorter, still layout can expose another heading before the media event arrives.
+    if (still.matches) return
     let order = 0
     for (const { target, isIntersecting } of entries) if (isIntersecting) {
       entering.unobserve(target)
