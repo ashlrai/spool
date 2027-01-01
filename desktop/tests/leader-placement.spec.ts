@@ -189,6 +189,9 @@ test('a dragged grip keeps the arrow keys, unless somebody writes',async({page})
   await drag(-60)
   await expect(message).toBeFocused()
   await expect(page).not.toHaveTitle('left')
+  // A hand that shakes while it clicks drags nothing.
+  await drag(-2)
+  await expect(grip).toBeFocused()
   await page.getByRole('button',{name:'Move leader'}).focus()
   await drag(-60)
   const wide=(await box()).width

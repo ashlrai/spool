@@ -3,6 +3,7 @@ import { flushSync } from 'react-dom'
 import { Move, PanelBottom, PanelLeft, PanelRight, PictureInPicture2 } from 'lucide-react'
 import { leaderRange, lowRange, sides, tallRange, type Layout, type LayoutState, type Point, type Side } from './layout'
 import { LeaderAvatar, LeaderIdentity, leaderName } from './LeaderProfile'
+import { arrow, hear } from './Resize'
 
 const icons={left:PanelLeft,right:PanelRight,bottom:PanelBottom,float:PictureInPicture2}
 /** Where the leader stands, to choose with the mouse or with keys. */
@@ -27,6 +28,7 @@ function follow(e:PointerEvent<HTMLElement>,slide:(m:globalThis.PointerEvent)=>v
 export function Corner({state}:{state:LayoutState}){
   const [moving,setMoving]=useState(false)
   const {side,leader,low}=state.layout,flat=side==='bottom',[least,most]=flat?lowRange:leaderRange
+  const help=flat?'Up and down arrow keys resize.':'Arrow keys resize. Shift and arrow keys move.'
   const larger=(from:DOMRect,x:number,y:number):Partial<Layout>=>flat?{low:within(from.height-y,lowRange,innerHeight*.6)}:
     {leader:within(from.width+x,leaderRange,innerWidth*.9),tall:within(from.height+y,tallRange,innerHeight*.9)}
   function drag(e:PointerEvent<HTMLElement>){
@@ -40,10 +42,15 @@ export function Corner({state}:{state:LayoutState}){
       ()=>flushSync(()=>{setMoving(false);state.change(now)}))
   }
   return <div className={'resize'+(moving?' moving':'')} role="separator" aria-orientation={flat?'horizontal':'vertical'} aria-label="Resize leader" tabIndex={0}
-    aria-valuemin={least} aria-valuemax={most} aria-valuenow={(flat?low:leader)??(flat?320:324)} title="Drag to resize. Double-click to reset."
-    onPointerDown={drag} onDoubleClick={()=>state.change({leader:null,tall:null,low:null})} onKeyDown={e=>{
-      const x=e.key==='ArrowLeft'?-16:e.key==='ArrowRight'?16:0,y=e.key==='ArrowUp'?-16:e.key==='ArrowDown'?16:0
-      if(flat?y:x||y){e.preventDefault();state.change(larger(box().getBoundingClientRect(),x,y))}
+    aria-valuemin={least} aria-valuemax={most} aria-valuenow={(flat?low:leader)??(flat?320:324)}
+    aria-description={help} title={'Drag to resize. Double-click to reset.\nClick, then use the keys. '+help}
+    onPointerDown={e=>{drag(e);hear(e)}} onDoubleClick={()=>state.change({leader:null,tall:null,low:null})} onKeyDown={e=>{
+      const [x,y]=arrow(e),from=box().getBoundingClientRect()
+      if(!(flat?y:x||y))return
+      e.preventDefault()
+      // Kept inside the same margins as in the style, so each key press back moves it at once.
+      if(e.shiftKey&&!flat)state.change({spot:[within(from.left+x,[8,innerWidth],innerWidth-from.width-24),within(from.top+y,[8,innerHeight],innerHeight-from.height-24)]})
+      else state.change(larger(from,x,y))
     }}/>
 }
 
@@ -107,7 +114,7 @@ function ChatGrips({state}:{state:LayoutState}){
   function keys(e:KeyboardEvent){
     if(e.altKey||e.ctrlKey||e.metaKey)return
     if(e.key==='Home'){e.preventDefault();reset();return}
-    const dx=e.key==='ArrowLeft'?-16:e.key==='ArrowRight'?16:0,dy=e.key==='ArrowUp'?-16:e.key==='ArrowDown'?16:0
+    const [dx,dy]=arrow(e)
     if(!dx&&!dy)return
     e.preventDefault()
     state.change(adjust(box().getBoundingClientRect(),e.shiftKey?'move':'keys',dx,dy))
@@ -115,8 +122,8 @@ function ChatGrips({state}:{state:LayoutState}){
   return <div className="chatGrips">
     {['n','s','e','w','nw','ne','sw'].map(edge=><span key={edge} className={edge} aria-hidden="true" onPointerDown={e=>dragChat(e,state,edge)}/>)}
     <span className="se" ref={corner} role="separator" aria-orientation="vertical" tabIndex={0} aria-label="Resize leader"
-      aria-description={help} title={'Drag to resize. Double-click to reset.\n'+help}
-      onPointerDown={e=>dragChat(e,state,'se')} onDoubleClick={reset} onKeyDown={keys}/>
+      aria-description={help} title={'Drag to resize. Double-click to reset.\nClick, then use the keys. '+help}
+      onPointerDown={e=>{dragChat(e,state,'se');hear(e)}} onDoubleClick={reset} onKeyDown={keys}/>
   </div>
 }
 
@@ -204,10 +211,11 @@ export function LeaderOrb({state,open}:{state:LayoutState;open:()=>void}){
       drag.current={id:e.pointerId,start:[e.clientX,e.clientY],base:[left,top]}
       dragged.current=false
       e.currentTarget.setPointerCapture(e.pointerId)
+      hear(e)
     }}
     onPointerMove={move} onPointerUp={e=>stop(e,true)} onPointerCancel={e=>stop(e,false)} onLostPointerCapture={e=>stop(e,false)}
     onKeyDown={e=>{
-      const x=e.key==='ArrowLeft'?-16:e.key==='ArrowRight'?16:0,y=e.key==='ArrowUp'?-16:e.key==='ArrowDown'?16:0
+      const [x,y]=arrow(e)
       if(!x&&!y)return
       e.preventDefault()
       const {left,top}=e.currentTarget.getBoundingClientRect()
