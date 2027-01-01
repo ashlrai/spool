@@ -307,7 +307,10 @@ if __name__ == "__main__":
             if (exc.pos < len(exc.doc)
                     and not exc.msg.startswith("Unterminated string")
                     and not (exc.msg == "Invalid \\uXXXX escape"
-                             and re.fullmatch(r"\\?u[0-9a-fA-F]{0,4}", exc.doc[exc.pos:]))):
+                             and re.fullmatch(r"\\?u[0-9a-fA-F]{0,4}", exc.doc[exc.pos:]))
+                    and not (exc.msg == "Expecting value"
+                             and any(word.startswith(exc.doc[exc.pos:])
+                                     for word in ("true", "false", "null")))):
                 sys.exit("Claude offer labels were not valid JSON. "
                          "Pipe a valid Usage dialog JSON object to standard input.")
         if isinstance(exc, UnicodeDecodeError) and exc.reason != "unexpected end of data":
