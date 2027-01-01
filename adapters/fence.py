@@ -189,9 +189,9 @@ def wait_for_the_rest(status, ours):
     """Bubblewrap ends all that is left in the fence, but does not wait for it.
     The first process in there is the last to go. The kernel sees to that."""
     os.close(ours)
-    with open(status) as said:  # One JSON object for each line, until bubblewrap ends.
+    with open(status, "rb") as said:  # One JSON object for each line, until bubblewrap ends.
         try:
-            first = json.loads(said.readline() or "{}").get("child-pid")
+            first = json.loads(said.readline() or b"{}").get("child-pid")
         except (AttributeError, ValueError):
             first = None
         said.read()

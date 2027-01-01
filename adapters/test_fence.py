@@ -1123,6 +1123,17 @@ class CommandTests(unittest.TestCase):
                 opened.assert_not_called()
                 read_text.assert_not_called()
 
+    def test_waiting_for_the_last_process_drains_non_utf8_status_bytes(self):
+        status, ours = os.pipe()
+        os.write(ours, b'{"child-pid": 7}\n\xff')
+        pidfd, writer = os.pipe()
+        os.close(writer)
+        with patch.object(os, "pidfd_open", return_value=pidfd, create=True) as opened, \
+                patch.object(fence.select, "select") as waiting:
+            fence.wait_for_the_rest(status, ours)
+        opened.assert_called_once_with(7)
+        waiting.assert_called_once_with([pidfd], [], [])
+
     def test_rules_for_many_folders_are_joined_once(self):
         copied = [0]
 
