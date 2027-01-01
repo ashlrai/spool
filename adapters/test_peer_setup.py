@@ -1614,3 +1614,41 @@ class PeerSetupTests(unittest.TestCase):
                 patch.object(os, "geteuid", wraps=os.geteuid) as geteuid:
             self.assertFalse(self.works())
         self.assertEqual(geteuid.call_count, 1)
+
+    def test_pruning_keeps_stale_files_owned_by_another_account(self):
+        self.prior()
+        stage = self.folder / f".worker-stage-{'0' * 32}"
+        old_backup = self.folder / f".worker-{'0' * 64}.bak"
+        stage.write_bytes(b"foreign stage")
+        old_backup.write_bytes(b"foreign backup")
+        foreign = {stage.name, old_backup.name}
+        original = os.scandir
+
+        class Entry:
+            def __init__(self, entry):
+                self._entry = entry
+                self.name = entry.name
+
+            def stat(self, *, follow_symlinks=True):
+                info = self._entry.stat(follow_symlinks=follow_symlinks)
+                if self.name not in foreign:
+                    return info
+                fields = list(info)
+                fields[4] = os.geteuid() + 1
+                return os.stat_result(fields)
+
+        class Scan:
+            def __init__(self, entries):
+                self._entries = entries
+
+            def __enter__(self):
+                return (Entry(entry) for entry in self._entries.__enter__())
+
+            def __exit__(self, *args):
+                return self._entries.__exit__(*args)
+
+        with patch.object(os, "scandir", side_effect=lambda path: Scan(original(path))):
+            self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        self.assertEqual(stage.read_bytes(), b"foreign stage")
+        self.assertEqual(old_backup.read_bytes(), b"foreign backup")
+        self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup, stage, old_backup})

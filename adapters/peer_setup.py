@@ -372,6 +372,7 @@ def setup(worker_sha256, expected, payload_hex):
         # Stage files go before anything is written, so they cannot pile up and fill
         # the disk. Old backups go only once the upgrade holds.
         outdated = []
+        uid = os.geteuid()
         with suppress(OSError), os.scandir(folder) as entries:
             for entry in entries:
                 name = entry.name
@@ -382,7 +383,7 @@ def setup(worker_sha256, expected, payload_hex):
                             and DIGEST.fullmatch(name[8:-4]))):
                     with suppress(OSError):
                         info = entry.stat(follow_symlinks=False)
-                        if stat.S_ISREG(info.st_mode):
+                        if stat.S_ISREG(info.st_mode) and info.st_uid == uid:
                             if stage:
                                 os.unlink(name, dir_fd=folder)
                             else:
