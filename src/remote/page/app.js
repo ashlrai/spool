@@ -228,7 +228,9 @@ const head = h('header'), view = h('main', { tabindex: -1 }), dock = h('div.dock
 let read, paint
 function start() {
   app.replaceChildren(head, view, h('div.foot', dock, bar))
-  show('now')
+  const before = sessionStorage.getItem('spool.tab')
+  sessionStorage.removeItem('spool.tab')
+  show(before in tabs ? before : 'now')
   view.focus()
   poll()
   listen().catch(() => {})
@@ -260,6 +262,7 @@ async function look() {
     const next = await api('state'), before = data
     // Only the last look counts, whatever comes in after it.
     if (mine !== latest) return
+    if (renew(next.page)) return
     data = next; problem = ''
     keep(data.factory)
     // Elapsed times follow the computer's clock, which may differ from this one.
@@ -276,6 +279,16 @@ async function look() {
     problem = trouble(err)
     draw()
   }
+}
+let made
+/** Another Spool answers by now, and this page may not understand what that says. So it begins anew, in the
+ * same view, once nobody types or has a sheet open. What was typed is kept anyway. */
+function renew(page) {
+  made ??= page
+  if (page === made || sending || document.querySelector('dialog') || document.activeElement?.matches('input, textarea, select')) return false
+  sessionStorage.setItem('spool.tab', tab)
+  location.reload()
+  return true
 }
 /** Say once what agents finished and what needs the person. */
 function news(before) {
