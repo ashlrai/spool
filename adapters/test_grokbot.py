@@ -257,6 +257,14 @@ grid.canList = false
 let degraded = read()!
 precondition(degraded.incomplete && degraded.state == "partial")
 precondition(degraded.ids == [opaqueID("Intact Synthetic")!])
+grid.canList = true
+let sealed = Node("AXGroup", [list])
+sealed.canList = false
+region.items = [sealed, grid]
+let branched = read()!
+precondition(branched.incomplete && branched.state == "partial" && branched.ids.count == 2)
+precondition(branched.ids.contains(opaqueID("Synthetic Three")!))
+precondition(branched.ids.contains(opaqueID("Synthetic Four")!))
 print("ok")
 """
 

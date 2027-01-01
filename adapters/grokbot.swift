@@ -114,13 +114,14 @@ struct Reader {
         return found
     }
 
-    mutating func sections(_ node: Node, depth: Int = 0) throws -> [(Node, Bool)] {
+    mutating func sections(_ node: Node, depth: Int = 0) throws -> ([(Node, Bool)], Bool) {
         var found = [(Node, Bool)]()
-        try sections(node, depth: depth, found: &found)
-        return found
+        var incomplete = false
+        try sections(node, depth: depth, found: &found, incomplete: &incomplete)
+        return (found, incomplete)
     }
 
-    private mutating func sections(_ node: Node, depth: Int = 0, found: inout [(Node, Bool)]) throws {
+    private mutating func sections(_ node: Node, depth: Int = 0, found: inout [(Node, Bool)], incomplete: inout Bool) throws {
         try check()
         guard depth <= 10 else { throw Unavailable.layout }
         let name = role(node)
@@ -138,8 +139,12 @@ struct Reader {
             found.append((node, true))
             return
         }
-        for child in try children(node) {
-            try sections(child, depth: depth+1, found: &found)
+        guard let items = try? children(node) else {
+            incomplete = true
+            return
+        }
+        for child in items {
+            try sections(child, depth: depth+1, found: &found, incomplete: &incomplete)
         }
     }
 
@@ -217,9 +222,10 @@ struct Reader {
             if bars.count > 1 { throw Unavailable.layout }
         }
         guard bars.count == 1 else { throw Unavailable.layout }
-        let groups = try sections(bars[0])
+        let (groups, incomplete) = try sections(bars[0])
         guard !groups.isEmpty else { throw Unavailable.layout }
         var result = Roster()
+        result.incomplete = incomplete
         var count = 0
         for (group, pinned) in groups {
             guard let cells = try? children(group, limit: 257 - count, max: Int.max) else {
