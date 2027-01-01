@@ -733,6 +733,47 @@ if (capture("0") !== "") process.exit(2);
 """
         self.node(harness, body)
 
+    def test_hidden_dashboard_descendants_are_found_before_their_ancestors(self):
+        body = visible._DASHBOARD.replace("EXPECTED_URL", '"page"').replace(
+            "COLLECT_ROWS", "for (const cell of cells) if (visible(cell)) rows.push([text(cell)]);")
+        harness = r"""
+function capture() {
+    let hits = 0;
+    const location = {href:"page"}, window = {}, top = window;
+    const innerWidth = 100, innerHeight = 100;
+    const rect = {left:0, top:0, right:90, bottom:16};
+    const contains = (el, hit) => {
+        for (let p = hit; p; p = p.parentElement) if (p === el) return true;
+        return false;
+    };
+    const cell = {parentElement:null, opacity:"1", innerText:"Grant secret", textContent:"Grant secret",
+        closest:()=>null, getBoundingClientRect:()=>rect,
+        querySelectorAll:s=>s === "*" ? descendants : []};
+    cell.contains = hit => contains(cell, hit);
+    const descendants = [];
+    let parent = cell;
+    for (let i = 0; i < 20; i++) {
+        const child = {parentElement:parent, opacity:i === 19 ? "0" : "1", innerText:"secret",
+            closest:()=>null, getBoundingClientRect:()=>rect, querySelectorAll:()=>[]};
+        child.contains = hit => contains(child, hit);
+        descendants.push(child);
+        parent = child;
+    }
+    const deepest = descendants[19];
+    const getComputedStyle = el => ({visibility:"visible", display:"block", opacity:el.opacity, color:"black"});
+    const cells = [cell];
+    const document = {visibilityState:"visible", hasFocus:()=>true,
+        elementFromPoint:()=>{ hits++; return deepest; }};
+    const result = BODY;
+    return {hits, result};
+}
+const {hits, result} = capture();
+if (result !== "") process.exit(1);
+// The concealed leaf rejects the row before its 19 visible ancestors are hit-tested.
+if (hits !== 1) process.exit(2);
+"""
+        self.node(harness, body)
+
     def test_empty_dashboard_elements_skip_descendant_scans(self):
         body = visible._DASHBOARD.replace("EXPECTED_URL", '"page"').replace(
             "COLLECT_ROWS", "for (const cell of cells) if (visible(cell)) rows.push([text(cell)]);")
