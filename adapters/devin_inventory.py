@@ -73,15 +73,9 @@ def parse_plan(text):
     plan, positive, identity = None, False, None
     for line in lines:
         head = line.lstrip(" \t✓✔").casefold()
-        if head.startswith("login"):
-            if re.match(r"login[ \t]*:", head) and not re.fullmatch(
-                r"login[ \t]*:[ \t]*(?:yes|true)[ \t]*", head, re.ASCII
-            ):
-                return "unknown"
-            continue
-        if head.startswith(("authenticated", "authentication")):
-            if re.match(r"authenticat(?:ed|ion)[ \t]*:", head) and not re.fullmatch(
-                r"authenticat(?:ed|ion)[ \t]*:[ \t]*(?:yes|true)[ \t]*", head, re.ASCII
+        if head.startswith(("login", "authenticated", "authentication")):
+            if re.match(r"(?:login|authenticat(?:ed|ion))[ \t]*:", head) and not re.fullmatch(
+                r"(?:login|authenticat(?:ed|ion))[ \t]*:[ \t]*(?:yes|true)[ \t]*", head, re.ASCII
             ):
                 return "unknown"
             continue
