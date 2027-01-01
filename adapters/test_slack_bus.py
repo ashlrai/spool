@@ -379,6 +379,38 @@ class SlackTests(unittest.TestCase):
         self.assertEqual(len(answer.encode("utf8")), bus.LONGEST)
         self.assertTrue(answer.endswith(bus.REST))
 
+    def test_plain_ascii_reply_pages_skip_utf8_encoding(self):
+        root = "1700000000.000001"
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
+                      text=BODY, page_sha256="1" * 64, after=None, expect="2" * 64)
+        calls = []
+
+        class Counted(str):
+            def __getitem__(self, key):
+                return Counted(super().__getitem__(key))
+
+            def encode(self, encoding="utf8", errors="strict"):
+                calls.append(len(self))
+                return super().encode(encoding, errors)
+
+        plain = [Counted(f"example output {n}") for n in range(15)]
+        rows = [dict(ts=root, text=BODY)]
+        rows.extend(dict(ts=f"1700000000.{n:06d}", thread_ts=root, text=text)
+                    for n, text in enumerate(plain, 2))
+
+        def call(action, msg, digest=None, data=None):
+            if action == "thread":
+                return packet
+            self.assertEqual([row["text"] for row in data["rows"]], plain)
+            return {"state": "recorded", "id": msg, "imported": len(data["rows"])}
+
+        with patch.object(bus, "legible", side_effect=lambda value: value), \
+                patch.object(bus, "connected", return_value=USER), \
+                patch.object(bus, "api", return_value={"messages": rows}):
+            result = bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
+        self.assertEqual(result["imported"], 15)
+        self.assertEqual(calls, [])
+
     def test_only_replies_with_ampersands_need_entity_decoding(self):
         root = "1700000000.000001"
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
