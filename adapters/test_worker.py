@@ -2151,6 +2151,12 @@ ThreadingHTTPServer((host, int(port)), Handler).serve_forever()
         port, _ = self.serve({"models": []})
         self.assertFalse(worker.holds_model(int(port)))
 
+    def test_a_malformed_model_list_does_not_mean_ollama_is_idle(self):
+        for models in (None, False, 0, "", {}):
+            with self.subTest(models=models):
+                port, _ = self.serve({"models": models})
+                self.assertTrue(worker.holds_model(int(port)))
+
     def test_a_server_of_its_own_needs_ollama_and_another_port(self):
         with patch.object(worker, "answers", return_value=False), \
                 patch.object(worker, "ollama_program", return_value=None):

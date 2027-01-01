@@ -996,7 +996,7 @@ def holds_model(port):
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
     try:
         conn.request("GET", "/api/ps")
-        return bool(decode(conn.getresponse().read(LIMIT))["models"])
+        return decode(conn.getresponse().read(LIMIT))["models"] != []
     except (OSError, ValueError, KeyError, TypeError, Refusal, http.client.HTTPException):
         return True
     finally:
