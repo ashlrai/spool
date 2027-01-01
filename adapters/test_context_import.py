@@ -804,6 +804,30 @@ class Import(unittest.TestCase):
             if bad == "4-1":
                 self.assertEqual(Text.parts, 0)
 
+    def test_line_range_hints_only_in_a_terminal(self):
+        class Terminal(io.StringIO):
+            def isatty(self):
+                return True
+
+        note = self.root / "note.txt"
+        note.write_text("one\ntwo\n", encoding="utf-8")
+        error = dict(version=1, status="error", reason="invalid_lines")
+        cases = (
+            ("0-2", "Use --lines START-END, such as --lines 1-2. Line numbers start at 1."),
+            ("2-1", "Put the earlier line first. Use --lines 2-2 to select only line 2."),
+            ("2-3", "Keep --lines within the text. A final newline adds no extra line."),
+        )
+        for spec, hint in cases:
+            args = self.args("text", note, "--lines", spec)
+            with self.subTest(spec=spec):
+                self.assertEqual(self.run_adapter(args, ok=False), error)
+                for out, err, expected in ((io.StringIO(), Terminal(), ""), (Terminal(), io.StringIO(), ""),
+                                           (Terminal(), Terminal(), hint + "\n")):
+                    with mock.patch.multiple(sys, argv=["context_import.py", *args], stdout=out, stderr=err):
+                        self.assertEqual(converter.main(), 2)
+                    self.assertEqual(out.getvalue(), converter.encode(error).decode() + "\n")
+                    self.assertEqual(err.getvalue(), expected)
+
     def test_line_range_past_the_final_newline_is_refused(self):
         self.note.write_text("one\ntwo\n", encoding="utf-8")
         for spec in ("2-3", "3-3"):
