@@ -9,6 +9,7 @@ import hashlib
 import http.client
 import json
 import os
+from os.path import lexists as exists
 from pathlib import Path
 import platform
 import plistlib
@@ -673,10 +674,6 @@ def mac_replace(source, destination, swap):
     rename.restype = ctypes.c_int
     flag = 0x2 if swap else 0x4  # RENAME_SWAP or RENAME_EXCL
     require(rename(os.fsencode(source), os.fsencode(destination), flag) == 0, "swap_failed")
-
-
-def exists(path):
-    return os.path.lexists(path)
 
 
 def room(folder, row):
