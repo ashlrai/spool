@@ -1291,6 +1291,19 @@ class Readiness(unittest.TestCase):
                 access.executable("straße")
         is_file.assert_called_once_with(self.root / "codex.cmd")
 
+    def test_windows_path_listings_fold_mixed_case_program_names(self):
+        exe = self.root / "codex.exe"
+        exe.touch()
+        exe.chmod(0o700)
+        antigravity = self.root / "antigravity.exe"
+        antigravity.touch()
+        antigravity.chmod(0o700)
+        with patch.object(access, "WINDOWS", True):
+            entries = access.path_listings(["Codex", "Agy"])
+            with patch.object(access.PATH_LISTINGS, "current", entries, create=True):
+                self.assertEqual(access.executable("Codex"), exe)
+                self.assertEqual(access.executable("Agy"), antigravity)
+
     def test_windows_checks_native_executables_only(self):
         with patch.object(access, "WINDOWS", True):
             (self.root / "codex.cmd").touch()

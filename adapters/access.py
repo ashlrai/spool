@@ -68,7 +68,8 @@ def path_listings(names=None):
     if names is not None:
         # A Windows shim can rule out an executable later on PATH.
         suffixes = (".exe", ".cmd", ".bat") if WINDOWS else ("",)
-        names = {name for name in names if isinstance(name, str)}
+        names = {name.casefold() if WINDOWS and name.isascii() else name
+                 for name in names if isinstance(name, str)}
         if "agy" in names:
             names.add("antigravity")
         wanted = {name + suffix for name in names for suffix in suffixes}
