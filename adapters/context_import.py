@@ -209,16 +209,22 @@ def source_file(path, limit, member=None):
     return raw
 
 
+def read_up_to(stream, limit):
+    chunks = []
+    while limit > 0:
+        chunk = stream.read(limit)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        limit -= len(chunk)
+    return b"".join(chunks)
+
+
 def archive_entries(stream):
     size = stream.seek(0, os.SEEK_END)
     width = min(size, 65535 + 22)
     base = stream.seek(size - width)
-    tail = b""
-    while len(tail) < width:
-        chunk = stream.read(width - len(tail))
-        if not chunk:
-            break
-        tail += chunk
+    tail = read_up_to(stream, width)
     entries = None
     end = len(tail)
     while end:
@@ -278,15 +284,7 @@ def archive_member(stream, name, limit):
         # zipfile trims stored data to file_size before checking its CRC.
         require(item.compress_type != zipfile.ZIP_STORED or item.compress_size == item.file_size)
         with archive.open(item) as stream:
-            chunks = []
-            remaining = item.file_size + 1
-            while remaining:
-                chunk = stream.read(remaining)
-                if not chunk:
-                    break
-                chunks.append(chunk)
-                remaining -= len(chunk)
-            data = b"".join(chunks)
+            data = read_up_to(stream, item.file_size + 1)
         require(len(data) == item.file_size, "source_size")
         return data
 
