@@ -72,6 +72,12 @@ def parse_plan(text):
     # Count malformed and duplicate Plan lines as conflicting evidence too.
     plan, positive, identity = None, False, None
     for line in lines:
+        if "\ufffd" in line and not re.match(
+            r"[ \t✓✔]*(?:status:[ \t✓✔]*)?(?:signed|logged) in[ \t]+as[ \t]+",
+            line,
+            re.I,
+        ):
+            return "unknown"
         head = line.lstrip(" \t✓✔").casefold()
         if head.startswith(("login", "authenticated", "authentication")):
             if re.match(r"(?:login|authenticat(?:ed|ion))[ \t]*:", head) and not re.fullmatch(
