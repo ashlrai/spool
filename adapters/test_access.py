@@ -716,6 +716,23 @@ class Readiness(unittest.TestCase):
             self.assertEqual(report["providers"], {"agy": told("agy", IN)})
             self.assertEqual(run.call_args.args[:3], (exe, "agy", STATUS["agy"]))
 
+    def test_agy_output_is_never_rewritten_before_validation(self):
+        rewrites = []
+
+        class Output(str):
+            def replace(self, old, new, count=-1):
+                rewrites.append((old, new))
+                return super().replace(old, new, count)
+
+        self.stub("agy")
+        steps = [(0, Output(VERSIONS["agy"])),
+                 (0, Output("Usage of antigravity:\nAvailable subcommands:\n  login  Sign in")),
+                 (0, Output("Usage: antigravity login [flags]\nFlags:\n  --status  Check")),
+                 (0, Output("Signed in as PRIVATE"))]
+        with patch.object(access, "run", side_effect=steps):
+            self.assertEqual(access.inspect("agy", 100), told("agy", IN))
+        self.assertEqual(rewrites, [])
+
     def test_antigravity_fallback_uses_one_path_pass(self):
         for windows in (False, True):
             kind = "windows" if windows else "posix"
