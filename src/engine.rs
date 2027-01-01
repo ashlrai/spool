@@ -619,19 +619,21 @@ fn nobody(
             text.push_str(&reason);
         }
     }
+    let mut unread = false;
     for (id, why) in &on {
         // The app knows them by these names.
         let why = crate::meter::plain(pool, ledger, why);
+        unread |= (why.contains("nobody has read yet") || why.ends_with("could not be read"))
+            && !why.contains("spool credit ");
         text += &format!("\n  {id}: {why}");
     }
     if text.contains("resource disabled") {
         text += &format!("\n{switch}");
     }
     // A reason that is known follows right behind.
-    if text.contains("observation for")
-        || text
-            .lines()
-            .any(|why| why.contains("nobody has read yet") || why.ends_with("could not be read"))
+    if unread
+        || text.contains("observation for")
+        || text.lines().any(|why| why.ends_with("could not be read"))
     {
         text += "\nspool usage --refresh says why a reading is missing.";
     }
@@ -1611,6 +1613,12 @@ impl Engine<'_> {
             }
             return unusable(&why);
         };
+        let had = |path: &str, key: &str| self.files.get(path).is_some_and(|old| old.contains(key));
+        if let Some((name, path)) = reply.keep_keys(r, had) {
+            return unusable(&format!(
+                "It wrote the value of {name} into {path}. A file must name the variable instead."
+            ));
+        }
         let found = Question::find(id, &reply.brief);
         let question = found.map(|(question, before)| (question, compact(before.into())));
         reply.brief = compact(reply.brief);

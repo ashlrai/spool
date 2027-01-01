@@ -1171,6 +1171,7 @@ fn program() -> String {
         include_str!("../crashes.rs"),
         include_str!("../prove.rs"),
         include_str!("../prove/old.rs"),
+        include_str!("../show.rs"),
         include_str!("../spec.rs"),
         include_str!("../spec/names.rs"),
         include_str!("../storage/folder.rs"),
@@ -1702,10 +1703,7 @@ mod tests {
         }
         // They say which computers may help and what a person reads. The mask is the one
         // that `script` sets.
-        assert_eq!(
-            left_out,
-            BTreeSet::from(["factories", "fleet", "show", "umask"])
-        );
+        assert_eq!(left_out, BTreeSet::from(["factories", "fleet", "umask"]));
     }
 
     #[test]
