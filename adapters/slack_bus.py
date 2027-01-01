@@ -307,9 +307,15 @@ def shown(text, file):
     extra = len(suffix)
     if len(text) + extra <= LONGEST and text.isascii():
         return text + suffix
-    raw = text[:LONGEST].encode("utf8", "replace")
+    part = text[:LONGEST]
+    try:
+        raw = part.encode("utf8")
+        exact = True
+    except UnicodeEncodeError:
+        raw = part.encode("utf8", "replace")
+        exact = False
     if len(text) <= LONGEST and len(raw) + extra <= LONGEST:
-        return raw.decode("utf8") + suffix
+        return (text if exact else raw.decode("utf8")) + suffix
     end = LONGEST - len(REST) - extra
     return raw[:end].decode("utf8", "ignore") + suffix + REST
 

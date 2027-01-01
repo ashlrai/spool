@@ -385,6 +385,26 @@ class SlackTests(unittest.TestCase):
         self.assertEqual(len(answer.encode("utf8")), bus.LONGEST)
         self.assertTrue(answer.endswith(bus.REST))
 
+    def test_well_formed_unicode_replies_skip_the_decode_round_trip(self):
+        calls = []
+
+        class CountedBytes(bytes):
+            def decode(self, encoding="utf8", errors="strict"):
+                calls.append(len(self))
+                return super().decode(encoding, errors)
+
+        class Counted(str):
+            def __getitem__(self, key):
+                return Counted(super().__getitem__(key))
+
+            def encode(self, encoding="utf8", errors="strict"):
+                return CountedBytes(super().encode(encoding, errors))
+
+        text = Counted("π" * (bus.LONGEST // 2))
+        with patch.object(bus, "legible", side_effect=lambda value: value):
+            self.assertEqual(bus.shown(text, False), text)
+        self.assertEqual(calls, [])
+
     def test_plain_ascii_reply_pages_skip_utf8_encoding(self):
         root = "1700000000.000001"
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
