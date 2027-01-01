@@ -1372,6 +1372,22 @@ class UpdateTests(unittest.TestCase):
                     self.app().run("stage", self.tag)
                 self.assertFalse(self.app().record.exists())
 
+    def test_mac_package_looks_up_each_required_file_once(self):
+        path = self.home / "Spool.app.zip"
+        with zipfile.ZipFile(path, "w") as package:
+            for i in range(32):
+                package.writestr(f"Spool.app/Contents/Resources/{i}", b"")
+        with self.assertRaisesRegex(updater.Stop, "invalid_app"):
+            updater.inspect_package(path, updater.MAC, self.tag[1:])
+        with zipfile.ZipFile(path, "a") as package, zipfile.ZipFile(io.BytesIO(archive(self.tag))) as app:
+            for entry in app.infolist():
+                package.writestr(entry.filename, app.read(entry))
+        with patch.object(zipfile.ZipFile, "namelist", autospec=True, side_effect=zipfile.ZipFile.namelist) as listed, \
+             patch.object(zipfile.ZipFile, "getinfo", autospec=True, side_effect=zipfile.ZipFile.getinfo) as found:
+            updater.inspect_package(path, updater.MAC, self.tag[1:])
+        listed.assert_not_called()
+        self.assertEqual(found.call_count, 3)
+
     def test_corrupt_mac_archive_reports_invalid_app(self):
         self.kind, self.target = "desktop", updater.MAC
         self.release("v1.0.0", b"not a zip archive")

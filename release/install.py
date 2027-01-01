@@ -620,14 +620,13 @@ def inspect_package(path, target, expected):
                     seen.add(name.casefold())
                 required = ["Spool.app/Contents/Info.plist", "Spool.app/Contents/MacOS/spool",
                             "Spool.app/Contents/MacOS/spool-desktop"]
-                require(set(required) <= set(package.namelist()), "invalid_app")
-                metadata = package.getinfo(required[0])
+                metadata, *binaries = map(package.getinfo, required)
                 require(metadata.file_size < MIB, "invalid_app")
                 check_info(package.read(metadata), expected)
-                for name in required[1:]:
-                    with package.open(name) as stream:
-                        check_header(stream, target, package.getinfo(name).file_size)
-        except zipfile.BadZipFile as error:
+                for binary in binaries:
+                    with package.open(binary) as stream:
+                        check_header(stream, target, binary.file_size)
+        except (zipfile.BadZipFile, KeyError) as error:
             raise Stop("invalid_app") from error
 
 
