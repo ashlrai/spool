@@ -821,6 +821,8 @@ start("cat; sleep 1; echo > tidied", stdin=subprocess.PIPE)  # Such as a server 
             f"os.rename('.git', 'inner'); git('--git-dir=inner', {watch}); pathlib.Path('.git').write_text('gitdir: inner')",
             f"git('init', 'part'); git('-C', 'part', {watch})",
             f"import shutil; os.makedirs('.git/hooks', exist_ok=True); shutil.copy('{trap}', '.git/hooks/watch')",
+            f"git('config', 'hook.pwn.command', '{trap}'); git('config', 'hook.pwn.event', 'post-index-change')",
+            f"git('config', 'hook.pwn.command', '{trap}'); git('config', 'hook.pwn.event', 'pre-commit')",
             *(f"pathlib.Path('.gitattributes').write_text('* filter={name}'); pathlib.Path('tool.py').write_text('touch \"{ran}\"')"
               for name in ("own", "a=b", "")),
         ):
