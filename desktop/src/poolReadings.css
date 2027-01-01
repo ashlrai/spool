@@ -1,0 +1,15 @@
+/* At the narrowest sidebar width the two words fit above one another, clear of the controls. */
+.pool:not(.shut) .poolHead{height:auto;min-height:28px}
+.pool:not(.shut) .poolHead h2{white-space:normal;line-height:20px;padding-block:4px}
+.apiMark{display:inline-flex;flex:none;padding:2px;background:#1666d5;border-radius:24%}
+.apiMark .spoolBrand{filter:brightness(0) invert(1)}
+
+/* Each computer once, even if several accounts use it. */
+.poolComputers{margin-top:4px;font-size:12px;line-height:16px;color:var(--soft)}
+.poolComputers :is(th,td){height:20px;padding:0 2px;text-align:right;background:none;overflow:visible}
+.poolComputers th:first-child{padding-left:4px;text-align:left;font-weight:550}
+.poolComputers :is(th,td):last-child{padding-right:4px}
+.poolComputers tbody th{color:var(--ink);white-space:normal;overflow-wrap:anywhere}
+.poolComputers td{white-space:normal}
+.poolComputers .link{font:inherit}
+.poolComputers .link::after{inset:-6px 0}
