@@ -1,31 +1,31 @@
 {
-  "version": "0.1.61",
+  "version": "0.1.62",
   "date": "2027-01-01",
   "notarized": false,
   "apps": {
     "aarch64-apple-darwin": {
-      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.61/Spool-v0.1.61-aarch64-apple-darwin.dmg",
-      "size": 18405309
+      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.62/Spool-v0.1.62-aarch64-apple-darwin.dmg",
+      "size": 18417433
     },
     "x86_64-apple-darwin": {
-      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.61/Spool-v0.1.61-x86_64-apple-darwin.dmg",
-      "size": 20306461
+      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.62/Spool-v0.1.62-x86_64-apple-darwin.dmg",
+      "size": 20238354
     },
     "x86_64-unknown-linux-gnu": {
-      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.61/Spool-v0.1.61-x86_64-unknown-linux-gnu.deb",
-      "size": 17718922
+      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.62/Spool-v0.1.62-x86_64-unknown-linux-gnu.deb",
+      "size": 17720940
     },
     "aarch64-unknown-linux-gnu": {
-      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.61/Spool-v0.1.61-aarch64-unknown-linux-gnu.deb",
-      "size": 17081628
+      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.62/Spool-v0.1.62-aarch64-unknown-linux-gnu.deb",
+      "size": 17088124
     },
     "x86_64-pc-windows-msvc": {
-      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.61/Spool-v0.1.61-x86_64-pc-windows-msvc-setup.exe",
-      "size": 12090435
+      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.62/Spool-v0.1.62-x86_64-pc-windows-msvc-setup.exe",
+      "size": 12097754
     },
     "aarch64-pc-windows-msvc": {
-      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.61/Spool-v0.1.61-aarch64-pc-windows-msvc-setup.exe",
-      "size": 10655307
+      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.62/Spool-v0.1.62-aarch64-pc-windows-msvc-setup.exe",
+      "size": 10639308
     }
   }
 }
