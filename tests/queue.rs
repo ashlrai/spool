@@ -2228,6 +2228,7 @@ fn a_worker_that_is_off_gets_no_call_until_it_is_on_again() {
     let switch = |turn: &str| -> Value {
         let out = Command::new(env!("CARGO_BIN_EXE_spool"))
             .current_dir(q.root())
+            .env_remove("SPOOL_WORKER")
             .args(["--pool", "fleet.json", "pool", turn, "a"])
             .output()
             .unwrap();

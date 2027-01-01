@@ -17,6 +17,11 @@ struct Group {
 struct Worker {
     group: String,
     windows: Bindings,
+    // An earlier Spool did not keep these two. As they are here, they allow nothing.
+    #[serde(default)]
+    disabled: bool,
+    #[serde(default)]
+    context: u64,
 }
 
 /// Compare the whole file, with only these fields read separately. A new
@@ -71,6 +76,12 @@ impl Bounds {
                 Worker {
                     group: row.get("group")?.as_str()?.into(),
                     windows: bindings(row)?,
+                    // Only what the engine takes for a yes is one. It refuses a null.
+                    disabled: match row.remove("disabled") {
+                        Some(value) => value.as_bool()?,
+                        None => false,
+                    },
+                    context: row.remove("context_bytes")?.as_u64()?,
                 },
             );
         }
@@ -83,9 +94,8 @@ impl Bounds {
                     if row.get("estimate").and_then(Value::as_bool) == Some(true) {
                         included.insert(id.clone());
                     }
-                } else {
-                    limits.insert(id.clone(), row.remove("limit")?.as_u64()?);
                 }
+                limits.insert(id.clone(), row.remove("limit")?.as_u64()?);
             }
         }
         pool.sort_all_objects();
@@ -127,7 +137,10 @@ impl Bounds {
             })
             && self.workers.iter().all(|(id, old)| {
                 next.workers.get(id).is_some_and(|new| {
-                    new.windows == old.windows
+                    // Who is turned off or gets less at a time does no more than before.
+                    let less = new.context <= old.context && (new.disabled || !old.disabled);
+                    let same = new.windows == old.windows;
+                    less && (same
                         || opted_in
                             && self.groups.get(&old.group).is_some_and(|group| {
                                 // Adding a new quota can attach a paid grant. Only
@@ -140,7 +153,7 @@ impl Bounds {
                                             || covered(&old.group, group)
                                                 && self.included.contains(w)
                                     })
-                            })
+                            }))
                 })
             })
     }
@@ -168,6 +181,7 @@ mod tests {
                 "local":{"group":"local","command":["local"],"units":1,"context_bytes":1024},
                 "model":{"group":"team","command":["adapter","--model","included"],"units":1,
                     "context_bytes":1024,"windows":["included-model"]},
+                "off":{"group":"local","command":["other"],"units":1,"context_bytes":1024,"disabled":true},
                 "paid":{"group":"paid","command":["adapter"],"env":["PAID_KEY"],"units":1,"context_bytes":1024}
             },
             "actions":{"local":{"writer":"local"}}
@@ -189,6 +203,73 @@ mod tests {
     }
 
     #[test]
+    fn less_is_allowed_without_an_answer_and_only_if_it_really_is_less() {
+        let allows = |old: &Value, path: &str, value: Option<Value>| {
+            let mut next = old.clone();
+            let (parent, key) = path.rsplit_once('/').unwrap();
+            let row = next.pointer_mut(parent).unwrap().as_object_mut().unwrap();
+            match value {
+                Some(value) => row.insert(key.into(), value),
+                None => row.remove(key),
+            };
+            let old = Bounds::of(old.clone()).unwrap();
+            Bounds::of(next).is_some_and(|next| old.permits(&next, false))
+        };
+        let limit = "/windows/plan/limit";
+        let (on, off) = ("/resources/model/disabled", "/resources/off/disabled");
+        let context = "/resources/model/context_bytes";
+        for (path, less) in [
+            (limit, json!(5000)),
+            ("/windows/grant/limit", json!(99)),
+            (on, json!(true)),
+            // The same, only written down.
+            (on, json!(false)),
+            (off, json!(true)),
+            (context, json!(1023)),
+            (context, json!(1024)),
+        ] {
+            assert!(allows(&pool(), path, Some(less.clone())), "{path} {less}");
+        }
+        for (path, more) in [
+            (limit, json!(10001)),
+            (limit, json!(-1)),
+            (limit, json!(0.5)),
+            (limit, json!("1")),
+            (on, json!("true")),
+            (on, json!(1)),
+            (off, json!(false)),
+            (context, json!(1025)),
+            (context, json!("1")),
+            (context, json!([])),
+        ] {
+            assert!(!allows(&pool(), path, Some(more.clone())), "{path} {more}");
+        }
+        // One that says nothing can stand for all there is.
+        for path in [limit, off, context] {
+            assert!(!allows(&pool(), path, None), "{path}");
+            assert!(!allows(&pool(), path, Some(Value::Null)), "{path}");
+        }
+        assert!(!allows(&pool(), on, Some(Value::Null)));
+
+        // What was turned off or lowered once does not come back without an answer.
+        let mut less = pool();
+        less["resources"]["model"]["disabled"] = json!(true);
+        less["windows"]["plan"]["limit"] = json!(5000);
+        assert!(!allows(&less, on, Some(json!(false))) && !allows(&less, on, None));
+        assert!(!allows(&less, limit, Some(json!(10000))));
+        // The one before it, as an earlier Spool kept it.
+        let mut old = serde_json::to_value(Bounds::of(pool()).unwrap()).unwrap();
+        for worker in old["workers"].as_object_mut().unwrap().values_mut() {
+            worker
+                .as_object_mut()
+                .unwrap()
+                .retain(|key, _| key != "disabled" && key != "context");
+        }
+        let old: Bounds = serde_json::from_value(old).unwrap();
+        assert!(!old.permits(&Bounds::of(pool()).unwrap(), true));
+    }
+
+    #[test]
     fn opt_in_does_not_allow_commands_credentials_or_spending_to_change() {
         let before = Bounds::of(pool()).unwrap();
         for (path, value) in [
@@ -199,9 +280,12 @@ mod tests {
             ("/groups/paid/billing", json!("subscription")),
             ("/groups/paid/windows", json!([])),
             ("/resources/model/windows", json!(["grant"])),
-            ("/windows/plan/limit", json!(1)),
+            ("/windows/plan/limit", json!(10001)),
+            ("/windows/plan/max_age_seconds", json!(301)),
             ("/windows/grant/estimate", json!(true)),
-            ("/resources/local/disabled", json!(false)),
+            ("/resources/off/disabled", json!(false)),
+            ("/resources/local/context_bytes", json!(1025)),
+            ("/resources/local/units", json!(2)),
             ("/collectors/sensor/command", json!(["read"])),
             ("/actions/local/writer", json!("paid")),
         ] {

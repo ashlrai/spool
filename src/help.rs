@@ -381,14 +381,8 @@ pub fn make() -> String {
 
 fn tracked(agents: &[&str]) -> String {
     let connect = agents.join(",");
-    // These two say themselves what is left. Without it, an agent gets no work until
-    // Chrome shows a page. Grok shows it in a terminal, which Windows has no way to read.
-    let own = |name: &&str| match *name {
-        "claude" => "claude-cli".into(),
-        "grok" if cfg!(unix) => "grok-cli".into(),
-        name => name.to_owned(),
-    };
-    let track = agents.iter().map(own).collect::<Vec<_>>().join(",");
+    let track = agents.iter().map(|id| crate::init::reads(id));
+    let track = track.collect::<Vec<_>>().join(",");
     format!("--track {track} --connect {connect}")
 }
 
@@ -417,7 +411,9 @@ pub fn hello(path: &Path) -> Result<Value> {
     }
     let pool: Pool = read(path)?;
     pool.validate()?;
-    let state = path.canonicalize()?.with_file_name(".spool");
+    let path = path.canonicalize()?;
+    let state = path.with_file_name(".spool");
+    crate::hands::ready(&path);
     let allowed = Permissions {
         all_in: true,
         ..Permissions::default()
@@ -589,6 +585,7 @@ spool pool --on codex
 spool pool --use 80%
 spool pool --use claude=leftover
 spool pool --connect codex --track codex
+spool pool --moved
 spool pool --connect opencode --project /absolute/path/to/repository
 spool pool --connect claude-cloud --routine trig_ID
 spool pool --connect devin-cloud --organization org-ID --most-acus 5 --limit 20

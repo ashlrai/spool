@@ -87,6 +87,15 @@ use std::{
 
 /// Set for every worker and all it starts. An agent must not answer for a person.
 pub(crate) const WORKER: &str = "SPOOL_WORKER";
+
+/// Refuses what only a person decides to a program that an agent started.
+pub(crate) fn by_a_person(what: &str) -> Result<()> {
+    ensure!(
+        std::env::var_os(WORKER).is_none(),
+        "an agent cannot {what} for a person"
+    );
+    Ok(())
+}
 /// How an agent starts a question in an answer that has other text too.
 /// `adapters/worker.py` and `adapters/team_mcp.py` tell agents about it.
 pub(crate) const MARK: &str = "Ask the operator:";
@@ -2234,14 +2243,24 @@ pub fn ask(state: &Path, asked: Asked) -> Result<Value> {
     Ok(json!({"version":1,"id":id,"answer":answer,"summary":message}))
 }
 
+impl Options {
+    /// Whether the app asks what it has to show now.
+    pub(crate) fn shows_next(&self) -> bool {
+        matches!(&self.action, Some(Action::Tell(choice)) if choice.shows_next())
+    }
+
+    /// The same while the pool file cannot be read. Nothing else can be listed then.
+    pub(crate) fn without_pool(self, state: &Path) -> Result<Value> {
+        by_a_person("answer")?;
+        match self.action {
+            Some(Action::Tell(choice)) => tell::choose(state, &Value::Null, choice),
+            _ => bail!("the pool file cannot be read"),
+        }
+    }
+}
+
 pub fn run(pool: &Pool, state: &Path, path: &Path, options: Options) -> Result<Value> {
-    let by_a_person = || {
-        ensure!(
-            std::env::var_os(WORKER).is_none(),
-            "an agent cannot answer for a person"
-        );
-        Ok(())
-    };
+    let by_a_person = || by_a_person("answer");
     let look = || {
         let mut data = overview::run(pool, state, overview::Options::waiting())?;
         let mut inbox = data["inbox"].take();
