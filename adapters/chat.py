@@ -145,8 +145,9 @@ def call(host, method, path, headers, body=None, timeout=20):
 def piece_spans(text, size):
     start, end = 0, len(text)
     while end - start > size:
-        cut = max(text.rfind("\n", start + size // 2, start + size),
-                  text.rfind(" ", start + size // 2, start + size))
+        half = start + size // 2
+        cut = text.rfind(" ", half, start + size)
+        cut = max(cut, text.rfind("\n", max(cut + 1, half), start + size))
         cut = cut if cut > start else start + size
         keep = cut
         while keep > start and text[keep - 1].isspace():

@@ -896,6 +896,27 @@ class ChatTests(unittest.TestCase):
         self.assertEqual("".join(sent), str(text))
         self.assertLessEqual(Counted.copies, 2 * len(text))
 
+    def test_reply_pieces_scan_less_when_a_space_is_the_break(self):
+        class Counted(str):
+            scanned = 0
+
+            def strip(self):
+                return Counted(super().strip())
+
+            def rfind(self, sub, start=0, end=None):
+                end = len(self) if end is None else min(end, len(self))
+                for at in range(end - len(sub), max(start, 0) - 1, -1):
+                    Counted.scanned += 1
+                    if str.startswith(self, sub, at):
+                        return at
+                return -1
+
+        text = Counted("word " * 1000)
+        Counted.scanned = 0
+        parts = list(chat.pieces(text, 100))
+        self.assertGreater(len(parts), 1)
+        self.assertLess(Counted.scanned, len(text) // 4)
+
     def test_a_reply_is_retried_only_when_the_service_said_later(self):
         class Fake:
             def __init__(self, *states):
