@@ -1186,6 +1186,29 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(app.destination.read_bytes(), native_binary(self.target, b"spool 1.0.0\n"))
         self.assertEqual(self.app().run("install", self.tag)["installed"], "1.1.0")
 
+    def test_keeper_waits_for_workers_before_recovery(self):
+        path = self.interrupt(PowerLoss())
+        app = self.app()
+        journal = app.record.read_bytes()
+        pending = path.read_bytes()
+        self.release("v1.0.0")  # The interrupted release was withdrawn.
+        state = self.home / ".spool"
+        (state / "queue").mkdir(parents=True)
+        keeper = updater.Keeper(self.home, self.target, state=state)
+        keeper.BRIEF = 0
+        env = {"XDG_CONFIG_HOME": str(self.home / "config"), "DISABLE_UPDATES": "0"}
+        with patch.dict(os.environ, env):
+            with updater.exclusive(state / "queue/worker.lock"):
+                report = keeper.run("due")
+            self.assertEqual(app.record.read_bytes(), journal)
+            self.assertEqual(path.read_bytes(), pending)
+            row = report["places"][str(path)]
+            self.assertEqual((row["state"], row["reason"]), ("waiting", "at_work"))
+            with patch.object(updater.time, "time", return_value=report["next_at"]):
+                keeper.run("due")
+        self.assertFalse(app.run("status", None)["pending"])
+        self.assertEqual(path.read_bytes(), self.files[self.asset])
+
     def test_keeper_preserves_recovery_when_the_backup_is_missing(self):
         path = self.interrupt(PowerLoss())
         app = self.app()

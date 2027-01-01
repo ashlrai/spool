@@ -1782,7 +1782,9 @@ class Keeper:
                     app.load()
                     pending = app.state["pending"]
                     if pending:
-                        app.recover()
+                        # Restoring the previous program is an exchange too.
+                        with self.rest(self.BRIEF):
+                            app.recover()
                     # Another install may have finished before we took the lock.
                     if pending or (app.managed and app.state["installed"]["tag"] != "v" + found):
                         row["version"] = here(kind, path, self.target)
@@ -1803,7 +1805,8 @@ class Keeper:
         except (Stop, OSError) as error:
             self.plan(row, old, now)
             reason = because(error)
-            state = "current" if "to" not in row else "manual" if reason == "not_writable" else "waiting"
+            state = ("current" if "to" not in row and not app.state["pending"]
+                     else "manual" if reason == "not_writable" else "waiting")
             return {**row, "state": state, "reason": reason}
 
     def plan(self, row, old, now):
