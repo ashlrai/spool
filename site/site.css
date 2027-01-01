@@ -125,6 +125,13 @@ td:nth-child(n + 2){min-width:130px;color:var(--soft)}
   .track{display:none}
   .step{display:block;width:auto;min-height:0;margin:0 var(--edge);padding:0}
   .words .step{margin-top:var(--section-gap)}
+  .pin{display:block}
+  .pin .step{position:sticky;top:6vh;top:clamp(6svh,50svh - 52vw - 5em,16svh)}
+  .pin::after{content:"";display:block;height:80vh;height:80svh}
+  @media (scripting:none),(prefers-reduced-motion:reduce){
+    .pin:not(.moving)::after{display:none}
+    .pin:not(.moving) .step{position:relative;top:auto}
+  }
   .story > .step{padding-top:92px}
   .step > * + *{margin-top:14px}
   .words .step > *{max-width:34em}
@@ -165,6 +172,10 @@ td:nth-child(n + 2){min-width:130px;color:var(--soft)}
   .step{min-height:88vh;padding-right:50%}
   .step .hole{position:absolute;inset:0 calc(-1 * var(--edge)) auto 52%;height:88vh;max-height:none;margin:0}
   .story > .step .hole{top:60px;height:calc(88vh - 60px);max-height:none}
+  @media (max-width:599px){
+    .pin .step{padding:0}
+    .step .map{position:relative;inset:auto}
+  }
   @media (max-width:499px){
     .step:has(.night){padding:0}
     .step .night{inset:auto;position:relative;max-width:100svh;height:100svh;margin:auto}
