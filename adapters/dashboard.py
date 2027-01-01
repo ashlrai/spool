@@ -539,7 +539,6 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None, *, ma
         mapped = destinations(source, mappings)
     if source in ("claude", "grok"):
         by_label = {}
-        resets = {}
         amount = cache(dollars)
 
         @cache
@@ -549,6 +548,14 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None, *, ma
             return claude_meter(value, parse=amount)
 
         today = None
+
+        @cache
+        def reset_end(value):
+            nonlocal today
+            if today is None:
+                today = datetime.fromtimestamp(now, zone).date()
+            return next_reset(value, zone, now, today=today)
+
         require(isinstance(rows, (list, tuple)))
         for row in rows:
             label = meter_row(row)[0]
@@ -566,15 +573,12 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None, *, ma
                 raise MeterMissing(key) from None
             if source == "claude":
                 bps = meter_bps(value)
-                end = resets.get(reset)
                 if key == "24-hour limit" and not reset and bps == 10000:
                     # Its time starts with the first use, and until then the page names no
                     # end. This one only stands in until the next reading.
                     end = now + 900
-                elif end is None:
-                    if today is None:
-                        today = datetime.fromtimestamp(now, zone).date()
-                    end = resets[reset] = next_reset(reset, zone, now, today=today)
+                else:
+                    end = reset_end(reset)
                 if key == "24-hour limit" and end > now + 86400:
                     end_local = datetime.fromtimestamp(end, zone).replace(tzinfo=None)
                     now_local = datetime.fromtimestamp(now, zone).replace(tzinfo=None)
