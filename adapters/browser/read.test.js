@@ -178,6 +178,35 @@ test("account choices in open popovers do not identify the active organization",
     [["weekly", "24% used", reset]]);
 });
 
+test("account choices in menus and listboxes do not identify the active organization", () => {
+  const label = "Weekly included usage";
+  const reset = "Resets Mar 4, 2031 (UTC)";
+  const usage = element("div", { role: "region", "aria-label": label }, [
+    element("div", { role: "meter", "aria-label": label, "aria-valuemin": "0",
+      "aria-valuemax": "100", "aria-valuenow": "24", "aria-valuetext": "24% used" }),
+  ], "Weekly\n" + reset);
+  for (const role of ["menu", "listbox"]) {
+    const picker = element("div", { role }, [button()]);
+    assert.equal(run("openai", [button("Other org"), picker, table()]), null);
+    assert.deepEqual(run("openai", [button(), picker, table()]), [credit]);
+    const wrapper = element("div", { role: "button" }, [element("div", { role }, [], org)], org);
+    assert.equal(run("anthropic", [wrapper, table([promo], true)]), null);
+    const more = element("div", { role }, [button("Next page")]);
+    assert.equal(run("openai", [button(), more, table()]), null);
+    assert.equal(run("grok", [button("Other org"), picker, usage], { labels: ["weekly"] }), null);
+    assert.deepEqual(run("grok", [button(), picker, usage], { labels: ["weekly"] }),
+      [["weekly", "24% used", reset]]);
+  }
+  for (const role of ["menuitem", "menuitemradio", "menuitemcheckbox", "option"]) {
+    const item = element("button", { role }, [], org);
+    assert.equal(run("openai", [button("Other org"), item, table()]), null);
+    assert.deepEqual(run("openai", [button(), item, table()]), [credit]);
+    const wrapper = element("div", { role: "button" }, [element("span", { role }, [], org)], org);
+    assert.equal(run("anthropic", [wrapper, table([promo], true)]), null);
+    assert.equal(run("grok", [button("Other org"), item, usage], { labels: ["weekly"] }), null);
+  }
+});
+
 test("reject ambiguous, incomplete, paginated or non-rendered grant tables", () => {
   for (const change of [
     t => { t.tHead.rows[0].cells[0].innerText = "New heading"; },

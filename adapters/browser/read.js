@@ -219,6 +219,11 @@ function readDashboard(source, account, labels, offers) {
     const wanted = typeof account === "string" ? clean(account) : "";
     if (!valid(wanted) || wanted.length > 128) return false;
     const button = 'button,[role="button"]';
+    const excluded = [
+      unsafe, anyDialog, busy,
+      '[role="menu"]', '[role="listbox"]', '[role="menuitem"]',
+      '[role="menuitemradio"]', '[role="menuitemcheckbox"]', '[role="option"]',
+    ].join(",");
     const controls = document.querySelectorAll(tableButtons ? button + ',a[href],[role="link"]' : button);
     let count = 0, checked = 0;
     const owners = new Map();
@@ -233,8 +238,7 @@ function readDashboard(source, account, labels, offers) {
         if (tableButtons && turnsPage(b, label)) return false;
         // An account switcher can list organizations other than the active one.
         if (label === wanted && (!tableButtons || b.matches(button)) &&
-            !b.closest([unsafe, anyDialog, busy].join(",")) &&
-            !b.querySelector([unsafe, anyDialog, busy].join(","))) count++;
+            !b.closest(excluded) && !b.querySelector(excluded)) count++;
       } else if (tableButtons) {
         let owner = owners.get(container);
         if (owner === undefined) {
