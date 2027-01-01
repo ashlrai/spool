@@ -1603,6 +1603,9 @@ class Keeper:
 
     def place(self, kind):
         """The one of this kind that a person uses. None is the managed one."""
+        # Packaged apps share one staging record wherever they are installed.
+        if kind == "desktop" and self.target not in MAC_CPU:
+            return None
         found = [path for path, each in self.places() if each == kind]
         own = self.app if kind == "desktop" else None if self.app else self.running
         return own if own in found else found[0] if found else None

@@ -2101,7 +2101,15 @@ class UpdateTests(unittest.TestCase):
             binary.write_bytes(native_binary(self.target, b"spool 1.0.0\n"))
             binary.chmod(0o700)
         self.release("v1.1.0")
-        self.assertEqual(self.app("1.0.0").run("stage", self.tag)["status"], "manual")
+        staged = self.app("1.0.0").run("stage", self.tag)
+        self.assertEqual(staged["status"], "manual")
+        args = ["install.py", "status", "--kind", self.kind, "--current", "1.0.0",
+                "--running-cli", str(folder / "spool.exe")]
+        with patch.object(sys, "argv", args), patch.object(Path, "home", return_value=self.home), \
+             patch.object(updater, "host", return_value=self.target):
+            status = updater.main()
+        self.assertEqual((status["staged"], status["path"]), ("1.1.0", staged["path"]))
+        self.assertIsNone(status["destination"])
         keeper = updater.Keeper(self.home, self.target)
         with patch.object(updater, "worker_active", return_value=False), \
              patch.object(keeper, "works", return_value=False):
