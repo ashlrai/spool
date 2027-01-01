@@ -185,7 +185,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(linux, [(k, 4) for k in range(1, 5)])
         self.assertEqual(interface, [(k, 3) for k in range(1, 4)])
         self.assertIn("name: Linux 1, os: ubuntu-latest, build: engine, part: 1/4", text)
-        self.assertIn("needs: [linux, interface, mac, windows, prove]", text)
+        self.assertIn("needs: [linux, interface, mac, mac_daily, windows, prove]", text)
         self.assertIn("if: github.event_name != 'merge_group' && github.event_name != 'schedule'", text)
         linux_job = text.split("\n  linux:\n", 1)[1].split("\n  interface:\n", 1)[0]
         self.assertIn("name: Linux 1,", linux_job)

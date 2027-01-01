@@ -72,7 +72,9 @@ spool init my-devin --all-in --track devin-max-cli --connect devin \
   --devin-workspace /absolute/path/to/empty-folder
 ```
 
-This is the Max example. For the appropriate other plan and reading source,
+This is the Max example on macOS or Linux, where `devin-max-cli` reads the
+weekly balance from [Devin CLI's screen](usage.md#grok-and-devin-max). On
+Windows, use `--track devin-max` instead. For Pro or another reading source,
 see [providers](providers.md#devin) and [Devin usage](usage.md#devin-from-another-source).
 The generated worker defaults to the newest eligible version of `swe-high`.
 The included route rechecks the signed-in CLI's current free tier before each
@@ -87,8 +89,10 @@ It does not turn a local worker into a cloud session.
   authoritative usage readings and confirm paid-overflow settings first.
 
 In the new pool, `spool providers --refresh` gets the current catalog and
-`spool models` displays its evidence. `spool access` and `spool usage` help
-distinguish sign-in, observed balances and unknown data. Run the offline
+`spool models` displays its evidence. Run `spool access --refresh` and
+`spool usage --refresh` to observe sign-in and remaining balances; without
+`--refresh`, `spool access` and `spool usage` read only cached state and show
+unobserved data as unknown. Run the offline
 `spool improve run improve.json --plan` only after creating a valid
 [improvement program](improve.md#start), which needs workers on at least two accounts; a plan is not proof that a subsequent provider call will fit or be free.
 Refer to [the first proven change](start.md) for the test contract.

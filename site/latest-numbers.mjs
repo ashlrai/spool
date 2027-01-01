@@ -201,13 +201,26 @@ export function paintDownloads(doc,n){
   return true
 }
 
+// Reconstruct every nonempty quarter before checking the dated receipt.
+function buildReceipt(doc,rows){
+  try{
+    const snapshot=JSON.parse(doc.querySelector('[data-latest-receipt]')?.textContent??'null')
+    if(rows){
+      if(!Array.isArray(rows.pace)||rows.pace.length>MAX_PACE)return null
+      let at=0
+      snapshot.history.rows=rows.history
+      snapshot.pace.rows=rows.pace.map(row=>Array.isArray(row)&&row.length===3&&integer(row[0])
+        ?[at+=row[0]*QUARTER,row[1],row[2]]:null)
+    }
+    return project(snapshot,{now:Infinity})
+  }catch{return null}
+}
+
 // A single poll at most each minute. Hidden tabs and unrelated pages do not
 // make requests; failures retain the prior dated render and do not retry early.
-export function controller({doc,location,fetcher,clock=Date.now,paint=paintHome,pace}){
+export function controller({doc,location,fetcher,clock=Date.now,paint=paintHome,pace,rows}){
   const home=location.pathname==='/'&&!new URLSearchParams(location.search??'').has('look'), numbers=location.pathname==='/numbers'
-  const original=doc.querySelector('[data-latest-receipt]')
-  let floor=null
-  try{floor=project(JSON.parse(original?.textContent??'null'),{now:Infinity})}catch{}
+  let floor=buildReceipt(doc,rows)
   let last=-Infinity,busy=false
   const report=message=>{
     if(!numbers||doc.visibilityState!=='visible')return
@@ -249,8 +262,8 @@ export function starController({doc,location,fetcher,clock=Date.now}){
   return {eligible,poll}
 }
 
-export function boot(win,doc,fetcher){
-  const state=controller({doc,location:win.location,fetcher,pace:n=>{
+export function boot(win,doc,fetcher,rows){
+  const state=controller({doc,location:win.location,fetcher,rows,pace:n=>{
     const panel=doc.querySelector('[data-pace-panel]')
     if(!panel)return false
     const detail={receipt:n,accepted:false}
@@ -267,4 +280,3 @@ export function boot(win,doc,fetcher){
   poll()
   return state
 }
-if(typeof document!=='undefined'&&typeof window!=='undefined')boot(window,document,fetch)

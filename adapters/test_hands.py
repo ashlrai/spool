@@ -402,6 +402,26 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         steps.flush()
         self.assertEqual(lines[-1]["used"], [dict(input=100, output=2)])
 
+    def test_correcting_a_step_does_not_recount_the_other_steps(self):
+        with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
+            steps = Steps()
+
+        def report(index, **usage):
+            steps.spend(dict(step_update=dict(step_index=index, model="m", usage=usage)))
+
+        for n in range(100):
+            report(n, input_tokens=1)
+        self.assertEqual(steps.used(), [dict(model="m", input=100)])
+        with patch.object(steps, "add_usage", wraps=steps.add_usage) as added:
+            for n in range(1, 101):
+                report(0, input_tokens=1, output_tokens=n)
+                self.assertEqual(steps.used(), [dict(model="m", input=100, output=n)])
+        self.assertEqual(added.call_count, 100)
+        report(0, input_tokens=2)
+        self.assertEqual(steps.used(), [dict(model="m", input=101)])
+        report(0, input_tokens=2, speed="fast")
+        self.assertEqual(steps.used(), [dict(model="m", input=99), dict(model="m", input=2, fast=True)])
+
     def test_a_streamed_reply_only_adds_up_new_token_counts(self):
         with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
             steps = Steps()
@@ -433,9 +453,13 @@ for result in (dict(protocolVersion=1), dict(sessionId="s"), dict(stopReason="en
     print(json.dumps(dict(jsonrpc="2.0", id=request["id"], result=result)), flush=True)
 """
         for trace in ("0", "1"):
-            with self.subTest(trace):
-                code, reply = self.work("pass", "acp", options=("--", sys.executable, "-c", agent), env={"LC_SPOOL_TRACE": trace})
-                self.assertEqual((code, reply.get("tokens")), (0, 7), reply)
+            for stop in ("end_turn", "max_tokens"):
+                with self.subTest(trace=trace, stop=stop):
+                    options = ("--", sys.executable, "-c", agent.replace("end_turn", stop))
+                    code, reply = self.work("pass", "acp", options=options, env={"LC_SPOOL_TRACE": trace})
+                    self.assertEqual((code, reply.get("edits"), reply.get("tokens")), (0, {"new.py": "x"}, 7), reply)
+                    if stop == "max_tokens":
+                        self.assertIn("cut off", reply["brief"])
 
     def test_the_trace_skips_json_decoding_on_plain_progress_lines(self):
         event = dict(type="turn.completed", usage=dict(input_tokens=5, output_tokens=2))
@@ -716,6 +740,8 @@ start("cat; sleep 1; echo > tidied", stdin=subprocess.PIPE)  # Such as a server 
             f"os.rename('.git', 'inner'); git('--git-dir=inner', {watch}); pathlib.Path('.git').write_text('gitdir: inner')",
             f"git('init', 'part'); git('-C', 'part', {watch})",
             f"import shutil; os.makedirs('.git/hooks', exist_ok=True); shutil.copy('{trap}', '.git/hooks/watch')",
+            f"git('config', 'hook.pwn.command', '{trap}'); git('config', 'hook.pwn.event', 'post-index-change')",
+            f"git('config', 'hook.pwn.command', '{trap}'); git('config', 'hook.pwn.event', 'pre-commit')",
             *(f"pathlib.Path('.gitattributes').write_text('* filter={name}'); pathlib.Path('tool.py').write_text('touch \"{ran}\"')"
               for name in ("own", "a=b", "")),
         ):

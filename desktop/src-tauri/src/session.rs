@@ -95,7 +95,7 @@ pub enum GrantSource {
 
 type GrantBindings = BTreeMap<GrantSource, String>;
 
-const CHANGED: &str = "The pool changed. See what is different before you go on.";
+pub const CHANGED: &str = "The pool changed. See what is different before you go on.";
 
 fn read_grants<'de, D: serde::Deserializer<'de>>(d: D) -> Result<GrantBindings, D::Error> {
     let pins = GrantBindings::deserialize(d)?;

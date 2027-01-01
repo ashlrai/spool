@@ -130,6 +130,7 @@ impl Fleet {
         self.write("pool.json", &self.pool.to_string());
         let out = Command::new(env!("CARGO_BIN_EXE_spool"))
             .args(args)
+            .env_remove("SPOOL_WORKER")
             .current_dir(self.root())
             .output()
             .unwrap();

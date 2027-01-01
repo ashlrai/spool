@@ -26,6 +26,7 @@ use std::{
 
 const SPOOL: &str = "ashlrai/spool";
 const CLAIM: &str = "Taking this.";
+const FIELDS: &str = "number,title,body,createdAt,comments";
 /// How each answer on GitHub ends. Whoever looks for requests there leaves out what ends so.
 pub(crate) const AUTOMATIC: &str = "This is an automatic answer from Spool.";
 const MARK: &str = "<!-- spool-contribution -->";
@@ -268,7 +269,7 @@ impl<'a> GitHub<'a> {
                 "--limit",
                 "100",
                 "--json",
-                "number,title,body,comments",
+                FIELDS,
             ],
             "could not list the open issues",
         )
@@ -285,14 +286,18 @@ impl<'a> GitHub<'a> {
         )?;
         let id = claim_id(std::str::from_utf8(&link)?.trim())
             .context("GitHub did not say which comment it wrote")?;
-        let view = self.json::<Comments>(
+        let view = self.json::<Issue>(
             &[
-                "issue", "view", &number, "--repo", self.repo, "--json", "comments",
+                "issue", "view", &number, "--repo", self.repo, "--json", FIELDS,
             ],
             "could not check who took the issue first",
         );
         let first = view.map(|view| {
-            let claims = view.comments.iter().filter(|c| c.takes(now()));
+            let at = now();
+            if view.claimed_in_body(at) {
+                return false;
+            }
+            let claims = view.comments.iter().filter(|c| c.takes(at));
             claims
                 .min_by_key(|c| (&c.created_at, claim_id(&c.url)))
                 .is_some_and(|c| claim_id(&c.url) == Some(id) && c.author.is(login))
@@ -411,9 +416,12 @@ struct Comment {
 impl Comment {
     /// Whether it takes the issue. A day later it no longer does.
     fn takes(&self, now: u64) -> bool {
-        self.body.trim_start().starts_with(CLAIM)
-            && moment(&self.created_at).is_none_or(|at| at + DAY > now)
+        self.body.trim_start().starts_with(CLAIM) && recent(&self.created_at, now)
     }
+}
+
+fn recent(created_at: &str, now: u64) -> bool {
+    moment(created_at).is_none_or(|at| at + DAY > now)
 }
 
 /// GitHub writes a time as 2026-12-22T09:30:00Z.
@@ -428,19 +436,57 @@ fn moment(stamp: &str) -> Option<u64> {
 }
 
 #[derive(Deserialize)]
-struct Comments {
-    comments: Vec<Comment>,
-}
-
-#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Issue {
     number: u64,
     title: String,
     body: String,
+    created_at: String,
     comments: Vec<Comment>,
 }
 
 impl Issue {
+    /// A signed claim can be in the issue itself. Replies must not renew it.
+    fn claimed_in_body(&self, now: u64) -> bool {
+        if !recent(&self.created_at, now) {
+            return false;
+        }
+        let mut fence = None;
+        self.body.lines().any(|line| {
+            if line.starts_with("    ") || line.starts_with('\t') {
+                return false;
+            }
+            let text = line.trim();
+            if let Some((mark, width)) = fence {
+                if text.len() >= width && text.trim_start_matches(mark).is_empty() {
+                    fence = None;
+                }
+                return false;
+            }
+            if let Some(mark @ ('`' | '~')) = text.chars().next() {
+                let width = text.len() - text.trim_start_matches(mark).len();
+                if width >= 3 {
+                    fence = Some((mark, width));
+                    return false;
+                }
+            }
+            if text.starts_with('>') {
+                return false;
+            }
+            let Some((said, name)) = text.rsplit_once(". ") else {
+                return false;
+            };
+            let whole = |s: &str| {
+                matches!(
+                    s,
+                    "I take it" | "I take all of them" | "I take all of them, from the top"
+                ) || s.starts_with("I take all of them, each with ")
+            };
+            (said == CLAIM.trim_end_matches('.') || said.split(". ").any(whole))
+                && spec::identifier(name).is_ok()
+        })
+    }
+
     fn branch(&self) -> String {
         format!("spool/issue-{}", self.number)
     }
@@ -1706,7 +1752,9 @@ fn visit<'a>(
         if job.full(&pulls) {
             return report.end(OPEN_PR_LIMIT, TOO_MANY_PRS);
         }
-        if issue.comments.iter().any(|c| c.takes(now()))
+        let at = now();
+        if issue.claimed_in_body(at)
+            || issue.comments.iter().any(|c| c.takes(at))
             || pulls.iter().any(|pull| pull.answers(gh.repo, &issue))
         {
             report.skipped.push(skip("taken"));
@@ -1837,6 +1885,7 @@ mod tests {
             number: 1,
             title: "Repair it".into(),
             body: "See `src/c.py`.".into(),
+            created_at: String::new(),
             comments: vec![],
         };
         let given = |room| -> Result<(Vec<String>, Vec<String>)> {
@@ -1944,6 +1993,45 @@ mod tests {
             assert_eq!(fs::read_to_string(outside.path().join("secret"))?, "keep\n");
         }
         Ok(())
+    }
+
+    #[test]
+    fn a_signed_claim_in_prose_is_different_from_an_example_or_a_partial_claim() {
+        let stamp = "2024-02-29T12:30:05Z";
+        let start = moment(stamp).unwrap();
+        let taken = |body: &str, age| {
+            let issue = json!({"number":1, "title":"Fix spelling", "body":body,
+                "createdAt":stamp, "comments":[]});
+            serde_json::from_value::<Issue>(issue)
+                .unwrap()
+                .claimed_in_body(start + age)
+        };
+        for claim in [
+            "Two corrections. I take it. helper",
+            "`file`. I take it. helper",
+            "I take all of them, from the top. Each has a test. helper\n\n---\nFooter",
+            "I take all of them, each with a test. helper",
+            "Taking this. helper",
+            "```\nExample\n````\nTaking this. helper",
+        ] {
+            assert!(taken(claim, DAY - 1));
+            assert!(!taken(claim, DAY));
+        }
+        for other in [
+            "I take all of them.",
+            "I take one of them. helper",
+            "I take all of them, except the last two. helper",
+            "I take all of them, if you want me to. helper",
+            "Comment `Taking this. helper` first.",
+            "`I take it. helper`",
+            "> I take all of them. helper",
+            "Example:\n```\nTaking this. helper\n```",
+            "````markdown\n```\nTaking this. helper\n```\n````",
+            "~~~\n```\nTaking this. helper\n```\n~~~",
+            "```\n```example\nTaking this. helper\n```",
+        ] {
+            assert!(!taken(other, 0), "{other}");
+        }
     }
 
     #[test]

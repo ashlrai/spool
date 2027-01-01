@@ -32,6 +32,24 @@ pub fn install_cli(destination: &Path) {
     }
 }
 
+/// A script that runs right away. Another program writes it: whatever a test beside this one
+/// starts holds what this process has open to write until it runs itself, and for that moment
+/// Linux starts nothing from such a file.
+#[cfg(unix)]
+pub fn executable(path: &Path, text: &str) {
+    use std::{io::Write, process};
+    let mut writer = process::Command::new("sh")
+        .args(["-c", "umask 077 && cat > \"$0\" && chmod 700 \"$0\""])
+        .arg(path)
+        .stdin(process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut text_in = writer.stdin.take().unwrap();
+    text_in.write_all(text.as_bytes()).unwrap();
+    drop(text_in);
+    assert!(writer.wait().unwrap().success());
+}
+
 /// Root reads and writes what is closed to it, and a container often runs as
 /// root. Without that right it is like anyone else.
 #[cfg(unix)]

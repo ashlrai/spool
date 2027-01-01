@@ -165,6 +165,11 @@ fn argv(line: &str) -> Vec<String> {
     line.split_whitespace().map(str::to_owned).collect()
 }
 
+/// Keep a folder name in one argument even when it contains spaces.
+fn arguments<const N: usize>(words: [&str; N]) -> Vec<String> {
+    words.map(str::to_owned).into()
+}
+
 fn one_of(word: &str, list: &str) -> bool {
     list.split_whitespace().any(|w| w == word)
 }
@@ -818,17 +823,60 @@ impl<'a> Project<'a> {
         })
     }
 
+    /// A workspace with a package at its root otherwise tests only that package.
+    /// Keep the project's own choice of members when it made one.
+    fn all_members(&self, folder: &str, from: &str) -> bool {
+        let Some(text) = self.text.get(from) else {
+            return false;
+        };
+        let mut workspace = false;
+        for line in text.lines() {
+            let line = line.split('#').next().unwrap_or_default().trim();
+            let table = line.strip_prefix('[').and_then(|s| s.strip_suffix(']'));
+            workspace |= table.is_some_and(|name| name.trim() == "workspace");
+            // Quoted keys may spell default-members with escapes.
+            if let Some((key, _)) = line.split_once('=')
+                && (key.contains("default-members") || key.contains('\\'))
+            {
+                return false;
+            }
+        }
+        if !workspace {
+            return false;
+        }
+        // A workflow may name one of the member manifests. For a script or
+        // a step with its own working directory we cannot tell which one.
+        let chosen = self.found.iter().any(|d| {
+            let run = &d.group.run;
+            d.group.id.starts_with("cargo-")
+                && d.group.id.contains("test")
+                && inside(run).is_none_or(|at| Path::new(at).starts_with(folder))
+        });
+        let scripts = self
+            .scripts
+            .iter()
+            .flat_map(|s| s.runs.iter().map(String::as_str));
+        let left = self.left.iter().filter_map(|row| row["runs"].as_str());
+        !chosen
+            && !scripts.chain(left).any(|line| {
+                let mut words = line.split(|c: char| !c.is_ascii_alphanumeric());
+                words.any(|w| w.eq_ignore_ascii_case("cargo"))
+                    && words.any(|w| one_of(w, "test nextest"))
+            })
+    }
+
     /// The same for projects of their own below the top, if none of their kind is above them.
     fn below(&mut self) {
         let mut runs = vec![];
-        for (kind, line) in [
-            ("go.mod", "go -C {} test ./..."),
-            ("Cargo.toml", "cargo test --manifest-path {}/Cargo.toml"),
-        ] {
+        for kind in ["go.mod", "Cargo.toml"] {
             for folder in self.starts(kind).filter(|folder| !folder.is_empty()) {
                 let from = format!("{folder}/{kind}");
-                let all = self.says(&from, "[workspace");
-                let mut run = argv(&line.replace("{}", folder));
+                let all = kind == "Cargo.toml" && self.all_members(folder, &from);
+                let mut run = if kind == "go.mod" {
+                    arguments(["go", "-C", folder, "test", "./..."])
+                } else {
+                    arguments(["cargo", "test", "--manifest-path", &from])
+                };
                 run.extend(all.then(|| "--workspace".to_owned()));
                 runs.push((format!("{} test {folder}", run[0]), run, from));
             }
@@ -1067,7 +1115,7 @@ impl<'a> Project<'a> {
         }
         if uses("go.mod") {
             group.first = match folder.strip_suffix('/') {
-                Some(folder) => argv(&format!("go -C {folder} mod download")),
+                Some(folder) => arguments(["go", "-C", folder, "mod", "download"]),
                 None => argv("go mod download"),
             };
             // Go remembers what it built there.
@@ -1087,17 +1135,17 @@ impl<'a> Project<'a> {
                 let program = program.unwrap_or_else(|| self.manager());
                 let at = folder.trim_end_matches('/');
                 group.keep.push(format!("{folder}node_modules"));
-                group.first = argv(&match program {
+                group.first = match program {
                     "npm" if self.has(&format!("{folder}package-lock.json")) => {
-                        format!("npm ci --prefix {at}")
+                        arguments(["npm", "ci", "--prefix", at])
                     }
-                    "npm" => format!("npm install --prefix {at} --no-package-lock"),
-                    "pnpm" => format!("pnpm --dir {at} install --frozen-lockfile"),
+                    "npm" => arguments(["npm", "install", "--prefix", at, "--no-package-lock"]),
+                    "pnpm" => arguments(["pnpm", "--dir", at, "install", "--frozen-lockfile"]),
                     "yarn" if self.has(&format!("{folder}.yarnrc.yml")) => {
-                        format!("yarn --cwd {at} install --immutable")
+                        arguments(["yarn", "--cwd", at, "install", "--immutable"])
                     }
-                    other => format!("{other} --cwd {at} install --frozen-lockfile"),
-                });
+                    other => arguments([other, "--cwd", at, "install", "--frozen-lockfile"]),
+                };
             }
         } else if self.has("package.json")
             && (kind == "package.json" || kind == "Makefile")
@@ -1230,7 +1278,7 @@ impl<'a> Project<'a> {
         for _ in 0..tries {
             if !passed && draft.seconds < 600.0 {
                 let began = Instant::now();
-                passed = room.command(
+                (passed, _) = room.command(
                     &name,
                     &group.run,
                     &group.env,
@@ -1590,6 +1638,7 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
             || p.rsplit('/').next() == Some("conftest.py")
             || p.contains("requirements") && any(".txt")
             || any("package.json sh")
+            || p.ends_with("/Cargo.toml") && !aside(p) && !files.contains_key("Cargo.toml")
             || one_of(p, "Cargo.toml pyproject.toml pytest.ini tox.ini setup.cfg")
             || p.starts_with(".github/workflows/") && any(".yml .yaml")
     };
@@ -2067,6 +2116,113 @@ mod tests {
         assert_eq!(
             one(&own),
             ["unittest: python3 -m unittest tests/test_a.py, "]
+        );
+    }
+
+    #[test]
+    fn a_nested_cargo_workspace_keeps_the_projects_choice_of_members() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let repo = tmp.path().join("repo");
+        let project = repo.join("native");
+        fs::create_dir_all(project.join("member/src"))?;
+        fs::create_dir_all(project.join("src"))?;
+        fs::write(project.join("src/lib.rs"), "")?;
+        fs::write(project.join("member/src/lib.rs"), "")?;
+        let git = std::process::Command::new("git")
+            .current_dir(&repo)
+            .args(["init", "-q"])
+            .status()?;
+        assert!(git.success());
+        let package = "[package]\nname = 'app'\nversion = '0.1.0'\n";
+        let workspace = format!("{package}[ workspace ] # members below\nmembers = ['member']\n");
+        let manifest = project.join("Cargo.toml");
+        fs::write(
+            project.join("member/Cargo.toml"),
+            "[package]\nname = 'member'\n",
+        )?;
+        // Use the real file reader. Giving Project the manifest directly hid the missing flag.
+        let list = || write(&repo, &tmp.path().join("memory"), 1, true);
+        let usual = "cargo test --manifest-path native/Cargo.toml";
+        fs::write(&manifest, &workspace)?;
+        assert_eq!(list()?["checks"][0]["runs"], format!("{usual} --workspace"));
+        fs::write(&manifest, format!("{workspace}default-members = ['.']\n"))?;
+        assert_eq!(list()?["checks"][0]["runs"], usual);
+        fs::write(&manifest, format!("{package}# [workspace]\n"))?;
+        assert_eq!(list()?["checks"][0]["runs"], usual);
+
+        fs::write(&manifest, &workspace)?;
+        let flows = repo.join(".github/workflows");
+        fs::create_dir_all(&flows)?;
+        let selected = format!("{usual} -p app");
+        fs::write(
+            flows.join("ci.yml"),
+            format!("steps:\n  - run: {selected}\n"),
+        )?;
+        let plan = list()?;
+        assert_eq!(plan["checks"].as_array().unwrap().len(), 1);
+        assert_eq!(plan["checks"][0]["runs"], selected);
+        assert!(!repo.join("checks.json").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn a_check_for_one_workspace_member_does_not_opt_in_the_others() {
+        let workspace = (
+            "native/Cargo.toml",
+            "[package]\nname = 'app'\n[workspace]\nmembers = ['member', 'other']\n",
+        );
+        let member = ("native/member/Cargo.toml", "[package]\nname = 'member'\n");
+        let other = ("native/other/Cargo.toml", "[package]\nname = 'other'\n");
+        let ci = ".github/workflows/ci.yml";
+        for check in [
+            (
+                ci,
+                "steps:\n  - run: cargo test --manifest-path native/member/Cargo.toml\n",
+            ),
+            (
+                ci,
+                "steps:\n  - run: cargo test -p member\n    working-directory: native\n",
+            ),
+            (
+                "Makefile",
+                "CARGO ?= cargo\ntest:\n\t$(CARGO) test --manifest-path native/Cargo.toml -p member\n",
+            ),
+        ] {
+            let (found, _) = look(&[workspace, member, other, check]);
+            assert!(
+                !found.iter().any(|run| run.contains("--workspace")),
+                "{found:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_folder_with_spaces_stays_one_argument_for_setup_and_tests() {
+        let web = r#"{"scripts":{"test":"node --test"},"dependencies":{}}"#;
+        let names = [
+            "Math Tools/Cargo.toml",
+            "Math Core/Cargo.toml",
+            "Go API/go.mod",
+            "Web App/package.json",
+        ];
+        let files: Files = names.map(|p| (p.to_owned(), Default::default())).into();
+        let text = BTreeMap::from([("Web App/package.json", web.to_owned())]);
+        let mut project = Project::new(&files, text);
+        project.look();
+        let mut checks = BTreeMap::new();
+        for mut draft in std::mem::take(&mut project.found) {
+            project.prepare(&mut draft.group);
+            checks.insert(draft.from, draft.group);
+        }
+        for path in ["Math Tools/Cargo.toml", "Math Core/Cargo.toml"] {
+            assert_eq!(checks[path].run, ["cargo", "test", "--manifest-path", path]);
+        }
+        let go = &checks["Go API/go.mod"];
+        assert_eq!(go.run, ["go", "-C", "Go API", "test", "./..."]);
+        assert_eq!(go.first, ["go", "-C", "Go API", "mod", "download"]);
+        assert_eq!(
+            checks["Web App/package.json"].first,
+            ["npm", "install", "--prefix", "Web App", "--no-package-lock"]
         );
     }
 

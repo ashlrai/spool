@@ -28,7 +28,7 @@ where possible. Review the patch and the evidence before using the result.
 | --- | --- |
 | Small business website | A fixture with opening hours and a contact form renders at narrow and wide screen sizes; a fake submission goes only to the test handler. Check keyboard use and review the real layout before publishing. |
 | Enterprise resource planning (ERP) | A local fixture maps purchase orders or inventory records into the required schema, rejects missing fields and reconciles quantities and totals against expected values. |
-| Point-of-sale (POS) | In a test environment, replay a synthetic sale, return and repeated event. The inventory and refund ledger stay consistent and duplicate events do not create duplicate records. No real charges. |
+| Point-of-sale (POS) | [Fix a double-counted return offline](../examples/pos-stock/README.md). Spool checks a local script’s fix against synthetic records. It expects two distinct returns and nine mugs in stock even when one return arrives twice. No provider calls, customer data, POS connection or payments. |
 | Customer relationship management (CRM) | Import fake contacts into a test copy. Fields map correctly, duplicate records are handled according to the agreed rule and rerunning an import does not make unintended changes. |
 | Finance and internal reporting | Given a fixed sample ledger, check a report's totals, dates and treatment of missing records against known results. An authorized person verifies the business rules. |
 | Operations and sales workflows | A test work queue assigns a sample request to the intended team and records the status changes. An email template produces a draft from a fake record; it does not send a message. |

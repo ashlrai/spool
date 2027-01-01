@@ -27,18 +27,30 @@ Leave it when
 
 ## Try it without an account
 
-Ask first, because this puts a program on their computer. The second command takes a few
-seconds, starts no agent, contacts nobody and ends with `"status":"verified"`.
+Ask first, because this puts a program on their computer. Run all three lines for
+their shell together. The second line puts the new `spool` first on this terminal's
+path. If you set `SPOOL_INSTALL_DIR`, use that folder in the second line.
+
+**macOS or Linux**
 
 ```sh
 curl -fsSL https://spoolsf.com/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
 spool up spool-demo
 ```
 
-On Windows the first line is `irm https://spoolsf.com/install.ps1 | iex`. If the person
-also wants the app, end the line for macOS and Linux with `| sh -s -- --app`, or put
-`$env:SPOOL_APP = 1;` before the one for Windows. [What it changes on the
-computer](../docs/releases.md) is one page.
+**Windows (PowerShell)**
+
+```
+irm https://spoolsf.com/install.ps1 | iex
+$env:Path = "$env:LOCALAPPDATA\Programs\Spool;$env:Path"
+spool up spool-demo
+```
+
+The demo takes a few seconds, starts no agent and contacts nobody. In JSON, look
+for `"status":"verified"`. If the person also wants the app, end the first line
+with `| sh -s -- --app` on macOS or Linux, or put `$env:SPOOL_APP = 1;` before
+it on Windows. [What it changes on the computer](../docs/releases.md) is one page.
 
 ## What needs a yes from the person
 

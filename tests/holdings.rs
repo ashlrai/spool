@@ -138,7 +138,10 @@ fn what_was_in_the_way_of_duet_is_said_until_its_page_is_read() {
         (&limits[1]["percent_left"], &limits[1]["help"]),
         (&json!(87.0), &Value::Null)
     );
-    assert_eq!(limits[0]["note"], "Its time starts with the first use.");
+    assert_eq!(
+        limits[0]["note"],
+        "It has not started. Its time begins with the first request."
+    );
     let mut kept: Value = serde_json::from_slice(&fs::read(&ledger).unwrap()).unwrap();
     assert!(kept["claude_page"].is_null());
 

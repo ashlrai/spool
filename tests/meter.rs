@@ -204,6 +204,35 @@ fn the_first_refresh_after_an_update_brings_the_new_reader() {
     );
 }
 
+/// Where a queue never rests that can last for weeks.
+#[test]
+fn a_refresh_beside_work_of_another_version_starts_its_own_reader() {
+    use sha2::{Digest, Sha256};
+    let mut f = Fixture::new();
+    let at = |name: &str| f.dir.path().join(name);
+    let (reader, seen) = (at("usage.py"), at("seen"));
+    let earlier = "raise SystemExit('an earlier version')\n";
+    fs::write(&reader, earlier).unwrap();
+    let notes = json!({"usage.py":[format!("{:x}", Sha256::digest(earlier))]});
+    fs::write(at(".scripts.json"), notes.to_string()).unwrap();
+    fs::create_dir_all(at(".spool")).unwrap();
+    let work = fs::File::create(at(".spool/software.lock")).unwrap();
+    work.lock_shared().unwrap();
+    // It shows what it would have read.
+    f.pool["collectors"]["second"] = json!({"command":["cp",reader,seen],"windows":["other"]});
+    let refresh = ["usage", "--refresh", "--collector", "second"];
+    f.cli(&refresh, "", 1);
+    let own = include_str!("../adapters/usage.py");
+    let read = |file: &std::path::Path| fs::read_to_string(file).unwrap();
+    assert_eq!(
+        (read(&seen).as_str(), read(&reader).as_str()),
+        (own, earlier)
+    );
+    drop(work);
+    f.cli(&refresh, "", 1);
+    assert_eq!((read(&seen).as_str(), read(&reader).as_str()), (own, own));
+}
+
 #[test]
 fn a_scoped_refresh_checks_every_selector_before_starting_any_collector() {
     let mut t = Fixture::new();

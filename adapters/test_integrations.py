@@ -471,6 +471,45 @@ class Integrations(unittest.TestCase):
                 self.assertEqual(scan.python_sdks(), scan.sdks(scan.PYTHON.values()))
             self.assertEqual(search.call_count, len(scan.PYTHON))
 
+    def test_python_sdks_skip_prefix_checks_for_unrelated_packages(self):
+        comparisons = []
+
+        class Name(str):
+            def lower(self):
+                return Name(super().lower())
+
+            def startswith(self, prefix):
+                if str.startswith(self, "pkg_"):
+                    comparisons.append(len(prefix) if isinstance(prefix, tuple) else 1)
+                return super().startswith(prefix)
+
+        class Entries(list):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def entry(name, marker=False):
+            return SimpleNamespace(
+                name=Name(name),
+                path=name,
+                is_dir=lambda follow_symlinks=False, marker=marker: marker,
+            )
+
+        files = [entry("openai-1.dist-info", marker=True)]
+        files.extend(entry(f"pkg_{i}-1.dist-info") for i in range(3))
+        with tempfile.TemporaryDirectory() as temp:
+            with (
+                patch("integrations.sysconfig.get_path", return_value=temp),
+                patch("integrations.site.getusersitepackages", return_value=temp),
+                patch("integrations.site.getsitepackages", return_value=[]),
+                patch("integrations.WINDOWS", False),
+                patch("integrations.os.scandir", return_value=Entries(files)),
+            ):
+                self.assertEqual(scan.python_sdks(), scan.sdks(["openai"]))
+        self.assertEqual(sum(comparisons), 0)
+
     def test_python_sdks_skip_error_handlers_for_unrelated_packages(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -1180,6 +1219,10 @@ class Integrations(unittest.TestCase):
         ):
             self.assertEqual(scan.main([PRIVATE]), 2)
             self.assertEqual(out.getvalue(), "")
+            broken = io.StringIO()
+            broken.close()
+            with redirect_stderr(broken):
+                self.assertEqual(scan.main([PRIVATE]), 2)
             self.assertEqual(scan.main(["--refresh"]), 0)
             with patch.object(out, "write", side_effect=OSError(PRIVATE)):
                 self.assertEqual(scan.main([]), 1)
@@ -1943,6 +1986,43 @@ class Integrations(unittest.TestCase):
                 patch("integrations.WINDOWS", False),
             ):
                 self.assertEqual(scan.node_sdks(), scan.sdks(()))
+
+    def test_missing_runtime_is_reported_without_a_traceback(self):
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp) / "integrations.py"
+            target.write_bytes((ROOT / "integrations.py").read_bytes())
+            result = subprocess.run(
+                [sys.executable, "-I", "-S", str(target)],
+                capture_output=True,
+                cwd=temp,
+                timeout=12,
+            )
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, b"")
+        self.assertEqual(
+            result.stderr.replace(b"\r\n", b"\n"),
+            b"Shared runtime missing. Restore runtime.py beside integrations.py "
+            b"and retry.\n",
+        )
+
+    def test_runtime_missing_another_file_keeps_the_original_error(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            (folder / "integrations.py").write_bytes((ROOT / "integrations.py").read_bytes())
+            (folder / "runtime.py").write_text(
+                "raise FileNotFoundError(2, 'missing', 'other.py')\n",
+                encoding="utf-8",
+            )
+            result = subprocess.run(
+                [sys.executable, "-I", "-S", str(folder / "integrations.py")],
+                capture_output=True,
+                cwd=temp,
+                timeout=12,
+            )
+        self.assertNotEqual(result.returncode, 0)
+        err = result.stderr.replace(b"\r\n", b"\n")
+        self.assertIn(b"other.py", err)
+        self.assertNotIn(b"Shared runtime missing", err)
 
 
 FAKE = (

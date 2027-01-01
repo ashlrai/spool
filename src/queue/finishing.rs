@@ -1,7 +1,7 @@
 //! A shift that let go of the queue and still finishes the jobs it had begun.
 //! The next one leaves those alone for as long as this one lives.
 use super::{Queue, open_receipt};
-use crate::store::{now, replace, sync_directory};
+use crate::store::{held, now, replace, sync_directory};
 use anyhow::{Result, anyhow, ensure};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -566,6 +566,15 @@ impl Queue<'_> {
             }
         }
         Ok(live)
+    }
+
+    /// Whether this process let go of the queue and only ends what it began.
+    pub(crate) fn finishes(&self, process: u32) -> bool {
+        let process = process.to_string();
+        let own = |stem: &str| stem.split('-').nth(1) == Some(&*process);
+        let entries = self.scan_finishing_entries().unwrap_or_default();
+        let mut entries = entries.iter().filter(|(stem, _)| own(stem));
+        entries.any(|(_, pair)| pair.lock.as_deref().is_some_and(held))
     }
 
     /// Remove what shifts that died have left. The caller holds the edit lock.
