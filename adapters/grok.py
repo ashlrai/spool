@@ -485,7 +485,11 @@ class Arguments(argparse.ArgumentParser):
 def parse(args):
     parser = Arguments(prog="grok.py", allow_abbrev=False)
     commands = parser.add_subparsers(dest="operation", required=True)
-    local_help = "Read local CLI metadata"
+    local_help = (
+        "Read local CLI metadata. "
+        "If cli reports 'missing', install grok (or grok.exe on Windows) "
+        "in an absolute PATH directory."
+    )
     local = commands.add_parser("inventory", allow_abbrev=False, help=local_help, description=local_help)
     usage_help = (
         "Ask the CLI for its plan-level JSON. "

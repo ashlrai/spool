@@ -97,6 +97,18 @@ class GrokTests(unittest.TestCase):
         self.assertNotIn(PRIVATE, out.getvalue())
         self.network.assert_not_called()
 
+    def test_inventory_help_says_how_to_fix_a_missing_cli(self):
+        for args in (["--help"], ["inventory", "--help"]):
+            out = io.StringIO()
+            with redirect_stdout(out), self.assertRaises(SystemExit) as caught:
+                grok.main(args)
+            self.assertEqual(caught.exception.code, 0)
+            text = " ".join(out.getvalue().split())
+            self.assertIn("cli reports 'missing'", text)
+            self.assertIn("PATH", text)
+            self.assertNotIn(PRIVATE, text)
+        self.network.assert_not_called()
+
     def test_dry_inventory_and_missing_build_key_are_distinct(self):
         os.environ.pop(grok.KEY)
         os.environ["XAI_API_KEY"] = PRIVATE
