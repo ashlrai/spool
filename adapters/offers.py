@@ -135,16 +135,20 @@ def _store(cache, key, value):
     cache[key] = value
 
 
+def _reuse(cache, key, now):
+    hit = cache.get(key)
+    if hit is not None and hit[0] <= now < hit[1]:
+        cache[key] = (now, *hit[1:])
+        return hit[-1]
+
+
 def end_time(label, zone, now, *, pacific=False):
     """Reuse a resolved deadline while time moves toward it."""
     require(isinstance(label, str) and 8 <= len(label) <= 40)
     key = (label, zone, pacific)
-    hit = _END_TIMES.get(key)
-    if hit is not None:
-        since, end = hit
-        if since <= now < end <= now + 100 * 86400:
-            _END_TIMES[key] = (now, end)
-            return end
+    end = _reuse(_END_TIMES, key, now)
+    if end is not None:
+        return end
     end = _end_time(label, zone, now, pacific=pacific)
     _store(_END_TIMES, key, (now, end))
     return end
@@ -156,12 +160,9 @@ _NEXT_RESETS = {}
 def next_reset(label, zone, now):
     """Reuse a resolved meter reset while time moves toward it."""
     key = (label, zone)
-    hit = _NEXT_RESETS.get(key)
-    if hit is not None:
-        since, reset = hit
-        if since <= now < reset:
-            _NEXT_RESETS[key] = (now, reset)
-            return reset
+    reset = _reuse(_NEXT_RESETS, key, now)
+    if reset is not None:
+        return reset
     reset = METER["next_reset"](label, zone, now)
     _store(_NEXT_RESETS, key, (now, reset))
     return reset
@@ -173,12 +174,9 @@ _DUET_WINDOWS = {}
 def _duet_windows(duet_rows, zone, now):
     """Reuse normalized Duet windows while time moves toward their resets."""
     key = (tuple(tuple(row) for row in duet_rows), zone)
-    hit = _DUET_WINDOWS.get(key)
-    if hit is not None:
-        since, earliest, cached = hit
-        if since <= now < earliest:
-            _DUET_WINDOWS[key] = (now, earliest, cached)
-            return {name: dict(win) for name, win in cached.items()}
+    cached = _reuse(_DUET_WINDOWS, key, now)
+    if cached is not None:
+        return {name: dict(win) for name, win in cached.items()}
     windows = ["Claude Duet credit=duet-week", "24-hour limit=duet-day"][:len(duet_rows)]
     result = METER["normalize"]("claude", duet_rows, zone, now, windows)["windows"]
     earliest = min(win["reset_at"] for win in result.values())
