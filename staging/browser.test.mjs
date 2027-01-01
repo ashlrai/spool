@@ -137,9 +137,15 @@ test('a narrow dark page fits, shows errors without exposing the ID and clears o
   const { page, enter, leave, f, context } = await preview(t, {
     viewport: { width: 320, height: 568 }, colorScheme: 'dark',
   })
+  const recovery = page.getByText(/If GitHub chose another account/)
+  assert.equal(await recovery.isVisible(), false)
   f.person.id = 43
   await enter.click()
   await page.getByText('Sign-in failed.', { exact: false }).waitFor()
+  assert.match(await page.getByRole('status').innerText(), /See help below/)
+  assert.equal(await recovery.isVisible(), true)
+  assert.match(await recovery.innerText(), /switch to the invited one on GitHub/)
+  assert.doesNotMatch(await page.innerText('body'), /@invited/)
   assert.deepEqual(await context.cookies(), [])
   assert.equal(await leave.isVisible(), false)
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320)
@@ -147,6 +153,7 @@ test('a narrow dark page fits, shows errors without exposing the ID and clears o
   f.person.login = 'a-long-synthetic-invited-name-for-mobile'
   await enter.click()
   await leave.waitFor()
+  assert.equal(await recovery.isVisible(), false)
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320)
   assert.ok((await leave.boundingBox()).height >= 44)
   f.clock.ms += 90_000
