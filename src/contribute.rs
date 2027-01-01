@@ -451,14 +451,26 @@ impl Issue {
         if !recent(&self.created_at, now) {
             return false;
         }
-        let mut code = false;
+        let mut fence = None;
         self.body.lines().any(|line| {
-            let text = line.trim();
-            if text.starts_with("```") || text.starts_with("~~~") {
-                code = !code;
+            if line.starts_with("    ") || line.starts_with('\t') {
                 return false;
             }
-            if code || text.starts_with('>') || line.starts_with("    ") || line.starts_with('\t') {
+            let text = line.trim();
+            if let Some((mark, width)) = fence {
+                if text.len() >= width && text.trim_start_matches(mark).is_empty() {
+                    fence = None;
+                }
+                return false;
+            }
+            if let Some(mark @ ('`' | '~')) = text.chars().next() {
+                let width = text.len() - text.trim_start_matches(mark).len();
+                if width >= 3 {
+                    fence = Some((mark, width));
+                }
+                return false;
+            }
+            if text.starts_with('>') {
                 return false;
             }
             let Some((said, name)) = text.rsplit_once(". ") else {
@@ -1999,6 +2011,7 @@ mod tests {
             "I take all of them, from the top. Each has a test. helper\n\n---\nFooter",
             "I take all of them, each with a test. helper",
             "Taking this. helper",
+            "```\nExample\n````\nTaking this. helper",
         ] {
             assert!(taken(claim, DAY - 1));
             assert!(!taken(claim, DAY));
@@ -2011,6 +2024,9 @@ mod tests {
             "Comment `Taking this. helper` first.",
             "> I take all of them. helper",
             "Example:\n```\nTaking this. helper\n```",
+            "````markdown\n```\nTaking this. helper\n```\n````",
+            "~~~\n```\nTaking this. helper\n```\n~~~",
+            "```\n```example\nTaking this. helper\n```",
         ] {
             assert!(!taken(other, 0), "{other}");
         }
