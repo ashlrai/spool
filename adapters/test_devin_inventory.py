@@ -296,6 +296,24 @@ class DevinCatalogTests(unittest.TestCase):
             self.assertEqual(devin.parse_plan("Plan: Max"), "unknown")
             self.assertEqual((matches, searches), (1, 0))
 
+    def test_project_defers_swe_indexing_until_a_family_is_resolved(self):
+        models = [model(f"swe-{i}-high") for i in range(1, 101)]
+        calls = 0
+        real = devin.SWE
+
+        def fullmatch(uid):
+            nonlocal calls
+            calls += 1
+            return real.fullmatch(uid)
+
+        with patch.object(devin, "SWE", SimpleNamespace(fullmatch=fullmatch)):
+            report = devin.project(payload(family("swe", *models)), "max")
+            self.assertEqual(calls, 0)
+            self.assertEqual(devin.newest(report, "swe-high"), "swe-100-high")
+            self.assertEqual(calls, 100)
+            self.assertEqual(devin.newest(report, "swe-high"), "swe-100-high")
+            self.assertEqual(calls, 100)
+
     def test_project_skips_swe_matching_for_free_models_that_cannot_be_swe(self):
         models = [model(f"glm-{i}") for i in range(100)]
         calls = 0
@@ -309,7 +327,7 @@ class DevinCatalogTests(unittest.TestCase):
         data = payload(family("glm", *models), family("swe", model(HIGH)))
         with patch.object(devin, "SWE", SimpleNamespace(fullmatch=fullmatch)):
             report = devin.project(data, "max")
-        self.assertEqual(calls, 1)
+        self.assertEqual(calls, 0)
         self.assertEqual(devin.newest(report, "swe-high"), HIGH)
 
     def test_only_included_swe_counts_in_a_mixed_account_catalog(self):
@@ -529,6 +547,7 @@ class DevinCatalogTests(unittest.TestCase):
     def test_newest_skips_catalog_scan_for_concrete_model_ids(self):
         models = [model(f"swe-{i}-high") for i in range(1, 101)]
         report = devin.project(payload(family("swe", *models)), "max")
+        self.assertEqual(devin.newest(report, "swe-high"), "swe-100-high")
         calls = 0
         real = devin.SWE
 

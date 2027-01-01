@@ -152,7 +152,6 @@ def project(raw, plan):
     require(0 < len(families) <= 256)
     rows, seen, ids, hidden = [], set(), set(), 0
     free = {}
-    latest = {}
     for f in families:
         name, models = field(f, "slug", str), field(f, "variants", list)
         require(len(models) <= 8192 and name not in seen)
@@ -171,11 +170,6 @@ def project(raw, plan):
                     tiers.setdefault(price, []).append(uid)
                     if price == "free":
                         free[uid] = name
-                        match = SWE.fullmatch(uid) if uid.startswith("swe-") else None
-                        if match:
-                            key = (int(match[1]), int(match[2] or 0))
-                            if match[3] not in latest or key > latest[match[3]][0]:
-                                latest[match[3]] = (key, uid)
                     continue
             require(hidden < 8192)
             hidden += 1
@@ -186,7 +180,6 @@ def project(raw, plan):
         version=1, observed_at=int(time.time()), plan=plan, families=rows, other=hidden
     )
     report._free = free
-    report._latest = latest
     return report
 
 
@@ -383,6 +376,16 @@ def newest(report, name):
         return name
     suffix = name[3:]
     latest = getattr(report, "_latest", None)
+    free = getattr(report, "_free", None)
+    if latest is None and free is not None:
+        latest = {}
+        for uid in free:
+            match = SWE.fullmatch(uid) if uid.startswith("swe-") else None
+            if match:
+                key = (int(match[1]), int(match[2] or 0))
+                if match[3] not in latest or key > latest[match[3]][0]:
+                    latest[match[3]] = (key, uid)
+        report._latest = latest
     if latest is not None:
         best = latest.get(suffix)
         return best[1] if best else name
