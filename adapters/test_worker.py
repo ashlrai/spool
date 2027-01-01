@@ -2747,6 +2747,8 @@ sys.exit(int((home / "code").read_text()))
         cut, refused = (PROPOSAL_RECEIPT[:-1] + b',"stage":"%s"}' % stage for stage in (b"reply_size", b"refused"))
         for provider, body, receipt in (
             ("openai", chat("length"), cut), ("openai", chat("content_filter"), refused),
+            ("openai", dict(choices=[dict(finish_reason="length")]), cut),
+            ("openrouter", dict(choices=[dict(finish_reason="content_filter", message=None)]), refused),
             ("openai", chat("stop", refusal="PRIVATE"), refused), ("openrouter", chat("length"), cut),
             ("anthropic", dict(stop_reason="max_tokens", content=[]), cut), ("anthropic", dict(stop_reason="refusal", content=[]), refused),
             ("ollama", dict(done=True, done_reason="length", message=dict(content="{")), cut),
@@ -2755,6 +2757,7 @@ sys.exit(int((home / "code").read_text()))
                 self.expect_end(self.invoke_mock_http(provider, 200, body), 66, receipt)
         # Nobody knows how these ended, or whether the count of a gateway is right.
         for provider, body in (
+            ("openai", dict(choices=[dict(finish_reason="stop")])),
             ("openai", chat("tool_calls")), ("openai", chat(None)), ("anthropic", dict(stop_reason="pause_turn", content=[])),
             ("ollama", dict(done=False, done_reason="length", message=dict(content="{"))), ("ollama", dict(done=True, done_reason="load")),
             ("openrouter", dict(chat("length"), usage=dict(total_tokens=-1))), ("openrouter", dict(choices=[dict(chat("length")["choices"][0], error="x")])),

@@ -1158,7 +1158,7 @@ def api_result(provider, data, *, strict=False):
         (choice,) = data["choices"]
         if strict:
             require("error" not in choice)
-        message = choice["message"]
+        message = table(choice.get("message"))
         ended_early(choice["finish_reason"], message.get("refusal"))
         require(choice["finish_reason"] == "stop")
         tokens = (data.get("usage") or {}).get("total_tokens")
