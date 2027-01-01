@@ -589,6 +589,15 @@ print(json.dumps(packet))
             self.assertTrue(reply["result"]["isError"])
             self.assertNotIn("PRIVATE", str(reply))
 
+    def test_missing_launch_options_name_what_is_missing(self):
+        errors = io.StringIO()
+        argv = ["team_mcp.py", "--spool", "spool"]
+        with patch.multiple(sys, argv=argv, stderr=errors), self.assertRaises(SystemExit) as exited:
+            m.main()
+        self.assertEqual(exited.exception.code, 2)
+        self.assertIn("--pool", errors.getvalue())
+        self.assertIn("required", errors.getvalue())
+
     def test_exit_status_requires_a_flushed_reply(self):
         argv = ["team_mcp.py", "--spool", "spool", "--pool", "pool", "--actor", "alice", "--expect-pool", SCOPE]
         for problem in (None, BrokenPipeError("PRIVATE")):

@@ -594,13 +594,8 @@ class Server:
         return not self.disconnected
 
 
-class Options(argparse.ArgumentParser):
-    def error(self, _):
-        raise ValueError()
-
-
 def main():
-    parser = Options(prog="team_mcp.py", allow_abbrev=False)
+    parser = argparse.ArgumentParser(prog="team_mcp.py", allow_abbrev=False)
     for flag in ("spool", "pool", "actor", "expect-pool"):
         parser.add_argument("--" + flag, required=True)
     parser.add_argument("--proposal", help="Serve only this proposal")
