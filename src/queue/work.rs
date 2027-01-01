@@ -169,12 +169,12 @@ pub(super) fn not_as_added(queue: &Queue, e: &Entry, error: &anyhow::Error) -> R
         queue.defer(e, status, OTHER, Some(only_there(&format!("{error:#}"))))?;
         return Ok(true);
     }
-    let why = changed_files(queue, e).map(|_| {
-        format!(
-            "A file that its check reads is not as it was. \
-             `spool queue describe {}` names it.",
-            e.id
-        )
+    let why = changed_files(queue, e).map(|said| {
+        let what = match said.contains(MOVED) {
+            true => "The folder of a file that its check reads is not there.",
+            false => "A file that its check reads is not as it was.",
+        };
+        format!("{what} `spool queue describe {}` names it.", e.id)
     });
     queue.defer(e, Status::Held, "input_changed", why)?;
     Ok(false)
@@ -902,6 +902,10 @@ fn prepare(
     Ok(Some(task))
 }
 
+/// For the folder of a project that has another name now, or lies elsewhere.
+const MOVED: &str = "is not there. If it has another name now, give it the old one again, or cancel \
+                     this job and add it again from where it is";
+
 /// Which files of a check are no longer as they were when somebody added the job. The job
 /// has one hash for all of them, so the time of the last change tells, and without that
 /// it can be any of them. Only who asks for it by hand may read their names, and nobody for
@@ -915,9 +919,17 @@ pub(super) fn changed_files(queue: &Queue, e: &Entry) -> Option<String> {
     let told = |path: &PathBuf| match path.metadata().and_then(|meta| meta.modified()) {
         Ok(at) if at > added => Some(format!("{} changed", path.display())),
         Ok(_) => None,
-        Err(_) => Some(format!("{} is not there", path.display())),
+        Err(_) => {
+            let above = path.ancestors().skip(1);
+            let above = above.take_while(|folder| !folder.exists()).last();
+            Some(match above {
+                Some(folder) => format!("the folder {} {MOVED}", folder.display()),
+                None => format!("{} is not there", path.display()),
+            })
+        }
     };
-    let told: Vec<_> = mission.verify_files.iter().filter_map(told).collect();
+    let mut told: Vec<_> = mission.verify_files.iter().filter_map(told).collect();
+    told.dedup();
     let all = mission
         .verify_files
         .iter()

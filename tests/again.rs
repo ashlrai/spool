@@ -203,6 +203,37 @@ fn a_shift_outlives_its_starter_and_a_killed_one_is_named_and_started_again() {
 }
 
 #[test]
+fn a_shift_ends_with_the_folder_of_its_factory_and_goes_on_where_that_is_now() {
+    let f = Factory::new();
+    let (old, new) = (f.root().to_owned(), f.root().with_extension("new"));
+    let began = f.cli(&SHIFT);
+    assert!(began.status.success(), "{began:?}");
+    soon("the shift works", || f.working());
+    fs::rename(&old, &new).unwrap();
+    soon("the shift is gone", || f.processes("queue work").is_empty());
+    assert!(!old.exists(), "it began a new factory under the old name");
+
+    let there = |args: &[&str]| {
+        let mut spool = Command::new(SPOOL);
+        spool.arg("--pool").arg(new.join("pool.json"));
+        spool.args(args).current_dir(&new).env("HOME", &new);
+        let out = spool.output().unwrap();
+        let error = String::from_utf8_lossy(&out.stderr);
+        serde_json::from_slice::<Value>(&out.stdout).unwrap_or_else(|_| panic!("{error}"))
+    };
+    assert_eq!(there(&["queue", "again"])["started"], json!(["queue"]));
+    soon("it works there", || {
+        there(&["queue", "status"])["consumer_active"] == true
+    });
+    assert!(!old.exists());
+    there(&["queue", "stop"]);
+    soon("the shift ends", || {
+        there(&["queue", "status"])["consumer_active"] == false
+    });
+    fs::rename(&new, &old).unwrap();
+}
+
+#[test]
 fn a_loop_that_ends_with_an_error_says_why_and_is_tried_again() {
     let f = Factory::new();
     assert!(f.cli(&SHIFT).status.success());
