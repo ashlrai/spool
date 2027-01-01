@@ -103,7 +103,7 @@ def decode(raw):
         MAX_BYTES,
         lambda: require(False),
         empty=True,
-        parse_int=integer,
+        parse_int=lru_cache(maxsize=64)(integer),
         parse_float=decimal,
         object_only=False,
     )

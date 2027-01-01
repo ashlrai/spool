@@ -1739,6 +1739,19 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         self.assertEqual([row["weekly"] for row in rows], [{"state": "unknown"}] * 2)
         self.assertEqual([row["5h"]["state"] for row in rows], ["reported", "exhausted"])
 
+    def test_agy_decodes_repeated_integers_once_per_snapshot(self):
+        data = agy()
+        groups = data["command"]["data"]["groups"]
+        week, short = groups[-1]["buckets"]
+        week["remaining_fraction"] = 0
+        short["remaining_fraction"] = 1
+        groups[:] = [dict(groups[-1], name=f"Group {i}") for i in range(32)]
+        raw = json.dumps(data).encode()
+        with _DIRECT, patch.object(usage, "integer", wraps=usage.integer) as parse:
+            for expected in (2, 4):
+                self.assertEqual(usage.decode(raw), data)
+                self.assertEqual(parse.call_count, expected)
+
     def test_agy_decodes_repeated_fractions_once_per_snapshot(self):
         data = agy()
         groups = data["command"]["data"]["groups"]
