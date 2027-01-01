@@ -267,12 +267,13 @@ def main(argv=None):
                                       "that /usr/bin/shortcuts list completes and prints exactly one line "
                                       "equal to 'Spool iMessage - %s'; create or rename one if needed, "
                                       "remove or rename any duplicates, then submit again." % args.target),
-            "invalid_paths": ("--spool and --pool must be absolute paths to existing regular files, "
-                              "not symlinks, not writable by the group or others, not setuid or setgid, "
-                              "and owned by the operator or root, so this run wrote no claim and sent "
-                              "nothing. Resolve both paths to real files, ensure they are owned by the "
-                              "operator or root, remove write permission for the group and others, "
-                              "and clear the setuid and setgid bits, then retry."),
+            "invalid_paths": ("--spool and --pool must be absolute paths without '..' segments to "
+                              "existing regular files, not symlinks, not writable by the group or "
+                              "others, not setuid or setgid, and owned by the operator or root, so "
+                              "this run wrote no claim and sent nothing. Resolve both paths to real "
+                              "files without '..' segments, ensure they are owned by the operator or "
+                              "root, remove write permission for the group and others, and clear the "
+                              "setuid and setgid bits, then retry."),
             "invalid_engine": ("--spool must be the trusted executable file named 'spool', so this "
                                "run wrote no claim and sent nothing. Point --spool at that file, "
                                "make it executable if needed, then retry."),
