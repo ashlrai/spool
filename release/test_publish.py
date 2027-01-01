@@ -153,8 +153,8 @@ class PublishTests(unittest.TestCase):
                 self.head = argv[-1]
             if argv[1] == "commit":
                 self.head = NEXT
-            if argv[1:4] == ("log", "--first-parent", "--format=%H %cI"):
-                self.assertNotIn("None", argv[4])
+            if argv[1:3] == ("log", "--format=%H %cI"):
+                self.assertNotIn("None", argv[3])
                 return "\n".join(f"{sha} 2026-12-01T00:00:00+00:00" for sha in self.landed)
             if argv[1:4] == ("log", "-1", "--format=%s"):
                 return f"Spool v{self.now}" if argv[4] in (NEW, NEXT) else "Merge pull request #7"
@@ -1359,7 +1359,7 @@ class PublishTests(unittest.TestCase):
 
         def run(*argv, **_):
             calls.append(argv)
-            if argv[1:4] == ("log", "--first-parent", "--format=%H %cI"):
+            if argv[1:3] == ("log", "--format=%H %cI"):
                 return f"{NEW} {merged}"
             raise AssertionError(argv)
 
@@ -1371,6 +1371,24 @@ class PublishTests(unittest.TestCase):
             found = publish.outside("v0.1.0", NEW)
         self.assertEqual(len(calls), 1)
         self.assertEqual([one["number"] for one in found], [200])
+
+    def test_an_outside_merge_on_the_side_of_a_merge_is_found(self):
+        side = "d" * 40
+        when = "2026-12-10T10:00:00+00:00"
+
+        def run(*argv, **_):
+            if argv[1:4] == ("log", "--first-parent", "--format=%H %cI"):
+                return f"{NEW} {when}"
+            if argv[1:3] == ("log", "--format=%H %cI"):
+                return f"{NEW} {when}\n{side} {when}"
+            raise AssertionError(argv)
+
+        def api(route):
+            return [self.pull(7, 7, sha=side)]
+
+        with patch.object(publish, "run", run), patch.object(publish, "api", api):
+            found = publish.outside("v0.1.0", NEW)
+        self.assertEqual([one["number"] for one in found], [7])
 
     def test_a_malformed_revision_cannot_reach_git_from_outside(self):
         with patch.object(publish, "run", side_effect=AssertionError("ran git")):

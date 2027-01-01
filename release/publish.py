@@ -304,7 +304,7 @@ def outside(before, head):
     for rev in (before, head):
         require(re.fullmatch(r"[a-f0-9]{7,40}|v\d+\.\d+\.\d+", rev), f"Unexpected revision: {rev}.")
     commits = [line.split() for line in
-               run("git", "log", "--first-parent", "--format=%H %cI", f"{before}..{head}").splitlines()]
+               run("git", "log", "--format=%H %cI", f"{before}..{head}").splitlines()]
     if not commits:
         return []
     inside = {sha for sha, _ in commits}
