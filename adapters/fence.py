@@ -191,7 +191,7 @@ def wait_for_the_rest(status, ours):
     os.close(ours)
     with open(status, "rb") as said:  # One JSON object for each line, until bubblewrap ends.
         try:
-            first = json.loads(said.readline() or b"{}").get("child-pid")
+            first = json.loads(said.readline().decode("utf-8") or "{}").get("child-pid")
         except (AttributeError, ValueError):
             first = None
         said.read()

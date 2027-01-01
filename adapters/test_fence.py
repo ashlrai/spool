@@ -1129,7 +1129,7 @@ class CommandTests(unittest.TestCase):
         waiting.assert_called_once_with([pidfd], [], [])
 
     def test_waiting_for_the_last_process_ignores_broken_status_json(self):
-        lines = [b"{\n", b"[]\n"]
+        lines = [b"{\n", b"[]\n", b'{"child-pid":7,"x":"\xed\xa0\x80"}\n']
         lines += [json.dumps({"child-pid": pid}).encode() + b"\n" for pid in (True, "7", 7.0, 0, -1, 1 << 31)]
         for broken in lines:
             status, ours = os.pipe()
