@@ -324,11 +324,12 @@ class DevinCatalogTests(unittest.TestCase):
             calls += 1
             return real.fullmatch(uid)
 
-        data = payload(family("glm", *models), family("swe", model(HIGH)))
+        data = payload(family("glm", *models), family("swe", model("swe-preview"), model(HIGH)))
         with patch.object(devin, "SWE", SimpleNamespace(fullmatch=fullmatch)):
             report = devin.project(data, "max")
-        self.assertEqual(calls, 0)
-        self.assertEqual(devin.newest(report, "swe-high"), HIGH)
+            self.assertEqual(calls, 0)
+            self.assertEqual(devin.newest(report, "swe-high"), HIGH)
+        self.assertEqual(calls, 1)
 
     def test_only_included_swe_counts_in_a_mixed_account_catalog(self):
         data = devin.project(

@@ -380,7 +380,11 @@ def newest(report, name):
     if latest is None and free is not None:
         latest = {}
         for uid in free:
-            match = SWE.fullmatch(uid) if uid.startswith("swe-") else None
+            match = (
+                SWE.fullmatch(uid)
+                if uid.startswith("swe-") and len(uid) > 4 and uid[4] in "0123456789"
+                else None
+            )
             if match:
                 key = (int(match[1]), int(match[2] or 0))
                 if match[3] not in latest or key > latest[match[3]][0]:
