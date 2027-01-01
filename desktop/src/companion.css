@@ -2,19 +2,49 @@ html,body{background:transparent}
 canvas{display:block;width:100vw;height:100vh;cursor:default;-webkit-user-select:none;user-select:none}
 .companionLeader{position:fixed;right:4px;bottom:4px;display:flex;align-items:center;gap:4px;max-width:calc(100vw - 8px);padding:4px 8px;border:1px solid var(--edge);border-radius:16px;background:var(--paper);color:var(--ink);font-size:12px;pointer-events:none}
 .companionLeader>span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.companionStatus{position:fixed;bottom:4px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:4px;
-  background:var(--paper);color:var(--text);border:1px solid var(--edge);border-radius:16px;padding:3px 8px;
-  white-space:nowrap;font-size:12px;line-height:15px;text-align:center;font-variant-numeric:tabular-nums;pointer-events:none}
-.companionStatus b{font-weight:630;color:var(--ink)}
-.companionStatus b+span{margin-left:8px;border-left:1px solid var(--edge);padding-left:8px}
-@media(max-width:260px){
-  .companionStatus b+span{display:block;margin:0;border:0;padding:0}
+/* Keep the caption on the canvas for dragging. Only the controls take presses. */
+.companionPool{position:fixed;bottom:8px;left:50%;transform:translateX(-50%);display:flex;flex-direction:column;
+  max-width:calc(100vw - 16px);background:var(--paper);color:var(--text);border:1px solid var(--edge);border-radius:16px;
+  white-space:nowrap;font-size:12px;line-height:15px;text-align:center;font-variant-numeric:tabular-nums;pointer-events:none;
+  --brand:#a2afff;--link-strong:#5a68dd;--thread-left:var(--brand);--thread-used:#3b4050}
+.companionRow{position:relative;display:flex;align-items:center;justify-content:center;gap:8px;padding:2px 4px 2px 12px}
+.companionStatus b{font-weight:630}
+.companionStatus b+span{display:block}
+.companionPool button{pointer-events:auto}
+.companionRow button{width:28px;height:28px;color:var(--brand);border-radius:12px}
+.companionRow button:hover{background:var(--hover)}
+.companionPool section:not([hidden]){display:grid;gap:8px;padding:8px 12px 12px;border-top:1px solid var(--edge);pointer-events:auto}
+.companionPool small{display:flex;align-items:center;justify-content:center;gap:4px}
+.companionPool:has([aria-expanded=true]){width:min(320px,100vw - 16px)}
+.companionPool:has([aria-expanded=true]) .companionStatus{flex:1}
+/* Fit the same picture above the open panel. The canvas still reaches every resize edge. */
+body:has(.companionPool [aria-expanded=true]) .tip{display:none}
+body:has(.companionPool [aria-expanded=true]) canvas{object-fit:contain;object-position:top;padding-bottom:min(100vh,160px)}
+@media(min-width:360px){
+  .companionStatus b+span{display:inline;margin-left:8px;border-left:1px solid var(--edge);padding-left:8px}
 }
-@media(max-width:160px){
-  .companionStatus{gap:2px;padding-inline:3px}
+@media(max-width:232px){
+  .companionMark{display:none}
+  .companionPool section .between{justify-content:center}
+  .companionPool section b{display:none}
+}
+@media(max-width:180px){
+  .companionRow{padding:2px 4px;min-height:34px}
+  .companionStatus b{display:block;padding-right:24px}
+  .companionRow button{position:absolute;top:0;right:0;align-items:flex-start;padding-top:2px}
+  .companionRow button:hover{background:none;color:var(--ink)}
+  .companionPool small span span{display:none}
+}
+@media(max-height:200px),(max-width:200px){
+  body:has(.companionPool [aria-expanded=true]) canvas{padding-bottom:min(100vh,132px)}
+  .companionPool section:not([hidden]){gap:4px;padding:4px 8px}
+  .companionPool .btn{min-height:28px;padding:2px 4px;gap:4px;font-size:12px}
+}
+@media(max-height:180px){
+  body:has(.companionPool [aria-expanded=true]) canvas{opacity:0}
 }
 @media(prefers-color-scheme:light){
-  .companionStatus,body:has(.companionStatus) .tip{--paper:#fff;--float:#fafbff;--text:#33375c;--soft:#575c7c;--edge:#cfd4ea;--ink:#171a3d;--thread-left:#575c7c;--thread-used:#e5e8f5}
+  .companionPool,body:has(.companionStatus) .tip{--paper:#fff;--float:#fafbff;--hover:#eceefa;--brand:#3f4bd1;--link-strong:#a2afff;--text:#33375c;--soft:#575c7c;--edge:#cfd4ea;--ink:#171a3d;--thread-used:#e5e8f5}
 }
 /* The canvas fills this window. A tip outside it would be invisible. */
 /* Center above the caption when there is room. At the smallest size a tall
