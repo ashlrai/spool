@@ -200,9 +200,11 @@ class SourceBuild:
             if not key:
                 continue
             integrity = package.get("integrity", "")
+            parts = key.split("/")
             # npm takes the install folder of each package from its key.
             cls.check(key.startswith("node_modules/") and "\0" not in key
-                      and {"", ".", ".."}.isdisjoint(key.split("/"))
+                      and {"", ".", ".."}.isdisjoint(parts)
+                      and all(len(os.fsencode(part)) <= 255 for part in parts)
                       and key.casefold() not in folded and not package.get("link")
                       and package.get("resolved", "").startswith("https://registry.npmjs.org/"),
                       "unsupported_lockfile")

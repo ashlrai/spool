@@ -446,7 +446,7 @@ class SourceTests(unittest.TestCase):
         Builder.npm_cache(lock, self.root, self.output)
         for key in ("../../profile/x", "/tmp/x", "node_modules/../../x", "node_modules/x/..", "src/x",
                     "node_modules/", "node_modules/.", "node_modules//x", "node_modules/./x",
-                    "node_modules/x\0y"):
+                    "node_modules/x\0y", "node_modules/" + "x" * 256):
             lock.write_text(json.dumps({"lockfileVersion": 3, "packages": {"node_modules/x": spec, key: spec}}))
             with self.subTest(key=key), self.assertRaisesRegex(Stop, "unsupported_lockfile"):
                 Builder.npm_cache(lock, self.root, self.output)
