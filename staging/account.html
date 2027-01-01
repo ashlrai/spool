@@ -66,7 +66,7 @@ footer { margin-top: 32px; border-top: 1px solid var(--line); padding-top: 18px;
     <a href="/api/auth/github" rel="noreferrer">Sign in with GitHub</a>
     <details id="help">
       <summary>Need help signing in?</summary>
-      <p>If GitHub chose another account, switch to the invited one and try again.
+      <p>If GitHub chose another account, switch to the invited one on GitHub and try again.
         This preview doesn’t accept email, Google or phone sign-in.</p>
       <p>Complete any two-factor check on GitHub. If you’re locked out, recover your GitHub account there first.</p>
       <p>Local Spool works without an account.</p>
@@ -99,7 +99,7 @@ const statusLine = byId('status'), member = byId('member'), guest = byId('guest'
 const login = byId('login'), end = byId('end'), out = byId('out'), retry = byId('retry')
 const options = { credentials: 'same-origin', cache: 'no-store', redirect: 'error' }
 const errors = {
-  signin: 'Sign-in failed. Please try again.',
+  signin: 'Sign-in failed. See help below.',
   csrf: 'That sign-in link is no longer valid. Please start again.',
   canceled: 'Sign-in canceled.',
 }
@@ -111,7 +111,7 @@ function clear(text = '') {
   clearTimeout(timer)
   csrf = null
   byId('title').textContent = 'Account'
-  byId('help').open = false
+  byId('help').open = text === errors.signin
   member.hidden = guest.hidden = retry.hidden = true
   login.textContent = end.textContent = ''
   end.removeAttribute('datetime')
