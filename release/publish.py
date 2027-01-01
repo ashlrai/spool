@@ -445,8 +445,11 @@ def written(before, changes):
             if most and any(change["text"] for change in changes):
                 most //= 2
                 changes = [{**change, "text": change["text"][:most]} for change in changes]
-            else:
+            elif len(changes) > 1:
                 changes = changes[:len(changes) // 2]
+            elif changes:
+                title = changes[0]["title"]
+                changes = [{**changes[0], "title": title[:len(title) // 2]}] if title else []
         older = entries(ROOT / CHANGELOG, 2)
         docs = ROOT / "docs"
         pages = {} if docs.is_symlink() else {

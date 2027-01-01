@@ -1200,6 +1200,11 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(sizes, [800, 400])
         self.assertEqual(json.loads(self.files["changes.json"]), long_titles[:400])
         self.assertLessEqual(len(self.files["changes.json"].encode("utf-8")), 110_000)
+        huge = [{"commit": "1" * 8, "title": "T" * 200_000, "text": ""}]
+        self.assertEqual(written({}, "verified", changes=huge), "Better.")
+        self.assertLessEqual(len(self.files["changes.json"].encode("utf-8")), 110_000)
+        self.assertEqual(len(json.loads(self.files["changes.json"])), 1)
+        self.assertLess(len(json.loads(self.files["changes.json"])[0]["title"]), 200_000)
         for states_ in ({}, "failed"), ({}, "running", "held"), ({}, "blocked"):
             self.assertIsNone(written(*states_))
             self.assertFalse([argv for argv in asked if "cancel" in argv])
