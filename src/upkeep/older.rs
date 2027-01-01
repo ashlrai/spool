@@ -188,6 +188,14 @@ mod tests {
         let through = link.join("spool");
         assert!(leads_to(through.to_str().unwrap(), &real.join("spool")));
         assert!(!leads_to("spool", &real.join("spool")));
+        // After an update the same path is another file. The check still names it.
+        fs::write(real.join("next"), "the next version").unwrap();
+        fs::rename(real.join("next"), real.join("spool")).unwrap();
+        assert!(leads_to(through.to_str().unwrap(), &real.join("spool")));
+        assert!(leads_to(
+            real.join("spool").to_str().unwrap(),
+            &real.join("spool")
+        ));
     }
 
     #[test]
