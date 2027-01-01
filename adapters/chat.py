@@ -113,9 +113,12 @@ def call(host, method, path, headers, body=None, timeout=20):
         break
     if status == 429:
         if retry is None:
-            # Telegram says how long in the body.
+            # Telegram and Discord say how long in the body.
             try:
-                retry = json.loads(raw)["parameters"]["retry_after"]
+                data = json.loads(raw)
+                retry = data.get("parameters", {}).get("retry_after")
+                if retry is None:
+                    retry = data.get("retry_after")
             except STRANGE + (RecursionError,):
                 pass
         try:
