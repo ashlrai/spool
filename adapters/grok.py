@@ -294,9 +294,10 @@ def inventory(usage):
         # A slash at the end changes nothing. Any other spelling can lead elsewhere through a link.
         entries = list(
             dict.fromkeys(
-                os.path.normpath(entry)
+                normal
                 for entry in os.environ.get("PATH", "").split(os.pathsep)
-                if os.path.isabs(entry) and os.path.normpath(entry) in (entry, entry.rstrip(os.sep))
+                if os.path.isabs(entry)
+                if (normal := os.path.normpath(entry)) in (entry, entry.rstrip(os.sep))
             )
         )
         name = "grok.exe" if WINDOWS else "grok"
