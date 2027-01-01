@@ -726,6 +726,24 @@ fn the_last_tenth_of_a_plan_that_runs_out_is_for_judges_and_what_a_person_puts_f
     assert_eq!(job("other")["writer"], "local");
 }
 
+#[test]
+fn a_plan_with_nothing_left_keeps_no_tenth_for_judges() {
+    let plan = Plan::new();
+    let end = now() + DAY;
+    plan.day(200, 0, end);
+    plan.read(0, end, true);
+    let path = plan.0.path().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    pool["resources"]["local"]["disabled"] = json!(true);
+    plan.write("pool.json", &pool.to_string());
+    plan.cli(&["queue", "add", "mission.json", "--id", "any"]);
+    plan.cli(&["queue", "work", "--all-in"]);
+    let any = plan.cli(&["queue", "status", "any"]);
+    let why = any["why"].as_str().unwrap();
+    assert!(why.contains("quota exhausted in window"), "{any}");
+    assert!(!why.contains("last tenth"), "{any}");
+}
+
 /// Its agent can be gone again before it asks for the first time.
 #[test]
 fn a_job_that_changes_its_agent_at_the_start_leaves_that_tenth_too() {

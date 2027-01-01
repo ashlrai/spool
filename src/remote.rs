@@ -1532,6 +1532,25 @@ impl Server {
         Ok(report["turns"].clone())
     }
 
+    /// The leader knows the project. What a phone or a chat is shown names no file.
+    /// What the person wrote themselves stays as it is.
+    fn shown(&self, mut turns: Value) -> Value {
+        let clean = |row: &mut Value, keys: &[&str]| {
+            for key in keys {
+                if let Some(text) = row[key].as_str() {
+                    row[key] = json!(inbox::unnamed(&self.state, None, text));
+                }
+            }
+        };
+        for turn in turns.as_array_mut().into_iter().flatten() {
+            clean(turn, &["answer"]);
+            for step in turn["steps"].as_array_mut().into_iter().flatten() {
+                clean(step, &["says", "text", "why", "asks", "failed"]);
+            }
+        }
+        turns
+    }
+
     fn leader(&self) -> Result<Value> {
         ensure!(
             !self.options.leader.is_empty(),
@@ -1543,7 +1562,7 @@ impl Server {
             last.map(|q| json!({"id":q.id, "message":q.message, "at":q.at}))
         };
         let asking = last(false);
-        let mut turns = self.turns()?;
+        let mut turns = self.shown(self.turns()?);
         // What begins work needs the same yes from the computer as "Start work".
         if !self.options.start {
             for turn in turns.as_array_mut().into_iter().flatten() {
@@ -1552,8 +1571,8 @@ impl Server {
                 }
             }
         }
-        // A turn has the names as the project writes them. A phone whose line broke
-        // finds its message by the words that it sent.
+        // A turn has the words of the person as they wrote them. A phone whose line broke
+        // finds its message by what it sent.
         Ok(json!({"turns":turns, "asking":asking, "asked":last(true)}))
     }
 

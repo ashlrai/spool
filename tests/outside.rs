@@ -550,6 +550,56 @@ fn the_loop_leaves_alone_what_somebody_does_for_another_factory() {
     assert_eq!(open(), ["top", "mean"]);
 }
 
+/// Everybody can read the issue.
+#[test]
+fn a_job_for_others_names_the_program_of_its_test_without_its_place() {
+    let home = tempfile::tempdir().unwrap();
+    let bin = home.path().join("client/venv/bin");
+    fs::create_dir_all(&bin).unwrap();
+    let found = Command::new("sh")
+        .args(["-c", "command -v python3"])
+        .output();
+    let found = String::from_utf8(found.unwrap().stdout).unwrap();
+    std::os::unix::fs::symlink(found.trim(), bin.join("python3")).unwrap();
+    let mut mean = area("mean", "code_.py", "check.py");
+    mean["test"][0] = json!(bin.join("python3"));
+    let f = Outside::new(json!({"areas":[mean, area("top", "top.py", "check_top.py")]}));
+    f.pass();
+    let issues = f.read("issues");
+    let text = issues[0]["bodyText"].as_str().unwrap();
+    assert!(text.contains("```sh\npython3 -B check.py\n```"), "{text}");
+    assert!(!text.contains("client"), "{text}");
+
+    let mut wrapped = area("mean", "code_.py", "check.py");
+    wrapped["test"] = json!([
+        "sh",
+        "-c",
+        format!("{} -B check.py", bin.join("python3").display())
+    ]);
+    let f = Outside::new(json!({"areas":[wrapped, area("top", "top.py", "check_top.py")]}));
+    f.pass();
+    let issues = f.read("issues");
+    let text = issues[0]["bodyText"].as_str().unwrap();
+    assert!(
+        text.contains("```sh\nsh -c 'python3 -B check.py'\n```"),
+        "{text}"
+    );
+    assert!(!text.contains("client"), "{text}");
+
+    let spaced = home.path().join("Jane Doe/venv/bin");
+    fs::create_dir_all(&spaced).unwrap();
+    std::os::unix::fs::symlink(found.trim(), spaced.join("python3")).unwrap();
+    let mut named = area("mean", "code_.py", "check.py");
+    named["test"][0] = json!(spaced.join("python3"));
+    let f = Outside::new(json!({"areas":[named, area("top", "top.py", "check_top.py")]}));
+    f.pass();
+    let issues = f.read("issues");
+    let text = issues[0]["bodyText"].as_str().unwrap();
+    assert!(text.contains("```sh\npython3 -B check.py\n```"), "{text}");
+    assert!(!text.contains("Jane"), "{text}");
+    assert!(!text.contains("Doe"), "{text}");
+}
+
 #[test]
 fn one_round_fills_several_free_offers() {
     // Five parts of the project, each with an idea somebody else may do, and
