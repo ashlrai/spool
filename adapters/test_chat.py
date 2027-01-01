@@ -1923,6 +1923,21 @@ class ChatTests(unittest.TestCase):
                 self.assertIsNone(box.parse(bytes(m)), changes)
         self.assertEqual(parsed.call_count, 0)
 
+    def test_large_rejected_mail_is_not_parsed_to_the_end(self):
+        box = chat.Email(EMAIL)
+        raw = self.letter(box, Auto_Submitted="auto-replied", body="x" * 40000)
+        real = chat.email.message_from_bytes
+        lengths = []
+
+        def counting(data, *args, **kwargs):
+            lengths.append(len(data))
+            return real(data, *args, **kwargs)
+
+        with patch.object(chat.email, "message_from_bytes", counting):
+            self.assertIsNone(box.parse(raw))
+        self.assertEqual(len(lengths), 1)
+        self.assertLess(lengths[0], len(raw) // 10)
+
     def test_missing_or_non_string_setup_fields_report_trouble(self):
         for kind, setup, state in [
             (chat.Telegram, dict(service="telegram"), "bad_secret"),

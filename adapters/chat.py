@@ -780,17 +780,27 @@ class Email:
                 raise Trouble("offline") from None
             raise
 
+    def rejected(self, m):
+        to = [a.lower() for _, a in getaddresses([str(v) for v in m.get_all("To", [])])]
+        sender = [a.lower() for _, a in getaddresses([str(v) for v in m.get_all("From", [])])]
+        # The provider writes the first one. Later ones came with the mail.
+        verdict = str(m.get("Authentication-Results", "")).lower()
+        automatic = any(
+            str(v or "no").lower() != "no" for v in m.get_all("Auto-Submitted", [])
+        ) or bool(m.get_all("X-Spool"))
+        return sender != [self.me] or self.tagged not in to or "dmarc=fail" in verdict or automatic
+
     def parse(self, raw):
         try:
+            if len(raw) > TEXT:
+                end = re.search(rb"(?:\r\n|\r|\n)(?:\r\n|\r|\n)", raw)
+                if end is not None:
+                    probe = email.message_from_bytes(
+                        raw[:end.end()], policy=email.policy.default)
+                    if self.rejected(probe):
+                        return None
             m = email.message_from_bytes(raw, policy=email.policy.default)
-            to = [a.lower() for _, a in getaddresses([str(v) for v in m.get_all("To", [])])]
-            sender = [a.lower() for _, a in getaddresses([str(v) for v in m.get_all("From", [])])]
-            # The provider writes the first one. Later ones came with the mail.
-            verdict = str(m.get("Authentication-Results", "")).lower()
-            automatic = any(
-                str(v or "no").lower() != "no" for v in m.get_all("Auto-Submitted", [])
-            ) or bool(m.get_all("X-Spool"))
-            if sender != [self.me] or self.tagged not in to or "dmarc=fail" in verdict or automatic:
+            if self.rejected(m):
                 return None
             at = int(parsedate_to_datetime(str(m["Date"])).timestamp())
             text = ""
