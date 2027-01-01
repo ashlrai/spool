@@ -1780,6 +1780,11 @@ class Import(unittest.TestCase):
             tracemalloc.stop()
         self.assertLess(peak, len(payload) // 2)
 
+    def test_valid_json_with_trailing_whitespace_decodes(self):
+        self.chat.write_bytes(self.chat.read_bytes() + b" " * 40)
+        result = self.run_adapter(self.args("chatgpt", self.chat, *SCOPE))
+        self.assertEqual(result["status"], "preview")
+
     def test_invalid_utf8_and_json_report_unsupported_format(self):
         chat_args = self.args("chatgpt", self.chat, *SCOPE)
         for raw in (b"{", b"\xffPRIVATE_DATA"):
