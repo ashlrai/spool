@@ -400,7 +400,15 @@ def exchange(path):
                 }
                 raise Problem(codes.get(response.status, "failed"))
             transfer_encoding = response.getheader("Transfer-Encoding", None)
-            require(transfer_encoding is None or transfer_encoding.strip().lower() == "chunked")
+            chunked = (
+                transfer_encoding is not None
+                and transfer_encoding.strip().lower() == "chunked"
+            )
+            require(transfer_encoding is None or chunked)
+            if chunked and not response.chunked:
+                response.chunked = True
+                response.chunk_left = None
+                response.length = None
             content_encoding = response.getheader("Content-Encoding", "identity")
             require(content_encoding.strip().lower() == "identity")
             content_type = response.getheader("Content-Type", "")

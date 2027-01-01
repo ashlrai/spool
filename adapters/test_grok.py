@@ -399,16 +399,23 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual(self.invoke(["cloud"])["state"], "ok")
 
     def test_chunked_transfer_encoding_ignores_surrounding_whitespace(self):
-        client = self.reply(200, [{"id": MODEL}])
-
-        def header(name, default=""):
-            if name == "Transfer-Encoding":
-                return " Chunked\t"
-            if name == "Content-Type":
-                return "application/json"
-            return default
-
-        client.getresponse.return_value.getheader.side_effect = header
+        body = json.dumps({"items": [{"id": MODEL}]}).encode()
+        raw = (
+            b"HTTP/1.1 200 OK\r\n"
+            b"Content-Type: application/json\r\n"
+            b"Transfer-Encoding: Chunked\t\r\n"
+            b"\r\n"
+            + f"{len(body):x}\r\n".encode("ascii")
+            + body
+            + b"\r\n0\r\n\r\n"
+        )
+        sock = Mock()
+        sock.makefile.return_value = io.BytesIO(raw)
+        response = grok.http.client.HTTPResponse(sock)
+        response.begin()
+        client = Mock()
+        client.getresponse.return_value = response
+        self.network.side_effect = [client]
         result = self.invoke(["cloud"])
         self.assertEqual((result["state"], result["models"]), ("ok", [MODEL]))
 
