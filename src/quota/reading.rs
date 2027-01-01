@@ -72,15 +72,25 @@ impl Doubt {
 }
 
 /// Whether only plans use it. They refuse a call and charge nothing, so a mistake there
-/// costs no money. A session in the cloud that draws on the same plan does not change that.
+/// costs no money. A cloud session that is the only worker of a credit group and draws on
+/// the same plan does not change that. A plan in the cloud still counts, and so does a
+/// local worker that shares a group with a cloud session.
 fn planned(pool: &Pool, id: &str) -> bool {
-    let hosted = |name: &String| {
-        pool.resources
+    let cloud_credit = |name: &String, group: &Group| {
+        if group.billing == "subscription" {
+            return false;
+        }
+        let mut workers = pool
+            .resources
             .values()
-            .any(|worker| worker.group == *name && crate::hosted::is(worker))
+            .filter(|worker| worker.group == *name)
+            .peekable();
+        workers.peek().is_some() && workers.all(crate::hosted::is)
     };
-    let mut local = users(pool, id).filter(|(name, _)| !hosted(name)).peekable();
-    local.peek().is_some() && local.all(|(_, group)| group.billing == "subscription")
+    let mut plans = users(pool, id)
+        .filter(|(name, group)| !cloud_credit(name, group))
+        .peekable();
+    plans.peek().is_some() && plans.all(|(_, group)| group.billing == "subscription")
 }
 
 /// The accounts that need this window, for all their workers or for some.

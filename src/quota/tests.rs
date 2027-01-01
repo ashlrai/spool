@@ -206,6 +206,66 @@ fn a_limit_the_plan_does_not_have_is_no_end_to_spend_by() -> Result<()> {
 }
 
 #[test]
+fn a_hosted_subscription_still_confirms_a_moved_reset() -> Result<()> {
+    let window = json!({"kind":"observed","limit":10,"max_age_seconds":500});
+    let mut p = pool(window);
+    p.groups.get_mut("cpu").unwrap().billing = "subscription".into();
+    for worker in p.resources.values_mut() {
+        worker.probe = true;
+        worker.target = Some(serde_json::from_value(json!({
+            "kind":"hosted_session","provider":"claude"
+        }))?);
+    }
+    p.validate()?;
+    let mut u = Usage::default();
+    u.observe(&p, "cap", 0, 1000, 900, 900)?;
+    u.observe(&p, "cap", 10_000, 19_000, 950, 950)?;
+    assert_eq!(u.report(&p, 950)["cap"]["remaining"], 0);
+    assert_eq!(u.report(&p, 950)["cap"]["doubt"], true);
+    u.observe(&p, "cap", 10_000, 19_000, 980, 980)?;
+    assert_eq!(u.report(&p, 980)["cap"]["remaining"], 10);
+    Ok(())
+}
+
+#[test]
+fn a_local_credit_beside_a_cloud_session_still_holds_a_moved_reset() -> Result<()> {
+    let window = json!({"kind":"observed","limit":10,"max_age_seconds":500});
+    let mut p = pool(window);
+    p.groups.get_mut("cpu").unwrap().billing = "subscription".into();
+    p.groups.insert(
+        "cloud".into(),
+        serde_json::from_value(json!({
+            "slots":1,"billing":"credit","limit":20,"windows":["cap"]
+        }))?,
+    );
+    p.resources.insert(
+        "desk".into(),
+        serde_json::from_value(json!({
+            "group":"cloud","units":1,"command":["true"],"context_bytes":1
+        }))?,
+    );
+    p.resources.insert(
+        "cloud".into(),
+        serde_json::from_value(json!({
+            "group":"cloud","units":1,"command":["true"],"context_bytes":1,"probe":true,
+            "target":{"kind":"hosted_session","provider":"devin"}
+        }))?,
+    );
+    p.validate()?;
+    let mut u = Usage::default();
+    u.observe(&p, "cap", 0, 1000, 900, 900)?;
+    let moved = u.observe(&p, "cap", 10_000, 19_000, 950, 950);
+    assert!(
+        moved
+            .as_ref()
+            .is_err_and(|error| error.to_string().contains("conflicting reset")),
+        "{moved:?}"
+    );
+    assert_eq!(u.report(&p, 950)["cap"]["remaining"], 0);
+    Ok(())
+}
+
+#[test]
 fn an_estimated_window_lets_work_go_on_without_a_reading() -> Result<()> {
     let window = |estimate: bool| json!({"kind":"observed","limit":11,"max_age_seconds":30,"estimate":estimate});
     let p = pool(window(true));
