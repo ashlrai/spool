@@ -606,6 +606,23 @@ print(json.dumps(packet))
         self.assertTrue(reply["result"]["isError"])
         self.assertEqual(reply["result"]["content"][0]["text"], "Inbox is locked.")
 
+    def test_non_object_native_stderr_raises_value_error(self):
+        self.native = m.Native(SimpleNamespace(actor="alice", expect_pool=SCOPE, contribute=False,
+                                               spool=sys.executable, pool=str(Path(__file__).resolve())))
+        for payload in ([], None, "PRIVATE", 1):
+            with self.subTest(payload=payload), patch.object(subprocess, "Popen") as run:
+                child = run.return_value
+                child.stdout.read.return_value = b""
+                child.returncode = child.wait.return_value = child.poll.return_value = 1
+
+                def fail(*args, stderr, payload=payload, child=child, **kwargs):
+                    stderr.write(m.encode(payload))
+                    return child
+
+                run.side_effect = fail
+                with self.assertRaises(ValueError):
+                    self.native.call("spool_team_inbox", {}, threading.Event())
+
     def test_missing_launch_options_name_what_is_missing(self):
         errors = io.StringIO()
         argv = ["team_mcp.py", "--spool", "spool"]

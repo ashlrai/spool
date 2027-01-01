@@ -129,7 +129,7 @@ def write_all(stream, data):
 
 def plain(text, new=True):
     # Hebrew has marks for its direction. One in a saved note must not close the whole page.
-    return (isinstance(text, str) and 0 < len(text if text.isascii() else text.encode("utf8")) <= 4096
+    return (isinstance(text, str) and 0 < len(text if text.isascii() else text.encode()) <= 4096
             and not text.isspace()
             and not re.search(f"[{CONTROL}{TURNS if new else ''}]|\r(?!\n)", text))
 
@@ -324,7 +324,7 @@ def proposal_view(row, actor, proposal, fields):
 
 
 def program(path):
-    """Whether this can be started; an update may replace it mid-session."""
+    # Whether this can be started; an update may replace it mid-session.
     return (stat.S_ISREG(path.lstat().st_mode) and os.access(path, os.X_OK)
             and (os.name != "nt" or path.suffix.lower() == ".exe"))
 
@@ -393,7 +393,7 @@ class Native:
                     raise Told("There is no such version. Leave out `version` to read the changelog.")
                 said.seek(0)
                 # All else that it says can name a path of this computer.
-                if (told := decode(said.read(9999)).get("tell")) and visible(told):
+                if isinstance(e := decode(said.read(9999)), dict) and (told := e.get("tell")) and visible(told):
                     raise Told(told)
             require(output[0])
             if public:
@@ -465,7 +465,7 @@ class Server:
             try:
                 if not cancelled.is_set() and not self.disconnected:
                     view = self.native.call(name, fields, cancelled, checked)
-                    text = view if isinstance(view, str) else encode(view).decode("utf8")
+                    text = view if isinstance(view, str) else encode(view).decode()
                     value = dict(isError=False, content=[dict(type="text", text=text)])
                     if self.structured and text is not view:
                         value["structuredContent"] = view
