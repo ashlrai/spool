@@ -368,8 +368,8 @@ Nobody confirms a step. If it stops, run it again. It finishes the release
 it had begun, unless its build failed, and then takes up what came since. It needs Python 3.11,
 a Git sign-in that may push and a `gh` sign-in that may start workflows and publish.
 
-- `--every 24` does nothing if the last release is younger than 24 hours. What came since
-  waits for the next one.
+- `release/publish.py` runs on demand with no minimum time between releases.
+  With `--every 24`, it skips a new release if the last one is less than 24 hours old.
 - After a change from somebody outside, a new version waits until that change has been on
   `main` for six hours, so that somebody can still take it back. The page of the release
   names these changes. `--at-once` does not wait. It is for a person who has read them.
@@ -385,10 +385,15 @@ a Git sign-in that may push and a `gh` sign-in that may start workflows and publ
   again. That leads both back to the release before and goes on with the next version. Do not
   delete the bad one. Spool replaces only what it can compare with the release it came from.
 
-**Whether one is due.** `python3 -B release/due.py` says whether `main` is green, whether it
-has something the last release does not have, and how old that release is. It ends with 0 only
-when a release is due, which means all three and at least 24 hours. `--every` sets another
-number of hours. It publishes nothing.
+**Whether one is due.** `python3 -B release/due.py` exits with 0 when it is time to
+prepare a release. It publishes nothing. The last completed `Verify` run for a push
+to `main` must have passed. Cancelled runs do not count. If there is a previous
+release, `main` must also have new changes and that release must be at least 24 hours
+old by default. `--every HOURS` sets the minimum age.
+
+If `main` has moved since that run, `due.py` names both commits and says the new one
+is not yet verified. It can still exit with 0. Publishing requires `Verify` to pass
+on the exact release commit.
 
 **After each merge, by itself.** With this in `improve.json` an [improvement loop](improve.md)
 releases what it merged:
