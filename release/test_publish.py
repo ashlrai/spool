@@ -981,6 +981,37 @@ class PublishTests(unittest.TestCase):
             publish.entry("v0.1.1", "v0.1.0")
         self.assertEqual([change["title"] for change in asked.call_args[0][1]], ["Late"])
 
+    def test_the_cutoff_search_stops_at_the_last_release(self):
+        repo = self.root / "repo"
+        repo.mkdir()
+        git(repo, "init", "--quiet", "-b", "main")
+        for number in range(40):
+            git(repo, "commit", "--quiet", "--allow-empty", "-m", f"Before {number}")
+        (repo / publish.CHANGELOG).write_text("# Changelog\n\n## v0.1.0 (2026-01-01)\n\nOld.\n", encoding="utf-8")
+        git(repo, "add", ".")
+        git(repo, "commit", "--quiet", "-m", "Spool v0.1.0")
+        git(repo, "tag", "v0.1.0")
+        git(repo, "commit", "--quiet", "--allow-empty", "-m", "After")
+        git(repo, "commit", "--quiet", "--allow-empty", "-m", "Later")
+        searches = []
+
+        def run(*argv, **_):
+            if argv[0] == "gh":
+                return "[]"
+            if "-S" in argv:
+                searches.append(argv)
+            return git(repo, *argv[1:]).strip()
+
+        with patch.object(publish, "run", run), patch.object(publish, "written", return_value=None):
+            publish.entry("v0.1.1", "v0.1.0")
+        self.assertEqual(len(searches), 1)
+        span = next(arg for arg in searches[0] if arg.endswith("..HEAD"))
+        self.assertEqual(span, "v0.1.0^..HEAD")
+        scanned = int(git(repo, "rev-list", "--count", span))
+        whole = int(git(repo, "rev-list", "--count", "HEAD"))
+        self.assertEqual((scanned, whole), (3, 43))
+        self.assertLessEqual(scanned * 10, whole)
+
     def test_release_notes_keep_other_titles_starting_with_spool_v(self):
         for title, keep in (("Spool verifies downloads", True), ("Spool v0.1.1 fixes a crash", True),
                             ("Spool v0.1.1", False), ("Spool v0.1.1 on the website", False),
