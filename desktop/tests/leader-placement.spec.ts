@@ -1,3 +1,4 @@
+import type { Page } from '@playwright/test'
 import { expect, test } from './app'
 import { calm, demo } from './demo'
 
@@ -127,4 +128,105 @@ test('the avatar chat resizes by keyboard and fits a smaller window',async({page
   expect(await box()).toEqual(sized)
   await grip.press('Home')
   expect(await box()).toEqual(start)
+})
+
+// Who presses a grip wants it to hear the next key. Focusing it from a test would hide that it does not.
+async function opened(page:Page,layout:object,size?:{width:number;height:number}){
+  if(size)await page.setViewportSize(size)
+  await page.addInitScript(layout=>{if(!localStorage.getItem('spool.layout'))localStorage.setItem('spool.layout',JSON.stringify(layout))},layout)
+  await demo(page,{...calm,history:{turns:[],unreadable:0}})
+  await expect(page.locator('.shell')).toBeVisible()
+  await page.keyboard.press('ControlOrMeta+l')
+  const panel=page.getByRole('complementary',{name:'Leader',exact:true})
+  const message=panel.getByRole('textbox',{name:'Message the leader'})
+  await expect(message).toBeFocused()
+  return {panel,message,grip:panel.getByRole('separator',{name:'Resize leader'}),box:async()=>(await panel.boundingBox())!,
+    caret:()=>message.evaluate((e:HTMLTextAreaElement)=>e.selectionStart)}
+}
+const phones=[{width:320,height:700},{width:390,height:700}]
+for(const [name,layout,key,by,moves,sizes] of [
+  ['at the right',{side:'right'},'ArrowRight',{width:-16},false,[undefined]],
+  ['at the left',{side:'left'},'ArrowLeft',{width:-16},false,[undefined]],
+  ['at the bottom',{side:'bottom'},'ArrowUp',{height:16},false,[undefined,...phones]],
+  ['floating',{side:'float'},'ArrowUp',{height:-16},true,[undefined,...phones]],
+  ['opened from its avatar',{orb:true},'ArrowLeft',{width:-16},true,[undefined,...phones]],
+] as const)for(const size of sizes)
+test('a pressed grip hears the arrow keys with the leader '+name+(size?', '+size.width+' px wide':''),async({page})=>{
+  const {message,grip,box,caret}=await opened(page,layout,size)
+  await page.keyboard.insertText('abc')
+  const start=await box()
+  // In the message they move the caret and nothing else.
+  await page.keyboard.press('ArrowLeft')
+  expect(await caret()).toBe(2)
+  expect(await box()).toEqual(start)
+  await grip.click()
+  await expect(grip).toBeFocused()
+  await page.keyboard.press(key)
+  const sized=await box()
+  expect(sized).toMatchObject({width:start.width+('width' in by?by.width:0),height:start.height+('height' in by?by.height:0)})
+  if(moves){
+    await page.keyboard.press('Shift+ArrowUp')
+    expect(await box()).toEqual({...sized,y:sized.y-16})
+    await page.keyboard.press('Shift+ArrowDown')
+  }
+  // With these the arrows belong to the system or the browser.
+  for(const other of ['Control','Alt','Meta'])await page.keyboard.press(other+'+'+key)
+  expect(await box()).toEqual(sized)
+  await page.keyboard.press('ControlOrMeta+l')
+  await expect(message).toBeFocused()
+  await expect(message).toHaveValue('abc')
+  expect(await caret()).toBe(2)
+})
+
+test('a dragged grip keeps the arrow keys, unless somebody writes',async({page})=>{
+  const {message,grip,box}=await opened(page,{side:'right'})
+  const drag=async(by:number)=>{
+    const at=(await grip.boundingBox())!
+    await page.mouse.move(at.x+4,400);await page.mouse.down();await page.mouse.move(at.x+4+by,400,{steps:4});await page.mouse.up()
+  }
+  // An input method ends what it composes once the field loses the focus.
+  await message.evaluate(e=>e.addEventListener('blur',()=>{document.title='left'}))
+  await drag(-60)
+  await expect(message).toBeFocused()
+  await expect(page).not.toHaveTitle('left')
+  // A hand that shakes while it clicks drags nothing.
+  await drag(-2)
+  await expect(grip).toBeFocused()
+  await page.getByRole('button',{name:'Move leader'}).focus()
+  await drag(-60)
+  const wide=(await box()).width
+  await page.keyboard.press('ArrowRight')
+  expect((await box()).width).toBe(wide-16)
+})
+
+test('the arrow keys go to the list of who answers and to the search while these are open',async({page})=>{
+  const {panel,grip,box}=await opened(page,{orb:true})
+  await grip.click()
+  await page.keyboard.press('ArrowLeft')
+  const sized=await box()
+  for(const [open,field] of [['j',page.getByRole('dialog',{name:'Who answers'}).getByRole('combobox')],['k',page.getByLabel('Search views, agents and jobs')]] as const){
+    await page.keyboard.press('ControlOrMeta+'+open)
+    await expect(field).toBeFocused()
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('Shift+ArrowLeft')
+    await page.keyboard.press('Escape')
+    await expect(field).toHaveCount(0)
+    await expect(panel).toBeVisible()
+    expect(await box()).toEqual(sized)
+  }
+})
+
+test('the avatar hears the arrow keys after a drag, but not those of the system',async({page})=>{
+  const {panel}=await opened(page,{orb:true})
+  await page.keyboard.press('Escape')
+  await expect(panel).toBeHidden()
+  const orb=page.getByRole('button',{name:'Open leader',exact:true}),box=async()=>(await orb.boundingBox())!,from=await box()
+  await page.getByRole('button',{name:'Search and commands'}).focus()
+  await page.mouse.move(from.x+24,from.y+24);await page.mouse.down();await page.mouse.move(from.x-176,from.y-176,{steps:4});await page.mouse.up()
+  await expect(panel).toBeHidden()
+  const dragged=await box()
+  await page.keyboard.press('ArrowLeft')
+  expect(await box()).toEqual({...dragged,x:dragged.x-16})
+  for(const other of ['Control','Alt','Meta'])await page.keyboard.press(other+'+ArrowLeft')
+  expect(await box()).toEqual({...dragged,x:dragged.x-16})
 })

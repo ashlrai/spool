@@ -46,14 +46,17 @@ moving the avatar, you need v0.1.62 or later. Spool restores the chat's size
 and position when you reopen it.
 
 - Drag the title to move the chat. Drag any edge or corner to resize it.
-- Press Tab or Shift+Tab to reach **Resize leader**, the bottom-right grip.
-  Use the arrow keys to resize the chat or Shift with the arrow keys to move it.
+- Click **Resize leader**, the bottom-right grip, or press Tab or Shift+Tab to
+  reach it. Use the arrow keys to resize the chat or Shift with the arrow keys
+  to move it. In v0.1.62 a click does not reach it, only Tab and Shift+Tab do.
 - With the grip focused, press Home to reset the size and position. You can also
   double-click the grip.
 
 Choose **Dock leader in sidebar** in the chat or **Show leader in sidebar** in
 the top bar to return to the right sidebar. The **Floating** option under
-**Move leader** is a separate layout.
+**Move leader** is a separate layout. After v0.1.62 you can also click its grip,
+or the edge of a docked leader, and resize it with the arrow keys. Shift with the
+arrow keys moves the floating one.
 
 ## Who answers
 
