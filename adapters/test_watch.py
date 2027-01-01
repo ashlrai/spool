@@ -1547,8 +1547,16 @@ class WatchTests(unittest.TestCase):
 
         pins = watch.Pins()
         with patch.object(watch, "contained", swap):
-            with self.assertRaises(ValueError):
+            with self.assertRaises(watch.Refused) as raised:
                 watch.Mission(mission, pins, {})
+        self.assertEqual(
+            raised.exception.fields,
+            dict(
+                reason="trusted_input_changed",
+                component="verify_file",
+                action="review or revert the change, then restart watch",
+            ),
+        )
 
     @unittest.skipUnless(os.name == "posix", "POSIX metadata timestamps")
     def test_idle_ticks_do_not_recheck_spool_executable(self):

@@ -293,7 +293,8 @@ class Mission:
         for check in checks:
             # Pin the named path; contained() already checked its resolved target.
             check_path, found = contained(self.path.parent, check, "verify_file", pins.contained)
-            require(pins.pin(check_path, "verify_file") == found)
+            if pins.pin(check_path, "verify_file") != found:
+                raise Refused("trusted_input_changed", "verify_file")
             self.pin_keys.add(check_path)
         self.sources = []
         self.dirs = []
