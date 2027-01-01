@@ -599,6 +599,14 @@ pub(super) const WORDS: &[Words] = &[
         ],
         best: "",
         nothing: "If you do nothing, they wait for you." },
+    Words { of: "maintainer.no", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("on", "", "Spool takes open issues there again, and answers what people say to your requests.", "It goes on there."),
+            way("leave", "", "Nothing of yours goes there any more, until you say so.", "You left it alone."),
+        ],
+        best: "",
+        nothing: "If you do nothing, nothing goes there." },
 
     // Programs on this computer.
     Words { of: "outgrown", several: "",

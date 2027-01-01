@@ -185,7 +185,7 @@ pub struct Run {
     #[arg(long)]
     plan: bool,
     /// Keep going this long. Zero makes a single pass.
-    #[arg(long, default_value_t = 0, overrides_with = "for_seconds", value_parser = clap::value_parser!(u64).range(0..=604800))]
+    #[arg(long, default_value_t = 0, overrides_with = "for_seconds", value_parser = clap::value_parser!(u64).range(0..=31_536_000))]
     for_seconds: u64,
     #[arg(long, default_value_t = 15, value_parser = clap::value_parser!(u64).range(1..=3600))]
     interval_seconds: u64,

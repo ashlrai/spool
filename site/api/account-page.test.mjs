@@ -1,6 +1,8 @@
 /** The pages of an account with their own script and the functions behind them, from a click to the answer. */
 import assert from 'node:assert/strict'
+import crypto from 'node:crypto'
 import { readFileSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import test from 'node:test'
 import { sha256 } from '../lib/cloud.mjs'
 import { memoryStore } from '../lib/store.mjs'
@@ -124,6 +126,20 @@ test('the code of the other sign-in is shown the page where it belongs', async (
   const [other, right] = ['account', 'cloud'].map(name => readFileSync(new URL(`../${name}-device.html`, import.meta.url), 'utf8'))
   assert.match(other, /The one from <code>spool cloud login<\/code> belongs on <a href="\/cloud\/device">/)
   assert.match(right, /Enter the code from <code>spool cloud login<\/code>/)
+})
+
+test('no code has only digits, because that one would count on both pages', async t => {
+  const { post } = await world()
+  const { randomBytes } = crypto
+  const draw = how => { crypto.randomBytes = how; syncBuiltinESMExports() }
+  t.after(() => draw(randomBytes))
+  // By chance one in 43 codes of `spool cloud login` was like that.
+  for (const [path, size, digits] of [['/api/cloud/device', 4, 0x12], ['/api/auth/device/start', 8, 31]]) {
+    let draws = 0
+    draw(n => n === size && draws++ === 0 ? Buffer.alloc(n, digits) : randomBytes(n))
+    assert.match((await post(path)).user_code, /[a-z]/i)
+    assert.ok(draws > 1, path)
+  }
 })
 
 test('a code is tried ten times a minute, and then the page says to wait', async () => {
