@@ -351,7 +351,7 @@
       <div class="ways">
         <div class="installer">
           <h3>Download the desktop app</h3>
-          <p class="small">Choose your system and processor. Both files stay available.</p>
+          <p class="small">Choose <b>Try offline</b> in <a href="/docs/releases#open-the-app-for-the-first-time">the app</a>. No account needed.</p>
           <!-- The script chooses the visitor's own system and processor. -->
           <fieldset class="systems">
             <legend>Your computer</legend>
@@ -371,16 +371,20 @@
             <p class="files"><a class="button" href="{{x86_64-unknown-linux-gnu}}" data-chip="x86"><b>Download for Linux</b> <span>.deb for Intel and AMD</span></a> <a href="{{aarch64-unknown-linux-gnu}}" data-chip="arm"><b>Download for Linux</b> <span>.deb for Arm</span></a></p>
             <p class="small">For Debian and Ubuntu. Open the file with your package installer, or <a href="/docs/releases#open-the-app-for-the-first-time">install it with apt</a>.</p>
           </div>
-          <p class="small"><a href="/changelog">Version {{version}}</a>, {{day}}, {{sizes}}. Every file has a <a href="/docs/releases#check-a-download-before-you-run-it">checksum and a record of how it was built</a>.</p>
+          <p class="small"><a href="/changelog">Version {{version}}</a>, {{day}}, {{sizes}}. <a href="/docs/releases#check-a-download-before-you-run-it">Checksums and build records</a>.</p>
         </div>
         <div>
           <h3 id="send">Or let your agent set it up</h3>
-          <p>Spend less time answering agents. Spool puts decisions in <a href="/docs/inbox">one inbox</a>. Send this to your agent and review its account requests.</p>
+          <p>Send this to your agent and review its account requests. <a href="/docs/inbox">How the inbox works</a>.</p>
           <div class="copy" data-send><pre><code>Set up Spool for this project. Follow https://spoolsf.com/llms.txt</code></pre></div>
-          <h3>Or use a terminal</h3>
-          <p>Install the CLI or <a href="/docs/releases">the app</a>. Then try <code>spool up spool-demo</code> without an account.</p>
-          <div class="copy" data-system="Mac Linux"><pre><code>curl -fsSL https://spoolsf.com/install.sh | sh</code></pre></div>
-          <div class="copy" data-system="Windows"><pre><code>irm https://spoolsf.com/install.ps1 | iex</code></pre></div>
+          <h3>Or install from a terminal</h3>
+          <p>The demo needs Git and Python 3.9 or newer. Use PowerShell on Windows. If you set <code>SPOOL_INSTALL_DIR</code>, use that folder in the PATH line.</p>
+          <div class="copy" data-system="Mac Linux"><pre><code>curl -fsSL https://spoolsf.com/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
+spool up spool-demo</code></pre></div>
+          <div class="copy" data-system="Windows"><pre><code>irm https://spoolsf.com/install.ps1 | iex
+$env:Path = "$env:LOCALAPPDATA\Programs\Spool;$env:Path"
+spool up spool-demo</code></pre></div>
         </div>
       </div>
     </section>
