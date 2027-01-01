@@ -1469,6 +1469,27 @@ class WatchTests(unittest.TestCase):
             watch.Mission(second, pins, seen)
         self.assertEqual(resolves, 1)
 
+    def test_moved_cached_verify_file_is_resolved_again(self):
+        nested = self.root / "nested"
+        (nested / "src").mkdir(parents=True)
+        (nested / "src" / "a b").write_text("ok")
+        guard = nested / "guard.py"
+        guard.write_text("ok")
+        mission = nested / "mission.json"
+        mission.write_bytes(self.mission.read_bytes())
+        second = nested / "second.json"
+        second.write_bytes(self.mission.read_bytes())
+        outside = self.root / "outside"
+        outside.mkdir()
+        pins = watch.Pins()
+        seen = {}
+        watch.Mission(mission, pins, seen)
+        moved = outside / "guard.py"
+        guard.rename(moved)
+        guard.symlink_to(moved)
+        with self.assertRaises(ValueError):
+            watch.Mission(second, pins, seen)
+
     def test_verify_file_containment_is_checked_for_every_mission(self):
         nested = self.root / "nested"
         (nested / "src").mkdir(parents=True)

@@ -57,7 +57,7 @@ def contained(parent, name, kind, cache):
     if cached is not None:
         found, identity = cached
         try:
-            info = os.stat(candidate)
+            info = os.lstat(candidate)
         except OSError:
             info = None
         if info is not None and (info.st_dev, info.st_ino) == identity:
