@@ -18,7 +18,7 @@ function story(canvas) {
   const sprite = new Image(), logo = new Image(), beads = document.createElement('canvas')
   // Each film is a canvas with its size and the shapes it goes through. There is one, or one for each part.
   let films = [], fresh = [], ctx = canvas.getContext('2d'), W, H, wide, whole, color, tools, groups, spots = [], hot = -1, asked = 0, seed
-  let calm = still.matches, last = 0, moved = 0
+  let calm = still.matches, last = 0, moved = 0, mapVisible = false
   const seen = new Set()
 
   const random = () => (seed = seed * 16807 % 2147483647) / 2147483647
@@ -71,26 +71,40 @@ function story(canvas) {
   function measure() {
     const size = el => [W, H] = [el.clientWidth, el.clientHeight]
     wide = !small.matches
+    steps[1].parentElement.classList.toggle('moving', still.matches && !calm)
     seed = 11
     if (wide) {
       size(canvas)
       const left = max(...steps.slice(1).map(s => s.getBoundingClientRect().left + 480)) + 46, box = {x: left, y: 96, w: W - left - 48, h: H - 140}
       tell(box)
-      const x = steps[0].getBoundingClientRect().right + 24
-      const opening = loop({...box, x, w: W - x - 48})
-      films = [{el: canvas, W, H, shapes: [opening, map(box), night(box), loop(box)]}]
+      const x = max(left, steps[0].getBoundingClientRect().right + 24)
+      const opening = {...box, x, w: W - x - 48}
+      films = [{el: canvas, W, H, tools, shapes: [tangle(opening), map(opening), night(box), loop(box)]}]
     } else films = holes.map((hole, k) => {
       size(hole)
       const box = {x: 16, y: 8, w: W - 32, h: H - 16}
       tell(box)
-      return {el: one('canvas', hole) ?? document.createElement('canvas'), hole, W, H, top: hole.getBoundingClientRect().top + scrollY,
+      return {el: one('canvas', hole) ?? document.createElement('canvas'), hole, W, H, tools,
         shapes: k === 1 ? [tangle(), map(box)] : k === 2 ? [map(box), night(box)] : [k ? night(box) : tangle(), loop(box)]}
     })
+    placePictures()
     fresh = [...films]
     ask()
   }
 
-  /* A picture gets its size and is finished before anybody sees it. So none is ever empty, whatever happens next. */
+  // The wrapper scrolls past while the map itself stays put.
+  function placePictures() {
+    for (const film of films) if (film.hole) {
+      if (film === films[1] && !calm) {
+        const step = steps[1], track = step.parentElement.getBoundingClientRect()
+        film.top = track.top + scrollY - parseFloat(getComputedStyle(step).top)
+        film.travel = track.height - step.getBoundingClientRect().height
+      } else film.top = film.hole.getBoundingClientRect().top + scrollY
+    }
+  }
+  const mapAt = film => film.travel > 0 ? clamp((scrollY - film.top) / film.travel) : 1
+
+  /* Paint the current frame before attaching the canvas, including after a jump down the page. */
   function fit(film) {
     const {el, hole, W, H} = film, dpr = min(2, devicePixelRatio || 1)
     el.addEventListener('contextrestored', restorePicture)
@@ -98,7 +112,7 @@ function story(canvas) {
     el.height = H * dpr
     el.getContext('2d').setTransform(dpr, 0, 0, dpr, 0, 0)
     if (!hole) return
-    show(film, 1, 0, 1)
+    show(film, mapAt(film), 0, 1)
     if (el.isConnected) return
     hole.append(el)
     hole.classList.add('live')
@@ -116,17 +130,17 @@ function story(canvas) {
       {name: el.textContent, mark: el.dataset.mark, thread: el.dataset.thread, cell: marks.indexOf(el), group})))
   }
 
-  function tangle() {
-    const size = whole ? 50 : 38, at = []
+  function tangle({x, y, w, h} = {x: 0, y: 0, w: W, h: H}) {
+    const size = whole ? 50 : 38, pad = whole ? 38 : 30, at = []
+    const pick = span => span / 2 + (random() - .5) * max(0, span - 2 * pad)
     while (at.length < tools.length) {
       let best, far = -1
       for (let t = 0; t < 6; t++) {
-        const p = [random() * W, random() * H]
-        if (p[1] < 24 || p[1] > H - 24 || p[0] > W - 20 || p[0] < 20) continue
+        const p = [x + pick(w), y + pick(h)]
         const near = min(1e4, ...at.map(q => hypot(p[0] - q[0], p[1] - q[1])))
         if (near > far) [best, far] = [p, near]
       }
-      if (best) at.push(best)
+      at.push(best)
     }
     // The thread goes on to one of the nearest, and now and then right across.
     const next = [], from = [], free = new Set(at.keys())
@@ -144,7 +158,7 @@ function story(canvas) {
     from[0] = here
     // It bends on its way through each bead, but never folds.
     const way = at.map((_, i) => Math.atan2(at[next[i]][1] - at[from[i]][1], at[next[i]][0] - at[from[i]][0]) + (random() - .5) * 2.6)
-    const hold = (x, y) => [x, max(8, y)]
+    const hold = (u, v) => [max(x + 8, min(x + w - 8, u)), max(y + 8, min(y + h - 8, v))]
     return {
       kind: 'tangle',
       at: at.map(([x, y]) => [x, y, size * (.82 + random() * .5), (random() - .5) * 1.1, 1]),
@@ -327,20 +341,22 @@ function story(canvas) {
   /* Where the page is: the number of a shape, and how far on to the next. */
   function where() {
     const regions = steps.map(el => el.getBoundingClientRect())
-    // The pool and the proof cover the sticky canvas between the opening and the map.
-    if (regions[1].top >= innerHeight) return regions[0].bottom > 0 ? 0 : null
+    // The pool and proof cover the canvas between the map and the night.
+    if (regions[1].bottom <= 0 && regions[2].top >= innerHeight) return null
     const away = regions.map(r => r.top + min(r.height, innerHeight) / 2 - innerHeight / 2)
     if (away[1] > 0) return clamp(1 - away[1] / innerHeight)
-    let k = 1
-    while (k < away.length - 2 && away[k + 1] < 0) k++
-    return k + clamp(-away[k] / (away[k + 1] - away[k]))
+    if (away[2] > 0) return 1 + clamp(1 - away[2] / innerHeight)
+    return 2 + clamp(-away[2] / (away[3] - away[2]))
   }
 
-  function stroke(line, width, style) {
+  function trace(line) {
     ctx.beginPath()
     ctx.moveTo(line[0], line[1])
     for (let j = 2; j < line.length - 2; j += 2) ctx.quadraticCurveTo(line[j], line[j + 1], (line[j] + line[j + 2]) / 2, (line[j + 1] + line[j + 3]) / 2)
     ctx.lineTo(line[line.length - 2], line[line.length - 1])
+  }
+
+  function stroke(width, style) {
     ctx.lineWidth = width
     ctx.strokeStyle = style
     ctx.stroke()
@@ -371,16 +387,24 @@ function story(canvas) {
     if (wide) {
       const position = where()
       if (position === null) return
-      const s = calm ? Math.round(position) : position
+      const s = calm ? max(1, Math.round(position)) : position
       alive = show(films[0], s, calm ? 0 : now / 1000, clamp((s - 1.55) / .42)) && !calm && seen.has(canvas)
       if (!root.classList.contains('ready')) root.classList.add('ready')
     } else if (!calm) {
-      // A picture follows the thumb on its way up. When that rests, it goes on by itself. It never stops half way or goes back.
       const rests = now - moved > 160
       for (const film of films) {
         if (fresh.includes(film)) continue
         if (!seen.has(film.el)) {
           film.at = film.began = undefined
+          continue
+        }
+        // The map follows the thumb in both directions. Only the later pictures finish on their own.
+        if (film === films[1]) {
+          const progress = mapAt(film)
+          // Keep the correct frame at either edge without animating a sliver of the picture.
+          if (mapVisible || progress !== film.at) show(film, progress, now / 1000, 1)
+          film.at = progress
+          alive ||= mapVisible
           continue
         }
         const up = film === films[0] ? 1 : clamp((scrollY + innerHeight - film.top) / innerHeight / .7), before = film.at ?? up, aim = rests ? 1 : max(up, before)
@@ -396,12 +420,13 @@ function story(canvas) {
 
   /* Draws the way from one shape to the next, and says whether something in it moves by itself. */
   function show(film, s, t, play) {
+    // On a tablet the map can fit twice as many marks as the shorter loop.
+    ;({W, H, tools} = film)
     const n = tools.length, k = min(film.shapes.length - 2, floor(s))
     let [a, b] = film.shapes.slice(k, k + 2), p = s - k - .2
     const apart = a.kind === 'loop', winding = apart || b.kind === 'loop'
     p = clamp(p / (winding ? .7 : .6))
     if (apart) [a, b, p] = [b, a, 1 - p] // It unwinds as it was wound.
-    ;({W, H} = film)
     ctx = film.el.getContext('2d')
     const {hub, time, ring} = {...a, ...b}, loose = a.kind === 'tangle'
     const shown = kind => kind === a.kind ? 1 - p : kind === b.kind ? p : 0
@@ -418,20 +443,25 @@ function story(canvas) {
     })
     const pieces = tools.map((_, i) => {
       const q = gone(i)
-      return {i, q, u: winding ? (ring.cut(i) + ring.cut(i + 1)) / 2 : 0, line: a.line[i].map((v, j) => mix(v, b.line[i][j], q))}
+      const line = q === 0 ? a.line[i] : q === 1 ? b.line[i] : a.line[i].map((v, j) => mix(v, b.line[i][j], q))
+      return {i, q, u: winding ? (ring.cut(i) + ring.cut(i + 1)) / 2 : 0, line}
     })
     const pull = ({i, q, u, line}) => {
       const mine = hot === i && near, own = tools[i].thread || color.ink
-      if (loose && p < 1) stroke(line, 7 * (1 - p), color.paper) // A canvas takes no width of 0, and keeps the one before.
+      trace(line) // The gap and the thread follow the same path.
+      if (loose && p < 1) stroke(7 * (1 - p), color.paper)
       ctx.globalAlpha = mix(a.alpha, b.alpha, q) * (hot < 0 || !near || mine ? 1 : .22)
-      stroke(line, mix(mix(a.width, b.width, q), winding ? ring.band : 0, swell) * (mine ? 2 : 1), mix(a.own, b.own, q) > .5 ? own : winding && u < ring.behind ? color.behind : color.dye)
+      stroke(mix(mix(a.width, b.width, q), winding ? ring.band : 0, swell) * (mine ? 2 : 1), mix(a.own, b.own, q) > .5 ? own : winding && u < ring.behind ? color.behind : color.dye)
       ctx.globalAlpha = 1
     }
     const place = o => bead(o.tool.cell, o.x, o.y, o.size * (hot === o.i ? 1.25 : 1), o.turn, o.alpha)
     if (swell) {
       pieces.filter(o => o.u < ring.behind).forEach(pull)
       // The part behind stops just short of the part in front.
-      for (const o of pieces) if (Math.abs(o.u - ring.cross) < .06) stroke(o.line, ring.band * 4 / 3 * swell, color.paper)
+      for (const o of pieces) if (Math.abs(o.u - ring.cross) < .06) {
+        trace(o.line)
+        stroke(ring.band * 4 / 3 * swell, color.paper)
+      }
       pieces.filter(o => o.u >= ring.behind).forEach(pull)
     } else {
       pieces.forEach(pull)
@@ -597,12 +627,13 @@ function story(canvas) {
 
   const ask = () => { asked ||= requestAnimationFrame(draw) }
   const watch = new IntersectionObserver(list => {
-    for (const {target, isIntersecting} of list) {
+    for (const {target, isIntersecting, intersectionRatio} of list) {
+      if (target.parentElement === holes[1]) mapVisible = intersectionRatio >= .75
       seen[isIntersecting ? 'add' : 'delete'](target)
       if (isIntersecting) target.classList.add('seen')
     }
     ask()
-  })
+  }, {threshold: [0, .75]})
   // Whoever asked for less motion can still see it move.
   const play = document.createElement('button')
   play.className = 'button play'
@@ -611,7 +642,7 @@ function story(canvas) {
     calm = false
     play.remove()
     wind()
-    ask()
+    measure()
   }
 
   /* Further down, the thread of the mark goes round more than two reels, and is wound by the page. */
@@ -641,7 +672,7 @@ function story(canvas) {
     for (const name of ['gap', 'front']) paths[name].setAttribute('d', strand(-1))
     const {top, height} = turns.getBoundingClientRect()
     length = [top + scrollY, height]
-    for (const film of films) if (film.hole) film.top = film.hole.getBoundingClientRect().top + scrollY
+    placePictures()
     wind()
   }
   const wind = () => turns.style.setProperty('--wound', calm ? 1 : clamp((scrollY + innerHeight * .7 - length[0]) / length[1]))
@@ -698,6 +729,8 @@ function revealSections() {
   if (!tools) return
   const easing = 'cubic-bezier(.18,.75,.28,1)'
   const entering = new IntersectionObserver(entries => {
+    // The shorter, still layout can expose another heading before the media event arrives.
+    if (still.matches) return
     let order = 0
     for (const { target, isIntersecting } of entries) if (isIntersecting) {
       entering.unobserve(target)
