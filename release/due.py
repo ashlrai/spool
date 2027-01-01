@@ -14,7 +14,7 @@ from publish import FORMULA, SITE, say  # noqa: E402
 from spool_release import ReleaseError, api, require, run, version_for  # noqa: E402
 
 
-def green():
+def green(head=None):
     """Whether the last finished checks of main passed, and a sentence that says so."""
     rows = api("/actions/workflows/ci.yml/runs?branch=main&event=push&status=completed&per_page=50")["workflow_runs"]
     # A newer push stops the run before it. Such a run says nothing.
@@ -23,18 +23,23 @@ def green():
         return False, "No finished checks of main were found."
     if last["conclusion"] != "success":
         return False, f"main is red: {last['html_url']}"
+    if head and last["head_sha"] != head:
+        return True, (f"The last finished checks of main passed at {last['head_sha'][:9]}, "
+                      f"but current main is {head[:9]}, which is not yet verified.")
     return True, f"main is green. Its last finished checks are those of {last['head_sha'][:9]}."
 
 
 def due(every, now):
     """Whether a release is due, and a sentence for each reason."""
-    passed, checks = green()
     last = next((r for r in api("/releases?per_page=100") if not r["draft"] and not r["prerelease"]), None)
     if not last:
+        passed, checks = green()
         return passed, [checks, "There is no release yet."]
     tag = last["tag_name"]
     version_for(tag)
     run("git", "fetch", "--quiet", "--tags", "origin", "main", timeout=300, cwd=ROOT)
+    head = run("git", "rev-parse", "origin/main", cwd=ROOT)
+    passed, checks = green(head)
     # The website and Homebrew change after a release. That alone is nothing new.
     ahead = bool(run("git", "diff", "--name-only", tag, "origin/main", "--", ".", f":!{SITE}", f":!{FORMULA}", cwd=ROOT))
     age = now - datetime.strptime(last["published_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
