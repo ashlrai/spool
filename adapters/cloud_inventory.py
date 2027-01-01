@@ -213,10 +213,12 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
         env = {**env, "CLAUDE_CONFIG_DIR": str(profile)}
     argv = [str(exe), *args]
     if MAC and sandbox_exec(Path.is_file):
+        work = cwd.resolve(strict=True)
+        require(local_path(work))
         rule = ("(version 1) (allow default) (deny network*)"
                 " (deny file-write*)"
                 ' (allow file-write* (subpath (param "WORK")) (literal "/dev/null"))')
-        options = ["-D", "WORK=" + str(cwd)]
+        options = ["-D", "WORK=" + str(work)]
         if profile:
             rule += ' (deny file-write* (subpath (param "PROFILE")))'
             options += ["-D", "PROFILE=" + str(profile)]

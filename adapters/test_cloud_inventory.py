@@ -1168,6 +1168,27 @@ class InventoryTests(unittest.TestCase):
         self.assertIn('(allow file-write* (subpath (param "WORK")) (literal "/dev/null"))', rule)
         self.assertLess(rule.index("(deny file-write*)"), rule.index("(allow file-write*"))
 
+    def test_macos_sandbox_resolves_symlinked_working_folder_path(self):
+        real_parent = self.root / "real"
+        real_work = real_parent / "work"
+        real_work.mkdir(parents=True)
+        link_parent = self.root / "link"
+        self.make_directory_symlink(link_parent, real_parent)
+        launched = []
+
+        def popen(argv, **kw):
+            launched.append(argv)
+            raise OSError("stop")
+
+        with patch.object(cloud, "MAC", True), patch.object(cloud, "WINDOWS", False), \
+                patch.object(Path, "is_file", lambda p: p.as_posix() == "/usr/bin/sandbox-exec"), \
+                patch.object(subprocess, "Popen", side_effect=popen):
+            with self.assertRaises(OSError):
+                cloud.run(self.root / "codex", ["--version"], link_parent / "work",
+                          time.monotonic() + 5)
+        argv, = launched
+        self.assertIn("WORK=" + str(real_work), argv)
+
     def test_macos_sandbox_resolves_symlinked_profile_path(self):
         real_home = self.root / "real"
         (real_home / ".claude").mkdir(parents=True)
