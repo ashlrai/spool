@@ -971,6 +971,9 @@ class PersonTests(unittest.TestCase):
         self.assertIn("Cannot write result.json: [Errno 28] No space left on device", out.getvalue())
         self.assertFalse((self.root / "result.json").exists())
 
+    def test_the_first_line_of_an_excerpt_keeps_its_indentation(self):
+        self.assertEqual(newcomer.tail("  indented\nsecond", 2000), "      indented\n    second")
+
     def test_an_installer_that_fails_or_never_came_ends_it(self):
         self.installer = "echo 'no room' >&2; exit 1"
         self.assertIn("no room", self.tried()["install"])

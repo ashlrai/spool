@@ -289,7 +289,7 @@ def tail(log, most):
         part = ESCAPES.sub("", log[start:end]).replace("\r\n", "\n").replace("\r", "\n")
         # Tabs, newlines and printable ASCII need no category check.
         text = re.sub(r"[^\n\t -~]+", visible, part)
-        part = text.strip()
+        part = text.lstrip("\n").rstrip()
         lines = part[-most:].splitlines()
         # The first line may be cut short. With more than 20 it will not be shown.
         if len(part) >= most or not start or len(lines) > 20:
