@@ -313,7 +313,9 @@ def run(exe, tool, args, folder, deadline):
     text = body.decode("utf8")
     if "\x1b" in text:
         text = re.sub(r"\x1b\[[0-9;]*m", "", text)
-    return code, text.replace("\r\n", "\n").replace("\r", "\n").rstrip("\n")
+    if "\r" in text:
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+    return code, text.rstrip("\n")
 
 
 def unique(pairs):

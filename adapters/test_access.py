@@ -1595,6 +1595,39 @@ class Readiness(unittest.TestCase):
                 (0, "Logged in using ChatGPT"),
             )
 
+    def test_lf_probe_output_skips_carriage_return_rewrites(self):
+        rewrites = []
+
+        class Text(str):
+            def replace(self, old, new, count=-1):
+                rewrites.append((old, new))
+                return super().replace(old, new, count)
+
+        class Raw(bytes):
+            def decode(self, encoding="utf-8", errors="strict"):
+                return Text(super().decode(encoding, errors))
+
+        class Output(io.BytesIO):
+            def read(self, size=-1):
+                return Raw(super().read(size))
+
+        with patch.object(access.subprocess, "Popen",
+                          side_effect=lambda *a, **kw: Mock(returncode=0, wait=Mock(return_value=0),
+                                                            stdout=Output(b"codex-cli 0.179.0\n"))):
+            for _ in range(12):
+                self.assertEqual(
+                    access.run(self.root, "codex", ("--version",), self.root, time.monotonic() + 2),
+                    (0, "codex-cli 0.179.0"),
+                )
+        self.assertEqual(rewrites, [])
+        cr = Mock(returncode=0, stdout=Output(b"a\r\nb\rc\r\n"))
+        cr.wait.return_value = 0
+        with patch.object(access.subprocess, "Popen", return_value=cr):
+            self.assertEqual(
+                access.run(self.root, "codex", ("--help",), self.root, time.monotonic() + 2),
+                (0, "a\nb\nc"),
+            )
+
     def test_missing_stdout_stops_before_checking_programs(self):
         source = compile(Path(access.__file__).read_text(), access.__file__, "exec")
         closed = io.StringIO()
