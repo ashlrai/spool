@@ -18,6 +18,7 @@
 .rsName::after{content:"";position:absolute;inset:0;z-index:-1}
 .rsWho{pointer-events:none}
 .rsWho button{pointer-events:auto}
+.rsList .rsGroup:not(.rsVault)>ul{display:grid;grid-auto-rows:1fr}
 .rsList .rsRow{min-height:48px;padding:4px 0}
 .rsIcon{color:var(--soft)}
 .rsWho>span,.rsWhat{display:flex;flex-direction:column;align-items:flex-start;min-width:0}
@@ -27,6 +28,7 @@
 .rsWhat>span{display:flex;align-items:center;gap:4px}
 .rsLeft{display:flex;flex-direction:column;align-items:flex-start;min-width:0;font-variant-numeric:tabular-nums}
 .rsLeft>button:not(.link){display:grid;grid-template-columns:auto minmax(0,1fr);justify-items:start;align-items:center;gap:0 12px;max-width:100%;text-align:left}
+.rsLeft>button>:is(span,small){white-space:normal;text-wrap:balance;overflow-wrap:anywhere}
 .rsLeft :is(.rsBar,.spoolGauge){grid-row:1/span 2}
 .rsBar{width:48px;height:4px;border-radius:2px;background:var(--edge);overflow:hidden}
 .rsBar i{display:block;height:100%;border-radius:2px;background:var(--thread)}
