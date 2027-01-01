@@ -871,7 +871,11 @@ class Site(unittest.TestCase):
         for view in ("live", "changes"):
             stem = f"site/images/workshop/{view}"
             picture, = [part for part in pictures if f'src="{stem}.webp"' in part]
-            check(picture, "(max-width: 700px)", stem + "-narrow{}.webp", stem + "{}.webp")
+            # At 768px, GitHub's sidebar leaves just 406px for the README.
+            check(picture, "(max-width: 1024px)", stem + "-narrow{}.webp", stem + "{}.webp")
+            for theme in ("", "-dark"):
+                self.assertIn(f'srcset="{stem}-narrow{theme}.webp" width="420"', picture)
+            self.assertIn(f'<img src="{stem}.webp" width="860"', picture)
 
     def test_readme_product_pictures_are_small_in_both_themes(self):
         source = (REPO / "README.md").read_text()
