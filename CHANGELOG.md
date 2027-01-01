@@ -3,6 +3,23 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.61 (2027-01-01)
+
+Spool can start a job with the changes from earlier jobs. You can queue the whole sequence at once and let independent jobs run side by side.
+
+### New
+
+- **Choose what runs first.** Use `--after` with `spool queue add` to wait for the jobs you name. If one fails, the waiting jobs can continue once it passes. [Queue guide](https://github.com/ashlrai/spool/blob/v0.1.61/docs/queue.md)
+- **Bring notes from Orca.** Preview a project's worktrees and selected notes before saving a file for `spool team import`.
+
+### Repaired
+
+- Questions from teammates stay in the inbox until someone answers. Replies sent through your own bridge go back to the original thread.
+- When you move or copy a factory, it leaves the original folder alone.
+- Choosing **View all** on Home keeps recent agent reports visible in Live.
+- On narrow screens, Resources shows full account limits and reset times.
+- The Linux download guide now shows how to unpack the compressed program and verify it again before running it.
+
 ## v0.1.60 (2026-12-31)
 
 Spool spends less time preparing long improvement branches for delivery. It also keeps the next job moving without testing every area first.
