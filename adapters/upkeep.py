@@ -2179,8 +2179,8 @@ def parse(argv):
             f"Retry when all have run for at least {PROCESS_AGE_MINUTES} minutes. "
             "If upkeep cannot read idle time (idle_unknown) or see the app (desktop_unseen) "
             "over SSH, retry from a terminal on the Mac's desktop. "
-            "For used_elsewhere, a program from the app is running separately. "
-            "Wait for it to finish before retrying. "
+            "For app_stays_open, the app did not quit in time. Save your work and quit the app normally. "
+            "Run --check without --apply before retrying. "
             "Even with --now, upkeep will not quit the app that launched it. "
             "For asked_from_inside, retry from a terminal outside the app."
         ),

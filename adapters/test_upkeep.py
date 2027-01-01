@@ -246,9 +246,10 @@ class UpkeepTests(unittest.TestCase):
             "over SSH, retry from a terminal on the Mac's desktop.",
             text,
         )
+        self.assertEqual(text.count("For used_elsewhere,"), 1)
         self.assertIn(
-            "For used_elsewhere, a program from the app is running separately. "
-            "Wait for it to finish before retrying.",
+            "For app_stays_open, the app did not quit in time. Save your work and quit the app normally. "
+            "Run --check without --apply before retrying.",
             text,
         )
         self.assertIn("Even with --now, upkeep will not quit the app that launched it.", text)
