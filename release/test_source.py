@@ -112,6 +112,22 @@ class SourceTests(unittest.TestCase):
         self.source.write_bytes(Builder.pack(more, TAG, SHA))
         self.assertEqual(Builder.unpack(self.source, TAG, SHA), more)
 
+    def test_packing_and_checking_each_read_a_large_source_file_once(self):
+        self.files["src/large.rs"] = bytes(Builder.MAX // 8)
+        addfile, reads = tarfile.TarFile.addfile, []
+
+        def count_reads(archive, entry, stream):
+            if entry.name != f"Spool-{TAG}/src/large.rs":
+                return addfile(archive, entry, stream)
+            with patch.object(stream, "read", wraps=stream.read) as read:
+                addfile(archive, entry, stream)
+            reads.append(read.call_count)
+
+        with patch.object(tarfile.TarFile, "addfile", count_reads):
+            self.source.write_bytes(Builder.pack(self.files, TAG, SHA))
+            self.assertEqual(Builder.unpack(self.source, TAG, SHA), self.files)
+        self.assertEqual(reads, [1, 1])
+
     def test_deterministic_archive_and_canonical_manifest(self):
         blob = Builder.pack(self.files, TAG, SHA)
         self.assertEqual(blob, Builder.pack(dict(reversed(list(self.files.items()))), TAG, SHA))
