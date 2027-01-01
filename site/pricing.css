@@ -98,6 +98,7 @@
 .pricing summary {cursor: pointer; color: var(--ink); font-weight: 600}
 .pricing details article {padding: 20px 0; border-bottom: 1px solid var(--line)}
 .pricing details p {margin-top: 6px}
+.pricing > a {display: inline-block; margin-top: 12px; padding-block: 10px; color: var(--dye); font-weight: 500; text-wrap: balance}
 
 @media (max-width: 960px) {
   .pricing {max-width: 690px}

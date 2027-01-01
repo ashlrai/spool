@@ -149,7 +149,7 @@ export function html(config) {
 <h1>Spool pricing</h1>
 <p>Run Spool locally for free, or compare <a href="#cloud-plans">Cloud plans</a>${prices.length ? ' and <a href="#rates">usage rates</a>' : ''}.</p>
 </header>
-<div class="choices">
+<div class="choices" id="options" role="group" aria-label="Download and contact options" tabindex="-1">
 ${choices.map(choice).join('\n')}
 </div>
 <section aria-labelledby="cloud-plans">
@@ -184,6 +184,7 @@ ${terms(plan).map(line => `<p>${safe(line)}</p>`).join('\n')}
 </article>`).join('\n')}
 ${prices.map(({ line }) => `<p>${safe(line)}</p>`).join('\n')}
 </details>
+<a href="#options">Back to download and contact options</a>
 </main>`
 }
 
