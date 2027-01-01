@@ -298,7 +298,7 @@ function readDashboard(source, account, labels, offers) {
     if (table.closest(anyDialog + "," + busy) ||
         table.querySelector([unsafe, busy, anyDialog, '[role="progressbar"]'].join(",")) ||
         [...document.querySelectorAll('[aria-label*="pagination" i],a[rel]')].some(el =>
-          rendered(el) && (el.matches('[aria-label*="pagination" i]') || pageLink(el))) ||
+          (el.matches('[aria-label*="pagination" i]') || pageLink(el)) && rendered(el)) ||
         tableButtons.some(([owner, b]) => owner === table && rendered(b) && turnsPage(b))) return null;
     const rows = [];
     const deadlines = new Set();

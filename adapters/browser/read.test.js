@@ -1272,3 +1272,36 @@ test("reject billing grant tables and Grok weekly readings inside dialogs", () =
   assert.deepEqual(run("grok", [button(), notice(), region()], { labels: ["weekly"] }),
     [["weekly", "24% used", reset]]);
 });
+
+test("billing skips layout checks on non-pagination rel links", () => {
+  let rects = 0, styles = 0;
+  const watch = link => {
+    const measure = link.getBoundingClientRect;
+    link.getBoundingClientRect = function () {
+      rects++;
+      return measure.call(this);
+    };
+    Object.defineProperty(link, "css", { get() { styles++; return {}; } });
+    return link;
+  };
+  const invoiceLinks = Array.from({ length: 20 }, (_, i) =>
+    watch(element("a", { href: "#invoice-" + i, rel: "noopener noreferrer" }, [], "Invoice " + i)));
+  const invoices = element("table", {}, invoiceLinks);
+  const plain = watch(element("a", { rel: "noopener" }, [], "Docs"));
+  assert.deepEqual(run("openai", [button(), table(), invoices, plain]), [credit]);
+  assert.equal(rects, 0);
+  assert.equal(styles, 0);
+
+  const next = element("a", { href: "#2", rel: "noopener next" }, [], "2");
+  next.parentElement = invoices;
+  invoices.children.push(next);
+  assert.equal(run("openai", [button(), table(), invoices, plain]), null);
+
+  next.attrs.hidden = "";
+  assert.deepEqual(run("openai", [button(), table(), invoices, plain]), [credit]);
+
+  const nav = element("nav", { "aria-label": "Table pagination" });
+  assert.equal(run("openai", [button(), table(), invoices, nav]), null);
+  nav.attrs.hidden = "";
+  assert.deepEqual(run("openai", [button(), table(), invoices, nav]), [credit]);
+});
