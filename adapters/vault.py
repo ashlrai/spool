@@ -407,6 +407,8 @@ class Door(BaseHTTPRequestHandler):
         kept = [(n, v) for n, v in fields if n.lower() not in drop]
         if any("\r" in v or "\n" in v for _, v in kept):
             raise Refused(400, "a request header is folded over more than one line")
+        if any(c < " " or c == "\x7f" for c in rest):
+            raise Refused(400, "the request path contains control characters")
         # Some clients send letters outside ASCII as they are.
         path = "/" + re.sub(r"[^\x00-\x7f]", lambda c: f"%{ord(c[0]):02X}", rest)
         transfer = found["transfer-encoding"]
