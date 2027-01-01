@@ -42,7 +42,8 @@ print(json.dumps(dict(brief="done", edits={name: text for name in request["writa
 
 class Computer:
     def __init__(self, test, slots=1):
-        folder = tempfile.TemporaryDirectory()
+        # A process that was just killed can still be writing here.
+        folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         test.addCleanup(folder.cleanup)
         self.root = Path(folder.name).resolve()
         (self.root / "home").mkdir()
