@@ -664,6 +664,24 @@ fn a_factory_gets_a_plan_later_as_if_it_had_been_made_with_it() {
         !done && said.contains("opus is connected already"),
         "{said}"
     );
+    // The new model keeps the folder of the plan that already works.
+    let desk = made("--all-in --track claude-cli --connect claude");
+    let path = desk.0.path().join("new/pool.json");
+    let mut pool = desk.pool();
+    pool["resources"]["claude"]["env"] = json!(["HOME", "CLAUDE_CONFIG_DIR"]);
+    pool["collectors"]["claude"]["env"] = json!(["HOME", "CLAUDE_CONFIG_DIR"]);
+    fs::write(&path, pool.to_string()).unwrap();
+    let (done, said) = desk.spool("--pool new/pool.json pool --connect opus --track claude-cli");
+    assert!(done, "{said}");
+    let pool = desk.pool();
+    assert_eq!(
+        pool["resources"]["opus"]["env"],
+        json!(["HOME", "CLAUDE_CONFIG_DIR"])
+    );
+    assert_eq!(
+        pool["collectors"]["claude"]["env"],
+        json!(["HOME", "CLAUDE_CONFIG_DIR"])
+    );
 }
 
 #[test]

@@ -917,6 +917,61 @@ fn adopt(ours: &mut Value, new: &Value, before: &[&Value]) {
     }
 }
 
+/// A new model of Claude uses the same account folder as the worker that already has the plan.
+fn inherit_claude_account(
+    old: &Pool,
+    before: &Value,
+    file: &mut Value,
+    ids: &[String],
+) -> Result<()> {
+    let Some(sibling) = CLAUDES
+        .iter()
+        .find_map(|own| old.resources.get(*own).filter(|r| !r.disabled))
+    else {
+        return Ok(());
+    };
+    let prefix: Vec<_> = sibling
+        .command
+        .iter()
+        .take_while(|word| *word == "env" || word.contains('='))
+        .cloned()
+        .collect();
+    let prefix = match prefix.first().is_some_and(|word| word == "env") {
+        true => prefix,
+        false => vec![],
+    };
+    if let Some(env) = before["collectors"]["claude"].get("env")
+        && let Some(into) = file["collectors"].get_mut("claude")
+    {
+        into["env"] = env.clone();
+    }
+    for id in ids.iter().filter(|id| CLAUDES.contains(&id.as_str())) {
+        let Some(resource) = file["resources"].get_mut(id.as_str()) else {
+            continue;
+        };
+        resource["env"] = json!(sibling.env);
+        if prefix.is_empty() {
+            continue;
+        }
+        let current = resource["command"].as_array().cloned().unwrap_or_default();
+        let start = current
+            .iter()
+            .position(|word| {
+                word.as_str() != Some("env") && !word.as_str().is_some_and(|w| w.contains('='))
+            })
+            .unwrap_or(0);
+        let mut command = prefix.clone();
+        command.extend(
+            current
+                .into_iter()
+                .skip(start)
+                .filter_map(|word| word.as_str().map(str::to_owned)),
+        );
+        resource["command"] = json!(command);
+    }
+    Ok(())
+}
+
 /// Give a factory that is there one more agent with a plan of its own, as if it had been made
 /// with it.
 pub(crate) fn join(path: &Path, ids: &[String], track: &[String]) -> Result<Value> {
@@ -943,6 +998,10 @@ pub(crate) fn join(path: &Path, ids: &[String], track: &[String]) -> Result<Valu
         other && same && old.resources.get(**own).is_some_and(|r| !r.disabled)
     });
     let on: Vec<_> = on.map(|own| (*own).to_owned()).collect();
+    let mut track = track.to_vec();
+    if on.iter().chain(ids).any(|id| id == "fable") && !track.iter().any(|name| name == "fable") {
+        track.push("fable".into());
+    }
     let made = |track: &[String], connect: &[String], all_in| {
         let mut pool = starter_pool(&script, None, None, &[], None, None);
         let measured = Measured {
@@ -964,11 +1023,11 @@ pub(crate) fn join(path: &Path, ids: &[String], track: &[String]) -> Result<Valu
         enable(&mut pool, &connect.iter().collect::<Vec<_>>(), true)?;
         Ok::<_, anyhow::Error>(pool)
     };
-    let pool = made(track, &[ids, &on].concat(), true)?;
+    let pool = made(&track, &[ids, &on].concat(), true)?;
     let new = pool.file()?;
     // How a factory can have been made in which the agent does not work yet.
     let mut before = vec![];
-    for track in [&[][..], track] {
+    for track in [&[][..], track.as_slice()] {
         for all_in in [false, true] {
             before.push(made(track, &[], all_in)?.file()?);
         }
@@ -1009,6 +1068,7 @@ pub(crate) fn join(path: &Path, ids: &[String], track: &[String]) -> Result<Valu
             None => _ = place.insert(id.into(), value.clone()),
         }
     }
+    inherit_claude_account(&old, &crate::spec::read(path)?, &mut file, ids)?;
     let now: Pool = serde_json::from_value(file.clone())?;
     now.validate()?;
     let mut summary = format!(

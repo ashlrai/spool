@@ -477,7 +477,7 @@ def observe(names=COMMANDS):
             del PATH_LISTINGS.account
             del PATH_LISTINGS.organization
 
-    probes = {name: background(probe, name) for name in (*names, *ACCOUNTS)}
+    probes = {name: background(probe, name) for name in dict.fromkeys((*names, *ACCOUNTS))}
     providers = {}
     for name, probe in probes.items():
         try:

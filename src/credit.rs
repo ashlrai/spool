@@ -77,8 +77,7 @@ pub(crate) fn by_hand(pool: &Pool, id: &str) -> bool {
 
 /// The command with which a person says it.
 pub(crate) fn enter(id: &str) -> String {
-    let account = holdings::parts(id).0;
-    format!("spool credit {account} --left LEFT --of ALL --ends DAY")
+    format!("spool credit {id} --left LEFT --of ALL --ends DAY")
 }
 
 /// The most that a call can cost: all the text that it may have, of which each token is

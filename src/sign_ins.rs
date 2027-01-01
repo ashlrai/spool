@@ -128,9 +128,17 @@ fn apart(command: &[String], env: &[String], tool: &str) -> Settings {
             Some((known, Some(value.to_owned())))
         })
         .collect();
-    if folder != "HOME" && env.iter().any(|name| name == folder) {
+    if folder != "HOME"
+        && env.iter().any(|name| name == folder)
+        && !own
+            .iter()
+            .any(|(name, given)| *name == folder && given.is_some())
+    {
         own.push((folder, None));
     }
+    // The same folder is the same account, whatever order the command names it in.
+    own.sort_by_key(|(name, given)| (*name, given.is_none()));
+    own.dedup_by_key(|(name, _)| *name);
     own
 }
 
@@ -546,7 +554,7 @@ struct Meant<'a> {
 impl<'a> Meant<'a> {
     /// `word` is a tool, or a worker of the account that is meant.
     fn new(pool: &'a Pool, word: &'a str, host: &'a str) -> Result<Self> {
-        if signs_in(word) && word != CONSOLE {
+        if signs_in(word) && word != CONSOLE && !pool.resources.contains_key(word) {
             return Ok(Self {
                 host,
                 tool: word,

@@ -343,7 +343,7 @@ fn the_usage_says_why_a_credit_gives_nothing() {
 #[test]
 fn who_has_entered_no_credit_yet_reads_how() {
     let f = Fixture::new();
-    let how = "spool credit anthropic --left LEFT --of ALL --ends DAY";
+    let how = "spool credit anthropic-grant --left LEFT --of ALL --ends DAY";
     let (_, said) = f.run("first");
     let said = said.to_string();
     assert!(said.contains(how), "{said}");

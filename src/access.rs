@@ -139,8 +139,10 @@ fn refresh_host(
         script.extend(format!("import json\nACCOUNTS = json.loads({})\n", json!(text)).bytes());
     }
     script.extend(SCRIPT);
-    let programs = agents::programs().map(|(_, name)| name.to_owned());
-    let programs: Vec<_> = programs.chain(further.keys().cloned()).collect();
+    // Account names can be longer than an inventory argument. `ACCOUNTS` already names them.
+    let programs: Vec<_> = agents::programs()
+        .map(|(_, name)| name.to_owned())
+        .collect();
     let row = fleet::invoke_script::<Access>(pool, host, &script, &programs, 25_000)?;
     let cache_error = match row.store_at(path) {
         Ok(()) => None,

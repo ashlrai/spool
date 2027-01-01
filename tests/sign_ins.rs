@@ -912,6 +912,28 @@ fn a_plan_whose_folder_nobody_names_here_is_not_the_first_one() {
 }
 
 #[test]
+fn a_sign_in_keeps_the_folder_the_command_already_names() {
+    let mut place = two_plans();
+    place.pool["resources"]["second"]["env"] = json!(["HOME", "CLAUDE_CONFIG_DIR"]);
+    let said = place.cli(&["access", "--sign-in", "second"]);
+    assert_eq!(said["tool"], "second", "{said}");
+    assert!(!place.root().join("second/next").exists());
+}
+
+#[test]
+fn a_worker_named_like_its_tool_still_signs_in_to_its_own_folder() {
+    let mut place = Place::new();
+    let root = place.root().to_owned();
+    fs::create_dir(root.join("its home")).unwrap();
+    place.pool["resources"]["grok"]["env"] = json!(["HOME", "PATH", "GROK_HOME"]);
+    fs::write(root.join("signed-in"), "").unwrap();
+    fs::write(root.join("person"), "").unwrap();
+    let said = place.cli(&["access", "--sign-in", "grok"]);
+    assert_eq!(said["tool"], "grok", "{said}");
+    assert!(root.join("its home/signed-in").exists());
+}
+
+#[test]
 fn each_organization_has_a_sign_in_of_its_own() {
     let mut place = Place::new();
     let worker = place.root().join("worker.py");
