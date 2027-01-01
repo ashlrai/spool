@@ -127,7 +127,8 @@ class Computer:
         """How many of its calls run."""
         rows = subprocess.run(["ps", "-A", "-o", "stat=,args="], capture_output=True, text=True, check=True)
         worker = str(self.root / "worker.py")
-        return sum(worker in row and "python" in row and not row.startswith("Z") for row in rows.stdout.splitlines())
+        # A Mac names the program of a call `Python`.
+        return sum(worker in row and "python" in row.lower() and not row.startswith("Z") for row in rows.stdout.splitlines())
 
     def jobs(self):
         return {job["id"]: job["status"] for job in self.spool("queue", "status")["jobs"]}

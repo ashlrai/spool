@@ -510,6 +510,12 @@ if pid == 0:
     os.execvp("sh", ["sh", "-c", '"$@" 2>&1 | cat > said', "sh"] + sys.argv[1:])
 sys.stdin.read()
 os.write(terminal, b"\x03")
+# A Mac does not let a program end while its terminal holds words that nobody read.
+try:
+    while os.read(terminal, 1024):
+        pass
+except OSError:
+    pass
 os.waitpid(pid, 0)
 "#;
     let mut terminal = Command::new("python3");
