@@ -311,6 +311,7 @@ export async function collect(query, options, config) {
       }
       if (!session) {
         const id = event.session_id;
+        const { plugins } = event;
         check(
           typeof id === "string" &&
             id.length &&
@@ -319,8 +320,8 @@ export async function collect(query, options, config) {
             event.subtype === "init" &&
             none(event.tools) &&
             none(event.mcp_servers) &&
-            Array.isArray(event.plugins) &&
-            event.plugins.every(
+            Array.isArray(plugins) &&
+            plugins.every(
               ({ name, source }) => allowed.delete(name) && source === name + "@builtin",
             ),
         );

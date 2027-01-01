@@ -978,6 +978,27 @@ test("read each plugin name once when checking its source", async () => {
   assert.deepEqual(state, { sent: "/usage", closed: true });
 });
 
+test("read the plugin list once while checking it", async () => {
+  const [init, usage, result] = events();
+  let reads = 0;
+  const shifting = {
+    ...init,
+    get plugins() {
+      reads++;
+      return reads === 1
+        ? [{ name: "cc-plugin-other", source: "cc-plugin-other@builtin" }]
+        : [];
+    },
+  };
+  const state = {};
+  await assert.rejects(
+    collect(mock([builtin], [shifting, usage, result], state), {}, {}),
+    (err) => err.constructor === Error,
+  );
+  assert.equal(reads, 1);
+  assert.deepEqual(state, { sent: "/usage", closed: true });
+});
+
 test("lines for a display never hide a report, not even before the first event", async () => {
   const [init, usage, result] = events();
   // Claude Code 2.1.355 writes the first one before "init".
