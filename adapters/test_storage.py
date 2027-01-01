@@ -452,6 +452,35 @@ class StorageTests(unittest.TestCase):
         self.assertEqual({row.path for row in rows}, {str(folder), str(aside)})
         self.assertEqual(checked.call_count, 3)
 
+    def test_a_folder_that_cannot_be_examined_hides_no_other_work(self):
+        folder = self.made()
+        bad = self.temp / "spool-denied"
+        self.file(bad / "lock", storage.NOTE)
+        scandir = os.scandir
+
+        class Entry:
+            def __init__(self, item):
+                self.name, self.path = item.name, item.path
+
+            def is_dir(self, follow_symlinks=False):
+                return True
+
+            def stat(self, follow_symlinks=False):
+                raise PermissionError(13, "Permission denied")
+
+        def entries(path):
+            if path != str(self.temp):
+                return scandir(path)
+            def reading():
+                with scandir(path) as items:
+                    for item in items:
+                        yield Entry(item) if item.name == "spool-denied" else item
+            return contextlib.closing(reading())
+
+        with patch.object(storage.os, "scandir", entries):
+            rows = list(storage.Storage(60).work())
+        self.assertEqual([row.path for row in rows], [str(folder)])
+
     def test_a_name_alone_makes_no_folder_spools_own(self):
         kept = [self.made("spool-agent", note=None), self.made("spool-notes", note=b"mine\n"), self.made("other")]
         if POSIX:

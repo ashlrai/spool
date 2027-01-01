@@ -83,7 +83,7 @@ def owned(item):
     the time, and one that went since must not hide the others."""
     try:
         return ours(item.stat(follow_symlinks=False))
-    except FileNotFoundError:
+    except OSError:
         return False
 
 
