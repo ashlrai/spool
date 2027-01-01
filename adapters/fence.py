@@ -233,7 +233,7 @@ def on_linux(folders, program, local=False):
     # also holds when that starts later.
     docker = (os.path.realpath(os.path.expanduser(name)) for name in ("~/.docker/desktop", "~/.docker/run", "~/.rd"))
     # All of /run is empty without the network.
-    hosts = (os.path.realpath(place) for place in HOSTS if not (local and place.startswith("/run/")))
+    hosts = (place for place in map(os.path.realpath, HOSTS) if not (local and place.startswith("/run/")))
     places = *docker, *hosts, "/tmp", "/run" if local else "/run/user"
     hidden, covered = [], []
     for place in places:

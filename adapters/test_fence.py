@@ -335,6 +335,20 @@ class CommandTests(unittest.TestCase):
             # Without the network all of /run is empty, wherever that is a folder.
             self.assertEqual({argv[at + 1] for at, word in enumerate(argv) if word == "--tmpfs"}, hidden)
 
+    def test_a_socket_folder_linked_outside_run_stays_hidden_without_network(self):
+        links = {"/run/podman": "/var/lib/podman"}
+        with patch("shutil.which", return_value="/usr/bin/bwrap"), \
+                patch("os.path.realpath", side_effect=lambda place: links.get(place, place)), \
+                patch("os.path.isdir", side_effect={"/var/lib/podman"}.__contains__), \
+                patch("os.path.exists", return_value=False), patch.dict(os.environ, HOME="/me"), \
+                patch("fence.HOSTS", ("/run/podman",)), patch("fence.aside") as aside:
+            argv = fence.on_linux({}, ["true"], True)
+        _, status, ours = aside.call_args[0]
+        os.close(status)
+        os.close(ours)
+        hidden = {argv[at + 1] for at, word in enumerate(argv) if word == "--tmpfs"}
+        self.assertEqual(hidden, {"/var/lib/podman"})
+
     def test_a_folder_is_held_open_when_the_network_is_allowed(self):
         held = os.open(os.path.dirname(__file__), os.O_RDONLY)
         self.addCleanup(os.close, held)
