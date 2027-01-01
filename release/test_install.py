@@ -2039,17 +2039,18 @@ class UpdateTests(unittest.TestCase):
 
     def test_rest_holds_both_factory_locks_until_the_update_finishes(self):
         state = self.home / ".spool"
-        (state / "queue").mkdir(parents=True)
         locks = (state / "software.lock", state / "queue/worker.lock")
-        for lock in locks:
-            lock.touch()
         keeper = updater.Keeper(self.home, self.target, state=state)
         with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.home / "config")}):
-            with keeper.rest(0):
-                for lock in locks:
-                    with self.assertRaisesRegex(updater.Stop, "update_busy"), updater.exclusive(lock):
-                        pass
             self.assertFalse(keeper.works())
+            self.assertFalse(state.exists())
+            (state / "queue").mkdir(parents=True)
+            for _ in range(2):  # The first pass creates the locks. The next finds them there.
+                with keeper.rest(0):
+                    for lock in locks:
+                        with self.assertRaisesRegex(updater.Stop, "update_busy"), updater.exclusive(lock):
+                            pass
+                self.assertFalse(keeper.works())
 
     def test_places_resolves_each_cli_path_once(self):
         paths = [self.app().destination, self.home / ".local/bin/spool"]

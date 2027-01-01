@@ -1681,11 +1681,11 @@ class Keeper:
             with contextlib.ExitStack() as held:
                 try:
                     for state in sorted(states):
-                        # An absent lock can belong to an old registration, but an
-                        # unreadable lock cannot prove that its owner stopped working.
+                        # An old registration can outlive its folders. Where they still
+                        # exist, take the locks even before the first shift or worker.
                         for path in (state / "software.lock", state / "queue/worker.lock"):
                             try:
-                                path.lstat()
+                                directory(path.parent)
                             except FileNotFoundError:
                                 continue
                             held.enter_context(exclusive(path))
